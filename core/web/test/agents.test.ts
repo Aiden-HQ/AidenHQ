@@ -112,7 +112,7 @@ describe("Team", () => {
     expect(lists[0]?.textContent).toContain("Offsite plans");
     expect(lists[0]?.textContent).not.toContain("Last week");
     expect(lists[0]?.querySelector<HTMLAnchorElement>("a[href='https://example.slack.com/archives/C1/p2']")?.textContent).toBe("Open in Slack");
-    expect(el.querySelector(".mate-side .ui-disc-btn")?.textContent).toContain("Settled (1)");
+    expect(el.querySelector(".mate-side .ui-disc-btn")?.textContent).toContain("Archived (1)");
     expect(el.querySelector<HTMLAnchorElement>("a[href='#/agents/t/chief-of-staff/c/t-old']")).not.toBeNull();
     expect(el.querySelector<HTMLAnchorElement>("a.btn[href='#/agents/t/chief-of-staff/c/new']")?.textContent).toBe("New chat");
     const box = el.querySelector("textarea") as HTMLTextAreaElement;

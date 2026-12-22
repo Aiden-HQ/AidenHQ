@@ -423,8 +423,10 @@ export function HomeView({ card, name, timezone, front, day, onDone }: { card?: 
 
 /** One Needs you row: who asks and what, its age, and its buttons (shown on hover or focus). */
 function NeedLine({ row, i, lead, active, pick, receipt, onOpen, timezone, acts }: { row: NeedRow; i: number; /** The first row: its button is the page's primary one, and a question shows its options. */ lead: boolean; active: boolean; pick?: { on: boolean; toggle: () => void }; receipt: Receipt | null; onOpen: () => void; timezone: string; acts: Acts }) {
-  const who = row.kind === "open" ? row.task.title : (row.agent?.name ?? "An agent");
+  const who = row.agent?.name ?? "An agent";
   const text = needText(row);
+  // Who asks, then why in the kernel's words. A task of the owner's own has no one asking.
+  const why = [row.agent?.name, row.why].filter(Boolean).join(" · ");
   const mark = row.agent ? face(row.agent, 24, "needs") : <Monogram name={who} size={24} />;
   return (
     <DigestRow
@@ -433,8 +435,8 @@ function NeedLine({ row, i, lead, active, pick, receipt, onOpen, timezone, acts 
         i,
         ...(pick ? { lead: <input type="checkbox" className="home-pick" checked={pick.on} onChange={pick.toggle} aria-label={`Select: ${who}, ${text}`} /> } : {}),
         face: mark,
-        text: <span className="home-line"><b>{text}</b><span>{who}</span></span>,
-        title: `${who}: ${text}`,
+        text: <span className="home-line"><b>{text}</b><span>{why}</span></span>,
+        title: `${text} · ${why}`,
         meta: row.kind === "open" ? `Waiting ${ago(row.since)}` : ago(row.since),
         active,
         onOpen,

@@ -79,7 +79,7 @@ describe("Home", () => {
     expect(el.textContent).not.toContain("Today");
     const row = el.querySelector("#need-answer-t2")!;
     expect(row.querySelector(".home-line b")?.textContent).toBe("Which week?");
-    expect(row.querySelector(".home-line span")?.textContent).toBe("Rhea");
+    expect(row.querySelector(".home-line span")?.textContent).toBe("Rhea · asked you a question");
     expect([...el.querySelectorAll(".home-needs button.primary")]).toHaveLength(1);
   });
 

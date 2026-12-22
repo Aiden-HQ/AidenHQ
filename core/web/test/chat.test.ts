@@ -1,6 +1,6 @@
 // The chat on the Board contract (web/src/ChatPane.tsx, AskAiden.tsx): an agent's chats, each a task, the channel chat first,
 // live reply text from the task's stream replaced by the journaled comment, @teammate hand-offs, someone else's words
-// fenced, and the chat list with New chat, Settle and Bring back.
+// fenced, and the chat list with New chat, Archive and Unarchive.
 import { afterEach, describe, expect, it } from "bun:test";
 import { act, createElement } from "react";
 import { openAsk, resetAskForTest } from "../src/AskAiden";
@@ -198,7 +198,7 @@ describe("Ask Aiden", () => {
     await act(async () => el.querySelector<HTMLButtonElement>('#ask-aiden [aria-label="Chats"]')!.click());
     const rows = [...el.querySelectorAll<HTMLAnchorElement>("#ask-aiden .ask-row")];
     expect(rows.map((r) => r.getAttribute("href"))).toEqual(["#/agents/t/chief-of-staff/c/t-chat", "#/agents/t/chief-of-staff/c/t-old"]);
-    // The finished chat is under Settled, not in the active list.
+    // The finished chat is under Archived, not in the active list.
     expect(el.querySelector("#ask-aiden .ui-disc-btn")?.textContent).toContain("Archived (1)");
     expect(el.querySelector("#ask-aiden .ask-history > ul.ask-list")?.textContent).not.toContain("Planning the quarter");
   });
@@ -887,7 +887,7 @@ describe("several chats", () => {
     expect(sent.find((s) => s.path === "/api/tasks/t-new/comments")?.body).toEqual({ body: "and the date?", request: expect.stringMatching(UUID) });
   });
 
-  it("opens another chat from the list with its composer, and settles and brings it back", async () => {
+  it("opens another chat from the list with its composer, and archives and unarchives it", async () => {
     const old = { id: "t-old", identifier: "WOR-0", title: "Planning the quarter", comments: [comment("c1", "me", "plan Q1"), comment("c2", "agent", "Here is a plan.")], chat: { agent: { key: "chief-of-staff", name: "Aiden" }, settled: false } };
     const state = { thread: thread(), settled: false };
     const { el, sent } = await open(state, (path, method) => {
@@ -905,7 +905,7 @@ describe("several chats", () => {
     await settle();
     expect(sent.find((s) => s.path === "/api/chats/t-old/settle")?.body).toEqual({ settled: true });
     expect(panel(el).textContent).toContain("Archived");
-    await act(async () => button("Bring back")!.click());
+    await act(async () => button("Unarchive")!.click());
     await settle();
     expect(sent.filter((s) => s.path === "/api/chats/t-old/settle").map((s) => s.body)).toEqual([{ settled: true }, { settled: false }]);
     expect(button("Archive")).not.toBeUndefined();
