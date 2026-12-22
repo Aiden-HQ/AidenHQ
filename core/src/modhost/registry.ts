@@ -625,12 +625,14 @@ export async function settleServices(store: Store, ws: WorkspaceId): Promise<voi
   });
 }
 
-/** A module turned off keeps nothing that reaches it: no tools, schedules, prompts or agents. */
-export async function retractModule(tx: Tx, ws: WorkspaceId, name: string): Promise<void> {
-  await lockRoutines(tx, ws, [name]);
-  await tx.query("delete from core.tools t using core.connections c where c.workspace_id = $1 and c.module = $2 and t.workspace_id = c.workspace_id and t.connection = c.name", [ws, name]);
-  await retractDeclarations(tx, ws, name);
-  await dropParked(tx, ws, name);
+/** Modules turned off keep nothing that reaches them: no tools, schedules, prompts or agents. All their routines are locked together, in the one order a publish takes them. */
+export async function retractModules(tx: Tx, ws: WorkspaceId, names: string[]): Promise<void> {
+  await lockRoutines(tx, ws, names);
+  for (const name of names) {
+    await tx.query("delete from core.tools t using core.connections c where c.workspace_id = $1 and c.module = $2 and t.workspace_id = c.workspace_id and t.connection = c.name", [ws, name]);
+    await retractDeclarations(tx, ws, name);
+    await dropParked(tx, ws, name);
+  }
 }
 
 /**
