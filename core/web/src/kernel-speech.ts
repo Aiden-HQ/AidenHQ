@@ -6,7 +6,7 @@ export type SpeechState = Of<typeof C.SpeechState>;
 
 export const speechApi = {
   state: () => api("GET /api/speech"),
-  transcribe: (audio: string, mime: string) => api("POST /api/speech/transcribe", { input: { audio, mime }, timeoutMs: 210_000 }),
+  transcribe: (audio: string, mime: string, engine: SpeechState["engine"]) => api("POST /api/speech/transcribe", { input: { audio, mime, engine }, timeoutMs: 210_000 }),
   say: (text: string) => api("POST /api/speech/say", { input: { text }, timeoutMs: 120_000 }),
   /** Sets the Speech setting to On this server, on the revision it has now. */
   async useServer() {

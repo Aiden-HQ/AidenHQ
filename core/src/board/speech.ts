@@ -4,9 +4,9 @@ import { errText, log, refuse, type Refusal, type UserId, type WorkspaceId } fro
 import { SPEAK_MODEL, TRANSCRIBE_MODEL, type PrivateRoute, type SpeechVendor } from "../models/index.ts";
 import { isOwner } from "../identity/index.ts";
 import type { ModuleHost } from "../modhost/index.ts";
-import type { KeyedBilling } from "../policy/index.ts";
+import { stampGeneration, type KeyedBilling } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
-import { AUDIO_MAX_BYTES, AUDIO_MAX_SECONDS } from "./contract.ts";
+import { AUDIO_MAX_BYTES } from "./contract.ts";
 import { contributed } from "./contributions.ts";
 import { on, type AnyRoute } from "./route.ts";
 
@@ -26,6 +26,10 @@ type SpeechDeps = {
 const FORMATS: Record<string, string> = { "audio/webm": "webm", "audio/mp4": "m4a", "audio/ogg": "ogg", "audio/wav": "wav", "audio/mpeg": "mp3" };
 const CALL_MS = 90_000;
 const WAITING = 2;
+// A request that waited longer than this is refused unsent: its caller may have given up, and a call made then would still cost.
+const WAIT_MS = 15_000;
+// The fewest bytes a second any recording format packs (Opus at its floor), so size bounds how long a clip can run.
+const AUDIO_MIN_BYTES_PER_SECOND = 750;
 
 const noKey = refuse("no_key", "Speech needs an OpenRouter key. Add one under Settings, or set Speech to On this server.");
 const noRoute = refuse("no_private_endpoint", "OpenRouter has no speech endpoint that keeps nothing right now, so nothing was sent. Try again later, or set Speech to On this server.");
@@ -34,12 +38,16 @@ const failed = refuse("speech_failed", "The speech service did not answer. Try a
 export function speechRoutes(d: SpeechDeps): AnyRoute[] {
   const engine = async (ws: WorkspaceId) => ((await d.setting(ws)) === "server" ? ("server" as const) : ("openrouter" as const));
 
-  // The Voice notes add-on's read, as the module contributes it; absent while the module is off.
+  // The Voice notes add-on's read, as the module contributes it; absent while the module is off. Only a module the release
+  // ships, serving it from its own worker: "on this server" promises the audio leaves for no other service.
   async function onServer(ws: WorkspaceId) {
     if (ws !== d.modules.registry.ws) return undefined;
     const [row] = await contributed(d.store, ws, "board.reads", "speech_transcribe");
     const e = z.object({ connection: z.string(), tool: z.string() }).safeParse(row?.entry);
-    if (!row || !e.success || !d.modules.registry.modules.get(row.contributor)?.manifest.connections?.[e.data.connection]?.tools?.read?.includes(e.data.tool)) return undefined;
+    if (!row || !e.success) return undefined;
+    const module = d.modules.registry.modules.get(row.contributor);
+    const connection = module?.manifest.connections?.[e.data.connection];
+    if (module?.tier !== "official" || connection?.transport.kind !== "worker" || !connection.tools?.read?.includes(e.data.tool)) return undefined;
     return e.data;
   }
 
@@ -47,10 +55,12 @@ export function speechRoutes(d: SpeechDeps): AnyRoute[] {
   const turns = new Map<UserId, { tail: Promise<unknown>; size: number }>();
   async function inTurn<T>(user: UserId, fn: () => Promise<T>): Promise<T | Refusal> {
     const q = turns.get(user) ?? { tail: Promise.resolve(), size: 0 };
-    if (q.size >= WAITING) return refuse("speech_busy", "Still working on your last one. Try again in a moment.");
+    const busy = refuse("speech_busy", "Still working on your last one. Try again in a moment.");
+    if (q.size >= WAITING) return busy;
     turns.set(user, q);
     q.size++;
-    const run = q.tail.then(fn);
+    const asked = Date.now();
+    const run = q.tail.then(async (): Promise<T | Refusal> => (Date.now() - asked > WAIT_MS ? busy : fn()));
     q.tail = run.catch(() => undefined);
     try {
       return await run;
@@ -107,6 +117,8 @@ export function speechRoutes(d: SpeechDeps): AnyRoute[] {
         return res.status === 401 || res.status === 402 ? refuse("speech_failed", "OpenRouter refused the key or it has no credit. Check it under Settings.") : failed;
       }
       const generationId = res.headers.get("x-generation-id") ?? undefined;
+      // Named as soon as the vendor names it: an answer cut after this still trues up to its real cost.
+      if (generationId) await d.store.tx((tx) => stampGeneration(tx, row, generationId));
       const out = await read(res, route);
       await settle({ costUsd: out.costUsd, generationId }, "ok", res.status, startedAt);
       return { value: out.value };
@@ -127,8 +139,12 @@ export function speechRoutes(d: SpeechDeps): AnyRoute[] {
         const type = ctx.input.mime.split(";")[0]!.trim().toLowerCase();
         const format = FORMATS[type];
         if (!format) return refuse("bad_audio", "This browser records in a format speech can't read.");
-        if (Buffer.byteLength(ctx.input.audio, "base64") > AUDIO_MAX_BYTES) return refuse("too_large", "That recording is too long. Keep it under five minutes.");
-        if ((await engine(ctx.ws)) === "server") {
+        const bytes = Buffer.byteLength(ctx.input.audio, "base64");
+        if (bytes > AUDIO_MAX_BYTES) return refuse("too_large", "That recording is too long. Keep it under five minutes.");
+        const now = await engine(ctx.ws);
+        // A recording goes only where it was made to go: the setting it was spoken under.
+        if (ctx.input.engine !== now) return refuse("speech_changed", "Speech settings changed since you recorded this. Record it again.");
+        if (now === "server") {
           const read = await onServer(ctx.ws);
           if (!read) return refuse("server_speech_off", "Turn on the Voice notes add-on to dictate on this server.");
           const got = await d.modules
@@ -144,7 +160,7 @@ export function speechRoutes(d: SpeechDeps): AnyRoute[] {
         const out = await metered(
           ctx.ws,
           TRANSCRIBE_MODEL,
-          AUDIO_MAX_SECONDS,
+          bytes / AUDIO_MIN_BYTES_PER_SECOND,
           (v, only, signal) => v.transcribe({ audio: ctx.input.audio, format, only, signal }),
           async (res) => {
             const body = z.looseObject({ text: z.string(), usage: z.looseObject({ cost: z.number().optional() }).optional() }).parse(await res.json());

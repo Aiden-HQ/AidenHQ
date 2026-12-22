@@ -13,6 +13,7 @@ const vendor = {
   calls: [] as { path: string; body: Record<string, unknown> }[],
   list: [] as unknown[],
   status: 200,
+  cut: false,
 };
 const listed = () => [
   endpoint("openai/whisper-large-v3-turbo", "keeps-nothing/a", false),
@@ -26,6 +27,7 @@ const server = Bun.serve({
     if (path === "/endpoints/zdr") return Response.json({ data: vendor.list });
     vendor.calls.push({ path, body: (await req.json()) as Record<string, unknown> });
     if (vendor.status !== 200) return Response.json({ error: { message: SAID } }, { status: vendor.status });
+    if (vendor.cut) return new Response("{not json", { headers: { "x-generation-id": "gen-cut" } });
     if (path === "/audio/speech") return new Response("mp3 bytes", { headers: { "content-type": "audio/mpeg", "x-generation-id": "gen-say" } });
     return Response.json({ text: ` ${SAID} `, usage: { seconds: 2, cost: 0.0004 } });
   },
@@ -34,7 +36,7 @@ afterAll(() => server.stop(true));
 
 // A new list each time: the vendor caches what it read.
 const speech = (key = "sk-or-test") => createOpenRouterSpeech({ secret: { secret: () => key }, upstream: server.url.href.replace(/\/$/, "") });
-const dictate = (w: Pick<BoardWorld, "call">, mime = "audio/webm;codecs=opus", audio = AUDIO) => w.call("POST", "/api/speech/transcribe", { input: { audio, mime } });
+const dictate = (w: Pick<BoardWorld, "call">, mime = "audio/webm;codecs=opus", engine = "openrouter") => w.call("POST", "/api/speech/transcribe", { input: { audio: AUDIO, mime, engine } });
 
 async function setting(w: Pick<BoardWorld, "call">, key: string, value: unknown) {
   const { rows } = (await w.call("GET", "/api/settings", { input: { scope: "core" } })).body as { rows: { key: string; subject: unknown; rev: number }[] };
@@ -85,6 +87,14 @@ describe("speech through OpenRouter", () => {
     vendor.status = 200;
   });
 
+  it("names the generation before the answer is read, so a cut answer stays held for the true-up", async () => {
+    vendor.cut = true;
+    expect(await dictate(w)).toMatchObject({ body: { code: "speech_failed" } });
+    vendor.cut = false;
+    const [row] = await w.q("select status, generation_id from core.spend order by at desc limit 1");
+    expect(row).toEqual({ status: "reserved", generation_id: "gen-cut" });
+  });
+
   it("is refused at the install's spend limit before anything is sent", async () => {
     await setting(w, "spend_day_usd", 0.000001);
     const before = vendor.calls.length;
@@ -116,8 +126,10 @@ describe("speech on this server", () => {
     await setting(w, "speech", "server");
     const before = vendor.calls.length;
     expect((await w.call("GET", "/api/speech")).body).toEqual({ engine: "server", reads: false, needs: null });
-    expect(await dictate(w, "audio/mp4")).toEqual({ status: 200, body: { text: "heard dictation.m4a" } });
+    expect(await dictate(w, "audio/mp4", "server")).toEqual({ status: 200, body: { text: "heard dictation.m4a" } });
     expect(await w.call("POST", "/api/speech/say", { input: { text: SAID } })).toMatchObject({ body: { code: "reading_unavailable" } });
+    // A recording made for OpenRouter stays unsent once the setting moved, and the other way round.
+    expect(await dictate(w)).toMatchObject({ body: { code: "speech_changed" } });
     expect(vendor.calls.length).toBe(before);
     await w.close();
   });
@@ -126,7 +138,7 @@ describe("speech on this server", () => {
     const w = await boardWorld({ board: { speech: speech() } });
     await setting(w, "speech", "server");
     expect((await w.call("GET", "/api/speech")).body).toMatchObject({ needs: "addon" });
-    expect(await dictate(w)).toMatchObject({ body: { code: "server_speech_off" } });
+    expect(await dictate(w, "audio/webm", "server")).toMatchObject({ body: { code: "server_speech_off" } });
     await w.close();
   });
 });

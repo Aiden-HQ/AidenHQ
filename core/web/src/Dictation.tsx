@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useQuery } from "./cache";
 import type * as C from "../../src/board/contract";
-import { speechApi } from "./kernel-speech";
+import { speechApi, type SpeechState } from "./kernel-speech";
 import { speechQuery } from "./queries";
 import { SpeechNeeds } from "./SpeechNeeds";
 import { stopReading } from "./read-aloud-player";
@@ -13,12 +13,13 @@ const MAX_SECONDS: typeof C.AUDIO_MAX_SECONDS = 300;
 const TYPES = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg;codecs=opus"];
 const clock = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 
+type Clip = { audio: Blob; /** Where it was recorded to go. */ engine: SpeechState["engine"] };
 type State =
   | { at: "idle" }
   | { at: "asking" }
   | { at: "recording"; seconds: number }
   | { at: "writing" }
-  | { at: "problem"; why: string; clip?: Blob }
+  | { at: "problem"; why: string; clip?: Clip }
   | { at: "needs" }
   | { at: "chose-server" };
 
@@ -63,11 +64,14 @@ export function Dictation({ disabled, onText }: { disabled: boolean; onText: (wo
     [],
   );
 
-  async function write(clip: Blob) {
+  async function write(clip: Clip) {
     const mine = ++turn.current;
     setState({ at: "writing" });
     try {
-      const { text } = await speechApi.transcribe(await base64(clip), clip.type);
+      const audio = await base64(clip.audio);
+      // Cancelled while encoding: nothing is uploaded.
+      if (mine !== turn.current) return;
+      const { text } = await speechApi.transcribe(audio, clip.audio.type, clip.engine);
       if (mine !== turn.current) return;
       if (!text) return setState({ at: "problem", why: "Nothing was heard. Speak closer to the microphone and try again." });
       onText(text);
@@ -78,6 +82,8 @@ export function Dictation({ disabled, onText }: { disabled: boolean; onText: (wo
   }
 
   async function start() {
+    const engine = speech.data?.engine;
+    if (!engine) return setState({ at: "problem", why: "Speech couldn't be checked. Reload the page and try again." });
     if (speech.data?.needs) return setState({ at: "needs" });
     if (!window.isSecureContext) return setState({ at: "problem", why: "The microphone only works on a secure address. Open the board at its https:// address, or on localhost." });
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") return setState({ at: "problem", why: "This browser can't record audio." });
@@ -98,7 +104,7 @@ export function Dictation({ disabled, onText }: { disabled: boolean; onText: (wo
         release();
         const clip = new Blob(heard, { type: r.mimeType || heard[0]?.type || "audio/webm" });
         if (!clip.size) return setState({ at: "problem", why: "Nothing was recorded. Try again." });
-        void write(clip);
+        void write({ audio: clip, engine });
       };
       recorder.current = r;
       r.start(1000);

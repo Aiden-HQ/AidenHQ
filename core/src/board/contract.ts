@@ -341,7 +341,8 @@ const TaskAttach = z.object({ name: z.string().min(1).max(200), mime: z.string()
 const AttachmentAdded = z.object({ id: z.string() });
 /** `needs`: what is missing before speech works (an OpenRouter key, or the Voice notes add-on); `reads`: whether this engine can read aloud. */
 export const SpeechState = z.object({ engine: z.enum(["openrouter", "server"]), reads: z.boolean(), needs: z.enum(["key", "addon"]).nullable() });
-const Dictated = z.object({ audio: z.base64().min(1), mime: z.string().min(1).max(100) });
+/** `engine`: the setting the recording was made under; a changed one is refused. */
+const Dictated = z.object({ audio: z.base64().min(1), mime: z.string().min(1).max(100), engine: z.enum(["openrouter", "server"]) });
 const Transcript = z.object({ text: z.string() });
 const Say = z.object({ text: z.string().min(1).max(SAY_MAX_CHARS) });
 const Spoken = z.object({ audio: z.string(), mime: z.string() });
