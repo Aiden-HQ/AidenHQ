@@ -88,9 +88,10 @@ On finish, the kernel signs the owner in and the page opens **Aiden's chat** (`#
 authenticator steps already done are kept across a failure; a retry never starts over.
 
 **The empty chat** (`core/web/src/aiden-opening.tsx`) is static words from the board, with no model call: a short greeting and
-three starters that work with nothing connected. A starter only fills the box. With no working model the greeting says so
-under one **Connect a model** button; choosing a starter keeps it as the unsent draft and opens Settings › Model and provider
-(`?then=<page>`), which returns there once the model in use is connected.
+three starters. The first, "Show me which messages need my reply" (also Home's **Connect your email**), leads Aiden to connect
+mail when none is (skill `connect-something`); the other two need nothing connected. A starter only fills the box. With no
+working model the greeting says so under one **Connect a model** button; a starter or a send keeps the words as the unsent
+draft and opens Settings › Model and provider (`?then=<chat>`), which returns there once the model in use is connected.
 
 **Connecting a model** happens in one place, Settings › Model and provider, reached from the chat or Get started:
 OpenRouter's key, the ChatGPT plan's device-code sign-in ([chatgpt-codex-backend.md](chatgpt-codex-backend.md)) or the
@@ -106,8 +107,8 @@ for the owner, while anything is left; there is no onboarding page, gate or step
 left is **derived** from the instance's own state; only the owner's choices are stored (`core.get_started`: skips and the
 tips; `POST /api/get-started` finishes setup). Three items, each opening the page that does it (Connections,
 Agents), so a thing is set up in one place only; all but the first can be skipped and come back:
-1. **Connect a model** (required). Until one is connected a chat or Ask Aiden send is answered "Connect a model first", before
-   any task exists, and the draft stays.
+1. **Connect a model** (required). Until one is connected, Aiden's empty chat keeps what is typed
+   as the draft instead of sending it, and setting a teammate up is answered "Connect a model first".
 2. **Set up the recommended teammate**: the first teammate whose sources are all connected; with none, **Connect your mail and
    calendar**. Its first look runs in the background and shows on Home as a card, never a screen to wait on.
 3. **Choose where we reach you.** Telegram, Slack, the phone app or the board only.

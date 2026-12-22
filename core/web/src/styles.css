@@ -527,6 +527,8 @@ kbd {
 .notes-list { animation: msg-in 180ms var(--ease) both; margin: 4px 0 8px; padding: 8px 12px; list-style: none; border-left: 2px solid var(--border); font-size: var(--text-base); color: var(--muted); display: grid; gap: 8px; }
 .notice { margin: 6px 0 6px var(--indent); font-size: var(--text-xs); color: var(--muted); overflow-wrap: anywhere; animation: msg-in 200ms var(--ease) both; }
 .conv-empty { margin: 32px 0; text-align: center; font-size: var(--text-base); }
+/* A short phone screen keeps the empty chat's button above its starters. */
+@media (max-width: 640px) { .conv-empty { margin: 8px 0; } }
 .approval-list.inline { margin: 12px 0 12px var(--indent); animation: msg-in 220ms var(--ease) both; }
 .approval-card.inline { box-shadow: var(--shadow); }
 .live-row { width: 100%; max-width: calc(var(--conv-w) + 2 * var(--gutter)); margin: 0 auto; padding: 10px var(--gutter) 2px calc(var(--gutter) + var(--indent)); font-size: var(--text-base); color: var(--muted); display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; border-top: 1px solid var(--border); animation: msg-in 200ms var(--ease) both; }

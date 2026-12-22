@@ -481,9 +481,12 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     const [cur] = await d.settings.read(ctx.ws, [MODEL_PROVIDER]);
     const active = await activeProvider(d.settings, ctx.ws);
     if (active === id) return r;
-    const { rows } = await store.pool.query("select 1 from core.connections where workspace_id = $1 and name = $2 and (status = 'connected' or last_ok_at is not null)", [ctx.ws, active]);
+    const { rows } = await store.pool.query("select name, status, last_ok_at from core.connections where workspace_id = $1 and name = any($2::text[])", [ctx.ws, [id, active]]);
+    // The row decides, not the check's answer: a key replaced while its check ran is that save's to report.
+    const ready = rows.some((c) => c.name === id && c.status === "connected");
+    const worked = rows.some((c) => c.name === active && (c.status === "connected" || c.last_ok_at !== null));
     // A save that loses to another leaves that choice standing; the page still offers "Use".
-    if (!rows.length) await d.settings.ownerSave(ctx.ws, ctx.user, [{ subject: MODEL_PROVIDER, value: id, base: cur?.rev ?? 0 }], "board");
+    if (ready && !worked) await d.settings.ownerSave(ctx.ws, ctx.user, [{ subject: MODEL_PROVIDER, value: id, base: cur?.rev ?? 0 }], "board");
     return r;
   };
 

@@ -670,6 +670,7 @@ export function wire(o: { telemetry?: TelemetryOpts; paths?: Paths; source?: Rel
       // The uninstall takes back the ufw rules it made for the launcher; one it can't is said, and the uninstall goes on.
       await syncLauncherRules(exec, []).catch((e: unknown) => console.error(`updater: removing the launcher's ufw rules failed (${errText(e)}); remove the rules marked aidenhq-launcher by hand`));
     },
+    macVm: process.env.AIDENHQ_HOST_KIND === "mac-vm",
     sshTunnel: async () => {
       // sudo drops SSH_CONNECTION: the bootstrap passes the operator's own as AIDENHQ_SSH_CONNECTION, and a direct `sudo aidenhq-updater
       // link` finds it on the sudo's ancestor shell.

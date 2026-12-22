@@ -32,6 +32,8 @@ curl -fsSL https://get.aidenhq.ai | sh -s -- --link
 ## 3. Talk to Aiden
 
 Finishing opens your chat with Aiden. Pick one of its starters or type your own.
+The installer says which device can open the setup link: any computer or phone for a public address, one on your tailnet
+for Tailscale, the computer running the SSH tunnel (kept open), or the Mac itself for a Mac install.
 
 Before its first reply Aiden needs a model: **Connect a model** in the chat (or on Home) takes you to Settings, where you
 sign in with a ChatGPT or Claude plan or paste an OpenRouter key, then brings you back to your message.

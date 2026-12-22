@@ -78,12 +78,12 @@ const open = async (state: { thread: unknown }, extra?: (path: string, method: s
 };
 
 describe("Aiden's first chat", () => {
-  it("with no model, keeps a chosen starter, sends the owner to connect one and brings them back with it ready", async () => {
-    let ready = false;
-    const starter = "Help me plan my week: ask me what's on my plate";
+  let ready = false;
+  const open = (hash: string) => {
+    ready = false;
     const tile = () => ({ id: "chatgpt", label: "ChatGPT", terms: "", connection: "chatgpt", view: { state: ready ? "connected" : "not_connected", label: ready ? "Connected" : "Not connected" }, account: null, key: false });
     stubGlobal("EventSource", FakeSource);
-    const { el, sent } = await mountApp("#/agents/t/chief-of-staff", (path) => {
+    return mountApp(hash, (path) => {
       if (path === "/api/agents") return answer(agents);
       if (path === "/api/agents/chief-of-staff/chats") return answer(chats(null));
       if (path === "/api/agents/chief-of-staff") return answer(agentPage("chief-of-staff"));
@@ -91,12 +91,16 @@ describe("Aiden's first chat", () => {
       if (path === "/api/connections") return answer({ tiles: [], added: [], organisations: [], organisation: { chosen: null, suggested: null }, model: { active: "chatgpt", providers: [tile()] } });
       return undefined;
     });
+  };
+  it("with no model, keeps a chosen starter, sends the owner to connect one and brings them back with it ready", async () => {
+    const starter = "Help me plan my week";
+    const { el, sent } = await open("#/agents/t/chief-of-staff");
     const chips = () => [...el.querySelectorAll<HTMLButtonElement>(".mate-chat button.starter")];
     expect(el.querySelector(".mate-chat .conv-empty")?.textContent).toContain("I need an AI model before I can reply.");
     expect(chips()).toHaveLength(3);
     await act(async () => chips().find((b) => b.textContent === starter)!.click());
     await settle();
-    expect(location.hash).toBe("#/settings/model?then=agents/t/chief-of-staff");
+    expect(location.hash).toBe("#/settings/model?then=agents%2Ft%2Fchief-of-staff");
     // The owner signs in on that page; its next read says the model works.
     ready = true;
     await act(async () => void (await refetchMounted()));
@@ -105,6 +109,22 @@ describe("Aiden's first chat", () => {
     await settle();
     expect(el.querySelector<HTMLTextAreaElement>(".mate-chat textarea")!.value).toBe(starter);
     expect(el.querySelector(".mate-chat .conv-empty")?.textContent).not.toContain("AI model");
+    expect(sent.filter((s) => s.method === "POST" && s.path.includes("chat"))).toEqual([]);
+  });
+
+  it("with no model, keeps typed words unsent and returns to the new chat that holds them", async () => {
+    const { el, sent } = await open("#/agents/t/chief-of-staff/c/new");
+    const box = () => el.querySelector<HTMLTextAreaElement>(".mate-chat textarea")!;
+    await typeInto(box(), "Chase Sam about the contract");
+    await enter(box());
+    await settle();
+    expect(location.hash).toBe("#/settings/model?then=agents%2Ft%2Fchief-of-staff%2Fc%2Fnew");
+    ready = true;
+    await act(async () => void (await refetchMounted()));
+    await settle();
+    expect(location.hash).toBe("#/agents/t/chief-of-staff/c/new");
+    await settle();
+    expect(box().value).toBe("Chase Sam about the contract");
     expect(sent.filter((s) => s.method === "POST" && s.path.includes("chat"))).toEqual([]);
   });
 });

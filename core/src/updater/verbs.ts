@@ -4,6 +4,7 @@ import { chownSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } f
 import { dirname, join, resolve } from "node:path";
 import { isDev, lastRun, restoreRefusal, restoreSteps, runningOf, settled } from "./decide.ts";
 import { UID, keyFingerprint, masterKeyFile, originOf } from "./compose.ts";
+import { reachLine } from "./exposure.ts";
 import { writeWhole } from "./host.ts";
 import { KEEP, POINTER, adopt, backupDirOf, checkGeneration, generationIn, listGenerations, readRecord } from "./dumps.ts";
 import { holdsRelease, rebuildBase } from "./dev-build.ts";
@@ -45,7 +46,9 @@ export async function ownerVerb(cmd: string, args: string[], o: Parameters<typeo
         // The whole link at the board's own address, and for a local-only board the tunnel it opens through.
         const e = w.expo.read();
         console.log(`open ${originOf(e)}${out} (it works once, for 24 hours)`);
-        if (e.mode === "local" && !e.lan) console.log(`the board listens on this server only: on the laptop, first run ${await w.installDeps({}).sshTunnel()}`);
+        const macVm = process.env.AIDENHQ_HOST_KIND === "mac-vm";
+        if (e.mode === "local" && !e.lan && !macVm) console.log(`the board listens on this server only: on the laptop, first run ${await w.installDeps({}).sshTunnel()}`);
+        console.log(reachLine(e, macVm));
         return 0;
       }
       case "reset": {
@@ -53,6 +56,7 @@ export async function ownerVerb(cmd: string, args: string[], o: Parameters<typeo
         if (!email) throw new Error("usage: aidenhq-updater reset <email>");
         const out = (await w.kernel(["reset", email])).trim().split("\n").pop() ?? "";
         console.log(`open ${out}: it ends ${email}'s sessions and lets them enrol an authenticator again`);
+        console.log(reachLine(w.expo.read(), process.env.AIDENHQ_HOST_KIND === "mac-vm"));
         return 0;
       }
       case "status": {
