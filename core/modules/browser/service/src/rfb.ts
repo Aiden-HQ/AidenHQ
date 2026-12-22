@@ -55,6 +55,8 @@ export function viewerFilter(controls: () => boolean): (chunk: Buffer) => Buffer
       if (size === null || pending.length < size) return Buffer.concat(out);
       const m = pending.subarray(0, size);
       pending = pending.subarray(size);
+      // An older version sends no security choice, which would shift every later message past this filter.
+      if (handshake.length === 3 && !/^RFB 003\.00[78]\n$/.test(m.toString("latin1"))) throw new Error("an unsupported RFB version");
       if (handshake.shift() !== undefined) out.push(m);
       else if (NEVER.has(m[0]!) || (INPUT.has(m[0]!) && !controls())) continue;
       else out.push(m[0] === 2 ? withoutExtendedButtons(m) : m);

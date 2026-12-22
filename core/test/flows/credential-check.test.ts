@@ -26,8 +26,9 @@ test("the proposal credential check: literals refused, references and the module
     if (f.includes("node_modules")) continue;
     const text = await Bun.file(join(import.meta.dir, "../..", f)).text();
     const name = f.split("/")[1] ?? "";
-    const why = f.endsWith("/manifest.yaml") ? (proposalRefusal({ name, base, files: { "manifest.yaml": text }, plan: "x" })?.why ?? "") : secretIn(text) ? "credential" : "";
-    expect([f, why.includes("credential")]).toEqual([f, false]);
+    const why = f.endsWith("/manifest.yaml") ? (proposalRefusal({ name, base, files: { "manifest.yaml": text }, plan: "x" })?.why ?? "") : secretIn(text) ? "looks like a credential" : "";
+    // A shipped manifest is refused as a proposal for what only the release may declare: that is not a literal found in it.
+    expect([f, why.includes("looks like a credential")]).toEqual([f, false]);
   }
   const fill = (unit: string) => unit.repeat(Math.ceil(400_000 / unit.length));
   const started = performance.now();

@@ -182,6 +182,7 @@ export function bridge() {
       if (req.instanceId !== instanceId) return no("stale_instance", "The browser has restarted since.");
       const key = JSON.stringify([req.generation, req.mode, req.controllerId ?? null]);
       if (control?.key === key) return control.reply;
+      if (resetting) return no("busy", "The browser is being reset.");
       if (req.expectedGeneration !== generation || req.generation <= generation) return no("stale_generation", "Control has changed since.");
       if ((req.mode === "owner") !== (req.controllerId !== undefined)) return no("failed", "A controller goes with mode owner, and only with it.");
       // The old holder is fenced from here on; what it started is waited for, then stopped.

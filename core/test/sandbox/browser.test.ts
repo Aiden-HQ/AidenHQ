@@ -141,6 +141,14 @@ test("the agent reads and acts on a real page, and a repeated command id never r
   expect(await command({ op: "snapshot" }, { instanceId: "another-instance" })).toMatchObject({ ok: false, code: "stale_instance" });
 }, 120_000);
 
+test("a viewer speaking an older RFB version is cut off before it can slip input past the filter", async () => {
+  const ws = new WebSocket(`${base.replace("http", "ws")}/screen?viewer=old-viewer`, { headers: auth } as never);
+  let closed = false;
+  ws.onclose = () => void (closed = true);
+  ws.onmessage = () => ws.send(new TextEncoder().encode("RFB 003.003\n"));
+  await until("the old viewer to be cut off", async () => closed);
+}, 60_000);
+
 test("only the controller's clicks reach the page, and a reconnect replaces the older socket", async () => {
   snapshotOf(await command({ op: "open", url: "http://127.0.0.1:8000/count" }));
   // A browser drops input on a page it has not drawn yet.
