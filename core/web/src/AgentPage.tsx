@@ -8,7 +8,6 @@ import { AgentHandbook } from "./AgentHandbook";
 import { AgentSettings } from "./AgentSettings";
 import { CHAT_WORD, NEEDS_YOU, WORK_STATE } from "../../sdk/src/state-names";
 import type { ChatHead } from "./ChatPane";
-import { CloseIcon } from "./components";
 import { usdFine as usd } from "./format";
 import { agentChange, agentRev, agentsApi, takesChat, teammateOf, type AgentPage as AgentView, type BehindRow, type Scorecard } from "./kernel-agents";
 import type { NeedRow } from "./kernel-home";
@@ -21,7 +20,7 @@ import { SkeletonLines } from "./Skeleton";
 import { ago, stamp, stampOpts, errText } from "./util";
 import { TASK_TONE, TASK_WORD } from "./own-tasks";
 import { Icon } from "./ui/icons";
-import { Button, EmptyState, Face, ListRow, ListRows, Menu, PageHeader, Section, StatBlock, StatusDot, Tabs, hueClass, faceProps, faceStateOf } from "./ui";
+import { Button, Dialog, EmptyState, Face, ListRow, ListRows, Menu, PageHeader, Section, StatBlock, StatusDot, Tabs, hueClass, faceProps, faceStateOf } from "./ui";
 import "./settings.css";
 import "./agent-page.css";
 import "./agent-work.css";
@@ -112,14 +111,10 @@ export function AgentPage({ agentKey, tab, chat, text, onSearch }: { agentKey: s
       <main className={`page wide agp phone-chat${first ? " first-chat" : ""} ${hueClass(p.name)}`}>
         {saved}
         <ChatCard key={text ?? ""} a={p} chat={chat} text={text} header={header} />
-        {sheet && (
-          <div className="sheet-backdrop" onClick={(e) => (e.target === e.currentTarget || (e.target instanceof Element && e.target.closest("a"))) && setSheet(false)} onKeyDown={(e) => e.key === "Escape" && setSheet(false)}>
-            <div className="sheet phone-chats" role="dialog" aria-label={`Chats and reach of ${p.name}`}>
-              <button autoFocus className="icon-btn subtle sheet-close" aria-label="Close" onClick={() => setSheet(false)}><CloseIcon /></button>
-              <ChatSide a={p} current={chat} />
-            </div>
-          </div>
-        )}
+        <Dialog open={sheet} onClose={() => setSheet(false)} title={`Chats and reach of ${p.name}`}>
+          {/* A link picked in here closes it, the current chat's too. */}
+          <div className="phone-chats" onClick={(e) => e.target instanceof Element && e.target.closest("a") && setSheet(false)}><ChatSide a={p} current={chat} /></div>
+        </Dialog>
       </main>
     );
   }

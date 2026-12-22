@@ -103,6 +103,6 @@
 .phone-head-who h1 { margin: 0; font-size: var(--text-lg); line-height: 1.25; }
 .phone-head-who h1, .phone-head-who span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .phone-head-who span { color: var(--muted); font-size: var(--text-base); }
-.phone-head .ui-menu-list { width: max-content; }
+.phone-head .ui-menu-list { width: max-content; max-width: calc(100vw - 16px); max-height: calc(100dvh - 140px); overflow-y: auto; }
 .phone-head .ui-menu-list button { min-height: 44px; padding-inline: 14px; }
-.phone-chats { display: grid; gap: 12px; padding: 56px 12px max(12px, env(safe-area-inset-bottom)); }
+.phone-chats { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }

@@ -40,7 +40,7 @@ describe("a chat on a phone", () => {
       for (const want of ["Settings", "All chats", "New chat", "Details", "Archive this chat", "Pause Aiden"]) expect(items).toContain(want);
       await act(async () => [...head.querySelectorAll<HTMLButtonElement>("[role=menuitem]")].find((x) => x.textContent === "All chats")!.click());
       await settle();
-      expect(el.querySelector('.sheet[role="dialog"]')!.textContent).toContain("How to reach");
+      expect(el.querySelector("dialog[open]")!.textContent).toContain("How to reach");
     } finally {
       page.setViewport({ width: 1024 });
     }

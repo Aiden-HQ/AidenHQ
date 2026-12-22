@@ -622,7 +622,7 @@ kbd {
 .panel-list a:hover { color: var(--accent); text-decoration: underline; }
 
 /* Phone: the list, then one chat full screen with the composer pinned. */
-.sheet-backdrop { position: fixed; inset: 0; z-index: 30; background: var(--scrim); display: flex; align-items: flex-end; }
+.sheet-backdrop { position: fixed; inset: 0; z-index: 41; background: var(--scrim); display: flex; align-items: flex-end; }
 .sheet { position: relative; width: 100%; max-height: 80dvh; overflow-y: auto; background: var(--bg); border-radius: 16px 16px 0 0; padding: 8px 0 max(12px, env(safe-area-inset-bottom)); }
 .sheet-close { position: absolute; right: 10px; top: 8px; }
 
