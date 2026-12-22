@@ -177,6 +177,8 @@ const fnv64 = (text: string): string => {
  * and a digest of the exact pair, so `alpha-beta`/`echo` and `alpha`/`beta-echo` never share a name, within one DNS label.
  */
 export const serviceName = (module: string, service: string) => `aidenhq-${`${module}-${service}`.slice(0, 30)}-${fnv64(`${module}\0${service}`)}`;
+/** The vault file holding the bearer of an official service declared with `credential`: made by the updater, read by the kernel. */
+export const serviceTokenFile = (module: string, service: string) => `${module}_${service}_token`.replaceAll("-", "_");
 
 // The updater's settings contract (`PUT /config` and its answer), shared by the kernel and the standalone updater. The
 // kernel sends one revision's host values; the updater answers for exactly that revision.

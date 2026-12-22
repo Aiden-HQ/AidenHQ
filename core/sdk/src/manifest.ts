@@ -28,10 +28,12 @@ export const TIER: Record<Tier, {
   ownerNotices: boolean;
   // It may speak with the owner's authority: a connection's `attests`, `identity`, `channel`, `returns: trusted`, `owner_words`.
   mayAttest: boolean;
+  // The product's release ships it: the release may pin its service images, make its credentials and decide how it starts.
+  shipped: boolean;
 }> = {
-  official: { ownWorker: false, buildInSandbox: false, plannedCredentialedCalls: false, ownerNotices: true, mayAttest: true },
-  local: { ownWorker: false, buildInSandbox: false, plannedCredentialedCalls: false, ownerNotices: true, mayAttest: false },
-  "third-party": { ownWorker: true, buildInSandbox: true, plannedCredentialedCalls: true, ownerNotices: false, mayAttest: false },
+  official: { ownWorker: false, buildInSandbox: false, plannedCredentialedCalls: false, ownerNotices: true, mayAttest: true, shipped: true },
+  local: { ownWorker: false, buildInSandbox: false, plannedCredentialedCalls: false, ownerNotices: true, mayAttest: false, shipped: false },
+  "third-party": { ownWorker: true, buildInSandbox: true, plannedCredentialedCalls: true, ownerNotices: false, mayAttest: false, shipped: false },
 };
 export type Access = "read" | "write" | "destructive";
 
@@ -46,7 +48,7 @@ const moduleName = z.string().regex(MODULE_NAME, "a module name is lowercase let
  * The module API this SDK provides (SemVer, `core/sdk/package.json`'s version): the manifest schema, `HostApi`, the
  * helpers and the zod major the SDK re-exports. A manifest's `core:` range must cover it.
  */
-export const MODULE_API = "3.21.0";
+export const MODULE_API = "3.22.0";
 /** The header a manifest the kernel writes for a new module starts with: `core` stays at the base API a new module uses, so any kernel of this major can load it. */
 export const MANIFEST_HEADER = { protocol: 2, version: "1.0.0", core: "^3.0.0" } as const;
 // semver.org's grammar.
@@ -931,7 +933,8 @@ export const whenHolds = (when: ServiceWhen | undefined, get: (key: string) => s
   whenClauses(when).some((clause) => Object.entries(clause).every(([k, v]) => get(k) === v));
 /** One of a module's own foreign-runtime containers (`services:`): the kernel reads the stored declarations with it too. */
 export const Service = z.strictObject({
-  image: z.string().regex(/^[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}$/, "pin the image by digest: <repository>@sha256:<64 hex digits>"),
+  // Required unless the module ships in the product release (RELEASE_ONLY), whose release pins the image it built.
+  image: z.string().regex(/^[a-z0-9][a-z0-9._/:-]*@sha256:[0-9a-f]{64}$/, "pin the image by digest: <repository>@sha256:<64 hex digits>").optional(),
   port: z.number().int().min(1).max(65535),
   command: z.array(z.string()).optional(),
   env: z
@@ -951,6 +954,9 @@ export const Service = z.strictObject({
   // The service is the module's own web app: AidenHQ admins open it at the module door (the gate's door host for the install's exposure).
   // Official modules only (OWNER_IDENTITY_ONLY): the door serves at the Board's origin; the kernel serves one door per install.
   share: z.literal(true).optional(),
+  // A bearer made per install that only the service (/run/secrets/credential) and the kernel read: the kernel puts it on every
+  // request it sends the service, so no module code ever holds it (RELEASE_ONLY).
+  credential: z.literal(true).optional(),
   limits: z.strictObject(
     {
       memory: z.string().regex(/^[1-9][0-9]{0,5}[mg]$/, "memory is a whole number of megabytes or gigabytes (at most 6 digits), like 512m or 2g"),
@@ -1155,6 +1161,10 @@ export const Manifest = z.strictObject({
   core: z.string({ error: `set core: the module API versions this module works with, such as ^${MODULE_API}` }).regex(CORE_RANGE, `the module API versions this module works with, as a caret range such as "^${MODULE_API}"`),
   title: text,
   description: text,
+  // A module that starts off, until the owner switches it on: one whose containers or cost nobody should get unasked (RELEASE_ONLY).
+  opt_in: z.literal(true).optional(),
+  // Not offered anywhere yet (the Modules page leaves it out): one the release carries before its parts are complete (RELEASE_ONLY).
+  unlisted: z.literal(true).optional(),
   requires: z.array(text).optional(),
   connections: z.record(name, Connection).optional(),
   secrets: z.record(z.string(), Secret).optional(),
@@ -1413,7 +1423,7 @@ export function withLegacyLocalHeader(raw: unknown): unknown {
 
 const connections = (m: Manifest) => Object.entries(m.connections ?? {});
 const onConnection = (field: string, holds: (c: Connection) => boolean) => (m: Manifest) => connections(m).flatMap(([c, def]) => (holds(def) ? [`connections.${c}.${field}`] : []));
-const declared = (key: "adapter_env" | "secret_probes") => (m: Manifest) => (m[key] === undefined ? [] : [key]);
+const declared = (key: "adapter_env" | "secret_probes" | "opt_in" | "unlisted") => (m: Manifest) => (m[key] === undefined ? [] : [key]);
 
 /**
  * The manifest keys that speak with the owner's authority or reach the owner as the owner's own: only an official module
@@ -1448,9 +1458,20 @@ const ISOLATION_ONLY: Record<string, (m: Manifest) => string[]> = {
   "apps.<name>.isolation": (m) => (m.apps ?? []).flatMap((a) => (a.isolation !== undefined ? [`apps.${a.name}.isolation`] : [])),
 };
 
-/** A tier's own refusals, read from its TIER flags (never from the tier's name): owner identity, then isolation. */
+/** The manifest keys that need the product's own release behind them: only a module it ships may declare them. */
+const RELEASE_ONLY: Record<string, (m: Manifest) => string[]> = {
+  opt_in: declared("opt_in"),
+  unlisted: declared("unlisted"),
+  "services.<name>.credential": (m) => Object.entries(m.services ?? {}).flatMap(([svc, def]) => (def.credential ? [`services.${svc}.credential`] : [])),
+};
+
+/** A tier's own refusals, read from its TIER flags (never from the tier's name): the release's keys, owner identity, then isolation. */
 function tierErrors(m: Manifest, tier: Tier): string[] {
   const errors: string[] = [];
+  if (!TIER[tier].shipped) {
+    for (const use of Object.values(RELEASE_ONLY).flatMap((uses) => uses(m))) errors.push(`${use} is for modules the product ships: remove it`);
+    for (const [svc, def] of Object.entries(m.services ?? {})) if (def.image === undefined) errors.push(`services.${svc}.image: pin the image by digest: <repository>@sha256:<64 hex digits>`);
+  }
   if (!TIER[tier].mayAttest) {
     for (const use of Object.values(ownerIdentityUses).flatMap((uses) => uses(m))) errors.push(`${use} speaks as the owner (OWNER_IDENTITY_ONLY): only an official module may declare it, so remove it`);
   }

@@ -70,3 +70,15 @@ The release image, the updater, how module services are placed, and what the ker
   never attached to a placed network in compose (that would recreate it mid-push): `joinModuleNetworks` (`src/updater/host.ts`) runs
   `docker network connect --gw-priority -1` (a plain join moves the kernel's default route onto the module's bridge) after every `up` and on each health tick. An official module's services are the release's `foreign.<module>.services` in `release-pins.json`
   (`src/updater/module-services.ts`: images, vault files, read-only host mounts, loopback ports and volume owners); `test/updater/module-services.test.ts` keeps them in step with the manifests.
+- A release service with `isolated: {bridge, subnet}` in `release-pins.json` (the browser) runs only under gVisor, on a named bridge of
+  its own with a fixed address. `core/launcher/computer-net.sh` puts its nft rule in place (`PEER`): the Internet is open; the host, LAN,
+  tailnet, metadata and every bridge member are not, and only a connection to the service itself is let in. Fixed addresses take the
+  lower half of the subnet, so Docker never hands one to the kernel joining first after a boot. Docker never starts it (`restart: "no"`):
+  `superviseIsolated` loads the rule, then starts it, after every apply and on each health tick, and `beforeRestart` refuses a restart
+  without the rule. Without runsc or the rule it stays off and the owner is told why. It keeps `cap_drop: ALL` and `no-new-privileges`
+  and runs with `seccomp=unconfined`: gVisor releases since 20261130 apply Docker's profile inside the sandbox, which refuses the
+  namespaces Chromium's own sandbox needs. Its image is pulled only while the module is on. On Kubernetes it needs
+  `placement.runtimeClass` and the chart's `aidenhq-isolated` network policy.
+- A service with `credential: true` (official modules) gets a bearer the updater makes per install, mounted at
+  `/run/secrets/credential`; `services.call` sends it and `serviceCredential(module, service)` (`src/modhost/services.ts`) reads it for
+  kernel code. Module code never sees it.

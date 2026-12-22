@@ -5,7 +5,7 @@
 import { chownSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statfsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
-import { CoreManifest, Refused, RestartUnknown, archKey, type Host, planCompose, provisionPlan, ROLES_SQL, restorableRoles, volumeOwners } from "../updater/index.ts";
+import { neededImages, CoreManifest, Refused, RestartUnknown, archKey, type Host, planCompose, provisionPlan, ROLES_SQL, restorableRoles, volumeOwners } from "../updater/index.ts";
 import { BASELINE_MIGRATION, readyState, until, errText } from "../kinds/index.ts";
 import { within } from "../proc/index.ts";
 import { probeReady } from "../lifecycle/index.ts";
@@ -460,6 +460,7 @@ export function kubeHost(o: KubeHostOpts): KubeHost {
     },
     dbBytes: async () => Number((await o.sql("select pg_database_size(current_database())::bigint as n"))[0]?.n ?? 0),
     missingImageBytes: async () => 0,
+    images: async (release) => neededImages(release, (await store.host()).config?.foreign_enabled ?? []),
     // This host cannot run the other release's image to compare: it counts as changed, so the dump is taken.
     moduleMigrationsChanged: async () => true,
     // The platform rolls out the host's image: the release it runs names this binary.

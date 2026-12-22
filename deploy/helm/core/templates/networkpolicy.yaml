@@ -2,7 +2,8 @@
 {{- /*
 Every edge of one person's namespace (tenant service accounts may not write NetworkPolicies; the chart owns them). Pods by
 `app.kubernetes.io/component` (host, kernel, gate, postgres, oneshot, a module service's name) and the host's other pods by
-`aidenhq.ai/role`: `job` (boxes), `app` (an app's generation), `canary` (a page canary's browser), `runner` (a CI runner).
+`aidenhq.ai/role`: `job` (boxes), `app` (an app's generation), `canary` (a page canary's browser), `runner` (a CI runner),
+`isolated` (a module service that runs what nobody vetted).
 The platform's own clusterwide policies add to these (a platform may switch these off and bring its own).
 */}}
 {{- $gw := dict "namespaceSelector" (dict "matchLabels" (dict "kubernetes.io/metadata.name" .Values.gateway.namespace)) }}
@@ -170,9 +171,26 @@ spec:
     matchExpressions:
       - { key: app.kubernetes.io/component, operator: NotIn, values: [host, kernel, gate, postgres, oneshot] }
       - { key: aidenhq.ai/part, operator: In, values: [release] }
+      - { key: aidenhq.ai/role, operator: NotIn, values: [isolated] }
   policyTypes: [Ingress]
   ingress:
     - from: [{ podSelector: { matchExpressions: [{ key: app.kubernetes.io/component, operator: In, values: [kernel, gate] } ] } }]
+---
+# An isolated module service: reached by the kernel alone, and reaching the internet alone (DNS aside), never the install, the
+# cluster or the node's metadata server.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: aidenhq-isolated
+  labels:
+    {{- include "core.labels" . | nindent 4 }}
+spec:
+  podSelector: { matchLabels: { aidenhq.ai/role: isolated } }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from: [{ podSelector: { matchLabels: { app.kubernetes.io/component: kernel } } }]
+  egress:
+    - to: [{ ipBlock: { cidr: 0.0.0.0/0, except: {{ toJson .Values.networkPolicies.internalCidrs }} } }]
 {{- range .Values.networkPolicies.moduleNetworks }}
 ---
 # The services of one module reach each other on its own network (as on a server's per-module network), no other module's.
@@ -198,7 +216,10 @@ metadata:
   labels:
     {{- include "core.labels" . | nindent 4 }}
 spec:
-  podSelector: { matchExpressions: [{ key: app.kubernetes.io/component, operator: Exists }] }
+  podSelector:
+    matchExpressions:
+      - { key: app.kubernetes.io/component, operator: Exists }
+      - { key: aidenhq.ai/role, operator: NotIn, values: [isolated] }
   policyTypes: [Egress]
   egress:
     - to: [{ podSelector: {} }]

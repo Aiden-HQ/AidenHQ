@@ -5,10 +5,10 @@
 // Each module gets its own network, which the kernel joins: there a service answers to its short name (Prometheus scrapes
 // `node-exporter:9100`) and to `serviceName(module, service)`, the address the kernel's `services.call` derives.
 import { z } from "zod";
-import { ModuleServiceSpec, placement, serviceName } from "../kinds/index.ts";
+import { ModuleServiceSpec, placement, serviceName, serviceTokenFile } from "../kinds/index.ts";
 import type { CoreManifest } from "./decide.ts";
 
-type Paths = { secrets: string };
+type Paths = { secrets: string; data: string };
 // The vault's files belong to the user the release's images run as (compose's UID).
 const VAULT_GID = 10001;
 type Service = Record<string, unknown>;
@@ -40,6 +40,14 @@ const Svc = z.strictObject({
   // Every service runs with a read-only root and a small /tmp unless it says otherwise (a database's entrypoint writes its run dir).
   read_only: z.boolean().optional(),
   tmp: z.string().regex(/^[1-9][0-9]{0,4}m$/).optional(),
+  // /dev/shm, where Docker's 64 MB is too little (a browser's renderers share memory through it).
+  shm: z.string().regex(/^[1-9][0-9]{0,4}m$/).optional(),
+  // The service runs what nobody vetted (web pages): only under gVisor, on a network of its own (this bridge and /24) whose host
+  // rule lets it reach the internet and nothing private, and lets only the kernel connect in (launcher/computer-net.sh). The
+  // updater starts it, once that rule is in place; Docker never does (restart "no").
+  isolated: z.strictObject({ bridge: z.string().regex(/^ahq-[a-z0-9-]{1,11}$/), subnet: z.string().regex(/^10\.231\.\d{1,3}\.0\/24$/) }).optional(),
+  // A bearer made per install, at /run/secrets/credential: the kernel's (modhost `serviceCredential`) is the same vault secret.
+  credential: z.literal(true).optional(),
   volumes: z.array(z.string()).optional(),
   host_mounts: z.array(z.string()).optional(),
   // Vault files, each one read-only file at /run/secrets/<name> (`<file>` or `<file>=<name>`).
@@ -68,6 +76,24 @@ type ModuleServices = z.infer<typeof ModuleServices>;
 /** A release `foreign` entry written as a module's services (the other form is one adapter container). */
 export const isModuleServices = (raw: unknown): boolean => typeof raw === "object" && raw !== null && "services" in raw;
 
+/** Every image key a foreign module names (`foreign.<m>.image`, `foreign.<m>.services.<s>.image`). */
+export function foreignImages(foreign: Record<string, unknown>): string[] {
+  const entry = z.looseObject({ image: z.string().optional(), services: z.record(z.string(), z.looseObject({ image: z.string() })).optional() });
+  return Object.values(foreign).flatMap((raw) => {
+    const m = entry.safeParse(raw).data;
+    return m ? [...(m.image ? [m.image] : []), ...Object.values(m.services ?? {}).map((s) => s.image)] : [];
+  });
+}
+
+/** The release's images this install runs: every one but those only its switched-off modules name. One rule for the update's disk
+ * check, its pull and a module switched on between updates. */
+export function neededImages(m: CoreManifest, enabled: string[]): string[] {
+  const named = (keep: (module: string) => boolean) => new Set(foreignImages(Object.fromEntries(Object.entries(m.foreign).filter(([n]) => keep(n)))));
+  const on = named((n) => enabled.includes(n));
+  const off = named((n) => !enabled.includes(n));
+  return Object.entries(m.images).filter(([k]) => on.has(k) || !off.has(k)).map(([, v]) => v);
+}
+
 /** The module's services entry, checked; throws with the release and module named. */
 function moduleServicesOf(m: CoreManifest, module: string): ModuleServices {
   const f = ModuleServices.safeParse(m.foreign[module]);
@@ -81,6 +107,32 @@ function moduleServicesOf(m: CoreManifest, module: string): ModuleServices {
 export const moduleNetwork = (module: string) => `module-${module}`;
 export const moduleVolume = (module: string, volume: string) => `${module}-${volume}`;
 
+/** Every isolated service's network starts so: the kernel joins each that exists (host.ts `joinModuleNetworks`). */
+export const ISOLATED_NETWORK = "aidenhq-isolated-";
+
+/** One isolated service that should run: its compose name, its network and what computer-net.sh is told to make of it. */
+export type Isolated = { module: string; service: string; name: string; network: string; table: string; bridge: string; subnet: string; gateway: string; address: string };
+
+function isolatedOf(module: string, service: string, spec: { bridge: string; subnet: string }): Isolated {
+  const at = (last: number) => spec.subnet.replace(/\.0\/24$/, `.${last}`);
+  const id = `${module}-${service}`;
+  return { module, service, name: id, network: `${ISOLATED_NETWORK}${id}`, table: `aidenhq_isolated_${id.replaceAll("-", "_")}`, bridge: spec.bridge, subnet: spec.subnet, gateway: at(1), address: at(2) };
+}
+
+/** The isolated services of the enabled modules whose `when` holds. */
+export function isolatedServices(m: CoreManifest, enabled: string[], settings: Record<string, Record<string, string>> = {}): Isolated[] {
+  return enabled
+    .filter((n) => isModuleServices(m.foreign[n]))
+    .flatMap((module) => Object.entries(moduleServicesOf(m, module).services).flatMap(([service, s]) => (s.isolated && runs(s, settings[module] ?? {}) ? [isolatedOf(module, service, s.isolated)] : [])))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** Whether the release puts some service of the module on the module's own network, which the kernel and the gate are on. */
+export const hasModuleNetwork = (raw: unknown): boolean => {
+  const f = ModuleServices.safeParse(raw);
+  return f.success && Object.values(f.data.services).some((s) => !s.isolated);
+};
+
 // A module's vault files are its own: named for the module or for one of its services (monitoring's Grafana reads `grafana_*`), or
 // the gate's public keys. The kernel's keys, the gate's private key and every other module's credentials never reach it.
 function ownFile(module: string, services: string[], file: string): boolean {
@@ -93,9 +145,11 @@ function ownFile(module: string, services: string[], file: string): boolean {
 export function vaultFiles(m: CoreManifest, module: string): { generated: string[]; empty: string[]; shared: string[] } {
   const spec = moduleServicesOf(m, module);
   const names = Object.keys(spec.services);
-  const shared = Object.values(spec.services).flatMap((s) => (s.secrets ?? []).map((e) => e.split("=")[0] ?? ""));
-  for (const f of [...spec.generated, ...spec.empty, ...shared]) if (!VAULT_FILE.test(f) || !ownFile(module, names, f)) throw new Error(`module ${module} asks for vault file ${f}: a module reads only files named for it or its services`);
-  return { generated: spec.generated, empty: spec.empty, shared };
+  const credentials = Object.entries(spec.services).flatMap(([name, s]) => (s.credential ? [serviceTokenFile(module, name)] : []));
+  const generated = [...spec.generated, ...credentials];
+  const shared = [...Object.values(spec.services).flatMap((s) => (s.secrets ?? []).map((e) => e.split("=")[0] ?? "")), ...credentials];
+  for (const f of [...generated, ...spec.empty, ...shared]) if (!VAULT_FILE.test(f) || !ownFile(module, names, f)) throw new Error(`module ${module} asks for vault file ${f}: a module reads only files named for it or its services`);
+  return { generated, empty: spec.empty, shared };
 }
 
 // A value goes in as the kernel sent it: compose would read a `$` in it as its own interpolation, so each is doubled.
@@ -107,17 +161,19 @@ export const runs = (s: { when?: Record<string, string> | Record<string, string>
   [s.when ?? {}].flat().some((clause) => Object.entries(clause).every(([k, v]) => settings[k] === v));
 
 /**
- * The compose services, named volumes and network for one enabled module: `<module>-<service>` each, on the module's network only,
- * where they answer to their short name and to the kernel's derived address. Throws on anything a release may not ask.
+ * The compose services, named volumes and networks for one enabled module: `<module>-<service>` each, on the module's network only
+ * (an isolated one on its own), where they answer to their short name and to the kernel's derived address. `blocked` names the
+ * isolated services this host cannot isolate: they are left out. Throws on anything a release may not ask.
  */
-export function renderModuleServices(m: CoreManifest, module: string, settings: Record<string, string>, paths: Paths, log: unknown): { services: Record<string, Service>; volumes: string[]; network: string } {
+export function renderModuleServices(m: CoreManifest, module: string, settings: Record<string, string>, paths: Paths, log: unknown, blocked: readonly string[] = []): { services: Record<string, Service>; volumes: string[]; networks: Record<string, Record<string, string | boolean>> } {
   const spec = moduleServicesOf(m, module);
   const names = Object.keys(spec.services).sort();
   for (const f of [...spec.generated, ...spec.empty]) if (!ownFile(module, names, f)) throw new Error(`module ${module} asks for vault file ${f}: a module reads only files named for it or its services`);
   const network = moduleNetwork(module);
   const services: Record<string, Service> = {};
   const volumes = new Set<string>();
-  const running = names.filter((n) => runs(spec.services[n] ?? {}, settings));
+  const networks: Record<string, Record<string, string | boolean>> = {};
+  const running = names.filter((n) => runs(spec.services[n] ?? {}, settings) && !blocked.includes(`${module}-${n}`));
   for (const name of running) {
     const s = spec.services[name];
     if (!s) continue;
@@ -146,14 +202,24 @@ export function renderModuleServices(m: CoreManifest, module: string, settings: 
     // A dependency with a health check is waited for until healthy (Primer's server migrates its database at start).
     const after = Object.fromEntries((s.depends_on ?? []).map((d) => [`${module}-${d}`, { condition: spec.services[d]?.healthcheck ? "service_healthy" : "service_started" }]));
     const env = Object.fromEntries(Object.entries(s.env ?? {}).map(([k, v]) => [k, resolve(v, settings)]));
+    const isolated = s.isolated ? isolatedOf(module, name, s.isolated) : undefined;
+    const aliases = { aliases: [name, serviceName(module, name)] };
+    // The key names no network of an older release, so compose never takes one for the other renamed (moduleNetwork).
+    const net = isolated ? `isolated-${isolated.name}` : network;
+    networks[net] = isolated ? { external: true, name: isolated.network } : {};
+    if (s.credential) mounts.push(`${paths.secrets}/${serviceTokenFile(module, name)}:/run/secrets/credential:ro`);
+    // Docker's embedded resolver fails under gVisor, so it resolves through public ones (as placed services do).
+    if (isolated) mounts.push(`${placedResolv(paths)}:/etc/resolv.conf:ro`);
     services[`${module}-${name}`] = {
       image,
+      ...(isolated ? { runtime: "runsc", labels: { "aidenhq.isolated": "true" } } : {}),
       ...(s.entrypoint ? { entrypoint: s.entrypoint } : {}),
       ...(s.command ? { command: s.command } : {}),
       ...(Object.keys(env).length ? { environment: env } : {}),
       ...(s.user ? { user: s.user } : {}),
       // The vault files it mounts are the vault group's (provision's `--shared`), whatever user the image runs as.
-      ...(s.secrets?.length ? { group_add: [String(VAULT_GID)] } : {}),
+      ...(s.secrets?.length || s.credential ? { group_add: [String(VAULT_GID)] } : {}),
+      ...(s.shm ? { shm_size: s.shm } : {}),
       read_only: s.read_only ?? true,
       tmpfs: [`/tmp:size=${s.tmp ?? "16m"}`],
       ...(mounts.length ? { volumes: mounts } : {}),
@@ -162,17 +228,18 @@ export function renderModuleServices(m: CoreManifest, module: string, settings: 
       ...(s.depends_on?.length ? { depends_on: after } : {}),
       init: true,
       cap_drop: ["ALL"],
-      security_opt: ["no-new-privileges:true"],
+      // gVisor releases since 20261130 apply Docker's profile inside the sandbox, refusing a program's own sandbox (Chromium's).
+      security_opt: ["no-new-privileges:true", ...(isolated ? ["seccomp=unconfined"] : [])],
       mem_limit: s.limits.memory,
       cpus: s.limits.cpus,
       pids_limit: s.limits.pids ?? 512,
-      restart: "unless-stopped",
-      networks: { [network]: { aliases: [name, serviceName(module, name)] } },
+      restart: isolated ? "no" : "unless-stopped",
+      networks: { [net]: { ...aliases, ...(isolated ? { ipv4_address: isolated.address } : {}) } },
       logging: log,
     };
   }
   for (const v of [...Object.keys(spec.owners)]) if (!declared(spec).has(v)) throw new Error(`module ${module} names volume ${v}, which none of its services mounts`);
-  return { services, volumes: [...volumes].sort(), network };
+  return { services, volumes: [...volumes].sort(), networks };
 }
 
 /** Every named volume a module's services mount (its short names). */

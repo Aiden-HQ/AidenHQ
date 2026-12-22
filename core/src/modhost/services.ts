@@ -1,6 +1,6 @@
 import { CONNECTED_KEY, HostFns, Service, SERVICE_OWNER_SETTINGS, whenHolds, whenKeys } from "@aidenhq/core-sdk";
 import { z } from "zod";
-import { errText, ModuleServiceSpec, serviceName, type WorkspaceId } from "../kinds/index.ts";
+import { errText, ModuleServiceSpec, serviceName, serviceTokenFile, type WorkspaceId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
 import { entryField, entryKeys, readModuleSecret } from "./module-secrets.ts";
 import { HostRefused, type HostFn, type LiveCall } from "./workers.ts";
@@ -126,7 +126,7 @@ function secretBody(module: LiveCall["module"], service: string, b: { secret: st
  * the calling module and the service name alone. Nothing of the kernel's (token, credential, cookie) rides on it, it
  * follows no redirect, and it ends with its call.
  */
-export function serviceFns(o: { urlOf(module: string, service: string, port: number): string; vault: { get(name: string): string | undefined } }): Map<string, HostFn> {
+export function serviceFns(o: { urlOf(module: string, service: string, port: number): string; vault: { get(name: string): string | undefined }; credential: ServiceCredential }): Map<string, HostFn> {
   const run = async (call: LiveCall, raw: unknown): Promise<unknown> => {
     if (call.preReview) throw new HostRefused("a hook that runs before review may not call a service");
     const a = Call.parse(raw);
@@ -137,6 +137,8 @@ export function serviceFns(o: { urlOf(module: string, service: string, port: num
     const base = new URL(o.urlOf(call.module.name, a.service, decl.port));
     const url = new URL(a.path, base);
     if (url.origin !== base.origin) throw new HostRefused("the path leaves the service's address");
+    const bearer = decl.credential ? await o.credential(call.module.name, a.service) : undefined;
+    if (decl.credential && !bearer) throw new HostRefused(`service ${a.service} has no credential yet: the updater makes it when the module is switched on`);
     if (call.ended || Date.now() >= call.deadline) throw new HostRefused("the call ended");
     const ctrl = new AbortController();
     const hook = () => ctrl.abort();
@@ -144,7 +146,7 @@ export function serviceFns(o: { urlOf(module: string, service: string, port: num
     const timer = setTimeout(() => ctrl.abort(), Math.max(1, call.deadline - Date.now()));
     try {
       const body = a.body_secret ? Buffer.from(secretBody(call.module, a.service, a.body_secret, o.vault)) : a.body_base64 !== undefined ? Buffer.from(a.body_base64, "base64") : a.body !== undefined ? Buffer.from(a.body) : undefined;
-      const res = await fetch(url, { method: a.method ?? (body ? "POST" : "GET"), headers: a.headers ?? {}, redirect: "manual", signal: ctrl.signal, ...(body ? { body } : {}) });
+      const res = await fetch(url, { method: a.method ?? (body ? "POST" : "GET"), headers: { ...a.headers, ...(bearer ? { authorization: `Bearer ${bearer}` } : {}) }, redirect: "manual", signal: ctrl.signal, ...(body ? { body } : {}) });
       const bytes = await readCapped(res, MAX_BODY);
       return { status: res.status, headers: Object.fromEntries(res.headers), body: bytes.toString("utf8") };
     } catch (err) {
@@ -158,6 +160,16 @@ export function serviceFns(o: { urlOf(module: string, service: string, port: num
   };
   return new Map([["services.call", { args: Call, declared: (m) => Object.keys(m.manifest.services ?? {}).length > 0, run }]]);
 }
+
+/**
+ * The bearer of a module's service declared with `credential: true` (an official module's alone), made per install by the updater;
+ * undefined for any other service, or before it is made. Only the kernel reads it, for its own requests to the service
+ * (`services.call`, a socket relayed to the Board): no module code is ever handed it.
+ */
+export function serviceCredentials(o: { vault: { get(name: string): string | undefined }; declared(module: string, service: string): boolean }) {
+  return async (module: string, service: string): Promise<string | undefined> => (o.declared(module, service) ? o.vault.get(serviceTokenFile(module, service)) : undefined);
+}
+export type ServiceCredential = ReturnType<typeof serviceCredentials>;
 
 /**
  * Whether `url` is one of `module`'s own declared services at the kernel's address for it (`http://<serviceName>:<port>/...`): the

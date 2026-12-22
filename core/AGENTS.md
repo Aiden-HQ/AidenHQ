@@ -62,6 +62,9 @@ The core: Postgres 18 and TypeScript on Bun. A standalone package with its own `
   dropped OAuth client JSON).
   Module API 3.21 adds a teammate's `does` (the one plain line its card shows) and an optional `maintenance` boolean to a routine: upkeep AidenHQ runs to look after itself, which the
   Board's Scheduled page lists under Maintenance, after the owner's own routines.
+  Module API 3.22 adds, for a module the product ships alone: `services.<svc>.credential: true` (a per-install bearer only the
+  service and the kernel read; the kernel adds it to `services.call`), a service `image` left out (the release pins the one it
+  builds), `opt_in: true` (the module starts off) and `unlisted: true` (not offered on the Modules page yet).
 - `core/modules/<m>/manifest.yaml` is a protocol 2 module; `core/modules/defaults.json` is the default bundle.
 
 ## Where each area is documented

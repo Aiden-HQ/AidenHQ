@@ -362,7 +362,7 @@ export function wire(o: { telemetry?: TelemetryOpts; paths?: Paths; source?: Rel
       })().finally(() => (listing = undefined))),
     telemetry: { host: () => telemetry.host(), consent: (on, cut) => telemetry.consent(on, cut) },
     // A deadline, so a hung Docker daemon never keeps the lock; a recreate cut off by it may have happened.
-    restart: serviceRestart({ exec, compose, joinModuleNetworks: () => host.joinModuleNetworks(), ...(o.now ? { now: o.now } : {}), ...(o.sleep ? { sleep: o.sleep } : {}) }),
+    restart: serviceRestart({ exec, compose, joinModuleNetworks: () => host.joinModuleNetworks(), before: (service) => host.beforeRestart(service), ...(o.now ? { now: o.now } : {}), ...(o.sleep ? { sleep: o.sleep } : {}) }),
   };
 
   const probeKey = () => envValue(join(paths.opt, "kernel.env"), "AIDENHQ_PROBE_KEY");
@@ -593,6 +593,7 @@ export function wire(o: { telemetry?: TelemetryOpts; paths?: Paths; source?: Rel
       // A placement that failed does not keep the kernel from its networks; it is still told.
       let failed: unknown;
       await host.reconcilePlacement().catch((e: unknown) => void (failed = e));
+      await host.superviseIsolated().catch((e: unknown) => void (failed ??= e));
       await host.joinModuleNetworks().catch((e: unknown) => void (failed ??= e));
       if (failed) throw failed;
     }).catch((e: unknown) => {

@@ -10,6 +10,7 @@ import { type ReleaseSource, Refused, fetchPublished, github, rateLimited, readC
 import { writeWhole, type Exec } from "./host.ts";
 import { devUpdaterFile } from "./run.ts";
 import bundledImages from "./release-images.json" with { type: "json" };
+import { foreignImages } from "./module-services.ts";
 
 const PRODUCT = "Aiden-HQ/AidenHQ";
 const CHECK = "ci-required";
@@ -191,16 +192,6 @@ export async function reached(running: CoreManifest, stops: string[], holds: (sh
  *  build, those before it for a release. */
 export function skippedStop(at: string | undefined, stops: string[], target: string): string | null {
   return stops.filter((s) => at && compareCore(s, at) > 0 && (isDev(target) || compareCore(s, target) < 0)).sort(compareCore)[0] ?? null;
-}
-
-/** Every image key a foreign service names (`foreign.<m>.image`, `foreign.<m>.services.<s>.image`). */
-function foreignImages(foreign: Record<string, unknown>): string[] {
-  const Mod = z.object({ image: z.string().optional(), services: z.record(z.string(), z.object({ image: z.string().optional() }).passthrough()).optional() }).passthrough();
-  return Object.values(foreign).flatMap((m) => {
-    const p = Mod.safeParse(m);
-    if (!p.success) return [];
-    return [p.data.image, ...Object.values(p.data.services ?? {}).map((s) => s.image)].filter((x): x is string => typeof x === "string");
-  });
 }
 
 /** The UTC ISO week (`2026-W51`), the `SECURITY_REFRESH` release and app builds pass (core/launcher/appbuild.ts). The updater

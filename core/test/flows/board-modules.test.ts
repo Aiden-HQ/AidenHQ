@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { boardPart } from "../../src/board/index.ts";
@@ -924,3 +924,16 @@ test("consent shown is consent held: a drift since the preview refuses, a retry 
   await w.reload();
   expect(await w.row("chaser")).toMatchObject({ state: "loaded", source: { sha: pin.sha, consent: classed.effective } });
 }, 120_000);
+
+test("the shipped browser starts switched off and is listed only once someone switches it on", async () => {
+  const official = temp("ahq-official-");
+  cpSync(new URL("../../modules/browser", import.meta.url).pathname, join(official, "browser"), { recursive: true });
+  const w = await libraryWorld({ official });
+  expect(await w.row("browser")).toMatchObject({ state: "loaded", enabled: false });
+  const listed = async () => ((await w.call("GET", "/api/modules")).body as { modules: { name: string }[] }).modules.map((m) => m.name);
+  expect(await listed()).not.toContain("browser");
+  await w.pin("browser", { on: true });
+  await w.reload();
+  expect(await w.row("browser")).toMatchObject({ enabled: true });
+  expect(await listed()).toContain("browser");
+});

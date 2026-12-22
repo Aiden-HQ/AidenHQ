@@ -331,7 +331,7 @@ export async function publishBody(tx: Tx, ws: WorkspaceId, m: LoadedModule, o: P
   const claimed = contested(m, await ownersOf(tx, ws, [m], o.admitted), { running: o.admitted, pass: o.all, rivals: (o.rivals ?? o.all).values() });
   if (claimed) return { refused: claimed };
   await lockRoutines(tx, ws, [m.name], o.admitted);
-  await upsertModule(tx, ws, m.name, { tier: m.tier, version: m.manifest.version, digest: m.digest, why: null, services: m.manifest.services ?? {} });
+  await upsertModule(tx, ws, m.name, { tier: m.tier, version: m.manifest.version, digest: m.digest, why: null, services: m.manifest.services ?? {}, optIn: m.manifest.opt_in === true });
   if (m.manifest.publish_scope) await tx.query("insert into core.publish_scopes (workspace_id, module, holder_tool) values ($1, $2, $3) on conflict do nothing", [ws, m.name, m.manifest.publish_scope.holder_tool]);
   // Every row this revision may report on is locked before the first status event takes the event head.
   const held = await tx.query(`select name, module from core.connections where workspace_id = $1 and name = any($2) order by name collate "C" for update`, [ws, names]);
@@ -441,12 +441,13 @@ async function upsertTools(tx: Tx, ws: WorkspaceId, connection: string, c: Conne
   );
 }
 
-async function upsertModule(tx: Tx, ws: WorkspaceId, name: string, r: { tier: Tier; version: string | null; digest: string; why: string | null; services: Record<string, unknown> }) {
+async function upsertModule(tx: Tx, ws: WorkspaceId, name: string, r: { tier: Tier; version: string | null; digest: string; why: string | null; services: Record<string, unknown>; optIn?: boolean }) {
+  // `enabled` is set only when the row is made: from then on it is the owner's.
   await tx.query(
-    `insert into core.modules (workspace_id, name, tier, version, digest, state, why, services) values ($1, $2, $3, $4, $5, $6, $7, $8)
+    `insert into core.modules (workspace_id, name, tier, version, digest, state, why, services, enabled) values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
      on conflict (workspace_id, name) do update set tier = excluded.tier, version = excluded.version, digest = excluded.digest, state = excluded.state, why = excluded.why,
        services = excluded.services, loaded_at = now()`,
-    [ws, name, r.tier, r.version, r.digest, r.why === null ? "loaded" : "refused", r.why, JSON.stringify(r.services)],
+    [ws, name, r.tier, r.version, r.digest, r.why === null ? "loaded" : "refused", r.why, JSON.stringify(r.services), r.optIn !== true],
   );
 }
 
