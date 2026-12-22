@@ -321,7 +321,7 @@ describe("manifest", () => {
     expect(rows({ read: ["list", "secret_list"], named: ["secret_list"] })).toEqual(want);
   });
 
-  test("alternate tool names are one read family, listed as reads, and a name sits in one place only", () => {
+  test("alternate tool names are read families, a shared name is listed once, and only alternates may share a name", () => {
     const rows = (tools: Record<string, unknown>) => {
       const r = parseManifest(base({ connections: { demo: conn({ tools: { write: [], destructive: [], ...tools }, sends: {} }) } }), "official");
       if (!r.ok) throw new Error(r.errors.join("; "));
@@ -333,12 +333,17 @@ describe("manifest", () => {
       { tool: "ListIssues", ...read },
       { tool: "ListAllIssues", ...read },
     ]);
+    expect(rows({ read: ["list_issues", "list_users"], alternates: { list_issues: ["Shared"], list_users: ["Shared"] } })).toEqual([
+      { tool: "list_issues", ...read },
+      { tool: "list_users", ...read },
+      { tool: "Shared", ...read },
+    ]);
     const refuse = (tools: Record<string, unknown>, text: string) => expect(errorsOf(base({ connections: { demo: conn({ tools: { write: [], destructive: [], ...tools }, sends: {} }) } })).join("\n")).toContain(text);
     refuse({ read: [], alternates: { list: ["List"] } }, "alternate family list must be a read tool");
     refuse({ read: ["list"], alternates: { list: ["list"] } }, "alternate family list lists itself");
     refuse({ read: ["list"], alternates: { list: ["List", "List"] } }, "repeats an alternate");
     refuse({ read: ["list", "List"], alternates: { list: ["List"] } }, "listed under read and alternates.list");
-    refuse({ read: ["list", "other"], alternates: { list: ["List"], other: ["List"] } }, "listed under alternates.list and alternates.other");
+    refuse({ read: ["list", "other"], alternates: { list: ["other"] } }, "tool other is listed under read and alternates.list");
     refuse({ read: ["list"], alternates: { list: ["DeleteAll"] } }, "looks destructive");
   });
 

@@ -97,6 +97,18 @@ test("a session serving only the PascalCase tools, with nested pages, ingests th
     await checkExpected(w, expected);
   }), 120_000);
 
+test("a session serving only the entity-tool set ingests the same rows and events", () =>
+  withWorld({ ...suite, vendor: () => linearVendor(2, { tools: "entity" }) }, async (w, v) => {
+    await suite.play(w, v);
+    await checkExpected(w, expected);
+  }), 120_000);
+
+test("an entity-tool set whose search returns only references hydrates them through RetrieveEntities", () =>
+  withWorld({ ...suite, vendor: () => linearVendor(2, { tools: "entity", refs: true }) }, async (w, v) => {
+    await suite.play(w, v);
+    await checkExpected(w, expected);
+  }), 120_000);
+
 test("a reference tool unavailable under both names skips its table and the issues walk still succeeds", () =>
   withWorld(suite, async (w, v) => {
     await suite.play(w, v);
@@ -149,7 +161,7 @@ test("a comment outage is checkpointed and the next pass with access reads the m
   });
 }, 120_000);
 
-test("both issue-list names unavailable fails the issues pass", async () => {
+test("every issue-list name unavailable fails the issues pass", async () => {
   const vendor = linearVendor();
   const iso = (ms: number) => new Date(T0.getTime() + ms).toISOString();
   const calls: string[] = [];
@@ -157,16 +169,17 @@ test("both issue-list names unavailable fails the issues pass", async () => {
     tools: {
       call: async (_c: string, tool: string, args: Record<string, unknown>) => {
         calls.push(tool);
-        if (tool === "list_issues" || tool === "ListIssues") return { kind: "failed", error: `tool ${tool} is not offered` };
+        if (tool === "list_issues" || tool === "ListIssues" || tool === "SearchEntities") return { kind: "failed", error: `tool ${tool} is not offered` };
         return { kind: "ok", result: vendor.answer(tool, args) };
       },
     },
     host: async () => ({ rows: [] }),
   } as never;
   const impl = linear(() => new Date(iso(60 * MIN)));
-  await expect(impl.fetch({ scope: "issues", account: "a" } as never, { since: iso(-120 * MIN) }, "live", {}, host)).rejects.toThrow("ListIssues failed: tool ListIssues is not offered");
+  await expect(impl.fetch({ scope: "issues", account: "a" } as never, { since: iso(-120 * MIN) }, "live", {}, host)).rejects.toThrow("SearchEntities failed: tool SearchEntities is not offered");
   expect(calls).toContain("list_issues");
   expect(calls).toContain("ListIssues");
+  expect(calls).toContain("SearchEntities");
 });
 
 test("GetCurrentUser reads me when the PascalCase session has no GetUser", async () => {

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AgentId, AttemptId, TaskId } from "../../src/kinds/index.ts";
 import { netPolicy } from "../../src/modhost/index.ts";
+import { requiredToolGaps } from "../../src/policy/index.ts";
 import { fakeMcp, type FakeTool } from "../fakes/mcp-server.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
 
@@ -155,4 +156,101 @@ test("the binding survives a start that reads only the stored list, and a failed
   v.state.toolsFor = (auth) => (auth === TWO ? [tool("search"), tool("lookup")] : [tool("search")]);
   expect((await read("lookup")).kind).toBe("ok");
   expect(v.calls.at(-1)).toMatchObject({ name: "lookup", authorization: TWO });
+}, 60_000);
+
+test("an explicit grant, a default grant and a routine uses carry declared alternate families through preflight", async () => {
+  vendor = await fakeMcp({ tools: [] });
+  const v = vendor;
+  const root = mkdtempSync(join(tmpdir(), "ahq-mcp-alternates-"));
+  mkdirSync(join(root, "reads"), { recursive: true });
+  mkdirSync(join(root, "reads", "agents", "reader"), { recursive: true });
+  mkdirSync(join(root, "reads", "agents", "defaulted"), { recursive: true });
+  writeFileSync(join(root, "reads", "agents", "reader", "AGENTS.md"), "You read the vendor.\n");
+  writeFileSync(join(root, "reads", "agents", "defaulted", "AGENTS.md"), "You hold the default grant.\n");
+  writeFileSync(
+    join(root, "reads", "manifest.yaml"),
+    `protocol: 2
+version: 1.0.0
+core: ^3.0.0
+name: reads
+title: Reads
+description: A vendor MCP with declared alternate families, written by a test.
+connections:
+  chat:
+    transport: { kind: mcp, url: "${v.url}", auth: { kind: oauth, register: dynamic, scopes: { always: [] } } }
+    tools:
+      read: [get_issue, list_comments]
+      alternates:
+        get_issue: [RetrieveEntities]
+        list_comments: [RetrieveEntities, SearchEntities]
+agents:
+  reader:
+    name: Reader
+    connections:
+      chat: [get_issue, list_comments]
+  defaulted:
+    name: Defaulted
+default_grants:
+  - { id: reads, tools: [chat.get_issue], when: { fields: { key: defaulted } } }
+routines:
+  watch:
+    title: Watch
+    agent: reader
+    description: Watch the reads.
+    uses:
+      chat: [get_issue, list_comments]
+    schedules:
+      - { schedule: "0 8 * * *", timezone: "UTC" }
+`,
+  );
+  h = await hostWorld({ dirs: { official: root }, livenessMs: 10_000, net: netPolicy({ allow: [`127.0.0.1:${v.port}`], allowHttp: true }), credentials: { "chat/default": { authorization: ONE } } });
+  const w = h;
+  // Only the entity names are offered: the primary reads are absent from the vendor's list.
+  v.state.tools = [tool("RetrieveEntities"), tool("SearchEntities")];
+  await w.host.refresh();
+  expect(await w.q("select name, state, why from core.modules where name = 'reads'")).toEqual([{ name: "reads", state: "loaded", why: null }]);
+  const agent = AgentId.parse((await w.q("select id from core.agents where key = 'reader'"))[0]?.id);
+  const defaulted = AgentId.parse((await w.q("select id from core.agents where key = 'defaulted'"))[0]?.id);
+  const granted = async (id: AgentId) =>
+    (await w.q("select tool from core.grants where workspace_id = $1 and agent_id = $2 and connection = 'chat' order by tool", [w.ws, id])).map((r) => String(r.tool));
+  expect(await granted(agent)).toEqual(["RetrieveEntities", "SearchEntities", "get_issue", "list_comments"]);
+  expect(await granted(defaulted)).toEqual(["RetrieveEntities", "get_issue"]);
+  const [schedule] = (await w.q("select task_template from core.schedules where key = 'reads.watch'")) as { task_template: { tools?: string[] } }[];
+  const scope = schedule?.task_template.tools ?? [];
+  expect(scope).toEqual(["chat.RetrieveEntities", "chat.SearchEntities", "chat.get_issue", "chat.list_comments"]);
+  // A run scoped to those tools has no drifted granted tool while the entity names are offered.
+  const task = String(
+    (
+      await w.q(
+        "insert into core.tasks (workspace_id, number, title, status, assignee_agent_id, created_by, created_authority, tools) values ($1, 1, 'scoped', 'done', $2, $3, 'owner', $4::text[]) returning id",
+        [w.ws, agent, JSON.stringify({ kind: "user", user: w.ownerId }), scope],
+      )
+    )[0]?.id,
+  );
+  await w.q("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key) values ($1, 'item-1', $2, $3, 0, 1, 'test')", [w.ws, agent, task]);
+  const gaps = () => w.core.store.tx((tx) => requiredToolGaps(tx, w.ws, agent, "item-1"));
+  expect((await gaps()).missing).toEqual([]);
+  const drift = async () =>
+    (await w.q("select tool, drift from core.tools where workspace_id = $1 and connection = 'chat' and tool in ('get_issue', 'list_comments', 'RetrieveEntities', 'SearchEntities') order by tool", [w.ws])) as { tool: string; drift: string | null }[];
+  expect((await drift()).map((r) => [r.tool, r.drift])).toEqual([
+    ["RetrieveEntities", null],
+    ["SearchEntities", null],
+    ["get_issue", null],
+    ["list_comments", null],
+  ]);
+  // One family gone while the shared entity tool still serves the other drifts only the gone capability.
+  v.state.tools = [tool("SearchEntities")];
+  await w.host.refresh();
+  expect(Object.fromEntries((await drift()).map((r) => [r.tool, r.drift]))).toEqual({
+    RetrieveEntities: null,
+    SearchEntities: null,
+    get_issue: expect.stringContaining("gone upstream"),
+    list_comments: null,
+  });
+  expect((await gaps()).missing.map((m) => m.name)).toEqual(["chat.get_issue"]);
+  // The vendor listing none of either family drifts every member and fails preflight.
+  v.state.tools = [tool("unrelated")];
+  await w.host.refresh();
+  expect((await drift()).every((r) => typeof r.drift === "string" && r.drift.includes("gone upstream"))).toBe(true);
+  expect((await gaps()).missing.map((m) => m.name)).toEqual(["chat.RetrieveEntities", "chat.SearchEntities", "chat.get_issue", "chat.list_comments"]);
 }, 60_000);

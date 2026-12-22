@@ -42,8 +42,9 @@ The core: Postgres 18 and TypeScript on Bun. A standalone package with its own `
   it is renamed. A module's data lives in `mod_<name>` with each `-` written `_` (`mod_code_review`), with no `workspace_id`
   (ADR 0026).
   Module API 3.14 adds `tools.alternates` (`<primary>: [<alternate>, ...]`): read tools a vendor offers under different
-  names in some sessions (Linear's snake_case and PascalCase sets) form one capability, and drift is reported only when the
-  vendor lists none of its names.
+  names in some sessions (Linear's snake_case, PascalCase and entity-tool sets) form one capability; one name may serve
+  several families, drift is reported only when the vendor lists none of a family's names, and an explicit grant or scoped
+  routine/recipe `uses` entry for a read with alternates carries them.
   Module API 3.15 adds `sources.<name>.coverage` (`settings: [<setting key>, ...]`): the module settings that say what bulk
   warehouse coverage the source copies, named by a resync refusal and the Connections page when none is set.
   Module API 3.16 adds an optional `owner_action: { connection, action: reconnect|reinstall }` to a degraded `module.health`
