@@ -2,9 +2,10 @@ import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { z } from "zod";
 import { AgentId, AttemptId, TaskId } from "../../src/kinds/index.ts";
 import { consentOf, type LoadedModule, type ModuleHostOpts } from "../../src/modhost/index.ts";
-import { lockDeclarations } from "../../src/store/index.ts";
+import { lockDeclarations, tryLockRoutine, type Tx } from "../../src/store/index.ts";
 import { parseManifest } from "@aidenhq/core-sdk";
 import { append } from "../../src/events/index.ts";
 import { installCodeTools } from "../../src/sandbox/index.ts";
@@ -410,6 +411,53 @@ test("a recipe run is held to its uses on every route", async () => {
   const open = await h.q("select tools from core.tasks where workspace_id = $1 and created_by->>'kind' = 'schedule' and title = 'Kit digest'", [h.ws]);
   expect(open).toHaveLength(2);
   for (const t of open) expect(t.tools).toEqual(["kit.kit_list"]);
+}, 60_000);
+
+
+test("a module publish never deadlocks with a run ending on its routine's task, nor with the routine's delivery", async () => {
+  h = await world({ local: root({ kit, "kit-recipe": join(decl, "kit-recipe") }) });
+  const x = h;
+  const recipe = mod(x, "kit-recipe");
+  const digest = recipe.manifest.routines?.["kit-digest"] ?? fail("no kit-digest routine");
+  const as = (description: string) => ({ ...recipe, manifest: { ...recipe.manifest, routines: { "kit-digest": { ...digest, description, event: { connection: "kit", resource: "*" as const } } } } });
+  expect(await x.host.publish(as("First."))).toEqual({ ok: true });
+  const [s] = await x.q("select id, agent_id from core.schedules where key = 'kit-recipe.kit-digest'");
+  const file = async (n: number, by: Record<string, unknown>) =>
+    TaskId.parse(
+      (await x.q(
+        `insert into core.tasks (workspace_id, number, title, body, assignee_agent_id, created_by, created_authority, status) values ($1, $2, 'Kit digest', 'First.', $3, $4::jsonb, 'owner', 'open') returning id`,
+        [x.ws, n, s?.agent_id, JSON.stringify({ kind: "schedule", schedule: s?.id, ...by })],
+      ))[0]?.id,
+    );
+  const filed = await file(901, {});
+  const standing = await file(902, { standing: true });
+  await x.q("update core.subscriptions set task_id = $1 where routine = 'kit-recipe.kit-digest'", [standing]);
+  // Another transaction holds something of the routine's, then takes the event head while the publish waits for it.
+  const beside = async (text: string, hold: (tx: Tx) => Promise<unknown>, then?: (tx: Tx) => Promise<unknown>) => {
+    const other = await x.db.owner.pool.connect();
+    try {
+      await other.query("begin");
+      const pid = z.number().parse((await other.query("select pg_backend_pid() as pid")).rows[0]?.pid);
+      await hold(other);
+      // Settled at once, so a deadlock here is this test's failure, not an unhandled rejection.
+      const published = x.host.publish(as(text)).catch((err: unknown) => ({ failed: String(err) }));
+      await until("the publish waits", async () => (await x.db.owner.pool.query("select 1 from pg_locks where not granted and $1 = any(pg_blocking_pids(pid))", [pid])).rows.length > 0, 5_000);
+      await then?.(other);
+      await other.query("select 1 from events.heads where workspace_id = $1 for update", [x.ws]);
+      await other.query("commit");
+      expect(await published).toEqual({ ok: true });
+    } finally {
+      await other.query("rollback").catch(() => undefined);
+      other.release();
+    }
+    expect((await x.q("select body from core.tasks where id = $1", [standing]))[0]?.body).toContain(text);
+  };
+  await beside("Second.", (tx) => tx.query("select 1 from core.tasks where id = $1 for no key update", [filed]));
+  await beside(
+    "Third.",
+    (tx) => tryLockRoutine(tx, x.ws, "kit-recipe", "kit-recipe.kit-digest"),
+    (tx) => tx.query("select 1 from core.subscriptions where routine = 'kit-recipe.kit-digest' for update"),
+  );
 }, 60_000);
 
 

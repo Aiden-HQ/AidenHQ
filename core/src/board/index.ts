@@ -1,4 +1,4 @@
-export { providerReadiness } from "./connections.ts";
+export { modelHasWorked, providerReadiness } from "./connections.ts";
 export { firstRunRoutes, issueSetupLink } from "./firstrun.ts";
 export { declsOf, setupArgs, setupFlows } from "./setup.ts";
 export { type BoardOpts, type OwnerUpdates } from "./start.ts";

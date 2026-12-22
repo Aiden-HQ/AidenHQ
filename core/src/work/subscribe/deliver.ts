@@ -9,7 +9,7 @@ import type { ToolResult } from "../../writes/index.ts";
 import { serialLane, serialPass } from "../../proc/index.ts";
 import { openIncidents, raiseIncident } from "../incidents.ts";
 import { matches, Selector, type SelectedEvent } from "@aidenhq/core-sdk";
-import { applyPending, authorityFor, enqueue, type W, type WorkDeps } from "../tasks.ts";
+import { applyPending, authorityFor, enqueue, type W, type WorkDeps, awaitsModel } from "../tasks.ts";
 import { policyOfPositions } from "../../policy/index.ts";
 import { applyEffects, CALL_RECEIPT, COMMENT_RECEIPT, effectAuthority, Effect, EffectDeferred, eventFileKeys, RECEIPT, refusedResult, STOP_RECEIPT, type ApplyCtx, type Delivered, type Tap, type Keyed, type KeyOf } from "./effects.ts";
 import { AGENT_COLS, AgentSub, behind, routineInput, routineTask, RoutineBusy, subscriptionDisposition, tryLockRoutineFor, tryLockRoutineText, withinWindow } from "./routines.ts";
@@ -402,8 +402,11 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       // paused passes its events unread, so it resumes with news. One whose agent is off, or a connection it requires is
       // not connected, keeps what it has not read and runs on it when it can; what the replay window no longer covers is
       // passed and recorded.
-      if (s.held && s.history && s.task_id === null) return;
-      if (s.held && s.paused) return void (await advance(through));
+      // Before a model has worked, every routine is held as a paused one is: nothing piles up for later.
+      // A task's own subscription still owes its events to that task.
+      const noModel = s.routine !== null && (await awaitsModel(w));
+      if ((s.held || noModel) && s.history && s.task_id === null) return;
+      if ((s.held && s.paused) || noModel) return void (await advance(through));
       const sources = s.sources.length ? [...s.sources, ...s.sources.map((x) => `${RELEASE}${x}`)] : undefined;
       const narrow = { ...(s.kinds.length ? { kinds: s.kinds } : {}), ...(sources ? { sources } : {}) };
       // Whether events the routine would have read lie in (from, to]. A range retention already removed can't be told, and
@@ -460,7 +463,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       // Attempt, work and wake bookkeeping reaches only a subscription that names it, or two wildcard subscribers wake each other forever.
       // Its standing task's own lifecycle is bookkeeping too (a routine reading task.created would wake on its own filing).
       if (receipt(e) || (e.source === "core" && e.kind === ADDRESSED)) continue;
-      if ((s.routine !== null && e.source === "core" && e.taskId !== undefined && e.taskId === s.task_id) || (e.actor.kind === "agent" && e.actor.agent === s.agent_id) || (!s.kinds.length && e.source === "core" && (e.kind.startsWith("attempt.") || e.kind.startsWith("work.") || e.kind.startsWith("wake.")))) continue;
+      if ((s.routine !== null && e.source === "core" && s.task_id !== null && e.taskId === s.task_id) || (e.actor.kind === "agent" && e.actor.agent === s.agent_id) || (!s.kinds.length && e.source === "core" && (e.kind.startsWith("attempt.") || e.kind.startsWith("work.") || e.kind.startsWith("wake.")))) continue;
       // Day 0 is history read back on a first connect: a `history: true` routine reads retained Day 0 history; for others it is context for a module's own judgment (Intake), never news that wakes a routine.
       if (s.routine !== null && !s.history && z.object({ day0: z.literal(true) }).safeParse(e.body).success) continue;
       const route = routes.get(e.position);

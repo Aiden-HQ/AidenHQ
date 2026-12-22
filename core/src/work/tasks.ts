@@ -30,8 +30,13 @@ export type WorkDeps = {
   // Whether a loaded module holds a wait for the task in its own tables (a module's `hook:waits`); a module that cannot say counts as holding one.
   // Asked outside any transaction (the unarmed check). Absent, no module holds one.
   waits?(task: TaskId): Promise<boolean>;
+  // Whether a model has ever worked on the install. Until one has, no agent run starts and routines file nothing: what is
+  // owed waits, and starts on the next pass after one works. A model that stops later pauses runs as ever. Absent, one has.
+  modelWorked?(tx: Tx, ws: WorkspaceId): Promise<boolean>;
 };
 export type W = WorkDeps & { tx: Tx; ws: WorkspaceId };
+/** True while the install still waits for its first working model (`modelWorked`). */
+export const awaitsModel = async (w: W): Promise<boolean> => (w.modelWorked ? !(await w.modelWorked(w.tx, w.ws)) : false);
 export const AttemptInput = z.object({ ws: WorkspaceId, agent: AgentId, task: TaskId, item: z.string() });
 
 const big = z.coerce.bigint();
@@ -136,7 +141,9 @@ async function loadPending(w: W, agent: AgentId, task: TaskId, at: Date): Promis
     ).rows[0],
   );
   const dueRev = item && item.toRev > due.due_rev ? item.toRev : due.due_rev;
-  return { agent, task, revision: r.revision, acked: r.acked, dueRev, afterDue: due.after_due, dueAt: r.due_at, liveRun: r.live_run, item, seq: r.seq, fails: r.fails, failedRev: r.failed_rev, atCap: r.at_cap, agentOff: r.agent_off, targetGone: r.target_gone };
+  // No model yet is no slot: the row stays owed, and the scheduler's due pass starts it once one works.
+  const noSlot = r.at_cap || (await awaitsModel(w));
+  return { agent, task, revision: r.revision, acked: r.acked, dueRev, afterDue: due.after_due, dueAt: r.due_at, liveRun: r.live_run, item, seq: r.seq, fails: r.fails, failedRev: r.failed_rev, atCap: noSlot, agentOff: r.agent_off, targetGone: r.target_gone };
 }
 
 // Applies one pending-work row (P1-P6) under the row lock; a spawn joins this transaction.

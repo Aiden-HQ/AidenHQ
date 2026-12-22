@@ -26,7 +26,7 @@ import { claimPass } from "./claims.ts";
 import type { Manifest, Tier } from "@aidenhq/core-sdk";
 import { effectiveAccess, type Access } from "./access.ts";
 import { consentOf, type Consent } from "./consent.ts";
-import { codeRefused, dropUndeclared, KERNEL_DIGEST, publishOrder, readCandidate, readModules, readNamed, refuseModule, publishModule, registryOf, retractModule, seedKernelModule, settleDeclarations, settleServices, type Bundles, type LoadedModule, type ModuleDirs, type PinnedDir, type Registry, type SettingsView } from "./registry.ts";
+import { codeRefused, dropUndeclared, KERNEL_DIGEST, publishOrder, readCandidate, readModules, readNamed, refuseModule, publishModule, registryOf, retractModules, seedKernelModule, settleDeclarations, settleServices, type Bundles, type LoadedModule, type ModuleDirs, type PinnedDir, type Registry, type SettingsView } from "./registry.ts";
 import { dropParked } from "../work/index.ts";
 import { fetchLocal, marketplacesOf, pinnedRoots, savedMarketplaces, type FetchOpts, type InstanceAt, type Marketplace } from "./fetch.ts";
 import type { AdapterPairing } from "./adapter-client.ts";
@@ -485,7 +485,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   // worker. Leaving the registry last, so a failed step is redone on a retry.
   const unpublish = (m: LoadedModule) => {
     const run = publishing.then(async () => {
-      await store.tx((tx) => retractModule(tx, o.ws, m.name));
+      await store.tx((tx) => retractModules(tx, o.ws, [m.name]));
       const rest = new Map([...registry.modules].filter(([n]) => n !== m.name));
       await settleDeclarations(store, o.ws, rest, decl.seed);
       await dropCode([m]);
@@ -858,7 +858,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     if (started.errors.length) throw started.errors[0];
     // Nothing still recorded reaches a module that is off, wherever its folder is: no tools, schedules, prompts or agents.
     await store.tx(async (tx) => {
-      for (const name of loadRead.off) await retractModule(tx, o.ws, name);
+      await retractModules(tx, o.ws, [...loadRead.off]);
     });
     // A module loaded before whose folder is gone is refused too, so its connections and tools show it.
     for (const row of (await store.pool.query("select name, tier from core.modules where workspace_id = $1 and state = 'loaded' and enabled and digest <> $2", [o.ws, KERNEL_DIGEST])).rows) {

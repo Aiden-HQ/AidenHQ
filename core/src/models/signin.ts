@@ -27,7 +27,8 @@ export function providerSignin(d: ProviderSigninDeps): ProviderSignin {
 
   // A new key is checked on its own before it is saved, so no call ever runs on an unchecked key. A key the provider
   // refuses is never kept, and a working key stays until its replacement works; a key that fails for another reason (no
-  // credit) is kept, so the next check needs no paste. Saves of one provider's key run one at a time.
+  // credit) is kept, so the next check needs no paste. Saves and checks of one provider's key run one at a time, so a
+  // slow check never reports over a later one.
   const keySaves = keyedSerial<ProviderId>();
   async function saveKey(ws: WorkspaceId, id: ProviderId, key: string): Promise<Tested | Refusal> {
     const k = d.keys?.[id];
@@ -50,7 +51,7 @@ export function providerSignin(d: ProviderSigninDeps): ProviderSignin {
 
   return {
     connect: (ws, id) => (id === "chatgpt" ? chatgpt.connect(ws) : claude.connect(ws)),
-    test: (ws, id, code) => (id === "chatgpt" ? chatgpt.test(ws) : id === "claude" ? claude.test(ws, code ?? "") : keyTest(ws, id)),
+    test: (ws, id, code) => (id === "chatgpt" ? chatgpt.test(ws) : id === "claude" ? claude.test(ws, code ?? "") : keySaves(id, () => keyTest(ws, id))),
     setKey: (ws, id, key) => keySaves(id, () => saveKey(ws, id, key)),
     async disconnect(ws, id) {
       if (id === "chatgpt") await chatgpt.disconnect(ws);

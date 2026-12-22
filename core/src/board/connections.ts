@@ -157,6 +157,19 @@ export async function providerReadiness(store: Pick<Store, "pool">, ws: Workspac
   return `${p.label} isn't ready: ${v.label.toLowerCase()}${v.why ? `. ${v.why}` : ""}`;
 }
 
+/**
+ * Whether a model has ever worked on the install: a provider connected now or once (`last_ok_at`), or a call one answered
+ * (kept after a disconnect clears the connection's row). Until then no agent run starts (`WorkDeps.modelWorked`).
+ */
+export async function modelHasWorked(tx: Pick<Tx, "query">, ws: WorkspaceId): Promise<boolean> {
+  const { rows } = await tx.query(
+    `select exists (select 1 from core.connections where workspace_id = $1 and name = any($2::text[]) and (status = 'connected' or last_ok_at is not null))
+       or exists (select 1 from core.spend where workspace_id = $1 and outcome = 'ok') as worked`,
+    [ws, PROVIDER_CONNECTIONS],
+  );
+  return rows[0]?.worked === true;
+}
+
 const MODEL_PROVIDER = { kind: "setting", key: "model_provider" } as const;
 // The provider the `model_provider` setting selects to run the agents.
 const activeProvider = async (settings: Pick<Settings, "read">, ws: WorkspaceId) => z.string().catch("openrouter").parse((await settings.read(ws, [MODEL_PROVIDER]))[0]?.value);
