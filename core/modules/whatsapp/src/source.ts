@@ -23,15 +23,14 @@ const CHAT: Table = {
   name: "chat", key: ["chat_jid"], cols: { chat_jid: "text", type: "text", name: "text", muted: "boolean", archived: "boolean", member_count: "integer" }, tracked: ["name", "muted"], requiredBy: FEEDS,
   view: { name: "chats", comment: "WhatsApp chats of the owner's account: type (dm, group), name, effective mute, archived, group member count." },
 };
-const REACTION: Table = { name: "reaction", key: ["chat_jid", "message_id", "reactor"], cols: { chat_jid: "text", message_id: "text", reactor: "text", emoji: "text" }, tracked: ["emoji"], scope: "chat_jid" };
+const REACTION: Table = { name: "reaction", key: ["chat_jid", "message_id", "reactor"], cols: { chat_jid: "text", message_id: "text", reactor: "text", emoji: "text", from_me: "boolean" }, tracked: ["emoji"], scope: "chat_jid" };
 
 export const decl: SourceDecl = {
   name: "whatsapp",
   tables: [MESSAGE, CHAT, REACTION, { ...USERS, requiredBy: FEEDS }],
   views: [
     {
-      // The shared chat shape `apps.waiting_replies` reads (docs/design/sources.md). A reaction is the owner's when it is
-      // not the other person's in a DM, or its reactor is an address the owner has sent from.
+      // The shared chat shape `apps.waiting_replies` reads (docs/design/sources.md).
       name: "chat_messages",
       select: `SELECT m.chat_jid AS conversation, m.message_id AS id, NULLIF(m.thread_root_id, m.message_id) AS thread,
     COALESCE(c.name, u.display_name, u.handle, 'WhatsApp chat') AS name, CASE WHEN c.type = 'dm' THEN 'direct' ELSE 'group' END AS kind,
@@ -39,8 +38,7 @@ export const decl: SourceDecl = {
     COALESCE(NULLIF(m.text, ''), '[' || COALESCE(m.media_kind, 'message') || ']') AS text,
     CASE WHEN c.type = 'dm' AND m.chat_jid LIKE '%@s.whatsapp.net' THEN 'https://wa.me/' || split_part(m.chat_jid, '@', 1) END AS url,
     COALESCE(m.mentions_me OR m.replies_to_me, false) AS to_owner,
-    EXISTS (SELECT 1 FROM src_whatsapp.reaction r WHERE r.workspace_id = m.workspace_id AND r.chat_jid = m.chat_jid AND r.message_id = m.message_id AND r.emoji <> ''
-      AND ((c.type = 'dm' AND r.reactor <> m.sender_jid) OR r.reactor IN (SELECT x.sender_jid FROM src_whatsapp.message x WHERE x.outgoing AND x.sender_jid IS NOT NULL))) AS owner_reacted,
+    EXISTS (SELECT 1 FROM src_whatsapp.reaction r WHERE r.workspace_id = m.workspace_id AND r.chat_jid = m.chat_jid AND r.message_id = m.message_id AND r.emoji <> '' AND r.from_me) AS owner_reacted,
     (COALESCE(c.muted, false) OR COALESCE(c.archived, false)) AS ignore
   FROM src_whatsapp.message m
   LEFT JOIN src_whatsapp.chat c ON c.workspace_id = m.workspace_id AND c.chat_jid = m.chat_jid

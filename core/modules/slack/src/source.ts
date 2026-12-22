@@ -47,6 +47,9 @@ const USERS = {
 // Who the owner is in each workspace (the sign-in's own user), so a view can tell the owner's messages from everyone else's.
 const OWNER = { name: "owner", key: ["team_id"], tracked: [], scope: "team_id", requiredBy: ["intake"], cols: { team_id: "text", user_id: "text" } };
 const ownerRow = (at: string, me: { team: string; user: string }): Item => ({ at, table: "owner", row: { team_id: me.team, user_id: me.user } });
+// The DMs a bot of ours is in: the owner's chat with it, and other people's, which the owner is not part of.
+const BOT_DM = { name: "bot_dm", key: ["team_id", "channel_id"], tracked: [], scope: "channel_id", requiredBy: ["intake"], cols: { team_id: "text", channel_id: "text" } };
+const botDmRow = (at: string, team: string, channel: string): Item => ({ at, table: "bot_dm", row: { team_id: team, channel_id: channel } });
 
 // One view per shape, readable by every warehouse reader.
 const VIEWS = [
@@ -82,10 +85,7 @@ const VIEWS = [
     m.permalink || CASE WHEN m.thread_ts <> m.ts THEN '?thread_ts=' || m.thread_ts || '&cid=' || m.channel_id ELSE '' END AS url,
     COALESCE(m.text ~ ('<@' || o.user_id || '[>|]'), false) AS to_owner, false AS owner_reacted,
     (m.bot_id IS NOT NULL OR m.user_id IS NULL OR m.user_id = 'USLACKBOT' OR COALESCE(u.is_bot, false)
-      OR (COALESCE(m.channel_type, c.channel_type, '') = 'im' AND (m.team_id, m.channel_id) IN (
-        SELECT b.team_id, b.channel_id FROM src_slack.message b JOIN src_slack.owner w ON w.workspace_id = b.workspace_id AND w.team_id = b.team_id
-        WHERE b.channel_type = 'im' GROUP BY b.team_id, b.channel_id, w.user_id HAVING bool_or(b.bot_id IS NOT NULL) AND NOT bool_or(COALESCE(b.user_id = w.user_id, false))
-      ))) AS ignore
+      OR EXISTS (SELECT 1 FROM src_slack.bot_dm d WHERE d.workspace_id = m.workspace_id AND d.team_id = m.team_id AND d.channel_id = m.channel_id)) AS ignore
   FROM src_slack.message m
   JOIN src_slack.owner o ON o.workspace_id = m.workspace_id AND o.team_id = m.team_id
   LEFT JOIN src_slack.channel c ON c.workspace_id = m.workspace_id AND c.team_id = m.team_id AND c.channel_id = m.channel_id
@@ -126,7 +126,7 @@ const READS = {
   orphans: "SELECT DISTINCT channel_id FROM src_slack.message m WHERE workspace_id = $1 AND team_id = $2 AND NOT EXISTS (SELECT 1 FROM src_slack.channel c WHERE c.workspace_id = m.workspace_id AND c.team_id = m.team_id AND c.channel_id = m.channel_id)",
 };
 
-export const decl: SourceDecl = { name: "slack", tables: [MESSAGE, CHANNEL, USERS, OWNER], views: VIEWS, reads: READS, cursor: "time", overlapMs: OVERLAP_MS, historyDays: 7, everyMs: DAY, namespace: "event" };
+export const decl: SourceDecl = { name: "slack", tables: [MESSAGE, CHANNEL, USERS, OWNER, BOT_DM], views: VIEWS, reads: READS, cursor: "time", overlapMs: OVERLAP_MS, historyDays: 7, everyMs: DAY, namespace: "event" };
 
 export class SlackError extends Error {
   readonly code: string;
@@ -751,7 +751,7 @@ async function channelPage(env: Env, me: Me, channel: string, from: From, state:
     }
   }
   // Kept by the live walks too, not only the daily directory, so an existing install learns it within the hour.
-  if (walk === "live" && !week) items.push(ownerRow(iso(now), me));
+  if (walk === "live" && !week) items.push(ownerRow(iso(now), me), ...(dm?.target && !eventOnly ? [botDmRow(iso(now), team.team, channel)] : []));
   // A readable pass ends the accessibility gap, so a later one records a new range.
   const del = [...KEYS.map((k) => key(k)), "inaccessible"];
   // When this live poll began (`polled` is the scope's, never a walk's, so it is never deleted); the weekly read of the older threads.
@@ -1117,7 +1117,7 @@ export async function webhook(push: Push, envelope: { type: string; payload: unk
     // Without the workspace address the permalink is Slack's bare form, which resolves for the signed-in owner. A live
     // edit or deletion is news at its own time, not at the edited or deleted message's original timestamp.
     const when = w.tombstone ? at : (str(w.row.edited_at) ?? tsDate(String(w.row.ts)) ?? at);
-    return { account, scope: channel, items: [{ at: when, table: "message", row: w.row, ...(w.tombstone ? { tombstone: true as const } : {}), ...(e ? { events: [e] } : {}), requiredBy: w.tombstone ? ["intake"] : requiredBy }] };
+    return { account, scope: channel, items: [{ at: when, table: "message", row: w.row, ...(w.tombstone ? { tombstone: true as const } : {}), ...(e ? { events: [e] } : {}), requiredBy: w.tombstone ? ["intake"] : requiredBy }, ...(dm?.target && !w.tombstone ? [botDmRow(at, team, channel)] : [])] };
   }
 
   const trigger = str(p.trigger_id);

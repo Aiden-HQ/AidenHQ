@@ -19,7 +19,7 @@ const ago = (hours: number) => new Date(NOW - hours * HOUR);
 const ts = (hours: number) => (ago(hours).getTime() / 1000).toFixed(6);
 
 type Waiting = { source: string; name: string; kind: string; messages: number; since: string; excerpt: string[]; link?: string };
-type Answer = { waiting: Waiting[]; checked: string[]; note?: string };
+type Answer = { held_only_from?: Record<string, string>; waiting: Waiting[]; checked: string[]; note?: string };
 
 async function makeWorld() {
   const { port } = appsPort();
@@ -89,10 +89,10 @@ test("across two sources, only what is unanswered and addressed to the owner is 
   const answered = ts(28);
   await slackMessage(w, "C2", 28, "U1", "<@U0> ok?");
   await slackMessage(w, "C2", 27, "U0", "yes", { thread: answered });
-  // A colleague's DM with the instance's bot, which the owner is not in.
+  // A colleague's DM with the instance's bot, which the owner is not in and the bot has not answered.
   await w.insert("src_slack.channel", { team_id: "T1", channel_id: "D9", name: "U1", channel_type: "im" });
   await slackMessage(w, "D9", 6, "U1", "hey bot, status?");
-  await slackMessage(w, "D9", 5.9, "UB", "all good", { bot: true, subtype: "bot_message" });
+  await w.insert("src_slack.bot_dm", { team_id: "T1", channel_id: "D9" });
   // Telegram: an unanswered DM, one answered by the owner's reaction, a muted group's mention and a group mention.
   await telegramChat(w, "7", "dm", "Sam");
   await telegramMessage(w, "7", "1048576", 8, "lunch?");
@@ -111,6 +111,8 @@ test("across two sources, only what is unanswered and addressed to the owner is 
 
   const got = await w.ask();
   expect(got.checked).toEqual(["slack", "telegram"]);
+  // Telegram's oldest message is hours old: the period asked is not all held. Slack's reaches back past it.
+  expect(got.held_only_from).toEqual({ telegram: ago(14).toISOString() });
   expect(got.waiting.map((x) => [x.source, x.name, x.kind, x.messages])).toEqual([
     ["slack", "#launch", "mention", 1],
     ["telegram", "Sam", "direct", 1],
@@ -135,15 +137,15 @@ test("a WhatsApp reaction by the owner answers a message", async () => {
   const send = (id: string, hours: number) => w.insert("src_whatsapp.message", { chat_jid: chat, message_id: id, sender_jid: chat, outgoing: false, sent_at: ago(hours), text: `hello ${id}`, mentions_me: false, replies_to_me: false, deleted: false });
   await send("a", 3);
   expect((await w.ask()).waiting).toMatchObject([{ source: "whatsapp", name: "Ari", link: "https://wa.me/15550001" }]);
-  // The owner is known by any address they have sent from, though they never wrote here.
-  await w.insert("src_whatsapp.message", { chat_jid: "other@g.us", message_id: "z", sender_jid: "999@s.whatsapp.net", outgoing: true, sent_at: ago(100), text: "hi", deleted: false });
-  await w.insert("src_whatsapp.reaction", { chat_jid: chat, message_id: "a", reactor: "999@s.whatsapp.net", emoji: "👍" });
+  // WhatsApp says which reaction is the owner's, wherever they reacted from.
+  await w.insert("src_whatsapp.reaction", { chat_jid: chat, message_id: "a", reactor: "999@s.whatsapp.net", emoji: "👍", from_me: true });
   expect((await w.ask()).waiting).toEqual([]);
-  // In a group the reactor is the owner because they have sent from that address, here only in another chat.
+  // In a group, someone else's reaction answers nothing.
   const group = "crew@g.us";
   await w.insert("src_whatsapp.chat", { chat_jid: group, type: "group", name: "Crew", muted: false, archived: false });
   await w.insert("src_whatsapp.message", { chat_jid: group, message_id: "g", sender_jid: chat, outgoing: false, sent_at: ago(2), text: "@owner ok?", mentions_me: true, replies_to_me: false, deleted: false });
+  await w.insert("src_whatsapp.reaction", { chat_jid: group, message_id: "g", reactor: chat, emoji: "👍", from_me: false });
   expect((await w.ask()).waiting).toMatchObject([{ name: "Crew", kind: "mention" }]);
-  await w.insert("src_whatsapp.reaction", { chat_jid: group, message_id: "g", reactor: "999@s.whatsapp.net", emoji: "👍" });
+  await w.insert("src_whatsapp.reaction", { chat_jid: group, message_id: "g", reactor: "999@s.whatsapp.net", emoji: "👍", from_me: true });
   expect((await w.ask()).waiting).toEqual([]);
 }, 120_000);

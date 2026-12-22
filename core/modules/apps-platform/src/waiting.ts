@@ -61,6 +61,7 @@ export async function waitingReplies(input: unknown, ctx: HostApi): Promise<unkn
   const sources = z.array(z.object({ schema: z.string().regex(/^src_[a-z0-9_]+$/) })).parse(await read("SELECT table_schema AS schema FROM information_schema.views WHERE table_name = $1 AND starts_with(table_schema, 'src_') ORDER BY 1", [VIEW]));
   const checked: string[] = [];
   const failed: string[] = [];
+  const shorter: Record<string, string> = {};
   const found: (z.infer<typeof Entry> & { source: string })[] = [];
   for (const { schema } of sources) {
     const source = schema.slice("src_".length);
@@ -68,6 +69,11 @@ export async function waitingReplies(input: unknown, ctx: HostApi): Promise<unkn
     try {
       // A source nobody connected holds no messages: it was not checked, and the answer must not read as "nothing waiting".
       if (!(await read(`SELECT 1 AS held FROM ${view} LIMIT 1`)).length) continue;
+      // A first sync may hold less than the period asked: nothing found before its oldest message is not "nothing waiting".
+      if (!(await read(`SELECT 1 AS held FROM ${view} WHERE sent_at <= $1::timestamptz LIMIT 1`, [since])).length) {
+        const [{ oldest } = { oldest: undefined }] = await read(`SELECT min(sent_at) AS oldest FROM ${view}`);
+        shorter[source] = z.coerce.date().parse(oldest).toISOString();
+      }
       for (const row of await read(sql(view), [since, limit + 1])) found.push({ source, ...Entry.parse(row) });
       checked.push(source);
     } catch (err) {
@@ -82,5 +88,5 @@ export async function waitingReplies(input: unknown, ctx: HostApi): Promise<unkn
   const entries = found.slice(0, limit).map(({ latest: _, since: from, link, excerpt, ...e }) => ({ ...e, since: from.toISOString(), excerpt: excerpt.reverse(), ...(link ? { link } : {}) }));
   // The page fits what the model reads of one tool result; what is cut is the least pressing.
   const { rows: waiting } = pageRows(entries, { max: PAGE_CHARS });
-  return { days, checked, ...unread, waiting, ...(found.length > waiting.length ? { more: `more conversations are waiting than the ${waiting.length} listed` } : {}) };
+  return { days, checked, ...(Object.keys(shorter).length ? { held_only_from: shorter } : {}), ...unread, waiting, ...(found.length > waiting.length ? { more: `more conversations are waiting than the ${waiting.length} listed` } : {}) };
 }

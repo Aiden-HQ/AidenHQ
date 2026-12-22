@@ -180,8 +180,9 @@ direct messages and mentions first, then threads, newest first, 20 unless `limit
 kind, `since` (the oldest unanswered message), the last three unanswered messages cut short, and a link where the app has one.
 An owner's message or recorded reaction answers what came before it: anywhere in a direct conversation; in a group, the same
 thread (the main line counts as one) or a thread under the message. Bots, muted and archived chats are left out; the
-Slack warehouse holds no mutes, archives or reactions, so those are not honoured there. Mail is not
-held in the warehouse, so it is not covered. A source holding no message is not listed in `checked`, and with none the tool
+Slack warehouse holds no mutes, archives or reactions, so those are not honoured there; DMs a bot of the instance is in
+(`src_slack.bot_dm`) never count. A source holding nothing as old as the period is named in `held_only_from` with its oldest
+message's time. Mail is not held in the warehouse, so it is not covered. A source holding no message is not listed in `checked`, and with none the tool
 says so rather than "nothing is waiting".
 
 The tool names no source. Each chat source declares one view, `src_<source>.chat_messages`, with these columns, and any source

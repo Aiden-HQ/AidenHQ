@@ -105,8 +105,9 @@ async function walk(env: Env, scope: string, o: { start?: string } = {}): Promis
   }
 }
 
-// A channel walk also restates who the owner is (table `owner`), beside the messages most tests are about.
-const read = (items: Item[]) => items.filter((i) => i.table !== "owner");
+// A channel walk also restates who the owner is (table `owner`) and that it is a bot's DM
+// (`bot_dm`), beside the messages most tests are about.
+const read = (items: Item[]) => items.filter((i) => i.table !== "owner" && i.table !== "bot_dm");
 const rowsOf = (items: Item[], table: string) => items.filter((i) => i.table === table).map((i) => i.row ?? {});
 const news = (items: Item[]) => items.filter((i) => Date.parse(i.at) >= LIVE_SINCE.getTime());
 const keyOf = (r: Obj, cols: string[]) => cols.map((c) => String(r[c])).join("/");
@@ -475,6 +476,7 @@ async function setup() {
 
 // The relations a user's queries and the board's views read, written by hand: every column, its type, tables and views alike.
 const RELATIONS: Record<string, string> = {
+  bot_dm: "team_id text, channel_id text, baseline boolean, first_seen_at timestamp with time zone, ingested_at timestamp with time zone, seq bigint",
   chat_messages: "conversation text, id text, thread text, name text, kind text, sent_at timestamp with time zone, from_owner boolean, sender text, text text, url text, to_owner boolean, owner_reacted boolean, ignore boolean",
   changes: "seq bigint, entity text, entity_id text, team_id text, channel_id text, field text, old_value text, new_value text, url text, observed_at timestamp with time zone, baseline boolean",
   channel: "team_id text, channel_id text, name text, channel_type text, baseline boolean, first_seen_at timestamp with time zone, ingested_at timestamp with time zone, seq bigint",
@@ -953,6 +955,8 @@ test("a message to the instance's bot, or naming another bot, is addressed to th
   const ask: ReturnType<Push["ask"]> = async (reader, method) => (reader === "bot" ? { ok: true, channel: { id: "D5", is_im: true, user: "UOTHER" } } : Promise.reject(new SlackError(method, "channel_not_found")));
   const to = await webhook(pushOf({ ask, owner: { user: "UOWNER", channel: "D0", bot: "UBOT" } }), dm);
   expect("items" in to && to.items[0]?.events?.[0]).toMatchObject({ kind: "message", to_agent: "*", entry: "slack:bot" });
+  // And the DM is kept as the bot's, so the coworker's words in it never count as waiting on the owner.
+  expect("items" in to && to.items[1]).toMatchObject({ table: "bot_dm", row: { team_id: "T1", channel_id: "D5" } });
   // A mention of another bot of the workspace (from its ingested directory) is flagged for Intake.
   const other = await webhook(pushOf({ read: async (name) => (name === "bots" ? [{ user_id: "UBOT2" }] : []) }), MENTIONS);
   expect("items" in other && other.items[0]?.events?.[0]?.data).toMatchObject({ other_bot: true });
