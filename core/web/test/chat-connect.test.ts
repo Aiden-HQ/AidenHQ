@@ -1,6 +1,7 @@
 // A chat's connect request on the Board: the Connect card, the line that carries on, the answer's messages as rows, and
 // Aiden's first chat as one column.
 import { describe, expect, it } from "bun:test";
+import { act } from "react";
 import { answer, mountApp, settle } from "./app-fixture";
 import { stubGlobal } from "./stubs";
 
@@ -14,7 +15,7 @@ const open = async (connect: unknown, comments: unknown[]) => {
     if (path === "/api/agents/chief-of-staff/chats") return answer({ current: "t-chat", currentRow: null, earlier: [], more: false });
     if (path === "/api/agents/chief-of-staff") return answer({ profile: { id: "a1", key: "chief-of-staff", name: "Aiden", hasChat: true, state: "idle", teammate: { job: "Chief of staff", face: null, sample: "", staff: [] }, now: [] }, needs: { rows: [], total: 0 }, tasks: [], behind: [], services: null });
     if (path === "/api/tasks/t-chat") return answer({ id: "t-chat", identifier: "T-1", title: "Chat with Aiden", status: "open", labels: [], comments, files: [], children: [], waiting: null, decisions: [], attempts: [], modelPaused: null, chat: { agent: { key: "chief-of-staff", name: "Aiden" }, settled: false }, connect });
-    if (path === "/api/connections") return answer({ tiles: [], added: [], organisations: [], organisation: { chosen: null, suggested: null }, model: null });
+    if (path === "/api/connections") return answer({ tiles: ["google_workspace", "microsoft_365"].map((name) => ({ name, module: name, title: name, signin: null, setup: null })), added: [], organisations: [], organisation: { chosen: null, suggested: null }, model: null });
     return undefined;
   });
   await settle();
@@ -30,6 +31,15 @@ describe("a chat's connect request", () => {
     const card = el.querySelector(".connect-card")!;
     expect(card.textContent).toContain("Gmail isn't connected yet");
     expect(card.querySelector("a")!.getAttribute("href")).toBe("#/connections/setup/google?step=audience&return=%23%2Fagents%2Ft%2Fchief-of-staff");
+  });
+
+  it("leaves a failed sign-in for Outlook, saying what it needs first", async () => {
+    const gmail = { connection: "google_workspace", module: "google", label: "Gmail", groups: [], setup: "done", state: "open" };
+    const outlook = { connection: "microsoft_365", module: "microsoft", label: "Outlook", groups: [], setup: "needed", state: "open", before: "Your admin may need to approve this." };
+    const { el } = await open({ since: at(1), mail: true, options: [gmail, outlook], failed: { connection: "google_workspace", why: { text: "access_denied", untrusted: true } } }, [comment("c1", "me", "Which messages need my reply?", 0)]);
+    const tiles = () => [...el.querySelectorAll<HTMLButtonElement>(".connect-card button")];
+    await act(async () => tiles().find((b) => b.textContent === "Use Outlook instead")?.click());
+    expect(el.querySelector(".connect-card")!.textContent).toContain("Your admin may need to approve this.");
   });
 
   it("carries on once connected and draws only a mail host's link as a message to open", async () => {

@@ -74,6 +74,20 @@ export function ConnectCard({ view, task, agentKey, reload }: { view: ChatConnec
 
   const others = (o: Option, word: (x: Option) => string) => view.options.filter((x) => x.connection !== o.connection).map((x) => action(x, false, word(x)));
 
+  // A connection with something to know first, once chosen: over another one's failure, but its own failure or missing access
+  // shows its recovery instead.
+  const lone = view.options.length === 1 && view.options[0]!.before ? view.options[0]!.connection : null;
+  const one = view.options.find((o) => o.connection === (picked ?? lone) && o.state === "open" && view.failed?.connection !== o.connection);
+  if (one?.before)
+    return card(
+      `Before you go to ${one.label}`,
+      one.before,
+      <>
+        {action(one, true, undefined, true)}
+        {view.options.filter((x) => x.connection !== one.connection).map((x) => <Button key={x.connection} onClick={() => setPicked(x.before ? x.connection : null)}>Use {x.label} instead</Button>)}
+      </>,
+    );
+
   const noAccess = view.options.find((o) => o.state === "no_access");
   if (noAccess) {
     const account = tileOf(noAccess)?.title ?? noAccess.label;
@@ -90,17 +104,6 @@ export function ConnectCard({ view, task, agentKey, reload }: { view: ChatConnec
     const fix = cause.step && failed.setup !== "none" ? <LinkButton variant="primary" href={setupHref(failed, cause.step)}>Fix it and try again</LinkButton> : action(failed, true, "Try again", true);
     return card(`${failed.label} isn't connected yet`, cause.text, <>{fix}{others(failed, (x) => `Use ${x.label} instead`)}</>, "bad", view.failed!.why.text);
   }
-
-  const one = view.options.find((o) => o.connection === picked) ?? (view.options.length === 1 && view.options[0]!.before ? view.options[0]! : undefined);
-  if (one?.before)
-    return card(
-      `Before you go to ${one.label}`,
-      one.before,
-      <>
-        {action(one, true, undefined, true)}
-        {view.options.filter((x) => x.connection !== one.connection).map((x) => <Button key={x.connection} onClick={() => setPicked(x.before ? x.connection : null)}>Use {x.label} instead</Button>)}
-      </>,
-    );
 
   const setup = view.options.some((o) => o.setup === "needed");
   return card(
