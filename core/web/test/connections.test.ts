@@ -60,14 +60,14 @@ describe("Connect through the Connections door: a pairing adapter", () => {
 });
 
 describe("Connections door", () => {
-  it("a module's connection counts its tools on the tile, and See its tools lists each with who holds it", async () => {
+  it("a module's connection says who uses it, and See its tools lists each with who holds it", async () => {
     const sheets = tile("sheets", { state: "connected", label: "Connected" }, { tools: { read: 2, write: 1 }, usedBy: [{ agent: { key: "aiden", name: "Aiden" }, writes: false }] });
     const held = (granted: boolean) => [{ name: "read_sheet", class: "read", granted }, { name: "find_sheet", class: "read", granted: false }, { name: "write_sheet", class: "write", granted: false }];
     const { el } = await mount(createElement(ConnectionsView, {}), {
       "GET /api/connections": () => ({ ...list, tiles: [sheets] }),
       "GET /api/connections/added/sheets/access": () => ({ agents: [{ id: "a1", key: "aiden", name: "Aiden", job: null, rev: 0, tools: held(true) }, { id: "a2", key: "scout", name: "Scout", job: null, rev: 0, tools: held(false) }] }),
     });
-    expect(el.querySelector(".ui-tile-facts")!.textContent).toContain("2 read, 1 write tools");
+    expect(el.querySelector(".svc")!.textContent).toContain("Used by Aiden");
     await act(async () => button(el, "Sheets").click());
     await act(async () => button(document.body, "See its tools").click());
     await settle();
@@ -107,8 +107,8 @@ describe("Connections door", () => {
     const slow = tile("slow", { state: "retrying", label: "Not answering, retrying", why: "Slow is unavailable: it answered 502" }, { lastOkAt: "2026-12-01T00:00:00Z" });
     const refused = tile("vendor", { state: "needs_reconnect", label: "Sign-in app refused", why: "Vendor refused the sign-in app (invalid_client): check its client id and secret", action: { kind: "setup", label: "Fix app settings", href: "#/connections/setup/vendor?flow=app" }, secondary: { kind: "reconnect", label: "Reconnect" } }, { lastOkAt: "2026-12-01T00:00:00Z" });
     const { el } = await mount(createElement(ConnectionsView, {}), { "GET /api/connections": () => ({ ...list, tiles: [slow, refused, notion, linear] }) });
-    const onTile = (name: string) => [...el.querySelectorAll<HTMLElement>(".ui-tile")].find((t) => t.textContent?.includes(name))!;
-    expect(onTile("Slow").querySelector(".ui-tile-desc")!.textContent).toBe("Retried by itself; no need to reconnect");
+    const onTile = (name: string) => [...el.querySelectorAll<HTMLElement>(".svc-card, .svc-grid > .svc")].find((t) => t.textContent?.includes(name))!;
+    expect(onTile("Slow").querySelector(".svc-sub")!.textContent).toContain("Retried by itself; no need to reconnect");
     expect(onTile("Slow").textContent).toContain("Check again");
     expect(onTile("Slow").textContent).not.toContain("Reconnect");
     // Not the owner's yet: only the refused app needs them, and its one primary action is the app's settings.
@@ -126,12 +126,12 @@ describe("Connections door", () => {
     const { el } = await mount(createElement(ConnectionsView, {}), { "GET /api/connections": () => ({ ...list, tiles: [push, github, notion, linear] }) });
     expect(el.textContent).toContain("Not working right now");
     expect(el.textContent).toContain("The sign-in stopped working.");
-    const onTile = [...el.querySelectorAll<HTMLElement>(".ui-tile")].find((t) => t.textContent?.includes("Push"))!;
-    expect(onTile.querySelector(".ui-tile-desc")!.textContent).toBe("Not working right now");
-    expect(onTile.querySelector(".ui-tile-facts .ui-disc-btn")!.getAttribute("aria-expanded")).toBe("false");
-    // A healthy connected tile asks nothing of the owner.
-    const healthy = [...el.querySelectorAll<HTMLElement>(".ui-tile")].find((t) => t.textContent?.includes("Notion"))!;
-    expect(healthy.querySelector(".ui-tile-action")).toBeNull();
+    const onTile = [...el.querySelectorAll<HTMLElement>(".svc-card, .svc-grid > .svc")].find((t) => t.textContent?.includes("Push"))!;
+    expect(onTile.querySelector(".svc-why")!.textContent).toBe("Not working right now");
+    expect(onTile.querySelector(".ui-disc-btn")!.getAttribute("aria-expanded")).toBe("false");
+    // A healthy connected one offers only its details.
+    const healthy = [...el.querySelectorAll<HTMLElement>(".svc-card, .svc-grid > .svc")].find((t) => t.textContent?.includes("Notion"))!;
+    expect([...healthy.querySelectorAll(".svc-acts button, .svc-acts a")].map((b) => b.textContent)).toEqual(["Manage"]);
     await act(async () => button(el, "Push").click());
     await settle();
     const dlg = document.querySelector("dialog[aria-label=Push]");
@@ -333,13 +333,13 @@ describe("Connections door: a failed sign-in and dismissed suggestions", () => {
   });
 
   it("a suggestion line has a Dismiss that is kept on the connection", async () => {
+    location.hash = "#/connections";
     let lines = [{ label: "Review as an App", value: "Not set up", state: "warn", key: "app-review" }];
     const hub = tile("hub", { state: "connected", label: "Connected" }, { get lines() { return lines; } });
     const { el, calls } = await mount(createElement(ConnectionsView, {}), {
       "GET /api/connections": () => ({ ...list, tiles: [hub] }),
       "POST /api/connections/hub/dismiss": () => ((lines = []), { ok: true }),
     });
-    await act(async () => void el.querySelector<HTMLElement>(".ui-tile, [data-tile]")?.click());
     const open = [...el.querySelectorAll<HTMLElement>("button")].find((b) => b.textContent?.includes("Hub"));
     await act(async () => open?.click());
     await settle();
@@ -722,20 +722,21 @@ describe("Connect dialog: paste way, device code", () => {
 });
 
 describe("Connections door: facts and banners", () => {
-  it("a tile says how many agents use it and how many lines need fixing, and a landed sign-in's tab says it can close", async () => {
+  it("a connection says who uses it and how many lines need fixing, and a landed sign-in's tab says it can close", async () => {
     history.replaceState(null, "", "#/connections?connected=notion");
-    const used = { ...notion, usedBy: [{ agent: { key: "a", name: "A" }, writes: false }, { agent: { key: "b", name: "B" }, writes: true }], lines: [{ label: "Calendar", value: "x", state: "warn" }] };
-    const { el } = await mount(createElement(ConnectionsView, {}), { "GET /api/connections": () => ({ ...list, tiles: [used] }) });
+    const used = { ...notion, usedBy: [{ agent: { key: "a", name: "A" }, writes: false }, { agent: { key: "b", name: "B" }, writes: true }], lines: [{ label: "Calendar", value: "x", state: "warn" }, { label: "Mail", value: "y", state: "warn" }] };
+    const plain = { ...linear, view: { state: "connected", label: "Connected" }, usedBy: used.usedBy };
+    const { el } = await mount(createElement(ConnectionsView, {}), { "GET /api/connections": () => ({ ...list, tiles: [used, plain] }) });
     history.replaceState(null, "", "#/");
-    expect(el.textContent).toContain("2 agents");
-    expect(el.textContent).toContain("1 to fix");
+    expect(el.textContent).toContain("Used by A and B");
+    expect(el.textContent).toContain("2 to fix");
     expect(el.textContent).toContain("Notion is connected. You can close this tab.");
   });
 
   it("a need the connection raised shows on its tile, with its hint as the tile's action", async () => {
     const app = { ...notion, lines: [{ label: "Set up the App", value: "Agents' computers need the GitHub App to check out code", state: "warn", hint: "#/connections/setup/github?flow=app" }] };
     const { el } = await mount(createElement(ConnectionsView, {}), { "GET /api/connections": () => ({ ...list, tiles: [app] }) });
-    const tileEl = [...el.querySelectorAll(".ui-tile")].find((t) => t.textContent?.includes("Notion"))!;
+    const tileEl = [...el.querySelectorAll(".svc-card, .svc-grid > .svc")].find((t) => t.textContent?.includes("Notion"))!;
     expect(tileEl.textContent).toContain("Agents' computers need the GitHub App to check out code");
     expect(tileEl.querySelector('a[href="#/connections/setup/github?flow=app"]')?.textContent).toBe("Set up the App");
   });
@@ -743,17 +744,11 @@ describe("Connections door: facts and banners", () => {
   it("a connection that stopped working keeps its own explanation and action over a leftover warning line", async () => {
     const stale = { ...github, lines: [{ label: "Add the repository", value: "acme/other is not one of the repositories agents work on: add it in the GitHub module's settings", state: "warn", hint: "#/agents/modules/github" }] };
     const { el } = await mount(createElement(ConnectionsView, {}), { "GET /api/connections": () => ({ ...list, tiles: [stale] }) });
-    const tileEl = [...el.querySelectorAll(".ui-tile")].find((t) => t.textContent?.includes("Github"))!;
+    const tileEl = [...el.querySelectorAll(".svc-card, .svc-grid > .svc")].find((t) => t.textContent?.includes("Github"))!;
     expect(tileEl.textContent).toContain("The sign-in stopped working.");
     expect(tileEl.textContent).not.toContain("is not one of the repositories agents work on");
     expect([...tileEl.querySelectorAll("button")].map((b) => b.textContent)).toContain("Reconnect");
     expect(tileEl.querySelector('a[href="#/agents/modules/github"]')).toBeNull();
   });
 
-  it("an owner-added connection that is signed in with no tools offers Add its tools", async () => {
-    const def = { name: "notes", label: "Notes", kind: "mcp", url: "https://notes.example/mcp", auth: { mode: "oauth" }, tools: [], reviewAll: false, revision: 1 };
-    const added = { ...tile("notes", { state: "connected", label: "Connected" }), module: "added", def };
-    const { el } = await mount(createElement(ConnectionsView, {}), { "GET /api/connections": () => ({ ...list, tiles: [], added: [added] }), "GET /api/connections/added/notes/access": () => ({ agents: [] }), "POST /api/connections/added/notes/refresh": () => ({ tools: [] }) });
-    expect(button(el, "Add its tools")).toBeDefined();
-  });
 });

@@ -1108,7 +1108,7 @@ export async function scopesRowsGone(deps: SourcesDeps, q: RowsQuery, ws: Worksp
   return new Map(scopes.map((s) => [s, whole]));
 }
 
-/** Whether the connection's "Ingest everything" switch is on, from its stored row. */
+/** whether the connection's "Keep a saved copy" switch is on, from its stored row. */
 export async function bulkIngestOn(deps: Pick<SourcesDeps, "store">, ws: WorkspaceId, connection: string): Promise<boolean> {
   const { rows } = await deps.store.pool.query("select bulk_ingest from core.connections where workspace_id = $1 and name = $2", [ws, connection]);
   return rows[0]?.bulk_ingest === true;
@@ -1118,7 +1118,7 @@ export async function bulkIngestOn(deps: Pick<SourcesDeps, "store">, ws: Workspa
 export function scopeAbsentRefusal(src: LoadedSource, account: string, scope: string, bulk: boolean): Refusal {
   const settings = src.coverage?.settings ?? [];
   const changes = settings.length ? `set ${settings.map((s) => `${s.key} "${s.title}"`).join(" and ")} in ${src.module}'s settings (#/agents/modules/${src.module}/settings)` : "";
-  if (!bulk) return refuse("unknown_scope", `no scope ${scope} for ${src.decl.name}/${account}: bulk ingest ("Ingest everything") is off for the ${src.connection} connection; turn it on${changes ? `, and ${changes}` : ""}`);
+  if (!bulk) return refuse("unknown_scope", `no scope ${scope} for ${src.decl.name}/${account}: bulk ingest ("Keep a saved copy") is off for the ${src.connection} connection; turn it on${changes ? `, and ${changes}` : ""}`);
   return refuse("unknown_scope", `no scope ${scope} for ${src.decl.name}/${account}: the source declares no such scope under its current settings${changes ? `; ${changes}` : ""}`);
 }
 
@@ -1164,7 +1164,7 @@ export async function resync(deps: SourcesDeps, ws: WorkspaceId, source: string,
 
 // The bulk intent a resync restores, in its own transaction: the connection row is taken before the event head, the order
 // reportStatus and the ingest toggle take them, so a status write cannot deadlock it. `restore` runs once the resync's own
-// write is in, and tells the Connections page as the toggle does, so the "Ingest everything" switch does not stay off.
+// write is in, and tells the Connections page as the toggle does, so the "Keep a saved copy" switch does not stay off.
 function bulkIntent(ws: WorkspaceId, connection: string) {
   const Connection = z.object({ module: z.string(), bulk_ingest: z.boolean() });
   return {

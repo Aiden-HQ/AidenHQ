@@ -123,6 +123,7 @@ function ProviderChoice({ value, saved, set, tiles, owner, refresh, back, fresh 
               {t.account && <span className="mp-account">{t.account}</span>}
               {fresh && NEEDS[t.id] && <span className="mp-terms">{NEEDS[t.id]}</span>}
               <span className="mp-terms">{t.terms}</span>
+              {t.id === "openrouter" && <span className="mp-terms">An account not set to "ZDR only" may still allow providers that keep prompts to investigate abuse. <a href="https://openrouter.ai/settings/privacy" target="_blank" rel="noreferrer noopener">OpenRouter privacy settings</a></span>}
               {t.view.why && !connected && <span className="mp-why">{t.view.why}</span>}
             </div>
             <div className="mp-provider-act">

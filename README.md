@@ -54,7 +54,8 @@ goes through approval gates that code enforces, below the model.
 - **One spend limit.** Model calls stop at the install's limit (default $50 a day, $1000 a month) until you raise it.
 - **Your data stays on your server,** and your secrets are sealed in the database; a backup opens with your password. The
   prompts a model reads go to your model provider (OpenRouter by default, with zero data retention); choose it before you
-  connect sensitive accounts.
+  connect sensitive accounts. Set your [OpenRouter privacy settings](https://openrouter.ai/settings/privacy) to "ZDR only":
+  an account left otherwise may still allow providers that keep prompts to investigate abuse.
 - **Every change can be read and rolled back.** Your local modules (agents, handbooks, skills, apps) live in your private
   instance repo, and settings are revisioned, with undo.
 - **One door in.** HTTPS on the server's public IP, Tailscale or an SSH tunnel, behind your
