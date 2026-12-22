@@ -28,3 +28,11 @@ test("an address Telegram can't open stays in view as text, so the message still
 test("a link whose label is code stays a link", () => {
   expect(types(renderTelegram("[`README.md`](https://a.b/r)"))).toEqual([["README.md", "TextUrl", "https://a.b/r"]]);
 });
+
+test("code fenced on one line keeps its words, and a fenced block still opens on its own line", () => {
+  const r = renderTelegram("Run this:\n```echo hello```\n```sh\nls\n```\nThen report back.");
+  expect(r.text).toBe("Run this:\necho hello\nls\nThen report back.");
+  expect(types(r)).toEqual([["echo hello", "Code", undefined], ["ls", "Pre", undefined]]);
+  expect(types(renderTelegram("````\n**ls**\n````"))).toEqual([["**ls**", "Pre", undefined]]);
+  expect(types(renderTelegram("[x](https://a.b/?q=```y```)"))).toEqual([["x", "TextUrl", "https://a.b/?q=```y```"]]);
+});

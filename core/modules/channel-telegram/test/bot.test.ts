@@ -401,7 +401,7 @@ test("a notice's Markdown shows as Telegram formatting with links to tap; HTML i
   });
   // Ranges count from the start of the whole message, the alert's own line included.
   expect(await body({ kind: "alert", text: "`x` failed" })).toMatchObject({ text: "\u{1F6A8} Needs you now\nx failed", entities: [{ type: "code", offset: 17, length: 1 }] });
-  expect(await body({ kind: "info", text: "```\n```" })).toMatchObject({ text: "```\n```" });
+  for (const plain of ["```\n```", "|x|||\n".repeat(600).trim()]) expect(await body({ kind: "info", text: plain })).toEqual({ chat_id: "55", text: plain, disable_web_page_preview: true });
   expect(await body({ kind: "decision", text, decision: { write: "w" } })).toEqual({ chat_id: "55", text, disable_web_page_preview: true });
 });
 

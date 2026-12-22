@@ -5,7 +5,7 @@ type Entity = { _: "textEntity"; offset: number; length: number; type: Record<st
 type Out = { text: string; entities: Entity[] };
 
 // A link's url may hold one level of balanced parentheses (Wikipedia's `Mercury_(planet)`).
-const INLINE = /`([^`\n]+)`|\*\*([^*\n]+?)\*\*|(?<![\p{L}\p{N}_])_(?=\S)([^_\n]+?)(?<=\S)_(?![\p{L}\p{N}_])|\[([^\]\n]+)\]\((https?:\/\/(?:[^\s()]|\([^\s()]*\))+)\)/gu;
+const INLINE = /(?:``)?`([^`\n]+)`(?:``)?|\*\*([^*\n]+?)\*\*|(?<![\p{L}\p{N}_])_(?=\S)([^_\n]+?)(?<=\S)_(?![\p{L}\p{N}_])|\[([^\]\n]+)\]\((https?:\/\/(?:[^\s()]|\([^\s()]*\))+)\)/gu;
 
 // Telegram refuses a whole message over one link it can't open: an address whose host has no dot (`http://localhost:8300`).
 const opens = (url: string) => URL.canParse(url) && /[.:]/.test(new URL(url).hostname);
@@ -55,7 +55,8 @@ export function renderTelegram(markdown: string): Out {
   };
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
-    if (/^\s*```/.test(line)) {
+    // A fence opens a block only with no backtick after it: ```code``` on one line is code in a sentence.
+    if (/^\s*`{3,}[^`]*$/.test(line)) {
       const body: string[] = [];
       for (i++; i < lines.length && !/^\s*```/.test(lines[i]!); i++) body.push(lines[i]!);
       const start = text.length;
