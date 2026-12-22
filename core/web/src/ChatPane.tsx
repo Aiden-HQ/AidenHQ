@@ -2,6 +2,7 @@
 // channel chat is `chat_task`. A message is a comment from the owner and the reply streams in as it is written, then the
 // journaled reply replaces it. A chat is settled out of the active list and comes back when anything is said on it. Shown on a
 // agent page's Chat tab (AgentChat.tsx), in Ask Aiden (AskAiden.tsx) and as a task's side chat (Drawer.tsx).
+import { CopyReply, FailedRun, ReplyFiles, stepWords, type Step } from "./ChatReply";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AnswerForm } from "./AnswerForm";
 import { ApprovalCard } from "./ApprovalCard";
@@ -102,6 +103,8 @@ export function Conversation({ agent: asked, task, mates, variant = "page", inte
   // is the final rendering. The stream is dropped once that comment is in the thread (or the kernel says it is done).
   const [stream, setStream] = useState<Stream>(null);
   const startedAt = useRef(0);
+  // The tool a running attempt is calling now, for the live line.
+  const [step, setStep] = useState<{ attempt: string; step: Step | null } | null>(null);
   const repliesNow = useRef(replies);
   repliesNow.current = replies;
   useEffect(() => {
@@ -117,6 +120,12 @@ export function Conversation({ agent: asked, task, mates, variant = "page", inte
       // ignore: a frame that isn't JSON carries no text
       } catch {}
     });
+    es.addEventListener("step", (e) => {
+      try {
+        setStep(JSON.parse(frameOf(e)));
+      // ignore: a frame that isn't JSON names no step
+      } catch {}
+    });
     // An attempt's end clears only its own preview: a follow-up's attempt may already be streaming.
     es.addEventListener("done", (e) => {
       let attempt: string | undefined;
@@ -125,6 +134,7 @@ export function Conversation({ agent: asked, task, mates, variant = "page", inte
         attempt = done.attempt;
       // ignore: a done with no JSON names no attempt, and ends whatever streams
       } catch {}
+      setStep((s) => (attempt && s && s.attempt !== attempt ? s : null));
       void Promise.resolve(load()).finally(() => setStream((s) => (attempt && s && s.attempt !== attempt ? s : null)));
     });
     return () => es.close();
@@ -227,11 +237,11 @@ export function Conversation({ agent: asked, task, mates, variant = "page", inte
         return (
           <div key={"type" in l ? l.key : l.id} className="conv-item">
             {sep && <div className="day-sep">{dayLabel(at)}</div>}
-            {"type" in l ? <NoteFold lines={l.items} from={l.at} until={l.until} prefix={prefix} /> : <LineView l={l} mates={mates} prefix={prefix} notRight={notRight} run={l.who === "agent" ? l.ran ?? null : null} />}
+            {"type" in l ? <NoteFold lines={l.items} from={l.at} until={l.until} prefix={prefix} /> : <LineView l={l} mates={mates} prefix={prefix} task={task} files={thread?.files} notRight={notRight} run={l.who === "agent" ? l.ran ?? null : null} />}
           </div>
         );
       }),
-    [lines, mates, prefix, notRight],
+    [lines, mates, prefix, task, thread?.files, notRight],
   );
 
   const head = (
@@ -316,7 +326,7 @@ export function Conversation({ agent: asked, task, mates, variant = "page", inte
           </div>
         </div>
         {!atEnd && <button className="jump-end" onClick={toEnd} aria-label="Jump to the latest message">↓</button>}
-        <LiveRow state={state} name={agent.name} since={thread.attempts[0]?.startedAt} why={thread.attempts[0]?.why} streaming={!!stream?.text} retry={retry} stop={stop} decisions={thread.decisions.length} paused={thread.modelPaused} />
+        <LiveRow state={state} name={agent.name} since={thread.attempts[0]?.startedAt} step={step?.step} why={thread.attempts[0]?.why} failure={thread.failure} streaming={!!stream?.text} retry={retry} stop={stop} decisions={thread.decisions.length} paused={thread.modelPaused} />
         <Composer key={seed?.n ?? 0} initialText={seed?.text} onSeeded={seed ? () => onSeeded?.(seed.n) : undefined} starters={opening && !lines.length && !sending.length ? opening.starters : starters} needsModel={!lines.length && !sending.length ? opening?.needsModel : undefined} waiting={!lines.length && !sending.length && opening?.waiting} handoff={!!intercept} placeholder={`Message ${agent.name}`} draftKey={`draft:${task}`} draftFrom={draftFrom} crew={mates.filter((m) => m.key !== agent.key)} autoFocus={!mobile} onSend={send} dropZone />
       </section>
       {!mobile && sheet && (
@@ -496,7 +506,7 @@ export const ChatFrame = ({ children }: { children: React.ReactNode }) => (
 
 // ------------------------------------------------------------------ lines
 
-const LineView = memo(function LineView({ l, mates, prefix, notRight, run }: { run: { id: string; seconds: number } | null; l: Line; mates: Mate[]; prefix: string; /** Files a correction on this reply (a live chat's agent replies only). */ notRight?: (reply: string, text: string) => Promise<unknown> }) {
+const LineView = memo(function LineView({ l, mates, prefix, task, files, notRight, run }: { task: string; /** The chat's files; each shows under the reply it came with. */ files: Thread["files"] | undefined; run: { id: string; seconds: number } | null; l: Line; mates: Mate[]; prefix: string; /** Files a correction on this reply (a live chat's agent replies only). */ notRight?: (reply: string, text: string) => Promise<unknown> }) {
   const [expanded, setExpanded] = useState(false);
   const [fixing, setFixing] = useState(false);
   const [fix, setFix] = useState("");
@@ -535,17 +545,19 @@ const LineView = memo(function LineView({ l, mates, prefix, notRight, run }: { r
         )}
       </div>
       {long && <button className="link-btn small" onClick={() => setExpanded(!expanded)}>{expanded ? "Show less" : "Show more"}</button>}
+      <ReplyFiles task={task} files={files?.filter((f) => f.reply === l.id) ?? []} />
       {run && <a className="run-line muted small" href={`#/r/${run.id}`} title="Open this run's steps">Ran for {ranFor(run.seconds)} ›</a>}
-      {l.who === "agent" && notRight && !l.corrected && (
+      {l.who === "agent" && (
         <>
           <div className="msg-actions">
-            {told ? (
+            <CopyReply text={l.text} />
+            {!notRight || l.corrected ? null : told ? (
               <span className="muted small" role="status">Noted: {l.name} has your correction.</span>
             ) : (
               <button className="link-btn small" aria-expanded={fixing} onClick={() => setFixing(!fixing)} title="Tell the agent this reply was wrong (recorded as a correction)">Not right</button>
             )}
           </div>
-          {fixing && (
+          {fixing && notRight && !l.corrected && (
             <>
             <div className="not-right">
               <input
@@ -594,7 +606,7 @@ function NoteFold({ lines, from, until, prefix }: { lines: Line[]; from: string;
 }
 
 /** One live row above the composer: what the agent is doing, or why it stopped. */
-function LiveRow({ state, name, since, why, streaming, retry, stop, decisions, paused }: { state: ReturnType<typeof liveOf>; name: string; since?: string; why?: string | null; streaming: boolean; retry: () => void; /** Resolves with what to tell the owner ("" when it went). */ stop: () => Promise<string>; decisions: number; /** A live run sleeping off a provider plan limit or a lost sign-in. */ paused: Thread["modelPaused"] }) {
+function LiveRow({ state, name, since, step, why, failure, streaming, retry, stop, decisions, paused }: { state: ReturnType<typeof liveOf>; name: string; since?: string; step: Step | null | undefined; why?: string | null; failure: Thread["failure"]; streaming: boolean; retry: () => void; /** Resolves with what to tell the owner ("" when it went). */ stop: () => Promise<string>; decisions: number; /** A live run sleeping off a provider plan limit or a lost sign-in. */ paused: Thread["modelPaused"] }) {
   const [, tick] = useState(0);
   const [stopping, setStopping] = useState(false);
   const [stopNote, setStopNote] = useState("");
@@ -620,7 +632,7 @@ function LiveRow({ state, name, since, why, streaming, retry, stop, decisions, p
     return (
       <div className="live-row working">
         <div className="live-line">
-          <span className="pulse" /> <b>{name}</b> <span className="shimmer">{streaming ? "is writing" : "is working"}</span>
+          <span className="pulse" /> <b>{name}</b> <span className="shimmer" role="status">{streaming ? "is writing" : step ? `· ${stepWords(step)}` : "is working"}</span>
           {since && <span className="live-clock">{elapsed(since)}</span>}
           <button className="btn" disabled={stopping} title="End this run: nothing more happens until you write again" onClick={() => (setStopping(true), setStopNote(""), void stop().then(setStopNote).finally(() => setStopping(false)))}>Stop</button>
         </div>
@@ -633,8 +645,7 @@ function LiveRow({ state, name, since, why, streaming, retry, stop, decisions, p
   if (state === "failed")
     return (
       <div className="live-row failed">
-        {`${name} stopped: ${why ?? "no reason given"}.`}{" "}
-        <button className="btn" onClick={retry}>Try again</button>
+        <FailedRun name={name} failure={failure} why={why} retry={retry} />
       </div>
     );
   return null;

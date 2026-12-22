@@ -130,7 +130,7 @@ const NEED_TONE: Record<NeedRow["kind"], "needs" | "failed"> = { approval: "need
 const NeedRows = ({ rows }: { rows: NeedRow[] }) => (
   <ListRows>
     {rows.map((r) => (
-      <ListRow key={`${r.kind}:${r.id}`} href={needHref(r)} status={<StatusDot tone={NEED_TONE[r.kind]}>{NEED_WORD[r.kind]}</StatusDot>} title={needText(r)} tip={`${r.agent?.name ?? "An agent"}: ${needText(r)}`} id={r.task?.identifier} time={ago(r.since)} timeTitle={new Date(r.since).toLocaleString(undefined, stampOpts())} />
+      <ListRow key={`${r.kind}:${r.id}`} href={needHref(r)} status={<StatusDot tone={NEED_TONE[r.kind]}>{NEED_WORD[r.kind]}</StatusDot>} title={needText(r)} tip={`${needText(r)} · ${r.agent?.name ?? "An agent"} · ${r.why}`} id={r.task?.identifier} time={ago(r.since)} timeTitle={new Date(r.since).toLocaleString(undefined, stampOpts())} />
     ))}
   </ListRows>
 );

@@ -113,10 +113,10 @@ export function RowDetail({ row, timezone, onClose, receipt, acts }: { row: Need
   );
   const open = row.task && <a className="home-drawer-open" href={`#/t/${row.task.identifier}`}>Open task <span aria-hidden>→</span></a>;
   const facts = row.task ? <TaskFacts task={row.task} issue={task} /> : <Facts items={[["Task", "Not tied to a task"]]} />;
-  const drawer = (body: React.ReactNode, foot: React.ReactNode) => (
+  const drawer = (body: React.ReactNode, foot: React.ReactNode, heading = row.title) => (
     <RowDrawer rowId={`${row.kind}:${row.id}`} onClose={onClose} head={head} foot={foot}>
       <div className="home-detail">
-        <h3 className="home-detail-title" title={row.title}>{row.title}</h3>
+        <h3 className="home-detail-title" title={heading}>{heading}</h3>
         {body}
       </div>
     </RowDrawer>
@@ -133,14 +133,17 @@ export function RowDetail({ row, timezone, onClose, receipt, acts }: { row: Need
   // A card and a question put their content first and their actions at the foot, in reach of a thumb.
   if (row.kind === "approval") return drawer(<ExplainPanel write={row.decision.id} onShown={setShown} onCard={setCard} />, <>{actions}{open}</>);
   if (row.kind === "answer" && !receipt) {
-    const lead = row.question.text !== row.title && row.question.text;
+    // A short question is the heading itself; a longer one keeps the heading short and is written out in full above the answer.
+    const short = row.question.text === row.title && row.title.length <= 100 && !row.title.includes("\n");
+    const heading = short ? row.title : `${row.agent?.name ?? "An agent"} asks`;
+    const lead = !short && row.question.text;
     const one = row.questions.length === 1 && !row.questions[0]!.multi && row.options.length > 0;
     const question = lead && <Markdown className="home-detail-md" text={lead} prefix={boardOf(row.task.identifier)} plainHtml />;
     const send = (t: string) => (setBusy(true), acts.answer(row, t).finally(() => setBusy(false)));
     const key = `${row.id}:${row.wait}:${row.since}`;
     return one
-      ? drawer(<AnswerSheet key={key} options={row.options} onAnswer={send} extra={<>{later}{open}</>}>{question}{about}</AnswerSheet>, null)
-      : drawer(<>{question}<AnswerForm key={key} questions={row.questions} askedAbove onAnswer={send} />{about}</>, <>{later}{open}</>);
+      ? drawer(<AnswerSheet key={key} options={row.options} onAnswer={send} extra={<>{later}{open}</>}>{question}{about}</AnswerSheet>, null, heading)
+      : drawer(<>{question}<AnswerForm key={key} questions={row.questions} askedAbove onAnswer={send} />{about}</>, <>{later}{open}</>, heading);
   }
   return (
     <RowDrawer rowId={`${row.kind}:${row.id}`} onClose={onClose} head={head} foot={open}>

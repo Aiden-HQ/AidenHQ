@@ -5,6 +5,7 @@ import { useState } from "react";
 import { displayName } from "./connection-groups";
 import type { Thread } from "./kernel-chat";
 import { Button, LinkButton } from "./ui";
+import { fileSize } from "./util";
 
 export type Step = { connection: string; tool: string; access: "read" | "write" | "destructive" };
 
@@ -57,7 +58,6 @@ export function CopyReply({ text }: { text: string }) {
 }
 
 const IMAGE = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
-const sized = (n: number) => (n >= 1_048_576 ? `${(n / 1_048_576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
 const kindOf = (name: string) => (/\.([a-z0-9]{1,5})$/i.exec(name)?.[1] ?? "file").toUpperCase();
 
 /** The files of one reply: images shown, everything else a chip that downloads. */
@@ -75,7 +75,7 @@ export function ReplyFiles({ task, files }: { task: string; files: Thread["files
         ) : (
           <a key={f.id} className="reply-file" href={href} target="_blank" rel="noopener noreferrer">
             <b>{f.name}</b>
-            <span>{kindOf(f.name)} · {sized(f.size)} · Open</span>
+            <span>{kindOf(f.name)} · {fileSize(f.size)} · Open</span>
           </a>
         );
       })}

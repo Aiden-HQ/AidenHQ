@@ -1,6 +1,6 @@
 // The phone's install prompt: shown once on Home after setup, in a browser tab on a phone. Settings' Phone app card keeps
 // the instructions. Android offers the browser's own install; an iPhone only installs from Safari's Share menu.
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { useQuery } from "./cache";
 import { isSignedOut } from "./kernel";
 import { INSTALL } from "./PhoneApp";
@@ -26,12 +26,16 @@ const remember = () => {
 };
 
 type InstallPrompt = Event & { prompt: () => Promise<unknown> };
-// The browser offers its install once, early: kept until the sheet's button uses it.
+// The browser offers its install once, whenever it chooses: kept until the sheet's button uses it, and the sheet redraws
+// when it arrives. Where the sheet will never be shown, the browser's own banner is left alone.
 let offered: InstallPrompt | null = null;
+const listeners = new Set<() => void>();
+const subscribe = (f: () => void) => (listeners.add(f), () => void listeners.delete(f));
 window.addEventListener("beforeinstallprompt", (e) => {
-  if (!("prompt" in e)) return;
+  if (!("prompt" in e) || seen() || platformOf() === "desktop") return;
   e.preventDefault();
   offered = e as InstallPrompt; // as: checked for `prompt`; the DOM types don't declare this event
+  for (const f of listeners) f();
 });
 
 export function InstallSheet() {
@@ -43,10 +47,10 @@ export function InstallSheet() {
 
 function AfterSetup({ onDone }: { onDone: () => void }) {
   const { data } = useQuery(QUERIES.home);
+  const prompt = useSyncExternalStore(subscribe, () => offered);
   const setUp = data && "getStarted" in data && data.getStarted?.phase === "done";
   if (!setUp || isSignedOut()) return null;
   const ios = platformOf() === "ios";
-  const prompt = offered;
   const install = () => void prompt?.prompt().finally(onDone);
   return (
     <Dialog

@@ -1099,4 +1099,35 @@ describe("roster faces in the Chat tab", () => {
     expect(hasFacePath(replies[2], TIE_PATH)).toBe(false);
     expect(hasFacePath(replies[2], BADGE_PATH)).toBe(false);
   });
+
+  it("says the running step in words, why a run stopped with one fix, and shows a reply's files with a copy", async () => {
+    const running = { id: "run-1", state: "running", startedAt: "2026-12-06T08:00:00Z" };
+    const state = { thread: thread({
+      comments: [comment("c1", "me", "How did support go?"), comment("c2", "agent", "The comparison is attached.")],
+      files: [{ id: "f1", name: "tickets.png", type: "image/png", size: 10, reply: "c2" }, { id: "f2", name: "compare.pdf", type: "application/pdf", size: 245760, reply: "c2" }, { id: "f3", name: "mine.txt", type: "text/plain", size: 1 }],
+      attempts: [running], working: true,
+    }) };
+    const copied: string[] = [];
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (t: string) => void copied.push(t) } });
+    const { el } = await open(state);
+    const reply = el.querySelector("#ask-aiden .msg.agent")!;
+    expect(reply.querySelector(".reply-image img")?.getAttribute("src")).toBe("/api/tasks/t-chat/attachments/f1");
+    expect(reply.querySelector(".reply-file")?.textContent).toBe("compare.pdfPDF · 240 KB · Open");
+    expect(reply.textContent).not.toContain("mine.txt");
+    await act(async () => [...reply.querySelectorAll("button")].find((b) => b.textContent === "Copy")!.click());
+    expect(copied).toEqual(["The comparison is attached."]);
+
+    await act(async () => streamOf("t-chat").emit("step", { attempt: "run-1", step: { connection: "web", tool: "web_search", access: "read" } }));
+    expect(el.querySelector("#ask-aiden .live-row")?.textContent).toContain("Searching the web");
+    await act(async () => streamOf("t-chat").emit("step", { attempt: "run-1", step: null }));
+    expect(el.querySelector("#ask-aiden .live-row")?.textContent).toContain("is working");
+
+    state.thread = thread({ comments: [comment("c1", "me", "Check the others.")], attempts: [{ ...running, state: "failed", endedAt: "2026-12-06T08:01:00Z", why: "402 insufficient credits" }], failure: { says: "the model account is out of credit", fix: "credit", connection: null } });
+    await act(async () => streamOf("t-chat").emit("done", { attempt: "run-1" }));
+    await settle();
+    const failed = el.querySelector("#ask-aiden .live-row.failed")!;
+    expect(failed.querySelector("[role=alert] p")?.textContent).toBe("Aiden stopped: the model account is out of credit.");
+    expect([...failed.querySelectorAll(".chat-failed-acts > *")].map((b) => b.textContent)).toEqual(["Add credit", "Try again"]);
+    expect(failed.querySelector("details")?.textContent).toContain("402 insufficient credits");
+  });
 });
