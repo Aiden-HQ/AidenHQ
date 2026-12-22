@@ -773,15 +773,20 @@ export function dockerHost(o: DockerHostOpts): DockerHost {
     renderedRunsc = runsc;
   }
 
+  /** The release the compose file on disk was written for; null before the first one. */
+  const renderedRelease = (): CoreManifest | null => {
+    const file = join(paths.opt, "manifest.json");
+    return existsSync(file) ? CoreManifest.parse(JSON.parse(readFileSync(file, "utf8"))) : null;
+  };
+
   /**
    * The isolated services, which Docker never starts (restart "no"): each has its network rule confirmed, and one that is not
    * running (a boot, a crash, a rule that failed before) is started. One whose rule cannot be confirmed is stopped and told.
    */
   async function superviseIsolated(): Promise<void> {
     const s = await o.state();
-    const manifest = join(paths.opt, "manifest.json");
-    if (!existsSync(manifest)) return;
-    const running = CoreManifest.parse(JSON.parse(readFileSync(manifest, "utf8")));
+    const running = renderedRelease();
+    if (!running) return;
     for (const x of isolatedServices(running, s.foreignEnabled ?? [], s.foreignEnv ?? {})) {
       const why = await isolate(x);
       if (why !== null) {
@@ -800,7 +805,8 @@ export function dockerHost(o: DockerHostOpts): DockerHost {
 
   async function beforeRestart(service: string): Promise<void> {
     const s = await o.state();
-    const running = CoreManifest.parse(JSON.parse(readFileSync(join(paths.opt, "manifest.json"), "utf8")));
+    const running = renderedRelease();
+    if (!running) return;
     const x = isolatedServices(running, s.foreignEnabled ?? [], s.foreignEnv ?? {}).find((i) => i.name === service);
     const why = x ? await isolate(x) : null;
     if (why !== null) throw new Refused(`${service} is not restarted: ${why}`);

@@ -228,7 +228,8 @@ export function renderModuleServices(m: CoreManifest, module: string, settings: 
       ...(s.depends_on?.length ? { depends_on: after } : {}),
       init: true,
       cap_drop: ["ALL"],
-      security_opt: ["no-new-privileges:true"],
+      // gVisor releases since 20261130 apply Docker's profile inside the sandbox, refusing a program's own sandbox (Chromium's).
+      security_opt: ["no-new-privileges:true", ...(isolated ? ["seccomp=unconfined"] : [])],
       mem_limit: s.limits.memory,
       cpus: s.limits.cpus,
       pids_limit: s.limits.pids ?? 512,

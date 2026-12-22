@@ -2,7 +2,7 @@
 // id answered without running twice, control changes that fence and drain, and reset.
 import { z } from "zod";
 import { COMMAND_DEADLINE_MS, CONTRACT, CONTROL_DEADLINE_MS, type CommandReply, type CommandRequest, type ControlReply, type ControlRequest, type ErrorCode, type Mode, type Op, type PageResult, type ResetReply, type ResetRequest, type State } from "../../src/contract.ts";
-import { chromium, driver, pages } from "./browser.ts";
+import { chromium, driver, pages, stopLoading } from "./browser.ts";
 
 type Command = z.infer<typeof CommandReply>;
 type Result = z.infer<typeof PageResult>;
@@ -159,7 +159,10 @@ export function bridge() {
       const deadline = setTimeout(interrupt, COMMAND_DEADLINE_MS);
       const work = perform(req.command, abort.signal)
         .catch((e: unknown): Command => ({ ok: true, state: "unknown", message: String(e).slice(0, 2_000) }))
-        .then((reply) => (entry.reply = reply))
+        .then(async (reply) => {
+          if (abort.signal.aborted || (req.command.op === "open" && !(reply.ok && reply.state === "done"))) await stopLoading();
+          return (entry.reply = reply);
+        })
         .finally(() => {
           clearTimeout(deadline);
           running = null;

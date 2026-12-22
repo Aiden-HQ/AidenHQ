@@ -12,6 +12,7 @@ updates:
       - /core/image/runtime
       - /core/image/ui-review
       - /core/modules/apps-platform/starter
+      - /core/modules/browser/service
       - /scripts
     schedule: { interval: weekly }
     cooldown: { default-days: 7 }

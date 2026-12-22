@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { createHmac, randomUUID } from "node:crypto";
-import { cpSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1240,6 +1240,22 @@ describe("module services", () => {
     // Whisper is voice's own: another module naming it is refused, and voice (official) is placed as a foreign runtime.
     expect(await call(x, "peer", { service: "whisper", path: "/asr" })).toMatchObject({ why: expect.stringContaining("service whisper is not declared by module peer") });
     expect(await x.tx((w) => moduleServices(w.tx, x.ws, ["voice"], async () => undefined, async () => undefined))).toEqual([]);
+  }, 60_000);
+
+  test("a service declared with a credential is called with its bearer, which only a shipped module may declare", async () => {
+    const official = root({ svc: join(services, "svc") });
+    const file = join(official, "svc", "manifest.yaml");
+    writeFileSync(file, readFileSync(file, "utf8").replace("    port: 8080\n", "    port: 8080\n    credential: true\n"));
+    expect(parseManifest(Bun.YAML.parse(readFileSync(file, "utf8")), "local")).toMatchObject({ ok: false, errors: ["services.echo.credential is for modules the product ships: remove it"] });
+    h = await hostWorld({ dirs: { official }, serviceUrl });
+    const x = h;
+    // Before the updater has made it, the call is refused rather than sent without it.
+    expect(await call(x, "svc", { service: "echo", path: "/ping" })).toMatchObject({ why: expect.stringContaining("has no credential yet") });
+    x.vault.put("svc_echo_token", "per-install-bearer");
+    expect(await call(x, "svc", { service: "echo", path: "/ping" })).toMatchObject({ ok: true, value: { status: 200 } });
+    expect(seen.map((s) => s.headers.authorization)).toEqual(["Bearer per-install-bearer"]);
+    expect(await x.host.serviceCredential("svc", "echo")).toBe("per-install-bearer");
+    expect(await x.host.serviceCredential("svc", "other")).toBeUndefined();
   }, 60_000);
 
   // A stand-in for phase 7's updater that renders each body as the host would: the runtime from `placement`.

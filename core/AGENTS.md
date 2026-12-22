@@ -53,6 +53,9 @@ The core: Postgres 18 and TypeScript on Bun. A standalone package with its own `
   opening with the agent's name (`<Name>, …` or `Hi <Name>, …`) summons it; mail declares false so a salutation never summons.
   Module API 3.18 adds `SEND_PROVENANCE`: the fixed, non-secret value agent mail sends write in the `X-AidenHQ-Token` header.
   Module API 3.19 lets a service's `when` be a list of clauses, any of which places it, and lets `speech` be tested there.
+  Module API 3.20 adds, for a module the product ships alone: `services.<svc>.credential: true` (a per-install bearer only the
+  service and the kernel read; the kernel adds it to `services.call`), a service `image` left out (the release pins the one it
+  builds), `opt_in: true` (the module starts off) and `unlisted: true` (not offered on the Modules page yet).
 - `core/modules/<m>/manifest.yaml` is a protocol 2 module; `core/modules/defaults.json` is the default bundle.
 
 ## Where each area is documented

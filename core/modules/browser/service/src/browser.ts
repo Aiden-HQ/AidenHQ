@@ -11,7 +11,7 @@ const DRIVER_HOME = "/tmp/driver";
 
 export type Profile = "new" | "ok" | "damaged" | "held";
 export type Status = "starting" | "up" | "down";
-const Targets = z.array(z.object({ id: z.string(), url: z.string(), title: z.string(), type: z.string() }));
+const Targets = z.array(z.object({ id: z.string(), url: z.string(), title: z.string(), type: z.string(), webSocketDebuggerUrl: z.string().optional() }));
 const Version = z.object({ webSocketDebuggerUrl: z.string() });
 const Driven = z.object({ success: z.boolean(), data: z.record(z.string(), z.unknown()).nullish(), error: z.string().nullish() });
 export type Page = { id: string; url: string; title: string };
@@ -71,9 +71,27 @@ export async function startScreen(): Promise<void> {
 
 /** The pages open in the browser, the one in front first. Answers even while a page dialog blocks the driver. */
 export async function pages(): Promise<Page[]> {
+  return (await targets()).map(({ id, url, title }) => ({ id, url, title }));
+}
+
+async function targets() {
   const r = await fetch(`${CDP}/json/list`, { signal: AbortSignal.timeout(3_000) });
-  const list = Targets.parse(await r.json());
-  return list.filter((p) => p.type === "page").map(({ id, url, title }) => ({ id, url, title }));
+  return Targets.parse(await r.json()).filter((p) => p.type === "page");
+}
+
+/** Gives up on whatever the page in front is still loading: until then the driver cannot attach to its tab. */
+export async function stopLoading(): Promise<void> {
+  const url = (await targets().catch(() => []))[0]?.webSocketDebuggerUrl;
+  if (!url) return;
+  const ws = new WebSocket(url);
+  await Promise.race([
+    new Promise<void>((done) => {
+      ws.onopen = () => ws.send(JSON.stringify({ id: 1, method: "Page.stopLoading" }));
+      ws.onmessage = ws.onerror = () => done();
+    }),
+    Bun.sleep(3_000),
+  ]);
+  ws.close();
 }
 
 export function chromium(onExit: () => void) {

@@ -15,7 +15,7 @@ export { Paths, masterKeyFile, provisionPlan } from "./compose.ts";
 export { renderCompose, type Exposure } from "./compose.ts"; // test seam: the real-Docker worker-boundary test needs a custom compose project and launcher: false, which wire() does not offer
 export { renderCaddy } from "./caddy.ts"; // test seam: updater tests render Caddyfiles directly
 export { restorableRoles, ROLES_SQL } from "./host.ts";
-export { dockerHost, exec } from "./host.ts"; // test seam: real-Docker worker-boundary test and the updater tests drive the host and exec directly
+export { dockerHost, exec, type Exec } from "./host.ts"; // test seam: real-Docker worker-boundary test and the updater tests drive the host and exec directly
 export { Config, RestartUnknown, createApi, type ConfigResult } from "./api.ts";
 export { type Available } from "./api.ts"; // test seam: updater API tests name the availability port
 export { install } from "./install.ts";

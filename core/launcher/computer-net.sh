@@ -41,7 +41,9 @@ if [ -n "$have" ] && [ "$have" != "$want" ]; then
   docker network rm "$NET" >/dev/null
   have=""
 fi
-[ -n "$have" ] || docker network create --driver bridge --subnet "$SUBNET" --gateway "$GATEWAY" \
+# The peer's address is fixed, so no address handed out by Docker may take it: after a reboot the kernel rejoins before the peer starts.
+range=""; [ -z "$PEER" ] || range="--ip-range ${SUBNET%.*}.128/25"
+[ -n "$have" ] || docker network create --driver bridge --subnet "$SUBNET" --gateway "$GATEWAY" $range \
   -o com.docker.network.bridge.name="$BRIDGE" -o com.docker.network.bridge.enable_icc="$ICC" "$NET" >/dev/null
 
 # Our own nft table: an accept elsewhere never overrides a drop here. Input = anything addressed to the host itself (its LAN,
