@@ -10,7 +10,7 @@ import { AgentId, Cell, errText, head, log, Tier, ToolOutside, type WorkspaceId,
 import { AgentModels } from "../models/index.ts";
 import { applies } from "../kinds/index.ts";
 import { loadSkills, type SkillIndex } from "./skills.ts";
-import type { Tx } from "../store/index.ts";
+import { lockRoutinesOf, type Tx } from "../store/index.ts";
 import { readTeams, retractRoutineSubscriptions, type TeamMember, Selector, syncRoutineSubscription } from "../work/index.ts";
 import { TIER, type LoadedModule } from "./module.ts";
 import { coincide, cronProblem, nextSlot, validZone } from "../schedule/index.ts";
@@ -403,12 +403,35 @@ export async function settleContributions({ tx, ws, admitted }: Load, o: { offer
   if (o.offers) await settleOffers(tx, ws);
 }
 
+const isScoped = (m: LoadedModule): boolean => m.manifest.recipe !== undefined || Object.values(m.manifest.routines ?? {}).some((r) => r.uses !== undefined);
+
+/**
+ * The routines a publish, a settle or a retraction of `modules` may write (their locks, their schedules, then the tasks they filed
+ * in id order), taken before anything in its transaction takes the event head. A delivery, a slot, a run's end, a comment and an
+ * unarmed check each hold one of these while they wait for the head, so taking one after it would deadlock with them.
+ * `scopes`: the modules whose recipes and scoped routines are refreshed too (`refreshRecipes`).
+ */
+export async function lockRoutines(tx: Tx, ws: WorkspaceId, modules: string[], scopes: ReadonlyMap<string, LoadedModule> = new Map()): Promise<void> {
+  const names = [...new Set([...modules, ...[...scopes.values()].filter(isScoped).map((m) => m.name)])];
+  await lockRoutinesOf(tx, ws, names);
+  const { rows } = await tx.query("select id from core.schedules where workspace_id = $1 and module = any($2::text[]) order by id for no key update", [ws, names]);
+  // What `stampStandingModule` marks (a closed standing task too), `narrowOpen` narrows and a re-registration edits or adopts.
+  await tx.query(
+    `select 1 from core.tasks t
+      where t.workspace_id = $1 and t.created_by->>'kind' = 'schedule'
+        and ((t.created_by->>'schedule' = any($3::text[]) and (${OPEN_TASK("t")} or t.created_by->>'standing' = 'true'))
+          or (${OPEN_TASK("t")} and (t.created_by->>'module' = any($2::text[])
+            or t.id in (select b.task_id from core.subscriptions b where b.workspace_id = $1 and b.schedule_id::text = any($3::text[])))))
+      order by t.id for no key update of t`,
+    [ws, names, rows.map((r) => Row.parse(r).id)],
+  );
+}
+
 // Every other recipe's (and scoped routine's) tools resolve again against today's tools and grants, so a tool reclassified
 // or a grant dropped since it published never stays in its runs' scope. One that no longer resolves runs with no tools.
 export async function refreshRecipes(c: Load, publishing?: LoadedModule) {
   for (const r of [...c.admitted.values()].sort((a, b) => a.name.localeCompare(b.name))) {
-    const scoped = r.manifest.recipe !== undefined || Object.values(r.manifest.routines ?? {}).some((x) => x.uses !== undefined);
-    if (r.name === publishing?.name || !scoped) continue;
+    if (r.name === publishing?.name || !isScoped(r)) continue;
     const { rows } = await c.tx.query("select id, agent_id, task_template, key from core.schedules where workspace_id = $1 and module = $2 order by id", [c.ws, r.name]);
     let needs: string[] = [];
     try {
