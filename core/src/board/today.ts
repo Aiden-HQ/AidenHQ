@@ -14,7 +14,7 @@ import type { Store } from "../store/index.ts";
 // read tool). A request never reads a vendor: the board's own timer (one pass a minute, `tick`) keeps one slot per workspace and Home
 // reads the slot with its age. The slot is read again when it is five minutes old, when the day it was read for has ended, and when
 // the calendar's connection, account or module is not the one it was read from. A failed read keeps the last answer beside its
-// error; a calendar never connected has no card at all. A calendar never connected has no card at all. An open task whose words name an event's id is that event's prep.
+// error; a calendar never connected has no card at all. An open task whose words name an event's id is that event's prep.
 
 const ReadDecl = z.object({ id: z.string(), connection: z.string(), tool: z.string() });
 // A zone Intl knows (a calendar may answer a fixed offset): anything else hides the card instead of breaking Home's render.
@@ -55,7 +55,7 @@ export function todayPort(store: Store, m: ModuleHost, now: () => number = Date.
     // A calendar that was never connected is not an error to show: there is no card until it has worked once.
     if (c?.status !== "connected" && !c?.connected_at) return undefined;
     const accounts = (await store.pool.query("select account, is_default from core.connection_accounts where workspace_id = $1 and connection = $2 order by account", [ws, decl.data.connection])).rows.map((r) => `${String(r.account)}${r.is_default === true ? "*" : ""}`);
-    return { ...decl.data, print: `${owner.name}@${owner.digest}|${String(c?.status)}|${String(c?.account)}|${String(c?.connected_at)}|${accounts.join(",")}` };
+    return { ...decl.data, lost: c?.status !== "connected", print: `${owner.name}@${owner.digest}|${String(c?.status)}|${String(c?.account)}|${String(c?.connected_at)}|${accounts.join(",")}` };
   };
   /** What the card shows from a slot at `at`: events only for the day they were read for. */
   const view = (slot: Slot, at: Date) => {
@@ -115,7 +115,10 @@ export function todayPort(store: Store, m: ModuleHost, now: () => number = Date.
           slot.readAt = done;
           delete slot.error;
         }
-      } else slot.error = (got.kind === "failed" ? got.error : got.kind === "refused" ? got.why : "the calendar's read has no known outcome").slice(0, 300);
+      }
+      // A lost sign-in is said for the person: the tool's own refusal names the connection by its id, for the agent that called it.
+      else if (decl.lost && got.kind === "refused") slot.error = "it needs reconnecting, on the Connections page";
+      else slot.error = (got.kind === "failed" ? got.error : got.kind === "refused" ? got.why : "the calendar's read has no known outcome").slice(0, 300);
       await publish(ws, slot, done);
     };
     const got = await within(call, readMs, () => "late" as const).catch((e: unknown) => ({ kind: "failed" as const, error: errText(e) }));
