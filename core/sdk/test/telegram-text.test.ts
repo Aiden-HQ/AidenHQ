@@ -24,3 +24,7 @@ test("an address Telegram can't open stays in view as text, so the message still
   expect(r.text).toBe("See T-12 (http://localhost:8300/#/t/T-12) and the board");
   expect(types(r)).toEqual([["T-12", "Bold", undefined], ["the board", "TextUrl", "https://agents.example.ts.net/#/t/T-12"]]);
 });
+
+test("a link whose label is code stays a link", () => {
+  expect(types(renderTelegram("[`README.md`](https://a.b/r)"))).toEqual([["README.md", "TextUrl", "https://a.b/r"]]);
+});

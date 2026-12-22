@@ -31,7 +31,9 @@ function inline(src: string): Out {
       continue;
     }
     const type = m[2] !== undefined ? { _: "textEntityTypeBold" } : m[3] !== undefined ? { _: "textEntityTypeItalic" } : { _: "textEntityTypeTextUrl", url: m[5] };
-    entities.push({ _: "textEntity", offset: text.length, length: inner.text.length, type }, ...shift(inner.entities, text.length));
+    // Telegram's code can't share its words with another range: a link's label keeps the link.
+    const within = m[5] === undefined ? inner.entities : inner.entities.filter((e) => e.type._ !== "textEntityTypeCode");
+    entities.push({ _: "textEntity", offset: text.length, length: inner.text.length, type }, ...shift(within, text.length));
     text += inner.text;
   }
   return { text: text + src.slice(last), entities };

@@ -59,6 +59,8 @@ const ENTITY: Record<string, string> = { textEntityTypeBold: "bold", textEntityT
 // of its own (a button, a mention, an image Telegram would fetch).
 function formatted(markdown: string): { text: string; entities?: Record<string, unknown>[] } {
   const r = renderTelegram(markdown);
+  // Only markup (an empty code block): Telegram refuses an empty message.
+  if (!r.text.trim()) return { text: markdown };
   const entities = r.entities.map(({ offset, length, type }) => ({ type: ENTITY[String(type._)], offset, length, ...(type.url === undefined ? {} : { url: type.url }) }));
   return { text: r.text, ...(entities.length ? { entities } : {}) };
 }
