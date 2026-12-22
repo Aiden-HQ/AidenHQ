@@ -6,8 +6,8 @@ import { same } from "./format";
 import { useEffect, useRef, useState } from "react";
 import { HttpStatusError } from "./kernel";
 import { accessOf, addedApi, grantsOf, saveAdded, type Access, type AddedTile, type Grants } from "./kernel-added";
-import { ToolsEditor, WhoUses, type ToolRow } from "./ListedParts";
-import { canWriteGrants, cleanGrants, GUIDE_MAX } from "./AddConnection";
+import { canWriteGrants, cleanGrants, ToolsEditor, WhoUses, type ToolRow } from "./ListedParts";
+import { GUIDE_MAX } from "./AddConnection";
 import { Banner, Button, Disclosure, Switch } from "./ui";
 import "./listed-connections.css";
 import { errText } from "./util";
@@ -77,15 +77,6 @@ export function ListedPanel({ tile, primary, reload, onRemoved }: { tile: AddedT
   const choices = (seen ?? []).map((a) => a.agent);
   // The destructive tools any agent may be given by name: those the kernel lists on this connection.
   const destructive = [...new Set((seen ?? []).flatMap((a) => a.tools.filter((t) => t.class === "destructive").map((t) => t.name)))];
-
-  // Signed in with no tools yet: the vendor's tools are looked up once, as they come in off for the owner to switch on.
-  const looked = useRef(false);
-  useEffect(() => {
-    if (primary && tools.length === 0 && !looked.current && busy === "") {
-      looked.current = true;
-      void refresh();
-    }
-  }, [primary, tools.length]);
 
   const refresh = async () => {
     setBusy("refresh");

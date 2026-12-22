@@ -322,7 +322,7 @@ export function addedConnections(d: Deps): Added {
       const got = await checked();
       // Only a list read now counts: an old one is not passed off as the vendor's current tools.
       const at = (r: Record<string, unknown> | undefined) => (r?.checked_at instanceof Date ? r.checked_at.getTime() : undefined);
-      if (row.kind === "mcp" && (at(got) === undefined || at(got) === at(was))) return refuse("not_connected", "it didn't answer: connect it, then refresh");
+      if (row.kind === "mcp" && (at(got) === undefined || at(got) === at(was))) return refuse("not_connected", "it didn't answer: check that it is connected and its address is right");
       const seen = row.kind === "http" ? RAW_TOOLS : ListedTools.shape.tools.catch([]).parse(got?.tools_seen);
       const on = new Set(row.tools.filter((t) => t.on).map((t) => t.name));
       return { ok: true, revision: row.revision, tools: seen.map((t) => ({ name: t.name, description: (t.description ?? "").slice(0, 600), proposed: row.kind === "http" ? httpClass(t.name) : propose(t), known: on.has(t.name) })) };

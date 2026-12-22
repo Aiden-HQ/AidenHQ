@@ -42,6 +42,24 @@ export function ToolsEditor({ tools, onChange, disabled, fixedClass }: { tools: 
   );
 }
 
+const hasWrites = (tools: { class: ToolClass; on: boolean }[]) => tools.some((t) => t.on && t.class === "write");
+
+/** Whether "Reads and writes" is offered: an MCP server only once its confirmed tools include a write (an HTTP API has none:
+ * its request tool is granted by name). An unconfirmed list (`[]` before sign-in or Refresh) keeps the choice. */
+export const canWriteGrants = (kind: "mcp" | "http", tools: { class: ToolClass; on: boolean }[] | null) => kind !== "http" && (tools === null || tools.length === 0 || hasWrites(tools));
+
+/** Destructive tools an agent may run by name must still exist and be on and destructive. */
+export function cleanGrants(grants: Grants, tools: { name: string; class: ToolClass; on: boolean }[], kind: "mcp" | "http"): Grants {
+  const live = new Set(tools.filter((t) => t.on && t.class === "destructive").map((t) => t.name));
+  // A confirmed MCP tool list with no write tool on has nothing to write: "reads and writes" saves as plain reads. An HTTP
+  // API's request tool is destructive, so it is granted by name, never by the write choice.
+  const writes = canWriteGrants(kind, tools);
+  return Object.fromEntries(Object.entries(grants).map(([id, g]) => {
+    const d = (g.destructive ?? []).filter((n) => live.has(n));
+    return [id, { access: g.access === "write" && !writes ? "read" as const : g.access, ...(d.length ? { destructive: d } : {}) }] as const;
+  }));
+}
+
 type Use = "off" | "read" | "write";
 const USES: readonly (readonly [Use, string])[] = [
   ["off", "Doesn't use it"],
