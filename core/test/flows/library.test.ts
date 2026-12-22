@@ -576,7 +576,14 @@ async function pinWorld(seedFiles: Record<string, string>, review?: ReviewHook) 
     await git(work, "push", "-q", "origin", "HEAD:main");
     return await git(work, "rev-parse", "HEAD");
   };
-  return { h, inst, root, base, commit };
+  const remove = async (paths: string[], message: string) => {
+    for (const path of paths) rmSync(join(work, path), { recursive: true, force: true });
+    await git(work, "add", "-A");
+    await git(work, "commit", "-q", "-m", message);
+    await git(work, "push", "-q", "origin", "HEAD:main");
+    return await git(work, "rev-parse", "HEAD");
+  };
+  return { h, inst, root, base, commit, remove };
 }
 
 /** The row a pin leaves. */
@@ -876,4 +883,27 @@ test("a library change on a local module whose running-pin commit is gone lands 
   const [prepared] = await h.q("select args from core.writes where workspace_id = $1 and connection = 'code' and tool = 'library_change' and args->>'from' = $2 order by created_at desc, id desc limit 1", [h.ws, missing]);
   expect(prepared?.args?.from).toBe(missing);
   expect(String(prepared?.args?.change ?? "")).toContain(`The running-pin commit ${missing} is unavailable in the instance repository`);
+}, 120_000);
+
+test("a local module removed from main while its running-pin commit is gone still raises a drift incident", async () => {
+  const missing = "c0ffee00".repeat(5);
+  const { h, inst, base: a, remove } = await pinWorld({
+    "modules/kit/manifest.yaml": KIT_MANIFEST(["one"], ["kit.tidy"]),
+    "modules/kit/agents/a/AGENTS.md": "# A\n\nKeep notes.\n",
+    "modules/kit/skills/tidy/SKILL.md": KIT_TIDY,
+  });
+  await pinAt(h, inst, "kit", a);
+  await h.q("update core.modules set source = jsonb_set(source, '{sha}', to_jsonb($3::text)) where workspace_id = $1 and name = $2", [h.ws, "kit", missing]);
+  await h.tx((t) => createAgent(t, { key: "fleet-steward", name: "Steward", model: "m", settler: true }));
+  await remove(["modules/kit"], "remove kit");
+
+  const drift = await h.core.pinDrift!(h.ws, ["kit"]);
+  expect(drift?.get("kit")).toMatchObject({ from: missing, files: [], removed: true });
+
+  const run: IncidentPort = (_ws, fn) => h.tx(fn);
+  await checkPinDrift({ store: h.core.store, ws: h.ws, run, drift: (names) => h.core.pinDrift!(h.ws, names) });
+  const tasks = await h.q("select t.title, t.body from core.tasks t join core.task_markers m on m.workspace_id = t.workspace_id and m.task_id = t.id where t.workspace_id = $1 and m.marker = 'incident:core:modules|drift:kit'", [h.ws]);
+  expect(tasks).toHaveLength(1);
+  expect(tasks[0]).toMatchObject({ title: "The local module kit is gone from the instance's main but still runs" });
+  expect(String(tasks[0]?.body ?? "")).toContain("no longer has modules/kit/");
 }, 120_000);
