@@ -79,9 +79,9 @@ export function speechRoutes(d: SpeechDeps): AnyRoute[] {
   async function metered<T>(
     ws: WorkspaceId,
     model: string,
-    units: number,
-    send: (vendor: SpeechVendor, only: string[], signal: AbortSignal) => Promise<Response>,
-    read: (res: Response) => Promise<{ value: T; costUsd?: number | undefined }>,
+    price: (route: PrivateRoute) => number,
+    send: (vendor: SpeechVendor, route: PrivateRoute, signal: AbortSignal) => Promise<Response>,
+    read: (res: Response, route: PrivateRoute) => Promise<{ value: T; costUsd?: number | undefined }>,
   ): Promise<{ value: T } | Refusal> {
     const vendor = d.vendor;
     if (!vendor?.hasKey()) return noKey;
@@ -93,7 +93,7 @@ export function speechRoutes(d: SpeechDeps): AnyRoute[] {
       return noRoute;
     }
     if (!route) return noRoute;
-    const held = await d.store.tx((tx) => d.billing.reserveKeyed(tx, ws, { key: `speech:${randomUUID()}`, component: "speech", estimateUsd: route.usdPerUnit * units }));
+    const held = await d.store.tx((tx) => d.billing.reserveKeyed(tx, ws, { key: `speech:${randomUUID()}`, component: "speech", estimateUsd: price(route) }));
     if ("kind" in held) return held;
     const row = { ws, id: held.id };
     const settle = (s: { costUsd?: number | undefined; generationId?: string | undefined }, outcome: string, httpStatus: number | undefined, startedAt: number) =>
@@ -108,7 +108,7 @@ export function speechRoutes(d: SpeechDeps): AnyRoute[] {
       );
     const startedAt = Date.now();
     try {
-      const res = await send(vendor, route.only, AbortSignal.timeout(CALL_MS));
+      const res = await send(vendor, route, AbortSignal.timeout(CALL_MS));
       if (!res.ok) {
         // Never the body: an upstream may echo what it was sent.
         await res.body?.cancel();
@@ -119,9 +119,8 @@ export function speechRoutes(d: SpeechDeps): AnyRoute[] {
       const generationId = res.headers.get("x-generation-id") ?? undefined;
       // Named as soon as the vendor names it: an answer cut after this still trues up to its real cost.
       if (generationId) await d.store.tx((tx) => stampGeneration(tx, row, generationId));
-      const out = await read(res);
-      // A cost the answer didn't report is the vendor's own record of the generation: the row stays held, and the reconciler reads it.
-      if (out.costUsd !== undefined || !generationId) await settle({ costUsd: out.costUsd, generationId }, "ok", res.status, startedAt);
+      const out = await read(res, route);
+      await settle({ costUsd: out.costUsd, generationId }, "ok", res.status, startedAt);
       return { value: out.value };
     } catch (e) {
       log("error", "board", `speech: ${model} failed`, e instanceof Error ? e.name : "error");
@@ -161,8 +160,8 @@ export function speechRoutes(d: SpeechDeps): AnyRoute[] {
         const out = await metered(
           ctx.ws,
           TRANSCRIBE_MODEL,
-          bytes / AUDIO_MIN_BYTES_PER_SECOND,
-          (v, only, signal) => v.transcribe({ audio: ctx.input.audio, format, only, signal }),
+          (route) => (route.usdPerUnit * bytes) / AUDIO_MIN_BYTES_PER_SECOND,
+          (v, { only }, signal) => v.transcribe({ audio: ctx.input.audio, format, only, signal }),
           async (res) => {
             const body = z.looseObject({ text: z.string(), usage: z.looseObject({ cost: z.number().optional() }).optional() }).parse(await res.json());
             return { value: body.text.trim(), costUsd: body.usage?.cost };
@@ -178,10 +177,10 @@ export function speechRoutes(d: SpeechDeps): AnyRoute[] {
         const out = await metered(
           ctx.ws,
           SPEAK_MODEL,
-          text.length,
-          (v, only, signal) => v.speak({ text, only, signal }),
-          // The answer is the audio alone: it reports no cost.
-          async (res) => ({ value: Buffer.from(await res.arrayBuffer()).toString("base64") }),
+          (route) => route.cheapest.usdPerUnit * text.length,
+          (v, { cheapest }, signal) => v.speak({ text, only: cheapest.only, signal }),
+          // The answer is the audio alone, so it is pinned to the cheapest endpoints, whose listed price is the cost.
+          async (res, { cheapest }) => ({ value: Buffer.from(await res.arrayBuffer()).toString("base64"), costUsd: cheapest.usdPerUnit * text.length }),
         );
         return "kind" in out ? out : { audio: out.value, mime: "audio/mpeg" };
       }),

@@ -19,6 +19,7 @@ const listed = () => [
   endpoint("openai/whisper-large-v3-turbo", "keeps-nothing/a", false),
   endpoint("openai/whisper-large-v3-turbo", "keeps-for-safety", true),
   endpoint("hexgrad/kokoro-82m", "keeps-nothing/b", false, "0.000001"),
+  endpoint("hexgrad/kokoro-82m", "dearer", false, "0.000004"),
 ];
 const server = Bun.serve({
   port: 0,
@@ -65,13 +66,13 @@ describe("speech through OpenRouter", () => {
     }
   });
 
-  it("reads a reply aloud, and leaves its cost to the vendor's record of the generation", async () => {
+  it("reads a reply aloud at the cheapest endpoint, whose listed price it costs", async () => {
     const got = await w.call("POST", "/api/speech/say", { input: { text: SAID } });
     expect(got.body).toEqual({ audio: Buffer.from("mp3 bytes").toString("base64"), mime: "audio/mpeg" });
     expect(vendor.calls.at(-1)!.body).toMatchObject({ model: "hexgrad/kokoro-82m", input: SAID, provider: { zdr: true, only: ["keeps-nothing/b"] } });
-    const [row] = await w.q("select status, generation_id, reserved_usd::float from core.spend order by at desc limit 1");
-    expect(row).toMatchObject({ status: "reserved", generation_id: "gen-say" });
-    expect(row.reserved_usd).toBeCloseTo(SAID.length * 0.000001, 8);
+    const [row] = await w.q("select model, cost_usd::float from core.spend order by at desc limit 1");
+    expect(row.model).toBe("hexgrad/kokoro-82m");
+    expect(row.cost_usd).toBeCloseTo(SAID.length * 0.000001, 8);
   });
 
   it("refuses a recording it can't read, and settles a vendor's refusal at nothing", async () => {

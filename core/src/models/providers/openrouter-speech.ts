@@ -7,8 +7,10 @@ export const SPEAK_MODEL = "hexgrad/kokoro-82m";
 const SPEAK_VOICE = "af_heart";
 const LIST_MS = 10 * 60_000;
 
-/** The endpoints of a model that keep nothing, and the dearest one's price per unit (a second of audio, a character of text). */
-export type PrivateRoute = { only: string[]; usdPerUnit: number };
+/** Endpoints a call is pinned to and the dearest one's price per unit (a second of audio, a character of text). */
+type Pinned = { only: string[]; usdPerUnit: number };
+/** A model's endpoints that keep nothing; `cheapest`: the ones at the lowest price, for a call whose answer reports no cost, so the listed price is the cost. */
+export type PrivateRoute = Pinned & { cheapest: Pinned };
 export type SpeechVendor = {
   hasKey(): boolean;
   /** Throws when the public list can't be read; undefined when no endpoint of the model qualifies. */
@@ -46,7 +48,10 @@ export function createOpenRouterSpeech(o: { secret: SecretPort; upstream?: strin
         list = { at: Date.now(), data: ZdrList.parse(await res.json()).data };
       }
       const private_ = list.data.filter((e) => e.model_id === model && e.safety_retention === false);
-      return private_.length ? { only: private_.map((e) => e.tag), usdPerUnit: Math.max(...private_.map((e) => e.pricing.prompt)) } : undefined;
+      if (!private_.length) return undefined;
+      const prices = private_.map((e) => e.pricing.prompt);
+      const low = Math.min(...prices);
+      return { only: private_.map((e) => e.tag), usdPerUnit: Math.max(...prices), cheapest: { only: private_.filter((e) => e.pricing.prompt === low).map((e) => e.tag), usdPerUnit: low } };
     },
     transcribe: (x) => post("/audio/transcriptions", { model: TRANSCRIBE_MODEL, input_audio: { data: x.audio, format: x.format } }, x.only, x.signal),
     speak: (x) => post("/audio/speech", { model: SPEAK_MODEL, input: x.text, voice: SPEAK_VOICE, response_format: "mp3" }, x.only, x.signal),
