@@ -199,7 +199,8 @@ looked** (stacked on a phone in that order), then Your team: only teammates (an 
 - **A card shows the content first** (`board/reads/write-card.ts`): To, From, Subject and text for a send, the event's
   fields, else every argument by name. **Approve is one tap only when the kernel marks the card `complete`**: every argument
   is on it, unshortened and readable. An argument the layout does not know, an id that points at content held elsewhere,
-  nested data, attachments, a cut value or hidden characters make it incomplete, and Approve stays off until "Show full
+  nested data, attachments, a cut value, hidden characters or a plan with more than one changing request make it
+  incomplete, and Approve stays off until "Show full
   request" is opened. The decision is bound to the digest of the whole request either way.
 - **A chat** says which tool runs now (the stream's `step` event: names only, never arguments), why a failed run stopped with
   one action for that cause (`board/reads/failure.ts`; the raw reason under "Technical details"), and shows the files a run
