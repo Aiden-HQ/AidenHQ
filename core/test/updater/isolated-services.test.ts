@@ -40,7 +40,7 @@ test("nothing loses its syscall filter without gVisor, and the cluster runs it u
   expect(cluster("").deployments).toEqual([]);
 });
 
-function host(o: { runsc: boolean; rule?: string }) {
+function host(o: { runsc: boolean; rule?: string; containers?: string }) {
   const dir = mkdtempSync(join(tmpdir(), "ahq-isolated-"));
   const paths = { ...Paths, opt: dir, data: join(dir, "data"), secrets: join(dir, "secrets"), dumps: join(dir, "dumps"), run: join(dir, "run") };
   mkdirSync(paths.secrets, { recursive: true });
@@ -56,6 +56,7 @@ function host(o: { runsc: boolean; rule?: string }) {
     if (line.startsWith("docker info")) return { code: 0, out: o.runsc ? '{"runsc":{}}' : '{"runc":{}}', err: "" };
     if (line.includes("config --services")) return { code: 0, out: "kernel\n", err: "" };
     if (line.includes("--status running")) return { code: 0, out: state.running ? "c1\n" : "", err: "" };
+    if (line.startsWith("docker ps -aq")) return { code: 0, out: o.containers ?? "", err: "" };
     return { code: 0, out: "", err: "" };
   };
   const h = dockerHost({ packages: async () => undefined, paths, exec, compose: ["docker", "compose"], state: async () => ({ exposure: local, launcher: false, foreignEnabled: ["browser"] }), disabled: async (module, service, reason) => void told.push(`${module}/${service}: ${reason}`), verifyRoute: async () => ({ ok: true }), selfReplace: async () => undefined, drain: async () => undefined, busy: async () => 0 });
@@ -85,8 +86,16 @@ test.each([
   await w.h.superviseIsolated();
   await w.h.rerender(local, ["browser"]);
   expect(w.calls).not.toContain(started);
-  expect(w.calls).toContain("docker compose stop browser-browser");
+  expect(w.calls).toContain("docker ps -aq --filter label=com.docker.compose.project=aidenhq --filter label=com.docker.compose.service=browser-browser");
   expect(w.file().services["browser-browser"]).toBeUndefined();
   expect(w.told[0]).toContain(why);
   await expect(w.h.beforeRestart("browser-browser")).rejects.toThrow("is not restarted");
+});
+
+test("one whose rule cannot be loaded any more has its container removed, though the file no longer names it", async () => {
+  const w = host({ runsc: true, rule: "br_netfilter is missing", containers: "c9\n" });
+  await w.h.superviseIsolated();
+  expect(w.calls).toContain("docker rm -f c9");
+  expect(w.calls).not.toContain(started);
+  expect(w.told.join()).toContain("br_netfilter is missing");
 });

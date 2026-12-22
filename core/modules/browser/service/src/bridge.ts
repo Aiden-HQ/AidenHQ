@@ -11,8 +11,8 @@ const Snapshot = z.object({ refs: z.record(z.string(), z.unknown()).default({}),
 const Tabs = z.object({ tabs: z.array(z.object({ tabId: z.string(), targetId: z.string(), active: z.boolean() })) });
 
 const failure = (code: z.infer<typeof ErrorCode>, message: string) => ({ ok: false as const, code, message: message.slice(0, 2_000) });
-/** Ids remembered, the newest first kept. */
-const REMEMBERED = 1_000;
+/** Answers kept in full, the newest; an older id is still refused a second run, without its answer (a snapshot is large). */
+const KEPT_ANSWERS = 100;
 /** A command still running this long after a control change has its driver stopped, inside the control deadline. */
 const DRAIN_MS = CONTROL_DEADLINE_MS - 5_000;
 
@@ -24,6 +24,7 @@ export function bridge() {
   let mode: z.infer<typeof Mode> = "none";
   let controllerId: string | null = null;
   const commands = new Map<string, { command: string; reply?: Command }>();
+  const answered: string[] = [];
   const resets = new Map<string, Promise<z.infer<typeof ResetReply>>>();
   let running: Promise<unknown> | null = null;
   /** Stops the running command: its driver is killed and none of its later steps start. */
@@ -45,6 +46,7 @@ export function bridge() {
     controllerId = null;
     control = null;
     commands.clear();
+    answered.length = 0;
     refs.clear();
     interrupt();
     drv.kill();
@@ -135,8 +137,8 @@ export function bridge() {
       interrupt();
       await browser.stop();
     },
-    /** Whether this viewer's input passes to the screen. */
-    controls: (viewer: string) => mode === "owner" && controllerId === viewer,
+    /** Whether this viewer's input passes to the screen: not while what the agent started is still acting on the page. */
+    controls: (viewer: string) => mode === "owner" && controllerId === viewer && !running,
 
     async command(req: z.infer<typeof CommandRequest>): Promise<Command> {
       if (req.instanceId !== instanceId) return failure("stale_instance", "The browser has restarted since.");
@@ -150,7 +152,8 @@ export function bridge() {
       if ("ref" in req.command && !refs.has(bare(req.command.ref))) return failure("stale_ref", "That element is not in the latest snapshot: take a new one.");
       const entry: { command: string; reply?: Command } = { command: asked };
       commands.set(req.id, entry);
-      while (commands.size > REMEMBERED) commands.delete(commands.keys().next().value!);
+      answered.push(req.id);
+      if (answered.length > KEPT_ANSWERS) commands.get(answered.shift()!)!.reply = { ok: true, state: "unknown", message: "This command ran long ago: its answer is no longer kept." };
       const abort = new AbortController();
       interrupt = () => {
         abort.abort();
@@ -205,8 +208,8 @@ export function bridge() {
     },
 
     reset(req: z.infer<typeof ResetRequest>): Promise<z.infer<typeof ResetReply>> {
-      const answered = resets.get(req.id);
-      if (answered) return answered;
+      const before = resets.get(req.id);
+      if (before) return before;
       const no = (code: z.infer<typeof ErrorCode>, message: string) => Promise.resolve(failure(code, message));
       if (req.instanceId !== instanceId) return no("stale_instance", "The browser has restarted since.");
       if (req.generation !== generation) return no("stale_generation", "Control has changed since.");

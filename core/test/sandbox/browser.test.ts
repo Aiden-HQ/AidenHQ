@@ -1,13 +1,14 @@
 // The browser service on real Docker: the image the release builds, its bridge (the contract in modules/browser/src) and a real
 // page in its own Chromium. runc here, so Chromium's setuid sandbox gets SYS_ADMIN; a server runs it under gVisor, with every
 // capability dropped, on a network the updater isolates (test/updater/isolated-services.test.ts).
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect } from "bun:test";
 import type { z } from "zod";
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CommandReply, ControlReply, ResetReply, State, type Op } from "../../modules/browser/src/contract.ts";
+import { dockerTest as test } from "../gates.ts";
 import { until } from "../until.ts";
 
 const run = `ahq-browser-test-${process.pid}`;
@@ -46,6 +47,8 @@ async function up(): Promise<void> {
 }
 
 beforeAll(async () => {
+  // Each test is skipped without Docker (and fails on CI), so there is nothing to set up.
+  if (spawnSync("docker", ["info"], { stdio: "ignore" }).status !== 0) return;
   const context = new URL("../../modules/browser/", import.meta.url).pathname;
   docker("build", "-q", "-t", image, "-f", join(context, "service/Dockerfile"), context);
   writeFileSync(join(dir, "credential"), `${token}\n`);

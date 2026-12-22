@@ -745,6 +745,12 @@ export function dockerHost(o: DockerHostOpts): DockerHost {
     }
   }
 
+  /** A service that may not run here: its containers are removed, found by the project's and service's labels. */
+  async function removeContainers(name: string): Promise<void> {
+    const ids = (await ok(["docker", "ps", "-aq", "--filter", `label=com.docker.compose.project=${project}`, "--filter", `label=com.docker.compose.service=${name}`], `finding ${name}`)).out.split("\n").map((l) => l.trim()).filter(Boolean);
+    if (ids.length) await ok(["docker", "rm", "-f", ...ids], `removing ${name}, which this host cannot sandbox or isolate`);
+  }
+
   /**
    * Services placed without runsc are placed again once the host has it (or when nothing is known of the last placement, as after
    * the updater started): the file rendered again and only the module services started, never the rest of the project. The
@@ -765,8 +771,7 @@ export function dockerHost(o: DockerHostOpts): DockerHost {
     // since compose no longer knows a service the file omits (never the rest of the project).
     for (const d of placed.disabled) {
       const name = serviceName(d.module, d.service);
-      const ids = (await ok(["docker", "ps", "-aq", "--filter", `label=com.docker.compose.project=${project}`, "--filter", `label=com.docker.compose.service=${name}`], `finding ${d.module}/${d.service}`)).out.split("\n").map((l) => l.trim()).filter(Boolean);
-      if (ids.length) await ok(["docker", "rm", "-f", ...ids], `removing ${d.module}/${d.service}, which this host cannot sandbox`);
+      await removeContainers(name);
     }
     const names = Object.keys(placed.services);
     if (names.length) await ok([...compose, "up", "-d", ...names], "placing the module services");
@@ -790,8 +795,8 @@ export function dockerHost(o: DockerHostOpts): DockerHost {
     for (const x of isolatedServices(running, s.foreignEnabled ?? [], s.foreignEnv ?? {})) {
       const why = await isolate(x);
       if (why !== null) {
-        // ignore: a service the file does not name has no container to stop
-        await run([...compose, "stop", x.name]);
+        // By its labels: the file may no longer name it, and compose would not know it.
+        await removeContainers(x.name);
         await o.disabled?.(x.module, x.service, why);
         continue;
       }
