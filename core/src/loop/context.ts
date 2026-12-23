@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { Actor, Input, isBound, isMap, type RequestPolicy, modelToolName, ownerDecisionsBlock, PromptApplies, selectPrompts, TOOL_NAME, toolUnavailable, withoutGoalArg, type AttemptRef, type UserId } from "../kinds/index.ts";
 import { view as memoryView } from "../memory/index.ts";
-import { isOwnerPrincipal, policyFor, scopeOf } from "../policy/index.ts";
+import { grantCounts, isOwnerPrincipal, policyFor, scopeOf } from "../policy/index.ts";
 import { grantOnly } from "../sandbox/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { AttemptCtx } from "../work/index.ts";
@@ -47,6 +47,7 @@ const AgentRow = z.object({
   effort: z.string().nullable(),
   enabled: z.boolean(),
   settler: z.boolean(),
+  read_only: z.boolean(),
   max_parallel: z.number(),
   module: z.string().nullable(),
   handbook: z.string(),
@@ -55,6 +56,7 @@ const AgentRow = z.object({
   skills: z.array(z.string()),
 });
 const ToolRow = z.object({
+  needs_owner: z.boolean().optional(),
   connection: z.string(),
   tool: z.string(),
   description: z.string(),
@@ -119,13 +121,15 @@ async function boundRender(tx: Tx, ref: Ref, d: ContextDeps, run: { policy: Requ
 async function boundTools(tx: Tx, ref: Ref, d: ContextDeps, allowed: ReadonlySet<string>): Promise<ToolView[]> {
   const granted = (
     await tx.query(
-      `select t.connection, t.tool, t.description, t.input_schema, t.access, t.fenced from core.grants g
+      `select t.connection, t.tool, t.description, t.input_schema, t.access, t.fenced, a.read_only from core.grants g
        join core.tools t on t.workspace_id = g.workspace_id and t.connection = g.connection and t.tool = g.tool
+       join core.agents a on a.workspace_id = g.workspace_id and a.id = g.agent_id
        where g.workspace_id = $1 and g.agent_id = $2 and t.drift is null order by t.connection, t.tool`,
       [ref.ws, ref.agent],
     )
   ).rows.flatMap((r) => {
     const t = ToolRow.parse(r);
+    if (!grantCounts(r.read_only === true, t.connection, t.access)) return [];
     if (!allowed.has(`${t.connection}.${t.tool}`) || toolUnavailable(t.connection, t.tool, t.input_schema)) return [];
     return [toolView(t.connection, t.tool, { description: t.description, parameters: withoutGoalArg(t.input_schema), access: t.access, fenced: t.fenced })];
   });
@@ -138,7 +142,7 @@ const agentOf = async (tx: Tx, ref: Ref) =>
   AgentRow.parse(
     (
       await tx.query(
-        "select key, name, model, effort, enabled, settler, max_parallel, module, handbook, rules, skills from core.agents where workspace_id = $1 and id = $2",
+        "select key, name, model, effort, enabled, settler, read_only, max_parallel, module, handbook, rules, skills from core.agents where workspace_id = $1 and id = $2",
         [ref.ws, ref.agent],
       )
     ).rows[0],
@@ -161,9 +165,11 @@ async function offeredTools(tx: Tx, ref: Ref, d: ContextDeps, o: { item: z.infer
   const { item, agent, own } = o;
   const chat = own.chat;
 
+  // Tools only the owner's own request can use: the chat is where they ask.
+  const ownersAsk = new Set<string>();
   const granted = (
     await tx.query(
-      `select t.connection, t.tool, t.description, t.input_schema, t.access, t.fenced, t.egress from core.grants g
+      `select t.connection, t.tool, t.description, t.input_schema, t.access, t.needs_owner, t.fenced, t.egress from core.grants g
        join core.tools t on t.workspace_id = g.workspace_id and t.connection = g.connection and t.tool = g.tool
        where g.workspace_id = $1 and g.agent_id = $2 and t.drift is null order by t.connection, t.tool`,
       [ref.ws, ref.agent],
@@ -172,13 +178,16 @@ async function offeredTools(tx: Tx, ref: Ref, d: ContextDeps, o: { item: z.infer
     const t = ToolRow.parse(r);
     // The catalog marks such a tool unavailable at its refresh; one loaded before that refresh is left out here.
     if (toolUnavailable(t.connection, t.tool, t.input_schema)) return [];
+    if (!grantCounts(agent.read_only, t.connection, t.access)) return [];
     if (own.read_only && (t.access !== "read" || t.egress)) return [];
+    if (t.needs_owner) ownersAsk.add(`${t.connection}.${t.tool}`);
     return [toolView(t.connection, t.tool, { description: t.description, parameters: withoutGoalArg(t.input_schema), access: t.access, fenced: t.fenced })];
   });
   const scope = await scopeOf(tx, ref.ws, item.work_item);
   // A recipe run is offered what its scope names plus its outcome tools; owner chat is never offered a destructive tool (that
-  // work goes to a self-task, so the chat never waits on a decision) nor holds the computer grant. [R:core.no-chat-suspension]
-  const waits = (t: ToolView) => t.access === "destructive" || grantOnly(t);
+  // work goes to a self-task, so the chat never waits on a decision), but for one that takes the owner's own request (its escalation is
+  // detached, as a send's is), nor holds the computer grant. [R:core.no-chat-suspension]
+  const waits = (t: ToolView) => (t.access === "destructive" && !ownersAsk.has(`${t.connection}.${t.tool}`)) || grantOnly(t);
   const inScope = (t: ToolView) => scope === null || scope.includes(`${t.connection}.${t.tool}`);
   // A granted local core tool comes with the grants above; the settler's own tools also come to the settler.
   const held = new Set(granted.map((t) => `${t.connection}.${t.tool}`));

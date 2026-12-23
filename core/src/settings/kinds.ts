@@ -278,6 +278,8 @@ const grant: SubjectKind = {
     if (!tools.length) return undefined;
     const kept = await notGrantable(tx, ws, s, tools, ctx.save?.by);
     if (kept) return kept;
+    const changes = s.connection === "core" ? [] : (await tx.query("select t.tool from core.tools t join core.agents a on a.workspace_id = t.workspace_id and a.id = $4 and a.read_only where t.workspace_id = $1 and t.connection = $2 and t.tool = any($3) and t.access <> 'read' order by t.tool", [ws, s.connection, tools, s.agent])).rows;
+    if (changes.length) return refuse("read_only", `this agent only reads, and ${s.connection} ${changes.map((r) => String(r.tool)).join(", ")} can change something: ask the Agent Architect to let it do more`);
     const { rows } = await tx.query("select tool from core.tools where workspace_id = $1 and connection = $2 and tool = any($3)", [ws, s.connection, tools]);
     const known = new Set(rows.map((r) => z.string().parse(r.tool)));
     const unknown = tools.filter((t) => !known.has(t));

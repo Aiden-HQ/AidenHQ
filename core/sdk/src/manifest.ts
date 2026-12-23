@@ -48,7 +48,7 @@ const moduleName = z.string().regex(MODULE_NAME, "a module name is lowercase let
  * The module API this SDK provides (SemVer, `core/sdk/package.json`'s version): the manifest schema, `HostApi`, the
  * helpers and the zod major the SDK re-exports. A manifest's `core:` range must cover it.
  */
-export const MODULE_API = "3.29.0";
+export const MODULE_API = "3.30.0";
 /** The header a manifest the kernel writes for a new module starts with: `core` stays at the base API a new module uses, so any kernel of this major can load it. */
 export const MANIFEST_HEADER = { protocol: 2, version: "1.0.0", core: "^3.0.0" } as const;
 // semver.org's grammar.
@@ -86,7 +86,7 @@ export function coreCovers(range: string, api: string = MODULE_API): boolean {
   });
 }
 /** The Board's own page names under its agent paths: an agent (teammate) key can't be one. */
-const RESERVED_AGENT_KEYS = new Set(["agents", "all", "library", "costs", "flow", "decisions", "hire", "modules", "m"]);
+export const RESERVED_AGENT_KEYS = new Set(["agents", "all", "library", "costs", "flow", "decisions", "hire", "modules", "m"]);
 
 const text = z.string().min(1);
 const reason = z.string().min(10, "give a reason of at least 10 characters");
@@ -811,6 +811,9 @@ const Agent = z.strictObject({
   reports_to: name.optional(),
   skills: z.array(z.string().regex(/^[a-z0-9][a-z0-9_-]*\.[a-z0-9][a-z0-9-]*\??$/, "a skill id is <module>.<skill>, or <module>.<skill>? to hold it only while that skill is loaded")).optional(),
   connections: Grants.optional(),
+  // It only reads: of every connection it holds the read tools alone, whatever a default grant would add (AidenHQ's own tools, for its
+  // chat, memory and tasks, stay). Naming a tool that writes under `connections` refuses the module.
+  read_only: z.literal(true).optional(),
   max_parallel: z.number().int().min(1).max(2_147_483_647).optional(),
   // What the agent does for people outside its team, by offer name.
   offers: z.record(name, Offer).optional(),
@@ -900,6 +903,8 @@ export const Routine = z.strictObject({
   // The tools its runs are held to, as a recipe's `recipe.uses` (resolved against its agent's grants): what a run of this routine
   // may call, whatever else its agent holds.
   uses: Grants.optional(),
+  // Each scheduled run's final message is posted in its agent's own chat with the owner, instead of staying on the run's task.
+  report: z.literal("chat").optional(),
 });
 export type RoutineDecl = z.infer<typeof Routine>;
 // A tick: the scheduler posts `<module>.tick` (body `{ name, slot }`) at each slot, with no agent and no task, for the
@@ -1295,6 +1300,7 @@ export const Manifest = z.strictObject({
     }
   }
   for (const [id, pg] of Object.entries(m.pages ?? {})) if (!Object.hasOwn(m.connections ?? {}, pg.connection)) fail(["pages", id, "connection"], `page ${id} names ${pg.connection}, which is not one of this module's connections`);
+  for (const [r, x] of Object.entries(m.routines ?? {})) if (x.event && x.report) fail(["routines", r, "report"], "report: chat is for a routine that runs on a schedule: an event's runs share one task and post nothing");
   for (const [key, a] of Object.entries(m.agents ?? {})) {
     if (a.reports_to === key) fail(["agents", key, "reports_to"], "an agent does not report to itself");
     if (RESERVED_AGENT_KEYS.has(key)) fail(["agents", key], `an agent key can't be one of the board's page names (${[...RESERVED_AGENT_KEYS].join(", ")})`);

@@ -222,7 +222,7 @@ export const TASK_OPS = {
       return answer(
         act(async (w, by) => {
           const asked = await askedInRun(w, a);
-          if (by.authority !== "owner" || !asked) return refused("not_the_owners_message", `nothing was made: a task that repeats comes only from the owner's own message, and ${asked ? "someone else's words came with it" : "none of theirs started this run"}. Tell them so plainly; sending it again as a message of its own works`);
+          if (by.authority !== "owner" || !asked) return refused("not_the_owners_message", `nothing was made: a task that repeats comes only from the owner's own message, and this run has none, or has someone else's words beside it. Tell them so plainly; sending it again as a message of its own works`);
           const agent = p.agent === undefined ? a.agent : AgentId.optional().parse((await w.tx.query("select id from core.agents where workspace_id = $1 and key = $2 and enabled and not internal", [ws, p.agent])).rows[0]?.id);
           if (!agent) return refused("unknown_agent", `no enabled agent with key ${String(p.agent).slice(0, 60)}; core__team lists them`);
           const ask = { title, body, agent, cron, tz, needs: [...new Set(p.needs ?? [])], writes: [...new Set(p.writes ?? [])] };

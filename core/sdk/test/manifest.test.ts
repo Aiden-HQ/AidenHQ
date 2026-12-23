@@ -472,6 +472,12 @@ describe("oauth scope groups", () => {
     expect(errorsOf(base({ calls: { as: "bot", demo: ["list"] } })).length).toBeGreaterThan(0);
   });
 
+  test("report: chat is for a routine on a schedule, not one an event wakes", () => {
+    const r = { title: "R", agent: "assistant", description: "Reads.", report: "chat" };
+    expect(errorsOf(base({ routines: { r: { ...r, schedules: [{ schedule: "0 8 * * 1-5" }] } } }))).toEqual([]);
+    expect(errorsOf(base({ routines: { r: { ...r, event: { connection: "demo" } } } })).join()).toContain("report: chat is for a routine that runs on a schedule");
+  });
+
   test("a recipe is its recipe block: one routine on an existing agent, held to the tools it uses", () => {
     const routine = { title: "R", agent: "assistant", description: "Reads.", schedules: [{ schedule: "0 8 * * 1-5" }] };
     const recipe = (over: Record<string, unknown> = {}) => base({ connections: undefined, routines: { r: routine }, recipe: { needs: ["demo"], uses: { core: ["notify"] }, web_search: true, group: "g", sample: "Two things.", ...over } });
@@ -606,8 +612,8 @@ describe("request-policy contracts (module API 3.6)", () => {
     expect(r.manifest.connections?.demo?.tools.egress).toBeUndefined();
     expect(r.manifest.connections?.demo?.sends.post).toEqual({ signs: "text" });
   });
-  test("MODULE_API is 3.29.0 and a ^3.0.0 module loads", () => {
-    expect(MODULE_API).toBe("3.29.0");
+  test("MODULE_API is 3.30.0 and a ^3.0.0 module loads", () => {
+    expect(MODULE_API).toBe("3.30.0");
     expect(errorsOf(base({ core: "^3.0.0" }))).toEqual([]);
     expect(errorsOf(base({ core: "^3.7.0" }))).toEqual([]);
     expect(errorsOf(base({ core: "^3.9.0" }))).toEqual([]);
@@ -628,7 +634,8 @@ describe("request-policy contracts (module API 3.6)", () => {
     expect(errorsOf(base({ core: "^3.27.0" }))).toEqual([]);
     expect(errorsOf(base({ core: "^3.28.0" }))).toEqual([]);
     expect(errorsOf(base({ core: "^3.29.0" }))).toEqual([]);
-    expect(errorsOf(base({ core: "^3.30.0" })).join()).toContain("core:");
+    expect(errorsOf(base({ core: "^3.30.0" }))).toEqual([]);
+    expect(errorsOf(base({ core: "^3.31.0" })).join()).toContain("core:");
     expect(errorsOf(base({ sources: { demo: { connection: "demo", summon: { vocative: false } } } }))).toEqual([]);
   });
 });

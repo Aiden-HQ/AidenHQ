@@ -267,14 +267,14 @@ function publishTx(store: Store, ws: WorkspaceId, m: LoadedModule, o: PublishOpt
   });
 }
 
-/** Each agent's grants by key, `<connection>.<tool>` to that tool's access now: what a publish is judged by. */
+/** Each agent's grants that count (`toolFacts`) by key, `<connection>.<tool>` to that tool's access now: what a publish is judged by. */
 export type GrantView = Map<string, Map<string, string>>;
 async function grantView(tx: Tx, ws: WorkspaceId): Promise<GrantView> {
   const { rows } = await tx.query(
     `select a.key, g.connection || '.' || g.tool as t, coalesce(x.access, 'read') as access from core.grants g
        join core.agents a on a.workspace_id = g.workspace_id and a.id = g.agent_id
        left join core.tools x on x.workspace_id = g.workspace_id and x.connection = g.connection and x.tool = g.tool
-     where g.workspace_id = $1`,
+     where g.workspace_id = $1 and (not a.read_only or g.connection = 'core' or x.access = 'read')`,
     [ws],
   );
   const out: GrantView = new Map();

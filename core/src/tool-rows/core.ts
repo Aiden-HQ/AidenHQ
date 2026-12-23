@@ -339,7 +339,7 @@ export const CORE_DECLS = {
   },
   chat_open: {
     access: "write", fenced: false, granted: true,
-    text: "Open a chat for the owner with another agent (such as the Agent Architect) on their own message, word for word: `comment` is its id (on this task or your chat, under 2 hours old). Use it when the owner asks for an agent to be built, designed or changed (`agent` architect, the Agent Architect). The message becomes the chat's opening, as the owner's, so the owner talks with that agent directly and its questions reach them without passing through you. Reply with the returned chat as a link and say what the agent will ask. Once per message. It only opens the chat: the agent's work is its own.",
+    text: "Open a chat for the owner with another agent (such as the Agent Architect) on their own message, word for word: `comment` is its id (on this task or your chat, under 2 hours old). Use it when an agent is to be designed or changed with the owner (`agent` architect, the Agent Architect). The message becomes the chat's opening, as the owner's, so the owner talks with that agent directly and its questions reach them without passing through you. Reply with the returned chat as a link and say what the agent will ask. Once per message. It only opens the chat: the agent's work is its own.",
     schema: z.object({ comment: CommentId, agent: AgentKey }),
   },
   fleet_owner_cards: {

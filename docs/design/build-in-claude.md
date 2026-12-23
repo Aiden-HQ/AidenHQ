@@ -4,8 +4,8 @@ Two ways to ask for an app or a teammate; both end as the same thing, a local mo
 repository's main) that a proposal lands as one commit (`code.propose_module`, `core/src/sandbox/propose.ts`).
 
 - **The Apps page's bar** (`core/web/src/modules/apps-platform/LaunchBar.tsx`, `Apps.tsx`): text that names no app offers
-  **Build "<text>"**, which starts a chat with the App builder, and **Build it in Claude Code instead**. A teammate is asked for
-  on the Add page (`core/web/src/AddBrowse.tsx`). Each app opens into its Studio
+  **Build "<text>"**, which starts a chat with the App builder, and **Build it in Claude Code instead**. An agent is asked for
+  on the Add page (`core/web/src/AddBrowse.tsx`), which opens the chief of staff's chat with the sentence ([agent-and-module-pages.md](agent-and-module-pages.md)). Each app opens into its Studio
   (`core/web/src/modules/apps-platform/Studio.tsx`): the build's stages, the request task's thread beside them and the owner's
   design pick.
 - **Build in Claude** (the bar's second row; also on Add) copies a short prompt the owner pastes into Claude Code or Codex and

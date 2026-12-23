@@ -751,7 +751,8 @@ async function channelChat(w: W, agent: AgentId, by: Actor, o: ChatOpts): Promis
   const row = (lock: string) => w.tx.query(`select name, chat_task from core.agents where workspace_id = $1 and id = $2 and enabled and not internal ${lock}`, [w.ws, agent]);
   let { rows } = await row("");
   if (rows[0] && !rows[0].chat_task) {
-    // The event head first, as every pending transition takes it. The row is locked without its key, so an attempt's insert (a foreign key share on it) never waits on this lock.
+    // Numbering, then the event head: the order every filing takes them. The row is locked without its key, so an attempt's insert (a foreign key share on it) never waits on this lock.
+    await lockNumbering(w.tx, w.ws);
     await lockHead(w.tx, w.ws);
     ({ rows } = await row("for no key update"));
   }
@@ -1492,8 +1493,9 @@ export async function attach(w: Pick<W, "tx" | "ws">, task: TaskId, b: { name: s
   return id;
 }
 
-/** Where a repeat's results go: the conversation it was asked in and the connection the owner wrote from there; with neither, their channels. */
-export const Report = z.object({ chat: TaskId.optional(), via: z.string().optional() });
+/** Where a schedule's results go: the conversation a repeat was asked in and the connection the owner wrote from there, or (`own`, a routine's
+ * `report: chat`) its agent's own chat; with none of them, the owner's channels. */
+export const Report = z.object({ chat: TaskId.optional(), via: z.string().optional(), own: z.literal(true).optional() });
 export type Report = z.infer<typeof Report>;
 /** `tools` and `reads`: what its runs may use (`runTools`, scheduler.ts); `note`: what every run is told after its instructions. */
 type RepeatOf = { tools: string[]; reads: true; report: Report; needs: string[]; note: string };

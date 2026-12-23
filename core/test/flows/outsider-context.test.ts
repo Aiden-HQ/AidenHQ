@@ -104,6 +104,22 @@ test("a bound run's computer gets no skills, repos or token, and its context hol
   expect(ctx[0]?.instructions).not.toContain("SECRET-HANDBOOK");
 }, 60_000);
 
+test("a read_only agent answering an outsider is offered only the reads its offer allows, a saved write left out", async () => {
+  const x = await start();
+  const agent = await x.agent("helper");
+  await x.tool(agent, "svc", "slots");
+  await x.tool(agent, "svc", "book", { access: "write" });
+  await x.q("update core.agents set read_only = true where id = $1", [agent]);
+  await offer(agent);
+  const p = await policy(agent, { uses: [cap("svc.slots"), cap("svc.book")] });
+  const a = await ask({ text: "can we meet on Tuesday?", policy: p.id, direct: true });
+  x.replyAs(agent, { events: answer("Tuesday at 10 works.") });
+  await x.settled(await x.tx((y) => createTask(y, { title: "A request", assignee: { agent }, by: { kind: "system" }, authority: "external", provenance: { policy: p.id, ask: a.id } })));
+  const served = x.served(agent)[0] ?? [];
+  expect(served).toContain("svc__slots");
+  expect(served).not.toContain("svc__book");
+}, 60_000);
+
 test("a bound run's computer volume is its policy's own, never the task's owner-context volume", async () => {
   const x = await start();
   const agent = await x.agent("helper");
