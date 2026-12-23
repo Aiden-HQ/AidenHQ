@@ -1596,10 +1596,11 @@ test("an event delivered as a routine's slot fires starts one run, not two", () 
     const r = await routine(s, "biller", "billing.invoices", { cron: "0 * * * *", slot });
     await s.w.q("update core.schedules set task_template = task_template || '{\"concurrency\":\"skip_if_active\"}' where id = $1", [r.sched]);
     // A standing task with nothing owed, so the slot's active check is false until the event arrives.
-    const standing = await s.w.tx((x) =>
-      createTask(x, { title: "routine biller", body: "events", assignee: { agent: r.agent }, by: { kind: "schedule", schedule: r.sched, standing: true }, authority: "owner", quiet: true }),
-    );
-    await s.w.q("update core.subscriptions set task_id = $1 where routine = 'billing.invoices'", [standing]);
+    const standing = await s.w.tx(async (x) => {
+      const id = await createTask(x, { title: "routine biller", body: "events", assignee: { agent: r.agent }, by: { kind: "schedule", schedule: r.sched, standing: true }, authority: "owner", quiet: true });
+      await x.tx.query("update core.subscriptions set task_id = $1 where routine = 'billing.invoices'", [id]);
+      return id;
+    });
     // Two slots of the agent, so the two runs a broken delivery starts are both live at once.
     await s.w.q("update core.agents set max_parallel = 2 where id = $1", [r.agent]);
 

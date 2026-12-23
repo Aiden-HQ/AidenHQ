@@ -132,8 +132,9 @@ test("task_retry_later keeps a standing event snapshot unacked and reruns the sa
   const l = w;
   const agent = await l.agent("biller");
   const note = "gmail_read_thread failed for invoice two";
-  const task = await l.tx((x) =>
-    createTask(x, {
+  // With its subscription in one transaction, as the kernel files it: the scheduler closes a standing task no routine holds.
+  const task = await l.tx(async (x) => {
+    const id = await createTask(x, {
       title: "routine biller",
       body: "Triage every delivered invoice mail.",
       assignee: { agent },
@@ -141,9 +142,10 @@ test("task_retry_later keeps a standing event snapshot unacked and reruns the sa
       authority: "owner",
       tools: ["slack.read", "core.task_comment"],
       quiet: true,
-    }),
-  );
-  await l.q("insert into core.subscriptions (workspace_id, agent_id, task_id, routine) values ($1, $2, $3, 'billing.invoices')", [l.ws, agent, task]);
+    });
+    await x.tx.query("insert into core.subscriptions (workspace_id, agent_id, task_id, routine) values ($1, $2, $3, 'billing.invoices')", [l.ws, agent, id]);
+    return id;
+  });
   const event = (id: string, text: string) => ({
     sender: { kind: "connector" as const, connection: "attesting", externalId: id, attestedOwner: false },
     authority: "external" as const,
