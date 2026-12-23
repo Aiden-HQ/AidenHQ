@@ -122,7 +122,6 @@ test("the call has no room for a write, code, an app or a page, and reads only c
   const [code, core, tool, gone, clock] = await p.ask([{ ...NEW, reads: ["code"] }, { ...NEW, reads: ["core"] }, { ...NEW, reads: ["jira.create"] }, { ...NEW, reads: ["github"] }, { ...NEW, schedule: "each morning" }]);
   for (const r of [code, core, tool, gone]) expect(refusedWith(r)).toBe("unknown_connection");
   expect(refusedWith(clock)).toBe("invalid");
-  expect(refusedWith((await p.ask([{ ...NEW, reads: ["jira", "web"] }]))[0])).toBe("no_web");
   expect(refusedWith((await p.ask([{ ...NEW, reads: ["screen"] }]))[0])).toBe("nothing_to_read");
   // Every read of it changed under its declaration, so none can run.
   await p.h.q("update core.tools set drift = 'changed' where connection = 'jira' and access = 'read'");
@@ -171,6 +170,17 @@ test("only the owner's own message makes one, once: not someone else's words, be
   told(twice[0]);
   expect(refusedWith(twice[1])).toBe("already");
   expect(await team(p)).toEqual([{ key: "tara", name: "Tara", on: true }]);
+}, 60_000);
+
+test("a job that needs the web beside a connection reads both, and its introduction says so", async () => {
+  const p = await office();
+  const [r] = await p.ask([{ job: "company news", instruction: "News about the companies in the open tickets.", reads: ["jira", "web"], schedule: "0 9 * * 1-5" }], "Every morning, tell me the news about the companies in my tickets");
+  const name = (await team(p))[0]?.key ?? "";
+  expect(told(r).tell_the_owner_exactly).toContain("Weekdays at 9:00 AM. Reads Jira and the web, changes nothing.");
+  const made = z.looseObject({ agents: z.record(z.string(), z.looseObject({ read_only: z.boolean() })), routines: z.record(z.string(), z.looseObject({ needs: z.array(z.string()), uses: z.record(z.string(), z.unknown()) })) }).parse(Bun.YAML.parse((await p.at(`modules/${name}/manifest.yaml`)) ?? ""));
+  expect(made.agents[name]).toMatchObject({ read_only: true });
+  expect(made.agents[name]).not.toHaveProperty("web_search");
+  expect(made.routines[`${name}-report`]).toMatchObject({ needs: ["jira"], uses: { "jira?": "read", "web?": "read" } });
 }, 60_000);
 
 test("two calls at once for one message still make one agent", async () => {

@@ -305,7 +305,7 @@ test("an unblocked wake keeps the tool restriction of the run that blocked", asy
   w.replyAs(waiter, { events: calls(fnCall("r0", "core__task_get", "{}")) }, { events: answer("first") });
   const waiting = await w.task(waiter, { title: "waiting" });
   await w.settled(waiting);
-  const blocker = await w.tx((x) => createTask(x, { title: "blocker", assignee: { agent: closer }, by: w.owner, authority: "owner", hold: true }));
+  const blocker = await w.tx((x) => createTask(x, { title: "blocker", assignee: { agent: closer }, by: w.owner, authority: "owner", due: NEVER_RUNS }));
   const number = Number((await w.q("select number from core.tasks where id = $1", [blocker]))[0]?.number);
   w.replyAs(
     waiter,
@@ -368,7 +368,7 @@ test("an unblocked wake keeps the background policy of the run that blocked", as
   w.replyAs(waiter, { events: calls(fnCall("r0", "core__task_get", "{}")) }, { events: answer("first") });
   const waiting = await w.task(waiter, { title: "waiting" });
   await w.settled(waiting);
-  const blocker = await w.tx((x) => createTask(x, { title: "blocker", assignee: { agent: closer }, by: w.owner, authority: "owner", hold: true }));
+  const blocker = await w.tx((x) => createTask(x, { title: "blocker", assignee: { agent: closer }, by: w.owner, authority: "owner", due: NEVER_RUNS }));
   const number = Number((await w.q("select number from core.tasks where id = $1", [blocker]))[0]?.number);
   w.replyAs(
     waiter,
@@ -416,7 +416,7 @@ test("multiple blockers share the blocking run's scope on the unblocked wake", a
   w.replyAs(waiter, { events: calls(fnCall("r0", "core__task_get", "{}")) }, { events: answer("first") });
   const waiting = await w.task(waiter, { title: "waiting" });
   await w.settled(waiting);
-  const blocker = (title: string) => w.tx((x) => createTask(x, { title, assignee: { agent: closer }, by: w.owner, authority: "owner", hold: true }));
+  const blocker = (title: string) => w.tx((x) => createTask(x, { title, assignee: { agent: closer }, by: w.owner, authority: "owner", due: NEVER_RUNS }));
   const [b1, b2] = [await blocker("blocker 1"), await blocker("blocker 2")];
   const numbers = await Promise.all([b1, b2].map(async (id) => Number((await w.q("select number from core.tasks where id = $1", [id]))[0]?.number)));
   w.replyAs(
@@ -481,7 +481,7 @@ test("repeated blocks reconcile scope and policy across all edges", async () => 
   w.replyAs(waiter, { events: calls(fnCall("r0", "core__task_get", "{}")) }, { events: answer("first") });
   const waiting = await w.task(waiter, { title: "waiting" });
   await w.settled(waiting);
-  const blocker = (title: string) => w.tx((x) => createTask(x, { title, assignee: { agent: closer }, by: w.owner, authority: "owner", hold: true }));
+  const blocker = (title: string) => w.tx((x) => createTask(x, { title, assignee: { agent: closer }, by: w.owner, authority: "owner", due: NEVER_RUNS }));
   const [b1, b2] = [await blocker("blocker 1"), await blocker("blocker 2")];
   const [n1, n2] = await Promise.all([b1, b2].map(async (id) => Number((await w.q("select number from core.tasks where id = $1", [id]))[0]?.number)));
   w.replyAs(
@@ -545,7 +545,7 @@ test("an unblocked wake from a pre-upgrade blocker keeps the closer's scope", as
   const waiting = await w.task(waiter, { title: "waiting" });
   await w.settled(waiting);
   w.replyAs(closer, { events: calls(fnCall("c1", "core__task_close", JSON.stringify({ status: "done" }))) }, { events: answer("Done.") });
-  const blocker = await w.tx((x) => createTask(x, { title: "blocker", assignee: { agent: closer }, by: w.owner, authority: "owner", tools: ["core.task_close", "slack.read"], hold: true }));
+  const blocker = await w.tx((x) => createTask(x, { title: "blocker", assignee: { agent: closer }, by: w.owner, authority: "owner", tools: ["core.task_close", "slack.read"], due: NEVER_RUNS }));
   // A blocker row from before context was recorded, or one an older kernel inserted during a rollout.
   await w.q("insert into core.task_blockers (workspace_id, task_id, blocker_id, authority) values ($1, $2, $3, 'owner')", [w.ws, waiting, blocker]);
   await w.tx((x) => comment(x, blocker, { body: "close it", by: w.owner }));

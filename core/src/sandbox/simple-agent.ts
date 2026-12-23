@@ -27,7 +27,7 @@ export const AGENT_NEW_SCHEMA = {
   properties: {
     job: { type: "string", description: "Its job in two to four words, as after its name: ticket watcher" },
     instruction: { type: "string", description: "What each run does, complete on its own: where to look, what counts, how to show it. The owner's words, made precise" },
-    reads: { type: "array", items: { type: "string" }, maxItems: 5, description: "The connections it reads, by name (jira, github); empty when it needs only the web or the owner's tasks. One that reads a connection has the web off" },
+    reads: { type: "array", items: { type: "string" }, maxItems: 5, description: "The connections it reads, by name (jira, github); empty when it needs only the web or the owner's tasks. Beside a connection the web is off: add `web` only when the job itself needs it" },
     schedule: { type: "string", description: "Five cron fields in digits, `0 9 * * 1-5` for weekdays at 9. Leave out for one that works only when asked" },
     timezone: { type: "string", description: "Only when the owner named another place's time: its IANA zone" },
     name: { type: "string", description: "Only a name the owner chose; left out, it gets one" },
@@ -52,6 +52,9 @@ const keyOf = (name: string) => {
 };
 const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 const list = (xs: string[]) => (xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs.at(-1)}`);
+
+/** What an agent that reads connections reads, as the owner is told. */
+const sources = (reads: string[], web: boolean, d: NewAgents) => [...reads.map(d.label), ...(web ? ["the web"] : [])];
 
 const Made = z.object({ name: z.string(), args: z.unknown(), mine: z.boolean(), state: z.string(), failed: z.string().nullable(), live: z.boolean() });
 const standing = (m: z.infer<typeof Made>) =>
@@ -87,7 +90,8 @@ export async function renderAgent(tx: Tx, ws: WorkspaceId, a: AgentNewArgs, d: N
   if (bad) return refuse("invalid", bad);
   if (a.timezone !== undefined && !validZone(a.timezone)) return refuse("invalid", `${a.timezone} is not a time zone; use an IANA name such as Asia/Dubai`);
   const reads = [...new Set(a.reads)].filter((c) => c !== "web");
-  if (reads.length && a.reads.includes("web")) return refuse("no_web", `an agent that reads ${reads.join(", ")} has the web off, so nothing it reads can send the owner's data out. Leave \`web\` out, or have the Agent Architect design one that needs both`);
+  // Every agent may read the web; one that reads a connection only when its job asks for it.
+  const web = !reads.length || a.reads.includes("web");
   const here = new Set((await tx.query("select name from core.connections where workspace_id = $1 and name = any($2)", [ws, reads])).rows.map((r) => String(r.name)));
   const unknown = reads.filter((n) => !here.has(n));
   if (unknown.length) return refuse("unknown_connection", `there is no connection ${unknown.join(", ")} to read; fleet_catalog lists them (the web and the owner's tasks need none)`);
@@ -105,7 +109,7 @@ export async function renderAgent(tx: Tx, ws: WorkspaceId, a: AgentNewArgs, d: N
   const lead = await leadAgent(tx, ws);
   const boss = lead && z.object({ key: z.string(), name: z.string() }).parse((await tx.query("select key, name from core.agents where workspace_id = $1 and id = $2", [ws, lead])).rows[0]);
   const job = capital(a.job);
-  const sees = reads.length ? `Reads ${list(reads.map(d.label))} and reports` : "Reads and reports";
+  const sees = reads.length ? `Reads ${list(sources(reads, web, d))} and reports` : "Reads and reports";
   const optional = Object.fromEntries(reads.map((c) => [`${c}?`, "read"]));
   const manifest = {
     ...MANIFEST_HEADER,
@@ -120,8 +124,8 @@ export async function renderAgent(tx: Tx, ws: WorkspaceId, a: AgentNewArgs, d: N
         description: `${job}. ${sees}: ${a.instruction.replace(/\s+/g, " ").slice(0, 300)}`,
         ...(boss ? { reports_to: boss.key } : {}),
         read_only: true,
-        // Untrusted text beside private data: no web, so nothing it reads can send that data out in a query or an address.
-        ...(reads.length ? { web_search: "disabled" } : {}),
+        // Untrusted text beside private data: no web unless the job needs it, so nothing it reads can send that data out in a query or an address.
+        ...(web ? {} : { web_search: "disabled" }),
         connections: optional,
         teammate: { job, does: `${sees}. Changes nothing.` },
       },
@@ -139,7 +143,7 @@ export async function renderAgent(tx: Tx, ws: WorkspaceId, a: AgentNewArgs, d: N
               after_connect: reads[0] ?? "web",
               catch_up: "latest",
               report: "chat",
-              uses: { ...optional, ...(reads.length ? {} : { "web?": "read" }), core: ["task_list", "task_get", "task_search", "memory_read", "memory_note", "memory_forget"] },
+              uses: { ...optional, ...(web ? { "web?": "read" } : {}), core: ["task_list", "task_get", "task_search", "memory_read", "memory_note", "memory_forget"] },
               schedules: [{ schedule: a.schedule, timezone: a.timezone ?? "${settings.timezone}" }],
             },
           },
@@ -156,7 +160,7 @@ ${boss ? `When the owner wants more from you than reading and reporting, hand it
   return { name: key, files: { "manifest.yaml": Bun.YAML.stringify(manifest, null, 2), [`agents/${key}/AGENTS.md`]: handbook }, plan: `An agent the owner asked for in chat: ${name}, ${a.job}. It reads and reports, and changes nothing.` };
 }
 
-const Rendered = z.object({ title: z.string(), agents: z.record(z.string(), z.object({ connections: z.record(z.string(), z.string()) })) });
+const Rendered = z.object({ title: z.string(), agents: z.record(z.string(), z.object({ connections: z.record(z.string(), z.string()), web_search: z.string().optional() })) });
 /** What the owner is told once the agent's module has landed: every fact as the install now holds it. `why`: it landed but could not be put on the team. */
 export async function introduce(db: RowsQuery, ws: WorkspaceId, p: { name: string; files: Record<string, string> }, d: NewAgents, why: string | undefined): Promise<Record<string, string>> {
   const m = Rendered.parse(Bun.YAML.parse(p.files["manifest.yaml"] ?? ""));
@@ -176,7 +180,7 @@ export async function introduce(db: RowsQuery, ws: WorkspaceId, p: { name: strin
   const said = [
     `Meet ${m.title}.`,
     live.cron === null ? "Works when you ask." : `${capital(describeCron(live.cron, await d.timeFormat(ws), true))}${zone}.`,
-    reads.length ? `Reads ${list(reads.map(d.label))}, changes nothing.` : "Changes nothing.",
+    reads.length ? `Reads ${list(sources(reads, m.agents[p.name]?.web_search === undefined, d))}, changes nothing.` : "Changes nothing.",
     `[Open ${live.name}](#/agents/t/${p.name}).`,
     waits.length ? `Connect ${list(waits)} and ${live.name} can start.` : live.cron === null ? "" : "The first result lands there in a few minutes.",
   ].filter(Boolean).join(" ");
