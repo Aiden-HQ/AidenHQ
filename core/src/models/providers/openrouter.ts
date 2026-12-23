@@ -86,9 +86,36 @@ const Entry = z.looseObject({
   architecture: z.looseObject({ input_modalities: z.unknown().optional(), output_modalities: z.unknown().optional() }).nullish(),
 });
 const OpenRouterModels = z.looseObject({ data: z.array(z.unknown()) });
+const ZdrEndpoint = z.looseObject({
+  model_id: z.string(),
+  safety_retention: z.boolean().optional(),
+  max_completion_tokens: z.unknown().optional(),
+});
+const ZdrEndpoints = z.looseObject({ data: z.array(z.unknown()) });
+
+/** The highest output ceiling any zero-data-retention endpoint of each model accepts, by model id; empty when the list can't be read. */
+async function zdrCeilings(upstream: string): Promise<Map<string, number>> {
+  const ceilings = new Map<string, number>();
+  try {
+    const res = await fetch(`${upstream}/endpoints/zdr`, { signal: AbortSignal.timeout(20_000) });
+    if (!res.ok) return ceilings;
+    const list = ZdrEndpoints.safeParse(await res.json());
+    if (!list.success) return ceilings;
+    for (const raw of list.data.data) {
+      const e = ZdrEndpoint.safeParse(raw);
+      if (!e.success || e.data.safety_retention !== false) continue;
+      const tokens = Number(e.data.max_completion_tokens);
+      if (!Number.isFinite(tokens) || tokens <= 0) continue;
+      ceilings.set(e.data.model_id, Math.max(ceilings.get(e.data.model_id) ?? 0, tokens));
+    }
+  } catch {
+    // ignore: an unreadable endpoint list drops its ceilings, so each model keeps its top_provider figure
+  }
+  return ceilings;
+}
 
 /** One OpenRouter `/models` entry as a catalog row, priced at its dearest tier (a long prompt's override, a cache write as input). */
-function openRouterModel(raw: unknown): CatalogModel | undefined {
+function openRouterModel(raw: unknown, ceilings: ReadonlyMap<string, number>): CatalogModel | undefined {
   const p = Entry.safeParse(raw);
   if (!p.success) return undefined;
   const e = p.data;
@@ -104,7 +131,9 @@ function openRouterModel(raw: unknown): CatalogModel | undefined {
   const most = (keys: string[]) => Math.max(0, ...tiers.flatMap((t) => keys.map((k) => perM(t[k]) ?? 0)));
   // An explicit cache-read price of 0 is a price, not a missing one.
   const reads = tiers.map((t) => perM(t["input_cache_read"])).filter((n): n is number => n !== undefined);
-  const ceiling = Number(e.top_provider?.max_completion_tokens) || Number(e.context_length) || MAX_OUTPUT;
+  // An alias's moving id is not in the endpoint list: take the ceiling of the model it stands for there.
+  const routed = ceilings.get(e.alias_target?.slug ?? e.id);
+  const ceiling = routed ?? (Number(e.top_provider?.max_completion_tokens) || Number(e.context_length) || MAX_OUTPUT);
   const supports = Array.isArray(e.supported_parameters) ? e.supported_parameters : undefined;
   const reasoning = z.looseObject({ mandatory: z.unknown().optional(), supported_efforts: z.unknown().optional() }).safeParse(e.reasoning);
   const efforts = reasoning.success && Array.isArray(reasoning.data.supported_efforts) ? reasoning.data.supported_efforts.filter((v): v is string => typeof v === "string") : undefined;
@@ -268,10 +297,12 @@ export function createOpenRouter(o: { secret: SecretPort; upstream?: string }): 
     },
     picks: () => OPENROUTER_PICKS,
     async prices(): Promise<CatalogModel[]> {
+      const ceilings = zdrCeilings(upstream);
       const res = await fetch(`${upstream}/models`, { signal: AbortSignal.timeout(20_000) });
       if (!res.ok) throw new Error(`OpenRouter's models list answered ${res.status}`);
       const list = OpenRouterModels.parse(await res.json());
-      return list.data.map(openRouterModel).filter((m): m is CatalogModel => m !== undefined);
+      const byModel = await ceilings;
+      return list.data.map((m) => openRouterModel(m, byModel)).filter((m): m is CatalogModel => m !== undefined);
     },
     async privateHosts(model, signal) {
       if (!key()) return { why: "no OpenRouter key is saved, and only OpenRouter can promise that nothing is kept" };

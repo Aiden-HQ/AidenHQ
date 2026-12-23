@@ -24,7 +24,7 @@ import { configuredModels, mountBusy, mountDrain } from "../../src/runtime/index
 import type { GatewayDeps } from "../../src/sandbox/index.ts";
 import type { Change } from "../../src/settings/index.ts";
 import { modelAttempt } from "../attempt-world.ts";
-import { OPENROUTER_PICKS, answer, fakeServer, listed, usage, type Reply } from "../fake-openrouter.ts";
+import { OPENROUTER_PICKS, answer, endpoint, fakeServer, listed, usage, type Reply } from "../fake-openrouter.ts";
 import { withDb } from "../harness.ts";
 import { settingsWorld } from "../settings-fixture.ts";
 import { until } from "../until.ts";
@@ -43,8 +43,13 @@ afterAll(async () => void (await db?.drop()), 60_000);
 const MODELS = { data: ["~deepseek/deepseek-flash-latest", "~openai/gpt-luna-latest", "~openai/gpt-terra-latest", "amazon/ergo-1.0", "~moonshotai/kimi-pro-latest", "~z-ai/glm-flash-latest", "openrouter/auto", "~anthropic/claude-x"].map((id) => listed(id)) };
 const DEEPSEEK = "~deepseek/deepseek-flash-latest";
 
-function setup(o: { models?: unknown; modelsMs?: number; streamIdleMs?: number; picks?: Partial<ReturnType<Provider["picks"]>> } = {}) {
-  const or = fakeServer({ models: o.models ?? MODELS, ...(o.modelsMs ? { modelsMs: o.modelsMs } : {}) });
+function setup(o: { models?: unknown; modelsMs?: number; streamIdleMs?: number; picks?: Partial<ReturnType<Provider["picks"]>>; zdr?: () => unknown[]; zdrFails?: { status: number } } = {}) {
+  const or = fakeServer({
+    models: o.models ?? MODELS,
+    ...(o.modelsMs ? { modelsMs: o.modelsMs } : {}),
+    ...(o.zdr ? { zdr: o.zdr } : {}),
+    ...(o.zdrFails ? { zdrFails: o.zdrFails } : {}),
+  });
   const models = createModels({
     providers: [createOpenRouter({ secret: { secret: () => "sk-test" }, upstream: or.url })],
     active: () => (o.picks ? { provider: "openrouter", picks: o.picks } : undefined),
@@ -125,6 +130,48 @@ describe("the OpenRouter wire", () => {
       expect(or.requests.at(-1)?.body["reasoning"]).toEqual(reasoning);
     });
   }
+
+  test("an alias's output ceiling comes from its target's zero-data-retention endpoints, capped at MAX_OUTPUT", async () => {
+    const target = "deepseek/deepseek-v4.1-flash-1214";
+    const { models } = setup({
+      models: { data: [listed(DEEPSEEK, { ceiling: 4096, alias: target })] },
+      zdr: () => [endpoint(target, 943_718), endpoint(target, 262_144)],
+    });
+    await models.refresh();
+    const c = models.catalog("openrouter");
+    expect(c === "cold" ? c : c.models[0]).toMatchObject({ id: DEEPSEEK, output: 131_072 });
+  });
+
+  test("a model's ceiling is the max over its zero-data-retention endpoints, ignoring safety-retention ones", async () => {
+    const { models } = setup({
+      models: { data: [listed("acme/plain", { ceiling: 4096 })] },
+      zdr: () => [endpoint("acme/plain", 40_000), endpoint("acme/plain", 943_718, { safetyRetention: true }), endpoint("acme/plain", 70_000), endpoint("acme/plain", 20_000)],
+    });
+    await models.refresh();
+    const c = models.catalog("openrouter");
+    expect(c === "cold" ? c : c.models[0]).toMatchObject({ id: "acme/plain", output: 70_000 });
+  });
+
+  test("a model absent from the zero-data-retention endpoints keeps its top_provider ceiling", async () => {
+    const { models } = setup({
+      models: { data: [listed("acme/plain", { ceiling: 32_000 })] },
+      zdr: () => [endpoint("other/model", 943_718)],
+    });
+    await models.refresh();
+    const c = models.catalog("openrouter");
+    expect(c === "cold" ? c : c.models[0]).toMatchObject({ id: "acme/plain", output: 32_000 });
+  });
+
+  test("an unreadable zero-data-retention list does not fail the price refresh", async () => {
+    const target = "deepseek/deepseek-v4.1-flash-1214";
+    const { models } = setup({
+      models: { data: [listed(DEEPSEEK, { ceiling: 4096, alias: target })] },
+      zdrFails: { status: 503 },
+    });
+    await models.refresh();
+    const c = models.catalog("openrouter");
+    expect(c === "cold" ? c : c.models[0]).toMatchObject({ id: DEEPSEEK, output: 4096 });
+  });
 
   test("the catalog carries whether a model refuses a disabled reasoning and the efforts it takes", async () => {
     const gemini = { ...listed("google/gemini-4-neon"), supported_parameters: ["tools", "reasoning"], reasoning: { mandatory: true, supported_efforts: ["low", "medium", "high"] } };

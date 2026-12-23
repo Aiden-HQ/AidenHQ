@@ -48,7 +48,7 @@ export function answer(text: string, o: { items?: Record<string, unknown>[]; cos
 }
 
 // `route` answers a request before the shared script (a per-caller script, keyed by its headers); `path` is after the prefix (`/responses`, `/messages`, …).
-export function fakeServer(o: { prefix?: string; models?: unknown; /** The hosts that keep nothing, read at each ask. */ zdr?: () => unknown[]; modelsMs?: number; token?: () => unknown; /** The token endpoint refuses instead (a revoked refresh token). */ tokenFails?: { status: number; body: unknown }; route?: (headers: Headers, body: Record<string, unknown>, path: string) => Reply | undefined } = {}) {
+export function fakeServer(o: { prefix?: string; models?: unknown; /** The hosts that keep nothing, read at each ask. */ zdr?: () => unknown[]; /** The zero-data-retention list refuses instead. */ zdrFails?: { status: number; body?: unknown }; modelsMs?: number; token?: () => unknown; /** The token endpoint refuses instead (a revoked refresh token). */ tokenFails?: { status: number; body: unknown }; route?: (headers: Headers, body: Record<string, unknown>, path: string) => Reply | undefined } = {}) {
   const prefix = o.prefix ?? "/api/v1";
   const requests: Recorded[] = [];
   const served = new Map<string, { name: string; lag: number }>();
@@ -67,7 +67,10 @@ export function fakeServer(o: { prefix?: string; models?: unknown; /** The hosts
         if (o.modelsMs) await sleep(o.modelsMs);
         return Response.json(o.models ?? { data: [] });
       }
-      if (req.method === "GET" && path === "/endpoints/zdr") return Response.json({ data: o.zdr?.() ?? [] });
+      if (req.method === "GET" && path === "/endpoints/zdr") {
+        if (o.zdrFails) return Response.json(o.zdrFails.body ?? {}, { status: o.zdrFails.status });
+        return Response.json({ data: o.zdr?.() ?? [] });
+      }
       if (path === "/oauth/token") {
         requests.push({ path, body: {}, headers: req.headers, at });
         if (o.tokenFails) return Response.json(o.tokenFails.body, { status: o.tokenFails.status });
@@ -122,9 +125,19 @@ export function fakeServer(o: { prefix?: string; models?: unknown; /** The hosts
 }
 
 /** An OpenRouter models list entry priced per token, as OpenRouter lists it. */
-export const listed = (id: string, o: { prompt?: number; completion?: number; ceiling?: number } = {}) => ({
+export const listed = (id: string, o: { prompt?: number; completion?: number; ceiling?: number; alias?: string } = {}) => ({
   id,
   pricing: { prompt: String(o.prompt ?? 1e-6), completion: String(o.completion ?? 2e-6) },
   context_length: 200_000,
   top_provider: { max_completion_tokens: o.ceiling ?? 64_000 },
+  ...(o.alias ? { alias_target: { slug: o.alias } } : {}),
+});
+
+/** One OpenRouter `/endpoints/zdr` entry, as the public list gives it. */
+export const endpoint = (model_id: string, max_completion_tokens: number, o: { safetyRetention?: boolean } = {}) => ({
+  model_id,
+  tag: `host/${model_id}`,
+  pricing: { prompt: "0.000001" },
+  safety_retention: o.safetyRetention ?? false,
+  max_completion_tokens,
 });

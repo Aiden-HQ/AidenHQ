@@ -324,14 +324,14 @@ const rows: Row[] = [
   },
   {
     title: "a call for a provider whose list never loaded fails loudly as transient, with no upstream call and no wait",
-    world: { spec: { models: [MODEL, "openai/gpt-late"] }, price: (m) => (m === "openai/gpt-late" ? "cold" : "unlisted") },
+    world: { spec: { models: [MODEL, "openai/gpt-late"] }, price: (m) => (m === MODEL ? PRICE : m === "openai/gpt-late" ? "cold" : "unlisted") },
     asks: [{ body: { model: "openai/gpt-late", input: "a", stream: true }, status: 400, error: { type: "transient", cold: true, message: expect.stringContaining("no model list") }, withinMs: 2_000 }],
     upstream: 0,
     children: { now: true, want: [] },
   },
   {
     title: "a model no upstream serves with the deferral protocol is asked again without it, and never asked again",
-    world: { spec: { models: [MODEL, "openai/gpt-nodefer"] }, price: (m) => (m === "openai/gpt-nodefer" ? PRICE : "unlisted") },
+    world: { spec: { models: [MODEL, "openai/gpt-nodefer"] }, price: (m) => (m === MODEL || m === "openai/gpt-nodefer" ? PRICE : "unlisted") },
     replies: [{ status: 400, body: JSON.stringify(deferralRefusal) }, { events: answer("fine") }, { events: answer("ok") }, { events: answer("ok") }],
     asks: [
       { body: { model: "openai/gpt-nodefer", input: "a", stream: true, tools: [{ type: "function", name: "exec_command" }] }, has: "fine" },
@@ -548,6 +548,19 @@ test("every call is bounded by what it reserved", async () => {
     return k.slice(0, 3).every((c) => c.status === "settled") && k.length >= 3 ? k : undefined;
   });
   expect(kids.slice(0, 3).map((k) => k.cost)).toEqual([0.001, 0.002, 0.003]);
+});
+
+test("a model's catalog ceiling is advertised by /models and written as the output bound, while a lower harness cap still wins", async () => {
+  const w = await world({ price: (m) => (m === MODEL ? { ...PRICE, output: 131_072 } : "unlisted") });
+  const reply = () => w.or.reply({ status: 200, body: JSON.stringify({ id: `gen-${crypto.randomUUID()}`, object: "response", usage: { input_tokens: 2, output_tokens: 1, cost: 0.001 } }), headers: { "content-type": "application/json" } });
+  const list = await (await fetch(`${w.http.url}/sandbox/api/v1/models`, { headers: w.headers() })).json();
+  expect(list).toEqual({ object: "list", data: [{ id: MODEL, object: "model", max_completion_tokens: 131_072 }] });
+  reply();
+  await (await w.post("/api/v1/responses", { model: MODEL, input: "a" })).text();
+  expect(w.or.requests[0]?.body["max_output_tokens"]).toBe(131_072);
+  reply();
+  await (await w.post("/api/v1/responses", { model: MODEL, input: "b", max_output_tokens: 4096 })).text();
+  expect(w.or.requests[1]?.body["max_output_tokens"]).toBe(4096);
 });
 
 test("dropped tools: the choice follows the surviving tools and the warnings stay bounded", async () => {
