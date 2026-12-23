@@ -338,6 +338,11 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
             locked.made(t);
           },
         });
+        // A key names one task: one already there without this very limit is not the task asked for, and nothing was given to it.
+        if (e.reads && !created && !(await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and read_only and tools @> $3 and tools <@ $3", [w.ws, task, e.reads])).rowCount) {
+          await refused(e, `the filing key ${e.key} is already on a task that is not held to these reads`);
+          break;
+        }
         if (attachment) await attachTaskFiles(w, task, { ev, effect: e, ctx, key: k, item, created, targets });
         break;
       }

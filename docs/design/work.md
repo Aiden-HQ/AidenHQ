@@ -41,7 +41,7 @@ for as long as it lives, whoever comments on it or takes it over. It is held to 
 - **Its computer**: the harness starts with no tools of its own, no skills and no web, and the gateway refuses a model request
   that lists one ([sandboxing](sandboxing.md)). A scoped run already gets no GitHub token, repository or upload.
 
-It can't be made to repeat. Its answer is its run's last message: `attempt.done` (or `attempt.failed`, `attempt.refused`) reaches
+It can't be made to repeat, and a filing whose `key` is already on a task not held to these very reads is refused. Its answer is its run's last message: `attempt.done` (or `attempt.failed`, `attempt.refused`) reaches
 a subscription that names `core` and the kind, and `tasks.answer` reads the newest answer back, for a task the calling module filed
 and no other (`answerOf`, `src/work/attempt.ts`). Label it `one-run` to close it then. A read's own arguments still reach that
 connection's vendor, so a module names only reads whose vendor may see the asker's words.

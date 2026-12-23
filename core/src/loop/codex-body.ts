@@ -41,7 +41,7 @@ const End = z.union([
   z.object({ exit: z.enum(["done", "timeout", "stopped", "harness_failed", "lost"]), final: z.string(), why: z.string().nullable(), stopReason: z.string().nullable(), runState: z.unknown(), steps: z.number().default(0), oom: z.literal(true).optional(), interrupted: z.literal(true).optional(), unreachable: z.literal(true).optional() }),
   z.object({ kind: z.literal("refused"), code: z.string(), why: z.string() }),
 ]);
-const Prompt = z.object({ prompt: z.string(), fullPrompt: z.string(), name: z.string() });
+const Prompt = z.object({ prompt: z.string(), fullPrompt: z.string(), name: z.string(), readOnly: z.boolean().optional() });
 const Named = z.object({ repos: z.array(z.string()), notes: z.array(z.string()) });
 const InputKind = z.object({ kind: z.string() });
 const SandboxRoute = z.object({ provider: z.string(), model: z.string(), effort: z.string() });
@@ -182,7 +182,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
           const notes = [...held, ...(readOnly ? [READ_ONLY] : [])];
           const meta = await tx.query("select g.name, t.number from core.agents g, core.tasks t where g.workspace_id = $1 and g.id = $2 and t.workspace_id = $1 and t.id = $3", [a.ws, a.agent, a.task]);
           const name = String(meta.rows[0]?.name);
-          return { ...codexPrompt(context, { agentName: name, taskNumber: Number(meta.rows[0]?.number), ...(notes.length ? { notes } : {}) }), name };
+          return { ...codexPrompt(context, { agentName: name, taskNumber: Number(meta.rows[0]?.number), ...(notes.length ? { notes } : {}) }), name, ...(readOnly ? { readOnly } : {}) };
         }),
       ),
     );
@@ -315,8 +315,9 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
         // says it stopped. A wake (a child's answer, a comment) may be answered from what it brought.
         const given = a.inputs.length > 0 && a.inputs.every((n) => InputKind.safeParse(n.body).data?.kind === "assigned");
         // An ungated bound run's words are its reply to the person who asked: it may answer from its brief and their message
-        // alone. A gated one is sent back like any other: its answer is meant to go through `core.answer`.
-        if (!chat && (!bound || bound.gate === "useful") && !held.length && given && madeNoCall({ ...end, steps }, state)) {
+        // alone. A gated one is sent back like any other: its answer is meant to go through `core.answer`. A task that can only
+        // read answers in words, and may have nothing to call.
+        if (!chat && !p.readOnly && (!bound || bound.gate === "useful") && !held.length && given && madeNoCall({ ...end, steps }, state)) {
           if (nudged++ < NO_CALL_RETRIES) {
             carried = carryOf(state, steps);
             continueWith(NO_WORK_CONTINUE);

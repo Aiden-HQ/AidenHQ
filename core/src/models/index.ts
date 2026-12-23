@@ -163,7 +163,7 @@ export async function keyedTurn(
 type ModelsOptions = {
   providers: Provider[];
   /** The install's chosen provider and picks, read on every call; undefined is OpenRouter with its own picks. */
-  active(): { provider: string; picks?: Partial<Picks> } | undefined;
+  active(of?: ProviderId): { provider: string; picks?: Partial<Picks> } | undefined;
   /** Why a provider can't take a call now (the Board's own reading of its connection); undefined when it can. */
   ready?(provider: string): Promise<string | undefined>;
   /** The provider answered that its sign-in is no good (a revoked or expired login): record it so `ready` refuses the next call. */
@@ -215,15 +215,12 @@ export function createModels(o: ModelsOptions): Models {
   const memory = createMemory();
   const accountOf = (id: string): string => o.providers.find((p) => p.id === id)?.catalogKey?.() ?? "";
   const current = (private_ = false): { p: Provider; prices: PriceCache; override: Partial<Picks> } => {
-    const a = o.active();
-    const chosen = a?.provider ?? "openrouter";
-    const id = private_ ? o.providers.find((x) => x.privateHosts)?.id : chosen;
+    const id = private_ ? o.providers.find((x) => x.privateHosts)?.id : (o.active()?.provider ?? "openrouter");
     if (id === undefined) throw new ModelError("request", "no installed model provider can promise that nothing is kept", { unsent: true });
     const p = o.providers.find((x) => x.id === id);
     const prices = caches.get(id);
     if (!p || !prices) throw new ModelError("request", `no model provider ${id} is installed`);
-    // The install's picks are the chosen provider's.
-    return { p, prices, override: (id === chosen && a?.picks) || {} };
+    return { p, prices, override: o.active(p.id)?.picks ?? {} };
   };
   // A list that never loaded sent nothing: the call is made again once the start's list does.
   const NO_LIST = (provider: string) => new ModelError("transient", `no model list for ${provider} has ever loaded (the start could not reach it): its calls are made again once it does`, { unsent: true });

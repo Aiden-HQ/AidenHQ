@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { append } from "../../src/events/index.ts";
 import { TaskId, type AgentId } from "../../src/kinds/index.ts";
 import { note } from "../../src/memory/index.ts";
-import { comment, createTask, recur } from "../../src/work/index.ts";
+import { assign, comment, createTask, recur } from "../../src/work/index.ts";
 import type { ToolResult } from "../../src/writes/index.ts";
 import { OPENROUTER_PICKS } from "../fake-openrouter.ts";
 import { fileVault } from "../file-vault.ts";
@@ -96,7 +96,7 @@ test("a module's short answer is one metered call with no tools, pinned to hosts
 
   // An answer out of shape is said to be one, and still paid for.
   l.or.reply({ events: answer("On 4 May.", { cost: 0.001 }) });
-  expect(await ask("line", "model.answer", QUESTION)).toMatchObject({ refused: "malformed" });
+  expect(await ask("line", "model.answer", { ...QUESTION, schema: {} })).toMatchObject({ refused: "malformed" });
   expect(await spend()).toHaveLength(2);
 
   // Without the power there is no such call.
@@ -118,7 +118,7 @@ const refusals = (agent: AgentId, from = 0) => l.calls(agent).slice(from).map((c
 
 test("a task that can only read makes its named reads and nothing else: every write, send, delegation and repository action is refused", async () => {
   const aiden = await l.agent("aiden");
-  await l.agent("helper");
+  const helper = await l.agent("helper");
   await l.tool(aiden, "db", "find");
   await l.tool(aiden, "db", "turns");
   await l.tool(aiden, "db", "other");
@@ -156,6 +156,12 @@ test("a task that can only read makes its named reads and nothing else: every wr
   expect(sent).toEqual([]);
   expect(await l.q("select 1 from core.writes")).toEqual([]);
   expect(await l.q("select title from core.tasks where filed_by is distinct from 'line'")).toEqual([]);
+
+  // Handed to an agent with none of those reads, it answers in words at once: it is not sent back for calling nothing.
+  l.replyAs(helper, { events: answer("I can't see the database.") });
+  await l.tx((w) => assign(w, task, { to: { agent: helper }, by: l.owner, authority: "owner" }));
+  await l.settled(task, 3);
+  expect(await ask("line", "tasks.answer", { task })).toMatchObject({ state: "answered", text: "I can't see the database." });
 }, 60_000);
 
 test("a module hears its own task end and reads back that answer, and nobody else's", async () => {
@@ -172,5 +178,11 @@ test("a module hears its own task end and reads back that answer, and nobody els
   await l.settled(mine);
   expect(await ask("line", "tasks.answer", { task: mine })).toBeNull();
   expect(await ask("nosy", "tasks.answer", { task })).toBeNull();
+
+  // The key already names a task held to other reads: the module is told, and its asker's words start nothing there.
+  await asked({ agent: "aiden", title: "And the budget?", key: "line:q1", dedupe_closed: true, reads: ["db.find"] });
+  const refused = await until("the filing is refused", async () => (await l.q("select why from core.dispositions where outcome = 'refused'"))[0]);
+  expect(refused.why).toContain("not held to these reads");
+  expect(await l.attempts(task)).toHaveLength(1);
   expect(await l.events("line.heard")).toHaveLength(1);
 }, 60_000);

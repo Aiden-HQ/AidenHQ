@@ -30,6 +30,8 @@ export function bindModelAnswer(host: ModuleHost, d: { store: Store; ws: Workspa
       const timeoutMs = Math.max(1, Math.min(a.timeout_ms, call.deadline - Date.now()));
       const ended = new AbortController();
       call.cleanup.push(() => ended.abort(new Error("the call ended")));
+      // Counted from here: reading memory and reserving the spend are part of the time the module gave.
+      const signal = AbortSignal.any([ended.signal, AbortSignal.timeout(timeoutMs)]);
       const input = [{ role: "user", content: fence(a.text, "what was said") }];
       const about = a.memory;
       if (about !== undefined) {
@@ -44,7 +46,7 @@ export function bindModelAnswer(host: ModuleHost, d: { store: Store; ws: Workspa
       try {
         const pick = d.models.resolve("role:chat", { private: true });
         const request: TurnRequest = { model: pick.model, effort: pick.effort, instructions: `${a.instructions}\n\n${RULES}\n${JSON.stringify(a.schema)}`, input, tools: [], affinity: `answer:${call.module.name}`, maxOutput: MAX_OUTPUT, private: true };
-        out = await keyedTurn(d, d.ws, { key: `answer:${call.module.name}:${randomUUID()}`, component: "module-answer", request, roomUsd: ROOM_USD, timeoutMs, signal: ended.signal });
+        out = await keyedTurn(d, d.ws, { key: `answer:${call.module.name}:${randomUUID()}`, component: "module-answer", request, roomUsd: ROOM_USD, timeoutMs, signal });
       } catch (e) {
         // No price list has loaded yet, or the list no longer has the model: nothing was sent.
         if (e instanceof ModelError) return failed(e);
@@ -53,8 +55,9 @@ export function bindModelAnswer(host: ModuleHost, d: { store: Store; ws: Workspa
       if ("kind" in out) return { refused: "limit", why: out.why };
       if ("failed" in out) return failed(out.failed);
       const text = "turn" in out && out.turn.kind === "final" ? out.turn.text : "";
-      const parsed = schema.safeParse(jsonOf(text));
-      return parsed.success ? { answer: parsed.data } : { refused: "malformed", why: "the model's answer was not in the shape asked for" };
+      const said = jsonOf(text);
+      const parsed = said === undefined ? undefined : schema.safeParse(said);
+      return parsed?.success ? { answer: parsed.data } : { refused: "malformed", why: "the model's answer was not in the shape asked for" };
     },
     (m) => m.manifest.powers?.includes("answers") === true,
   );
