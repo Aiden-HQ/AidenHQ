@@ -386,6 +386,12 @@ connections:
     tools: { read: [], write: [send_notice] }
     sends: { send_notice: { none: notices to the owner } }
     channel: { send: send_notice }
+    attests: true
+setup_flows:
+  - id: chat
+    label: Chat
+    steps:
+      - { id: pair, kind: wait, pairs: chan_bot, title: Pair, text: Send the code. }
 `,
   );
   const h = await hostWorld({ parts: { board: boardPart }, withBoard: true, dirs: { official: root } });
@@ -405,6 +411,9 @@ connections:
   };
   const connect = (name: string) => h.db.owner.tx((tx) => tx.query("update core.connections set status = 'connected' where workspace_id = $1 and name = $2", [h.ws, name]));
 
+  // Connected, but its setup pairs the owner and nobody has: there is no one to send to yet.
+  expect(await started()).toMatchObject({ steps: { reach: "todo" }, reach: { set: false, transports: [] } });
+  await h.db.owner.tx((tx) => tx.query("insert into core.connection_owners (workspace_id, connection, identity) values ($1, 'chan_bot', 'me')", [h.ws]));
   expect(await started()).toMatchObject({ steps: { reach: "done" }, reach: { set: true, transports: ["chan_bot"], channels: [{ connection: "chan_bot", title: "Owner channel" }] } });
   // Another provider connected is not the one the agents run on (openrouter, the default).
   await connect("claude");

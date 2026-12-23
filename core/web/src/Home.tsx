@@ -264,6 +264,8 @@ export function HomeView({ card, name, timezone, front, day, onDone }: { card?: 
   if (!data) return <HomeSkeleton error={q.error} retry={reload} painted={q.painted} name={name} />;
   const gs = data.getStarted;
   const setup = gs?.phase === "open";
+  // Get started asks for a channel while it is open; after it, the banner does.
+  const unreached = !setup && gs?.reach.set === false;
   const todayV = todayView(data.today, data.todayRead);
   const todayCard = todayV && !setup ? <TodayCard view={todayV} /> : null;
   // Your day waits for the end of setup, and shows only with something in it.
@@ -285,7 +287,13 @@ export function HomeView({ card, name, timezone, front, day, onDone }: { card?: 
         <p className="home-date">{date}</p>
         <h1>{setup ? `${hello} ${setupHeadline(gs!)}` : hello}</h1>
       </header>
-      {notify && !setup && (
+      {/* Said until it is fixed: nothing sent to the owner arrives anywhere else. */}
+      {unreached && (
+        <Banner tone="warn" action={<LinkButton size="sm" href="#/settings/notifications">Set up</LinkButton>}>
+          Aiden can't reach you away from this board, so alerts and reports are waiting.
+        </Banner>
+      )}
+      {notify && !setup && !unreached && (
         <Banner action={<span className="home-banner-actions"><LinkButton size="sm" href="#/settings/notifications">Set up</LinkButton><Button size="sm" variant="quiet" onClick={dismissNotify}>Not now</Button></span>}>
           Get a notification on this device when something needs you.
         </Banner>

@@ -28,9 +28,8 @@ export const CLAIM = `insert into mod_slack.socket_holder (team, account, beat_a
 export const RENEW = `update mod_slack.socket_holder set beat_at = now() where team = $1 and account = $2 and beat_at::text = $3
   and exists (select 1 from mod_slack.teams where team = $1 and account = $2) returning beat_at::text as beat`;
 const RELEASE = "delete from mod_slack.socket_holder where team = $1 and account = $2 and beat_at::text = $3";
-// How often the claim is renewed, and how long after the last good renewal the sockets are given up: the hold's own age-out less a beat.
+// How often the claim is renewed.
 const BEAT_MS = 20_000;
-const EXPIRY_MS = HOLD_SECONDS * 1000 - BEAT_MS;
 
 // Whether this account's listen may hold the sockets: socket mode is chosen and the bot is installed (the claim itself is `claim`).
 async function wanted(ctx: HostApi): Promise<string | undefined> {
@@ -101,29 +100,32 @@ export async function listen(at: { account: string; position: string | null }, c
       const hold = new AbortController();
       const stop = () => hold.abort();
       signal.addEventListener("abort", stop, { once: true });
-      let lastGood = Date.now();
       const me = held;
-      // The claim's own heartbeat: independent of every other lookup. No row renewed means the claim is lost; a failing database is
-      // given until the hold would age out, and then the sockets go (another sign-in may take them over).
+      // The claim's own heartbeat: independent of every other lookup. Only the row says the claim is lost (no row renewed): age only
+      // lets another sign-in take it, so a slow or failing database alone keeps the sockets. One renewal at a time, since the next
+      // one's beat is the answer of the one before.
+      let renewing = false;
       const beat = setInterval(() => {
-        void ctx.db.query(RENEW, [me.team, at.account, me.beat]).then(
-          (r) => {
-            const next = r.rows[0]?.beat;
-            if (typeof next !== "string") return hold.abort();
-            me.beat = next;
-            lastGood = Date.now();
-          },
-          (err: unknown) => console.error(`slack: the socket claim of account ${at.account} could not be renewed`, errText(err)),
-        );
+        if (renewing) return;
+        renewing = true;
+        void ctx.db
+          .query(RENEW, [me.team, at.account, me.beat])
+          .then(
+            (r) => {
+              const next = r.rows[0]?.beat;
+              if (typeof next !== "string") return hold.abort();
+              me.beat = next;
+            },
+            (err: unknown) => console.error(`slack: the socket claim of account ${at.account} could not be renewed`, errText(err)),
+          )
+          .finally(() => (renewing = false));
       }, BEAT_MS);
-      const expiry = setInterval(() => void (Date.now() - lastGood >= EXPIRY_MS && hold.abort()), 5_000);
       // Whether the sockets are still wanted (the setting, the bot) is its own check; a lookup that failed says nothing.
       const recheck = setInterval(() => void wanted(ctx).then((team) => void (team === me.team || hold.abort()), () => undefined), RECHECK_MS);
       try {
         await Promise.all([connectLoop(ctx, hold.signal, instanceLink(ctx, at.account)), runApps(ctx, hold.signal)]);
       } finally {
         clearInterval(beat);
-        clearInterval(expiry);
         clearInterval(recheck);
         signal.removeEventListener("abort", stop);
         hold.abort();

@@ -188,7 +188,8 @@ or px font sizes outside `tokens.css`, and no class the kit replaced (`legacy-cl
 ## Home
 
 `Home.tsx`, one read (`GET /api/home`). While setup is left: the greeting with what is next, **Get started**, and the roster
-(every teammate's face, opening that teammate). After it: the greeting, then two rows of two (one column on a phone): **Needs you**
+(every teammate's face, opening that teammate). After it: a warning banner while no channel can reach the owner (one line,
+**Set up** opens Settings › Notifications; see [work](work.md#owner-notices)), the greeting, then two rows of two (one column on a phone): **Needs you**
 beside **You're waiting on**, and **Your day** beside **Today**. The two cards of a row are as tall as the taller one, and a card
 with no neighbour takes the whole row. Then the team, a tile each with their name, job and state (`HomeTeam.tsx`; hidden staff
 never appear). A teammate who can't work says "Not set up": everyone with no model, else one whose connections are missing. A block with no data is left out, never shown empty. A source that was never connected shows no

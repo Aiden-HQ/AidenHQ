@@ -280,6 +280,14 @@ describe("Home", () => {
     expect(post(sent, "/api/get-started")).toHaveLength(1);
   });
 
+  it("after setup, says once that nothing can reach the owner, with one way to set it up", async () => {
+    const gs = { phase: "done" as const, steps: [{ id: "model" as const, state: "done" as const }, { id: "teammate" as const, state: "done" as const }, { id: "reach" as const, state: "todo" as const }], model: { ready: true, state: "ready" as const }, teammate: null, reach: { set: false, transports: [] as string[], channels: [] }, represent: true, tips: { hidden: true, dismissed: [] as string[] } };
+    const { el } = await mount(undefined, () => ({ ...base, getStarted: gs }));
+    expect(el.textContent).toContain("Aiden can't reach you away from this board, so alerts and reports are waiting.");
+    expect([...el.querySelectorAll(".ui-banner a")].map((x) => x.textContent)).toEqual(["Set up"]);
+    expect(el.querySelector("[aria-label='Get started']")).toBeNull();
+  });
+
   it("offers Let Aiden answer for you only while the setting is off", async () => {
     const gs = { phase: "done" as const, steps: [{ id: "model" as const, state: "done" as const }, { id: "teammate" as const, state: "done" as const }, { id: "reach" as const, state: "done" as const }], model: { ready: true, state: "ready" as const }, teammate: null, reach: { set: true, transports: [] as string[], channels: [] }, represent: true, tips: { hidden: false, dismissed: [] as string[] } };
     const { el } = await mount(undefined, () => ({ ...base, getStarted: gs }));

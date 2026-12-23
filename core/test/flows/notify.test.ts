@@ -330,6 +330,39 @@ test("a queued notice is delivered once a channel recovers", async () => {
   expect(recent.map((r) => [r.text, r.state])).toEqual([["Backups are failing.", "delivered"]]);
 });
 
+test("with no channel that can reach the owner nothing is tried, and the first one set up gets one catch-up", async () => {
+  const { x, v } = await world();
+  const status = (s: string) => x.q("update core.connections set status = $2 where workspace_id = $1 and name like 'ch\\_%'", [x.ws, s]);
+  await status("needs_connect");
+  try {
+    // Slack's bot is connected with no owner paired, and push with no device turned on: neither has anyone to send to.
+    await setChannels(x, [...DEFAULT_CHANNELS, "slack", "channel-push"]);
+    await notice(x, { kind: "alert", text: "Backups are failing." });
+    await notice(x, { kind: "alert", text: "The disk is full." });
+    await notice(x, { kind: "report", text: "Last night's report." });
+    await pass(x);
+    expect((await notices(x)).map((r) => r.state)).toEqual(["queued", "queued", "queued"]);
+    expect(await x.q("select 1 from core.writes where workspace_id = $1 and origin->>'run' like 'notice:%' and connection in ('slack_bot', 'push')", [x.ws])).toEqual([]);
+    expect((await x.core.notices?.ready())?.filter((c) => c.up)).toEqual([]);
+    nextMorning(x);
+    await x.q("update core.notices set next_at = now() - interval '1 second' where workspace_id = $1", [x.ws]);
+    await pass(x);
+    await pass(x);
+    // All held: no digest is made while there is nobody to get it, however many mornings pass.
+    x.clock.offsetMs += 24 * 3_600_000;
+    await pass(x);
+    expect((await notices(x)).map((r) => r.state)).toEqual(["digest", "digest", "digest"]);
+    expect(paths()).toEqual([]);
+    await status("connected");
+    await pass(x);
+    await pass(x);
+    expect((await notices(x)).map((r) => r.state)).toEqual(["digested", "digested", "digested", "delivered"]);
+    expect(v.seen).toHaveLength(1);
+  } finally {
+    await status("connected");
+  }
+});
+
 test("a notice held past an outage is re-checked: a question still open goes, a settled one and old news do not", async () => {
   const { x, v } = await world();
   const agent = await x.agent("outage-sender");

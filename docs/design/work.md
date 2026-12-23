@@ -59,6 +59,8 @@ connection's vendor, so a module names only reads whose vendor may see the asker
 ## Owner notices
 
 - The channel order reads the owner's saved list against the installed channel modules: names for modules that are not installed are dropped, a non-empty saved list that matches none falls back to every installed channel in its declared order, and an explicit empty list still tries none. `attempt` rebuilds an already-queued notice's channels on its next round once an attempt has failed, and `fleet_status.queued_notices` surfaces a retrying backlog after 15 minutes with its count and the oldest notice's `since`.
+- A channel can reach the owner (`liveChannels`, `src/notify/index.ts`; delivery, Get started and the Board's banner all read it, over the channels the saved order tries) when its connection is connected, the owner is paired where its module's setup flow pairs them (`pairs`), and, for web push, a device has notifications on. A channel that can't is passed over without a try (a reply into the thread they asked in needs only the connection). An emptied `channels` setting counts as set: the owner chose the Board only.
+- A notice older than 2 hours is settled by what is true then: a decision or question goes only while still open, news waits for the 09:00 digest, and an alert is re-checked and goes (into the digest instead while no channel can reach the owner). No digest is made while no channel can reach the owner, so one set up after days offline gets a single catch-up, re-checked then, not every old notice.
 
 ## Phone approvals
 

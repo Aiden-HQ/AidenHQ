@@ -213,7 +213,7 @@ function TimezoneInput({ value, set }: { value: string; set: (v: string) => void
 const transportName = (id: string) => cap(channelName(id));
 
 /** The channels a message tries, in order: move one up or down, take one out, add one back. */
-function OrderControl({ value, set, candidates, ready, owner }: { value: string[]; set: (v: string[]) => void; candidates: string[]; ready: (id: string) => boolean | undefined; owner: boolean }) {
+function OrderControl({ value, set, candidates, installed, ready, owner }: { value: string[]; set: (v: string[]) => void; candidates: string[]; installed: string[]; ready: (id: string) => boolean | undefined; owner: boolean }) {
   // Each channel's own test (the phone app has its own, above): a message to that channel alone, whatever the order.
   const [tests, setTests] = useState<Record<string, string>>({});
   const test = async (id: string) => {
@@ -236,6 +236,8 @@ function OrderControl({ value, set, candidates, ready, owner }: { value: string[
             <span className="st-order-n">{i + 1}</span>
             <span className="st-order-name">{transportName(id)}</span>
             <StatusDot tone={ready(id) === undefined ? "idle" : ready(id) ? "ok" : "needs"}>{ready(id) === undefined ? "" : ready(id) ? "set up" : "not set up"}</StatusDot>
+            {/* The phone app is set up in its own card above; a channel module has its setup flow. */}
+            {owner && ready(id) === false && installed.includes(id) && id !== "channel-push" && <a className="link-btn" href={`#/connections/setup/${id}`}>Set up</a>}
             <button type="button" className="st-order-btn" aria-label={`Move ${transportName(id)} up`} disabled={i === 0} onClick={() => move(i, -1)}>↑</button>
             <button type="button" className="st-order-btn" aria-label={`Move ${transportName(id)} down`} disabled={i === value.length - 1} onClick={() => move(i, 1)}>↓</button>
             <button type="button" className="st-order-btn" aria-label={`Remove ${transportName(id)}`} onClick={() => set(value.filter((x) => x !== id))}>×</button>
@@ -270,7 +272,7 @@ function NotificationsPage({ core, owner }: { core: SettingsHook; owner: boolean
             reload={core.reload}
            
             opts={{
-              channels: { wide: true, sub: "Tried in this order: the first one set up that delivers a message gets it.", control: (v, set) => <OrderControl value={Array.isArray(v) ? v.map(String) : installed} set={set} candidates={candidates} ready={ready} owner={owner} /> },
+              channels: { wide: true, sub: "Tried in this order: the first one set up that delivers a message gets it.", control: (v, set) => <OrderControl value={Array.isArray(v) ? v.map(String) : installed} set={set} candidates={candidates} installed={installed} ready={ready} owner={owner} /> },
               notify_fyi: { sub: "News to read later. Decisions, results and alerts always reach you.", labels: { send: "Send", mute: "Mute" } },
               summon: { sub: "Let your own chats summon an agent.", labels: { on: "On", off: "Off" } },
               agent_signature: { sub: "The line every message an agent sends ends with; {agent} is its name.", required: true },
