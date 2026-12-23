@@ -243,7 +243,8 @@ ${fence(r.reply, "answer")}`);
     const t = p.task === undefined ? undefined : await store.tx((tx) => infoByNumber(tx, ws, p.task ?? 0));
     if (p.task !== undefined && !t) return error("unknown_task", `no task #${p.task}`);
     if (!t || t.id === a.task) {
-      if (e.standing) return error("standing_task", "end the turn with your reply");
+      // A chat or feed the run is on still ends the turn; the agent's own self-filed standing log closes with the run.
+      if (e.standing && (await standingLocked(store, ws, a.task, a.agent))) return error("standing_task", "end the turn with your reply");
       return { text: `this task closes as ${p.status} when your run ends`, close: p.status, ...(p.note ? { note: p.note } : {}) };
     }
     // A recipe run ends its own work; closing other tasks needs the scope to name it.

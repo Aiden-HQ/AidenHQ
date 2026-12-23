@@ -544,10 +544,11 @@ test("an agent closes its own self-filed standing log; another agent's, a chat a
   const standingOf = async (id: unknown) => (await w!.q("select status, created_by->>'standing' as standing from core.tasks where id = $1", [id]))[0];
 
   // A standing log filed by its own agent is open and marked standing.
-  w.replyAs(logger, { events: calls(call("l1", "core__task_create", { title: "Red team log", body: "log", assignee: "me", standing: true })) }, { events: answer("NO_REPLY") });
+  w.replyAs(logger, { events: calls(call("l1", "core__task_create", { title: "Red team log", body: "log", assignee: "me", standing: true })) }, { events: answer("NO_REPLY") }, { events: answer("NO_REPLY") });
   const filing = await w.task(logger, { title: "filing" });
   await w.settled(filing);
   const [log] = await childrenOf(w, filing);
+  await w.settled(log?.id);
   const n = Number(log?.number);
   expect(await standingOf(log?.id)).toEqual({ status: "open", standing: "true" });
 
@@ -568,10 +569,11 @@ test("an agent closes its own self-filed standing log; another agent's, a chat a
   expect((await w.q("select status from core.tasks where id = $1", [chat]))[0]?.status).toBe("open");
 
   // A subscription-fed standing log stays open, even for the agent that filed it.
-  w.replyAs(logger, { events: calls(call("l2", "core__task_create", { title: "Feed log", body: "log", assignee: "me", standing: true })) }, { events: answer("NO_REPLY") });
+  w.replyAs(logger, { events: calls(call("l2", "core__task_create", { title: "Feed log", body: "log", assignee: "me", standing: true })) }, { events: answer("NO_REPLY") }, { events: answer("NO_REPLY") });
   const feeding = await w.task(logger, { title: "feed filing" });
   await w.settled(feeding);
   const [feed] = await childrenOf(w, feeding);
+  await w.settled(feed?.id);
   await w.q("insert into core.subscriptions (workspace_id, agent_id, task_id, kinds) values ($1, $2, $3, '{message.*}')", [w.ws, logger, feed?.id]);
   w.replyAs(logger, { events: calls(call("l3", "core__task_close", { task: Number(feed?.number), status: "cancelled" })) }, { events: answer("NO_REPLY") });
   const feedProbe = await w.task(logger, { title: "feed probe" });
@@ -586,12 +588,29 @@ test("an agent closes its own self-filed standing log; another agent's, a chat a
   w.replyAs(logger, { events: calls(
     call("l4", "core__task_close", { task: n, status: "cancelled" }),
     call("l5", "core__task_close", { task: await numberOf(ordinary), status: "done" }),
-  ) }, { events: answer("NO_REPLY") });
+  ) }, { events: answer("NO_REPLY") }, { events: answer("NO_REPLY") });
   const closing = await w.task(logger, { title: "closing" });
   await w.settled(closing);
+  await w.settled(filing, 2);
   expect(outputs(w, logger).slice(-2)).toEqual([`task #${n} closed as cancelled`, `task #${await numberOf(ordinary)} closed as done`]);
   expect(await standingOf(log?.id)).toEqual({ status: "cancelled", standing: null });
   expect((await w.q("select status from core.tasks where id = $1", [ordinary]))[0]?.status).toBe("done");
+
+  // A log the agent is running on closes with that run, dropping the mark too.
+  w.replyAs(logger,
+    { events: calls(call("l6", "core__task_create", { title: "Own log", body: "log", assignee: "me", standing: true })) },
+    { events: answer("NO_REPLY") },
+    { events: calls(call("l7", "core__task_close", { status: "cancelled" })) },
+    { events: answer("NO_REPLY") },
+    { events: answer("NO_REPLY") },
+  );
+  const ownFiling = await w.task(logger, { title: "own filing" });
+  await w.settled(ownFiling);
+  const [own] = await childrenOf(w, ownFiling);
+  await w.settled(own?.id);
+  await w.settled(ownFiling, 2);
+  expect(outputs(w, logger).at(-1)).toBe("this task closes as cancelled when your run ends");
+  expect(await standingOf(own?.id)).toEqual({ status: "cancelled", standing: null });
 });
 
 test("a standing task filed from a chat gets no stalled-work check; an ordinary one still does", async () => {
