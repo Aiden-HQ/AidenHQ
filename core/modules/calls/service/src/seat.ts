@@ -273,7 +273,7 @@ export function seat() {
     },
     chat: ({ id, key, text }: z.infer<typeof ChatRequest>) =>
       chatOnce(key, () => writing(async () => (await here(id)?.tab?.send(text)) ?? { result: "not_sent", reason: "not_in_call" })),
-    say: ({ id, key }: z.infer<typeof SayQuery>, body: Uint8Array) =>
+    say: ({ id, key, on }: z.infer<typeof SayQuery>, body: Uint8Array) =>
       sayOnce(key, () => talking(async () => {
         const c = here(id);
         if (!c?.sound || !c.tab) return { result: "not_started", reason: "not_in_call" };
@@ -281,7 +281,7 @@ export function seat() {
         if (!sound) return { result: "not_started", reason: "bad_audio" };
         // Muted by the host, say: Aiden stays muted.
         if (await c.tab.muted().catch(() => false)) return { result: "not_started", reason: "muted" };
-        return c.sound.say(sound);
+        return c.sound.say(sound, on !== undefined);
       })),
     stop: () => browser.stop(),
   };

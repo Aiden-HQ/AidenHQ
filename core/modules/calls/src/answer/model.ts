@@ -1,5 +1,5 @@
 import { z } from "@aidenhq/core-sdk";
-import { holdsSecret, type Who } from "./words.ts";
+import { holdsSecret, shown, type Who } from "./words.ts";
 
 // The one model call. What was heard goes in as JSON, so no words of a call can pass for another part of it, and the kernel fences the
 // whole as untrusted data. While the owner is away, neither their memory nor a look-up is even mentioned.
@@ -17,8 +17,8 @@ export type Reading = { outcome: z.output<typeof Outcome> | "failed"; about: str
 const TEXT_MAX = 23_000;
 const QUESTION_MAX = 2_000;
 const FOUND_MAX = 4_000;
-/** Cut before the owner is shown it, so what they approve is what is given. */
-const ANSWER_MAX = 2_000;
+/** In bytes, so the owner's question about it fits one phone notification whole. Cut first: what they approve is what is given. */
+const ANSWER_BYTES = 1_900;
 const ABOUT_MAX = 60;
 
 function instructions(w: Who, a: Asked): string {
@@ -77,10 +77,11 @@ export function reading(raw: unknown): Reading {
   const r = Raw.safeParse(raw);
   if (!r.success) return { outcome: "failed", about: "", text: "", sensitive: true };
   const known = Outcome.safeParse(r.data.outcome);
-  const about = r.data.about.trim().replace(/[.?!:]+$/, "").slice(0, ABOUT_MAX);
-  if (holdsSecret(r.data.text) || holdsSecret(r.data.about)) return { outcome: "secret", about: "", text: "", sensitive: true };
+  const whole = shown(r.data.text, Infinity);
+  const about = shown(r.data.about, Infinity).replace(/[.?!:]+$/, "").slice(0, ABOUT_MAX);
+  if (holdsSecret(whole) || holdsSecret(r.data.about)) return { outcome: "secret", about: "", text: "", sensitive: true };
   const outcome = known.success ? known.data : "answer";
-  const text = r.data.text.trim().slice(0, ANSWER_MAX);
+  const text = shown(whole, ANSWER_BYTES);
   if (outcome === "answer" && !text) return { outcome: "failed", about, text, sensitive: true };
   return { outcome, about, text, sensitive: !known.success || r.data.sensitive !== false };
 }

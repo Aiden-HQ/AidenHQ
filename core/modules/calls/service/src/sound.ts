@@ -80,8 +80,9 @@ export async function startSound(onExit: () => void) {
     const loud = Math.sqrt(sum / (frame.length / 2)) > LOUD;
     if (loud) lastLoud = performance.now();
     recent = [...recent, loud].slice(-TALKING.of);
-    if (speaking && recent.filter(Boolean).length >= TALKING.loud) hush();
+    if (speaking && talked()) hush();
   }
+  const talked = () => recent.filter(Boolean).length >= TALKING.loud;
   function hush(): void {
     if (!speaking) return;
     speaking.interrupted = true;
@@ -97,16 +98,17 @@ export async function startSound(onExit: () => void) {
   })();
 
   return {
-    /** Speaks into the microphone after a quiet moment, and stops when somebody talks. */
-    async say({ rate, channels, pcm }: Wav): Promise<Said> {
-      for (const end = performance.now() + QUIET_WITHIN_MS; performance.now() - lastLoud < QUIET_MS; await Bun.sleep(20)) {
+    /** Speaks into the microphone after a quiet moment, or at once when it goes on from the last sentence, and stops when somebody talks. */
+    async say({ rate, channels, pcm }: Wav, goesOn = false): Promise<Said> {
+      if (goesOn && talked()) return { result: "interrupted" };
+      for (const end = performance.now() + QUIET_WITHIN_MS; !goesOn && performance.now() - lastLoud < QUIET_MS; await Bun.sleep(20)) {
         if (stopped) return { result: "not_started", reason: "call_over" };
         if (performance.now() > end) return { result: "not_started", reason: "others_talking" };
       }
       if (stopped) return { result: "not_started", reason: "call_over" };
       const player = spawn(["pacat", "--playback", "--device=voice", "--format=s16le", `--rate=${rate}`, `--channels=${channels}`, "--latency-msec=40", "--raw"], { env, stdin: "pipe", stdout: "ignore", stderr: "inherit" });
       const mine = { player, interrupted: false };
-      recent = [];
+      if (!goesOn) recent = [];
       speaking = mine;
       try {
         const perMs = (rate * channels * 2) / 1_000;

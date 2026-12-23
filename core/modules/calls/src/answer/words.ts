@@ -24,6 +24,13 @@ export const SAY = {
       : `I take notes and tasks, answer questions and look things up for ${owner(w)}. You can also say "${w.assistant}, pause notes" or "${w.assistant}, leave".`,
 };
 
+/** Words as a person may be shown them before a tap: nothing hidden or reordered, and at most `bytes` long as sent. */
+export function shown(text: string, bytes: number): string {
+  let t = text.replace(/[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u2028\u2029\p{Bidi_Control}\u{E0000}-\u{E007F}]/gu, "").trim();
+  while (new TextEncoder().encode(JSON.stringify(t)).length > bytes) t = `${Array.from(t).slice(0, -20).join("")}…`;
+  return t;
+}
+
 const SMALL = new Set(["the", "a", "an", "of", "for", "with", "on", "in", "to", "and"]);
 /** A subject made only of the question's own words gives nothing away. */
 export const fromQuestion = (subject: string, question: string): boolean => {

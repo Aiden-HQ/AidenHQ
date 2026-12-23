@@ -41,9 +41,9 @@ export const LeaveRequest = z.strictObject({ id: Id });
 export const ChatRequest = z.strictObject({ id: Id, key: Id, text: Text.max(5_000) });
 export const ChatReply = z.strictObject({ result: z.enum(["sent", "not_sent", "unknown"]), reason: z.enum(["not_in_call", "chat_off", "too_long", "page_changed", "not_shown"]).optional() });
 
-/** POST /say?id=&key=, a 16-bit PCM WAV as the body. */
+/** POST /say?id=&key=, a 16-bit PCM WAV as the body. `on`: the next sentence of the one before, so talk since then ends it. */
 export const SAY_MAX_BYTES = 6 * 1024 * 1024;
-export const SayQuery = z.strictObject({ id: Id, key: Id });
+export const SayQuery = z.strictObject({ id: Id, key: Id, on: z.literal("1").optional() });
 export const SayReply = z.strictObject({ result: z.enum(["spoken", "interrupted", "not_started"]), reason: z.enum(["not_in_call", "others_talking", "muted", "bad_audio", "call_over"]).optional() });
 
 const at = { n: z.number().int().positive(), call: Id.optional() };
