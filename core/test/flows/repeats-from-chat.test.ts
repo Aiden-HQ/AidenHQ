@@ -58,9 +58,10 @@ const schedules = async (l: LoopWorld) => (await l.q("select s.id, s.next_at, s.
 const runs = async (l: LoopWorld) => (await l.q("select id from core.tasks where created_by->>'kind' = 'schedule' order by number")).map((r) => String(r.id) as TaskId);
 const notices = async (l: LoopWorld) => (await l.events("notice.owner")).map((e) => z.looseObject({ kind: z.string(), text: z.string(), via: z.string().optional() }).parse(e.body));
 const done = (l: LoopWorld, n: number) => until(`${n} finished runs`, async () => (await l.q("select 1 from core.tasks where created_by->>'kind' = 'schedule' and status = 'done'")).length >= n && true, 20_000);
-// Its next slot comes due now (the world's clock stays: a moved one ends the boxes' launch windows).
+// Its next slot comes due now (the world's clock stays: a moved one ends the boxes' launch windows). Stamped by the kernel's
+// clock, which counts whole milliseconds: Postgres's `now()` can still be a fraction ahead of it when the pass reads the slot.
 async function nextSlot(l: LoopWorld) {
-  await l.q("update core.schedules set next_at = now(), last_slot = null");
+  await l.q("update core.schedules set next_at = $1, last_slot = null", [new Date()]);
   await l.core.pass();
 }
 
@@ -342,8 +343,11 @@ test("a new repeat runs once at first, whether its slot, Run now or the wait's e
   expect(await runs(l)).toHaveLength(1);
   expect(await said(l, chat, rhea)).toHaveLength(1);
   // Pressed while the first is still owed (no model has worked yet): the pressed one is it.
-  await l.q("update core.schedules set owed = '{first}'");
-  await l.tx(async (w) => runNow(w, String((await schedules(l))[0]?.id), { request: "press", by: l.owner }));
+  const id = String((await schedules(l))[0]?.id);
+  await l.tx(async (w) => {
+    await w.tx.query("update core.schedules set owed = '{first}'");
+    await runNow(w, id, { request: "press", by: l.owner });
+  });
   await l.core.pass();
   await done(l, 2);
   await l.core.pass();

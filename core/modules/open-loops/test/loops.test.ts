@@ -49,6 +49,12 @@ const settled = (x: HostWorld, what: string, check: () => Promise<boolean>) =>
     return check();
   });
 const obligation = async (x: HostWorld, key: string) => (await rows(x, "select * from mod_open_loops.obligations where key = $1", [key]))[0];
+/** The loop once a pass has claimed it: the kernel's own pass may be the one that does, and commit after `deliveredItem` returns. */
+const claimed = (x: HostWorld, key: string) =>
+  until(`${key} is claimed`, async () => {
+    const row = await obligation(x, key);
+    return row?.claim ? row : undefined;
+  });
 const laterIso = () => new Date(Date.now() + 60_000).toISOString();
 const futureOrigin = () => ({ ...ORIGIN, at: new Date(Date.now() + 30 * 86_400_000).toISOString() });
 
@@ -205,9 +211,8 @@ test("a chased loop keeps its draft reference through new evidence, exposes dele
 
   const later = new Date(Date.now() + 60_000).toISOString();
   await deliveredItem(x, { source: "google_workspace", connection: "google_workspace", kind: "message", at: later, body: { thread: "t-1", id: "m-2", author: "sam@example.test", text: "Sent it this morning." } });
-  const gmailAfter = await obligation(x, "test:draft-gmail");
+  const gmailAfter = await claimed(x, "test:draft-gmail");
   expect(Number(gmailAfter.rev)).toBe(Number(gmailLoop.rev) + 1);
-  expect(gmailAfter.claim).toBeTruthy();
   const [gmailAgain] = await asAgent(x, [{ tool: "loops_due", args: { claim: String(gmailAfter.claim) } }]);
   const reread = (gmailAgain?.loops as Dict[])[0] as Dict;
   expect(reread).toMatchObject({
@@ -230,8 +235,7 @@ test("a chased loop keeps its draft reference through new evidence, exposes dele
   const [slackChased] = await asAgent(x, [{ tool: "loop_decide", args: { claim: slackClaim, rev: slackLoop.rev, key: "test:draft-slack", outcome: "chased", draft: "d-slack-1" } }]);
   expect(slackChased?.settled).toBe(true);
   await deliveredItem(x, { source: "slack", connection: "slack", kind: "message", at: later, body: { resource: "C1", id: "C1:1700000000.000900", thread: "1700000000.000100", author: "u-sam", text: "Sending it now." } });
-  const slackAfter = await obligation(x, "test:draft-slack");
-  expect(slackAfter.claim).toBeTruthy();
+  const slackAfter = await claimed(x, "test:draft-slack");
   const [slackAgain] = await asAgent(x, [{ tool: "loops_due", args: { claim: String(slackAfter.claim) } }]);
   const slackReread = (slackAgain?.loops as Dict[])[0] as Dict;
   expect(slackReread).toMatchObject({ key: "test:draft-slack", draft: "d-slack-1", new_evidence: [expect.objectContaining({ kind: "reply" })] });
@@ -260,8 +264,7 @@ test("withdrawing a chased loop's draft clears its stored reference only when to
   // New activity brings the loop back with the stored draft and the delete tool.
   const later = new Date(Date.now() + 60_000).toISOString();
   await deliveredItem(x, { source: "google_workspace", connection: "google_workspace", kind: "message", at: later, body: { thread: "t-1", id: "m-withdraw-1", author: "sam@example.test", text: "Sending it now." } });
-  const before = await obligation(x, "test:withdraw");
-  expect(before.claim).toBeTruthy();
+  const before = await claimed(x, "test:withdraw");
   const [due2] = await asAgent(x, [{ tool: "loops_due", args: { claim: String(before.claim) } }]);
   const loop2 = (due2?.loops as Dict[])[0] as Dict;
   expect(loop2).toMatchObject({ key: "test:withdraw", draft: "d-w1", chase_delete_with: "gmail_draft_delete" });
@@ -358,9 +361,7 @@ test("withdrawing a shared draft clears and re-chases the other open loops in th
     expect(done?.settled).toBe(true);
   }
   await deliveredItem(x, { source: "google_workspace", connection: "google_workspace", kind: "message", at: laterIso(), body: { thread: "t-same", id: "m-same-1", author: "sam@example.test", text: "Sending it now." } });
-  const sameAfter = await obligation(x, "test:same-a");
-  expect(sameAfter.claim).toBeTruthy();
-  const claimAgain = String(sameAfter.claim);
+  const claimAgain = String((await claimed(x, "test:same-a")).claim);
   expect((await obligation(x, "test:same-b")).claim).toBe(claimAgain);
   const [sameAgain] = await asAgent(x, [{ tool: "loops_due", args: { claim: claimAgain } }]);
   const rereadLoops = (sameAgain?.loops as Dict[]).sort((a, b) => String(a.key).localeCompare(String(b.key)));

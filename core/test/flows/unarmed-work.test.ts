@@ -55,6 +55,8 @@ const subscribe = async (...modules: string[]) => {
   const filter = Selector.parse({ connection: "core", kind: [UNARMED_EVENT] });
   for (const m of modules) await w.q("insert into core.subscriptions (workspace_id, owner_kind, module, handler, filter) values ($1, 'module', $2, 'on_unarmed', $3)", [w.ws, m, JSON.stringify(filter)]);
 };
+// Whether the predicate finds the task, its episode reported or not: the scheduler may report it before the test reads.
+const found = async (task: TaskId) => (await w.q(`select 1 from (${unarmedSql("$1", "$2", false)} union all ${unarmedSql("$1", "$2", true)}) u`, [w.ws, task])).length;
 const settled = async (settler: AgentId) => (await w.q("select 1 from core.tasks where assignee_agent_id = $1", [settler])).length;
 // What the subscriber's close_marked guard rereads: the event's item is the one the predicate still returns (idle, or parked).
 const guarded = async (task: TaskId, item: string) =>
@@ -133,7 +135,6 @@ test("a standing task (a self-filed log) whose newest run is done is not unarmed
   const plain = await w.tx((x) => createTask(x, { title: "one-off", body: "do it", assignee: { agent: a }, by: as(a), authority: "owner" }));
   await w.settled(log);
   await w.settled(plain);
-  const found = async (task: TaskId) => (await w.q(`select 1 from (${unarmedSql("$1", "$2", false)}) u`, [w.ws, task])).length;
   expect((await w.q("select created_by->>'standing' as standing from core.tasks where id = $1", [log]))[0]?.standing).toBe("true");
   expect(await found(log)).toBe(0);
   expect(await found(plain)).toBe(1);
@@ -149,7 +150,6 @@ test("the legacy Fleet issues log migration marks an open self-filed source:flee
   await w.tx((x) => close(x, closed, "cancelled", w.owner));
   await w.settled(legacy);
   await w.settled(plain);
-  const found = async (task: TaskId) => (await w.q(`select 1 from (${unarmedSql("$1", "$2", false)}) u`, [w.ws, task])).length;
   const standing = async (task: TaskId) => (await w.q("select created_by->>'standing' as standing from core.tasks where id = $1", [task]))[0]?.standing;
   expect(await found(legacy)).toBe(1);
   await w.db.owner.pool.query(LEGACY_FLEET_LOG_MIGRATION);
@@ -168,7 +168,6 @@ test("a routine's schedule standing mark does not exempt its orphaned feed task 
   const feed = await w.tx((x) => createTask(x, { title: "feed", body: "run", assignee: { agent: a }, by: { kind: "schedule", schedule: "s1", standing: true }, authority: "owner" }));
   await w.settled(feed);
   expect((await w.q("select created_by->>'standing' as standing from core.tasks where id = $1", [feed]))[0]?.standing).toBe("true");
-  const found = async (task: TaskId) => (await w.q(`select 1 from (${unarmedSql("$1", "$2", false)}) u`, [w.ws, task])).length;
   // No subscription row: its routine is gone, so the former feed task is ordinary work with nothing armed.
   expect(await found(feed)).toBe(1);
 });
@@ -178,7 +177,6 @@ test("a standing child (a log) does not hold its parent unarmed; an ordinary ope
   const f = await family();
   const log = await w.tx((x) => createTask(x, { title: "log", body: "log", assignee: { agent: f.child }, parent: f.ptask, by: as(f.parent), authority: "owner", standing: true }));
   await w.settled(log);
-  const found = async (task: TaskId) => (await w.q(`select 1 from (${unarmedSql("$1", "$2", false)}) u`, [w.ws, task])).length;
   expect(await found(f.ptask)).toBe(1);
   await w.tx((x) => createTask(x, { title: "kid", body: "do it", assignee: { agent: f.child }, parent: f.ptask, by: as(f.parent), authority: "owner", hold: true }));
   expect(await found(f.ptask)).toBe(0);
