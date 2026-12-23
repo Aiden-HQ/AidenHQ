@@ -21,14 +21,14 @@ const PROOF_CONTINUES = 2;
 const SKIP_CALLS_MAX = 8;
 const SKIP_TOOL_MAX = 80;
 const SKIP_ARGS_MAX = 200;
-const SKIP_FINAL_MAX = 160;
 const turnName = (i: number): string => (i === 1 ? STEP : i === 2 ? RETRY : `${RETRY}:${i}`);
 const proofNudge = (number: number): string =>
   `Your last turn did not make the required core__task_get call. Call core__task_get now with the exact JSON arguments {"task": ${number}}, then answer ok in one word.`;
+const finalKindOf = (final: string): "empty" | "text" | "markup" => (leaksMarkup(final) ? "markup" : final.trim() ? "text" : "empty");
 const skipSummary = (skips: ProofSkip[]): string =>
   skips
     .map((s) => {
-      const extra = [s.failing ? `failing ${s.failing}` : "", s.markup ? "markup" : "", s.released?.length ? `released ${s.released.map((c) => `${c.tool}(${c.args})`).join(", ")}` : ""].filter(Boolean);
+      const extra = [s.failing ? `failing ${s.failing}` : "", s.finalKind ? `final ${s.finalKind}` : "", s.released?.length ? `released ${s.released.map((c) => `${c.tool}(${c.args})`).join(", ")}` : ""].filter(Boolean);
       return `turn ${s.turn} (${s.sandbox}): exit ${s.exit}, stop ${s.stopReason ?? "none"}, ${s.catalog ? "catalog served" : "catalog missing"}, calls ${s.calls}${extra.length ? `, ${extra.join(", ")}` : ""}`;
     })
     .join("; ");
@@ -103,7 +103,7 @@ export async function runProof(a: AttemptCtx, d: { store: Pick<Store, "pool">; p
       v = fresh.verdict;
       if (v.detail !== "model_skipped_call") break;
       // One same-thread corrective continuation after a skipped fresh turn, never chained from a continuation.
-      if (fresh.ran && corrections < PROOF_CONTINUES) {
+      if (spec.recovery === "same-thread" && fresh.ran && corrections < PROOF_CONTINUES) {
         const prompt = leaksMarkup(fresh.final) ? MARKUP_CONTINUE : proofNudge(spec.number);
         const correction = await attempt(`${name}:continue`, { kind: "continuation", prompt });
         v = correction.verdict;
@@ -160,7 +160,8 @@ async function proofTurn(a: AttemptCtx, store: Pick<Store, "pool">, spec: ProofS
   const final = end.final;
   if (verdict.detail !== "model_skipped_call") return { verdict, ran: true, final };
   const own = RunState.parse(end.runState ?? {});
-  // Bounded, masked: the final generation's released calls (names and arguments) and the words the turn ended on.
+  // Bounded, masked: the final generation's released calls (names and arguments). The final words are classified, never
+  // stored: they may carry anything the model wrote, including a secret the kernel cannot mask here.
   const released = (own.released ?? [])
     .filter((c) => c.gen === read.box.gen)
     .slice(-SKIP_CALLS_MAX)
@@ -177,8 +178,7 @@ async function proofTurn(a: AttemptCtx, store: Pick<Store, "pool">, spec: ProofS
       catalog: read.box.catalog_gen === read.box.gen,
       calls: own.calls,
       failing: own.failing,
-      markup: leaksMarkup(final),
-      final: head(maskLog(final.trim()), SKIP_FINAL_MAX),
+      finalKind: finalKindOf(final),
       released,
     },
   };

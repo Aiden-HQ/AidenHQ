@@ -18,7 +18,15 @@ const ProofRoute = z.object({
   // The pick no longer resolves (why): its proof fails without a run.
   unavailable: z.string().optional(),
 });
-export const ProofSpec = z.object({ release: z.string().min(1), cause: z.string().min(1), route: ProofRoute, number: z.number().int().positive() });
+export const ProofSpec = z.object({
+  release: z.string().min(1),
+  cause: z.string().min(1),
+  route: ProofRoute,
+  number: z.number().int().positive(),
+  // New proofs get a same-thread corrective continuation after a skipped fresh turn; a proof filed without it keeps the
+  // earlier fresh-thread retry sequence, so an in-flight proof's journaled steps still replay in order.
+  recovery: z.literal("same-thread").optional(),
+});
 export type ProofSpec = z.infer<typeof ProofSpec>;
 const ProofSkipCall = z.object({ tool: z.string(), args: z.string() });
 const ProofSkip = z.object({
@@ -29,8 +37,7 @@ const ProofSkip = z.object({
   catalog: z.boolean(),
   calls: z.number().int(),
   failing: z.number().int().optional(),
-  markup: z.boolean().optional(),
-  final: z.string().optional(),
+  finalKind: z.enum(["empty", "text", "markup"]).optional(),
   released: z.array(ProofSkipCall).optional(),
 });
 export type ProofSkip = z.infer<typeof ProofSkip>;

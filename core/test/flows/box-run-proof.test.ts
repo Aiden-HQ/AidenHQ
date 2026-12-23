@@ -79,6 +79,7 @@ test("a run that lists its tools, has its self-read released and finishes passes
   await l.settled(p.task);
   expect(await verdictOf(l, p.task)).toMatchObject({ verdict: "pass", detail: "called" });
   expect(await status(l, p.task)).toBe("done");
+  expect(await l.q("select executor->'proof'->>'recovery' as recovery from core.tasks where id = $1", [p.task])).toEqual([{ recovery: "same-thread" }]);
   expect((await incidents(l)).filter((i) => i.cause.startsWith("box:"))).toEqual([]);
   // Its one turn was offered exactly its scope: no outcome tool.
   const spec = (await l.specs(agent)).at(-1);
@@ -139,9 +140,9 @@ test("a self-read without the task argument is corrected on the same thread and 
   expect(second?.volume).toBe(first?.volume);
   const evidence = (await l.q("select evidence from core.task_markers where task_id = $1 and filer = $2", [p.task, CANARY]))[0]?.evidence as Record<string, unknown>;
   expect(evidence).toMatchObject({ verdict: "pass", detail: "called", retried: false, continued: true, turns: 1, corrections: 1, totalTurns: 2, skipped: 1, skippedFresh: 1 });
-  const skips = evidence.skips as { calls?: number; failing?: number; markup?: boolean; released?: { tool: string; args: string }[] }[];
+  const skips = evidence.skips as { calls?: number; failing?: number; finalKind?: string; released?: { tool: string; args: string }[] }[];
   expect(skips).toHaveLength(1);
-  expect(skips[0]).toMatchObject({ calls: 1, failing: 0, markup: false, released: [{ tool: "core__task_get", args: "{}" }] });
+  expect(skips[0]).toMatchObject({ calls: 1, failing: 0, finalKind: "text", released: [{ tool: "core__task_get", args: "{}" }] });
   await quiet(l, p.task);
 });
 
@@ -163,9 +164,44 @@ test("a final that leaks tool-call markup is re-prompted on the same thread and 
   expect(specs[1]?.prompt).toStartWith("Your last answer held tool-call markup as text, so that call was not run.");
   const evidence = (await l.q("select evidence from core.task_markers where task_id = $1 and filer = $2", [p.task, CANARY]))[0]?.evidence as Record<string, unknown>;
   expect(evidence).toMatchObject({ verdict: "pass", continued: true, turns: 1, corrections: 1, skipped: 1 });
-  const skips = evidence.skips as { calls?: number; markup?: boolean; final?: string; released?: unknown[] }[];
-  expect(skips[0]).toMatchObject({ calls: 0, failing: 0, markup: true, released: [] });
-  expect(skips[0]?.final).toContain("DSML");
+  const skips = evidence.skips as { calls?: number; failing?: number; finalKind?: string; released?: unknown[] }[];
+  expect(skips[0]).toMatchObject({ calls: 0, failing: 0, finalKind: "markup", released: [] });
+  await quiet(l, p.task);
+});
+
+// A proof filed before same-thread recovery carries no marker: its journaled fresh-thread retries keep the earlier order.
+test("a proof filed before same-thread recovery keeps its fresh-thread retry sequence", async () => {
+  const { l, agent } = await world();
+  const r = route();
+  const p = await l.tx(async (w) => {
+    const task = await createTask(w, {
+      title: `Release proof: ${r.model} on ${r.provider}`,
+      body: "Release proof.",
+      assignee: { agent },
+      tools: ["core.task_get"],
+      by: { kind: "system" },
+      authority: "external",
+      file: { key: `box-proof:${RELEASE}|${proofCause(r)}|reopen`, filer: CANARY, evidence: {} },
+    });
+    const n = Number((await w.tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [w.ws, task])).rows[0]?.number);
+    const spec = { release: RELEASE, cause: proofCause(r), route: r, number: n };
+    await w.tx.query("update core.tasks set body = $3, executor = $4 where workspace_id = $1 and id = $2", [
+      w.ws,
+      task,
+      `Call core__task_get with task ${n}, then answer ok in one word.`,
+      JSON.stringify({ provider: r.provider, model: r.model, effort: r.effort, proof: spec }),
+    ]);
+    return { task, n };
+  });
+  l.replyAs(agent, { events: answer("ok") }, { events: answer("", { items: [call("c1", "core__task_get", { task: p.n })] }) }, { events: answer("ok") });
+  await l.settled(p.task);
+  expect(await verdictOf(l, p.task)).toMatchObject({ verdict: "pass", detail: "called", retried: true });
+  const specs = await l.specs(agent);
+  expect(specs.map((s) => s.fresh)).toEqual([true, true]);
+  expect(specs[1]?.prompt).toBe(specs[0]?.prompt);
+  const evidence = (await l.q("select evidence from core.task_markers where task_id = $1 and filer = $2", [p.task, CANARY]))[0]?.evidence as Record<string, unknown>;
+  expect(evidence).toMatchObject({ verdict: "pass", detail: "called", retried: true, continued: false, turns: 2, totalTurns: 2, skipped: 1, skippedFresh: 1 });
+  expect(evidence.corrections).toBeUndefined();
   await quiet(l, p.task);
 });
 
@@ -222,7 +258,7 @@ test("a call on an explicit wrong task number is not a pass", async () => {
   await quiet(l, p.task);
 });
 
-test("skip diagnostics record rejected calls and bound and mask the final words", async () => {
+test("skip diagnostics record rejected calls and classify the final words without storing them", async () => {
   const { l, agent } = await world();
   const n = await nextNumber(l);
   const secret = "sk-or-v1-abcdefghijklmnopqrstuvwxyz0123456789";
@@ -239,11 +275,13 @@ test("skip diagnostics record rejected calls and bound and mask the final words"
   expect(await verdictOf(l, p.task)).toMatchObject({ verdict: "pass", detail: "called" });
   const evidence = (await l.q("select evidence from core.task_markers where task_id = $1 and filer = $2", [p.task, CANARY]))[0]?.evidence as Record<string, unknown>;
   expect(evidence).toMatchObject({ verdict: "pass", continued: true, corrections: 1, skipped: 1 });
-  const skips = evidence.skips as { calls?: number; failing?: number; markup?: boolean; final?: string; released?: unknown[] }[];
-  expect(skips[0]).toMatchObject({ calls: 1, failing: 1, markup: true, released: [] });
-  expect(skips[0]?.final).toContain("[secret masked]");
-  expect(skips[0]?.final).not.toContain(secret);
-  expect(skips[0]?.final?.length ?? 0).toBeLessThanOrEqual(160);
+  const skips = evidence.skips as { calls?: number; failing?: number; finalKind?: string; released?: unknown[] }[];
+  expect(skips[0]).toMatchObject({ calls: 1, failing: 1, finalKind: "markup", released: [] });
+  // The model's final words are classified, never stored: no secret or prose reaches the filing.
+  const stored = JSON.stringify(evidence);
+  expect(stored).not.toContain(secret);
+  expect(stored).not.toContain("DSML");
+  expect(stored).not.toContain("x".repeat(50));
   await quiet(l, p.task);
 });
 
