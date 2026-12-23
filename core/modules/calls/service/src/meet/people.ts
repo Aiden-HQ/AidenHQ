@@ -13,13 +13,14 @@ const idOf = (tile: Element) => tile.getAttribute("data-participant-id") ?? "";
 const nameOf = (tile: HTMLElement) => words(tile.querySelector<HTMLElement>("span.notranslate")?.innerText).slice(0, 200) || (lines(tile)[0] ?? "").slice(0, 200);
 
 let names: string[] = [];
-/** What Aiden's own tile may be headed: Meet marks it in no other way. */
+/** What Aiden's own tile may be headed, the likeliest first: Meet marks it in no other way. */
 export const iAm = (...known: string[]): void => void (names = known.filter(Boolean));
 
 let me: string | undefined;
 /** The only tile under Aiden's name, or while another one has that name too, the one it was before. */
 function selfId(): string | undefined {
-  const [only, another] = [...tiles()].filter(([, t]) => [nameOf(t), ...lines(t)].some((l) => names.includes(l)));
+  const under = (name: string) => [...tiles()].filter(([, t]) => nameOf(t) === name || lines(t).includes(name));
+  const [only, another] = names.map(under).find((t) => t.length) ?? [];
   return (me = only && !another ? only[0] : me);
 }
 

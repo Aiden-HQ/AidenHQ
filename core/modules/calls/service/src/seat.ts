@@ -269,7 +269,7 @@ export function seat() {
     return (closing ??= opening.catch(() => {}).then(browser.stop).then(() => {
       signedIn = session();
       const fresh = session(opened);
-      void (fresh ? browser.start().then(readAccount).finally(browser.stop) : Promise.resolve()).finally(() => {
+      void (fresh ? browser.start().then(readAccount).finally(browser.stop) : Promise.resolve()).catch((e: unknown) => console.error("the browser did not start to read the account", e)).finally(() => {
         closing = null;
         to("idle");
       });

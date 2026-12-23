@@ -10,7 +10,7 @@ export const SAY = {
   inChat: "I've put that in the chat.",
   toOwner: (w: Who) => `I can't use the chat here, so I've sent that to ${owner(w)}.`,
   notDone: "Sorry, I couldn't change that. Notes are as they were.",
-  secret: "I never share passwords or keys.",
+  never: "I never share passwords or keys.",
   paused: "Okay, I've paused the notes.",
   resumed: "Okay, I'm taking notes again.",
   missed: (w: Who) => `Sorry, I couldn't get that. I've noted it as a question for ${owner(w)}.`,

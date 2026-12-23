@@ -134,7 +134,7 @@ export function step(s: State, e: Event, now: number, who: Who): Action[] {
       case "failed":
         return q.unsure ? drop(q) : miss(q);
       case "secret":
-        return answer(q, SAY.secret);
+        return answer(q, SAY.never);
       case "owner":
         return there ? answer(q, SAY.theirs(who)) : needsOwner(q);
       case "look_up":
