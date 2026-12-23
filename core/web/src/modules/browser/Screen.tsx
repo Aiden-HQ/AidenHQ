@@ -3,7 +3,6 @@
 import type NoVncClient from "@novnc/novnc";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button, Dialog } from "../../ui";
-import { screenUrl } from "./data";
 import { CONTROL, inputChanges, keysym, KEYS, MODIFIERS } from "./typing";
 
 // What the hidden input starts with, so there is always something for a Backspace to delete; the space keeps the first word
@@ -25,7 +24,7 @@ function centre(client: NoVncClient, width: number) {
 type Link = "connecting" | "connected" | "reconnecting";
 
 /** The noVNC client on `holder`, connected again (with growing waits) whenever it drops. */
-function useRfb(holder: React.RefObject<HTMLDivElement | null>, viewer: string) {
+function useRfb(holder: React.RefObject<HTMLDivElement | null>, url: string) {
   const rfb = useRef<NoVncClient | null>(null);
   const [link, setLink] = useState<Link>("connecting");
   useEffect(() => {
@@ -37,7 +36,7 @@ function useRfb(holder: React.RefObject<HTMLDivElement | null>, viewer: string) 
       dial = () => {
         clearTimeout(timer);
         if (over || !holder.current) return;
-        const client = new RFB(holder.current, screenUrl(viewer));
+        const client = new RFB(holder.current, url);
         client.background = "transparent";
         rfb.current = client;
         client.addEventListener("connect", () => ((tries = 0), setLink("connected")));
@@ -64,16 +63,17 @@ function useRfb(holder: React.RefObject<HTMLDivElement | null>, viewer: string) 
       rfb.current = null;
       client?.disconnect();
     };
-  }, [holder, viewer]);
+  }, [holder, url]);
   return { rfb, link };
 }
 
-export function Screen({ viewer, driving }: { viewer: string; driving: boolean }) {
+/** `url`: the socket of the service whose screen this is. */
+export function Screen({ url, driving }: { url: string; driving: boolean }) {
   const holder = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const typed = useRef(HELD);
   const composing = useRef(false);
-  const { rfb, link } = useRfb(holder, viewer);
+  const { rfb, link } = useRfb(holder, url);
   // Actual size keeps text readable on a narrow screen while driving; otherwise the whole screen fits.
   const [size, setSize] = useState<"fit" | "actual" | null>(null);
   const actual = (size ?? (driving && narrow() ? "actual" : "fit")) === "actual";

@@ -592,7 +592,7 @@ async function read(input: unknown, ctx: HostApi): Promise<Dict> {
   const s = await source(ctx.db.query, a.source_id);
   if (!s) refuse(`no source ${a.source_id}`);
   const offset = a.offset ?? 0;
-  const page = (chunk: string) => ({ source_id: s.id, total_chars: s.content.length, offset, next_offset: offset + chunk.length < s.content.length ? offset + chunk.length : null, notice: UNTRUSTED, content: fence(chunk, `drive:${s.id}`), ...(s.draft ? { draft_kept: true } : {}) });
+  const page = (chunk: string) => ({ source_id: s.id, total_chars: s.content.length, offset, next_offset: offset + chunk.length < s.content.length ? offset + chunk.length : null, notice: UNTRUSTED, content: fence(chunk, s.file_id.startsWith("call:") ? s.id : `drive:${s.id}`), ...(s.draft ? { draft_kept: true } : {}) });
   let chunk = s.content.slice(offset, offset + READ_PAGE);
   while (chunk.length > 100 && JSON.stringify(page(chunk)).length > PAGE_BUDGET) chunk = chunk.slice(0, Math.floor(chunk.length * 0.9));
   // Never end a page on half a surrogate pair.

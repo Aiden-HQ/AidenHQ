@@ -1,5 +1,5 @@
 protocol: 2
-version: 1.0.0
+version: 1.1.0
 core: ^3.24.0
 name: google
 title: Google Workspace
@@ -101,6 +101,8 @@ connections:
       destructive:
         - calendar_create_event
         - calendar_update_event
+        - calendar_set_guest
+        - calendar_create_call
         - calendar_delete_event
         - calendar_respond
         - calendar_book_with_owner
@@ -135,6 +137,11 @@ connections:
         - docs_read
         - docs_comments
         - sheets_read
+      # Their arguments are their gate (one guest, no mail), so a module that lists one in its `calls` makes it with no review
+      # (the calls add-on, adding the assistant to a call the owner named). An agent's own call is reviewed.
+      gated:
+        - calendar_set_guest
+        - calendar_create_call
       review:
         gmail_send: ${settings.google_send_needs_owner}
         gmail_label: none
@@ -192,6 +199,24 @@ connections:
           content:
             arg: description
             at: /description
+      calendar_set_guest:
+        visibility: external
+        recheck: true
+        none: adds or removes one guest of an event, with no text and no email
+        verify:
+          routes:
+          - "PATCH /calendar/v3/calendars/primary/events/[^/]+"
+          format: json
+          requests: 1
+      calendar_create_call:
+        visibility: external
+        recheck: true
+        none: puts a short call with one guest on the owner's calendar, emailing nobody
+        verify:
+          routes:
+          - "POST /calendar/v3/calendars/primary/events"
+          format: json
+          requests: 1
       calendar_delete_event:
         visibility: external
         none: cancelling sends Google's standard notice, which carries no text of the agent's

@@ -1101,6 +1101,7 @@ export const NATIVE_APPS_PAGE = "apps";
 const NATIVE_PAGES: Record<string, (m: { name: string; powers?: readonly string[] | undefined }) => boolean> = {
   [NATIVE_APPS_PAGE]: (m) => m.powers?.includes("apps_host") === true,
   browser: (m) => m.name === "browser",
+  calls: (m) => m.name === "calls",
 };
 /** `own`: the Board draws this module's page `id`. `taken`: the id is the Board's and this module may not have it. */
 export function nativePage(id: string, m: { name: string; powers?: readonly string[] | undefined }): "own" | "taken" | undefined {

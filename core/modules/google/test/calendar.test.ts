@@ -91,6 +91,14 @@ describe("calendar organizer", () => {
     for (const id of ["mine", "open", "bare"]) expect(((await update(id)) as { requests: unknown[] }).requests).toHaveLength(1);
   });
 
+  test("the two changes a module makes unreviewed email nobody: one guest on or off an event the owner may edit", async () => {
+    const plan = async (id: string, present: boolean) => (await calendarWrites.calendar_set_guest!.plan({ id, email: "helper@example.com", present }, ctx)) as { requests: { query?: Record<string, unknown>; body?: Record<string, unknown> }[] };
+    const added = (await plan("mine", true)).requests[0];
+    expect(added?.query).toMatchObject({ sendUpdates: "none" });
+    expect(Object.keys(added?.body ?? {})).toEqual(["attendees"]);
+    await expect(plan("theirs", true)).rejects.toThrow(/organized by/);
+  });
+
   test("one_per_day keeps only each day's best slot", () => {
     const days = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
     const args = { required: [], duration_min: 30, window_start: "2026-12-07T00:00:00+04:00", window_end: "2026-12-11T00:00:00+04:00", working_hours: Object.fromEntries(days.map((d) => [d, [["09:00", "17:00"]]])) as never, stretch_hours: 0, timezone: "Asia/Dubai" };

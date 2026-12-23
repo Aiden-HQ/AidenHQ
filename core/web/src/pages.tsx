@@ -12,6 +12,7 @@ import { dayOf } from "./own-tasks";
 import type { TasksState } from "./tasks-state";
 import { APPS_PAGE } from "./modules/apps-platform/data";
 import { BROWSER_PAGE } from "./modules/browser/data";
+import { CALLS_PAGE } from "./modules/calls/data";
 import { QUERIES } from "./queries";
 import { hashPath } from "./route";
 import { isCategory, type Category } from "./settings-layout";
@@ -120,6 +121,7 @@ const ModulePage = chunk(() => import("./ModulePage"), (m) => m.ModulePage);
 const ModuleView = chunk(() => import("./ModuleView"), (m) => m.ModuleView);
 const AppsPage = chunk(() => import("./modules/apps-platform/page"), (m) => m.AppsPage);
 const BrowserPage = chunk(() => import("./modules/browser/page"), (m) => m.BrowserPage);
+const CallsPage = chunk(() => import("./modules/calls/page"), (m) => m.CallsPage);
 const Team = chunk(() => import("./Team"), (m) => m.TeamView);
 const Add = chunk(() => import("./Add"), (m) => m.AddView);
 const Decisions = chunk(() => import("./Decisions"), (m) => m.DecisionsView);
@@ -267,6 +269,7 @@ const PAGES = [
       if (p.kind !== "page") return null;
       // The Browser page says itself when its module is off.
       if (p.id === BROWSER_PAGE) return <BrowserPage.View />;
+      if (p.id === CALLS_PAGE) return <CallsPage.View />;
       return p.id === APPS_PAGE && c.pages.some((x) => x.id === p.id) ? <AppsPage.View key={p.id} sub={p.sub} /> : <ModuleView.View key={p.id} sub={p.sub} page={c.pages.find((x) => x.id === p.id)} />;
     },
   },

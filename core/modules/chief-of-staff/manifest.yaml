@@ -23,6 +23,8 @@ agents:
     connections:
       # The owner's ignore list, when the owner asks (the tool refuses a run without the owner's own authority).
       intake?: [intake_rules, intake_rule_add, intake_rule_undo]
+      # Which calls Aiden is in, when the owner asks ("join my 3 pm"; the tools refuse a run without the owner's own authority).
+      calls?: [calls_state, calls_join, calls_skip, calls_leave]
       google_workspace?:
         - calendar_list_events
         - calendar_get_event

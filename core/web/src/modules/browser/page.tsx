@@ -7,7 +7,7 @@ import { QUERIES } from "../../queries";
 import { SkeletonLines } from "../../Skeleton";
 import { clockTime } from "../../util";
 import { Banner, Button, Dialog, EmptyState, LinkButton, Menu, Page, PageHeader } from "../../ui";
-import { BROWSER_PAGE, browserApi, viewerId, type Action, type BrowserState } from "./data";
+import { BROWSER_PAGE, browserApi, screenUrl, viewerId, type Action, type BrowserState } from "./data";
 import { Screen } from "./Screen";
 import "./browser.css";
 
@@ -141,7 +141,7 @@ export function BrowserPage() {
       {s.profile === "damaged" && <Banner tone="warn"><strong>Sign in again.</strong> The saved sign-ins couldn't be opened.</Banner>}
       {s.profile === "held" && <Banner tone="warn"><strong>Sign-ins are held after a rollback.</strong> This browser version can't open them: update again, or forget all sign-ins.</Banner>}
       {s.browser === "up" ? (
-        <Screen viewer={viewer} driving={mine} />
+        <Screen url={screenUrl(viewer)} driving={mine} />
       ) : (
         <div className="bs-off" role="status">{s.browser === "starting" ? "Starting the browser…" : "The browser isn't running. It starts by itself; the first time takes a few minutes."}</div>
       )}

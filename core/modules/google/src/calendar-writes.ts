@@ -209,3 +209,19 @@ export const calendarWrites: Record<string, Write> = {
     },
   ),
 };
+
+// The two calendar changes a module makes by itself (manifest `tools.gated`): the gate is what their arguments can say. Each
+// emails nobody, and can touch one guest of one event, or make one short call starting now.
+calendarWrites.calendar_set_guest = write(
+  "Put one guest on an event, or take them off (present), emailing nobody and changing nothing else. A series master's id changes the whole series. Refused where the owner may not edit the event. Reviewed before it runs.",
+  z.strictObject({ id: z.string().min(1).max(1024), email: z.email().max(320), present: z.boolean(), account }),
+  (a, c) => calendarWrites.calendar_update_event!.plan({ id: a.id, account: a.account, send_updates: "none", ...(a.present ? { add_attendees: [a.email] } : { remove_attendees: [a.email] }) }, c),
+);
+calendarWrites.calendar_create_call = write(
+  "Make a short Google Meet call starting now on the owner's calendar with one guest, emailing nobody. request_key makes a retried call create one event. Reviewed before it runs.",
+  z.strictObject({ minutes: z.number().int().min(5).max(60), guest: z.email().max(320), request_key: z.string().min(8).max(100), account }),
+  (a, c) => {
+    const start = Date.now();
+    return calendarWrites.calendar_create_event!.plan({ title: "Test call with your assistant", start: iso(start), end: iso(start + a.minutes * 60_000), attendees: [a.guest], meet: true, send_updates: "none", allow_conflict: true, request_key: a.request_key, account: a.account }, c);
+  },
+);
