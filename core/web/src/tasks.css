@@ -171,12 +171,14 @@
 .aw-top { order: 2; }
 .aw-foot { order: 3; flex: 1 1 auto; }
 .aw-card.mine .aw-foot { flex-basis: 11rem; }
-/* A full line keeps the face alone: the name wraps out of sight, and the button's title says it. */
-.aw-card:not(.mine) .aw-foot { flex-basis: 4.5rem; }
-.aw-card:not(.mine) .ap-trigger { flex-wrap: wrap; align-content: flex-start; overflow: hidden; }
-.aw-card:not(.mine) .ap-trigger > * { height: 24px; }
-.aw-card:not(.mine) .ap-trigger > .ui-mono { height: 18px; margin-block: 3px; }
-.aw-card:not(.mine) .ap-name { flex: none; line-height: 24px; }
+/* With a pointer, a full line keeps the face alone: the name wraps out of sight and hover says it. Touch keeps the name. */
+@media (hover: hover) {
+  .aw-card:not(.mine) .aw-foot { flex-basis: 4.5rem; }
+  .aw-card:not(.mine) .ap-trigger { flex-wrap: wrap; align-content: flex-start; overflow: hidden; }
+  .aw-card:not(.mine) .ap-trigger > * { height: 24px; }
+  .aw-card:not(.mine) .ap-trigger > .ui-mono { height: 18px; margin-block: 3px; }
+  .aw-card:not(.mine) .ap-name { flex: none; line-height: 24px; }
+}
 .aw-links { order: 4; }
 .aw-card.p-high { --p: var(--high); } .aw-card.p-urgent { --p: var(--urgent); }
 .aw-top { display: flex; align-items: center; gap: 6px; font-size: var(--text-xs); color: var(--muted); min-width: 0; }
