@@ -331,7 +331,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
           // Only a refusal ends a sign-in. Any other failure (an outage, a rate limit, an answer that can't be read) leaves
           // it alone: a token not yet expired is used meanwhile, and an expired one (or one the vendor just refused) is
           // reported as the vendor being unavailable, never as signed out, so no check asks for a reconnect that would not help.
-          if (!(err instanceof SignInUnavailable)) log("error", "credentials", `refreshing ${connection}/${account} failed: ${errText(err)}`);
+          if (!(err instanceof SignInUnavailable)) log("error", "credentials", `refreshing ${connection}/${account} failed`, err);
           // A rotating vendor spent the refresh token sent: the new one it carried is kept, or the next refresh would be refused.
           if (err instanceof SignInUnavailable && err.rotated) await d.vault.put(tokenPath(connection, account), JSON.stringify({ ...t, refresh_token: err.rotated }));
           if (!force && t.expires_at && t.expires_at > Date.now()) return err instanceof SignInUnavailable && err.rotated ? { ...t, refresh_token: err.rotated } : t;

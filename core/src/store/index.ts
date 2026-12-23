@@ -39,7 +39,7 @@ export function afterCommit(tx: Tx, fn: () => void): void {
 export function openStore(databaseUrl: string, o: { role: "app" | "owner" } = { role: "app" }): Store {
   const conn = connection(z.url({ protocol: /^postgres(ql)?$/ }).parse(databaseUrl), o.role);
   const pool = new pg.Pool(conn);
-  pool.on("error", (err) => log("error", "store", "idle connection failed", err.message));
+  pool.on("error", (err) => log("error", "store", "idle connection failed", err));
   const listeners = new Set<Promise<{ close(): Promise<void> }>>();
   return {
     pool,
@@ -148,7 +148,7 @@ export async function loginPool(databaseUrl: string, user: string, password: str
   url.password = password;
   for (const k of ["user", "password", "options"]) url.searchParams.delete(k);
   const pool = new pg.Pool({ connectionString: url.toString(), max });
-  pool.on("error", (err) => log("error", "store", `${user} database connection failed`, err.message));
+  pool.on("error", (err) => log("error", "store", `${user} database connection failed`, err));
   const who = await pool.query("select current_user as u");
   if (who.rows[0]?.u !== user) {
     await pool.end();

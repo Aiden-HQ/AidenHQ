@@ -10,7 +10,7 @@ import { closeSync, constants, existsSync, fstatSync, ftruncateSync, lstatSync, 
 import { dirname, join } from "node:path";
 import pg from "pg";
 import type { WorkspaceId } from "../kinds/index.ts";
-import { errText, isMap, log as kernelLog } from "../kinds/index.ts";
+import { isMap, log as kernelLog } from "../kinds/index.ts";
 import { lockKeyWraps, type Store } from "../store/index.ts";
 import { openServerWrap, secretWrap, serverWrap, Wrap, wrapsFile, type WrapsFile } from "./keywrap.ts";
 import type { Vault } from "./moddb.ts";
@@ -194,15 +194,15 @@ export async function rewrapServer(pool: pg.Pool, ws: string, server: Buffer, da
 }
 
 /** `key` is the server key (`master.key`). */
-export async function openVault(o: { store: Pick<Store, "pool" | "listen">; ws: WorkspaceId; key: Buffer; dir: string; listen?: boolean; log?(line: string): void }): Promise<DbVault> {
-  const log = o.log ?? ((l: string) => kernelLog("error", "modhost", l));
+export async function openVault(o: { store: Pick<Store, "pool" | "listen">; ws: WorkspaceId; key: Buffer; dir: string; listen?: boolean; log?(line: string, err?: unknown): void }): Promise<DbVault> {
+  const log = o.log ?? ((l: string, err?: unknown) => kernelLog("error", "modhost", l, err));
   const pool = o.store.pool;
   const data = await dataKeyOf(pool, o.ws, o.key);
   const keys: Keys = data ? { server: o.key, data } : { server: o.key };
   // Writes go through a connection of their own: a caller awaiting a write inside its transaction holds a pooled connection,
   // so writes drawing on the same pool could wait on each other until it ran dry.
   const writer = new pg.Pool({ ...pool.options, max: 1 });
-  writer.on("error", (e) => log(`vault: idle write connection failed: ${e.message}`));
+  writer.on("error", (e) => log("vault: idle write connection failed", e));
   const cache = new Map<string, string>();
   // What the database holds: the projection writes from this, never from a write whose row is still (or was never) committed.
   const committed = new Map<string, string>();
@@ -220,10 +220,10 @@ export async function openVault(o: { store: Pick<Store, "pool" | "listen">; ws: 
           await writer.query(box ? UPSERT : DELETE, box ? [o.ws, name, versionOf(keys), box] : [o.ws, name]);
         } catch (e) {
           if (!retryable(e)) {
-            log(`vault: saving ${name} failed and is not retried (${errText(e)})`);
+            log(`vault: saving ${name} failed and is not retried`, e);
             throw e;
           }
-          log(`vault: saving ${name} failed (${errText(e)}); trying again in ${wait / 1000} s`);
+          log(`vault: saving ${name} failed; trying again in ${wait / 1000} s`, e);
           await Bun.sleep(wait);
           continue;
         }
@@ -263,7 +263,7 @@ export async function openVault(o: { store: Pick<Store, "pool" | "listen">; ws: 
     reloadTail = run.catch(() => undefined);
     return run;
   };
-  const reloaded = (names?: string[]) => void reload(names).catch((e: unknown) => log(`vault: reading ${names?.join(", ") ?? "every secret"} again failed: ${errText(e)}`));
+  const reloaded = (names?: string[]) => void reload(names).catch((e: unknown) => log(`vault: reading ${names?.join(", ") ?? "every secret"} again failed`, e));
   // Subscribed before the snapshot, so a write committed meanwhile is never missed; what arrives before it is read again after.
   let early: Set<string> | undefined = new Set<string>();
   const listener = o.listen

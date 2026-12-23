@@ -3,11 +3,11 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { read } from "../events/index.ts";
-import { taskIdentifier, stripHidden, TaskId, WorkspaceId, type Refusal, errText, OPEN_TASK, log } from "../kinds/index.ts";
+import { taskIdentifier, stripHidden, TaskId, WorkspaceId, type Refusal, OPEN_TASK, log } from "../kinds/index.ts";
 import { noteCall, type CallRecord, type KeyedBilling } from "../policy/index.ts";
 import { workspaces, type Store, type Tx } from "../store/index.ts";
 import { serialPass } from "../proc/index.ts";
-import { EMBEDDING_USD_PER_M, keyedTurn, ModelError, unfenced, zeroReceipt, type ModelPick, type Models, type Receipt, type Turn, type TurnRequest } from "../models/index.ts";
+import { EMBEDDING_PROVIDER, EMBEDDING_USD_PER_M, keyedTurn, ModelError, unfenced, zeroReceipt, type ModelPick, type Models, type Receipt, type Turn, type TurnRequest } from "../models/index.ts";
 import { SearchableResult, type Searchable } from "@aidenhq/core-sdk";
 import { fence } from "@aidenhq/core-sdk/fence";
 
@@ -204,7 +204,7 @@ async function embedOnce(embed: NonNullable<SearchPorts["embed"]>, text: string,
   try {
     return { out: await embed([text], { effectKey: key, ...(signal ? { signal } : {}) }), unsent: false };
   } catch (e) {
-    log("error", "search", "embedding failed", errText(e).slice(0, 200));
+    log("error", "search", "embedding failed", { effectKey: key, err: e });
     return e instanceof ModelError ? { out: undefined, unsent: e.unsent, call: { outcome: e.kind, ...(e.status === undefined ? {} : { httpStatus: e.status }) } } : { out: undefined, unsent: false };
   }
 }
@@ -291,7 +291,7 @@ async function summaryPass(store: Store, s: NonNullable<SearchPorts["summaries"]
         if (got.turn.kind === "incomplete") throw new Error(`cut off (${got.turn.reason})`);
         done = summaryOf(got.turn.kind === "final" ? got.turn.text : "");
       } catch (e) {
-        log("error", "search", "summary answer unusable", errText(e).slice(0, 200));
+        log("error", "search", "summary answer unusable", e);
       }
       if (!done || !s.on()) return void (await later(tx));
       await tx.query("update core.task_search set summary = $4, tags = $5, summary_of = $3, base_hash = $3, summary_tries = 0, summary_after = null where workspace_id = $1 and task_id = $2 and (base_hash = $3 or base_hash is null)", [ws, task, hash, done.summary, done.tags]);
@@ -304,7 +304,7 @@ async function summaryPass(store: Store, s: NonNullable<SearchPorts["summaries"]
       continue;
     }
     if ("failed" in got) {
-      log("error", "search", "summary failed", errText(got.failed).slice(0, 200));
+      log("error", "search", "summary failed", got.failed);
       await store.tx(later);
     }
   }
@@ -331,7 +331,7 @@ async function embedPass(store: Store, p: SearchPorts, ws: WorkspaceId): Promise
     // The model is in the key: a switch embeds each row once more, under its own charge.
     const key = `embed:${row.task_id}:${p.model}:${row.doc_hash}${tries ? `:${tries}` : ""}`;
     const text = embedText(row.doc);
-    const held = await store.tx((tx) => p.billing.reserveKeyed(tx, ws, { key, component: "search", estimateUsd: estimateUsd(text) }));
+    const held = await store.tx((tx) => p.billing.reserveKeyed(tx, ws, { key, component: "search", estimateUsd: estimateUsd(text), model: p.model, provider: EMBEDDING_PROVIDER }));
     if (refused(held)) return "refused";
     // Never over a row another pass already embedded for this text.
     const mark = (tx: Tx, v: number[]) =>
@@ -441,7 +441,7 @@ export function startSearchIndexer(store: Store, p: SearchPorts, o: { backstopMs
       try {
         if ((await summaryPass(store, s, p, ws, summarised)) === "refused") summaryCool = Date.now() + REFUSED_COOLDOWN_MS;
       } catch (e) {
-        log("error", "search", "summary pass failed", errText(e).slice(0, 200));
+        log("error", "search", "summary pass failed", e);
         summaryCool = Date.now() + REFUSED_COOLDOWN_MS;
       }
     }
@@ -528,7 +528,7 @@ async function queryVector(store: Store, p: SearchPorts, ws: WorkspaceId, q: str
   if (!p.embed || p.ready?.("embed") === false || !q.trim()) return null;
   const text = q.slice(0, 2000);
   const key = `embed:q:${requestId}`;
-  const held = await store.tx((tx) => p.billing.reserveKeyed(tx, ws, { key, component: "search", estimateUsd: estimateUsd(text) }));
+  const held = await store.tx((tx) => p.billing.reserveKeyed(tx, ws, { key, component: "search", estimateUsd: estimateUsd(text), model: p.model, provider: EMBEDDING_PROVIDER }));
   if (refused(held) || !held.fresh) return null;
   const r = await embedOnce(p.embed, text, key, AbortSignal.timeout(QUERY_EMBED_MS));
   await store.tx((tx) => settle(tx, p, { ws, id: held.id }, r));

@@ -125,7 +125,7 @@ export function todayPort(store: Store, m: ModuleHost, now: () => number = Date.
       slot.error = `the calendar did not answer within ${Math.round(readMs / 1000)} s`;
       await publish(ws, slot, new Date(now()));
       // The answer that comes after the board gave up is still the calendar's: it replaces the error.
-      void call.then((r) => settle(r, new Date(now())), () => {}).catch((e: unknown) => log("error", "board", "a late calendar answer failed", errText(e)));
+      void call.then((r) => settle(r, new Date(now())), () => {}).catch((e: unknown) => log("error", "board", "a late calendar answer failed", e));
       return;
     }
     await settle(got, new Date(now()));
@@ -133,7 +133,7 @@ export function todayPort(store: Store, m: ModuleHost, now: () => number = Date.
 
   // The one workspace this host serves.
   const passing = singleFlight(() => pass(m.registry.ws));
-  const tick = () => passing.run().catch((e: unknown) => log("error", "board", "the calendar pass failed", errText(e)));
+  const tick = () => passing.run().catch((e: unknown) => log("error", "board", "the calendar pass failed", e));
 
   return {
     tick,

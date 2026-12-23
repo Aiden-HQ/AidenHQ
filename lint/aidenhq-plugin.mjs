@@ -53,6 +53,10 @@ const rules = {
     { selector: "Literal[value=/(?<![\\w])status\\s+(not\\s+)?in\\s*\\(\\s*'(open|waiting_owner|done|cancelled)'/i]", message: "Write a task's open or closed status with OPEN_TASK(alias) / CLOSED_TASK(alias) from core/src/kinds (sql.ts), not a literal `status in (...)`." },
     { selector: "TemplateElement[value.raw=/(?<![\\w])status\\s+(not\\s+)?in\\s*\\(\\s*'(open|waiting_owner|done|cancelled)'/i]", message: "Write a task's open or closed status with OPEN_TASK(alias) / CLOSED_TASK(alias) from core/src/kinds (sql.ts), not a literal `status in (...)`." },
   ]),
+  // An error log's cause is the error itself: product telemetry reads its class, code and frames, which a message string drops.
+  "no-error-text-in-error-log": restricted([
+    { selector: "CallExpression[callee.name='log'][arguments.0.value='error'] CallExpression[callee.name='errText']", message: "Pass the error itself to log(\"error\", …) as its fields: log() prints and masks it, and telemetry reads its class and code." },
+  ]),
   // Every transaction-scoped advisory lock is taken through its function in core/src/store/locks.ts, with the lock order beside it.
   "no-advisory-key-sql": restricted([
     { selector: "Literal[value=/advisory_xact_lock/i]", message: "Take an advisory lock through its function in core/src/store/locks.ts (add one there, with its place in the lock order), not an inline `pg_advisory_xact_lock` call." },

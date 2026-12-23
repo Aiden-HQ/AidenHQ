@@ -105,7 +105,7 @@ export function startRunners(d: RunnerDeps, o: { backstopMs: number } = { backst
       if (need) raised.set(key, need.value);
       else raised.delete(key);
     } catch (e) {
-      log("error", "runners", "recording the GitHub need failed", errText(e));
+      log("error", "runners", "recording the GitHub need failed", e);
     }
   };
 
@@ -121,7 +121,7 @@ export function startRunners(d: RunnerDeps, o: { backstopMs: number } = { backst
       filed.set(key, a.since);
       owed.delete(key);
     } catch (e) {
-      log("error", "runners", "filing the alert failed", errText(e));
+      log("error", "runners", "filing the alert failed", e);
     }
   };
 
@@ -164,7 +164,7 @@ export function startRunners(d: RunnerDeps, o: { backstopMs: number } = { backst
       filed = new Map(open.map((o) => [o.org.toLowerCase(), o.since]));
     } catch (e) {
       // A plan or an incident list that can't be read changes nothing: the running runners stay.
-      log("error", "runners", "the plan could not be read", errText(e));
+      log("error", "runners", "the plan could not be read", e);
       return;
     }
     const { want, refused } = desiredRunners(plan, orgs);
@@ -182,7 +182,7 @@ export function startRunners(d: RunnerDeps, o: { backstopMs: number } = { backst
         // Up past the quick window by its own start time, whichever kernel started it.
         if (v.startedAt && d.now() - Date.parse(v.startedAt) >= QUICK_MS) current.add(v.id);
       }
-      else if (!(await d.launcher.removeIdle(v.id, v.gen).catch((e: unknown) => (log("error", "runners", `removing ${v.id} failed`, errText(e)), true)))) running.set(v.id, v);
+      else if (!(await d.launcher.removeIdle(v.id, v.gen).catch((e: unknown) => (log("error", "runners", `removing ${v.id} failed`, e), true)))) running.set(v.id, v);
     }
     const now = d.now();
     for (const w of want) {
@@ -229,7 +229,7 @@ export function startRunners(d: RunnerDeps, o: { backstopMs: number } = { backst
         if (!(await d.recovered(org, since))) continue;
         filed.delete(key);
       } catch (e) {
-        log("error", "runners", "resolving the alert failed", errText(e));
+        log("error", "runners", "resolving the alert failed", e);
       }
     }
     const asked = new Set(want.map((w) => w.org.toLowerCase()));
@@ -240,7 +240,7 @@ export function startRunners(d: RunnerDeps, o: { backstopMs: number } = { backst
       try {
         if (!(await d.recovered(key, since, `the plan no longer asks for ${key}'s runners, so its outage no longer applies.`))) continue;
       } catch (e) {
-        log("error", "runners", "resolving a dropped org's outage failed", errText(e));
+        log("error", "runners", "resolving a dropped org's outage failed", e);
         continue;
       }
       filed.delete(key);

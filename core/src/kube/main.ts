@@ -194,7 +194,7 @@ export async function hostMain(env: Env): Promise<boolean> {
     void (async () => {
       if (await rec.held()) return;
       await syncRoutes(k, { appDomain: need(env, "AIDENHQ_APP_DOMAIN"), parents, hosts: await hosts(), alert: (id, text) => store.alert(id, text, "alert") });
-    })().catch((e: unknown) => log("error", "host", "the app routes were not synced (again in 30 s):", errText(e)));
+    })().catch((e: unknown) => log("error", "host", "the app routes were not synced (again in 30 s):", e));
   }, 30_000);
   process.on("SIGTERM", () => (launcher.stop(), process.exit(0)));
   // Readiness is the process answering: the kernel reaches this API during an upgrade. Release health is `/release`.
@@ -202,7 +202,7 @@ export async function hostMain(env: Env): Promise<boolean> {
   log("error", "host", `serving on ${UPDATER_PORT}; reconciling ${desired.manifest.release}`);
   // The start reconciles; until a release runs (Postgres not up yet, a first install that failed) it is tried again each minute.
   for (;;) {
-    const s = await rec.reconcile().catch((e: unknown) => (log("error", "host", "reconciling failed (tried again in a minute):", errText(e)), null));
+    const s = await rec.reconcile().catch((e: unknown) => (log("error", "host", "reconciling failed (tried again in a minute):", e), null));
     if (s && settled(s) && runningOf(s)) return true;
     await Bun.sleep(60_000);
   }

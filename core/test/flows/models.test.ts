@@ -405,6 +405,13 @@ test("a restart prices from the saved list while the vendor is offline; a first 
   expect(logs.some((l) => l.includes("unreadable"))).toBe(true);
 });
 
+test("a call that fails on the network keeps the failure as its cause", async () => {
+  const models = createModels({ providers: [createOpenRouter({ secret: { secret: () => "k" }, upstream: "http://127.0.0.1:9" })], active: () => undefined, log: () => undefined });
+  stop.push(async () => models.close());
+  const e = await models.embed(["x"], { effectKey: "k" }).catch((x: unknown) => x);
+  expect((e as { cause?: { code?: string } }).cause?.code).toBeDefined();
+});
+
 test("a try's outcome is typed and recorded: 503 with no generation is transient, with one ambiguous, a ZDR 404 is remembered", async () => {
   const w = await spendWorld();
   w.or.reply(

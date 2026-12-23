@@ -86,7 +86,7 @@ export async function hostSources(host: DeclHost, schema: SchemaDeps, ws: Worksp
         await recordConnection(schema.store, ws, decl.name, loaded.connection);
         out.push(loaded);
       } catch (err) {
-        log("error", "sources", `module ${m.name} source ${name} not loaded`, errText(err));
+        log("error", "sources", `module ${m.name} source ${name} not loaded`, err);
         failed?.add(`${m.name}/${name}`);
       }
     }

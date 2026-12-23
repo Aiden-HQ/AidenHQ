@@ -706,7 +706,7 @@ export function createExecutor(d: Deps): Executor {
         for (const a of observed) await answered(r, a);
         return sent;
       } catch (err) {
-        if (sent) log("error", "executor", `recording the answer to the resumed request failed: ${errText(err)}`);
+        if (sent) log("error", "executor", `recording the answer to the resumed request failed`, err);
         return sent ?? { outcome: "unknown", why: `the resumed request failed: ${errText(err)}` };
       }
     };
