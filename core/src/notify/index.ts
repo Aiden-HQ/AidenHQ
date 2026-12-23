@@ -9,6 +9,8 @@ export { NOTIFY_LIMIT, notifyBrake } from "./brake.ts";
 import { shownTexts } from "./tap.ts";
 export { tapDecision, tapFromChannel, type TapDeps } from "./tap.ts";
 import { decisionText } from "./text.ts";
+import { endedText, expireQuestions, loadQuestion, QUESTION, questionText, type OwnerQuestionRow } from "./question.ts";
+export { answerQuestion, askQuestion, loadQuestion, questionsOf, withdrawQuestion, type OwnerQuestionRow } from "./question.ts";
 export { decisionText };
 import { serialPass } from "../proc/index.ts";
 import { boardLinks, clipMarkdown } from "../text/index.ts";
@@ -29,8 +31,8 @@ type Notice = OwnerNotice & { source: string; task?: TaskId; at: Date };
 /** A held notice re-checked as the digest promotes it or a stale retry starts: its rebuilt text, `drop` when it no longer stands, undefined when it is not its kind. */
 export type HeldReview = (notice: { subject: string | null; source: string; text: string }, context: { id: string; stale: boolean }) => Promise<{ text: string } | { drop: true } | undefined>;
 /** A channel module's notice transport: its connection's declared `channel.send` tool, and its optional `typing` and
- *  `unpaired` tools. */
-export type Channel = { module: string; connection: string; tool: string; silent: boolean; typing?: string; unpaired?: string; byEntry?: Record<string, string> };
+ *  `unpaired` tools, and the `settle` tool of one that shows a question's buttons. */
+export type Channel = { module: string; connection: string; tool: string; silent: boolean; typing?: string; unpaired?: string; settle?: string; byEntry?: Record<string, string> };
 /** A notice transport, and whether its connection can send now. */
 type Live = Channel & { up: boolean };
 type SystemWrite = (ws: WorkspaceId, w: ToolCall & { run: string; name: string; claim?: string }) => Promise<ToolResult>;
@@ -440,6 +442,52 @@ async function stillWaiting(tx: Tx, ws: WorkspaceId, at: Date): Promise<string |
     });
   }
 
+  // A module's question as a channel gets it: with its buttons where the owner lets a notification decide (Phone approvals,
+  // `push_decide`), else with where to answer. A channel that knows no questions (no `settle`) draws Markdown, so it gets the
+  // module's own words and never the quoted ones.
+  async function questionView(q: OwnerQuestionRow, c: Channel): Promise<{ text: string; page: string; question?: ReturnType<typeof asked> }> {
+    const page = await chatPage(q);
+    const answer = `Answer on the Board${d.board ? `: ${d.board}/${page}` : ""}`;
+    if (!c.settle) return { text: `${q.text}\n\n${q.quote === null ? "" : "What it quotes is on the Board. "}${answer}`, page };
+    const buttons = await d.store.tx((tx) => d.phoneDecides(tx, { connection: q.module, tool: "question" }));
+    return buttons ? { text: questionText(q), page, question: asked(q) } : { text: `${questionText(q)}\n\n${answer}`, page, question: { ...asked(q), options: [] } };
+  }
+  // The Board's address of the chat a question is asked in.
+  const chatPage = async (q: OwnerQuestionRow): Promise<string> => {
+    const { rows } = await d.store.pool.query("select g.key from core.tasks t join core.agents g on g.workspace_id = t.workspace_id and g.id = t.chat_agent where t.workspace_id = $1 and t.id = $2", [d.ws, q.task_id]);
+    return rows[0] ? `#/agents/t/${String(rows[0].key)}/c/${q.task_id}` : "#/";
+  };
+  // `options`: its buttons. `quote`: where the quoted words are in its text, so a channel can show them as text that links to nothing.
+  const asked = (q: OwnerQuestionRow) => ({ id: q.id, options: q.options, ...(q.quote === null ? {} : { quote: { offset: q.text.length + 2, length: questionText(q).length - q.text.length - 2 } }) });
+
+  // The message that asked a question says how it ended, where its channel can (`settle`): its buttons go with it. A send that
+  // fails is tried again after as long as it has been since the end, for a day; a tap on the old buttons is refused either way.
+  async function settleQuestions(): Promise<void> {
+    const { rows } = await d.store.pool.query(
+      `select q.id, extract(epoch from coalesce(q.settle_after, q.ended_at)) as due, n.channel, w.outcome from core.owner_questions q
+         join core.notices n on n.workspace_id = q.workspace_id and n.source = $2 || q.id::text left join core.writes w on w.workspace_id = n.workspace_id and w.id = n.write_id
+        where q.workspace_id = $1 and q.state <> 'open' and q.settled_at is null and n.state = 'delivered'
+          and q.ended_at > now() - interval '1 day' and coalesce(q.settle_after, q.ended_at) <= now()`,
+      [d.ws, QUESTION],
+    );
+    if (!rows.length) return;
+    const by = new Map((await d.channels()).map((c) => [c.module, c]));
+    for (const r of rows) {
+      const q = await loadQuestion(d.store.pool, d.ws, String(r.id));
+      const c = by.get(String(r.channel));
+      if (q && c?.settle) {
+        const run = `question-ended:${q.id}:${String(r.due)}`;
+        const sent = await d.systemWrite(d.ws, { connection: c.connection, tool: c.settle, args: { text: questionText(q), ended: endedText(q), page: await chatPage(q), sent: r.outcome, question: asked(q) }, run, name: "send", claim: run });
+        if (sent.kind !== "ok" && sent.kind !== "unknown") {
+          log("error", "notify", `${c.connection} ${c.settle} (${run}) did not go: ${JSON.stringify(sent).slice(0, 300)}`);
+          await d.store.pool.query("update core.owner_questions set settle_after = now() + greatest(now() - ended_at, interval '1 minute') where workspace_id = $1 and id = $2", [d.ws, r.id]);
+          continue;
+        }
+      }
+      await d.store.pool.query("update core.owner_questions set settled_at = now() where workspace_id = $1 and id = $2", [d.ws, r.id]);
+    }
+  }
+
   // A notice that waited out its moment (an outage held it) is settled by what is true now, one rule for every kind: a decision
   // or a question goes only while it is still open; an alert goes unless the same re-check as a held notice's says it no
   // longer stands (its text rebuilt if it changed); news (a report, a done, an info) goes into the next digest instead of a
@@ -497,6 +545,9 @@ async function stillWaiting(tx: Tx, ws: WorkspaceId, at: Date): Promise<string |
       const claim = `notice:${n.id}`;
       let r = await d.systemResume(d.ws, { run, name: "send", claim });
       if (!r) {
+        // A question that ended before this try is not asked.
+        const question = n.source.startsWith(QUESTION) ? await loadQuestion(d.store.pool, d.ws, n.source.slice(QUESTION.length)) : undefined;
+        if (question && (question.state !== "open" || question.expires_at <= now())) return void (await setNotice(n.id, { state: "duplicate" }));
         const c = by.get(module);
         // A channel that is off or not connected now is passed over on this round.
         if (!c?.up) continue;
@@ -505,12 +556,12 @@ async function stillWaiting(tx: Tx, ws: WorkspaceId, at: Date): Promise<string |
         // module (`slack:app:<id>`: that app's bot, the only one in that DM). Its own account is pinned by the module's hook.
         const via = n.to_channel && n.to_thread && module === n.prefer && n.to_entry && c.byEntry ? entryTool(c, n.to_entry) : undefined;
         const send = via ?? { connection: c.connection, tool: c.tool };
-        const view = await decisionView(n.decision_id, n.text, send.connection);
+        const view = question ? await questionView(question, c) : await decisionView(n.decision_id, n.text, send.connection);
         // Where the owner asked, in a thread, the chat and the thread root go to that channel's send, so a reply lands in
         // the thread it answers. Another channel gets the words alone.
         const to = n.to_channel && n.to_thread && module === n.prefer ? { channel: n.to_channel, thread: n.to_thread, ...(n.to_entry ? { entry: n.to_entry } : {}) } : {};
         // A decision's words go as composed: a tap is checked against them.
-        const args = { kind: n.kind, text: view?.text ?? boardLinks(n.text, d.board), ...(n.task_id ? { task: n.task_id } : {}), ...(n.source.startsWith(REQUESTER) ? { wait: n.source.slice(REQUESTER.length) } : {}), ...(n.questions ? { questions: n.questions } : {}), ...(view ? { decision: view.decision } : {}), ...to };
+        const args = { kind: n.kind, text: view?.text ?? boardLinks(n.text, d.board), ...(n.task_id ? { task: n.task_id } : {}), ...(n.source.startsWith(REQUESTER) ? { wait: n.source.slice(REQUESTER.length) } : {}), ...(n.questions ? { questions: n.questions } : {}), ...(view && "decision" in view ? { decision: view.decision } : {}), ...(view && "page" in view ? { page: view.page, ...(view.question ? { question: view.question } : {}) } : {}), ...to };
         r = await d.systemWrite(d.ws, { connection: send.connection, tool: send.tool, args, run, name: "send", claim });
       }
       const write = (await d.store.pool.query("select id from core.writes where workspace_id = $1 and origin->>'run' = $2", [d.ws, run])).rows[0]?.id ?? null;
@@ -552,9 +603,11 @@ async function stillWaiting(tx: Tx, ws: WorkspaceId, at: Date): Promise<string |
   }
 
   const pass = async () => {
+    await expireQuestions(d.store, d.ws);
     while (await intake());
     await digest();
     await deliver();
+    await settleQuestions();
   };
   let loop: ReturnType<typeof serialPass> | undefined;
   let listening: Promise<{ close(): Promise<void> }> | undefined;

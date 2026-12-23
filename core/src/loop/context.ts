@@ -61,9 +61,10 @@ const ToolRow = z.object({
   input_schema: z.record(z.string(), z.unknown()),
   access: z.enum(["read", "write", "destructive"]),
   fenced: z.boolean(),
+  egress: z.boolean().default(false),
 });
 const PromptRow = z.object({ module: z.string(), id: z.string(), text: z.string(), applies: z.unknown(), first: z.boolean() });
-const TaskRow = z.object({ title: z.string(), body: z.string(), ptitle: z.string().nullable(), pbody: z.string().nullable(), chat: z.boolean(), aside_of: z.string().nullable(), proof: z.boolean() });
+const TaskRow = z.object({ title: z.string(), body: z.string(), ptitle: z.string().nullable(), pbody: z.string().nullable(), chat: z.boolean(), aside_of: z.string().nullable(), proof: z.boolean(), read_only: z.boolean() });
 const ItemRow = z.object({ work_item: z.string(), from_rev: z.coerce.bigint(), to_rev: z.coerce.bigint() });
 const CommentRow = z.object({ author: Actor, body: z.string(), kind: z.enum(["comment", "notice"]), from_task: z.string().nullable(), operator: z.boolean() });
 const Named = z.object({ id: z.string(), name: z.string() });
@@ -130,7 +131,7 @@ async function boundRender(tx: Tx, ref: Ref, d: ContextDeps, run: { policy: Requ
 }
 
 /** Everything a work item's context renders, read in the caller's transaction. */
-export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): Promise<{ context: Context; chat: boolean }> {
+export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): Promise<{ context: Context; chat: boolean; readOnly: boolean }> {
   const item = await itemOf(tx, ref);
   const agent = AgentRow.parse(
     (
@@ -144,7 +145,7 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
   const own = TaskRow.parse(
     (
       await tx.query(
-        `select t.title, t.body, p.title as ptitle, p.body as pbody, t.chat_agent is not null as chat, t.aside_of, coalesce(t.executor ? 'proof', false) as proof from core.tasks t
+        `select t.title, t.body, p.title as ptitle, p.body as pbody, t.chat_agent is not null as chat, t.aside_of, coalesce(t.executor ? 'proof', false) as proof, t.read_only from core.tasks t
          left join core.tasks p on p.workspace_id = t.workspace_id and p.id = t.parent_id where t.workspace_id = $1 and t.id = $2`,
         [ref.ws, ref.task],
       )
@@ -154,7 +155,7 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
 
   const granted = (
     await tx.query(
-      `select t.connection, t.tool, t.description, t.input_schema, t.access, t.fenced from core.grants g
+      `select t.connection, t.tool, t.description, t.input_schema, t.access, t.fenced, t.egress from core.grants g
        join core.tools t on t.workspace_id = g.workspace_id and t.connection = g.connection and t.tool = g.tool
        where g.workspace_id = $1 and g.agent_id = $2 and t.drift is null order by t.connection, t.tool`,
       [ref.ws, ref.agent],
@@ -163,6 +164,7 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
     const t = ToolRow.parse(r);
     // The catalog marks such a tool unavailable at its refresh; one loaded before that refresh is left out here.
     if (toolUnavailable(t.connection, t.tool, t.input_schema)) return [];
+    if (own.read_only && (t.access !== "read" || t.egress)) return [];
     return [toolView(t.connection, t.tool, { description: t.description, parameters: withoutGoalArg(t.input_schema), access: t.access, fenced: t.fenced })];
   });
   const scope = await scopeOf(tx, ref.ws, item.work_item);
@@ -173,8 +175,9 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
   // A granted local core tool comes with the grants above; the settler's own tools also come to the settler.
   const held = new Set(granted.map((t) => `${t.connection}.${t.tool}`));
   const local = d.coreTools().filter((l) => (!l.granted || (agent.settler && l.settler && !held.has(`core.${l.view.tool}`))) && !(chat && l.noChat));
-  // A release proof (loop/proof.ts) is offered exactly its scope: its verdict is the kernel's, so it gets no outcome tool.
-  const tools = [...granted.filter(inScope), ...local.filter((l) => (l.outcome && !own.proof) || inScope(l.view)).map((l) => l.view)].filter((t) => !(chat && waits(t)));
+  // A release proof (loop/proof.ts) is offered exactly its scope: its verdict is the kernel's, so it gets no outcome tool. Nor does
+  // a task that can only read: it answers in its last message.
+  const tools = [...granted.filter(inScope), ...local.filter((l) => (l.outcome && !own.proof && !own.read_only) || (inScope(l.view) && !(own.read_only && l.view.access !== "read"))).map((l) => l.view)].filter((t) => !(chat && waits(t)));
   const names = new Set<string>();
   for (const t of tools) {
     if (names.has(t.name)) throw new Error(`two tools are offered as ${t.name}`);
@@ -296,6 +299,7 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
   const profile = z.string().catch("").parse((await tx.query("select value from core.settings where workspace_id = $1 and key = 'owner_profile'", [ref.ws])).rows[0]?.value);
   return {
     chat,
+    readOnly: own.read_only,
     context: {
       prompts: d.prompts,
       handbook: agent.handbook.trim(),

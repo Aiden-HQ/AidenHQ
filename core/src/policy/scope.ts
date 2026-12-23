@@ -25,6 +25,10 @@ export async function scopeOf(tx: Tx, ws: WorkspaceId, workItem: string): Promis
   return lists.map((l) => l.tools).reduce((a, b) => a.filter((t) => b.includes(t)));
 }
 
+/** Why a task that can only read (`core.tasks.read_only`) may not make a call, as the tool's row stands now; undefined when it may. */
+export const readOnlyWhy = (scope: string[] | null, call: { connection: string; tool: string }, tool: { access: string; egress: boolean } | undefined): string | undefined =>
+  tool?.access === "read" && !tool.egress && scope?.includes(`${call.connection}.${call.tool}`) ? undefined : `this task can only read, with the tools it names: ${call.connection}.${call.tool} is not one of them`;
+
 /** A scoped work item's missing granted tools, with the drift reasons that removed them from its catalog. */
 export async function requiredToolGaps(
   tx: Tx,

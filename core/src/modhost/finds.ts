@@ -1,6 +1,7 @@
 import { HostFns } from "@aidenhq/core-sdk";
 import { z } from "zod";
-import type { WorkspaceId } from "../kinds/index.ts";
+import { TaskId, type WorkspaceId } from "../kinds/index.ts";
+import { answerOf } from "../work/index.ts";
 import type { Store } from "../store/index.ts";
 import { echoOf, wholeId } from "../writes/index.ts";
 import { pointEntries } from "./declarations.ts";
@@ -116,6 +117,13 @@ export function findFns(d: { store: Store; ws: WorkspaceId; registry: Pick<Regis
         const e = await echoOf(d.store, d.ws, Object.keys(call.module.manifest.connections ?? {}), a.target, a.text);
         return e.kind === "own" && e.task ? { echo: "own", task: e.task } : { echo: e.kind };
       },
+    },
+    // The newest answer of a task the calling module filed; null for anyone else's.
+    "tasks.answer": {
+      db: true,
+      args: HostFns["tasks.answer"].args,
+      declared: () => true,
+      run: (call, args) => d.store.tx((tx) => answerOf(tx, d.ws, call.module.name, TaskId.parse(HostFns["tasks.answer"].args.parse(args).task))),
     },
     // Tasks by their markers and filings (C4), newest first, a page at a time: by filing `keys`, by plain `markers` (a
     // conversation), by `task` id, by `number`, by `label` (open only), or by an obligation's `counterparty` address (open only). Each comes with

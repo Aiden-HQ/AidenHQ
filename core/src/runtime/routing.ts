@@ -4,7 +4,7 @@ import { reactions, reactTarget } from "../conversation/index.ts";
 import type { LoadedSource } from "../sources/index.ts";
 import type { Store } from "../store/index.ts";
 import { dropParked, HandlerBreach, HandlerRetry, Selector, syncModuleSubscriptions, WorkerRestarted, type ConsumerPorts, type ModuleGate, type WorklistPorts } from "../work/index.ts";
-import { tapFromChannel, type TapDeps } from "../notify/index.ts";
+import { answerQuestion, tapFromChannel, type TapDeps } from "../notify/index.ts";
 import type { Writes } from "../writes/index.ts";
 
 // Routing and subscriber wiring: the consumer's ports bound to the module host and the write path, and each loaded
@@ -53,12 +53,19 @@ export function consumerPorts(o: { host?: ModuleHost; writes: () => Writes | und
     const d = o.tapDeps?.(ws);
     return d ? tapFromChannel(tx, ws, d, connection, t) : "Decisions can't be made from here yet: open it on the Board.";
   };
-  if (!host) return { readsOf, moduleCall, ownerOf, tap };
+  const answer: ConsumerPorts["answer"] = async (tx, ws, connection, a) => {
+    const d = o.tapDeps?.(ws);
+    if (!d || !(await d.covers(tx, { connection: "questions", tool: "question" }))) return "Your Phone approvals setting keeps answers on the Board: answer it there.";
+    const r = await answerQuestion(tx, ws, { id: a.question, option: a.option, by: { channel: connection }, shown: { text: a.shown } });
+    return "answer" in r ? undefined : `Not counted. ${r.why}.`;
+  };
+  if (!host) return { readsOf, moduleCall, ownerOf, tap, answer };
   return {
     readsOf,
     moduleCall,
     ownerOf,
     tap,
+    answer,
     workspace: host.registry.ws,
     subscribers: {
       async handle(module, handler, events, o) {

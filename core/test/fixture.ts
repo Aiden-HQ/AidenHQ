@@ -56,6 +56,8 @@ export type WorldOpts = {
   upgradeReview?: Parameters<typeof startCore>[1]["upgradeReview"];
   leaseSeconds?: number;
   modules?: Omit<ModuleHostOpts, "ws" | "checkSecret">;
+  // The models the kernel's own calls run on (default: none, so it makes none).
+  models?: Parameters<typeof startCore>[1]["models"];
   sources?: Omit<NonNullable<Parameters<typeof startCore>[1]["sources"]>, "ws">;
   sourceNeeds?: Parameters<typeof startCore>[1]["sourceNeeds"];
   http?: { port: number };
@@ -159,6 +161,7 @@ export async function world(o: WorldOpts = {}) {
     ...(o.tools ? { tools: o.tools } : {}),
     // The Board runs beside a module host: a world with a Board and no modules gets one over an empty official folder.
     ...(o.modules ? { modules: { bundleDir: BUNDLES, ...o.modules, ws } } : o.board ? { modules: { ...boardHost(), ws } } : {}),
+    ...(o.models ? { models: o.models } : {}),
     ...(o.sources ? { sources: { ...o.sources, ws } } : {}),
     ...(o.sourceNeeds ? { sourceNeeds: o.sourceNeeds } : {}),
     ...(o.http ? { http: o.http } : {}),

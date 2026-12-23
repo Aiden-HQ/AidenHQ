@@ -51,6 +51,10 @@ const DecisionDecide = z.object({ digest: z.string(), decision: z.enum(["approve
 // A paired device's decision. A push device's tap also names the notification text it was made under, which must be the
 // kernel's own for that decision.
 const DeviceDecision = DecisionDecide.extend({ shown: z.string().max(8_000).optional() });
+// A module's question (`owner.question`): `option` is the button's place. A paired device names the notification text it was tapped under.
+const QuestionAnswer = z.object({ option: z.number().int().min(0).max(2) });
+const DeviceAnswer = QuestionAnswer.extend({ shown: z.string().max(8_000).optional() });
+const Answered = z.object({ answer: z.string() });
 export const Decided = z.object({ id: z.string(), state: z.enum(["approved", "rejected"]) });
 // The consent page's client: the name the app registered under (the app's own claim), null when it registered none.
 const ConsentClientQuery = z.object({ client_id: z.string().min(1).max(2048) });
@@ -246,6 +250,9 @@ export const Fenced = z.object({ text: z.string(), untrusted: z.boolean() });
 export type Fenced = z.infer<typeof Fenced>;
 export const DecisionState = z.enum(["pending", "approved", "rejected", "expired", "cancelled"]);
 export const WriteState = z.enum(["intent", "awaiting_decision", "sending", "delivered", "failed", "unknown", "refused", "cancelled"]);
+/** A module's short question to the owner, answered with one tap: `text` is the module's words, `quote` anyone's; both are plain text. */
+export const OwnerQuestion = z.object({ id: Id, text: z.string(), quote: Fenced.nullable(), options: z.array(z.string()), state: z.enum(["open", "answered", "expired", "withdrawn"]), answer: z.string().nullable(), expiresAt: At });
+export type OwnerQuestion = z.infer<typeof OwnerQuestion>;
 export const DecisionRow = z.object({
   /** The write's id. */
   id: Id,
@@ -327,6 +334,8 @@ export const IssueView = Card.extend({
   decisions: z.array(DecisionRow),
   /** The latest cards on this task that timed out or were replaced, newest first: a chat folds each to one line. */
   expired: z.array(DecisionRow).optional(),
+  /** On the lead agent's chat: a module's questions to the owner, the open ones and those that ended within the hour, oldest first. */
+  questions: z.array(OwnerQuestion).optional(),
   attempts: z.array(AttemptRow),
   mergedInto: TaskRef.nullable(),
   /** An owner chat: the agent it is with and whether it is settled. */
@@ -414,6 +423,7 @@ export const NeedRow = z.discriminatedUnion("kind", [
   z.object({ ...Asks, kind: z.literal("approval"), id: Id, since: At, task: TaskRef.nullable(), agent: FaceRef.nullable(), decision: DecisionRow }),
   z.object({ ...Asks, kind: z.literal("open"), id: Id, since: At, task: TaskRef, agent: FaceRef.nullable() }),
   z.object({ ...Asks, kind: z.literal("failed"), id: Id, since: At, task: TaskRef, agent: FaceRef, detail: Fenced.nullable() }),
+  z.object({ ...Asks, kind: z.literal("question"), id: Id, since: At, task: TaskRef, agent: FaceRef.nullable(), question: OwnerQuestion }),
   // A write whose delivery no check or agent could confirm: `id` is the write's, `task` its task when it has one.
   z.object({ ...Asks, kind: z.literal("delivery"), id: Id, since: At, task: TaskRef.nullable(), agent: FaceRef.nullable(), write: Id, connection: z.string(), tool: z.string() }),
 ]);
@@ -1474,6 +1484,7 @@ export const ROUTES = {
   "GET /api/mcp-clients": { auth: "session", input: NoInput, output: McpClients },
   "DELETE /api/mcp-clients/:id": { auth: "session", input: NoInput, output: Ok },
   "POST /api/backup-codes": { auth: "session", input: BackupCodesInput, output: BackupCodes, door: "password" },
+  "POST /api/questions/:id": { auth: "device", input: DeviceAnswer, output: Answered },
   "POST /api/decisions/:id": { auth: "device", input: DeviceDecision, output: Decided },
   "GET /api/consent-client": { auth: "session", input: ConsentClientQuery, output: ConsentClient },
 
@@ -1582,6 +1593,7 @@ export const ROUTES = {
   "GET /api/writes": { auth: "session", input: WritesQuery, output: DecisionsList },
   // An approval card's first read may wait on its summary model, which is bounded at 60 s.
   "GET /api/writes/:id": { auth: "session", input: ExplainQuery, output: Explanation, seconds: 70 },
+  "POST /api/questions/:id/answer": { auth: "session", input: QuestionAnswer, output: Answered },
   "POST /api/decisions/:id/decide": { auth: "session", input: DecisionDecide, output: Decided },
   "POST /api/writes/:id/resolve": { auth: "session", input: WriteResolve, output: Resolved },
   "GET /api/agents": { auth: "session", input: NoInput, output: Agents },

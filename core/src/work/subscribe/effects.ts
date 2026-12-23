@@ -23,6 +23,8 @@ export type Delivered = { position: string; source: string; sourceId: string; co
 // What an owner channel's button press says (the notify module decides it): one decision on its digest and the text it sat under, or every waiting one.
 type ChannelTap = { answer: "approve" | "reject"; decision?: string | undefined; digest?: string | undefined; shown?: string | undefined; all?: boolean | undefined; before?: number | undefined; quoted?: { at: string; id: string } | undefined };
 // Decides a channel button press as the owner, like a phone's tap; the words come back for the owner.
+/** Answers a module's question as the owner, from its button on their channel; words come back only when it did not count. */
+export type Answer = (tx: Tx, ws: WorkspaceId, connection: string, a: { question: string; option: number; shown: string }) => Promise<string | undefined>;
 export type Tap = (tx: Tx, ws: WorkspaceId, connection: string, t: ChannelTap) => Promise<string>;
 
 // What a module subscriber may return (the SDK's union), its task ids branded as the kernel parses them.
@@ -34,6 +36,8 @@ export type Effect = z.infer<typeof Effect>;
 export const RECEIPT = "reply.outcome";
 export const STOP_RECEIPT = "stop.outcome";
 export const CALL_RECEIPT = "call.outcome";
+/** How a module's question to the owner ended (src/notify/question.ts). */
+export const QUESTION_RECEIPT = "question.outcome";
 export const COMMENT_RECEIPT = "comment.outcome";
 
 // Calls whose subscriber retries an unknown outcome or a spend-limit refusal (`module:connection.tool`): only these skip
@@ -49,6 +53,7 @@ export type ApplyCtx = {
   keyOf: KeyOf;
   owns: (connection: string) => boolean;
   tap?: Tap;
+  answer?: Answer;
   // The module's words may reach the owner (a notice, an owner filing): TIER.ownerNotices.
   ownerVoice: boolean;
   closesLabelled: readonly string[];
@@ -224,7 +229,7 @@ async function carryPolicy(w: W, task: TaskId, p: Provenance): Promise<void> {
 }
 
 async function applyEach(w: W, s: { id: string; module: string; handler: string }, effects: Keyed[], events: Delivered[], ctx: ApplyCtx, standing: Targets, targets: Map<string, { agent: AgentId; task: TaskId }>, locked: Prelocked, keyed: Map<string, TaskId[]>) {
-  const { keyOf, owns, tap, ownerVoice } = ctx;
+  const { keyOf, owns, tap, answer, ownerVoice } = ctx;
   // The task each event's reply landed on, so a reply to that event's line (the voice echo) threads back to it.
   const landed = new Map<string, TaskId>();
   // The standing subscriptions this batch has already locked: a later enqueue to one is the row's only writer, so a
@@ -315,6 +320,7 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
         }
         const attachment = Boolean(e.files?.length || e.omitted?.length);
         let created = false;
+        let otherReads = false;
         const task = await createTask(w, {
           route: agent !== undefined,
           title: e.title,
@@ -325,18 +331,24 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
           filedBy: s.module,
           ...(e.labels ? { labels: e.labels } : {}),
           ...(e.priority ? { priority: e.priority } : {}),
+          ...(e.reads ? { tools: e.reads, readOnly: true } : {}),
           ...(attachment ? { hold: true } : {}),
           by: { kind: "system" },
           authority,
           effect: { key: k, item },
           input: { key: k, body: { kind: "subscriber", module: s.module, position: e.position } },
           provenance: await filingPolicy(w, s.module, { of: e.of, event: ev.position, agent }),
+          otherReads: () => void (otherReads = true),
           // A key some task already carries comes back as that task, which this batch did not lock: only an insert is its own.
           inserted: (t) => {
             created = true;
             locked.made(t);
           },
         });
+        if (otherReads) {
+          await refused(e, `the filing key ${e.key} is already on a task that is not held to these reads`);
+          break;
+        }
         if (attachment) await attachTaskFiles(w, task, { ev, effect: e, ctx, key: k, item, created, targets });
         break;
       }
@@ -519,6 +531,19 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
         const said = await tap(w.tx, w.ws, via, { answer: e.answer, decision: e.decision, digest: e.digest, shown: e.shown, all: e.all, before: e.before, quoted: e.quoted });
         await recordEffect(w, dk, "done");
         await replyToOwner(w, via, { key: `${dk}:said`, dedupe: dk, text: said.slice(0, 3_900) });
+        break;
+      }
+      case "answer": {
+        const via = await ownerVia(ev);
+        const ak = `sub:${s.id}:${e.position}:${n}:answer`;
+        if (!via || !answer) {
+          await refused(e, `answer refused: ${!via ? "its event does not carry the owner's authority" : "no question path is wired"}`);
+          break;
+        }
+        if (!(await claimEffect(w, ak, item, "answer")).fresh) break;
+        const why = await answer(w.tx, w.ws, via, e);
+        await recordEffect(w, ak, "done");
+        if (why) await replyToOwner(w, via, { key: `${ak}:said`, dedupe: ak, text: why });
         break;
       }
       case "stop": {

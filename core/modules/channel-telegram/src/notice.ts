@@ -53,6 +53,25 @@ function optionButtons(questions: string[]): Button[][] | undefined {
   return questions.map((q, i) => [{ text: q.trim(), callback_data: `o:${i}` }]);
 }
 
+// A module's question (`owner.question`): its buttons, if it has any here, name the question and the option's place, and what it quotes is shown as
+// fixed-width text, where Telegram makes no link of an address in it.
+function questionBody(q: Record<string, unknown>, text: string): Record<string, unknown> {
+  return { text, ...(isMap(q.quote) ? { entities: [{ type: "pre", offset: q.quote.offset, length: q.quote.length }] } : {}) };
+}
+function questionButtons(q: Record<string, unknown>): { reply_markup?: { inline_keyboard: Button[][] } } {
+  const options = Array.isArray(q.options) ? q.options.filter((o): o is string => typeof o === "string") : [];
+  if (typeof q.id !== "string" || !UUID.test(q.id) || options.length > MAX_OPTIONS || options.some((o) => !LABEL.test(o))) throw new Error("a question names its id and buttons");
+  return options.length ? { reply_markup: { inline_keyboard: options.map((o, i) => [{ text: o, callback_data: `q:${String(q.id)}:${i}` }]) } } : {};
+}
+// How a question ended, on the message that asked it: the buttons go with the edit.
+export async function settleQuestion(input: unknown, ctx: HostApi): Promise<PlanResult> {
+  const a = isMap(input) ? input : {};
+  const sent = isMap(a.sent) && isMap(a.sent.result) ? a.sent.result : {};
+  if (typeof a.text !== "string" || typeof a.ended !== "string" || !isMap(a.question) || typeof sent.message_id !== "number") throw new Error("a question's end names the message that asked it");
+  const asked = questionBody(a.question, a.text);
+  return post("editMessageText", { chat_id: await ownerChat(ctx), message_id: sent.message_id, ...asked, text: `${a.text}\n\n${a.ended}`, disable_web_page_preview: true });
+}
+
 const ENTITY: Record<string, string> = { textEntityTypeBold: "bold", textEntityTypeItalic: "italic", textEntityTypeCode: "code", textEntityTypePre: "pre", textEntityTypeBlockQuote: "blockquote", textEntityTypeTextUrl: "text_link" };
 
 // The agent's Markdown as text and the Bot API's own formatting ranges, never a parse mode: text an agent passes on can't form markup
@@ -68,6 +87,7 @@ function formatted(markdown: string): { text: string; entities?: Record<string, 
 export async function sendNotice(input: unknown, ctx: HostApi): Promise<PlanResult> {
   if (!isMap(input) || typeof input.text !== "string" || !input.text.trim()) throw new Error("a notice carries its text");
   const chat = await ownerChat(ctx);
+  if (isMap(input.question)) return post("sendMessage", { chat_id: chat, ...questionBody(input.question, input.text), disable_web_page_preview: true, ...questionButtons(input.question) });
   const questions = Array.isArray(input.questions) ? input.questions.filter((q): q is string => typeof q === "string") : [];
   const lines = [input.kind === "alert" ? `\u{1F6A8} Needs you now\n${input.text}` : input.text, ...questions.map((q, i) => `${i + 1}. ${q}`)];
   const text = fit(lines.join("\n"));
@@ -79,6 +99,7 @@ export async function sendNotice(input: unknown, ctx: HostApi): Promise<PlanResu
   return { requests: [{ method: "POST", path: "/bot<token>/sendMessage", headers: { "content-type": "application/json" }, body: { chat_id: chat, ...body, disable_web_page_preview: true, ...markup } }] };
 }
 
-export const NOTICE = { type: "object", required: ["kind", "text"], properties: { kind: { type: "string" }, text: { type: "string" }, task: { type: "string" }, questions: { type: "array", items: { type: "string" } }, decision: { type: "object" } } };
+export const NOTICE = { type: "object", required: ["kind", "text"], properties: { kind: { type: "string" }, text: { type: "string" }, task: { type: "string" }, questions: { type: "array", items: { type: "string" } }, decision: { type: "object" }, page: { type: "string" }, question: { type: "object" } } };
+export const SETTLE = { type: "object", required: ["text", "ended", "sent", "question"], properties: { text: { type: "string" }, ended: { type: "string" }, page: { type: "string" }, sent: { type: "object" }, question: { type: "object" } } };
 export const TYPING = { type: "object", properties: {} };
 export const UNPAIRED_INPUT = { type: "object", required: ["chat_id"], properties: { chat_id: { type: "string" } } };

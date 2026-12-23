@@ -49,6 +49,10 @@ trusted) with `--memory`/`--memory-swap`, `--cpus` and `--pids-limit` set, `--sh
   `core/image/pip.conf`.
 - **Harness inside.** The box is the boundary, so Codex's own sandbox is off (`danger-full-access`, approval `never`:
   `core/image/runner/harness-codex.ts`).
+- **Toolless.** The run of a task that can only read ([work](work.md)) starts its harness with no tools of its own
+  (`toolless` in the spec), since a shell reaches the public Internet: Codex with its command, file, image and subagent tools
+  off and a catalog in which no model has a shell or a patch tool, Claude Code with `--tools ""`. The model then has only the
+  run's MCP tools, and the gateway refuses a request that lists any other.
 - **Limits.** A session gets 8 GB, 4 CPUs and 4096 pids; a check 6 GB, 2 CPUs and 1024 pids. They are ceilings, not
   reservations.
 - **Lifecycle.** `core.sandboxes` is the one record of a box and the launcher keeps no state ([ADR 0022](../adr/0022-sandbox-launcher-and-coding-tool.md)):

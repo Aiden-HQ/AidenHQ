@@ -8,6 +8,8 @@ import { ReadAloud } from "./ReadAloud";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AnswerForm } from "./AnswerForm";
 import { ApprovalCard } from "./ApprovalCard";
+import { QuestionCard } from "./QuestionCard";
+import { homeApi } from "./kernel-home";
 import { BriefLine, ConnectCard, ConnectedLine, ReadFailed, Reply } from "./ChatConnect";
 import { CloseIcon } from "./components";
 import { agentReplies, addDelta, foldNotes, lineOf, liveOf, prefixOf, ranFor, shortTitle, type Line, type Stream } from "./conversation";
@@ -220,7 +222,7 @@ export function Conversation({ agent: asked, task, mates, header, variant = "pag
   const [atEnd, setAtEnd] = useState(true);
   const stick = useRef(true);
   const lastTop = useRef(0);
-  const count = (thread?.comments.length ?? 0) + sending.length + (thread?.decisions.length ?? 0);
+  const count = (thread?.comments.length ?? 0) + sending.length + (thread?.decisions.length ?? 0) + (thread?.questions?.length ?? 0);
   useLayoutEffect(() => {
     const el = scroller.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
@@ -335,7 +337,7 @@ export function Conversation({ agent: asked, task, mates, header, variant = "pag
           }}
         >
           <div className="conv-inner">
-            {!lines.length && !sending.length && <div className="conv-empty muted">{opening?.greeting ?? empty ?? "No messages yet."}</div>}
+            {!lines.length && !sending.length && !thread.questions?.length && <div className="conv-empty muted">{opening?.greeting ?? empty ?? "No messages yet."}</div>}
             {rows}
             {carried && carriedAt < 0 && <ConnectedLine label={carried.label} />}
             {connect && <ConnectCard key={connect.since} view={connect} task={task} agentKey={agent.key} reload={load} />}
@@ -345,6 +347,7 @@ export function Conversation({ agent: asked, task, mates, header, variant = "pag
                 {[...(thread.expired ?? []), ...thread.decisions].map((d) => <ApprovalCard key={`${d.id}:${d.decision?.state}`} d={d} open={(id) => go(`#/t/${id}`)} inline hold={hold} refresh={() => void load()} />)}
               </ul>
             )}
+            {thread.questions?.map((q) => <QuestionCard key={q.id} q={q} hold={hold} onAnswer={(option) => homeApi.answer(q.id, option).finally(() => void load())} />)}
             {state === "asking" && lastAgent && <AnswerForm key={thread.waiting?.since} questions={thread.waiting?.questions?.length ? thread.waiting.questions : [{ question: "Your reply", options: [] }]} askedAbove={!thread.waiting?.questions?.length || (lastAgentComment?.body.includes(thread.waiting.questions[0]!.question) ?? false)} onAnswer={answer} />}
             {sending.map((p) => (
               <PendingBubble key={p.id} text={p.text} files={p.files} state="sending" />
@@ -359,7 +362,7 @@ export function Conversation({ agent: asked, task, mates, header, variant = "pag
         </div>
         {!atEnd && <button className="jump-end" onClick={toEnd} aria-label="Jump to the latest message">↓</button>}
         <LiveRow state={state} name={agent.name} since={thread.attempts[0]?.startedAt} step={step?.step} why={thread.attempts[0]?.why} failure={thread.failure} streaming={!!stream?.text} retry={retry} stop={stop} decisions={thread.decisions.length} paused={thread.modelPaused} reading={connect?.read === "reading"} />
-        <Composer key={seed?.n ?? 0} initialText={seed?.text} onSeeded={seed ? () => onSeeded?.(seed.n) : undefined} starters={opening && !lines.length && !sending.length ? opening.starters : starters} needsModel={!lines.length && !sending.length ? opening?.needsModel : undefined} waiting={!lines.length && !sending.length && opening?.waiting} handoff={!!intercept} placeholder={`Message ${agent.name}`} draftKey={`draft:${task}`} draftFrom={draftFrom} crew={mates.filter((m) => m.key !== agent.key)} autoFocus={!mobile} onSend={send} dropZone />
+        <Composer key={seed?.n ?? 0} initialText={seed?.text} onSeeded={seed ? () => onSeeded?.(seed.n) : undefined} starters={thread.questions?.length ? undefined : opening && !lines.length && !sending.length ? opening.starters : starters} needsModel={!lines.length && !sending.length ? opening?.needsModel : undefined} waiting={!lines.length && !sending.length && opening?.waiting} handoff={!!intercept} placeholder={`Message ${agent.name}`} draftKey={`draft:${task}`} draftFrom={draftFrom} crew={mates.filter((m) => m.key !== agent.key)} autoFocus={!mobile} onSend={send} dropZone />
       </section>
       {!mobile && sheet && (
         <aside className="ws-panel" aria-label="Details">

@@ -31,7 +31,10 @@ export const homeApi = {
   finishGetStarted: () => api("POST /api/get-started"),
   decide: (decision: string, digest: string, as: "approve" | "reject", reason?: string) =>
     api("POST /api/decisions/:id/decide", { params: { id: decision }, input: { digest, decision: as, ...(reason ? { reason } : {}) } }),
+  /** A module's question: the button's place among its options. */
+  answer: (question: string, option: number) => api("POST /api/questions/:id/answer", { params: { id: question }, input: { option } }),
   /** Delivery rows: whether the write that was sent arrived. */
   resolve: (write: string, outcome: "delivered" | "failed") => api("POST /api/writes/:id/resolve", { params: { id: write }, input: { outcome } }),
 };
 export type Fenced = Of<typeof C.Fenced>;
+export type OwnerQuestion = Of<typeof C.OwnerQuestion>;

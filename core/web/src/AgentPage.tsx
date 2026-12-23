@@ -176,8 +176,8 @@ const Rows = ({ rows }: { rows: AgentView["tasks"] }) => (
   </ListRows>
 );
 
-const NEED_WORD: Record<NeedRow["kind"], string> = { approval: "Approval", answer: "Answer", open: NEEDS_YOU, failed: "Failed", delivery: "Delivery" };
-const NEED_TONE: Record<NeedRow["kind"], "needs" | "failed"> = { approval: "needs", answer: "needs", open: "needs", failed: "failed", delivery: "needs" };
+const NEED_WORD: Record<NeedRow["kind"], string> = { approval: "Approval", answer: "Answer", question: "Answer", open: NEEDS_YOU, failed: "Failed", delivery: "Delivery" };
+const NEED_TONE: Record<NeedRow["kind"], "needs" | "failed"> = { approval: "needs", answer: "needs", question: "needs", open: "needs", failed: "failed", delivery: "needs" };
 
 const NeedRows = ({ rows }: { rows: NeedRow[] }) => (
   <ListRows>

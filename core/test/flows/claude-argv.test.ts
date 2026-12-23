@@ -150,6 +150,7 @@ const argvRows: { name: string; argv: string[]; head?: string[]; flags?: Record<
     tools: ["Bash", "Edit", "WebSearch", "WebFetch"],
   },
   { name: "an agent's plan run without the web has no web tools and no thread to resume", argv: claudeArgv(agentRun({ web: false }), { ...home, resume: null }), flags: { "--max-budget-usd": "5" }, toolsLack: "Web", absent: ["--resume"] },
+  { name: "a run with only the kernel's tools has none of Claude Code's own", argv: claudeArgv(agentRun({ toolless: true }), { ...home, resume: null }), flags: { "--tools": "" }, has: ["--mcp-config /h/mcp.json"] },
 ];
 for (const r of argvRows)
   test(r.name, () => {

@@ -79,7 +79,8 @@ export type Models = {
   trueUp(gen: string): Promise<number | undefined>;
   /** The vendor's record of a generation: its cost, `absent` when it has none, undefined when it cannot say now. */
   generation(gen: string): Promise<GenerationRecord | undefined>;
-  resolve(modelOrRole: string): ModelPick;
+  /** `private`: for a private call, so on the provider that can promise nothing is kept, a moving alias as the model it stands for (whose hosts are known). */
+  resolve(modelOrRole: string, o?: { private?: true }): ModelPick;
   /** One vector per text, with the call's receipt. A provider with no embeddings, or a failed call, throws a ModelError. */
   embed(texts: string[], x: { effectKey: string; signal?: AbortSignal }): Promise<{ vectors: number[][]; receipt: Receipt }>;
   /** An agent's model for a workload on the active provider; `task`: a model or effort set on the task wins, and only the model that runs is checked. */
@@ -132,7 +133,7 @@ export const unfenced = (text: string): string => text.trim().replace(/^```(?:js
 export async function keyedTurn(
   d: { store: Store; models: Models; billing: KeyedBilling },
   ws: WorkspaceId,
-  o: { key: string; component: string; request: TurnRequest; roomUsd: number; timeoutMs: number; land?: (tx: Tx, r: { turn: Turn; receipt: Receipt }) => Promise<unknown> },
+  o: { key: string; component: string; request: TurnRequest; roomUsd: number; timeoutMs: number; signal?: AbortSignal; land?: (tx: Tx, r: { turn: Turn; receipt: Receipt }) => Promise<unknown> },
 ): Promise<Refusal | { held: KeyedStatus } | { failed: unknown } | { turn: Turn; receipt: Receipt }> {
   const est = d.models.estimateUsd(o.request, o.roomUsd);
   const held = await d.store.tx((tx) => d.billing.reserveKeyed(tx, ws, { key: o.key, component: o.component, estimateUsd: est.usd }));
@@ -146,7 +147,7 @@ export async function keyedTurn(
     note: async (_id, call, spent) => {
       if (spent) await d.store.tx((tx) => d.billing.settle(tx, row, { ...spent, call }));
     },
-  })(AbortSignal.timeout(o.timeoutMs), o.key, held.id).catch(async (e: unknown) => {
+  })(AbortSignal.any([AbortSignal.timeout(o.timeoutMs), ...(o.signal ? [o.signal] : [])]), o.key, held.id).catch(async (e: unknown) => {
     if (e instanceof ModelError && e.unsent) await d.store.tx((tx) => d.billing.settle(tx, row, zeroReceipt(o.request.model)));
     return { failed: e };
   });
@@ -162,7 +163,7 @@ export async function keyedTurn(
 type ModelsOptions = {
   providers: Provider[];
   /** The install's chosen provider and picks, read on every call; undefined is OpenRouter with its own picks. */
-  active(): { provider: string; picks?: Partial<Picks> } | undefined;
+  active(of?: ProviderId): { provider: string; picks?: Partial<Picks> } | undefined;
   /** Why a provider can't take a call now (the Board's own reading of its connection); undefined when it can. */
   ready?(provider: string): Promise<string | undefined>;
   /** The provider answered that its sign-in is no good (a revoked or expired login): record it so `ready` refuses the next call. */
@@ -213,13 +214,13 @@ export function createModels(o: ModelsOptions): Models {
   const caches = new Map<string, PriceCache>(o.providers.map((p) => [p.id, createPriceCache(p, o.log, o.catalogs)]));
   const memory = createMemory();
   const accountOf = (id: string): string => o.providers.find((p) => p.id === id)?.catalogKey?.() ?? "";
-  const current = (): { p: Provider; prices: PriceCache; override: Partial<Picks> } => {
-    const a = o.active();
-    const id = a?.provider ?? "openrouter";
+  const current = (private_ = false): { p: Provider; prices: PriceCache; override: Partial<Picks> } => {
+    const id = private_ ? o.providers.find((x) => x.privateHosts)?.id : (o.active()?.provider ?? "openrouter");
+    if (id === undefined) throw new ModelError("request", "no installed model provider can promise that nothing is kept", { unsent: true });
     const p = o.providers.find((x) => x.id === id);
     const prices = caches.get(id);
     if (!p || !prices) throw new ModelError("request", `no model provider ${id} is installed`);
-    return { p, prices, override: a?.picks ?? {} };
+    return { p, prices, override: o.active(p.id)?.picks ?? {} };
   };
   // A list that never loaded sent nothing: the call is made again once the start's list does.
   const NO_LIST = (provider: string) => new ModelError("transient", `no model list for ${provider} has ever loaded (the start could not reach it): its calls are made again once it does`, { unsent: true });
@@ -265,7 +266,7 @@ export function createModels(o: ModelsOptions): Models {
 
   async function turn(r: TurnRequest, x: TurnPorts): Promise<{ value: Turn; receipt: Receipt }> {
     const startedAt = Date.now();
-    const { p, prices } = current();
+    const { p, prices } = current(r.private);
     const rec = (outcome: string, status?: number): CallRecord => ({ latencyMs: Date.now() - startedAt, ...(firstAt === undefined ? {} : { firstTokenMs: firstAt - startedAt }), outcome, ...(status === undefined ? {} : { httpStatus: status }), provider: p.id });
     let firstAt: number | undefined;
     const why = await o.ready?.(p.id);
@@ -279,10 +280,16 @@ export function createModels(o: ModelsOptions): Models {
       await x.release(rec("model_unavailable"));
       throw new ModelError("model_unavailable", known, { unsent: true });
     }
+    const hosts = r.private && (await (p.privateHosts?.(r.model, x.signal) ?? Promise.resolve({ why: `${p.id} can't promise that nothing is kept` })).catch((e: unknown) => ({ unread: errText(e).slice(0, 200) })));
     // Stopped before anything was sent: nothing ran, so the reservation is released at once.
     if (x.signal.aborted) {
       await x.release(rec("transient"));
       throw x.signal.reason ?? new Error("the call was stopped before it was sent");
+    }
+    if (hosts && !("only" in hosts)) {
+      const kind = "unread" in hosts ? "transient" : "model_unavailable";
+      await x.release(rec(kind));
+      throw new ModelError(kind, "unread" in hosts ? hosts.unread : hosts.why, { unsent: true });
     }
     const { body, affinity } = buildRequest(r);
     const cut = new AbortController();
@@ -300,7 +307,7 @@ export function createModels(o: ModelsOptions): Models {
     try {
       let res: Response;
       try {
-        res = await p.send(body, { signal, affinity });
+        res = await p.send(body, { signal, affinity, ...(hosts ? { only: hosts.only } : {}) });
       } catch (e) {
         // Only a refused connection proves nothing reached the vendor; any other transport failure keeps the hold.
         if (!signal.aborted && unconnected(e)) {
@@ -343,7 +350,7 @@ export function createModels(o: ModelsOptions): Models {
         // generation; any other error answer that named one may follow billed work.
         if (ranNothing(res.status, named)) await x.release(rec(kind, res.status));
         else await x.note?.(rec(kind, res.status));
-        if (kind === "model_unavailable") memory.set(scope, r.model, c.message);
+        if (kind === "model_unavailable" && !r.private) memory.set(scope, r.model, c.message);
         throw await failure(p.id, startedAt, kind, c, { status: res.status, retryAfter: res.headers.get("retry-after") });
       }
       if (!res.body) {
@@ -399,7 +406,7 @@ export function createModels(o: ModelsOptions): Models {
         const spent = e.spent && usd !== undefined ? { ...e.spent, costUsd: usd } : undefined;
         if (refused || (!ran && kind === "transient")) await x.release(rec(kind));
         else await x.note?.(rec(kind), spent);
-        if (kind === "model_unavailable") memory.set(scope, r.model, c.message);
+        if (kind === "model_unavailable" && !r.private) memory.set(scope, r.model, c.message);
         throw await failure(p.id, startedAt, kind, c, { retryAfter: retryHeader });
       }
       if (e instanceof StreamCut) {
@@ -423,7 +430,7 @@ export function createModels(o: ModelsOptions): Models {
   return {
     turn,
     estimateUsd(r, room) {
-      const { p, prices } = current();
+      const { p, prices } = current(r.private);
       const price = priceOf(p, prices, r.model);
       // An attached image is billed as the vendor's image tokens, not as its base64 text.
       const raw = JSON.stringify({ instructions: r.instructions, input: r.input, tools: r.tools }, (k, v) => (k === "image_url" && typeof v === "string" && v.startsWith("data:") ? "x".repeat(IMAGE_EST_BYTES) : v));
@@ -475,12 +482,14 @@ export function createModels(o: ModelsOptions): Models {
       const r = await generation(gen);
       return r === undefined || r === "absent" ? undefined : r.cost;
     },
-    resolve(modelOrRole) {
-      const { p, prices, override } = current();
+    resolve(modelOrRole, x) {
+      const { p, prices, override } = current(x?.private);
       const r = resolveId(modelOrRole, p.picks(), override);
       switch (r.kind) {
-        case "pick":
-          return r.pick;
+        case "pick": {
+          const m = x?.private ? prices.lookup(r.pick.model) : undefined;
+          return { ...r.pick, model: (typeof m === "object" ? m.alias : undefined) ?? r.pick.model };
+        }
         case "literal":
           return listed(prices, { model: r.model, effort: p.picks().default.effort });
         case "bad_role":

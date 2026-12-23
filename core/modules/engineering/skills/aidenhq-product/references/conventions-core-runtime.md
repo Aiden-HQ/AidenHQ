@@ -47,7 +47,8 @@ cite them) for any change under `core/` that touches them; the other areas are `
   Enforced by: `core/test/restart/gate-*.test.ts`, `core/test/flows/amendments.test.ts`.
 - **[R:core.zdr-one-builder]** MUST: one provider-neutral builder, `models` `buildRequest`, makes every model request body,
   for every caller; a provider's `send` only finishes that body for its vendor. The routing every OpenRouter body carries
-  is one value, `models` `ZDR_ROUTING` (`{ zdr: true }`): the OpenRouter provider writes it last, and the sandbox gateway,
+  is one value, `models` `ZDR_ROUTING` (`{ zdr: true }`), to which a private call (`TurnRequest.private`, and speech) adds the
+  hosts that keep nothing at all (`pinnedRouting`): the OpenRouter provider writes it last, and the sandbox gateway,
   which passes a box's harness requests through unbuilt, overwrites any `provider` the box sent with it (adding only the
   upstreams its run learned to avoid). Enforced by: `core/test/flows/models.test.ts`, `core/test/flows/providers.test.ts`,
   `core/test/flows/gateway-model.test.ts`.

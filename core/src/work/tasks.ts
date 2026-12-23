@@ -685,9 +685,10 @@ export async function correct(w: W, task: TaskId, b0: { text: string; reply?: st
 }
 
 // `due` delays the assignee's first input (a reminder); `markers` let a source conversation find the task later; `tools`
-// is a recipe scope (`<connection>.<tool>`), inherited from a scoped agent run when absent.
+// is a recipe scope (`<connection>.<tool>`), inherited from a scoped agent run when absent. `readOnly`: `tools` are the reads it
+// may make, and it does nothing else, whoever comments on it or takes it over.
 // `needsRequest`: the Board or an agent's tool made it, so one with no body starts nothing and its asker is told (`greetEmpty`).
-export type NewTask = { title: string; body?: string; assignee: Assignee; parent?: TaskId; project?: string; due?: Date; markers?: string[]; tools?: string[]; needsRequest?: boolean; labels?: string[]; priority?: "none" | "low" | "medium" | "high" | "urgent"; ownerDecision?: boolean; standing?: boolean };
+export type NewTask = { title: string; body?: string; assignee: Assignee; parent?: TaskId; project?: string; due?: Date; markers?: string[]; tools?: string[]; needsRequest?: boolean; labels?: string[]; priority?: "none" | "low" | "medium" | "high" | "urgent"; ownerDecision?: boolean; standing?: boolean; readOnly?: boolean };
 
 // A filing (C4): the producer's own key for the work, on the task it filed. `role` 'owner' (the producer, which may close it) or
 // 'evidence' (attached to another producer's task). `closed`: a closed task carrying the key also counts, so nothing the owner
@@ -826,6 +827,8 @@ export async function createTask(
     filedBy?: string;
     // Told the task's id only when this call inserted it (not when an effect replay or a filing returned an earlier one).
     inserted?: (task: TaskId) => void;
+    // Told when `file.key` is on a task not held to the reads this filing names (`readOnly`): that task is left as it was.
+    otherReads?: () => void;
     // The request policy (and ask) the task and its first input carry; absent, its creator's.
     provenance?: Provenance;
   },
@@ -851,6 +854,11 @@ export async function createTask(
   // Under the workspace's numbering lock, which every new task takes, so two filings of one key cannot both pass.
   if (b.file) {
     const prior = await filed(w, { key: b.file.key, closed: b.file.closed === true, filer: b.file.filer });
+    if (prior && b.readOnly && !(await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and read_only and tools @> $3 and tools <@ $3", [w.ws, prior.id, b.tools])).rowCount) {
+      b.otherReads?.();
+      if (b.effect) await recordEffect(w, b.effect.key, prior.id);
+      return prior.id;
+    }
     if (prior) {
       if (b.provenance?.policy) {
         // A competing filing made the task after the lookup: its row is taken only if free (never waited on under numbering), else
@@ -894,9 +902,9 @@ export async function createTask(
   for (const name of labels) await w.tx.query("insert into core.labels (workspace_id, name) values ($1, $2) on conflict do nothing", [w.ws, name]);
   const prov = b.provenance ?? (await childOf(w, b.by));
   const { rows } = await w.tx.query(
-    `insert into core.tasks (workspace_id, number, title, body, project_id, parent_id, assignee_agent_id, assignee_user_id, created_by, created_authority, status, waiting_on, tools, chat_agent, aside_of, conversation, conversation_channel, conversation_thread, conversation_url, labels, priority, owner_decision, filed_by, policy_id)
+    `insert into core.tasks (workspace_id, number, title, body, project_id, parent_id, assignee_agent_id, assignee_user_id, created_by, created_authority, status, waiting_on, tools, chat_agent, aside_of, conversation, conversation_channel, conversation_thread, conversation_url, labels, priority, owner_decision, filed_by, policy_id, read_only)
      values ($1, (select coalesce(max(number), 0) + 1 from core.tasks where workspace_id = $1), $2, $3,
-             (select id from core.projects where workspace_id = $1 and name = $4), $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)
+             (select id from core.projects where workspace_id = $1 and name = $4), $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24)
      returning id, number`,
     [
       w.ws,
@@ -922,6 +930,7 @@ export async function createTask(
       b.ownerDecision === true,
       b.filedBy ?? null,
       prov.policy,
+      b.readOnly === true,
     ],
   );
   const id = TaskId.parse(rows[0]?.id);
@@ -1484,11 +1493,13 @@ export async function attach(w: Pick<W, "tx" | "ws">, task: TaskId, b: { name: s
 // first slot is found the way the scheduler finds each next one. Downtime files one run, and a slot passes while the
 // last run is still active.
 export async function recur(w: W, task: TaskId, b: { cron: string; tz: string; by: Actor; agent?: AgentId }): Promise<string | Refusal> {
-  const { rows } = await w.tx.query("select number, title, body, assignee_agent_id, schedule_id, tools, created_authority from core.tasks where workspace_id = $1 and id = $2 for no key update", [w.ws, task]);
-  const t = z.object({ number: z.coerce.number(), title: z.string(), body: z.string(), assignee_agent_id: AgentId.nullable(), schedule_id: z.string().nullable(), tools: z.array(z.string()).nullable(), created_authority: Authority }).parse(rows[0]);
+  const { rows } = await w.tx.query("select number, title, body, assignee_agent_id, schedule_id, tools, created_authority, read_only from core.tasks where workspace_id = $1 and id = $2 for no key update", [w.ws, task]);
+  const t = z.object({ read_only: z.boolean(), number: z.coerce.number(), title: z.string(), body: z.string(), assignee_agent_id: AgentId.nullable(), schedule_id: z.string().nullable(), tools: z.array(z.string()).nullable(), created_authority: Authority }).parse(rows[0]);
   const agent = b.agent ?? t.assignee_agent_id;
   if (!agent) throw new Error("recur: only a task an agent runs repeats");
   if (t.schedule_id) return t.schedule_id;
+  // Its runs are tasks of their own, which would not be held to reading.
+  if (t.read_only) return refuse("invalid", "a task that can only read does not repeat");
   const problem = cronProblem(b.cron);
   if (problem) return refuse("invalid", problem);
   const next = nextSlot(b.cron, b.tz, w.now());

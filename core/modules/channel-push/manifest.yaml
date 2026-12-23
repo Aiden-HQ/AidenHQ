@@ -36,6 +36,7 @@ connections:
       read: []
       write:
         - send_notice
+        - settle_question
       destructive: []
     sends:
       send_notice:
@@ -46,7 +47,16 @@ connections:
             arg: text
             at: /payload/body
             clip: 2400
+      settle_question:
+        none: how a question ended, over the notification on the owner's own phone and desktop that asked it
+        verify:
+          format: webpush
+          content:
+            arg: text
+            at: /payload/body
+            clip: 2400
     channel:
       send: send_notice
+      settle: settle_question
       order: 30
       silent: false

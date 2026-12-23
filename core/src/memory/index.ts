@@ -137,12 +137,17 @@ export async function read(tx: Tx, ws: WorkspaceId, agent: AgentId, now: Date, o
 }
 
 const olderLine = (n: number) => `(${n} older fact${n === 1 ? "" : "s"} not shown: memory_read lists them all.)`;
+// The words of a text that say what it is about: four letters or more.
+const wordsOf = (t: string): Set<string> => new Set(t.toLowerCase().match(/[\p{L}\p{N}]{4,}/gu) ?? []);
 /**
- * The agent's live facts, newest first, one line each, cut on a whole line so the block stays within PROMPT_MEMORY characters,
+ * The agent's live facts, newest first (with `about`, those sharing most words with it before the rest), one line each, cut on a whole line so the block stays within PROMPT_MEMORY characters,
  * a last line counting the facts left out included.
  */
-export async function view(tx: Tx, ws: WorkspaceId, agent: AgentId, now: Date): Promise<string> {
-  const all = (await live(tx, ws, agent, now)).reverse().map(lineOf);
+export async function view(tx: Tx, ws: WorkspaceId, agent: AgentId, now: Date, about?: string): Promise<string> {
+  const newest = (await live(tx, ws, agent, now)).reverse();
+  const words = wordsOf(about ?? "");
+  const shared = (m: Line) => [...wordsOf(m.fact)].filter((w) => words.has(w)).length;
+  const all = (words.size ? newest.map((m) => ({ m, n: shared(m) })).sort((a, b) => b.n - a.n).map((x) => x.m) : newest).map(lineOf);
   if (all.join("\n").length <= PROMPT_MEMORY) return all.join("\n");
   const lines: string[] = [];
   let size = 0;
