@@ -770,7 +770,7 @@ async function delegated(o: { access?: "write" | "destructive"; execute: Paramet
   w.bodies.set(parent, async () => ({}));
   const results: ToolResult[] = [];
   w.bodies.set(child, async (a) => {
-    if (a.inputs.some((i) => (i.body as { kind?: string } | null)?.kind === "wait.ended")) return {};
+    if (a.inputs.some((i) => ["wait.ended", "write.failed"].includes((i.body as { kind?: string } | null)?.kind ?? ""))) return {};
     for (let i = 0; i < (o.writes ?? 1); i++) {
       results.push(await a.tool(`send${i === 0 ? "" : `-${i + 1}`}`, { connection: "chat", tool: "send", args: { text: "hello there" } }));
     }
@@ -868,6 +868,21 @@ test.each([
   await w.settled(own);
   await until("the failed write", async () => (await writes(own)).find((r) => r.state === "failed"));
   expect(d.results).toEqual([{ kind: "failed", error: "not_live: the account is not live or was disconnected" }]);
+  await w.core.pass();
+  expect(await ownerAlerts()).toEqual([]);
+});
+
+test("a write proved failed after its run ended goes to its agent when nobody else hears it", async () => {
+  const d = await delegated({ execute: async () => ({ outcome: "unknown", why: "lost" }), proof: "unknown" });
+  const own = await w.tx((x) => createTask(x, { title: "check", assignee: { agent: d.child }, by: { kind: "system" }, authority: "owner" }));
+  await w.settled(own);
+  const unknown = await until("the unknown write", async () => (await writes(own)).find((r) => r.state === "unknown"));
+  await until("the attempt to end", async () => (await w.attempts(own)).find((r) => r.state !== "running"));
+  d.proof.now = { state: "failed", error: "not_in_channel" };
+  expect(await w.core.writes.proveUnknown(w.ws, unknown.id)).toBe("failed");
+  const told = await w.q("select body from core.inputs where agent_id = $1 and task_id = $2 and body->>'kind' = 'write.failed'", [d.child, own]);
+  expect(told).toHaveLength(1);
+  expect(JSON.stringify(told[0]?.body)).toContain("not_in_channel");
   await w.core.pass();
   expect(await ownerAlerts()).toEqual([]);
 });

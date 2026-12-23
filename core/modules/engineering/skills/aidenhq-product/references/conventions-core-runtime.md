@@ -45,7 +45,8 @@ cite them) for any change under `core/` that touches them; the other areas are `
   fallback reports that first leg once. A later vendor proof that an `unknown` write failed tells the requester then, unless that
   run was already told; `refused`, `cancelled` and unresolved `unknown` delivery tell no one this way. The owner is notified only for a task they asked
   for (a chat, or one they or a connector filed); where the owner is merely the fallback requester, nobody is paged: the
-  write's agent already has the result.
+  write's agent already has the result, or, when its run ended before the result came, gets it as a `write.failed`
+  input.
   Enforced by: `core/test/restart/gate-*.test.ts`, `core/test/flows/amendments.test.ts`.
 - **[R:core.zdr-one-builder]** MUST: one provider-neutral builder, `models` `buildRequest`, makes every model request body,
   for every caller; a provider's `send` only finishes that body for its vendor. The routing every OpenRouter body carries

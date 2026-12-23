@@ -1,10 +1,11 @@
 import { z } from "zod";
 import { claimOnce } from "../engine/index.ts";
 import { NEVER_RUNS } from "../schedule/index.ts";
-import { AgentId, AttemptId, Authority, TaskId, WorkspaceId, WriteId } from "../kinds/index.ts";
+import { AgentId, AttemptId, Authority, OPEN_TASK, TaskId, WorkspaceId, WriteId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
 import { scopeOf } from "../policy/index.ts";
 import type { TaskWaits } from "../writes/index.ts";
+import { requesterOf } from "./requester.ts";
 import { tellUnresolved } from "./write-unresolved.ts";
 import { applyTask, authorityFor, close, createTask, enqueue, notice, tellRequester, waitOn, WaitOnRow, type W, type WorkDeps } from "./tasks.ts";
 
@@ -109,7 +110,8 @@ export function taskWaits(deps: WorkDeps): TaskWaits {
     async writeFailed(tx, ws, write, o) {
       const w = at(tx, ws);
       const { rows } = await tx.query(
-        `select t.id as task, t.number, w.connection, w.tool, w.authority, w.policy_id is not null as bound, g.name as agent, a.work_item, w.attempt_id as attempt, a.id as attempt_row
+        `select t.id as task, t.number, w.connection, w.tool, w.authority, w.policy_id is not null as bound, g.name as agent, a.work_item, w.attempt_id as attempt, a.id as attempt_row,
+           a.state is distinct from 'running' as ended, case when ${OPEN_TASK("t")} then t.assignee_agent_id end as holder
          from core.writes w
          join core.tasks t on t.workspace_id = w.workspace_id and t.id = w.task_id
          left join core.agents g on g.workspace_id = w.workspace_id and g.id = w.agent_id
@@ -118,7 +120,7 @@ export function taskWaits(deps: WorkDeps): TaskWaits {
         [ws, write],
       );
       if (!rows[0]) return;
-      const r = z.object({ task: TaskId, number: z.coerce.number(), connection: z.string(), tool: z.string(), authority: Authority, bound: z.boolean(), agent: z.string().nullable(), work_item: z.string().nullable(), attempt: AttemptId.nullable(), attempt_row: AttemptId.nullable() }).parse(rows[0]);
+      const r = z.object({ task: TaskId, number: z.coerce.number(), connection: z.string(), tool: z.string(), authority: Authority, bound: z.boolean(), agent: z.string().nullable(), work_item: z.string().nullable(), attempt: AttemptId.nullable(), attempt_row: AttemptId.nullable(), ended: z.boolean(), holder: AgentId.nullable() }).parse(rows[0]);
       const key = r.attempt ? `write-failed:${r.task}:${r.attempt}` : `write-failed:${write}`;
       // The attempt row outlives unresolved writes, so this route-independent claim survives a late proof and a changed requester.
       const claimed =
@@ -133,7 +135,14 @@ export function taskWaits(deps: WorkDeps): TaskWaits {
       const reason = detail.slice(0, 500);
       const why = `${tool} did not happen (nothing was sent) for ${agent.slice(0, 80)}: ${reason}`;
       const text = `Task #${r.number}: ${agent.slice(0, 80)}'s ${tool} did not happen (nothing was sent): ${reason}`;
+      const to = await requesterOf(w, r.task, "action");
+      // Nobody else hears this one, and the run that wrote it ended before the result came: the task's agent gets it as input.
+      if (to.kind === "owner" && !to.notice && r.ended && r.holder) {
+        await enqueue(w, { agent: r.holder, task: r.task, key, input: { sender: o.by, authority: r.authority, body: { kind: "write.failed", connection: r.connection, tool: r.tool, why } } });
+        return;
+      }
       await tellRequester(w, r.task, "action", {
+        to,
         key,
         item: r.work_item ?? `write:${write}`,
         title: `A delegated action failed: ${tool}`,
