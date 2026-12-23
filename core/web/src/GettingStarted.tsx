@@ -155,7 +155,8 @@ export function ModelPauseCard({ model }: { model: GetStarted["model"] }) {
 }
 
 /** The Get started card while anything is left; nothing once setup is finished. */
-export function GetStartedCard({ gs, reload }: { gs: GetStarted; reload: () => Promise<unknown> }) {
+/** `fresh`: `gs` was read since Home opened, not painted from the cache. */
+export function GetStartedCard({ gs, fresh, reload }: { gs: GetStarted; fresh: boolean; reload: () => Promise<unknown> }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   // The step the owner picked, held only while it stays as it was: once it is done or skipped, the next one shows.
@@ -194,7 +195,7 @@ export function GetStartedCard({ gs, reload }: { gs: GetStarted; reload: () => P
   // With every step done or skipped nothing is left to press for: finishing is what starts the after-setup runs. Once per
   // mount, so a failure shows and leaves "Finish setup" to try again.
   const autoFinished = useRef(false);
-  const nothingLeft = gs.phase === "open" && steps.every((s) => s.state !== "todo");
+  const nothingLeft = fresh && gs.phase === "open" && steps.every((s) => s.state !== "todo");
   useEffect(() => {
     if (!nothingLeft || autoFinished.current) return;
     autoFinished.current = true;

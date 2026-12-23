@@ -298,7 +298,7 @@ export function HomeView({ card, name, timezone, front, day, onDone }: { card?: 
           Get a notification on this device when something needs you.
         </Banner>
       )}
-      {gs && <GetStartedCard gs={gs} reload={reload} />}
+      {gs && <GetStartedCard gs={gs} fresh={!q.stale} reload={reload} />}
       {/* A pause stays on Home through setup and after it, until the cause is fixed, not only a notice that goes once seen. */}
       {gs && <ModelPauseCard model={gs.model} />}
       {setup && gs?.model.ready && <HomeAsk secondary />}

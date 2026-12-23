@@ -6,6 +6,7 @@ import { act, createElement } from "react";
 import { HomeView } from "../src/Home";
 import { laterRef } from "../src/needs";
 import { clearCache, load, readAgain } from "../src/cache";
+import { until } from "../../test/until";
 import { QUERIES } from "../src/queries";
 import type { Home } from "../src/kernel-home";
 import { stubGlobal } from "./stubs";
@@ -640,6 +641,19 @@ describe("Home", () => {
         await act(async () => void (await readAgain(QUERIES.home.key)));
         await settle();
         expect(post(sent, "/api/get-started")).toHaveLength(1);
+      });
+
+      it("never finishes setup from a cached Home: the fresh read decides", async () => {
+        clearCache();
+        const done = gs({ steps: [{ id: "model", state: "done" }, { id: "teammate", state: "done" }, { id: "reach", state: "done" }] });
+        stubGlobal("fetch", vi.fn(async () => answer({ ...base, getStarted: done })));
+        await load(QUERIES.home);
+        const read = Date.now();
+        await until("the clock passes the cached read", async () => Date.now() > read);
+        const { el, sent } = await mount(undefined, () => ({ ...base, getStarted: gs() }));
+        await settle();
+        expect(el.querySelector(".gs-count")?.textContent).toBe("Step 2 of 3");
+        expect(post(sent, "/api/get-started")).toHaveLength(0);
       });
 
       it.each([
