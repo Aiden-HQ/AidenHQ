@@ -65,8 +65,9 @@ export function snapshot(from: string, to: string, tables: string[] | "all"): vo
   try {
     const defs = z.array(z.object({ name: z.string(), sql: z.string() })).parse(src.prepare("select name, sql from sqlite_master where type = 'table' and name not like 'sqlite_%'").all());
     const chosen = defs.filter((d) => tables.includes(d.name));
-    // Every table first and no foreign-key checks while rows go in, so a child created before its parent copies as it was.
-    dest.exec("pragma foreign_keys = off");
+    // Every table first and no foreign-key checks while rows go in, so a child created before its parent copies as it was. A
+    // copy made again on a rerun needs no durability: waiting on a slow disk for each table would block the whole kernel.
+    dest.exec("pragma foreign_keys = off; pragma synchronous = off; pragma journal_mode = off");
     for (const t of chosen) dest.exec(t.sql);
     for (const t of chosen) {
       const info = z.array(z.object({ name: z.string(), hidden: z.number() })).parse(src.prepare(`select name, hidden from pragma_table_xinfo('${t.name.replaceAll("'", "''")}')`).all());

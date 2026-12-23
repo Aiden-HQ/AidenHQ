@@ -96,3 +96,16 @@ test("hung worker is killed and the kernel keeps serving", async () => {
   await until("the hang problem", async () => (await w.q("select status, problem from core.connections where name = 'hang'"))[0]?.problem === "keeps hanging", 3_000);
 }, 60_000);
 
+// Liveness is judged from the kernel's side: while the kernel itself is blocked it hears no answer, and that silence is its own.
+test("a kernel that was blocked itself does not kill a worker that kept answering", async () => {
+  h = await hostWorld({ livenessMs: 500 });
+  expect(await probe(h, [])).toEqual({ ok: true, value: [] });
+  const pid = h.host.workers.pid("official");
+  for (let i = 0; i < 3; i++) {
+    await Bun.sleep(400);
+    Bun.sleepSync(1_500);
+    expect(await probe(h, [])).toEqual({ ok: true, value: [] });
+  }
+  await Bun.sleep(300);
+  expect(h.host.workers.pid("official")).toBe(pid);
+}, 30_000);
