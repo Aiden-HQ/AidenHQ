@@ -8,12 +8,13 @@ const owner = (w: Who) => w.owner || "my owner";
 export const SAY = {
   check: "Let me check.",
   inChat: "I've put that in the chat.",
-  failed: "Sorry, I couldn't answer that just now.",
   notDone: "Sorry, I couldn't change that. Notes are as they were.",
-  notFound: "Sorry, I couldn't find that.",
   secret: "I never share passwords or keys.",
   paused: "Okay, I've paused the notes.",
   resumed: "Okay, I'm taking notes again.",
+  missed: (w: Who) => `Sorry, I couldn't get that. I've noted it as a question for ${owner(w)}.`,
+  /** Opens an answer that comes after other talk. */
+  about: (subject: string | undefined, person: string) => (subject ? `On ${subject}: ` : `Back to ${person}'s question: `),
   asked: (w: Who) => `I've asked ${owner(w)} privately whether I can share that.`,
   away: (w: Who) => `I can't answer that while ${owner(w)} isn't here. I've noted it as a question for them.`,
   theirs: (w: Who) => `That's one for ${owner(w)} to answer.`,

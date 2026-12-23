@@ -1,5 +1,5 @@
 import { called, followsUp, sentences } from "./address.ts";
-import type { Asked, Reading } from "./model.ts";
+import { MODEL_MS, type Asked, type Reading } from "./model.ts";
 import { idOf, presence, stayed, type Person, type Presence, type Stay } from "./presence.ts";
 import { commandOf, SAY, type Who } from "./words.ts";
 
@@ -37,17 +37,23 @@ export type Action =
 /** Words being gathered: a question may go on over several lines. */
 type Draft = { id: string; person: Person; typed: boolean; parts: { key: string; text: string; rest: string }[]; ends: number; owner: Presence; before?: Asked["before"] };
 type Stage =
-  | { at: "heard" | "replying" }
-  /** Waiting for the model, the owner's "I'm here", the look-up, or Share in call. */
-  | { at: "thinking" | "asking" | "looking"; ends: number }
+  /** Its turn to think is due (`heard`) or its words are ready to be given. */
+  | { at: "heard" }
+  | { at: "ready"; words: string }
+  /** It has the turn: one question at a time. */
+  | { at: "thinking"; ends: number }
+  | { at: "replying" }
+  /** It steps aside for the owner's "I'm here", the look-up, or Share in call. */
+  | { at: "asking" | "looking"; ends: number }
   | { at: "sharing"; ends: number; words: string };
-type Question = { id: string; person: Person; typed: boolean; text: string; before: Asked["before"]; owner: Presence; stage: Stage; found?: string; answer?: string; checked?: true };
+type Question = { id: string; person: Person; typed: boolean; text: string; before: Asked["before"]; owner: Presence; stage: Stage; found?: string; answer?: string; about?: string; checked?: true; between?: true };
 export type State = { people: Person[]; stay: Stay; drafts: Draft[]; questions: Question[]; last?: { person: string; typed: boolean; question: string; answer: string; at: number }; used: string[] };
 
 export const start = (): State => ({ people: [], stay: { id: 0, named: [], here: false }, drafts: [], questions: [], used: [] });
 
-/** How long anything is waited for: the owner's taps, a look-up, the model. */
-const WAIT_MS = 2 * 60_000;
+/** How long the owner's taps are waited for. */
+const TAP_MS = 2 * 60_000;
+const LOOK_UP_MS = 90_000;
 /** After words that sound unfinished, and after the name alone. */
 const PAUSE_MS = 2_000;
 const NAME_ONLY_MS = 8_000;
@@ -61,36 +67,45 @@ export function step(s: State, e: Event, now: number, who: Who): Action[] {
     if (q.stage.at === "sharing") out.push({ kind: "withdraw_share", id: q.id });
     s.questions = s.questions.filter((x) => x !== q);
   };
-  const answer = (q: Question, text: string) => {
-    q.answer = text;
+  const give = (q: Question, words: string) => {
+    q.answer = words;
     q.stage = { at: "replying" };
-    reply(q, text, true);
+    reply(q, words, true);
+  };
+  /** Given at once by the question that has the turn, and at the next free turn by one that had stepped aside. */
+  const answer = (q: Question, text: string) => {
+    const words = q.between ? `${SAY.about(q.about, q.person.name)}${text}` : text;
+    if (q.stage.at === "thinking") give(q, words);
+    else q.stage = { at: "ready", words };
   };
   const think = (q: Question) => {
-    q.stage = { at: "thinking", ends: now + WAIT_MS };
+    q.stage = { at: "thinking", ends: now + MODEL_MS };
     out.push({ kind: "think", id: q.id, asked: { person: q.person.name, text: q.text, there: q.owner === "there", before: q.before, found: q.found } });
   };
   const check = (q: Question) => {
     if (!q.checked) reply(q, SAY.check, false);
     q.checked = true;
   };
-  const decline = (q: Question) => {
+  const leaveToOwner = (q: Question, text: string) => {
     out.push({ kind: "note_question", id: q.id, person: q.person.name, question: q.text });
-    answer(q, SAY.away(who));
+    answer(q, text);
   };
+  const decline = (q: Question) => leaveToOwner(q, SAY.away(who));
+  const miss = (q: Question) => leaveToOwner(q, SAY.missed(who));
 
   /** It needs the owner there. Their name was in the call when it was asked, so they are asked once per stay whether that is them. */
   const needsOwner = (q: Question) => {
     if (q.owner === "away" || presence(s.stay) === "away") return decline(q);
     if (s.stay.here) {
       q.owner = "there";
-      return think(q);
+      q.stage = { at: "heard" };
+      return;
     }
     if (s.stay.asked === undefined) {
       s.stay.asked = now;
       out.push({ kind: "ask_here", stay: s.stay.id });
     }
-    const ends = s.stay.asked + WAIT_MS;
+    const ends = s.stay.asked + TAP_MS;
     if (now >= ends) return decline(q);
     check(q);
     q.stage = { at: "asking", ends };
@@ -98,32 +113,40 @@ export function step(s: State, e: Event, now: number, who: Who): Action[] {
 
   const read = (q: Question, r: Reading) => {
     const there = q.owner === "there";
+    if (r.about) q.about ??= r.about;
     switch (r.outcome) {
       case "none":
-        return q.checked ? answer(q, SAY.failed) : drop(q);
+        return q.checked ? miss(q) : drop(q);
       case "failed":
-        return answer(q, SAY.failed);
+        return miss(q);
       case "secret":
         return answer(q, SAY.secret);
       case "owner":
         return there ? answer(q, SAY.theirs(who)) : needsOwner(q);
       case "look_up":
         if (!there) return needsOwner(q);
-        if (q.found !== undefined) return answer(q, SAY.notFound);
+        if (q.found !== undefined) return miss(q);
         check(q);
-        q.stage = { at: "looking", ends: now + WAIT_MS };
+        q.stage = { at: "looking", ends: now + LOOK_UP_MS };
         out.push({ kind: "look_up", id: q.id, question: q.text, what: r.text });
         return;
-      case "answer":
+      case "answer": {
         if (!r.sensitive) return answer(q, r.text);
         if (!there) return needsOwner(q);
-        q.stage = { at: "sharing", ends: now + WAIT_MS, words: r.text };
-        out.push({ kind: "ask_share", id: q.id, person: q.person.name, question: q.text, words: r.text });
+        // The owner sees the exact words, so these name the subject whatever is said meanwhile.
+        const words = `${SAY.about(q.about, q.person.name)}${r.text}`;
+        q.stage = { at: "sharing", ends: now + TAP_MS, words };
+        out.push({ kind: "ask_share", id: q.id, person: q.person.name, question: q.text, words });
         reply(q, SAY.asked(who), false);
         return;
+      }
       default:
         r.outcome satisfies never;
     }
+  };
+
+  const talked = () => {
+    for (const x of s.questions) if (x.checked) x.between = true;
   };
 
   const hear = (l: Extract<Event, { kind: "line" }>) => {
@@ -133,6 +156,7 @@ export function step(s: State, e: Event, now: number, who: Who): Action[] {
     const again = s.drafts.flatMap((d) => d.parts).find((p) => p.key === l.key);
     if (again) Object.assign(again, { text: c?.text ?? l.text, rest: c?.rest ?? l.text });
     if (again || s.used.includes(l.key)) return;
+    talked();
     let draft = s.drafts.find((d) => idOf(d.person) === from && d.typed === l.typed);
     const last = s.last && s.last.person === from && s.last.typed === l.typed && now - s.last.at <= FOLLOW_MS ? s.last : undefined;
     if (c || (!draft && last && followsUp(l.text, names))) {
@@ -165,7 +189,7 @@ export function step(s: State, e: Event, now: number, who: Who): Action[] {
     }
   };
 
-  /** What time alone brings: finished drafts, waits that ran out, and the next question once none is open. */
+  /** What time alone brings: finished drafts, waits that ran out, and the turn of the first question asked that can use it. */
   const pass = () => {
     const done = s.drafts.filter((d) => d.ends <= now);
     s.drafts = s.drafts.filter((d) => d.ends > now);
@@ -174,10 +198,12 @@ export function step(s: State, e: Event, now: number, who: Who): Action[] {
       if (!("ends" in q.stage) || now < q.stage.ends) continue;
       if (q.stage.at === "asking") decline(q);
       else if (q.stage.at === "sharing") drop(q);
-      else answer(q, q.stage.at === "looking" ? SAY.notFound : SAY.failed);
+      else miss(q);
     }
-    const next = s.questions[0];
-    if (next?.stage.at === "heard") think(next);
+    if (s.questions.some((q) => q.stage.at === "thinking" || q.stage.at === "replying")) return;
+    const next = s.questions.find((q) => q.stage.at === "heard" || q.stage.at === "ready");
+    if (next?.stage.at === "ready") give(next, next.stage.words);
+    else if (next) think(next);
   };
 
   pass();
@@ -200,7 +226,7 @@ export function step(s: State, e: Event, now: number, who: Who): Action[] {
       for (const x of s.questions) if (x.stage.at === "asking") needsOwner(x);
       break;
     case "share":
-      if (q?.stage.at === "sharing") e.yes ? answer(q, q.stage.words) : drop(q);
+      if (q?.stage.at === "sharing") e.yes ? (q.stage = { at: "ready", words: q.stage.words }) : drop(q);
       break;
     case "read":
       if (q?.stage.at === "thinking") read(q, e.reading);
@@ -209,13 +235,14 @@ export function step(s: State, e: Event, now: number, who: Who): Action[] {
       if (q?.stage.at !== "looking") break;
       if (e.text?.trim()) {
         q.found = e.text;
-        think(q);
-      } else answer(q, SAY.notFound);
+        q.stage = { at: "heard" };
+      } else miss(q);
       break;
     case "given":
       if (q?.stage.at !== "replying") break;
       if (e.reached) s.last = { person: idOf(q.person), typed: q.typed, question: q.text, answer: q.answer ?? "", at: now };
       drop(q);
+      talked();
       break;
     case "tick":
       break;

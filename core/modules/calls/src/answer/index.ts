@@ -9,7 +9,7 @@ export type Ports = {
   now(): number;
   /** What was said and typed in this call so far, oldest first, the assistant's own words included and paused notes left out. */
   lines(): Promise<Said[]>;
-  /** One answer in the ask's schema, or undefined when there is none. */
+  /** One answer in the ask's schema within its `timeout_ms`, or undefined when there is none. */
   model(ask: Ask): Promise<unknown>;
   /** What a task that can only read found, or undefined. It may take longer than anyone waits. */
   lookUp(x: { id: string; question: string; what: string }): Promise<string | undefined>;

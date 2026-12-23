@@ -7,10 +7,11 @@ import { holdsSecret, type Who } from "./words.ts";
 export type Said = { person: string; text: string };
 export type Asked = { person: string; text: string; there: boolean; before?: { question: string; answer: string } | undefined; found?: string | undefined };
 /** `memory`: whether the assistant's memory may be lent to this call. */
-export type Ask = { instructions: string; text: string; schema: Record<string, unknown>; memory: boolean };
+export type Ask = { instructions: string; text: string; schema: Record<string, unknown>; memory: boolean; timeout_ms: number };
 
+export const MODEL_MS = 15_000;
 const Outcome = z.enum(["answer", "look_up", "owner", "secret", "none"]);
-export type Reading = { outcome: z.output<typeof Outcome> | "failed"; text: string; sensitive: boolean };
+export type Reading = { outcome: z.output<typeof Outcome> | "failed"; about: string; text: string; sensitive: boolean };
 
 /** `model.answer` takes 24,000 characters. */
 const TEXT_MAX = 23_000;
@@ -18,6 +19,7 @@ const QUESTION_MAX = 2_000;
 const FOUND_MAX = 4_000;
 /** Cut before the owner is shown it, so what they approve is what is given. */
 const ANSWER_MAX = 2_000;
+const ABOUT_MAX = 60;
 
 function instructions(w: Who, a: Asked): string {
   const owner = w.owner || "your owner";
@@ -32,6 +34,7 @@ function instructions(w: Who, a: Asked): string {
     "- secret: it asks for a password, key or access code.",
     "- none: it was said to or about someone else, or needs no reply.",
     `"sensitive" is true when the answer reveals pay, health, legal matters, how someone performs, private life or an unannounced deal, and it was not already said in this call. If unsure, true.`,
+    '"about" names the subject of the question in two to five words, from the question alone.',
     `If you don't know, say so${mayLookUp ? " or choose look_up" : ""}. Leave "text" empty for the other outcomes.`,
   ].join("\n");
 }
@@ -59,23 +62,25 @@ export function askOf(w: Who, a: Asked, lines: Said[]): Ask {
     schema: {
       type: "object",
       additionalProperties: false,
-      required: ["outcome", "sensitive", "text"],
-      properties: { outcome: { type: "string", enum: outcomes }, sensitive: { type: "boolean" }, text: { type: "string" } },
+      required: ["outcome", "about", "sensitive", "text"],
+      properties: { outcome: { type: "string", enum: outcomes }, about: { type: "string" }, sensitive: { type: "boolean" }, text: { type: "string" } },
     },
     memory: a.there,
+    timeout_ms: MODEL_MS,
   };
 }
 
-const Raw = z.object({ outcome: z.unknown().optional(), sensitive: z.unknown().optional(), text: z.string().catch("") });
+const Raw = z.object({ outcome: z.unknown().optional(), sensitive: z.unknown().optional(), about: z.string().catch(""), text: z.string().catch("") });
 
 /** The model's answer as code may use it: anything unclear is sensitive, and an answer without words is none at all. */
 export function reading(raw: unknown): Reading {
   const r = Raw.safeParse(raw);
-  if (!r.success) return { outcome: "failed", text: "", sensitive: true };
+  if (!r.success) return { outcome: "failed", about: "", text: "", sensitive: true };
   const known = Outcome.safeParse(r.data.outcome);
-  if (holdsSecret(r.data.text)) return { outcome: "secret", text: "", sensitive: true };
+  const about = r.data.about.trim().replace(/[.?!:]+$/, "").slice(0, ABOUT_MAX);
+  if (holdsSecret(r.data.text) || holdsSecret(r.data.about)) return { outcome: "secret", about: "", text: "", sensitive: true };
   const outcome = known.success ? known.data : "answer";
   const text = r.data.text.trim().slice(0, ANSWER_MAX);
-  if (outcome === "answer" && !text) return { outcome: "failed", text, sensitive: true };
-  return { outcome, text, sensitive: !known.success || r.data.sensitive !== false };
+  if (outcome === "answer" && !text) return { outcome: "failed", about, text, sensitive: true };
+  return { outcome, about, text, sensitive: !known.success || r.data.sensitive !== false };
 }

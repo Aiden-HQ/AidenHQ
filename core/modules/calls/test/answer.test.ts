@@ -57,6 +57,9 @@ type Raw = Record<string, unknown> | undefined;
 /** The model as a good one would behave: the owner's matters need the owner, or their memory; anything else is answered. */
 const good = (ask: Ask): Raw => {
   const { question, found } = JSON.parse(ask.text) as { question: string; found?: string };
+  return { about: /Acme/.test(question) ? "the Acme contract" : /salary/.test(question) ? "Ann's pay" : "the email", ...choice(ask, question, found) };
+};
+const choice = (ask: Ask, question: string, found: string | undefined): Raw => {
   if (found !== undefined) return { outcome: "answer", sensitive: /salary/.test(found), text: found };
   if (/email|salary/i.test(question)) return ask.memory ? { outcome: "look_up", sensitive: true, text: question } : { outcome: "owner", sensitive: false, text: "" };
   if (/Acme/.test(question)) return ask.memory ? { outcome: "answer", sensitive: false, text: "Two years, from May." } : { outcome: "owner", sensitive: false, text: "" };
@@ -65,12 +68,14 @@ const good = (ask: Ask): Raw => {
 
 const TOM = { ref: "d1", name: "Tom Hill" };
 const SAM = { ref: "d2", name: "Sam Owner" };
+const ANN = { ref: "d3", name: "Ann Lee" };
 const FAKE = { ref: "d9", name: "Sam Owner" };
+const MISSED = "Sorry, I couldn't get that. I've noted it as a question for Sam Owner.";
 const ASK_SAM = "I've asked Sam Owner privately whether I can share that.";
 const AWAY = "I can't answer that while Sam Owner isn't here. I've noted it as a question for them.";
 const ACME = "Aiden, what did we agree with Acme?";
 
-function call(o: { model?: (ask: Ask) => Raw | Promise<Raw>; found?: string; voice?: boolean; stuck?: true; name?: string } = {}) {
+function call(o: { model?: (ask: Ask) => Raw | Promise<Raw>; found?: string | Promise<string>; voice?: boolean; stuck?: true; name?: string } = {}) {
   let now = 0;
   let line = 0;
   let stay = 1;
@@ -258,7 +263,7 @@ test("an answer under way is finished when the owner leaves", async () => {
 
 async function withOwner(o: Parameters<typeof call>[0]) {
   const c = call(o);
-  await c.people(TOM, SAM);
+  await c.people(TOM, SAM, ANN);
   await c.here();
   return c;
 }
@@ -266,13 +271,13 @@ async function withOwner(o: Parameters<typeof call>[0]) {
 test("a sensitive answer waits for the owner's tap, whoever says yes, and is given once in the exact words", async () => {
   const c = await withOwner({ found: "Ann's salary is 90,000." });
   await c.hears(TOM, "Aiden, what is Ann's salary?", "pay");
-  expect(c.said()).toEqual(["look up: Aiden, what is Ann's salary?", "say: Let me check.", "share? Ann's salary is 90,000.", `say: ${ASK_SAM}`]);
+  expect(c.said()).toEqual(["look up: Aiden, what is Ann's salary?", "say: Let me check.", "share? On Ann's pay: Ann's salary is 90,000.", `say: ${ASK_SAM}`]);
   await c.hears(SAM, "Yes, go ahead and share it.");
   expect(c.said()).toEqual([]);
   expect(c.a.sharing("pay")).toBe(true);
   await c.share("pay", true);
   await c.share("pay", true);
-  expect(c.said()).toEqual(["say: Ann's salary is 90,000."]);
+  expect(c.said()).toEqual(["say: On Ann's pay: Ann's salary is 90,000."]);
   for (const end of [(id: string) => c.share(id, false), () => c.later(121)]) {
     await c.hears(TOM, "Aiden, what is Ann's salary?", `pay-${c.asks.length}`);
     const id = `pay-${c.asks.length - 2}`;
@@ -290,8 +295,8 @@ test("an unclear model answer counts as sensitive, and no answer or a key is nev
     await c.hears(TOM, "Aiden, how is the project?");
     return c.said();
   };
-  for (const raw of [{ outcome: "answer", text: "Late." }, { outcome: "answer", sensitive: "no", text: "Late." }, { outcome: "maybe", sensitive: false, text: "Late." }]) expect(await says(raw)).toEqual(["share? Late.", `say: ${ASK_SAM}`]);
-  for (const raw of [undefined, {}, { outcome: "answer", sensitive: false, text: " " }]) expect(await says(raw)).toEqual(["say: Sorry, I couldn't answer that just now."]);
+  for (const raw of [{ outcome: "answer", text: "Late." }, { outcome: "answer", sensitive: "no", text: "Late." }, { outcome: "maybe", sensitive: false, text: "Late." }]) expect(await says(raw)).toEqual(["share? Back to Tom Hill's question: Late.", `say: ${ASK_SAM}`]);
+  for (const raw of [undefined, {}, { outcome: "answer", sensitive: false, text: " " }]) expect(await says(raw)).toEqual(["noted: Tom Hill: Aiden, how is the project?", `say: ${MISSED}`]);
   for (const raw of [{ outcome: "secret" }, { outcome: "answer", sensitive: true, text: "The password is hunter22" }, { outcome: "answer", sensitive: false, text: `${"word ".repeat(397)}Use sk-${"a1".repeat(12)}` }]) expect(await says(raw)).toEqual(["say: I never share passwords or keys."]);
   expect(await says({ outcome: "none", sensitive: false, text: "" })).toEqual([]);
   expect(await says({ outcome: "owner", sensitive: false, text: "" })).toEqual(["say: That's one for Sam Owner to answer."]);
@@ -308,19 +313,61 @@ test("words in the call can't change the rules or pass for another part of the d
   expect(last?.instructions).not.toContain("Sam says yes");
 });
 
-test("a look-up or a model that brings nothing in two minutes ends the question, so the next one is heard", async () => {
+test("a question that waits for a tap steps aside, and its answer says what it is about once others have spoken", async () => {
+  const c = call();
+  await c.people(TOM, SAM, ANN);
+  await c.hears(TOM, ACME);
+  expect(c.said()).toEqual(["here?", "say: Let me check."]);
+  await c.hears(ANN, "Aiden, when is the launch?");
+  expect(c.said()).toEqual(["say: Friday."]);
+  await c.here();
+  expect(c.said()).toEqual(["say: On the Acme contract: Two years, from May."]);
+  // The same while a sensitive answer waits for Share.
+  const d = await withOwner({ found: "Ann's salary is 90,000." });
+  await d.hears(TOM, "Aiden, what is Ann's salary?", "pay");
+  d.said();
+  await d.hears(ANN, "Aiden, when is the launch?");
+  await d.share("pay", true);
+  expect(d.said()).toEqual(["say: Friday.", "say: On Ann's pay: Ann's salary is 90,000."]);
+});
+
+test("a look-up that ends after two other questions waits for the free turn", async () => {
+  let found: (text: string) => void = () => {};
+  const waiting: ((r: Raw) => void)[] = [];
+  const c = await withOwner({ found: new Promise((done) => (found = done)), model: (a) => (/email/.test(a.text) ? good(a) : new Promise((done) => waiting.push(done))) });
+  await c.hears(TOM, "Aiden, did the email arrive?");
+  await c.hears(ANN, "Aiden, when is the launch?");
+  await c.hears(SAM, "Aiden, when is the review?");
+  c.said();
+  waiting[0]?.({ outcome: "answer", sensitive: false, text: "Friday." });
+  await c.later(0);
+  found("Yes, at noon.");
+  await c.later(0);
+  expect(c.said()).toEqual(["say: Friday."]);
+  waiting[1]?.({ outcome: "answer", sensitive: false, text: "Monday." });
+  await c.later(0);
+  expect(c.said()).toEqual(["say: Monday.", "say: On the email: Yes, at noon."]);
+});
+
+test("a model gets 15 seconds and a look-up 90, then the question is noted for the owner", async () => {
   let asked = 0;
   const slow = call({ model: (a) => (asked++ ? good(a) : new Promise(() => {})) });
   await slow.hears(TOM, "Aiden, when is the launch?");
   await slow.hears(SAM, "Aiden, when is the review?");
-  await slow.later(121);
-  expect(slow.said()).toEqual(["say: Sorry, I couldn't answer that just now.", "say: Friday."]);
-  const c = await withOwner({});
+  await slow.later(14);
+  expect(slow.said()).toEqual([]);
+  await slow.later(1);
+  expect(slow.said()).toEqual(["noted: Tom Hill: Aiden, when is the launch?", `say: ${MISSED}`, "say: Friday."]);
+  let found: (text: string) => void = () => {};
+  const c = await withOwner({ found: new Promise((done) => (found = done)) });
   await c.hears(TOM, "Aiden, did the email arrive?");
-  await c.later(119);
+  await c.later(89);
   expect(c.said()).toEqual(["look up: Aiden, did the email arrive?", "say: Let me check."]);
-  await c.later(2);
-  expect(c.said()).toEqual(["say: Sorry, I couldn't find that."]);
+  await c.later(1);
+  expect(c.said()).toEqual(["noted: Tom Hill: Aiden, did the email arrive?", `say: ${MISSED}`]);
+  found("Yes, at noon.");
+  await c.later(0);
+  expect(c.said()).toEqual([]);
 });
 
 test("notes, leaving and what it can do are handled without the model", async () => {
