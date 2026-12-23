@@ -51,6 +51,8 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
   // What the host state that follows no settings revision (the foreign modules and their derived values) was when the updater last took
   // it (null: not yet since this kernel started, so the startup push carries it).
   let lastSent: string | null = null;
+  // The host state the owner was told the updater could not take; the push goes on being tried.
+  let toldFailed: string | null = null;
   const signature = (b: HostConfig) => JSON.stringify([b.foreign_enabled, b.foreign_env, b.module_services, b.module_door, b.foreign_hold, b.telemetry]);
 
   const changesOf = async (tx: Tx, ws: WorkspaceId, id: string) =>
@@ -230,7 +232,13 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
     if (res.success && res.data.state === "applied") {
       started = true;
       lastSent = signature(b);
+      toldFailed = null;
     } else log("error", "settings", `the updater did not take the ${startup ? "startup" : "host"} state${startup || !res.success ? "" : ` (${res.data.detail ?? "failed"})`}; it is pushed again at the next pass`);
+    // No revision settles for this state (a module just turned on, whose service can't start), so the owner hears it here, once.
+    if (startup || !res.success || res.data.state !== "failed" || toldFailed === signature(b)) return;
+    const text = `The server could not start what your add-ons need: ${(res.data.detail ?? "it gave no reason").slice(0, 500)}. It is tried again every minute.`;
+    await store.tx((tx) => recordNotice(tx, WorkspaceId.parse(row.workspace_id), { source: "core", key: `host-failed:${b.revision}`, actor: { kind: "system" }, notice: { kind: "alert", text } }));
+    toldFailed = signature(b);
   }
 
   async function drain(): Promise<void> {

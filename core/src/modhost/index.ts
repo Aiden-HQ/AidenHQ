@@ -559,8 +559,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   // from where it stood before its load and converges each named module on its row now. A module turned on, or pinned
   // elsewhere, is read again as a load reads it and published (several in the loader's order); one refused keeps its
   // reason on its row, and a refused new pin leaves the running revision as it was. A module with a foreign runtime
-  // (`services`) starts here too, and the host apply then has its container started; once running, it leaves or changes at
-  // the next start. Answers the modules it started or stopped; one that
+  // (`services`) starts here too, and the host apply then has its container started; a running module that has one, or whose
+  // new pin adds one, changes at the next start. Answers the modules it started or stopped; one that
   // failed is tried again on the next pass.
   const ModRow = z.object({ tier: z.enum(["official", "local", "third-party"]), enabled: z.boolean(), source: z.unknown() });
   let cursor = headBefore;
@@ -633,6 +633,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
           continue;
         }
         const found = await readNamed(store, o.ws, await dirsNow(), name, { bundles, sandbox });
+        if (live && found?.module?.manifest.services) continue;
         // The tree its saved pin resolves to now decides: the same digest is the revision already running.
         if (found?.module && !found.why) {
           if (found.module.digest !== live?.digest) starting.push(found.module);
