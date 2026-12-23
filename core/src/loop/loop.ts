@@ -21,7 +21,7 @@ import type { AttemptRef } from "../kinds/index.ts";
 // What the context reads from the module host, when the core runs one: the loaded modules and their skills.
 export type HostPorts = Pick<ContextDeps, "modules" | "skills" | "guides" | "declared"> & Pick<Ports, "setupGuide" | "connects" | "linkedState" | "filing" | "fleet" | "waits">;
 
-type LoopDeps = Omit<ContextDeps, "coreTools"> &
+type LoopDeps = Omit<ContextDeps, "coreTools" | "attests"> &
   Pick<Ports, "isolated" | "fetchPage" | "searchTasks"> & {
     models: Models;
     ackAfterMs?: number;
@@ -37,7 +37,8 @@ type LoopDeps = Omit<ContextDeps, "coreTools"> &
  * core's store and billing, and to the module host's modules and skills when the core runs one. */
 export function createLoop(d: LoopDeps): {
   stream: StreamBus;
-  build(x: { store: Store; billing: { billedCall: BilledCall }; host?: HostPorts; deploy?: DeployPort; runs?: AgentRuns; settleWrite?: Ports["settleWrite"] }): {
+  // `attests`: whose words are the owner's, the same check the core gives their authority by.
+  build(x: { store: Store; billing: { billedCall: BilledCall }; attests(connection: string): boolean; host?: HostPorts; deploy?: DeployPort; runs?: AgentRuns; settleWrite?: Ports["settleWrite"] }): {
     body: AttemptBody;
     review: ReviewHook;
     failedReply: typeof failedReply;
@@ -53,11 +54,11 @@ export function createLoop(d: LoopDeps): {
   const tools = coreTools();
   return {
     stream,
-    build: ({ store, billing, host, deploy, runs, settleWrite }) => {
-      const inbox = codexInbox({ store, attests: d.attests, facts: d.facts });
+    build: ({ store, billing, attests, host, deploy, runs, settleWrite }) => {
+      const inbox = codexInbox({ store, attests, facts: d.facts });
       const runLog = runs ? runs.log.bind(runs) : undefined;
       const ports = pickPorts({ ...d, ...host, deploy, runLog, settleWrite });
-      const run = runs ? createCodexBody({ ...d, ...host, ...ports, coreTools: () => tools, store, billedCall: billing.billedCall, stream, ackAfterMs: d.ackAfterMs ?? ACK_AFTER_MS, runs, inbox }) : undefined;
+      const run = runs ? createCodexBody({ ...d, ...host, ...ports, attests, coreTools: () => tools, store, billedCall: billing.billedCall, stream, ackAfterMs: d.ackAfterMs ?? ACK_AFTER_MS, runs, inbox }) : undefined;
       if (!run) d.log("loop: this kernel runs no agent computers: no agent can run", {});
       const WAITS_FOR_COMPUTERS = "**Waiting:** this server runs no agent computers right now, and every agent runs in its computer. This answer comes once they run again (see Needs you).";
 // A kernel with computers closes the owner's "need agent computers" task with its first run in each workspace.

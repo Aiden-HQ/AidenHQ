@@ -121,7 +121,6 @@ export async function loopWorld(
     guides: () => o.guides ?? new Map(),
     facts: () => ({ ownerName: "Owner", timezone: "Asia/Dubai", timeFormat: "12h", agentsOrgs: [] }),
     modules: () => o.loaded ?? [],
-    attests: o.attests ?? ((c) => c === "attesting"),
     now,
     log: (m, f) => void o.logs?.push(`${m} ${JSON.stringify(f ?? {})}`),
     ...(isolated ? { isolated } : {}),

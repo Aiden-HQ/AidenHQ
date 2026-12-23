@@ -51,7 +51,7 @@ export type WorldOpts = {
   // The reply posted after the last retry, as the loop gives it, over the scripted bodies.
   failedReply?: (tx: Tx, ref: AttemptRef) => Promise<string | undefined>;
   // The agent loop instead of scripted bodies.
-  loop?: (x: { store: Store; billing: Billing; runs?: AgentRuns; host?: HostPorts }) => { body: AttemptBody; failedReply?: (tx: Tx, ref: AttemptRef) => Promise<string | undefined>; review?: ReviewHook; agentCalls?: ReturnType<ReturnType<typeof createLoop>["build"]>["agentCalls"] };
+  loop?: (x: { store: Store; billing: Billing; attests(connection: string): boolean; runs?: AgentRuns; host?: HostPorts }) => { body: AttemptBody; failedReply?: (tx: Tx, ref: AttemptRef) => Promise<string | undefined>; review?: ReviewHook; agentCalls?: ReturnType<ReturnType<typeof createLoop>["build"]>["agentCalls"] };
   // The upgrade check's re-check of a held notice before the digest sends it.
   upgradeReview?: Parameters<typeof startCore>[1]["upgradeReview"];
   leaseSeconds?: number;

@@ -356,8 +356,6 @@ export async function openReplay(d: ReplayDeps, cases: readonly EvalCase[]) {
     guides: () => new Map(),
     facts: () => ({ ownerName: cur.ownerName, timezone: cur.timezone, timeFormat: cur.timeFormat, agentsOrgs: [], ...(d.repos?.product ? { productRepo: d.repos.product } : {}), ...(d.repos?.instance ? { instanceRepo: d.repos.instance } : {}) }),
     modules: () => [...(d.modules ?? [])],
-    // A captured sender kept whether its connection attested the owner: the replay trusts that record.
-    attests: () => true,
     // The render's clock is the recorded run's, so "now" in the context is the moment the case happened.
     now: () => new Date(cur.at),
     log: d.log,
@@ -380,6 +378,8 @@ export async function openReplay(d: ReplayDeps, cases: readonly EvalCase[]) {
     loop: (x) => {
       const built = loop.build({
         ...x,
+        // A captured sender kept whether its connection attested the owner: the replay trusts that record.
+        attests: () => true,
         host: { modules: () => [...(d.modules ?? [])], skills: () => d.skills, guides: () => new Map(), declared: () => new Map() },
         deploy: async () => {
           run.misses.push("core.fleet_status.deploy");

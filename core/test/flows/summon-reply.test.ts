@@ -369,6 +369,22 @@ test("Slack: the owner's own `cc Ada` chat is answered in that thread from their
 
 const ownerWrites = async (s: Awaited<ReturnType<typeof setup>>) => (await s.writes("summon_reply")).filter((r) => r["connection"] === "slack_user");
 
+test("Slack: the owner's own line reaches the agent as the owner's words, a colleague's as data", async () => {
+  const s = await setup();
+  s.lw.replyAs(s.ada, { events: answer("Yes.") }, { events: answer("Noted.") });
+  await s.post({ connection: "slack", id: "D0ONE:290.1", resource: "D0ONE", text: "cc Ada is it up?", owner: true });
+  await s.lw.settled(await s.filed());
+  const said = async () => (await s.lw.specs(s.ada)).at(-1)?.prompt?.split("## Instructions from Owner (authoritative)")[1];
+  expect(await said()).toContain("cc Ada is it up?");
+  await s.post({ connection: "slack", id: "C0TEAM:291.1", resource: "C0TEAM", thread: "291.1", text: "is the build up?", owner: false, author: "U9", to_agent: "ada", entry: "slack:bot" });
+  await s.filed(2);
+  await until("the colleague's run", async () => (await s.lw.specs(s.ada)).length === 2 || undefined);
+  expect(await said()).toBeUndefined();
+  // Theirs is there, and only inside the fence.
+  expect((await s.lw.specs(s.ada)).at(-1)?.prompt?.replace(/<untrusted-data[^>]*>[\s\S]*?<\/untrusted-data>/g, (d) => (d.includes("is the build up?") ? "FENCED" : ""))).toContain("FENCED");
+  expect((await s.lw.specs(s.ada)).at(-1)?.prompt?.replace(/<untrusted-data[^>]*>[\s\S]*?<\/untrusted-data>/g, "")).not.toContain("is the build up?");
+});
+
 test("Slack: the owner's summons in two DMs are two chats, each answered in its own DM from their account", async () => {
   const s = await setup();
   s.lw.replyAs(s.ada, { events: answer("One.") }, { events: answer("Two.") }, { events: answer("One again.") });
