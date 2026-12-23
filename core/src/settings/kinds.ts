@@ -9,6 +9,7 @@ import type { Tx } from "../store/index.ts";
 import { agentTextProblem, type AgentTextField } from "../text/index.ts";
 import { resumeRoutineSubscriptions, teamsProblems } from "../work/index.ts";
 import type { Catalog, ModuleFacts } from "./catalog.ts";
+import { needsProblem } from "./needs.ts";
 import { MarketplaceValue, ModuleValue, normaliseRepos, validateValue, type Subject } from "./decide.ts";
 
 /** The ports settings reads through: the registry and its third-party grant ceiling. */
@@ -363,8 +364,10 @@ const module: SubjectKind = {
     return row ? { value: ModuleValue.parse({ on: row.enabled, ...(row.source ? { source: row.source } : {}) }) } : undefined;
   },
   // The source form follows the tier: a marketplace pin for third-party code, an instance-repo pin for a local module.
-  async check(tx, ws, s, after, ctx) {
+  async check(tx, ws, s, after, ctx, batch) {
     if (s.kind !== "module") return undefined;
+    const needs = await needsProblem(tx, ws, s.module, after, batch);
+    if (needs) return needs;
     const v = ModuleValue.parse(after);
     if (!v.on && !v.source) return undefined;
     // A module installed but not yet loaded is known only by its row.

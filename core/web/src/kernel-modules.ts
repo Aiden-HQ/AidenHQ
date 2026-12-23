@@ -4,6 +4,7 @@ import { api, type C, type In, type Of, type Output } from "./kernel";
 type ModulesList = Output<"GET /api/modules">;
 export type ModuleRow = ModulesList["modules"][number];
 export type Listing = ModulesList["library"][number];
+export type TurnOn = Of<typeof C.ModuleRow>["turnOn"] & {};
 export type MarketplaceRow = Of<typeof C.MarketplaceRow>;
 export type PageRow = Of<typeof C.PageRow>;
 export type ModuleContents = Of<typeof C.ModuleContents>;
@@ -25,7 +26,7 @@ export const modulesApi = {
   /** A module page's Contents: its connections, routines (with their revisions) and README. */
   contents: (name: string) => api("GET /api/modules/:name/contents", { params: { name } }),
   /** Installs a marketplace listing at its pin and turns it on: a settings revision, so Undo works. */
-  install: (marketplace: string, name: string, pin: { url: string; path: string; sha: string }, consent: Record<string, string[]>) => api("POST /api/library/install", { input: { marketplace, name, pin, consent } }),
+  install: (marketplace: string, name: string, pin: { url: string; path: string; sha: string }, consent: Record<string, string[]>, also: { name: string; rev: number }[] = []) => api("POST /api/library/install", { input: { marketplace, name, pin, consent, also } }),
   /** What installing the listing at `pin` hands out on this server: its install run and rolled back. Asked when the dialog opens. */
   installConsent: (marketplace: string, name: string, pin: { url: string; path: string; sha: string }) => api("POST /api/library/consent", { input: { marketplace, name, pin } }),
   /** What moving an installed module to `pin` hands out (the lines new against its running pin in `added`). */

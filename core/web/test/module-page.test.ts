@@ -232,7 +232,7 @@ describe("Add: install", () => {
     expect(document.body.textContent).not.toContain("Chaser can read and change slack");
     await act(async () => button(document.body, "Install and turn on").click());
     await settle();
-    expect(sent.find((s) => s.path === "/api/library/install")!.body).toEqual({ marketplace: "acme", name: "chaser", pin: { url: listing.from.url, path: "chaser", sha }, consent: effective });
+    expect(sent.find((s) => s.path === "/api/library/install")!.body).toEqual({ marketplace: "acme", name: "chaser", pin: { url: listing.from.url, path: "chaser", sha }, consent: effective, also: [] });
   });
 });
 

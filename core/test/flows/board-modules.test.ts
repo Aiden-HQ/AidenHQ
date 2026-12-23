@@ -816,7 +816,7 @@ test("GET /api/library/suggestions reads the catalogue, the off official modules
   await connection("needs_connect");
   expect(await get()).toEqual([]);
   await connection("connected");
-  expect(await get()).toEqual([{ name: "digest", rev: 0, because: ["mailbox"], title: "digest", description: "A test module." }]);
+  expect(await get()).toEqual([{ name: "digest", rev: 0, because: ["mailbox"], title: "digest", description: "A test module.", turnOn: { also: [], connect: [] } }]);
   // A provider turned off leaves its connection row connected; it counts for nothing.
   await set("mailbox", false);
   expect(await get()).toEqual([]);

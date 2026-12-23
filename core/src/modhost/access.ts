@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { Store } from "../store/index.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
 import { Refused as DeclRefused } from "./declarations.ts";
+import type { Access, AgentAccess } from "./consent.ts";
 import type { LoadedModule } from "./module.ts";
 import { publishBody, type GrantView, type PublishOpts } from "./registry.ts";
 
@@ -9,12 +10,7 @@ import { publishBody, type GrantView, type PublishOpts } from "./registry.ts";
 // publish pass seeds every agent's grants (peers' default grants, companions, saved choices, agents a fresh install has
 // not made yet, team members), so what the owner is shown is what the install grants. [R:core.module-powers]
 
-/** One agent's access around the candidate's publish: `before` and `after` as `<connection>.<tool>` with its access then and now,
- *  `proposed` what the declarations seed for it (a tool here and not in `after` is one the owner's saved choice keeps off),
- *  and `waits` the optional connections it is granted that are not connected yet. */
-export type AgentAccess = { agent: string; name: string; before: { tool: string; access: string }[]; after: { tool: string; access: string }[]; proposed: string[]; waits: { connection: string; why: string }[] };
-/** `consent`: each shown agent's `after` as `<connection>.<tool>:<access>`, sorted: what the install or update carries back and the publish holds to. */
-export type Access = { agents: AgentAccess[]; consent: Record<string, string[]>; refused?: string };
+export type { Access };
 
 class Rollback extends Error {
   readonly result: Access;

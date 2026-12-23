@@ -1,0 +1,72 @@
+import { z } from "zod";
+import { refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
+import { About, NOT_LOADED_YET } from "../modhost/index.ts";
+import type { Tx } from "../store/index.ts";
+import { ModuleValue, subjectKey, type Subject } from "./decide.ts";
+
+// Turning a module on turns on what it `requires` in the same save: one rule, read here by every path that saves and by
+// the pages that show the owner what else they are about to turn on.
+
+/** One module that has to go on with another: what turning it on gives, and the change that does it (`rev` is its base). */
+type AlsoOn = { name: string; title: string; note?: string; access: string[]; rev: number; source?: unknown; /** Why it can't be turned on. */ unavailable?: string };
+/** `connect`: which of all of them (by title) have a connection the owner still has to connect before anything works through it. */
+export type TurnOn = { also: AlsoOn[]; connect: string[] };
+
+const Row = z.object({ name: z.string(), enabled: z.boolean(), state: z.string(), why: z.string().nullable(), source: z.unknown(), about: About.nullable().catch(null) });
+type Row = z.infer<typeof Row>;
+
+export async function moduleGraph(tx: Tx, ws: WorkspaceId) {
+  const rows = new Map((await tx.query("select name, enabled, state, why, source, about from core.modules where workspace_id = $1", [ws])).rows.map((r) => Row.parse(r)).map((r) => [r.name, r]));
+  const revs = new Map((await tx.query("select subject_key, rev::int as rev from core.subject_revs where workspace_id = $1 and subject_key like 'module:%'", [ws])).rows.map((r) => [z.string().parse(r.subject_key), z.number().parse(r.rev)]));
+  const waiting = (await tx.query("select module from core.connections where workspace_id = $1 and status <> 'connected' and not optional and transport->>'kind' <> 'kernel'", [ws])).rows.map((r) => z.object({ module: z.string() }).parse(r));
+  const unavailable = (r: Row | undefined) => (!r ? "which isn't installed" : r.state === "refused" && r.why !== NOT_LOADED_YET ? `which can't run: ${r.why ?? "it was refused"}` : undefined);
+  /** The off modules that `requires` leads to, each after what it needs itself. A module already on is walked through, never listed. */
+  const also = (requires: string[], self: string): AlsoOn[] => {
+    const seen = new Set([self]);
+    const out: AlsoOn[] = [];
+    const walk = (name: string) => {
+      if (seen.has(name)) return;
+      seen.add(name);
+      const r = rows.get(name);
+      for (const n of r?.about?.requires ?? []) walk(n);
+      if (r?.enabled) return;
+      const why = unavailable(r);
+      out.push({ name, title: r?.about?.title ?? name, ...(r?.about?.note ? { note: r.about.note } : {}), access: r?.about?.access ?? [], rev: revs.get(subjectKey({ kind: "module", module: name })) ?? 0, ...(r?.source ? { source: r.source } : {}), ...(why ? { unavailable: why } : {}) });
+    };
+    for (const n of requires) walk(n);
+    return out;
+  };
+  const connect = (names: string[]) => names.filter((n) => waiting.some((c) => c.module === n)).map((n) => rows.get(n)?.about?.title ?? n);
+  return {
+    row: (name: string) => rows.get(name),
+    also,
+    connect,
+    turnOn(name: string): TurnOn {
+      const found = also(rows.get(name)?.about?.requires ?? [], name);
+      return { also: found, connect: connect([name, ...found.map((n) => n.name)]) };
+    },
+  };
+}
+
+const changeFor = (n: AlsoOn) => ({ subject: { kind: "module", module: n.name }, value: { on: true, ...(n.source ? { source: n.source } : {}) }, base: n.rev });
+const said = (n: AlsoOn) => `${n.title} (${n.name}). ${n.note ?? ""}${n.access.length ? ` It gets: ${n.access.join("; ")}.` : ""}`.trim();
+
+/**
+ * Why `batch` may not turn `name` on: something it needs is left off, or can't be turned on. Nothing is turned on unsaid: the
+ * refusal names each one, what it gets and the change to send with it, and the save carries them all or none.
+ */
+export async function needsProblem(tx: Tx, ws: WorkspaceId, name: string, after: unknown, batch: { subject: Subject; value: unknown }[]): Promise<Refusal | undefined> {
+  if (!ModuleValue.safeParse(after).data?.on) return undefined;
+  const graph = await moduleGraph(tx, ws);
+  const row = graph.row(name);
+  if (row?.enabled) return undefined;
+  const title = row?.about?.title ?? name;
+  const { also } = graph.turnOn(name);
+  const sent = new Set(batch.flatMap((c) => (c.subject.kind === "module" && ModuleValue.safeParse(c.value).data?.on ? [c.subject.module] : [])));
+  // One the batch turns on by name gets another try: a refusal from its last read may no longer hold.
+  const stuck = also.find((n) => n.unavailable && !sent.has(n.name));
+  if (stuck) return refuse("needs_unavailable", `${title} needs ${stuck.title}, ${stuck.unavailable}. ${stuck.unavailable === "which isn't installed" ? "Add it first, then turn this on." : "Fix it first, then turn this on."} Nothing was turned on.`);
+  const missing = also.filter((n) => !sent.has(n.name));
+  if (!missing.length) return undefined;
+  return refuse("needs_on", `${title} also needs ${missing.map((n) => n.title).join(", ")} turned on, in the same save. Nothing was turned on. Tell the owner what each does, then send these changes together with yours: ${JSON.stringify(missing.map(changeFor))}\n${missing.map(said).join("\n")}`);
+}

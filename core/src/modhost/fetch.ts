@@ -10,8 +10,12 @@ import { z } from "zod";
 import { errText, isMap, MarketplacePin, PIN_URL, type WorkspaceId } from "../kinds/index.ts";
 import { within } from "../proc/index.ts";
 import type { Store } from "../store/index.ts";
+import { aboutOf } from "./about.ts";
 import { consentOf, type Consent } from "./consent.ts";
 import { treeDigest, type PinnedDir } from "./registry.ts";
+
+/** The row's `why` from an install until the module host first loads it: not a refusal. */
+export const NOT_LOADED_YET = "installed: it starts when the module host loads it";
 
 /** A git repository (https URL or, for the owner's own, a local absolute path), a folder in it, a commit. `owned`: the owner's settings name this repository, so the install's credential and local paths are allowed. */
 export type Where = { url: string; path: string; sha: string; owned?: boolean };
@@ -652,10 +656,13 @@ export async function fetchListed(store: Store, ws: WorkspaceId, o: { root: stri
   if (!MarketplacePin.safeParse(pin).success) return { refused: `${name}: the marketplace lists it at a repository or folder too long to pin` };
   const fetched = await fetchThirdParty(o.fetch, o.root, name, listed);
   if ("refused" in fetched) return fetched;
+  // A manifest that can't be read is the loader's to refuse.
+  const parsed = parseManifest(manifestOf(fetched.dir), "third-party");
+  const manifest = parsed.ok ? parsed.manifest : undefined;
   await store.pool.query(
-    `insert into core.modules (workspace_id, name, tier, digest, state, why, enabled) values ($1, $2, 'third-party', $3, 'refused', 'installed: it starts when the module host loads it', false)
+    `insert into core.modules (workspace_id, name, tier, digest, state, why, enabled, about) values ($1, $2, 'third-party', $3, 'refused', $4, false, $5)
      on conflict (workspace_id, name) do nothing`,
-    [ws, name, `git:${listed.sha}`],
+    [ws, name, `git:${listed.sha}`, NOT_LOADED_YET, manifest ? JSON.stringify(aboutOf(manifest)) : null],
   );
   return pin;
 }

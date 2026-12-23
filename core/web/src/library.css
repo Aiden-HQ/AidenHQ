@@ -59,3 +59,8 @@
 .lib-facts p { margin: 0; }
 
 .lib-needs { display: flex; flex-wrap: wrap; gap: 6px; }
+
+/* What else a turn-on takes with it: each add-on with its note and everything it gets, read in place. */
+.also-on { display: grid; gap: 12px; }
+.also-on p { margin: 0; }
+.also-on ul { margin: 0; padding-left: 1.2em; overflow-wrap: anywhere; }

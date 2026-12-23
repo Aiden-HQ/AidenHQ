@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { HttpStatusError } from "./kernel";
 import { modulesApi, type ConsentShown, type Listing } from "./kernel-modules";
+import { AlsoTurnsOn, turnOnBlock } from "./ModuleParts";
 import { marketName } from "./Marketplaces";
 import { Banner, Button, Dialog, safeHref } from "./ui";
 import "./modules.css";
@@ -50,7 +51,7 @@ export function InstallDialog({ target, waiting, reload, onInstalled, onClose }:
     setProblem("");
     try {
       if (access?.key !== pinKey(l)) return;
-      const r = await modulesApi.install(l.marketplace, l.name, pinOf(l), access.got.effective);
+      const r = await modulesApi.install(l.marketplace, l.name, pinOf(l), access.got.effective, access.got.turnOn?.also.map(({ name, rev }) => ({ name, rev })));
       onInstalled(r.revision);
       onClose();
       await reload();
@@ -64,6 +65,8 @@ export function InstallDialog({ target, waiting, reload, onInstalled, onClose }:
   };
   // The dialog's consent is the one this server computed for the listing's pin; until it arrives, Install waits.
   const effective = target && access?.key === pinKey(target) ? access.got.consent : undefined;
+  const turnOn = effective ? access?.got.turnOn : undefined;
+  const block = target && turnOnBlock(target.title, turnOn?.also ?? []);
   // A marketplace is a source the owner added, so nothing in it is AidenHQ's own: the serious things it can do are acknowledged.
   const needsBox = !!effective && effective.lines.some((l) => l.class === "serious");
   return (
@@ -74,7 +77,7 @@ export function InstallDialog({ target, waiting, reload, onInstalled, onClose }:
         actions={target && (
           <>
             <Button variant="quiet" onClick={onClose}>Cancel</Button>
-            <Button variant="primary" disabled={installing || !effective || (needsBox && understood !== pinKey(target))} onClick={() => void install(target)}>{installing ? "Installing…" : "Install and turn on"}</Button>
+            <Button variant="primary" disabled={installing || !effective || !!block || (needsBox && understood !== pinKey(target))} onClick={() => void install(target)}>{installing ? "Installing…" : "Install and turn on"}</Button>
           </>
         )}
       >
@@ -104,6 +107,7 @@ export function InstallDialog({ target, waiting, reload, onInstalled, onClose }:
               <p className="mod-none" role="status">Checking what it gets on this server…</p>
             )}
           </section>
+          {block ? <Banner tone="danger" action={<a className="btn" href={block.href} onClick={onClose}>{block.fix}</a>}>{block.why} Nothing has been turned on.</Banner> : turnOn && <AlsoTurnsOn turnOn={{ also: turnOn.also, connect: turnOn.connect }} />}
           <div className="lib-facts">
               {waiting.length > 0 && <p className="mod-none">Needs {waiting.join(", ")} connected. Install it first, then connect {waiting.length > 1 ? "them" : "it"} on <a href="#/connections">Connections</a>.</p>}
               {target.consent.settings.length > 0 && <p className="mod-none">You set {target.consent.settings.map((x) => x.title).join(", ")} after installing.</p>}

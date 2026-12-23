@@ -10,7 +10,7 @@ import { chatApi, sendRequests } from "./kernel-chat";
 import type { ConnectionTile } from "./kernel-connections";
 import type { Listing, ModuleRow } from "./kernel-modules";
 import { marketName, Marketplaces } from "./Marketplaces";
-import { publisher, useModuleSwitch } from "./ModuleParts";
+import { publisher, turnOnChanges, useModuleSwitch } from "./ModuleParts";
 import { SavedReceipt } from "./live-save";
 import { BuildCard } from "./modules/apps-platform/BuildCard";
 import { BUILDER_KEYS } from "./modules/apps-platform/data";
@@ -71,7 +71,7 @@ export function AddBrowse({ entry, setup }: { entry?: string | undefined; setup?
   const add = (m: ModuleRow) => sw.turnOn(m, () => save(m));
   const save = async (m: ModuleRow) => {
     const had = (mates ?? []).filter((r) => r.module === m.name && r.onTeam).map((r) => r.ref);
-    const revision = await sw.live.save([{ subject: { kind: "module", module: m.name }, value: { on: true, ...(m.source ? { source: m.source } : {}) }, base: m.rev }]);
+    const revision = await sw.live.save(turnOnChanges(m));
     if (revision) setJoined({ module: m.name, title: m.title, had, revision });
   };
   const needle = search.trim().toLowerCase();
@@ -306,7 +306,7 @@ function TeammatePane({ pane, mates, mods, tiles, owner, onClose, onAdd }: { pan
         </div>
       )}
       {!row && mod && <p>{mod.description}</p>}
-      {mod && mod.requires.length > 0 && <p className="hire-pane-note">Needs {mod.requires.map((n) => mods.find((m) => m.name === n)?.title || titleOf(n)).join(", ")} turned on too.</p>}
+      {mod?.turnOn?.also.length ? <p className="hire-pane-note">Also turns on {andList(mod.turnOn.also.map((n) => n.title))}.</p> : null}
       {row && row.staff.length > 0 && <p className="hire-pane-note">Behind the scenes: {row.staff.map(titleOf).join(", ")}.</p>}
       {needs.length > 0 && (
         <section className="hire-pane-needs" aria-label="What it needs">

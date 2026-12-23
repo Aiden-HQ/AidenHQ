@@ -677,3 +677,20 @@ test("record_decision records only the owner's own words from the run's input", 
   expect(await decide$("Name reports `weekly-<date>`.", "Name reports `weekly-<date>`.")).toMatchObject({ kind: "ok" });
   expect(await x.value("owner_profile")).toContain("Use UTC.");
 });
+
+test("an agent turning on a module that needs another is told what that one gets before anything is filed for review; sent together, both go on", async () => {
+  const { x } = await open();
+  await x.addModule(moduleFacts("mail"));
+  await x.addModule(moduleFacts("digest", { requires: ["mail"] }));
+  const about = (title: string, requires: string[]) => JSON.stringify({ title, note: `${title} note.`, access: [`${title} access`], requires });
+  await x.q("update core.modules set about = case name when 'mail' then $1::jsonb else $2::jsonb end where name in ('mail', 'digest')", [about("Mail", []), about("Digest", ["mail"])]);
+  const agent = await agentWith(x);
+  const turnOn = (module: string) => ({ subject: { kind: "module", module }, value: { on: true }, base: 0 });
+  const alone = await call(x, agent, "change_authority", { changes: [turnOn("digest")] });
+  await x.settled(alone.task);
+  expect(alone.results[0]).toMatchObject({ kind: "refused", code: "needs_on" });
+  expect(JSON.stringify(alone.results[0])).toContain("Mail (mail). Mail note. It gets: Mail access.");
+  const both = await call(x, agent, "change_authority", { changes: [turnOn("digest"), turnOn("mail")] });
+  await x.settled(both.task);
+  expect(await x.q("select name, enabled from core.modules where name in ('mail', 'digest') order by name")).toEqual([{ name: "digest", enabled: true }, { name: "mail", enabled: true }]);
+});
