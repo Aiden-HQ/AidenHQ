@@ -159,7 +159,7 @@ test("a fact tied to a task stops steering once the task closes, and one tied to
   const noteCall = (id: string, fact: string, ends: string) => call(id, "core__memory_note", { fact, src: `#${n}`, ends });
   l.replyAs(
     agent,
-    { events: calls(noteCall("n1", freeze, `#${n}`), noteCall("n2", train, soon), noteCall("n3", lesson, "never"), noteCall("n4", "Grants wait for the operator's done.", `#${await numberOf(chat)}`), noteCall("n5", "An old window.", "2020-01-01T00:00Z"), noteCall("n6", "A loose end.", "soon")) },
+    { events: calls(noteCall("n1", freeze, `#${n}`), noteCall("n2", train, soon), noteCall("n4", "Grants wait for the operator's done.", `#${await numberOf(chat)}`), noteCall("n5", "An old window.", "2020-01-01T00:00Z"), noteCall("n6", "A loose end.", "soon"), noteCall("n3", lesson, "never")) },
     { events: answer("Noted.") },
   );
   await say(l, chat, "note the freeze");
