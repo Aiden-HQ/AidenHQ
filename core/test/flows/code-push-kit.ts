@@ -64,7 +64,7 @@ export async function boxRig(o: BoxOpts = {}) {
   const reviews: string[] = [];
   const reviewed: unknown[] = [];
   const unlisted = new Set<string>();
-  const scope = { listed: (repo: string) => repo.startsWith("local/") && !unlisted.has(repo), agentsOrgs: () => o.agentsOrgs ?? [] };
+  const scope = { listed: (repo: string) => (repo.startsWith("local/") || (o.productRepo !== undefined && repo.toLowerCase() === o.productRepo.toLowerCase())) && !unlisted.has(repo), agentsOrgs: () => o.agentsOrgs ?? [] };
   const publish = { instanceRepo: () => "local/instance", productRepo: () => o.productRepo, platform: () => o.platform ?? false, securityPrs: o.securityPrs ?? (() => undefined), holderTools: () => o.holders ?? ["security.finding_verdict"], ...(o.ownerRepos ? { ownerRepos: () => o.ownerRepos ?? [] } : {}) };
   // The release kernel's own wiring: the options `runKernel` builds from its environment (the launcher's address and key file, the
   // local code host under the data dir, the publish facts), instead of the literal ones.

@@ -343,6 +343,18 @@ test("reassigned mid-run stops the computer and settles its spend", async () => 
   await g!.tx((w) => assign(w, task, { to: { agent: other[0].id }, by: g!.owner, authority: "owner" }));
   await until("the computer gone", async () => containers(id).every((c) => !sh("docker", ["ps", "-q", "--filter", `id=${c}`]).trim()) || undefined, 10_000);
   await until("the parent superseded", async () => (await g!.q("select state from core.attempts where task_id = $1 and agent_id = $2", [task, g!.agent]))[0]?.state === "superseded" || undefined, 30_000);
+  const old = (await g!.q("select work_item from core.sandboxes where task_id = $1 and id = $2", [task, id]))[0];
+  const replacement = await until("the replacement sandbox row", async () => {
+    const rows = await g!.q(
+      `select s.id, s.work_item from core.attempts a join core.sandboxes s on s.workspace_id = a.workspace_id and s.launched_by = a.id
+       where a.task_id = $1 and a.agent_id = $2 and s.kind = 'session'`,
+      [task, other[0].id],
+    );
+    return rows.length === 1 ? rows[0] : undefined;
+  }, 30_000);
+  expect(old).toBeDefined();
+  expect(replacement.id).not.toBe(id);
+  expect(replacement.work_item).toBe(old?.work_item);
   // Nobody collects a superseded parent's run: it ends exited, its envelope closed in the exit transaction.
   const row = await until("the run exited", async () => {
     const r = await runOf(task);
@@ -350,6 +362,11 @@ test("reassigned mid-run stops the computer and settles its spend", async () => 
   }, 30_000);
   expect(row.stop_reason).not.toBeNull();
   expect(await g!.q("select status from core.spend where id = $1", [row.envelope])).toEqual([{ status: "settled" }]);
+  await until("the replacement box at its latch", async () => existsSync(out(String(replacement.id), 1, "at-never")) || undefined, 90_000);
+  release(String(replacement.id), "never");
+  await finished(task);
+  expect(await g!.q("select state from core.attempts where task_id = $1 and agent_id = $2", [task, other[0].id])).toEqual([{ state: "done" }]);
+  expect(await g!.q("select state, result->>'exit' as exit from core.sandboxes where task_id = $1 and id = $2", [task, replacement.id])).toEqual([{ state: "collected", exit: "done" }]);
 }, 180_000);
 
 test("a run survives an incompatible deploy", async () => {

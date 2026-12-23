@@ -115,7 +115,7 @@ const MarkUntrusted = HostFns["sandbox.mark_untrusted"].args;
  * writes before signing; the task is the call's own attempt's, never an argument. `sandbox.mark_untrusted`: marks a
  * task's code untrusted (a fork's PR), which only ever narrows what its sessions may do. Both are the code host's alone.
  */
-export function bindCodeHostFns(host: ModuleHost, store: Store, ws: WorkspaceId, scope: Pick<PushScope, "listed" | "securityPrs" | "agentsOrgs" | "holderTools" | "instanceRepo" | "platform"> | undefined): void {
+export function bindCodeHostFns(host: ModuleHost, store: Store, ws: WorkspaceId, scope: Pick<PushScope, "listed" | "securityPrs" | "agentsOrgs" | "holderTools" | "instanceRepo" | "productRepo" | "platform"> | undefined): void {
   const codeHost = provides("publish_facts");
   host.registerHostFn(
     "codehost.publish_check",
