@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { Kind, parse, type SelectionSetNode } from "graphql";
 import { z } from "@aidenhq/core-sdk";
 import type { AppMint } from "../../../src/modhost/index.ts";
 import type { Seen } from "../../../test/fakes/http-vendor.ts";
@@ -23,6 +24,11 @@ const mint = (o: { identity?: { id: string; login: string }; fail?: Error; insta
 });
 const path = (r: Seen) => r.path.split("?")[0] ?? "";
 const writes = (w: GithubWorld) => w.vendor.seen.filter((r) => r.method !== "GET");
+const fieldNamed = (set: SelectionSetNode, name: string): SelectionSetNode => {
+  const field = set.selections.find((s) => s.kind === Kind.FIELD && s.name.value === name);
+  if (field?.kind !== Kind.FIELD || !field.selectionSet) throw new Error(`no selection for ${name}`);
+  return field.selectionSet;
+};
 const labeled = (label: string, login: string, app?: { id: number; slug: string }) => ({
   event: "labeled",
   label: { name: label },
@@ -92,6 +98,13 @@ test("reopening a closed issue replaces its Done status when the actor can choos
     return path(r) === "/repos/acme/api/issues/7" && r.method === "PATCH" ? { status: 200, body: { ...closed, state: "open", state_reason: "reopened" } } : answer(r, n);
   };
   expect(await g.call("github_issue_state", { repo: "acme/api", number: 7, state: "open" })).toMatchObject({ kind: "ok" });
+  const gql = writes(g).find((r) => path(r) === "/graphql");
+  expect(gql).toBeDefined();
+  const query = String((JSON.parse(String(gql?.body)) as { query?: unknown }).query ?? ""); // as: a fake vendor's request body, read back by the assertions
+  const op = parse(query).definitions.find((d) => d.kind === Kind.OPERATION_DEFINITION);
+  if (!op || op.kind !== Kind.OPERATION_DEFINITION) throw new Error("issue_status is not a query");
+  const selected = fieldNamed(fieldNamed(op.selectionSet, "repository"), "issue").selections.map((s) => (s.kind === Kind.FIELD ? s.name.value : s.kind));
+  expect(selected).toEqual(["viewerCanSetStatus"]);
   const patch = writes(g).find((r) => r.method === "PATCH" && path(r) === "/repos/acme/api/issues/7");
   expect(JSON.parse(String(patch?.body))).toEqual({ state: "open", state_reason: "reopened", status: "Backlog" });
 });
