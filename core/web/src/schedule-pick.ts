@@ -1,7 +1,7 @@
 // The plain schedule picker's two conversions: a cron line it can show, and the line a pick stands for. A line it cannot
 // show exactly (several times a day, steps of minutes, named or listed months) is null and stays in the Custom box.
 export type Every = "day" | "weekdays" | "week" | "month" | "hours";
-/** `days`: 0 is Sunday. `date`: of the month. `hours`: the step of "every few hours", which runs at `minute` past. */
+/** `days`: 0 is Sunday. `date`: of the month. `hours`: the step of "every few hours", on the hour. */
 export type Pick = { every: Every; hour: number; minute: number; days: number[]; date: number; hours: number };
 
 /** The steps that divide a day evenly. */
@@ -29,7 +29,7 @@ export function cronToPick(cron: string): Pick | null {
   if (more.length || minute === null || month !== "*") return null;
   const anyDay = dom === "*" && dow === "*";
   const hours = h === "*" ? 1 : Number(/^\*\/(\d+)$/.exec(h)?.[1]);
-  if (anyDay && HOUR_STEPS.includes(hours)) return { ...DEFAULT_PICK, every: "hours", minute, hours };
+  if (anyDay && minute === 0 && HOUR_STEPS.includes(hours)) return { ...DEFAULT_PICK, every: "hours", hours };
   const hour = whole(h, 0, 23);
   if (hour === null) return null;
   const at = { ...DEFAULT_PICK, hour, minute };
@@ -44,7 +44,7 @@ export function cronToPick(cron: string): Pick | null {
 }
 
 export function pickToCron(p: Pick): string {
-  if (p.every === "hours") return `${p.minute} ${p.hours === 1 ? "*" : `*/${p.hours}`} * * *`;
+  if (p.every === "hours") return `0 ${p.hours === 1 ? "*" : `*/${p.hours}`} * * *`;
   const at = `${p.minute} ${p.hour}`;
   if (p.every === "month") return `${at} ${p.date} * *`;
   return `${at} * * ${p.every === "day" ? "*" : p.every === "weekdays" ? "1-5" : [...p.days].sort((a, b) => a - b).join(",")}`;

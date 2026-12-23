@@ -4,7 +4,7 @@
 import { useId, useState } from "react";
 import { clockWords, ordinal } from "../../sdk/src/cron-words";
 import { cronToPick, DEFAULT_PICK, HOUR_STEPS, pickToCron, type Every, type Pick } from "./schedule-pick";
-import { Select } from "./ui";
+import { Select } from "./ui/Field";
 import { isRefusal, nextRuns, parseSchedule, type Parsed } from "./schedule";
 import { clockFormat } from "./time-format";
 import { runTime } from "./util";
@@ -109,7 +109,7 @@ export function ScheduleField({ value, onChange, zone, label = "When should it r
     if (e === "custom") return setPick(null);
     const read = readSchedule(value);
     const from = pick ?? (read.ok ? cronToPick(read.cron) : null) ?? DEFAULT_PICK;
-    choose({ ...from, every: e, minute: e === "hours" && from.every !== "hours" ? 0 : from.minute });
+    choose({ ...from, every: e });
   };
   return (
     <div className="sched-field">

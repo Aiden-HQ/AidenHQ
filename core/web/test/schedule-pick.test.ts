@@ -14,11 +14,11 @@ const SHOWN: [cron: string, shows: object, saves?: string][] = [
   ["0 10 * * 6-7", { every: "week", days: [0, 6] }, "0 10 * * 0,6"],
   ["15 12 1 * *", { every: "month", date: 1, hour: 12, minute: 15 }],
   ["0 9 31 * *", { every: "month", date: 31 }],
-  ["0 * * * *", { every: "hours", hours: 1, minute: 0 }],
-  ["30 */4 * * *", { every: "hours", hours: 4, minute: 30 }],
+  ["0 * * * *", { every: "hours", hours: 1 }],
+  ["0 */4 * * *", { every: "hours", hours: 4 }],
 ];
-// Several times a day, minute steps, uneven hour steps, months, a date and a weekday together, names, aliases, words.
-const CUSTOM = ["0 9,17 * * *", "0 9-17 * * 1-5", "*/15 * * * *", "0 */5 * * *", "0 */4 * * 1", "0 9 1 1 *", "0 9 1,15 * *", "0 9 13 * 5", "0 9 * * MON", "0 9 * * 8", "@daily", "every weekday at 8am", ""];
+// Several times a day, minute steps, hour steps off the hour or uneven, months, a date and a weekday together, names, aliases, words.
+const CUSTOM = ["0 9,17 * * *", "0 9-17 * * 1-5", "*/15 * * * *", "30 */4 * * *", "0 */5 * * *", "0 */4 * * 1", "0 9 1 1 *", "0 9 1,15 * *", "0 9 13 * 5", "0 9 * * MON", "0 9 * * 8", "@daily", "every weekday at 8am", ""];
 
 describe("schedule picker", () => {
   it.each(SHOWN.map(([cron, shows, saves = cron]) => [cron, shows, saves] as const))("%s shows as it is and saves as the same schedule", (cron, shows, saves) => {
