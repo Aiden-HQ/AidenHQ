@@ -260,7 +260,7 @@ async function failedRuns(q: Q, ws: WorkspaceId, opened: Date): Promise<Problem[
       ? (/^[a-z][a-z_]{2,40}$/.test(why) ? why : "refused")
       : outcome === "spend_limit" || outcome === "task_limit" ? outcome
       : why.startsWith(CAP_REFUSAL) ? "task_limit"
-      : /^harness_failed\b/.test(why) ? "harness_failed"
+      : outcome === "harness_failed" || /^harness_failed\b/.test(why) ? "harness_failed"
       : "failed";
     if (NOT_A_DEFECT.has(code) || why === "stopped by the owner") continue;
     const official = r.tier === "official";

@@ -1526,6 +1526,22 @@ test("five genuine failed runs of a module still raise its runs-failed problem",
   expect(problems).toEqual(["product-bug:upgrade-runs-fleet-steward-failed"]);
 }, 30_000);
 
+test("five harness-failed runs of a module raise its harness_failed problem, not failed", async () => {
+  const w = await world();
+  close = w.close;
+  const owner: Q = async (sql, p = []) => (await w.db.owner.pool.query(sql, p)).rows;
+  await opened(owner);
+  await owner("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'fleet-steward', 'official', 'd', 'loaded')", [w.ws]);
+  const agent = await w.agent("fleet-steward", false, "fleet-steward");
+  const task = await w.task(agent, { title: "a task whose harness fails" });
+  for (let i = 0; i < 5; i++) await failedRun(w, agent, task, "the harness failed: Incomplete response returned, reason: max_output_tokens", { code: "harness_failed" });
+  const now = new Date();
+  const check = upgradeProblems({ store: w.core.store, ws: w.ws, owner: ownerNotice(w.core.store, w.ws, "info"), repo: () => "Aiden-HQ/AidenHQ", now: () => now });
+  await check.run(RELEASE, PRODUCT);
+  const problems = (await w.q("select body->>'fingerprint' as f from events.log where kind = 'upgrade.problem' order by 1")).map((r) => r.f);
+  expect(problems).toEqual(["product-bug:upgrade-runs-fleet-steward-harness-failed"]);
+}, 30_000);
+
 // 2026-12-12: a held "file it" link outlived its problem. `tell()` records an `info` notice for the digest; the digest must
 // re-check it at the flush, because the update loop's last pass can be ten minutes earlier. Synthetic data.
 const holdToday = (w: HostWorld) =>
