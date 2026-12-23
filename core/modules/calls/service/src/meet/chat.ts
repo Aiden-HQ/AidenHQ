@@ -98,7 +98,7 @@ export async function send(text: string): Promise<Sent> {
   const line = words(text);
   const before = new Set(messages().map(idOf));
   const [offers, told] = [refusals(), undelivered()];
-  const refused = () => refusals() > offers || (!told && undelivered());
+  const refused = () => refusals() > offers || undelivered() > told;
   write(box, text);
   if (written(box) !== line) {
     const cut = line.startsWith(written(box)) && written(box) !== "";

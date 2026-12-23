@@ -41,7 +41,8 @@ async function finished(q: Query, e: Line): Promise<Event | undefined> {
   if (!row) return undefined;
   const who = `${e.call}|${e.type}|${idOf(e.person)}`;
   const others = (z.array(Person).nullable().catch(null).parse(row.people) ?? []).filter((p) => idOf(p) !== idOf(e.person)).map((p) => p.name);
-  const text = spelled(e.text, String(row.name), others);
+  // Only what was heard can be misheard: a typed name is the one meant.
+  const text = e.type === "caption" ? spelled(e.text, String(row.name), others) : e.text;
   const ask = notesAsk(text, String(row.name), others, Date.now() - (bare.get(who) ?? 0) < NAMED_MS);
   bare.delete(who);
   if (ask === "name") {
