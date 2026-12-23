@@ -44,6 +44,7 @@ function drive(script: Script) {
     if (p === "/drives") {
       script.driveLists = (script.driveLists ?? 0) + 1;
       const token = u.searchParams.get("pageToken") ?? "";
+      if (script.badToken && token === script.badToken) return j(400, { error: { code: 400, message: "Invalid Value", errors: [{ reason: "invalid" }] } });
       const page = script.drivePages ? script.drivePages[token] : { drives: script.drives };
       return j(200, { drives: (page?.drives ?? []).map((id) => ({ id })), ...(page?.nextPageToken === undefined ? {} : { nextPageToken: page.nextPageToken }) });
     }
@@ -350,6 +351,17 @@ test("shared-drive enumeration checkpoints its page and collected ids across cal
     expect(second).toMatchObject({ done: false, next: { page: "d1|" }, state: { set: { historyDrives: { ids: ["d1", "d2"], complete: true } } } });
     expect(sc.driveLists).toBe(2);
     expect(sc.listed).toEqual(["shared"]);
+  });
+}, 60_000);
+
+test("a shared-drive page token Drive rejects restarts the enumeration from its first page", async () => {
+  const sc = script({ drivePages: { "": { drives: ["d2", "d1"] } }, badToken: "expired", list: { shared: { files: [] } } });
+  await world(sc, async (s) => {
+    const state = { email: MAIL, historyDrives: { ids: ["d1"], page: "expired", complete: false, listed: true } };
+    const page = await s.impl.fetch({ account: "acct", scope: "drive" }, { since: AT.toISOString(), until: AT.toISOString(), page: "shared|" }, "history", state, s.ctx);
+    expect(sc.driveLists).toBe(2);
+    expect(sc.listed).toEqual([]);
+    expect(page).toMatchObject({ done: false, next: { page: "d1|" }, state: { set: { historyDrives: { ids: ["d1", "d2"], complete: true } } } });
   });
 }, 60_000);
 

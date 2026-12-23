@@ -545,7 +545,14 @@ function docsFns(g: Google, ctx: HostApi, { now }: Deps) {
     let page = scan.page;
     for (;;) {
       if (!driveRoom()) return { ids, ...(page === undefined ? {} : { page }), complete: false };
-      const r = await g.get(Drives, `${DRIVE}/drives`, { pageSize: 100, pageToken: page, fields: "nextPageToken,drives(id)" });
+      let r: z.infer<typeof Drives>;
+      try {
+        r = await g.get(Drives, `${DRIVE}/drives`, { pageSize: 100, pageToken: page, fields: "nextPageToken,drives(id)" });
+      } catch (err) {
+        // A page token Drive rejects (400) restarts the enumeration: ids collected under the dead token would duplicate on page one.
+        if (page !== undefined && gone(err, 400)) return memberDrives();
+        throw err;
+      }
       ids.push(...(r.drives ?? []).map((d) => d.id));
       page = r.nextPageToken;
       if (page === undefined) return { ids: ids.sort(), complete: true };
