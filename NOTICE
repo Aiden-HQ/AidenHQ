@@ -46,3 +46,9 @@ The Board's Browser page adapts one function, the remote keys an input event sta
 (core/web/src/modules/browser/typing.ts), from Rakazo (https://github.com/elie222/rakazo), used under the Apache License
 2.0 (see LICENSES/rakazo-Apache-2.0.txt). The page shows the remote screen with noVNC
 (https://github.com/novnc/noVNC, Copyright (C) the noVNC authors), used unmodified under the Mozilla Public License 2.0.
+
+The calls module's Meet page code (core/modules/calls/service/src/meet/) adapts parts of two projects, changed as each file's
+header says: finding and reading the call's captions and join screen (dom.ts, captions.ts, call.ts) from OpenClaw's google-meet
+extension (https://github.com/openclaw/openclaw, commit 6ee9c2c0), Copyright (c) 2026 OpenClaw Foundation, used under the MIT License
+(see LICENSES/openclaw-MIT.txt); and the call's chat (dom.ts, chat.ts) from Vexa (https://github.com/Vexa-ai/vexa, commit 6b26f7b9),
+Copyright 2025-2026 Vexa.ai Inc. and the Vexa contributors, used under the Apache License 2.0 (see LICENSES/vexa-Apache-2.0.txt).

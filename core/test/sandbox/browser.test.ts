@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { CommandReply, ControlReply, ResetReply, State, type Op } from "../../modules/browser/src/contract.ts";
 import { dockerTest as test } from "../gates.ts";
 import { until } from "../until.ts";
+import { viewer as watch } from "./screen.ts";
 
 const run = `ahq-browser-test-${process.pid}`;
 const image = `${run}:latest`;
@@ -49,8 +50,8 @@ async function up(): Promise<void> {
 beforeAll(async () => {
   // Each test is skipped without Docker (and fails on CI), so there is nothing to set up.
   if (spawnSync("docker", ["info"], { stdio: "ignore" }).status !== 0) return;
-  const context = new URL("../../modules/browser/", import.meta.url).pathname;
-  docker("build", "-q", "-t", image, "-f", join(context, "service/Dockerfile"), context);
+  const context = new URL("../../modules/", import.meta.url).pathname;
+  docker("build", "-q", "-t", image, "-f", join(context, "browser/service/Dockerfile"), context);
   writeFileSync(join(dir, "credential"), `${token}\n`);
   chmodSync(join(dir, "credential"), 0o644);
   docker("run", "-d", "--name", run, "--init", "--cap-add=SYS_ADMIN", "--security-opt=seccomp=unconfined", "--security-opt=apparmor=unconfined",
@@ -63,6 +64,7 @@ afterAll(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
+const viewer = (name: string) => watch(base, auth, name);
 const post = async (path: string, body: unknown) => (await fetch(`${base}${path}`, { method: "POST", headers: auth, body: JSON.stringify(body) })).json();
 const state = async () => State.parse(await (await fetch(`${base}/state`, { headers: auth, signal: AbortSignal.timeout(5_000) })).json());
 
@@ -81,39 +83,6 @@ const snapshotOf = (r: z.infer<typeof CommandReply>) => {
   return r.result;
 };
 const refOf = (snapshot: string, what: RegExp) => snapshot.split("\n").find((l) => what.test(l))!.match(/ref=(e\d+)/)![1]!;
-
-/** A viewer past the RFB handshake: `click` presses the left button in the middle of the screen. */
-async function viewer(name: string) {
-  const ws = new WebSocket(`${base.replace("http", "ws")}/screen?viewer=${name}`, { headers: auth } as never);
-  ws.binaryType = "arraybuffer";
-  const got: number[] = [];
-  let closed = false;
-  ws.onmessage = (e) => void got.push(...new Uint8Array(e.data as ArrayBuffer));
-  ws.onclose = () => void (closed = true);
-  const read = async (bytes: number) => {
-    await until("the screen", async () => closed || got.length >= bytes);
-    if (got.length < bytes) throw new Error("the screen closed");
-    return got.splice(0, bytes);
-  };
-  await read(12);
-  ws.send(new TextEncoder().encode("RFB 003.008\n"));
-  await read((await read(1))[0]!);
-  ws.send(new Uint8Array([1]));
-  await read(4);
-  ws.send(new Uint8Array([1]));
-  await read(24);
-  const pointer = (buttons: number) => ws.send(new Uint8Array([5, buttons, 2, 128, 1, 144]));
-  return {
-    closed: () => closed,
-    /** Moves there, then presses and releases. */
-    click() {
-      pointer(0);
-      pointer(1);
-      pointer(0);
-    },
-    close: () => ws.close(),
-  };
-}
 
 test("only the kernel's bearer is answered, and nobody drives until given control", async () => {
   expect((await fetch(`${base}/state`)).status).toBe(401);

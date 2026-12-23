@@ -15,6 +15,6 @@
   {"key": "voice-whisper", "file": "core/modules/voice/whisper/Dockerfile", "ctx": "core/modules/voice/whisper", "repo": "ghcr.io/aiden-hq/voice-whisper"},
   {"key": "primer-db", "file": "core/modules/primer/db/Dockerfile", "ctx": "core/modules/primer/db", "repo": "ghcr.io/aiden-hq/primer-db"},
   {"key": "postgres", "file": "core/postgres/Dockerfile", "ctx": "core/postgres", "repo": "ghcr.io/aiden-hq/aidenhq-postgres"},
-  {"key": "browser", "file": "core/modules/browser/service/Dockerfile", "ctx": "core/modules/browser", "repo": "ghcr.io/aiden-hq/browser"},
+  {"key": "browser", "file": "core/modules/browser/service/Dockerfile", "ctx": "core/modules", "repo": "ghcr.io/aiden-hq/browser"},
   {"key": "caddy", "file": "core/caddy/Dockerfile", "ctx": "core/caddy", "repo": "ghcr.io/aiden-hq/aidenhq-caddy"}
 ]

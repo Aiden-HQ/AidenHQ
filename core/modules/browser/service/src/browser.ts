@@ -1,12 +1,13 @@
-// The processes behind the bridge: the screen (Xvnc on a unix socket, openbox), one headed Chromium with its kept profile and CDP
-// on loopback, and the driver (agent-browser) that acts on the page. Nothing here turns the sandbox off or hides automation.
+// The processes behind a browser service (this module's bridge, and the calls module's): the screen (Xvnc on a unix socket, openbox),
+// one headed Chromium with its kept profile and CDP on loopback, and the driver (agent-browser) that acts on the page. Nothing here
+// turns the sandbox off or hides automation.
 import { type Subprocess, spawn } from "bun";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { z } from "zod";
 
 export const SCREEN_SOCKET = "/tmp/vnc.sock";
-const PROFILE = "/data/profile";
-const CDP = "http://127.0.0.1:9222";
+export const PROFILE = "/data/profile";
+export const CDP = "http://127.0.0.1:9222";
 const DRIVER_HOME = "/tmp/driver";
 
 export type Profile = "new" | "ok" | "damaged" | "held";
@@ -94,17 +95,21 @@ export async function stopLoading(): Promise<void> {
   ws.close();
 }
 
-export function chromium(onExit: () => void) {
+/** `flags` and `env` are the service's own, on top of the shared ones. */
+export function chromium(onExit: () => void, { flags = [], env = {} }: { flags?: string[]; env?: Record<string, string> } = {}) {
   let proc: Subprocess | null = null;
   let status: Status = "down";
   let profile: Profile = "new";
   let stopping = false;
+  let cdp = true;
 
   const version = async () => (await new Response(spawn(["chromium", "--version"]).stdout).text()).match(/\d+(\.\d+)+/)![0];
 
   /** Asks the browser to quit so it writes its cookies out, and ends it if it does not. */
   async function close(p: Subprocess): Promise<void> {
-    try {
+    // With no CDP, SIGINT is the clean quit: on SIGTERM Chromium drops the cookies of its last 30 s.
+    if (!cdp) p.kill("SIGINT");
+    else try {
       const { webSocketDebuggerUrl } = Version.parse(await (await fetch(`${CDP}/json/version`, { signal: AbortSignal.timeout(3_000) })).json());
       const ws = new WebSocket(webSocketDebuggerUrl);
       ws.onopen = () => ws.send(JSON.stringify({ id: 1, method: "Browser.close" }));
@@ -119,7 +124,8 @@ export function chromium(onExit: () => void) {
   return {
     status: () => status,
     profile: () => profile,
-    async start(): Promise<void> {
+    /** `byHand`: opens this address with no CDP, for a person alone to use (a sign-in). */
+    async start(byHand?: string): Promise<void> {
       profile = profileState(await version());
       if (profile === "held" || profile === "damaged" || proc) return;
       // A lock left by a container that is gone names a host that no longer exists.
@@ -127,8 +133,9 @@ export function chromium(onExit: () => void) {
       mkdirSync("/data/home", { recursive: true });
       status = "starting";
       stopping = false;
-      const p = run(["chromium", `--user-data-dir=${PROFILE}`, "--remote-debugging-port=9222", "--no-first-run", "--no-default-browser-check",
-        "--password-store=basic", "--start-maximized", "--hide-crash-restore-bubble", "--use-gl=angle", "--use-angle=gl", "--ignore-gpu-blocklist", "about:blank"]);
+      cdp = byHand === undefined;
+      const p = run(["chromium", `--user-data-dir=${PROFILE}`, ...(cdp ? ["--remote-debugging-port=9222"] : []), "--no-first-run", "--no-default-browser-check",
+        "--password-store=basic", "--start-maximized", "--hide-crash-restore-bubble", "--use-gl=angle", "--use-angle=gl", "--ignore-gpu-blocklist", ...flags, byHand ?? "about:blank"], env);
       proc = p;
       void p.exited.then(() => {
         if (proc !== p) return;
@@ -136,6 +143,7 @@ export function chromium(onExit: () => void) {
         status = "down";
         if (!stopping) onExit();
       });
+      if (!cdp) status = "up";
       for (let i = 0; i < 300 && proc === p && status === "starting"; i++) {
         if ((await pages().catch(() => [])).length) status = "up";
         else await Bun.sleep(100);
