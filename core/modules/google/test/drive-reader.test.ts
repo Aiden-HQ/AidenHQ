@@ -369,6 +369,22 @@ test("a pending relist resumes shared-drive enumeration without relisting the sh
   });
 }, 60_000);
 
+test("a resumed listed scan with no page token starts shared-drive enumeration at the first drive", async () => {
+  const sc = script({ drivePages: { next: { drives: ["d2"] } }, list: { d1: { files: [file("a1")] }, d2: { files: [file("b1")] } } });
+  await world(sc, async (s) => {
+    const since = new Date(s.now().getTime() - 2 * 3_600_000).toISOString();
+    const state = {
+      email: MAIL,
+      relistedAt: new Date(s.now().getTime() - 16 * 60_000).toISOString(),
+      relist: { since, scan: { ids: ["d1"], page: "next", listed: true } },
+    };
+    const page = await s.impl.fetch({ account: "acct", scope: "drive" }, { token: "10" }, "live", state, s.ctx);
+    expect(sc.listed).toEqual([]);
+    expect(sc.driveLists).toBe(1);
+    expect(page).toMatchObject({ done: false, state: { set: { relist: { since, page: "d1|", drives: ["d1", "d2"] } } } });
+  });
+}, 60_000);
+
 test("an account-wide 403 while checking a removal is not a removal", async () => {
   const sc = script({ changes: [{ fileId: "w1", removed: true }], get: { w1: 403 } });
   await world(sc, async (s) => {

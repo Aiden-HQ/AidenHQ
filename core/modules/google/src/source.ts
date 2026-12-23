@@ -567,7 +567,8 @@ function docsFns(g: Google, ctx: HostApi, { now }: Deps) {
   ): Promise<{ items: Item[]; next?: string; incomplete: boolean; drives?: string[]; scan?: DriveScan }> {
     if (!driveRoom()) throw new Error("the Drive call has too little time left to list another page");
     const at = drivePage(page);
-    const [corpus = USER, token = ""] = at === undefined ? [] : [at.slice(0, at.indexOf("|")), at.slice(at.indexOf("|") + 1)];
+    // A listed scan already finished both files pages: a resume with no page token starts at the shared drives.
+    const [corpus = scan?.listed ? SHARED : USER, token = ""] = at === undefined ? [] : [at.slice(0, at.indexOf("|")), at.slice(at.indexOf("|") + 1)];
     let items: Item[] = [];
     let incomplete = false;
     // A checkpointed enumeration carries the completed files page with it: resume the shared drives without listing files again.
