@@ -46,6 +46,7 @@ function drive(script: Script) {
       script.driveLists = (script.driveLists ?? 0) + 1;
       const token = u.searchParams.get("pageToken") ?? "";
       script.driveTokens.push(token);
+      if (script.badToken && token === script.badToken) return j(400, { error: { code: 400, message: "Invalid Value", errors: [{ reason: "invalid" }] } });
       const page = script.drivePages ? script.drivePages[token] : { drives: script.drives };
       return j(200, { drives: (page?.drives ?? []).map((id) => ({ id })), ...(page?.nextPageToken === undefined ? {} : { nextPageToken: page.nextPageToken }) });
     }
@@ -404,6 +405,87 @@ test("a new history window re-enumerates shared drives instead of reusing a comp
     expect(second).toMatchObject({ done: false, next: { page: "d1|" }, state: { set: { historyDrives: { ids: ["d1"], complete: true } } } });
     expect(sc.listed).toEqual(["user", "shared"]);
     expect(sc.driveTokens).toEqual([""]);
+  });
+}, 60_000);
+
+test("a shared-drive page token Drive rejects restarts the enumeration from its first page", async () => {
+  const sc = script({ drivePages: { "": { drives: ["d2", "d1"] } }, badToken: "expired", list: { shared: { files: [] } } });
+  await world(sc, async (s) => {
+    const state = { email: MAIL, historyDrives: { ids: ["d1"], page: "expired", complete: false, listed: true } };
+    const page = await s.impl.fetch({ account: "acct", scope: "drive" }, { since: AT.toISOString(), until: AT.toISOString(), page: "shared|" }, "history", state, s.ctx);
+    expect(sc.driveLists).toBe(2);
+    expect(sc.listed).toEqual([]);
+    expect(page).toMatchObject({ done: false, next: { page: "d1|" }, state: { set: { historyDrives: { ids: ["d1", "d2"], complete: true } } } });
+    expect(page.state?.set?.historyDrives).not.toHaveProperty("restarted");
+  });
+}, 60_000);
+
+test("a shared-drive token rejected again after the restart stops the enumeration", async () => {
+  const sc = script({ drivePages: { "": { drives: ["d1"], nextPageToken: "stale" } }, badToken: "stale", list: { shared: { files: [] } } });
+  await world(sc, async (s) => {
+    const state = { email: MAIL, historyDrives: { ids: [], page: "stale", complete: false, listed: true } };
+    await expect(s.impl.fetch({ account: "acct", scope: "drive" }, { since: AT.toISOString(), until: AT.toISOString(), page: "shared|" }, "history", state, s.ctx)).rejects.toThrow("Google API 400");
+    expect(sc.driveLists).toBe(3);
+  });
+}, 60_000);
+
+test("the shared-drive restart limit survives a history checkpoint after a rejected page token", async () => {
+  const sc = script({ drivePages: { "": { drives: ["d1"], nextPageToken: "stale" } }, badToken: "stale", list: { shared: { files: [] } } });
+  await world(sc, async (s) => {
+    let deadline = Date.now() + 60_000;
+    const answer = drive(sc);
+    const ctx = {
+      ...s.ctx,
+      call: { ...s.ctx.call, deadline: () => deadline },
+      http: {
+        fetch: async (req: HttpRequest) => {
+          const res = await answer(req);
+          // Stop the pass after the restarted first page hands out the next token.
+          if (res.status === 200 && new URL(req.url).pathname.endsWith("/drives")) deadline = Date.now() + 10_000;
+          return res;
+        },
+      },
+    };
+    const state = { email: MAIL, historyDrives: { ids: ["d1"], page: "stale", complete: false, listed: true } };
+    const first = await s.impl.fetch({ account: "acct", scope: "drive" }, { since: AT.toISOString(), until: AT.toISOString(), page: "shared|" }, "history", state, ctx);
+    expect(sc.driveLists).toBe(2);
+    expect(first).toMatchObject({ done: false, next: { page: "shared|" }, state: { set: { historyDrives: { ids: ["d1"], page: "stale", complete: false, listed: true, restarted: true } } } });
+
+    const continued = { ...state, ...(first.state?.set ?? {}) };
+    await expect(s.impl.fetch({ account: "acct", scope: "drive" }, { since: AT.toISOString(), until: AT.toISOString(), page: "shared|" }, "history", continued, s.ctx)).rejects.toThrow("Google API 400");
+    expect(sc.driveLists).toBe(3);
+  });
+}, 60_000);
+
+test("the shared-drive restart limit survives a relist checkpoint after a rejected page token", async () => {
+  const sc = script({ drivePages: { "": { drives: ["d1"], nextPageToken: "stale" } }, badToken: "stale", list: { shared: { files: [] } } });
+  await world(sc, async (s) => {
+    let deadline = Date.now() + 60_000;
+    const answer = drive(sc);
+    const ctx = {
+      ...s.ctx,
+      call: { ...s.ctx.call, deadline: () => deadline },
+      http: {
+        fetch: async (req: HttpRequest) => {
+          const res = await answer(req);
+          if (res.status === 200 && new URL(req.url).pathname.endsWith("/drives")) deadline = Date.now() + 10_000;
+          return res;
+        },
+      },
+    };
+    const since = new Date(s.now().getTime() - 2 * 3_600_000).toISOString();
+    const state = {
+      email: MAIL,
+      relistedAt: new Date(s.now().getTime() - 16 * 60_000).toISOString(),
+      relist: { since, page: "shared|", scan: { ids: ["d1"], page: "stale", listed: true } },
+    };
+    const first = await s.impl.fetch({ account: "acct", scope: "drive" }, { token: "10" }, "live", state, ctx);
+    expect(sc.driveLists).toBe(2);
+    expect(first).toMatchObject({ done: false, unread: true, yieldMs: 60_000, state: { set: { relist: { since, page: "shared|", scan: { ids: ["d1"], page: "stale", listed: true, restarted: true } } } } });
+
+    const continued = { ...state, ...(first.state?.set ?? {}) };
+    await expect(s.impl.fetch({ account: "acct", scope: "drive" }, { token: "10" }, "live", continued, s.ctx)).rejects.toThrow("Google API 400");
+    expect(sc.driveLists).toBe(3);
   });
 }, 60_000);
 
