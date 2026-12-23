@@ -365,7 +365,7 @@ async function keylessDiffers(tx: Tx, wh: ReadOnlyPg, ws: WorkspaceId, t: Table,
 
 const SeqRow = z.object({ schema: z.string(), name: z.string(), last: z.string().nullable(), called: z.boolean() });
 /** Sets each carried sequence to legacy's value; `src_meta.seq` never goes lower than it already is. */
-async function sequences(owner: Store, wh: ReadOnlyPg) {
+async function sequences(ctx: StepCtx, wh: ReadOnlyPg) {
   const rows = await wh.rows(
     SeqRow,
     `select schemaname as schema, sequencename as name, last_value::text as last, last_value is not null as called from pg_sequences
@@ -374,10 +374,13 @@ async function sequences(owner: Store, wh: ReadOnlyPg) {
   for (const s of rows) {
     if (s.last === null) continue;
     const name = `${ident(s.schema)}.${ident(s.name)}`;
-    const exists = await owner.pool.query("select 1 from pg_sequences where schemaname = $1 and sequencename = $2", [s.schema, s.name]);
+    const exists = await ctx.owner.pool.query("select 1 from pg_sequences where schemaname = $1 and sequencename = $2", [s.schema, s.name]);
     if (!exists.rowCount) continue;
-    if (s.schema === "src_meta") await owner.pool.query(`select setval($1::regclass, greatest((select last_value from ${name}), $2::bigint))`, [name, s.last]);
-    else await owner.pool.query("select setval($1::regclass, $2::bigint, $3)", [name, s.last, s.called]);
+    const set = s.schema === "src_meta"
+      ? ctx.owner.pool.query(`select setval($1::regclass, greatest((select last_value from ${name}), $2::bigint))`, [name, s.last])
+      : ctx.owner.pool.query("select setval($1::regclass, $2::bigint, $3)", [name, s.last, s.called]);
+    // The shared source sequence left behind its rows stops the move (verify.ts `sequence`); an app's own is its app's to repair.
+    await set.catch((e: unknown) => ctx.owner.tx((tx) => leave(tx, ctx.ws, ctx.stage, `${ctx.stage}.warehouse: sequence ${s.schema}.${s.name}`, e)));
   }
 }
 
@@ -410,7 +413,7 @@ export async function warehouseTail(ctx: StepCtx, dump: DumpSchema): Promise<Cou
     await ensureEach(ctx, url, apps, dump);
     await deferForeignKeys(ctx.owner, ctx.ws, apps);
     // Before any row: a source or app must never hand out a number the copy already holds, whatever fails after this.
-    await sequences(ctx.owner, wh);
+    await sequences(ctx, wh);
     const claimed = ctx.modules?.warehouse() ?? {};
     // The source schemas the new core's modules serve, by schema: their legacy tables are those modules' data.
     const served = new Map((await ctx.owner.pool.query("select schema, module from core.source_schemas where workspace_id = $1", [ctx.ws])).rows.map((r) => [String(r.schema), String(r.module)]));
@@ -467,13 +470,13 @@ export async function warehouseTail(ctx: StepCtx, dump: DumpSchema): Promise<Cou
         }
       }
     });
-    await restoreForeignKeys(ctx);
     await refreshViews(ctx, wh);
     // The pre-copy's own failures are settled here: what still failed is listed as the tail's.
     await ctx.owner.tx((tx) => tx.query("delete from cutover.report where workspace_id = $1 and kind = $2 and starts_with(ref, 'pre.warehouse')", [ctx.ws, LEFT_BEHIND]));
     return { legacy: tables.length, imported: tables.length - missing - rekeyed - failed, dropped: { ...(missing ? { no_table: missing } : {}), ...(rekeyed + failed ? { "not carried": rekeyed + failed } : {}) }, kinds };
   } finally {
-    await wh.end();
+    // Whatever stopped the copy, the apps open with their foreign keys (the pre-copy set them aside too).
+    await restoreForeignKeys(ctx).finally(() => wh.end());
   }
 }
 

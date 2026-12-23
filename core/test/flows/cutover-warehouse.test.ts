@@ -369,6 +369,33 @@ describe("warehouse", () => {
     expect(await warehouseDiff(next.owner, ws, src.warehouseUrl)).toEqual([{ table: `${app}.feedback`, missing: 0, changed: 0, extra: 1 }]);
   });
 
+  test("a table, a sequence and a key that can't be carried are left behind by name; the app keeps its other tables and its key on new rows", async () => {
+    const { legacy, next, stage } = await sides();
+    const app = `app_t${randomBytes(4).toString("hex")}`;
+    const login = appLogin(String((await next.owner.pool.query("select current_database() as db")).rows[0]?.db), app.slice("app_".length));
+    cleanups.push(() => next.owner.pool.query(`drop schema if exists ${app} cascade; drop owned by ${login}; drop role if exists ${login}`));
+    await legacy.store.tx((tx) =>
+      tx.query(`create schema ${app};
+        create table ${app}.feedback (id bigserial primary key, note text not null);
+        create table ${app}.vote (id int primary key, feedback bigint not null references ${app}.feedback (id));
+        insert into ${app}.feedback (note) values ('one'), ('two');
+        insert into ${app}.vote values (1, 1)`),
+    );
+    await stage("pre");
+    // The new side refuses the next row and the next number; legacy adds both, and a row that needs them.
+    await next.owner.pool.query(`alter table ${app}.feedback add check (note <> 'three'); alter sequence ${app}.feedback_id_seq maxvalue 2`);
+    await legacy.store.pool.query(`insert into ${app}.feedback (note) values ('three')`);
+    await legacy.store.pool.query(`insert into ${app}.vote values (2, 3)`);
+    await stage("tail");
+    expect((await rowsOf({ store: next.owner }, "select ref from cutover.report where kind = 'left_behind' order by ref")).map((r) => (r as { ref: string }).ref)).toEqual([
+      `tail.warehouse: ${app}.feedback`,
+      `tail.warehouse: ${app}.vote foreign key vote_feedback_fkey`,
+      `tail.warehouse: sequence ${app}.feedback_id_seq`,
+    ]);
+    expect(await rowsOf({ store: next.owner }, `select id from ${app}.vote order by id`)).toEqual([{ id: 1 }, { id: 2 }]);
+    await expect(next.owner.pool.query(`insert into ${app}.vote values (3, 99)`)).rejects.toThrow("vote_feedback_fkey");
+  });
+
   test("a legacy install with no warehouse: both warehouse steps read nothing, say so once, and verification finds nothing to compare", async () => {
     const next = await withDb();
     cleanups.push(() => next.drop());
