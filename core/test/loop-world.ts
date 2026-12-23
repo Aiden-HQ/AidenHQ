@@ -243,7 +243,11 @@ export async function loopWorld(
             const id = String(r["id"]);
             if (done.has(id)) continue;
             done.add(id);
-            const box = runBox({ id, agent: String(r["agent_id"]), item: String(r["work_item"]), wait: String(r["wait"]), untrusted: r["untrusted"] === true, gen: Number(r["gen"]) }).catch((e: unknown) => o.logs?.push(`driver: ${String(e)}`));
+            const box = runBox({ id, agent: String(r["agent_id"]), item: String(r["work_item"]), wait: String(r["wait"]), untrusted: r["untrusted"] === true, gen: Number(r["gen"]) }).catch((e: unknown) => {
+              // A box that broke never ends its run: without this the test only times out, with no reason given.
+              console.error(`driver: box ${id} broke`, e);
+              o.logs?.push(`driver: ${String(e)}`);
+            });
             running.add(box);
             await box.finally(() => running.delete(box));
           }
