@@ -106,7 +106,8 @@ test("microsoft: a lost OneDrive delta link restarts from now and the recovery w
     await s.connect();
     await s.settle();
     await s.advance(2 * 60_000);
-    await until("the recovery walk announces the window's files", async () => (await log(s)).length === 2);
+    // The files are announced before the walk's last commit, which records it as resynced.
+    await until("the recovery walk announces the window's files and ends", async () => (await log(s)).length === 2 && (await scope(s, "drive")).resync === null);
     // The walk lists the drive and keeps the files modified inside the owed window; the one modified a day before stays silent.
     expect((await log(s)).map((e) => e.id).sort()).toEqual([`file:${hash(MAIL, "N1", "n1")}`, `file:${hash(MAIL, "N2", "n2")}`].sort());
     expect((await log(s)).every((e) => e.body.recovered === true)).toBe(true);
