@@ -65,8 +65,10 @@ export function snapshot(from: string, to: string, tables: string[] | "all"): vo
   try {
     const defs = z.array(z.object({ name: z.string(), sql: z.string() })).parse(src.prepare("select name, sql from sqlite_master where type = 'table' and name not like 'sqlite_%'").all());
     const chosen = defs.filter((d) => tables.includes(d.name));
-    // Every table first and no foreign-key checks while rows go in, so a child created before its parent copies as it was.
+    // Every table first and no foreign-key checks while rows go in, so a child created before its parent copies as it was. One
+    // transaction for the whole copy: the kernel is blocked while it runs, and a slow disk is then waited on once, not per table.
     dest.exec("pragma foreign_keys = off");
+    dest.exec("begin");
     for (const t of chosen) dest.exec(t.sql);
     for (const t of chosen) {
       const info = z.array(z.object({ name: z.string(), hidden: z.number() })).parse(src.prepare(`select name, hidden from pragma_table_xinfo('${t.name.replaceAll("'", "''")}')`).all());
@@ -85,10 +87,9 @@ export function snapshot(from: string, to: string, tables: string[] | "all"): vo
       const cols = Object.keys(first).filter((c) => !generated.has(c));
       const names = cols.map((c) => (c === alias && id ? id : `"${c}"`));
       const insert = dest.prepare(`insert into "${t.name}" (${names.join(", ")}) values (${cols.map(() => "?").join(", ")})`);
-      dest.exec("begin");
       for (const r of rows) insert.run(...cols.map((c) => z.union([z.null(), z.number(), z.bigint(), z.string(), z.instanceof(Uint8Array)]).parse(r[c])));
-      dest.exec("commit");
     }
+    dest.exec("commit");
   } finally {
     src.close();
     dest.close();

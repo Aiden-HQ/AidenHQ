@@ -223,6 +223,7 @@ export function startWorkers(d: WorkersDeps): Workers {
     if (res.success && typeof res.data.id === "number") {
       const f = w.waiting.get(res.data.id);
       w.waiting.delete(res.data.id);
+      w.sup?.alive();
       f?.(res.data);
       return;
     }
@@ -372,13 +373,11 @@ export function startWorkers(d: WorkersDeps): Workers {
   if (trusted.length) route(spawnWorker("official", trusted));
   for (const m of withCode.filter((x) => x.tier === "third-party")) route(spawnWorker(slotOf(m), [m]));
 
-  // Liveness: a ping from the kernel each half interval; an answer marks the worker alive, silence gets it killed.
+  // Liveness: a ping from the kernel each half interval; an answer (to it or to any call) marks the worker alive, silence gets it killed.
   const pinger = setInterval(() => {
     for (const w of running) {
       if (!w.conn) continue;
-      void request(w, "ping").then((r) => {
-        if ("result" in r && r.result === "pong") w.sup?.alive();
-      });
+      void request(w, "ping");
     }
   }, Math.max(50, Math.floor(d.livenessMs / 2)));
 
