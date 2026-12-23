@@ -60,8 +60,8 @@ export function together({ name, people, hearing, tell, drop, now }: Ports) {
     const theirs = called(caption, name, names);
     if (called(text, name, names) || !theirs) return text;
     // Our first word is the name misheard when the caption goes on after the name with our second.
-    const [, second] = wordsOf(text);
-    const misheard = second !== undefined && second === wordsOf(theirs.rest)[0];
+    const [first, second] = wordsOf(text);
+    const misheard = second !== undefined && first !== second && second === wordsOf(theirs.rest)[0];
     return `${name}, ${misheard ? text.replace(/^\P{L}*[\p{L}\p{N}'’]+[^\p{L}\p{N}]*/u, "") : text}`;
   }
 
