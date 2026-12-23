@@ -72,6 +72,12 @@ export function supervise(spec: SuperviseSpec): Supervised {
   const listeners = { up: new Set<Listener>(), down: new Set<Listener>() };
   let child: ChildProcess | undefined;
   let lastSeen = performance.now();
+  // One fresh interval per silence, granted when this process was blocked itself (the timer below); an answer renews it.
+  let granted = false;
+  const seen = () => {
+    lastSeen = performance.now();
+    granted = false;
+  };
   let stopped = false;
   let delay = spec.backoff.firstMs;
   let restart: ReturnType<typeof setTimeout> | undefined;
@@ -94,7 +100,7 @@ export function supervise(spec: SuperviseSpec): Supervised {
     delay = Math.min(delay * 2, spec.backoff.maxMs);
   };
   const start = () => {
-    lastSeen = performance.now();
+    seen();
     const startedAt = performance.now();
     let c: ChildProcess;
     try {
@@ -122,7 +128,7 @@ export function supervise(spec: SuperviseSpec): Supervised {
       c.once("exit", () => liveGroups.delete(pid));
     }
     c.on("message", () => {
-      if (child === c) lastSeen = performance.now();
+      if (child === c) seen();
     });
     // One way down for every end: an exit, or a spawn that failed (no exit follows a missing binary or cwd).
     let ended = false;
@@ -158,8 +164,12 @@ export function supervise(spec: SuperviseSpec): Supervised {
   let looked = performance.now();
   const timer = setInterval(() => {
     const at = performance.now();
-    // A late look means this process was blocked itself, with the child's answers unread: that time is not the child's silence.
-    lastSeen = Math.min(at, lastSeen + Math.max(0, at - looked - everyMs));
+    // A look this late means this process was blocked itself, unable to ask or to read an answer: the child gets one interval to
+    // give one, and no second one until it does, so a hung child is still caught however often this process blocks.
+    if (at - looked > spec.livenessMs && !granted) {
+      granted = true;
+      lastSeen = Math.max(lastSeen, at - spec.livenessMs);
+    }
     looked = at;
     if (child && at - lastSeen > 2 * spec.livenessMs) {
       lastSeen = at;
@@ -172,9 +182,7 @@ export function supervise(spec: SuperviseSpec): Supervised {
     send(msg) {
       if (child?.connected) child.send(JSON.stringify(msg));
     },
-    alive() {
-      lastSeen = performance.now();
-    },
+    alive: seen,
     kill,
     on(ev, f) {
       listeners[ev].add(f);
