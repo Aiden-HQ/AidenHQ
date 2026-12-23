@@ -34,9 +34,14 @@ async function deliveredItem(x: HostWorld, e: Record<string, unknown>): Promise<
   const first = await x.host.workers.invoke("open-loops", "subscriber:open-loops.on_item", { events: [{ ...e, position: String(itemPos++) }] }, 20_000);
   if (!("ok" in first)) throw new Error(first.why);
   const effects = Array.isArray(first.value) ? first.value : [];
-  if (!effects.some((o) => typeof o === "object" && o !== null && "kind" in o && o.kind === "emit")) return;
-  const due = await x.host.workers.invoke("open-loops", "subscriber:open-loops.own", { events: [{ position: String(itemPos++), source: "open-loops", kind: "open-loops.due", actor: { kind: "system" }, body: {} }] }, 20_000);
-  if (!("ok" in due)) throw new Error(due.why);
+  const asksAgain = (out: unknown[]) => out.some((o) => typeof o === "object" && o !== null && "kind" in o && o.kind === "emit");
+  if (!asksAgain(effects)) return;
+  // A pass out of time (a busy machine) asks for another, which the kernel gives it; so does one that left the item to another pass.
+  await until("the item is worked", async () => {
+    const due = await x.host.workers.invoke("open-loops", "subscriber:open-loops.own", { events: [{ position: String(itemPos++), source: "open-loops", kind: "open-loops.due", actor: { kind: "system" }, body: {} }] }, 20_000);
+    if (!("ok" in due)) throw new Error(due.why);
+    return !asksAgain(Array.isArray(due.value) ? due.value : []) && !(await rows(x, "select 1 from mod_open_loops.inbox limit 1")).length;
+  });
 }
 const settled = (x: HostWorld, what: string, check: () => Promise<boolean>) =>
   until(what, async () => {

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { Service, whenKeys } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { append, recordNotice } from "../events/index.ts";
@@ -231,6 +232,12 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
       started = true;
       lastSent = signature(b);
     } else log("error", "settings", `the updater did not take the ${startup ? "startup" : "host"} state${startup || !res.success ? "" : ` (${res.data.detail ?? "failed"})`}; it is pushed again at the next pass`);
+    // No revision settles for this state (a module just turned on, whose service can't start), so the owner hears it here: once a
+    // day for one state, whichever kernel tries it.
+    if (!res.success || res.data.state !== "failed") return;
+    const text = `The server could not start what your add-ons need: ${(res.data.detail ?? "it gave no reason").slice(0, 500)}. It is tried again every minute.`;
+    const key = `host-failed:${createHash("sha256").update(signature(b)).digest("hex").slice(0, 16)}:${now().toISOString().slice(0, 10)}`;
+    await store.tx((tx) => recordNotice(tx, WorkspaceId.parse(row.workspace_id), { source: "core", key, actor: { kind: "system" }, notice: { kind: "alert", text } }));
   }
 
   async function drain(): Promise<void> {

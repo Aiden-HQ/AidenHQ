@@ -25,9 +25,9 @@ function probeDir(manifestExtra = ""): string {
   return root;
 }
 
-// The owner turns the probe module on or off in settings, as the board does.
-async function save(w: HostWorld, on: boolean) {
-  const subject = { kind: "module" as const, module: "probe" };
+// The owner turns a module (the probe) on or off in settings, as the board does.
+async function save(w: HostWorld, on: boolean, module = "probe") {
+  const subject = { kind: "module" as const, module };
   const cur = (await w.core.settings.read(w.ws, [subject]))[0];
   const r = await w.core.settings.ownerSave(w.ws, w.ownerId, [{ subject, value: { on }, base: cur?.rev ?? 0 }], "board");
   if ("code" in r) throw new Error(`${r.code}: ${r.why}`);
@@ -134,6 +134,35 @@ test("the owner turns a running module off and on again, its code, tools and sub
   expect(r).toMatchObject({ ok: true });
   expect(await subs()).toEqual(["on_note"]);
 }, 90_000);
+
+// 2026-12-23: turning on the browser on a clean server saved the switch and started nothing until the kernel next restarted.
+test("a module with a service of its own, off at start, runs once turned on, and the updater hears of it at once", async () => {
+  const enabled: string[][] = [];
+  let broken = true;
+  const root = mkdtempSync(join(tmpdir(), "ahq-browser-"));
+  cpSync(new URL("../../modules/browser", import.meta.url).pathname, join(root, "browser"), { recursive: true });
+  h = await hostWorld({
+    dirs: { official: root },
+    updater: { status: async () => ({}), config: async (c) => (enabled.push(c.foreign_enabled), broken && c.foreign_enabled.length ? { revision: c.revision, state: "failed", detail: "its image could not be pulled" } : { revision: c.revision, state: "applied" }) },
+  });
+  const w = h;
+  await until("the updater has the first state", async () => enabled.length > 0 || undefined);
+  expect(w.host.registry.modules.has("browser")).toBe(false);
+  await save(w, true, "browser");
+  await until("the updater is told to run it", async () => enabled.at(-1)?.includes("browser") || undefined);
+  expect(w.host.registry.modules.has("browser")).toBe(true);
+  // A service that can't start is said once, however often it is tried again.
+  const alerts = async () => (await w.q("select body->>'text' as text from events.log where workspace_id = $1 and source = 'core' and source_id like 'host-failed:%'", [w.ws])).map((r) => r.text);
+  await until("the owner is told", async () => (await alerts()).length > 0 || undefined);
+  const tries = enabled.length;
+  await w.q("select pg_notify('core_settings', $1)", [w.ws]);
+  await until("it is tried again", async () => enabled.length > tries || undefined);
+  broken = false;
+  await w.q("select pg_notify('core_settings', $1)", [w.ws]);
+  const failed = enabled.length;
+  await until("it is taken", async () => enabled.length > failed || undefined);
+  expect(await alerts()).toEqual([expect.stringContaining("its image could not be pulled")]);
+}, 60_000);
 
 // 2026-12-10: core-2026.12.10.22 moved the module API to 2 and refused the instance's `library` module (its manifest said
 // `core: ^1.0.0`), which only reached the owner's digest as an fyi. A local module the core refuses, or that the release waiting

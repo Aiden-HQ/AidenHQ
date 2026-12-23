@@ -143,7 +143,7 @@ export function BrowserPage() {
       {s.browser === "up" ? (
         <Screen viewer={viewer} driving={mine} />
       ) : (
-        <div className="bs-off" role="status">{s.browser === "starting" ? "Starting the browser…" : "The browser isn't running. It starts again by itself."}</div>
+        <div className="bs-off" role="status">{s.browser === "starting" ? "Starting the browser…" : "The browser isn't running. It starts by itself; the first time takes a few minutes."}</div>
       )}
       <Dialog
         open={forget}
