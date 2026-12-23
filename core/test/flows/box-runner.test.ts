@@ -419,6 +419,21 @@ test("a fresh retry after a failed pre-sampling compact sees the comments the tu
   expect(loadSession(home)).toBe("thread-fresh");
 });
 
+test("a fresh thread that fails pre-sampling compact makes one call, clears its session and names the failure", async () => {
+  const b = box();
+  const home = join(b.ws, ".aidenhq", "codex");
+  const { harness, calls } = fakeHarness([(o) => {
+    saveSession(o.stateDir, "thread-fresh");
+    o.log("ERROR codex_core::session::turn: Failed to run pre-sampling compact\n");
+    return { exit: "failed", final: "codex app-server exited (1)", session: "thread-fresh" };
+  }]);
+  const result = await agentRun(agentSpec(), b, harness);
+  expect(calls).toHaveLength(1);
+  expect(result).toMatchObject({ exit: "harness_failed", harnessSession: null });
+  expect(result.why).toBe("ERROR codex_core::session::turn: Failed to run pre-sampling compact");
+  expect(loadSession(home)).toBeNull();
+});
+
 test("a compaction phrase in Codex's JSON stream does not trigger a fresh rerun", async () => {
   const b = box();
   await agentRun(agentSpec(), b, fakeHarness().harness);

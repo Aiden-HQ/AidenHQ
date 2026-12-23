@@ -34,8 +34,9 @@ const compactionDiagnostic = (log: string): string | undefined => {
   return line === undefined ? undefined : clip(line, 300);
 };
 const GENERIC_FAILURE = /^(?:the turn ended \S+|codex app-server exited \((?:\d+|null)\))$/;
-/** A rerun's own error when it is specific, otherwise the compaction diagnostic that sent the turn to a fresh thread. */
-const withCompaction = (final: string, compaction: string): string => (final && !GENERIC_FAILURE.test(final) ? `${compaction}: ${final}` : compaction);
+/** A failure already naming the compaction stands; otherwise a specific rerun error keeps its own words before the diagnostic. */
+const withCompaction = (final: string, compaction: string): string =>
+  PRE_SAMPLING_COMPACT.test(final) ? final : final && !GENERIC_FAILURE.test(final) ? `${compaction}: ${final}` : compaction;
 
 export type AgentRunOpts = {
   ws: string;
@@ -262,7 +263,7 @@ export async function runAgent(spec: AgentSessionSpec, o: AgentRunOpts): Promise
       const overflow = exhausted(harness);
       const nonResumable = harness.nonResumable === true;
       const stale = resume && !harness.interrupted ? STALE_SESSION.test(harness.final) || diagnostics(tail).some((l) => STALE_SESSION.test(l)) : false;
-      const compacted = resume && !harness.interrupted ? compactionDiagnostic(tail) : undefined;
+      const compacted = !harness.interrupted ? compactionDiagnostic(tail) : undefined;
       const fresh = overflow || nonResumable || compacted !== undefined;
       if (resume && (stale || fresh) && !(fresh && spec.plan)) {
         const replay = [...new Set(readInAttempt)].map((id) => seen.get(id)).filter((text): text is string => text !== undefined);
@@ -293,9 +294,9 @@ export async function runAgent(spec: AgentSessionSpec, o: AgentRunOpts): Promise
           ...(prior.commands?.length || harness.commands?.length ? { commands: [...(prior.commands ?? []), ...(harness.commands ?? [])].sort((a, b) => b.ms - a.ms).slice(0, 20) } : {}),
         };
       } else if (fresh) {
-        // A fresh thread that ran out of room or ended incomplete, or a plan run (which would get its whole budget again in the same run), starts fresh next time.
+        // A fresh thread that ran out of room, ended incomplete or could not compact, or a plan run (which would get its whole budget again in the same run), starts fresh next time.
         forgetSession(home);
-        harness = { ...harness, session: null };
+        harness = { ...harness, session: null, ...(compacted === undefined ? {} : { final: withCompaction(harness.final, compacted) }) };
       }
     }
   } catch (e) {
