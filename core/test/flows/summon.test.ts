@@ -170,6 +170,25 @@ test("owner summons an agent", async () => {
   });
 });
 
+test("a line in a colleague's thread that arrives while the DM's summons is pending wakes nobody either", async () => {
+  const gate = gated();
+  await run({ answer: gate.answer }, async (s) => {
+    await s.post({ id: "D3:1", text: "cc Ada start here", owner: true, resource: "D3" });
+    await pass(s.w);
+    await until("the source is asked", async () => gate.asked, 15_000);
+    await s.post({ id: "D3:2", text: "still broken", owner: false, resource: "D3" });
+    await s.post({ id: "D3:3", text: "fixed tomorrow", owner: true, resource: "D3", thread: "2" });
+    await s.post({ id: "D3:4", text: "and under my ask", owner: true, resource: "D3", thread: "1" });
+    await pass(s.w);
+    gate.open("ok", true);
+    await claimIs(s, "filed");
+    await until("the ask's own thread opens", async () => (await s.chats(s.ada)).length === 2, 15_000);
+    expect((await s.chats(s.ada)).map((c) => c.conversation_thread)).toEqual([null, "1"]);
+    const rows = await s.w.q("select c.body, c.author->>'kind' as by from core.comments c join core.tasks t on t.workspace_id = c.workspace_id and t.id = c.task_id where t.conversation_channel = 'D3' and c.body like '%fixed tomorrow%'");
+    expect(rows).toMatchObject([{ by: "system", body: expect.stringContaining("not addressed to you") }]);
+  });
+});
+
 test("each of the owner's threads and DMs with others is a chat of its own, and a later line in the thread lands on it", () =>
   run({}, async (s) => {
     // Two threads and a DM's main timeline each open their own chat; a second message in a thread reuses its chat.

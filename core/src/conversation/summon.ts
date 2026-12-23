@@ -223,6 +223,14 @@ const setRoute = (tx: Tx, ws: WorkspaceId, position: bigint, r: "held" | "pendin
 const addressesAgent = (agent: string, text: string, reach: string | undefined, roster: readonly Teammate[], vocative: boolean): boolean =>
   roster.some((t) => t.id === agent && t.key === reach) || matchSummons(text, roster.filter((t) => t.id === agent), { vocative }).length > 0;
 
+// The ids the message a thread hangs under may be logged by.
+const threadRoots = (f: Fields): string[] => (f.thread === undefined ? [] : [f.thread, `${f.resource ?? ""}:${f.thread}`]);
+// Whether a thread began with a message (its logged body) that addresses this agent, by name or by the source's own mention.
+const beganWith = (agent: string, root: unknown, roster: readonly Teammate[], vocative: boolean): boolean => {
+  const f = Fields.safeParse(root);
+  return f.success && addressesAgent(agent, f.data.text ?? "", typeof f.data.to_agent === "string" ? f.data.to_agent : undefined, roster, vocative);
+};
+
 // What a held or attached line says on its task: the owner's words as theirs; anyone else's labelled and fenced as data.
 function lineOf(f: Fields, owner: boolean): string {
   const text = f.text ?? "";
@@ -443,12 +451,11 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
   // it lands there and its answer goes back in the thread rather than onto the timeline the claim was opened on.
   const tasks: TaskId[] = [];
   const chatty = summ?.src.chats === true;
-  // What the thread this line is in began with, when that message is one of the claims' own lines.
-  const root = z.string().nullish().parse(
+  // The message this line's thread began with, when it is one of the claims' own lines.
+  const root =
     chatty && owner && f.thread !== undefined && r.filed.length
-      ? (await tx.query("select l.body->>'text' as text from core.summon_claims c join events.log l on l.workspace_id = c.workspace_id and l.position = any(c.events) where c.workspace_id = $1 and c.id = any($2::uuid[]) and l.body->>'id' = any($3::text[]) limit 1", [ws, r.filed, [f.thread, `${f.resource ?? ""}:${f.thread}`]])).rows[0]?.text
-      : undefined,
-  );
+      ? (await tx.query("select l.body from core.summon_claims c join events.log l on l.workspace_id = c.workspace_id and l.position = any(c.events) where c.workspace_id = $1 and c.id = any($2::uuid[]) and l.body->>'id' = any($3::text[]) limit 1", [ws, r.filed, threadRoots(f)])).rows[0]?.body
+      : undefined;
   const filed = r.filed.flatMap((id) => {
     const claim = claims.find((c) => c.id === id);
     const task = claim?.task;
@@ -459,7 +466,7 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
     const split = chatty && owner && (claim.conversation.split("|")[3] ?? "") === "" && f.thread !== undefined;
     // The owner's later line in a conversation they summoned from their own account (no entry point) is for the people there
     // unless it addresses this agent, or is in a thread that began by addressing it: it stays on the task as context and wakes nobody.
-    const aside = !(split && root && addressesAgent(claim.agent, root, undefined, roster, vocative)) && isAside({ owner, entry, agent: claim.agent, conversation: claim.conversation, text: f.text ?? "", reach: addressed, roster, vocative });
+    const aside = !(split && beganWith(claim.agent, root, roster, vocative)) && isAside({ owner, entry, agent: claim.agent, conversation: claim.conversation, text: f.text ?? "", reach: addressed, roster, vocative });
     const where = split && !aside ? eventConversation(connection, e.body) : undefined;
     return [{ id, claim, task, where, aside }];
   });
@@ -626,7 +633,7 @@ const claimConversation = (f: Fields, rows: (OpenClaim & { conversation: string;
   if (own) return scope.directEntry ? [...new Set([own.conversation, ...scope.thread])] : [own.conversation];
   // A thread started under a top-level message is still that timeline claim's conversation. The claim's original message and
   // every line attached to it name the roots the thread may hang under: a later top-level message's thread matches the line.
-  const roots = [f.thread, `${scope.resource}:${f.thread}`];
+  const roots = threadRoots(f);
   const under = rows.find((c) => (c.conversation === scope.flatBase || c.conversation.startsWith(`${scope.flatBase}|`)) && c.lines.some((id) => roots.includes(id)));
   if (under) return scope.directEntry ? [...new Set([under.conversation, ...scope.flat])] : [under.conversation];
   return scope.thread;
@@ -1209,15 +1216,17 @@ async function file(d: RouterDeps, w: W, id: string, c: Claim, reacted: boolean)
     return chatty && owner && (c.conversation.split("|")[3] ?? "") === "" && f.success && f.data.thread !== undefined ? eventConversation(c.connection, e.body) : undefined;
   };
   const roster = await rosterOf(tx, ws);
-  // A later owner line that is for the people in the conversation (after another sender spoke, so not a quick continuation of the opener, no thread chat of its own, no mention of this
-  // agent) is held to the same rule as one after filing: context on the task, no wake. Judged line by line before grouping.
-  const asideLine = (e: Logged, to: Conversation | undefined) => {
+  // A later owner line that is for the people in the conversation (after another sender spoke, so not a quick continuation of the opener, no mention of this agent, nor in a thread that
+  // began with one) is held to the same rule as one after filing: context on the task, no wake. Judged line by line before grouping.
+  const asideLine = (e: Logged) => {
     const f = Fields.safeParse(e.body);
+    const roots = f.success ? threadRoots(f.data) : [];
+    const root = events.find((p) => roots.includes(Fields.safeParse(p.body).data?.id ?? ""));
     const attests = d.attests(e.source);
     const reach = f.success && attests && typeof f.data.to_agent === "string" ? f.data.to_agent : undefined;
     const entry = f.success && attests && typeof f.data.entry === "string" ? f.data.entry : undefined;
     const owner = attests && e.actor.kind === "connector" && e.actor.attestedOwner === true;
-    return events.slice(0, events.indexOf(e)).some((p) => JSON.stringify(p.actor) !== JSON.stringify(first?.actor)) && to === undefined && isAside({ owner, entry, agent: c.agent_id, conversation: c.conversation, text: f.success ? (f.data.text ?? "") : "", reach, roster, vocative });
+    return events.slice(0, events.indexOf(e)).some((p) => JSON.stringify(p.actor) !== JSON.stringify(first?.actor)) && !beganWith(c.agent_id, root?.body, roster, vocative) && isAside({ owner, entry, agent: c.agent_id, conversation: c.conversation, text: f.success ? (f.data.text ?? "") : "", reach, roster, vocative });
   };
   const groups: { to: Conversation | undefined; aside: boolean; lines: Logged[] }[] = [];
   // A person's later asks on their own claim are admitted one by one once it is filed (as a follow-up after filing is), never
@@ -1235,8 +1244,8 @@ async function file(d: RouterDeps, w: W, id: string, c: Claim, reacted: boolean)
       later.push({ claim: id, line: e.position.toString(), ask: lineAsk });
       continue;
     }
-    const to = destOf(e);
-    const aside = asideLine(e, to);
+    const aside = asideLine(e);
+    const to = aside ? undefined : destOf(e);
     const g = groups.at(-1);
     if (g && JSON.stringify(g.lines[0]?.actor) === JSON.stringify(e.actor) && g.to?.key === to?.key && g.aside === aside) g.lines.push(e);
     else groups.push({ to, aside, lines: [e] });
