@@ -3,7 +3,7 @@
 # The service (service/) knows Meet and sound; this module knows calendars, agents and people.
 protocol: 2
 version: 0.1.0
-core: ^3.27.0
+core: ^3.28.0
 name: calls
 title: Aiden in calls
 description: "Preview: add Aiden to a Google Meet call like you'd add a person, ask it things there, and get the notes and tasks when it ends."
@@ -20,7 +20,7 @@ services:
     credential: true
     sockets:
       screen: { path: /screen, query: [viewer] }
-    limits: { memory: 4g, cpus: 2, pids: 1024 }
+    limits: { memory: 4g, pids: 1024 }
 connections:
   calls:
     title: Calls

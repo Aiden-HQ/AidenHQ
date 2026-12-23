@@ -66,7 +66,12 @@ one line for each thing said (`together.ts`):
   it, each stretch is "Someone", a new person each time, so nobody's words go on with another's. The name counts when
   either source caught it. A caption we did not hear ourselves is kept as a line of its own; one that repeats our words is dropped.
 - **Captions alone** carry the call while the model is not there yet (670 MB, fetched once in the background into the service's volume, each file pinned and
-  checked), when it stops, and when its words come more than 4 s late three times running, as on a small server.
+  checked), and for as long as its words come more than 4 s late. Speech already too late is let go, so it catches up by itself; a model that
+  ended is started again. The service has no processor limit.
+
+**Speaking** waits up to 20 s for a gap: 0.6 s in which the model hears no speech, whatever other noise there is. About a second of speech
+stops it, so a "yeah", a cough or typing doesn't. Words of which no sentence was heard whole are started over twice, then typed. Before the
+model is there, loudness alone decides.
 
 The model is NVIDIA's Parakeet TDT 0.6B v3 (25 European languages) through sherpa-onnx, with Silero VAD 6.3 finding the speech. Measured on
 23 December 2026 on two processor threads, with 96 short requests in 8 voices over noise and 88 real clips of accented video calls and meetings:

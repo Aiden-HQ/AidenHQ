@@ -190,6 +190,42 @@ test("with no voice it types instead, and what it could not finish saying is fin
   await told("said: First we test.", "typed: Then we ship. Then we rest.");
 });
 
+test("cut off before a sentence was heard whole, it starts over, then types, and gives up without a failure", async () => {
+  await join("Tom Hill");
+  const ask = () => caption("Tom Hill", "Aiden, when is the launch?");
+  const ends = [{ result: "interrupted" as const }];
+  meet.speaks = () => ends.shift() ?? { result: "spoken" };
+  ask();
+  await told("said: On Friday. (stopped)", "said: On Friday.");
+  ends.push({ result: "interrupted" });
+  caption("Tom Hill", "Aiden, what is the plan?");
+  await told("said: First we test. (stopped)", "said: First we test.", "and: Then we ship.", "and: Then we rest.");
+  meet.speaks = () => ({ result: "interrupted" });
+  ask();
+  const stopped = Array(3).fill("said: On Friday. (stopped)");
+  await told(...stopped, "typed: On Friday.");
+  meet.chat = "refused";
+  ask();
+  await told(...stopped);
+  meet.speaks = undefined;
+  ask();
+  await told("said: On Friday.");
+  expect(await sql("select 1 from events.log where kind = 'call.outcome' and body->>'tool' = 'calls_say' and body->>'outcome' <> 'delivered'")).toEqual([]);
+});
+
+test("a chat that takes nothing is tried again once somebody else comes in", async () => {
+  await join("Tom Hill");
+  meet.chat = "refused";
+  meet.types("m1", "Tom Hill", "Aiden, when is the launch?");
+  await told("said: On Friday.");
+  meet.chat = undefined;
+  meet.types("m2", "Tom Hill", "Aiden, when is the launch?");
+  await told("said: On Friday.");
+  meet.people("Ann Lee");
+  meet.types("m3", "Tom Hill", "Aiden, when is the launch?");
+  await told("typed: On Friday.");
+});
+
 test("the same private question before the owner joins, once they say they are there, and after they leave", async () => {
   await join("Tom Hill");
   caption("Tom Hill", CONTRACT);
@@ -376,7 +412,7 @@ test("without captions it says it can't hear, and tells the owner once where it 
   meet.happens({ type: "deaf" });
   await notice("the owner's message", /can't hear the call/);
   meet.happens({ type: "deaf" });
-  await until("the second try to end", async () => (await sql("select 1 from core.writes where tool = 'calls_say' and state = 'failed'")).length >= 3 || undefined);
+  await until("the second try to end", async () => (await sql("select 1 from events.log where kind = 'call.outcome' and body->>'tool' = 'calls_say'")).length >= 5 || undefined);
   await h.core.pass();
   expect((await notices()).filter((t) => /hear the call/.test(t))).toHaveLength(1);
 });

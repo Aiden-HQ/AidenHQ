@@ -168,6 +168,8 @@ const act = {
     const context = new AudioContext();
     const tone = context.createOscillator();
     tone.connect(context.destination);
+    // Not the pitch of the voice under test, which Chromium would take for an echo of it and remove.
+    tone.frequency.value = 990;
     tone.start();
     tone.stop(context.currentTime + ms / 1000);
     talkedAt = performance.now();

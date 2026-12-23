@@ -56,7 +56,7 @@ const Svc = z.strictObject({
   publish: z.string().regex(/^127\.0\.0\.1:\d{2,5}:\d{2,5}$/).optional(),
   healthcheck: z.strictObject({ test: z.array(z.string()).min(1), interval: z.string().optional(), timeout: z.string().optional(), retries: z.number().int().positive().optional() }).optional(),
   depends_on: z.array(z.string().regex(NAME)).optional(),
-  limits: z.strictObject({ memory: z.string().regex(/^[1-9][0-9]{0,5}[mg]$/), cpus: z.number().positive().max(64), pids: z.number().int().min(16).max(32768).optional() }),
+  limits: z.strictObject({ memory: z.string().regex(/^[1-9][0-9]{0,5}[mg]$/), /** Without it, all the host has. */ cpus: z.number().positive().max(64).optional(), pids: z.number().int().min(16).max(32768).optional() }),
 });
 const ModuleServices = z.strictObject({
   services: z.record(z.string().regex(NAME), Svc).refine((s) => Object.keys(s).length > 0, "a module with services names at least one"),
@@ -231,7 +231,7 @@ export function renderModuleServices(m: CoreManifest, module: string, settings: 
       // gVisor releases since 20261130 apply Docker's profile inside the sandbox, refusing a program's own sandbox (Chromium's).
       security_opt: ["no-new-privileges:true", ...(isolated ? ["seccomp=unconfined"] : [])],
       mem_limit: s.limits.memory,
-      cpus: s.limits.cpus,
+      ...(s.limits.cpus ? { cpus: s.limits.cpus } : {}),
       pids_limit: s.limits.pids ?? 512,
       restart: isolated ? "no" : "unless-stopped",
       networks: { [net]: { ...aliases, ...(isolated ? { ipv4_address: isolated.address } : {}) } },
@@ -310,7 +310,7 @@ export function placeModuleServices(raw: unknown[], o: { paths: { data: string }
       cap_drop: ["ALL"],
       security_opt: ["no-new-privileges:true"],
       mem_limit: `${spec.limits.memoryMb}m`,
-      cpus: spec.limits.cpus,
+      ...(spec.limits.cpus ? { cpus: spec.limits.cpus } : {}),
       pids_limit: spec.limits.pids,
       restart: "unless-stopped",
       // The kernel reaches it at its derived name (the compose service's own); no alias a module chose, which could shadow a core name

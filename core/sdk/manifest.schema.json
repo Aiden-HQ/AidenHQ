@@ -3816,8 +3816,7 @@
               }
             },
             "required": [
-              "memory",
-              "cpus"
+              "memory"
             ],
             "additionalProperties": false
           }
@@ -4642,5 +4641,5 @@
     "description"
   ],
   "additionalProperties": false,
-  "title": "AidenHQ module manifest (module API 3.27.0)"
+  "title": "AidenHQ module manifest (module API 3.28.0)"
 }

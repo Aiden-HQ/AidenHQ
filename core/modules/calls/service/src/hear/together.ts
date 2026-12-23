@@ -52,6 +52,8 @@ export function together({ name, people, pair, hearing, tell, drop, now }: Ports
   let rows: Row[] = [];
   let said: Said[] = [];
   let unknown: Speech[] = [];
+  /** Captions told as they are, our own words of them not having come. */
+  let told: Row[] = [];
   let count = 0;
   // A call it comes back to has lines already.
   const own = `own-${crypto.randomUUID().slice(0, 8)}`;
@@ -86,7 +88,25 @@ export function together({ name, people, pair, hearing, tell, drop, now }: Ports
     return { sure: false };
   }
 
+  function tellAs(r: Row): void {
+    told.push(r);
+    tell({ line: r.line, person: r.person, text: r.text, final: true });
+  }
+  /** Our words came after all, once their captions were told: they only correct a caption that has fewer of them. */
+  function late(s: Speech): boolean {
+    const mine = wordsOf(s.text);
+    const shown = told.filter((r) => r.last >= s.from && r.first <= s.to + LAG_MS);
+    if (share(mine, shown.flatMap((r) => wordsOf(r.text))) < SAME) return false;
+    const less = shown.find((r) => wordsOf(r.text).length < mine.length && share(wordsOf(r.text), mine) >= SAME && share(mine, wordsOf(r.text)) >= SAME);
+    if (less) {
+      less.text = best(s.text, less.text, less.person);
+      tell({ line: less.line, person: less.person, text: less.text, final: true });
+    }
+    return true;
+  }
+
   function place(s: Speech): boolean {
+    if (late(s)) return true;
     const { row, person, sure } = speaker(s);
     if (!sure && now() < s.to + WHO_MS) return false;
     // Nobody knows whether two of these are one person, so each is its own.
@@ -124,7 +144,7 @@ export function together({ name, people, pair, hearing, tell, drop, now }: Ports
       return true;
     }
     if (hearing.up() && (hearing.busy() || unknown.length) && now() - r.last < HOLD_MS) return false;
-    tell({ line: r.line, person: r.person, text: r.text, final: true });
+    tellAs(r);
     return true;
   }
 
@@ -132,6 +152,7 @@ export function together({ name, people, pair, hearing, tell, drop, now }: Ports
     unknown = unknown.filter((s) => !place(s));
     rows = rows.filter((r) => (r.final ? !settle(r) : now() - r.last < KEPT_MS));
     said = said.filter((s) => now() - s.to < KEPT_MS);
+    told = told.filter((r) => now() - r.last < KEPT_MS);
   }
 
   return {
@@ -152,7 +173,7 @@ export function together({ name, people, pair, hearing, tell, drop, now }: Ports
     },
     /** The call is over, or nothing is heard here any more: what still waits is told as it is. */
     end(): void {
-      for (const r of rows.filter((x) => x.final)) if (!covered(r)) tell({ line: r.line, person: r.person, text: r.text, final: true });
+      for (const r of rows.filter((x) => x.final)) if (!covered(r)) tellAs(r);
       rows = rows.filter((x) => !x.final);
     },
   };

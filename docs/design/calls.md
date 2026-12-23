@@ -38,7 +38,7 @@ listed (`src/unstick.ts`).
 state with no clock and no I/O. `src/live.ts` holds it for the current call, in the memory of the worker that listens: a restart forgets
 what was being answered and shares nothing.
 
-- **Spoken to:** code decides whether a line calls the name, by its sound, since transcripts mishear it. "Hey AI" and "AI, what's …?" work
+- **Spoken to:** code decides whether a line calls the name, by its sound, since transcripts mishear it; the line is kept with the name as it is. "Hey AI" and "AI, what's …?" work
   too, unless somebody in the call has AI in their name. A plain question right after an ordinary word that is
   close to the name ("either" for "Aiden") goes to the model too, told that it may be for someone else.
 - **Without its name:** with one other person in the call, by Meet's own count, everything they say may be for it; the model lets thinking
@@ -58,7 +58,7 @@ what was being answered and shares nothing.
   within 20 seconds of being asked and before anybody else speaks. Only the participant known to be the owner is heeded.
 - **Typed is answered typed, aloud is answered aloud,** a sentence at a time, each one's speech made while the last is heard; somebody
   talking stops it. The service plays it at `calls_speed` (1.25 by default) at the same pitch, whatever the voice. Links and long answers go to the chat. Where the chat takes nothing, all is spoken, and links and long answers go to the
-  owner's own chat. With neither chat nor voice it leaves.
+  owner's own chat; the chat is tried again once somebody else comes in. With neither chat nor voice it leaves.
 - **The write path:** everything said or typed is a recorded write (`calls_say`, which only the module's own work pass calls). That adds
   about 50 ms.
 - **The owner's own chat is a private line:** the lead agent reads the call so far (`calls_heard`) and has something said there

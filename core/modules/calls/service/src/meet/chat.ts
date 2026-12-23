@@ -87,8 +87,9 @@ function write(box: HTMLElement, text: string): void {
   document.execCommand(text ? "insertText" : "delete", false, text);
 }
 
-/** Meet offers to send a message again when it delivered it to nobody. */
-const refused = () => byLabel(/^resend$/i) !== undefined || says(/message (wasn.?t|was not) delivered/i, MESSAGE);
+/** How many messages Meet offers to send again, having delivered them to nobody. That offer stays with a message for the rest of the call. */
+const refusals = () => buttons().filter((b) => /^resend$/i.test(label(b))).length;
+const undelivered = () => says(/message (wasn.?t|was not) delivered/i, MESSAGE);
 
 /** Writes to everyone in the call. "sent" only once the line shows in the list. */
 export async function send(text: string): Promise<Sent> {
@@ -96,6 +97,8 @@ export async function send(text: string): Promise<Sent> {
   if (!box) return { result: "not_sent", reason: toggle() ? "chat_off" : "page_changed" };
   const line = words(text);
   const before = new Set(messages().map(idOf));
+  const [offers, told] = [refusals(), undelivered()];
+  const refused = () => refusals() > offers || undelivered() > told;
   write(box, text);
   if (written(box) !== line) {
     const cut = line.startsWith(written(box)) && written(box) !== "";

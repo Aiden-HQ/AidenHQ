@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readSetting, Refused, z, type HostApi } from "@aidenhq/core-sdk";
 import { sentences } from "./answer/address.ts";
 import { SAY, shown } from "./answer/words.ts";
-import { chatGone, chatWorks, type Act } from "./live.ts";
+import { chatGone, chatWorks, waiting, type Act } from "./live.ts";
 import * as service from "./service.ts";
 import { finish, live } from "./store.ts";
 
@@ -10,9 +10,9 @@ import { finish, live } from "./store.ts";
 // ends when somebody talks, and is typed where the assistant can't speak. The work pass alone uses it: an agent asks with `calls_tell`.
 
 const Words = { text: z.string().trim().min(1).max(2_000).describe("the exact words"), typed: z.boolean().optional().describe("type them in the call's chat instead: for a link, or when the owner asks for it") };
-export const Say = z.strictObject({ ...Words, call: z.uuid() });
+export const Say = z.strictObject({ ...Words, call: z.uuid(), ref: z.string().max(200).optional().describe("who waits to hear whether it was said") });
 /** `unconfirmed`: Meet took it and never showed it. It is not sent again, and the notes don't claim it. */
-type Said = { said: "aloud" | "in the chat"; stopped?: true; unconfirmed?: true };
+type Said = { said: "aloud" | "in the chat"; stopped?: true; unconfirmed?: true } | { said: "nothing"; why: string };
 
 /** `speech.say` takes 600 characters. */
 const PART = /[^]{1,600}(?=\s|$)|[^]{1,600}/g;
@@ -65,13 +65,17 @@ async function type(ctx: HostApi, call: string, key: string, text: string): Prom
   return { said: "in the chat" };
 }
 
+/** How often words nobody heard whole are started over. */
+const AGAIN = 2;
 async function aloud(ctx: HostApi, call: string, key: string, text: string): Promise<Said> {
   const all = parts(text);
   let said = 0;
   const fast = await speed(ctx);
   let ready = speech(ctx, all[0] ?? "");
+  let after: ReturnType<typeof speech> | undefined;
   let stopped = false;
   let voice = true;
+  let tries = 0;
   while (said < all.length && !stopped) {
     const wav = await ready;
     if (!wav) {
@@ -79,18 +83,25 @@ async function aloud(ctx: HostApi, call: string, key: string, text: string): Pro
       break;
     }
     const next = all[said + 1];
-    if (next) (ready = speech(ctx, next)).catch(() => undefined);
-    const { result, reason } = await service.say(ctx, call, `${key}:${said}`, wav, said > 0, fast);
+    if (next) (after ??= speech(ctx, next)).catch(() => undefined);
+    const { result, reason } = await service.say(ctx, call, `${key}:${said}:${tries}`, wav, said > 0, fast);
     if (result === "not_started") {
       voice = reason !== "muted";
       break;
     }
+    // Cut off in its first sentence, it starts over once they are done, and is typed when they never are.
+    if (result === "interrupted" && !said) {
+      if (tries++ < AGAIN) continue;
+      break;
+    }
     if (result === "interrupted") stopped = true;
-    else said++;
+    else {
+      said++;
+      if (after) ready = after;
+      after = undefined;
+    }
   }
   if (said) await keep(ctx, call, `${key}:said`, all.slice(0, said).join(" "), false);
-  // Not one sentence of it was heard whole.
-  if (stopped && !said) throw new Refused("somebody started talking before it was said");
   if (stopped) return { said: "aloud", stopped };
   if (said < all.length) {
     try {
@@ -143,8 +154,15 @@ export async function say(a: z.output<typeof Say>, ctx: HostApi): Promise<Said> 
   const mine = turn.then(async (): Promise<Said> => {
     if ((await inIt(ctx)) !== a.call) throw new Refused("the assistant isn't in that call now");
     const key = ctx.call.effectKey ?? ctx.call.id;
-    if (!a.typed) return aloud(ctx, a.call, key, a.text);
-    return type(ctx, a.call, key, a.text);
+    try {
+      return await (a.typed ? type(ctx, a.call, key, a.text) : aloud(ctx, a.call, key, a.text));
+    } catch (e) {
+      // People talking on, or a chat that is closed, is how a call goes and no failure of this one: whoever waits for it knows what to do.
+      const waits = a.ref === undefined ? undefined : waiting(a.ref);
+      if (!waits || !(e instanceof Refused)) throw e;
+      waits.failed(e.message);
+      return { said: "nothing", why: e.message };
+    }
   });
   turn = mine.catch(() => undefined);
   return mine;

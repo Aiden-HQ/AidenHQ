@@ -13,10 +13,11 @@ const RATE = 16_000;
 const FRAME_BYTES = (RATE / 50) * 2; // 20 ms
 /** Quieter than this is never somebody talking (about -45 dB). */
 const LOUD = 32_768 * 10 ** (-45 / 20);
-/** Somebody is talking when this many of the last frames are loud: a click or a knock is shorter. */
-const TALKING = { loud: 5, of: 7 };
+/** Somebody has taken the floor when this many of the last frames are speech: a second of it, a few words. A "yeah" is shorter. */
+const TALKING = { loud: 50, of: 75 };
 const QUIET_MS = 600;
-const QUIET_WITHIN_MS = 8_000;
+/** A lively talk can leave no gap for a while. */
+const QUIET_WITHIN_MS = 20_000;
 /** Handed to the sound server ahead of time: little enough that a stop is heard at once. */
 const AHEAD_MS = 60;
 
@@ -63,7 +64,8 @@ export async function faster(w: Wav, speed: number): Promise<Wav> {
 
 export type Sound = Awaited<ReturnType<typeof startSound>>;
 
-export async function startSound(onExit: () => void, heard: (frames: Uint8Array) => void) {
+/** `talking`: whether what is heard now is speech; undefined when nobody can tell, and then loud is enough. */
+export async function startSound(onExit: () => void, heard: (frames: Uint8Array) => void, talking: () => boolean | undefined) {
   rmSync(RUNTIME, { recursive: true, force: true });
   mkdirSync(RUNTIME, { mode: 0o700 });
   mkdirSync("/data/home", { recursive: true });
@@ -91,7 +93,7 @@ export async function startSound(onExit: () => void, heard: (frames: Uint8Array)
   function hear(frame: Buffer): void {
     let sum = 0;
     for (let i = 0; i < frame.length; i += 2) sum += frame.readInt16LE(i) ** 2;
-    const loud = Math.sqrt(sum / (frame.length / 2)) > LOUD;
+    const loud = Math.sqrt(sum / (frame.length / 2)) > LOUD && talking() !== false;
     if (loud) lastLoud = performance.now();
     recent = [...recent, loud].slice(-TALKING.of);
     if (speaking && talked()) hush();

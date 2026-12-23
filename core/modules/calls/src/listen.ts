@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { z, type HostApi } from "@aidenhq/core-sdk";
+import { spelled } from "./answer/address.ts";
 import { notesAsk } from "./answer/notes.ts";
 import { idOf } from "./answer/presence.ts";
 import { NAMED_MS, type Event } from "./answer/question.ts";
 import { Person } from "./contract.ts";
-import { callOver, chatGone, inCall } from "./live.ts";
+import { callOver, chatGone, company, inCall } from "./live.ts";
 import { introduce, prepare } from "./say.ts";
 import * as service from "./service.ts";
 import { control, finish, goBack, live, type Query } from "./store.ts";
@@ -40,16 +41,18 @@ async function finished(q: Query, e: Line): Promise<Event | undefined> {
   if (!row) return undefined;
   const who = `${e.call}|${e.type}|${idOf(e.person)}`;
   const others = (z.array(Person).nullable().catch(null).parse(row.people) ?? []).filter((p) => idOf(p) !== idOf(e.person)).map((p) => p.name);
-  const ask = notesAsk(e.text, String(row.name), others, Date.now() - (bare.get(who) ?? 0) < NAMED_MS);
+  // Only what was heard can be misheard: a typed name is the one meant.
+  const text = e.type === "caption" ? spelled(e.text, String(row.name), others) : e.text;
+  const ask = notesAsk(text, String(row.name), others, Date.now() - (bare.get(who) ?? 0) < NAMED_MS);
   bare.delete(who);
   if (ask === "name") {
     for (const [old, at] of bare) if (Date.now() - at >= NAMED_MS) bare.delete(old);
     bare.set(who, Date.now());
   }
-  const line = { kind: "line" as const, key: keyOf(e), person: e.person, text: e.text, typed: e.type === "chat" };
+  const line = { kind: "line" as const, key: keyOf(e), person: e.person, text, typed: e.type === "chat" };
   const mute = (muted: boolean) => q("update calls set muted = $2 where id::text = $1", [e.call, muted]);
   if (ask === undefined || ask === "name") {
-    await keep(q, e, e.text);
+    await keep(q, e, text);
     return { ...line, ...(row.muted === true ? { off: true as const } : {}) };
   }
   if (ask.on) await mute(false);
@@ -121,7 +124,11 @@ async function poll(ctx: HostApi): Promise<void> {
   // While it is still at the door, when nothing else waits for its voice.
   if (got.events.some((e) => e.type === "state" && e.state === "joining")) void prepare(ctx).catch(failed("its usual words were not made ahead"));
   for (const e of got.events) if (e.call && e.type === "stuck") void unstick(ctx, e.call, e).catch(failed("no way past an unknown page"));
-  for (const { call, event } of heard) (await inCall(ctx, call))?.hear(event);
+  for (const { call, event } of heard) {
+    const seat = await inCall(ctx, call);
+    if (event.kind === "people") company(call, event.people ?? []);
+    seat?.hear(event);
+  }
   for (const call of over) {
     // One it goes back to keeps what it was asked; until then nobody is known to be there.
     if ((await live(ctx.db.query))?.id === call) (await inCall(ctx, call))?.hear({ kind: "people", people: null });

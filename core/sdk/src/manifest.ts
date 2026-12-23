@@ -48,7 +48,7 @@ const moduleName = z.string().regex(MODULE_NAME, "a module name is lowercase let
  * The module API this SDK provides (SemVer, `core/sdk/package.json`'s version): the manifest schema, `HostApi`, the
  * helpers and the zod major the SDK re-exports. A manifest's `core:` range must cover it.
  */
-export const MODULE_API = "3.27.0";
+export const MODULE_API = "3.28.0";
 /** The header a manifest the kernel writes for a new module starts with: `core` stays at the base API a new module uses, so any kernel of this major can load it. */
 export const MANIFEST_HEADER = { protocol: 2, version: "1.0.0", core: "^3.0.0" } as const;
 // semver.org's grammar.
@@ -988,10 +988,11 @@ export const Service = z.strictObject({
   limits: z.strictObject(
     {
       memory: z.string().regex(/^[1-9][0-9]{0,5}[mg]$/, "memory is a whole number of megabytes or gigabytes (at most 6 digits), like 512m or 2g"),
-      cpus: z.number().positive().max(64),
+      // Without it the service may use every processor of the host.
+      cpus: z.number().positive().max(64).optional(),
       pids: z.number().int().min(16).max(32768).optional(),
     },
-    { error: "give the service its limits: { memory: <like 512m>, cpus: <number> }" },
+    { error: "give the service its limits: { memory: <like 512m> }, and cpus: <number> to cap its processors" },
   ),
 });
 export type Service = z.infer<typeof Service>;

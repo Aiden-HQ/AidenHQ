@@ -106,7 +106,7 @@ export function step(s: State, e: Event, now: number, who: Who): Action[] {
   };
   const think = (q: Question) => {
     q.stage = { at: "thinking", ends: now + MODEL_MS };
-    out.push({ kind: "think", id: q.id, asked: { person: q.person.name, text: q.text, there: q.owner === "there", before: q.before, own: isOwner(q.person) || undefined, doubt: q.doubt, off: q.off, found: q.found } });
+    out.push({ kind: "think", id: q.id, asked: { person: q.person.name, text: q.text, there: q.owner === "there", before: q.before, own: isOwner(q.person) || undefined, owed: q.checked ? true : undefined, doubt: q.doubt, off: q.off, found: q.found } });
   };
   const check = (q: Question, words: string) => {
     if (q.checked !== words) reply(q, words, false);

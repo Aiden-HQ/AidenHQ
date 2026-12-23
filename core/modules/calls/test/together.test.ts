@@ -145,6 +145,21 @@ test("without our own hearing the captions are told as they come", () => {
   c.state.up = false;
   c.caption("a", TOM, "Aiden, leave", true);
   expect(c.said()).toEqual(["Tom: Aiden, leave"]);
+  // Our hearing is back in time for the same words: they are not said twice.
+  c.state.up = true;
+  c.words("Aiden, leave.", 800);
+  c.wait(3_000);
+  expect(c.said()).toEqual(["Tom: Aiden, leave"]);
+  c.wait(10_000);
+  c.state.up = false;
+  c.caption("n", TOM, "Aiden, send Dana the notes", true);
+  c.state.up = true;
+  c.words("Aiden, send Dana the notes tomorrow.");
+  expect(c.said().slice(1)).toEqual(["Tom: Aiden, send Dana the notes tomorrow."]);
+  c.wait(10_000);
+  c.caption("b", ANA, "and what is next");
+  c.words("And what is next?");
+  expect(c.said()[2]).toBe("Ana: And what is next?");
 });
 
 test("a finished caption waits for our words of it, and is kept when they never come", () => {

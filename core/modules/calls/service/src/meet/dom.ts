@@ -23,12 +23,13 @@ export function shown(el: Element): boolean {
   return box.width > 0 && box.height > 0 && getComputedStyle(el).visibility === "visible";
 }
 
-/** Whether the page itself says it, outside the places (`except`) where people's own words stand. */
-export function says(re: RegExp, except: string): boolean {
-  if (!re.test(document.body?.innerText ?? "")) return false;
+/** How often the page itself says it, outside the places (`except`) where people's own words stand. */
+export function says(re: RegExp, except: string): number {
+  if (!re.test(document.body?.innerText ?? "")) return 0;
+  let times = 0;
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-  for (let t = walker.nextNode(); t; t = walker.nextNode()) if (re.test(words(t.textContent)) && t.parentElement && shown(t.parentElement) && !t.parentElement.closest(except)) return true;
-  return false;
+  for (let t = walker.nextNode(); t; t = walker.nextNode()) if (re.test(words(t.textContent)) && t.parentElement && shown(t.parentElement) && !t.parentElement.closest(except)) times++;
+  return times;
 }
 
 /** The text lines a person sees in it, icons left out. */

@@ -354,7 +354,6 @@
           },
           "limits": {
             "memory": "4g",
-            "cpus": 2,
             "pids": 1024
           }
         }

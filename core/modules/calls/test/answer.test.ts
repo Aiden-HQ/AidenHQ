@@ -1,6 +1,7 @@
 // What code decides about a question in a call, over a stub model: who is spoken to, whether the owner is there, what the model may
 // use, and what is said, typed, held or noted. Lines are written as Meet's captions write them.
 import { expect, test } from "bun:test";
+import { spelled } from "../src/answer/address.ts";
 import { answering } from "../src/answer/index.ts";
 import { notesAsk } from "../src/answer/notes.ts";
 import type { Ask } from "../src/answer/model.ts";
@@ -12,6 +13,7 @@ const SPOKEN: [name: string, line: string][] = [
   ["Aiden", "Aiden what did I miss"],
   ["Aiden", "Hey Aiden can you pull up the numbers"],
   ["Aiden", "Okay, so, Aiden, is the budget approved?"],
+  ["Aiden", "Like, Aiden, what's on tomorrow?"],
   ["Aiden", "That sounds right. Aiden, who owns the launch?"],
   ["Aiden", "What's the deadline, Aiden?"],
   ["Aiden", "What do you think Aiden?"],
@@ -45,6 +47,7 @@ const ABOUT: [name: string, line: string, other?: string][] = [
   ["Aiden", "I asked Aiden about it yesterday."],
   ["Aiden", "Aiden's notes were great."],
   ["Aiden", "Can you ask Aiden?"],
+  ["Aiden", "We need more tools like Aiden."],
   ["Aiden", "Did Aiden send the recap?"],
   ["Aiden", "Tom, can you ask Aiden what we agreed?"],
   ["Aiden", "You just say Aiden, leave, and it goes."],
@@ -161,6 +164,24 @@ test("a line speaks to the assistant, by any name the user chose, or only about 
   };
   for (const [name, line] of SPOKEN) expect(await heard(name, line)).toEqual([line, 1, false]);
   for (const [name, line, other] of ABOUT) expect(await heard(name, line, other)).toEqual([line, 0, false]);
+});
+
+test("its name is written as it is where it was misheard, and nobody else's is", () => {
+  const write = (line: string, others: string[] = []) => spelled(line, "Aiden", others);
+  expect(write("Hayden when's my last call today")).toBe("Aiden when's my last call today");
+  expect(write("Okay. Hey Ayden,  did it arrive? I need it.")).toBe("Okay. Hey Aiden,  did it arrive? I need it.");
+  for (const line of ["Aiden, is it done?", "Hey AI, is it done?", "I met Hayden yesterday."]) expect(write(line)).toBe(line);
+  expect(write("Hayden, is it done?", ["Hayden Price"])).toBe("Hayden, is it done?");
+});
+
+test("once an answer is promised the model gives one", async () => {
+  const c = call({ found: "At five." });
+  await c.people(TOM, SAM);
+  await c.hears(SAM, "Aiden, did the email arrive?");
+  expect(c.said()).toEqual(["here?", TAP]);
+  await c.here();
+  const none = c.asks.map((a) => JSON.stringify(a.schema).includes('"none"') || a.instructions.includes("- none"));
+  expect(none).toEqual([true, false, false]);
 });
 
 test("a question after a near miss of the name is the model's to judge, and one it can't place gets no reply", async () => {
