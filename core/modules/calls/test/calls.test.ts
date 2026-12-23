@@ -252,7 +252,7 @@ test("a finished call becomes the meeting's source, matched by the event it join
     await h.core.sources?.due();
     await drainModule(h, "meetings");
     await drainModule(h, "calls");
-    return (await sql("select recap from mod_calls.calls"))[0]?.recap;
+    return (await sql("select recap from mod_calls.calls where recap is not null"))[0]?.recap;
   }, 30_000);
   expect(String(recap)).toContain("Send the budget to finance");
   expect(String(recap)).toContain("Ship the beta on Monday");
