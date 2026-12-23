@@ -192,7 +192,7 @@ export function TeamView() {
         </div>
       )}
       {mates.length ? (
-        <div className="team-grid">
+        <div className="team-grid team-mates">
           {mates.map((a, i) => {
             const rows = needsOf(a.key);
             const first = rows[0];
