@@ -206,3 +206,5 @@ a.hl-src { font-weight: 600; white-space: nowrap; }
 .hl-tasks li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; min-height: 28px; }
 .hl-tasks a { min-width: 0; overflow-wrap: anywhere; }
 @media (max-width: 860px) { .hl-tasks { grid-column: 1 / -1; } .hl-tasks li { min-height: 40px; } .hl-tasks .btn { min-height: 40px; } }
+.hl-mark { height: 28px; border-radius: var(--radius-sm); display: grid; place-items: center; font-weight: 700; background: color-mix(in srgb, var(--warn) 22%, var(--surface)); color: var(--text); }
+@media (max-width: 860px) { .hl-mark { display: none; } }

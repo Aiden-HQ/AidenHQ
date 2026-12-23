@@ -150,7 +150,7 @@ export function StoppedRow({ row, lead, active, onPick, onRetry }: { row: NeedRo
   const first = fix ? undefined : row.tasks.find((t) => t.retry);
   return (
     <div id={needDom(row)} role="option" aria-selected={active} className="hl-ask hl-stopped wide" onClick={onPick}>
-      <span className="hl-face"><Monogram name="!" size={28} /></span>
+      <span className="hl-face hl-mark" aria-hidden>!</span>
       <span className="hl-title">{row.title}</span>
       <span className="hl-age">{ago(row.since)}</span>
       <div className="hl-why">{row.why}</div>
