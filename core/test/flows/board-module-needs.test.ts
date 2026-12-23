@@ -69,7 +69,7 @@ test("one that can't go on leaves all of them off: a stale revision, and an add-
 test("once a needed add-on's pin moves to what the listing fetched, that version is what's shown and needed", async () => {
   await off("digest", "mail");
   const sha = "a".repeat(40);
-  const next = { sha, title: "mail", note: "Reads and sends.", access: [], requires: ["ghost"] };
+  const next = { sha, title: "mail", description: "Mail.", note: "Reads and sends.", access: [], requires: ["ghost"] };
   await w.q("update core.modules set state = 'loaded', why = null, source = $2, about = about || $3 where workspace_id = $1 and name = 'mail'", [w.ws, JSON.stringify({ marketplace: "m", url: "https://example.com/m.git", path: "mail", sha }), JSON.stringify({ next })]);
   expect((await row("digest")).turnOn?.also).toMatchObject([{ name: "ghost" }, { name: "mail", note: "Reads and sends." }]);
 });

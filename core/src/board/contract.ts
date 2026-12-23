@@ -1063,7 +1063,7 @@ export const Disconnected = Ok.extend({ revoked: z.boolean().optional() });
 const ModuleName = z.string().max(63).regex(MODULE_NAME);
 /** What else turning a module on turns on, in the same save: each with its own note and access, and `connect`, the add-ons among them all (by title) with a connection still to connect. */
 const TurnOn = z.object({
-  also: z.array(z.object({ name: z.string(), title: z.string(), note: z.string().optional(), access: z.array(z.string()), rev: z.number(), source: z.unknown().optional(), unavailable: z.string().optional() })),
+  also: z.array(z.object({ name: z.string(), title: z.string(), description: z.string().optional(), thirdParty: z.boolean().optional(), note: z.string().optional(), access: z.array(z.string()), rev: z.number(), source: z.unknown().optional(), unavailable: z.string().optional() })),
   connect: z.array(z.string()),
 });
 export type TurnOn = z.infer<typeof TurnOn>;

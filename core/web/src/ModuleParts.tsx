@@ -7,7 +7,7 @@ import { useLiveSave } from "./live-save";
 import type { Change } from "./kernel-settings";
 import type { ModuleRow, TurnOn } from "./kernel-modules";
 import { andList } from "./shared/library-title";
-import { Banner, Button, Dialog, StatusDot, Switch, type StatusTone } from "./ui";
+import { Banner, Button, Dialog, Disclosure, StatusDot, Switch, type StatusTone } from "./ui";
 import "./library.css";
 
 /** "Official", "Local", or the marketplace a third-party module comes from. */
@@ -59,24 +59,32 @@ export function turnOnBlock(title: string, also: TurnOn["also"]): { why: string;
   };
 }
 
-/** What else goes on, each with its own note and everything it gets, and what still has to be connected. */
+/** What else goes on: what each is, then behind one fold everything they get (open when nobody has vouched for one), and what still has to be connected. */
 export function AlsoTurnsOn({ turnOn }: { turnOn: TurnOn }) {
-  const connect = andList(turnOn.connect);
+  const many = turnOn.also.length > 1;
   return (
     <>
       {turnOn.also.length > 0 && (
         <section className="also-on" aria-label="Also turns on">
-          <p><b>Also turns on {andList(turnOn.also.map((n) => n.title))}</b>, which {turnOn.also.length > 1 ? "are" : "is"} needed.</p>
+          <p><b>Also turns on {andList(turnOn.also.map((n) => n.title))}</b>, which {many ? "are" : "is"} needed.</p>
           {turnOn.also.map((n) => (
-            <div key={n.name} className="also-on-one">
+            <div key={n.name}>
               <h3 className="lib-h">{n.title}</h3>
+              {n.description && <p>{n.description}</p>}
               {n.note && <p>{n.note}</p>}
-              {n.access.length ? <ul>{n.access.map((line) => <li key={line}>{line}</li>)}</ul> : !n.note && <p className="mod-none">Nothing beyond its own settings.</p>}
             </div>
           ))}
+          <Disclosure summary={many ? "What they can do" : "What it can do"} defaultOpen={turnOn.also.some((n) => n.thirdParty)}>
+            {turnOn.also.map((n) => (
+              <div key={n.name}>
+                {many && <h3 className="lib-h">{n.title}</h3>}
+                {n.access.length ? <ul>{n.access.map((line) => <li key={line}>{line}</li>)}</ul> : <p className="mod-none">{n.note ? "Nothing more than said above." : "Nothing beyond its own settings."}</p>}
+              </div>
+            ))}
+          </Disclosure>
         </section>
       )}
-      {connect && <p>{connect} {turnOn.connect.length > 1 ? "need" : "needs"} connecting before {turnOn.connect.length > 1 ? "they work" : "it works"}: after turning on, do that on <a href="#/connections">Connections</a>.</p>}
+      {turnOn.connect.length > 0 && <p><a href="#/connections">{andList(turnOn.connect)} {turnOn.connect.length > 1 ? "need" : "needs"} connecting next.</a></p>}
     </>
   );
 }
@@ -140,7 +148,7 @@ export function useModuleSwitch(reload: () => unknown) {
       }
     >
       <p>Its agents, routines and connections stop. Their tasks and the add-on's data are kept, and turning it back on resumes. You can undo this for 30 seconds.</p>
-      {ask && ask.neededBy.length > 0 && <p><b>Also stops {ask.neededBy.join(", ")}:</b> {ask.neededBy.length > 1 ? "they need" : "it needs"} {ask.title}.</p>}
+      {ask && ask.neededBy.length > 0 && <p><b>{andList(ask.neededBy)} {ask.neededBy.length > 1 ? "need" : "needs"} {ask.title}</b> and {ask.neededBy.length > 1 ? "stay" : "stays"} on, but may not work without it.</p>}
     </Dialog>
     </>
   );

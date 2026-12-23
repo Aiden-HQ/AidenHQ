@@ -263,7 +263,8 @@ teammates as "Name · Role" everywhere (`TeammateChip`: Home, Team, Add, chat he
   A module with a `turn_on_note` (what it uses, what it lets agents do) asks with it before it is turned on.
 - **Turning on an add-on takes what it `requires` with it**, in one save (one Undo), on every path: a save that would leave
   one off is refused (`needs_on`) naming each with what it gets and the change to add, so the Board sends them together and an
-  agent tells the owner first. The confirmation lists each with its note and access, and what still has to be connected
+  agent tells the owner first. The confirmation says what each is (description and note), folds
+  everything they get under one "What they can do" (open when one is third-party), and links what still has to be connected
   (turning on connects nothing). One that isn't installed or can't run is named with the fix, and nothing is turned on
   (`needs_unavailable`). The words come from `core.modules.about`, kept from each manifest so an off module has them.
   Turning one off does not turn off what needs it: the dialog names those.

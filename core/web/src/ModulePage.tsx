@@ -152,7 +152,7 @@ export function ModulePage({ name, tab }: { name: string; tab: ModuleTab }) {
           <div className="mod-side">
             <Card title="If you turn it off">
               <p>Its agents, routines and connections stop. Their tasks and the add-on's data are kept; turning it back on resumes.</p>
-              {m.neededBy.length > 0 && <p><b>Also stops:</b> {m.neededBy.map((n, i) => <span key={n}>{i > 0 && ", "}<a href={`#/agents/modules/${n}`}>{n}</a></span>)}, which {m.neededBy.length > 1 ? "need" : "needs"} it.</p>}
+              {m.neededBy.length > 0 && <p><b>Stays on:</b> {m.neededBy.map((n, i) => <span key={n}>{i > 0 && ", "}<a href={`#/agents/modules/${n}`}>{n}</a></span>)}, which {m.neededBy.length > 1 ? "need" : "needs"} it and may not work without it.</p>}
             </Card>
             {m.requires.length > 0 && (
               <Card title="Needs">

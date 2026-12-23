@@ -8,11 +8,11 @@ import { ModuleValue, subjectKey, type Subject } from "./decide.ts";
 // the pages that show the owner what else they are about to turn on.
 
 /** One module that has to go on with another: what turning it on gives, and the change that does it (`rev` is its base). */
-type AlsoOn = { name: string; title: string; note?: string; access: string[]; rev: number; source?: unknown; /** Why it can't be turned on. */ unavailable?: string };
+type AlsoOn = { name: string; title: string; description?: string; thirdParty?: boolean; note?: string; access: string[]; rev: number; source?: unknown; /** Why it can't be turned on. */ unavailable?: string };
 /** `connect`: which of all of them (by title) have a connection the owner still has to connect before anything works through it. */
 export type TurnOn = { also: AlsoOn[]; connect: string[] };
 
-const Row = z.object({ name: z.string(), enabled: z.boolean(), state: z.string(), why: z.string().nullable(), source: z.unknown(), about: About.nullable().catch(null) });
+const Row = z.object({ name: z.string(), tier: z.string(), enabled: z.boolean(), state: z.string(), why: z.string().nullable(), source: z.unknown(), about: About.nullable().catch(null) });
 type Row = z.infer<typeof Row>;
 
 const At = z.object({ source: z.object({ sha: z.string() }) });
@@ -23,7 +23,7 @@ function aboutAt(r: Row | undefined, source: unknown) {
 }
 
 export async function moduleGraph(tx: Tx, ws: WorkspaceId) {
-  const rows = new Map((await tx.query("select name, enabled, state, why, source, about from core.modules where workspace_id = $1", [ws])).rows.map((r) => Row.parse(r)).map((r) => [r.name, r]));
+  const rows = new Map((await tx.query("select name, tier, enabled, state, why, source, about from core.modules where workspace_id = $1", [ws])).rows.map((r) => Row.parse(r)).map((r) => [r.name, r]));
   const revs = new Map((await tx.query("select subject_key, rev::int as rev from core.subject_revs where workspace_id = $1 and subject_key like 'module:%'", [ws])).rows.map((r) => [z.string().parse(r.subject_key), z.number().parse(r.rev)]));
   const waiting = (await tx.query("select module from core.connections where workspace_id = $1 and status <> 'connected' and not optional and transport->>'kind' <> 'kernel'", [ws])).rows.map((r) => z.object({ module: z.string() }).parse(r));
   const unavailable = (r: Row | undefined) => (!r ? "which isn't installed" : r.state === "refused" && r.why !== NOT_LOADED_YET ? `which can't run: ${r.why ?? "it was refused"}` : undefined);
@@ -41,7 +41,7 @@ export async function moduleGraph(tx: Tx, ws: WorkspaceId) {
       // One on but refused is listed too: nothing that needs it works.
       const why = unavailable(r);
       if (r?.enabled && !goingOff.has(name) && !why) return;
-      out.push({ name, title: about?.title ?? name, ...(about?.note ? { note: about.note } : {}), access: about?.access ?? [], rev: revs.get(subjectKey({ kind: "module", module: name })) ?? 0, ...(source ? { source } : {}), ...(why ? { unavailable: why } : {}) });
+      out.push({ name, title: about?.title ?? name, ...(about?.description ? { description: about.description } : {}), ...(r?.tier === "third-party" ? { thirdParty: true } : {}), ...(about?.note ? { note: about.note } : {}), access: about?.access ?? [], rev: revs.get(subjectKey({ kind: "module", module: name })) ?? 0, ...(source ? { source } : {}), ...(why ? { unavailable: why } : {}) });
     };
     for (const n of requires) walk(n);
     return { also: out, all: [...seen].filter((n) => n !== self) };
@@ -62,7 +62,7 @@ export async function moduleGraph(tx: Tx, ws: WorkspaceId) {
 }
 
 const changeFor = (n: AlsoOn) => ({ subject: { kind: "module", module: n.name }, value: { on: true, ...(n.source ? { source: n.source } : {}) }, base: n.rev });
-const said = (n: AlsoOn) => `${n.title} (${n.name}). ${n.note ?? ""}${n.access.length ? ` It gets: ${n.access.join("; ")}.` : ""}`.trim();
+const said = (n: AlsoOn) => `${n.title} (${n.name}). ${[n.description, n.note].filter(Boolean).join(" ")}${n.access.length ? ` It gets: ${n.access.join("; ")}.` : ""}`.trim();
 
 /**
  * Why `batch` may not turn `name` on: something it needs is left off, or can't be turned on. Nothing is turned on unsaid: the
