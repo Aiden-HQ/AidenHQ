@@ -451,7 +451,8 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
   if (gone) return await refuse("model_unavailable", gone);
   const prepared = prepare(route, raw, parsed, listed, call.web === true, provider, !memory.get(scope("deferral"), "*") && !memory.get(scope("deferral"), model));
   if (prepared instanceof Response) return prepared;
-  const { body, usd, output: outputBudget } = prepared;
+  const { body, output: outputBudget } = prepared;
+  let { usd } = prepared;
   body["model"] = model;
   const sse = body["stream"] === true;
   const key = provider === "openrouter" ? d.openrouterKey() : undefined;
@@ -542,6 +543,15 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
     // A fallback's refusal is the retry's, not the run's: it is billed and replayed over, never remembered for the account.
     const terminal = async (kind: ModelErrorKind, message: string, extra: Record<string, unknown> = {}): Promise<Response> => (quiet ? typed(kind, message, extra) : refuse(kind, message, extra));
 
+    // A call refused only for its output bound, when the gateway wrote that bound itself: lowered to what the credit still
+    // buys, for the call to be made again. Each bound is smaller than the last, so this ends.
+    const lowerBound = (r: Classified): boolean => {
+      if (quiet || r.kind !== "request" || !outputBudget || r.affordable === undefined || r.affordable >= (child.output ?? outputBudget.max)) return false;
+      body[OUTPUT_FIELD[route]] = outputBudget.max = r.affordable;
+      usd = outputBudget.fixedUsd + r.affordable * outputBudget.perTokenUsd;
+      return true;
+    };
+
     // A refusal for the provider's plan limit or a lost sign-in, recorded for the run (its kind, words and reset).
     const pausedBy = async (status: number, text: string): Promise<Pause | undefined> => {
       const r = call.paused ? read(status, text) : undefined;
@@ -603,7 +613,8 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
       const pausing = call.paused !== undefined && !res.ok && !quiet && (r.kind === "quota" || r.kind === "auth");
       const deferralRefused = !pausing && res.status === 403 && body["deferred_tools"] !== undefined && DEFERRAL_REFUSED.test(text);
       const modelRefusesDeferral = !pausing && res.status === 400 && body["deferred_tools"] !== undefined && MODEL_REFUSES_DEFERRAL.test(text);
-      const record = deferralRefused || modelRefusesDeferral ? undefined : rec(kind, status);
+      const lowered = ranNothing(status, generation !== undefined) && lowerBound(r);
+      const record = deferralRefused || modelRefusesDeferral || lowered ? undefined : rec(kind, status);
       // Only a whole error answer naming no generation, or a whole refusal (a 4xx other than a timeout) whatever it named,
       // proves nothing ran; any other is over but unpriced, left for the reconciler.
       if (whole && status >= 400 && ranNothing(status, generation !== undefined)) await d.store.tx((tx) => releaseUnstarted(tx, c, record));
@@ -620,6 +631,7 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
         delete body["deferred_tools"];
         return { reask: true };
       }
+      if (lowered) return { reask: true };
       if (kind === "transient") return { retry: { afterMs: retryAfterMs(res.headers.get("retry-after")) } };
       // A no-route answer may be this run's own learned exclusion's doing (the only other upstream is down): forget the
       // learned upstreams and ask once more without them, rather than ending the run on a route it could still take.
@@ -731,6 +743,10 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
           if (r.kind === "model_unavailable" && !quiet && ignored.length) {
             await d.store.tx((tx) => releaseUnstarted(tx, c, rec(r.kind, res.status)));
             AVOIDED.delete(avoidKey);
+            return { reask: true };
+          }
+          if (lowerBound(r)) {
+            await d.store.tx((tx) => releaseUnstarted(tx, c));
             return { reask: true };
           }
           // Quota, a lost sign-in or a refusal: its failure event goes on to the box, which ends the turn.
