@@ -20,7 +20,7 @@ const FILES_KEPT = 500;
 // Why a served conversation no reader of ours can see is recorded as one accessibility loss.
 const NO_READER = "no sign-in, bot or agent app of this instance can read the conversation";
 // What a walk keeps in the scope's module state between pages, each under its walk's prefix.
-const KEYS = ["newest", "readFrom", "seen", "threads", "pending", "after", "reply", "cold"];
+const KEYS = ["newest", "readFrom", "seen", "threads", "pending", "after", "reply", "cold", "owned"];
 
 const MESSAGE = {
   name: "message",
@@ -474,11 +474,15 @@ async function channelPage(env: Env, me: Me, channel: string, from: From, state:
   const now = env.now();
   const since = Date.parse(from.since);
   const oldest = tsAt(week ? now - WEEK_DAYS * DAY : since);
+  // A recovery walk reads the history back at least a week: a thread whose parent is older than the walked range is named only
+  // by that parent (its `latest_reply`), and may hold a first mention of the owner that no other read returns. Counted from the walk's
+  // frozen end, so every page asks for the same range.
+  const historyOldest = from.until === undefined ? oldest : tsAt(Math.min(since, Date.parse(from.until) - FEED_ACTIVE_MS));
   const latest = from.until === undefined ? undefined : tsAt(Date.parse(from.until));
   // After a rate limit mid-page the next fetch (`threads`) skips the history read: the threads not yet read, and where the history
   // continues, are in the scope's state.
   const resume = from.page === THREADS;
-  const historyParams = { channel, oldest, limit: "200", ...(latest ? { latest } : {}), ...(from.page && !resume ? { cursor: from.page } : {}) };
+  const historyParams = { channel, oldest: historyOldest, limit: "200", ...(latest ? { latest } : {}), ...(from.page && !resume ? { cursor: from.page } : {}) };
   let reader: Reader;
   let r: Obj;
   if (resume) {
@@ -519,6 +523,8 @@ async function channelPage(env: Env, me: Me, channel: string, from: From, state:
   const items: Item[] = [];
   const seen = new Set(first ? [] : held("seen"));
   const threads = new Set(first ? [] : held("threads"));
+  // Threads an older parent showed the owner in: it is not stored, and a resumed walk reads no history again.
+  const owned = new Set(first ? [] : held("owned"));
   const stagedFiles = fileRevisions(state[key("files")]);
   const rememberFile = (file: string, revision: string) => {
     stagedFiles.delete(file);
@@ -578,7 +584,7 @@ async function channelPage(env: Env, me: Me, channel: string, from: From, state:
   // A complete reply_users list without the owner rules out their replies; a missing or truncated list leaves it unknown.
   const participation = async (root: Obj | undefined, ts: string): Promise<boolean | undefined> => {
     if (owner === undefined || week) return false;
-    if (root?.user === owner || strings(root?.reply_users).includes(owner)) return true;
+    if (owned.has(ts) || root?.user === owner || strings(root?.reply_users).includes(owner)) return true;
     if ((await known()).has(ts) || (await env.openAsk(team.team, channel, ts))) return true;
     const users = strings(root?.reply_users);
     const count = typeof root?.reply_users_count === "number" ? root.reply_users_count : undefined;
@@ -684,7 +690,10 @@ async function channelPage(env: Env, me: Me, channel: string, from: From, state:
     for (const m of objs(r.messages)) {
       const ts = String(m.ts);
       const replied = Number(m.reply_count) > 0;
-      await add(m, !week && owner !== undefined && replied && (strings(m.reply_users).includes(owner) || (await known()).has(ts)));
+      // An older parent is read only to name its thread and the owner's part in it: it is not of the walked range.
+      if (walk === "history" && Number(ts) <= Number(oldest)) {
+        if (owner !== undefined && (m.user === owner || strings(m.reply_users).includes(owner))) owned.add(ts);
+      } else await add(m, !week && owner !== undefined && replied && (strings(m.reply_users).includes(owner) || (await known()).has(ts)));
       if (replied && Number(m.latest_reply) > Number(oldest)) named.set(ts, oldest);
     }
   } catch (err) {
@@ -708,7 +717,7 @@ async function channelPage(env: Env, me: Me, channel: string, from: From, state:
     }
   }
   const more = str(isObj(r.response_metadata) ? r.response_metadata.next_cursor : undefined);
-  const out: Record<string, Json> = { type: [type], reader: [reader], [key("newest")]: [String(newest)], [key("readFrom")]: [readFrom], ...filesState(), [key("pending")]: [], [key("after")]: [], [key("reply")]: [] };
+  const out: Record<string, Json> = { type: [type], reader: [reader], [key("newest")]: [String(newest)], [key("readFrom")]: [readFrom], [key("owned")]: [...owned], ...filesState(), [key("pending")]: [], [key("after")]: [], [key("reply")]: [] };
   // What the page has seen so far, read after its threads (they add to it): the weekly pass tombstones the rest.
   const progress = (): Record<string, Json> => ({ ...filesState(), ...(week ? { [key("seen")]: [...seen], [key("threads")]: [...threads] } : {}) });
   const todo = [...named];

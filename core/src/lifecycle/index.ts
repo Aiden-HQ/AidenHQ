@@ -5,7 +5,7 @@ export { kernelRunDir, libraryCredential, libraryFetch, migrationsDir, runKernel
 export { watchKernel } from "./watchdog.ts";
 export { createLifecycle, moduleMigrations, mountLifecycle, packagedSchema, probeReady, recordOpen } from "./open.ts";
 export { reviewUpdate, type OwnerNotice, type RefusedUpdate, type Refusals, type UpdateTarget } from "./review.ts";
-export { CheckDeferred, createUpdateLoop, httpCall, PLATFORM_MANAGED, PRODUCT_REPO, updaterClient, type Deployed, type FullClient } from "./updater-client.ts";
+export { CheckDeferred, createUpdateLoop, httpCall, observeUpdateBlocks, PLATFORM_MANAGED, PRODUCT_REPO, updaterClient, type Deployed, type FullClient } from "./updater-client.ts";
 export { createUpdateReviewer, githubDiff } from "./update-reviewer.ts";
 export { ownerNotice, ownerUpdates, refusedUpdate, startUpdates, updateRefusals } from "./updates.ts";
 export { upgradeProblems } from "./problems.ts";

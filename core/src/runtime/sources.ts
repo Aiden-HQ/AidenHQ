@@ -31,7 +31,8 @@ export function registerSourceOps(host: ModuleHost): void {
 
 const ok = (what: string, r: Awaited<ReturnType<ModuleHost["workers"]["invoke"]>>): unknown => {
   if ("ok" in r) return r.value;
-  throw new Error(`${what}: ${r.error}: ${r.why}`);
+  // `invoke`: how the call ended, typed (a lost listener is counted by it: sources/push.ts).
+  throw Object.assign(new Error(`${what}: ${r.error}: ${r.why}`), { invoke: r.error });
 };
 
 // The kernel's `now` goes with every `start` and `fetch`: a module times "now" by it, never by its own clock, so a replay at another

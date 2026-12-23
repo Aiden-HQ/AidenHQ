@@ -4,7 +4,7 @@ import { AGENT_REPO, AGENT_REPOS_MAX, AgentSessionSpec, MemoryMb, SessionResult,
 import { append } from "../events/index.ts";
 import { MASK, maskLog, maskValues, refuse, SandboxId, secretValues, TaskId, type AttemptRef, type Refusal, type WorkspaceId, log } from "../kinds/index.ts";
 import type { ProviderId } from "../models/index.ts";
-import { closeEnvelope, envelopeUsd, holds, reserveEnvelope, type LimitsOf, type TrueUp } from "../policy/index.ts";
+import { closeEnvelope, holds, reserveEnvelope, roomUsd, type LimitsOf, type TrueUp } from "../policy/index.ts";
 import { lockVolume, type Store, type Tx } from "../store/index.ts";
 import type { AttemptCtx } from "../work/index.ts";
 import type { LauncherClient } from "./client.ts";
@@ -355,14 +355,13 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; launcher: Launche
         // The plan login never goes to a box whose task holds code from outside its repositories (ADR 0022): on the plan, such a
         // task's agent can't run.
         if (plan && untrusted) return refuse("untrusted_plan", "this task holds code from outside its repositories, and the Claude plan's login never goes to such a computer");
-        const env = await reserveEnvelope(tx, { workItem: a.item, attempt: refOf(a), ...(ask.since ? { since: ask.since } : {}) }, step, envelopeUsd, limits);
+        const env = await reserveEnvelope(tx, { workItem: a.item, attempt: refOf(a), ...(ask.since ? { since: ask.since } : {}) }, step, limits);
         if ("kind" in env) return env;
         const toolSet = toolSetOf(ask.tools, untrusted);
         const toolCatalog = catalogOf(ask.catalog, untrusted);
         const thread = ask.fresh ? { fresh: true, handbook: ask.handbook, billedUsd: 0 } : await threadOf(tx, a, { provider: ask.provider, handbook: ask.handbook, toolSet, catalog: toolCatalog, volume });
-        // Claude Code is held to what the envelope could reserve (less than its size near a limit): the CLI's spend is never
-        // more than the hold it settles against.
-        const held = plan ? z.number().parse((await tx.query("select reserved_usd::float8 as usd from core.spend where workspace_id = $1 and id = $2", [a.ws, env.id])).rows[0]?.usd) : 0;
+        // Claude Code calls Anthropic itself, so no call of its is checked here: the run is held to what is left now.
+        const left = plan ? await roomUsd(tx, limits, { ws: a.ws, task: a.task, since: ask.since }) : 0;
         const deadline = new Date(d.now().getTime() + RUN_MIN * 60_000);
         // Built through the runner's own schema, so a spec the box would refuse fails here, loudly. On the plan Claude Code calls
         // Anthropic itself; the gateway serves only its box tools' calls (the review models) on the plan.
@@ -370,7 +369,7 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; launcher: Launche
           mode: "agent", sandbox: id, agent: ask.agentName, harness: plan ? "claude" : "codex", model: ask.model, effort: ask.effort, models: [...new Set([ask.model, ...(untrusted ? [] : review)])], skills: toolless ? [] : ask.skills,
           // An untrusted task's box brings no repo its text names (ADR 0022: its code reaches nothing beyond what it holds).
           repos: untrusted ? [] : ask.repos, notes: untrusted ? [] : ask.notes, web: ask.web && !untrusted, ...(toolless ? { toolless } : {}), handbook: thread.handbook, fresh: thread.fresh, toolSet, prompt: ask.prompt, fullPrompt: ask.fullPrompt, deadlineAt: deadline.toISOString(), kernelUrl: d.boxUrl,
-          ...(plan ? { plan: { budgetUsd: Math.max(0.01, Math.min(envelopeUsd, held)), ...(!thread.fresh && thread.billedUsd > 0 ? { billedUsd: thread.billedUsd } : {}) } } : {}),
+          ...(plan ? { plan: { budgetUsd: Math.max(0.01, left), ...(!thread.fresh && thread.billedUsd > 0 ? { billedUsd: thread.billedUsd } : {}) } } : {}),
         });
         // The long texts go beside the spec (the box reads both back as one); a first-turn prompt that is the prompt is not stored twice.
         const { handbook, prompt, fullPrompt, ...row } = spec;

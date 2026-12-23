@@ -885,6 +885,52 @@ test("a thread with replies that moved in the last week is read on every poll (o
   expect(old.asked).toEqual([tsAt(Date.parse(from("D1").since))]);
 });
 
+test("a recovery walk finds a first mention in a thread the owner is not in, its parent older than the walked range but within a week", async () => {
+  const [since, until] = [NOW - 3_600_000, NOW];
+  const at = (msAgo: number) => tsAt(NOW - msAgo);
+  const reply = { ts: at(1_800_000), thread_ts: at(3 * 86_400_000), user: "UX", text: "<@UOWNER> can you check?" };
+  const root = { ts: reply.thread_ts, thread_ts: reply.thread_ts, user: "UY", text: "old question", reply_count: 1, latest_reply: reply.ts, reply_users: ["UX"], reply_users_count: 1 };
+  // Slack answers history with the top-level messages newer than `oldest`, and only those. The walk reaches this page days after
+  // its range was frozen (a long pause): the week is counted from the range's end, not from the clock.
+  const env: Env = {
+    ...tapeEnv(),
+    now: () => NOW + 5 * 86_400_000,
+    async api(method, params = {}) {
+      if (method === "conversations.history") return { ok: true, messages: [root].filter((m) => Number(m.ts) > Number(params.oldest)), response_metadata: { next_cursor: "" } };
+      return { ok: true, messages: [root, reply], response_metadata: { next_cursor: "" } };
+    },
+  };
+  const r = await fetchScope(env, "C9", { since: ISO(since), until: ISO(until) }, { type: ["public"] });
+  if (!("page" in r)) throw new Error("no page");
+  // Only what moved in the walked range: the old parent is read to find the thread, never re-emitted.
+  expect(read(r.page.items).map((i) => [i.row?.ts, i.requiredBy?.join()])).toEqual([[reply.ts, "intake"]]);
+});
+
+test("a recovery walk keeps what an older parent says of the owner's part in its thread, across a rate limit", async () => {
+  const at = (msAgo: number) => tsAt(NOW - msAgo);
+  const reply = { ts: at(1_800_000), thread_ts: at(3 * 86_400_000), user: "UX", text: "any news?" };
+  // The owner answered before the walked range: only the parent's reply_users says so, and the replies read returns neither.
+  const root = { ts: reply.thread_ts, user: "UY", text: "old question", reply_count: 2, latest_reply: reply.ts, reply_users: ["UOWNER", "UX"] };
+  let limited = true;
+  const env: Env = {
+    ...tapeEnv(),
+    async api(method) {
+      if (method === "conversations.history") return { ok: true, messages: [root], response_metadata: { next_cursor: "" } };
+      if (limited) {
+        limited = false;
+        throw new RateLimited(1000);
+      }
+      return { ok: true, messages: [reply], response_metadata: { next_cursor: "" } };
+    },
+  };
+  const range = { since: ISO(NOW - 3_600_000), until: ISO(NOW) };
+  const paused = await fetchScope(env, "C9", range, { type: ["public"] });
+  if (!("page" in paused)) throw new Error("no page");
+  const r = await fetchScope(env, "C9", { ...range, page: "threads" }, { type: ["public"], ...paused.page.state?.set });
+  if (!("page" in r)) throw new Error("no page");
+  expect(read(r.page.items).map((i) => [i.row?.ts, i.requiredBy?.join()])).toEqual([[reply.ts, "intake"]]);
+});
+
 test("a reply in a thread the owner answered in is needed whoever wrote it and whatever it says", async () => {
   const root = { ts: "1701000300.000100", user: "UX", text: "who can look?", thread_ts: "1701000300.000100", reply_count: 2, latest_reply: "1701000400.000100", reply_users: ["UOWNER", "UY"] };
   const env: Env = {

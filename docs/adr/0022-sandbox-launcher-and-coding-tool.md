@@ -26,7 +26,7 @@ truth for each unit of work (spec 4.4). Phase 6 builds the launcher, the compute
     contract successor therefore adopts the running box.
   - The box's one credential is its sandbox token, bound to the sandbox id and generation [R:core.box-token].
 - **Spend.** Every harness call goes through the kernel gateway with ZDR forced. Each call is a child of the session's
-  envelope. The envelope extends until the day, month or task limit refuses, and only the reconciler settles it.
+  envelope. A call is refused once the day, month or task limit is spent (ADR 0032), and only the reconciler settles the envelope.
 - **No vendor credential in a box** [R:core.box-no-credentials].
   - Repos arrive as kernel-made git bundles, and reads go through granted read tools.
   - Pushes go through `code.push`: the kernel fetches the session's final state bundle from its run folder, checks it,

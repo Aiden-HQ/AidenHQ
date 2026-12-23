@@ -300,3 +300,13 @@ test("a new revision that adds a borrower's declared host asks for a sign-in ins
     await again.close();
   }
 });
+
+test("a connection restored after its module was refused carries no reason: nothing refused its sign-in", async () => {
+  const s = await setup();
+  await s.w.q("update core.connections set status = 'problem', problem = 'module refused: bad manifest' where workspace_id = $1 and name = 'sgn-dyn'", [s.w.ws]);
+  const module = s.w.host.registry.modules.get("sgnvendor")!;
+  expect(await s.w.host.publish({ ...module, digest: "fixed" })).toEqual({ ok: true });
+  expect(await s.status("sgn-dyn")).toEqual({ status: "needs_connect", problem: null });
+  const [event] = await s.w.q("select body from events.log where kind = 'connection.status' and body->>'connection' = 'sgn-dyn' order by position desc limit 1");
+  expect(event?.["body"]).toMatchObject({ status: "needs_connect", from: "problem", reason: null });
+});

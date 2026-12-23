@@ -19,9 +19,15 @@ producers (the updater, the kernel, or both).
   `telemetry.hour` row (`telemetry-health.ts`, and a partial one when it stops), sent from the same page as `error.fingerprint`
   (kernel errors from `log("error")` and the Board's browser errors via `POST /api/telemetry/board-error`: a known class name, a
   fixed-list code and frames of files this release shipped, never a message) and `kernel.liveness` (scheduler steps and event-loop lag
-  as latency buckets, the longest due wake, dead events, feeds by source, database and largest table sizes). An hour that began before a
+  as latency buckets, the longest due wake, dead events, feeds by source, database and largest table sizes, and the two counts
+  below). An hour that began before a
   consent boundary is never sent. The updater's `host.health` never stands in for the kernel's own liveness. It sends only while the
   updater's `telemetry` says on and the `telemetry` setting is not `off`; an install with no updater sends nothing.
+  - `listen_ends`: push listeners that ended unasked in the hour, by source (official name or `custom`) and how:
+    `worker_restarted`, `lease` (another runtime took it), `timeout`, `replaced` or `failed`. A kernel stop, a disconnect, a
+    module switched off and a listen that returns cleanly are not counted. A partial hour (a restart) carries no liveness.
+  - `update_blocked`: the release the automatic update is not starting and why (`manual_upgrade`, `review_refused`,
+    `updater_refused`, `retry_requires_owner`), as last seen in that hour. Waiting for the night window is not a block.
 - **Runs, model calls, tool calls and setup** (`core/src/lifecycle/telemetry-runs.ts`, on the page with the daily counts): per
   closed UTC hour (sent two hours after it closes, so model calls are settled and priced; the last 48 hours at most),
   `run.hourly` by agent role, harness, provider, model, end code and failure `cause` (`runCause`: from the end code and the model gateway's last call for the attempt, never from text: `model_auth`, `model_credit`, `model_rate`, `model_error`, `spend_limit`, `box_start`, `tools_unreachable`, `stalled`, `timeout`, `harness_exit`, `other`; null for a run that finished); `model.hourly`, the spend ledger's one rollup (calls, tokens, cached tokens, cost) by agent role, provider, model,
@@ -29,7 +35,8 @@ producers (the updater, the kernel, or both).
   counts in fixed buckets (`MS_BUCKETS`, `S_BUCKETS`, `STEP_BUCKETS`), so the receiver merges any hours and installs. A run's end
   code and a tool call's failure class are literals recorded where they happened (`core.attempts.outcome.code`,
   `core.tool_calls.failure`). An `error.fingerprint` also carries the HTTP `status` the error or its cause had, when it had one (a number, never its text). The updater's `host_kind` is `server`, `mac-vm`, or `test` (a release-graduation install: the harness sets `AIDENHQ_HOST_KIND=test`; the receiver keeps those out of user counts). A model goes as the gateway used it (an id the vendor billed a generation for, or a catalog lists), an alias without its `~`; anything else, or an id of other than plain id characters, is `other`; an agent only by the key an
-  official module ships (else `custom`). `setup.milestone` goes once per milestone (onboarded, first model call, first
+  official module ships (else `custom`). `tool.hourly` also names up to ten failing tools (`failed_tools`: the shipped
+  tool name and its failures), for the kernel's and official modules' tools only. `setup.milestone` goes once per milestone (onboarded, first model call, first
   connection, first finished run) with the seconds from the install's first start; an install already past one when it updated
   never sends it. A consent boundary skips the whole hour it fell in, and a run that began before it. A model call records the
   provider that served it.
@@ -40,7 +47,16 @@ producers (the updater, the kernel, or both).
   and with the newest day a snapshot of stranded work and unpriced model calls) and `apps.daily` (with the apps platform: the
   deploy funnel to first healthy serve, failures by kind, outages and time to recovery). `usage.daily` also counts the modules
   turned on that day by tier, and the recipes among them; it no longer carries `spend_band` (spend is `model.hourly`), which the contract still accepts from older releases. Each episode counts in the day it settled; joins are made on the
-  install, and only codes, counts and bucketed times leave.
+  install, and only codes, counts and bucketed times leave. `owner.daily` also counts:
+  - `summons`: `acknowledged` is the summonses the kernel put a reaction on, on every source that records one (a source with
+    no reaction, such as mail, is not counted), counted in the day they were opened once a full day has passed (the day
+    before the one reported). `unconfirmed_24h` is those with no delivered message by the agent to that conversation within a
+    day, no delivered reply notice on the task, and no chosen silence (the agent's last run ended done having said nothing on
+    the task and having tried to send nothing to the conversation). A message counts by when it was delivered. Two cases read as unconfirmed although nothing is missing: an answer sent some other way, and a silent run that
+    closed its task with a note.
+  - `pages`: alerts and decision notices delivered that day, by cause (`spend_limit`, `provider`, `task_failed`, `incident`,
+    `connection`, `update`, `write`, `agent`, `other`).
+  - `queued_over_24h`: alerts, decisions and reports still queued after a day; with the newest day only.
 - **Off**: the setting (Settings › Privacy), or `DO_NOT_TRACK=1` / `AIDENHQ_TELEMETRY=off` on the server. An environment opt-out
   seen by any updater process (the `update` command records it before its unit starts) is recorded in `telemetry.json` and stays
   until `AIDENHQ_TELEMETRY=on`. The setting's value is the owner's latest saved word, whatever became of its host apply (a failed

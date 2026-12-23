@@ -36,8 +36,8 @@ async function modelRun(x: SettingsWorld, agent: Parameters<SettingsWorld["task"
 test("a settings change applies live with undo", async () => {
   const x = (w = await settingsWorld());
   const agent = await x.agent("a");
+  await x.q("insert into core.spend (workspace_id, effect_key, step, status, cost_usd) values ($1, 'old', 'old', 'settled', 1.5)", [x.ws]);
   expect(await x.s.ownerSave(x.ws, x.ownerId, [set("spend_day_usd", 1, 0)], "board")).toMatchObject({ rev: { "setting:spend_day_usd": 1 } });
-  expect((await modelRun(x, agent, 0.9))?.state).toBe("done");
   expect((await modelRun(x, agent, 0.2))?.why).toContain("spend_limit");
   const raised = await x.s.ownerSave(x.ws, x.ownerId, [set("spend_day_usd", 2, 1)], "board");
   expect((await modelRun(x, agent, 0.2))?.state).toBe("done");
@@ -50,9 +50,17 @@ test("a settings change applies live with undo", async () => {
 test("a saved limit binds the next reservation", async () => {
   const x = (w = await settingsWorld());
   const agent = await x.agent("a");
+  await x.q("insert into core.spend (workspace_id, effect_key, step, status, cost_usd) values ($1, 'old', 'old', 'settled', 1)", [x.ws]);
   await x.s.ownerSave(x.ws, x.ownerId, [set("task_usd", 0.05, 0)], "board");
-  expect((await modelRun(x, agent, 0.06))?.why).toContain("Task spend cap reached");
-  await x.s.ownerSave(x.ws, x.ownerId, [set("spend_day_usd", 0.01, 0)], "board");
+  // The first call spends past the task's cap, so the next one on that task is refused.
+  x.bodies.set(agent, async (ctx) => {
+    for (const step of ["m#1", "m#2"]) await ctx.model(step, { schema: Out, estimateUsd: 0.06, call: paid(0.06) });
+    return {};
+  });
+  const task = await x.task(agent);
+  await x.settled(task);
+  expect((await x.attempts(task))[0]?.why).toContain("Task spend cap reached");
+  await x.s.ownerSave(x.ws, x.ownerId, [set("spend_day_usd", 0.5, 0)], "board");
   expect(await x.core.store.tx((tx) => x.core.billing.reserveKeyed(tx, x.ws, { key: "embed:1", component: "search", estimateUsd: 0.02 }))).toMatchObject({ code: "spend_limit" });
 });
 
@@ -60,7 +68,8 @@ test("the day limit is install-wide", async () => {
   const x = (w = await settingsWorld());
   const other = crypto.randomUUID();
   await x.db.owner.tx((tx) => tx.query("insert into core.workspaces (id) values ($1)", [other]));
-  await x.s.ownerSave(x.ws, x.ownerId, [set("spend_day_usd", 0.01, 0)], "board");
+  await x.q("insert into core.spend (workspace_id, effect_key, step, status, cost_usd) values ($1, 'old', 'old', 'settled', 1)", [x.ws]);
+  await x.s.ownerSave(x.ws, x.ownerId, [set("spend_day_usd", 0.5, 0)], "board");
   const ws2 = z.uuid().brand<"WorkspaceId">().parse(other);
   expect(await x.core.store.tx((tx) => x.core.billing.reserveKeyed(tx, ws2, { key: "embed:2", component: "search", estimateUsd: 0.02 }))).toMatchObject({ code: "spend_limit" });
 });

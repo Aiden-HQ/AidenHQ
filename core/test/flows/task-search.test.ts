@@ -166,7 +166,7 @@ test("a failed embedding is counted as one error with its cause, and its spend r
   await s.indexer.pass();
   // The fake lists no models, so the price refresh fails on its own (a plain Error); only the embedding's lines are judged.
   const rows = reports.map((r) => errorRow(r, { files: new Set(), assets: new Set() })).filter((r) => r.name !== "Error");
-  expect(rows).toMatchObject([{ component: "search", name: "other", status: 500 }]);
+  expect(rows).toMatchObject([{ component: "search", name: "ModelError", status: 500 }]);
   expect(await w.q("select model, provider from core.spend")).toEqual([{ model: EMBEDDING_MODEL, provider: "openrouter" }]);
 });
 

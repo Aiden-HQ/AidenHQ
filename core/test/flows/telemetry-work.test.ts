@@ -162,3 +162,34 @@ test("the scheduler says why a slot passed in a fixed code, and how late a slot 
   const [late] = await w.events("schedule.late");
   expect(late?.body.late_s).toBeGreaterThanOrEqual(600);
 });
+
+test("delivered alerts and decisions go by cause, on the day the write delivered them; a day-old queue is counted", async () => {
+  const w = await fresh();
+  const agent = await w.agent("pager");
+  const task = await w.task(agent);
+  let n = 0;
+  const notice = async (source: string, kind: string, state: string, made: string, delivered?: string) => {
+    let write: string | null = null;
+    if (delivered) {
+      write = randomUUID();
+      await w.q("insert into core.writes (workspace_id, id, connection, tool, args, digest, effect_key, authority, state, origin, updated_at) values ($1, $2, 'slack', 'send', '{}', 'd', $4, 'owner', 'delivered', '{\"kind\":\"system\"}', $3)", [w.ws, write, at(delivered), write]);
+    }
+    await w.q("insert into core.notices (workspace_id, source, task_id, kind, text, dedupe_key, state, write_id, created_at) values ($1, $2, $3, $4, 'Acme merger', $5, $6, $7, $8)", [w.ws, source, task, kind, `h${n++}`, state, write, at(made)]);
+  };
+  await notice("core:spend-limit:day:x", "alert", "delivered", "09:00", "09:01");
+  await notice("core:spend-limit:day:y", "alert", "delivered", "09:05", "09:06");
+  await notice("core:decision:abc:2026", "decision", "delivered", "10:00", "10:01");
+  await notice(`core:${"a".repeat(64)}`, "alert", "delivered", "10:02", "10:03");
+  await notice("core:notice:updater:1", "alert", "delivered", "10:04", "10:05");
+  await notice("acme-bot:source-notice:payroll-hunter2", "alert", "delivered", "10:06", "10:07");
+  // News is no page; a queued one is not delivered.
+  await notice("core:chat.reply:r", "reply", "delivered", "10:08", "10:09");
+  await notice("core:quota:x", "alert", "queued", "05:00");
+
+  const x = exporter(w);
+  await x.run();
+  const owner = one(x.events(), "owner.daily");
+  expect(owner?.pages).toEqual({ spend_limit: 2, write: 1, agent: 1, update: 1, other: 1 });
+  expect(owner?.queued_over_24h).toBe(1);
+  for (const s of SECRETS) expect(x.bodies.join("")).not.toContain(s);
+});

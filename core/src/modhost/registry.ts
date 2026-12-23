@@ -364,7 +364,7 @@ export async function publishBody(tx: Tx, ws: WorkspaceId, m: LoadedModule, o: P
     // the admitted revision answers and clears it with the connection's saved state.
     const keepHang = m.bundle !== undefined && up.rows[0]?.status === "problem" && up.rows[0]?.problem === HANGING_PROBLEM;
     const outage = up.rows[0]?.outage === true && state.status !== "problem";
-    if (!o.preview && !keepHang && !outage && (up.rows[0]?.status === "problem" || (state.status === "problem" && up.rows[0]?.created !== true))) await reportStatus(tx, ws, name, state.status === "problem" ? { status: "problem", problem: state.problem ?? "it failed its last check" } : { status: state.status });
+    if (!o.preview && !keepHang && !outage && (up.rows[0]?.status === "problem" || (state.status === "problem" && up.rows[0]?.created !== true))) await reportStatus(tx, ws, name, state.status === "problem" ? { status: "problem", problem: state.problem ?? "it failed its last check" } : { status: state.status, reason: null });
     // A connection (re)created here starts ungranted: grants left from a module that gave the name up never carry over.
     if (up.rows[0]?.created === true) {
       await tx.query("delete from core.grants where workspace_id = $1 and connection = $2", [ws, name]);

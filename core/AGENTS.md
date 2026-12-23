@@ -81,6 +81,7 @@ The core: Postgres 18 and TypeScript on Bun. A standalone package with its own `
   `question.outcome`, `docs/design/work.md`). A channel that can change a message it sent names `channel.settle`, and its
   handlers return the effect `answer` for a tapped button.
   Module API 3.28 makes a service's `limits.cpus` optional: without it the service has no processor limit.
+  Module API 3.29 adds `timeout_ms` to a module's `http.fetch` request: a per-request bound in milliseconds, never beyond the call's own deadline.
 - `core/modules/<m>/manifest.yaml` is a protocol 2 module; `core/modules/defaults.json` is the default bundle.
 
 ## Where each area is documented

@@ -6,7 +6,7 @@
 // taken when the newest day is sent. Nothing before the consent boundary (`cut`) is counted or measured.
 import { z } from "zod";
 import { OPEN_TASK, OWNER_AUTHOR_SQL } from "../kinds/index.ts";
-import { AGE_BUCKETS, NoticeKind, NoticeState, OwnerChannel, RoutineSkip, WAIT_BUCKETS } from "../kinds/telemetry.ts";
+import { AGE_BUCKETS, NoticeCause, NoticeKind, NoticeState, OwnerChannel, RoutineSkip, WAIT_BUCKETS } from "../kinds/telemetry.ts";
 import type { Tx } from "../store/index.ts";
 import { blockedCycles, unarmedSql } from "../work/index.ts";
 
@@ -201,6 +201,67 @@ async function notices(db: Db, c: Ctx, w: Window) {
   return out;
 }
 
+/**
+ * The summons whose 24 hours ran out this day: acknowledged ones (the kernel's 👀 was delivered, whatever the source), and those with
+ * no answer seen in that time: no delivered write of the agent into the conversation and no delivered reply notice on the task. An
+ * agent whose last run in that time ended done and said nothing on the task chose silence (NO_REPLY), so that one is not missing.
+ */
+async function summons(db: Db, c: Ctx, w: Window) {
+  const inTime = (at: string) => `${at} >= s.opened_at and ${at} < s.opened_at + interval '24 hours'`;
+  // The messages (signed: a reaction is not one) the agent's runs sent the conversation, and the task's reply notices: tried (any state), and seen delivered in time.
+  const sent = `select 1 from core.writes x where x.workspace_id = s.workspace_id and x.agent_id = s.agent_id and x.attempt_id is not null and x.signed is not null and x.args->>'conversation' = s.conversation and ${inTime("x.created_at")}`;
+  const noticed = `select 1 from core.notices n left join core.writes x on x.workspace_id = n.workspace_id and x.id = n.write_id where n.workspace_id = s.workspace_id and n.task_id = s.task_id and n.kind = 'reply' and ${inTime("n.created_at")}`;
+  const [r] = await rows(
+    db,
+    `select count(*) as acknowledged, count(*) filter (where
+       not exists (${sent} and x.state = 'delivered' and ${inTime("x.updated_at")})
+       and not exists (${noticed} and n.state = 'delivered' and ${inTime("x.updated_at")})
+       and not (coalesce((select a.state = 'done' from core.attempts a where a.workspace_id = s.workspace_id and a.task_id = s.task_id and a.agent_id = s.agent_id and a.started_at >= s.opened_at and ${inTime("a.ended_at")} order by a.ended_at desc limit 1), false)
+         and not exists (${sent} and x.attempt_id in (select a.id from core.attempts a where a.workspace_id = s.workspace_id and a.task_id = s.task_id)) and not exists (${noticed})
+         and not exists (select 1 from core.comments m where m.workspace_id = s.workspace_id and m.task_id = s.task_id and m.kind = 'comment' and m.author->>'agent' = s.agent_id::text and ${inTime("m.at")}))
+     ) as unconfirmed
+     from core.summon_claims s where s.workspace_id = $1 and s.kind = 'summon' and s.reacted_at is not null and s.opened_at >= $2 and s.opened_at < $3`,
+    [c.ws, since(c, new Date(w.from.getTime() - DAY_MS), 0), new Date(w.to.getTime() - DAY_MS)],
+  );
+  return { acknowledged: N.parse(r?.acknowledged ?? 0), unconfirmed_24h: N.parse(r?.unconfirmed ?? 0) };
+}
+
+/** A notice's cause, by its producer's key (`core.notices.source`); the first that matches. */
+const CAUSES: [RegExp, NoticeCause][] = [
+  [/^core:spend-limit:/, "spend_limit"],
+  [/^core:quota:/, "provider"],
+  [/^core:requester:/, "task_failed"],
+  [/^core:incident:/, "incident"],
+  [/^(connections:|core:notice:connection-lost:)/, "connection"],
+  [/^core:notice:(updater|update-review|upgrade-problems):/, "update"],
+  [/^core:(decision|decision\.expired|summon-reply):/, "write"],
+  // An agent's own `notify`: its key is the step's effect key.
+  [/^core:[0-9a-f]{64}$/, "agent"],
+];
+
+/** Alerts and decisions whose delivery landed this day (the write that delivered them), by cause. */
+async function pages(db: Db, c: Ctx, w: Window) {
+  const out: Partial<Record<NoticeCause, number>> = {};
+  const from = c.cut && c.cut > w.from ? c.cut : w.from;
+  for (const r of await rows(
+    db,
+    `select n.source, n.kind from core.notices n join core.writes x on x.workspace_id = n.workspace_id and x.id = n.write_id
+      where n.workspace_id = $1 and n.kind in ('alert', 'decision') and n.state = 'delivered' and x.updated_at >= $2 and x.updated_at < $3 and n.created_at >= $4`,
+    [c.ws, from, w.to, c.cut ?? new Date(0)],
+  )) {
+    const cause = CAUSES.find(([re]) => re.test(String(r.source)))?.[1] ?? "other";
+    // A requester is told of a failure as an alert; as a decision it is a question, not a failure.
+    inc(out, cause === "task_failed" && r.kind === "decision" ? "other" : cause);
+  }
+  return out;
+}
+
+/** Alerts, decisions and reports the delivery ledger has held queued for over a day. */
+async function queuedOverDay(db: Db, c: Ctx) {
+  const [r] = await rows(db, "select count(*) as n from core.notices where workspace_id = $1 and state = 'queued' and kind in ('alert', 'decision', 'report') and created_at >= $2 and created_at < $3", [c.ws, c.cut ?? new Date(0), new Date(c.now - DAY_MS)]);
+  return N.parse(r?.n ?? 0);
+}
+
 async function work(db: Db, c: Ctx, w: Window) {
   const from = c.cut && c.cut > w.from ? c.cut : w.from;
   const logged = await rows(
@@ -339,7 +400,7 @@ export async function dayRollups(db: Db, c: Ctx, day: string, snap: boolean) {
   const a = await approvals(db, c, w);
   const wk = await work(db, c, w);
   const s = snap ? await snapshot(db, c) : { stranded: null, estimates: null };
-  const owner = { asks: await asks(db, c, w, channelOf), approvals: a.approvals, notices: await notices(db, c, w), replies: await replies(db, c, w, channelOf) };
+  const owner = { asks: await asks(db, c, w, channelOf), approvals: a.approvals, notices: await notices(db, c, w), replies: await replies(db, c, w, channelOf), summons: await summons(db, c, w), pages: await pages(db, c, w), ...(snap ? { queued_over_24h: await queuedOverDay(db, c) } : {}) };
   const quality = {
     reopened: wk.reopened,
     writes: wk.writes,

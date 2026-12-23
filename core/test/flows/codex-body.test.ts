@@ -735,7 +735,7 @@ test("on the Claude plan a run is Claude Code in its box on the plan, a ChatGPT 
   // On the Claude plan the run is Claude Code on the plan login, held to the run's budget.
   const onPlan = await l.task(agent, { title: "On the plan" });
   const p1 = await box(l, onPlan, 1);
-  expect(p1.spec).toMatchObject({ harness: "claude", plan: { budgetUsd: 5 } });
+  expect(p1.spec).toMatchObject({ harness: "claude", plan: { budgetUsd: 20 } });
   expect((await l.q("select provider from core.sandboxes where id = $1", [p1.id]))[0]?.provider).toBe("claude");
   await ends(l, p1, { exit: "done", final: "Answered on the plan.", harnessSession: "s1", costUsd: 0.7 });
   await l.settled(onPlan);
@@ -743,7 +743,7 @@ test("on the Claude plan a run is Claude Code in its box on the plan, a ChatGPT 
   // The next run resumes the thread, its budget counted above what the thread already reported.
   await l.tx((x) => comment(x, onPlan, { body: "And then?", by: l.owner }));
   const p2 = await box(l, onPlan, 2);
-  expect(p2.spec).toMatchObject({ harness: "claude", fresh: false, plan: { budgetUsd: 5, billedUsd: 0.7 } });
+  expect(p2.spec).toMatchObject({ harness: "claude", fresh: false, plan: { budgetUsd: 20, billedUsd: 0.7 } });
   await ends(l, p2, { exit: "done", final: "NO_REPLY", harnessSession: "s1" });
   await l.settled(onPlan, 2);
 
@@ -776,24 +776,6 @@ test("on the Claude plan a task holding code from outside its repositories never
   const b = await box(l, later, 1);
   await l.tx((x) => markUntrusted(x.tx, WorkspaceId.parse(x.ws), later, "a fork's head was checked out"));
   expect((await l.q("select stop_reason from core.sandboxes where id = $1", [b.id]))[0]?.stop_reason).toBe("stopped");
-}, 30_000);
-
-test("a launch that open reservations crowd out waits for them and tries again", async () => {
-  const l = await codexWorld({ pauseMs: 300 });
-  const agent = await l.agent("aiden");
-  // Today's limit is all held by an open reservation (a burst of launches), none of it spent.
-  const hold = (await l.q(
-    "insert into core.spend (workspace_id, effect_key, step, try, status, reserved_usd, component) values ($1, 'burst', 'burst', 1, 'reserved', 1000000, 'sandbox') returning id",
-    [l.ws],
-  ))[0]?.id;
-  const task = await l.task(agent, { title: "Crowded out" });
-  await until("the launch waits", async () => (await l.q("select 1 from core.attempts where task_id = $1 and state = 'running' and waiting is not null", [task])).length > 0);
-  expect(await l.q("select 1 from core.sandboxes where task_id = $1", [task])).toEqual([]);
-  // The reservation settles at nothing: the next try launches the box.
-  await l.q("update core.spend set status = 'settled', cost_usd = 0 where id = $1", [hold]);
-  const b = await box(l, task, 1);
-  await ends(l, b, { exit: "done", final: "Ran once there was room.", harnessSession: "t" });
-  await l.settled(task);
 }, 30_000);
 
 test("a delegated task refused at the install's spend limit still pages the owner", async () => {
@@ -831,7 +813,8 @@ test("a box's gateway spend refusal parks at spend_limit, not a harness failure,
   const agent = await l.agent("aiden");
   const task = await l.task(agent, { title: "Over the limit" });
   const b = await box(l, task, 1);
-  await ends(l, b, { exit: "harness_failed", final: "", why: "unexpected status 402 Payment Required: {\"error\":{\"type\":\"spend_limit\"}}", harnessSession: null }, { calls: 0, spendLimit: { message: "the install's spend limit would be exceeded by this model call" } });
+  const raw = "unexpected status 402 Payment Required: the install's spend limit is reached, url: http://10.0.0.1:8200/api/v1/responses";
+  await ends(l, b, { exit: "harness_failed", final: raw, why: raw, harnessSession: null }, { calls: 0, spendLimit: { message: "the install's spend limit is reached" } });
   await l.settled(task);
   expect(await l.q("select state, why, outcome->>'code' as code from core.attempts where task_id = $1", [task])).toEqual([{ state: "failed", why: "spend_limit", code: "spend_limit" }]);
   expect((await l.pending(agent, task)).failed_rev).not.toBeNull();
@@ -839,6 +822,11 @@ test("a box's gateway spend refusal parks at spend_limit, not a harness failure,
   expect(told.length).toBe(1);
   expect(told[0]?.task_id).toBe(task);
   expect(z.object({ text: z.string() }).parse(told[0]?.body).text).toContain("the install's spend limit is reached");
+  // What the task shows is our own sentence: never the harness's HTTP error or the gateway's address.
+  const shown = (await l.comments(task)).map((c) => c.body).join("\n");
+  expect(shown).toContain("**Failed:** the install's spend limit is reached; the run runs again by itself when there is room.");
+  expect(shown).not.toContain("402");
+  expect(shown).not.toContain("http");
   // With room, the same work item runs again and finishes; the episode still has one owner alert.
   const deps = { engine: l.core.engine, now: () => new Date(), attests: () => false };
   expect(await resumeInstallLimit(l.core.store, deps, l.core.settings.limits)).toBe(1);
@@ -884,10 +872,16 @@ test("a parked spend-limit failure pages an owner-routed task once, while a pare
 test("a launch refused at the task's cap fails the attempt with its item kept, so the task runs again once there is room", async () => {
   const l = await codexWorld();
   const agent = await l.agent("aiden");
-  await l.q("insert into core.settings (workspace_id, key, value) values ($1, 'task_usd', '0.001'::jsonb)", [l.ws]);
   const task = await l.task(agent, { title: "Capped" });
+  const first = await box(l, task, 1);
+  await ends(l, first, { exit: "done", final: "Done.", harnessSession: "t" });
+  await l.settled(task);
+  // The first run's attempt spent past the cap, so the next launch is refused.
+  await l.q("insert into core.spend (workspace_id, attempt_id, effect_key, step, status, cost_usd) select workspace_id, id, 'spent', 'spent', 'settled', 1 from core.attempts where task_id = $1", [task]);
+  await l.q("insert into core.settings (workspace_id, key, value) values ($1, 'task_usd', '0.5'::jsonb)", [l.ws]);
+  await l.tx((x) => comment(x, task, { body: "Again", by: l.owner }));
   await until("failed at the cap", async () => (await l.q("select 1 from core.attempts where task_id = $1 and state = 'failed' and why like 'Task spend cap reached%'", [task])).length > 0);
-  expect(await l.q("select 1 from core.sandboxes where task_id = $1", [task])).toEqual([]);
+  expect(await l.q("select 1 from core.sandboxes where task_id = $1", [task])).toHaveLength(1);
   expect((await l.q("select failed_rev is not null as kept from core.pending where task_id = $1", [task]))[0]?.kept).toBe(true);
 }, 30_000);
 

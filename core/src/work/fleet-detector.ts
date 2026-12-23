@@ -623,7 +623,7 @@ export async function detectorLists(tx: Tx, ws: string, now: Date, o: { gate?: M
   const days = (
     // Days in UTC from each call's own time: the ledger's `day` column is the inserting session's date.
     await tx.query(
-      "select ((at at time zone 'UTC')::date)::text as day, sum(cost_usd) as usd from core.spend where workspace_id = $1 and status = 'settled' and at >= $2 and cost_usd > 0 group by 1",
+      "select ((at at time zone 'UTC')::date)::text as day, sum(cost_usd) as usd from core.spend where workspace_id = $1 and status in ('settled', 'interrupted') and at >= $2 and cost_usd > 0 group by 1",
       [ws, new Date(Date.parse(`${new Date(now.getTime() - 9 * DAY).toISOString().slice(0, 10)}T00:00:00Z`))],
     )
   ).rows.map((r) => z.object({ day: z.string(), usd: z.coerce.number() }).parse(r)).map((r) => [r.day, r.usd] as const);
@@ -633,7 +633,7 @@ export async function detectorLists(tx: Tx, ws: string, now: Date, o: { gate?: M
         await tx.query(
           `select coalesce(a.key, 'kernel') as agent, sum(s.cost_usd) as usd from core.spend s left join core.attempts x on x.workspace_id = s.workspace_id and x.id = s.attempt_id
            left join core.agents a on a.workspace_id = x.workspace_id and a.id = x.agent_id
-           where s.workspace_id = $1 and s.status = 'settled' and (s.at at time zone 'UTC')::date = $2::date group by 1 order by 2 desc limit 3`,
+           where s.workspace_id = $1 and s.status in ('settled', 'interrupted') and (s.at at time zone 'UTC')::date = $2::date group by 1 order by 2 desc limit 3`,
           [ws, worst.day],
         )
       ).rows.map((r) => z.object({ agent: z.string(), usd: z.coerce.number() }).parse(r)).map((r) => ({ agent: r.agent, usd: Math.round(r.usd * 100) / 100 }))

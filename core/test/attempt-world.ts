@@ -31,8 +31,8 @@ export async function attemptDb() {
   const owner: Parameters<typeof reserveEnvelope>[1] = { workItem: "w1", attempt: ref };
   const q = async (sql: string, params: unknown[] = []) => (await db.store.pool.query(sql, params)).rows;
   const held = async () => Number((await q("select coalesce(sum(usd), 0)::float8 as usd from core.ledger"))[0].usd);
-  const envelope = async (usd: number, limits: Limits) => {
-    const r = await db.store.tx((tx) => reserveEnvelope(tx, owner, "code:a", usd, limits));
+  const envelope = async (limits: Limits) => {
+    const r = await db.store.tx((tx) => reserveEnvelope(tx, owner, "code:a", limits));
     if (!("id" in r)) throw new Error(r.why);
     return { ws, id: r.id };
   };
