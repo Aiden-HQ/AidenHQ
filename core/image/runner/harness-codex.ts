@@ -173,6 +173,15 @@ const overflowError = (e: unknown): boolean => {
 };
 const overflowText = (final: string, overflow: boolean): string =>
   overflow && !contextOverflow(final) ? `context window exceeded${final ? `: ${final}` : ""}` : final;
+// A response cut off at the model's output-token limit leaves the thread unusable; unlike context-window exhaustion its reason
+// is output length, so `contextOverflow` does not match it.
+const MAX_OUTPUT_TOKENS = /Incomplete response returned,\s*reason:\s*max_output_tokens/i;
+const maxOutputTokensError = (e: unknown): boolean => {
+  if (typeof e === "string") return MAX_OUTPUT_TOKENS.test(e);
+  if (typeof e !== "object" || e === null) return false;
+  if ("message" in e && typeof e.message === "string" && MAX_OUTPUT_TOKENS.test(e.message)) return true;
+  return "data" in e && maxOutputTokensError(e.data);
+};
 
 export const codex: Harness = {
   name: "codex",
@@ -182,6 +191,7 @@ export const codex: Harness = {
     let failure = "";
     let failureTerminal = false;
     let failureOverflow = false;
+    let failureNonResumable = false;
     let steps = 0;
     let seq = 0;
     let turnId = "";
@@ -267,6 +277,7 @@ export const codex: Harness = {
           failure = JSON.stringify(m.params.error).slice(0, 500);
           failureTerminal ||= m.params.willRetry !== true;
           failureOverflow = m.params.willRetry !== true && overflowError(m.params.error);
+          failureNonResumable = m.params.willRetry !== true && maxOutputTokensError(m.params.error);
         }
         else if (m.method === "item/started" && m.params?.item?.type === "userMessage") read(m.params.item.content);
         else if (m.method === "item/completed" && m.params?.item?.type === "agentMessage" && m.params.item.text?.trim()) said = m.params.item.text.trim();
@@ -283,11 +294,14 @@ export const codex: Harness = {
         proc.child.stdin?.write(`${JSON.stringify({ id: seq, method, params })}\n`);
       });
     let session: string | null = o.resume;
-    // A failure that ran out of room drops the thread, so the next attempt (or the agent's retry) starts fresh.
-    const failed = (final: string, overflow: boolean): HarnessResult => {
-      if (overflow) {
+    // A failure that leaves the thread unusable drops it, so the next attempt (or the agent's retry) starts fresh.
+    const failed = (final: string, overflow: boolean, nonResumable = false): HarnessResult => {
+      if (overflow || nonResumable) {
         forgetSession(o.stateDir);
-        return withTimes({ exit: "failed", final: overflowText(final, true), session: null, steps, contextOverflow: true });
+        return withTimes({
+          exit: "failed", final: overflow ? overflowText(final, true) : final, session: null, steps,
+          ...(overflow ? { contextOverflow: true as const } : { nonResumable: true as const }),
+        });
       }
       return withTimes({ exit: "failed", final, session, steps });
     };
@@ -310,17 +324,21 @@ export const codex: Harness = {
       if (missing) return withTimes({ exit: "failed", final: missing, session: null });
       if ("exited" in result) {
         if (proc.timedOut()) return withTimes({ exit: "timeout", final: said, session });
-        return failed(failure || `codex app-server exited (${result.exited})`, failureOverflow);
+        return failed(failure || `codex app-server exited (${result.exited})`, failureOverflow, failureNonResumable);
       }
       if (result.status === "completed") return withTimes({ exit: "done", final: said, session, steps });
       // No error and no terminal failure notification: Codex cancelled the turn and saved its thread, so the kernel resumes the item.
       if (result.status === "interrupted" && !result.error && !failureTerminal) return withTimes({ exit: "failed", final: "the turn ended interrupted", session, steps, interrupted: true });
-      return failed(result.error?.message || failure || `the turn ended ${result.status}`, overflowError(result.error) || failureOverflow);
+      return failed(
+        result.error?.message || failure || `the turn ended ${result.status}`,
+        overflowError(result.error) || failureOverflow,
+        maxOutputTokensError(result.error) || failureNonResumable,
+      );
     } catch (e) {
       if (proc.timedOut()) return withTimes({ exit: "timeout", final: said, session });
       if (missing) return withTimes({ exit: "failed", final: missing, session: null });
       const why = e instanceof Error ? e.message : String(e);
-      return failed(why, contextOverflow(why));
+      return failed(why, contextOverflow(why), MAX_OUTPUT_TOKENS.test(why));
     } finally {
       polling.abort();
       // What the turn read before it ended is acknowledged first: the run's finish counts those comments as answered.

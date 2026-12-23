@@ -308,6 +308,159 @@ test("a fresh retry after context overflow sees the comments the interrupted tur
   expect(result).toMatchObject({ exit: "done", final: "said" });
 });
 
+test("a resumed turn that ends at the output limit reruns once fresh with the full prompt and comments, and the fresh session replaces it", async () => {
+  const b = box();
+  const home = join(b.ws, ".aidenhq", "codex");
+  const seed = fakeHarness();
+  const first = await agentRun(agentSpec(), b, seed.harness);
+  const calls: { resume: string | null; prompt: string }[] = [];
+  const inbox: Inbox = { poll: async () => [{ id: "c1", text: "Also check staging." }], read: async () => {}, rotated: async () => {} };
+  const harness: Harness = {
+    name: "codex",
+    async run(_spec, o) {
+      calls.push({ resume: o.resume, prompt: o.prompt });
+      if (calls.length === 1) {
+        const got = (await o.inbox?.poll(new AbortController().signal)) ?? [];
+        await o.inbox?.read(got.map((c) => c.id));
+        return {
+          exit: "failed", final: "Incomplete response returned, reason: max_output_tokens", session: o.resume, nonResumable: true,
+          steps: 2, commands: [{ cmd: "npm test", at: new Date().toISOString(), ms: 120, exit: 0 }],
+        };
+      }
+      saveSession(o.stateDir, "thread-fresh");
+      return { exit: "done", final: "said", session: "thread-fresh" };
+    },
+  };
+  const result = await runAgent(agentSpec(), { ...b, token: "tok", harness, deadline: new Date(Date.now() + 30_000), abort: new AbortController().signal, progress() {}, log() {}, bundle, inbox });
+  expect(calls.map((c) => c.resume)).toEqual([first.harnessSession, null]);
+  expect(calls[1]?.prompt).toContain("FULL");
+  expect(calls[1]?.prompt).toContain("Also check staging.");
+  expect(result).toMatchObject({ exit: "done", final: "said", harnessSession: "thread-fresh", steps: 2 });
+  expect(result.commands).toEqual([{ cmd: "npm test", at: expect.any(String), ms: 120, exit: 0 }]);
+  expect(loadSession(home)).toBe("thread-fresh");
+
+  // One rerun only: both turns ending at the limit leave no session for the next run.
+  const twice = fakeHarness([
+    (o) => ({ exit: "failed", final: "Incomplete response returned, reason: max_output_tokens", session: o.resume, nonResumable: true }),
+    (o) => (saveSession(o.stateDir, "thread-fresh-2"), { exit: "failed", final: "Incomplete response returned, reason: max_output_tokens", session: "thread-fresh-2", nonResumable: true }),
+  ]);
+  const stopped = await agentRun(agentSpec(), b, twice.harness);
+  expect(twice.calls.map((c) => c.resume !== null)).toEqual([true, false]);
+  expect(stopped).toMatchObject({ exit: "harness_failed", harnessSession: null });
+  expect(loadSession(home)).toBeNull();
+});
+
+test("a fresh turn that ends at the output limit makes one call and leaves no session", async () => {
+  const b = box();
+  const home = join(b.ws, ".aidenhq", "codex");
+  const { harness, calls } = fakeHarness([(o) => {
+    saveSession(o.stateDir, "thread-fresh");
+    return { exit: "failed", final: "Incomplete response returned, reason: max_output_tokens", session: "thread-fresh", nonResumable: true };
+  }]);
+  const result = await agentRun(agentSpec(), b, harness);
+  expect(calls).toHaveLength(1);
+  expect(result).toMatchObject({ exit: "harness_failed", harnessSession: null });
+  expect(result.why).toContain("max_output_tokens");
+  expect(loadSession(home)).toBeNull();
+});
+
+test("a resumed turn whose stderr shows a failed pre-sampling compact reruns once fresh and reports the compaction line", async () => {
+  const b = box();
+  const home = join(b.ws, ".aidenhq", "codex");
+  mkdirSync(home, { recursive: true });
+  saveSession(home, "thr-1");
+  const progress: string[] = [];
+  const saved = { path: process.env.PATH, mode: process.env.FAKE_CODEX_MODE };
+  process.env.PATH = `${fakeBin}:${saved.path}`;
+  process.env.FAKE_CODEX_MODE = "pre-sampling-compact";
+  try {
+    const result = await runAgent(agentSpec({ kernelUrl: KERNEL }), {
+      ...b, token: "tok", harness: codex, deadline: new Date(Date.now() + 30_000), abort: new AbortController().signal,
+      progress: (l) => progress.push(l), log() {}, bundle: async () => {},
+    });
+    expect(result.exit).toBe("harness_failed");
+    expect(result.why).toContain("Failed to run pre-sampling compact");
+    expect(result.resumed).toBe(false);
+    expect(progress.filter((l) => l.includes("runs again on a fresh thread"))).toHaveLength(1);
+    expect(loadSession(home)).toBeNull();
+  } finally {
+    if (saved.path === undefined) delete process.env.PATH;
+    else process.env.PATH = saved.path;
+    if (saved.mode === undefined) delete process.env.FAKE_CODEX_MODE;
+    else process.env.FAKE_CODEX_MODE = saved.mode;
+  }
+});
+
+test("a fresh retry after a failed pre-sampling compact sees the comments the turn read", async () => {
+  const b = box();
+  const home = join(b.ws, ".aidenhq", "codex");
+  const first = await agentRun(agentSpec(), b, fakeHarness().harness);
+  const calls: { resume: string | null; prompt: string }[] = [];
+  const inbox: Inbox = { poll: async () => [{ id: "c1", text: "Also check staging." }], read: async () => {}, rotated: async () => {} };
+  const harness: Harness = {
+    name: "codex",
+    async run(_spec, o) {
+      calls.push({ resume: o.resume, prompt: o.prompt });
+      if (calls.length === 1) {
+        const got = (await o.inbox?.poll(new AbortController().signal)) ?? [];
+        await o.inbox?.read(got.map((c) => c.id));
+        o.stderr?.("ERROR codex_core::session::turn: Failed to run pre-sampling compact\n");
+        return { exit: "failed", final: "the turn ended failed", session: o.resume };
+      }
+      saveSession(o.stateDir, "thread-fresh");
+      return { exit: "done", final: "said", session: "thread-fresh" };
+    },
+  };
+  const result = await runAgent(agentSpec(), { ...b, token: "tok", harness, deadline: new Date(Date.now() + 30_000), abort: new AbortController().signal, progress() {}, log() {}, bundle, inbox });
+  expect(calls.map((c) => c.resume)).toEqual([first.harnessSession, null]);
+  expect(calls[1]?.prompt).toContain("FULL");
+  expect(calls[1]?.prompt).toContain("Also check staging.");
+  expect(result).toMatchObject({ exit: "done", final: "said", harnessSession: "thread-fresh" });
+  expect(loadSession(home)).toBe("thread-fresh");
+});
+
+test("a fresh thread that fails pre-sampling compact makes one call, clears its session and names the failure", async () => {
+  const b = box();
+  const home = join(b.ws, ".aidenhq", "codex");
+  const { harness, calls } = fakeHarness([(o) => {
+    saveSession(o.stateDir, "thread-fresh");
+    o.stderr?.("ERROR codex_core::session::turn: Failed to run pre-");
+    o.stderr?.("sampling compact\n");
+    return { exit: "failed", final: "codex app-server exited (1)", session: "thread-fresh" };
+  }]);
+  const result = await agentRun(agentSpec(), b, harness);
+  expect(calls).toHaveLength(1);
+  expect(result).toMatchObject({ exit: "harness_failed", harnessSession: null });
+  expect(result.why).toBe("ERROR codex_core::session::turn: Failed to run pre-sampling compact");
+  expect(loadSession(home)).toBeNull();
+});
+
+test("a compaction phrase on stdout does not trigger a fresh rerun, even when the stdout tail is clipped mid-message", async () => {
+  const b = box();
+  await agentRun(agentSpec(), b, fakeHarness().harness);
+  const huge = `{"method":"item/completed","params":{"text":"${"x".repeat(70_000)} Failed to run pre-sampling compact"}}`;
+  const { harness, calls } = fakeHarness([(o) => (o.log(`${huge}\n`), { exit: "failed", final: "the turn ended failed", session: o.resume })]);
+  const failed = await agentRun(agentSpec(), b, harness);
+  expect(calls).toHaveLength(1);
+  expect(failed).toMatchObject({ exit: "harness_failed", why: "the turn ended failed" });
+});
+
+test("a connection-class failure that also failed pre-sampling compact reruns fresh without retrying the thread", async () => {
+  const b = box();
+  const home = join(b.ws, ".aidenhq", "codex");
+  const first = await agentRun(agentSpec(), b, fakeHarness().harness);
+  const { harness, calls } = fakeHarness([(o) => {
+    o.stderr?.("ERROR codex_core::session::turn: Failed to run pre-sampling compact\n");
+    return { exit: "failed", final: "error sending request for url", session: o.resume };
+  }]);
+  const result = await agentRun(agentSpec(), b, harness);
+  expect(calls.map((c) => c.resume)).toEqual([first.harnessSession, null]);
+  expect(calls[1]?.prompt).toContain("FULL");
+  expect(result).toMatchObject({ exit: "done", final: "said" });
+  expect(result.why).toBeUndefined();
+  expect(loadSession(home)).toBe(result.harnessSession);
+});
+
 test("a resumed spec whose volume has no session tells the kernel it rotated before the fresh thread starts", async () => {
   const b = box();
   const events: string[] = [];
@@ -692,6 +845,8 @@ for (const row of [
   { name: "a structured context-window error with a generic message ends the run with no thread", env: { FAKE_CODEX_MODE: "context-overflow-info" }, resume: "thr-1", exit: "failed", final: "context window exceeded", session: null },
   { name: "a context-overflow rejection from turn/start ends the run with no thread", env: { FAKE_CODEX_MODE: "context-overflow-rpc" }, resume: "thr-1", exit: "failed", final: "maximum context length", session: null },
   { name: "a context-overflow error notification before the process exits ends the run with no thread", env: { FAKE_CODEX_MODE: "context-overflow-exit" }, resume: "thr-1", exit: "failed", final: "contextWindowExceeded", session: null },
+  { name: "an incomplete max_output_tokens turn ends the run with no thread, even on a fresh one", env: { FAKE_CODEX_MODE: "max-output-tokens" }, resume: null, exit: "failed", final: "max_output_tokens", session: null },
+  { name: "a resumed thread's incomplete max_output_tokens turn also ends the run with no thread", env: { FAKE_CODEX_MODE: "max-output-tokens" }, resume: "thr-1", exit: "failed", final: "max_output_tokens", session: null },
   { name: "a retryable context-window notification before the process exits keeps the thread", env: { FAKE_CODEX_MODE: "context-overflow-retryable" }, resume: "thr-1", exit: "failed", final: "contextWindowExceeded", session: "thr-1" },
   { name: "an unrelated request failure keeps the thread", env: { FAKE_CODEX_MODE: "request-failure" }, resume: "thr-1", exit: "failed", final: "rejected the request", session: "thr-1" },
 ] as const)

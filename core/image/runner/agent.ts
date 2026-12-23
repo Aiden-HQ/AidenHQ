@@ -8,7 +8,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, renameSync, r
 import { createConnection } from "node:net";
 import { basename, dirname, join } from "node:path";
 import { type AgentSessionSpec, type ProgressFact, type SessionResult, TRIM_MARKER } from "../../launcher/protocol.ts";
-import { forgetSession, installSkills, loadSession, runHarness, type Harness, type HarnessResult, type Inbox } from "./harness.ts";
+import { forgetSession, installSkills, loadSession, PRE_SAMPLING_COMPACT, runHarness, type Harness, type HarnessResult, type Inbox } from "./harness.ts";
 import { BundleUnavailable, syncRepo } from "./clone.ts";
 
 /** What no run leaves for a later one. */
@@ -23,6 +23,12 @@ const STALE_SESSION = /no rollout found for thread id|No conversation found with
 const diagnostics = (log: string) => log.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#") && !l.startsWith("{"));
 const LOG_TAIL = 64 * 1024;
 const exhausted = (r: HarnessResult) => r.contextOverflow === true;
+/** The failed turn's thread cannot be resumed: the turn reruns once on a fresh thread. */
+const unusable = (r: HarnessResult) => exhausted(r) || r.nonResumable === true;
+const GENERIC_FAILURE = /^(?:the turn ended \S+|codex app-server exited \((?:\d+|null)\))$/;
+/** A failure already naming the compaction stands; otherwise a specific rerun error keeps its own words before the diagnostic. */
+const withCompaction = (final: string, compaction: string): string =>
+  PRE_SAMPLING_COMPACT.test(final) ? final : final && !GENERIC_FAILURE.test(final) ? `${compaction}: ${final}` : compaction;
 
 export type AgentRunOpts = {
   ws: string;
@@ -247,27 +253,42 @@ export async function runAgent(spec: AgentSessionSpec, o: AgentRunOpts): Promise
     rmSync(trimmed, { force: true });
     if (harness.exit === "failed" && !o.abort.aborted) {
       const overflow = exhausted(harness);
+      const nonResumable = harness.nonResumable === true;
       const stale = resume && !harness.interrupted ? STALE_SESSION.test(harness.final) || diagnostics(tail).some((l) => STALE_SESSION.test(l)) : false;
-      if (resume && (stale || overflow) && !(overflow && spec.plan)) {
+      const compacted = harness.preSamplingCompact;
+      const fresh = overflow || nonResumable || compacted !== undefined;
+      if (resume && (stale || fresh) && !(fresh && spec.plan)) {
         const replay = [...new Set(readInAttempt)].map((id) => seen.get(id)).filter((text): text is string => text !== undefined);
-        o.progress(stale ? "thread not found: the turn runs again on a fresh thread" : "thread ran out of room: the turn runs again on a fresh thread");
+        o.progress(stale ? "thread not found: the turn runs again on a fresh thread"
+          : overflow ? "thread ran out of room: the turn runs again on a fresh thread"
+          : compacted !== undefined ? "thread could not compact: the turn runs again on a fresh thread"
+          : "the response hit its output limit: the turn runs again on a fresh thread");
         forgetSession(home);
         await raw?.rotated();
         const prior = harness;
         harness = await attempt(null, replay.length ? `${full}\n\n(Comments this turn read before it stopped:\n${replay.join("\n\n")})` : full);
-        if (harness.exit === "failed" && exhausted(harness)) {
+        if (harness.exit === "failed" && unusable(harness)) {
           forgetSession(home);
           harness = { ...harness, session: null };
+        }
+        const rerunCompacted = harness.preSamplingCompact;
+        const compaction = rerunCompacted ?? compacted;
+        if (harness.exit === "failed" && compaction !== undefined) {
+          harness = { ...harness, final: withCompaction(harness.final, compaction) };
+          if (rerunCompacted !== undefined) {
+            forgetSession(home);
+            harness = { ...harness, session: null };
+          }
         }
         harness = {
           ...harness,
           ...(prior.steps === undefined && harness.steps === undefined ? {} : { steps: (prior.steps ?? 0) + (harness.steps ?? 0) }),
           ...(prior.commands?.length || harness.commands?.length ? { commands: [...(prior.commands ?? []), ...(harness.commands ?? [])].sort((a, b) => b.ms - a.ms).slice(0, 20) } : {}),
         };
-      } else if (overflow) {
-        // A fresh thread that ran out of room, or a plan run (which would get its whole budget again in the same run), starts fresh next time.
+      } else if (fresh) {
+        // A fresh thread that ran out of room, ended incomplete or could not compact, or a plan run (which would get its whole budget again in the same run), starts fresh next time.
         forgetSession(home);
-        harness = { ...harness, session: null };
+        harness = { ...harness, session: null, ...(compacted === undefined ? {} : { final: withCompaction(harness.final, compacted) }) };
       }
     }
   } catch (e) {

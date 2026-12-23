@@ -4,6 +4,13 @@ import { AgentSessionSpec } from "../../launcher/protocol.ts";
 import { patchedSpec } from "../../src/sandbox/index.ts";
 
 const start = Date.UTC(2026, 11, 10, 9, 0, 0);
+const specAt = (kernelUrl: string) =>
+  AgentSessionSpec.parse({
+    sandbox: "a1", mode: "agent", prompt: "go", handbook: "# H", fresh: true, web: false, repos: [], agent: "Aiden", harness: "codex",
+    model: "m", effort: "high", models: ["m"], skills: [], deadlineAt: new Date(Date.now() + 60_000).toISOString(), kernelUrl,
+  });
+const runOpts = (progress: (l: string) => void = () => {}) =>
+  ({ workdir: "/tmp", stateDir: "/tmp", resume: null, prompt: "go", deadline: new Date(Date.now() + 30_000), token: "t", abort: new AbortController().signal, progress, log() {} });
 
 test("a spec patch the row's reader would refuse is rejected before it is written; a good one keeps everything else on the row", () => {
   const row = {
@@ -51,3 +58,47 @@ test("a turn cut by a kernel restart resumes only once the kernel itself answers
     void kernel.stop(true);
   }
 }, 30_000);
+
+test("a failed pre-sampling compaction is not retried on the same thread even when its failure reads like a connection error", async () => {
+  let asked = 0;
+  const kernel = Bun.serve({ port: 0, fetch: () => (asked++, new Response("{}", { headers: { "x-aidenhq-kernel": "1" } })) });
+  try {
+    const runs: (string | null)[] = [];
+    const harness: Harness = {
+      name: "codex",
+      async run(_spec, o) {
+        runs.push(o.resume);
+        o.stderr?.("ERROR codex_core::session::turn: Failed to run pre-sampling compact\n");
+        return { exit: "failed", final: "error sending request for url", session: "s1" };
+      },
+    };
+    const r = await runHarness(harness, specAt(`http://127.0.0.1:${kernel.port}`), runOpts());
+    expect(runs).toEqual([null]);
+    expect(asked).toBe(0);
+    expect(r.preSamplingCompact).toBe("ERROR codex_core::session::turn: Failed to run pre-sampling compact");
+  } finally {
+    void kernel.stop(true);
+  }
+});
+
+test("a compaction failure on a connection retry stops further resumes and reports that attempt's diagnostic", async () => {
+  let asked = 0;
+  const kernel = Bun.serve({ port: 0, fetch: () => (asked++, new Response("{}", { headers: { "x-aidenhq-kernel": "1" } })) });
+  try {
+    const runs: (string | null)[] = [];
+    const harness: Harness = {
+      name: "codex",
+      async run(_spec, o) {
+        runs.push(o.resume);
+        if (runs.length === 2) o.stderr?.("ERROR codex_core::session::turn: Failed to run pre-sampling compact\n");
+        return { exit: "failed", final: "error sending request for url", session: "s1" };
+      },
+    };
+    const r = await runHarness(harness, specAt(`http://127.0.0.1:${kernel.port}`), runOpts());
+    expect(runs).toEqual([null, "s1"]);
+    expect(asked).toBe(1);
+    expect(r.preSamplingCompact).toContain("Failed to run pre-sampling compact");
+  } finally {
+    void kernel.stop(true);
+  }
+});
