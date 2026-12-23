@@ -765,10 +765,12 @@ function expand(connection: string, g: "read" | "write" | string[], tools: ToolR
   return tools.filter((t) => !t.named && t.grants === "any" && (t.access === "read" || (g === "write" && t.access === "write"))).map((t) => t.tool);
 }
 
-/** The tools `<connection>: read` in a manifest grants now; undefined while the connection has none loaded. */
+/** The tools `<connection>: read` in a manifest grants that can run now (none the vendor changed under it); undefined while the connection has none loaded. */
 export async function readsOf(l: Pick<Load, "tx" | "ws" | "all">, connection: string): Promise<string[] | undefined> {
   const tools = await toolsOn(l, connection);
-  return tools && expand(connection, "read", tools);
+  if (!tools) return undefined;
+  const drifted = new Set((await l.tx.query("select tool from core.tools where workspace_id = $1 and connection = $2 and drift is not null", [l.ws, connection])).rows.map((r) => String(r.tool)));
+  return expand(connection, "read", tools).filter((t) => !drifted.has(t));
 }
 
 // What a `read_only` agent never holds on a connection: every tool not declared a read. AidenHQ's own tools (`core`) stay.

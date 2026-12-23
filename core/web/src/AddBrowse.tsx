@@ -253,12 +253,13 @@ function DescribeBar() {
     setBusy(true);
     setError("");
     const words = `New agent: ${job}`;
+    const at = location.hash;
     try {
       const { task } = await chatApi.start(FRONT, words, requests.current.idFor(words));
       requests.current.landed();
       setText("");
       // The owner may have moved on while it was sent: the panel opens only over the page that asked.
-      if (location.hash.startsWith("#/agents/add")) openAsk({ chat: task });
+      if (location.hash === at) openAsk({ chat: task });
     } catch (e) {
       setError(`Couldn't ask ${name}: ${errText(e)}`);
     } finally {

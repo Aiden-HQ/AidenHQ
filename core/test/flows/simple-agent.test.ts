@@ -119,6 +119,9 @@ test("the call has no room for a write, code, an app or a page, and reads only c
   for (const r of [code, core, tool, gone]) expect(refusedWith(r)).toBe("unknown_connection");
   expect(refusedWith(clock)).toBe("invalid");
   expect(refusedWith((await p.ask([{ ...NEW, reads: ["screen"] }]))[0])).toBe("nothing_to_read");
+  // Every read of it changed under its declaration, so none can run.
+  await p.h.q("update core.tools set drift = 'changed' where connection = 'jira' and access = 'read'");
+  expect(refusedWith((await p.ask([NEW]))[0])).toBe("nothing_to_read");
   expect(await team(p)).toEqual([]);
   expect(await folders(p)).toEqual([]);
 }, 60_000);

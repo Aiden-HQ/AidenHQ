@@ -32,15 +32,20 @@ export async function ownerWords(w: Pick<W, "tx" | "ws" | "now" | "attests">, id
   return { id, task: c.task_id, author: c.author, body: words, operator: c.operator };
 }
 
+// Inputs the kernel makes that carry nobody's words.
+const WORDLESS = ["assigned", "reopened", "unblocked", "wait_expired", "decision.made"];
 /** The newest message the run holding `item` answers, on its task, when every one it answers is the owner's own; undefined when none started it or anyone else's words came with theirs. */
 export async function askedInRun(w: Pick<W, "tx" | "ws" | "now" | "attests">, run: { item: string; task: TaskId }): Promise<{ id: string; author: Actor } | undefined> {
   const { rows } = await w.tx.query(
-    `select n.comment_id as id from core.work_items wi join core.inputs n on n.workspace_id = wi.workspace_id and n.agent_id = wi.agent_id and n.task_id = wi.task_id and n.revision > wi.from_rev and n.revision <= wi.to_rev
-      where wi.workspace_id = $1 and wi.id = $2 and n.comment_id is not null order by n.revision desc`,
-    [w.ws, run.item],
+    `select n.comment_id as id, n.body->>'kind' = any($3) or (n.authority = 'owner' and n.sender->>'kind' in ('user', 'connector')) as fine from core.work_items wi join core.inputs n on n.workspace_id = wi.workspace_id and n.agent_id = wi.agent_id and n.task_id = wi.task_id and n.revision > wi.from_rev and n.revision <= wi.to_rev
+      where wi.workspace_id = $1 and wi.id = $2 order by n.revision desc`,
+    [w.ws, run.item, WORDLESS],
   );
   let newest: { id: string; author: Actor } | undefined;
   for (const r of rows) {
+    // Another run's result, a reminder's note, an event: words the owner didn't write here.
+    if (r.id === null && r.fine !== true) return undefined;
+    if (r.id === null) continue;
     const words = await ownerWords(w, String(r.id), [run.task], false);
     if ("code" in words) return undefined;
     newest ??= words;

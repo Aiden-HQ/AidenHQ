@@ -52,9 +52,12 @@ const keyOf = (name: string) => {
 const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 const list = (xs: string[]) => (xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs.at(-1)}`);
 
-const Made = z.object({ name: z.string(), args: z.unknown(), mine: z.boolean(), landed: z.boolean(), failed: z.string().nullable(), live: z.boolean() });
+const Made = z.object({ name: z.string(), args: z.unknown(), mine: z.boolean(), state: z.string(), failed: z.string().nullable(), live: z.boolean() });
 const standing = (m: z.infer<typeof Made>) =>
-  m.live ? `that message already made an agent, [open it](#/agents/t/${m.name})` : !m.landed ? "the agent that message asked for is still being made" : (m.failed ?? "the agent that message made is off now");
+  m.live ? `that message already made an agent, [open it](#/agents/t/${m.name})`
+    : m.state === "unknown" ? "whether that message's agent landed could not be confirmed, so it is not made a second time"
+    : m.state !== "delivered" ? "the agent that message asked for is still being made"
+    : (m.failed ?? "the agent that message made is off now");
 
 /** The owner's message this run answers, the request this very call (`effect`) already recorded, or why no agent is made. */
 export async function askOf(tx: Tx, ref: AttemptRef, effect: string | undefined, d: NewAgents): Promise<{ asked: string } | { args: unknown } | Refusal> {
@@ -66,7 +69,7 @@ export async function askOf(tx: Tx, ref: AttemptRef, effect: string | undefined,
   // One message makes one agent, however often it is delivered (`writes_agent_new` holds two calls at once to it).
   const made = Made.optional().parse(
     (await tx.query(
-      `select w.args->>'name' as name, w.args, w.effect_key is not distinct from $3 as mine, w.state = 'delivered' as landed, w.outcome->>'tell_the_owner' as failed,
+      `select w.args->>'name' as name, w.args, w.effect_key is not distinct from $3 as mine, w.state, w.outcome->>'tell_the_owner' as failed,
               exists (select 1 from core.agents a where a.workspace_id = w.workspace_id and a.key = w.args->>'name' and a.module = a.key and a.enabled) as live
          from core.writes w where w.workspace_id = $1 and w.connection = 'code' and w.tool = 'agent_new' and w.args->>'asked' = $2 and w.state not in ('failed', 'refused', 'cancelled') limit 1`,
       [ref.ws, asked.id, effect ?? null],

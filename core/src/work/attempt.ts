@@ -194,7 +194,9 @@ async function lockRun(w: W, task: TaskId) {
   await lockTask(w.tx, { ws: w.ws, task });
   if (!to?.report.own || to.report.chat) return to;
   const chat = await quietChatTask(w, to.agent, { kind: "system" });
-  return chat ? { ...to, report: { ...to.report, chat } } : to;
+  if (!chat) return to;
+  await lockTask(w.tx, { ws: w.ws, task: chat });
+  return { ...to, report: { ...to.report, chat } };
 }
 
 // AUTH(run) in a local step, after the task's lock.

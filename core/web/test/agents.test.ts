@@ -172,7 +172,7 @@ describe("Add: browse", () => {
       if (p === "/api/modules") return { modules: [], library: [], problems: [] };
       if (p === "/api/teammates") return { rows: [], first: null };
       if (p === "/api/agents") return { roster: [agent("chief-of-staff", "Aiden")], attention: none };
-      if (p === "/api/chats" && m === "POST") return (location.hash = "#/tasks"), { identifier: "WOR-77", task: "t-77" };
+      if (p === "/api/chats" && m === "POST") return (location.hash = "#/agents/add?view=installed"), { identifier: "WOR-77", task: "t-77" };
       return undefined;
     });
     location.hash = "#/agents/add";

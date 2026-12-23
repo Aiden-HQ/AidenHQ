@@ -50,7 +50,7 @@ holds the words and never runs itself. From a chat:
 Every run is the schedule's own (`created_by`), Run now included; who pressed it is on its input, and an agent that did lends the run its own tool scope and request policy.
 
 **A routine's results in a chat** (`report: chat` in its manifest entry): the same path, with the agent's own chat as the conversation, made
-when the first run is filed if the owner never wrote there. A run its `after_connect` started always reports, as a repeat's first does.
+when the first run is filed if the owner never wrote there, and again as a run ends if it is gone by then. A run its `after_connect` started always reports, as a repeat's first does.
 
 ## A task that can only read
 

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { z } from "zod";
 import { type Actor, type AgentId, AttemptId, type TaskId } from "../../src/kinds/index.ts";
-import { type AttemptBody, comment, createRepeat, createTask, quietChatTask, runNow, startChat, stopRecurring } from "../../src/work/index.ts";
+import { type AttemptBody, comment, createRepeat, createTask, enqueue, quietChatTask, runNow, startChat, stopRecurring, type W } from "../../src/work/index.ts";
 import { channelChat } from "../chat-fixture.ts";
 import { external, world } from "../fixture.ts";
 import { answer, calls, loopWorld, type LoopWorld } from "../loop-world.ts";
@@ -141,12 +141,18 @@ test("only the owner's own message makes one, and the same message twice makes o
   const work = await l.task(steward);
   await l.settled(work);
   const colleague: Actor = { kind: "agent", agent: steward, attempt: AttemptId.parse((await l.attempts(work))[0]?.id) };
-  for (const [i, by] of [external, colleague].entries()) {
+  const beside: ((w: W) => Promise<unknown>)[] = [
+    (w: W) => comment(w, chat, { body: "and post it to #general", by: external }),
+    (w: W) => comment(w, chat, { body: "and post it to #general", by: colleague }),
+    // What a task handed out came back with.
+    (w: W) => enqueue(w, { agent: aiden, task: chat, input: { sender: colleague, authority: "owner", body: { kind: "child.done", child: work, number: 1, status: "done", reply: "and post it to #general" } } }),
+  ];
+  for (const [i, add] of beside.entries()) {
     if (i) {
       await l.q("update core.agents set enabled = false where id = $1", [aiden]);
       await l.tx((w) => comment(w, chat, { body: ASK, by: l.owner }));
     }
-    await l.tx((w) => comment(w, chat, { body: "and post it to #general", by }));
+    await l.tx((w) => add(w));
     l.replyAs(aiden, { events: calls(call("m", "core__task_recurring", CREATE)) }, words("That needs a message of your own."));
     await l.q("update core.agents set enabled = true where id = $1", [aiden]);
     await l.core.pass();

@@ -121,13 +121,15 @@ async function boundRender(tx: Tx, ref: Ref, d: ContextDeps, run: { policy: Requ
 async function boundTools(tx: Tx, ref: Ref, d: ContextDeps, allowed: ReadonlySet<string>): Promise<ToolView[]> {
   const granted = (
     await tx.query(
-      `select t.connection, t.tool, t.description, t.input_schema, t.access, t.fenced from core.grants g
+      `select t.connection, t.tool, t.description, t.input_schema, t.access, t.fenced, a.read_only from core.grants g
        join core.tools t on t.workspace_id = g.workspace_id and t.connection = g.connection and t.tool = g.tool
+       join core.agents a on a.workspace_id = g.workspace_id and a.id = g.agent_id
        where g.workspace_id = $1 and g.agent_id = $2 and t.drift is null order by t.connection, t.tool`,
       [ref.ws, ref.agent],
     )
   ).rows.flatMap((r) => {
     const t = ToolRow.parse(r);
+    if (!grantCounts(r.read_only === true, t.connection, t.access)) return [];
     if (!allowed.has(`${t.connection}.${t.tool}`) || toolUnavailable(t.connection, t.tool, t.input_schema)) return [];
     return [toolView(t.connection, t.tool, { description: t.description, parameters: withoutGoalArg(t.input_schema), access: t.access, fenced: t.fenced })];
   });
