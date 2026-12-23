@@ -4,11 +4,12 @@ import { consentOf } from "./consent.ts";
 
 // What a module's row remembers of its manifest (`core.modules.about`), so an off module, which is not in the registry, still
 // says what it needs on and what turning it on gives: every tier alike.
-// `next`: what the listing last fetched for an off module requires, at its commit: the pin a save may be moving to.
-export const About = z.object({ title: z.string(), note: z.string().optional(), access: z.array(z.string()), requires: z.array(z.string()), next: z.object({ sha: z.string(), requires: z.array(z.string()) }).optional() });
+// `next`: the same as the listing last fetched it for an off module, at that commit: what counts once its pin moves there.
+const Facts = z.object({ title: z.string(), note: z.string().optional(), access: z.array(z.string()), requires: z.array(z.string()) });
+export const About = Facts.extend({ next: Facts.extend({ sha: z.string() }).optional() });
 export type About = z.infer<typeof About>;
 
-export const aboutOf = (m: Manifest): About => ({
+export const aboutOf = (m: Manifest): z.infer<typeof Facts> => ({
   title: m.title,
   ...(m.turn_on_note ? { note: m.turn_on_note } : {}),
   // What it needs is listed on its own.

@@ -659,11 +659,11 @@ export async function fetchListed(store: Store, ws: WorkspaceId, o: { root: stri
   // A manifest that can't be read is the loader's to refuse.
   const parsed = parseManifest(manifestOf(fetched.dir), "third-party");
   const manifest = parsed.ok ? parsed.manifest : undefined;
-  // A row already there keeps what its own pin said; what this listing requires is kept beside it, for the save that moves to it.
+  // A row already there keeps what its own pin said; what this listing says is kept beside it, for when the pin moves there.
   await store.pool.query(
     `insert into core.modules (workspace_id, name, tier, digest, state, why, enabled, about) values ($1, $2, 'third-party', $3, 'refused', $4, false, $5)
      on conflict (workspace_id, name) do update set about = coalesce(core.modules.about, excluded.about) || jsonb_build_object('next', $6::jsonb) where $6::jsonb is not null`,
-    [ws, name, `git:${listed.sha}`, NOT_LOADED_YET, manifest ? JSON.stringify(aboutOf(manifest)) : null, manifest ? JSON.stringify({ sha: listed.sha, requires: manifest.requires ?? [] }) : null],
+    [ws, name, `git:${listed.sha}`, NOT_LOADED_YET, manifest ? JSON.stringify(aboutOf(manifest)) : null, manifest ? JSON.stringify({ sha: listed.sha, ...aboutOf(manifest) }) : null],
   );
   return pin;
 }
