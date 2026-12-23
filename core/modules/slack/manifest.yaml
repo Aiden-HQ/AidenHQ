@@ -424,7 +424,7 @@ connections:
         reach: true
       # A rate-limited call was not run, so it is tried again.
       - status: [429]
-        error: '"error"\s*:\s*"ratelimited"'
+        error: '[\s\S]*'
         doc: https://docs.slack.dev/apis/web-api/rate-limits/
       - status: [200]
         error: '^(?=[\s\S]*"ok"\s*:\s*false)[\s\S]*"error"\s*:\s*"(is_archived|msg_too_long|no_text|invalid_blocks|restricted_action|missing_scope)"'

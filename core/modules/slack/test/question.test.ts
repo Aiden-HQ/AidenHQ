@@ -154,7 +154,7 @@ test("with Phone approvals off there are no buttons, only where to answer; taken
   const before = sent.length;
   // Slack rate-limits the edit: it did not run, so it is tried again rather than left showing as open.
   const answer = vendor.state.answer;
-  vendor.state.answer = () => ({ status: 429, body: { ok: false, error: "ratelimited" } });
+  vendor.state.answer = () => ({ status: 429, body: "" });
   await host("owner.withdraw", { key: "t2" });
   await until("the edit is turned away", async () => (await settlePass(), sent.length > before));
   vendor.state.answer = answer;
