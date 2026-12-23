@@ -19,7 +19,7 @@ import { scheduled } from "./scheduled.ts";
 import { resultText } from "../tool-text/index.ts";
 import { runEnv, type EnvDeps } from "./env.ts";
 import { fence, head } from "./fence.ts";
-import { leaksMarkup, NO_REPLY } from "./parse.ts";
+import { leaksMarkup, MARKUP_CONTINUE, NO_REPLY } from "./parse.ts";
 import { runProof } from "./proof.ts";
 import { searchesWeb } from "./web.ts";
 import { sideCall } from "./tools/side.ts";
@@ -48,7 +48,6 @@ const READ_ONLY = "This task can only read: you have the tools listed and no she
 const NO_WORK_CONTINUE = "You wrote a message and stopped, but nothing is done: do the work now, or close, block or hand off the task, and then report what you did.";
 // A final that wrote a tool call as text (DeepSeek's DSML markup) goes back up to twice on the same thread, as the loop's
 // corrective turn does; its markup is never posted.
-const MARKUP_CONTINUE = "Your last answer held tool-call markup as text, so that call was not run. Make the call through your tools now, then answer in plain words.";
 const MARKUP_RETRIES = 2;
 // A turn the provider's pause cut off goes on once the pause is over, on the same thread.
 const PAUSE_MAX_MS = 24 * 3_600_000;
@@ -99,6 +98,8 @@ type CodexBodyDeps = ContextDeps &
 const PAUSE_MS = 5 * 60_000;
 const NO_CALL_RETRIES = 1;
 const NO_CALL_STOPPED = "**Stopped before finishing:** the run stopped after only writing a message, without using a tool. Say continue to try again.";
+// A turn that goes back on the same thread with `text` (a pause, markup re-prompt, refused reply or proof correction).
+const continuedPrompt = (base: { prompt: string; fullPrompt: string }, text: string) => ({ prompt: text, fullPrompt: `${base.fullPrompt}\n\n${text}` });
 
 /**
  * An attempt the owned loop left suspended on its own question resumes through that ask's own continuation: the stored reply,
@@ -191,9 +192,14 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
     const bounded = bound !== null || required.scope !== null;
     const named = bounded ? { repos: [], notes: [] } : Named.parse(await a.step("codex:repos", () => d.runs.named(a, engineer ? "clone" : "listed")));
     const ask: Omit<AgentRunAsk, "prompt" | "fullPrompt" | "provider" | "tools" | "catalog" | "web"> & { provider: ProviderId } = { handbook: ctx.instructions, model: pick.model, effort: pick.effort, skills: bound ? [] : env.agentSkills, ...named, agentName: p.name, provider, ...(taskSince ? { since: taskSince } : {}) };
-    // A release proof's turns, on the route it was filed for, each on a fresh thread (loop/proof.ts): no reply, pause or nudge.
+    // A release proof's turns, on the route it was filed for: fresh turns start a fresh thread and a corrective continuation
+    // resumes the same one (loop/proof.ts): no reply, pause or nudge.
     const proof = row.executor?.proof;
-    if (proof) return runProof(a, { store, provider }, proof, (name) => run(a, name, { ...ask, model: proof.route.model, effort: proof.route.effort, prompt: p.prompt, fullPrompt: p.fullPrompt, fresh: true }, { once: true }));
+    if (proof)
+      return runProof(a, { store, provider }, proof, (name, turn) => {
+        const next = turn.kind === "continuation" ? continuedPrompt(p, turn.prompt) : { prompt: p.prompt, fullPrompt: p.fullPrompt };
+        return run(a, name, { ...ask, model: proof.route.model, effort: proof.route.effort, ...next, ...(turn.kind === "fresh" ? { fresh: true } : {}) }, { once: true });
+      });
 
     // The lane's acknowledgement: an answer to the owner's own message still owed after 8 s gets "On it", once, whatever
     // restarts in between. A run woken only by the fleet (a part's result, a reminder, an event) owes the owner nothing, so it
@@ -215,7 +221,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
       // The next turn goes on the same thread with `text`.
       const continueWith = (text: string) => {
         turn++;
-        prompt = { prompt: text, fullPrompt: `${p.fullPrompt}\n\n${text}` };
+        prompt = continuedPrompt(p, text);
       };
       // What turns 1 to `last` read of the comments that arrived while they ran is answered by this run.
       const settleReads = async (last: number) => {
@@ -223,11 +229,10 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
       };
       // A run that did not finish: a chat is told where it asked; a task gets the notice, and the run's
       // own `record` (its report, else its close note) stands.
-      const stopWith = async (o: { said: string; key: string; close: "done" | "cancelled" | undefined; unfinished: Unfinished; record?: string | undefined }) => {
+      const stopWith = (o: { said: string; close: "done" | "cancelled" | undefined; unfinished: Unfinished; record?: string | undefined }) => {
         const close = o.close ? { close: o.close } : {};
         if (chat) return { reply: o.said, ...close, unfinished: o.unfinished };
-        await a.notice(o.key, o.said);
-        return { ...(o.record ? { reply: o.record } : {}), ...close, unfinished: o.unfinished };
+        return { stopped: o.said, ...(o.record ? { reply: o.record } : {}), ...close, unfinished: o.unfinished };
       };
       for (;;) {
         const end = await run(a, `${T(turn)}`, { ...ask, ...prompt });
@@ -235,7 +240,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
           // What an earlier turn did still stands: its close, and its report or close note. A close answers the comments those turns read;
           // with none, they stay owed.
           if (carried?.close) await settleReads(turn - 1);
-          return await stopWith({ said: `**Couldn't start:** ${end.why}. ${AGAIN}`, key: `refused:${T(turn)}`, close: carried?.close, unfinished: { why: `couldn't start: ${head(end.why, 300)}`, code: "no_start", cause: "failed" }, record: carried?.reported ?? carried?.closeNote });
+          return stopWith({ said: `**Couldn't start:** ${end.why}. ${AGAIN}`, close: carried?.close, unfinished: { why: `couldn't start: ${head(end.why, 300)}`, code: "no_start", cause: "failed" }, record: carried?.reported ?? carried?.closeNote });
         }
         const own = RunState.parse(end.runState ?? {});
         const state = mergeRunState(carried, own);
@@ -293,7 +298,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
           const leaked = head(end.final, 200);
           d.log("codex: the model wrote a tool call as text after re-prompts; the run ends", { agent: a.agent, task: a.task, attempt: a.attempt, provider: route.provider, model: route.model, effort: route.effort, leaked });
           const why = `wrote a tool call as text instead of making it (provider ${route.provider}, model ${route.model}, effort ${route.effort}): ${leaked}`;
-          return await stopWith({ said: `${MARKUP_STOPPED} ${AGAIN}`, key: `outcome:${T(turn)}`, close: state.close, unfinished: { why, code: "text_as_call", cause: "failed" }, record: state.reported ?? state.closeNote });
+          return stopWith({ said: `${MARKUP_STOPPED} ${AGAIN}`, close: state.close, unfinished: { why, code: "text_as_call", cause: "failed" }, record: state.reported ?? state.closeNote });
         }
         // A chat answer that only promises the answer goes back once or twice on the same thread, unless the work was filed.
         if (chat && end.exit === "done" && PROMISE.test(end.final) && state.created === 0 && promiseTries < CONTINUE_TRIES) {
@@ -320,7 +325,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
             continueWith(NO_WORK_CONTINUE);
             continue;
           }
-          return await stopWith({ said: NO_CALL_STOPPED, key: `outcome:${T(turn)}`, close: undefined, unfinished: { why: "only wrote a message, with no tool call", code: "no_call", cause: "failed" } });
+          return stopWith({ said: NO_CALL_STOPPED, close: undefined, unfinished: { why: "only wrote a message, with no tool call", code: "no_call", cause: "failed" } });
         }
         const out = codexOutcome(end, state, scheduled(a.inputs));
         const code = out.code ?? "failed";
@@ -334,7 +339,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
           const stalled = end.stopReason === "progress" && !state.wrote && !state.created;
           // A run that closed its task is not parked: its close stands with its record.
           const repeated = !out.close && (stalled || end.oom === true) && (await endedBefore(a, T(turn), stalled ? "progress" : "oom"));
-          if (repeated) return await stopWith({ said: out.notice ?? stalledWhy(state), key: `outcome:${T(turn)}`, close: out.close, unfinished: { why: out.failed, code, cause: "failed" } });
+          if (repeated) return stopWith({ said: out.notice ?? stalledWhy(state), close: out.close, unfinished: { why: out.failed, code, cause: "failed" } });
           if (state.reported && !record) await a.notice(`${T(turn)}:note`, state.reported);
           return { ...closing, unfinished: { why: out.failed, code, cause: "interrupted" as const } };
         }
@@ -347,13 +352,15 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
             if (state.reported) await a.notice(`${T(turn)}:note`, state.reported);
             return { ...closing, unfinished };
           }
-          return await stopWith({ said: out.notice ?? out.failed, key: `outcome:${T(turn)}`, close: out.close, unfinished });
+          return stopWith({ said: out.notice ?? out.failed, close: out.close, unfinished });
         }
         // What the turns read of the comments that arrived while they ran is answered by this run, once the run finished: no second
         // run starts for them. A run that failed leaves them owed.
         if (end.exit === "done" && !out.failed) await settleReads(turn);
         // A chat is told how its run failed where it asked; a task gets the notice.
-        if (chat && out.failed && out.notice) return { reply: out.notice, ...(out.close ? { close: out.close } : {}), unfinished: { why: out.failed, code, cause: "failed" as const } };
+        // Finish says it, or retries the run and posts only what its tools noted (`kept`).
+        const kept = state.reported ? { record: state.reported } : {};
+        if (chat && out.failed && out.notice) return { reply: out.notice, ...kept, ...(out.close ? { close: out.close } : {}), unfinished: { why: out.failed, code, cause: "failed" as const } };
         // A Board chat answer is words to a person: one that tells them to run a command, or leaves a template blank, goes back to be
         // reworded, then is withheld.
         const unfit = chat && end.exit === "done" && !out.failed ? toPersonProblem(end.final) : null;
@@ -363,7 +370,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
             continueWith(replyRefused(`bad_args: the reply ${unfit}`));
             continue;
           }
-          return await stopWith({ said: `The reply was withheld: ${unfit}.`, key: `outcome:${T(turn)}`, close: state.close, unfinished: { why: "the reply told the person to run a command", code: "failed", cause: "failed" } });
+          return stopWith({ said: `The reply was withheld: ${unfit}.`, close: state.close, unfinished: { why: "the reply told the person to run a command", code: "failed", cause: "failed" } });
         }
         // A summoned task's answer goes into its conversation; what the conversation refuses goes back, on the same thread, to fix.
         // Only the run's final words go out: never a report or a close note, and nothing for NO_REPLY.
@@ -380,12 +387,12 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
           const note = replyNotPosted(r);
           if (note) await a.replyMissed(`${T(turn)}:reply`, note);
         }
-        // A finished run's note goes with its outcome (finish posts it and tells a requesting agent); a failure notice goes now,
+        // A finished run's note goes with its outcome (finish posts it and tells a requesting agent), and so does a failure notice,
         // unless the run already closed its task: the close stands with its record, and how its computer ended after is no news there.
         const note = out.notice && !out.failed ? out.notice : undefined;
-        if (out.notice && !note && !out.close) await a.notice(`outcome:${T(turn)}`, out.notice);
+        const stopped = out.failed && !out.close ? out.notice : undefined;
         const reply = out.reply ?? record;
-        return { ...(reply ? { reply } : {}), ...(note ? { note } : {}), ...(out.close ? { close: out.close } : {}), ...(out.failed ? { unfinished: { why: out.failed, code, cause: "failed" as const } } : {}), ...(answered ? { answered: true as const } : {}) };
+        return { ...(reply ? { reply } : {}), ...(note ? { note } : {}), ...(stopped ? { stopped } : {}), ...(out.close ? { close: out.close } : {}), ...(out.failed ? { ...kept, unfinished: { why: out.failed, code, cause: "failed" as const } } : {}), ...(answered ? { answered: true as const } : {}) };
       }
     } catch (e) {
       // Waiting on the box unwinds the body; the acknowledgement stays armed across that wait.
@@ -400,15 +407,20 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
     }
   };
 
-  // Whether the item's box before this one ended the same way: stopped for making no progress, or killed for memory.
+  // Whether the item's box before this one ended the same way: stopped for making no progress, or killed for memory. A stall the
+  // provider alone caused counts for neither side: every call the box made failed to connect (the gateway tries it again until
+  // the box is stopped), so it says nothing of the work.
   async function endedBefore(a: AttemptCtx, name: string, how: "progress" | "oom"): Promise<boolean> {
+    const cutOff = `(s.stop_reason = 'progress' and exists (select 1 from core.spend c where c.workspace_id = s.workspace_id and c.parent_id = s.envelope)
+      and not exists (select 1 from core.spend c where c.workspace_id = s.workspace_id and c.parent_id = s.envelope and (c.outcome is distinct from 'transient' or c.http_status is not null)))`;
     const seen = await a.step(`${name}:${how === "progress" ? "stalled" : "oom"}-before`, async () => {
       const { rows } = await store.pool.query(
-        `select stop_reason, coalesce((result->>'oom')::boolean, false) as oom from core.sandboxes where workspace_id = $1 and work_item = $2 and id <> $3 and kind = 'session' and spec->>'mode' = 'agent' and state in ('exited', 'collected')
-         order by coalesce(ended_at, created_at) desc, created_at desc limit 1`,
+        `select s.id, s.stop_reason, coalesce((s.result->>'oom')::boolean, false) as oom from core.sandboxes s where s.workspace_id = $1 and s.work_item = $2 and s.kind = 'session' and s.spec->>'mode' = 'agent' and s.state in ('exited', 'collected') and not ${cutOff}
+         order by s.id = $3 desc, coalesce(s.ended_at, s.created_at) desc, s.created_at desc limit 2`,
         [a.ws, a.item, sandboxIdOf(a.item, name)],
       );
-      return how === "progress" ? rows[0]?.stop_reason === "progress" : rows[0]?.oom === true;
+      const before = rows[0]?.id === sandboxIdOf(a.item, name) ? rows[1] : undefined;
+      return how === "progress" ? before?.stop_reason === "progress" : before?.oom === true;
     });
     return z.boolean().parse(seen);
   }
