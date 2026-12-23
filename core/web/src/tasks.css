@@ -173,6 +173,7 @@
 .aw-title, .aw-status { order: 1; }
 .aw-top { order: 2; }
 .aw-foot { order: 3; flex: 1 1 6rem; }
+.aw-card.mine .aw-foot { flex-basis: 11rem; }
 .aw-links { order: 4; }
 .aw-card.p-high { --p: var(--high); } .aw-card.p-urgent { --p: var(--urgent); }
 .aw-top { display: flex; align-items: center; gap: 6px; font-size: var(--text-xs); color: var(--muted); min-width: 0; }
