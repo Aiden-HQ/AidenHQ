@@ -66,6 +66,6 @@ export function delivery(w: Who, text: string, typed: boolean, chatWorks: boolea
 }
 
 const KEYS = /-----BEGIN [A-Z ]*PRIVATE KEY|\b(sk-[\w-]{16,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|glpat-[\w-]{16,}|xox[abeprs]-[\w-]{10,}|(AKIA|ASIA)[0-9A-Z]{16}|AIza[\w-]{30,}|ahq[a-z]?_[\w.-]{16,}|eyJ[\w-]{10,}\.[\w-]{10,})/;
-const PASSWORD = /\b(password|passcode|passphrase|pin|api key|secret key|access token)( code)?( for [^.]{1,40}?)?( is|:|=) ?(?=\S*\d)\S{4,}/i;
+const WORDED = /\b(password|passcode|passphrase|pin|api key|secret key|access token)( code)?( for [^.]{1,40}?)?( is|:|=) ?(?=\S*\d)\S{4,}/i;
 /** The net under the model's own "secret": a password or key never leaves, whoever says yes. */
-export const holdsSecret = (text: string): boolean => KEYS.test(text) || PASSWORD.test(text);
+export const holdsSecret = (text: string): boolean => KEYS.test(text) || WORDED.test(text);
