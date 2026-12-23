@@ -195,9 +195,10 @@ test("it says what it is before it reads anything, then hears captions and chat,
   expect(log.some((e) => e.type === "caption" && e.person.ref !== undefined && e.text === "I am Ann too")).toBe(false);
 
   // A message sent before the last words have settled is told after them.
-  await act("caption", { key: 4, who: "Ann", photo: "ann", text: "Aiden, pause notes" });
-  await heard("the words so far", caption("Aiden, pause notes", false));
+  await act("caption", { key: 4, who: "Ann", photo: "ann", text: "Aiden, pause" });
+  await heard("the words so far", caption("Aiden, pause", false));
   await act("message", { who: "Bob", text: "Off the record" });
+  await act("caption", { key: 4, who: "Ann", photo: "ann", text: "Aiden, pause notes" });
   const typed = await heard("the message after them", (e) => e.type === "chat");
   expect(typed.n).toBeGreaterThan((await heard("the settled words", caption("Aiden, pause notes"))).n);
 

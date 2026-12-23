@@ -4,26 +4,36 @@ import type { Read } from "./meet/tab.ts";
 type Line = Read["lines"][number];
 type Message = Read["messages"][number];
 
+/** Time for a short sentence to be finished and settle. Somebody who talks on does not hold a typed question up for longer. */
+const HOLD_MS = 3_000;
+
 export function inOrder(tell: { line(l: Line): void; message(m: Message): void }) {
   /** Lines still being revised. */
   const open = new Set<string>();
-  /** Messages, each with the lines that were open when it came: it waits until those settle or go on, 1.5 s at most. */
-  let held: { message: Message; behind: Set<string> }[] = [];
+  /** Messages in the order they came, each with the lines that were open then. */
+  const held: { message: Message; behind: Set<string>; until: number }[] = [];
+  const release = (now: number) => {
+    for (let first = held[0]; first && (first.behind.size === 0 || first.until <= now); first = held[0]) {
+      held.shift();
+      tell.message(first.message);
+    }
+  };
   return {
     read(lines: Line[], messages: Message[]): void {
+      const now = performance.now();
       for (const l of lines) {
         tell.line(l);
-        if (l.final) open.delete(l.line);
-        else open.add(l.line);
-        for (const h of held) h.behind.delete(l.line);
+        if (!l.final) open.add(l.line);
+        else {
+          open.delete(l.line);
+          for (const h of held) h.behind.delete(l.line);
+          release(now);
+        }
       }
-      held.push(...messages.map((message) => ({ message, behind: new Set(open) })));
-      for (const h of held) if (h.behind.size === 0) tell.message(h.message);
-      held = held.filter((h) => h.behind.size > 0);
+      for (const message of messages) held.push({ message, behind: new Set(open), until: now + HOLD_MS });
+      release(now);
     },
     /** The call is over: nothing settles any more. */
-    end(): void {
-      for (const h of held) tell.message(h.message);
-    },
+    end: () => release(Number.POSITIVE_INFINITY),
   };
 }
