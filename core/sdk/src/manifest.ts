@@ -431,7 +431,8 @@ const Connection = z
     // `by_entry`: a notice into a thread that came in through another of the module's identities sends through that one
     // (`slack:app:<id>`: the agent's own app, the only bot in that DM), named `<connection>.<tool>`: it is a write tool of
     // the module, and its plan routes to the credential that identity's own account names. `settle`: the channel's `send` shows a
-    // `question`'s buttons (`{ id, options, quote_at? }`), and this tool makes that message say how it ended (`{ text, ended, sent, question }`,
+    // `question`'s buttons (`{ id, options, quote? }`: no options where only the Board answers; `quote` is the `{ offset, length }` of someone
+    // else's words in the text, to show as they are), and this tool makes that message say how it ended (`{ text, ended, sent, question }`,
     // `sent`: what the vendor answered to the message); without it the owner is pointed to the Board. `order`: its place in the owner's
     // channel order while the `channels` setting is unsaved (lower first; none last).
     channel: z.strictObject({ send: text, silent: z.boolean().optional(), typing: text.optional(), unpaired: text.optional(), settle: text.optional(), by_entry: z.record(text, text).optional(), order: z.number().int().min(0).max(1000).optional() }).optional(),
