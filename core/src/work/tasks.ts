@@ -827,6 +827,8 @@ export async function createTask(
     filedBy?: string;
     // Told the task's id only when this call inserted it (not when an effect replay or a filing returned an earlier one).
     inserted?: (task: TaskId) => void;
+    // Told when `file.key` is on a task not held to the reads this filing names (`readOnly`): that task is left as it was.
+    otherReads?: () => void;
     // The request policy (and ask) the task and its first input carry; absent, its creator's.
     provenance?: Provenance;
   },
@@ -852,6 +854,11 @@ export async function createTask(
   // Under the workspace's numbering lock, which every new task takes, so two filings of one key cannot both pass.
   if (b.file) {
     const prior = await filed(w, { key: b.file.key, closed: b.file.closed === true, filer: b.file.filer });
+    if (prior && b.readOnly && !(await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and read_only and tools @> $3 and tools <@ $3", [w.ws, prior.id, b.tools])).rowCount) {
+      b.otherReads?.();
+      if (b.effect) await recordEffect(w, b.effect.key, prior.id);
+      return prior.id;
+    }
     if (prior) {
       if (b.provenance?.policy) {
         // A competing filing made the task after the lookup: its row is taken only if free (never waited on under numbering), else

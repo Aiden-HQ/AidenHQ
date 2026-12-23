@@ -315,6 +315,7 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
         }
         const attachment = Boolean(e.files?.length || e.omitted?.length);
         let created = false;
+        let otherReads = false;
         const task = await createTask(w, {
           route: agent !== undefined,
           title: e.title,
@@ -332,14 +333,14 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
           effect: { key: k, item },
           input: { key: k, body: { kind: "subscriber", module: s.module, position: e.position } },
           provenance: await filingPolicy(w, s.module, { of: e.of, event: ev.position, agent }),
+          otherReads: () => void (otherReads = true),
           // A key some task already carries comes back as that task, which this batch did not lock: only an insert is its own.
           inserted: (t) => {
             created = true;
             locked.made(t);
           },
         });
-        // A key names one task: one already there without this very limit is not the task asked for, and nothing was given to it.
-        if (e.reads && !created && !(await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and read_only and tools @> $3 and tools <@ $3", [w.ws, task, e.reads])).rowCount) {
+        if (otherReads) {
           await refused(e, `the filing key ${e.key} is already on a task that is not held to these reads`);
           break;
         }
