@@ -41,6 +41,7 @@ holds the words and never runs itself. From a chat:
 - **Where its result goes:** the template's `report` names the conversation. As a run's task closes, its final words are posted there once as that
   agent's comment, and through the connection the owner wrote from (`postResult`, `src/work/chats.ts`). It wakes nobody. Over MCP there is no
   conversation, so the result is an owner notice. The first run, and one started with Run now, always reports; any other with nothing to say is quiet.
+- **When a run fails:** one retried by itself (Loop guards, below) says nothing until it ends. One that parks for good says so in that same place, once (`parkItem`), beside whoever else a failed task tells; a run held at the spend limit is paged instead, and runs again by itself.
 - **First run:** the schedule owes `first` until its `needs` are connected, its agent has their tools and a model works (the same `owed` a routine's one-off runs use). A slot due meanwhile, or Run now, is that first run, never a second. Run now refuses while a need is not connected.
 - **What the owner adds:** a comment on the definition starts nothing; its next runs read it there.
 - **Change and end:** the time, a pause and a resume are the schedule's settings; `stop` (or Stop repeating on the task) ends it. A routine that

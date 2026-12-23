@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
 import { z } from "zod";
 import { type Actor, type AgentId, type TaskId } from "../../src/kinds/index.ts";
-import { chatTask, comment, createTask, runNow, startChat, stopRecurring } from "../../src/work/index.ts";
-import { external } from "../fixture.ts";
+import { type AttemptBody, chatTask, comment, createRepeat, createTask, runNow, startChat, stopRecurring } from "../../src/work/index.ts";
+import { channelChat } from "../chat-fixture.ts";
+import { external, world } from "../fixture.ts";
 import { answer, calls, loopWorld, type LoopWorld } from "../loop-world.ts";
 import { sharedWorld } from "../shared-world.ts";
 import { until } from "../until.ts";
@@ -337,4 +338,80 @@ test("a run held to some tools makes no repeat, and one names an agent that has 
   await l.settled(held);
   expect(l.calls(aiden).at(-1)?.text).toContain("held_to_tools");
   expect(await schedules(l)).toEqual([]);
+}, 60_000);
+
+test("a run that times out is retried once and its result lands once; one that fails for good says so there, once, and a sent write is never retried", async () => {
+  const sent: unknown[] = [];
+  const w = await world({ attempts: 1, attests: () => true, executor: { execute: async (c) => (sent.push(c.args), { outcome: "delivered", result: {} }), status: async () => "unknown" } });
+  try {
+    const aiden = await w.agent("aiden");
+    const rhea = await w.agent("rhea");
+    await w.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'chat', 'send', 'write')", [w.ws]);
+    await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'chat', 'send')", [w.ws, rhea]);
+    w.bodies.set(aiden, async () => ({}));
+    const chat = await w.task(aiden, { title: "chat" });
+    await w.settled(chat);
+    await channelChat(w.q, aiden, chat);
+    type End = Awaited<ReturnType<AttemptBody>>;
+    const timedOut: End = { stopped: "**Timed out.**", record: "Blocked on the vendor.", unfinished: { why: "timed out", code: "timeout", cause: "failed" } };
+    let ends: (End | "throws" | "sends")[] = [timedOut, { reply: "SEC-1." }];
+    w.bodies.set(rhea, async (a) => {
+      const end = ends.shift() ?? {};
+      if (end === "throws") throw new Error("boom");
+      if (end !== "sends") return end;
+      await a.tool("send", { connection: "chat", tool: "send", args: { text: "hi" } });
+      return timedOut;
+    });
+    const made = await w.tx((x) => createRepeat(x, { title: "Tickets", body: "List them.", agent: rhea, cron: "0 9 * * *", tz: "UTC", needs: [], writes: ["chat.send"], by: w.owner, authority: "owner", core: { reads: [], writes: [] }, report: { chat, via: "telegram_bot" } }));
+    if ("kind" in made) throw new Error(made.why);
+    // No slot of its own comes due while the clock moves past a backoff.
+    await w.q("update core.schedules set next_at = now() + interval '1 year' where id = $1", [made.schedule]);
+    const later = async () => ((w.clock.offsetMs += 3_700_000), await w.core.pass());
+    const lines = async () => (await w.q("select body from core.comments where task_id = $1 and author->>'agent' = $2 order by at, id", [chat, rhea])).map((r) => String(r.body));
+    const relayed = async () => (await w.q("select body from events.log where kind = 'notice.owner' order by position")).map((r) => r.body as { kind: string; via?: string; text: string }).filter((b) => b.text.startsWith("**Tickets**")).map((b) => [b.kind, b.via, b.text]);
+    const newest = async () => (await w.q("select id from core.tasks where created_by->>'kind' = 'schedule' order by number desc limit 1"))[0]?.id as TaskId;
+    const press = async (request: string) => void (await w.tx((x) => runNow(x, made.schedule, { request, by: w.owner })));
+    const result = "**Tickets**\n\nSEC-1.";
+
+    // The first run: retried unsaid, then its result.
+    const first = await newest();
+    await w.settled(first);
+    expect(await lines()).toEqual([]);
+    await later();
+    await w.settled(first, 2);
+    expect(await lines()).toEqual([result]);
+    expect(await relayed()).toEqual([["reply", "telegram_bot", result]]);
+
+    // What the failed try had noted is not taken for the result.
+    ends = [timedOut, {}];
+    await press("quiet");
+    await w.settled(await newest());
+    await later();
+    await w.settled(await newest(), 2);
+    expect((await lines()).at(-1)).toContain("Nothing to report this time.");
+
+    // For good: after its one retry, when the engine gives up, and at once when it already sent something.
+    const failed = async (request: string, ...with_: typeof ends) => {
+      ends = [...with_];
+      const before = (await lines()).length;
+      await press(request);
+      const run = await newest();
+      await w.settled(run);
+      if (with_.length > 1) {
+        expect(await lines()).toHaveLength(before);
+        await later();
+        await w.settled(run, 2);
+      }
+      await later();
+      expect(await w.attempts(run)).toHaveLength(with_.length);
+      expect((await lines()).slice(before)).toEqual([`**Tickets**\n\nI couldn't finish this run. [See why](#/t/${run})`]);
+    };
+    await failed("twice", timedOut, timedOut);
+    await failed("engine", "throws");
+    await failed("sent", "sends");
+    expect(sent).toHaveLength(1);
+    expect((await relayed()).map((r) => r[2])).toEqual(await lines());
+  } finally {
+    await w.close();
+  }
 }, 60_000);
