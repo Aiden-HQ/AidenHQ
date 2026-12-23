@@ -330,6 +330,7 @@ kbd {
 .sched-pick > label, .sched-pick > label > .ui-select { display: inline-flex; align-items: center; }
 .sched-pick > label { gap: 8px; font-size: var(--text-base); color: var(--muted); }
 .sched-pick > .ui-input { flex: 1 1 14rem; width: auto; }
+.sched-skips { order: 1; font-size: var(--text-sm); color: var(--muted); }
 .sched-days { display: inline-flex; flex-wrap: wrap; gap: 4px; }
 .sched-days > .btn[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--text); font-weight: 650; }
 .sched-preview { margin: 0; font-size: var(--text-xs); line-height: 1.5; color: var(--text); }

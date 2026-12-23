@@ -264,6 +264,7 @@ export function ConnectionsView({ add }: { add?: boolean }) {
             </Section>
           )}
           <Suggestions />
+          {mods?.problems.map((p) => <Banner key={p} tone="warn">{p}</Banner>)}
           <ServiceGallery waiting={g.notConnected} offered={offeredOf(mods)} all={all} added={d.added} onOpen={openOne} action={(t) => actionOf(t)} onStarted={started} />
           {(loose.length > 0) && (
             <Section title="Other saved copies">

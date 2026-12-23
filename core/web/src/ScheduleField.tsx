@@ -88,6 +88,7 @@ function SchedulePick({ pick, onPick, disabled }: { pick: Pick; onPick: (p: Pick
       {pick.every === "month" && (
         <label>on the <Select aria-label="Day of the month" disabled={disabled} value={String(pick.date)} options={Array.from({ length: 31 }, (_, i) => [String(i + 1), ordinal(i + 1)] as const)} onChange={(v) => onPick({ ...pick, date: Number(v) })} /></label>
       )}
+      {pick.every === "month" && pick.date > 28 && <span className="sched-skips">Months without a {ordinal(pick.date)} are skipped.</span>}
       {pick.every === "hours" ? (
         <label>every <Select aria-label="Hours between runs" disabled={disabled} value={String(pick.hours)} options={HOUR_STEPS.map((n) => [String(n), n === 1 ? "hour" : `${n} hours`] as const)} onChange={(v) => onPick({ ...pick, hours: Number(v) })} /></label>
       ) : (
