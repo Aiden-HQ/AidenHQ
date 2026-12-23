@@ -504,10 +504,10 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   // The one admission of candidate revisions, at start and live: names two candidates claim go by the one claim rule
   // before anything publishes. A candidate refused (a name another module held, or its own publish) is tried once more
   // after the rest of the pass: the holder may drop that name in a revision later in this same pass, and only then is the
-  // claim free. `retry` gathers the modules to try again on the next pass; `errors`, what failed outright.
+  // claim free. `retry` gathers the modules to try again on the next pass; `errors`, what still failed outright at its last try.
   const admit = async (candidates: Iterable<LoadedModule>, a: { retry: Set<string>; start?: { all: Map<string, LoadedModule> } }) => {
     const changed: string[] = [];
-    const errors: unknown[] = [];
+    const errors = new Map<string, unknown>();
     const pass = async (mods: ReadonlyMap<string, LoadedModule>, last: boolean) => {
       const again: LoadedModule[] = [];
       let refusedNow = false;
@@ -515,8 +515,10 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       try {
         claimed = await claimPass(store, o.ws, mods, registry.modules, last);
       } catch (err) {
-        for (const name of mods.keys()) a.retry.add(name);
-        errors.push(err);
+        for (const name of mods.keys()) {
+          a.retry.add(name);
+          errors.set(name, err);
+        }
         log("error", "modhost", "the modules' names could not be claimed; they are tried again", err);
         return again;
       }
@@ -536,13 +538,14 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
         const r = results.get(m.name) ?? { error: new Error(`module ${m.name} was not published`) };
         // At start, a revision that did not publish is nothing a later declaration may name (a later try puts it back).
         if (!("ok" in r)) a.start?.all.delete(m.name);
+        errors.delete(m.name);
         if ("ok" in r) {
           registry.refused.delete(m.name);
           changed.push(m.name);
         } else if ("refused" in r) await refuse(m, r.refused, r.final);
         else {
           a.retry.add(m.name);
-          errors.push(r.error);
+          errors.set(m.name, r.error);
           // Still a claimant in the pass's last try, so a lower one never takes its names meanwhile.
           if (!last) again.push(m);
           log("error", "modhost", `module ${m.name} did not start; it is tried again`, r.error);
@@ -859,7 +862,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   // A start that fails leaves no module code, tool refresh or pool behind.
   try {
     const started = await admit(loadRead.read.values(), { retry, start: { all: loadRead.read } });
-    if (started.errors.length) throw started.errors[0];
+    const [failed] = started.errors.values();
+    if (failed !== undefined) throw failed;
     // Nothing still recorded reaches a module that is off, wherever its folder is: no tools, schedules, prompts or agents.
     await store.tx(async (tx) => {
       await retractModules(tx, o.ws, [...loadRead.off]);
