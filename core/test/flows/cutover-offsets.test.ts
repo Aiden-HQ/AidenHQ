@@ -173,11 +173,12 @@ describe("cutover offsets", () => {
     expect((await s.w.q("select count(*)::int n from cutover.seqmap"))[0].n).toBe(3);
   });
 
-  test("a connection with no account stops the import by name", async () => {
+  test("a connection with no account keeps its events behind by name, and the others' come", async () => {
     const s = await setup();
     evt(s, { seq: 1, id: "m" });
     delete s.ctx.connections?.[CONN];
-    await expect(eventsTail(s.ctx)).rejects.toThrow(CONN);
+    expect(await eventsTail(s.ctx)).toEqual({ legacy: 1, imported: 0, dropped: { "not carried": 1 } });
+    expect((await s.w.q("select ref from cutover.report where kind = 'left_behind'")).map((r) => r.ref)).toEqual([`tail.events: ${CONN}`]);
   });
 
   test("imported events are not routed again", async () => {

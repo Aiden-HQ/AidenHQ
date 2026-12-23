@@ -3,7 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { dirname, join } from "node:path";
 import { Cursor } from "@aidenhq/core-sdk";
 import { z } from "zod";
-import { KIND, listed } from "./idmap.ts";
+import { KIND, listed, leave, twice } from "./idmap.ts";
 import pg from "pg";
 import { jsonFiles, readOnlyPg, readOnlySqlite, sqliteFiles } from "./legacy.ts";
 import { importSourceState, type SourceScopeState } from "./cursors.ts";
@@ -214,7 +214,7 @@ export async function importModuleStores(ctx: StepCtx): Promise<Counts> {
   const port = ctx.modules;
   if (!port) throw new Error(`the legacy stores of ${[...owned.keys()].join(", ")} need their modules' legacy_import, and no module host was given to the import`);
   const maps = await idmaps(ctx);
-  for (const module of new Set([...owned.keys(), ...Object.keys(claimed)])) {
+  const importModule = async (module: string, counts: Counts): Promise<void> => {
     const all = owned.get(module) ?? [];
     const tables = claimed[module] ?? [];
     const stage = port.stage(module);
@@ -228,7 +228,7 @@ export async function importModuleStores(ctx: StepCtx): Promise<Counts> {
           for (const s of missing) await listed(tx, ctx.ws, "tail", { kind: "module-store", ref: s.rel, why: `${importStop(module)}: not imported` });
         });
         stores = all.filter((s) => !missing.includes(s));
-        if (!stores.length && !tables.length) continue;
+        if (!stores.length && !tables.length) return;
       }
     }
     // A store a module owns and has no importer for would be carried by nobody: stop, naming both.
@@ -240,7 +240,7 @@ export async function importModuleStores(ctx: StepCtx): Promise<Counts> {
         for (const ref of [...stores.map((s) => s.rel), ...tables]) await listed(tx, ctx.ws, "tail", { kind: "module-store", ref, why: `module ${module} is not loaded: not imported (the store stays in legacy's data)` });
       });
       counts.dropped.module_off = (counts.dropped.module_off ?? 0) + stores.length + tables.length;
-      continue;
+      return;
     }
     for (const s of stores) if (!declares(declared, s.rel)) throw new Error(`module ${module} owns legacy store ${s.rel} but declares no legacy_import for it`);
     if (!stage) throw new Error(`module ${module} is not loaded: its legacy stores cannot be imported`);
@@ -313,6 +313,22 @@ export async function importModuleStores(ctx: StepCtx): Promise<Counts> {
       }
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  // One module whose import fails is left behind by name: it starts on the new core without its legacy data, and the others keep theirs.
+  for (const module of new Set([...owned.keys(), ...Object.keys(claimed)])) {
+    try {
+      const one = await twice(async () => {
+        const fresh: Counts = { legacy: 0, imported: 0, dropped: {} };
+        await importModule(module, fresh);
+        return fresh;
+      });
+      counts.legacy += one.legacy;
+      counts.imported += one.imported;
+      for (const [why, n] of Object.entries(one.dropped)) counts.dropped[why] = (counts.dropped[why] ?? 0) + n;
+      if (one.kinds) counts.kinds = { ...counts.kinds, ...one.kinds };
+    } catch (e) {
+      await ctx.store.tx((tx) => leave(tx, ctx.ws, "tail", `tail.modules: ${module}`, e));
     }
   }
   return counts;

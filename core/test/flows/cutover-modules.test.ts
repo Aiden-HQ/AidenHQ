@@ -116,10 +116,15 @@ describe("cutover module imports", () => {
     expect(scopes[1].live).toBeNull();
   });
 
-  test("a module that fails stops the import by name", async () => {
+  const left = (s: { w: { q: (sql: string) => Promise<Record<string, unknown>[]> } }) => s.w.q("select ref, why from cutover.report where kind = 'left_behind' order by ref");
+
+  test("a module that fails is left behind by name, tried twice, and the move goes on", async () => {
+    let tries = 0;
     const s = await setup(RESULT);
-    s.ctx.modules = { ...s.ctx.modules!, invoke: async () => ({ error: "bad_input", why: "the file is not a store" }) };
-    await expect(importModuleStores(s.ctx)).rejects.toThrow("intake");
+    s.ctx.modules = { ...s.ctx.modules!, invoke: async () => (tries++, { error: "bad_input", why: "the file is not a store" }) };
+    expect(await importModuleStores(s.ctx)).toEqual({ legacy: 0, imported: 0, dropped: {} });
+    expect(tries).toBe(2);
+    expect(await left(s)).toEqual([{ ref: "tail.modules: intake", why: "module intake's legacy import failed (bad_input): the file is not a store" }]);
   });
 
   test("a store whole to a module keeps its indexes, and stores named by directory are declared by directory", async () => {
@@ -152,7 +157,7 @@ describe("cutover module imports", () => {
     expect(seenIdx).toEqual(["notes_n"]);
   });
 
-  test("a legacy warehouse table a module claims is missing: the import stops when legacy's source was set up, and not when it never was", async () => {
+  test("a legacy warehouse table a module claims is missing: it is left behind when legacy's source was set up, and not when it never was", async () => {
     const s = await setup(RESULT);
     s.ctx.modules = { ...s.ctx.modules!, warehouse: () => ({ intake: ["src_gone.verdict"] }) };
     // Legacy never set the source up: there is nothing to have lost.
@@ -162,7 +167,8 @@ describe("cutover module imports", () => {
     await s.w.db.owner.pool.query("create schema src_gone");
     await importModuleStores(s.ctx);
     await s.w.db.owner.pool.query("create table src_gone.finding (id text primary key)");
-    await expect(importModuleStores(s.ctx)).rejects.toThrow("module intake's legacy source src_gone.verdict is missing from legacy's warehouse, whose src_gone schema holds the source's other tables");
+    await importModuleStores(s.ctx);
+    expect(String((await left(s))[0]?.why)).toContain("module intake's legacy source src_gone.verdict is missing from legacy's warehouse, whose src_gone schema holds the source's other tables");
   });
 
   test("module stores with no module host stop the import", async () => {
@@ -171,10 +177,11 @@ describe("cutover module imports", () => {
     await expect(importModuleStores(s.ctx)).rejects.toThrow("no module host");
   });
 
-  test("a store its module declares no importer for stops the import", async () => {
+  test("a store its module declares no importer for is left behind", async () => {
     const s = await setup(RESULT);
     s.ctx.modules = { ...s.ctx.modules!, files: () => [] };
-    await expect(importModuleStores(s.ctx)).rejects.toThrow("declares no legacy_import");
+    await importModuleStores(s.ctx);
+    expect(String((await left(s))[0]?.why)).toContain("declares no legacy_import");
   });
 
   test("a store or directory a loaded module declares that legacy lacks is listed, one row each, and the move goes on", async () => {
@@ -205,7 +212,8 @@ describe("cutover module imports", () => {
   test("a cursor for another module's source is refused", async () => {
     const s = await setup(RESULT);
     await s.w.q("update core.source_schemas set module = 'other' where source = 'mail'");
-    await expect(importModuleStores(s.ctx)).rejects.toThrow("belongs to other");
+    await importModuleStores(s.ctx);
+    expect(String((await left(s))[0]?.why)).toContain("belongs to other");
     expect(existsSync(join(s.dir, "intake"))).toBe(false);
   });
 
@@ -249,7 +257,7 @@ describe("cutover module imports", () => {
     expect(staged.sort()).toEqual(['{"records":{}}', "{}"]);
   });
 
-  test("ship and maintainer state is census-checked like any module's: a module with no declared import is a named stop, and the import throws", async () => {
+  test("ship and maintainer state is census-checked like any module's: a module with no declared import is named and left behind", async () => {
     const s = await setup(RESULT);
     const { mkdirSync, writeFileSync } = await import("node:fs");
     for (const m of ["ship", "maintainer"]) {
@@ -261,7 +269,8 @@ describe("cutover module imports", () => {
     expect(found.unclassified).toContainEqual({ store: "data/modules/maintainer/maintainer/state.json", table: "legacy_import:maintainer" });
     const both = ["data/modules/maintainer/maintainer/state.json", "data/modules/ship/ship/state.json"];
     expect((await census(s.ctx.src, { declares: (m) => (m === "intake" ? [INTAKE] : both.filter((f) => f.includes(`/${m}/`))) })).unclassified.filter((u) => u.table.startsWith("legacy_import:"))).toEqual([]);
-    await expect(importModuleStores(s.ctx)).rejects.toThrow(/declares no legacy_import/);
+    await importModuleStores(s.ctx);
+    expect((await left(s)).map((r) => r.ref)).toEqual(["tail.modules: maintainer", "tail.modules: ship"]);
   });
 
   test("the Slack store is staged whole for the Slack module, the owner's pairing with it (for the DM it was made in)", async () => {

@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { cutoverPart, localManifests, localModulesFinal, localModulesTask, portLocalModules, STEPS, stageCopy, type StepCtx } from "../../src/cutover/index.ts";
+import { cutoverPart, localManifests, localModulesFinal, localModulesTask, portLocalModules, STEPS, stageCopy, verifyImport, type StepCtx } from "../../src/cutover/index.ts";
 import { fetchLocal, loadModules, pinnedRoots, placeLocal, type FetchOpts, type Registry } from "../../src/modhost/index.ts";
 import { seedDefault, type ModuleFacts, type SettingsPorts } from "../../src/settings/index.ts";
 import { world } from "../fixture.ts";
@@ -116,7 +116,7 @@ test("the import pins each clean module at the instance commit, keeps the rest o
   let registry: Registry | undefined;
   const facts = (): ModuleFacts[] => [...(registry?.modules.values() ?? [])].map((m) => ({ name: m.name, tier: m.tier, requires: [], settings: {}, writeTools: [], safeguard: false, foreign: false, validates: false, secrets: {} }));
   const ports: SettingsPorts = { modules: () => facts(), ceilingOf: async (_tx, _ws, _agent, tools) => tools };
-  const w = await world({ parts: { cutover: cutoverPart }, settings: ports, review: async () => ({ decision: "approve", reason: "fine" }) });
+  const w = await world({ parts: { cutover: cutoverPart }, settings: ports, review: async () => ({ decision: "approve", reason: "fine" }), reopen: { whenOpen: () => new Promise<void>(() => undefined), isOpen: () => false } });
   cleanups.push(() => w.close());
   const architect = await w.agent("architect");
   const pins = temp("pins-");
@@ -155,6 +155,10 @@ test("the import pins each clean module at the instance commit, keeps the rest o
   expect(String(tasks[0]?.body)).toContain("legacy-archive/local-modules/relay/");
   const report = await w.q("select kind, ref from cutover.report where workspace_id = $1 order by kind, ref", [w.ws]);
   expect(report).toEqual([{ kind: "local_module", ref: "relay" }]);
+
+  // Verification reads that task, its input and its queued turn as the import's own.
+  const verified = await verifyImport(w.db.owner, { root: staged, pcSchema: "cutover_pc", warehouseUrl: null });
+  expect(verified.checks.find((c) => c.name === "history")).toMatchObject({ ok: true });
 
   // A repeated stage converges: the same pins, still one task.
   await localModulesFinal(ctx);

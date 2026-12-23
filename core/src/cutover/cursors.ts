@@ -6,7 +6,7 @@ import { subscriptionDisposition } from "../work/index.ts";
 import { sourceEmpty, type Tx } from "../store/index.ts";
 import { translateOffset } from "./decide.ts";
 import { eventScopes, loadSeqMap } from "./events.ts";
-import { listed, upsertMapped } from "./idmap.ts";
+import { listed, upsertMapped, leave } from "./idmap.ts";
 import { openSqlite, readOnlyPg } from "./legacy.ts";
 import { READER } from "./map.ts";
 import { ADAPTER_ACCOUNT, adapterAccount } from "./connections.ts";
@@ -189,11 +189,13 @@ export async function sourceScopes(ctx: StepCtx): Promise<Counts> {
   const rows = eventScopes(ctx.src.root);
   counts.legacy = rows.length;
   const have = ctx.connections ?? {};
-  const missing = rows.filter((r) => !have[r.connection]).map((r) => r.connection);
-  if (missing.length) throw new Error(`the import has no source and account for connection ${missing.join(", ")}: name it in the connections the import is given`);
   for (const r of rows) {
     const c = have[r.connection];
-    if (!c) continue;
+    if (!c) {
+      counts.dropped["not carried"] = (counts.dropped["not carried"] ?? 0) + 1;
+      await store.tx((tx) => leave(tx, ws, "tail", `tail.scopes: ${r.connection}`, new Error("no source and account in the new core for this connection: approve its scope again once it is connected")));
+      continue;
+    }
     // An adapter's account is only known once it links: its session is carried with the adapter, so it links as the owner who wrote the
     // messages legacy stored, and the approval is kept under that account. Without such a message there is no account to name, and the
     // owner approves the chats again when it links.

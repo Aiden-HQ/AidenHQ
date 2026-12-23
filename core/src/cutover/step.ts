@@ -29,8 +29,8 @@ export type ModuleImports = {
   invoke(module: string, input: unknown): Promise<{ ok: true; value: unknown } | { error: string; why: string }>;
   /**
    * Applies every loaded module's source declaration (`source:<name>.decl`) before the warehouse copy, so a served source's
-   * tables exist when `pre` copies the legacy rows that belong in them. Idempotent; a declaration that fails stops the copy
-   * (the kernel's own loader logs and leaves it out, so the copy would not know the source is served).
+   * tables exist when `pre` copies the legacy rows that belong in them. Idempotent; a declaration that fails is
+   * listed as left behind (its rows then have no table, and the tail names them).
    */
   schemas?(): Promise<void>;
 };
@@ -62,7 +62,12 @@ export type ExtraCtx = { archived?: ArchivedItem[]; runnerLogs?: string; legacyV
 export type LocalPins = { place(name: string, from: { module: string; rules: string }): { dir: string; digest: string } | { refused: string }; load(): Promise<unknown> };
 /** What the host tells the import about legacy's apps (names only): `apps.ts` `AppHost`. */
 export type AppHostFacts = { secrets: string[]; volumes: { app: string; name: string; kind: "volume" | "dir"; target: string | null }[] };
-export type ImportStep = { name: string; stage: Stage; run(ctx: StepCtx): Promise<Counts> };
+/**
+ * `must`: the move stops when this step fails. Only for what the new core cannot be used or trusted without: the owner's sign-in, the
+ * agents and tasks, the limits and pauses on what agents and app users may do, what keeps an old event from being acted on again, and Aiden's own keys. Any
+ * other step that fails is left behind: listed, and Aiden finishes it after the move (finish.ts).
+ */
+export type ImportStep = { name: string; stage: Stage; must?: true; run(ctx: StepCtx): Promise<Counts> };
 
 /** What the import needs of the held kernel's module host. */
 export type CredentialsPort = {

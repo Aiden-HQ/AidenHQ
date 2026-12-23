@@ -32,6 +32,8 @@ export type AppsPlanOut = z.infer<typeof AppsPlanOut>;
 export const ArchiveOut = z.object({ archived: z.array(z.object({ path: z.string(), from: z.string(), size: z.number(), module: z.string().nullable(), tables: z.array(z.string()).optional() }).loose()) });
 export type ArchiveOut = z.infer<typeof ArchiveOut>;
 export const APP_HOST_ENV = "AIDENHQ_LEGACY_APP_HOST";
+/** What the cutover verb itself could not copy, for the tail to list (`[{ ref, why }]`). */
+export const LEFT_ENV = "AIDENHQ_MOVE_LEFT";
 
 /** What the host tells the importer about legacy's vault for the dry run's connections plan: its file paths (names only) and the address each
  * OAuth token file was signed in at (a public URL, never a token). Passed in AIDENHQ_LEGACY_CONNECTIONS. */

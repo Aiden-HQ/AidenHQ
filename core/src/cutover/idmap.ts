@@ -50,3 +50,11 @@ export async function listed(tx: Tx, ws: WorkspaceId, stage: "pre" | "final" | "
     [ws, item.kind, item.ref, item.why, stage],
   );
 }
+
+/** The report's kind for a part of the move that failed: the move goes on without it, legacy's copy stays on the server, and Aiden's follow-up task names it. */
+export const LEFT_BEHIND = "left_behind";
+const reason = (e: unknown) => (e instanceof Error ? e.message : String(e)).slice(0, 600);
+/** Lists one part of the move that failed. `ref` starts with its step (`tail.modules: intake`), so running that step again clears it. */
+export const leave = (tx: Tx, ws: WorkspaceId, stage: "pre" | "final" | "tail", ref: string, e: unknown): Promise<void> => listed(tx, ws, stage, { kind: LEFT_BEHIND, ref, why: reason(e) });
+/** An idempotent part of the import, run once more when it fails: a restart or a timeout is not a reason to leave data behind. */
+export const twice = async <T>(run: () => Promise<T>): Promise<T> => run().catch(run);

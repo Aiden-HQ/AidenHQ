@@ -301,6 +301,7 @@ async function pin(ctx: StepCtx, name: string, source: Source, on: boolean): Pro
   return typeof r === "object" ? ("refused" in r ? r.refused : "the module could not be saved") : undefined;
 }
 
+const LOCAL_TASK = "import:local-modules";
 /** One task for every local module left off, assigned to the agent that builds agents, keyed so a repeated stage files it once. */
 async function fileTask(ctx: StepCtx, left: { m: LocalModule; why: string }[], builderOn: boolean): Promise<void> {
   if (!ctx.work) return;
@@ -322,14 +323,16 @@ async function fileTask(ctx: StepCtx, left: { m: LocalModule; why: string }[], b
     const { rows } = await tx.query("select id, key from core.agents where workspace_id = $1 and key = any($2) and enabled", [ctx.ws, builderOn ? [BUILDER, CHIEF] : [CHIEF]]);
     const agent = (rows.find((r) => r.key === BUILDER) ?? rows.find((r) => r.key === CHIEF))?.id;
     if (!agent) return;
-    await createTask({ ...work, tx, ws: ctx.ws }, {
+    const task = await createTask({ ...work, tx, ws: ctx.ws }, {
       title: `Finish porting ${left.length === 1 ? `local module ${left[0]?.m.module}` : `${left.length} local modules`} to the new core`,
       body,
       assignee: { agent },
       by: { kind: "system" },
       authority: "owner",
-      effect: { key: "import:local-modules", item: "import:local-modules" },
+      effect: { key: LOCAL_TASK, item: LOCAL_TASK },
     });
+    // The import's own task, as the archive's is: verification reads its input and its queued turn as owned by an obligation.
+    await tx.query("insert into cutover.obligations (workspace_id, key, store, legacy_state, disposition, task_id, payload) values ($1, $2, 'core', 'local-modules', 'imported', $3, '{}') on conflict do nothing", [ctx.ws, LOCAL_TASK, task]);
   });
 }
 

@@ -34,6 +34,10 @@ const LEGACY_VAULT_COPY = "cutover-legacy";
 export const kernelRunDir = (env: Record<string, string | undefined>) => env.AIDENHQ_RUN_DIR ?? join(tmpdir(), "aidenhq-run");
 export const controlSocket = (env: Record<string, string | undefined>) => join(kernelRunDir(env), CONTROL_SOCKET);
 
+const Left = z.array(z.object({ ref: z.string(), why: z.string() }));
+/** What the cutover verb could not copy, as it hands it to the tail (updater/decide-cutover.ts `LEFT_ENV`). */
+export const leftOf = (env: Record<string, string | undefined>) => (env.AIDENHQ_MOVE_LEFT ? Left.parse(JSON.parse(env.AIDENHQ_MOVE_LEFT)) : undefined);
+
 export const ImportRequest = z.object({
   stage: z.enum(["pre", "final", "tail"]),
   from: z.string().min(1),
@@ -50,6 +54,8 @@ export const ImportRequest = z.object({
   ciRunners: z.string().regex(CI_RUNNERS).optional(),
   // The list of what the cutover verb archived (`import --archive`'s answer), which the tail reports.
   archived: z.string().optional(),
+  // What the cutover verb itself could not copy, which the tail lists as left behind.
+  left: Left.optional(),
 });
 export type ImportRequest = z.infer<typeof ImportRequest>;
 /** `/apps`: each legacy app of the staged root and what carries into the apps the held kernel loaded. */
@@ -123,6 +129,7 @@ export async function runStage(d: ControlDeps, r: ImportRequest): Promise<Import
       ...(r.ciRunners ? { ciRunners: r.ciRunners } : {}),
       ...(r.archived ? { archived: ArchiveOut.parse(JSON.parse(readFileSync(r.archived, "utf8"))).archived } : {}),
       ...(d.localPins ? { localPins: d.localPins } : {}),
+      ...(r.left ? { left: r.left } : {}),
     });
   } finally {
     if (copy) rmSync(copy, { recursive: true, force: true });
@@ -131,9 +138,7 @@ export async function runStage(d: ControlDeps, r: ImportRequest): Promise<Import
 
 /** The connections map a stage uses: derived from the loaded manifests, the operator's file (when given) overriding an entry. */
 async function stageConnections(d: ControlDeps, r: ImportRequest) {
-  const { map, missing } = await connectionsFor(r.from, d.credentials.manifests(), r.connections ? readConnections(r.connections) : {});
-  if (missing.length) throw new Error(`no source and account for legacy connection ${missing.map((m) => `${m.connection} (${m.why})`).join(", ")}`);
-  return map;
+  return (await connectionsFor(r.from, d.credentials.manifests(), r.connections ? readConnections(r.connections) : {})).map;
 }
 
 /** Each carried sign-in as the held kernel holds it, for verification: never refreshed, probed only while its token is good. */

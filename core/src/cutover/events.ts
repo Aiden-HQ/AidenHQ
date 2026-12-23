@@ -5,7 +5,7 @@ import { canonicalKey, conversationKey, spawnSettle } from "../sources/index.ts"
 import type { Tx } from "../store/index.ts";
 import { comment, enqueue } from "../work/index.ts";
 import { claimState, routeOfLegacy, type SeqMap } from "./decide.ts";
-import { KIND, listed, mapped, upsertMapped } from "./idmap.ts";
+import { KIND, listed, mapped, upsertMapped, leave } from "./idmap.ts";
 import { legacyTime, openSqlite } from "./legacy.ts";
 import { CARRIED_ACCOUNT } from "./connections.ts";
 import { googleAccounts, slackAccounts } from "./credentials.ts";
@@ -47,12 +47,12 @@ export function eventScopes(root: string): z.infer<typeof Scope>[] {
   }
 }
 
-/** The account each event connection's new source id carries (legacy events have none); a connection it lacks stops the import. */
-function accountOf(ctx: StepCtx, connections: Iterable<string>): (connection: string) => string {
+/** The account each event connection's new source id carries (legacy events have none); a connection it lacks is listed, and its rows stay behind. */
+async function accountOf(ctx: StepCtx, connections: Iterable<string>): Promise<(connection: string) => string | undefined> {
   const have = ctx.connections ?? {};
-  const missing = [...new Set(connections)].filter((c) => !have[c]).sort();
-  if (missing.length) throw new Error(`the import has no account for event connection ${missing.join(", ")}: name it in the connections the import is given`);
-  return (c) => have[c]?.account ?? "";
+  for (const c of [...new Set(connections)].filter((c) => !have[c]).sort())
+    await ctx.store.tx((tx) => leave(tx, ctx.ws, "tail", `tail.events: ${c}`, new Error(`no source and account in the new core for legacy connection ${c}: its events and mentions are not carried`)));
+  return (c) => have[c]?.account;
 }
 
 const Position = z.object({ position: z.coerce.bigint() });
@@ -90,7 +90,7 @@ export async function eventsTail(ctx: StepCtx): Promise<Counts> {
     db.close();
   }
   counts.legacy = rows.length;
-  const account = accountOf(ctx, rows.map((r) => r.connection));
+  const account = await accountOf(ctx, rows.map((r) => r.connection));
   // An extra Slack workspace's event names its team (the bot's own names none), and a Google event its mailbox (the resource,
   // up to its first colon): each is that sign-in's carried account. Only under the derived map: an operator's own account for
   // the connection holds for all of its events.
@@ -114,9 +114,13 @@ export async function eventsTail(ctx: StepCtx): Promise<Counts> {
         if (e.body.data?.backfill === true) counts.dropped["backfill"] = (counts.dropped["backfill"] ?? 0) + 1;
         else if (outside(e)) counts.dropped["outside approved scope"] = (counts.dropped["outside approved scope"] ?? 0) + 1;
         else {
-          last = await importOne(tx, ws, e, accountFor(e));
-          await setRoute(tx, ws, last, routeOfLegacy(e));
-          counts.imported++;
+          const acct = accountFor(e);
+          if (acct === undefined) counts.dropped["not carried"] = (counts.dropped["not carried"] ?? 0) + 1;
+          else {
+            last = await importOne(tx, ws, e, acct);
+            await setRoute(tx, ws, last, routeOfLegacy(e));
+            counts.imported++;
+          }
         }
         await tx.query("insert into cutover.seqmap (workspace_id, legacy_seq, position) values ($1, $2, $3) on conflict do nothing", [ws, e.seq, last.toString()]);
       }
@@ -196,7 +200,7 @@ const HandBack = z.object({ connection: z.string(), body: z.string().transform((
  * A hand-back copy keeps its original's sender only through a release row, which belongs to a claim. A copy no refused
  * claim lists (legacy hands a follow-up back when no task takes it) is linked to its conversation's newest claim.
  */
-async function linkHandBacks(tx: Tx, ws: WorkspaceId, ctx: StepCtx, account: (c: string) => string): Promise<void> {
+async function linkHandBacks(tx: Tx, ws: WorkspaceId, ctx: StepCtx, account: (c: string) => string | undefined): Promise<void> {
   const db = openSqlite(ctx.src.root, EVENTS);
   if (!db) return;
   let rows: z.infer<typeof HandBack>[];
@@ -207,6 +211,7 @@ async function linkHandBacks(tx: Tx, ws: WorkspaceId, ctx: StepCtx, account: (c:
   }
   for (const r of rows) {
     const acct = account(r.connection);
+    if (acct === undefined) continue;
     const id = canonicalKey(acct, r.body);
     const copy = await positionOf(tx, ws, `release:${r.connection}`, id);
     const original = await positionOf(tx, ws, r.connection, id);
@@ -242,7 +247,23 @@ export async function routingTail(ctx: StepCtx): Promise<Counts> {
   counts.legacy = summons.length + lines.length;
   if (!summons.length && !lines.length) return counts;
   if (!work) throw new Error("the routing import needs the core's work deps (the engine spawns each pending claim's settle run)");
-  const account = accountOf(ctx, [...summons.map((s) => s.connection), ...lines.map((l) => l.connection)]);
+  const account = await accountOf(ctx, [...summons.map((s) => s.connection), ...lines.map((l) => l.connection)]);
+  // One mention or line the new core can't take is left behind by name, and the others still come.
+  const each = async <T extends { id: number | string; connection: string }>(what: string, rows: T[], one: (row: T, acct: string) => Promise<void>) => {
+    for (const row of rows) {
+      const acct = account(row.connection);
+      try {
+        if (acct !== undefined) {
+          await one(row, acct);
+          counts.imported++;
+          continue;
+        }
+      } catch (e) {
+        await store.tx((tx) => leave(tx, ws, "tail", `tail.routing: ${what} ${row.id}`, e));
+      }
+      counts.dropped["not carried"] = (counts.dropped["not carried"] ?? 0) + 1;
+    }
+  };
   // Each legacy conversation's claims in order: where its pending lines go. An agent's open claim is its newest (legacy
   // supersedes a filed summons when its successor files), so an older open one of the same conversation and agent closes.
   type Held = { id: string; task: string | null; state: string; agent: string; key: string };
@@ -250,17 +271,17 @@ export async function routingTail(ctx: StepCtx): Promise<Counts> {
   // Newest first, so an agent's open claim is its newest and an older open one of its conversation is imported closed: the
   // result does not depend on how often the stage re-runs.
   const open = new Map<string, { id: string; state: string; task: string | null }>();
-  for (const s of [...summons].reverse()) {
+  await each("mention", [...summons].reverse(), async (s, acct) => {
     const state = claimState(s.state);
     if (typeof state !== "string") throw new Error(state.why);
-    await store.tx(async (tx) => {
+    // What later mentions and lines read of this one, once it is committed: a claim that rolled back takes none of them.
+    const claim = await store.tx(async (tx) => {
       const agent = await tx.query("select id from core.agents where workspace_id = $1 and key = $2", [ws, s.agent]);
       if (!agent.rows[0]) throw new Error(`summons ${s.id} names agent ${s.agent}, which the new core does not have`);
       const task = s.task ? ((await mapped(tx, ws, KIND.task, s.task)) ?? null) : null;
       // A filed claim whose task was not carried (an archived company) has nothing to hold lines for.
       const final = state === "filed" && !task ? "closed" : state;
       if (final !== state) await listed(tx, ws, "tail", { kind: "summons", ref: String(s.id), why: "closed: its task was not carried" });
-      const acct = account(s.connection);
       const conversation = conversationKey(s.connection, acct, s.resource, s.thread ?? undefined, s.entry ? s.entry : undefined);
       const positions: bigint[] = [];
       // Outstanding work recovers a line the log lacks; finished history never recreates an event retention removed.
@@ -291,8 +312,6 @@ export async function routingTail(ctx: StepCtx): Promise<Counts> {
         );
         return z.uuid().parse(rows[0]?.id);
       });
-      byConv.set(s.conv, [...(byConv.get(s.conv) ?? []), { id: made.id, task, state: ending, agent: s.agent, key: String(s.id) }]);
-      if (ending === "pending" || ending === "filed") open.set(slot, { id: made.id, state: ending, task });
       // A superseded pending claim's unsettled lines go to the claim that replaced it, so none is lost with its settle run.
       if (superseded && final === "pending" && winner && owed.length) {
         if (winner.state === "pending") await tx.query("update core.summon_claims set events = (select array_agg(distinct p order by p) from unnest(events || $3::bigint[]) p) where workspace_id = $1 and id = $2", [ws, winner.id, owed.map(String)]);
@@ -330,13 +349,15 @@ export async function routingTail(ctx: StepCtx): Promise<Counts> {
       }
       // Every legacy `claimed` summons has its obligation, so verification's census count holds; a superseded one is history.
       if (s.state === "claimed") await obligation(tx, ws, { key: `import:summons:${s.id}`, store: KERNEL, state: "summons.claimed", disposition: ending === "pending" ? "imported" : "history" });
+      return { slot, held: { id: made.id, task, state: ending, agent: s.agent, key: String(s.id) } };
     });
-    counts.imported++;
-  }
+    byConv.set(s.conv, [...(byConv.get(s.conv) ?? []), claim.held]);
+    if (claim.held.state === "pending" || claim.held.state === "filed") open.set(claim.slot, claim.held);
+  });
   // A line the summon path had not forwarded when ingress stopped goes where legacy would have sent it: a held comment on
   // each task the conversation filed, else onto the claim still filing (settlement holds it with the rest), else a released
   // copy. Keyed by the legacy line, so a re-run adds nothing.
-  for (const l of lines) {
+  await each("line", lines, async (l, acct) => {
     await store.tx(async (tx) => {
       const held = byConv.get(l.conv) ?? [];
       // A task finished since the summons was filed takes no follow-up (legacy's `forward` closes the row and hands it back).
@@ -351,7 +372,6 @@ export async function routingTail(ctx: StepCtx): Promise<Counts> {
       const filed = held.filter((h) => h.state === "filed" && h.task);
       const pending = held.filter((h) => h.state === "pending");
       const ev = z.looseObject({ id: z.string(), revision: z.string().optional() }).parse(JSON.parse(l.event));
-      const acct = account(l.connection);
       const key = `import:summon-line:${l.id}`;
       const original = await ensureOriginal(tx, ws, l.connection, acct, JSON.parse(l.event), l.at);
       if (filed.length) {
@@ -378,10 +398,9 @@ export async function routingTail(ctx: StepCtx): Promise<Counts> {
       }
       await obligation(tx, ws, { key, store: KERNEL, state: "summon_lines.pending", disposition: "imported", task: filed[0]?.task ?? null });
     });
-    counts.imported++;
-  }
-  await store.tx((tx) => linkHandBacks(tx, ws, ctx, account));
+  });
   // Held originals and copies appended above are decided here: the router does not route them again.
   await store.tx((tx) => moveRouterToHead(tx, ws));
+  await store.tx((tx) => linkHandBacks(tx, ws, ctx, account));
   return counts;
 }

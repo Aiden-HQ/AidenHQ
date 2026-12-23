@@ -6,7 +6,7 @@ import { AgentId, TaskId, UserId, type Actor, type WorkspaceId } from "../kinds/
 import type { Tx } from "../store/index.ts";
 import { createAgent, filingKey, importHistory, routeTo, type HistoricalAttachment, type HistoricalComment, type HistoricalTask } from "../work/index.ts";
 import { agentKey, commentAuthor, IMPORTED_ATTEMPT, legacyAgentKey, openOwnerWait, parentsFirst, taskStatus, type LegacyFact } from "./decide.ts";
-import { KIND, listed, mapped, upsertMapped } from "./idmap.ts";
+import { KIND, listed, mapped, upsertMapped, leave } from "./idmap.ts";
 import type { Counts, ImportStep, StepCtx } from "./step.ts";
 import { legacyTime, withSqlite } from "./legacy.ts";
 
@@ -183,6 +183,7 @@ async function importTasks(ctx: StepCtx): Promise<Counts> {
   // Chunks of issues share one read of their threads and one transaction; parents come first, so a child finds its
   // parent's mapping in an earlier chunk or earlier in its own.
   const ordered = parentsFirst(issues.map((i) => ({ ...i, parent: i.parent_id })));
+  let failed: Error | undefined;
   for (let at = 0; at < ordered.length; at += CHUNK) {
     const chunk = ordered.slice(at, at + CHUNK);
     const ids = chunk.map((i) => i.id);
@@ -200,10 +201,15 @@ async function importTasks(ctx: StepCtx): Promise<Counts> {
     );
     await ctx.store.tx(async (tx) => {
       for (const issue of chunk) {
+        // One task the new core can't take is left behind by name; the rest of the history still comes.
+        await tx.query("savepoint issue");
         try {
           await upsertMapped(tx, ws, KIND.task, issue.id, () => importIssue(tx, issue, threads.get(issue.id) ?? [], files.get(issue.id) ?? []));
+          await tx.query("release savepoint issue");
         } catch (e) {
-          throw new Error(`Paperclip issue ${ref(issue)}: ${e instanceof Error ? e.message : String(e)}`, { cause: e });
+          await tx.query("rollback to savepoint issue");
+          failed ??= new Error(`Paperclip issue ${ref(issue)}: ${e instanceof Error ? e.message : String(e)}`, { cause: e });
+          await leave(tx, ws, ctx.stage, `final.tasks: ${ref(issue)}`, e);
         }
       }
     });
@@ -223,7 +229,13 @@ async function importTasks(ctx: StepCtx): Promise<Counts> {
     const legacy = comments.map((c) => c.ref);
     const attachments: HistoricalAttachment[] = [];
     for (const a of files) {
-      const att = readAttachment(ctx.src.root, a, ref(issue));
+      let att: HistoricalAttachment;
+      try {
+        att = readAttachment(ctx.src.root, a, ref(issue));
+      } catch (e) {
+        await leave(tx, ws, ctx.stage, `final.tasks: ${ref(issue)} attachment ${a.id}`, e);
+        continue;
+      }
       const on = a.comment ? comments.find((c) => c.ref === a.comment) : undefined;
       if (on) on.attachments = [...(on.attachments ?? []), att];
       else attachments.push(att);
@@ -312,6 +324,9 @@ async function importTasks(ctx: StepCtx): Promise<Counts> {
     const { rows } = await tx.query("select count(*)::int n from cutover.idmap where workspace_id = $1 and kind = $2 and legacy_id = any($3)", [ws, KIND.task, issues.map((i) => i.id)]);
     return z.number().parse(rows[0]?.n);
   });
+  // Not one task came: that is not a row to leave behind.
+  if (failed && !imported) throw failed;
+  if (imported < issues.length) dropped["not carried"] = issues.length - imported;
   // Deleted comments are listed one by one; the counts reconcile issues: legacy = imported + dropped.
   return { legacy: issues.length + (dropped["archived company"] ?? 0), imported, dropped };
 }
@@ -436,7 +451,7 @@ async function importBlockers(ctx: StepCtx): Promise<Counts> {
 
 /** Agents before the tasks that name them (`final`: Paperclip is read from its post-freeze dump). */
 export const TASK_STEPS: ImportStep[] = [
-  { name: "agents", stage: "final", run: importAgents },
-  { name: "tasks", stage: "final", run: importTasks },
+  { name: "agents", stage: "final", must: true, run: importAgents },
+  { name: "tasks", stage: "final", must: true, run: importTasks },
   { name: "task blockers", stage: "final", run: importBlockers },
 ];

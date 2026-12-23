@@ -153,7 +153,7 @@ describe("carrying legacy's apps", () => {
     expect(String(report.find((r) => r.ref === "gone")?.why)).toContain("does not start");
     // Verify finds what was carried.
     const check = async () => (await verifyImport(i.owner, i.src, { vault: i.vault })).checks.find((c) => c.name === "apps");
-    expect(await check()).toEqual({ name: "apps", ok: true, detail: "ok" });
+    expect(await check()).toEqual({ name: "apps", ok: true, stop: false, detail: "ok" });
     const before = [...i.vault.all.entries()].sort();
     await run();
     expect([...i.vault.all.entries()].sort()).toEqual(before);
@@ -181,6 +181,6 @@ describe("carrying legacy's apps", () => {
     // The line says what landed: neither app claims a host it did not get.
     expect(String((await i.q("select why from cutover.report where kind = 'app' and ref = 'dash'"))[0]?.why)).not.toContain("carries shared at");
     expect(String((await i.q("select why from cutover.report where kind = 'app' and ref = 'notes'"))[0]?.why)).not.toContain("shared at notes.example.test");
-    expect((await verifyImport(i.owner, i.src, { vault: i.vault })).checks.find((c) => c.name === "apps")).toEqual({ name: "apps", ok: true, detail: "ok" });
+    expect((await verifyImport(i.owner, i.src, { vault: i.vault })).checks.find((c) => c.name === "apps")).toEqual({ name: "apps", ok: true, stop: false, detail: "ok" });
   });
 });

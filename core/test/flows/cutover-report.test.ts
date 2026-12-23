@@ -1,5 +1,6 @@
 import { afterAll, afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { postReport } from "../../src/cutover/index.ts";
+import { importLegacy, postReport, STEPS, verifyImport, writeVerifyReport } from "../../src/cutover/index.ts";
+import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
 import { dropImportedTemplate, importedWorld, type Imported } from "../cutover-world.ts";
 
 // The post names at most MAX_NAMED rows per section; every other row is on one Board task assigned to the owner, and the
@@ -61,6 +62,35 @@ describe("the import report's task", () => {
     await postReport(open.owner);
     expect(await reportTasks(open)).toHaveLength(1);
     expect(await open.q("select count(*)::int as n from events.log where source = 'import' and source_id = 'report'")).toEqual([{ n: 1 }]);
+  });
+
+  test("every step that may fail does, and the move still passes: each is listed, and Aiden gets one task to finish them", async () => {
+    open = await importedWorld();
+    const optional = STEPS.filter((s) => !s.must && s.stage !== "pre");
+    const runs = optional.map((s) => s.run);
+    for (const s of optional) s.run = async () => Promise.reject(new Error(`${s.name} broke`));
+    try {
+      for (const stage of ["final", "tail"] as const)
+        await importLegacy(open.w.core.store, open.owner, open.src, stage, { ...open.deps, now: () => new Date(), settings: createSettings(open.w.core.store, NO_MODULES), only: optional.filter((s) => s.stage === stage).map((s) => s.name) });
+    } finally {
+      optional.forEach((s, i) => (s.run = runs[i]!));
+    }
+    const left = await open.q("select ref, why from cutover.report where kind = 'left_behind' order by ref");
+    expect(left.map((r) => r.ref)).toEqual(optional.map((s) => `${s.stage}.${s.name}`).sort());
+    const report = await verifyImport(open.owner, open.src, { vault: open.vault });
+    expect(report.checks.filter((c) => c.stop && !c.ok)).toEqual([]);
+    expect(report.ok).toBe(true);
+    await writeVerifyReport(open.owner, report);
+
+    const [chief] = await open.q("select id from core.agents where key = 'chief-of-staff' and enabled");
+    expect(chief).toBeDefined();
+    const deps = { engine: open.w.core.engine, now: () => new Date(), attests: () => false };
+    await postReport(open.owner, deps);
+    await postReport(open.owner, deps);
+    const tasks = await open.q("select assignee_agent_id, body from core.tasks where title = 'Finish what the move to the new core left behind'");
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0]?.assignee_agent_id).toBe(chief?.id);
+    expect(String(tasks[0]?.body)).toContain("tail.modules: modules broke");
   });
 
   test("report values render literally, even HTML-like text and a code fence", async () => {

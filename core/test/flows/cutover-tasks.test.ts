@@ -131,6 +131,24 @@ describe("cutover tasks", () => {
     expect(report).toContainEqual({ kind: "comment", ref: gone, why: "dropped: deleted on WOR-7" });
   });
 
+  test("a task the core can't take and an attachment that is gone are left behind by name; the rest of the history comes", async () => {
+    const s = await setup();
+    const kept = await issue(s, { n: 5, status: "done", agent: s.pc.eng });
+    const bad = await issue(s, { n: 6, status: "haunted", agent: s.pc.eng });
+    await issue(s, { n: 7, status: "done", parent: bad, agent: s.pc.eng });
+    const file = randomUUID();
+    await s.w.db.owner.tx(async (tx) => {
+      const asset = randomUUID();
+      await tx.query("insert into cutover_pc.assets (id, company_id, provider, object_key, content_type, byte_size, sha256, original_filename) values ($1, $2, 'local_disk', 'gone/shot.png', 'image/png', 3, 'x', 'shot.png')", [asset, s.pc.work]);
+      await tx.query("insert into cutover_pc.issue_attachments (id, company_id, issue_id, asset_id, created_at) values ($1, $2, $3, $4, now())", [file, s.pc.work, kept, asset]);
+    });
+    expect((await run(s)).tasks).toEqual({ legacy: 3, imported: 2, dropped: { "not carried": 1 } });
+    expect((await s.w.q("select number from core.tasks order by number")).map((r) => Number(r.number))).toEqual([5, 7]);
+    // A resumed move runs the step again and still knows both.
+    await run(s);
+    expect((await s.w.q("select ref from cutover.report where kind = 'left_behind' order by ref")).map((r) => r.ref)).toEqual([`final.tasks: WOR-5 attachment ${file}`, "final.tasks: WOR-6"]);
+  });
+
   test("a legacy meeting action task keeps the marker Meetings dedupes on", async () => {
     const s = await setup();
     await issue(s, { n: 9, status: "done", agent: s.pc.eng, description: "Send the deck\n\n<!-- source:meeting:evt_123@google.com:action:0a1b2c3d4e5f -->" });

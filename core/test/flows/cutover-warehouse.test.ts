@@ -126,7 +126,7 @@ describe("warehouse", () => {
     expect(await warehouseDiff(next.owner, ws, src.warehouseUrl)).toEqual([]);
   });
 
-  test("a served source's legacy table with rows and no new-core table refuses the copy instead of dropping it", async () => {
+  test("a served source's legacy table with rows and no new-core table never stops the pre-copy: the tail counts it as lost", async () => {
     const { legacy, next, ws, src } = await sides();
     await legacy.store.tx((tx) =>
       tx.query(`create schema src_meta; create sequence src_meta.seq;
@@ -134,9 +134,11 @@ describe("warehouse", () => {
         insert into src_tst.item (id, seq) values ('a', 1), ('b', 2)`),
     );
     await next.owner.pool.query("insert into core.source_schemas (workspace_id, source, module, schema, applied_at) values ($1, 'tst', 'tst', 'src_tst', now())", [ws]);
-    const err = await importLegacy(next.store, next.owner, src, "pre", { now: () => new Date(), settings: createSettings(next.store, NO_MODULES), dumpSchema: dockerDump, modules: moduleHost(), only: ["warehouse"] }).then(() => undefined, (e: unknown) => String(e));
-    expect(err).toContain("src_tst.item holds 2 rows");
-    expect(err).toContain("module tst serves src_tst");
+    const o = { now: () => new Date(), settings: createSettings(next.store, NO_MODULES), dumpSchema: dockerDump, modules: moduleHost(), only: ["warehouse"] };
+    await importLegacy(next.store, next.owner, src, "pre", o);
+    const { counts } = await importLegacy(next.store, next.owner, src, "tail", o);
+    expect(counts.warehouse?.kinds?.["src_tst.item"]).toEqual({ legacy: 2, imported: 0, dropped: {} });
+    expect(await rowsOf({ store: next.owner }, "select why from cutover.report where ref = 'src_tst.item'")).toEqual([{ why: expect.stringContaining("module tst serves src_tst") }]);
   });
 
   test("a connection whose legacy source schema held rows ends bulk-on; one that held none keeps the new default", async () => {
@@ -160,11 +162,11 @@ describe("warehouse", () => {
     expect((await rowsOf({ store: empty.next.owner }, "select bulk_ingest from core.connections where name = 'test'"))[0]).toEqual({ bulk_ingest: false });
   });
 
-  test("a source declaration that fails stops the pre-copy instead of skipping its served rows", async () => {
+  test("a source declaration that fails is listed, and the pre-copy goes on", async () => {
     const { legacy, next, ws, src } = await sides();
     await legacy.store.tx((tx) => tx.query("create schema src_tst; create table src_tst.item (id text primary key); insert into src_tst.item values ('a')"));
     await next.owner.pool.query("insert into core.source_schemas (workspace_id, source, module, schema) values ($1, 'tst', 'tst', 'src_tst')", [ws]);
-    const err = await importLegacy(next.store, next.owner, src, "pre", {
+    await importLegacy(next.store, next.owner, src, "pre", {
       now: () => new Date(),
       settings: createSettings(next.store, NO_MODULES),
       dumpSchema: dockerDump,
@@ -172,8 +174,8 @@ describe("warehouse", () => {
         throw new Error("source tst.decl timed out");
       }),
       only: ["warehouse"],
-    }).then(() => undefined, (e: unknown) => String(e));
-    expect(err).toContain("source tst.decl timed out");
+    });
+    expect(await rowsOf({ store: next.owner }, "select ref, why from cutover.report where kind = 'left_behind'")).toEqual([{ ref: "pre.warehouse: source declarations", why: "source tst.decl timed out" }]);
   });
 
   test("a connection feeding several sources ends bulk-on when any of them held rows", async () => {
