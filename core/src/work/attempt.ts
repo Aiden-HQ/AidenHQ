@@ -14,6 +14,7 @@ import { annotateClosedTasks } from "./stale-refs.ts";
 import { lockHead, recordNotice } from "../events/index.ts";
 import { pageSpendLimit, spendLimitNotice } from "./owner-call.ts";
 import { episodeKey } from "./unarmed-sql.ts";
+import { claimFaultRetry } from "./retries.ts";
 import { reportEpisode } from "./unarmed.ts";
 import {applyPending, applyTask, ATTEMPT_CONTRACT, AttemptInput, assign, cancelRun, close, closeOneRun, comment, createTask, filingKey, priorFiling, emit, enqueue, lockQuestions, remind, wake, notice, ONE_RUN, ONE_RUN_IDLE, RequesterRow, saidOn, startsWork, tellRequester, requestUnarmed, waitOn, type NewTask, type W, type WorkDeps} from "./tasks.ts";
 export { ONE_RUN } from "./tasks.ts";
@@ -94,14 +95,18 @@ export type AttemptCtx = {
 // `settle`: what a finished run's outcome records beside its task (a release proof's verdict), in the finish transaction once its
 // fence holds and before its close, so a refused finish records nothing.
 // `answered`: a `conversationReply` answered the owner's chat in its own conversation, so finish sends no notice of the same words.
-export type AttemptBody = (a: AttemptCtx) => Promise<{ reply?: string; note?: string; close?: "done" | "cancelled"; unfinished?: Unfinished; settle?: (w: W) => Promise<void>; answered?: true }>;
+// `stopped` and `record`, of a run that did not finish: the notice that says so, and what its tools had already noted (a
+// `task_block` comment). Finish decides whether the run is retried first, so exactly one of the two is said: a retried run posts
+// its record alone, and its `reply` and `stopped` are never said.
+export type AttemptBody = (a: AttemptCtx) => Promise<{ reply?: string; note?: string; close?: "done" | "cancelled"; unfinished?: Unfinished; stopped?: string; record?: string; settle?: (w: W) => Promise<void>; answered?: true }>;
 /**
  * How a run that did not finish ended:
  * - `interrupted`: the machinery lost it (the launcher lost its box, the box made no progress, the kernel was unreachable). It runs
  *   again by itself on the same item, after `resumeAt` or a backoff, and nobody is told: its body posts no answer for it.
  * - `provider`: the model provider's error, typed by its outcome (`disposition` in models): a `transient` or `ambiguous` one resumes
  *   like an interruption, any other (quota, auth, request, model_unavailable) parks and its requester hears once.
- * - `failed`: anything repeatable or unknown. It parks: newer input or an explicit Retry runs it again, and its requester hears once.
+ * - `failed`: anything repeatable or unknown. A fault another run may get past (`claimFaultRetry`) is retried once by itself, unsaid;
+ *   else it parks: newer input or an explicit Retry runs it again, and its requester hears once.
  *   `retry_later` (the agent asked to leave the item unfinished) resumes the same item after the backoff instead.
  * `code`: how it ended, the literal its body picked where it stopped (product telemetry counts runs by it; `why` is words).
  */
@@ -244,8 +249,16 @@ export async function end(w: W, ref: AttemptRef, o: { state: "refused" | "failed
   }
   // A5/P4: a parked failure's reply (a chat answers that it stopped), once per failed attempt.
   const reply = state === "failed" && parked && w.failedReply ? await w.failedReply(w.tx, ref) : undefined;
-  if (reply) await comment(w, ref.task, { body: reply, by: { kind: "agent", agent: ref.agent, attempt: ref.attempt }, effect: { key: effectKey(item, `failed:${ref.attempt}`), item } });
+  if (reply) await sayFailed(w, ref, item, reply);
   return outcome;
+}
+
+/** A chat's answer that its run failed, said on the Board and on the channel the owner asked on, as any answer of the chat's is. */
+async function sayFailed(w: W, ref: Pick<AttemptRef, "agent" | "task" | "attempt">, item: string, reply: string): Promise<void> {
+  const actor: Actor = { kind: "agent", agent: ref.agent, attempt: ref.attempt };
+  await comment(w, ref.task, { body: reply, by: actor, effect: { key: effectKey(item, `failed:${ref.attempt}`), item } });
+  const origKey = z.string().parse((await w.tx.query("select origin_key from core.work_items where workspace_id = $1 and id = $2", [w.ws, item])).rows[0]?.origin_key);
+  await replyToChannel(w, ref, reply, actor, await askedBy(w, { task: ref.task, origKey }, await inputsOf(w.tx, w.ws, item)));
 }
 
 // Why a run that still holds its row lost authority: its agent was turned off, else the box it waited on moved on.
@@ -257,7 +270,10 @@ export async function parkUnclaimed(w: W, o: { agent: AgentId; task: TaskId; run
   const held = await w.tx.query("select item from core.pending where workspace_id = $1 and agent_id = $2 and task_id = $3 and live_run = $4", [w.ws, o.agent, o.task, o.run]);
   // It never ran, so it held nothing.
   const ref: AttemptRef = { ws: w.ws, agent: o.agent, task: o.task, attempt: AttemptId.parse(o.run), fence: 0, authority: "external" };
-  await parkItem(w, ref, { item: z.string().nullable().optional().parse(held.rows[0]?.item), kind: "parked", why: o.why, by: { kind: "system" }, recovery: { kind: "park" } });
+  const item = z.string().nullable().optional().parse(held.rows[0]?.item);
+  const { parked } = await parkItem(w, ref, { item, kind: "parked", why: o.why, by: { kind: "system" }, recovery: { kind: "park" } });
+  const reply = item && parked && w.failedReply ? await w.failedReply(w.tx, ref) : undefined;
+  if (item && reply) await sayFailed(w, ref, item, reply);
 }
 
 const agentName = async (w: W, agent: AgentId) => String((await w.tx.query("select name from core.agents where workspace_id = $1 and id = $2", [w.ws, agent])).rows[0]?.name ?? "its agent");
@@ -381,10 +397,6 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
             const unread = (await w.tx.query("select p.revision > wi.to_rev as unread from core.pending p join core.work_items wi on wi.workspace_id = p.workspace_id and wi.id = $4 where p.workspace_id = $1 and p.agent_id = $2 and p.task_id = $3 for no key update of p", [w.ws, i.agent, i.task, i.item])).rows[0]?.unread === true;
             // The run is still recorded as not finished, but its close stands: the work is the closed task's, not a parked item.
             const unfinished = out.unfinished && !(out.close && !unread) ? out.unfinished : undefined;
-            // What the child said on its task before this run's answer: the requester hears it with the close or failure.
-            // Read before this run's own reply lands, whether or not it closes (a one-run close is known only after the pending step).
-            const said = await saidOn(w, i.task);
-            const earlier = out.close || unfinished ? said : [];
             const ended: Outcome = out.unfinished ? { kind: "failed", why: out.unfinished.why, code: out.unfinished.code } : { kind: "done" };
             const done = await w.tx.query(
               `update core.attempts a set state = $5, outcome = $6, why = $7, waiting = null, ended_at = $4
@@ -395,20 +407,32 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
               [w.ws, ref.attempt, ref.fence, w.now(), ended.kind, JSON.stringify(ended), out.unfinished?.why ?? null],
             );
             if (!done.rowCount) return (await superseded(w, ref)) ? { kind: "refused", code: "superseded", why: "a newer run owns this attempt" } : end(w, ref, { state: "refused", why: await lostWhy(w, ref), actor });
-            if (out.reply) {
-              await comment(w, i.task, { body: out.reply, by: actor, effect: key(finishReply(entry.gen)) });
+            // Decided before anything is said: a run that is retried by itself never tells anyone it failed. Input that arrived
+            // meanwhile starts it at once, as it would a parked item; else it waits out the backoff.
+            const retried = unfinished !== undefined && !out.close && (await claimFaultRetry(w, { task: i.task, item: i.item, code: unfinished.code }));
+            const recovery: Recovery | undefined = unfinished && (retried ? { kind: "resume", ...(unread ? { at: w.now() } : {}) } : recoveryOf(unfinished));
+            // A chat that failed for good always says so, whether or not its body had words for it.
+            const reply = retried ? undefined : out.reply || (recovery?.kind === "park" && w.failedReply ? await w.failedReply(w.tx, ref) : undefined);
+            const note = retried ? out.record : out.stopped;
+            if (note) await notice(w, i.task, { body: note, by: actor, effectKey: own("finish:stopped").key, item: i.item });
+            // What the child said on its task before this run's answer: the requester hears it with the close or failure.
+            // Read before this run's own reply lands, whether or not it closes (a one-run close is known only after the pending step).
+            const said = await saidOn(w, i.task);
+            const earlier = out.close || unfinished ? said : [];
+            if (reply) {
+              await comment(w, i.task, { body: reply, by: actor, effect: key(finishReply(entry.gen)) });
               // The item's inputs as they stand now: a comment its Codex turn read mid-run (ADR 0024) is one of them, so the answer goes where
               // the last of the owner's words came from.
               const seen = await inputsOf(w.tx, w.ws, i.item);
               // A chat the owner summoned in their own account was answered there as the owner (the run's reply write): no notice too.
               const asked = await askedBy(w, { task: i.task, origKey: ctx.origKey }, seen);
               const posted = deps.replyTo ? await deps.replyTo(w.tx, w.ws, i.task, i.agent, ref.attempt) : undefined;
-              if (!(out.answered && posted?.chat && asked?.kind === "connector" && asked.connection === posted.chat)) await replyToChannel(w, { agent: i.agent, task: i.task, attempt: ref.attempt, origKey: ctx.origKey }, seen, out.reply, actor, asked);
+              if (!(out.answered && posted?.chat && asked?.kind === "connector" && asked.connection === posted.chat)) await replyToChannel(w, ref, reply, actor, asked);
             }
             if (out.note) await notice(w, i.task, { body: out.note, by: actor, effectKey: own("finish:note").key, item: i.item });
-            const answer = out.reply || out.note;
-            if (unfinished) {
-              await parkItem(w, ref, { item: i.item, kind: "parked", why: unfinished.why, code: unfinished.code, by: actor, recovery: recoveryOf(unfinished), ...(answer ? { reply: answer } : {}) });
+            const answer = reply || out.note;
+            if (unfinished && recovery) {
+              await parkItem(w, ref, { item: i.item, kind: "parked", why: unfinished.why, code: unfinished.code, by: actor, recovery, ...(answer ? { reply: answer } : {}) });
               if (unfinished.code === "spend_limit") await pageSpendLimit(w.tx, w.ws, { task: i.task, agent: i.agent, attempt: ref.attempt });
             } else {
               const next = await applyPending(w, { agent: i.agent, task: i.task }, { kind: "finished", run: ref.attempt, now: w.now() });
@@ -994,7 +1018,7 @@ async function askedBy(w: W, r: { task: TaskId; origKey: string }, inputs: Input
   if (answer.success && ownerSaid(answer.data)) return newer ? last : answer.data;
   return inputs.findLast((n) => n.authority === "owner" && ownerSaid(n.sender))?.sender ?? last;
 }
-async function replyToChannel(w: W, r: { agent: AgentId; task: TaskId; attempt: string; origKey: string }, inputs: Input[], reply: string, actor: Actor, asked: Actor | undefined) {
+async function replyToChannel(w: W, r: Pick<AttemptRef, "agent" | "task" | "attempt">, reply: string, actor: Actor, asked: Actor | undefined) {
   if (asked?.kind !== "connector") return;
   // Any of the agent's chats answers on its connection: the DM's one (`agents.chat_task`) and a thread's. A task, or a chat
   // since reassigned, does not.

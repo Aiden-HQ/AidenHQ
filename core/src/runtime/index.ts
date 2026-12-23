@@ -27,7 +27,7 @@ import { fedEntries, applySchema, recordConnection, accountsHandler, connectAcco
 import type { AgentCalls, AgentInbox, AgentRuns, GatewayDeps, GitCache } from "../sandbox/index.ts";
 import { migrate, openStore, workspaces, type Store, type Tx } from "../store/index.ts";
 import { appEffectKey, createWrites, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
-import { askReview, askSeams, attemptHandler, boxAttempt, close, connectionChanged, incidentPort, resumeCapped, resumeInstallLimit, spendLimitReview, startConsumer, startDeliveryHealth, startScheduler, stop, taskWaits, type AttemptBody, type IncidentPort, type AttemptCtx, type ConsumerPorts, type WorkDeps } from "../work/index.ts";
+import { askReview, askSeams, attemptHandler, boxAttempt, close, connectionChanged, incidentPort, resumeCapped, resumeInstallLimit, resumeRecovered, spendLimitReview, startConsumer, startDeliveryHealth, startScheduler, stop, taskWaits, type AttemptBody, type IncidentPort, type AttemptCtx, type ConsumerPorts, type WorkDeps } from "../work/index.ts";
 import { consumerGate, consumerPorts, pausedByOf, reactionAllowed, syncSubscribers } from "./routing.ts";
 import type { Checks, CodePart, SandboxOpts } from "../code/index.ts";
 import { bindSourceHostFns, connectBuiltinSources, hostSources, loadedSource, registerSourceOps, workerSourceCalls } from "./sources.ts";
@@ -431,7 +431,7 @@ export async function startCore(
   const named = sb && namedFacts ? { clone: { ...namedFacts, listed: sb.scope.clone ?? sb.scope.listed }, listed: { ...namedFacts, listed: sb.scope.listed } } : undefined;
   // A run log is masked against the install's own secrets, as well as the token shapes maskLog knows.
   const runSecrets = sb?.secrets ?? (deps.modules ? () => deps.modules!.vault.list().flatMap((name) => secretValues(deps.modules!.vault.get(name) ?? "")) : undefined);
-  const runs = sb && launcher ? sb.kit.agentRuns({ store, limits, launcher, boxUrl: sb.launcher.boxUrl, now, ...(runSecrets ? { secrets: runSecrets } : {}), ...(named ? { named } : {}), ...(host ? { reviewModels: sb.kit.reviewModelsFrom(host, ...(sb.resolve ? [sb.resolve] : [])) } : {}), log: (msg, f) => log("error", "runtime", msg, f ?? {}), ...(deps.trueUp ? { trueUp: deps.trueUp } : {}) }) : undefined;
+  const runs = sb && launcher ? sb.kit.agentRuns({ store, limits, launcher, boxUrl: sb.launcher.boxUrl, now, ...(sb.account ? { account: sb.account } : {}), ...(runSecrets ? { secrets: runSecrets } : {}), ...(named ? { named } : {}), ...(host ? { reviewModels: sb.kit.reviewModelsFrom(host, ...(sb.resolve ? [sb.resolve] : [])) } : {}), log: (msg, f) => log("error", "runtime", msg, f ?? {}), ...(deps.trueUp ? { trueUp: deps.trueUp } : {}) }) : undefined;
   // The same module-wait checker serves the unarmed sweep and the settler's fleet read.
   const waits = host ? moduleWaits(host, (msg, f) => log("error", "runtime", msg, f ?? {})) : undefined;
   // The write record is built with the engine below; an agent's settle reaches it once it exists.
@@ -870,6 +870,8 @@ export async function startCore(
         await resumeCapped(store, work, limits).catch((err: unknown) => log("error", "spend", "resuming tasks held at their cap failed", err));
         // A task refused at the install's spend limit runs again on the same item once there is room under it.
         await resumeInstallLimit(store, work, limits).catch((err: unknown) => log("error", "spend", "resuming tasks held at the install's spend limit failed", err));
+        // Work parked on its model provider's credit or sign-in runs again, once, after a run on the same account succeeds.
+        await resumeRecovered(store, work).catch((err: unknown) => log("error", "work", "resuming work after its model provider recovered failed", err));
         void estimates.run().catch((err: unknown) => log("error", "spend", "settling estimated calls failed", err));
         await modulesLive?.kick();
         await w.reconcileSends();
