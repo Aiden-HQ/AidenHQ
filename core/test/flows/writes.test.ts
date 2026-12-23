@@ -770,7 +770,7 @@ async function delegated(o: { access?: "write" | "destructive"; execute: Paramet
   w.bodies.set(parent, async () => ({}));
   const results: ToolResult[] = [];
   w.bodies.set(child, async (a) => {
-    if (a.inputs.some((i) => (i.body as { kind?: string } | null)?.kind === "wait.ended")) return {};
+    if (a.inputs.some((i) => ["wait.ended", "write.failed"].includes((i.body as { kind?: string } | null)?.kind ?? ""))) return {};
     for (let i = 0; i < (o.writes ?? 1); i++) {
       results.push(await a.tool(`send${i === 0 ? "" : `-${i + 1}`}`, { connection: "chat", tool: "send", args: { text: "hello there" } }));
     }
@@ -855,6 +855,46 @@ test("the owner is alerted once when the owner asked and the delegated write fai
   expect(text).toContain("nothing was sent");
   expect(text).toContain("not_in_channel");
   expect(await failedInputs(d.parent, d.ptask)).toEqual([]);
+});
+
+// Work nobody asked for (a routine's, a schedule's), where the requester falls back to the owner: the writer holds the result.
+test.each([
+  ["the settler's own", true],
+  ["a task with no settler", false],
+])("a failed write on %s scheduled task goes back to its agent and pages nobody", async (_, settler) => {
+  const d = await delegated({ execute: async () => ({ outcome: "failed", error: "not_live: the account is not live or was disconnected" }) });
+  if (settler) await w.q("update core.agents set settler = true where id = $1", [d.child]);
+  const own = await w.tx((x) => createTask(x, { title: "check", assignee: { agent: d.child }, by: { kind: "system" }, authority: "owner" }));
+  await w.settled(own);
+  await until("the failed write", async () => (await writes(own)).find((r) => r.state === "failed"));
+  expect(d.results).toEqual([{ kind: "failed", error: "not_live: the account is not live or was disconnected" }]);
+  await w.core.pass();
+  expect(await ownerAlerts()).toEqual([]);
+});
+
+test("a write proved failed after its run ended goes to its agent when nobody else hears it", async () => {
+  const d = await delegated({ execute: async () => ({ outcome: "unknown", why: "lost" }), proof: "unknown" });
+  const own = await w.tx((x) => createTask(x, { title: "check", assignee: { agent: d.child }, by: { kind: "system" }, authority: "owner" }));
+  await w.settled(own);
+  const unknown = await until("the unknown write", async () => (await writes(own)).find((r) => r.state === "unknown"));
+  await until("the attempt to end", async () => (await w.attempts(own)).find((r) => r.state !== "running"));
+  d.proof.now = { state: "failed", error: "not_in_channel" };
+  expect(await w.core.writes.proveUnknown(w.ws, unknown.id)).toBe("failed");
+  const told = await w.q("select body from core.inputs where agent_id = $1 and task_id = $2 and body->>'kind' = 'write.failed'", [d.child, own]);
+  expect(told).toHaveLength(1);
+  expect(JSON.stringify(told[0]?.body)).toContain("not_in_channel");
+  await w.core.pass();
+  expect(await ownerAlerts()).toEqual([]);
+});
+
+test("a failed write on the settler's manager's delegated task tells the agent that asked", async () => {
+  const d = await delegated({ execute: async () => ({ outcome: "failed", error: "not_in_channel" }) });
+  const settler = await w.agent("steward", true);
+  await w.q("update core.agents set reports_to = $2 where id = $1", [settler, d.child]);
+  const kid = await d.byParent();
+  await w.settled(kid);
+  await until("the parent's notice", async () => (await failedInputs(d.parent, d.ptask)).length === 1);
+  expect(await ownerAlerts()).toEqual([]);
 });
 
 test("two failed writes in one delegated attempt tell the agent that asked once", async () => {
