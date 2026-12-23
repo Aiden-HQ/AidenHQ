@@ -204,6 +204,20 @@ test("destructive work from chat goes to a self-task", async () => {
   expect((await replies(w, chat)).at(-1)).toBe("Still here.");
 });
 
+test("a reviewed tool that takes only the owner's own request is made from the chat, and one sent to the owner leaves the chat free", async () => {
+  w = await loopWorld();
+  const { agent, chat } = await chatAgent(w);
+  await w.tool(agent, "office", "hire", { access: "destructive" });
+  await w.q("update core.tools set needs_owner = true where connection = 'office' and tool = 'hire'");
+  w.replyAs(agent, { events: calls(call("a1", "office__hire", {})) }, { events: answer(JSON.stringify({ decision: "escalate", reason_code: "private_disclosure", reason: "the owner should see this", findings: [] })) }, { events: answer("It waits for your OK.") });
+  await say(w, chat, "make me a bot");
+  await w.settled(chat, 2);
+  expect(w.calls(agent).find((c) => c.name === "office__hire")?.text).not.toContain("unknown_tool");
+  const held = await until("the write waits on the owner", async () => (await w?.q("select task_id from core.decisions where workspace_id = $1", [w.ws]))?.[0]?.task_id);
+  expect(String(held)).not.toBe(chat);
+  expect((await replies(w, chat)).at(-1)).toBe("It waits for your OK.");
+});
+
 test("stalled filed work is reported after 30 minutes, and chat messages never consume the check", async () => {
   w = await loopWorld();
   const { agent, chat } = await chatAgent(w);

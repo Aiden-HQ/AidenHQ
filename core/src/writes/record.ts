@@ -493,7 +493,7 @@ export function createWrites(d: WriteDeps) {
     if (prov.ask !== null && (await reservations(tx, ws, prov.ask, key, r, rules?.boundReply === true)) === "lost") return refuse("action_taken", "this ask already has its reply or its action");
     const ins = await tx.query(
       `insert into core.writes (workspace_id, attempt_id, task_id, agent_id, origin, connection, tool, account, args, rendered, digest, effect_key, authority, rules, signed, policy_id, ask_id, capability_version)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18) on conflict (workspace_id, effect_key) do nothing returning id`,
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18) on conflict do nothing returning id`,
       [
         ws,
         owner.kind === "attempt" ? owner.ref.attempt : null,
@@ -521,8 +521,10 @@ export function createWrites(d: WriteDeps) {
       return { kind: "write", id };
     }
     const { rows } = await tx.query("select id, digest from core.writes where workspace_id = $1 and effect_key = $2", [ws, key]);
-    if (rows[0]?.digest !== r.digest) return refuse("conflict", "this step already recorded a different write");
-    return { kind: "write", id: WriteId.parse(rows[0]?.id) };
+    // No row under this key: another write holds what a tool allows once (`writes_agent_new`).
+    if (!rows[0]) return refuse("already", "another call already does this, and nothing new was made");
+    if (rows[0].digest !== r.digest) return refuse("conflict", "this step already recorded a different write");
+    return { kind: "write", id: WriteId.parse(rows[0].id) };
   }
 
   // A write made by a box, as one operation of its work item: the same call (connection, tool, arguments as the caller made them) at the same place among the item's identical calls,

@@ -82,6 +82,8 @@ The core: Postgres 18 and TypeScript on Bun. A standalone package with its own `
   handlers return the effect `answer` for a tapped button.
   Module API 3.28 makes a service's `limits.cpus` optional: without it the service has no processor limit.
   Module API 3.29 adds `timeout_ms` to a module's `http.fetch` request: a per-request bound in milliseconds, never beyond the call's own deadline.
+  Module API 3.30 adds an agent's `read_only: true` (of every connection it holds the read tools alone, a default grant's or a saved one's write counting for nothing) and a
+  scheduled routine's `report: chat` (each run's final message is posted in its agent's own chat with the owner).
 - `core/modules/<m>/manifest.yaml` is a protocol 2 module; `core/modules/defaults.json` is the default bundle.
 
 ## Where each area is documented

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { localToolRows, OFFER_ONLY, webToolRows } from "../tool-rows/index.ts";
-import { introduced, markIntroduced, offerStates, pinFor, pinOffer, revokeOffer, revokePolicies, wider, type Declared } from "../policy/index.ts";
+import { grantCounts, introduced, markIntroduced, offerStates, pinFor, pinOffer, revokeOffer, revokePolicies, wider, type Declared } from "../policy/index.ts";
 import { recordNotice } from "../events/index.ts";
 import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
@@ -192,8 +192,8 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
       [ws, key, a.name, a.model ?? "role:default", a.effort ?? null, [...new Set([...heldSkills(a.skills, skills), ...extraOf(key)])], m.name, a.description ?? ""],
     );
     const id = AgentId.parse(Row.parse(up.rows[0] ?? refuse(`agent ${key} belongs to another module`)).id);
-    // `internal` is the module's own routing declaration, not an owner-editable subject: it never takes a task.
-    await tx.query("update core.agents set internal = $3 where workspace_id = $1 and id = $2", [ws, id, a.internal === true]);
+    // `internal` (never takes a task) and `read_only` (authorize.ts holds it to reads) are the module's own declarations, not owner-editable subjects.
+    await tx.query("update core.agents set internal = $3, read_only = $4 where workspace_id = $1 and id = $2", [ws, id, a.internal === true, a.read_only === true]);
     const seeds: [Extract<Subject, { kind: "agent" }>["field"], unknown][] = [
       ["name", a.name],
       ["models", a.models ?? {}],
@@ -330,7 +330,7 @@ async function recipeNeeds({ admitted }: Load, man: Manifest): Promise<string[]>
 // Only a routine's required needs hold it: a `name?` need never does.
 const routineNeeds = (listed: readonly string[] | undefined): string[] => (listed ?? []).filter((raw) => !optional(raw));
 
-const Template = z.object({ title: z.string(), body: z.string(), tools: z.array(z.string()).optional(), settings: z.record(z.string(), z.unknown()).optional(), concurrency: z.enum(["skip_if_active", "coalesce_if_active", "always_enqueue"]).optional(), catch_up: z.enum(["latest", "each", "none"]).optional(), only_if: OnlyIf.optional() });
+const Template = z.object({ title: z.string(), body: z.string(), tools: z.array(z.string()).optional(), settings: z.record(z.string(), z.unknown()).optional(), concurrency: z.enum(["skip_if_active", "coalesce_if_active", "always_enqueue"]).optional(), catch_up: z.enum(["latest", "each", "none"]).optional(), only_if: OnlyIf.optional(), report: z.object({ own: z.literal(true) }).optional() });
 // Each of the module's own settings a routine's description names, with its declared default (the scheduler reads the
 // saved value). A key the module does not declare is never filled in: a routine reads only its own module's settings.
 function settingDefaults(man: Manifest, body: string): Record<string, unknown> | undefined {
@@ -535,7 +535,7 @@ async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
     const agentId = Row.parse(agent.rows[0]).id;
     const tools = await recipeTools(c, man, agentId, r);
     const settings = settingDefaults(man, r.description);
-    const template = Template.parse({ title: r.title, body: r.description, ...(tools ? { tools } : {}), ...(settings ? { settings } : {}), ...(r.concurrency ? { concurrency: r.concurrency } : {}), ...(r.catch_up ? { catch_up: r.catch_up } : {}), ...(r.only_if ? { only_if: r.only_if } : {}) });
+    const template = Template.parse({ title: r.title, body: r.description, ...(tools ? { tools } : {}), ...(settings ? { settings } : {}), ...(r.concurrency ? { concurrency: r.concurrency } : {}), ...(r.catch_up ? { catch_up: r.catch_up } : {}), ...(r.only_if ? { only_if: r.only_if } : {}), ...(r.report ? { report: { own: true } } : {}) });
     // A routine runs in the install's timezone or a named one, never both: a timezone change moves all its lines or none.
     const inherited = (r.schedules ?? []).map((s) => s.timezone === undefined || s.timezone === "${settings.timezone}");
     if (inherited.includes(true) && inherited.includes(false)) refuse(`${at}: its schedules mix the install's timezone with a named one; give a routine one zone`);
@@ -713,7 +713,7 @@ type ToolRow = { tool: string; access: "read" | "write" | "destructive"; named: 
 // core's own tools, and a connection no loaded module declares); undefined when it has none. `dropping`: not the rows of a
 // module of the load that no longer declares the connection (dropUndeclared removes them once it runs), for checks of what
 // the load itself declares; until then the running revision still serves them to everyone else.
-async function toolsOn({ tx, ws, all }: Load, connection: string, dropping = false): Promise<ToolRow[] | undefined> {
+async function toolsOn({ tx, ws, all }: Pick<Load, "tx" | "ws" | "all">, connection: string, dropping = false): Promise<ToolRow[] | undefined> {
   // The manifest is the revision being loaded: its tools are visible before their owner publishes, and a tool it drops
   // is not granted mid-load from the previous revision's rows.
   for (const m of all.values()) {
@@ -764,6 +764,18 @@ function expand(connection: string, g: "read" | "write" | string[], tools: ToolR
   // A named tool (a read listed once, or a service's own kernel tool) comes only by name, an owner-granted one only from the owner.
   return tools.filter((t) => !t.named && t.grants === "any" && (t.access === "read" || (g === "write" && t.access === "write"))).map((t) => t.tool);
 }
+
+/** The tools `<connection>: read` in a manifest grants that can run now (none the vendor changed under it); undefined while the connection has none loaded. */
+export async function readsOf(l: Pick<Load, "tx" | "ws" | "all">, connection: string): Promise<string[] | undefined> {
+  const tools = await toolsOn(l, connection);
+  if (!tools) return undefined;
+  const drifted = new Set((await l.tx.query("select tool from core.tools where workspace_id = $1 and connection = $2 and drift is not null", [l.ws, connection])).rows.map((r) => String(r.tool)));
+  return expand(connection, "read", tools).filter((t) => !drifted.has(t));
+}
+
+// What a `read_only` agent never holds on a connection: every tool not declared a read. AidenHQ's own tools (`core`) stay.
+const changing = (connection: string, held: string[], tools: ToolRow[]): string[] =>
+  held.filter((t) => !grantCounts(true, connection, tools.find((x) => x.tool === t)?.access));
 
 const AgentRow = z.object({ id: AgentId, key: z.string(), name: z.string(), module: z.string(), model: z.string(), effort: z.string().nullable(), enabled: z.boolean(), settler: z.boolean(), max_parallel: z.number(), template: z.string().nullable() });
 
@@ -850,6 +862,8 @@ export async function seedGrants(l: Load, seed: Seed, publishing?: LoadedModule)
         list = expand(c, g, have);
         // The grant editor's own limit, so Reset and Undo can always restore the seeded list.
         if (list.length > 500) throw new Refused(`${c} grants ${list.length} tools; a grant holds at most 500`);
+        const writes = decl.read_only ? changing(c, list, have) : [];
+        if (writes.length) throw new Refused(`it is read_only, and ${c}.${writes.join(`, ${c}.`)} can change something: drop read_only or grant only reads`);
       } catch (err) {
         if (mine) throw new Refused(`agent ${a.key}: ${errText(err)}`);
         continue;
@@ -878,7 +892,8 @@ export async function seedGrants(l: Load, seed: Seed, publishing?: LoadedModule)
       }
     }
     for (const [c, ts] of held) {
-      const list = [...ts].sort();
+      const drop = decl.read_only ? new Set(changing(c, [...ts], (await tools(c)) ?? [])) : undefined;
+      const list = [...ts].filter((t) => !drop?.has(t)).sort();
       if (list.length) desired.set(`${a.id}\0${c}`, list);
     }
   }
@@ -996,6 +1011,7 @@ const TeamTemplate = z.object({
   max_parallel: z.coerce.number(),
   enabled: z.boolean(),
   reports_to: AgentId.nullable(),
+  read_only: z.boolean(),
 });
 
 /** Writes every team's members; a member no longer listed stops. */
@@ -1004,7 +1020,7 @@ export async function syncTeams(tx: Tx, ws: WorkspaceId, seed: Seed): Promise<vo
   const listed = new Map<string, string[]>();
   for (const team of Object.values(teams)) {
     const [mod = "", key = ""] = team.template.split(".");
-    const got = (await tx.query("select id, key, module, model, effort, skills, description, title, handbook, rules, models, max_parallel, enabled, reports_to from core.agents where workspace_id = $1 and key = $2 and module = $3 and template is null", [ws, key, mod])).rows[0];
+    const got = (await tx.query("select id, key, module, model, effort, skills, description, title, handbook, rules, models, max_parallel, enabled, reports_to, read_only from core.agents where workspace_id = $1 and key = $2 and module = $3 and template is null", [ws, key, mod])).rows[0];
     // The template's module isn't loaded: its members wait for its publish.
     if (!got) continue;
     const tpl = TeamTemplate.parse(got);
@@ -1041,7 +1057,7 @@ export async function syncTeams(tx: Tx, ws: WorkspaceId, seed: Seed): Promise<vo
           : models;
       for (const [field, value] of [["name", own.name ?? k], ["models", picks], ["enabled", tpl.enabled], ["handbook", handbook], ["rules", tpl.rules], ["max_parallel", own.max_parallel ?? tpl.max_parallel], ["title", own.title?.trim() ?? tpl.title], ["description", own.description?.trim() ?? tpl.description]] as const)
         await seed(tx, ws, { kind: "agent", agent: id, field }, value);
-      await tx.query("update core.agents set reports_to = $3 where workspace_id = $1 and id = $2", [ws, id, tpl.reports_to]);
+      await tx.query("update core.agents set reports_to = $3, read_only = $4 where workspace_id = $1 and id = $2", [ws, id, tpl.reports_to, tpl.read_only]);
       for (const g of grants) await seed(tx, ws, { kind: "grant", agent: id, connection: g.connection }, g.tools);
       // Nothing beyond its template's connections: an adopted agent's own grants go.
       const held = (await tx.query("select distinct connection from core.grants where workspace_id = $1 and agent_id = $2", [ws, id])).rows.map((r) => String(r.connection));
