@@ -865,14 +865,16 @@ test("skip_if_active: a routine's subscription standing task holds its cron slot
   );
   // The routine's event subscription, held by a standing task of its own (no schedule_id), with no events of its own to read.
   const filter = JSON.stringify({ connection: "t.none", resource: "*" });
-  const standing = await w.tx((x) =>
-    createTask(x, { title: "daily", body: "events", assignee: { agent: a }, by: { kind: "schedule", schedule: schedule.id, standing: true }, authority: "owner" }),
-  );
-  await w.q(
-    `insert into core.subscriptions (workspace_id, owner_kind, agent_id, routine, schedule_id, task_id, filter, position, kinds)
-     values ($1, 'agent', $2, 't.daily', $3, $4, $5, (select coalesce(max(position), 0) from events.log where workspace_id = $1), '{t.none}')`,
-    [w.ws, a, schedule.id, standing, filter],
-  );
+  const ws = w.ws;
+  const standing = await w.tx(async (x) => {
+    const id = await createTask(x, { title: "daily", body: "events", assignee: { agent: a }, by: { kind: "schedule", schedule: schedule.id, standing: true }, authority: "owner" });
+    await x.tx.query(
+      `insert into core.subscriptions (workspace_id, owner_kind, agent_id, routine, schedule_id, task_id, filter, position, kinds)
+       values ($1, 'agent', $2, 't.daily', $3, $4, $5, (select coalesce(max(position), 0) from events.log where workspace_id = $1), '{t.none}')`,
+      [ws, a, schedule.id, id, filter],
+    );
+    return id;
+  });
   await entered.promise;
   let at = new Date(minute);
   const s = startScheduler(w.core.store, { engine: w.core.engine, now: () => at, attests: () => false });

@@ -535,11 +535,13 @@ test("a resync that restores bulk takes the event head before the scope row", ()
 
 test("retention keeps a scope's retirement record, so its reason and bulk intent stay readable", () =>
   run({}, async (s) => {
-    const old = new Date(s.now().getTime() - 63 * DAY);
+    // Aged by the clock that stamps the rows, the database's: the kernel's stands far ahead here.
+    const old = new Date(Date.now() - 63 * DAY);
     await s.w.db.owner.tx(async (tx) => {
       await tx.query("insert into core.dispositions (workspace_id, at, subject_kind, subject, outcome, why, detail) values ($1, $2, 'source', 'test:acct:opt', 'retired', 'bulk ingest is off', '{\"bulk\":true}')", [s.w.ws, old]);
       await tx.query("insert into core.dispositions (workspace_id, at, subject_kind, subject, outcome, why) values ($1, $2, 'source', 'test:acct:opt', 'refused', 'an old refusal')", [s.w.ws, old]);
+      await tx.query("insert into core.dispositions (workspace_id, subject_kind, subject, outcome, why) values ($1, 'source', 'test:acct:opt', 'repaired', 'just now')", [s.w.ws]);
     });
-    await sourcesRetention({ store: s.w.core.store, now: s.now });
-    expect((await s.dispositions()).map((d) => [d.outcome, d.detail])).toEqual([["retired", { bulk: true }]]);
+    await sourcesRetention({ store: s.w.core.store, now: () => new Date(Date.now() + 400 * DAY) });
+    expect((await s.dispositions()).map((d) => [d.outcome, d.detail])).toEqual([["retired", { bulk: true }], ["repaired", {}]]);
   }), 30_000);

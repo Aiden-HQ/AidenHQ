@@ -61,7 +61,7 @@ const PASS_MS = 10 * 60_000;
 const CALL_MS = 5 * 60_000;
 const START_ROW_MS = 10_000;
 const DAY = 86_400_000;
-const RETAIN_DISPOSITIONS_MS = 62 * DAY;
+const RETAIN_DISPOSITIONS_DAYS = 62;
 const RETAIN_INGEST_MS = 14 * DAY;
 const RETAIN_BATCH = 5_000;
 type PassInput = { ws: WorkspaceId; source: string; account: string; scope: string };
@@ -770,7 +770,8 @@ async function dueSources(deps: SourcesDeps): Promise<void> {
 // The ingest log keeps 14 days, bar each scope's newest row, newest pass and newest retirement; a start marker whose pass never ended ages from
 // its start and goes once any later row of its scope exists. Deleted in batches, so one hour's backlog never holds a long transaction.
 export async function sourcesRetention(deps: Pick<SourcesDeps, "store" | "now">, batch = RETAIN_BATCH): Promise<void> {
-  await deps.store.pool.query("delete from core.dispositions where at < $1 and outcome <> 'retired' and not (outcome = 'window_expired' and resolved_at is null) and not (outcome = 'withheld' and resolved_at is null) and not (outcome = 'refused' and resolved_at is null and subject_kind = 'subscription' and detail ? 'connection')", [new Date(deps.now().getTime() - RETAIN_DISPOSITIONS_MS)]);
+  // By the database's clock, which stamps `at`.
+  await deps.store.pool.query("delete from core.dispositions where at < now() - make_interval(days => $1) and outcome <> 'retired' and not (outcome = 'window_expired' and resolved_at is null) and not (outcome = 'withheld' and resolved_at is null) and not (outcome = 'refused' and resolved_at is null and subject_kind = 'subscription' and detail ? 'connection')", [RETAIN_DISPOSITIONS_DAYS]);
   const cutoff = new Date(deps.now().getTime() - RETAIN_INGEST_MS);
   for (;;) {
     const { rowCount } = await deps.store.pool.query(
