@@ -730,7 +730,7 @@ test("the hourly retention runs beside the scheduler's passes, and a close waits
   try {
     await started.promise;
     const before = passes;
-    await until("passes go on while retention runs", async () => passes > before + 2, 5_000);
+    await until("passes go on while retention runs", async () => passes > before + 2);
     closing = s.close().then(() => void (closed = true));
     // A whole core pass is far longer than a close that didn't wait for retention would take.
     await x.core.pass();
