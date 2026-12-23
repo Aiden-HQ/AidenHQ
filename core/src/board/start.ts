@@ -144,7 +144,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
         // Home's Today card: the owner's calendar from the module that declares `board.reads` `calendar_today`.
         today,
         // Reach is set by a connected owner channel: a loaded module's connection that declares `channel`.
-        status: connectionStatusPort(store, settings, { reach: () => [...m.registry.modules.values()].flatMap((x) => Object.entries(x.manifest.connections ?? {}).flatMap(([connection, c]) => (c.channel ? [{ connection, title: c.title ?? x.manifest.title }] : []))) }),
+        status: connectionStatusPort(store, settings, { reach: () => m.registry.channels().map((c) => ({ ...c, title: m.registry.connection(c.connection)?.decl.title ?? m.registry.modules.get(c.module)?.manifest.title ?? c.module })) }),
         afterSetup: {
           async runAfterSetup(tx, ws) {
             await runAfterSetup({ ...p.work, tx, ws });

@@ -7,6 +7,7 @@ import { AUTH_FAILS, HISTORY_ALL_DAYS } from "../sources/index.ts";
 import { refuse, type Refusal, type UserId, type WorkspaceId, log } from "../kinds/index.ts";
 import { OUTAGE_NOTICE_MS, reportStatus, STATUS_COLS, StatusAccount, StatusRow as StatusCols, type Added, type Pairing, type Signin, type Status } from "../modhost/index.ts";
 import { PROVIDER_CONNECTIONS, type ProviderId, type ProviderSignin } from "../models/index.ts";
+import { liveChannels, type Channel } from "../notify/index.ts";
 import type { Settings } from "../settings/index.ts";
 import { sourceEmpty, type Store, type Tx } from "../store/index.ts";
 import type { ConnectionStateView, ConnectionTile } from "./contract.ts";
@@ -171,23 +172,26 @@ export async function modelHasWorked(tx: Pick<Tx, "query">, ws: WorkspaceId): Pr
   return rows[0]?.worked === true;
 }
 
+const CHANNELS = { kind: "setting", key: "channels" } as const;
 const MODEL_PROVIDER = { kind: "setting", key: "model_provider" } as const;
 // The provider the `model_provider` setting selects to run the agents.
 const activeProvider = async (settings: Pick<Settings, "read">, ws: WorkspaceId) => z.string().catch("openrouter").parse((await settings.read(ws, [MODEL_PROVIDER]))[0]?.value);
 
 /**
  * Home's Get started facts read from the connection rows: the model is ready when the selected model provider is
- * connected, the sources are the connected connections, and reach is the connected ones among `reach` (the
- * owner-channel connections).
+ * connected, the sources are the connected connections, and reach is the ones among `reach` (the owner channels) that can
+ * reach the owner now (`liveChannels`). An emptied `channels` setting is the owner's choice of the Board only, so it is set.
  */
-export function connectionStatusPort(store: Store, settings: Pick<Settings, "read">, o: { reach?: (ws: WorkspaceId) => { connection: string; title: string }[] } = {}): StatusPort {
+export function connectionStatusPort(store: Store, settings: Pick<Settings, "read">, o: { reach?: (ws: WorkspaceId) => (Channel & { title: string })[] } = {}): StatusPort {
   return {
     async facts(ws): Promise<StatusFacts> {
       const { rows } = await store.pool.query("select name, status from core.connections where workspace_id = $1", [ws]);
       const on = rows.filter((r) => r.status === "connected").map((r) => z.string().parse(r.name));
       const model = on.includes(await activeProvider(settings, ws));
-      const channels = (o.reach?.(ws) ?? []).filter((c) => on.includes(c.connection));
-      return { model: { ready: model, state: model ? "ready" : "auth" }, reach: { set: channels.length > 0, transports: channels.map((c) => c.connection), channels }, connected: on.filter((n) => !isProvider(n)) };
+      const channels = (await liveChannels(store.pool, ws, o.reach?.(ws) ?? [])).filter((c) => c.reaches).map((c) => ({ connection: c.connection, title: c.title }));
+      const chosen = (await settings.read(ws, [CHANNELS]))[0]?.value;
+      const boardOnly = Array.isArray(chosen) && chosen.length === 0;
+      return { model: { ready: model, state: model ? "ready" : "auth" }, reach: { set: channels.length > 0 || boardOnly, transports: channels.map((c) => c.connection), channels }, connected: on.filter((n) => !isProvider(n)) };
     },
   };
 }

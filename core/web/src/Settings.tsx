@@ -236,6 +236,8 @@ function OrderControl({ value, set, candidates, ready, owner }: { value: string[
             <span className="st-order-n">{i + 1}</span>
             <span className="st-order-name">{transportName(id)}</span>
             <StatusDot tone={ready(id) === undefined ? "idle" : ready(id) ? "ok" : "needs"}>{ready(id) === undefined ? "" : ready(id) ? "set up" : "not set up"}</StatusDot>
+            {/* The phone app is set up in its own card above; a channel module has its setup flow. */}
+            {owner && ready(id) === false && id !== "channel-push" && <a className="link-btn" href={`#/connections/setup/${id}`}>Set up</a>}
             <button type="button" className="st-order-btn" aria-label={`Move ${transportName(id)} up`} disabled={i === 0} onClick={() => move(i, -1)}>↑</button>
             <button type="button" className="st-order-btn" aria-label={`Move ${transportName(id)} down`} disabled={i === value.length - 1} onClick={() => move(i, 1)}>↓</button>
             <button type="button" className="st-order-btn" aria-label={`Remove ${transportName(id)}`} onClick={() => set(value.filter((x) => x !== id))}>×</button>

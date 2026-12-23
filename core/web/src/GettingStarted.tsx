@@ -181,7 +181,9 @@ export function GetStartedCard({ gs, reload }: { gs: GetStarted; reload: () => P
   if (gs.phase === "done" && !reopened) {
     if (dismissed) return null;
     // Only a finished setup gets the tick: one with steps left says the first of them, with its one button.
-    const left = steps.find((x) => x.state !== "done");
+    // A missing channel is Home's own banner to say.
+    const left = steps.find((x) => x.state !== "done" && !(x.id === "reach" && !gs.reach.set));
+    if (!left && !gs.reach.set) return null;
     const dismiss = () => (setDismissed(true), keepDismissed());
     const take = (x: typeof left & object) => void (x.state === "skipped" && x.id !== "model" ? skip(x.id, false) : Promise.resolve()).then(() => (setOpen({ id: x.id, was: x.state === "skipped" ? "todo" : x.state }), setReopened(true)));
     return (

@@ -523,13 +523,16 @@ export function registryOf(ws: WorkspaceId, modules: Map<string, LoadedModule>, 
   let connections = resolveConnections(modules.values(), setting);
   // In the modules' declared order (`channel.order`, then name): the owner's order while the `channels` setting is unsaved.
   const orderOf = (m: LoadedModule) => Object.values(m.manifest.connections ?? {}).find((c) => c.channel)?.channel?.order ?? Infinity;
+  // The connection a setup step pairs the owner on before this one has anyone to send to.
+  const pairedOn = (m: LoadedModule, connection: string) => (m.manifest.setup_flows ?? []).flatMap((f) => f.steps).flatMap((s) => (s.kind === "wait" && s.pairs !== undefined && (s.pending_on ?? s.pairs) === connection ? [s.pairs] : []))[0];
   const channels = (): Channel[] =>
     [...modules.values()]
       .sort((a, b) => orderOf(a) - orderOf(b) || (a.name < b.name ? -1 : 1))
       .flatMap((m) =>
-        Object.entries(m.manifest.connections ?? {}).flatMap(([connection, c]) =>
-          c.channel ? [{ module: m.name, connection, tool: c.channel.send, silent: c.channel.silent === true, ...(c.channel.typing ? { typing: c.channel.typing } : {}), ...(c.channel.unpaired ? { unpaired: c.channel.unpaired } : {}), ...(c.channel.settle ? { settle: c.channel.settle } : {}), ...(c.channel.by_entry ? { byEntry: c.channel.by_entry } : {}) }] : [],
-        ),
+        Object.entries(m.manifest.connections ?? {}).flatMap(([connection, c]) => {
+          const pairs = pairedOn(m, connection);
+          return c.channel ? [{ module: m.name, ...(pairs ? { pairs } : {}), ...(c.sends?.[c.channel.send]?.verify?.format === "webpush" ? { devices: true as const } : {}), connection, tool: c.channel.send, silent: c.channel.silent === true, ...(c.channel.typing ? { typing: c.channel.typing } : {}), ...(c.channel.unpaired ? { unpaired: c.channel.unpaired } : {}), ...(c.channel.settle ? { settle: c.channel.settle } : {}), ...(c.channel.by_entry ? { byEntry: c.channel.by_entry } : {}) }] : [];
+        }),
       );
   return {
     ws,

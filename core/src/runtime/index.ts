@@ -11,7 +11,7 @@ import { CODE, onceEvery, OWNER_REPOS_SETTING, ownerRepoList, refuse, secretValu
 import { AGENT_KEY, channelReceipts, moduleRetention, appPasses, appSources, asText, createGate, gateSecret, PASS_DOOR, markSignedOut, READ_MAX, readModuleSecret, mountAppCalls, mountSignin, startModuleHost, type GateDeps, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
 import { EMBEDDING_MODEL, keyedTurn, type Models } from "../models/index.ts";
 import { startSearchIndexer, type SearchPorts } from "../search/index.ts";
-import { createNotices, type Channel, type HeldReview, type Notices } from "../notify/index.ts";
+import { createNotices, type Channel, type HeldReview, type Notices, liveChannels } from "../notify/index.ts";
 import { serialLane, singleFlight } from "../proc/index.ts";
 import { admitSettle, authorize, authorizeAgent, billedCall, cutoverUnboundClaims, OUTSIDE_ROUTE, refreshAudience, refreshPrincipal, type AdmissionDeps, type AdmitDecision, type AudienceDeps, type ClaimRef, modelStep, readTotals, reconcileSpend, reserveKeyed, settle, spendMeter, settleEstimates, type BilledOpts, type GenerationLookup, type KeyedBilling, type LimitsOf, type TrueUp } from "../policy/index.ts";
 import { CORE_CONNECTION, coreToolRows, createSettings, NO_MODULES, phoneDecides, reviewWrapper, seedDefault, signatureOf, startHostApply, summonsOn, startSettingsView, type Settings, type SettingsPorts, type SettingsView, type UpdaterClient } from "../settings/index.ts";
@@ -728,13 +728,7 @@ export async function startCore(
     notices = createNotices({
       store,
       ws,
-      // Every channel; up unless its connection is known and not connected now (a credential-free one, like push, is
-      // connected once loaded).
-      channels: async () => {
-        const { rows } = await store.pool.query("select name from core.connections where workspace_id = $1 and status <> 'connected'", [ws]);
-        const down = new Set(rows.map((r) => String(r.name)));
-        return channels().map((c) => ({ ...c, up: !down.has(c.connection) }));
-      },
+      channels: () => liveChannels(store.pool, ws, channels()),
       moduleOf: (connection) => host.registry.connection(connection)?.module.name,
       setting: (key) => view.get(ws, key),
       phoneDecides: (tx, call) => phoneDecides(tx, ws, call, settings.catalog(ws)),
