@@ -493,8 +493,13 @@ async function headroom(tx: Tx, t: Totals, l: Limits, task?: { ws: WorkspaceId; 
 // day and month limits are checked on the total with the raise added (a call within its envelope adds nothing, so it is
 // refused only once the total is over), the task's cap on the ledger the charge leaves. The envelope's row lock orders
 // its own calls.
-export async function chargeChild(store: Store, env: SpendRef, estimateUsd: number, model: string, limitsOf: Limits | LimitsOf): Promise<{ id: string } | Refusal> {
+export async function chargeChild(store: Store, env: SpendRef, estimateUsd: number, model: string, limitsOf: Limits | LimitsOf, output?: { max: number; fixedUsd: number; perTokenUsd: number }): Promise<{ id: string; output?: number } | Refusal> {
   checkUsd(estimateUsd);
+  if (output) {
+    checkUsd(output.fixedUsd);
+    checkUsd(output.perTokenUsd);
+    if (!Number.isSafeInteger(output.max) || output.max < 1) throw new Error("the output ceiling must be a positive whole number");
+  }
   try {
     const out = await store.tx(async (tx) => {
       const limits = typeof limitsOf === "function" ? await limitsOf(tx, env.ws) : limitsOf;
@@ -518,52 +523,63 @@ export async function chargeChild(store: Store, env: SpendRef, estimateUsd: numb
       }
       // What the charge adds to a window: a child counts in today's, its envelope in the window it was reserved in. So in the
       // envelope's own window the charge adds only the raise; in a later one (an envelope from before midnight) the whole call.
-      const adds = (raised: number) => ({ day: e.today ? raised : estimateUsd, month: e.this_month ? raised : estimateUsd });
-      // Read before the child lands, so a meterless total never counts the raise that covers it twice; a total the least
-      // raise this charge needs would pass is read again first.
-      const least = adds(Math.max(0, e.used + estimateUsd - e.reserved_usd));
-      const t = await totalsFor(tx, limits, Math.max(least.day, least.month));
+      let tokens = output?.max;
+      let usd = estimateUsd;
       const by = await attributed(tx, env.ws, { attempt: e.attempt_id }, null);
       if ("kind" in by) return by;
-      const { rows: child } = await tx.query(
-        `insert into core.spend (workspace_id, attempt_id, effect_key, step, try, status, reserved_usd, model, parent_id, component, policy_id)
+      while (true) {
+        await tx.query("savepoint output_fit");
+        const adds = (raised: number) => ({ day: e.today ? raised : usd, month: e.this_month ? raised : usd });
+        // Read before the child lands, so a meterless total never counts the raise that covers it twice; a total the least
+        // raise this charge needs would pass is read again first.
+        const least = adds(Math.max(0, e.used + usd - e.reserved_usd));
+        const t = await totalsFor(tx, limits, Math.max(least.day, least.month));
+        const { rows: child } = await tx.query(
+          `insert into core.spend (workspace_id, attempt_id, effect_key, step, try, status, reserved_usd, model, parent_id, component, policy_id)
          values ($1, $2, $3, $4, (select count(*) + 1 from core.spend where workspace_id = $1 and parent_id = $5), 'reserved', $6, $7, $5, 'sandbox', $8) returning id`,
-        [env.ws, e.attempt_id, `${e.effect_key}:call`, e.step, env.id, estimateUsd, model, by.policy?.id ?? null],
-      );
-      // A full step first, so a long session raises rarely; just the shortfall when a step would pass a limit, so the
-      // step size never acts as a second cap. Amounts stay in numeric: the shortfall is exact to the cent.
-      const CHILDREN = "(select coalesce(sum(coalesce(c.cost_usd, c.reserved_usd)), 0) from core.spend c where c.workspace_id = $1 and c.parent_id = $2)";
-      const short = await tx.query(`select ${CHILDREN} > reserved_usd as short from core.spend where workspace_id = $1 and id = $2`, [env.ws, env.id]);
-      const raises = short.rows[0]?.short === true ? [`greatest(reserved_usd + $3::numeric, ${CHILDREN})`, `greatest(reserved_usd, ${CHILDREN})`] : [null];
-      let refusal: Refusal | undefined;
-      let raised = 0;
-      for (const to of raises) {
-        await tx.query("savepoint envelope_raise");
-        raised = to
-          ? z.coerce.number().parse((await tx.query(`update core.spend set reserved_usd = ${to} where workspace_id = $1 and id = $2 returning reserved_usd`, to.includes("$3") ? [env.ws, env.id, envelopeStepUsd] : [env.ws, env.id])).rows[0]?.reserved_usd) - e.reserved_usd
-          : 0;
-        refusal = fitsEach(t, adds(raised), limits)
-          ? e.task_id
-            ? await taskOver(tx, env.ws, e.task_id, 0, limits, since)
-            : undefined
-          : refuse("spend_limit", "the install's spend limit would be exceeded by this model call");
-        // The outsider share is a limit like the others: a full step that passes it falls back to the exact shortfall.
-        if (!refusal && by.policy) {
-          // The child and the raise are already in the ledger the share sums, so nothing more is added to it.
-          const v = await outsideBudget(tx, env.ws, by.policy, { day: 0, month: 0 });
-          if (!v.ok) refusal = refuse("request_limit", v.why);
+          [env.ws, e.attempt_id, `${e.effect_key}:call`, e.step, env.id, usd, model, by.policy?.id ?? null],
+        );
+        // A full step first, so a long session raises rarely; just the shortfall when a step would pass a limit, so the
+        // step size never acts as a second cap. Amounts stay in numeric: the shortfall is exact to the cent.
+        const CHILDREN = "(select coalesce(sum(coalesce(c.cost_usd, c.reserved_usd)), 0) from core.spend c where c.workspace_id = $1 and c.parent_id = $2)";
+        const short = await tx.query(`select ${CHILDREN} > reserved_usd as short from core.spend where workspace_id = $1 and id = $2`, [env.ws, env.id]);
+        const raises = short.rows[0]?.short === true ? [`greatest(reserved_usd + $3::numeric, ${CHILDREN})`, `greatest(reserved_usd, ${CHILDREN})`] : [null];
+        let refusal: Refusal | undefined;
+        let raised = 0;
+        for (const to of raises) {
+          await tx.query("savepoint envelope_raise");
+          raised = to
+            ? z.coerce.number().parse((await tx.query(`update core.spend set reserved_usd = ${to} where workspace_id = $1 and id = $2 returning reserved_usd`, to.includes("$3") ? [env.ws, env.id, envelopeStepUsd] : [env.ws, env.id])).rows[0]?.reserved_usd) - e.reserved_usd
+            : 0;
+          refusal = fitsEach(t, adds(raised), limits)
+            ? e.task_id
+              ? await taskOver(tx, env.ws, e.task_id, 0, limits, since)
+              : undefined
+            : refuse("spend_limit", "the install's spend limit would be exceeded by this model call");
+          // The outsider share is a limit like the others: a full step that passes it falls back to the exact shortfall.
+          if (!refusal && by.policy) {
+            // The child and the raise are already in the ledger the share sums, so nothing more is added to it.
+            const v = await outsideBudget(tx, env.ws, by.policy, { day: 0, month: 0 });
+            if (!v.ok) refusal = refuse("request_limit", v.why);
+          }
+          if (!refusal) break;
+          await tx.query("rollback to savepoint envelope_raise");
         }
-        if (!refusal) break;
-        await tx.query("rollback to savepoint envelope_raise");
+        if (refusal) {
+          if (!output || tokens === undefined || tokens <= 1 || output.perTokenUsd === 0) throw new OverLimit(refusal);
+          await tx.query("rollback to savepoint output_fit");
+          tokens = Math.max(1, Math.floor(tokens / 2));
+          usd = output.fixedUsd + tokens * output.perTokenUsd;
+          continue;
+        }
+        const added = adds(raised);
+        // The meter counts one amount toward both windows: the larger keeps neither short (an over-count only reads again first).
+        return { id: z.string().parse(child[0]?.id), added: Math.max(added.day, added.month), meter: limits.meter, ...(tokens === undefined ? {} : { output: tokens }) };
       }
-      if (refusal) throw new OverLimit(refusal);
-      const added = adds(raised);
-      // The meter counts one amount toward both windows: the larger keeps neither short (an over-count only reads again first).
-      return { id: z.string().parse(child[0]?.id), added: Math.max(added.day, added.month), meter: limits.meter };
     });
     if ("kind" in out) return out;
     out.meter?.add(out.added);
-    return { id: out.id };
+    return { id: out.id, ...(out.output === undefined ? {} : { output: out.output }) };
   } catch (err) {
     if (err instanceof OverLimit) return err.refusal;
     throw err;

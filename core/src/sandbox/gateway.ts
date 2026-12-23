@@ -324,7 +324,7 @@ function reconcileToolChoice(body: Record<string, unknown>, kept: unknown[]): Re
 // never generates more than was reserved. ZDR is written last, so nothing in the body can unset it.
 // `web`: the box may search the web  (its agent's `web_search`): the Responses `web_search` tool goes up
 // unchanged, and an estimate of its searches is reserved with the call (the true-up settles it).
-function prepare(route: ModelRoute, raw: string, parsed: Record<string, unknown>, p: CatalogModel, web: boolean, provider: BoxProvider, deferral: boolean): { body: Record<string, unknown>; usd: number } | Response {
+function prepare(route: ModelRoute, raw: string, parsed: Record<string, unknown>, p: CatalogModel, web: boolean, provider: BoxProvider, deferral: boolean): { body: Record<string, unknown>; usd: number; output?: { max: number; fixedUsd: number; perTokenUsd: number } } | Response {
   const body: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(parsed)) {
     if (ROUTING_FIELDS.includes(k) || k === "web_search_options") continue;
@@ -381,7 +381,9 @@ function prepare(route: ModelRoute, raw: string, parsed: Record<string, unknown>
   if (route === "responses" && provider === "openrouter" && deferral && functionCount(body["tools"]) > 0 && functionCount(body["tools"]) < NO_DEFERRAL.min_deferred_tools) body["deferred_tools"] = NO_DEFERRAL;
   // The plan's own search is the plan's; OpenRouter's is billed per search beside the tokens.
   const searchUsd = searches && provider === "openrouter" ? OPENROUTER_WEB_SEARCH_USD + (OPENROUTER_WEB_SEARCH_TOKENS * p.in) / 1e6 : 0;
-  return { body, usd: (Math.ceil(Buffer.byteLength(raw) / 3) * p.in + out * p.out) / 1e6 + searchUsd };
+  const fixedUsd = Math.ceil(Buffer.byteLength(raw) / 3) * p.in / 1e6 + searchUsd;
+  const perTokenUsd = p.out / 1e6;
+  return { body, usd: fixedUsd + out * perTokenUsd, ...(given === undefined && provider !== "chatgpt" ? { output: { max: out, fixedUsd, perTokenUsd } } : {}) };
 }
 
 // `env` is the session's envelope and `models` its allowed list, both from the sandbox's own record; null (a model check):
@@ -449,7 +451,7 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
   if (gone) return await refuse("model_unavailable", gone);
   const prepared = prepare(route, raw, parsed, listed, call.web === true, provider, !memory.get(scope("deferral"), "*") && !memory.get(scope("deferral"), model));
   if (prepared instanceof Response) return prepared;
-  const { body, usd } = prepared;
+  const { body, usd, output: outputBudget } = prepared;
   body["model"] = model;
   const sse = body["stream"] === true;
   const key = provider === "openrouter" ? d.openrouterKey() : undefined;
@@ -516,7 +518,7 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
 
   // One upstream call, billed as its own child of the envelope.
   async function attempt(avoid: readonly string[] = [], quiet = false, firstMs = d.firstTokenMs ?? FIRST_TOKEN_MS): Promise<Out> {
-    const child = await chargeChild(d.store, env, usd, model, d.limits);
+    const child = await chargeChild(d.store, env, usd, model, d.limits, outputBudget);
     if ("kind" in child) {
       // Every admission refusal is recorded on the box's run state (the install's own spend limit parks its run; another
       // refusal clears a stale spend marker). The provider's quota 402 never reaches here: it is an upstream answer.
@@ -531,7 +533,8 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
     }
     // ZDR is written last, so nothing in the body can unset it; the run's learned upstreams are ignored beside it.
     const ignored = [...new Set([...(AVOIDED.get(avoidKey) ?? []), ...avoid])];
-    const sent = provider === "openrouter" ? { ...body, provider: { ...ZDR_ROUTING, ...(ignored.length ? { ignore: ignored } : {}) } } : body;
+    const bounded = child.output === undefined ? body : { ...body, [OUTPUT_FIELD[route]]: child.output };
+    const sent = provider === "openrouter" ? { ...bounded, provider: { ...ZDR_ROUTING, ...(ignored.length ? { ignore: ignored } : {}) } } : bounded;
     const t0 = Date.now();
     let firstAt: number | undefined;
     const rec = (outcome: string, status?: number): CallRecord => ({ latencyMs: Date.now() - t0, ...(firstAt === undefined ? {} : { firstTokenMs: firstAt - t0 }), outcome, ...(status === undefined ? {} : { httpStatus: status }), provider });
