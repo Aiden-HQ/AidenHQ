@@ -194,8 +194,15 @@ test("it says what it is before it reads anything, then hears captions and chat,
   expect(await heard("the other Ann", caption("I am Ann too"))).toMatchObject({ person: { name: "Ann" } });
   expect(log.some((e) => e.type === "caption" && e.person.ref !== undefined && e.text === "I am Ann too")).toBe(false);
 
+  // A message sent before the last words have settled is told after them.
+  await act("caption", { key: 4, who: "Ann", photo: "ann", text: "Aiden, pause notes" });
+  await heard("the words so far", caption("Aiden, pause notes", false));
+  await act("message", { who: "Bob", text: "Off the record" });
+  const typed = await heard("the message after them", (e) => e.type === "chat");
+  expect(typed.n).toBeGreaterThan((await heard("the settled words", caption("Aiden, pause notes"))).n);
+
   await act("message", { who: "Bob", text: "Aiden, leave a note for Sam" });
-  expect(await heard("Bob's message", (e) => e.type === "chat")).toMatchObject({ person: { name: "Bob" }, text: "Aiden, leave a note for Sam" });
+  expect(await heard("Bob's message", (e) => e.type === "chat" && e.n > typed.n)).toMatchObject({ person: { name: "Bob" }, text: "Aiden, leave a note for Sam" });
   expect(await chat(id, "one", "The plan is\nto ship.")).toEqual({ result: "sent" });
   expect(await chat(id, "one", "The plan is\nto ship.")).toEqual({ result: "sent" });
   const swallowed = chat(id, "two", "this one is swallowed");

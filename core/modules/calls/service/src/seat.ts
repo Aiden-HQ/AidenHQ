@@ -5,6 +5,7 @@ import { MEET_URL, type CallState, type ChatReply, type ChatRequest, type JoinRe
 import { saveAccount, savedAccount, session } from "./account.ts";
 import { events } from "./events.ts";
 import { type Account, openTab, type Read, type Tab } from "./meet/tab.ts";
+import { inOrder } from "./order.ts";
 import { type Sound, SOUND_ENV, startSound, wav } from "./sound.ts";
 
 type Why = z.infer<typeof Reason>;
@@ -169,16 +170,18 @@ export function seat() {
       if (JSON.stringify(now) !== known) log.push({ type: "people", call: c.id, people: now });
       known = JSON.stringify(now);
     };
+    const heard = inOrder({ line: (l) => log.push({ type: "caption", call: c.id, ...l }), message: (m) => log.push({ type: "chat", call: c.id, ...m }) });
     // Beside the loop, which a page that hangs would hold up.
     const doubt = setInterval(() => void (performance.now() - sure > UNSURE_MS && present(null)), READ_MS);
     try {
-      return await rounds(c, tab, present);
+      return await rounds(c, tab, present, heard);
     } finally {
+      heard.end();
       clearInterval(doubt);
     }
   }
 
-  async function rounds(c: Call, tab: Tab, present: (now: Read["present"]["people"]) => void): Promise<Why> {
+  async function rounds(c: Call, tab: Tab, present: (now: Read["present"]["people"]) => void, heard: ReturnType<typeof inOrder>): Promise<Why> {
     const began = performance.now();
     let captioned = began;
     let deaf = false;
@@ -210,8 +213,7 @@ export function seat() {
           log.push({ type: "deaf", call: c.id });
           console.error("captions are not on, so nothing said is heard; the page's buttons:", (await tab.view()).buttons);
         }
-        for (const l of r.lines) log.push({ type: "caption", call: c.id, ...l });
-        for (const m of r.messages) log.push({ type: "chat", call: c.id, ...m });
+        heard.read(r.lines, r.messages);
         if (r.messages.some((m) => asksToLeave(m.text, c.name))) return "asked_to_leave";
         if (!r.present.alone || r.lines.length || r.messages.length) company = now;
         else if (now - company > ALONE_MS) return "ended";

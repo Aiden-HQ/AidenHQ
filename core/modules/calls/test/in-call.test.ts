@@ -325,6 +325,19 @@ test("where the chat takes nothing it says what it is aloud, answers typed quest
   expect(await notice("the link in the owner's chat", /docs\.example/)).toBe("From the call you're in:\n\nIt is at https://docs.example.test/plan");
 });
 
+test("a listener that starts while it is being introduced says it, once", async () => {
+  await start();
+  meet.chat = "refused";
+  // The event itself went to the listener before this one: only the row tells.
+  await sql("update mod_calls.calls set phase = 'introducing' where state = 'live'");
+  meet.people();
+  meet.people("Tom Hill");
+  await told(`said: ${INTRO}`);
+  meet.happens({ type: "state", state: "in_call" });
+  caption("Tom Hill", "Aiden, when is the launch?");
+  await told("said: On Friday.");
+});
+
 test("a chat that stops taking messages is found out once: that answer is spoken, and with no voice either it leaves", async () => {
   await join("Tom Hill");
   meet.chat = "chat_off";

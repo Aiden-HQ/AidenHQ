@@ -35,7 +35,8 @@ check Google asks for; only `/signin/done` closes that one.
    whole, through `/say`, with the microphone seen as on before and after; after two minutes without that it leaves (`unheard`). Captions are turned on, and chat and people read, only
    after one of the two. A message written before is never passed on.
 3. It follows the call by reading the page four times a second. A caption is revised until 1.5 s pass with no change; what the same person
-   says next is a new line. The agent's own captions and messages are left out.
+   says next is a new line. A chat message waits for words that had not settled when it came, so events are in the order things happened.
+   The agent's own captions and messages are left out.
 4. Captions that have been off for 20 seconds are reported once (`deaf`) each time.
 5. "<name>, leave" in the chat, from anyone, is obeyed here. So is being alone for five minutes.
 

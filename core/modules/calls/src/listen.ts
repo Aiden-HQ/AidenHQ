@@ -77,7 +77,20 @@ async function moved(q: Query, call: string, e: State): Promise<void> {
   }
 }
 
+/** The call this listener introduces the assistant in. Read from the call's row, so a new listener takes it up again. */
+let introducing: string | undefined;
+
+async function introduceNow(ctx: HostApi): Promise<void> {
+  const call = await live(ctx.db.query);
+  if (call?.phase !== "introducing" || introducing === call.id) return;
+  introducing = call.id;
+  await inCall(ctx, call.id);
+  chatGone(call.id);
+  void introduce(ctx, call.id).catch(failed("the introduction was not said"));
+}
+
 async function poll(ctx: HostApi): Promise<void> {
+  await introduceNow(ctx);
   const at = await control(ctx.db.query);
   let got = await service.events(ctx, at.after, WAIT_S);
   const restarted = at.boot !== null && got.boot !== at.boot;
@@ -106,7 +119,7 @@ async function poll(ctx: HostApi): Promise<void> {
     await q("update control set boot = $1, after = $2", [got.boot, got.next]);
     return [lost, ...got.events.map((e) => (e.type === "state" && ends(e) ? e.call : undefined))].filter((id) => id !== undefined);
   });
-  for (const e of got.events) if (e.call) await onTheWay(ctx, e.call, e);
+  for (const e of got.events) if (e.call && e.type === "stuck") void unstick(ctx, e.call, e).catch(failed("no way past an unknown page"));
   for (const { call, event } of heard) (await inCall(ctx, call))?.hear(event);
   for (const call of over) {
     // One it goes back to keeps what it was asked; until then nobody is known to be there.
@@ -118,18 +131,9 @@ async function poll(ctx: HostApi): Promise<void> {
 
 const failed = (what: string) => (err: unknown) => console.error(`calls: ${what}: ${err instanceof Error ? err.message : String(err)}`);
 
-/** What the service needs on the way into a call. */
-async function onTheWay(ctx: HostApi, call: string, e: service.Event): Promise<void> {
-  if (e.type === "stuck") void unstick(ctx, call, e).catch(failed("no way past an unknown page"));
-  else if (e.type === "state" && e.state === "introducing") {
-    await inCall(ctx, call);
-    chatGone(call);
-    void introduce(ctx, call).catch(failed("the introduction was not said"));
-  }
-}
-
 export async function listen(ctx: HostApi): Promise<void> {
   const { signal } = ctx.call;
+  introducing = undefined;
   // What is said in the call goes out under this listening call, so it ends with it.
   signal.addEventListener("abort", () => callOver(), { once: true });
   while (!signal.aborted) {
