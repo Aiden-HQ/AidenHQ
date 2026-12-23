@@ -6,6 +6,7 @@ import type { ProviderId } from "../../src/models/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
 import { channelChat } from "../chat-fixture.ts";
 import { world, type World, type WorldOpts } from "../fixture.ts";
+import { box, ends, failsOn } from "../box-ends.ts";
 import { loopWorld, type LoopWorld } from "../loop-world.ts";
 import { until } from "../until.ts";
 
@@ -268,23 +269,6 @@ async function providerWorld() {
   worlds.push(l);
   return { l, at };
 }
-async function box(l: LoopWorld, task: TaskId, n: number) {
-  const r = await until(`box ${n} waits`, async () => {
-    const rows = await l.q("select s.id, s.wait, s.envelope::text as envelope from core.sandboxes s join core.attempts a on a.task_id = s.task_id and a.waiting->>'name' = s.wait where s.task_id = $1", [task]);
-    return rows[0] && (await l.q("select 1 from core.sandboxes where task_id = $1", [task])).length === n ? rows[0] : undefined;
-  });
-  return { id: String(r.id), wait: String(r.wait), envelope: String(r.envelope) };
-}
-async function ends(l: LoopWorld, b: { id: string; wait: string }, result: Record<string, unknown>, runState: Record<string, unknown> = { calls: 1 }) {
-  await l.tx(async (t) => {
-    await t.tx.query("update core.sandboxes set state = 'exited', result = $2, run_state = $3, ended_at = now() where id = $1", [b.id, JSON.stringify(result), JSON.stringify(runState)]);
-    await resumeWait(t, b.wait, { exited: true });
-  });
-}
-const failsOn = async (l: LoopWorld, task: TaskId, n: number, kind: string) => {
-  await ends(l, await box(l, task, n), { exit: "harness_failed", final: "", harnessSession: null }, { calls: 1, provider: { kind, message: "no" } });
-  await l.settled(task, n);
-};
 const goodRun = async (l: LoopWorld, agent: AgentId) => {
   const t = await l.task(agent, { title: "Another task" });
   await ends(l, await box(l, t, 1), { exit: "done", final: "Fine.", harnessSession: "g" });

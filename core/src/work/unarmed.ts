@@ -38,7 +38,8 @@ const parkedWhy = async (w: W, c: Candidate): Promise<{ kind: UnarmedWhy; reason
 const IDLE_WHY = "its run ended with nothing left to carry it on: no reminder, no task or event it waits on, nothing owed";
 const DIGEST_TITLE = "Unarmed tasks need settling";
 const DIGEST_HEADER = "Tasks with nothing to move them, each to settle:";
-const SETTLE_NOTICE = "(e.effect_key like 'settle:%' or e.effect_key like 'settle-digest:%')";
+/** The settler's settle tasks, over the effect (`e`) that filed them. */
+export const SETTLE_NOTICE = "(e.effect_key like 'settle:%' or e.effect_key like 'settle-digest:%')";
 const digestLine = (number: number, title: string) => `- #${number} ${title.replace(/\s+/g, " ").trim().slice(0, 160)}`;
 const digestBody = (lines: string[]) => [DIGEST_HEADER, ...lines].join("\n");
 /** What a requester hears of an idle item and of a parked failure (a refusal is told only to a filing module). */

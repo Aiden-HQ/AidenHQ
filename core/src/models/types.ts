@@ -9,6 +9,8 @@ export type Role = (typeof ROLES)[number];
 export const PROVIDER_IDS = ["openrouter", "chatgpt", "claude"] as const;
 export type ProviderId = (typeof PROVIDER_IDS)[number];
 export const ProviderIdSchema = z.enum(PROVIDER_IDS);
+/** A provider by the name people know it by. */
+export const PROVIDER_LABEL: Record<ProviderId, string> = { openrouter: "OpenRouter", chatgpt: "ChatGPT", claude: "Claude" };
 /** The model providers' connections, which belong to the kernel. */
 export const PROVIDER_CONNECTIONS: readonly ProviderId[] = PROVIDER_IDS;
 /** The data terms shown beside a provider that runs on the user's own plan. */

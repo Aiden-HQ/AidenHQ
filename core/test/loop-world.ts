@@ -1,3 +1,4 @@
+import { boardPart } from "../src/board/index.ts";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -84,6 +85,8 @@ export async function loopWorld(
     tools?: ToolPorts;
     // Boxes the test ends itself (codex-body.test's `ends`), rather than as scripted runs.
     manualBoxes?: true;
+    // The Board on its listener (`boardCaller`).
+    board?: true;
     // The install's provider as the loop reads it (OpenRouter's models either way): a test switches it mid-run.
     provider?: () => ProviderId;
     // Overrides of the world's sandbox: its stub launcher (every box stays launching), code host and data dir.
@@ -173,7 +176,9 @@ export async function loopWorld(
     ...(o.gate ? { gate: o.gate } : {}),
     ...(o.attempts ? { attempts: o.attempts } : {}),
     ...(o.leaseSeconds ? { leaseSeconds: o.leaseSeconds } : {}),
-    ...(o.noComputers ? {} : { sandbox, parts: { code: codePart } }),
+    ...(o.noComputers ? {} : { sandbox }),
+    parts: { ...(o.noComputers ? {} : { code: codePart }), ...(o.board ? { board: boardPart } : {}) },
+    ...(o.board ? { board: { listen: { port: 0, hostname: "127.0.0.1" } } } : {}),
     ...(o.zdr ? { models } : {}),
     ...(o.sources ? { sources: o.sources } : {}),
     ...(o.admission ? { admission: o.admission } : {}),

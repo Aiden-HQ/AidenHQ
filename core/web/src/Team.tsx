@@ -10,7 +10,7 @@ import { tasksApi } from "./kernel-tasks";
 import type { ConnectionTile } from "./kernel-connections";
 import { andList, productNames } from "./shared/library-title";
 import { SavedReceipt, useLiveSave } from "./live-save";
-import { needHref, needText } from "./needs";
+import { needAgents, needHref, needText } from "./needs";
 import { QUERIES, teammatesQuery, useHome } from "./queries";
 import { useQuery } from "./cache";
 import { FleetSkeleton } from "./Skeleton";
@@ -173,7 +173,7 @@ export function TeamView() {
       </Page>
     );
   const mates = teammatesOf(roster);
-  const needsOf = (key: string) => home?.needs.rows.filter((n) => n.agent?.key === key) ?? [];
+  const needsOf = (key: string) => home?.needs.rows.filter((n) => needAgents(n).includes(key)) ?? [];
   // Hires under way: a teammate being designed or just built that is not yet on the team.
   const building = openBuilds(mates.map((a) => ({ name: a.key })), hires.data?.builds ?? []).sort((x, y) => Number(!!needsYou(y)) - Number(!!needsYou(x)) || y.updated_at - x.updated_at);
   const connections = conns ? [...conns.tiles, ...conns.added] : [];
