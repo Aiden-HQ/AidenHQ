@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { createOpenRouterSpeech } from "../../src/models/index.ts";
 import { boardModulesWorld, boardWorld, workerModule, type BoardWorld } from "../board-world.ts";
+import { until } from "../until.ts";
 
 // Speech on the Board: the one engine the `speech` setting names, under zero data retention with no retaining endpoint,
 // under the spend limit, and with nothing of what was said kept.
@@ -14,6 +15,9 @@ const vendor = {
   list: [] as unknown[],
   status: 200,
   cut: false,
+  // `hang`: the next answer never comes; `dropped` counts the calls their caller gave up on.
+  hang: false,
+  dropped: 0,
 };
 const listed = () => [
   endpoint("openai/whisper-large-v3-turbo", "keeps-nothing/a", false),
@@ -27,9 +31,13 @@ const server = Bun.serve({
     const path = new URL(req.url).pathname;
     if (path === "/endpoints/zdr") return Response.json({ data: vendor.list });
     vendor.calls.push({ path, body: (await req.json()) as Record<string, unknown> });
+    if (vendor.hang) await new Promise<void>((resolve) => req.signal.addEventListener("abort", () => (vendor.dropped++, resolve())));
     if (vendor.status !== 200) return Response.json({ error: { message: SAID } }, { status: vendor.status });
     if (vendor.cut) return new Response("{not json", { headers: { "x-generation-id": "gen-cut" } });
-    if (path === "/audio/speech") return new Response("mp3 bytes", { headers: { "content-type": "audio/mpeg", "x-generation-id": "gen-say" } });
+    if (path === "/audio/speech") {
+      const pcm = vendor.calls.at(-1)!.body["response_format"] === "pcm";
+      return new Response(pcm ? "pcm bytes!" : "mp3 bytes", { headers: { "content-type": pcm ? "audio/pcm" : "audio/mpeg", "x-generation-id": "gen-say" } });
+    }
     return Response.json({ text: ` ${SAID} `, usage: { seconds: 2, cost: 0.0004 } });
   },
 });
@@ -143,4 +151,65 @@ describe("speech on this server", () => {
     expect(await dictate(w, "audio/webm", "server")).toMatchObject({ body: { code: "server_speech_off" } });
     await w.close();
   });
+});
+
+describe("speech for a module", () => {
+  const manifest = (name: string, extra: string) => `protocol: 2\nversion: 1.0.0\ncore: ^3.26.0\nname: ${name}\ntitle: ${name}\ndescription: A test module that speaks.\nworker: { entry: src/main.ts }\n${extra}`;
+  const worker = `export default { hooks: { args: (input, ctx) => ctx.host("speech.say", input) } };`;
+  const mods = { mouth: { manifest: manifest("mouth", "powers: [speech]\n"), worker }, nosy: { manifest: manifest("nosy", ""), worker } };
+  const say = async (w: Awaited<ReturnType<typeof boardModulesWorld>>, args: Record<string, unknown>, module = "mouth") => {
+    const r = await w.host.workers.invoke(module, "hook:args", args, 15_000);
+    return "ok" in r ? r.value : { error: r.why };
+  };
+  const spend = (w: Pick<BoardWorld, "q">) => w.q("select component, status, cost_usd::float from core.spend order by at");
+
+  it("speaks a short text as a WAV in the Listen voice, counted and limited as Listen", async () => {
+    vendor.list = listed();
+    const w = await boardModulesWorld(mods, { speech: speech() });
+    const got = (await say(w, { text: SAID })) as { audio_base64: string; mime: string };
+    expect(got.mime).toBe("audio/wav");
+    const wav = Buffer.from(got.audio_base64, "base64");
+    // PCM, mono, 24 kHz, 16-bit, then the samples as the vendor sent them.
+    expect([wav.toString("ascii", 0, 4), wav.toString("ascii", 8, 12), wav.readUInt16LE(20), wav.readUInt16LE(22), wav.readUInt32LE(24), wav.readUInt16LE(34), wav.readUInt32LE(40)]).toEqual(["RIFF", "WAVE", 1, 1, 24_000, 16, wav.length - 44]);
+    expect(wav.subarray(44).toString()).toBe("pcm bytes!");
+    expect(vendor.calls.at(-1)!.body).toEqual({ model: "hexgrad/kokoro-82m", input: SAID, voice: "af_heart", response_format: "pcm", provider: { zdr: true, only: ["keeps-nothing/b"] } });
+    expect(await spend(w)).toMatchObject([{ component: "speech", status: "settled" }]);
+
+    const before = vendor.calls.length;
+    expect(await say(w, { text: SAID }, "nosy")).toEqual({ error: expect.stringContaining("speech.say") });
+    expect(await say(w, { text: "a".repeat(601) })).toEqual({ error: expect.stringContaining("speech.say") });
+    await setting(w, "spend_day_usd", 0.000001);
+    expect(await say(w, { text: SAID })).toMatchObject({ refused: "limit" });
+    await setting(w, "spend_day_usd", 50);
+    await setting(w, "speech", "server");
+    expect(await say(w, { text: SAID })).toMatchObject({ refused: "unavailable", why: expect.stringContaining("this server") });
+    expect(vendor.calls.length).toBe(before);
+    await w.close();
+  }, 60_000);
+
+  it("sends nothing when every endpoint retains, and gives up at its deadline", async () => {
+    vendor.list = [endpoint("hexgrad/kokoro-82m", "keeps-for-safety", true)];
+    const retaining = await boardModulesWorld(mods, { speech: speech() });
+    const before = vendor.calls.length;
+    expect(await say(retaining, { text: SAID })).toMatchObject({ refused: "unavailable", why: expect.stringContaining("keeps nothing") });
+    expect(vendor.calls.length).toBe(before);
+    await retaining.close();
+
+    vendor.list = listed();
+    const w = await boardModulesWorld(mods, { speech: speech() });
+    vendor.hang = true;
+    const sent = vendor.calls.length;
+    const first = say(w, { text: SAID, timeout_ms: 8_000 });
+    await until("the first call to reach the speech service", async () => vendor.calls.length > sent);
+    // One that gave up while waiting leaves its place: the next is not told the module is busy.
+    expect(await say(w, { text: SAID, timeout_ms: 1_000 })).toMatchObject({ refused: "timeout" });
+    expect(await say(w, { text: SAID, timeout_ms: 1_000 })).toMatchObject({ refused: "timeout" });
+    expect(await first).toMatchObject({ refused: "timeout" });
+    expect(vendor.calls.length).toBe(sent + 1);
+    await until("the call to the speech service to be dropped", async () => vendor.dropped === 1);
+    vendor.hang = false;
+    // Sent, with its end unknown: it stays held.
+    expect(await spend(w)).toMatchObject([{ component: "speech", status: "reserved" }]);
+    await w.close();
+  }, 60_000);
 });

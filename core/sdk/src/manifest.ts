@@ -1247,7 +1247,8 @@ export const Manifest = z.strictObject({
   // images); `owner_words`, reading the owner's own comment a tool carries (`owner.words`: a tool that files something in the
   // owner's words, official modules only: OWNER_IDENTITY_ONLY); `local_repos`, the local code host's (create repos of org `local`, open and merge their change requests);
   // `answers`, a short model answer that may draw on an agent's memory (`model.answer`), and `owner_questions`, a short question to the owner with buttons (`owner.question`), official modules only.
-  powers: z.array(z.enum(["hub", "apps_host", "owner_words", "local_repos", "answers", "owner_questions"])).min(1).optional(),
+  // `speech`, a short text read aloud with the install's voice (`speech.say`), official modules only.
+  powers: z.array(z.enum(["hub", "apps_host", "owner_words", "local_repos", "answers", "owner_questions", "speech"])).min(1).optional(),
   // The folder at the module's root a new app's repository is seeded from: the apps platform's (`apps_host`) first, then the
   // other modules' by name (the ci template).
   app_seed: z.string().regex(/^[a-z0-9][a-z0-9_-]*$/, "a folder at the module's root").optional(),
@@ -1480,6 +1481,7 @@ export const OWNER_IDENTITY_ONLY = [
   "powers: owner_words",
   "powers: answers",
   "powers: owner_questions",
+  "powers: speech",
   "services.<name>.share",
   "services.<name>.env: settings.door_url",
   "services.<name>.sockets",
@@ -1493,6 +1495,7 @@ const ownerIdentityUses: Record<(typeof OWNER_IDENTITY_ONLY)[number], (m: Manife
   "powers: owner_words": (m) => (m.powers?.includes("owner_words") ? ["powers: owner_words"] : []),
   "powers: answers": (m) => (m.powers?.includes("answers") ? ["powers: answers"] : []),
   "powers: owner_questions": (m) => (m.powers?.includes("owner_questions") ? ["powers: owner_questions"] : []),
+  "powers: speech": (m) => (m.powers?.includes("speech") ? ["powers: speech"] : []),
   "services.<name>.share": (m) => Object.entries(m.services ?? {}).flatMap(([svc, def]) => (def.share ? [`services.${svc}.share`] : [])),
   "services.<name>.sockets": (m) => Object.entries(m.services ?? {}).flatMap(([svc, def]) => (def.sockets ? [`services.${svc}.sockets`] : [])),
   "services.<name>.env: settings.door_url": (m) =>

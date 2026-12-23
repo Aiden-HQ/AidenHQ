@@ -79,6 +79,7 @@ The core: Postgres 18 and TypeScript on Bun. A standalone package with its own `
   with `owner.question` and `owner.withdraw` (a question with one to three buttons and a deadline; its answer arrives as
   `question.outcome`, `docs/design/work.md`). A channel that can change a message it sent names `channel.settle`, and its
   handlers return the effect `answer` for a tapped button.
+  3.26 also adds, official only, `powers: [speech]` and the host function `speech.say` (`docs/design/models-and-tools.md`, speech).
 - `core/modules/<m>/manifest.yaml` is a protocol 2 module; `core/modules/defaults.json` is the default bundle.
 
 ## Where each area is documented

@@ -3688,7 +3688,8 @@
           "owner_words",
           "local_repos",
           "answers",
-          "owner_questions"
+          "owner_questions",
+          "speech"
         ]
       }
     },
