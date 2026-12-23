@@ -20,6 +20,7 @@ export function AssignTrigger({ who, open, onOpen, label }: { who: Assignee | un
       aria-haspopup="dialog"
       aria-expanded={!!open}
       aria-label={label}
+      title={shortName(who)}
       onClick={(e) => (e.stopPropagation(), onOpen(e.currentTarget))}
       onPointerDown={(e) => e.stopPropagation()}
     >

@@ -61,6 +61,12 @@ export function BoardCard({ c, board, active, onOpen, onAssign, assigning, onRet
         {queuedBadge && c.lane === "queued" && <Tag>Queued</Tag>}
         {c.failed && <Button size="sm" className="aw-retry" onClick={(e) => (stop(e), onRetry())}>Try again</Button>}
       </div>
+      <div className="aw-foot">
+        {who && assignable(c) ? <AssignTrigger who={who} open={assigning === c.id} label={`Reassign ${c.title}, now ${shortName(who)}`} onOpen={(a) => onAssign(c, a)} /> : who && <><Monogram name={who.name} size={18} /><span className="aw-who">{shortName(who)}</span></>}
+        <span className="aw-sp" />
+        {/* A working card's status already says for how long. */}
+        {!(c.lane === "working" && c.working?.since && !c.failed) && <span className="aw-age" title={done ? "Closed" : "Last activity"}>{ago(c.closedAt ?? c.activityAt)}</span>}
+      </div>
       {(at?.approval || at?.run || at?.blocker || parent) && (
         <div className="aw-links">
           {at?.approval && <a href={`#/approvals/${at.approval}`} onClick={stop}>Review the card</a>}
@@ -69,11 +75,6 @@ export function BoardCard({ c, board, active, onOpen, onAssign, assigning, onRet
           {parent && <a href={`#/t/${parent.identifier}`} title={parent.title} onClick={stop}>Part of {parent.title}</a>}
         </div>
       )}
-      <div className="aw-foot">
-        {who && assignable(c) ? <AssignTrigger who={who} open={assigning === c.id} label={`Reassign ${c.title}, now ${shortName(who)}`} onOpen={(a) => onAssign(c, a)} /> : who && <><Monogram name={who.name} size={18} /><span className="aw-who">{shortName(who)}</span></>}
-        <span className="aw-sp" />
-        <span className="aw-age" title={c.lane === "working" ? "Running for" : done ? "Closed" : "Last activity"}>{ago(c.working?.since ?? c.closedAt ?? c.activityAt)}</span>
-      </div>
     </article>
   );
 }
