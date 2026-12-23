@@ -227,7 +227,10 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
     const row = (await store.pool.query("select w.id as workspace_id, coalesce((select max(seq) from core.revisions v where v.workspace_id = w.id), 0) as seq from core.workspaces w order by w.created_at limit 1")).rows[0];
     if (!row) return;
     const b = await store.tx((tx) => body(tx, Pending.parse({ workspace_id: row.workspace_id, id: startup ? "startup" : `hosts:${Date.now()}`, seq: row.seq, by: { kind: "system" }, authority: "owner", via: "updater", undoes: null })));
-    if (!startup && signature(b) === lastSent) return;
+    if (!startup && signature(b) === lastSent) {
+      toldFailed = null;
+      return;
+    }
     const res = HostResult.safeParse(await updater.config(b));
     if (res.success && res.data.state === "applied") {
       started = true;
