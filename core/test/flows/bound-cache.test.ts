@@ -73,7 +73,7 @@ async function setup() {
   const body = async (a: AttemptCtx) => {
     const r = runs;
     if (!r) throw new Error("no agent runs");
-    const ask = { prompt: "p", fullPrompt: "p", handbook: "# Eng\n", model: "m", effort: "medium", skills: [], repos: [], notes: [], tools: [], catalog: { all: [], core: [] }, web: false, agentName: "Eng", provider: "openrouter" as const };
+    const ask = { prompt: "p", fullPrompt: "p", handbook: "# Eng\n", prefixRev: "test", model: "m", effort: "medium", skills: [], repos: [], notes: [], tools: [], catalog: { all: [], core: [] }, web: false, agentName: "Eng", provider: "openrouter" as const };
     const launched = Launched.parse(await a.step("box:launch", () => r.launch(a, ask, "box")));
     if ("kind" in launched) return {};
     await a.waitOn(launched.id, { kind: "sandbox", expiresAt: new Date(Date.parse(launched.deadline) + r.lateMs), schema: Exited });

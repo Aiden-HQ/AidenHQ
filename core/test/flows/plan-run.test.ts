@@ -51,7 +51,7 @@ async function setup() {
     const r = runs;
     if (!r) throw new Error("no agent runs");
     const provider = x.core.view.get(x.ws, "model_provider") === "claude" ? ("claude" as const) : ("openrouter" as const);
-    const ask = { prompt: "p", fullPrompt: "p", handbook: "# Eng\n", model: provider === "claude" ? "sonnet" : "m", effort: "medium", skills: [], repos: [], notes: [], tools: [], catalog: { all: [], core: [] }, web: false, agentName: "Eng", provider };
+    const ask = { prompt: "p", fullPrompt: "p", handbook: "# Eng\n", prefixRev: "test", model: provider === "claude" ? "sonnet" : "m", effort: "medium", skills: [], repos: [], notes: [], tools: [], catalog: { all: [], core: [] }, web: false, agentName: "Eng", provider };
     const keep = (v: unknown) => void ended.set(a.task, [...(ended.get(a.task) ?? []), v]);
     const launched = Launched.parse(await a.step("box:launch", () => r.launch(a, ask, "box")));
     if ("kind" in launched) return (keep(launched), {});
