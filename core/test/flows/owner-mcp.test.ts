@@ -809,10 +809,16 @@ test("create_task with `recurring` makes a task that repeats as the chat does: o
   const ask = { title: "Ticket report", description: "List the open tickets.", agent: "reporter", recurring: { cron: "0 9 * * 1-5", tz: "Asia/Dubai" } };
   // Refused before anything exists.
   expect((await x.tool("create_task", { ...ask, recurring: { cron: "0 9 31 2 *", tz: "Asia/Dubai" } })).isError).toBe(true);
-  expect((await x.tool("create_task", { ...ask, date: "2030-01-02" })).isError).toBe(true);
+  expect((await x.tool("create_task", { ...ask, bucket: "today" })).isError).toBe(true);
   expect((await x.tool("create_task", { ...ask, writes: ["chat.post"] })).isError).toBe(true);
   expect(await x.w.q("select 1 from core.tasks")).toEqual([]);
-  const made = z.object({ id: z.string(), said: z.string() }).parse(await x.data("create_task", ask));
+  const made = z.object({ id: z.string(), said: z.string() }).parse(await x.data("create_task", { ...ask, date: "2030-01-02", request: "0b7f3c52-8a41-4c1e-9a57-3f1f2d6c9e10" }));
+  expect(await x.w.q("select plan_on::text as day from core.tasks where id = $1", [made.id])).toEqual([{ day: "2030-01-02" }]);
+  // The same request sent again (its answer was lost) is the same task, for one that repeats and one that doesn't.
+  expect(await x.data("create_task", { ...ask, date: "2030-01-02", request: "0b7f3c52-8a41-4c1e-9a57-3f1f2d6c9e10" })).toMatchObject({ id: made.id });
+  expect(await x.w.q("select 1 from core.schedules")).toHaveLength(1);
+  const once = { title: "Call the bank", request: "5d1f0e1c-6a0b-4b39-8d0e-0a4b8f7c2d11" };
+  expect(await x.data("create_task", once)).toEqual(await x.data("create_task", once));
   expect(made.said).toMatch(/^Repeats weekdays at 9:00 AM \(Asia\/Dubai time\)\. reporter does it\. Next run: \w{3} 9:00 AM\. Running it once now\.$/);
   const notice = await until("its result", async () => (await x.w.events("notice.owner"))[0]);
   expect(notice.body).toMatchObject({ kind: "report", text: `**Ticket report**\n\n${said}` });

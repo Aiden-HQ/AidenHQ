@@ -34,7 +34,7 @@ holds the words and never runs itself. From a chat:
 
 - **Whose word:** the run must have owner authority (someone else's words in it lower that) and hold a message of the owner's
   (`askedInRun`). That message's id with the agent and the time is the effect key, so its second delivery answers with the same task.
-  A run a schedule filed can neither make nor change a repeat, and a run held to some tools makes none.
+  A run a schedule filed can neither make nor change a repeat, and a run held to some tools makes none. An agent stops or starts a repeat that is not its own work only on such a message too. Over MCP the caller's `request` is the key.
 - **What its runs may use:** the task's scope (`core.tasks.tools`): the agent's reads as it holds them when the run is filed, `report`,
   and the write tools named at creation from the owner's words (`writes`; each must be the agent's already). Those writes pass the same
   gate and AI review as any other. A repeat made on the board from an existing task has no scope of its own.

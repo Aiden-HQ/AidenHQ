@@ -127,19 +127,21 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
     on("POST /api/tasks", async (ctx) => {
       const i = ctx.input;
       const clock = i.repeats ? await readIn(ctx) : undefined;
+      const key = i.request ? `task.create:${i.request}` : undefined;
+      const effect = key ? { effect: { key, item: key } } : {};
       return asOwner(ctx, async (tx, o) => {
         const agent = i.assignee === "me" ? undefined : await teammate(tx, ctx.ws, i.assignee);
         if (i.assignee !== "me" && !agent) return refuse("unknown_agent", "no such agent");
         if (i.repeats && clock) {
           const { cron, tz = zoneOr(clock.tz), needs, writes } = i.repeats;
           if (!agent) return refuse("owner_task", "only a task an agent holds can repeat: name the agent");
-          if (i.planOn || i.bucket || i.parent || i.project) return refuse("invalid", "a task that repeats takes no date, bucket, parent or project: its times are when it runs");
+          if (i.bucket || i.parent || i.project) return refuse("invalid", "a task that repeats takes no bucket, parent or project: leave them out");
           const x = w(tx, ctx.ws);
           const ask = { title: i.title, body: i.body?.trim() || i.title, agent, cron, tz, needs, writes };
-          const made = await createRepeat(x, { ...ask, by: o.by, authority: await authorityFor(x, o.by), core: REPEAT_CORE, report: {} });
+          const made = await createRepeat(x, { ...ask, by: o.by, authority: await authorityFor(x, o.by), core: REPEAT_CORE, report: {}, ...effect });
           if ("kind" in made) return made;
-          if (i.labels || i.priority) {
-            const planned = await plan(x, made.task, { ...(i.labels ? { labels: i.labels } : {}), ...(i.priority ? { priority: i.priority } : {}) }, o.by);
+          if (!made.already && (i.labels || i.priority || i.planOn)) {
+            const planned = await plan(x, made.task, { ...(i.labels ? { labels: i.labels } : {}), ...(i.priority ? { priority: i.priority } : {}), ...(i.planOn ? { planOn: i.planOn } : {}) }, o.by);
             if ("kind" in planned) throw new Rollback(planned);
           }
           return { id: made.task, identifier: await identifierOf(tx, ctx.ws, made.task), said: repeatWords(made, { now: clock.now, timezone: zoneOr(clock.tz), timeFormat: clock.timeFormat }) };
@@ -147,6 +149,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
         const parent = i.parent === undefined ? undefined : await taskIn(tx, ctx.ws, i.parent);
         if (i.parent !== undefined && !parent) return notFound("parent task");
         const x = w(tx, ctx.ws);
+        let fresh = false;
         const id = await createTask(x, {
           route: true,
           title: i.title,
@@ -157,7 +160,10 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
           by: o.by,
           authority: await authorityFor(x, o.by),
           needsRequest: true,
+          ...effect,
+          inserted: () => (fresh = true),
         });
+        if (!fresh) return { id, identifier: await identifierOf(tx, ctx.ws, id) };
         // The Board's fields (labels, priority, bucket, planned day) are `plan`'s, validated there; a task an agent holds has no bucket.
         if (i.labels || i.priority || i.planOn || (i.bucket && !agent)) {
           const planned = await plan(x, id, { ...(i.labels ? { labels: i.labels } : {}), ...(i.priority ? { priority: i.priority } : {}), ...(i.planOn ? { planOn: i.planOn } : {}), ...(i.bucket && !agent ? { bucket: i.bucket } : {}) }, o.by);

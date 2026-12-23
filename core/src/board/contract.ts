@@ -368,6 +368,8 @@ const TaskCreate = z.object({
   planOn: z.iso.date().optional(),
   /** An agent's task that repeats: `needs` the connections it reads, `writes` the tools it may change something with. It runs once now. */
   repeats: z.object({ cron: z.string().min(1).max(100), tz: z.string().min(1).max(60).optional(), needs: z.array(z.string().max(100)).max(10).default([]), writes: z.array(z.string().max(200)).max(20).default([]) }).optional(),
+  /** Made once per task and resent on a retry, so it is made once. */
+  request: z.uuid().optional(),
 });
 /** `said`: a repeat in words, as stored. */
 const TaskCreated = z.object({ id: Id, identifier: z.string(), said: z.string().optional() });

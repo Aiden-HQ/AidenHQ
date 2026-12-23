@@ -439,7 +439,7 @@ function boardTools(): OwnerTool[] {
       input: z.object({
         title: z.string().trim().min(1).max(200),
         description: z.string().max(20_000).optional(),
-        bucket: Bucket.default("triage"),
+        bucket: Bucket.optional().describe("The owner's own task's; `triage` when left out"),
         agent: z.string().max(200).optional().describe("Agent key, id or name to work on it"),
         date: Day.optional(),
         labels: z.array(z.string().max(60)).max(20).optional(),
@@ -447,6 +447,7 @@ function boardTools(): OwnerTool[] {
         recurring: Recurring.partial({ tz: true }).optional(),
         needs: z.array(z.string().max(100)).max(10).optional().describe("With `recurring`: the connections it reads, so no run starts until each is connected"),
         writes: z.array(z.string().max(200)).max(20).optional().describe("With `recurring`: the tools (`<connection>.<tool>`) it may change something with; none, it only reads and reports"),
+        request: z.uuid().optional().describe("Your own id for this task, sent again on a retry: the task is made once"),
       }),
       access: "write",
       async run(c, a) {
@@ -458,7 +459,8 @@ function boardTools(): OwnerTool[] {
             title: a.title,
             assignee: agent ? agent.id : "me",
             ...(a.description ? { body: a.description } : {}),
-            ...(agent ? {} : { bucket: a.bucket }),
+            ...(a.bucket || !agent ? { bucket: a.bucket ?? "triage" } : {}),
+            ...(a.request ? { request: a.request } : {}),
             ...(a.date ? { planOn: a.date } : {}),
             ...(a.labels ? { labels: a.labels } : {}),
             ...(a.priority ? { priority: a.priority } : {}),
