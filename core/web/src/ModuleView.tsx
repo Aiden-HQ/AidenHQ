@@ -10,6 +10,9 @@ import { modulesApi, type PageRow } from "./kernel-modules";
 import { settingsApi } from "./kernel-settings";
 import { SavedReceipt, useLiveSave } from "./live-save";
 import { SecretMaps } from "./SecretMaps";
+import { agentOfPage } from "./Shell";
+import { useQuery } from "./cache";
+import { QUERIES } from "./queries";
 import { Button, Page, PageHeader } from "./ui";
 import { onThemeChange, resolvedTheme } from "./ui/theme";
 import { openAsk } from "./AskAiden";
@@ -104,6 +107,9 @@ export function ModuleView({ page, sub }: { page: PageRow | undefined; /** The p
   const frame = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState(480);
   const [proposal, setProposal] = useState<Proposal | null>(null);
+  const team = useQuery(QUERIES.roster);
+  // The agent this page opens from, named above it.
+  const owner = page && agentOfPage(page, team.data?.roster ?? []);
   const proposalRef = useRef(proposal);
   proposalRef.current = proposal;
   // The view's tool calls still on their way, and the newest proposal one of them brought: Save waits for the first and sends the second,
@@ -176,7 +182,7 @@ export function ModuleView({ page, sub }: { page: PageRow | undefined; /** The p
     loads.current += 1;
     if (loads.current > 1) return setBroken("The page left its own view, so the board stopped it.");
     const at = frame.current;
-    setTimeout(() => frame.current === at && !started.current && setBroken("The page didn't start: its add-on may be restarting or off."), 8_000);
+    setTimeout(() => frame.current === at && !started.current && setBroken("The page didn't start: it may be restarting or off."), 8_000);
   }
 
   useEffect(() => {
@@ -303,7 +309,7 @@ export function ModuleView({ page, sub }: { page: PageRow | undefined; /** The p
   if (!page)
     return (
       <Page>
-        <PageHeader title="No such page" sub="The add-on that declared it is off or removed." />
+        <PageHeader title="No such page" sub="What brought it is off or removed." />
       </Page>
     );
   /** Ask the view to settle its own draft (ui/flush): its debounced edits run and every proposal they queue is answered, so the bar
@@ -349,7 +355,7 @@ export function ModuleView({ page, sub }: { page: PageRow | undefined; /** The p
   }
   return (
     <Page className="module-view">
-      <PageHeader title={page.title} />
+      <PageHeader crumb={owner && <><a href="#/agents">Your team</a> / <a href={`#/agents/t/${owner.key}`}>{owner.name}</a></>} title={page.title} />
       {proposal && (
         <div className="mv-proposal" role="region" aria-label="Proposed change" ref={bar}>
           <div className="mv-proposal-text">

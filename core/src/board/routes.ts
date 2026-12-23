@@ -195,7 +195,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       const t = await taskIn(tx, ctx.ws, ctx.params.id);
       if (!t) return notFound("task");
       const agent = await teammate(tx, ctx.ws, ctx.input.agent);
-      if (!agent) return refuse("unknown_agent", "no such teammate");
+      if (!agent) return refuse("unknown_agent", "no such agent");
       const said = await sideChat(w(tx, ctx.ws), t.id, o.by, ctx.input.text, agent);
       if ("code" in said) return said;
       return { identifier: await identifierOf(tx, ctx.ws, said.task), ...said };
@@ -208,7 +208,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       const was = (await tx.query("select assignee_agent_id, bucket, bucket_rank, labels, priority, bucket_since::text, plan_on::text from core.tasks where workspace_id = $1 and id = $2", [ctx.ws, t.id])).rows[0];
       const held = z.object({ assignee_agent_id: z.string().nullable(), bucket: Bucket.nullable(), plan_on: z.string().nullable(), bucket_rank: z.coerce.number().nullable(), labels: z.array(z.string()), priority: Priority, bucket_since: z.string().nullable() }).parse(was);
       const agent = ctx.input.to === "me" ? undefined : await teammate(tx, ctx.ws, ctx.input.to);
-      if (ctx.input.to !== "me" && !agent) return refuse("unknown_agent", "no such teammate");
+      if (ctx.input.to !== "me" && !agent) return refuse("unknown_agent", "no such agent");
       const x = w(tx, ctx.ws);
       // A conversation is one chat per agent: a chat for a Slack thread cannot move to an agent that already has that
       // thread's chat, so the request is refused as it stands rather than aborting on the unique index.
@@ -218,7 +218,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
            where b.workspace_id = $1 and b.chat_agent = $3 and b.id <> a.id and b.conversation is not null and b.conversation = a.conversation`,
           [ctx.ws, t.id, agent],
         );
-        if (clash.rowCount) throw new Rollback(refuse("chat_taken", "that teammate already has this conversation's chat"));
+        if (clash.rowCount) throw new Rollback(refuse("chat_taken", "that agent already has this conversation's chat"));
       }
       // The reassignment stops the previous run (A7) first, so the note is input only for the new assignee.
       const moved = await assign(x, t.id, { to: agent ? { agent } : { user: o.user }, by: o.by, authority: await authorityFor(x, o.by), needsRequest: true, ...(ctx.input.note ? { withNote: true } : {}) });
@@ -431,7 +431,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
     on("POST /api/chats", (ctx) =>
     asOwner(ctx, async (tx, o) => {
       const agent = await teammate(tx, ctx.ws, ctx.input.agent);
-      if (!agent) return refuse("unknown_agent", "no such teammate");
+      if (!agent) return refuse("unknown_agent", "no such agent");
       const said = await startChat(w(tx, ctx.ws), agent, o.by, ctx.input.text, ctx.input.request);
       if ("code" in said) return said;
       return { identifier: await identifierOf(tx, ctx.ws, said.task), ...said };
@@ -449,7 +449,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       const agent = await teammate(tx, ctx.ws, ctx.params.key ?? "", false);
       if (!agent) return notFound("agent");
       const chat = await chatTask(w(tx, ctx.ws), agent, o.by);
-      if (!chat) return refuse("agent_off", "this teammate is turned off");
+      if (!chat) return refuse("agent_off", "this agent is turned off");
       const t = await taskIn(tx, ctx.ws, chat);
       if (!t) return notFound("chat");
       // A resent send claims the same key, so it returns the message it already posted.

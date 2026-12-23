@@ -95,5 +95,6 @@ test("a recipe lists its tools and web search, and its settings that must be fil
     settings: [{ key: "who", title: "Who" }],
     sample: "Three things.",
     recipe: true,
+    brings: "repeats",
   });
 });

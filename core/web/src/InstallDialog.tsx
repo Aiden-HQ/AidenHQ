@@ -111,7 +111,7 @@ export function InstallDialog({ target, waiting, reload, onInstalled, onClose }:
           <div className="lib-facts">
               {waiting.length > 0 && <p className="mod-none">Needs {waiting.join(", ")} connected. Install it first, then connect {waiting.length > 1 ? "them" : "it"} on <a href="#/connections">Connections</a>.</p>}
               {target.consent.settings.length > 0 && <p className="mod-none">You set {target.consent.settings.map((x) => x.title).join(", ")} after installing.</p>}
-              <p className="mod-none">From the {marketName(target.marketplace)} marketplace, at commit <code>{target.sha.slice(0, 10)}</code>. You can undo the install for 30 seconds.</p>
+              <p className="mod-none">From the {marketName(target.marketplace)} source, at commit <code>{target.sha.slice(0, 10)}</code>. You can undo the install for 30 seconds.</p>
             </div>
             {needsBox && (
             <label className="lib-understand">

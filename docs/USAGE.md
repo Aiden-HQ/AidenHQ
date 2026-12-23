@@ -40,7 +40,7 @@ model is connected yet, **Connect a model** there takes you to Settings and back
 The microphone in the chat box records until you press it again (up to five minutes); the words land in the box for you to
 edit and send. **Listen** under a reply reads it aloud. Both use OpenRouter with zero data retention by default. Under
 Settings › Model and provider, set **Speech** to On this server to keep audio on your server: dictation only, using the
-Voice notes add-on (about 2 GB of memory, 8 GB of disk), with no reading aloud yet. The microphone needs the board on
+Voice notes (about 2 GB of memory, 8 GB of disk), with no reading aloud yet. The microphone needs the board on
 https:// or localhost.
 
 ## Bringing over another assistant's memory
@@ -57,8 +57,11 @@ back its answer, and he lists the facts he would keep and saves the ones you con
   setting change is saved as a revision (undo is the previous one) and applies at once, within the review and approval your
   autonomy setting calls for (see [concepts](concepts.md)); a change to a local module's code is a reviewed change to your
   instance repo that the code agent makes.
+- **Repeating tasks** are listed under Tasks › Repeats, yours and the ones that come with AidenHQ: run one now, change its
+  time, pause it, or stop one you made. **Add** offers agents, repeating tasks and apps; a connection is added under
+  Connections, and what AidenHQ itself runs on is under Settings › System parts.
 - **"Install X"** means turn on module X: its settings are saved on the board, and a module that needs a sign-in waits for
-  its Connect. Turning one off pauses the module's agents and routines; nothing is deleted.
+  its Connect. Turning one off pauses the module's agents and repeating tasks; nothing is deleted.
 - **Upgrading the product** is the updater's job: it checks for a release hourly and installs it at night, or at once from
   Update now in the board's Settings ([core releases](design/core-releases.md)).
 - **New agents:** ask the Agent Architect for one; it designs the agent (a local module of your instance repo) and hands

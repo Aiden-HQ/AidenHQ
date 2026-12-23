@@ -139,7 +139,7 @@ function Editor({ row, agent, live, onClose }: { row: Row; agent: AgentPage["pro
                   <label>
                     <input type="checkbox" checked={picked.has(t.key)} onChange={(e) => setPicked((p) => new Set(e.target.checked ? [...p, t.key] : [...p].filter((k) => k !== t.key)))} /> {toolName(t.c.id, t.name)}
                   </label>
-                  {t.c.defaults?.includes(t.name) && <Tag tone="accent">add-on default</Tag>}
+                  {t.c.defaults?.includes(t.name) && <Tag tone="accent">default</Tag>}
                 </li>
               ))}
             </ul>

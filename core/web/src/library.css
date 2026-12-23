@@ -27,24 +27,41 @@
   .ui-dialog.wide .ui-dialog-body { padding: 16px; }
 }
 
-/* Scheduled */
-.sched-rows { display: grid; gap: 8px; }
-.sched-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px 14px; align-items: center; padding: 12px 14px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); }
-.sched-row.failed { border-color: color-mix(in srgb, var(--urgent) 38%, var(--border)); }
-.sched-main { min-width: 0; display: grid; gap: 3px; }
-.sched-title { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 0; font-size: var(--text-body); font-weight: 650; letter-spacing: -0.01em; }
-.sched-when { font-size: var(--text-base); color: var(--muted); }
-.sched-waiting { font-size: var(--text-sm); color: var(--text); }
-.sched-next { font-size: var(--text-sm); color: var(--muted); font-variant-numeric: tabular-nums; }
-.sched-result { font-size: var(--text-sm); color: var(--muted); }
-.sched-result.bad { color: var(--bad-text); }
-.sched-actions { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+/* Tasks › Repeats */
+/* One card, one line a task, facts in shared columns. Narrower than 1280px the facts go under the name. */
+.sched-rows { display: grid; grid-template-columns: minmax(0, 1fr) auto; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); }
+.rep-head, .rep-none, .sched-rows > .sched-row { grid-column: 1 / -1; padding: 8px 14px; }
+.rep-head { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; font-size: var(--text-sm); color: var(--muted); }
+.rep-none { margin: 0; border-top: 1px solid var(--border); font-size: var(--text-base); color: var(--muted); }
+.sched-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 16px; align-items: center; }
+.sched-row + .sched-row, .rep-head + .sched-row { border-top: 1px solid var(--border); }
+.sched-row.failed { background: color-mix(in srgb, var(--urgent) 7%, transparent); }
+.sched-main { min-width: 0; line-height: 1.4; }
+.sched-title { display: inline; margin: 0 8px 0 0; font-size: var(--text-body); font-weight: 600; letter-spacing: -0.01em; overflow-wrap: anywhere; }
+.sched-title a { color: inherit; text-decoration: none; }
+.sched-title a:hover { text-decoration: underline; }
+.sched-own { font-size: var(--text-xs); color: var(--muted); white-space: nowrap; }
+.sched-facts { grid-column: 1; display: flex; flex-wrap: wrap; gap: 0 14px; font-size: var(--text-sm); color: var(--muted); font-variant-numeric: tabular-nums; }
+.sched-facts > span:empty { display: none; }
+.sched-state.bad, .sched-why { color: var(--bad-text); }
+.sched-why { margin: 2px 0 0; font-size: var(--text-sm); }
+.sched-actions .ghost { color: var(--muted); }
+.sched-actions { grid-column: 2; grid-row: 1 / span 2; display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+@media (min-width: 1280px) {
+  .sched-rows { grid-template-columns: minmax(0, 1fr) repeat(5, auto); column-gap: 16px; }
+  .sched-rows > .sched-row { grid-template-columns: subgrid; }
+  .sched-facts { display: contents; }
+  .sched-facts > span { white-space: nowrap; }
+  .sched-facts > span:empty { display: block; }
+  .sched-actions { grid-column: auto; grid-row: auto; flex-wrap: nowrap; }
+}
 .sched-change { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; align-items: start; padding-top: 4px; }
 .sched-change .ui-field { min-width: 0; }
 .sched-change-actions { display: flex; gap: 6px; padding-top: 1px; }
 @media (max-width: 900px) {
-  .sched-row { grid-template-columns: auto minmax(0, 1fr); }
-  .sched-actions { grid-column: 2; justify-content: flex-start; }
+  .sched-rows > .sched-row { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .sched-actions { grid-column: 1; grid-row: auto; justify-content: flex-start; gap: 4px; }
+  .sched-actions .ghost { order: 1; }
   .sched-change { grid-template-columns: minmax(0, 1fr); }
 }
 .sched-note { grid-column: 1 / -1; margin: 0; }

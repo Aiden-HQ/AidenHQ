@@ -125,7 +125,7 @@ export function SkillsPage({ settings: { data, error, reload } }: { settings: Se
   // The owner's ticks against the saved list, so a refresh never turns an untouched box into a pending change.
   const [want, setWant] = useState<Record<string, boolean>>({});
   // A skill saved earlier whose module is off or gone stays listed so it can be taken off.
-  const rows = [...(offered ?? []), ...held.filter((id) => !offered?.some((s) => s.id === id)).map((id) => ({ id, summary: "Its add-on is off or gone: untick to take it off the list." }))];
+  const rows = [...(offered ?? []), ...held.filter((id) => !offered?.some((s) => s.id === id)).map((id) => ({ id, summary: "What offered it is off or gone: untick to take it off the list." }))];
   const picked = rows.map((s) => s.id).filter((id) => want[id] ?? held.includes(id));
   const dirty = picked.length !== held.length || picked.some((id) => !held.includes(id));
   return (
@@ -145,7 +145,7 @@ export function SkillsPage({ settings: { data, error, reload } }: { settings: Se
                 </li>
               ))}
             </ul>
-          ) : <p className="muted">No add-on offers a skill yet.</p>}
+          ) : <p className="muted">No skill is offered yet.</p>}
           <div className="st-save-bar">
             <Button variant="primary" disabled={live.busy || !row || !dirty} onClick={() => row && void live.save([{ subject: row.subject, value: picked, base: row.rev }]).then((ok) => ok && setWant({}))}>Save</Button>
             <SavedReceipt live={live} />

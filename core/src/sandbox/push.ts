@@ -42,7 +42,7 @@ const WORKFLOWS = /(^|\/)\.github\/workflows\//;
 const DIFF_MAX = 150_000;
 // The most one file may be in a commit made through GitHub's API (its request carries every file whole).
 const OWNER_FILE_MAX = 10_000_000;
-const OWNER_SETTING = `the GitHub add-on's "Repos where agent work goes out as you" (${OWNER_REPOS_SETTING}) at #/agents/modules/github`;
+const OWNER_SETTING = `GitHub's "Repos where agent work goes out as you" (${OWNER_REPOS_SETTING}) at #/agents/modules/github`;
 // The modes GitHub's API commit can write: regular files, an executable one only as it already was.
 const PLAIN = new Set(["100644", "100755", "000000"]);
 

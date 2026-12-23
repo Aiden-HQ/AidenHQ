@@ -3,7 +3,7 @@
 // module from the `module.changed` event, never from here.
 import { z } from "zod";
 import { errText, PIN_URL, refuse, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
-import { browse, consentOf, fetchListed, fetchPinned, KERNEL_DIGEST, listedAt, marketplacesOf, resolveRef, sameRepo, suggestions, type Access, type Facts, type FetchOpts, type Marketplace, type ModuleHost, type Registry } from "../modhost/index.ts";
+import { browse, bringsOf, consentOf, fetchListed, fetchPinned, KERNEL_DIGEST, listedAt, marketplacesOf, resolveRef, sameRepo, suggestions, type Access, type Facts, type FetchOpts, type Marketplace, type ModuleHost, type Registry } from "../modhost/index.ts";
 import { moduleGraph, urlProblem, type Settings } from "../settings/index.ts";
 import { within } from "../proc/index.ts";
 import type { Store } from "../store/index.ts";
@@ -61,10 +61,10 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
   // The listing the page showed, fetched at its pin: a listing that moved since (another repository, folder or commit) is read again, never fetched unseen.
   const fetchShownPin = async (ws: WorkspaceId, mkts: Marketplace[], marketplace: string, name: string, shown: { url: string; path: string; sha: string }, again: "update" | "install") => {
     const market = mkts.find((m) => m.name === marketplace);
-    if (!market) return refuse("fetch_refused", `there is no saved marketplace ${marketplace}`);
+    if (!market) return refuse("fetch_refused", `there is no saved source ${marketplace}`);
     const now = await listedAt(d.fetch, market, name);
     if ("refused" in now) return refuse("fetch_refused", now.refused);
-    if (now.url !== shown.url || now.path !== shown.path || now.sha !== shown.sha) return refuse("moved", `${name} changed while you were reading: its marketplace now lists another version. Read the ${again} again.`);
+    if (now.url !== shown.url || now.path !== shown.path || now.sha !== shown.sha) return refuse("moved", `${name} changed while you were reading: its source now lists another version. Read the ${again} again.`);
     const got = await fetchListed(d.store, ws, { root: d.root, fetch: d.fetch, marketplaces: mkts }, marketplace, name);
     return "refused" in got ? refuse("fetch_refused", got.refused) : got;
   };
@@ -74,14 +74,14 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
   const shownConsent = async (ws: WorkspaceId, marketplace: string, name: string, shown: { url: string; path: string; sha: string }, again: "update" | "install", running?: Registry["modules"] extends Map<string, infer M> ? M : never, installed = false) => {
     if (!d.modules.consent) return refuse("not_wired", "no module host runs in this build");
     const mkts = await marketplaces(ws);
-    if (typeof mkts === "string") return refuse("invalid", `marketplaces: ${mkts}`);
+    if (typeof mkts === "string") return refuse("invalid", `sources: ${mkts}`);
     const market = mkts.find((m) => m.name === marketplace);
-    if (!market) return refuse("fetch_refused", `there is no saved marketplace ${marketplace}`);
+    if (!market) return refuse("fetch_refused", `there is no saved source ${marketplace}`);
     // The installed pin is reviewed as it is, whatever the marketplace lists now; any other pin must be the listed one.
     // (A pin in the marketplace's own repository keeps that repository's `owned`, as its listing gave it.)
     const now = installed ? { ...shown, ...(market.at.owned === true && sameRepo(shown.url, market.at.url) ? { owned: true } : {}) } : await listedAt(d.fetch, market, name);
     if ("refused" in now) return refuse("fetch_refused", now.refused);
-    if (now.url !== shown.url || now.path !== shown.path || now.sha !== shown.sha) return refuse("moved", `${name} changed while you were reading: its marketplace now lists another version. Read the ${again} again.`);
+    if (now.url !== shown.url || now.path !== shown.path || now.sha !== shown.sha) return refuse("moved", `${name} changed while you were reading: its source now lists another version. Read the ${again} again.`);
     const tree = await fetchPinned(d.fetch, d.root, name, now);
     if ("refused" in tree) return refuse("fetch_refused", tree.refused);
     // What goes on with it is published first in the same rolled-back run, so the access shown is the access that save gives.
@@ -129,6 +129,7 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
             title: loaded?.manifest.title ?? shipped?.title ?? m.name,
             description: loaded?.manifest.description ?? shipped?.description ?? "",
             turnOnNote: loaded ? loaded.manifest.turn_on_note : shipped?.turnOnNote,
+            brings: loaded ? bringsOf(loaded.manifest) : (graph.row(m.name)?.about?.brings ?? "system"),
             feature: loaded ? Object.keys(loaded.manifest.pages ?? {}).length > 0 : (shipped?.feature ?? false),
             tier: m.tier,
             on: m.enabled,
@@ -145,7 +146,7 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
           });
         }),
       );
-      if (typeof mkts === "string") return { modules, library: [], problems: [`marketplaces: ${mkts}`] };
+      if (typeof mkts === "string") return { modules, library: [], problems: [`sources: ${mkts}`] };
       if (lean) return { modules, library: [], problems: [] };
       const { listings, problems } = await browse(d.fetch, mkts, new Set(all.map((m) => m.name)));
       return { modules, library: listings, problems };
@@ -170,7 +171,7 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
       if ("refused" in got) return refuse("fetch_refused", got.refused);
       const named = ctx.input.name ? (await d.settings.read(ctx.ws, [{ kind: "marketplace" as const, name: ctx.input.name }]))[0] : undefined;
       // A name in use is moved, never added over: its owner reads a refusal, not the revision that would replace it.
-      if (named && named.value !== null) return refuse("name_taken", `a marketplace named ${ctx.input.name} is already saved`);
+      if (named && named.value !== null) return refuse("name_taken", `a source named ${ctx.input.name} is already saved`);
       return { ...got, rev: named?.rev ?? 0 };
     }),
     // Moves an installed module to where its marketplace lists it now, keeping it on or off: one `module` save, so Undo works.
@@ -180,15 +181,15 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
       const cur = await current(ctx.ws, name);
       if (!cur) return refuse("unknown_module", `there is no module ${name}`);
       const held = z.object({ on: z.boolean(), source: MarketSource.loose() }).safeParse(cur.value);
-      if (!held.success) return refuse("not_updatable", `${name} is not installed from a marketplace: it has no pin to move`);
+      if (!held.success) return refuse("not_updatable", `${name} is not installed from a source: it has no pin to move`);
       // The installed pin with a new consent (the owner reviewed access that changed since) saves it, so the module loads
       // again, wherever its marketplace lists it now.
       if (samePin(ctx.input.pin, held.data.source)) {
-        if (JSON.stringify(ctx.input.consent) === JSON.stringify(held.data.source.consent ?? null)) return refuse("up_to_date", `${name} is already at its marketplace's pin`);
+        if (JSON.stringify(ctx.input.consent) === JSON.stringify(held.data.source.consent ?? null)) return refuse("up_to_date", `${name} is already at its source's pin`);
         return save(ctx.ws, ctx.user, name, { on: held.data.on, source: { ...held.data.source, consent: ctx.input.consent } }, cur.rev, ctx.via);
       }
       const mkts = await marketplaces(ctx.ws);
-      if (typeof mkts === "string") return refuse("invalid", `marketplaces: ${mkts}`);
+      if (typeof mkts === "string") return refuse("invalid", `sources: ${mkts}`);
       const got = await fetchShownPin(ctx.ws, mkts, held.data.source.marketplace, name, ctx.input.pin, "update");
       if ("code" in got) return got;
       return save(ctx.ws, ctx.user, name, { on: held.data.on, source: { ...got, consent: ctx.input.consent } }, cur.rev, ctx.via);
@@ -197,13 +198,13 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
       const name = ctx.params.name ?? "";
       const cur = await current(ctx.ws, name);
       const held = z.object({ source: MarketSource.loose() }).safeParse(cur?.value);
-      if (!held.success) return refuse("not_updatable", `${name} is not installed from a marketplace: it has no pin to move`);
+      if (!held.success) return refuse("not_updatable", `${name} is not installed from a source: it has no pin to move`);
       return shownConsent(ctx.ws, held.data.source.marketplace, name, ctx.input.pin, "update", d.modules.registry(ctx.ws)?.modules.get(name), samePin(ctx.input.pin, held.data.source));
     }),
     on("POST /api/library/consent", async (ctx) => shownConsent(ctx.ws, ctx.input.marketplace, ctx.input.name, ctx.input.pin, "install")),
     on("POST /api/library/install", async (ctx) => {
       const mkts = await marketplaces(ctx.ws);
-      if (typeof mkts === "string") return refuse("invalid", `marketplaces: ${mkts}`);
+      if (typeof mkts === "string") return refuse("invalid", `sources: ${mkts}`);
       const got = await fetchShownPin(ctx.ws, mkts, ctx.input.marketplace, ctx.input.name, ctx.input.pin, "install");
       if ("code" in got) return got;
       const cur = await current(ctx.ws, ctx.input.name);

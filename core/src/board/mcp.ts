@@ -435,7 +435,7 @@ function boardTools(): OwnerTool[] {
     }),
     ownerTool({
       name: "create_task",
-      description: "A new task: the owner's (in `bucket`, optionally planned on `date`), or with `agent` that agent's, with the description as its instructions. `recurring` makes an agent's task repeat on a cron line, in the owner's timezone unless `tz` names another: it runs once now, then on its times, and each result reaches the owner. Such a task reads and reports; name in `writes` the tools it may change something with, and in `needs` the connections it reads.",
+      description: "A new task: the owner's (in `bucket`, optionally planned on `date`), or with `agent` that agent's, with the description as its instructions. `recurring` makes an agent's task a repeating one on a cron line, in the owner's timezone unless `tz` names another: it runs once now, then on its times, and each result reaches the owner. Such a task reads and reports; name in `writes` the tools it may change something with, and in `needs` the connections it reads.",
       input: z.object({
         title: z.string().trim().min(1).max(200),
         description: z.string().max(20_000).optional(),
@@ -621,7 +621,7 @@ function boardTools(): OwnerTool[] {
     }),
     ownerTool({
       name: "modules",
-      description: "Installed modules (name, description, tier, on or off). With `browse` (search text, may be empty): the modules the saved marketplaces offer that aren't installed, each with its marketplace. With `name`: that module's row and its settings, each with its declaration, current value and revision (what change_settings takes as `base`); `name: \"core\"` reads the instance's own settings.",
+      description: "Installed modules (name, description, tier, on or off). With `browse` (search text, may be empty): what the saved sources offer that aren't installed, each with its source. With `name`: that module's row and its settings, each with its declaration, current value and revision (what change_settings takes as `base`); `name: \"core\"` reads the instance's own settings.",
       input: z.object({ name: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}(?:@[a-z0-9_-]{1,63})?$/).optional(), browse: z.string().max(100).optional(), ...cursorIn }),
       access: "read",
       async run(c, a) {
@@ -631,7 +631,7 @@ function boardTools(): OwnerTool[] {
           const text = a.browse.trim().toLowerCase();
           const all = listing.library.map(({ name, marketplace, title, description, sha }) => ({ name, marketplace, title, description, sha })).filter((m) => !text || `${m.name} ${m.title} ${m.description}`.toLowerCase().includes(text));
           const p = page(all, a.cursor, a.limit);
-          return { text: `${p.items.length} of ${all.length} marketplace modules.`, data: { modules: p.items, next_cursor: p.next_cursor } };
+          return { text: `${p.items.length} of ${all.length} modules from the saved sources.`, data: { modules: p.items, next_cursor: p.next_cursor } };
         }
         if (a.name === "core") {
           const s = await c.call("GET /api/settings", { input: { scope: "core" } });
@@ -686,18 +686,18 @@ function boardTools(): OwnerTool[] {
     }),
     ownerTool({
       name: "teammates",
-      description: "Every teammate the owner could have, on the team or not: `ref` (what set_up_teammate takes), name, job, its `module` (what change_settings turns on), whether it is on the team and the connections it needs. `first` is the one Get started recommends.",
+      description: "Every agent the owner could have, on the team or not: `ref` (what set_up_teammate takes), name, job, its `module` (what change_settings turns on), whether it is on the team and the connections it needs. `first` is the one Get started recommends.",
       input: z.object({}),
       access: "read",
       async run(c) {
         const t = await c.call("GET /api/teammates");
         if (fail(t)) return t;
-        return { text: `${t.rows.length} teammates.`, data: { teammates: t.rows, first: t.first } };
+        return { text: `${t.rows.length} agents.`, data: { teammates: t.rows, first: t.first } };
       },
     }),
     ownerTool({
       name: "set_up_teammate",
-      description: "Start a teammate once its module is on and its connections are ready (or skipped). Safe to call again: its paused routines, and its staff's, resume.",
+      description: "Start an agent once its module is on and its connections are ready (or skipped). Safe to call again: its paused routines, and its staff's, resume.",
       input: z.object({ ref: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}(?:@[a-z0-9-]{1,63})?:[a-z0-9][a-z0-9-]{0,62}$/).describe("From teammates") }),
       access: "write",
       async run(c, a) {
@@ -707,7 +707,7 @@ function boardTools(): OwnerTool[] {
     }),
     ownerTool({
       name: "finish_onboarding",
-      description: "Finish Get started: Home stops showing its card, and the routines declared to run after setup run once. Call it once the owner has a teammate set up and chose where the team reaches them.",
+      description: "Finish Get started: Home stops showing its card, and the repeating tasks declared to run after setup run once. Call it once the owner has a teammate set up and chose where the team reaches them.",
       input: z.object({}),
       access: "write",
       async run(c) {
@@ -717,7 +717,7 @@ function boardTools(): OwnerTool[] {
     }),
     ownerTool({
       name: "costs",
-      description: "Spend over the last `days` (default 30): today, this week and this month against the spend limits, and the totals by model, agent, feature and day.",
+      description: "Spend over the last `days` (default 30): today, this week and this month against the spend limits, and the totals by model, agent, part and day.",
       input: z.object({ days: z.number().int().min(1).max(RECORD_DAYS).default(30) }),
       access: "read",
       async run(c, a) {
@@ -823,7 +823,7 @@ export function ownerMcp(d: OwnerMcpDeps): { routes: RawRoute[]; registerOwnerTo
       });
       s.registerTool(
         opener,
-        { description: `Show the owner the module page ${p.id} (module ${p.module}), where its features are configured.`, inputSchema: z.object({}), annotations: { readOnlyHint: true, openWorldHint: false }, _meta: { ui: { resourceUri: p.view, visibility: ["model"] } } },
+        { description: `Show the owner the module page ${p.id} (module ${p.module}), where it is set up.`, inputSchema: z.object({}), annotations: { readOnlyHint: true, openWorldHint: false }, _meta: { ui: { resourceUri: p.view, visibility: ["model"] } } },
         async () => ({ content: [{ type: "text" as const, text: `The ${p.id} page is open: ${origin}/#/agents/m/${p.id}` }] }),
       );
       for (const tool of p.tools) {

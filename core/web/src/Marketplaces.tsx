@@ -56,7 +56,7 @@ export function Marketplaces({ rows, error, live }: { rows: MarketplaceRow[] | u
   return (
     <section className="lib-sources" aria-labelledby="library-sources-h">
       <h2 id="library-sources-h">Sources</h2>
-      <p className="lib-sources-built">AidenHQ, your own add-ons and the recipes update with AidenHQ. Each source you add is read at the newest commit at least 7 days old on its branch or tag (a commit you name is used as given), and moves only when you move it.</p>
+      <p className="lib-sources-built">What comes with AidenHQ, and what you made yourself, update with AidenHQ. Each source you add is read at the newest commit at least 7 days old on its branch or tag (a commit you name is used as given), and moves only when you move it.</p>
       {error && !rows && <Banner tone="danger">Couldn't load the sources: {error}</Banner>}
       {problem && <Banner tone="danger">{problem}</Banner>}
       {rows && (rows.length ? (

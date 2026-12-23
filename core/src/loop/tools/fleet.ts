@@ -194,11 +194,11 @@ export const FLEET_HANDLERS = {
           "select id, key, task_template->>'title' as title from core.schedules where workspace_id = $1 and (key = $2 or id::text = $2 or lower(task_template->>'title') like '%' || lower($2) || '%') order by key limit 2",
           [ws, p.routine],
         );
-        if (found.length !== 1) return refused("unknown_routine", found.length ? `more than one routine matches ${p.routine.slice(0, 60)}: name its key` : `no routine ${p.routine.slice(0, 60)}; fleet_catalog lists them`);
+        if (found.length !== 1) return refused("unknown_routine", found.length ? `more than one repeating task matches ${p.routine.slice(0, 60)}: name its key` : `no routine ${p.routine.slice(0, 60)}; fleet_catalog lists them`);
         const schedule = String(found[0]?.id);
         // The owner's exact words, in their own fresh message here, naming the routine as they did: an agent never runs one on
         // its own say-so, and one message runs it once.
-        if (!p.quote.toLowerCase().includes(p.routine.toLowerCase())) return refused("not_named", "`quote` must name the routine as the owner did (`routine` is their words for it)");
+        if (!p.quote.toLowerCase().includes(p.routine.toLowerCase())) return refused("not_named", "`quote` must name the repeating task as the owner did (`routine` is their words for it)");
         // The words ask for a run: a mention, or a refusal ("don't run the brief today"), never starts one.
         if (p.quote.trim().length < 12) return refused("not_quoted", "`quote` must be the owner's exact words (at least 12 characters)");
         if (!/\b(run|start|trigger)\b/i.test(p.quote)) return refused("not_a_request", "the owner's words must ask for it (run, start, trigger)");
@@ -222,9 +222,9 @@ export const FLEET_HANDLERS = {
         }
         if (!quoted) return refused("not_quoted", "`quote` must be the owner's exact words asking for it, from their own message here in the last 2 hours");
         const once = `fleet_control:${quoted}:${schedule}`;
-        if (!(await claimOnce(w, once, by.effect.item, "fleet_control"))) return refused("already", "that message already ran this routine");
+        if (!(await claimOnce(w, once, by.effect.item, "fleet_control"))) return refused("already", "that message already ran this repeating task");
         const run = await runNow(w, schedule, { request: by.effect.key, by: by.actor });
-        if (!run) return refused("unknown_routine", "that routine is gone");
+        if (!run) return refused("unknown_routine", "that repeating task is gone");
         if (isRefusal(run)) {
           // Nothing ran, so the same message may ask again once it can.
           await w.tx.query("delete from core.effects where workspace_id = $1 and effect_key = $2", [ws, once]);

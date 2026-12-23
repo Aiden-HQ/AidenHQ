@@ -149,10 +149,10 @@ export function appsOwnerTools(d: AppsToolsDeps): OwnerTool[] {
     ownerTool({
       name: "app_build_update",
       description:
-        "Report an app (or, with kind teammate, a teammate) you are building in Claude Code to the Apps page's Studio: create or update its build record (send only what changed; the first call needs name, title and task: create_task makes one). Stages: plan (set plan_url once the plan is published in Primer), design, build (pr, checks), live.",
+        "Report an app (or, with kind teammate, an agent) you are building in Claude Code to the Apps page's Studio: create or update its build record (send only what changed; the first call needs name, title and task: create_task makes one). Stages: plan (set plan_url once the plan is published in Primer), design, build (pr, checks), live.",
       input: z.object({
         kind: z.enum(["app", "teammate"]).optional().describe("app (the default) or teammate"),
-        name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/).describe("the app's name (kebab) or the teammate's agent key, the same on every call"),
+        name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/).describe("the app's name (kebab) or the agent's key, the same on every call"),
         title: z.string().min(1).max(80).optional(),
         does: z.string().max(200).optional(),
         task: z.string().min(1).max(64).optional().describe("the task that tracks this build (identifier, e.g. WOR-123)"),
@@ -172,7 +172,7 @@ export function appsOwnerTools(d: AppsToolsDeps): OwnerTool[] {
     }),
     ownerTool({
       name: "apps",
-      description: "The apps this instance runs (name, title, what it does, owner, whether it is healthy and its newest deploy) and the builds under way (an app or teammate being designed, built or going live). Start here before building, to see whether an app already does it.",
+      description: "The apps this instance runs (name, title, what it does, owner, whether it is healthy and its newest deploy) and the builds under way (an app or agent being designed, built or going live). Start here before building, to see whether an app already does it.",
       input: z.object({}),
       access: "read",
       async run(c) {
@@ -184,7 +184,7 @@ export function appsOwnerTools(d: AppsToolsDeps): OwnerTool[] {
     ownerTool({
       name: "build_guide",
       description:
-        "Start here to build an app or teammate with your own Claude: the current, official process for this instance, in pages (read each next_cursor to the end). The first pages are the product's own text; the last are this instance's facts (connection tools read/write, existing apps and teammates, design tokens). It ends with propose_module.",
+        "Start here to build an app or agent with your own Claude: the current, official process for this instance, in pages (read each next_cursor to the end). The first pages are the product's own text; the last are this instance's facts (connection tools read/write, existing apps and teammates, design tokens). It ends with propose_module.",
       input: z.object({ kind: z.enum(["app", "teammate"]), cursor: z.string().regex(/^\d{1,9}$/).optional().describe("next_cursor from the previous page") }),
       access: "read",
       async run(c, a) {
@@ -208,7 +208,7 @@ export function appsOwnerTools(d: AppsToolsDeps): OwnerTool[] {
         const facts: { title: string; data: string[] }[] = [
           ...chunks([...byConn].map(([n, t]) => `${n}: read [${t.read.join(", ")}]; write [${t.write.join(", ")}]`)).map((data) => ({ title: "connection tools (read, write)", data })),
           ...(fail(apps) ? [] : chunks(apps.apps.map((x) => `${String(row(x).name)} (owner ${String(row(x).owner ?? "none")})`))).map((data) => ({ title: "existing apps (look first)", data })),
-          ...(fail(team) ? [] : chunks(team.rows.map((t) => `${t.name}: ${t.job}${t.onTeam ? " (on the team)" : ""}`))).map((data) => ({ title: "existing teammates (look first)", data })),
+          ...(fail(team) ? [] : chunks(team.rows.map((t) => `${t.name}: ${t.job}${t.onTeam ? " (on the team)" : ""}`))).map((data) => ({ title: "existing agents (look first)", data })),
           ...(a.kind === "app" ? chunks([tokens(dir).join(" ")]).map((data) => ({ title: "design tokens", data })) : []),
         ].filter((f) => f.data.some(Boolean));
         const n = text.length + facts.length;

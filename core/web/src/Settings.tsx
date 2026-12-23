@@ -12,6 +12,7 @@ import { QUERIES, channelsQuery, updateQuery } from "./queries";
 import { channelName } from "./channel-names";
 import { cap } from "./format";
 import { peek, useQuery } from "./cache";
+import { AddInstalled } from "./AddInstalled";
 import { AutonomyPage, SkillsPage, SpendPage } from "./SettingsAgents";
 import { settingsApi } from "./kernel-settings";
 import { SettingsCard, History, pick, type RowOpts } from "./SettingsForm";
@@ -99,6 +100,7 @@ function Pane({ cat, settings }: { cat: Category; settings: SettingsHook }) {
   }, [cat, owner]);
   if (cat === "accounts") return session.data ? <AccountsView session={session.data} /> : null;
   if (cat === "audit") return <AuditView />;
+  if (cat === "system") return <Page title="System parts" sub="What AidenHQ itself runs on. Each is on unless you turn it off."><div className="add"><AddInstalled system /></div></Page>;
   if (cat === "model") return <ModelProviderPage owner={owner} models={models} settings={settings} />;
   if (cat === "autonomy") return <AutonomyPage settings={settings} />;
   if (cat === "skills") return <SkillsPage settings={settings} />;
@@ -163,7 +165,7 @@ function Pane({ cat, settings }: { cat: Category; settings: SettingsHook }) {
         <Page title="Board access" sub="How this board is reached from outside the server.">
           {card(
             "access",
-            { exposure: { sub: "Public, a tailnet, or this machine only.", labels: { public: "Public", tailscale: "Tailnet", local: "Local", gateway: "Hosted" } }, computers_max: { sub: "How many agent jobs run at once, 1 to 64." } },
+            { exposure: { sub: "Public, a tailnet, or this machine only.", labels: { public: "Public", tailscale: "Tailnet", local: "Local", gateway: "Hosted" } }, computers_max: { sub: "How many agent tasks run at once, 1 to 64." } },
             {
               advanced: pick(rows, ADVANCED_SETTINGS.access),
               trail: (

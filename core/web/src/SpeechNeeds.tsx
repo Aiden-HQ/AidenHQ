@@ -9,7 +9,7 @@ export function SpeechNeeds({ needs, offerServer, chosen }: { needs: NonNullable
   if (needs === "addon")
     return (
       <>
-        Speech is set to On this server, which needs the Voice notes add-on. <a href="#/agents/modules/voice">Turn it on</a>
+        Speech is set to On this server, which needs Voice notes turned on. <a href="#/agents/modules/voice">Turn it on</a>
       </>
     );
   return (

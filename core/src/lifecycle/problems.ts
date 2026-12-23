@@ -238,7 +238,7 @@ async function stuckSchedules(q: Q, ws: WorkspaceId, now: Date): Promise<Problem
   return group(rows.map((r) => {
     const official = r.tier === "official";
     const m = official ? String(r.module) : "local";
-    return { key: fp("schedule-stuck", m), module: official ? m : "kernel", title: `Upgrade: ${official ? `${m}'s` : "a local"} routines stopped firing`, check: "each schedule that should run (not paused, agent on, needs connected) and its next slot (core.schedules.next_at)", line: official ? `${String(r.key)}: its next slot is more than two hours past` : "a local routine's next slot is more than two hours past", tel: { check: "schedule", module: official ? m : "kernel", subject: official ? m : "local", run_end: null } };
+    return { key: fp("schedule-stuck", m), module: official ? m : "kernel", title: `Upgrade: ${official ? `${m}'s` : "a local"} repeating tasks stopped running`, check: "each schedule that should run (not paused, agent on, needs connected) and its next slot (core.schedules.next_at)", line: official ? `${String(r.key)}: its next slot is more than two hours past` : "a local routine's next slot is more than two hours past", tel: { check: "schedule", module: official ? m : "kernel", subject: official ? m : "local", run_end: null } };
   }));
 }
 

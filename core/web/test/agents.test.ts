@@ -142,7 +142,7 @@ describe("Add: browse", () => {
     await act(async () => button(el, "Start").click());
     await settle();
     expect(posts(sent, "/api/teammates/sales%3Acloser/start")).toHaveLength(1);
-    expect(el.textContent).toContain("2 routines resumed");
+    expect(el.textContent).toContain("2 repeating tasks resumed");
   });
 
   it("describes a teammate in one sentence: the Agent Architect is asked, and the hire opens in its Studio", async () => {
@@ -181,7 +181,7 @@ describe("Add: browse", () => {
   });
 
   it("filters the marketplace listings by the marketplace they come from", async () => {
-    const listing = (marketplace: string, name: string) => ({ name, marketplace, title: name, description: "", sha: "a".repeat(40), from: { url: "https://x", path: name }, consent: { lines: [], needs: [], settings: [], sample: "", recipe: false } });
+    const listing = (marketplace: string, name: string) => ({ name, marketplace, title: name, description: "", sha: "a".repeat(40), from: { url: "https://x", path: name }, consent: { lines: [], needs: [], settings: [], sample: "", recipe: false, brings: "agents" } });
     stubKernel((p) => (p === "/api/modules" ? { modules: [], library: [listing("acme", "alpha"), listing("zed", "beta")], problems: [] } : p === "/api/teammates" ? { rows: [], first: null } : undefined));
     const el = await mount(createElement(AddView, {}));
     expect(el.textContent).toContain("alpha");

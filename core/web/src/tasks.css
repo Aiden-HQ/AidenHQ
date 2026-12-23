@@ -305,13 +305,6 @@
 .tk-incomplete { margin: 0 0 10px; padding: 8px 12px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface); color: var(--muted); font-size: var(--text-sm); }
 
 /* All's Recurring list: the schedules that file a task on their own. */
-.tk-recurring { margin-top: 16px; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); }
-.tk-recurring h2 { display: flex; align-items: baseline; gap: 8px; margin: 0 0 8px; font-size: var(--text-base); }
-.tk-rec-link { margin-left: auto; font-size: var(--text-sm); font-weight: 400; }
-.tk-recurring ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; }
-.tk-recurring li { display: grid; gap: 2px; }
-.tk-recurring li.paused { opacity: .7; }
-.tk-recurring small { color: var(--muted); font-size: var(--text-sm); }
 
 /* The Delegated and Feature cost strips under a task's header (Lineage.tsx). */
 .lin-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 7px 12px; margin-bottom: 10px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-2); min-width: 0; }

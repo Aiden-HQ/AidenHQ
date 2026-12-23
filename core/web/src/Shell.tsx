@@ -13,6 +13,9 @@ import type { C, Of } from "./kernel";
 import { isTeammate, takesChat, type RosterAgent } from "./kernel-agents";
 import type { ModuleRow } from "./kernel-modules";
 import { appsApi } from "./modules/apps-platform/apps-api";
+import { APPS_PAGE } from "./modules/apps-platform/data";
+import { BROWSER_PAGE } from "./modules/browser/data";
+import { CALLS_PAGE } from "./modules/calls/data";
 import { Face, faceProps } from "./ui";
 import { Icon, isIcon, type IconName } from "./ui/icons";
 import { THEMES, setTheme, useTheme } from "./ui/theme";
@@ -25,44 +28,63 @@ const hrefOf = (v: NavView) => navOf(v).href;
 
 const AGENTS = "Agents";
 /** The five doors; a door's groups are its own pages, listed on its left when it has more than one. Settings keeps its own category nav. */
-export const SECTIONS: { name: string; groups: { label?: string; views: NavView[] }[] }[] = [
+export const SECTIONS: { name: string; groups: { /** One entry that opens the group's first page; its pages show while you are on one. */ fold?: string; views: NavView[] }[] }[] = [
   { name: "Home", groups: [{ views: ["home"] }] },
-  // Scheduled is a tab of Tasks (Tasks.tsx TasksTabs), so the door has no sidebar.
+  // Repeats is a tab of Tasks (Tasks.tsx TasksTabs), so the door has no sidebar.
   { name: "Tasks", groups: [{ views: ["tasks"] }] },
   {
     name: AGENTS,
     groups: [
       { views: ["teammates", "add"] },
-      { label: "How it's going", views: ["costs", "flow", "decisions"] },
+      { fold: "Manage", views: ["costs", "flow", "decisions"] },
     ],
   },
   { name: "Connections", groups: [{ views: ["connections"] }] },
   { name: "Settings", groups: [{ views: ["settings"] }] },
 ];
 const viewsOf = (sec: (typeof SECTIONS)[number]) => sec.groups.flatMap((g) => g.views);
-/** Every feature still to set up (Add › Installed). */
-const MORE_FEATURES = "#/agents/add?view=installed&show=features";
-/** The features that are set up, in order: the sidebar, the phone's More sheet and Search list the same ones. */
-const setUp = (pages: PageRow[]) => byOrder(pages.filter((p) => p.ready));
+/** Every app still to set up (Add › Installed). */
+const MORE_APPS = "#/agents/add?view=installed&show=features";
 /** A module's page (board.pages) lives under Agents. */
 const pageHref = (p: { id: string }) => `#/agents/m/${p.id}`;
 /** A view's door; a module page's view is "page", under Agents. */
 const sectionOf = (view: string) => SECTIONS.find((s) => viewsOf(s).some((v) => v === view) || (view === "page" && s.name === AGENTS) || (view === "scheduled" && s.name === "Tasks"));
 const iconOf = (p: PageRow): IconName => (isIcon(p.icon) ? p.icon : "modules");
 const byOrder = (pages: PageRow[]) => [...pages].sort((a, b) => a.order - b.order || a.title.localeCompare(b.title));
+/** The pages that are set up, in order. */
+const setUp = (pages: PageRow[]) => byOrder(pages.filter((p) => p.ready));
+/**
+ * The one agent a module's page sets up or reports on: its module's only agent on the team. A page the Board draws itself is an
+ * app you work in, as is one whose module has no agent on the team, or several.
+ */
+export function agentOfPage(page: PageRow, roster: RosterAgent[]): RosterAgent | undefined {
+  if ([APPS_PAGE, BROWSER_PAGE, CALLS_PAGE].includes(page.id)) return undefined;
+  const mine = roster.filter((a) => a.module === page.module && isTeammate(a));
+  return mine.length === 1 ? mine[0] : undefined;
+}
+/** The pages listed under Apps (the rest open from their agent). The apps platform's own page is named apart from that heading. */
+const appsOf = (pages: PageRow[], roster: RosterAgent[]) =>
+  setUp(pages).filter((p) => !agentOfPage(p, roster)).map((p) => (p.id === APPS_PAGE ? { ...p, title: "Your apps" } : p));
 
 type SideLink = { key: string; name: string; href: string; icon: IconName; on: boolean; view?: NavView; quiet?: true };
 /**
- * The door's sidebar for `view`: its own pages in their groups, then (Agents only) the features that are set up and one quiet
- * "More features". Null when the door has one page, or for Settings (its own category nav).
+ * The door's sidebar for `view`: its own pages in their groups, then (Agents only) the apps that are set up and one quiet
+ * "More apps". Null when the door has one page, or for Settings (its own category nav). A page that opens from an agent
+ * lights Team.
  */
-export function sidebarOf(view: string, pages: PageRow[], page?: string): { label?: string; links: SideLink[] }[] | null {
+export function sidebarOf(view: string, pages: PageRow[], page?: string, roster: RosterAgent[] = []): { label?: string; links: SideLink[] }[] | null {
   const sec = sectionOf(view);
   if (!sec || viewsOf(sec).length < 2) return null;
-  const groups = sec.groups.map((g) => ({ label: g.label, links: g.views.map((v): SideLink => ({ key: v, view: v, name: navOf(v).name, href: navOf(v).href, icon: navOf(v).icon, on: view === v })) }));
+  const shown = view === "page" && pages.some((p) => p.id === page && agentOfPage(p, roster)) ? "teammates" : view;
+  const link = (v: NavView): SideLink => ({ key: v, view: v, name: navOf(v).name, href: navOf(v).href, icon: navOf(v).icon, on: shown === v });
+  const groups = sec.groups.map((g): { label?: string; links: SideLink[] } => {
+    if (!g.fold) return { links: g.views.map(link) };
+    if (g.views.some((v) => v === shown)) return { label: g.fold, links: g.views.map(link) };
+    return { links: [{ ...link(g.views[0]!), key: g.fold, name: g.fold }] };
+  });
   if (sec.name !== AGENTS) return groups;
-  const features = setUp(pages).map((p) => ({ key: `m-${p.id}`, name: p.title, href: pageHref(p), icon: iconOf(p), on: view === "page" && page === p.id }));
-  return [...groups, ...(features.length ? [{ label: "Features", links: features }] : []), { links: [{ key: "more-features", name: "More features", href: MORE_FEATURES, icon: "plus" as const, on: false, quiet: true }] }];
+  const apps = appsOf(pages, roster).map((p) => ({ key: `m-${p.id}`, name: p.title, href: pageHref(p), icon: iconOf(p), on: view === "page" && page === p.id }));
+  return [...groups, ...(apps.length ? [{ label: "Apps", links: apps }] : []), { links: [{ key: "more-apps", name: "More apps", href: MORE_APPS, icon: "plus" as const, on: false, quiet: true }] }];
 }
 
 /** The chief of staff's face, for Ask Aiden (the roster's front agent; seeded when it isn't loaded yet). */
@@ -123,9 +145,9 @@ export function TopNav({ view, needs, working, onNav, onPalette }: {
   );
 }
 
-/** The open door's pages, on its left (Tasks, Agents with its Features); nothing for a door of one page. */
-export function SubNav({ view, onNav, pages, page }: { view: string; onNav: (v: NavView) => void; pages: PageRow[]; page?: string }) {
-  const groups = sidebarOf(view, pages, page);
+/** The open door's pages, on its left (Agents with its apps); nothing for a door of one page. */
+export function SubNav({ view, onNav, pages, page, roster }: { view: string; onNav: (v: NavView) => void; pages: PageRow[]; page?: string; roster: RosterAgent[] }) {
+  const groups = sidebarOf(view, pages, page, roster);
   if (!groups) return null;
   return (
     <nav className="subnav" aria-label={sectionOf(view)?.name}>
@@ -153,16 +175,15 @@ export function SubNav({ view, onNav, pages, page }: { view: string; onNav: (v: 
   );
 }
 
-/** The phone's strip of the open door's own pages (its Features are in More). */
+/** The phone's strip of the open door's own pages (its apps are in More). */
 export function PhoneSub({ view, onNav }: { view: string; onNav: (v: NavView) => void }) {
   const sec = sectionOf(view);
-  const views = sec ? viewsOf(sec) : [];
-  if (views.length < 2) return null;
+  if (!sec || viewsOf(sec).length < 2) return null;
   return (
-    <nav className="phone-sub" aria-label={sec!.name}>
-      {views.map((v) => (
+    <nav className="phone-sub" aria-label={sec.name}>
+      {sec.groups.flatMap((g) => (!g.fold || g.views.some((v) => v === view) ? g.views.map((v) => ({ v, name: navOf(v).name })) : [{ v: g.views[0]!, name: g.fold }])).map(({ v, name }) => (
         <a key={v} className={view === v ? "on" : ""} href={hrefOf(v)} aria-current={view === v ? "page" : undefined} onClick={(e) => (e.preventDefault(), onNav(v))}>
-          {navOf(v).name}
+          {name}
         </a>
       ))}
     </nav>
@@ -172,8 +193,8 @@ export function PhoneSub({ view, onNav }: { view: string; onNav: (v: NavView) =>
 /** "GitHub needs reconnecting", or how many do: the line under Connections in More. */
 export const reconnectLine = (names: string[]) => (!names.length ? undefined : names.length === 1 ? `${names[0]} needs reconnecting` : `${names.length} connections need reconnecting`);
 
-/** The phone's doors: Home · Tasks · Ask Aiden (centre) · Agents · More (Connections, Settings, the set-up features and Search). */
-export function BottomBar({ view, needs, working, onNav, pages, page, reconnect, onPalette }: { view: string; needs: number; working: number; onNav: (v: NavView) => void; pages: PageRow[]; page?: string; /** The reconnect line under Connections. */ reconnect?: string; onPalette: () => void }) {
+/** The phone's doors: Home · Tasks · Ask Aiden (centre) · Agents · More (Connections, Settings, the set-up apps and Search). */
+export function BottomBar({ view, needs, working, onNav, pages, page, roster, reconnect, onPalette }: { view: string; needs: number; working: number; onNav: (v: NavView) => void; pages: PageRow[]; page?: string; roster: RosterAgent[]; /** The reconnect line under Connections. */ reconnect?: string; onPalette: () => void }) {
   const [more, setMore] = useState(false);
   const askOpen = useAskOpen();
   const door = sectionOf(view)?.name;
@@ -221,10 +242,10 @@ export function BottomBar({ view, needs, working, onNav, pages, page, reconnect,
             {link("connections", "Connections", "plug", hrefOf("connections"), door === "Connections", reconnect)}
             {link("settings", "Settings", "settings", hrefOf("settings"), door === "Settings")}
             <div className="bb-sep" />
-            <h3 className="bb-head">Features</h3>
+            <h3 className="bb-head">Apps</h3>
             <div className="bb-two">
-              {setUp(pages).map((p) => link(`m-${p.id}`, p.title, iconOf(p), pageHref(p), view === "page" && page === p.id))}
-              {link("more-features", "More features", "plus", MORE_FEATURES)}
+              {appsOf(pages, roster).map((p) => link(`m-${p.id}`, p.title, iconOf(p), pageHref(p), view === "page" && page === p.id))}
+              {link("more-apps", "More apps", "plus", MORE_APPS)}
             </div>
             <div className="bb-sep" />
             <div className="bb-two">
@@ -296,11 +317,11 @@ function PaletteBody({ onClose, roster, onNewTask, tasks = [] }: PaletteProps) {
       ...NAV.map((n) => ({ id: `v-${n.view}`, kind: "Go to", label: n.name, icon: n.icon, run: nav(n.href) })),
       ...setUp(pages).map((p) => ({ id: `pg-${p.id}`, kind: "Go to", label: p.title, icon: iconOf(p), run: nav(pageHref(p)) })),
       ...CATEGORIES.map((c) => ({ id: `s-${c.key}`, kind: "Settings", label: c.name, icon: "settings" as const, run: nav(`#/settings/${c.key}`) })),
-      ...roster.filter(isTeammate).map((a) => ({ id: `a-${a.key}`, kind: "Teammate", label: `${a.name} · ${a.teammate!.job}`, icon: "agents" as const, run: nav(`#/agents/t/${a.key}`) })),
+      ...roster.filter(isTeammate).map((a) => ({ id: `a-${a.key}`, kind: "Agent", label: `${a.name} · ${a.teammate!.job}`, icon: "agents" as const, run: nav(`#/agents/t/${a.key}`) })),
       ...roster.filter((a) => !isTeammate(a)).map((a) => ({ id: `a-${a.key}`, kind: "Agent", label: a.name, icon: "agents" as const, run: nav(`#/agents/all/${a.key}`) })),
       ...earlier.map((c) => ({ id: `chat-${c.id}`, kind: "Chat", label: c.title, hint: c.agent.name, icon: "chat" as const, run: nav(`#/agents/t/${c.agent.key}/c/${c.id}`) })),
       ...apps.map((a) => ({ id: `app-${a.name}`, kind: "App", label: a.title || a.name, icon: "apps" as const, run: nav(`#/agents/m/apps/${a.name}`) })),
-      ...modules.map((m) => ({ id: `m-${m.name}`, kind: "Add-on", label: m.title || m.name, hint: m.description, icon: "modules" as const, run: nav(`#/agents/modules/${m.name}`) })),
+      ...modules.map((m) => ({ id: `m-${m.name}`, kind: "Installed", label: m.title || m.name, hint: m.description, icon: "modules" as const, run: nav(`#/agents/modules/${m.name}`) })),
       { id: "help", kind: "Go to", label: "Keyboard shortcuts", icon: "help", run: nav("#/help") },
       { id: "report", kind: "Action", label: "Report a problem", icon: "help", run: nav("#/settings/privacy?report") },
     ];
@@ -308,7 +329,7 @@ function PaletteBody({ onClose, roster, onNewTask, tasks = [] }: PaletteProps) {
 
   const shown = useMemo(() => {
     const t = q.trim().toLowerCase();
-    if (!t) return entries.filter((e) => e.kind !== "Add-on" && e.kind !== "Settings" && !e.id.startsWith("theme-")).slice(0, 14);
+    if (!t) return entries.filter((e) => e.kind !== "Installed" && e.kind !== "Settings" && !e.id.startsWith("theme-")).slice(0, 14);
     return entries
       .map((e) => ({ e, s: Math.max(score(e.label, t), score(e.hint ?? "", t) - 300, e.kind.toLowerCase().startsWith(t) ? 100 : -1) }))
       .filter((x) => x.s >= 0)
@@ -335,7 +356,7 @@ function PaletteBody({ onClose, roster, onNewTask, tasks = [] }: PaletteProps) {
             value={q}
             onChange={(e) => (setQ(e.target.value), setAt(0))}
             onKeyDown={onKey}
-            placeholder="Jump to a page, teammate, chat or add-on…"
+            placeholder="Jump to a page, agent, chat or app…"
             role="combobox"
             aria-expanded="true"
             aria-controls="palette-list"

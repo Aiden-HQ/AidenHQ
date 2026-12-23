@@ -55,7 +55,7 @@ export function turnOnBlock(title: string, also: TurnOn["also"]): { why: string;
   return {
     why: `${title} needs ${stuck.title}, ${stuck.unavailable}. ${missing ? "Add it first" : "Fix it first"}, then turn this on.`,
     href: missing ? "#/agents/add" : `#/agents/modules/${stuck.name}`,
-    fix: missing ? "Browse add-ons" : `Open ${stuck.title}`,
+    fix: missing ? "Open Add" : `Open ${stuck.title}`,
   };
 }
 
@@ -147,7 +147,7 @@ export function useModuleSwitch(reload: () => unknown) {
         </>
       }
     >
-      <p>Its agents, routines and connections stop. Their tasks and the add-on's data are kept, and turning it back on resumes. You can undo this for 30 seconds.</p>
+      <p>Its agents, repeating tasks and connections stop. Their tasks and its data are kept, and turning it back on resumes. You can undo this for 30 seconds.</p>
       {ask && ask.neededBy.length > 0 && <p><b>{andList(ask.neededBy)} {ask.neededBy.length > 1 ? "need" : "needs"} {ask.title}</b> and {ask.neededBy.length > 1 ? "stay" : "stays"} on, but may not work without it.</p>}
     </Dialog>
     </>

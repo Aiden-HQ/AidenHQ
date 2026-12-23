@@ -54,7 +54,7 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
   },
   speech: {
     title: "Speech",
-    doc: "Where the board turns speech into text and reads replies aloud. openrouter (default): Whisper large v3 turbo and the picked voice on OpenRouter, only at providers that keep nothing. server: dictation runs on this server (the Voice notes add-on: about 2 GB of memory and 8 GB of disk) and reading aloud is off, as no on-server voice ships yet. Telegram voice notes are always turned into text on this server.",
+    doc: "Where the board turns speech into text and reads replies aloud. openrouter (default): Whisper large v3 turbo and the picked voice on OpenRouter, only at providers that keep nothing. server: dictation runs on this server (Voice notes: about 2 GB of memory and 8 GB of disk) and reading aloud is off, as no on-server voice ships yet. Telegram voice notes are always turned into text on this server.",
     default: "openrouter",
     values: ["openrouter", "server"],
     writers: ["owner"],
@@ -169,15 +169,15 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
     apply: "host",
   },
   computers_max: {
-    title: "Computers for agent jobs",
-    doc: "How many computers agent jobs run at once, 1 to 64: the kernel's job admission reads it (config/computers.json max). Unset: the smaller of the host's RAM in GB beyond the first (kept for the kernel and Postgres) divided by 1.5 and one computer per usable vCPU, within 1 to 64, worked out when the config is compiled.",
+    title: "Computers for agent tasks",
+    doc: "How many computers agent tasks run at once, 1 to 64: the kernel's job admission reads it (config/computers.json max). Unset: the smaller of the host's RAM in GB beyond the first (kept for the kernel and Postgres) divided by 1.5 and one computer per usable vCPU, within 1 to 64, worked out when the config is compiled.",
     min: 1,
     max: 64,
     whole: true,
   },
   summon: {
     title: "Summon agents",
-    doc: "Summon a teammate from your own chats: \"cc Aria\", \"@Aria\" or \"Aria@AidenHQ\" in a message you write on a connected account (Slack, Telegram, or an email you send from your connected Gmail, in your own words above any quoted history) gives that teammate the message and the conversation as a task, and it answers there from your account, signed as itself (agent_signature; in email, a reply-all in the thread). Off: those messages go to triage like any other. docs/superpowers/specs/2026-11-28-summon-agents-design.md.",
+    doc: "Summon an agent from your own chats: \"cc Aria\", \"@Aria\" or \"Aria@AidenHQ\" in a message you write on a connected account (Slack, Telegram, or an email you send from your connected Gmail, in your own words above any quoted history) gives that teammate the message and the conversation as a task, and it answers there from your account, signed as itself (agent_signature; in email, a reply-all in the thread). Off: those messages go to triage like any other. docs/superpowers/specs/2026-11-28-summon-agents-design.md.",
     default: "on",
     values: ["on", "off"],
   },
@@ -197,7 +197,7 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
   },
   agent_signature: {
     title: "Agent signature",
-    doc: "The line every message an agent sends to people ends with: an email, a Slack or Telegram message from your account, a summoned teammate's reply ({agent} is its name; markdown links render in each chat's own markup). Code appends it; drafts and what you send yourself carry none. Never empty: it tells the other person an AI wrote it, and it keeps a teammate from reading its own reply as a new summons.",
+    doc: "The line every message an agent sends to people ends with: an email, a Slack or Telegram message from your account, a summoned agent's reply ({agent} is its name; markdown links render in each chat's own markup). Code appends it; drafts and what you send yourself carry none. Never empty: it tells the other person an AI wrote it, and it keeps a teammate from reading its own reply as a new summons.",
     default: "Sent by {agent} from [AidenHQ](https://aidenhq.ai)",
     writers: ["owner"],
   },
@@ -237,7 +237,7 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
   },
   task_usd: {
     title: "Per-task spend limit",
-    doc: "The most an agent's model calls on one task may spend, USD (a chat or routine task: per owner's day). Past it the task's calls are refused and whoever asked for the task is told. Raising it is the owner's.",
+    doc: "The most an agent's model calls on one task may spend, USD (a chat or repeating task: per owner's day). Past it the task's calls are refused and whoever asked for the task is told. Raising it is the owner's.",
     default: 20,
     min: 0,
     max: 100000,
@@ -261,7 +261,7 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
   },
   organisation: {
     title: "Organisation",
-    doc: "The organisation whose shared sign-in apps the connections use (an organisation id from the marketplace); empty = your own apps.",
+    doc: "The organisation whose shared sign-in apps the connections use (an organisation id from the vendor's marketplace); empty = your own apps.",
     default: "",
     // Every change swaps the sign-in clients' secrets.
     authority: true,

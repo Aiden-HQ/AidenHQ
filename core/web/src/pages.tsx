@@ -115,7 +115,7 @@ const chunk = <M, P extends object>(load: () => Promise<M>, pick: (m: M) => Comp
 };
 const Costs = chunk(() => import("./Costs"), (m) => m.CostsView);
 const Flow = chunk(() => import("./Flow"), (m) => m.FlowView);
-const Scheduled = chunk(() => import("./Scheduled"), (m) => m.ScheduledView);
+const Scheduled = chunk(() => import("./Scheduled"), (m) => m.RepeatsView);
 const AgentPage = chunk(() => import("./AgentPage"), (m) => m.AgentPage);
 const ModulePage = chunk(() => import("./ModulePage"), (m) => m.ModulePage);
 const ModuleView = chunk(() => import("./ModuleView"), (m) => m.ModuleView);
@@ -170,8 +170,8 @@ const PAGES = [
   {
     view: "scheduled",
     match: exactly("tasks/scheduled", { kind: "scheduled" }),
-    title: "Scheduled",
-    nav: { name: "Scheduled", icon: "calendar", href: "#/tasks/scheduled" },
+    title: "Repeats",
+    nav: { name: "Repeats", icon: "calendar", href: "#/tasks/scheduled" },
     chunk: Scheduled.load,
     render: (c) => (
       <>

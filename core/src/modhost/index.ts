@@ -79,7 +79,7 @@ export { authOf, resolveConnections, signingSecret } from "./connection.ts";
 export { channelReceipts, KERNEL_DIGEST, notReadOnly, reservedNameClaim, seedKernelModule } from "./registry.ts";
 export type { Access } from "./access.ts";
 export { About } from "./about.ts";
-export { consentOf } from "./consent.ts";
+export { bringsOf, consentOf } from "./consent.ts";
 export { AGENT_KEY, browse, NOT_LOADED_YET, settleUnsplitCaches, fetchListed, fetchPinned, listedAt, placeLocal, marketplacesOf, resolveRef, sameRepo, savedMarketplaces, type FetchOpts, type Marketplace } from "./fetch.ts";
 export { READ_MAX } from "./share.ts";
 export { bwrapSandbox, detectSandbox, isolatedRunner } from "./sandbox.ts";

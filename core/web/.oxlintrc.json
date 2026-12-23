@@ -7,11 +7,18 @@
     "board/no-font-size-literal": "error",
     "board/no-legacy-class": "error",
     "board/no-browser-dialog": "error",
+    "board/no-retired-noun": "error",
     "typescript/no-explicit-any": "error",
     "aidenhq/no-as-assertion": "error",
     "aidenhq/no-lint-suppress": "error",
     "typescript/ban-ts-comment": ["error", { "ts-ignore": true, "ts-expect-error": "allow-with-description", "ts-nocheck": true, "ts-check": false }],
     "aidenhq/no-todo-comments": "error"
   },
+  "overrides": [
+    // The dev-only #/design catalogue: fixture text.
+    { "files": ["**/DesignTeam.tsx"], "rules": { "board/no-retired-noun": "off" } },
+    // Words finished once the open agent-building branch merges.
+    { "files": ["**/AddBrowse.tsx", "**/Studio.tsx", "**/Team.tsx"], "rules": { "board/no-retired-noun": "off" } }
+  ],
   "ignorePatterns": ["dist", "node_modules"]
 }

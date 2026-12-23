@@ -296,10 +296,10 @@ function tipsFor(gs: GetStarted): Tip[] {
   const where = chosen ? channelName(chosen) : "";
   return [
     { id: "talk", title: "Talk to Aiden", text: <>Ask Aiden from the button on every page{where ? `, or message them on ${where}` : ""}.</>, action: <Button size="sm" onClick={() => openAsk()}>Try it</Button> },
-    { id: "cc", title: "cc an agent", text: <>Write “cc {gs.teammate?.name ?? "a teammate's name"}” in any Slack, Telegram or email thread of yours and they pick it up.</> },
-    { id: "others", title: "Others can reach your agents too", text: "Teammates can DM or @mention your Slack bot, or email an agent's address." },
+    { id: "cc", title: "cc an agent", text: <>Write “cc {gs.teammate?.name ?? "an agent's name"}” in any Slack, Telegram or email thread of yours and they pick it up.</> },
+    { id: "others", title: "Others can reach your agents too", text: "Coworkers can DM or @mention your Slack bot, or email an agent's address." },
     ...(gs.represent ? [] : [{ id: "represent", title: "Let Aiden answer for you", text: "When a colleague tags or messages you, Aiden can reply when it has a confident, useful answer. It is off until you turn it on.", action: <LinkButton size="sm" href="#/settings/autonomy">Turn on</LinkButton> }]),
-    { id: "hire", title: "Add a teammate", text: "Describe the job in one sentence.", action: <LinkButton size="sm" href="#/agents/add">Open Add</LinkButton> },
+    { id: "hire", title: "Add an agent", text: "Say what it should do in one sentence.", action: <LinkButton size="sm" href="#/agents/add">Open Add</LinkButton> },
     { id: "phone", title: "Decide from your phone", text: `Cards that need you arrive ${where ? `in ${where}` : "in your chosen channel"}. Tapping one opens the decision.` },
   ];
 }

@@ -96,6 +96,7 @@ const PARSED: [string, Route][] = [
   ["connections/setup/google?return=junk", { kind: "setup", module: "google" }],
   ["settings", { kind: "settings", cat: null }],
   ["settings/accounts", { kind: "settings", cat: "accounts" }],
+  ["settings/system", { kind: "settings", cat: "system" }],
   ["settings/nope", { kind: "settings", cat: null }],
   ["sign-in", { kind: "sign-in" }],
   ["consent", { kind: "consent" }],
@@ -161,12 +162,25 @@ describe("pages that read their own address", () => {
 
 describe("sidebar", () => {
   const page = (id: string, title: string, order: number, ready = true) => ({ id, title, icon: id === "code-review" ? "reviews" : "not-an-icon", order, module: id, ready });
-  it("lists Team, Add, How it's going, the features that are set up and then More features", () => {
-    const groups = sidebarOf("teammates", [page("ship", "Ship", 20), page("code-review", "Code review", 10), page("slack", "Slack", 1, false)])!;
-    expect(groups.flatMap((g) => g.links.map((l) => l.name))).toEqual(["Team", "Add", "Costs", "Flow", "Decisions", "Code review", "Ship", "More features"]);
+  const mate = (key: string, module: string) => ({ key, module, teammate: { job: "x", sample: "", face: null, staff: [] } }) as never;
+  const names = (groups: ReturnType<typeof sidebarOf>) => groups!.flatMap((g) => g.links.map((l) => l.name));
+
+  it("lists Team, Add, Manage, the apps that are set up and then More apps", () => {
+    const pages = [page("intake", "Intake", 20), page("apps", "Apps", 10), page("slack", "Slack", 1, false)];
+    const groups = sidebarOf("teammates", pages)!;
+    expect(names(groups)).toEqual(["Team", "Add", "Manage", "Your apps", "Intake", "More apps"]);
     expect(groups.at(-1)!.links[0]!.href).toBe("#/agents/add?view=installed&show=features");
-    // An icon the kit doesn't draw falls back; the open feature page is marked.
-    expect(sidebarOf("page", [page("ship", "Ship", 20)], "ship")!.at(-2)!.links[0]).toMatchObject({ href: "#/agents/m/ship", icon: "modules", on: true });
+    // Manage opens into its pages while you are on one of them.
+    expect(names(sidebarOf("flow", pages))).toEqual(["Team", "Add", "Costs", "Flow", "Decisions", "Your apps", "Intake", "More apps"]);
+    // An icon the kit doesn't draw falls back; the open app is marked.
+    expect(sidebarOf("page", [page("intake", "Intake", 20)], "intake")!.at(-2)!.links[0]).toMatchObject({ href: "#/agents/m/intake", icon: "modules", on: true });
+  });
+
+  it("leaves a page about one agent out of Apps and lights Team on it", () => {
+    const roster = [mate("ship", "ship"), mate("app-maintainer", "apps")];
+    const groups = sidebarOf("page", [page("ship", "Ship", 20), page("apps", "Apps", 10)], "ship", roster);
+    expect(names(groups)).toEqual(["Team", "Add", "Manage", "Your apps", "More apps"]);
+    expect(groups![0]!.links[0]).toMatchObject({ name: "Team", on: true });
   });
 });
 

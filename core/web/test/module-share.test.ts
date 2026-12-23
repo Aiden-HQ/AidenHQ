@@ -7,9 +7,9 @@ import type { ModuleRow, SharePreview } from "../src/kernel-modules";
 import { stubGlobal } from "./stubs";
 import { mountNode } from "./render";
 
-const m: ModuleRow = { name: "notes", title: "Notes", description: "", tier: "local", on: true, running: true, why: null, source: null, feature: false, rev: 1, requires: [], neededBy: [], advisories: [], newer: null };
+const m: ModuleRow = { name: "notes", title: "Notes", description: "", tier: "local", on: true, running: true, why: null, source: null, feature: false, brings: "agents", rev: 1, requires: [], neededBy: [], advisories: [], newer: null };
 const SHA = "a".repeat(40), TIP = "b".repeat(40), DIGEST = `sha256:${"c".repeat(64)}`;
-const preview = (over: Partial<SharePreview> = {}): SharePreview => ({ module: "notes", repo: "acme/modules", ref: "main", source: SHA, base: TIP, digest: DIGEST, files: [{ path: "manifest.yaml", bytes: 12, text: "protocol: 2\n" }, { path: "skills/a/SKILL.md", bytes: 3, text: "hi\n" }], removes: [], findings: [], conflict: null, consent: { lines: [{ text: "Notes bot can read slack", class: "notable" }], needs: [], settings: [], sample: "", recipe: false }, ...over });
+const preview = (over: Partial<SharePreview> = {}): SharePreview => ({ module: "notes", repo: "acme/modules", ref: "main", source: SHA, base: TIP, digest: DIGEST, files: [{ path: "manifest.yaml", bytes: 12, text: "protocol: 2\n" }, { path: "skills/a/SKILL.md", bytes: 3, text: "hi\n" }], removes: [], findings: [], conflict: null, consent: { lines: [{ text: "Notes bot can read slack", class: "notable" }], needs: [], settings: [], sample: "", recipe: false, brings: "agents" }, ...over });
 
 type Sent = { path: string; body: any };
 function api(answer: (path: string, body: any) => unknown): Sent[] {

@@ -1,6 +1,7 @@
-// Add › Browse: describe who you need, then one grid of everything that can be added (teammates, add-ons that are off, what the
-// owner's sources list), searched and filtered. Add turns an add-on on in one press, with a receipt (Connect, name, Undo); a
-// listing from a source opens the install dialog. A card's name opens its details.
+// Add › Browse: describe who you need, then one grid of everything that can be added (agents, repeating tasks and apps: what
+// ships off and what the owner's sources list), searched and filtered. Add turns one on in one press, with a receipt (Connect,
+// name, Undo); a listing from a source opens the install dialog. A card's name opens its details. Packages that only bring a
+// connection are on Connections, and system parts are under Settings.
 import { useEffect, useMemo, useRef, useState } from "react";
 import { actionOf } from "./Connections";
 import { FirstLook } from "./FirstLook";
@@ -10,6 +11,7 @@ import { chatApi, sendRequests } from "./kernel-chat";
 import type { ConnectionTile } from "./kernel-connections";
 import type { Listing, ModuleRow } from "./kernel-modules";
 import { marketName, Marketplaces } from "./Marketplaces";
+import { addKind, ADD_KINDS, KIND_WORD, KINDS_WORD, type AddKind } from "./brings";
 import { publisher, turnOnChanges, useModuleSwitch } from "./ModuleParts";
 import { SavedReceipt } from "./live-save";
 import { BuildCard } from "./modules/apps-platform/BuildCard";
@@ -26,7 +28,7 @@ import { Banner, Button, Dialog, Disclosure, EmptyState, Face, Input, LinkButton
 import "./hire.css";
 import { cssVars, errText } from "./util.js";
 
-type Kind = "all" | "teammates" | "addons" | "recipes";
+type Kind = "all" | AddKind;
 /** The teammate a ref or a module name stands for: the one it names, else its module's first not yet added. */
 const teammateFor = (rows: TeammateRow[], ref: string) => rows.find((r) => r.ref === ref) ?? rows.find((r) => r.module === ref && !r.onTeam) ?? rows.find((r) => r.module === ref);
 /** Which source a module or listing comes from: AidenHQ, the owner's own modules, or a marketplace. */
@@ -79,20 +81,25 @@ export function AddBrowse({ entry, setup }: { entry?: string | undefined; setup?
     const out: Card[] = [];
     for (const r of mates ?? []) {
       const mod = modules?.find((m) => m.name === r.module);
-      out.push({ key: r.ref, kind: "teammates", source: sourceOf(mod), rank: r.onTeam ? 2 : 0, text: `${r.name} ${r.job} ${r.does} ${r.sample} ${r.module} ${products(r.connections).join(" ")}`, node: (i) => <TeammateCard key={r.ref} row={r} i={i} marked={r.ref === setup} mod={mod} products={products} roster={roster.data?.roster ?? []} onAdd={add} onOpen={() => setPane({ mate: r.ref })} /> });
+      out.push({ key: r.ref, kind: "agents", source: sourceOf(mod), rank: r.onTeam ? 2 : 0, text: `${r.name} ${r.job} ${r.does} ${r.sample} ${r.module} ${products(r.connections).join(" ")}`, node: (i) => <TeammateCard key={r.ref} row={r} i={i} marked={r.ref === setup} mod={mod} products={products} roster={roster.data?.roster ?? []} onAdd={add} onOpen={() => setPane({ mate: r.ref })} /> });
     }
     const teammateModules = new Set((mates ?? []).map((r) => r.module));
     for (const m of modules ?? []) {
-      if (m.on || teammateModules.has(m.name)) continue;
-      out.push({ key: `m:${m.name}`, kind: "addons", source: sourceOf(m), rank: 1, text: `${m.name} ${m.title} ${m.description}`, node: (i) => <AddonCard key={m.name} i={i} name={m.title} desc={m.description} foot={`Add-on${m.tier === "official" ? "" : ` · ${publisher(m)}`}`} onOpen={() => (location.hash = `#/agents/modules/${m.name}`)} action={<Button size="sm" onClick={() => add(m)}>Add</Button>} /> });
+      const kind = addKind(m.brings, m.tier === "official");
+      if (m.on || teammateModules.has(m.name) || !kind) continue;
+      out.push({ key: `m:${m.name}`, kind, source: sourceOf(m), rank: 1, text: `${m.name} ${m.title} ${m.description}`, node: (i) => <AddonCard key={m.name} i={i} name={m.title} desc={m.description} foot={`${KIND_WORD[kind]}${m.tier === "official" ? "" : ` · ${publisher(m)}`}`} onOpen={() => (location.hash = `#/agents/modules/${m.name}`)} action={<Button size="sm" onClick={() => add(m)}>Add</Button>} /> });
     }
     for (const l of listings) {
+      const kind = addKind(l.consent.brings, false);
+      if (!kind) continue;
       const need = l.consent.needs.length ? `needs ${products(l.consent.needs).join(", ")}` : "";
-      out.push({ key: `l:${l.marketplace}/${l.name}`, kind: l.consent.recipe ? "recipes" : "addons", source: l.marketplace, rank: 1, text: `${l.name} ${l.title} ${l.description}`, node: (i) => <AddonCard key={`${l.marketplace}/${l.name}`} i={i} name={l.title || titleOf(l.name)} desc={l.description} foot={[l.consent.recipe ? "Recipe" : "Add-on", marketName(l.marketplace), need].filter(Boolean).join(" · ")} onOpen={() => setOpen(`${l.name}@${l.marketplace}`)} action={<Button size="sm" onClick={() => setOpen(`${l.name}@${l.marketplace}`)}>Install</Button>} /> });
+      out.push({ key: `l:${l.marketplace}/${l.name}`, kind, source: l.marketplace, rank: 1, text: `${l.name} ${l.title} ${l.description}`, node: (i) => <AddonCard key={`${l.marketplace}/${l.name}`} i={i} name={l.title || titleOf(l.name)} desc={l.description} foot={[KIND_WORD[kind], marketName(l.marketplace), need].filter(Boolean).join(" · ")} onOpen={() => setOpen(`${l.name}@${l.marketplace}`)} action={<Button size="sm" onClick={() => setOpen(`${l.name}@${l.marketplace}`)}>Install</Button>} /> });
     }
     return out.sort((a, b) => a.rank - b.rank);
   }, [mates, q.data, conns.data, roster.data, setup]);
   const markets = [...new Set([...listings.map((l) => l.marketplace), ...(sources.data?.marketplaces ?? []).map((m) => m.name)])].filter((m) => m !== "aidenhq").sort();
+  // A kind with nothing in it is not offered.
+  const kinds = ADD_KINDS.filter((k) => cards.some((c) => c.kind === k));
   const shown = cards.filter((c) => (kind === "all" || c.kind === kind) && (source === "all" || c.source === source) && (!needle || c.text.toLowerCase().includes(needle)));
   if (!q.data || !mates)
     return q.error ? <EmptyState action={<Button variant="primary" onClick={() => void q.reload()}>Try again</Button>}><strong>Couldn't load what you can add.</strong> {q.error}</EmptyState> : <SkeletonLines lines={6} />;
@@ -106,7 +113,7 @@ export function AddBrowse({ entry, setup }: { entry?: string | undefined; setup?
   return (
     <>
       {q.data.problems.map((p) => <Banner key={p} tone="warn">{p}</Banner>)}
-      {missing && <Banner tone="warn" action={<Button size="sm" variant="quiet" onClick={() => setGone(missing)}>Dismiss</Button>}>No add-on is called {missing}.</Banner>}
+      {missing && <Banner tone="warn" action={<Button size="sm" variant="quiet" onClick={() => setGone(missing)}>Dismiss</Button>}>Nothing called {missing} can be added.</Banner>}
       {added && (
         <div className="receipt" role="status">
           {mate && <Face seed={mate.key} {...faceProps(mate.face)} size={32} label={mate.name} />}
@@ -124,16 +131,16 @@ export function AddBrowse({ entry, setup }: { entry?: string | undefined; setup?
       {!added && <SavedReceipt live={sw.live} />}
       {added && sw.live.error && <p className="offline" role="alert">{sw.live.error}</p>}
       {building.length > 0 && (
-        <Section title="Hires under way" count={building.length}>
+        <Section title="Being built" count={building.length}>
           <div className="apps-cards">{building.map((b) => <BuildCard key={b.name} b={b} href={`#/agents/m/apps/hire/${b.name}`} />)}</div>
         </Section>
       )}
       <DescribeBar />
       <div className="tools-row one">
-        <Input type="search" placeholder="Search by job, name or app" aria-label="Search what you can add" value={search} onChange={(e) => setSearch(e.target.value)} />
-        <Segmented label="Kind" value={kind} onChange={setKind} options={[["all", "Everything"], ["teammates", "Teammates"], ["addons", "Add-ons"], ["recipes", "Recipes"]]} />
+        <Input type="search" placeholder="Search by name or what it does" aria-label="Search what you can add" value={search} onChange={(e) => setSearch(e.target.value)} />
+        {kinds.length > 1 && <Segmented label="Kind" value={kind} onChange={setKind} options={[["all", "Everything"], ...kinds.map((k) => [k, KINDS_WORD[k]] as const)]} />}
         <span className="src">
-          <Select aria-label="Source" value={source} onChange={setSource} options={[["all", "All sources"], ["aidenhq", "AidenHQ"], ...((modules ?? []).some((m) => m.tier === "local") ? [["yours", "Your add-ons"] as const] : []), ...markets.map((m) => [m, marketName(m)] as const)]} />
+          <Select aria-label="Source" value={source} onChange={setSource} options={[["all", "All sources"], ["aidenhq", "AidenHQ"], ...((modules ?? []).some((m) => m.tier === "local") ? [["yours", "Yours"] as const] : []), ...markets.map((m) => [m, marketName(m)] as const)]} />
         </span>
       </div>
       {shown.length ? (
@@ -158,7 +165,7 @@ export function AddBrowse({ entry, setup }: { entry?: string | undefined; setup?
   );
 }
 
-/** A card of an add-on or a recipe: its name opens its details, one press adds it. */
+/** A card of a module or a listing: its name opens its details, one press adds it. */
 function AddonCard({ i, name, desc, foot, action, onOpen }: { i: number; name: string; desc: string; foot: string; action: React.ReactNode; onOpen: () => void }) {
   return (
     <article className={`ui-tile mate-tile add-tile enter ${hueClass(name)}`} style={cssVars({ "--i": Math.min(i, 12) })}>
@@ -188,7 +195,7 @@ function TeammateCard({ row, i, marked, mod, products, roster, onAdd, onOpen }: 
     try {
       const r = await agentsApi.start(row.ref);
       setStarted(true);
-      setNote(r.resumed ? `${row.name} is set up: ${r.resumed === 1 ? "one routine" : `${r.resumed} routines`} resumed.` : `${row.name} is set up.`);
+      setNote(r.resumed ? `${row.name} is set up: ${r.resumed === 1 ? "one repeating task" : `${r.resumed} repeating tasks`} resumed.` : `${row.name} is set up.`);
     } catch (e) {
       setNote(errText(e));
     } finally {
@@ -197,7 +204,7 @@ function TeammateCard({ row, i, marked, mod, products, roster, onAdd, onOpen }: 
   };
   const needs = row.onTeam && row.connections.length > 0;
   const paused = row.onTeam && roster.some((a) => (a.key === row.key || row.staff.includes(a.key)) && a.schedules.some((s) => s.paused));
-  const foot = !row.onTeam ? `Teammate${row.connections.length ? ` · needs ${products(row.connections).join(", ")}` : ""}` : needs ? `On your team · needs ${products(row.connections).join(", ")}` : paused ? "On your team · routines paused" : "On your team";
+  const foot = !row.onTeam ? `Agent${row.connections.length ? ` · needs ${products(row.connections).join(", ")}` : ""}` : needs ? `On your team · needs ${products(row.connections).join(", ")}` : paused ? "On your team · repeating tasks paused" : "On your team";
   return (
     <article className={`ui-tile mate-tile add-tile enter ${hueClass(row.key)}${marked ? " ui-tile-needs" : ""}`} style={cssVars({ "--i": Math.min(i, 12) })} data-ref={row.ref}>
       <div className="ui-tile-head">
@@ -217,7 +224,7 @@ function TeammateCard({ row, i, marked, mod, products, roster, onAdd, onOpen }: 
           ) : (
             <>
               <LinkButton size="sm" variant="quiet" href={`#/agents/t/${row.key}`}>Open</LinkButton>
-              {paused && <Button size="sm" disabled={busy} title="Resumes its paused routines" onClick={() => void start()}>{busy ? "Starting…" : "Start"}</Button>}
+              {paused && <Button size="sm" disabled={busy} title="Resumes its paused repeating tasks" onClick={() => void start()}>{busy ? "Starting…" : "Start"}</Button>}
             </>
           )}
         </span>
@@ -327,7 +334,7 @@ function TeammatePane({ pane, mates, mods, tiles, owner, onClose, onAdd }: { pan
       {row && (
         <Disclosure summary="Advanced">
           <dl className="hire-facts">
-            <dt>Add-on</dt>
+            <dt>Code name</dt>
             <dd><code>{row.module}</code></dd>
             <dt>Turns on</dt>
             <dd>{mod?.requires.length ? mod.requires.join(", ") : "nothing else"}</dd>
@@ -342,7 +349,7 @@ function TeammatePane({ pane, mates, mods, tiles, owner, onClose, onAdd }: { pan
           </dl>
         </Disclosure>
       )}
-      {!owner && <p className="hire-pane-note" role="note">Only the owner can add teammates.</p>}
+      {!owner && <p className="hire-pane-note" role="note">Only the owner can add agents.</p>}
     </Dialog>
   );
 }

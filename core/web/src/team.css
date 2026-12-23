@@ -32,7 +32,8 @@
 .tools-row .ui-seg { max-width: 100%; }
 .add-tile .ui-tile-desc { -webkit-line-clamp: 3; line-clamp: 3; }
 .add-tile .ui-tile-title button { position: relative; z-index: 1; }
-.add-foot { margin-top: auto; display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; font-size: var(--text-sm); color: var(--muted); }
+.add-foot > span:first-child { flex: 1; min-width: 0; }
+.add-foot { margin-top: auto; display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: var(--text-sm); color: var(--muted); }
 .add-foot .btn { position: relative; z-index: 1; }
 .add-note { margin: 0; font-size: var(--text-sm); color: var(--muted); }
 .add-foot-line { font-size: var(--text-sm); }
@@ -48,7 +49,16 @@
 .row-link { color: var(--text); font-weight: 600; text-decoration: none; }
 .row-link:hover { text-decoration: underline; }
 .quiet-link { font-weight: 600; font-size: var(--text-sm); text-decoration: none; white-space: nowrap; }
+/* Installed: one line a row where the width allows it; the whole description is on the row's own page. */
+@media (min-width: 1100px) {
+  .list-card.installed > li { padding-block: 8px; }
+  .installed .li-text { display: flex; gap: 16px; align-items: baseline; }
+  .installed .li-text b { flex: 0 0 15rem; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .installed .li-text > span { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .installed .li-acts { flex-wrap: nowrap; }
+}
 @media (max-width: 860px) {
+  .installed .li-text > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
   .tools-row > .ui-input, .tools-row > .mods-search { max-width: none; }
   .tools-row.one .src { margin-left: 0; width: 100%; }
   .tools-row.one .src .ui-select { width: 100%; }

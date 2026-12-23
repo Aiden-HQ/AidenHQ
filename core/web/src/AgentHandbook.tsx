@@ -36,7 +36,7 @@ export function AgentHandbook({ page, live }: { page: AgentPage; live: ReturnTyp
         live={live}
         rows={6}
       />
-      <TextField title="Handbook" hint={`How ${name} works. Its add-on ships it; edit it only when you want your own wording.`} field="handbook" d={drafts("handbook")} agentId={page.profile.id} resetNote="Back to what the add-on ships" live={live} rows={14} />
+      <TextField title="Handbook" hint={`How ${name} works. It comes ready-made; edit it only when you want your own wording.`} field="handbook" d={drafts("handbook")} agentId={page.profile.id} resetNote="Back to the original" live={live} rows={14} />
       <Memory agentKey={key} name={name} />
       <History page={page} live={live} />
     </div>
