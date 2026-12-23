@@ -239,6 +239,8 @@ export function fleetOps(d: { store: Store; work: () => WorkDeps | undefined; no
         if (!deps) return refuse("not_wired", "the source runner is not up yet: file it again");
         const src = deps.source(data.source);
         if (!src) return refuse("unknown_source", `source ${data.source} is not loaded`);
+        const connected = await d.store.pool.query("select 1 from core.source_accounts where workspace_id = $1 and source = $2 and account = $3 and live and disconnected_at is null", [ref.ws, data.source, data.account]);
+        if (!connected.rowCount) return refuse("not_live", "the account is not live or was disconnected");
         const live = await d.store.tx((tx) => loadScope(tx, ref.ws, data, { lock: false }));
         // No vendor listing here: the executor reconciles the account's scopes, so a scope its current settings declare
         // (feature-required even with bulk off, or bulk coverage) is created; the sentence names the stored cause if it is
