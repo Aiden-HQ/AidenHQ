@@ -30,7 +30,7 @@ const heard = (e: Heard): Event => {
 /** One finished line said or typed in a call, kept unless notes are paused. */
 const keep = (q: Query, e: Line) =>
   q(
-    `insert into lines (call_id, key, person, chat, text) select id, $2, $3, $4, $5 from calls where id::text = $1 and not muted
+    `insert into lines (call_id, key, person, chat, text) select id, $2, $3, $4, $5 from calls where id::text = $1 and not muted for share
      on conflict (call_id, key) do update set person = excluded.person, text = excluded.text`,
     [e.call, keyOf(e), e.person.name, e.type === "chat", e.text.slice(0, LINE_MAX)],
   );

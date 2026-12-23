@@ -111,9 +111,11 @@ function ports(ctx: HostApi, call: string, waiting: Live["waiting"]): Ports {
     withdrawShare: async (id) => void (await ctx.host("owner.withdraw", { key: `share|${call}|${id}` })),
     noteQuestion: async ({ person, question }) => void (await q("update calls set questions = questions || jsonb_build_array($2::text) where id::text = $1", [call, `${person}: ${question}`])),
     notes: async (on, key) => {
-      await q("update calls set muted = $2 where id::text = $1", [call, !on]);
-      // Lines that came with the request were kept before it was understood.
-      if (!on) await q("delete from lines where call_id::text = $1 and seq > (select seq from lines where call_id::text = $1 and key = $2)", [call, key]);
+      await ctx.db.tx(async ({ query }) => {
+        // Waits for lines being kept now (they share-lock the call); then those that came after the request go.
+        await query("update calls set muted = $2 where id::text = $1", [call, !on]);
+        if (!on) await query("delete from lines where call_id::text = $1 and seq > (select seq from lines where call_id::text = $1 and key = $2)", [call, key]);
+      });
     },
     leave: async () => {
       await finish(q, call, "asked_to_leave");

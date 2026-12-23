@@ -77,7 +77,7 @@ async function aloud(ctx: HostApi, call: string, key: string, text: string): Pro
 
 /** Its own words are part of what was said in the call, unless notes are paused. */
 const keep = (ctx: HostApi, call: string, key: string, text: string, chat: boolean) =>
-  ctx.db.query("insert into lines (call_id, key, person, chat, text) select id, $2, name, $3, $4 from calls where id = $1 and not muted on conflict do nothing", [call, `own:${key}`, chat, text]);
+  ctx.db.query("insert into lines (call_id, key, person, chat, text) select id, $2, name, $3, $4 from calls where id = $1 and not muted for share on conflict do nothing", [call, `own:${key}`, chat, text]);
 
 /** What the assistant says of itself as it joins: typed by the service, or said aloud where the chat takes nothing. */
 export async function introduction(ctx: HostApi, name: string): Promise<string> {
