@@ -18,10 +18,12 @@ export const SAY = {
   resumed: "Okay, I'm taking notes again.",
   deaf: "I can't hear right now, please type to me.",
   /** `noted`: not while notes are paused. */
-  missed: (w: Who, noted: boolean) => `Sorry, I couldn't get that.${noted ? ` I've noted it as a question for ${owner(w)}.` : ""}`,
+  missed: (w: Who, noted: boolean, own: boolean) => `Sorry, I couldn't get that.${!noted ? "" : own ? " I've noted it for after the call." : ` I've noted it as a question for ${owner(w)}.`}`,
   /** Opens an answer that comes after other talk. */
   about: (subject: string | undefined, person: string) => (subject ? `On ${subject}: ` : `Back to ${person}'s question: `),
-  asked: (w: Who) => `I've asked ${owner(w)} privately whether I can share that.`,
+  /** Somebody else asked for something sensitive. */
+  asked: (w: Who) => `${owner(w)}, can I share that? Say yes or no, or tap in the message I sent you.`,
+  kept: "Okay, I'll keep that private.",
   away: (w: Who, noted: boolean) => `I can't answer that while ${owner(w)} isn't here.${noted ? " I've noted it as a question for them." : ""}`,
   theirs: (w: Who) => `That's one for ${owner(w)} to answer.`,
   can: (w: Who, away: boolean) =>
@@ -46,6 +48,17 @@ export const fromQuestion = (subject: string, question: string): boolean => {
   const asked = new Set(plainWords(question));
   return plainWords(subject).every((w) => SMALL.has(w) || asked.has(w));
 };
+
+const YES = /^(yes|yeah|yep|yup|sure|of course|absolutely|go ahead|go for it|please do|do it|share (it|that)|you can share|you can)( (yes|and|sure|please|of course|go ahead|go for it|do it|you can|share|it|that|this|with|them|everyone|thanks|thank you))*$/;
+const NO = /^(no|nope|nah|not|don't|do not|please don't|keep (it|that|this) private|never mind)( |$)(?!problem)/;
+/** The owner's word on sharing, or undefined when it is about something else. */
+export function allows(words: string, assistant: string): boolean | undefined {
+  const skip = new Set(["um", "uh", "oh", "well", "so", ...plainWords(assistant)]);
+  const said = plainWords(words).filter((w) => !skip.has(w));
+  const plain = said.join(" ").replace(/^(ok|okay|and) (?=.)/, "");
+  if (YES.test(plain)) return true;
+  return NO.test(plain) && said.length <= 8 ? false : undefined;
+}
 
 export type Command = "leave" | "can";
 const COMMANDS: [Command, RegExp][] = [

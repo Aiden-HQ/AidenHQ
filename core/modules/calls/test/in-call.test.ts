@@ -224,14 +224,19 @@ test("a sensitive answer goes to the owner first: shared in the exact words, dec
   await withOwner();
   const salary = async () => {
     caption("Tom Hill", "Aiden, what is Ann's salary?");
-    await told("said: I've asked Sam Owner privately whether I can share that.");
+    await told("said: Sam Owner, can I share that?", "and: Say yes or no, or tap in the message I sent you.");
     return card(SHARE);
   };
   expect(await salary()).toMatchObject({ quote: "On Ann's salary: Ann earns 90,000.", options: ["Share in call", "Don't share"] });
-  // A yes in the call is no yes.
-  caption("Sam Owner", "Yes, go ahead and share it.");
+  // Only the owner's own yes in the call is one.
+  caption("Tom Hill", "Yes, go ahead and share it.");
   await tap(SHARE, "Share in call");
   await told("said: On Ann's salary: Ann earns 90,000.");
+  await salary();
+  // Heeded from the moment the question has been said.
+  await until("the owner's yes to be heeded", async () => (caption("Sam Owner", "Yes, go ahead and share it."), meet.told.length > 0), 10_000);
+  await told("said: On Ann's salary: Ann earns 90,000.");
+  await row("the question to close", "select 1 from core.owner_questions where state = 'withdrawn'");
   await salary();
   await tap(SHARE, "Don't share");
   await salary();

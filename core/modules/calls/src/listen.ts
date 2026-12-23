@@ -106,8 +106,8 @@ async function poll(ctx: HostApi): Promise<void> {
       if (!e.call) continue;
       if (e.type === "state") await moved(q, e.call, e);
       else if (e.type === "people") {
-        await q("update calls set people = $2 where id::text = $1 and state = 'live'", [e.call, e.people === null ? null : JSON.stringify(e.people)]);
-        heard.push({ call: e.call, event: { kind: "people", people: e.people } });
+        await q("update calls set people = $2, pair = $3 where id::text = $1 and state = 'live'", [e.call, e.people === null ? null : JSON.stringify(e.people), e.pair]);
+        heard.push({ call: e.call, event: { kind: "people", people: e.people, pair: e.pair } });
       } else if (e.type === "deaf") heard.push({ call: e.call, event: { kind: "deaf" } });
       else if (e.type === "caption" && !e.final) heard.push({ call: e.call, event: { kind: "talking", person: e.person } });
       else if (e.type !== "stuck") {

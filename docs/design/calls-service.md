@@ -53,7 +53,8 @@ somebody missing from the list may still be there. It is `null` when nothing can
 known. Meet marks that tile with nothing but the account's name, which the page before joining shows under "Camera is off". Google's
 account page, read after a sign-in, gives it where that page does not. Meet's own list of people is not used: it takes the place of the chat panel, which must stay open for messages to be read.
 A `ref` is Meet's id for one device, the same for as long as it stays in the call, also when its tile goes and comes back. A caption or message carries one only when the page ties it to that device (the id itself, or a
-picture only that person's tile shows), never because the names match.
+picture only that person's tile shows), never because the names match. The list also carries each account's own picture address, and `pair`:
+one other person is drawn and Meet's count says two.
 
 **Hearing** (`service/src/hear/`). Meet's live captions lose words: in the first real call most sentences to the agent came through as its
 name alone. So the service also writes down what the call plays, in its own container: no sound is stored or sent anywhere. Two sources make

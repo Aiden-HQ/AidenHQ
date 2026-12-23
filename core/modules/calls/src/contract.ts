@@ -24,7 +24,12 @@ export const Reason = z.enum([
 ]);
 
 /** `ref` is Meet's id for one device in this call, given only where the page itself ties it to this line or person, never by the name. */
-export const Person = z.strictObject({ ref: z.string().max(300).optional(), name: z.string().max(200) });
+export const Person = z.strictObject({
+  ref: z.string().max(300).optional(),
+  name: z.string().max(200),
+  /** In a list of people: the picture of their Google account, one that no other account has. */
+  photo: z.string().max(500).optional(),
+});
 
 /** GET /status */
 export const Status = z.strictObject({
@@ -57,9 +62,9 @@ export const LeaveRequest = z.strictObject({ id: Id });
 export const ChatRequest = z.strictObject({ id: Id, key: Id, text: Text.max(5_000) });
 export const ChatReply = z.strictObject({ result: z.enum(["sent", "not_sent", "unknown"]), reason: z.enum(["not_in_call", "chat_off", "refused", "too_long", "page_changed", "not_shown"]).optional() });
 
-/** POST /say?id=&key=, a 16-bit PCM WAV as the body. `on`: the next sentence of the one before, so talk since then ends it. */
+/** POST /say?id=&key=&speed=, a 16-bit PCM WAV as the body. `on`: the next sentence of the one before, so talk since then ends it. */
 export const SAY_MAX_BYTES = 6 * 1024 * 1024;
-export const SayQuery = z.strictObject({ id: Id, key: Id, on: z.literal("1").optional() });
+export const SayQuery = z.strictObject({ id: Id, key: Id, on: z.literal("1").optional(), /** Times as fast as it was made, at the same pitch. */ speed: z.coerce.number().min(1).max(2).default(1) });
 export const SayReply = z.strictObject({ result: z.enum(["spoken", "interrupted", "not_started"]), reason: z.enum(["not_in_call", "others_talking", "muted", "bad_audio", "call_over"]).optional() });
 
 const at = { n: z.number().int().positive(), call: Id.optional() };
@@ -76,7 +81,7 @@ export const CallEvent = z.discriminatedUnion("type", [
    * Everyone else the page shows, each with their own `ref`, within about 2 s of a change. Not Aiden, and not shared screens. In a
    * large call Meet shows only some. null: who is there cannot be read at all now, so nothing may rest on an older list.
    */
-  z.strictObject({ ...at, type: z.literal("people"), people: z.array(Person).nullable() }),
+  z.strictObject({ ...at, type: z.literal("people"), people: z.array(Person).nullable(), /** Aiden and one other person, and Meet's own count says so too. */ pair: z.boolean().default(false) }),
 ]);
 
 const WAIT_MAX_S = 25;

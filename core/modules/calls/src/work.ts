@@ -346,8 +346,14 @@ export async function onDue(input: unknown, ctx: HostApi): Promise<Effect[]> {
   // What someone in the call is waiting for doesn't wait for the calendar.
   let last: Ev | undefined;
   for (const e of events) {
-    if (e.kind === "call.outcome") out.push(ended(e));
-    else if (e.kind === "question.outcome") {
+    if (e.kind === "call.outcome") {
+      out.push(ended(e));
+      // The test call asked for is on the calendar now, and starts at once, or could not be made.
+      if (e.body.ref?.startsWith("try:")) {
+        await ctx.db.query("update control set try_at = null");
+        last = e;
+      }
+    } else if (e.kind === "question.outcome") {
       const { join, effect } = await answered(ctx, e);
       out.push(effect);
       if (join) last = e;

@@ -9,7 +9,7 @@ import { model } from "./hear/model.ts";
 import { together } from "./hear/together.ts";
 import { type Account, openTab, type Read, type Tab } from "./meet/tab.ts";
 import { inOrder } from "./order.ts";
-import { type Sound, SOUND_ENV, startSound, wav } from "./sound.ts";
+import { faster, type Sound, SOUND_ENV, startSound, wav } from "./sound.ts";
 
 type Why = z.infer<typeof Reason>;
 type Chat = z.infer<typeof ChatReply>;
@@ -175,16 +175,19 @@ export function seat() {
   async function follow(c: Call, tab: Tab): Promise<Why> {
     let known: string | undefined;
     let sure = performance.now();
-    const present = (now: Read["present"]["people"]) => {
+    const present = (now: Read["present"]["people"], pair = false) => {
       sure = performance.now();
       there = now ?? [];
-      if (JSON.stringify(now) !== known) log.push({ type: "people", call: c.id, people: now });
-      known = JSON.stringify(now);
+      two = pair ? (two ?? Date.now()) : undefined;
+      const all = JSON.stringify([now, pair]);
+      if (all !== known) log.push({ type: "people", call: c.id, people: now, pair });
+      known = all;
     };
     const heard = inOrder({ line: (l) => log.push({ type: "caption", call: c.id, ...l }), message: (m) => log.push({ type: "chat", call: c.id, ...m }) });
     let there: Person[] = [];
+    let two: number | undefined;
     const lines = together({
-      name: c.name, people: () => there, hearing: { up: () => c.hearing?.up() === true, busy: () => c.hearing?.busy() === true },
+      name: c.name, people: () => there, pair: () => two, hearing: { up: () => c.hearing?.up() === true, busy: () => c.hearing?.busy() === true },
       tell: (l) => heard.read([l], []), drop: heard.gone, now: Date.now,
     });
     c.words = lines.words;
@@ -200,7 +203,7 @@ export function seat() {
     }
   }
 
-  async function rounds(c: Call, tab: Tab, present: (now: Read["present"]["people"]) => void, heard: ReturnType<typeof inOrder>, lines: ReturnType<typeof together>): Promise<Why> {
+  async function rounds(c: Call, tab: Tab, present: (now: Read["present"]["people"], pair?: boolean) => void, heard: ReturnType<typeof inOrder>, lines: ReturnType<typeof together>): Promise<Why> {
     const began = performance.now();
     let captioned = began;
     let deaf = false;
@@ -222,7 +225,7 @@ export function seat() {
         const r = await tab.read();
         lost = undefined;
         Object.assign(c, { captions: r.captions, chat: r.chat });
-        present(r.present.people);
+        present(r.present.people, r.present.pair);
         if (r.present.people === null && !lone && now - began > DEAF_MS) {
           lone = true;
           console.error("its own tile was not found, so nobody counts as there");
@@ -360,7 +363,7 @@ export function seat() {
     },
     chat: ({ id, key, text }: z.infer<typeof ChatRequest>) =>
       chatOnce(key, () => writing(async () => (await here(id)?.tab?.send(text)) ?? { result: "not_sent", reason: "not_in_call" })),
-    say: ({ id, key, on }: z.infer<typeof SayQuery>, body: Uint8Array) =>
+    say: ({ id, key, on, speed }: z.infer<typeof SayQuery>, body: Uint8Array) =>
       sayOnce(key, () => talking(async () => {
         const c = state === "introducing" && call?.id === id ? call : here(id);
         if (!c?.sound || !c.tab) return { result: "not_started", reason: "not_in_call" };
@@ -369,7 +372,7 @@ export function seat() {
         // Muted by the host, say: Aiden stays muted. What says who it is counts only when the page shows it was heard.
         const muted = async () => ["no", ...(state === "introducing" ? ["unknown"] : [])].includes((await c.tab?.heard()) ?? "unknown");
         if (await muted()) return { result: "not_started", reason: "muted" };
-        const said = await c.sound.say(sound, on !== undefined);
+        const said = await c.sound.say(await faster(sound, speed), on !== undefined);
         if (state !== "introducing") return said;
         if (await muted()) return { result: "not_started", reason: "muted" };
         if (said.result === "spoken") c.introduced = true;

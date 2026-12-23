@@ -18,7 +18,7 @@ FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af6
 # A release build passes a fresh value so the security upgrades are not served from a stale layer.
 ARG SECURITY_REFRESH=0
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get -y upgrade && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-    ca-certificates curl chromium chromium-sandbox tigervnc-standalone-server openbox pulseaudio pulseaudio-utils \
+    ca-certificates curl chromium chromium-sandbox tigervnc-standalone-server openbox pulseaudio pulseaudio-utils sox \
     fonts-liberation fonts-noto-core fonts-noto-color-emoji fonts-wqy-microhei \
  && rm -rf /var/lib/apt/lists/*
 # The driver, at the version the box image pins: its native binary, checked against the digest.

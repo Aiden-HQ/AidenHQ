@@ -174,7 +174,10 @@ export function maybeCalled(line: string, name: string, others: string[]): Calle
   return undefined;
 }
 
-/** A question right after an answer, with no name: a follow-up, unless it turns to someone else in the call. */
+/** "Okay, great, thanks": nothing to answer. */
+export const smallTalk = (line: string): boolean => plainWords(line).every((w) => OPENERS.has(w) || CLOSERS.has(stem(w)));
+
+/** A question right after an answer, with no name: maybe a follow-up, unless it turns to someone else in the call. */
 export function followsUp(line: string, others: string[]): boolean {
   const theirs = new Set(others.flatMap(plainWords));
   const said = plainWords(line).filter((w) => !OPENERS.has(w));

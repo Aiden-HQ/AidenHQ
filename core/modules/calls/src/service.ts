@@ -39,8 +39,8 @@ export const leave = (ctx: HostApi, id: string) => ask(ctx, "POST", "/leave", { 
 /** Types in the call chat; the same key is never sent twice. */
 export const chat = async (ctx: HostApi, id: string, key: string, text: string) => ChatReply.parse(await ask(ctx, "POST", "/chat", { json: { id, key, text } }));
 /** Plays a WAV into the call once nobody talks, until somebody does. `on`: it goes on from the last one, so talk ends it. */
-export const say = async (ctx: HostApi, id: string, key: string, wav: string, on: boolean) =>
-  SayReply.parse(await ask(ctx, "POST", `/say?${new URLSearchParams({ id, key, ...(on ? { on: "1" } : {}) })}`, { wav }));
+export const say = async (ctx: HostApi, id: string, key: string, wav: string, on: boolean, speed: number) =>
+  SayReply.parse(await ask(ctx, "POST", `/say?${new URLSearchParams({ id, key, speed: String(speed), ...(on ? { on: "1" } : {}) })}`, { wav }));
 /** Presses a button the service listed on a page it does not know. */
 export const press = async (ctx: HostApi, id: string, button: string) => PressReply.parse(await ask(ctx, "POST", "/press", { json: { id, button } })).pressed;
 /** Opens its browser for a person: on Google's sign-in, or on the call at `url`. */

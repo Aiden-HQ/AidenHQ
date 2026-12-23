@@ -322,7 +322,11 @@ test("asked into a running call while in another, Aiden says so; a guest it coul
 test("Try a call makes a short call with Aiden on the calendar and joins it", async () => {
   await tick();
   expect((await press("calls_try")).kind).toBe("ok");
-  await settle();
-  await tick();
+  // Pressed again before the call is there: the same one.
+  const since = await head();
+  expect((await press("calls_try")).kind).toBe("ok");
+  // Joined as soon as it is on the calendar, not at the next minute.
+  await until("the test call to be joined", async () => (await drainModule(h, "calls"), meet.joins.length > 0), 15_000);
   expect(meet.joins.map((j) => j.url)).toEqual(["https://meet.google.com/try-abcd-efg"]);
+  expect(await alerts(since)).toEqual([]);
 });
