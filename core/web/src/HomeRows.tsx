@@ -191,7 +191,7 @@ export function TodoRow({ row, active, receipt, leaving, onGone, linkLabel, time
             <LaterMenu timezone={timezone} className="btn quiet sm press" disabled={busy} onPick={(d) => run(() => acts.later(row, d))()} />
           </span>
           <Source row={row} label={linkLabel} />
-          <button type="button" className="hl-x" aria-label={`Dismiss: ${row.title}`} title={DISMISS} disabled={busy} onClick={run(() => acts.dismiss(row))}>×</button>
+          {row.closes && <button type="button" className="hl-x" aria-label={`Dismiss: ${row.title}`} title={DISMISS} disabled={busy} onClick={run(() => acts.dismiss(row))}>×</button>}
           {/* A touch screen has no hover: its drawer holds Later. */}
           <button type="button" className="hl-touch" aria-label={`More: ${row.title}`} onClick={onOpen}>⋯</button>
         </>

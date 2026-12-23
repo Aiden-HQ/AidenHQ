@@ -157,7 +157,7 @@ describe("Aiden's first chat: what may be sent", () => {
 
 describe("Ask Aiden", () => {
   it("opens on ⌘J with focus in its composer, leaves the page usable, and closes on Escape", async () => {
-    const needs = { kind: "open", group: "todo", link: null, title: "Reply to Sam", why: "yours to do", id: "t1", since: "2026-11-26T07:00:00Z", task: { id: "t1", identifier: "WOR-815", title: "Reply to Sam" }, agent: null };
+    const needs = { kind: "open", group: "todo", closes: true, link: null, title: "Reply to Sam", why: "yours to do", id: "t1", since: "2026-11-26T07:00:00Z", task: { id: "t1", identifier: "WOR-815", title: "Reply to Sam" }, agent: null };
     const state = { thread: thread() };
     const { el, sent } = await open(state, (path, method) => (path === "/api/home" && method === "GET" ? answer({ ...home, needs: { total: 1, asks: 0, rows: [needs] } }) : undefined));
     const panel = el.querySelector("#ask-aiden")!;
