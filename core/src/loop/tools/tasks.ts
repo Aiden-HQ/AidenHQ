@@ -249,8 +249,8 @@ ${fence(r.reply, "answer")}`);
     // A recipe run ends its own work; closing other tasks needs the scope to name it.
     if (e.scope !== null && !e.scope.includes("core.task_close")) return error("not_in_scope", "this run closes only its own task");
     if (t.status === "done" || t.status === "cancelled") return ok(`task #${t.number} is already ${t.status}`);
-    // A chat or a feed someone watches stays open, whoever asks to close it.
-    if (await standingTask(store, ws, t.id)) return error("standing_task", `task #${t.number} is a standing chat or feed and stays open`);
+    // A chat or a feed someone watches stays open; an agent's own self-filed standing log is the one standing task it may close.
+    if (await standingLocked(store, ws, t.id, a.agent)) return error("standing_task", `task #${t.number} is a standing chat or feed and stays open`);
     await a.close(name, t.id, p.status, p.note);
     return ok(`task #${t.number} closed as ${p.status}`);
   },
@@ -266,6 +266,16 @@ ${fence(r.reply, "answer")}`);
 
 const standingTask = async (store: Store, ws: string, id: TaskId) =>
   ((await store.tx((tx) => tx.query(`select 1 from core.tasks t where t.workspace_id = $1 and t.id = $2 and ${STANDING("t")}`, [ws, id]))).rowCount ?? 0) > 0;
+const standingLocked = async (store: Store, ws: string, id: TaskId, agent: AgentId) =>
+  ((await store.tx((tx) =>
+    tx.query(
+      `select 1 from core.tasks t where t.workspace_id = $1 and t.id = $2 and ${STANDING("t")}
+        and not (coalesce(t.created_by->>'kind' = 'agent' and t.created_by->>'standing' = 'true' and t.created_by->>'agent' = $3::text, false)
+          and t.chat_agent is null
+          and not exists (select 1 from core.subscriptions s where s.workspace_id = t.workspace_id and s.task_id = t.id))`,
+      [ws, id, agent],
+    ),
+  )).rowCount ?? 0) > 0;
 const numberOf = async (store: Store, ws: string, id: TaskId) =>
   z.coerce.number().parse((await store.tx((tx) => tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [ws, id]))).rows[0]?.number);
 
