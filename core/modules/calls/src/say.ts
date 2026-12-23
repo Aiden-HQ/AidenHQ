@@ -10,7 +10,8 @@ import { finish, live } from "./store.ts";
 
 const Words = { text: z.string().trim().min(1).max(2_000).describe("the exact words"), typed: z.boolean().optional().describe("type them in the call's chat instead: for a link, or when the owner asks for it") };
 export const Say = z.strictObject({ ...Words, call: z.uuid() });
-type Said = { said: "aloud" | "in the chat"; stopped?: true };
+/** `unconfirmed`: Meet took it and never showed it. It is not sent again, and the notes don't claim it. */
+type Said = { said: "aloud" | "in the chat"; stopped?: true; unconfirmed?: true };
 
 /** `speech.say` takes 600 characters. */
 const PART = /[^]{1,600}(?=\s|$)|[^]{1,600}/g;
@@ -29,12 +30,13 @@ async function unheard(ctx: HostApi, call: string): Promise<void> {
   await service.leave(ctx, call);
 }
 
-async function type(ctx: HostApi, call: string, key: string, text: string): Promise<void> {
+async function type(ctx: HostApi, call: string, key: string, text: string): Promise<Said> {
   const { result, reason } = await service.chat(ctx, call, key, text);
-  // `unknown` was sent, though it never showed: it is not sent again.
   if (reason === "chat_off" || reason === "refused") chatGone(call);
   if (result === "not_sent") throw new Refused(reason === "chat_off" ? "the host turned the call's chat off" : reason === "refused" ? "the call's chat takes no messages from outside the host's organisation" : "the call's chat did not take it");
+  if (result === "unknown") return { said: "in the chat", unconfirmed: true };
   await keep(ctx, call, key, text, true);
+  return { said: "in the chat" };
 }
 
 async function aloud(ctx: HostApi, call: string, key: string, text: string): Promise<Said> {
@@ -51,8 +53,11 @@ async function aloud(ctx: HostApi, call: string, key: string, text: string): Pro
     }
     const next = all[said + 1];
     if (next) (ready = speech(ctx, next)).catch(() => undefined);
-    const { result } = await service.say(ctx, call, `${key}:${said}`, wav, said > 0);
-    if (result === "not_started") break;
+    const { result, reason } = await service.say(ctx, call, `${key}:${said}`, wav, said > 0);
+    if (result === "not_started") {
+      voice = reason !== "muted";
+      break;
+    }
     stopped = result === "interrupted";
     said++;
   }
@@ -60,13 +65,14 @@ async function aloud(ctx: HostApi, call: string, key: string, text: string): Pro
   if (stopped) return { said: "aloud", stopped };
   if (said < all.length) {
     try {
-      await type(ctx, call, `${key}:typed`, all.slice(said).join(" "));
+      const typed = await type(ctx, call, `${key}:typed`, all.slice(said).join(" "));
+      return said ? { ...typed, said: "aloud" } : typed;
     } catch (e) {
       if (!voice && !chatWorks(call)) await unheard(ctx, call);
       throw e;
     }
   }
-  return { said: said ? "aloud" : "in the chat" };
+  return { said: "aloud" };
 }
 
 /** Its own words are part of what was said in the call, unless notes are paused. */
@@ -103,8 +109,7 @@ export async function say(a: z.output<typeof Say>, ctx: HostApi): Promise<Said> 
     if ((await inIt(ctx)) !== a.call) throw new Refused("the assistant isn't in that call now");
     const key = ctx.call.effectKey ?? ctx.call.id;
     if (!a.typed) return aloud(ctx, a.call, key, a.text);
-    await type(ctx, a.call, key, a.text);
-    return { said: "in the chat" };
+    return type(ctx, a.call, key, a.text);
   });
   turn = mine.catch(() => undefined);
   return mine;

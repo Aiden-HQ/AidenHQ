@@ -214,7 +214,9 @@ async function join(ctx: HostApi, now: Date, self: string | undefined, status: s
     const name = await assistant(ctx);
     const notice = await introduction(ctx, name);
     // Recorded before asking, so a lost answer can never lead to asking twice.
-    await q("update calls set state = 'live', phase = 'joining', missing_since = null, name = $2, muted = false, people = null where id = $1 and state = 'due'", [call.id, name]);
+    const mine = await q("update calls set state = 'live', phase = 'joining', missing_since = null, name = $2, muted = false, people = null where id = $1 and state = 'due'", [call.id, name]);
+    // Kept out of it meanwhile, from the page.
+    if (!mine.rowCount) return out;
     if (!(await service.join(ctx, { id: call.id, url, notice, name }))) await q("update calls set state = 'due', phase = null where id = $1 and state = 'live'", [call.id]);
     return out;
   }

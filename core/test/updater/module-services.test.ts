@@ -44,7 +44,7 @@ const declaring = readdirSync(modulesDir)
 const SELF_HOST = { primer: { primer_mode: "self-host", owner_email: "ada@example.com", owner_name: "Ada" }, monitoring: { grafana_root_url: "https://host.tailnet.ts.net:8444" }, voice: { connected_telegram_bot: "true" } };
 
 test("the release pins every service of every official module that declares one, with the manifest's image and settings", () => {
-  expect(declaring.map((d) => d.module).sort()).toEqual(["browser", "monitoring", "primer", "server-manager", "voice"]);
+  expect(declaring.map((d) => d.module).sort()).toEqual(["browser", "calls", "monitoring", "primer", "server-manager", "voice"]);
   for (const { module, services } of declaring) {
     const entry = pins.foreign[module]?.services;
     expect([module, Object.keys(entry ?? {}).sort()]).toEqual([module, Object.keys(services).sort()]);

@@ -23,7 +23,8 @@ export type Ports = {
   askShare(x: { id: string; words: string }): Promise<void>;
   withdrawShare(id: string): Promise<void>;
   noteQuestion(x: { id: string; person: string; question: string }): Promise<void>;
-  notes(on: boolean): Promise<void>;
+  /** `key`: the line that asked. Nothing said after it is kept while notes are paused. */
+  notes(on: boolean, key: string): Promise<void>;
   leave(): Promise<void>;
 };
 
@@ -80,7 +81,7 @@ export function answering(who: Who, ports: Ports) {
       case "note_question":
         return ports.noteQuestion({ id: a.id, person: a.person, question: a.question });
       case "notes": {
-        const done = await ports.notes(a.on).then(() => true, (e: unknown) => (failed(e), false));
+        const done = await ports.notes(a.on, a.id).then(() => true, (e: unknown) => (failed(e), false));
         await speak({ id: a.id, typed: a.typed, text: !done ? SAY.notDone : a.on ? SAY.resumed : SAY.paused });
         return;
       }

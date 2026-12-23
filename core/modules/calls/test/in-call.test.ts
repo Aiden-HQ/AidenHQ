@@ -280,6 +280,8 @@ test("the owner's own chat is a private line: it reads the call, and has somethi
 test("pause and resume notes, and leave, said aloud", async () => {
   await join("Tom Hill");
   caption("Tom Hill", "Aiden, pause notes.");
+  // Read together with the request, and after it.
+  caption("Tom Hill", "So does this.");
   await told("said: Okay, I've paused the notes.");
   caption("Tom Hill", "This part stays off the record.");
   caption("Tom Hill", "Aiden, resume notes.");
@@ -316,6 +318,15 @@ test("a chat that stops taking messages is found out once: that answer is spoken
   await row("the call to be over", "select 1 from mod_calls.calls where outcome = 'unheard'");
   await notice("the reason", /couldn't write in its chat or speak/);
   expect(meet.left).toHaveLength(1);
+});
+
+test("muted by the host with no chat to answer in, it leaves", async () => {
+  await join("Tom Hill");
+  meet.chat = "refused";
+  meet.speaks = () => ({ result: "not_started", reason: "muted" });
+  caption("Tom Hill", "Aiden, when is the launch?");
+  await row("the call to be over", "select 1 from mod_calls.calls where outcome = 'unheard'");
+  expect(meet.told).toEqual([]);
 });
 
 test("on a page the service does not know, the model picks one of its buttons, or none", async () => {
