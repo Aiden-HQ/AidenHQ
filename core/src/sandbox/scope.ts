@@ -42,10 +42,16 @@ export function securityPrsOpen(repo: string, listed: boolean | undefined, agent
   return listed ?? agentsOrgs.some((o) => o.toLowerCase() === repo.split("/")[0]?.toLowerCase());
 }
 
-/** Where a verified finding goes when security fix PRs are off: upstream on the product repo, else privately to the owner. */
+/** Where a verified finding goes when security fix PRs are off: a published product-repo advisory upstream, an unpatched
+ *  product vulnerability or any other off repo privately to the owner. */
+const PRODUCT_UPSTREAM =
+  "hand a published advisory upstream instead, with no branch or PR: comment on an open tracker issue with github_issue_comment or file it with github_product_issue; report an unpatched vulnerability in the product's own code, or a non-public or exploit-sensitive detail, privately to the owner (SECURITY.md)";
+/** What an agent holding neither product-repo GitHub tool can do: file one task for the owner's board to hand upstream. */
+const PRODUCT_FALLBACK =
+  "without github_product_issue or github_issue_comment, leave `assignee` out of `task_create` so one task goes to the owner's board to hand the finding upstream";
 const findingRoute = (repo: string, productRepo: string | undefined, forNote: boolean): string =>
   isProductRepo(productRepo, repo)
-    ? "hand the verified finding upstream instead, with no branch or PR: file it with github_product_issue or comment on an open tracker issue with github_issue_comment"
+    ? PRODUCT_UPSTREAM
     : forNote
       ? "report the verified finding to the owner privately instead, with no GitHub issue, comment, branch or PR"
       : "report the verified finding to the owner privately instead, with no branch or PR";
@@ -55,7 +61,7 @@ export async function publishScopeRefusal(tx: Tx, ws: WorkspaceId, task: TaskId,
   const scoped = await scopedWork(tx, ws, task, scope);
   if (scoped !== true) return scoped || undefined;
   const route = findingRoute(repo, scope.productRepo(), false);
-  const sentence = `${route.slice(0, 1).toUpperCase()}${route.slice(1)}`;
+  const sentence = `${route.slice(0, 1).toUpperCase()}${route.slice(1)}${isProductRepo(scope.productRepo(), repo) ? `; ${PRODUCT_FALLBACK}` : ""}`;
   return listed === undefined
     ? refuse("repo_not_maintained", `Security fix PRs are off for ${repo}: ${closedBecause(repo, listed)}. ${sentence}`)
     : refuse("security_prs_off", `Security fix PRs are off for ${repo}: ${closedBecause(repo, listed)}. ${sentence}`);
@@ -80,7 +86,8 @@ export const securityPrsWords = (off: string[], repos: { repo: string; listed: b
     off.length === 1 && only !== undefined
       ? `For that repository, ${findingRoute(only, productRepo, true)}`
       : off.map((repo) => `For ${repo}, ${findingRoute(repo, productRepo, true)}`).join(". ");
-  return `Security fix PRs are off for ${off.map((repo) => `${repo} (${closedBecause(repo, repos.find((r) => r.repo === repo)?.listed)})`).join("; ")}. ${routes}; work in any other repository named by the task goes ahead as usual`;
+  const fallback = off.some((repo) => isProductRepo(productRepo, repo)) ? `; ${PRODUCT_FALLBACK}` : "";
+  return `Security fix PRs are off for ${off.map((repo) => `${repo} (${closedBecause(repo, repos.find((r) => r.repo === repo)?.listed)})`).join("; ")}. ${routes}${fallback}; work in any other repository named by the task goes ahead as usual`;
 };
 
 /**

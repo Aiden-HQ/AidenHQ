@@ -78,9 +78,11 @@ test("security work on the product repo names the upstream route, keeping branch
   const text = p.got.get("p1")?.text ?? "";
   expect(text).toContain(`Security fix PRs are off for ${product}`);
   expect(text).toContain("not one of the Maintainer's repositories");
-  expect(text).toContain("Hand the verified finding upstream instead, with no branch or PR");
+  expect(text).toContain("Hand a published advisory upstream instead, with no branch or PR");
   expect(text).toContain("github_product_issue");
   expect(text).toContain("github_issue_comment");
+  expect(text).toContain("report an unpatched vulnerability in the product's own code, or a non-public or exploit-sensitive detail, privately to the owner (SECURITY.md)");
+  expect(text).toContain("without github_product_issue or github_issue_comment, leave `assignee` out of `task_create` so one task goes to the owner's board to hand the finding upstream");
   expect(text).not.toContain("owner privately");
   expect(await tip(r, branch)).toBeNull();
 }, 60_000);

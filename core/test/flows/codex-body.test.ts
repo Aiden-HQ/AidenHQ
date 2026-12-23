@@ -728,10 +728,12 @@ test("a security-scoped run naming the product repo is told to hand the finding 
   expect(first.spec.notes).toHaveLength(1);
   const note = first.spec.notes[0] ?? "";
   expect(note).toStartWith("Before you build: Security fix PRs are off for aiden-hq/aidenhq (");
-  expect(note).toContain("hand the verified finding upstream instead, with no branch or PR");
+  expect(note).toContain("hand a published advisory upstream instead, with no branch or PR");
   expect(note).toContain("github_product_issue");
   expect(note).toContain("github_issue_comment");
   expect(note).toContain("open tracker issue");
+  expect(note).toContain("report an unpatched vulnerability in the product's own code, or a non-public or exploit-sensitive detail, privately to the owner (SECURITY.md)");
+  expect(note).toContain("without github_product_issue or github_issue_comment, leave `assignee` out of `task_create` so one task goes to the owner's board to hand the finding upstream");
   expect(note).toContain("work in any other repository named by the task goes ahead as usual");
   expect(note).not.toContain("owner privately");
   await ends(l, first, { exit: "done", final: "Handed upstream.", harnessSession: "t" });
@@ -742,7 +744,7 @@ test("a security-scoped run naming the product repo is told to hand the finding 
   expect(second.spec.repos).toEqual(["Aiden-HQ/AidenHQ", "local/demo"]);
   expect(second.spec.notes).toHaveLength(1);
   const mixedNote = second.spec.notes[0] ?? "";
-  expect(mixedNote).toContain("For Aiden-HQ/AidenHQ, hand the verified finding upstream instead, with no branch or PR");
+  expect(mixedNote).toContain("For Aiden-HQ/AidenHQ, hand a published advisory upstream instead, with no branch or PR");
   expect(mixedNote).toContain("For local/demo, report the verified finding to the owner privately instead, with no GitHub issue, comment, branch or PR");
   expect(mixedNote).toContain("work in any other repository named by the task goes ahead as usual");
 }, 30_000);

@@ -60,7 +60,7 @@ export const TASK_HANDLERS = {
     const gate = e.filing ? await e.filing({ ws, task: a.task }, `${p.title}\n${p.body ?? ""}`) : undefined;
     if (gate && "agent" in assignee) {
       const route = gate.productOnly
-        ? "hand the finding upstream: file it with `github_product_issue` or comment on an open tracker issue with `github_issue_comment`. If the work also changes another repository, file that part as its own task without naming these repositories."
+        ? "hand a published advisory upstream: file it with `github_product_issue` or comment on an open tracker issue with `github_issue_comment`; report an unpatched vulnerability in the product's own code, or a non-public or exploit-sensitive detail, privately to the owner (SECURITY.md). Without either GitHub tool, leave `assignee` out so one task goes to the owner's board to hand it upstream. If the work also changes another repository, file that part as its own task without naming these repositories."
         : "leave `assignee` out, so one task goes to the owner's board for the finding. If the work also changes another repository, file that part as its own task without naming these repositories.";
       return error("security_prs_off", `${gate.words}. Nothing was filed: ${route}`);
     }
