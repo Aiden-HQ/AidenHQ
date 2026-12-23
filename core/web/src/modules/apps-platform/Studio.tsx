@@ -37,7 +37,7 @@ const KIND = {
     home: "#/agents", crumb: "Agents", what: "teammate", builder: "Agent Architect", noun: "hires",
     planEmpty: "The Agent Architect is writing the design review. It opens here when it's ready, and the options for how it should look and feel follow.",
     designEmpty: "The Agent Architect is preparing the options. They show here for you to pick one.", designFrom: "from the Agent Architect", designing: "Being prepared",
-    checks: { code: "Teammate written to the design", review: "Checks and review", setup: "Added to your team", live: "Checked live, introduced to you" },
+    checks: { code: "Agent written to the design", review: "Checks and review", setup: "Added to your team", live: "Checked live, introduced to you" },
   },
 } as const;
 
@@ -390,7 +390,7 @@ function Thread({ kind, name, title, task, mates }: { kind: StudioKind; name: st
       return true;
     }} />;
   }
-  if (!builder) return <p className="studio-thread-hint">No agent builds {KIND[kind].noun} here yet: hire the {KIND[kind].builder} under Agents to change this {KIND[kind].what}.</p>;
+  if (!builder) return <p className="studio-thread-hint">No agent builds {KIND[kind].noun} here yet: add the {KIND[kind].builder} under Agents to change this {KIND[kind].what}.</p>;
   const send = async (text: string, files: File[]) => {
     if (!receipt.current) {
       const body = `About the ${KIND[kind].what} “${title}” (${name}): ${text}`;

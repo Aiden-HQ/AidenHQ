@@ -17,8 +17,8 @@
   "overrides": [
     // The dev-only #/design catalogue: fixture text.
     { "files": ["**/DesignTeam.tsx"], "rules": { "board/no-retired-noun": "off" } },
-    // Words finished once the open agent-building branch merges.
-    { "files": ["**/AddBrowse.tsx", "**/Studio.tsx", "**/Team.tsx"], "rules": { "board/no-retired-noun": "off" } }
+    // Its words are finished once the open agent-building branch merges.
+    { "files": ["**/AddBrowse.tsx"], "rules": { "board/no-retired-noun": "off" } }
   ],
   "ignorePatterns": ["dist", "node_modules"]
 }

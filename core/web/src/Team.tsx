@@ -156,7 +156,7 @@ export function TeamView() {
       sub="The people you hand work to. Aiden leads them."
       actions={
         <>
-          <LinkButton variant="primary" href="#/agents/add">Add a teammate</LinkButton>
+          <LinkButton variant="primary" href="#/agents/add">Add an agent</LinkButton>
           <Menu
             label="Pause every agent, or build one in Claude"
             items={[...(roster?.some((a) => a.state !== "paused") ? [{ label: "Pause every agent", onSelect: () => setPausing(true) }] : []), { label: "Build in Claude", onSelect: () => void claude.start() }]}
@@ -226,7 +226,7 @@ export function TeamView() {
           })}
         </div>
       ) : (
-        <EmptyState action={<LinkButton variant="primary" href="#/agents/add">Add a teammate</LinkButton>}>No agent yet. Add one to take a part of your work.</EmptyState>
+        <EmptyState action={<LinkButton variant="primary" href="#/agents/add">Add an agent</LinkButton>}>No agent yet. Add one to take a part of your work.</EmptyState>
       )}
       <BehindTheScenes roster={roster} attention={data.attention} reload={rosterQ.reload} />
       <PauseEveryone open={pausing} onClose={() => setPausing(false)} roster={roster} live={live} />
