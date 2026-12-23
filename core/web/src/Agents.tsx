@@ -1,6 +1,7 @@
 // The helpers behind the team, on the Team page under "Behind the scenes": every agent that isn't a teammate as an org tree,
 // where it stands, what it is on now, its next scheduled run and its last result; a row opens in place to the rest, and says what
 // is wrong with it (failed work, work with nothing to wake it, updates missed). "Pause every agent" is one save with Undo.
+import { needAgents } from "./needs";
 import { useEffect, useState, type MouseEvent, type ReactNode } from "react";
 import { QUIET_WHY, WORK_STATE } from "../../sdk/src/state-names";
 import { agentChange, agentsApi, enabledRev, isTeammate, takesChat, type Attention, type RosterAgent, type Scorecard, type TaskRef } from "./kernel-agents";
@@ -91,7 +92,7 @@ export function BehindTheScenes({ roster, attention, reload }: { roster: RosterA
   const now = Date.now();
   const toggle = (id: string) => setOpen((o) => (o.delete(id) ? new Set(o) : new Set(o).add(id)));
   const flags = new Map(helpers.flatMap((a) => { const f = flagOf(a, attention); return f ? [[a.id, f] as const] : []; }));
-  const needsOf = (key: string) => home?.needs.rows.filter((n) => n.agent?.key === key) ?? [];
+  const needsOf = (key: string) => home?.needs.rows.filter((n) => needAgents(n).includes(key)) ?? [];
   // Home carries only the newest Needs-you rows: an agent's count from them is a floor, and none found proves nothing.
   const needsPartial = !home || home.needs.asks > home.needs.rows.filter((r) => r.group === "ask").length;
   const act = async (id: string, f: () => Promise<unknown>) => {

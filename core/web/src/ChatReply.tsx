@@ -4,6 +4,7 @@
 import { useState } from "react";
 import { displayName } from "./connection-groups";
 import type { Thread } from "./kernel-chat";
+import { stoppedFix } from "./run-fix";
 import { Button, LinkButton } from "./ui";
 import { fileSize } from "./util";
 
@@ -20,23 +21,16 @@ export function stepWords(s: Step): string {
 }
 
 type Failure = NonNullable<Thread["failure"]>;
-const FIX: Record<Exclude<Failure["fix"], "retry">, { label: string; href: (f: Failure) => string }> = {
-  signin: { label: "Sign in again", href: () => "#/settings/model" },
-  credit: { label: "Add credit", href: () => "#/settings/model" },
-  limit: { label: "Raise the limit", href: () => "#/settings/spend" },
-  connection: { label: "Open the connection", href: (f) => `#/connections?connect=${encodeURIComponent(f.connection ?? "")}` },
-};
-
 /** A stopped run: the cause in plain words, one action for it, and the raw reason one click away. */
 export function FailedRun({ name, failure, why, retry }: { name: string; failure: Failure | null | undefined; why?: string | null; retry: () => void }) {
-  const fix = failure && failure.fix !== "retry" ? FIX[failure.fix] : null;
+  const fix = failure ? stoppedFix(failure) : null;
   return (
     <div className="chat-failed" role="alert">
       <p><b>{name} stopped: {failure?.says ?? "something went wrong"}.</b></p>
       <div className="chat-failed-acts">
-        {fix && failure ? (
+        {fix ? (
           <>
-            <LinkButton size="sm" variant="primary" href={fix.href(failure)}>{fix.label}</LinkButton>
+            <LinkButton size="sm" variant="primary" href={fix.href}>{fix.label}</LinkButton>
             <Button size="sm" variant="quiet" onClick={retry}>Try again</Button>
           </>
         ) : <Button size="sm" variant="primary" onClick={retry}>Try again</Button>}

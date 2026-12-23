@@ -68,7 +68,7 @@ test("Today is read by the board's own pass, kept with its age, and a request ne
     today: {
       timezone: "Asia/Dubai",
       events: [
-        { id: "evt1", start: "2026-12-06T13:00:00+04:00", title: "Standup", all_day: false, url: "https://meet.google.com/x", prep: expect.stringMatching(/^T-\d+$/) },
+        { id: "evt1", start: "2026-12-06T13:00:00+04:00", end: "2026-12-06T09:30:00.000Z", title: "Standup", all_day: false, url: "https://meet.google.com/x", prep: expect.stringMatching(/^T-\d+$/) },
         { id: "evt2", start: "2026-12-06", title: "Offsite", all_day: true },
       ],
     },
@@ -149,7 +149,7 @@ test("Home shows the day the board's own pass read, with an open task naming an 
   expect(got.today).toEqual({
     timezone: "Asia/Dubai",
     events: [
-      { id: "evt1", start: "2026-12-06T13:00:00+04:00", title: "Standup", all_day: false, url: "https://meet.google.com/x", prep: expect.stringMatching(/^T-\d+$/) },
+      { id: "evt1", start: "2026-12-06T13:00:00+04:00", end: "2026-12-06T09:30:00.000Z", title: "Standup", all_day: false, url: "https://meet.google.com/x", prep: expect.stringMatching(/^T-\d+$/) },
       { id: "evt2", start: "2026-12-06", title: "Offsite", all_day: true },
     ],
   });

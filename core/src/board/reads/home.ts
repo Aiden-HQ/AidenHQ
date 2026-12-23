@@ -6,8 +6,8 @@ import type { StatusFacts } from "../ports.ts";
 import type { Registry } from "../../modhost/index.ts";
 import type { GetStarted, Home, Question, Today, TodayRead, Waiting } from "../contract.ts";
 import { recommended, teamStrip } from "./agents.ts";
-import { Day, identifier, iso, modelPauseOf, Num, PER_CARD, taskRef } from "./common.ts";
-import { awake, needs } from "./needs.ts";
+import { Day, identifier, iso, modelPauseOf, Num, PER_CARD, taskRef, awake } from "./common.ts";
+import { needs } from "./needs.ts";
 
 
 async function waiting(tx: Tx, ws: WorkspaceId, user: UserId, now: Date): Promise<Home["waiting"]> {

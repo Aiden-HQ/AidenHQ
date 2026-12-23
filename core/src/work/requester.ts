@@ -15,6 +15,11 @@ export type Route = { kind: "agent"; agent: AgentId; task: TaskId } | { kind: "s
  */
 export type Purpose = "answer" | "idle" | "failure" | "action" | "notice" | { question: AskRoute | undefined };
 
+/** The owner's own work: filed by them, on the Board or from a connected app. */
+const ownerFiled = (by: Actor): boolean => by.kind === "user" || by.kind === "connector";
+/** `ownerFiled` over `core.tasks` aliased `t`. */
+export const OWNER_FILED_SQL = (t: string): string => `${t}.created_by->>'kind' in ('user', 'connector')`;
+
 const Facts = z.object({
   created_by: Actor,
   parent_id: TaskId.nullable(),
@@ -61,7 +66,7 @@ function routeOf(f: Facts, purpose: Purpose): Route {
   const told = purpose !== "answer" && purpose !== "idle";
   const question = typeof purpose === "object";
   const q = typeof purpose === "object" ? purpose.question : undefined;
-  const theirs = f.chat || f.created_by.kind === "user" || f.created_by.kind === "connector";
+  const theirs = f.chat || ownerFiled(f.created_by);
   const notices = (lastResort: boolean) => (purpose === "action" ? theirs : purpose === "failure" || (lastResort && purpose !== "idle"));
   const owner = (lastResort: boolean, fleet = false): Route => ({ kind: "owner", notice: notices(lastResort), ...(fleet ? { fleet: true } : {}) });
   if (theirs) return owner(false);

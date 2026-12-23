@@ -39,7 +39,7 @@ export { activeFromSettings, ModelPicksSetting } from "./live.ts";
 export { backoffMs, deadlines, disposition, judged, ranNothing, retryable, retryAfterMs, type Disposition } from "./outcome.ts";
 export { GENERATION } from "./stream.ts";
 export type { Spent } from "./stream.ts";
-export { AgentModels, ModelError, ModelErrorKind, PROVIDER_CONNECTIONS, PROVIDER_IDS, ProviderIdSchema, ROLES, Turn } from "./types.ts";
+export { AgentModels, ModelError, ModelErrorKind, PROVIDER_CONNECTIONS, PROVIDER_IDS, PROVIDER_LABEL, ProviderIdSchema, ROLES, Turn } from "./types.ts";
 export type { CallRecord, CatalogModel, Classified, ModelPick, Provider, ProviderId, Receipt, Role, TurnRequest } from "./types.ts";
 import { errText } from "../kinds/index.ts";
 

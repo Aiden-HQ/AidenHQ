@@ -8,15 +8,15 @@ import { answerTask, StaleAnswer, tasksApi } from "./kernel-tasks";
 import { BatchReview, type CardRow } from "./BatchReview";
 import { CardAlone, RowDetail, WaitingDetail, type Acts, type Receipt } from "./HomeDrawer";
 import { LaterMenu, localInstant } from "./LaterMenu";
-import { doneAction, needKey, laterRef, useNeedsKeys } from "./needs";
+import { doneAction, needAgents, needHref, needKey, laterRef, useNeedsKeys, type OneRow } from "./needs";
 import { useHome } from "./queries";
 import { channelName } from "./channel-names";
 import { clearDelivered, hereId, pushSupported } from "./phone";
 import { GetStartedCard, HomeAsk, ModelPauseCard, setupHeadline, Tips } from "./GettingStarted";
 import { Roster, TeamTiles } from "./HomeTeam";
-import { AskRow, TodoRow } from "./HomeRows";
+import { AskRow, StoppedRow, TodoRow } from "./HomeRows";
 import { Bone } from "./Skeleton";
-import { Banner, Button, Input, LinkButton, DigestList, Monogram, Page, SectionCard } from "./ui";
+import { Banner, Button, Input, LinkButton, DigestList, Page, SectionCard } from "./ui";
 import { addDays, clockOpts, todayIn, untilLabel, errText, cssVars } from "./util";
 import "./home.css";
 import { toast } from "./toast";
@@ -28,7 +28,7 @@ import { andList, productNames } from "./shared/library-title";
 const NOTIFY_KEY = "aidenhq.notify-ask";
 const RECEIPT_MS = 1800;
 /** What the detail drawer shows: a Needs row (by its key), a You're waiting on row (by its task's id), or a card that isn't in Needs (#/approvals/<id>). */
-const askingOf = (rows: NeedRow[]) => new Set(rows.flatMap((r) => (r.group === "ask" ? (r.agent?.key ?? []) : [])));
+const askingOf = (rows: NeedRow[]) => new Set(rows.flatMap((r) => (r.group === "ask" ? needAgents(r) : [])));
 type Pane = { kind: "row"; key: string } | { kind: "waiting"; id: string } | { kind: "card"; id: string } | null;
 
 /** What Later's toast says: "Hidden until tomorrow", else "Hidden until Fri". */
@@ -163,7 +163,7 @@ export function HomeView({ card, name, timezone, front, day }: { card?: string; 
   const stopSelecting = () => (setSelecting(false), setTicked(new Set()), setReviewing(false), setRejectAsk(false), setReason(""));
   const tick = (k: string) => setTicked((t) => { const n = new Set(t); if (n.has(k)) n.delete(k); else n.add(k); return n; });
 
-  const paneRow = pane?.kind === "row" ? rows.find((r) => needKey(r) === pane.key) : undefined;
+  const paneRow = pane?.kind === "row" ? rows.find((r): r is OneRow => r.kind !== "stopped" && needKey(r) === pane.key) : undefined;
   const paneWaiting = pane?.kind === "waiting" ? waitingOn.rows.find((w) => w.id === pane.id) : undefined;
 
   // A Later snooze ends at 08:00 in the owner's timezone with no event: read Home again at the next 08:00.
@@ -190,6 +190,8 @@ export function HomeView({ card, name, timezone, front, day }: { card?: string; 
       throw e;
     }
   };
+  // An agent's task comes back open, its question or failure gone: that is said as what it is.
+  const undoClose = (row: NeedRow, task: string, how: string) => toast(`${row.title} · ${how}`, { label: row.group === "todo" ? "Undo" : "Reopen", run: () => void tasksApi.reopen(task).then(() => (receipt(row, null), reload()), (e) => fail(e, "undo")) });
   const acts: Acts = {
     answer: (row, text) => attempt("answer", () => answerTask(row.task.id, text, row.wait)).then(() => receipt(row, { text: `Sent: ${text}` })),
     tapped: (row, option) => attempt("answer", () => homeApi.answer(row.id, option)).then(() => receipt(row, { text: `Answered: ${row.question.options[option] ?? ""}` })),
@@ -213,7 +215,7 @@ export function HomeView({ card, name, timezone, front, day }: { card?: string; 
         await attempt("do that", () => tasksApi.close(row.task.id, "done"));
         receipt(row, { text: "Marked done" });
         // A to-do ticked off can be taken back, as on Tasks.
-        if (row.group === "todo") toast(`${row.title} · done`, { label: "Undo", run: () => void tasksApi.reopen(row.task.id).then(() => (receipt(row, null), reload()), (e) => fail(e, "undo")) });
+        if (row.group === "todo") undoClose(row, row.task.id, "done");
       }
       else if (act === "retry") await acts.retry(row);
     },
@@ -221,8 +223,11 @@ export function HomeView({ card, name, timezone, front, day }: { card?: string; 
       if (!receipts.has(needKey(row))) await attempt("send that", () => tasksApi.comment(row.task.id, text)).then(() => receipt(row, { text: said }));
     },
     dismiss: async (row) => {
-      if (receipts.has(needKey(row)) || row.kind !== "open") return;
-      await attempt("dismiss", () => tasksApi.close(row.task.id, "cancelled")).then(() => receipt(row, { text: "Dismissed" }));
+      const task = row.closes ? row.task : null;
+      if (receipts.has(needKey(row)) || !task) return;
+      await attempt("dismiss", () => tasksApi.close(task.id, "cancelled"));
+      receipt(row, { text: "Dismissed" });
+      undoClose(row, task.id, "dismissed");
     },
     retry: async (row) => {
       if (row.kind !== "failed") return;
@@ -230,6 +235,8 @@ export function HomeView({ card, name, timezone, front, day }: { card?: string; 
     },
     resolve: (row, outcome) => attempt("save that", () => homeApi.resolve(row.write, outcome)).then(() => receipt(row, { text: outcome === "delivered" ? "Marked as arrived" : "Marked as not arrived" })),
   };
+  // One task of a stopped row: the row stays for the rest.
+  const retryTask = (task: string) => attempt("retry", () => tasksApi.retry(task)).then(async () => (toast("Retrying"), await reload()));
   const rejectPicked = async () => {
     setRejecting(true);
     let failed = 0;
@@ -251,8 +258,8 @@ export function HomeView({ card, name, timezone, front, day }: { card?: string; 
   // ignore: a failed key action was already said by fail()
   const quiet = (f: () => Promise<void>) => void f().catch(() => {});
   // A to-do's title opens its task; an ask opens in Home's drawer.
-  const openRow = (r: NeedRow) => (keys.setAt(needKey(r)), r.group === "todo" && r.task ? void (location.hash = `#/t/${r.task.identifier}`) : setPane({ kind: "row", key: needKey(r) }));
-  const keys = useNeedsKeys(live, { open: openRow, done: (r) => quiet(() => (r.kind === "open" && r.agent ? acts.reply(r, "Carry on", "Told to carry on") : acts.done(r))), dismiss: (r) => quiet(() => acts.dismiss(r)), later: (r) => quiet(() => acts.later(r, addDays(todayIn(timezone), 1))) }, front);
+  const openRow = (r: NeedRow) => (keys.setAt(needKey(r)), r.kind === "stopped" ? void (location.hash = needHref(r)) : r.group === "todo" && r.task ? void (location.hash = `#/t/${r.task.identifier}`) : setPane({ kind: "row", key: needKey(r) }));
+  const keys = useNeedsKeys(live, { open: openRow, done: (r) => quiet(async () => (r.kind === "stopped" ? openRow(r) : r.kind === "open" && r.agent ? acts.reply(r, "Carry on", "Told to carry on") : acts.done(r))), dismiss: (r) => quiet(() => acts.dismiss(r)), later: (r) => quiet(() => acts.later(r, addDays(todayIn(timezone), 1))) }, front);
 
   // #/approvals/<id>: that row's pane, or the card read alone when it isn't in Needs you (decided, or not listed).
   const inNeeds = card ? rows.find((r) => r.kind === "approval" && (r.id === card || r.decision.id === card)) : undefined;
@@ -287,12 +294,13 @@ export function HomeView({ card, name, timezone, front, day }: { card?: string; 
   const unreached = !setup && gs?.reach.set === false;
   const todayV = todayView(data.today, data.todayRead);
   const todayCard = todayV && !setup ? <TodayCard view={todayV} /> : null;
+  // The rail ends about where the list beside it does: You're waiting on shows what is left of that height, four rows at least.
+  const listRows = Math.ceil(asks.length * 1.5) + (asks.length ? 1 : 0) + todos.length;
+  const waitingCard = waitingOn.card(Math.max(4, listRows - (todayV && "events" in todayV ? todayV.events.filter((e) => !over(e)).length : 0) - 2));
   const links = !setup && !!day && !!(day.triage || day.week);
   const showList = asks.length > 0 || todos.length > 0 || links;
   const moreTodos = data.needs.total - data.needs.rows.length + allTodos.length - todos.length;
-  // Side by side while the two are about as long; stacked when one would leave the other's card mostly blank.
-  const side = !!waitingOn.card && !!todayCard && Math.abs(waitingOn.rows.length - (todayV && "events" in todayV ? todayV.events.length : 1)) <= 2;
-  const rowProps = (r: NeedRow) => {
+  const rowProps = (r: OneRow) => {
     const k = needKey(r);
     return { active: keys.at === k || (pane?.kind === "row" && pane.key === k), receipt: receipts.get(k) ?? null, leaving: leaving.has(k), onGone: () => setGone((g) => new Set(g).add(k)), linkLabel: linkLabel(r), timezone, acts, onPick: () => keys.setAt(k) };
   };
@@ -310,8 +318,8 @@ export function HomeView({ card, name, timezone, front, day }: { card?: string; 
   return (
     <Page className="home" label="Home">
       <header className="home-head enter">
-        <p className="home-date">{date}</p>
         <h1>{setup ? `${hello} ${setupHeadline(gs!)}` : hello}</h1>
+        <p className="home-date">{date}</p>
       </header>
       {/* Said until it is fixed: nothing sent to the owner arrives anywhere else. */}
       {unreached && (
@@ -328,6 +336,7 @@ export function HomeView({ card, name, timezone, front, day }: { card?: string; 
       {/* A pause stays on Home through setup and after it, until the cause is fixed, not only a notice that goes once seen. */}
       {gs && <ModelPauseCard model={gs.model} />}
       {setup && gs?.model.ready && <HomeAsk secondary />}
+      <div className="home-cols">
       {showList && (
         <section className="home-list enter" style={cssVars({ "--i": 3 })} aria-label="Your list">
           {asks.length > 0 && (
@@ -340,6 +349,7 @@ export function HomeView({ card, name, timezone, front, day }: { card?: string; 
               <div className="hl-asks" role="listbox" aria-label="Your agents are asking">
                 {asks.map((r, i) => {
                   const k = needKey(r);
+                  if (r.kind === "stopped") return <StoppedRow key={k} row={r} lead={i === 0 && !selecting} active={keys.at === k} onPick={() => keys.setAt(k)} onRetry={retryTask} />;
                   return <AskRow key={k} row={r} lead={i === 0 && !selecting} {...rowProps(r)} onOpen={() => openRow(r)} onExpired={() => (receipt(r, { text: "Expired: not answered in time" }), void reload())} pick={selecting && cards.some((c) => c === r) ? { on: ticked.has(k), toggle: () => tick(k) } : undefined} />;
                 })}
               </div>
@@ -387,12 +397,13 @@ export function HomeView({ card, name, timezone, front, day }: { card?: string; 
           )}
         </section>
       )}
-      {(waitingOn.card || todayCard) && (
-        <div className={`hl-pair${side ? " side" : ""}`}>
-          {waitingOn.card && <div className="home-waiting enter" style={cssVars({ "--i": 4 })}>{waitingOn.card}</div>}
-          {todayCard && <div className="home-today enter" style={cssVars({ "--i": 5 })}>{todayCard}</div>}
+      {(waitingCard || todayCard) && (
+        <div className="home-rail">
+          {todayCard && <div className="enter" style={cssVars({ "--i": 4 })}>{todayCard}</div>}
+          {waitingCard && <div className="enter" style={cssVars({ "--i": 5 })}>{waitingCard}</div>}
         </div>
       )}
+      </div>
       {setup ? <Roster team={data.team} asking={askingOf(data.needs.rows)} /> : <><TeamTiles team={data.team} asking={askingOf(data.needs.rows)} noModel={gs?.model.ready === false} />{gs && <Tips gs={gs} reload={reload} />}</>}
       {detail}
       {reviewing && picked.length > 0 && <BatchReview rows={picked} onClose={() => setReviewing(false)} onDecided={(r, as) => acts.decided(r, as)} />}
@@ -404,6 +415,7 @@ export function HomeView({ card, name, timezone, front, day }: { card?: string; 
 function useWaitingOn(waiting: Waiting[] | null, timezone: string, reload: () => Promise<void>, opened: string | null, open: (id: string) => void) {
   // Rows the owner closed here: hidden at once, back with the error if the close is refused.
   const [closed, setClosed] = useState<Set<string>>(new Set());
+  const [all, setAll] = useState(false);
   const forget = (id: string) => setClosed((s) => (s.delete(id), new Set(s)));
   const refused = (e: unknown, what: string, id: string) => (forget(id), toast(`Couldn't ${what}: ${errText(e)}`));
   // The row hides at once; the read after the close is the truth, so the entry is dropped then (a task reopened later shows again).
@@ -424,13 +436,14 @@ function useWaitingOn(waiting: Waiting[] | null, timezone: string, reload: () =>
     );
   };
   const rows = (waiting ?? []).filter((w) => !closed.has(w.id));
-  const card = rows.length > 0 && (
+  // Never a "Show 1 more": the line would take the row's own place.
+  const card = (fits: number, shown = rows.length - fits <= 1 ? rows.length : fits) => rows.length > 0 && (
     <SectionCard title="You're waiting on" action={<a className="home-all" href="#/tasks?show=waiting">All in Tasks →</a>} flush>
       <DigestList
         items={rows.map((w) => ({
           id: `waiting:${w.id}`,
-          face: <Monogram name={w.task.title} size={24} />,
-          text: <span className="home-line"><b>{w.task.title}</b><span>{w.quietDays >= 1 ? `${w.quietDays}d quiet` : "Today"}</span></span>,
+          text: w.task.title,
+          meta: w.quietDays >= 1 ? `${w.quietDays}d quiet` : "Today",
           title: w.task.title,
           onOpen: () => open(w.id),
           active: opened === w.id,
@@ -442,8 +455,9 @@ function useWaitingOn(waiting: Waiting[] | null, timezone: string, reload: () =>
             </>
           ),
         }))}
-        limit={rows.length}
+        limit={all ? rows.length : shown}
       />
+      {rows.length > shown && <button type="button" className="hl-more" onClick={() => setAll(!all)}>{all ? "Show fewer" : `Show ${rows.length - shown} more`}</button>}
     </SectionCard>
   );
   return { card, rows, close, later };
@@ -478,7 +492,9 @@ function TodayLost({ connection }: { connection: string }) {
     </SectionCard>
   );
 }
+const over = (e: { end?: string | undefined; all_day: boolean }) => !e.all_day && !!e.end && Date.parse(e.end) < Date.now();
 function TodayCard({ view }: { view: TodayView }) {
+  const [all, setAll] = useState(false);
   if (view.lost !== undefined) return <TodayLost connection={view.lost} />;
   if (view.reading) {
     return (
@@ -488,14 +504,17 @@ function TodayCard({ view }: { view: TodayView }) {
     );
   }
   const { events, note } = view;
+  const ended = events.filter(over);
+  const next = events.find((e) => !e.all_day && Date.parse(e.start) > Date.now());
   return (
     <SectionCard title="Today" meta={events.length ? `${events.length} event${events.length === 1 ? "" : "s"}` : undefined} flush>
       {events.length > 0 && (
         <DigestList
-          items={events.map((e) => ({ id: e.id, face: <span className="home-time">{e.all_day ? "All day" : timeIn(undefined, new Date(e.start))}</span>, text: e.title, ...(e.url ? { external: e.url } : {}), ...(e.prep ? { link: { label: "Prep ready", href: `#/t/${e.prep}` } } : {}) }))}
+          items={(all ? events : events.filter((e) => !over(e))).map((e) => ({ id: e.id, face: <span className={`home-time${e === next ? " next" : over(e) ? " over" : ""}`}>{e.all_day ? "All day" : timeIn(undefined, new Date(e.start))}</span>, text: e.title, ...(e.url ? { external: e.url } : {}), ...(e.prep ? { link: { label: "Prep ready", href: `#/t/${e.prep}` } } : {}) }))}
           limit={events.length}
         />
       )}
+      {ended.length > 0 && <button type="button" className="hl-more" onClick={() => setAll(!all)}>{all ? "Hide earlier" : `Show ${ended.length} earlier`}</button>}
       {note && <p className={`home-note${view.warn ? " home-note-warn" : ""}`} role="status">{note}</p>}
     </SectionCard>
   );
@@ -517,10 +536,12 @@ function HomeSkeleton({ error, retry, painted, name }: { error: string; retry: (
         </Banner>
       )}
       {painted && !error && <Banner>Showing what this device last saw, from {timeIn(undefined, new Date(painted.asOf))}. Updating…</Banner>}
-      <div className="hl-pair side" aria-busy="true" aria-label="Loading">
-        <Bone h={340} className="home-bone hl-bone-list" />
-        <Bone h={190} className="home-bone" />
-        {painted?.today && painted.today.events.length > 0 ? <TodayCard view={{ events: painted.today.events, note: null, warn: false }} /> : <Bone h={190} className="home-bone" />}
+      <div className="home-cols" aria-busy="true" aria-label="Loading">
+        <Bone h={460} className="home-bone" />
+        <div className="home-rail">
+          {painted?.today && painted.today.events.length > 0 ? <TodayCard view={{ events: painted.today.events, note: null, warn: false }} /> : <Bone h={190} className="home-bone" />}
+          <Bone h={240} className="home-bone" />
+        </div>
       </div>
       {painted && painted.team.length > 0 && <TeamTiles team={painted.team} asking={new Set()} pending />}
     </Page>

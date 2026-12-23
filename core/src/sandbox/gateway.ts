@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { createParser } from "eventsource-parser";
 import { z } from "zod";
-import { GENERATION, backoffMs, createMemory, deadlines, judged, FIRST_TOKEN_MS, STREAM_IDLE_MS, OPENROUTER, OPENROUTER_WEB_SEARCH_TOKENS, OPENROUTER_WEB_SEARCH_USD, ranNothing, retryAfterMs, servedBy, ZDR_ROUTING, type CallRecord, type CatalogModel, type Classified, type Memory, type ModelErrorKind, type Provider, type ProviderId } from "../models/index.ts";
+import { GENERATION, backoffMs, createMemory, deadlines, judged, FIRST_TOKEN_MS, STREAM_IDLE_MS, OPENROUTER, OPENROUTER_WEB_SEARCH_TOKENS, OPENROUTER_WEB_SEARCH_USD, ranNothing, retryAfterMs, servedBy, ZDR_ROUTING, type CallRecord, type CatalogModel, type Classified, type Memory, type ModelErrorKind, type Provider, type ProviderId, PROVIDER_LABEL as LABEL } from "../models/index.ts";
 import { chargeChild, leaveUnpriced, noteCall, releaseUnstarted, settle as settleRow, stampGeneration, type LimitsOf, type SpendRef, type SpendRow, type TrueUp } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
 import { append } from "../events/index.ts";
@@ -20,7 +20,6 @@ import { isMap, TOOL_SEARCH_LIMIT, type WorkspaceId, log } from "../kinds/index.
 export type ModelRoute = "responses" | "chat/completions" | "messages";
 /** The providers a box's calls go to through this gateway. */
 export type BoxProvider = ProviderId;
-const LABEL: Record<BoxProvider, string> = { openrouter: "OpenRouter", chatgpt: "ChatGPT", claude: "Claude" };
 export type GatewayDeps = {
   store: Store;
   limits: LimitsOf;
