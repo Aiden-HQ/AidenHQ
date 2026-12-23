@@ -62,8 +62,9 @@
   .tools-row > .ui-input, .tools-row > .mods-search { max-width: none; }
   .tools-row.one .src { margin-left: 0; width: 100%; }
   .tools-row.one .src .ui-select { width: 100%; }
-  .list-card.installed > li { flex-wrap: wrap; }
-  .list-card.installed > li > .li-acts { width: 100%; justify-content: flex-start; padding-left: 44px; }
+  /* The switch stays on the row; a row with a state or a button gives them their own line. */
+  .list-card.installed > li:has(.li-acts > * + *) { flex-wrap: wrap; }
+  .list-card.installed > li:has(.li-acts > * + *) > .li-acts { width: 100%; justify-content: flex-start; padding-left: 44px; }
 }
 
 /* The Chat tab: the chat beside a side column (stacked under 1100px). */
