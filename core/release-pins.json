@@ -303,7 +303,7 @@
             "test": [
               "CMD",
               "bun",
-              "/app/service/src/health.ts"
+              "/app/browser/service/src/health.ts"
             ],
             "interval": "10s",
             "timeout": "8s",
@@ -318,6 +318,46 @@
       },
       "owners": {
         "profile": "1000:1000"
+      }
+    },
+    "calls": {
+      "owners": {
+        "profile": "1000:1000"
+      },
+      "services": {
+        "meet": {
+          "image": "browser",
+          "command": [
+            "bun",
+            "/app/calls/service/src/main.ts"
+          ],
+          "isolated": {
+            "bridge": "ahq-calls",
+            "subnet": "10.231.12.0/24"
+          },
+          "credential": true,
+          "volumes": [
+            "profile:/data"
+          ],
+          "tmp": "512m",
+          "shm": "512m",
+          "healthcheck": {
+            "test": [
+              "CMD",
+              "bun",
+              "/app/browser/service/src/health.ts",
+              "/status"
+            ],
+            "interval": "10s",
+            "timeout": "8s",
+            "retries": 6
+          },
+          "limits": {
+            "memory": "3g",
+            "cpus": 2,
+            "pids": 1024
+          }
+        }
       }
     }
   }
