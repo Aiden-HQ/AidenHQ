@@ -40,6 +40,9 @@ const withParams = (url: string, params: Params) => {
   return u.toString();
 };
 
+/** Keep one stalled vendor request inside the source call budget so its failure is observed and retried. */
+export const GOOGLE_REQUEST_TIMEOUT_MS = 30_000;
+
 const Reason = z.looseObject({ error: z.looseObject({ errors: z.array(z.looseObject({ reason: z.string().optional() })).optional() }) });
 function reasonOf(body: string): string[] {
   try {
@@ -67,7 +70,11 @@ export type Google = {
 
 export function client(ctx: Pick<HostApi, "http">, api: Api): Google {
   const call = async (url: string, method: "GET" | "POST", body?: unknown, extra: Record<string, string> = {}) => {
-    const res = await ctx.http.fetch({ url, method, credential: true, headers: { accept: "application/json", ...extra, ...(body === undefined ? {} : { "content-type": "application/json" }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    const res = await ctx.http.fetch({
+      url, method, timeout_ms: GOOGLE_REQUEST_TIMEOUT_MS, credential: true,
+      headers: { accept: "application/json", ...extra, ...(body === undefined ? {} : { "content-type": "application/json" }) },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
     // A 401 is a sign-in only the owner can renew: a source's pass waits on it instead of retrying every hour.
     if (res.status === 401) throw new NeedsAuthorization({ cause: "expired", message: problem(res.status, res.body).message.slice(0, 1000) });
     if (res.status < 200 || res.status > 299) throw problem(res.status, res.body, res.headers);

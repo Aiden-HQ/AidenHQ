@@ -1,6 +1,6 @@
 import { CursorInvalid, NeedsAuthorization, RateLimited, readOwn, sourceGap, z, type FetchFrom, type HostApi, type Item, type Json, type Row, type ScopeDecl, type SourceDecl, type Page, type SourceEvent, type StartResult } from "@aidenhq/core-sdk";
 import { createHash } from "node:crypto";
-import { client, GoogleApiError, GOOGLE, gmailRoot, Profile, unlessGone, type Api, type Google } from "./client.ts";
+import { client, GoogleApiError, GOOGLE, GOOGLE_REQUEST_TIMEOUT_MS, gmailRoot, Profile, unlessGone, type Api, type Google } from "./client.ts";
 import { drivePage, mailPage, touchedSince, wasSeeded } from "./cursor-compat.ts";
 import { parseItip } from "./itip.ts";
 import { b64url, GmailMessage, header } from "./mail.ts";
@@ -30,6 +30,9 @@ const FILE_REFUSALS = new Set(["insufficientFilePermissions", "notFound", "forbi
 const FOLDER = "application/vnd.google-apps.folder";
 const RELIST_EVERY_MS = 15 * 60_000;
 const RELIST_WINDOW_MS = 2 * 3_600_000;
+const RELIST_SEEN_MAX = 10_000;
+const DRIVE_CALL_RESERVE_MS = 5_000;
+const DRIVE_YIELD_MS = 60_000;
 
 const Started = Profile.extend({ historyId: z.string() });
 const Labels = z.looseObject({ labels: z.array(z.looseObject({ id: z.string(), name: z.string(), type: z.string().optional() })).optional() });
@@ -55,7 +58,28 @@ const DriveFile = z.looseObject({
 type DriveFile = z.infer<typeof DriveFile>;
 const Files = z.looseObject({ files: z.array(DriveFile).optional(), nextPageToken: z.string().optional(), incompleteSearch: z.boolean().optional() });
 const Drives = z.looseObject({ drives: z.array(z.looseObject({ id: z.string() })).optional(), nextPageToken: z.string().optional() });
-const Changes = z.looseObject({ changes: z.array(z.looseObject({ fileId: z.string().optional(), removed: z.boolean().optional(), changeType: z.string().optional(), file: DriveFile.optional() })).optional(), nextPageToken: z.string().optional(), newStartPageToken: z.string().optional() });
+const DriveChange = z.looseObject({ fileId: z.string().optional(), removed: z.boolean().optional(), changeType: z.string().optional(), file: DriveFile.optional() });
+type DriveChange = z.infer<typeof DriveChange>;
+const Changes = z.looseObject({ changes: z.array(DriveChange).optional(), nextPageToken: z.string().optional(), newStartPageToken: z.string().optional() });
+const DriveScanState = z.object({ page: z.string().optional(), ids: z.array(z.string()), listed: z.boolean().optional() });
+type DriveScan = z.infer<typeof DriveScanState>;
+const RelistState = z.object({ since: z.string(), page: z.string().optional(), drives: z.array(z.string()).optional(), scan: DriveScanState.optional(), seen: z.array(z.string()).optional() });
+type Relist = z.infer<typeof RelistState>;
+const HistoryDrivesState = z.object({ ids: z.array(z.string()), page: z.string().optional(), complete: z.boolean(), listed: z.boolean().optional() });
+const ChangeDoneState = z.object({ page: z.string(), keys: z.array(z.string()) });
+const driveScanJson = (s: DriveScan): Json => ({ ...(s.page === undefined ? {} : { page: s.page }), ids: s.ids, ...(s.listed === true ? { listed: true } : {}) });
+const relistJson = (r: Relist): Json => ({
+  since: r.since,
+  ...(r.page === undefined ? {} : { page: r.page }),
+  ...(r.drives?.length ? { drives: r.drives } : {}),
+  ...(r.scan === undefined ? {} : { scan: driveScanJson(r.scan) }),
+  ...(r.seen?.length ? { seen: r.seen } : {}),
+});
+const historyDrivesJson = (r: z.infer<typeof HistoryDrivesState>): Json => ({ ids: r.ids, complete: r.complete, ...(r.page === undefined ? {} : { page: r.page }), ...(r.listed === true ? { listed: true } : {}) });
+const changeKey = (c: DriveChange) => [
+  c.changeType ?? "", c.fileId ?? c.file?.id ?? "", c.removed === true ? "removed" : "",
+  c.file?.version ?? "", c.file?.modifiedTime ?? "", c.file?.mimeType ?? "", c.file?.trashed === true ? "trashed" : "",
+].join("|");
 
 const gone = (err: unknown, status: number) => err instanceof GoogleApiError && err.status === status;
 // Gmail answers 400 for a `pageToken` it does not recognise (its list calls take no other client-built input a token could be confused with).
@@ -511,19 +535,21 @@ const SHARED = "shared";
 
 function docsFns(g: Google, ctx: HostApi, { now }: Deps) {
   const DRIVE = `${g.api.www}/drive/v3`;
+  const driveRoom = () => ctx.call.deadline() - Date.now() >= GOOGLE_REQUEST_TIMEOUT_MS + DRIVE_CALL_RESERVE_MS;
   const accountOf = async (state: Record<string, Json>) =>
     typeof state.email === "string" ? { email: state.email, learned: false } : { email: (await g.get(About, `${DRIVE}/about`, { fields: "user(emailAddress)" })).user.emailAddress.toLowerCase(), learned: true };
 
   // The shared drives the account belongs to, in a fixed order: the reader lists each as its own corpus, beside `user`.
-  async function memberDrives(): Promise<string[]> {
-    const ids: string[] = [];
-    let page: string | undefined;
-    do {
+  async function memberDrives(scan: DriveScan = { ids: [] }): Promise<{ ids: string[]; page?: string; complete: boolean }> {
+    const ids = [...scan.ids];
+    let page = scan.page;
+    for (;;) {
+      if (!driveRoom()) return { ids, ...(page === undefined ? {} : { page }), complete: false };
       const r = await g.get(Drives, `${DRIVE}/drives`, { pageSize: 100, pageToken: page, fields: "nextPageToken,drives(id)" });
       ids.push(...(r.drives ?? []).map((d) => d.id));
       page = r.nextPageToken;
-    } while (page);
-    return ids.sort();
+      if (page === undefined) return { ids: ids.sort(), complete: true };
+    }
   }
 
   // What a file is as news: its row (stamped as seen now) and, unless trashed, its event. `at` is when it became news to the
@@ -535,45 +561,49 @@ function docsFns(g: Google, ctx: HostApi, { now }: Deps) {
 
   // One page of the files in a window: the corpus `user` (modified at or after `since`, folders excluded), then `shared` (what
   // was shared with the account since then, newest first), then each member drive. `incomplete` is Drive saying the page may lack files.
-  async function listFiles(account: string, email: string, since: string, page: string | undefined, seen: string): Promise<{ items: Item[]; next?: string; incomplete: boolean }> {
+  async function listFiles(
+    account: string, email: string, since: string, page: string | undefined, seen: string,
+    cachedDrives?: string[], scan?: DriveScan, skip?: ReadonlySet<string>,
+  ): Promise<{ items: Item[]; next?: string; incomplete: boolean; drives?: string[]; scan?: DriveScan }> {
+    if (!driveRoom()) throw new Error("the Drive call has too little time left to list another page");
     const at = drivePage(page);
-    const [corpus = USER, token = ""] = at === undefined ? [] : [at.slice(0, at.indexOf("|")), at.slice(at.indexOf("|") + 1)];
-    const modified = `modifiedTime >= '${new Date(since).toISOString()}' and mimeType != '${FOLDER}'`;
-    let r: z.infer<typeof Files>;
-    try {
-      r = await g.get(Files, `${DRIVE}/files`, {
-        q: corpus === SHARED ? `sharedWithMe = true and mimeType != '${FOLDER}'` : modified, pageSize: 100, pageToken: token || undefined, fields: `nextPageToken,incompleteSearch,files(${FILE_FIELDS})`,
-        supportsAllDrives: true, includeItemsFromAllDrives: true, ...(corpus === SHARED ? { orderBy: "sharedWithMeTime desc" } : {}), ...(corpus === USER || corpus === SHARED ? { corpora: "user" } : { corpora: "drive", driveId: corpus }),
-      });
-    } catch (err) {
-      // A page token Drive rejects (400) restarts that corpus's listing: a re-read of rows is harmless.
-      if (token && gone(err, 400)) return listFiles(account, email, since, `${corpus}|`, seen);
-      // A shared drive the account has left: its files are no longer listed, and the walk goes on to the next corpus.
-      if (corpus === USER || corpus === SHARED || !gone(err, 404)) throw err;
-      r = { files: [] };
-    }
-    // Newest share first: the listing ends at the first file shared before the window.
-    const inWindow = corpus === SHARED ? (r.files ?? []).filter((f) => f.sharedWithMeTime === undefined || f.sharedWithMeTime >= since) : (r.files ?? []);
-    const ended = corpus === SHARED && inWindow.length < (r.files ?? []).length;
-    const items = inWindow.map((f) => listed(account, email, f, seen));
-    const incomplete = r.incompleteSearch === true;
-    if (r.nextPageToken && !ended) return { items, next: `${corpus}|${r.nextPageToken}`, incomplete };
-    const drives = await memberDrives();
-    const after = corpus === USER ? SHARED : corpus === SHARED ? drives[0] : drives.find((d) => d > corpus);
-    return { items, incomplete, ...(after === undefined ? {} : { next: `${after}|` }) };
-  }
-
-  async function everyModifiedSince(account: string, email: string, since: string, seen: string): Promise<{ items: Item[]; incomplete: boolean }> {
-    const items: Item[] = [];
+    // A listed scan already finished both files pages: a resume with no page token starts at the shared drives.
+    const [corpus = scan?.listed ? SHARED : USER, token = ""] = at === undefined ? [] : [at.slice(0, at.indexOf("|")), at.slice(at.indexOf("|") + 1)];
+    let items: Item[] = [];
     let incomplete = false;
-    let page: string | undefined;
-    do {
-      const r = await listFiles(account, email, since, page, seen);
-      items.push(...r.items);
-      incomplete ||= r.incomplete;
-      page = r.next;
-    } while (page);
-    return { items, incomplete };
+    // A checkpointed enumeration carries the completed files page with it: resume the shared drives without listing files again.
+    if (!scan?.listed) {
+      const modified = `modifiedTime >= '${new Date(since).toISOString()}' and mimeType != '${FOLDER}'`;
+      let r: z.infer<typeof Files>;
+      try {
+        r = await g.get(Files, `${DRIVE}/files`, {
+          q: corpus === SHARED ? `sharedWithMe = true and mimeType != '${FOLDER}'` : modified, pageSize: 100, pageToken: token || undefined, fields: `nextPageToken,incompleteSearch,files(${FILE_FIELDS})`,
+          supportsAllDrives: true, includeItemsFromAllDrives: true, ...(corpus === SHARED ? { orderBy: "sharedWithMeTime desc" } : {}), ...(corpus === USER || corpus === SHARED ? { corpora: "user" } : { corpora: "drive", driveId: corpus }),
+        });
+      } catch (err) {
+        // A page token Drive rejects (400) restarts that corpus's listing: a re-read of rows is harmless.
+        if (token && gone(err, 400)) return listFiles(account, email, since, `${corpus}|`, seen, cachedDrives, scan, skip);
+        // A shared drive the account has left: its files are no longer listed, and the walk goes on to the next corpus.
+        if (corpus === USER || corpus === SHARED || !gone(err, 404)) throw err;
+        r = { files: [] };
+      }
+      // Newest share first: the listing ends at the first file shared before the window.
+      const inWindow = corpus === SHARED ? (r.files ?? []).filter((f) => f.sharedWithMeTime === undefined || f.sharedWithMeTime >= since) : (r.files ?? []);
+      const ended = corpus === SHARED && inWindow.length < (r.files ?? []).length;
+      items = inWindow.filter((f) => !skip?.has(f.id)).map((f) => listed(account, email, f, seen));
+      incomplete = r.incompleteSearch === true;
+      if (r.nextPageToken && !ended) return { items, next: `${corpus}|${r.nextPageToken}`, incomplete };
+      if (corpus === USER) return { items, incomplete, next: `${SHARED}|` };
+    }
+    if (cachedDrives === undefined) {
+      const found = await memberDrives(scan);
+      if (!found.complete) return { items, incomplete, scan: { ids: found.ids, ...(found.page === undefined ? {} : { page: found.page }), ...(incomplete ? {} : { listed: true }) } };
+      const after = corpus === SHARED ? found.ids[0] : found.ids.find((d) => d > corpus);
+      return { items, incomplete, drives: found.ids, ...(after === undefined ? {} : { next: `${after}|` }) };
+    }
+    const drives = cachedDrives;
+    const after = corpus === SHARED ? drives[0] : drives.find((d) => d > corpus);
+    return { items, incomplete, ...(after === undefined ? {} : { next: `${after}|` }) };
   }
 
   // A file the Changes feed or a sweep says may be gone: asked of Drive itself, since a removal also reports a move between
@@ -593,15 +623,21 @@ function docsFns(g: Google, ctx: HostApi, { now }: Deps) {
   // The removal sweep that ends a complete walk: every row no listing since the walk began showed, whatever its edit time (access
   // can end with no edit), is asked of Drive itself, in pages by file id (the cursor is the last id asked, so the sweep ends
   // whether or not an answer was written).
-  async function sweep(account: string, email: string, until: string, after: string, seen: string): Promise<{ items: Item[]; last: string; more: boolean }> {
+  async function sweep(account: string, email: string, until: string, after: string, seen: string): Promise<{ items: Item[]; last: string; more: boolean; yielded: boolean }> {
     const rows = z.array(z.object({ doc_id: z.string() })).parse(await readOwn(ctx, "unlisted", [account, until, after]));
     const items: Item[] = [];
+    let last = after;
     for (const { doc_id } of rows) {
+      if (!driveRoom()) return { items, last, more: true, yielded: true };
       const f = await removed(doc_id);
       items.push(f ? listed(account, email, f, seen) : tombstone(account, doc_id, seen));
+      last = doc_id;
     }
-    return { items, last: rows.at(-1)?.doc_id ?? after, more: rows.length >= SWEEP_PAGE };
+    return { items, last, more: rows.length >= SWEEP_PAGE, yielded: false };
   }
+
+  const stateOf = (set: Record<string, Json>, del: Set<string>) =>
+    Object.keys(set).length || del.size ? { state: { ...(Object.keys(set).length ? { set } : {}), ...(del.size ? { del: [...del] } : {}) } } : {};
 
   return {
     async scopes(): Promise<ScopeDecl[]> {
@@ -619,30 +655,97 @@ function docsFns(g: Google, ctx: HostApi, { now }: Deps) {
       return guard(async () => {
         const { email, learned } = await accountOf(state);
         const patch: Record<string, Json> = learned ? { email } : {};
+        const del = new Set<string>();
         const seen = iso(now().getTime());
-        const learnedState = Object.keys(patch).length ? { state: { set: patch } } : {};
         if (mode === "history") {
           if (!("since" in from)) throw new Error("a history read names a window");
+          const savedDrives = HistoryDrivesState.safeParse(state.historyDrives);
+          const cachedDrives = savedDrives.success && savedDrives.data.complete ? savedDrives.data.ids : undefined;
+          const scan = savedDrives.success && !savedDrives.data.complete
+            ? { ids: savedDrives.data.ids, ...(savedDrives.data.page === undefined ? {} : { page: savedDrives.data.page }), ...(savedDrives.data.listed === true ? { listed: true } : {}) }
+            : undefined;
           // The window's frozen end is when the walk began: a row no listing has shown since then, once every corpus has been read, is asked of Drive.
           const until = "until" in from ? from.until : undefined;
           if (from.page?.startsWith(SWEEP)) {
-            if (until === undefined) return { items: [], done: true, ...learnedState };
+            del.add("historyDrives");
+            if (until === undefined) return { items: [], done: true, ...stateOf(patch, del) };
             const r = await sweep(account, email, until, from.page.slice(SWEEP.length), seen);
-            return { items: r.items, done: !r.more, ...(r.more ? { next: { kind: "token", token: "history", page: `${SWEEP}${r.last}` } } : {}), ...learnedState };
+            const relist = RelistState.safeParse(state.relist);
+            if (relist.success) {
+              const sweptIds = r.items.flatMap((item) => typeof item.row?.doc_id === "string" ? [item.row.doc_id] : []);
+              if (sweptIds.length) {
+                const pendingSeen = new Set([...(relist.data.seen ?? []), ...sweptIds]);
+                if (pendingSeen.size > RELIST_SEEN_MAX) {
+                  delete patch.relist;
+                  del.add("relist");
+                  patch.relistSkippedAt = seen;
+                  patch.relistRecoverSince = relist.data.since;
+                } else {
+                  patch.relist = relistJson({ ...relist.data, seen: [...pendingSeen] });
+                }
+              }
+            }
+            return { items: r.items, done: !r.more, ...(r.more ? { next: { kind: "token", token: "history", page: `${SWEEP}${r.last}` }, ...(r.yielded ? { yieldMs: DRIVE_YIELD_MS } : {}) } : {}), ...stateOf(patch, del) };
           }
-          const r = await listFiles(account, email, from.since, from.page, seen);
+          if (!driveRoom()) return { items: [], done: false, next: { kind: "token", token: "history", ...(from.page === undefined ? {} : { page: from.page }) }, unread: true, yieldMs: DRIVE_YIELD_MS, ...stateOf(patch, del) };
+          const r = await listFiles(account, email, from.since, from.page, seen, cachedDrives, scan);
+          const resume = { kind: "token" as const, token: "history", ...(from.page === undefined ? {} : { page: from.page }) };
+          if (r.scan) {
+            patch.historyDrives = historyDrivesJson({ ...r.scan, complete: false });
+            return { items: r.items, done: false, next: resume, ...(r.incomplete ? { yieldMs: INCOMPLETE_RETRY_MS } : {}), ...stateOf(patch, del) };
+          }
+          if (r.drives) patch.historyDrives = historyDrivesJson({ ids: r.drives, complete: true });
           // A page Drive says may lack files commits what it has and is read again: nothing is inferred from an incomplete listing.
-          if (r.incomplete) return { items: r.items, done: false, next: { kind: "token", token: "history", page: drivePage(from.page) ?? `${USER}|` }, yieldMs: INCOMPLETE_RETRY_MS, ...learnedState };
-          if (r.next) return { items: r.items, done: false, next: { kind: "token", token: "history", page: r.next }, ...learnedState };
+          if (r.incomplete) return { items: r.items, done: false, next: { kind: "token", token: "history", page: drivePage(from.page) ?? `${USER}|` }, yieldMs: INCOMPLETE_RETRY_MS, ...stateOf(patch, del) };
+          if (r.next) return { items: r.items, done: false, next: { kind: "token", token: "history", page: r.next }, ...stateOf(patch, del) };
           // Every corpus read, complete: the sweep follows (a window with no frozen end proves no removals).
-          if (until === undefined) return { items: r.items, done: true, ...learnedState };
-          return { items: r.items, done: false, next: { kind: "token", token: "history", page: SWEEP }, ...learnedState };
+          delete patch.historyDrives;
+          del.add("historyDrives");
+          if (until === undefined) return { items: r.items, done: true, ...stateOf(patch, del) };
+          return { items: r.items, done: false, next: { kind: "token", token: "history", page: SWEEP }, ...stateOf(patch, del) };
         }
         if (!("token" in from)) throw new Error("the Drive source reads token cursors only");
+        const changePage = from.page ?? from.token;
+        const relist = RelistState.safeParse(state.relist);
+        let pending: Relist | undefined = relist.success ? relist.data : undefined;
+        const relistWaiting = typeof state.relistSkippedAt === "string" && now().getTime() - Date.parse(state.relistSkippedAt) < RELIST_EVERY_MS;
+        const recoverSince = typeof state.relistRecoverSince === "string" ? state.relistRecoverSince : undefined;
+        if (from.page === undefined && pending === undefined && !relistWaiting && now().getTime() - (typeof state.relistedAt === "string" ? Date.parse(state.relistedAt) : 0) >= RELIST_EVERY_MS) {
+          const windowSince = iso(now().getTime() - RELIST_WINDOW_MS);
+          pending = { since: recoverSince !== undefined && Date.parse(recoverSince) < Date.parse(windowSince) ? recoverSince : windowSince };
+          patch.relist = relistJson(pending);
+          if (recoverSince !== undefined) del.add("relistRecoverSince");
+        }
+        const items: Item[] = [];
+        if (pending && driveRoom()) {
+          const r = await listFiles(account, email, pending.since, pending.page, seen, pending.drives, pending.scan, new Set(pending.seen ?? []));
+          const drives = r.drives ?? pending.drives;
+          items.push(...r.items);
+          // A listing Drive calls incomplete is owed: the recovery walk reads that window again, with backoff.
+          if (r.incomplete) await sourceGap(ctx, { scopes: [scope], from: new Date(pending.since) });
+          if (r.scan) {
+            pending = { ...pending, scan: r.scan };
+            patch.relist = relistJson(pending);
+          } else if (r.next) {
+            pending = { since: pending.since, page: r.next, ...(drives === undefined ? {} : { drives }), ...(pending.seen?.length ? { seen: pending.seen } : {}) };
+            patch.relist = relistJson(pending);
+          } else {
+            pending = undefined;
+            delete patch.relist;
+            del.add("relist");
+            patch.relistedAt = seen;
+          }
+        }
+        if (!driveRoom()) {
+          return {
+            items, done: false, next: { kind: "token", token: from.token, ...(from.page === undefined ? {} : { page: from.page }) },
+            ...(items.length === 0 ? { unread: true } : {}), yieldMs: DRIVE_YIELD_MS, ...stateOf(patch, del),
+          };
+        }
         let r: z.infer<typeof Changes>;
         try {
           r = await g.get(Changes, `${DRIVE}/changes`, {
-            pageToken: from.page ?? from.token, pageSize: 100, includeRemoved: true, supportsAllDrives: true, includeItemsFromAllDrives: true, fields: `nextPageToken,newStartPageToken,changes(fileId,removed,changeType,file(${FILE_FIELDS}))`,
+            pageToken: changePage, pageSize: 100, includeRemoved: true, supportsAllDrives: true, includeItemsFromAllDrives: true, fields: `nextPageToken,newStartPageToken,changes(fileId,removed,changeType,file(${FILE_FIELDS}))`,
           });
         } catch (err) {
           // Only this call's 400/404 means the Changes token is dead.
@@ -651,32 +754,61 @@ function docsFns(g: Google, ctx: HostApi, { now }: Deps) {
         }
         // A change is news when the feed delivers it, whatever the file's own modified time says (a file shared late).
         const at = seen;
-        const items: Item[] = [];
-        // files.list lags behind Drive, so a late file can predate the feed's token: the last two hours are re-listed now and
-        // then, at the start of a walk, so every change this walk carries is written after the listing and wins over it.
-        if (from.page === undefined && now().getTime() - (typeof state.relistedAt === "string" ? Date.parse(state.relistedAt) : 0) >= RELIST_EVERY_MS) {
-          const since = iso(now().getTime() - RELIST_WINDOW_MS);
-          const relisted = await everyModifiedSince(account, email, since, seen);
-          items.push(...relisted.items);
-          // A listing Drive calls incomplete is owed: the recovery walk reads that window again, with backoff.
-          if (relisted.incomplete) await sourceGap(ctx, { scopes: [scope], from: new Date(since) });
-          patch.relistedAt = seen;
-        }
-        for (const c of r.changes ?? []) {
-          if (c.changeType === "drive") continue;
-          const f = c.file ?? (c.fileId === undefined ? undefined : await removed(c.fileId));
-          if (!f) {
-            if (c.fileId !== undefined) items.push(tombstone(account, c.fileId, at));
+        const changes = r.changes ?? [];
+        // A deadline cut replays the same Changes page and skips only change identities already committed, never array positions.
+        const savedDone = ChangeDoneState.safeParse(state.changeDone);
+        const processed = new Set(savedDone.success && savedDone.data.page === changePage ? savedDone.data.keys : []);
+        const pendingSeen = new Set(pending?.seen ?? []);
+        let stopped = false;
+        for (const c of changes) {
+          const key = changeKey(c);
+          if (processed.has(key)) continue;
+          if (c.changeType === "drive") {
+            processed.add(key);
             continue;
           }
-          if (f.mimeType === FOLDER) continue;
-          items.push({ at, table: "doc", row: docRow(account, f, seen), present: true });
-          // The event is its own item: a revision the history scan or the relist stored first still announces.
-          if (!f.trashed) items.push({ at, events: [driveEvent(email, f)] });
+          let f = c.file;
+          if (!f && c.fileId !== undefined) {
+            if (!driveRoom()) {
+              stopped = true;
+              break;
+            }
+            f = await removed(c.fileId);
+          }
+          if (!f) {
+            if (c.fileId !== undefined) items.push(tombstone(account, c.fileId, at));
+          } else if (f.mimeType !== FOLDER) {
+            items.push({ at, table: "doc", row: docRow(account, f, seen), present: true });
+            // The event is its own item: a revision the history scan or the relist stored first still announces.
+            if (!f.trashed) items.push({ at, events: [driveEvent(email, f)] });
+          }
+          processed.add(key);
+          const changedId = c.fileId ?? f?.id;
+          // A later relist page must not revive or overwrite what this live change committed.
+          if (pending && changedId !== undefined) pendingSeen.add(changedId);
         }
-        const done = r.nextPageToken === undefined;
-        const next = done ? { kind: "token" as const, token: r.newStartPageToken ?? from.token } : { kind: "token" as const, token: from.token, page: r.nextPageToken };
-        return { items, next, done, ...(Object.keys(patch).length ? { state: { set: patch } } : {}) };
+        if (pending && pendingSeen.size) {
+          if (pendingSeen.size > RELIST_SEEN_MAX) {
+            patch.relistRecoverSince = pending.since;
+            pending = undefined;
+            delete patch.relist;
+            del.add("relist");
+            patch.relistSkippedAt = seen;
+          } else {
+            pending = { ...pending, seen: [...pendingSeen] };
+            patch.relist = relistJson(pending);
+          }
+        }
+        const changesDone = !stopped && r.nextPageToken === undefined;
+        const done = changesDone && pending === undefined;
+        const next = stopped
+          ? { kind: "token" as const, token: from.token, page: changePage }
+          : changesDone
+            ? { kind: "token" as const, token: r.newStartPageToken ?? from.token }
+            : { kind: "token" as const, token: from.token, page: r.nextPageToken };
+        if (stopped) patch.changeDone = { page: changePage, keys: [...processed] };
+        else del.add("changeDone");
+        return { items, next, done, ...(stopped ? { yieldMs: DRIVE_YIELD_MS } : {}), ...stateOf(patch, del) };
       });
     },
   };

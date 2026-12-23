@@ -41,6 +41,8 @@ export type HttpRequest = {
   headers?: Record<string, string>;
   body?: string;
   body_base64?: string;
+  // A per-request bound in milliseconds, never beyond the call's own deadline.
+  timeout_ms?: number;
   // Inject the invoke's bound connection credential, or one of the module's declared secrets (by name or handle).
   credential?: true;
   secret?: string;
