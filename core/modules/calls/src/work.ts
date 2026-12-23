@@ -181,9 +181,7 @@ async function join(ctx: HostApi, now: Date, self: string | undefined, status: s
       // One call at a time: the one Aiden is in runs over until another is due.
       await q("update calls set queued_at = $2 where id = $1", [call.id, now]);
       if (paused && !call.manual) return out;
-      if (current.ends_at > now) {
-        if (call.queued_at === null) out.push({ position, kind: "notify", notice: { kind: "alert", text: `I'm still in "${current.title}", so I'll get to "${call.title}" when it ends.`, dedupe_key: `calls:overlap:${call.id}` } });
-      } else if (current.phase !== "leaving") {
+      if (current.ends_at <= now && current.phase !== "leaving") {
         await service.leave(ctx, current.id);
         await q("update calls set phase = 'leaving' where id = $1", [current.id]);
       }

@@ -103,10 +103,12 @@ test("one call at a time: Aiden stays past the end until the next is due, then l
   const first = event("evt-first", -4, 20);
   await calendar(first);
   await tick();
+  const since = await head();
   await calendar(event("evt-second", 0, 30, "xyz-abcd-efg"));
   await tick();
-  // The first is still running, so the second waits.
+  // The first is still running, so the second waits, and queuing it asks nothing of the owner.
   expect([meet.joins.length, meet.left.length]).toEqual([1, 0]);
+  expect(await alerts(since)).toEqual([]);
   await calendar({ ...first, end: inMinutes(-1) });
   await tick();
   expect(meet.left).toEqual([meet.joins[0]?.id ?? ""]);
