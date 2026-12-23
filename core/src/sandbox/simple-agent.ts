@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { MANIFEST_HEADER } from "@aidenhq/core-sdk";
+import { MANIFEST_HEADER, RESERVED_AGENT_KEYS } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { refuse, type AttemptRef, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import { cronProblem, describeCron, validZone, type ClockFormat } from "../schedule/index.ts";
@@ -27,7 +27,7 @@ export const AGENT_NEW_SCHEMA = {
   properties: {
     job: { type: "string", description: "Its job in two to four words, as after its name: ticket watcher" },
     instruction: { type: "string", description: "What each run does, complete on its own: where to look, what counts, how to show it. The owner's words, made precise" },
-    reads: { type: "array", items: { type: "string" }, maxItems: 5, description: "The connections it reads, by name (jira, github); empty when it needs only the web or the owner's tasks" },
+    reads: { type: "array", items: { type: "string" }, maxItems: 5, description: "The connections it reads, by name (jira, github); empty when it needs only the web or the owner's tasks. One that reads a connection has the web off" },
     schedule: { type: "string", description: "Five cron fields in digits, `0 9 * * 1-5` for weekdays at 9. Leave out for one that works only when asked" },
     timezone: { type: "string", description: "Only when the owner named another place's time: its IANA zone" },
     name: { type: "string", description: "Only a name the owner chose; left out, it gets one" },
@@ -44,9 +44,10 @@ const candidates = (job: string) => {
   const first = job.charAt(0).toUpperCase();
   return [...NAMES.filter((n) => n.startsWith(first)), ...NAMES.filter((n) => !n.startsWith(first))];
 };
-// The module's and the agent's one key: the name as a key, or a made one where it has no letters a key takes.
+// The module's and the agent's one key: the name as a key, or a made one where it has no letters a key takes or is one of the Board's pages.
 const keyOf = (name: string) => {
   const slug = name.normalize("NFKD").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  if (RESERVED_AGENT_KEYS.has(slug)) return `${slug}-agent`;
   return /^[a-z]/.test(slug) ? slug : `agent-${createHash("sha256").update(name).digest("hex").slice(0, 8)}`;
 };
 const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
@@ -85,7 +86,8 @@ export async function renderAgent(tx: Tx, ws: WorkspaceId, a: AgentNewArgs, d: N
   const bad = a.schedule === undefined ? undefined : cronProblem(a.schedule);
   if (bad) return refuse("invalid", bad);
   if (a.timezone !== undefined && !validZone(a.timezone)) return refuse("invalid", `${a.timezone} is not a time zone; use an IANA name such as Asia/Dubai`);
-  const reads = [...new Set(a.reads)];
+  const reads = [...new Set(a.reads)].filter((c) => c !== "web");
+  if (reads.length && a.reads.includes("web")) return refuse("no_web", `an agent that reads ${reads.join(", ")} has the web off, so nothing it reads can send the owner's data out. Leave \`web\` out, or have the Agent Architect design one that needs both`);
   const here = new Set((await tx.query("select name from core.connections where workspace_id = $1 and name = any($2)", [ws, reads])).rows.map((r) => String(r.name)));
   const unknown = reads.filter((n) => !here.has(n));
   if (unknown.length) return refuse("unknown_connection", `there is no connection ${unknown.join(", ")} to read; fleet_catalog lists them (the web and the owner's tasks need none)`);
@@ -118,6 +120,8 @@ export async function renderAgent(tx: Tx, ws: WorkspaceId, a: AgentNewArgs, d: N
         description: `${job}. ${sees}: ${a.instruction.replace(/\s+/g, " ").slice(0, 300)}`,
         ...(boss ? { reports_to: boss.key } : {}),
         read_only: true,
+        // Untrusted text beside private data: no web, so nothing it reads can send that data out in a query or an address.
+        ...(reads.length ? { web_search: "disabled" } : {}),
         connections: optional,
         teammate: { job, does: `${sees}. Changes nothing.` },
       },
@@ -135,7 +139,7 @@ export async function renderAgent(tx: Tx, ws: WorkspaceId, a: AgentNewArgs, d: N
               after_connect: reads[0] ?? "web",
               catch_up: "latest",
               report: "chat",
-              uses: { ...optional, "web?": "read", core: ["task_list", "task_get", "task_search", "memory_read", "memory_note", "memory_forget"] },
+              uses: { ...optional, ...(reads.length ? {} : { "web?": "read" }), core: ["task_list", "task_get", "task_search", "memory_read", "memory_note", "memory_forget"] },
               schedules: [{ schedule: a.schedule, timezone: a.timezone ?? "${settings.timezone}" }],
             },
           },

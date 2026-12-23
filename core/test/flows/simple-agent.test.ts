@@ -106,6 +106,10 @@ test("one sentence makes a live agent that only reads, runs once at once and rep
   expect(await team(p)).toEqual([{ key: "tara", name: "Tara", on: true }]);
   // Every read of what it named, and nothing that writes: not even the post and the library change every agent is given.
   expect((await grants(p, "tara")).filter((t) => !t.startsWith("core."))).toEqual(["jira.get_issue", "jira.search"]);
+  // It reads what others wrote beside the owner's data, so the web is off, for its runs too.
+  const made = z.looseObject({ agents: z.record(z.string(), z.looseObject({ web_search: z.string() })), routines: z.record(z.string(), z.looseObject({ uses: z.record(z.string(), z.unknown()) })) }).parse(Bun.YAML.parse((await p.at("modules/tara/manifest.yaml")) ?? ""));
+  expect(made.agents.tara?.web_search).toBe("disabled");
+  expect(Object.keys(made.routines["tara-report"]?.uses ?? {})).toEqual(["jira?", "core"]);
   // No form, no question, no card.
   expect(await p.h.q("select 1 from core.decisions")).toEqual([]);
   expect(await results(p, "tara", 1)).toEqual(["SEC-1 has no assignee."]);
@@ -118,6 +122,7 @@ test("the call has no room for a write, code, an app or a page, and reads only c
   const [code, core, tool, gone, clock] = await p.ask([{ ...NEW, reads: ["code"] }, { ...NEW, reads: ["core"] }, { ...NEW, reads: ["jira.create"] }, { ...NEW, reads: ["github"] }, { ...NEW, schedule: "each morning" }]);
   for (const r of [code, core, tool, gone]) expect(refusedWith(r)).toBe("unknown_connection");
   expect(refusedWith(clock)).toBe("invalid");
+  expect(refusedWith((await p.ask([{ ...NEW, reads: ["jira", "web"] }]))[0])).toBe("no_web");
   expect(refusedWith((await p.ask([{ ...NEW, reads: ["screen"] }]))[0])).toBe("nothing_to_read");
   // Every read of it changed under its declaration, so none can run.
   await p.h.q("update core.tools set drift = 'changed' where connection = 'jira' and access = 'read'");
@@ -184,7 +189,9 @@ test("a name is never taken over: the next free one is picked, and one the owner
   const [chosen] = await p.ask([{ job: "ticket desk", instruction: "Answer what they ask about a ticket.", reads: ["jira", "chatter"], name: "Dr. Watson" }]);
   expect(told(chosen).tell_the_owner_exactly).toStartWith("Meet Dr. Watson, ticket desk. Works when you ask. Reads Jira and Chatter, changes nothing. [Open Dr. Watson](#/agents/t/dr-watson).");
   expect((await grants(p, "dr-watson")).filter((t) => !t.startsWith("core."))).toEqual(["chatter.history", "jira.get_issue", "jira.search"]);
-  expect((await team(p)).map((a) => a.name)).toEqual(["Dr. Watson", "Toby"]);
+  // A name that is one of the Board's pages keeps the name, under a key of its own.
+  expect(told((await p.ask([{ ...NEW, name: "Flow" }]))[0]).tell_the_owner_exactly).toContain("[Open Flow](#/agents/t/flow-agent)");
+  expect((await team(p)).map((a) => a.name)).toEqual(["Dr. Watson", "Flow", "Toby"]);
 }, 60_000);
 
 test("with its connection missing it asks for that, and runs once as soon as it is connected; nothing found is said the first time", async () => {

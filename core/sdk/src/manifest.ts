@@ -86,7 +86,7 @@ export function coreCovers(range: string, api: string = MODULE_API): boolean {
   });
 }
 /** The Board's own page names under its agent paths: an agent (teammate) key can't be one. */
-const RESERVED_AGENT_KEYS = new Set(["agents", "all", "library", "costs", "flow", "decisions", "hire", "modules", "m"]);
+export const RESERVED_AGENT_KEYS = new Set(["agents", "all", "library", "costs", "flow", "decisions", "hire", "modules", "m"]);
 
 const text = z.string().min(1);
 const reason = z.string().min(10, "give a reason of at least 10 characters");
