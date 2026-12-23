@@ -7,7 +7,7 @@
 //   aidenhq-ops.mjs tick [<T-n|WOR-n>...]                   the watch summary
 //   aidenhq-ops.mjs approvals [<write id>]                  pending approvals, or one write explained
 //   aidenhq-ops.mjs forms [days]                            agents' open questions awaiting the owner
-//   aidenhq-ops.mjs alerts [minutes]                        what the fleet told the owner, failed work, unhealthy apps
+//   aidenhq-ops.mjs alerts [minutes]                        failed work, unhealthy apps and deploys
 //   aidenhq-ops.mjs attach <T-n|WOR-n> <file>...          attach files (design references) to a task
 //   aidenhq-ops.mjs call <tool> [json]                      any owner tool, raw
 //
@@ -292,16 +292,12 @@ async function forms(argv, headersOnly = false) {
   }
 }
 
-// owner-alerts: what reached the owner, plus failures and unhealthy apps. Host-level checks (the
+// owner-alerts: failures and unhealthy apps. Host-level checks (the
 // generations file, compose logs, the Slack DM read with the bot token) have no API; the updater and the monitoring module own them.
 async function alerts(argv) {
   const minutes = Number(argv[0] ?? 30);
   const since = Date.now() - minutes * 60_000;
-  const { rows: needs, home } = await needsRows();
-  // Home's "since" is the Board's unread digest: what changed since the owner last looked there, not a log of messages sent
-  // in a window, so it is listed whole under that name.
-  say("== changed since the owner last looked on the Board (the unread digest)");
-  for (const i of home.since?.items ?? []) say(`  ${hhmm(i.at)} ${plain(i.agent?.name) ?? "system"} ${plain(i.kind)}: ${shown(i.text?.text ?? i.text, 240)}`);
+  const { rows: needs } = await needsRows();
   say(`== failed work needing the owner`);
   for (const r of needs) if (plain(r.kind) === "failed") say(`  ${plain(r.task.identifier)} ${plain(r.agent?.key)} ${shown(r.why?.text, 200)}`);
   say(`== apps not healthy`);

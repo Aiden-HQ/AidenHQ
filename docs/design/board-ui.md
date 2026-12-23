@@ -188,10 +188,10 @@ or px font sizes outside `tokens.css`, and no class the kit replaced (`legacy-cl
 ## Home
 
 `Home.tsx`, one read (`GET /api/home`). While setup is left: the greeting with what is next, **Get started**, and the roster
-(every teammate's face, opening that teammate). After it: the greeting, then two columns (one on a phone): **Needs you** and
-**Your day** beside **You're waiting on**, **Today** and **Since you last looked**, then the team in one line (`HomeTeam.tsx`;
-hidden staff never appear). Home and Team never call a teammate ready that
-can't work: with no model nobody is, and one whose connections are missing is counted as still to set up. A block with no data is left out, never shown empty. A source that was never connected shows no
+(every teammate's face, opening that teammate). After it: the greeting, then two rows of two (one column on a phone): **Needs you**
+beside **You're waiting on**, and **Your day** beside **Today**. The two cards of a row are as tall as the taller one, and a card
+with no neighbour takes the whole row. Then the team, a tile each with their name, job and state (`HomeTeam.tsx`; hidden staff
+never appear). A teammate who can't work says "Not set up": everyone with no model, else one whose connections are missing. A block with no data is left out, never shown empty. A source that was never connected shows no
 error; a lost one does.
 
 - **One row component** (`DigestRow`, `ui/DigestList.tsx`) draws every list: one line, ~40px; the whole row is the click
@@ -218,8 +218,6 @@ error; a lost one does.
   task. An answer cannot be taken back, so the drawer picks an option first and sends it with a second tap, with no Undo.
 - **Keys** (`needs.ts`): J/K move, Enter opens, E does the row's main action, S is Later. Off while typing or with another
   layer open. Later hides a row until 08:00 next day, per account, with Undo.
-- **Since you last looked:** the window is per visit; the cursor moves once the digest has been on screen. A window past the
-  server's limit says "Showing the last 14 days".
 
 ## Tasks
 

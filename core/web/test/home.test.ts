@@ -1,6 +1,6 @@
 // Home (web/src/Home.tsx) on the kernel's contract shapes: the greeting counts what needs the owner, Needs-you rows are acted
-// on from the keyboard (J, K, E, S) with Later and Undo, the approval drawer approves or rejects with a reason, and Since keeps
-// its per-visit window.
+// on from the keyboard (J, K, E, S) with Later and Undo, the approval drawer approves or rejects with a reason, and the
+// team shows by name, job and state.
 import { describe, expect, it, vi } from "bun:test";
 import { act, createElement } from "react";
 import { HomeView } from "../src/Home";
@@ -27,7 +27,6 @@ const base: Home = {
     ],
   },
   waiting: { total: 0, rows: [] },
-  since: { position: "40", from: "30", clamped: false, total: 1, items: [{ text: { text: "Chase Jonas", untrusted: false }, at: "2026-12-07T07:50:00Z", task: task(9, "Chase Jonas"), agent, kind: "done" }] },
   team: [{ agent, job: "App builder", face: null, state: "idle" }],
 };
 
@@ -50,21 +49,20 @@ async function mount(route: (path: string, method: string, body: unknown) => unk
     if (method === "POST") return answer({ ok: true });
     return answer({ code: "not_found", why: "no route" }, 404);
   }));
-  // The Since card counts as seen once it is in view: the stub says it is, at once.
-  stubGlobal("IntersectionObserver", class { constructor(private cb: (e: { isIntersecting: boolean }[]) => void) {} observe() { this.cb([{ isIntersecting: true }]); } disconnect() {} });
   const el = await mountNode(createElement(HomeView, { name: "Alex", timezone: "UTC", front: true, ...extra }));
   await settle();
   return { el, sent };
 }
 const post = (sent: Sent[], path: string) => sent.filter((s) => s.path === path && s.method === "POST");
 
+/** The team's tiles: where each opens, name, job, and its state when it says one. */
+const tiles = (el: HTMLElement) => [...el.querySelectorAll(".home-team .ui-tile")].map((t) => [t.querySelector("a")?.getAttribute("href"), t.querySelector("h3")?.textContent, t.querySelector(".ui-tile-desc")?.textContent, t.querySelector(".ui-status")?.textContent]);
+
 describe("Home", () => {
-  it("shows the team as one line of faces after setup, each opening its teammate, with what they are doing in words", async () => {
-    const { el } = await mount((path) => (path === "/api/teammates" ? answer({ rows: [], first: null }) : undefined), () => ({ ...base, team: [{ agent, job: "App builder", face: null, state: "working" as const }, { agent: { key: "max", name: "Max" }, job: "PR reviewer", face: null, state: "waiting" as const }, { agent: { key: "rhea", name: "Rhea" }, job: "Researcher", face: null, state: "idle" as const }] }));
-    const line = el.querySelector(".home-team.line")!;
-    expect([...line.querySelectorAll("a.home-face")].map((a) => [a.getAttribute("href"), a.getAttribute("aria-label")])).toEqual([["#/agents/t/iris", "Iris, App builder: Needs you"], ["#/agents/t/max", "Max, PR reviewer: Waiting"], ["#/agents/t/rhea", "Rhea, Researcher: Needs you"]]);
-    expect(line.textContent).toContain("Iris and Rhea need you. Max is waiting.");
-    expect(line.querySelector("a[href='#/agents']")?.textContent).toBe("See your team");
+  it("shows each teammate after setup by name, job and what they are doing, opening that teammate", async () => {
+    const { el } = await mount((path) => (path === "/api/teammates" ? answer({ rows: [], first: null }) : undefined), () => ({ ...base, team: [{ agent, job: "App builder", face: null, state: "working" as const }, { agent: { key: "max", name: "Max" }, job: "PR reviewer", face: null, state: "waiting" as const }, { agent: { key: "zoe", name: "Zoe" }, job: "Researcher", face: null, state: "idle" as const }] }));
+    expect(tiles(el)).toEqual([["#/agents/t/iris", "Iris", "App builder", "Needs you"], ["#/agents/t/max", "Max", "PR reviewer", "Waiting"], ["#/agents/t/zoe", "Zoe", "Researcher", undefined]]);
+    expect(el.querySelector(".home-team a[href='#/agents']")?.textContent).toBe("See your team");
   });
 
   it("a lost calendar sign-in names the product and links to Connect, never the connection's id", async () => {
@@ -266,17 +264,6 @@ describe("Home", () => {
     expect(row.textContent).toContain("Which day?");
   });
 
-  it("marks Home seen once with the position, and refetches keep the visit's window", async () => {
-    let calls = 0;
-    const { el, sent } = await mount(undefined, () => (++calls === 1 ? base : { ...base, since: { ...base.since, items: [] } }));
-    expect(post(sent, "/api/home/seen")).toEqual([{ path: "/api/home/seen", method: "POST", body: { position: "40" } }]);
-    window.dispatchEvent(new Event("focus"));
-    await act(async () => void (await readAgain(QUERIES.home.key)));
-    await settle();
-    expect(el.textContent).toContain("Done: Chase Jonas");
-    expect(post(sent, "/api/home/seen")).toHaveLength(1);
-  });
-
   it("shows Get started while setup is open, with Finish setup posting once", async () => {
     const gs = { phase: "open" as const, steps: [{ id: "model" as const, state: "todo" as const }, { id: "teammate" as const, state: "todo" as const }, { id: "reach" as const, state: "todo" as const }], model: { ready: false, state: "ready" as const }, teammate: null, reach: { set: false, transports: [], channels: [] }, represent: true, tips: { hidden: false, dismissed: [] as string[] } };
     const { el, sent } = await mount(undefined, () => ({ ...base, getStarted: gs }));
@@ -285,7 +272,7 @@ describe("Home", () => {
     expect(el.querySelector("h1")?.textContent).toContain("First, give your team a model to think with.");
     // Day one: the whole roster, and no Ask box before there is a model, no team line, Today or Tips.
     expect(el.querySelector(".home-roster a[href='#/agents/t/iris']")?.textContent).toContain("App builder");
-    expect(el.querySelector(".gs-ask, .home-team.line, [aria-label=Tips], [aria-label='Your day']")).toBeNull();
+    expect(el.querySelector(".gs-ask, .home-team-grid, [aria-label=Tips], [aria-label='Your day']")).toBeNull();
     expect(el.querySelector(".gs-now .gs-actions")?.innerHTML).toContain("Connect a model");
     // The step's button stays on a phone: there is no layout here, so this holds the rule that collapsed the card at 390.
     expect(readFileSync(new URL("../src/get-started.css", import.meta.url), "utf8")).not.toMatch(/\.gs-hero[^}]*overflow: hidden/);
@@ -352,20 +339,20 @@ describe("Home", () => {
     expect(el.querySelector(".gs-items")).not.toBeNull();
   });
 
-  it("never calls the team ready without a model, and counts who is still to set up", async () => {
+  it("says who is not set up: everyone without a model, else the ones whose connections are missing", async () => {
     const team = [{ agent, job: "App builder", face: null, state: "idle" as const }, { agent: { key: "rhea", name: "Rhea" }, job: "Researcher", face: null, state: "idle" as const }];
     const gs = (ready: boolean) => ({ phase: "done" as const, steps: [{ id: "model" as const, state: ready ? ("done" as const) : ("todo" as const) }], model: { ready, state: "ready" as const }, teammate: null, reach: { set: true, transports: [] as string[], channels: [] }, represent: true, tips: { hidden: true, dismissed: [] as string[] } });
-    const line = async (ready: boolean, rows: unknown[] = []) => {
+    const home = async (ready: boolean, rows: unknown[] = []) => {
       clearCache();
       const { el } = await mount((path) => (path === "/api/teammates" ? answer({ rows, first: null }) : undefined), () => ({ ...base, needs: { total: 0, rows: [] }, team, getStarted: gs(ready) }));
       return el;
     };
-    const off = await line(false);
-    expect(off.querySelector(".home-team p")?.textContent).toBe("Nobody is ready until a model is connected.");
+    const off = await home(false);
+    expect(tiles(off).map((t) => t[3])).toEqual(["Not set up", "Not set up"]);
     expect(off.querySelector(".gs-done b")?.textContent).toBe("Connect a model to start your team");
     unmount();
-    const some = await line(true, [{ ref: "r:rhea", key: "rhea", name: "Rhea", job: "Researcher", does: "", sample: "", module: "r", onTeam: true, connections: ["gmail"], face: null, staff: [] }]);
-    expect(some.querySelector(".home-team p")?.textContent).toBe("1 ready, 1 to set up.");
+    const some = await home(true, [{ ref: "r:rhea", key: "rhea", name: "Rhea", job: "Researcher", does: "", sample: "", module: "r", onTeam: true, connections: ["gmail"], face: null, staff: [] }]);
+    expect(tiles(some).map((t) => [t[1], t[3]])).toEqual([["Iris", undefined], ["Rhea", "Not set up"]]);
   });
 
   it("clears the phone's delivered notifications and badge when Home is open, and asks about notifications until chosen", async () => {
@@ -422,7 +409,7 @@ describe("Home", () => {
     expect([...el.querySelectorAll(".gs-body:not([hidden]) .primary")].map((b) => b.textContent)).toEqual(["Open Connections"]);
   });
 
-  it("shows Today beside Since with its events and Prep ready on the ones with prep", async () => {
+  it("shows Today with its events and Prep ready on the ones with prep", async () => {
     const today = { timezone: "UTC", events: [{ id: "e1", start: "2026-12-07T10:00:00Z", title: "Leadership sync", all_day: false, prep: "WOR-70" }, { id: "e2", start: "2026-12-07T14:00:00Z", title: "1:1 Priya", all_day: false }] };
     (window as unknown as { happyDOM: { setURL(u: string): void } }).happyDOM.setURL("http://localhost/");
     const { el } = await mount(undefined, () => ({ ...base, today }));
@@ -432,7 +419,6 @@ describe("Home", () => {
     expect(card.textContent).toContain("1:1 Priya");
     const prep = [...card.querySelectorAll("a")].filter((a) => a.textContent === "Prep ready");
     expect(prep.map((a) => a.getAttribute("href"))).toEqual(["#/t/WOR-70"]);
-    expect(card.closest(".home-col")?.textContent).toContain("Since you last looked");
   });
 
   describe("Today's calendar read", () => {
@@ -578,17 +564,6 @@ describe("Home", () => {
       await act(async () => buttons(drawer).find((b) => b.textContent === "Send answers")!.click());
       await settle();
       expect(post(sent, "/api/tasks/t2/comments")[0]?.body).toEqual({ body: "**Which week?**\nLast week\n\n**Which channels?**\nSlack, Email, and DMs", wait: "w-t2" });
-    });
-
-    it("reopens a task an agent closed from its Since row", async () => {
-      const closed = { text: { text: "Quote from Ana", untrusted: false }, at: "2026-12-07T07:55:00Z", task: task(12, "Quote from Ana"), agent, kind: "closed" as const, reopen: true as const };
-      const { el, sent } = await mount(undefined, () => ({ ...base, since: { ...base.since, total: 2, items: [closed, ...base.since.items] } }));
-      const reopen = buttons(el).find((b) => b.textContent === "Reopen")!;
-      await act(async () => reopen.click());
-      await settle();
-      expect(post(sent, "/api/tasks/t12/reopen")).toHaveLength(1);
-      expect(buttons(el).some((b) => b.textContent === "Reopen")).toBe(false);
-      expect(el.textContent).toContain("Reopened");
     });
 
     describe("View all", () => {

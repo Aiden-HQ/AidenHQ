@@ -33,8 +33,8 @@ function boardEventOf(kind: string, task?: string | null, chatTasks?: ReadonlySe
   if (is("setup")) names.push("setup", "home");
   // A host-applied setting settles later, on the updater's answer: the Settings page waits on `settings.applied`.
   if (kind === "settings.changed" || kind === "settings.applied") names.push("settings");
-  // Home's Since digest lists the owner's notices; its Today card is the board's own calendar slot (`board.today`).
-  if (kind === "notice.owner" || kind === "board.today") names.push("home");
+  // Home's Today card is the board's own calendar slot.
+  if (kind === "board.today") names.push("home");
   // Settings' Updates row (the running release, the updater's last error) changes with a release that settled or a problem an update found.
   if (kind === "upgrade.problem" || kind === "deploy.settled") names.push("updates");
   // An app's state changed (a deploy under way or done, an outage or its recovery): the Apps page reads it again.

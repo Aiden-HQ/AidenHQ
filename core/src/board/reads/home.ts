@@ -4,7 +4,7 @@ import { type UserId, type WorkspaceId, CLOSED_TASK, OPEN_TASK } from "../../kin
 import type { Tx } from "../../store/index.ts";
 import type { StatusFacts } from "../ports.ts";
 import type { Registry } from "../../modhost/index.ts";
-import type { GetStarted, Home, Question, SinceItem, Today, TodayRead, Waiting } from "../contract.ts";
+import type { GetStarted, Home, Question, Today, TodayRead, Waiting } from "../contract.ts";
 import { recommended, teamStrip } from "./agents.ts";
 import { Day, identifier, iso, modelPauseOf, Num, PER_CARD, taskRef } from "./common.ts";
 import { awake, needs } from "./needs.ts";
@@ -25,43 +25,6 @@ async function waiting(tx: Tx, ws: WorkspaceId, user: UserId, now: Date): Promis
     list.push({ id: r.id, task: taskRef(r), ageDays: Math.floor((now.getTime() - r.created_at.getTime()) / Day), quietDays: Math.floor((now.getTime() - r.updated_at.getTime()) / Day) });
   }
   return { total, rows: list };
-}
-
-const DIGEST = { "task.done": "done", "task.cancelled": "closed", "notice.owner": "fyi" } as const;
-
-// "Since you last looked": the digest events after the user's seen position. A window that starts before what the log
-// still holds is clamped to the retention watermark, and no count is claimed for it.
-async function since(tx: Tx, ws: WorkspaceId, user: UserId): Promise<Home["since"]> {
-  const kinds = Object.keys(DIGEST);
-  const seen = await tx.query("select position from core.user_seen where workspace_id = $1 and user_id = $2", [ws, user]);
-  const head = await tx.query("select position, pruned_through from events.heads where workspace_id = $1", [ws]);
-  const after = z.coerce.bigint().catch(0n).parse(seen.rows[0]?.position ?? 0);
-  const h = z.object({ position: z.coerce.string(), pruned_through: z.coerce.string() }).catch({ position: "0", pruned_through: "0" }).parse(head.rows[0]);
-  const clamped = after < BigInt(h.pruned_through);
-  const from = clamped ? h.pruned_through : after.toString();
-  const { rows } = await tx.query(
-    `select l.kind, l.at, l.actor, l.body->>'text' as note, t.id, t.number, t.title, g.key, g.name, count(*) over () as total,
-       (l.actor->>'kind' = 'agent' and t.assignee_user_id is not null and ${CLOSED_TASK("t")}
-         and not exists (select 1 from events.log n where n.workspace_id = l.workspace_id and n.task_id = l.task_id and n.position > l.position
-           and n.kind in ('task.done', 'task.cancelled', 'task.reopened'))) as reopen
-     from events.log l left join core.tasks t on t.workspace_id = l.workspace_id and t.id = l.task_id
-       left join core.agents g on g.workspace_id = l.workspace_id and g.id::text = l.actor->>'agent'
-     where l.workspace_id = $1 and l.position > $2 and l.kind = any($3)
-       and not exists (select 1 from core.agents ia where ia.workspace_id = t.workspace_id and ia.id = t.assignee_agent_id and ia.internal)
-     order by l.position desc limit 30`,
-    [ws, from, kinds],
-  );
-  let total = 0;
-  const items: SinceItem[] = [];
-  for (const x of rows) {
-    const r = z.object({ kind: z.string(), at: z.date(), note: z.string().nullable(), id: z.string().nullable(), number: Num.nullable(), title: z.string().nullable(), key: z.string().nullable(), name: z.string().nullable(), total: Num, reopen: z.boolean().nullable() }).parse(x);
-    total = r.total;
-    const kind = r.kind === "task.done" || r.kind === "task.cancelled" || r.kind === "notice.owner" ? DIGEST[r.kind] : "fyi";
-    // An FYI carries its notice's own text, which an agent or module wrote; otherwise the task's title says what happened.
-    const text = kind === "fyi" && r.note ? { text: r.note, untrusted: true } : { text: r.title ?? "", untrusted: false };
-    items.push({ text, at: iso(r.at), task: r.id && r.number !== null && r.title !== null ? { id: r.id, identifier: identifier(r.number), title: r.title } : null, agent: r.key && r.name ? { key: r.key, name: r.name } : null, kind, ...(kind !== "fyi" && r.reopen ? { reopen: true as const } : {}) });
-  }
-  return { position: h.position, from, clamped, total: clamped ? null : total, items };
 }
 
 /** The connections Intake reads mail from, as their modules declare them. */
@@ -108,7 +71,6 @@ export async function homeRead(tx: Tx, i: HomeIn): Promise<Home> {
     needs: n,
     ...(b ? { brief: b } : {}),
     waiting: await waiting(tx, i.ws, i.user, i.now),
-    since: await since(tx, i.ws, i.user),
     ...(i.today ? { today: i.today } : {}),
     ...(i.todayRead ? { todayRead: i.todayRead } : {}),
     ...(i.status ? { getStarted: await getStarted(tx, i.ws, i.user, i.status, i.order, i.staff, mailSources(i.reg)) } : {}),

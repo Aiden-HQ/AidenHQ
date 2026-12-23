@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { TaskId, UserId } from "../../src/kinds/index.ts";
-import { assign, comment, createTask, markRead, merge, plan, seen, snooze, startScheduler } from "../../src/work/index.ts";
+import { TaskId } from "../../src/kinds/index.ts";
+import { assign, comment, createTask, markRead, merge, plan, snooze, startScheduler } from "../../src/work/index.ts";
 import { world, type World } from "../fixture.ts";
 
 let w: World;
@@ -111,7 +111,7 @@ test("merge refuses before writing anything", async () => {
   expect((await w.q("select count(*)::int as n from core.comments"))[0].n).toBe(after);
 });
 
-test("read, snooze and seen are per user, and seen only moves forward", async () => {
+test("read and snooze are per user", async () => {
   const t = await mine("t");
   expect(await w.tx((x) => markRead(x, w.ownerId, t))).toEqual({ ok: true });
   expect(await w.tx((x) => markRead(x, w.ownerId, TaskId.parse(randomUUID())))).toMatchObject({ code: "not_found" });
@@ -122,10 +122,6 @@ test("read, snooze and seen are per user, and seen only moves forward", async ()
   expect((await w.q("select ref from core.snoozes")).length).toBe(1);
   await w.tx((x) => snooze(x, w.ownerId, `task:${t}`, null));
   expect((await w.q("select ref from core.snoozes")).length).toBe(0);
-  await w.tx((x) => seen(x, w.ownerId, 10n));
-  await w.tx((x) => seen(x, w.ownerId, 4n));
-  expect((await w.q("select position::int as p from core.user_seen"))[0].p).toBe(10);
-  expect(await w.tx((x) => seen(x, UserId.parse(randomUUID()), 1n))).toMatchObject({ code: "not_found" });
 });
 
 test("the stale pass marks once and moves after the next brief", async () => {

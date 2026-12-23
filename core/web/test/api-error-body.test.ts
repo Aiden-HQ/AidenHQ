@@ -78,7 +78,7 @@ describe("kernel across a restart", () => {
     const f = sequence("drop");
     expect(((await api("POST /api/get-started").catch((e: unknown) => e)) as Error).message).toBe("Couldn't confirm. Check before sending again.");
     sequence([502, "Bad Gateway"]);
-    expect(((await api("POST /api/home/seen", { input: { position: "1" } }).catch((e: unknown) => e)) as Error).message).toContain("Couldn't confirm");
+    expect(((await api("POST /api/home/snooze", { input: { ref: "task:t1", until: null } }).catch((e: unknown) => e)) as Error).message).toContain("Couldn't confirm");
     sequence([503, JSON.stringify({ code: "updating", why: "AidenHQ is updating" })]);
     const held = (await api("PATCH /api/push/:id", { params: { id: "x" }, input: { label: "x" } }).catch((e: unknown) => e)) as HttpStatusError;
     expect([held.code, held.message]).toEqual(["updating", expect.stringContaining("Nothing was sent")]);

@@ -1,9 +1,9 @@
-// Home (#/): the board's front page. What needs the owner, answered in place (J/K, E, S); what the team did since he last
-// looked; his world (who he waits on, today's calendar); the teammates. One read (GET /api/home), and a block with no source or
+// Home (#/): the board's front page. What needs the owner, answered in place (J/K, E, S); his world (who he waits on, his day,
+// today's calendar); the teammates. One read (GET /api/home), and a block with no source or
 // no data is left out, never shown empty. #/approvals/<id> opens that card in the detail drawer.
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { HttpStatusError, SignInRequired } from "./kernel";
-import { homeApi, type FaceRef, type Home, type HomePainted, type NeedRow, type SinceItem, type Waiting } from "./kernel-home";
+import { homeApi, type FaceRef, type Home, type HomePainted, type NeedRow, type Waiting } from "./kernel-home";
 import { answerTask, StaleAnswer, tasksApi } from "./kernel-tasks";
 import { BatchReview, type CardRow } from "./BatchReview";
 import { CardAlone, RowDetail, WaitingDetail, type Acts, type Receipt } from "./HomeDrawer";
@@ -12,9 +12,9 @@ import { doneAction, needDom, needKey, needText, laterRef, oneTap, useNeedsKeys 
 import { useHome } from "./queries";
 import { clearDelivered, hereId, pushSupported } from "./phone";
 import { GetStartedCard, HomeAsk, ModelPauseCard, setupHeadline, Tips } from "./GettingStarted";
-import { MateFace, Roster, TeamLine } from "./HomeTeam";
+import { MateFace, Roster, TeamTiles } from "./HomeTeam";
 import { Bone } from "./Skeleton";
-import { Banner, Button, Input, LinkButton, DigestList, DigestRow, type DigestItem, Kbd, Monogram, Page, SectionCard, type FaceState } from "./ui";
+import { Banner, Button, Input, LinkButton, DigestList, DigestRow, Kbd, Monogram, Page, SectionCard, type FaceState } from "./ui";
 import { addDays, ago, clockOpts, todayIn, untilLabel, useMobile, errText, cssVars } from "./util";
 import "./home.css";
 import { toast } from "./toast";
@@ -36,26 +36,6 @@ const timeIn = (tz: string | undefined, d: Date) => new Intl.DateTimeFormat(unde
 const face = (t: FaceRef, size: number, state: FaceState = "idle") => <MateFace agent={t} state={state} size={size} />;
 /** The owner's own tasks as Tasks counts them: today's, and the sizes of New and Upcoming. */
 export type Day = { today: { id: string; identifier: string; title: string; chip?: string; carried?: number }[]; triage: number; week: number; /** Opens Tasks on Mine (the list these counts come from). */ open: () => void };
-
-/** The since window of this visit: the first read's items, kept while the owner reads, plus what arrives after (a read marks
- * Home seen, so a later read lists only the new items). Leaving Home ends the visit. */
-type Visit = { items: SinceItem[]; position: string; clamped: boolean; total: number | null };
-const itemKey = (i: SinceItem) => `${i.at}|${i.kind}|${i.task?.id ?? ""}|${i.text.text}`;
-function useVisitSince(data: Home | undefined, fresh: boolean): Visit | null {
-  const [visit, setVisit] = useState<Visit | null>(null);
-  useEffect(() => {
-    if (!data || !fresh) return;
-    const s = data.since;
-    setVisit((v) => {
-      if (!v) return { items: s.items, position: s.position, clamped: s.clamped, total: s.total };
-      const have = new Set(v.items.map(itemKey));
-      const added = s.items.filter((i) => !have.has(itemKey(i)));
-      if (!added.length && s.position === v.position) return v;
-      return { items: [...added, ...v.items].sort((a, b) => b.at.localeCompare(a.at)), position: s.position, clamped: v.clamped, total: v.total === null ? null : v.total + added.length };
-    });
-  }, [data, fresh]);
-  return visit;
-}
 
 /** The full Needs you list ("View all N"): pages of 100 read from the top, refreshed whenever Home is, until `want` rows are in. */
 const NEEDS_PAGE = 100;
@@ -124,9 +104,6 @@ export function HomeView({ card, name, timezone, front, day, onDone }: { card?: 
   }, [data?.needs.rows, allNeeds.rows]);
   const waitingOn = useWaitingOn(data?.waiting.rows ?? null, timezone, reload, pane?.kind === "waiting" ? pane.id : null, (id) => setPane({ kind: "waiting", id }));
   // The live refresh is App's (one settled read of this same query serves its badge and this page).
-  // A snapshot loaded before this visit (an earlier one's) shows while this visit's own read runs; only a read of this visit is marked seen.
-  const fresh = !!data && !q.stale;
-  const since = useVisitSince(data, fresh);
   // Answered and decided rows keep their receipt for this visit, even when a refetch still lists them: it is what marks the row
   // handled. The row shows the receipt briefly, then slides away (`leaving`); it is `gone` once the slide has ended.
   const [receipts, setReceipts] = useState<Map<string, Receipt>>(() => new Map());
@@ -176,39 +153,8 @@ export function HomeView({ card, name, timezone, front, day, onDone }: { card?: 
   const stopSelecting = () => (setSelecting(false), setTicked(new Set()), setReviewing(false), setRejectAsk(false), setReason(""));
   const tick = (k: string) => setTicked((t) => { const n = new Set(t); if (n.has(k)) n.delete(k); else n.add(k); return n; });
 
-  // Home is marked seen once its Since card has been on screen: the visit's first snapshot, then only a later one that lists
-  // something newer than the last mark. (A mark emits `home`, which refetches: marking every snapshot would loop.)
-  const marked = useRef<string | null>(null);
-  const [sinceEl, setSinceEl] = useState<HTMLElement | null>(null);
-  const [sinceInView, setSinceInView] = useState(false);
-  useEffect(() => {
-    setSinceInView(false);
-    if (!sinceEl) return;
-    const io = new IntersectionObserver((es) => setSinceInView(es.some((e) => e.isIntersecting)), { threshold: 0.25 });
-    io.observe(sinceEl);
-    return () => io.disconnect();
-  }, [sinceEl]);
-  // The drawer covers Home: what is behind it hasn't been seen. Only a drawer that is rendered covers it: its row may be gone.
   const paneRow = pane?.kind === "row" ? rows.find((r) => needKey(r) === pane.key) : undefined;
   const paneWaiting = pane?.kind === "waiting" ? waitingOn.rows.find((w) => w.id === pane.id) : undefined;
-  const sheetOpen = pane?.kind === "card" || !!paneRow || !!paneWaiting;
-  const hasSince = !!since && since.items.length > 0;
-  const sinceReady = !hasSince || (sinceInView && !sheetOpen);
-  useLayoutEffect(() => {
-    if (!front || !data || !fresh || !sinceReady || marked.current === data.asOf) return;
-    // The read lists the newest entries only: with older ones out of sight, "seen" is the owner's to say ("Mark all as seen" on the card).
-    if (data.since.total !== null && data.since.total > data.since.items.length) return;
-    const last = marked.current;
-    if (last && !data.since.items.some((i) => i.at > last)) return;
-    const asOf = data.asOf;
-    const f = requestAnimationFrame(() => {
-      if (document.visibilityState !== "visible" || marked.current === asOf) return;
-      marked.current = asOf;
-      // ignore: marking Home seen is best effort
-      void homeApi.seen(data.since.position).catch(() => {});
-    });
-    return () => cancelAnimationFrame(f);
-  }, [data, fresh, front, sinceReady]);
 
   // A Later snooze ends at 08:00 in the owner's timezone with no event: read Home again at the next 08:00.
   useEffect(() => {
@@ -267,8 +213,6 @@ export function HomeView({ card, name, timezone, front, day, onDone }: { card?: 
     },
     resolve: (row, outcome) => attempt("save that", () => homeApi.resolve(row.write, outcome)).then(() => receipt(row, { text: outcome === "delivered" ? "Marked as arrived" : "Marked as not arrived" })),
   };
-  // Reopen: an agent closed the owner's task and it is still closed; the task is open again for them.
-  const reopen = (task: string) => tasksApi.reopen(task).then(() => void reload(), (e) => (fail(e, "reopen it"), Promise.reject(e)));
   const rejectPicked = async () => {
     setRejecting(true);
     let failed = 0;
@@ -320,7 +264,6 @@ export function HomeView({ card, name, timezone, front, day, onDone }: { card?: 
   if (!data) return <HomeSkeleton error={q.error} retry={reload} painted={q.painted} name={name} />;
   const gs = data.getStarted;
   const setup = gs?.phase === "open";
-  const sinceCard = hasSince && <SinceCard visit={since} reopen={reopen} markSeen={() => homeApi.seen(data.since.position).then(() => reload())} />;
   const todayV = todayView(data.today, data.todayRead);
   const todayCard = todayV && !setup ? <TodayCard view={todayV} /> : null;
   // Your day waits for the end of setup, and shows only with something in it.
@@ -351,10 +294,8 @@ export function HomeView({ card, name, timezone, front, day, onDone }: { card?: 
       {/* A pause stays on Home through setup and after it, until the cause is fixed, not only a notice that goes once seen. */}
       {gs && <ModelPauseCard model={gs.model} />}
       {setup && gs?.model.ready && <HomeAsk secondary />}
-      {(shown.length > 0 || waitingOn.card || showDay || todayCard || sinceCard) && (
+      {(shown.length > 0 || waitingOn.card || showDay || todayCard) && (
         <div className="home-cols">
-          {(shown.length > 0 || showDay) && (
-            <div className="home-col">
           {shown.length > 0 && (
             <div className="home-needs enter" style={cssVars({ "--i": 3 })}>
               <SectionCard
@@ -404,19 +345,12 @@ export function HomeView({ card, name, timezone, front, day, onDone }: { card?: 
               </SectionCard>
             </div>
           )}
-              {showDay && <YourDay day={day!} onDone={onDone!} />}
-            </div>
-          )}
-          {(waitingOn.card || todayCard || sinceCard) && (
-            <div className="home-col">
-              {waitingOn.card && <div className="home-waiting enter" style={cssVars({ "--i": 4 })}>{waitingOn.card}</div>}
-              {todayCard && <div className="enter" style={cssVars({ "--i": 5 })}>{todayCard}</div>}
-              {sinceCard && <div className="enter" style={cssVars({ "--i": 6 })} ref={setSinceEl}>{sinceCard}</div>}
-            </div>
-          )}
+          {showDay && <YourDay day={day!} onDone={onDone!} />}
+          {waitingOn.card && <div className="home-waiting enter" style={cssVars({ "--i": 4 })}>{waitingOn.card}</div>}
+          {todayCard && <div className="home-today enter" style={cssVars({ "--i": 5 })}>{todayCard}</div>}
         </div>
       )}
-      {setup ? <Roster team={data.team} asking={askingOf(data.needs.rows)} /> : <><TeamLine team={data.team} asking={askingOf(data.needs.rows)} noModel={gs?.model.ready === false} />{gs && <Tips gs={gs} reload={reload} />}</>}
+      {setup ? <Roster team={data.team} asking={askingOf(data.needs.rows)} /> : <><TeamTiles team={data.team} asking={askingOf(data.needs.rows)} noModel={gs?.model.ready === false} />{gs && <Tips gs={gs} reload={reload} />}</>}
       {detail}
       {reviewing && picked.length > 0 && <BatchReview rows={picked} onClose={() => setReviewing(false)} onDecided={(r, as) => acts.decided(r, as)} />}
     </Page>
@@ -519,69 +453,6 @@ function DayRow({ task, onDone }: { task: Day["today"][number]; onDone: (id: str
       {task.chip && <span className="home-day-chip">{task.chip}</span>}
       {task.carried ? <span className="home-day-when">Carried {task.carried}d</span> : null}
     </div>
-  );
-}
-
-/** What Since says of an item: the task, with how it ended. */
-const sinceText = (i: SinceItem) => (i.kind === "done" ? `Done: ${i.text.text}` : i.kind === "closed" ? `Closed: ${i.text.text}` : i.text.text);
-const groupsOf = (items: SinceItem[]) => {
-  const by = new Map<string, SinceItem[]>();
-  for (const i of items) by.set(i.agent?.key ?? "", [...(by.get(i.agent?.key ?? "") ?? []), i]);
-  return [...by.values()];
-};
-/** A system notice has no teammate: it carries the AidenHQ mark, at the size of the face it stands in for. */
-const sinceFace = (a: FaceRef | null, size: number) => (a ? face(a, size) : <img className="home-since-mark" src="/icon.png" alt="" style={{ width: size, height: size }} />);
-
-/** The top of what changed, grouped by teammate; "All N" opens every item in place, under the card. */
-function SinceCard({ visit, reopen, markSeen }: { visit: Visit; reopen: (task: string) => Promise<unknown>; markSeen: () => Promise<unknown> }) {
-  const [all, setAll] = useState(false);
-  const [marked, setMarked] = useState(false);
-  // Items reopened here: Reopen gives way to a note, since the item keeps its place for the visit.
-  const [reopened, setReopened] = useState<ReadonlySet<string>>(new Set());
-  const [busy, setBusy] = useState<string | null>(null);
-  const extras = (i: SinceItem): Pick<DigestItem, "meta" | "actions"> => {
-    const k = itemKey(i);
-    if (!i.reopen || !i.task) return {};
-    if (reopened.has(k)) return { meta: "Reopened" };
-    const task = i.task.id;
-    // ignore: a failed reopen was already said (a toast); the button comes back
-    const go = () => (setBusy(k), reopen(task).then(() => setReopened((s) => new Set(s).add(k)), () => {}).finally(() => setBusy(null)));
-    return { actions: <Button size="sm" variant="primary" className="press" disabled={busy === k} title="Open the task again for its teammate" onClick={() => void go()}>Reopen</Button> };
-  };
-  const groups = useMemo(() => groupsOf(visit.items), [visit.items]);
-  const total = visit.total ?? visit.items.length;
-  return (
-    <SectionCard
-      title="Since you last looked"
-      meta={visit.clamped ? "Showing the last 14 days" : undefined}
-      flush
-      action={visit.items.length > Math.min(3, groups.length) ? <button type="button" className="link-btn home-all" aria-expanded={all} onClick={() => setAll(!all)}>{all ? "Fewer" : `All ${total} →`}</button> : undefined}
-    >
-      {all ? (
-        <div className="home-since-all">
-          {total > visit.items.length && (
-            <p className="home-sub">
-              Showing the newest {visit.items.length} of {total}.{" "}
-              <button type="button" className="link-btn" disabled={marked} onClick={() => void markSeen().then(() => setMarked(true), () => {})}>{marked ? "Marked as seen" : "Mark all as seen"}</button>
-            </p>
-          )}
-          {groups.map((g) => (
-            <section key={g[0]!.agent?.key ?? "none"}>
-              {g[0]!.agent && <b className="home-since-who">{g[0]!.agent.name}</b>}
-              <DigestList items={g.map((i, k) => ({ id: `${i.at}-${k}`, text: sinceText(i), title: i.text.text, meta: ago(i.at), open: i.task ? `#/t/${i.task.identifier}` : undefined, ...extras(i) }))} limit={g.length} />
-            </section>
-          ))}
-        </div>
-      ) : (
-        <DigestList
-          items={groups.map((g) => {
-            const latest = g[0]!;
-            return { id: latest.agent?.key ?? "none", face: sinceFace(latest.agent, 26), text: g.length > 1 ? <>{sinceText(latest)} <span className="home-more">+{g.length - 1} more</span></> : sinceText(latest), title: sinceText(latest), open: latest.task ? `#/t/${latest.task.identifier}` : undefined, ...extras(latest) };
-          })}
-          limit={3}
-        />
-      )}
-    </SectionCard>
   );
 }
 
@@ -704,12 +575,11 @@ function HomeSkeleton({ error, retry, painted, name }: { error: string; retry: (
       {painted && !error && <Banner>Showing what this device last saw, from {timeIn(undefined, new Date(painted.asOf))}. Updating…</Banner>}
       <div className="home-cols" aria-busy="true" aria-label="Loading">
         <Bone h={340} className="home-bone" />
-        <div className="home-side">
-          {painted?.today && painted.today.events.length > 0 ? <TodayCard view={{ events: painted.today.events, note: null, warn: false }} /> : <Bone h={190} className="home-bone" />}
-          <Bone h={130} className="home-bone" />
-        </div>
+        <Bone h={340} className="home-bone" />
+        <Bone h={190} className="home-bone" />
+        {painted?.today && painted.today.events.length > 0 ? <TodayCard view={{ events: painted.today.events, note: null, warn: false }} /> : <Bone h={190} className="home-bone" />}
       </div>
-      {painted && painted.team.length > 0 && <TeamLine team={painted.team} asking={new Set()} pending />}
+      {painted && painted.team.length > 0 && <TeamTiles team={painted.team} asking={new Set()} pending />}
     </Page>
   );
 }

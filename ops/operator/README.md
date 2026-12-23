@@ -11,7 +11,7 @@ token; `AIDENHQ_OPS_DIR` and `AIDENHQ_URL` override). Node 18 or newer, no depen
 | `aidenhq-ops.mjs tick [T-n...]` | The watch summary: Aiden's chat, standing tasks (`AIDENHQ_TICK_TASKS`), working agents, approvals, open questions, alerts. |
 | `aidenhq-ops.mjs approvals [write id]` | Pending approvals as JSON lines (`id`, `decision`, `digest`: what `decide` takes), or one write explained. |
 | `aidenhq-ops.mjs forms [days]` | Agents' open questions to the owner, every one (pages past Home's ten). |
-| `aidenhq-ops.mjs alerts [minutes]` | The Board's unread digest, failed work, apps and deploys not healthy (the minutes limit the deploys). |
+| `aidenhq-ops.mjs alerts [minutes]` | Failed work, apps and deploys not healthy (the minutes limit the deploys). |
 | `aidenhq-ops.mjs attach <T-n> <file>...` | Attaches files (design references) to a task. |
 | `verdict.sh <pr> [repo]` | The mandatory review's verdict at the PR's exact head: the `aidenhq/review` commit status, read with `gh`. Exit 0 only on `200 pass`; `merge-sweep.sh` reads that line. |
 | `maintainer-tick.sh` | The Maintainer's tasks and the agent-fix issue counts. |

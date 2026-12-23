@@ -321,6 +321,8 @@ a.ui-mate:focus-visible { outline: none; box-shadow: var(--ring); }
 .ui-digest { display: flex; flex-direction: column; min-width: 0; }
 .ui-digest-row { --row-bg: var(--surface); position: relative; display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 4px 16px; border-top: 1px solid var(--border); background: var(--row-bg); font-size: var(--text-md); line-height: 1.4; white-space: nowrap; transition: background-color var(--fast) var(--ease-out), box-shadow var(--fast) var(--ease-out); }
 .ui-digest-row:first-child { border-top: 0; }
+/* A row's background stays inside the round corners of the card it closes. Not clipped by the card: its menus reach past the edge. */
+.ui-sc-flush > .ui-digest:last-child > :last-child, .ui-sc-flush > .ui-digest:last-child > :last-child .ui-digest-row { border-radius: 0 0 calc(var(--radius) - 1px) calc(var(--radius) - 1px); }
 .ui-digest-row:hover { --row-bg: color-mix(in srgb, var(--text) 3.5%, var(--surface)); }
 .ui-digest-row.openable { cursor: pointer; }
 .ui-digest-row.on, .ui-digest-row.on:hover { --row-bg: color-mix(in srgb, var(--accent) 6%, var(--surface)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 32%, var(--border)); }
