@@ -8,8 +8,9 @@ export const QUESTION_TAP = "owner_question:";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 // What the owner sees must be what is sent: printable ASCII, at most Slack's button length.
 const LABEL = /^[\x20-\x7E]{1,75}$/;
-// A web address in the module's words or the kernel's (a local install's Board is http), up to the punctuation that only ends its sentence.
-const LINK = /(https?:\/\/[^\s<>"|]*[^\s<>"|.,;:!?'")\]}])/;
+// A web address in the module's words or the kernel's (a local install's Board is http): brackets that pair up are part of it,
+// the punctuation and the unpaired bracket that end its sentence are not.
+const LINK = /(https?:\/\/(?:[^\s()<>"|]|\([^\s()<>"|]*\))*(?:[^\s()<>"|.,;:!?'\]}]|\([^\s()<>"|]*\)))/g;
 
 type Block = Record<string, unknown>;
 const literal = (text: string): Block => ({ type: "text", text });
@@ -18,12 +19,20 @@ const linked = (text: string): Block[] => text.split(LINK).flatMap((part, i) => 
 const unmarked = (quote: string) => quote.split("\n").map((l) => l.replace(/^> /, "")).join("\n");
 const marked = (quote: string) => quote.split("\n").map((l) => `> ${l}`).join("\n");
 
+const quoteAt = (question: Block): number | undefined => (isMap(question.quote) && typeof question.quote.offset === "number" ? question.quote.offset : undefined);
+
+/** The message without what it quotes: Slack links any address in a message's fallback words, so they are never anyone else's. */
+export const questionWords = (text: string, question: Block): string => {
+  const offset = quoteAt(question);
+  return offset === undefined ? text : text.slice(0, offset - 2);
+};
+
 /** `text` is the whole message and `quote` where the quoted words are in it, each line marked. */
 export function questionBlocks(text: string, question: Block): Block[] {
   const q = isMap(question.quote) ? question.quote : undefined;
-  const offset = typeof q?.offset === "number" ? q.offset : undefined;
+  const offset = quoteAt(question);
   const length = typeof q?.length === "number" ? q.length : 0;
-  const words = offset === undefined ? text : text.slice(0, offset - 2);
+  const words = questionWords(text, question);
   const after = offset === undefined ? "" : text.slice(offset + length).trim();
   const section = (t: string) => ({ type: "rich_text_section", elements: linked(t) });
   const quoted = offset === undefined ? [] : [{ type: "rich_text_quote", elements: [literal(unmarked(text.slice(offset, offset + length)))] }];

@@ -11,7 +11,7 @@ import { pairLink, pairStalled } from "./pair.ts";
 import { answerReactionSearch } from "./reactions.ts";
 import { conversationAudience, userIdentity } from "./identity.ts";
 import { channelReadPublic } from "./public-read.ts";
-import { questionBlocks, questionButtons } from "./question.ts";
+import { questionBlocks, questionButtons, questionWords } from "./question.ts";
 
 // The Slack bot's code on the new core: `slack_post` and `send_notice` are plans the kernel checks and sends over the
 // `slack_bot` connection (the pasted xoxb token), the owner's app is created by an owner write on `slack_config` (the
@@ -219,7 +219,7 @@ async function sendNotice(input: unknown, ctx: HostApi): Promise<PlanResult> {
   if (isMap(a.question)) {
     const text = str(a, "text") ?? "";
     const blocks = [...questionBlocks(text, a.question), ...questionButtons(a.question)];
-    return { requests: [{ method: "POST", path: "/chat.postMessage", headers: { "content-type": "application/json; charset=utf-8" }, body: { channel, text: escaped(text), blocks, unfurl_links: false, unfurl_media: false } }] };
+    return { requests: [{ method: "POST", path: "/chat.postMessage", headers: { "content-type": "application/json; charset=utf-8" }, body: { channel, text: escaped(questionWords(text, a.question)), blocks, unfurl_links: false, unfurl_media: false } }] };
   }
   const taps = tapBlock(questions, a.task, a.wait);
   const options = unpaged(questions.map((q, i) => `${i + 1}. ${q}`).join("\n"));
@@ -246,7 +246,7 @@ async function settleQuestion(input: unknown, ctx: HostApi): Promise<PlanResult>
   // Paired anew since: that message is in a DM that is no longer the owner's.
   if ((await ownerOf(ctx)).channel !== channel) throw new Refused("the question was asked in a chat that is no longer the owner's");
   const blocks = [...questionBlocks(text, a.question), { type: "context", elements: [{ type: "plain_text", text: ended, emoji: false }] }];
-  return { requests: [{ method: "POST", path: "/chat.update", headers: { "content-type": "application/json; charset=utf-8" }, body: { channel, ts, text: escaped(`${text}\n\n${ended}`), blocks } }] };
+  return { requests: [{ method: "POST", path: "/chat.update", headers: { "content-type": "application/json; charset=utf-8" }, body: { channel, ts, text: escaped(`${questionWords(text, a.question)}\n\n${ended}`), blocks } }] };
 }
 
 // The owner's Slack user id (the account paired with the bot, else the one signed in to the bot's workspace; null until either) and each

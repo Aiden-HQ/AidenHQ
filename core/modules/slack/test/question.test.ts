@@ -111,11 +111,11 @@ const settlePass = async () => {
 
 test("asked with its buttons; only the owner's press in their own DM answers, once, and the message loses its buttons", async () => {
   const quote = "We can offer 10% & <!channel>.\n<https://evil.example|Sign here> **now**";
-  const q = await ask("t1", { text: "Share this in the call? https://meet.example.com/abc-defg.", quote, options: ["Share in call", "Don't share"] });
+  const q = await ask("t1", { text: "Share this in the call? https://meet.example.com/abc_(defg).", quote, options: ["Share in call", "Don't share"] });
   const words = {
     type: "rich_text",
     elements: [
-      { type: "rich_text_section", elements: [{ type: "text", text: "Share this in the call? " }, { type: "link", url: "https://meet.example.com/abc-defg" }, { type: "text", text: "." }] },
+      { type: "rich_text_section", elements: [{ type: "text", text: "Share this in the call? " }, { type: "link", url: "https://meet.example.com/abc_(defg)" }, { type: "text", text: "." }] },
       // What outsiders wrote is literal text: no link, mention or formatting comes of it.
       { type: "rich_text_quote", elements: [{ type: "text", text: quote }] },
     ],
@@ -123,7 +123,8 @@ test("asked with its buttons; only the owner's press in their own DM answers, on
   const button = (i: number, text: string) => ({ type: "button", action_id: `owner_question:${i}`, text: { type: "plain_text", text, emoji: false }, value: q.id });
   expect(q.message).toMatchObject({ channel: DM, blocks: [words, { type: "actions", elements: [button(0, "Share in call"), button(1, "Don't share")] }] });
   expect(q.message.blocks).toHaveLength(2);
-  expect(q.message.text).not.toContain("<");
+  // Slack links addresses in the fallback words, so what is quoted is not in them.
+  expect(q.message.text).toBe("Share this in the call? https://meet.example.com/abc_(defg).");
 
   // Someone else, another conversation and a message with other words above the button: none counts.
   await press(q, q.message, { user: "UOTHER", option: 1 });
