@@ -20,7 +20,8 @@ const SAME = 0.7;
 const KEPT_MS = 60_000;
 /** No caption shows who it was. */
 const NOBODY: Person = { name: "Someone" };
-const same = (a: Person, b: Person) => (a.ref ?? a.name) === (b.ref ?? b.name);
+/** By Meet's id where both have one: a caption may come with the name alone. */
+const same = (a: Person, b: Person) => (a.ref && b.ref ? a.ref === b.ref : a.name === b.name);
 
 const wordsOf = (s: string) => s.toLowerCase().replace(/['’]/g, "").split(/[^\p{L}\p{N}]+/u).filter(Boolean);
 /** What a caption shows beyond its first `n` words. */

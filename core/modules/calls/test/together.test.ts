@@ -21,7 +21,7 @@ function call(people = [TOM, ANA]) {
   return {
     state, said: () => order.map((l) => lines.get(l)),
     wait: (ms: number) => { for (const end = t + ms; t < end; x.captions([])) t += 250; },
-    caption: (line: string, person: typeof TOM, text: string, final = false) => x.captions([{ line, person, text, final }]),
+    caption: (line: string, person: { ref?: string; name: string }, text: string, final = false) => x.captions([{ line, person, text, final }]),
     /** Said over the last `ms`, half a second ago. */
     words: (text: string, ms = 2_000) => x.words({ from: t - 500 - ms, to: t - 500, text }),
     end: x.end,
@@ -92,6 +92,7 @@ test("two people at once are told apart by their words, and an unshown speaker i
 test("alone with one person, it is them without waiting for a caption", () => {
   const c = call([TOM]);
   c.words("Aiden, leave.", 800);
+  c.caption("a", { name: "Tom" }, "Aiden leave", true);
   expect(c.said()).toEqual(["Tom: Aiden, leave."]);
 });
 
