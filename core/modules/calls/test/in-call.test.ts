@@ -291,7 +291,10 @@ test("the owner's own chat is a private line: it reads the call, and has somethi
 
 test("pause and resume notes, and leave, said aloud", async () => {
   await join("Tom Hill");
-  caption("Tom Hill", "Aiden, pause notes.");
+  // The name first, somebody else, and then what is wanted of it.
+  caption("Tom Hill", "Aiden.");
+  caption("Ann Lee", "Go on.");
+  caption("Tom Hill", "Pause notes.");
   caption("Tom Hill", "Off the record, with the request still on its way.");
   await told("said: Okay, I've paused the notes.");
   caption("Tom Hill", "This part stays off the record.");
@@ -302,7 +305,7 @@ test("pause and resume notes, and leave, said aloud", async () => {
   caption("Tom Hill", "Aiden, leave.");
   await row("the call to be over", "select 1 from mod_calls.calls where outcome = 'asked_to_leave'");
   await until("the service told", async () => meet.left.length === 1 || undefined);
-  expect((await sql("select text from mod_calls.lines order by seq")).map((r) => r.text)).toEqual(["Aiden, pause notes.", "Aiden, resume notes.", "Okay, I'm taking notes again.", "Aiden, leave."]);
+  expect((await sql("select text from mod_calls.lines order by seq")).map((r) => r.text)).toEqual(["Aiden.", "Go on.", "Pause notes.", "resume notes.", "Okay, I'm taking notes again.", "Aiden, leave."]);
   expect((await sql("select questions from mod_calls.calls"))[0]?.questions).toEqual([]);
 });
 

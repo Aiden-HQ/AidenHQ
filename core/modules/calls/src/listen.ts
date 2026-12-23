@@ -31,18 +31,19 @@ const keep = (q: Query, e: Line, text: string) =>
     [e.call, keyOf(e), e.person.name, e.type === "chat", text.slice(0, LINE_MAX)],
   );
 
-/** Who has just said the assistant's name alone: their next line may be what they want of it. */
-let bare: { who: string; at: number } | undefined;
+/** When each person last said the assistant's name alone: their next line may be what they want of it. */
+const bare = new Map<string, number>();
 const BARE_MS = 8_000;
 
 /** Keeps a finished line, in the order said, with a pause or resume of the notes taking effect right there. Answers it as it is heard. */
 async function finished(q: Query, e: Line): Promise<Event | undefined> {
   const row = (await q("select name, muted, people from calls where id::text = $1 and state = 'live' for update", [e.call])).rows[0];
   if (!row) return undefined;
-  const who = `${e.type}|${idOf(e.person)}`;
+  const who = `${e.call}|${e.type}|${idOf(e.person)}`;
   const others = (z.array(Person).nullable().catch(null).parse(row.people) ?? []).filter((p) => idOf(p) !== idOf(e.person)).map((p) => p.name);
-  const ask = notesAsk(e.text, String(row.name), others, bare?.who === who && Date.now() - bare.at < BARE_MS);
-  bare = ask === "name" ? { who, at: Date.now() } : undefined;
+  const ask = notesAsk(e.text, String(row.name), others, Date.now() - (bare.get(who) ?? 0) < BARE_MS);
+  bare.delete(who);
+  if (ask === "name") bare.set(who, Date.now());
   const line = { kind: "line" as const, key: keyOf(e), person: e.person, text: e.text, typed: e.type === "chat" };
   const mute = (muted: boolean) => q("update calls set muted = $2 where id::text = $1", [e.call, muted]);
   if (ask === undefined || ask === "name") {

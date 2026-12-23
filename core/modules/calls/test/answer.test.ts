@@ -456,7 +456,8 @@ test("leaving and what it can do are handled without the model", async () => {
 test("a line that turns the notes off is kept up to that, and one that turns them on from there", () => {
   const ask = (line: string, bare = false) => notesAsk(line, "Aiden", ["Tom Hill"], bare);
   expect(ask("Friday, then. Aiden, pause notes. Ann earns 90,000.")).toEqual({ on: false, kept: "Friday, then. Aiden, pause notes." });
-  expect(ask("Ann earns 90,000. Aiden, resume notes. So, the launch.")).toEqual({ on: true, kept: "Aiden, resume notes. So, the launch." });
+  expect(ask("Ann earns 90,000. Aiden, resume notes. So, the launch.")).toEqual({ on: true, kept: "resume notes. So, the launch." });
+  expect(ask("Ann earns 90,000; @Aiden, resume notes.")).toEqual({ on: true, kept: "resume notes." });
   expect(ask("Aiden? Pause the notes, please. Ann earns 90,000.")).toEqual({ on: false, kept: "Aiden? Pause the notes, please." });
   expect(ask("Aiden.")).toBe("name");
   expect(ask("Pause notes.", true)).toEqual({ on: false, kept: "Pause notes." });

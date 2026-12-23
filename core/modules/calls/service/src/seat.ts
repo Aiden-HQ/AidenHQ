@@ -142,7 +142,7 @@ export function seat() {
       if (waiting === undefined ? now - began > OPEN_MS : now - waiting > KNOCK_MS) return waiting === undefined ? "page_changed" : "not_admitted";
     }
     // Meet can let somebody in muted. Whoever mutes Aiden later is not overruled.
-    for (const end = performance.now() + MIC_MS; (await tab.heard()) !== "yes" && performance.now() < end; await Bun.sleep(READ_MS)) await tab.setUp();
+    for (const end = performance.now() + MIC_MS; ((await tab.setUp()) || (await tab.heard()) !== "yes") && performance.now() < end; ) await Bun.sleep(READ_MS);
     let typed = false;
     if (!c.again) {
       const notice = await tab.send(c.notice);

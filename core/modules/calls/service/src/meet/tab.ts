@@ -63,7 +63,8 @@ export async function openTab(url: string) {
   return {
     look: async () => Look.parse(await run(call("look"))),
     read: async () => Read.parse(await run(call("read"))),
-    setUp: () => run(call("setUp")),
+    /** Microphone on and camera off, one press at a time. Answers whether it pressed one. */
+    setUp: async () => z.boolean().parse(await run(call("setUp"))),
     /** Whether the call can hear Aiden speak, as far as the page shows it. */
     heard: async () => z.enum(["yes", "no", "unknown"]).parse(await run(call("heard")).catch(() => "unknown")),
     /** Once asked of the page, an answer that never came leaves it unknown. */
