@@ -661,7 +661,7 @@ export async function fetchListed(store: Store, ws: WorkspaceId, o: { root: stri
   const manifest = parsed.ok ? parsed.manifest : undefined;
   await store.pool.query(
     `insert into core.modules (workspace_id, name, tier, digest, state, why, enabled, about) values ($1, $2, 'third-party', $3, 'refused', $4, false, $5)
-     on conflict (workspace_id, name) do update set about = excluded.about where not core.modules.enabled`,
+     on conflict (workspace_id, name) do nothing`,
     [ws, name, `git:${listed.sha}`, NOT_LOADED_YET, manifest ? JSON.stringify(aboutOf(manifest)) : null],
   );
   return pin;

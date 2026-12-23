@@ -38,11 +38,15 @@ export async function effectiveAccess(store: Store, ws: WorkspaceId, m: LoadedMo
       // The access before is the access with none of them on.
       let before: GrantView | undefined;
       try {
+        // Each is admitted before the next, as the loader has it, so its agents are granted what the next brings.
+        const admitted = new Map(o.admitted);
         for (const x of beside) {
-          const dep = await publishBody(tx, ws, x, { ...o, preview: true });
-          if (!("refused" in dep)) before ??= dep.before;
+          const dep = await publishBody(tx, ws, x, { ...o, admitted, preview: true });
+          if ("refused" in dep) continue;
+          before ??= dep.before;
+          admitted.set(x.name, x);
         }
-        r = await publishBody(tx, ws, m, { ...o, preview: true });
+        r = await publishBody(tx, ws, m, { ...o, admitted, preview: true });
       } catch (e) {
         if (!(e instanceof DeclRefused)) throw e;
         r = { refused: e.message };
