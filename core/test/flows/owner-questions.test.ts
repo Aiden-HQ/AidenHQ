@@ -246,7 +246,7 @@ test("a chat handed to another agent keeps its question where the lead's chat is
   expect(await notice()).toBe("queued");
   // Its row went with retention, with no channel on: the notice ends, so a channel turned on later never gets its words.
   await b.h.q("delete from core.owner_questions where id = $1", [id]);
-  await b.h.q("update core.notices set next_at = now() where source = $1", [`core:question:${id}`]);
+  await b.h.q("update core.notices set next_at = now() - interval '1 minute' where source = $1", [`core:question:${id}`]);
   await b.pass();
   expect(await notice()).toBe("duplicate");
 }, 60_000);
