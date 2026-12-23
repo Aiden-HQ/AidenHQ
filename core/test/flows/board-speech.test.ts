@@ -199,7 +199,7 @@ describe("speech for a module", () => {
     const w = await boardModulesWorld(mods, { speech: speech() });
     vendor.hang = true;
     const sent = vendor.calls.length;
-    const first = say(w, { text: SAID, timeout_ms: 4_000 });
+    const first = say(w, { text: SAID, timeout_ms: 8_000 });
     await until("the first call to reach the speech service", async () => vendor.calls.length > sent);
     // One that gave up while waiting leaves its place: the next is not told the module is busy.
     expect(await say(w, { text: SAID, timeout_ms: 1_000 })).toMatchObject({ refused: "timeout" });

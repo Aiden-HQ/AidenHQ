@@ -80,6 +80,7 @@ export function createSpeech(d: SpeechDeps) {
     if (!vendor?.hasKey()) return noKey;
     let route: PrivateRoute | undefined;
     try {
+      signal?.throwIfAborted();
       // The list's read has its own, longer limit: a caller that gives up doesn't wait it out.
       const gaveUp = new Promise<never>((_, reject) => signal?.addEventListener("abort", () => reject(signal.reason), { once: true }));
       route = await Promise.race([vendor.route(model), gaveUp]);
