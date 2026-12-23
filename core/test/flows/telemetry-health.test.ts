@@ -6,8 +6,10 @@ import { tmpdir } from "node:os";
 import { log, reportBoardError } from "../../src/kinds/index.ts";
 import { Component, Event, parseEvent } from "../../src/kinds/telemetry.ts";
 import { append } from "../../src/events/index.ts";
+import { startListeners } from "../../src/sources/index.ts";
+import { until } from "../until.ts";
 import { Batch } from "../../src/kinds/telemetry.ts";
-import { HOUR_KIND, errorRow, hourEvents, startHealthTelemetry, startTelemetry, tableName, updaterClient } from "../../src/lifecycle/index.ts";
+import { HOUR_KIND, createUpdateLoop, errorRow, hourEvents, startHealthTelemetry, startTelemetry, tableName, updaterClient } from "../../src/lifecycle/index.ts";
 import { hostHealth } from "../../src/updater/index.ts";
 import { world } from "../fixture.ts";
 import { sharedWorld } from "../shared-world.ts";
@@ -242,4 +244,40 @@ test("the exporter sends a health hour from the log as its error fingerprints an
   await w.core.store.tx((tx) => append(tx, w.ws, { source: "core", sourceId: `${HOUR_KIND}:${hour}:1:1`, kind: HOUR_KIND, actor: { kind: "system" }, body: { ...body, errors: [], liveness: null, lost: 0 } }));
   await t.run();
   expect(got.flatMap((b) => b.events).find((e) => e.kind === "telemetry.gap")).toMatchObject({ lost: 1 });
+});
+
+test("an hour's liveness says which listeners ended and how, and which release the automatic update did not start", async () => {
+  const w = await fresh();
+  await w.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'slack', 'official', 'd', 'loaded') on conflict do nothing", [w.ws]);
+  await w.q("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'slack', 'slack', '{}', 'connected')", [w.ws]);
+  await w.q("insert into core.source_schemas (workspace_id, source, module, schema) values ($1, 'slack', 'slack', 'src_slack_telemetry')", [w.ws]);
+  await w.q("insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, 'slack', 'T-acme', now())", [w.ws]);
+  const clock = { at: Date.parse("2026-12-11T11:10:00Z") };
+  const h = startHealthTelemetry({ store: w.core.store, ws: w.ws, view: { get: () => undefined }, consent: async () => true, officialSource: (x) => (x === "slack" ? "slack" : null), webDir: "/nonexistent", now: () => clock.at });
+  h.start();
+  await h.tick();
+  let ended = false;
+  const listeners = startListeners({
+    store: w.core.store,
+    now: () => new Date(),
+    loaded: () => [{ module: "slack", connection: "slack", listen: true, decl: { name: "slack" } }],
+    source: () => ({ module: "slack", connection: "slack", listen: true, decl: { name: "slack" } }),
+    calls: { listen: async () => ((ended = true), Promise.reject(Object.assign(new Error("acme-private words"), { invoke: "worker_restarted" }))) },
+  } as unknown as Parameters<typeof startListeners>[0]); // as: the keeper reads only these
+  try {
+    await until("the listener ended", async () => (ended && (await w.q("select 1 from core.source_accounts where lease_holder is null")).length === 1) || undefined);
+    await listeners.stop();
+    const release = "core-2026.12.14";
+    const state = { running: "core-2026.12.13", running_kernel: null, previous: null, phase: "good", settled: true, capabilities: [], alerts: [], available: { release, kernel: "k", manifest_sha256: "d", upgrade: "manual", notes: [], manifest: {} }, night: null };
+    const unused = async () => undefined;
+    await createUpdateLoop({ client: { state: async () => state, check: async () => state }, deployed: unused, refusals: { has: async () => false, latest: unused }, owner: { once: unused }, incidents: {}, rebooted: unused, review: unused, now: () => new Date(clock.at) } as unknown as Parameters<typeof createUpdateLoop>[0]).tick(); // as: a manual release stops at these
+    clock.at = Date.parse("2026-12-11T12:01:00Z");
+    await h.tick();
+    const [row] = (await w.q("select source_id, body from events.log where workspace_id = $1 and kind = $2", [w.ws, HOUR_KIND])) as { source_id: string; body: unknown }[];
+    const live = hourEvents({ sourceId: row!.source_id, body: row!.body }, id).events.find((e) => e.kind === "kernel.liveness");
+    expect(Event.parse(live)).toMatchObject({ listen_ends: [{ source: "slack", reason: "worker_restarted", n: 1 }], update_blocked: { to: release, reason: "manual_upgrade" } });
+    expect(JSON.stringify(row!.body)).not.toMatch(/acme/);
+  } finally {
+    await h.stop();
+  }
 });

@@ -10,6 +10,7 @@ export const MAX_BYTES = 262_144;
 export const Release = z.string().regex(/^core-\d{4}\.\d{1,2}\.\d{1,2}(\.\d+)?$|^dev-[0-9a-f]{12}$/);
 /** An official module's or connection's shipped name; the producer checks the tier before it names one. */
 const OfficialName = z.string().regex(/^[a-z][a-z0-9-]{0,40}$/);
+const ToolName = z.string().regex(/^[A-Za-z][A-Za-z0-9_-]{0,63}$/);
 const EventId = z.string().regex(/^[0-9a-f]{32}$/);
 /** A UTC day. */
 export const Day = z.iso.date();
@@ -180,6 +181,13 @@ const ErrorFingerprint = z.strictObject({
 });
 /** A source an official module declares, by its shipped name (the SDK's source grammar). */
 const SourceName = z.string().regex(/^[a-z][a-z0-9_]{0,39}$/);
+/** How a held vendor connection (a source's `listen`) ended: its worker restarted, its lease was lost or not renewed in time, the
+ *  call ran out of time, a new revision replaced its worker (planned), or it failed. */
+export const ListenEnd = z.enum(["worker_restarted", "lease", "timeout", "replaced", "failed"]);
+export type ListenEnd = z.infer<typeof ListenEnd>;
+/** Why the automatic update did not start a waiting release (a routine wait for the night window is not one). */
+export const UpdateBlock = z.enum(["manual_upgrade", "review_refused", "updater_refused", "retry_requires_owner"]);
+export type UpdateBlock = z.infer<typeof UpdateBlock>;
 const Feed = z.strictObject({
   source: z.union([SourceName, z.literal("custom")]),
   scopes: Count,
@@ -203,6 +211,10 @@ const KernelLiveness = z.strictObject({
   feeds: z.array(Feed).max(100),
   db_bytes: Bytes.nullable(),
   largest_tables: z.array(z.strictObject({ table: TableName, bytes: Bytes })).max(3),
+  // Listeners that ended without being asked to, per source and way; absent from releases before it was sent.
+  listen_ends: z.array(z.strictObject({ source: z.union([SourceName, z.literal("custom")]), reason: ListenEnd, n: Count })).max(100).optional(),
+  // The waiting release the automatic update did not start in this hour, and why.
+  update_blocked: z.strictObject({ to: Release, reason: UpdateBlock }).optional(),
 });
 const HostHealth = z.strictObject({
   ...base,
@@ -271,6 +283,9 @@ const WriteEnd = z.enum(["delivered", "failed", "unknown", "refused", "cancelled
 const ByWhom = z.enum(["owner", "agent", "system"]);
 /** How an app's deploy or run failed, as the apps platform names it; `other` for any kind it adds later. */
 const AppFailure = z.enum(["deploy_failed", "rollback_failed", "build_failed", "unhealthy", "exited", "other"]);
+/** What a delivered alert or decision was about, read from its producer's key. */
+export const NoticeCause = z.enum(["spend_limit", "provider", "task_failed", "incident", "connection", "update", "write", "agent", "other"]);
+export type NoticeCause = z.infer<typeof NoticeCause>;
 const Asks = z.strictObject({
   opened: Count,
   // Opened episodes with no answer 15 minutes in (counted in the day the 15 minutes ran out).
@@ -311,6 +326,13 @@ const OwnerDaily = z.strictObject({
   // Notices made the day before `day`, by kind and how their delivery settled (a day on, every retry has ended).
   notices: z.partialRecord(NoticeKind, z.partialRecord(NoticeState, Count)),
   replies: z.partialRecord(OwnerChannel, Replies),
+  // Summons the kernel acknowledged whose 24 hours ran out this day, and those of them with no answer seen. Absent (like the two
+  // below) from releases before it was sent.
+  summons: z.strictObject({ acknowledged: Count, unconfirmed_24h: Count }).optional(),
+  // Alerts and decisions delivered this day, by cause.
+  pages: z.partialRecord(NoticeCause, Count).optional(),
+  // Alerts, decisions and reports still undelivered after 24 hours; with the newest day only.
+  queued_over_24h: Count.optional(),
 });
 const WorkDaily = z.strictObject({
   ...base,
@@ -426,6 +448,9 @@ const ToolHourly = z.strictObject({
   calls: Count,
   failed: Count,
   failures: z.partialRecord(ToolFailure, Count),
+  // The shipped tools behind `failed`, most failures first (the producer names only a tool an official manifest or the core lists
+  // on that connection); absent from releases before it was sent.
+  failed_tools: z.array(z.strictObject({ tool: ToolName, n: Count })).max(10).optional(),
   // Per MS_BUCKETS: the dispatched calls' times.
   ms: CountBuckets(MS_BUCKETS),
 });

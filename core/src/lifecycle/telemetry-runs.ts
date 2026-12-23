@@ -39,6 +39,8 @@ function buckets(bounds: readonly number[], values: readonly number[]): number[]
 
 /** The official names an install may send: the exporter's rule (an official module's, not one the owner added). */
 export type Names = { module(module: string): string; connection(module: string, name: string): string };
+/** `shipped`: whether an official manifest (or the core, `module` null) lists `tool` on connection `name`. */
+type ToolNames = Names & { shipped?(module: string | null, name: string, tool: string): boolean };
 
 const rowsOf = async (db: Db, sql: string, params: unknown[]) => (await db.query(sql, params)).rows;
 const num = (v: unknown) => z.coerce.number().parse(v ?? 0);
@@ -89,7 +91,7 @@ async function roles(db: Db, ws: WorkspaceId, n: Names): Promise<(agent: unknown
 }
 
 type Stamp = (at: Date) => { release?: string };
-type Window = { ws: WorkspaceId; installId: string; from: Date; to: Date; cut: Date | null; names: Names; stamp: Stamp };
+type Window = { ws: WorkspaceId; installId: string; from: Date; to: Date; cut: Date | null; names: ToolNames; stamp: Stamp };
 /** An hourly event's id: its kind, hour and dimensions (a retry resends the page as first built, so the same ids). */
 const hourlyId = (w: Window, kind: string, hour: Date, dims: Record<string, unknown>) => eventId([kind, w.installId, hour.toISOString(), JSON.stringify(dims)]);
 
@@ -197,28 +199,31 @@ const CORE = "core";
 async function tools(db: Db, w: Window): Promise<unknown[]> {
   const rows = await rowsOf(
     db,
-    `select date_trunc('hour', c.at, 'UTC') as hour, c.connection, n.module, c.access, c.failure, count(*) as calls, count(*) filter (where c.is_error) as failed,
+    `select date_trunc('hour', c.at, 'UTC') as hour, c.connection, n.module, c.access, c.failure, case when c.is_error then c.tool end as failed_tool, count(*) as calls, count(*) filter (where c.is_error) as failed,
             array_agg(c.ms) filter (where c.ms is not null) as ms
        from core.tool_calls c
        left join core.connections n on n.workspace_id = c.workspace_id and n.name = c.connection
        left join core.sandboxes b on b.workspace_id = c.workspace_id and b.id = c.sandbox
        left join core.attempts a on a.workspace_id = b.workspace_id and a.id = b.launched_by
       where c.workspace_id = $1 and c.at >= $2 and c.at < $3 and ($4::timestamptz is null or a.started_at is null or a.started_at >= $4)
-      group by 1, 2, 3, 4, 5`,
+      group by 1, 2, 3, 4, 5, 6`,
     [w.ws, w.from, w.to, w.cut],
   );
-  type G = { hour: Date; dims: { connection: string; access: string }; calls: number; failed: number; failures: Record<string, number>; ms: number[] };
+  type G = { hour: Date; dims: { connection: string; access: string }; tools: Map<string, number>; calls: number; failed: number; failures: Record<string, number>; ms: number[] };
   const groups = new Map<string, G>();
   for (const r of rows) {
     const hour = z.date().parse(r.hour);
     const connection = r.connection === null ? "none" : r.connection === CORE && r.module === null ? CORE : r.module === null ? "custom" : w.names.connection(String(r.module), String(r.connection));
     const dims = { connection, access: r.access === "read" || r.access === "write" || r.access === "destructive" ? String(r.access) : "unknown" };
     const k = JSON.stringify([hour.toISOString(), dims]);
-    const fresh: G = { hour, dims, calls: 0, failed: 0, failures: {}, ms: [] };
+    const fresh: G = { hour, dims, tools: new Map(), calls: 0, failed: 0, failures: {}, ms: [] };
     const g = groups.get(k) ?? fresh;
     g.calls += num(r.calls);
     // Every error counts as failed; its class only where the call recorded one (a call from before they were recorded has none).
     g.failed += num(r.failed);
+    // Named only on the core's own connection or an official one, and only a tool it ships.
+    const tool = String(r.failed_tool);
+    if (r.failed_tool !== null && connection !== "custom" && connection !== "none" && w.names.shipped?.(r.module === null ? null : String(r.module), String(r.connection), tool)) g.tools.set(tool, (g.tools.get(tool) ?? 0) + num(r.calls));
     if (r.failure !== null) {
       const f = ToolFailure.catch("refused").parse(r.failure);
       g.failures[f] = (g.failures[f] ?? 0) + num(r.calls);
@@ -236,6 +241,7 @@ async function tools(db: Db, w: Window): Promise<unknown[]> {
     calls: g.calls,
     failed: g.failed,
     failures: g.failures,
+    failed_tools: [...g.tools].sort(([a, x], [b, y]) => y - x || a.localeCompare(b)).slice(0, 10).map(([tool, n]) => ({ tool, n })),
     ms: buckets(MS_BUCKETS, g.ms),
   }));
 }
@@ -284,7 +290,7 @@ async function milestones(db: Db, w: Window, from: Date): Promise<unknown[]> {
  * Every hourly event for the closed hours after `through` (null: none sent yet, so the last HOURS_BACK) up to the settled end,
  * and where the cursor goes once they are acknowledged. A handful of grouped, indexed queries per pass, whatever the traffic.
  */
-export async function hourly(db: Db, o: { ws: WorkspaceId; installId: string; through: Date | null; cut: Date | null; now: number; names: Names; stamp: Stamp }): Promise<{ events: unknown[]; through: Date | null }> {
+export async function hourly(db: Db, o: { ws: WorkspaceId; installId: string; through: Date | null; cut: Date | null; now: number; names: ToolNames; stamp: Stamp }): Promise<{ events: unknown[]; through: Date | null }> {
   const to = closedThrough(o.now);
   const earliest = new Date(to.getTime() - HOURS_BACK * HOUR_MS);
   // Never an hour that overlaps the last consent boundary (a cursor from before the hourly kinds has none of its own).

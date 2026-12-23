@@ -4,7 +4,7 @@ import { createHmac } from "node:crypto";
 import { join } from "node:path";
 import { startHttp } from "../../src/http/index.ts";
 import { startCore } from "../../src/runtime/index.ts";
-import { mountWebhooks, type SourceCalls, type SourceWebhook } from "../../src/sources/index.ts";
+import { mountWebhooks, observeListenEnds, type SourceCalls, type SourceWebhook } from "../../src/sources/index.ts";
 import { world, type World } from "../fixture.ts";
 import { dropModuleRoles } from "../harness.ts";
 import { fixtures, hostWorld } from "../modhost-world.ts";
@@ -52,6 +52,8 @@ function fakePusher() {
     scopes: [] as { scope: string; retire: "keep" | "purge"; requiredBy?: string[] }[],
     // A listen that ends by itself, as on a worker restart.
     ends: false,
+    // A listen that fails at once, as the module host says it (`invoke`, runtime/sources.ts).
+    fails: undefined as string | undefined,
     calls: undefined as unknown as SourceCalls,
   };
   const calls: SourceCalls = {
@@ -71,6 +73,7 @@ function fakePusher() {
     },
     listen(_src, account, o) {
       v.listens.push({ account, signal: o.signal, holds: o.holds });
+      if (v.fails) return Promise.reject(Object.assign(new Error("source test.listen: acme-private words"), { invoke: v.fails }));
       return v.ends ? Promise.resolve() : new Promise((resolve) => o.signal.addEventListener("abort", () => resolve(undefined), { once: true }));
     },
   };
@@ -373,6 +376,33 @@ test("a lost lease cancels listen", () =>
     expect(s.pusher.listens.length).toBe(1);
     expect((await s.w.q("select lease_holder from core.source_accounts where source = 'test'"))[0]?.lease_holder).toBe("elsewhere");
   }));
+
+test("a listener that ends unasked is counted by how it ended; a lease another runtime took is a loss, a stop or a disconnect is not", () => {
+  const ends: string[] = [];
+  observeListenEnds((source, reason) => ends.push(`${source}:${reason}`));
+  return run(async (s) => {
+    const released = () => until("the lease is given back", async () => (await s.w.q("select lease_holder from core.source_accounts where source = 'test'"))[0]?.lease_holder === null);
+    await s.api.keep();
+    for (const [invoke, reason] of [["worker_restarted", "worker_restarted"], ["timeout", "timeout"], ["cancelled", "replaced"], ["failed", "failed"]]) {
+      // A listener already running is let go first (a disconnect: no loss), so the next pass starts one that fails.
+      await s.w.q("update core.source_accounts set disconnected_at = now() where source = 'test'");
+      await s.api.keep();
+      await released();
+      await s.w.q("update core.source_accounts set disconnected_at = null where source = 'test'");
+      ends.length = 0;
+      s.pusher.fails = invoke;
+      await s.api.keep();
+      await released();
+      expect(ends).toEqual([`test:${reason}`]);
+      s.pusher.fails = undefined;
+    }
+    await s.api.keep();
+    ends.length = 0;
+    await s.w.q("update core.source_accounts set lease_holder = 'elsewhere', lease_until = now() + interval '1 hour' where source = 'test'");
+    await s.api.keep();
+    expect(ends).toEqual(["test:lease"]);
+  }).finally(() => observeListenEnds(undefined));
+});
 
 test("a listen that ends gives its lease back and the next pass restarts it", () =>
   run(async (s) => {

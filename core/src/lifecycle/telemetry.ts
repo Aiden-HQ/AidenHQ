@@ -48,6 +48,8 @@ type Deps = {
   random?(): number;
   /** Whether a loaded module is a recipe (its manifest declares `recipe:`), for activation counts. */
   recipe?(module: string): boolean;
+  /** Whether a loaded module's manifest (`module` null: the core) lists `tool` on connection `name`, for naming failed tools. */
+  shippedTool?(module: string | null, name: string, tool: string): boolean;
 };
 
 // `usage_through` is read as its calendar text: a SQL date decoded into a JS Date lands at local midnight and moves the day.
@@ -374,7 +376,7 @@ export function startTelemetry(d: Deps) {
       const own = releaseAt(at);
       return own && own !== batchRelease ? { release: own } : {};
     };
-    const hours = await hourly(tx, { ws: d.ws, installId: host.install_id, through: row.hours_through, cut: row.cut_at, now: now(), names: await officialNames(tx, d.ws), stamp });
+    const hours = await hourly(tx, { ws: d.ws, installId: host.install_id, through: row.hours_through, cut: row.cut_at, now: now(), names: { ...(await officialNames(tx, d.ws)), shipped: d.shippedTool ?? (() => false) }, stamp });
     return { through: days.through, hours: hours.through?.toISOString() ?? null, events: [...days.events, ...hours.events] };
   }
 

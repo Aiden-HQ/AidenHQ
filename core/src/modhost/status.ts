@@ -21,7 +21,7 @@ export const StatusAccount = z.object({ id: z.string(), label: z.string(), state
 type Line = z.infer<typeof StatusLine>;
 
 /** `lines`/`account` left out keep what the row holds; null clears. "Expired" is `needs_connect` once it had worked. */
-type StatusReport = { status: Status; /** Given, it is stored whatever the status (a tool-list drift beside a working connection); left out, only `problem` carries one. */ problem?: string | null; account?: string | null; lines?: Line[] | null; at?: Date; /** When the observation behind this report began: older than the row's newest observation, it changes nothing. */ observedAt?: number; /** A write that only changes lines (a tool-list drift): the success timestamps stay as they are, and it orders nothing. */ keepSuccess?: true; /** Restoring a saved row after a hang: keep its original success marks instead of recording a new one. */ connectedAt?: Date | null; lastOkAt?: Date | null; /** Restoring a saved row after a hang: keep when a vendor outage began. */ outageSince?: Date; /** An explicit disconnect: the connection reads as never connected. */ forget?: true; /** Signed out only because the saved accounts no longer fit the destination; any other report clears it. */ unbound?: true; /** A `problem` that is the vendor not answering: `outage_since` keeps when it began; any other report clears it. */ outage?: true; /** Signed out because the vendor refused the sign-in app (its client id or secret): kept by a later `needs_connect` report. */ appRefused?: true; /** Why it moved, when the caller knows better than the report's own flags (`reasonOf`). */ reason?: Reason };
+type StatusReport = { status: Status; /** Given, it is stored whatever the status (a tool-list drift beside a working connection); left out, only `problem` carries one. */ problem?: string | null; account?: string | null; lines?: Line[] | null; at?: Date; /** When the observation behind this report began: older than the row's newest observation, it changes nothing. */ observedAt?: number; /** A write that only changes lines (a tool-list drift): the success timestamps stay as they are, and it orders nothing. */ keepSuccess?: true; /** Restoring a saved row after a hang: keep its original success marks instead of recording a new one. */ connectedAt?: Date | null; lastOkAt?: Date | null; /** Restoring a saved row after a hang: keep when a vendor outage began. */ outageSince?: Date; /** An explicit disconnect: the connection reads as never connected. */ forget?: true; /** Signed out only because the saved accounts no longer fit the destination; any other report clears it. */ unbound?: true; /** A `problem` that is the vendor not answering: `outage_since` keeps when it began; any other report clears it. */ outage?: true; /** Signed out because the vendor refused the sign-in app (its client id or secret): kept by a later `needs_connect` report. */ appRefused?: true; /** Why it moved, when the caller knows better than the report's own flags (`reasonOf`); null: a restore, which has no cause. */ reason?: Reason | null };
 
 export const StatusRow = z.object({
   status: z.enum(["connected", "needs_connect", "problem", "disabled"]),
@@ -78,7 +78,7 @@ export const statusWriter = (store: Store, now: () => number = Date.now) => (ws:
  */
 /** Why a report moved a connection, from its own typed flags: never from a problem's text. */
 function reasonOf(s: StatusReport): Reason | null {
-  if (s.reason) return s.reason;
+  if (s.reason !== undefined) return s.reason;
   if (s.forget || s.status === "disabled") return "owner";
   if (s.status === "connected") return null;
   if (s.outage) return "unavailable";
@@ -186,7 +186,9 @@ export async function clearHangProblem(
       ...(saved && row.connected_at ? { connectedAt: row.connected_at } : {}),
       ...(saved && row.last_ok_at ? { lastOkAt: row.last_ok_at } : {}),
     };
-    next.set(row.name, reconciledStatus(ws, row.name, prior));
+    const restored = reconciledStatus(ws, row.name, prior);
+    // Restoring what the row held before the hang is no authorization failure: no reason goes with it.
+    next.set(row.name, restored.status === "problem" ? restored : { ...restored, reason: null });
   }
   if (!next.size) return;
   await store.tx(async (tx) => {

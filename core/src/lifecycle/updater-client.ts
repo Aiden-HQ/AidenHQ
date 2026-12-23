@@ -9,7 +9,7 @@ import type { FleetHost } from "../runtime/index.ts";
 import type { NextReleaseCheck } from "./module-compat.ts";
 import { reviewUpdate, type OwnerNotice, type RefusedUpdate, type Refusals, type UpdateReviewer } from "./review.ts";
 import { compareCore, log } from "../kinds/index.ts";
-import { TelemetryHost } from "../kinds/telemetry.ts";
+import { TelemetryHost, type UpdateBlock, wireRelease } from "../kinds/telemetry.ts";
 
 const Available = z.object({ release: z.string(), kernel: z.string(), manifest_sha256: z.string(), upgrade: z.enum(["auto", "manual"]), notes: z.array(z.string()), manifest: z.record(z.string(), z.unknown()) });
 // With `cause` and `episode` an entry is the fleet's incident (raised, or `resolved` on the recovery the updater saw); without, the owner's notice.
@@ -32,7 +32,7 @@ const UpdaterStatus = z.object({
   // Whether the updater files the waiting release now, and why not (it judges the window, auto-update, the retry record and the
   // chain the last hop left open); `owner`: the next hop of the owner's Update now. Absent from an updater older than the kernel
   // (a dev build keeps the installed one): the night files nothing.
-  night: z.object({ due: z.boolean(), why: z.string(), window: z.object({ from: z.number(), to: z.number() }), timezone: z.string(), owner: z.boolean().default(false) }).nullable().default(null),
+  night: z.object({ due: z.boolean(), why: z.string(), window: z.object({ from: z.number(), to: z.number() }), timezone: z.string(), owner: z.boolean().default(false), retry_requires_owner: z.boolean().optional() }).nullable().default(null),
   last_run: z.object({ phases: z.record(z.string(), z.number()), error: z.string().optional() }),
   disk: z.object({ free: z.number(), reserve: z.number(), used_by: z.string().nullable().default(null) }),
   alerts: z.array(Alert),
@@ -218,6 +218,13 @@ export const PLATFORM_MANAGED = "this install is updated by its platform";
  * hop of a chain the last update left open) or on Update now it has the reviewer read the update and asks for it only when
  * approved. A refused release is told once and not reviewed again.
  */
+// Telemetry's record of a waiting release the automatic update did not start (lifecycle/telemetry-health.ts).
+type UpdateBlockObserver = (to: string, reason: UpdateBlock) => void;
+let updateBlocked: UpdateBlockObserver | undefined;
+export function observeUpdateBlocks(fn: UpdateBlockObserver | undefined): void {
+  updateBlocked = fn;
+}
+
 export function createUpdateLoop(d: UpdateLoopDeps) {
   const refused = new Set<string>();
   let lastCheck = Number.NEGATIVE_INFINITY;
@@ -265,6 +272,12 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
     await d.modules?.check({ running: s.running, next }).catch((e: unknown) => log("error", "update loop", "the module check failed", e));
   }
 
+  // What kept the automatic update from starting a release; the owner's own Update now and Retry are never counted.
+  const blocked = (auto: boolean, release: string, reason: UpdateBlock) => {
+    const to = wireRelease(release);
+    if (auto && to) updateBlocked?.(to, reason);
+  };
+
   // `chain`: the owner's Update now, which goes on hop by hop to the newest release (a Retry stays on its one release).
   async function consider(s: UpdaterStatus, now: boolean, o: { retry?: RefusedUpdate | undefined; chain?: boolean } = {}): Promise<string> {
     const { retry } = o;
@@ -273,17 +286,26 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
     // A retry or Update now names the release itself, so its upgrade mode is not what stands: the owner asked for it. A manual
     // release stays pending on the installer path (the updater refuses it with origin "kernel"), never "started".
     const asked = Boolean(retry);
-    if (!retry && "upgrade" in a && a.upgrade === "manual") return `${a.release} is a manual upgrade and stays pending`;
+    const auto = !now && !asked;
+    if (!retry && "upgrade" in a && a.upgrade === "manual") {
+      blocked(auto, a.release, "manual_upgrade");
+      return `${a.release} is a manual upgrade and stays pending`;
+    }
     const digest = retry ? retry.manifestSha256 : (a as { manifest_sha256: string }).manifest_sha256; // as: not a retry, `a` is the updater's Available
     const kernel = retry ? retry.kernel : (a as { kernel: string }).kernel; // as: not a retry, `a` is the updater's Available
     // A refusal is kept by digest in the database: a rejected release is never installed by forgetting. The owner's Retry
     // (or Update now) re-runs that refusal through the review with the owner's own attribution (never a bypass), and only that one.
-    if (!asked && (refused.has(digest) || (await d.refusals.has(digest)))) return `${a.release} was refused by the review`;
+    if (!asked && (refused.has(digest) || (await d.refusals.has(digest)))) {
+      blocked(auto, a.release, "review_refused");
+      return `${a.release} was refused by the review`;
+    }
     // The night's own filing waits for the updater's word: the window, auto-update and a failed release's retry record are its.
+    if (s.night?.retry_requires_owner) blocked(auto, a.release, "retry_requires_owner");
     if (!now && !asked && !s.night?.due) return s.night?.why ?? "waiting for the updater to judge the night";
     const verdict = await reviewUpdate(d.review, d.owner, { release: a.release, manifestSha256: digest, compareUrl: link(s.running_kernel, kernel), running: { release: s.running ?? "none", kernel: s.running_kernel ?? "none" }, kernel, ...(a.manifest ? { manifest: a.manifest } : {}), ...(asked ? { ownerRequested: true } : {}) }, d.refusals);
     if (verdict !== "approved") {
       refused.add(digest);
+      blocked(auto, a.release, "review_refused");
       return `${a.release} was refused: ${verdict.refused}`;
     }
     // The owner may have turned automatic updates off, or the night ended, while the review ran: only "Update now" bypasses them.
@@ -297,6 +319,7 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
     const r = await d.client.update({ release: a.release, nightly: !now && !asked, ...(chain ? { chain } : {}), review: { manifest_sha256: digest, verdict: "approved" } });
     // The owner's request settled the refusal: Settings offers no Retry for a release the updater has started.
     if ("started" in r) await d.refusals.clear?.(digest);
+    else blocked(auto, a.release, "updater_refused");
     return "started" in r ? `updating to ${r.started}` : `the updater did not start ${a.release}: ${r.refused}`;
   }
 

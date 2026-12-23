@@ -1,6 +1,8 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { z } from "zod";
 import { append } from "../../src/events/index.ts";
+import { Batch } from "../../src/kinds/telemetry.ts";
+import { startTelemetry } from "../../src/lifecycle/index.ts";
 import type { AgentId, TaskId } from "../../src/kinds/index.ts";
 import { recordAsk, recordPolicy } from "../../src/policy/index.ts";
 import { close, comment } from "../../src/work/index.ts";
@@ -947,4 +949,36 @@ test("a reply its service's usefulness gate refuses posts nothing and alerts no 
   expect((await s.writes("telegram_summon_reply")).map((r) => r["state"])).toEqual(["refused"]);
   expect(s.sent).toEqual([]);
   expect(await s.lw.q("select 1 from events.log where kind = 'notice.owner' and source_id = $1", [`summon-reply:${task}`])).toEqual([]);
+});
+
+test("telemetry counts an acknowledged summons with no answer seen; an answered one and a chosen silence are not missing", async () => {
+  const s = await setup();
+  const ask = async (chat: string, text: string, n: number, replies: Parameters<typeof s.lw.replyAs>[1]) => {
+    // `filed` moves the kernel's clock past the line's debounce; the database's clock stamps the reply, so each ask opens on it.
+    s.lw.clock.offsetMs = 0;
+    s.lw.replyAs(s.ada, replies);
+    await s.post({ connection: "telegram_account", id: `${chat}:${n}`, resource: chat, text: `cc Ada ${text}`, owner: true });
+    await s.lw.settled(await s.filed(n));
+  };
+  await ask("-1001", "what's the plan?", 1, { events: answer("Ship on Friday.") });
+  await ask("-1002", "just so you know", 2, { events: answer("NO_REPLY") });
+  // The vendor refuses the send: the 👀 went, no answer did.
+  ctx.o.fails = () => "chat write forbidden";
+  await ask("-1003", "and the budget?", 3, { events: answer("Approved.") });
+
+  const bodies: string[] = [];
+  const t = startTelemetry({
+    store: s.lw.core.store,
+    ws: s.lw.ws,
+    view: { get: () => undefined },
+    host: async () => ({ install_id: "5b0e8f7c-2d1a-4c3b-8e9f-0a1b2c3d4e5f", off: false, off_reason: null, since: null, env: { os: "ubuntu", os_major: 24, arch: "amd64", docker_major: 28, host_kind: "server", exposure: "public", install_age_days: 3, tz_offset_min: 0 } }),
+    release: "core-2026.12.13.1",
+    fetch: (async (_u: string | URL | Request, i?: RequestInit) => (bodies.push(String(i?.body)), new Response("{}", { status: 200 }))) as typeof fetch,
+    // Two days on: the day their 24 hours ran out has closed.
+    now: () => Date.now() + 2 * 86_400_000,
+    random: () => 0,
+  });
+  await t.run();
+  const owner = bodies.flatMap((b) => Batch.parse(JSON.parse(b)).events).flatMap((e) => (e.kind === "owner.daily" ? [e.summons] : []));
+  expect(owner).toContainEqual({ acknowledged: 3, unconfirmed_24h: 1 });
 });

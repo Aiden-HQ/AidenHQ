@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileDeploySettled } from "../../src/events/index.ts";
-import { createUpdateLoop, httpCall, PLATFORM_MANAGED, PRODUCT_REPO, updaterClient, type Deployed, type FullClient, type UpdateTarget } from "../../src/lifecycle/index.ts";
+import { createUpdateLoop, observeUpdateBlocks, httpCall, PLATFORM_MANAGED, PRODUCT_REPO, updaterClient, type Deployed, type FullClient, type UpdateTarget } from "../../src/lifecycle/index.ts";
 import { Refused, chainStore, compareCore, createApi, fileStore, type Config } from "../../src/updater/index.ts";
 import { settingsWorld, type SettingsWorld } from "../settings-fixture.ts";
 import { PREVIOUS, TARGET, h, memFs, state } from "../updater/world.ts";
@@ -674,4 +674,25 @@ test("the owner's Retry installs only the release it retries: it opens no chain"
   const y = loop(q, { now: DUBAI("14:20"), auto: false });
   await y.l.tick();
   expect([q.sent.length, y.reviewed.length]).toEqual([0, 0]);
+});
+
+test("a release the night does not start is noted with why; a wait for the night window and Update now are not", async () => {
+  const noted: string[] = [];
+  observeUpdateBlocks((to, reason) => noted.push(`${to} ${reason}`));
+  try {
+    const waiting = { release: TARGET.release, kernel: TARGET.kernel, manifest_sha256: SHA, upgrade: "manual" as const, notes: [], manifest: { release: TARGET.release } };
+    const manual = loop(pair({ available: waiting }));
+    await manual.l.tick();
+    await manual.l.updateNow();
+    expect(noted.splice(0)).toEqual([`${TARGET.release} manual_upgrade`]);
+    await loop(pair({}), { verdict: "reject" }).l.tick();
+    expect(noted.splice(0)).toEqual([`${TARGET.release} review_refused`]);
+    // Past the retry cap the night never files it again, whatever the hour.
+    await loop(pair({ failed: { last: "pulled" }, retries: retryOf("2026-12-06T22:00:00.000Z", 3) }), { now: "2026-12-07T12:00:00+04:00" }).l.tick();
+    expect(noted.splice(0)).toEqual([`${TARGET.release} retry_requires_owner`]);
+    await loop(pair({}), { now: "2026-12-07T12:00:00+04:00" }).l.tick();
+    expect(noted).toEqual([]);
+  } finally {
+    observeUpdateBlocks(undefined);
+  }
 });
