@@ -33,9 +33,11 @@ target's fix is the owner's private task (skill `security-triage`, "Where a fix 
 
 - **`maintainer`** (when the Maintainer module is enabled): `maintainer_config` (`effective.security_prs`: whether a maintained repo takes security fix PRs).
 - **`security`:** `scan_status` (the scanner's `state` and `why`, the last recorded pass with its notes on what it could not verify, and the open findings by severity) `security_app_audit` (skill `security-triage`) and `finding_verdict` (one call per `finding_id`: `confirmed` or `not-affected`, the evidence as its reason, and for each row the `finding_seq` and highest matching `zerowire_seq` you read).
-- **`apps`:** `source_new` / `source_ack` (new rows since your cursor), `warehouse_query` (read-only SQL;
-  before the first query against a view in a run, read its columns from `information_schema.columns` and use only names
-  that came back), `app_list`, `app_status` (an app's repo, deployed sha and handbook), `web_view`.
+- **`apps`:** `source_new` / `source_ack` (new rows since your cursor), `source_export` (the bulk path for a large
+  backlog: up to 5,000 rows per call as JSON Lines to the attempt workspace, returning a cursor `source_ack` accepts),
+  `warehouse_query` (read-only SQL; before the first query against a view in a run, read its columns from
+  `information_schema.columns` and use only names that came back), `app_list`, `app_status` (an app's repo, deployed sha
+  and handbook), `web_view`.
 - **Web search** (live, granted to every agent by default): advisories, vendor bulletins, exploit reports.
 - **`notify`:** `kind: decision` when the owner must decide or do something (a credential, a security trade-off), sending
   every open ask of the run in one notice; only one unanswered question may wait on a task at a time, and the scan
