@@ -20,8 +20,8 @@ export async function moduleGraph(tx: Tx, ws: WorkspaceId) {
   const revs = new Map((await tx.query("select subject_key, rev::int as rev from core.subject_revs where workspace_id = $1 and subject_key like 'module:%'", [ws])).rows.map((r) => [z.string().parse(r.subject_key), z.number().parse(r.rev)]));
   const waiting = (await tx.query("select module from core.connections where workspace_id = $1 and status <> 'connected' and not optional and transport->>'kind' <> 'kernel'", [ws])).rows.map((r) => z.object({ module: z.string() }).parse(r));
   const unavailable = (r: Row | undefined) => (!r ? "which isn't installed" : r.state === "refused" && r.why !== NOT_LOADED_YET ? `which can't run: ${r.why ?? "it was refused"}` : undefined);
-  /** The off modules that `requires` leads to, each after what it needs itself. A module already on is walked through, never listed. */
-  const also = (requires: string[], self: string): AlsoOn[] => {
+  /** The off modules that `requires` leads to (`all`: every one it leads to), each after what it needs itself. A module on, and not in `goingOff`, is walked through, never listed. */
+  const walkFrom = (requires: string[], self: string, goingOff: ReadonlySet<string> = new Set()) => {
     const seen = new Set([self]);
     const out: AlsoOn[] = [];
     const walk = (name: string) => {
@@ -29,21 +29,20 @@ export async function moduleGraph(tx: Tx, ws: WorkspaceId) {
       seen.add(name);
       const r = rows.get(name);
       for (const n of r?.about?.requires ?? []) walk(n);
-      if (r?.enabled) return;
+      if (r?.enabled && !goingOff.has(name)) return;
       const why = unavailable(r);
       out.push({ name, title: r?.about?.title ?? name, ...(r?.about?.note ? { note: r.about.note } : {}), access: r?.about?.access ?? [], rev: revs.get(subjectKey({ kind: "module", module: name })) ?? 0, ...(r?.source ? { source: r.source } : {}), ...(why ? { unavailable: why } : {}) });
     };
     for (const n of requires) walk(n);
-    return out;
+    return { also: out, all: [...seen].filter((n) => n !== self) };
   };
   const connect = (names: string[]) => names.filter((n) => waiting.some((c) => c.module === n)).map((n) => rows.get(n)?.about?.title ?? n);
   return {
     row: (name: string) => rows.get(name),
-    also,
-    connect,
-    turnOn(name: string): TurnOn {
-      const found = also(rows.get(name)?.about?.requires ?? [], name);
-      return { also: found, connect: connect([name, ...found.map((n) => n.name)]) };
+    /** For a module with these `requires`: what else goes on, and which of everything it needs (on already or not) is still to connect. */
+    plan(name: string, requires = rows.get(name)?.about?.requires ?? [], goingOff?: ReadonlySet<string>): TurnOn {
+      const found = walkFrom(requires, name, goingOff);
+      return { also: found.also, connect: connect([name, ...found.all]) };
     },
   };
 }
@@ -61,8 +60,10 @@ export async function needsProblem(tx: Tx, ws: WorkspaceId, name: string, after:
   const row = graph.row(name);
   if (row?.enabled) return undefined;
   const title = row?.about?.title ?? name;
-  const { also } = graph.turnOn(name);
-  const sent = new Set(batch.flatMap((c) => (c.subject.kind === "module" && ModuleValue.safeParse(c.value).data?.on ? [c.subject.module] : [])));
+  const switched = (on: boolean) => new Set(batch.flatMap((c) => (c.subject.kind === "module" && (ModuleValue.safeParse(c.value).data?.on ?? false) === on ? [c.subject.module] : [])));
+  const sent = switched(true);
+  // The state the save would leave: one it turns off is not there for this one.
+  const { also } = graph.plan(name, undefined, switched(false));
   // One the batch turns on by name gets another try: a refusal from its last read may no longer hold.
   const stuck = also.find((n) => n.unavailable && !sent.has(n.name));
   if (stuck) return refuse("needs_unavailable", `${title} needs ${stuck.title}, ${stuck.unavailable}. ${stuck.unavailable === "which isn't installed" ? "Add it first, then turn this on." : "Fix it first, then turn this on."} Nothing was turned on.`);

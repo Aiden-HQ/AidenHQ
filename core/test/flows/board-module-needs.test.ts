@@ -38,6 +38,10 @@ test("an off add-on says what else it turns on and what to connect; one save tur
 
   expect((await save(change("digest", true, digest.rev), change("mail", true, digest.turnOn!.also[0]!.rev))).status).toBe(200);
   expect([(await row("digest")).on, (await row("mail")).on]).toEqual([true, true]);
+  // What one save turns off isn't there for what it turns on.
+  await off("digest");
+  expect((await save(change("digest", true, (await row("digest")).rev), change("mail", false, (await row("mail")).rev))).body).toMatchObject({ code: "needs_on" });
+  expect((await row("mail")).on).toBe(true);
   // Turning it on connects nothing: the connection still asks.
   expect((await w.q("select status from core.connections where workspace_id = $1 and name = 'mail'", [w.ws]))[0]?.status).toBe("needs_connect");
 });

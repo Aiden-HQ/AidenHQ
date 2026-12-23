@@ -29,20 +29,26 @@ const sorted = (xs: Iterable<string>) => [...xs].sort();
  * transaction waits at most 2 s for a lock and lives at most 5 s, so it holds the declarations lock no longer than one
  * publish; it never takes the event head (`preview`). `busy` when the locks were not had in time.
  */
-export async function effectiveAccess(store: Store, ws: WorkspaceId, m: LoadedModule, o: PublishOpts): Promise<Access | { busy: string }> {
+export async function effectiveAccess(store: Store, ws: WorkspaceId, m: LoadedModule, o: PublishOpts, /** Published ahead of it, dependencies first: what goes on in the same save. */ beside: LoadedModule[] = []): Promise<Access | { busy: string }> {
   try {
     await store.tx(async (tx) => {
       await tx.query("set local lock_timeout = '2s'");
       await tx.query("set local transaction_timeout = '5s'");
       let r: Awaited<ReturnType<typeof publishBody>>;
+      // The access before is the access with none of them on.
+      let before: GrantView | undefined;
       try {
+        for (const x of beside) {
+          const dep = await publishBody(tx, ws, x, { ...o, preview: true });
+          if (!("refused" in dep)) before ??= dep.before;
+        }
         r = await publishBody(tx, ws, m, { ...o, preview: true });
       } catch (e) {
         if (!(e instanceof DeclRefused)) throw e;
         r = { refused: e.message };
       }
       if ("refused" in r) throw new Rollback({ agents: [], consent: {}, refused: r.refused });
-      throw new Rollback(await accessOf(tx, ws, m, r.before, r.after));
+      throw new Rollback(await accessOf(tx, ws, m, before ?? r.before, r.after));
     });
   } catch (e) {
     if (e instanceof Rollback) return e.result;
