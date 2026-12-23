@@ -27,7 +27,7 @@ const headingOf = (id: StepId) => (id === "teammate" ? "See which messages need 
 /** What the page's headline says while setup is open: it matches the step the owner is on. */
 export function setupHeadline(gs: GetStarted): string {
   const next = gs.steps.find((s) => s.state === "todo")?.id;
-  return next === "model" ? "First, give your team a model to think with." : next === "teammate" ? "Let's start with your inbox." : next === "reach" ? "Last, choose where Aiden reaches you." : "";
+  return next === "model" ? "First, give your team a model to think with." : next === "teammate" ? "Let's start with your inbox." : next === "reach" ? "Last, choose where Aiden reaches you." : "Finish setup to start your team's first runs.";
 }
 
 const DISMISSED = "aidenhq.gs-dismissed";
@@ -212,6 +212,8 @@ export function GetStartedCard({ gs, reload }: { gs: GetStarted; reload: () => P
   };
   if (!shown) return null;
   const at = steps.indexOf(shown);
+  // With every step done or skipped, finishing is the one thing left to do.
+  const left = steps.some((s) => s.state === "todo");
   const skippable = shown.id === "model" ? null : shown.id;
   const mate = shown.id === "teammate" ? gs.teammate : null;
   return (
@@ -244,7 +246,7 @@ export function GetStartedCard({ gs, reload }: { gs: GetStarted; reload: () => P
             </li>
           ))}
         </ol>
-        <p className="gs-skip"><Button variant="quiet" size="sm" disabled={busy} title="Skip what is left: you can still set each thing up later" onClick={() => void finish()}>{busy ? "Finishing…" : "Finish setup"}</Button></p>
+        <p className="gs-skip"><Button variant={left ? "quiet" : "primary"} size="sm" disabled={busy} title={left ? "Skip what is left: you can still set each thing up later" : undefined} onClick={() => void finish()}>{busy ? "Finishing…" : "Finish setup"}</Button></p>
       </div>
     </section>
   );

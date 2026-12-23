@@ -632,6 +632,15 @@ describe("Home", () => {
         expect(post(sent, "/api/get-started/skip")[1]?.body).toEqual({ step: "teammate", skipped: false });
       });
 
+      it("asks for the finish as the one primary action once every step is done or skipped", async () => {
+        const { el, sent } = await mount(undefined, () => ({ ...base, getStarted: gs({ steps: [{ id: "model", state: "done" }, { id: "teammate", state: "skipped" }, { id: "reach", state: "done" }] }) }));
+        expect(el.querySelector("h1")?.textContent).toContain("Finish setup to start your team's first runs.");
+        const finish = el.querySelector<HTMLButtonElement>(".gs-card .btn.primary")!;
+        expect(finish.textContent).toBe("Finish setup");
+        await act(async () => finish.click());
+        expect(post(sent, "/api/get-started")).toHaveLength(1);
+      });
+
       it.each([
         ["running", "is taking a first look"],
         ["done", "has taken a first look"],
