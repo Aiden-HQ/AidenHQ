@@ -152,6 +152,8 @@ test("with Phone approvals off there are no buttons, only where to answer; taken
   const q = await ask("t2", { quote: "Can you join?" });
   expect(q.message.blocks.map((b) => b.type)).toEqual(["rich_text", "rich_text"]);
   expect(q.message.blocks[1]).toMatchObject({ elements: [{ elements: [{ type: "text", text: "Answer on the Board: " }, { type: "link", url: expect.stringMatching(/^https:\/\/board\.example\/#\/agents\/t\/aiden\/c\//) }] }] });
+  expect(q.message.text).toStartWith("Are you on this call?\n\nAnswer on the Board: https://board.example/");
+  expect(q.message.text).not.toContain("Can you join?");
   const before = sent.length;
   // Slack rate-limits the edit: it did not run, so it is tried again rather than left showing as open.
   const answer = vendor.state.answer;
