@@ -426,16 +426,20 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
                 !heldByModule && !out.close && !out.unfinished && next.revision <= next.acked &&
                 Boolean((await w.tx.query(`select 1 from core.tasks t where t.workspace_id = $1 and t.id = $2 and $3 = any(t.labels) and ${ONE_RUN_IDLE}`, [w.ws, i.task, ONE_RUN])).rowCount);
               const closeAs = out.close ?? (oneRun ? "done" : undefined);
-              if (closeAs && next.revision <= next.acked) {
+              const closes = closeAs !== undefined && next.revision <= next.acked;
+              if (closes) {
                 // A module's wait can end between this close and its wake's comment (that end is in the module's transaction);
                 // the marker lets that system comment reopen the task rather than lose the news the run waited on.
                 const told = { ...(answer ? { reply: answer } : {}), earlier: out.close ? earlier : said };
                 if (oneRun) await closeOneRun(w, i.task, actor, told);
                 else await close(w, i.task, closeAs, actor, undefined, told);
               }
-              // A run the owner just asked for (a repeat's first, Run now) answers even with nothing found; a slot's is then quiet.
-              const asked = snap.inputs.some((n) => AskedRun.safeParse(n.body).success);
-              if (report && (out.reply || (closeAs && asked))) await postResult(w, report, { task: i.task, actor, effect: own("result"), words: out.reply });
+              // The result is what the run says as it closes. One the owner just asked for (a repeat's first, Run now) always answers: with
+              // what it said before, if anything. A slot's with nothing to say is quiet.
+              if (report && closes) {
+                const asked = (await w.tx.query("select 1 from core.inputs where workspace_id = $1 and task_id = $2 and (body->>'kind' = 'run_now' or body->>'run' = 'first') limit 1", [w.ws, i.task])).rowCount;
+                if (out.reply || asked) await postResult(w, report, { task: i.task, actor, effect: own("result"), words: out.reply ?? said.at(-1)?.body });
+              }
               // A run that ends with nothing armed on a task it still holds is looked at right after commit (`work/unarmed.ts`).
               await requestUnarmed(w, [i.task]);
             }
@@ -459,9 +463,6 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
     },
   });
 }
-
-/** The input of a run the owner just asked for: a repeat's first, or Run now. */
-const AskedRun = z.union([z.object({ kind: z.literal("run_now") }), z.object({ kind: z.literal("schedule"), run: z.literal("first") })]);
 
 // The step a run's final reply is committed under: each execution of an item answers anew.
 const finishReply = (gen: number) => (gen ? `finish:reply@${gen}` : "finish:reply");

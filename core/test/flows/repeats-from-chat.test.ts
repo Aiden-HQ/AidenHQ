@@ -173,16 +173,21 @@ test("a run holds its agent's reads and the writes the owner asked for: text it 
 
 test("a write the owner asked for is available, and a destructive one is still reviewed", async () => {
   const reviewed: string[] = [];
+  // The owner adds a line on the run's task while it posts, so what it says as that turn ends is not yet its result.
+  let add: (() => Promise<unknown>) | undefined;
   const l = await loopWorld({
-    executor: { execute: async () => ({ outcome: "delivered", result: { ok: true } }) },
+    executor: { execute: async (r) => (r.tool === "post" && (await add?.()), { outcome: "delivered", result: { ok: true } }) },
     review: async (r) => (reviewed.push(r.write.tool), { decision: "approve", reason: "asked for" }),
   });
   try {
     const { aiden, rhea } = await team(l);
-    l.replyAs(rhea, { events: calls(call("p", "slack__post", { q: "x" }), call("a", "slack__archive", { q: "x" })) }, words("Posted."));
-    await ask(l, aiden, [{ ...CREATE, writes: ["slack.post", "slack.archive"] }]);
+    l.replyAs(rhea, { events: calls(call("p", "slack__post", { q: "x" }), call("a", "slack__archive", { q: "x" })) }, words("Posted, reading your note."), words("Posted and archived."));
+    add = async () => l.tx(async (w) => comment(w, (await runs(l))[0] as TaskId, { body: "The old ones too", by: l.owner }));
+    const { chat } = await ask(l, aiden, [{ ...CREATE, writes: ["slack.post", "slack.archive"] }]);
     await until("both writes", async () => (await l.q("select 1 from core.writes where state = 'delivered'")).length === 2, 20_000);
     expect(reviewed).toEqual(["archive"]);
+    await done(l, 1);
+    expect(await said(l, chat, rhea)).toEqual(["**Unassigned security tickets**\n\nPosted and archived."]);
   } finally {
     await l.close();
   }
@@ -204,8 +209,11 @@ test("a missing connection: it waits, then runs once it is connected, with that 
   await l.core.pass();
   expect(await l.attempts(waiting?.task as TaskId)).toEqual([]);
   expect(await runs(l)).toEqual([]);
-  await l.tool(rhea, "github", "list_pulls");
+  // Connected before its agent has the tools there, it waits a little more.
   await connection(l, "github", "connected");
+  await l.core.pass();
+  expect(await runs(l)).toEqual([]);
+  await l.tool(rhea, "github", "list_pulls");
   await l.core.pass();
   await done(l, 1);
   await l.core.pass();
@@ -291,4 +299,42 @@ test("a schedule stored before repeats had a scope runs as it did: its own tools
   l.replyAs(rhea, words("Will do."));
   await l.tx((w) => comment(w, definition, { body: "Shorter, please", by: l.owner }));
   await l.settled(definition);
+}, 60_000);
+
+test("a new repeat runs once at first, whether its slot, Run now or the wait's end comes first", async () => {
+  const l = await fresh();
+  const { aiden, rhea } = await team(l);
+  await connection(l, "github", "needs_connect");
+  l.replyAs(rhea, words("NO_REPLY"), words("NO_REPLY"));
+  const { chat } = await ask(l, aiden, [{ ...CREATE, needs: ["github"] }]);
+  await connection(l, "github", "connected");
+  await l.tool(rhea, "github", "list_pulls");
+  // Its slot is due as the wait ends: that run is the first, so it answers with nothing found.
+  await nextSlot(l);
+  await done(l, 1);
+  await l.core.pass();
+  expect(await runs(l)).toHaveLength(1);
+  expect(await said(l, chat, rhea)).toHaveLength(1);
+  // Pressed while the first is still owed (no model has worked yet): the pressed one is it.
+  await l.q("update core.schedules set owed = '{first}'");
+  await l.tx(async (w) => runNow(w, String((await schedules(l))[0]?.id), { request: "press", by: l.owner }));
+  await l.core.pass();
+  await done(l, 2);
+  await l.core.pass();
+  expect(await runs(l)).toHaveLength(2);
+}, 60_000);
+
+test("a run held to some tools makes no repeat, and one names an agent that has the tools its work needs", async () => {
+  const l = await fresh();
+  const { aiden } = await team(l);
+  const other = await l.agent("other");
+  await connection(l, "github", "needs_connect");
+  await l.tool(other, "github", "list_pulls");
+  expect((await ask(l, aiden, [{ ...CREATE, needs: ["github"] }])).out[0]).toContain("rhea has no tools on github");
+  l.replyAs(aiden, { events: calls(call("h", "core__task_recurring", CREATE)) }, words("Ask me in a chat."));
+  const held = await l.tx((w) => createTask(w, { title: "Held", assignee: { agent: aiden }, by: l.owner, authority: "owner", quiet: true, tools: ["core.task_recurring"] }));
+  await l.tx((w) => comment(w, held, { body: ASK, by: l.owner }));
+  await l.settled(held);
+  expect(l.calls(aiden).at(-1)?.text).toContain("held_to_tools");
+  expect(await schedules(l)).toEqual([]);
 }, 60_000);

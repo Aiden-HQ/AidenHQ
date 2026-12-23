@@ -34,14 +34,14 @@ holds the words and never runs itself. From a chat:
 
 - **Whose word:** the run must have owner authority (someone else's words in it lower that) and hold a message of the owner's
   (`askedInRun`). That message's id with the agent and the time is the effect key, so its second delivery answers with the same task.
-  A run a schedule filed can neither make nor change a repeat.
+  A run a schedule filed can neither make nor change a repeat, and a run held to some tools makes none.
 - **What its runs may use:** the task's scope (`core.tasks.tools`): the agent's reads as it holds them when the run is filed, `report`,
   and the write tools named at creation from the owner's words (`writes`; each must be the agent's already). Those writes pass the same
   gate and AI review as any other. A repeat made on the board from an existing task has no scope of its own.
-- **Where its result goes:** the template's `report` names the conversation. As a run closes, its final words are posted there once as that
+- **Where its result goes:** the template's `report` names the conversation. As a run's task closes, its final words are posted there once as that
   agent's comment, and through the connection the owner wrote from (`postResult`, `src/work/chats.ts`). It wakes nobody. Over MCP there is no
   conversation, so the result is an owner notice. The first run, and one started with Run now, always reports; any other with nothing to say is quiet.
-- **First run:** the schedule owes `first` until its `needs` are connected and a model works (the same `owed` a routine's one-off runs use). Run now refuses until then.
+- **First run:** the schedule owes `first` until its `needs` are connected, its agent has their tools and a model works (the same `owed` a routine's one-off runs use). A slot due meanwhile, or Run now, is that first run, never a second. Run now refuses while a need is not connected.
 - **What the owner adds:** a comment on the definition starts nothing; its next runs read it there.
 - **Change and end:** the time, a pause and a resume are the schedule's settings; `stop` (or Stop repeating on the task) ends it. A routine that
   comes with an agent has no definition task, so it is paused or moved, never stopped here.

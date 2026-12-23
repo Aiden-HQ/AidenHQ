@@ -2,7 +2,7 @@ import { z } from "zod";
 import { type Actor, type AgentId, type Authority, refuse, type Refusal, TaskId } from "../kinds/index.ts";
 import { cronProblem, describeCron, slotWords, validZone, type ClockFormat } from "../schedule/index.ts";
 import { runFirst } from "./scheduler.ts";
-import { createTask, recur, type Report, type W } from "./tasks.ts";
+import { createTask, recur, type Report, scopeOfActor, type W } from "./tasks.ts";
 
 // A task that repeats, made on the owner's word (the chat's `task_recurring` and their MCP's `create_task`): its definition, its
 // schedule and its first run, in one transaction. The definition only holds the words; it never runs itself.
@@ -23,7 +23,7 @@ type RepeatCore = { reads: string[]; writes: string[] };
 export type Repeat = { task: TaskId; schedule: string; next: Date; started: boolean; waits: string[]; agent: string; already: boolean; cron: string; tz: string; paused: boolean };
 
 const Named = z.object({ name: z.string(), unheld: z.array(z.string()), writes: z.array(z.string()) });
-const Conn = z.object({ name: z.string(), connected: z.boolean(), held: z.boolean() });
+const Conn = z.object({ name: z.string(), connected: z.boolean(), known: z.boolean(), held: z.boolean() });
 
 /**
  * `key`: what the ask came in (the owner's message), so its second delivery answers with the repeat the first one made. Everything is
@@ -33,6 +33,8 @@ export async function createRepeat(w: W, p: RepeatAsk & { by: Actor; authority: 
   const bad = cronProblem(p.cron);
   if (bad) return refuse("invalid", bad);
   if (!validZone(p.tz)) return refuse("invalid", `${p.tz.slice(0, 60)} is not a time zone; use an IANA name such as Asia/Dubai`);
+  // Its runs hold more than a run held to some tools does, so such a run makes none.
+  if (await scopeOfActor(w, p.by)) return refuse("held_to_tools", "this run is held to some tools, so it can't make a task that repeats: the owner asks for it in a chat");
   const { rows } = await w.tx.query(
     `with held as (select t.connection || '.' || t.tool as tool from core.grants g join core.tools t on t.workspace_id = g.workspace_id and t.connection = g.connection and t.tool = g.tool
                    where g.workspace_id = $1 and g.agent_id = $2 and t.connection <> 'core' and t.access <> 'read' and t.drift is null
@@ -49,13 +51,13 @@ export async function createRepeat(w: W, p: RepeatAsk & { by: Actor; authority: 
     return refuse("not_granted", `${a.name} can't be given ${a.unheld.join(", ")} here: ${near.length ? `what it may change something with there is ${near.join(", ")}` : "it changes nothing there"}. Its result reaches the owner by itself`);
   }
   const conns = (await w.tx.query(
-    `select c.name, c.status = 'connected' as connected, exists (select 1 from core.grants g where g.workspace_id = c.workspace_id and g.agent_id = $3 and g.connection = c.name) as held
+    `select c.name, c.status = 'connected' as connected, exists (select 1 from core.tools t where t.workspace_id = c.workspace_id and t.connection = c.name) as known, exists (select 1 from core.grants g where g.workspace_id = c.workspace_id and g.agent_id = $3 and g.connection = c.name) as held
        from core.connections c where c.workspace_id = $1 and c.name = any($2) order by c.name`,
     [w.ws, p.needs, p.agent],
   )).rows.map((r) => Conn.parse(r));
   const unknown = p.needs.filter((n) => !conns.some((c) => c.name === n));
   if (unknown.length) return refuse("unknown_connection", `there is no connection ${unknown.join(", ")}; fleet_catalog lists them`);
-  const closed = conns.filter((c) => c.connected && !c.held).map((c) => c.name);
+  const closed = conns.filter((c) => (c.connected || c.known) && !c.held).map((c) => c.name);
   if (closed.length) return refuse("not_granted", `${a.name} has no tools on ${closed.join(", ")}: name an agent that does (fleet_catalog, section "grants")`);
 
   let made = false;

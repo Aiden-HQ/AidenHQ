@@ -49,10 +49,12 @@ type Pressed = { authority: Authority; scope: string[] | null; provenance: Prove
 // One run of a schedule: a task for its agent, carrying the routine's tools (a recipe's `recipe.uses`), so the run is held to them.
 // Every run is the schedule's own, whoever asked for it. A slot's task points at its schedule, so the Board shows it as recurring
 // and the stale pass leaves it alone; one the owner `pressed` is a one-off with no `schedule_id`, filed once under its key.
-async function fileRun(w: W, s: { id: string; agent_id: AgentId; task_template: z.infer<typeof Template>; tz: string | null }, input: { key: string; body: unknown }, o: { markers?: string[]; slot?: Date; pressed?: Pressed } = {}) {
+async function fileRun(w: W, s: { id: string; agent_id: AgentId; task_template: z.infer<typeof Template>; tz: string | null }, input: { key: string; body: Record<string, unknown> }, o: { markers?: string[]; slot?: Date; pressed?: Pressed } = {}) {
   const { authority: own = "owner", reads, tools: listed } = s.task_template;
   const scope = o.pressed?.scope ?? null;
   const tools = (scope && listed?.filter((t) => scope.includes(t))) ?? listed ?? scope;
+  // Whichever run comes first is the first one a new repeat owes (`runFirst`): a slot due meanwhile, or Run now, never adds a second.
+  const first = (await w.tx.query("update core.schedules set owed = array_remove(owed, 'first') where workspace_id = $1 and id = $2 and 'first' = any(owed)", [w.ws, s.id])).rowCount === 1;
   let made = false;
   const id = await createTask(w, {
     route: true,
@@ -64,7 +66,7 @@ async function fileRun(w: W, s: { id: string; agent_id: AgentId; task_template: 
     authority: o.pressed ? lowest([own, o.pressed.authority]) : own,
     labels: [ONE_RUN],
     ...(tools ? { tools } : {}),
-    input,
+    input: first ? { ...input, body: { ...input.body, run: "first" } } : input,
     ...(o.markers ? { markers: o.markers } : {}),
     ...(o.pressed ? { effect: { key: input.key, item: input.key }, provenance: o.pressed.provenance } : {}),
   });
@@ -161,6 +163,7 @@ async function fileOwed(w: W, made?: string): Promise<number> {
     `select id, agent_id, coalesce(key, id::text) as key, task_template, tz, owed from core.schedules s where workspace_id = $1 and cardinality(owed) > 0 and not paused and ($2::uuid is null or id = $2)
        and exists (select 1 from core.agents a where a.workspace_id = s.workspace_id and a.id = s.agent_id and a.enabled)
        and not exists (select 1 from unnest(s.needs) n where not exists (select 1 from core.connections c where c.workspace_id = s.workspace_id and c.name = n and c.status = 'connected'))
+       and (not 'first' = any(s.owed) or not exists (select 1 from unnest(s.needs) n where not exists (select 1 from core.grants g where g.workspace_id = s.workspace_id and g.agent_id = s.agent_id and g.connection = n)))
      order by id for update`,
     [w.ws, made ?? null],
   );
@@ -176,7 +179,7 @@ async function fileOwed(w: W, made?: string): Promise<number> {
   return filed;
 }
 
-/** A new repeat's first run: now, or once the connections it needs are connected. Whether it filed now. */
+/** A new repeat's first run: now, or once the connections it needs are connected and its agent has their tools. Whether it filed now. */
 export async function runFirst(w: W, schedule: string): Promise<boolean> {
   await w.tx.query("update core.schedules set owed = '{first}' where workspace_id = $1 and id = $2", [w.ws, schedule]);
   return (await fileOwed(w, schedule)) > 0;
