@@ -52,7 +52,7 @@ producers (the updater, the kernel, or both).
     no reaction, such as mail, is not counted), counted in the day they were opened once a full day has passed (the day
     before the one reported). `unconfirmed_24h` is those with no delivered message by the agent to that conversation within a
     day, no delivered reply notice on the task, and no chosen silence (the agent's last run ended done having said nothing on
-    the task). Two cases read as unconfirmed although nothing is missing: an answer sent some other way, and a silent run that
+    the task and having tried to send nothing to the conversation). A message counts by when it was delivered. Two cases read as unconfirmed although nothing is missing: an answer sent some other way, and a silent run that
     closed its task with a note.
   - `pages`: alerts and decision notices delivered that day, by cause (`spend_limit`, `provider`, `task_failed`, `incident`,
     `connection`, `update`, `write`, `agent`, `other`).

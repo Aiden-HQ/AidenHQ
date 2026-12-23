@@ -207,14 +207,17 @@ async function notices(db: Db, c: Ctx, w: Window) {
  * agent whose last run in that time ended done and said nothing on the task chose silence (NO_REPLY), so that one is not missing.
  */
 async function summons(db: Db, c: Ctx, w: Window) {
-  const inTime = (at: string) => `${at} >= s.opened_at and ${at} < s.opened_at + interval '1 day'`;
+  const inTime = (at: string) => `${at} >= s.opened_at and ${at} < s.opened_at + interval '24 hours'`;
+  // What the agent's runs sent the conversation, and the task's reply notices: tried (any state), and seen delivered in time.
+  const sent = `select 1 from core.writes x where x.workspace_id = s.workspace_id and x.agent_id = s.agent_id and x.attempt_id is not null and x.args->>'conversation' = s.conversation and ${inTime("x.created_at")}`;
+  const noticed = `select 1 from core.notices n left join core.writes x on x.workspace_id = n.workspace_id and x.id = n.write_id where n.workspace_id = s.workspace_id and n.task_id = s.task_id and n.kind = 'reply' and ${inTime("n.created_at")}`;
   const [r] = await rows(
     db,
     `select count(*) as acknowledged, count(*) filter (where
-       not exists (select 1 from core.writes x where x.workspace_id = s.workspace_id and x.agent_id = s.agent_id and x.state = 'delivered' and x.attempt_id is not null
-                     and x.args->>'conversation' = s.conversation and ${inTime("x.created_at")})
-       and not exists (select 1 from core.notices n where n.workspace_id = s.workspace_id and n.task_id = s.task_id and n.kind = 'reply' and n.state = 'delivered' and ${inTime("n.created_at")})
+       not exists (${sent} and x.state = 'delivered' and ${inTime("x.updated_at")})
+       and not exists (${noticed} and n.state = 'delivered' and ${inTime("x.updated_at")})
        and not (coalesce((select a.state = 'done' from core.attempts a where a.workspace_id = s.workspace_id and a.task_id = s.task_id and a.agent_id = s.agent_id and ${inTime("a.ended_at")} order by a.ended_at desc limit 1), false)
+         and not exists (${sent}) and not exists (${noticed})
          and not exists (select 1 from core.comments m where m.workspace_id = s.workspace_id and m.task_id = s.task_id and m.kind = 'comment' and m.author->>'agent' = s.agent_id::text and ${inTime("m.at")}))
      ) as unconfirmed
      from core.summon_claims s where s.workspace_id = $1 and s.kind = 'summon' and s.reacted_at is not null and s.opened_at >= $2 and s.opened_at < $3`,
@@ -242,11 +245,14 @@ async function pages(db: Db, c: Ctx, w: Window) {
   const from = c.cut && c.cut > w.from ? c.cut : w.from;
   for (const r of await rows(
     db,
-    `select n.source from core.notices n join core.writes x on x.workspace_id = n.workspace_id and x.id = n.write_id
-      where n.workspace_id = $1 and n.kind in ('alert', 'decision') and n.state = 'delivered' and x.updated_at >= $2 and x.updated_at < $3`,
-    [c.ws, from, w.to],
-  ))
-    inc(out, CAUSES.find(([re]) => re.test(String(r.source)))?.[1] ?? "other");
+    `select n.source, n.kind from core.notices n join core.writes x on x.workspace_id = n.workspace_id and x.id = n.write_id
+      where n.workspace_id = $1 and n.kind in ('alert', 'decision') and n.state = 'delivered' and x.updated_at >= $2 and x.updated_at < $3 and n.created_at >= $4`,
+    [c.ws, from, w.to, c.cut ?? new Date(0)],
+  )) {
+    const cause = CAUSES.find(([re]) => re.test(String(r.source)))?.[1] ?? "other";
+    // A requester is told of a failure as an alert; as a decision it is a question, not a failure.
+    inc(out, cause === "task_failed" && r.kind === "decision" ? "other" : cause);
+  }
   return out;
 }
 
