@@ -319,6 +319,12 @@ const rows: Row[] = [
     },
   },
   {
+    title: "the same refusal inside the stream, before any output, is asked again at what the credit buys",
+    replies: [{ events: [{ type: "response.created" }, { type: "error", code: 402, message: "This request requires more credits, or fewer max_tokens. You can only afford 2000." }] }],
+    asks: [{ status: 200, lacks: "can only afford" }],
+    then: async (w) => expect(w.or.requests.map((r) => r.body["max_output_tokens"])).toEqual([expect.any(Number), 2000]),
+  },
+  {
     title: "a harness's own output bound is never lowered: the call is the request's refusal",
     world: { agent: {} },
     replies: [cannotAfford(2000)],
