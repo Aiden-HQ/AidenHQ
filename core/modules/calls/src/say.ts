@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { Refused, z, type HostApi } from "@aidenhq/core-sdk";
+import { readSetting, Refused, z, type HostApi } from "@aidenhq/core-sdk";
 import { sentences } from "./answer/address.ts";
-import type { Act } from "./live.ts";
+import { chatGone, chatWorks, type Act } from "./live.ts";
 import * as service from "./service.ts";
-import { live } from "./store.ts";
+import { finish, live } from "./store.ts";
 
 // `calls_say`: the one way words leave for the call. Aloud goes a sentence at a time, each one's speech made while the last is heard; it
 // ends when somebody talks, and is typed where the assistant can't speak. The work pass alone uses it: an agent asks with `calls_tell`.
@@ -23,10 +23,17 @@ async function speech(ctx: HostApi, text: string): Promise<string | undefined> {
   return undefined;
 }
 
+/** Neither the chat nor its voice reaches the call: it doesn't stay where it can't say what it is or answer. */
+async function unheard(ctx: HostApi, call: string): Promise<void> {
+  await finish(ctx.db.query, call, "unheard");
+  await service.leave(ctx, call);
+}
+
 async function type(ctx: HostApi, call: string, key: string, text: string): Promise<void> {
   const { result, reason } = await service.chat(ctx, call, key, text);
   // `unknown` was sent, though it never showed: it is not sent again.
-  if (result === "not_sent") throw new Refused(reason === "chat_off" ? "the host turned the call's chat off" : "the call's chat did not take it");
+  if (reason === "chat_off" || reason === "refused") chatGone(call);
+  if (result === "not_sent") throw new Refused(reason === "chat_off" ? "the host turned the call's chat off" : reason === "refused" ? "the call's chat takes no messages from outside the host's organisation" : "the call's chat did not take it");
   await keep(ctx, call, key, text, true);
 }
 
@@ -35,9 +42,13 @@ async function aloud(ctx: HostApi, call: string, key: string, text: string): Pro
   let said = 0;
   let ready = speech(ctx, all[0] ?? "");
   let stopped = false;
+  let voice = true;
   while (said < all.length && !stopped) {
     const wav = await ready;
-    if (!wav) break;
+    if (!wav) {
+      voice = false;
+      break;
+    }
     const next = all[said + 1];
     if (next) (ready = speech(ctx, next)).catch(() => undefined);
     const { result } = await service.say(ctx, call, `${key}:${said}`, wav, said > 0);
@@ -47,13 +58,41 @@ async function aloud(ctx: HostApi, call: string, key: string, text: string): Pro
   }
   if (said) await keep(ctx, call, `${key}:said`, all.slice(0, said).join(" "), false);
   if (stopped) return { said: "aloud", stopped };
-  if (said < all.length) await type(ctx, call, `${key}:typed`, all.slice(said).join(" "));
+  if (said < all.length) {
+    try {
+      await type(ctx, call, `${key}:typed`, all.slice(said).join(" "));
+    } catch (e) {
+      if (!voice && !chatWorks(call)) await unheard(ctx, call);
+      throw e;
+    }
+  }
   return { said: said ? "aloud" : "in the chat" };
 }
 
 /** Its own words are part of what was said in the call, unless notes are paused. */
 const keep = (ctx: HostApi, call: string, key: string, text: string, chat: boolean) =>
   ctx.db.query("insert into lines (call_id, key, person, chat, text) select id, $2, name, $3, $4 from calls where id = $1 and not muted on conflict do nothing", [call, `own:${key}`, chat, text]);
+
+/** What the assistant says of itself as it joins: typed by the service, or said aloud where the chat takes nothing. */
+export async function introduction(ctx: HostApi, name: string): Promise<string> {
+  const owner = await readSetting(ctx, "owner_name");
+  const whose = typeof owner === "string" && owner ? `${owner}'s AI assistant` : "an AI assistant";
+  return `Hi, I'm ${name}, ${whose}. I'm taking notes. Say my name to ask me something, or "${name}, leave" and I'll go.`;
+}
+
+const AGAIN_MS = 2_000;
+/** Says it whole, however often it takes: the service hears and reads nothing before that, and gives up after a while. */
+export async function introduce(ctx: HostApi, call: string): Promise<void> {
+  const { rows } = await ctx.db.query("select name from calls where id::text = $1 and state = 'live'", [call]);
+  if (!rows[0]) return;
+  const wav = await speech(ctx, await introduction(ctx, String(rows[0].name)));
+  if (!wav) return unheard(ctx, call);
+  for (let n = 0; !ctx.call.signal.aborted; n++) {
+    const { result, reason } = await service.say(ctx, call, `intro:${call}:${n}`, wav, false);
+    if (result === "spoken" || reason === "not_in_call" || reason === "call_over") return;
+    await new Promise((done) => setTimeout(done, AGAIN_MS));
+  }
+}
 
 // One thing is said at a time.
 let turn: Promise<unknown> = Promise.resolve();
@@ -85,6 +124,7 @@ export async function tell(a: z.output<typeof Tell>, ctx: HostApi): Promise<{ sa
   if (words.kind) throw new Refused(words.why ?? "that is not the owner's own message");
   const call = await inIt(ctx);
   if (!call) throw new Refused("the assistant isn't in a call now");
+  if (a.typed && !chatWorks(call)) throw new Refused("that call's chat takes no messages from the assistant: leave out `typed` and it says it aloud");
   const act: Act = { kind: "say", ref: `tell:${a.message}`, call, text: a.text, typed: a.typed === true };
   await ctx.events.append({ kind: "calls.asked", sourceId: `act:${randomUUID()}`, body: { act } });
   return { saying: true };

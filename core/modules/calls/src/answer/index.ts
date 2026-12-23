@@ -14,6 +14,10 @@ export type Ports = {
   lookUp(x: { id: string; question: string; what: string }): Promise<string | undefined>;
   /** Typed in the chat, or said aloud (typed after all where it can't speak). `key` never sends twice. Rejects when it did not get there. */
   say(key: string, text: string, typed: boolean): Promise<void>;
+  /** Whether the call's chat takes messages, as far as is known: it shows only when one is refused. */
+  chat(): boolean;
+  /** Told to the owner alone, in their own chat. */
+  toOwner(key: string, text: string): Promise<void>;
   /** The owner's own chat: "Are you on this call?" (the tap comes back with this id), and the exact words with Share in call and Don't share. */
   askHere(x: { id: string; lasts: boolean }): Promise<void>;
   askShare(x: { id: string; words: string }): Promise<void>;
@@ -31,8 +35,16 @@ export function answering(who: Who, ports: Ports) {
 
   type Reply = { id: string; text: string; typed: boolean };
   async function give(a: Reply): Promise<void> {
-    const { chat, say } = delivery(a.text, a.typed);
-    if (chat !== undefined) await ports.say(`${a.id}:${++sent}`, chat, true);
+    const { chat, owner, say } = delivery(who, a.text, a.typed, ports.chat());
+    if (owner !== undefined) await ports.toOwner(`${a.id}:${++sent}`, owner);
+    if (chat !== undefined) {
+      try {
+        await ports.say(`${a.id}:${++sent}`, chat, true);
+      } catch (e) {
+        if (ports.chat()) throw e;
+        return give(a);
+      }
+    }
     if (say !== undefined) await ports.say(`${a.id}:${++sent}`, say, false);
   }
 

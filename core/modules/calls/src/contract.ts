@@ -5,13 +5,18 @@ import { z } from "zod";
 const Id = z.string().min(1).max(200);
 const Text = z.string().regex(/\S/);
 
-export const CallState = z.enum(["idle", "signing_in", "joining", "waiting", "in_call", "leaving"]);
+/** `introducing`: in the call, where the chat did not take the notice. Nothing is read until POST /say has said what it is aloud. */
+export const CallState = z.enum(["idle", "signing_in", "joining", "waiting", "introducing", "in_call", "leaving"]);
 export const Reason = z.enum([
   /** Google itself turned the attempt down ("You can't join this video call", a wrong code). */
   "refused",
   /** The host said no, or nobody answered in time. */
   "not_admitted",
-  "bot_check", "signed_out", "removed", "ended", "left", "asked_to_leave", "chat_off",
+  "bot_check", "signed_out", "removed", "ended", "left", "asked_to_leave",
+  /** It could say what it is neither in the chat nor aloud. */
+  "unheard",
+  /** The connection or the page went away in mid-call. */
+  "lost",
   /** The page is not one this service knows: Google changed it, or it shows something new. */
   "page_changed",
   /** The browser or the sound server ended or did not start. */
@@ -32,14 +37,25 @@ export const Status = z.strictObject({
 });
 
 export const MEET_URL = /^https:\/\/meet\.google\.com\/([a-z]{3}-[a-z]{4}-[a-z]{3})(?:[?#].*)?$/;
-/** POST /join: 202, or 409 when busy. `name` is what people call the agent, for "<name>, leave". */
-export const JoinRequest = z.strictObject({ id: Id, url: z.string().regex(MEET_URL), notice: Text.max(2_000), name: z.string().min(1).max(60).default("Aiden") });
+/**
+ * POST /join: 202, or 409 when busy. `name` is what people call the agent, for "<name>, leave". `again`: it was in this call a moment
+ * ago and has said what it is, so nothing is said on the way in.
+ */
+export const JoinRequest = z.strictObject({ id: Id, url: z.string().regex(MEET_URL), notice: Text.max(2_000), name: z.string().min(1).max(60).default("Aiden"), again: z.literal(true).optional() });
+/** POST /signin. `url`: opens this call instead of Google's sign-in, for a person to do a check themselves; closed by /signin/done. */
+export const SignInRequest = z.strictObject({ url: z.string().regex(MEET_URL).optional() });
+/** POST /press: one of the buttons the last `stuck` listed. */
+export const PressRequest = z.strictObject({ id: Id, button: z.string().min(1).max(200) });
+export const PressReply = z.strictObject({ pressed: z.boolean() });
 /** POST /leave */
 export const LeaveRequest = z.strictObject({ id: Id });
 
-/** POST /chat. A `key` sends once: a repeat answers with the first outcome. `unknown`: it was sent and never showed. */
+/**
+ * POST /chat. A `key` sends once: a repeat answers with the first outcome. `unknown`: it was sent and never showed. `refused`: Meet
+ * delivers no messages from this account here (it is outside the host's organisation).
+ */
 export const ChatRequest = z.strictObject({ id: Id, key: Id, text: Text.max(5_000) });
-export const ChatReply = z.strictObject({ result: z.enum(["sent", "not_sent", "unknown"]), reason: z.enum(["not_in_call", "chat_off", "too_long", "page_changed", "not_shown"]).optional() });
+export const ChatReply = z.strictObject({ result: z.enum(["sent", "not_sent", "unknown"]), reason: z.enum(["not_in_call", "chat_off", "refused", "too_long", "page_changed", "not_shown"]).optional() });
 
 /** POST /say?id=&key=, a 16-bit PCM WAV as the body. `on`: the next sentence of the one before, so talk since then ends it. */
 export const SAY_MAX_BYTES = 6 * 1024 * 1024;
@@ -52,6 +68,8 @@ export const CallEvent = z.discriminatedUnion("type", [
   /** A line may come again, revised, until `final`. */
   z.strictObject({ ...at, type: z.literal("caption"), line: z.string(), person: Person, text: z.string(), final: z.boolean() }),
   z.strictObject({ ...at, type: z.literal("chat"), message: z.string(), person: Person, text: z.string() }),
+  /** On the way in, a page the service does not know has stood for 5 s: its words, and the buttons POST /press may be asked for. */
+  z.strictObject({ ...at, type: z.literal("stuck"), text: z.string(), buttons: z.array(z.string()) }),
   /**
    * Everyone else the page shows, each with their own `ref`, within about 2 s of a change. Not Aiden, and not shared screens. `complete`:
    * they are all, by Meet's own count; otherwise somebody missing here may still be in the call. null: who is there cannot be read

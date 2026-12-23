@@ -3,6 +3,7 @@ import { shown } from "./answer/words.ts";
 import { address, Change, meets, meetUrl, reread, type Meet } from "./calendar.ts";
 import { Act, tapped, waiting } from "./live.ts";
 import { lookUp } from "./look-up.ts";
+import { introduction } from "./say.ts";
 import * as service from "./service.ts";
 import { calls, control, decide, finish, joinCard, live, REFUSED, type Call, type Query } from "./store.ts";
 
@@ -64,7 +65,8 @@ async function adopt(ctx: HostApi, pasted: Call, now: Date, found: Meet[]): Prom
     // The occurrence may have been joined before: the same row is asked again, so its transcript goes on.
     await q(
       `update calls set event_id = $2, title = $3, starts_at = $4, ends_at = $5, event = $6, queued_at = $7, series_id = $8, by_link = $9, manual = true,
-         state = case when state = 'live' then state else 'due' end, outcome = null, told = null, handed = null, ended_at = null where id = $1`,
+         state = case when state = 'live' then state else 'due' end, outcome = null, told = null, handed = null, ended_at = null,
+         rejoins = 0, joined_at = case when state = 'live' then joined_at end where id = $1`,
       [row?.id ?? pasted.id, e.id, e.title, e.start, e.end, JSON.stringify(e.event), pasted.queued_at, e.series, !e.guest && !e.canAdd],
     );
   });
@@ -144,13 +146,20 @@ export async function assistant(ctx: HostApi): Promise<string> {
   return agents.find((a) => a.key === "chief-of-staff")?.name.slice(0, 60) ?? "Aiden";
 }
 
-/** What the assistant writes in the chat as it joins. */
-async function introduction(ctx: HostApi): Promise<{ name: string; notice: string }> {
-  const name = await assistant(ctx);
-  const owner = await readSetting(ctx, "owner_name");
-  const whose = typeof owner === "string" && owner ? `${owner}'s AI assistant` : "an AI assistant";
-  return { name, notice: `Hi, I'm ${name}, ${whose}. I'm taking notes. Say "${name}, …" to ask me something, or "${name}, leave" and I'll go.` };
+/** Goes back into the call that broke off, under the same name and saying nothing new. */
+async function rejoin(ctx: HostApi, status: service.Status): Promise<void> {
+  const q = ctx.db.query;
+  const [row] = (await q("select id, url, name from calls where state = 'live' and phase = 'rejoining'")).rows;
+  if (!row || status.state !== "idle") return;
+  const [id, url, name] = [String(row.id), String(row.url), String(row.name)];
+  await q("update calls set phase = 'joining' where id = $1", [id]);
+  if (!(await service.join(ctx, { id, url, name, notice: await introduction(ctx, name), again: true }))) await q("update calls set phase = 'rejoining' where id = $1 and state = 'live' and phase = 'joining'", [id]);
 }
+
+const PAGE = "#/agents/m/calls";
+const SIGN_IN = `[Sign me in](${PAGE})`;
+/** What a person can do about a door that stays shut: the assistant itself never answers a check. */
+const DOOR = `Ask the host to let me in, or [open my screen](${PAGE}) and do what Google asks yourself.`;
 
 /** Joins the first call that is due, or makes room for it once the current one is past its end. */
 async function join(ctx: HostApi, now: Date, self: string | undefined, status: service.Status | undefined, position: string): Promise<Effect[]> {
@@ -183,7 +192,7 @@ async function join(ctx: HostApi, now: Date, self: string | undefined, status: s
     if (status?.signed_in === false) {
       if (!signedOutTold) {
         await q("update control set signed_out_told = true");
-        out.push({ position, kind: "notify", notice: { kind: "alert", text: `My Google account is signed out, so I can't join "${call.title}". Sign me in again on the Calls page.`, dedupe_key: "calls:signed-out" } });
+        out.push({ position, kind: "notify", notice: { kind: "alert", text: `My Google account is signed out, so I can't join "${call.title}". ${SIGN_IN}`, dedupe_key: "calls:signed-out" } });
       }
       return out;
     }
@@ -202,7 +211,8 @@ async function join(ctx: HostApi, now: Date, self: string | undefined, status: s
         await q("update calls set url = $2, event = $3 where id = $1", [call.id, url, JSON.stringify(e.event)]);
       }
     }
-    const { name, notice } = await introduction(ctx);
+    const name = await assistant(ctx);
+    const notice = await introduction(ctx, name);
     // Recorded before asking, so a lost answer can never lead to asking twice.
     await q("update calls set state = 'live', phase = 'joining', missing_since = null, name = $2, muted = false, people = null where id = $1 and state = 'due'", [call.id, name]);
     if (!(await service.join(ctx, { id: call.id, url, notice, name }))) await q("update calls set state = 'due', phase = null where id = $1 and state = 'live'", [call.id]);
@@ -211,16 +221,18 @@ async function join(ctx: HostApi, now: Date, self: string | undefined, status: s
   return out;
 }
 
-const SAID: Record<string, (title: string) => string> = {
-  refused: (t) => `I couldn't join "${t}": Google Meet turned me away.`,
-  not_admitted: (t) => `I couldn't join "${t}": nobody let me in.`,
-  bot_check: (t) => `I couldn't join "${t}": Google Meet asked me to prove I'm a person.`,
-  signed_out: (t) => `My Google account was signed out during "${t}". Sign me in again on the Calls page.`,
-  removed: (t) => `I was removed from "${t}". The notes stop there.`,
-  chat_off: (t) => `Chat was turned off in "${t}", so I left. The notes stop there.`,
-  page_changed: (t) => `Google Meet showed me something I don't understand in "${t}", so I left. The notes stop there.`,
-  broke: (t) => `My call "${t}" broke off. The notes stop there.`,
-  crashed: (t) => `My call "${t}" broke off. The notes stop there.`,
+const brokeOff = ({ title, joined_at }: Call) => (joined_at ? `My call "${title}" broke off and I couldn't get back in. The notes stop there.` : `I couldn't join "${title}": my browser failed.`);
+const SAID: Record<string, (c: Call) => string> = {
+  refused: (c) => `I couldn't join "${c.title}": Google Meet turned me away. ${DOOR}`,
+  not_admitted: (c) => `I couldn't join "${c.title}": nobody let me in. Ask the host to, then send me in again.`,
+  bot_check: (c) => `I couldn't join "${c.title}": Google wants a person to do a check first. ${DOOR}`,
+  signed_out: (c) => `Google signed me out, so I'm not in "${c.title}"${c.joined_at ? " any more" : ""}. ${SIGN_IN}`,
+  removed: (c) => `I was removed from "${c.title}". The notes stop there.`,
+  unheard: (c) => `I left "${c.title}": I couldn't write in its chat or speak, so I couldn't say who I am or answer.`,
+  page_changed: (c) => `I couldn't join "${c.title}": Google Meet showed me something I don't understand. ${DOOR}`,
+  lost: brokeOff,
+  broke: brokeOff,
+  crashed: brokeOff,
 };
 
 /** A whole meeting's words, well inside what one event carries. */
@@ -246,7 +258,7 @@ async function report(ctx: HostApi, position: string, now: Date): Promise<Effect
     // Signed out stays one message however many calls it costs, until the owner signs in again.
     if (c.outcome === "signed_out") await q("update control set signed_out_told = true");
     const key = c.outcome === "signed_out" ? "calls:signed-out" : `calls:${c.id}:${c.outcome}`;
-    out.push({ position, kind: "notify", notice: { kind: "alert", text: `${said(c.title)}${next}`, dedupe_key: key } });
+    out.push({ position, kind: "notify", notice: { kind: "alert", text: `${said(c)}${next}`, dedupe_key: key } });
   }
   // The questions a call left open in the owner's chat close with it.
   for (const r of (await q("select id, cards from calls where state = 'done' and cards <> '{}'")).rows) {
@@ -288,6 +300,7 @@ function wanted(e: Ev): Effect | undefined {
     return { position: e.position, kind: "call", connection: "google_workspace", ...change, ref: `${what}:${e.position}` };
   }
   if (act?.kind === "say") return { position: e.position, kind: "call", connection: "calls", tool: "calls_say", args: { text: act.text, typed: act.typed, call: act.call }, ref: act.ref };
+  if (act?.kind === "owner") return { position: e.position, kind: "notify", notice: { kind: "report", text: `From the call you're in:\n\n${act.text}`, dedupe_key: `calls:${act.ref}` } };
   return act && lookUp(e.position, act);
 }
 
@@ -326,7 +339,10 @@ async function pass(ctx: HostApi, { at, position }: Ev): Promise<Effect[]> {
   if (status?.address) await ctx.db.query("update control set address = $1", [status.address]);
   const self = await address(ctx);
   await ctx.db.query("update calls set starts_at = $1, ends_at = $2, queued_at = $1 where manual and state = 'due' and queued_at is null", [now, new Date(now.getTime() + PASTED_MS)]);
-  if (status) await reconcile(ctx, now, status);
+  if (status) {
+    await reconcile(ctx, now, status);
+    await rejoin(ctx, status);
+  }
   await sync(ctx, now, self);
   const joins = await join(ctx, now, self, status, position);
   return [...joins, ...(await report(ctx, position, now))];

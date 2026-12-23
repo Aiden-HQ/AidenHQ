@@ -1,10 +1,10 @@
 // Meet's live captions as lines that are revised until final. Runs in the page.
 // Portions adapted from OpenClaw (google-meet-caption-observer-source.ts, MIT); see NOTICE. Changed: read on each poll instead of
 // by an observer, rows found by their pictures, and a row that goes on after a pause becomes a new line.
-import { all, buttons, byIcon, byLabel, label, lines, words } from "./dom.ts";
+import { all, buttons, byLabel, icons, label, lines, words } from "./dom.ts";
 import { own, personOf, type Who } from "./people.ts";
 
-const REGION = '[role=region][aria-label*="aption" i], [aria-live][aria-label*="aption" i]';
+export const REGION = '[role=region][aria-label*="aption" i], [aria-live][aria-label*="aption" i]';
 /** Meet still corrects a row for about this long after the last word. */
 const SETTLED_MS = 1_500;
 const RETRY_MS = 10_000;
@@ -16,20 +16,29 @@ type Row = { el: Element; name: string; line: string; text: string; shown: strin
 const page = crypto.randomUUID().slice(0, 8);
 let rows: Row[] = [];
 let count = 0;
-let asked = -RETRY_MS;
+const asked = new WeakMap<Element, number>();
 
 /** By its name, or on a page in another language as the region that shows people's pictures and is neither the tiles nor the chat. */
 const region = () =>
   all(REGION).find((r) => !r.parentElement?.closest(REGION))
   ?? (/^en/i.test(document.documentElement.lang) ? undefined : all("[role=region]").find((r) => r.querySelector("img") && !r.querySelector("[data-participant-id], [data-message-id], video")));
 
-/** Turns captions on when they are off. Answers whether they are on. */
+/** "Camera not found" and the like stand over the buttons until closed. */
+const bubble = () =>
+  buttons().find((b) => /^(close|dismiss|got it)$/i.test(label(b)) && /camera not found/i.test(b.parentElement?.parentElement?.innerText ?? ""));
+/** The switch itself: on the page, or in a dialog that a button on the page ("Captions and translation") opens. */
+function captionButton(): HTMLElement | undefined {
+  const found = buttons().filter((b) => icons(b).some((i) => i.startsWith("closed_caption")) || /captions/i.test(label(b)));
+  return found.find((b) => /^turn on captions$/i.test(label(b))) ?? found.find((b) => b.closest("[role=dialog]")) ?? found[0];
+}
+
+/** Turns captions on when they are off, one press a look and each button once in a while. Answers whether they are on. */
 export function captionsOn(): boolean {
   if (region()) return true;
-  if (performance.now() - asked < RETRY_MS) return false;
-  const button = byIcon(["closed_caption", "closed_caption_off", "closed_caption_disabled"]) ?? byLabel(/captions/i);
+  const button = bubble() ?? captionButton();
   if (!button || button.getAttribute("aria-pressed") === "true" || /turn off/i.test(label(button))) return false;
-  asked = performance.now();
+  if (performance.now() - (asked.get(button) ?? -RETRY_MS) < RETRY_MS) return false;
+  asked.set(button, performance.now());
   button.click();
   return false;
 }

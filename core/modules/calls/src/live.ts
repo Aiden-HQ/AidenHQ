@@ -22,12 +22,13 @@ const DAY_S = 86_400;
 /** What the work pass does for the call, since a module's writes and tasks are that pass's effects. `ref` names who waits for it. */
 export const Act = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("say"), ref: z.string(), call: z.string(), text: z.string(), typed: z.boolean() }),
+  z.object({ kind: z.literal("owner"), ref: z.string(), text: z.string() }),
   z.object({ kind: z.literal("look_up"), ref: z.string(), question: z.string(), what: z.string() }),
 ]);
 export type Act = z.output<typeof Act>;
 
 type Waiting = { done(text?: string): void; failed(why: string): void };
-type Live = { call: string; hear(e: Event): void; waiting: Map<string, Waiting>; stop(): void };
+type Live = { call: string; hear(e: Event): void; waiting: Map<string, Waiting>; stop(): void; /** Whether the call's chat takes its messages, as far as it knows. */ chat: boolean };
 let current: Live | undefined;
 
 /** Its part in the call, begun with the first thing heard there; undefined once the call is over. */
@@ -46,7 +47,7 @@ export async function inCall(ctx: HostApi, call: string): Promise<Live | undefin
     for (const w of waiting.values()) w.failed("the call is over");
     current = undefined;
   };
-  const live: Live = { call, hear, waiting, stop };
+  const live: Live = { call, hear, waiting, stop, chat: true };
   return (current = live);
 }
 
@@ -54,6 +55,12 @@ export async function inCall(ctx: HostApi, call: string): Promise<Live | undefin
 export function callOver(call?: string): void {
   if (call === undefined || current?.call === call) current?.stop();
 }
+
+/** The call's chat turned a message of its down: from now on it speaks instead. */
+export function chatGone(call: string): void {
+  if (current?.call === call) current.chat = false;
+}
+export const chatWorks = (call: string): boolean => current?.call !== call || current.chat;
 
 /** The owner's tap on a question about this call, or its deadline (no `option`). */
 export function tapped(key: string, option: string | undefined): void {
@@ -96,6 +103,8 @@ function ports(ctx: HostApi, call: string, waiting: Live["waiting"]): Ports {
       return r.answer;
     },
     lookUp: ({ id, question, what }) => done({ kind: "look_up", ref: `look|${call}|${id}`, question, what }),
+    chat: () => chatWorks(call),
+    toOwner: async (key, text) => void (await ctx.events.append({ kind: "calls.asked", sourceId: `act:${randomUUID()}`, body: { act: { kind: "owner", ref: `own|${call}|${key}`, text } satisfies Act } })),
     say: async (key, text, typed) => void (await done({ kind: "say", ref: `say|${call}|${key}`, call, text, typed })),
     askHere: ({ id, lasts }) => ask(`here|${call}|${id}`, { text: "Are you on this call?", options: [HERE], seconds: lasts ? DAY_S : TAP_S }),
     askShare: ({ id, words }) => ask(`share|${call}|${id}`, { text: "Share this in the call?", quote: words, options: [SHARE, "Don't share"], seconds: TAP_S }),

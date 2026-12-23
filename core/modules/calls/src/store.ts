@@ -62,6 +62,14 @@ export async function decide(q: Query, key: string, join: boolean): Promise<void
 }
 export const joinCard = (key: string) => `join|${key}`.slice(0, 200);
 
+/** How often it goes back into one call that broke off by itself. */
+const REJOINS = 3;
+/** Whether it goes back into a call that broke off: one it was in, and was not told to leave. The work pass asks for it. */
+export async function goBack(q: Query, id: string): Promise<boolean> {
+  const { rowCount } = await q("update calls set phase = 'rejoining', rejoins = rejoins + 1, people = null, missing_since = null where id::text = $1 and state = 'live' and joined_at is not null and rejoins < $2", [id, REJOINS]);
+  return (rowCount ?? 0) > 0;
+}
+
 /** Refusals in a row after which Aiden stops joining by itself until the owner says so. */
 const REFUSALS = 2;
 export const REFUSED = new Set(["refused", "not_admitted", "bot_check"]);

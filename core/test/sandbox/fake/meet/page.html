@@ -28,7 +28,17 @@ document.addEventListener("click", (e) => {
 async function join() {
   tell({ joining: { mic: $("[data-is-muted]").dataset.isMuted, camera: document.querySelectorAll("[data-is-muted]")[1].dataset.isMuted } });
   mic = await navigator.mediaDevices.getUserMedia({ audio: true });
-  if (mode === "straight") return enter();
+  if (mode === "straight") {
+    // Meet asks again, over the page, when the call is recorded or written down.
+    $("#app").append(make(`<div role=dialog>This video call is being transcribed. Gemini is taking notes. <button data-mdc-dialog-action=cancel>Leave</button><button data-mdc-dialog-action=ok>Join now</button></div>`));
+    $("[data-mdc-dialog-action=ok]").onclick = () => (tell({ agreed: true }), enter());
+    return;
+  }
+  if (mode === "strange") {
+    show(`<h1>Something new before your call</h1><button>Report a problem</button><button aria-label="Carry on to the call">Carry on</button>`);
+    for (const b of document.querySelectorAll("button")) b.onclick = () => (tell({ pressed: b.innerText }), b.innerText === "Carry on" && enter());
+    return;
+  }
   // The waiting room shows the call's buttons too.
   show(`<p>${T.wait}</p>${devices}<button aria-label="${T.leave}"><i>call_end</i></button>`);
 }
@@ -77,14 +87,16 @@ function message(who, text) {
 function enter() {
   show(`<div id=tiles></div>
     ${devices}
-    <button id=cc aria-pressed=false aria-label="${T.cc}"><i>closed_caption_off</i></button>
+    ${lang === "de" ? `<button id=cc aria-pressed=false aria-label="${T.cc}"><i>closed_caption_off</i></button>`
+    : `<button id=languages aria-label="Captions and translation"><i>closed_caption_off</i></button><div id=bubble><div>Camera not found</div><div><button aria-label=Close><i>close</i></button></div></div>`}
     <button id=chat data-panel-id=2 aria-pressed=false aria-label="${T.chat}"><i>chat</i></button>
     <div><button data-panel-id=1 aria-label="${T.people}"><i>people</i></button><div id=count>1</div></div>
     <button id=leave aria-label="${T.leave}"><i>call_end</i></button>
     <div id=captions></div>
     <div id=panel hidden>${chat === "off" ? "<p>The host turned off chat</p>" : ""}<div id=list aria-live=polite></div>
       ${chat === "off" ? "" : `<div><textarea aria-label="${T.say}" maxlength=500></textarea><button id=send aria-label="${T.say}"><i>send</i></button></div>`}</div>`);
-  act.tile({ id: "me", name: T.you, self: true });
+  // As seen in a real call: Aiden's own tile bears its account's name and no mark of its own.
+  act.tile(lang === "de" ? { id: "me", name: T.you, self: true } : { id: "me", name: "Aiden (AI assistant)" });
   message("Ann", "a word before the notice");
   $("#chat").onclick = (e) => {
     const open = $("#panel").hidden;
@@ -96,12 +108,21 @@ function enter() {
     $("#panel textarea").value = "";
     tell({ typed: text });
     if (!text.includes("swallowed")) message("", text);
+    if (chat === "refused") setTimeout(() => $("#list").lastElementChild.append(make(`<div>In-call messages are available in Google Chat to invited users who are in the host's organization. Your message wasn't delivered <button>Resend</button><button>Delete</button></div>`)), 300);
   };
-  $("#cc").onclick = () => {
-    $("#cc").setAttribute("aria-pressed", "true");
+  const captions = () => {
     $("#captions").innerHTML = `<div role=region aria-label="${T.region}"></div>`;
     tell({ captions: true });
   };
+  if (lang === "de") $("#cc").onclick = () => ($("#cc").setAttribute("aria-pressed", "true"), captions());
+  else {
+    $("#bubble button").onclick = () => $("#bubble").remove();
+    $("#languages").onclick = () => {
+      tell({ covered: $("#bubble") !== null });
+      $("#app").append(make(`<div role=dialog id=cc><h2>Captions</h2><button aria-label="Turn on captions">Turn on captions</button></div>`));
+      $("#cc button").onclick = () => ($("#cc").remove(), captions());
+    };
+  }
   $("#leave").onclick = () => {
     mic.getTracks().forEach((t) => t.stop());
     tell({ left: true });
@@ -133,6 +154,7 @@ const act = {
   untile: ({ id }) => $(`[data-participant-id$="/${id}"]`).remove(),
   count: ({ n }) => ($("#count").textContent = n),
   hang: ({ ms }) => { for (const end = performance.now() + ms; performance.now() < end;); },
+  offline: () => $("#app").append(make("<div>You lost your network connection. Trying to reconnect.</div>")),
   mute: () => ($("[data-is-muted]").dataset.isMuted = "true"),
   talk: ({ ms }) => {
     const context = new AudioContext();

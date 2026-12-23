@@ -75,13 +75,14 @@ const ASK_SAM = "I've asked Sam Owner privately whether I can share that.";
 const AWAY = "I can't answer that while Sam Owner isn't here. I've noted it as a question for them.";
 const ACME = "Aiden, what did we agree with Acme?";
 
-function call(o: { model?: (ask: Ask) => Raw | Promise<Raw>; found?: string | Promise<string>; stuck?: true; unasked?: true; name?: string } = {}) {
+function call(o: { model?: (ask: Ask) => Raw | Promise<Raw>; found?: string | Promise<string>; stuck?: true; unasked?: true; name?: string; chatFails?: true } = {}) {
   let now = 0;
   let line = 0;
   let card = "";
   let model = o.model ?? good;
   const log: string[] = [];
   const asks: Ask[] = [];
+  let chat = true;
   const add = async (entry: string) => void log.push(entry);
   const on = answering(
     { assistant: o.name ?? "Aiden", owner: "Sam Owner" },
@@ -90,7 +91,9 @@ function call(o: { model?: (ask: Ask) => Raw | Promise<Raw>; found?: string | Pr
       lines: async () => [{ person: "Tom Hill", text: "The launch is on Friday." }],
       model: async (ask) => (asks.push(ask), model(ask)),
       lookUp: ({ what }) => (log.push(`look up: ${what}`), o.found === undefined ? new Promise(() => {}) : Promise.resolve(o.found)),
-      say: (_key, text, typed) => add(`${typed ? "chat" : "say"}: ${text}`),
+      chat: () => chat,
+      toOwner: (_key, text) => add(`owner: ${text}`),
+      say: (_key, text, typed) => typed && o.chatFails ? ((chat = false), Promise.reject(new Error("refused"))) : add(`${typed ? "chat" : "say"}: ${text}`),
       askHere: (x) => ((card = x.id), add(x.lasts ? "here?" : "here, just now?")),
       askShare: (x) => (o.unasked ? Promise.reject(new Error("unasked")) : add(`share? ${x.words}`)),
       withdrawShare: () => add("withdrawn"),
@@ -129,6 +132,13 @@ test("a line speaks to the assistant, by any name the user chose, or only about 
   };
   for (const [name, line] of SPOKEN) expect(await heard(name, line)).toEqual([line, 1, false]);
   for (const [name, line, other] of ABOUT) expect(await heard(name, line, other)).toEqual([line, 0, false]);
+});
+
+test("where the chat takes nothing, typed questions are answered aloud and links go to the owner", async () => {
+  const c = call({ chatFails: true, model: (a) => ({ outcome: "answer", sensitive: false, text: /doc/.test(a.text) ? "https://docs.example/1" : "Friday." }) });
+  await c.types(TOM, "Aiden, when is the launch?");
+  await c.types(TOM, "Aiden, where is the doc?");
+  expect(c.said()).toEqual(["say: Friday.", "owner: https://docs.example/1", "say: I can't use the chat here, so I've sent that to Sam Owner."]);
 });
 
 test("asked aloud is answered aloud, typed is typed, and links go to the chat", async () => {

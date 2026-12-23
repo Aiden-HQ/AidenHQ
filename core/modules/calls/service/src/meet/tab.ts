@@ -5,7 +5,10 @@ import { CDP, pages } from "../../../../browser/service/src/browser.ts";
 import { type Cdp, cdp } from "../cdp.ts";
 import type { Meet } from "./page.ts";
 
-const Look = z.object({ at: z.enum(["in_call", "waiting", "outside"]), over: Reason.optional() });
+const Look = z.object({ at: z.enum(["in_call", "waiting", "outside"]), over: Reason.optional(), unknown: z.literal(true).optional() });
+const View = z.object({ text: z.string(), buttons: z.array(z.string()) });
+export const Account = z.object({ address: z.email(), name: z.string().optional() });
+export type Account = z.infer<typeof Account>;
 const Read = z.object({
   captions: z.boolean(), chat: z.boolean(),
   lines: z.array(z.object({ line: z.string(), person: Person, text: z.string(), final: z.boolean() })),
@@ -70,8 +73,10 @@ export async function openTab(url: string) {
         return { result: "unknown", reason: "not_shown" };
       }
     },
-    begin: (notice: string) => run(call("begin", notice)),
-    address: async () => z.email().optional().parse(await run(call("address"))),
+    begin: (notice: string, me: string) => run(call("begin", notice, me)),
+    view: async () => View.parse(await run(call("view"))),
+    press: async (button: string) => z.boolean().parse(await run(call("press", button))),
+    account: async () => Account.optional().parse(await run(call("account"))),
     leave: () => run(call("leave"), 5_000),
     close(): void {
       page.close();

@@ -8,6 +8,7 @@ const owner = (w: Who) => w.owner || "my owner";
 export const SAY = {
   check: "Let me check.",
   inChat: "I've put that in the chat.",
+  toOwner: (w: Who) => `I can't use the chat here, so I've sent that to ${owner(w)}.`,
   notDone: "Sorry, I couldn't change that. Notes are as they were.",
   secret: "I never share passwords or keys.",
   paused: "Okay, I've paused the notes.",
@@ -54,10 +55,11 @@ export function commandOf(rest: string): Command | undefined {
 
 /** About 20 seconds of speech. */
 const SPOKEN_MAX = 300;
-/** Typed is answered typed. Asked aloud is answered aloud, with links and long answers in the chat. */
-export function delivery(text: string, typed: boolean): { chat?: string; say?: string } {
-  if (typed) return { chat: text };
-  return text.length > SPOKEN_MAX || /https?:\/\/|\bwww\./i.test(text) ? { chat: text, say: SAY.inChat } : { say: text };
+/** Typed is answered typed. Asked aloud is answered aloud, with links and long answers in the chat, or the owner's own where the call's takes none. */
+export function delivery(w: Who, text: string, typed: boolean, chatWorks: boolean): { chat?: string; owner?: string; say?: string } {
+  if (typed && chatWorks) return { chat: text };
+  if (text.length <= SPOKEN_MAX && !/https?:\/\/|\bwww\./i.test(text)) return { say: text };
+  return chatWorks ? { chat: text, say: SAY.inChat } : { owner: text, say: SAY.toOwner(w) };
 }
 
 const KEYS = /-----BEGIN [A-Z ]*PRIVATE KEY|\b(sk-[\w-]{16,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|glpat-[\w-]{16,}|xox[abeprs]-[\w-]{10,}|(AKIA|ASIA)[0-9A-Z]{16}|AIza[\w-]{30,}|ahq[a-z]?_[\w.-]{16,}|eyJ[\w-]{10,}\.[\w-]{10,})/;

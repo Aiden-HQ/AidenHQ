@@ -22,6 +22,7 @@ Bun.serve({
         letIn++;
         return html("<title>in</title>Signed in", { "set-cookie": `SID=${crypto.randomUUID()}; Domain=google.com; Path=/; Secure; Max-Age=86400` });
       }
+      if (url.pathname === "/verify") return html("<h1>Verify it's you</h1>Please sign in again to continue");
       visits++;
       return html('<title>sign in</title><a href="/in" style="position: fixed; inset: 0">Sign in</a>');
     }
@@ -35,6 +36,7 @@ Bun.serve({
       const body = new ReadableStream<string>({ start: (c) => void pages.add((mine = c)), cancel: () => void pages.delete(mine) });
       return new Response(body, { headers: { "content-type": "text/event-stream" } });
     }
+    if (setup.mode === "verify" && url.pathname.length > 1 && !url.pathname.startsWith("/photo/")) return Response.redirect("https://accounts.google.com/verify");
     if (url.pathname.startsWith("/photo/")) return new Response(photo, { headers: { "content-type": "image/svg+xml" } });
     const page = await Bun.file(new URL("./page.html", import.meta.url)).text();
     return html(page.replace("{{lang}}", setup.lang).replace("{{setup}}", JSON.stringify({ ...setup, signedIn })));

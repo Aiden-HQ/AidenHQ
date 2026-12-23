@@ -14,10 +14,17 @@ const photo = (el: Element) => el.querySelector("img")?.src.split("=")[0];
 const idOf = (tile: Element) => tile.getAttribute("data-participant-id") ?? "";
 const nameOf = (tile: HTMLElement) => words(tile.querySelector<HTMLElement>("span.notranslate")?.innerText).slice(0, 200) || (lines(tile)[0] ?? "").slice(0, 200);
 
+let account: string | undefined;
+/** The name of the account Aiden is signed in with, which its own tile shows. */
+export const iAm = (name: string): void => void (account = name || undefined);
+
+let me: string | undefined;
+/** Aiden's own tile: the marked one, else the only one under its account's name, else the one it was before. */
 function selfId(): string | undefined {
   const mark = document.querySelector(SELF);
   const tile = mark?.closest(TILE) ?? mark?.querySelector(TILE);
-  return tile ? idOf(tile) : undefined;
+  const [only, another] = tile || !account ? [] : [...tiles()].filter(([, t]) => nameOf(t) === account);
+  return (me = tile ? idOf(tile) : only && !another ? only[0] : me);
 }
 
 /** One for each device in the call, Aiden's and shared screens included. Something can have several tiles; one with a name counts first. */
@@ -46,7 +53,6 @@ function headcount(): number | undefined {
 /** Meet draws a tile and changes the number a moment apart. */
 const AGREE_WITHIN_MS = 1_000;
 export type Present = { people: Who[] | null; complete: boolean };
-let me: string | undefined;
 let last: Present = { people: null, complete: false };
 let agreed = 0;
 
@@ -55,7 +61,7 @@ let agreed = 0;
  * draw everybody. null when there is nothing to go by.
  */
 export function people(): Present {
-  me = selfId() ?? me;
+  const me = selfId();
   const drawn = [...tiles()];
   const others = drawn.filter(([id, t]) => id !== me && !isScreen(t));
   const named = others.filter(([, t]) => nameOf(t));
@@ -78,7 +84,7 @@ export function own(el: Element, name: string): boolean {
   if (marked) return marked.getAttribute("data-is-self") === "true";
   const me = selfId();
   const tile = me === undefined ? undefined : tiles().get(me);
-  const mine = [document.querySelector(SELF)?.getAttribute("data-self-name"), tile && nameOf(tile), "You"];
+  const mine = [document.querySelector(SELF)?.getAttribute("data-self-name"), tile && nameOf(tile), account, "You"];
   return mine.some((m) => m && words(m).toLowerCase() === name.toLowerCase());
 }
 

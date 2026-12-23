@@ -1,7 +1,7 @@
 // The meeting service's contract (src/contract.ts, behind a bearer credential), faked: the tests say what happens in the call.
 import { randomUUID } from "node:crypto";
 import type { z } from "zod";
-import { ChatRequest, JoinRequest, SayQuery, type SayReply } from "../src/contract.ts";
+import { ChatRequest, JoinRequest, PressRequest, SayQuery, SignInRequest, type SayReply } from "../src/contract.ts";
 
 type Body = Record<string, unknown>;
 type Said = z.output<typeof SayReply>;
@@ -26,9 +26,13 @@ export function fakeMeet() {
     told: [] as string[], // as: the fake's own state
     /** How the next spoken sentence ends: a value, or a promise a test settles when it has seen enough. */
     speaks: undefined as (() => Said | Promise<Said>) | undefined, // as: the fake's own state
-    chatOff: false,
+    /** Why the chat takes no messages, if it does not. */
+    chat: undefined as "chat_off" | "refused" | undefined, // as: the fake's own state
+    /** Buttons pressed on unknown pages, and what its browser was opened on for a person. */
+    pressed: [] as string[], // as: the fake's own state
+    opened: undefined as string | undefined, // as: the fake's own state
     on: undefined as string | undefined, // as: the fake's own state
-    joins: [] as { id: string; url: string; notice: string; name: string }[], // as: the fake's own state
+    joins: [] as { id: string; url: string; notice: string; name: string; again?: true | undefined }[], // as: the fake's own state
     left: [] as string[], // as: the fake's own state
     /** Leave requests that fail before one gets through. */
     deaf: 0,
@@ -55,7 +59,9 @@ export function fakeMeet() {
       meet.left.length = 0;
       meet.told.length = 0;
       meet.speaks = undefined;
-      meet.chatOff = false;
+      meet.chat = undefined;
+      meet.pressed.length = 0;
+      meet.opened = undefined;
       meet.signedIn = true;
       meet.deaf = 0;
     },
@@ -68,7 +74,7 @@ export function fakeMeet() {
     async fetch(req) {
       if (req.headers.get("authorization") !== `Bearer ${credential}`) return new Response("no", { status: 401 });
       const at = new URL(req.url);
-      if (at.pathname === "/status") return Response.json({ state: meet.on ? "in_call" : "idle", signed_in: meet.signedIn, address: meet.address, ...(meet.on ? { call: { id: meet.on, since: new Date().toISOString(), captions: true, chat: true } } : {}) });
+      if (at.pathname === "/status") return Response.json({ state: meet.opened ? "signing_in" : meet.on ? "in_call" : "idle", signed_in: meet.signedIn, address: meet.address, ...(meet.on ? { call: { id: meet.on, since: new Date().toISOString(), captions: true, chat: true } } : {}) });
       if (at.pathname === "/events") {
         const after = Number(at.searchParams.get("after"));
         // A number past the end is from an earlier start: answered at once, with the new boot id.
@@ -95,9 +101,21 @@ export function fakeMeet() {
       }
       if (at.pathname === "/chat") {
         const { text } = ChatRequest.parse(await req.json());
-        if (meet.chatOff) return Response.json({ result: "not_sent", reason: "chat_off" });
+        if (meet.chat) return Response.json({ result: "not_sent", reason: meet.chat });
         meet.told.push(`typed: ${text}`);
         return Response.json({ result: "sent" });
+      }
+      if (at.pathname === "/press") {
+        meet.pressed.push(PressRequest.parse(await req.json()).button);
+        return Response.json({ pressed: true });
+      }
+      if (at.pathname === "/signin") {
+        meet.opened = SignInRequest.parse(await req.json()).url ?? "sign-in";
+        return new Response(null, { status: 202 });
+      }
+      if (at.pathname === "/signin/done") {
+        meet.opened = undefined;
+        return new Response(null, { status: 200 });
       }
       if (at.pathname === "/say") {
         const q = SayQuery.parse(Object.fromEntries(at.searchParams));

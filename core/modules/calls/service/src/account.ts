@@ -1,11 +1,11 @@
 // Aiden's Google sign-in, as the kept profile shows it: read from Chromium's own cookie file, never through the browser.
 import { Database } from "bun:sqlite";
 import { copyFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { z } from "zod";
 import { PROFILE } from "../../../browser/service/src/browser.ts";
+import { Account } from "./meet/tab.ts";
 
 const COPY = "/tmp/cookies";
-const ADDRESS = "/data/address";
+const ACCOUNT = "/data/account.json";
 /** Chromium counts microseconds from 1601. */
 const chromiumTime = (ms: number) => (ms + 11_644_473_600_000) * 1_000;
 
@@ -30,8 +30,15 @@ export function session(since = 0): boolean | null {
   }
 }
 
-export const savedAddress = () => (existsSync(ADDRESS) ? z.email().safeParse(readFileSync(ADDRESS, "utf8")).data : undefined);
-export function saveAddress(address: string | undefined): void {
-  if (address) writeFileSync(ADDRESS, address);
-  else rmSync(ADDRESS, { force: true });
+/** Whose sign-in it is, as Google's account page named it. */
+export function savedAccount(): Account | undefined {
+  try {
+    return Account.parse(JSON.parse(readFileSync(ACCOUNT, "utf8")));
+  } catch {
+    return undefined;
+  }
+}
+export function saveAccount(account: Account | undefined): void {
+  if (account) writeFileSync(ACCOUNT, JSON.stringify(account));
+  else rmSync(ACCOUNT, { force: true });
 }

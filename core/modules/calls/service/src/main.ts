@@ -2,7 +2,7 @@
 import type { z } from "zod";
 import { startScreen } from "../../../browser/service/src/browser.ts";
 import { serve } from "../../../browser/service/src/server.ts";
-import { ChatRequest, EventsQuery, JoinRequest, LeaveRequest, SAY_MAX_BYTES, SayQuery } from "../../src/contract.ts";
+import { ChatRequest, EventsQuery, JoinRequest, LeaveRequest, PressRequest, SAY_MAX_BYTES, SayQuery, SignInRequest } from "../../src/contract.ts";
 import { seat } from "./seat.ts";
 
 await startScreen();
@@ -25,9 +25,10 @@ serve({
     switch (`${req.method} ${url.pathname}`) {
       case "GET /status": return json(s.status());
       case "GET /events": return parsed(query, EventsQuery, (q) => json(s.since(q.after, q.wait)));
-      case "POST /signin": return s.signIn().then(busy);
+      case "POST /signin": return body(SignInRequest, (b) => s.signIn(b.url).then(busy));
       case "POST /signin/done": return s.signInDone().then(() => json(s.status()));
       case "POST /join": return body(JoinRequest, (b) => busy(s.join(b)));
+      case "POST /press": return body(PressRequest, async (b) => json({ pressed: await s.press(b) }));
       case "POST /leave": return body(LeaveRequest, async (b) => (s.leave(b.id), json(s.status())));
       case "POST /chat": return body(ChatRequest, (b) => json(s.chat(b)));
       case "POST /say": return parsed(query, SayQuery, async (q) => json(s.say(q, new Uint8Array(await req.arrayBuffer()))));

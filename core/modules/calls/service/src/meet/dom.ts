@@ -9,7 +9,7 @@ export const all = (selector: string, root: ParentNode = document) => [...root.q
 export const buttons = (root?: ParentNode) => all("button, [role=button]", root).filter((b) => !b.hasAttribute("disabled") && b.getAttribute("aria-disabled") !== "true");
 
 /** The names of the icons an element draws. */
-const icons = (el: Element) => [...el.querySelectorAll("i")].map((i) => words(i.textContent)).filter((t) => /^[a-z0-9_]+$/.test(t));
+export const icons = (el: Element) => [...el.querySelectorAll("i")].map((i) => words(i.textContent)).filter((t) => /^[a-z0-9_]+$/.test(t));
 export const label = (el: Element) => words(el.getAttribute("aria-label") ?? el.getAttribute("data-tooltip") ?? el.getAttribute("title") ?? el.textContent);
 
 export const byIcon = (names: string[], from = buttons()) => from.find((b) => icons(b).some((i) => names.includes(i)));
@@ -21,6 +21,14 @@ export function shown(el: Element): boolean {
   if (el.closest("[hidden], [inert], [aria-hidden=true]")) return false;
   const box = el.getBoundingClientRect();
   return box.width > 0 && box.height > 0 && getComputedStyle(el).visibility === "visible";
+}
+
+/** Whether the page itself says it, outside the places (`except`) where people's own words stand. */
+export function says(re: RegExp, except: string): boolean {
+  if (!re.test(document.body?.innerText ?? "")) return false;
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let t = walker.nextNode(); t; t = walker.nextNode()) if (re.test(words(t.textContent)) && t.parentElement && shown(t.parentElement) && !t.parentElement.closest(except)) return true;
+  return false;
 }
 
 /** The text lines a person sees in it, icons left out. */

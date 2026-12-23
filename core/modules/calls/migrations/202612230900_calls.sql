@@ -21,6 +21,8 @@ create table calls (
   -- The questions put to the owner in their own chat about this call: closed when it ends.
   cards text[] not null default '{}',
   joined_at timestamptz,
+  -- Times it went back in by itself after the connection or the browser failed.
+  rejoins integer not null default 0,
   -- The recap of what was said, once Meeting notes wrote it up; the owner is told once.
   recap text,
   state text not null default 'due' check (state in ('due', 'live', 'done')),

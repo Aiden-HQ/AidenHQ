@@ -3,7 +3,7 @@ import { describeTool, readSetting, Refused, z, type HostApi } from "@aidenhq/co
 import { address, guestChange, reread, type Change, type Meet } from "./calendar.ts";
 import { Say, say, Tell, tell } from "./say.ts";
 import * as service from "./service.ts";
-import { calls, control, decide, finish, joinCard, live } from "./store.ts";
+import { calls, control, decide, finish, joinCard, live, REFUSED, type Call } from "./store.ts";
 import { answerFor, ask, assistant, isComing } from "./work.ts";
 
 // What the owner does from the Calls page, and asks their assistant for in chat: one scheduling action for both.
@@ -12,6 +12,8 @@ const PAST = 8;
 const NEXT = 20;
 /** Asks for a pass now, which also files the calendar change. */
 const wake = (ctx: HostApi, change?: Change) => ctx.events.append({ kind: "calls.asked", sourceId: `asked:${randomUUID()}`, body: change ? { change } : {} });
+/** What a person may get past by using its browser themselves. */
+const DOOR = new Set([...REFUSED, "page_changed"]);
 const none = z.strictObject({});
 const Event = z.strictObject({
   event_id: z.string().min(1).max(1024).describe("the calendar event's id, as calendar_list_events gives it"),
@@ -74,6 +76,7 @@ async function state(ctx: HostApi): Promise<unknown> {
         ? { title: asked.title, url: asked.url, phase: "asked", since: null, by_link: false }
         : null,
     next,
+    check: !current && !asked && (await turnedAway(ctx)) !== undefined,
     past: past.map((c) => ({ id: c.id, title: c.title, at: c.starts_at.toISOString(), outcome: c.outcome ?? "ended", recap: c.recap })),
   };
 }
@@ -175,6 +178,30 @@ async function heard(a: z.output<typeof Heard>, ctx: HostApi): Promise<unknown> 
   return { call: call.title, since: call.joined_at?.toISOString() ?? null, lines, ...(lines.length < rows.length || rows.length === HEARD_LINES ? { earlier } : {}) };
 }
 
+/** The last call that turned it away at the door, while it is still going on. */
+const turnedAway = async (ctx: HostApi): Promise<Call | undefined> => {
+  const [last] = await calls(ctx.db.query, "state = 'done' order by coalesce(ended_at, starts_at) desc limit 1");
+  return last && DOOR.has(last.outcome ?? "") && last.ends_at.getTime() > Date.now() ? last : undefined;
+};
+
+const SignIn = z.strictObject({ check: z.boolean().optional().describe("open the call that turned it away instead, for the owner to do Google's check there") });
+async function signIn(a: z.output<typeof SignIn>, ctx: HostApi): Promise<unknown> {
+  const call = a.check ? await turnedAway(ctx) : undefined;
+  if (a.check && !call) throw new Refused("that call is over");
+  await service.signin(ctx, call?.url);
+  return { open: true };
+}
+
+/** Closes the browser the owner used. After a check it goes to the call at once. */
+async function signedIn(ctx: HostApi): Promise<unknown> {
+  const before = await service.status(ctx);
+  const call = before?.state === "signing_in" && before.signed_in ? await turnedAway(ctx) : undefined;
+  await service.signinDone(ctx);
+  if (call) await ask(ctx, call.url);
+  await wake(ctx);
+  return { closed: true };
+}
+
 const TOOLS = {
   calls_state: tool("Aiden's calls: whether it is in one, the next week's calls with a Meet link (and whether it is coming), and the last ones with their recaps.", none, (_a, ctx) => state(ctx)),
   calls_join: tool("Send Aiden to a video call, when the owner asks: an event from their calendar (event_id, with every for a whole repeating series), or a pasted Google Meet link (url), which it joins now.", Join, join),
@@ -188,15 +215,8 @@ const TOOLS = {
     await wake(ctx);
     return { resumed: true };
   }),
-  calls_signin: tool("Opens Aiden's browser for the owner to sign its Google account in.", none, async (_a, ctx) => {
-    await service.signin(ctx);
-    return { open: true };
-  }),
-  calls_signin_done: tool("Closes the sign-in browser, keeping the sign-in.", none, async (_a, ctx) => {
-    await service.signinDone(ctx);
-    await wake(ctx);
-    return { closed: true };
-  }),
+  calls_signin: tool("Opens Aiden's browser for the owner to sign its Google account in.", SignIn, signIn),
+  calls_signin_done: tool("Closes the sign-in browser, keeping the sign-in.", none, (_a, ctx) => signedIn(ctx)),
   calls_try: tool("Puts a short call with only the owner and Aiden on the calendar, and answers its link.", none, (_a, ctx) => tryCall(ctx)),
 };
 

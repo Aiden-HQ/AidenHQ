@@ -75,7 +75,7 @@ test("joins a call that invites Aiden as it starts, saying who it is, and no oth
   await tick();
   await tick();
   expect(meet.joins.map((j) => [j.url, j.name])).toEqual([["https://meet.google.com/abc-defg-hij", "Aiden"]]);
-  expect(meet.joins[0]?.notice).toBe(`Hi, I'm Aiden, Sam Owner's AI assistant. I'm taking notes. Say "Aiden, …" to ask me something, or "Aiden, leave" and I'll go.`);
+  expect(meet.joins[0]?.notice).toBe(`Hi, I'm Aiden, Sam Owner's AI assistant. I'm taking notes. Say my name to ask me something, or "Aiden, leave" and I'll go.`);
 });
 
 test("a call moved or cancelled since it was listed is not joined", async () => {
@@ -132,7 +132,7 @@ test("asked to leave in the call, or from the page, Aiden never joins that call 
   expect([meet.joins.length, meet.left.length]).toEqual([2, 1]);
 });
 
-test("a service that restarts mid-call ends it: the partial transcript is kept, the owner is told once, and it is not rejoined", async () => {
+test("a service that restarts mid-call is asked back in, with what was heard so far kept", async () => {
   await calendar(event("evt-broke", 0, 30));
   await tick();
   meet.happens({ type: "state", state: "in_call" });
@@ -143,11 +143,12 @@ test("a service that restarts mid-call ends it: the partial transcript is kept, 
   await until("the lines", async () => (await sql("select 1 from mod_calls.lines")).length === 2);
   const since = await head();
   meet.restart();
-  await outcome("evt-broke", "broke");
+  await until("the break to be noticed", async () => (await rows()).some((r) => r.phase === "rejoining"));
+  await settle();
+  expect(meet.joins.length).toBe(2);
+  expect(meet.joins.map((j) => [j.id, j.again])).toEqual([[meet.joins[0]?.id, undefined], [meet.joins[0]?.id, true]]);
   await tick();
-  await tick();
-  expect(meet.joins.length).toBe(1);
-  expect((await alerts(since)).filter((a) => a.includes("broke off")).length).toBe(1);
+  expect([meet.joins.length, await alerts(since)]).toEqual([2, []]);
   expect((await sql("select key, person, chat, text from mod_calls.lines order by seq"))).toEqual([
     { key: "caption:1", person: "Dana Example", chat: false, text: "The checklist is ready." },
     { key: "chat:m1", person: "Lee", chat: true, text: "Link is in the doc" },
@@ -170,6 +171,22 @@ test("two refusals in a row stop it joining until the owner resumes", async () =
   expect((await press("calls_resume")).kind).toBe("ok");
   await tick();
   expect(meet.joins.length).toBe(3);
+});
+
+test("stopped by a check, the owner opens its browser on that call, does it, and it joins again", async () => {
+  await calendar(event("evt-check", 0, 30));
+  await tick();
+  const since = await head();
+  meet.happens({ type: "state", state: "idle", reason: "bot_check" });
+  await outcome("evt-check", "bot_check");
+  await tick();
+  expect((await alerts(since)).join()).toContain("Ask the host to let me in, or [open my screen](#/agents/m/calls)");
+  expect((await press("calls_signin", { check: true })).kind).toBe("ok");
+  expect(meet.opened).toBe("https://meet.google.com/abc-defg-hij");
+  expect((await press("calls_signin_done")).kind).toBe("ok");
+  await settle();
+  await until("the call again", async () => meet.joins.length === 2);
+  expect(meet.joins[1]?.id).toBe(meet.joins[0]!.id);
 });
 
 test("signed out, Aiden does not try; a pasted link is joined and filed under the calendar's event with that link", async () => {

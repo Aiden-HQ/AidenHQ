@@ -1,6 +1,6 @@
 import type { HostApi } from "@aidenhq/core-sdk";
 import type { z } from "zod";
-import { CallEvent, ChatReply, EventsReply, SayReply, Status as StatusReply, type JoinRequest } from "./contract.ts";
+import { CallEvent, ChatReply, EventsReply, PressReply, SayReply, Status as StatusReply, type JoinRequest } from "./contract.ts";
 
 // The meeting service's private API (contract.ts), reached through `services.call`: the kernel adds the service's credential itself.
 // All it says about a call is what a web page said, so it is untrusted text.
@@ -41,7 +41,10 @@ export const chat = async (ctx: HostApi, id: string, key: string, text: string) 
 /** Plays a WAV into the call once nobody talks, until somebody does. `on`: it goes on from the last one, so talk ends it. */
 export const say = async (ctx: HostApi, id: string, key: string, wav: string, on: boolean) =>
   SayReply.parse(await ask(ctx, "POST", `/say?${new URLSearchParams({ id, key, ...(on ? { on: "1" } : {}) })}`, { wav }));
-export const signin = (ctx: HostApi) => ask(ctx, "POST", "/signin");
+/** Presses a button the service listed on a page it does not know. */
+export const press = async (ctx: HostApi, id: string, button: string) => PressReply.parse(await ask(ctx, "POST", "/press", { json: { id, button } })).pressed;
+/** Opens its browser for a person: on Google's sign-in, or on the call at `url`. */
+export const signin = (ctx: HostApi, url?: string) => ask(ctx, "POST", "/signin", { json: url ? { url } : {} });
 export const signinDone = (ctx: HostApi) => ask(ctx, "POST", "/signin/done");
 
 export const events = async (ctx: HostApi, after: number, waitS: number) => EventsReply.parse(await ask(ctx, "GET", `/events?after=${after}&wait=${waitS}`));
