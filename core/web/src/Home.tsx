@@ -345,8 +345,8 @@ export function HomeView({ card, name, timezone, front, day, onDone }: { card?: 
               </SectionCard>
             </div>
           )}
-          {showDay && <YourDay day={day!} onDone={onDone!} />}
           {waitingOn.card && <div className="home-waiting enter" style={cssVars({ "--i": 4 })}>{waitingOn.card}</div>}
+          {showDay && <YourDay day={day!} onDone={onDone!} />}
           {todayCard && <div className="home-today enter" style={cssVars({ "--i": 5 })}>{todayCard}</div>}
         </div>
       )}

@@ -5,7 +5,9 @@ import type { TeammateRow } from "./kernel-agents";
 import type { Home } from "./kernel-home";
 import { useQuery } from "./cache";
 import { QUERIES, teammatesQuery } from "./queries";
-import { Face, faceProps, StatusDot, Tile, type FaceState, type StatusTone } from "./ui";
+import { Face, faceProps, type FaceState } from "./ui";
+import { StatusDot, type StatusTone } from "./ui/StatusDot";
+import { Tile } from "./ui/Tile";
 
 type Mate = Home["team"][number];
 
@@ -29,12 +31,15 @@ export function MateFace({ agent, size, state = "idle" }: { agent: { key: string
 const SeeTeam = () => <a className="home-team-all" href="#/agents">See your team</a>;
 
 export function TeamTiles({ team, asking, noModel, pending }: { team: Mate[]; asking: ReadonlySet<string>; noModel?: boolean; /** Painted from the last visit: no claim about what anyone is doing. */ pending?: boolean }) {
-  const rows = useQuery(teammatesQuery).data?.rows ?? [];
+  const mates = useQuery(teammatesQuery).data;
+  const rows = mates?.rows ?? [];
+  // Who is not set up comes with the teammates read: until then nobody's work is spoken of.
+  const unknown = pending || (!noModel && !mates);
   const unset: ReadonlySet<string> = new Set(noModel ? team.map((t) => t.agent.key) : rows.filter((r) => r.onTeam && r.connections.length > 0).map((r) => r.key));
   // Ready is not said: a tile speaks only when there is something to know.
   const status = (t: Mate) => {
-    if (pending) return null;
     if (asking.has(t.agent.key)) return <StatusDot tone="needs">{NEEDS_YOU}</StatusDot>;
+    if (unknown) return null;
     if (unset.has(t.agent.key)) return <StatusDot tone="idle">{WORK_STATE.notSetUp}</StatusDot>;
     const say = STATE[t.state];
     return say && <StatusDot tone={say.tone}>{say.word}</StatusDot>;
