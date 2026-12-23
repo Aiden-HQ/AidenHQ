@@ -3,7 +3,8 @@ import { FENCE_OPEN } from "@aidenhq/core-sdk/fence";
 import { Actor, AgentId, refuse, stripHidden, TaskId, type Refusal } from "../kinds/index.ts";
 import { isOwnerPrincipal } from "../policy/index.ts";
 import type { Tx } from "../store/index.ts";
-import type { W } from "./tasks.ts";
+import { claimOnce, recordEffect } from "../engine/index.ts";
+import { comment, type W } from "./tasks.ts";
 
 // An owner's message acts now only while it is fresh: an older one may no longer be what they meant.
 export const FRESH_MS = 2 * 3_600_000;
@@ -34,17 +35,22 @@ export async function ownerWords(w: Pick<W, "tx" | "ws" | "now" | "attests">, id
 
 // Inputs the kernel makes that carry nobody's words.
 const WORDLESS = ["assigned", "reopened", "unblocked", "wait_expired", "decision.made"];
-/** The owner's words as they are posted where they are passed on; `passedFrom` finds the comment they wrote from it. */
-export const passedOn = (words: { id: string; body: string }, note: string) => `${words.body}\n\n_${note}_\n<!-- aidenhq-passed:${words.id} -->`;
-/** The comment the owner wrote, where `id` is a copy of it passed on to `on`; undefined for any other comment. */
-const passedFrom = async (w: Pick<W, "tx" | "ws">, id: string, on: TaskId) =>
-  z.object({ id: z.string(), task: TaskId }).optional().parse(
-    (await w.tx.query(
-      `select o.id, o.task_id as task from core.comments c join core.comments o on o.workspace_id = c.workspace_id and o.author = c.author and o.id::text = substring(c.body from '<!-- aidenhq-passed:([0-9a-f-]{36}) -->$')
-        where c.workspace_id = $1 and c.id = $2 and c.task_id = $3 and c.kind = 'comment' and c.authority = 'owner'`,
-      [w.ws, id, on],
-    )).rows[0],
+const passKey = (from: string, to: string) => `owner-words:${from}:${to}`;
+/** The owner's words posted as theirs on `to`, once per comment and place. Passed on as they came: their operator's post stays the operator's. */
+export async function passOn(w: W, words: { id: string; author: Actor; body: string; operator: boolean }, d: { to: TaskId; note: string; item: string }): Promise<Refusal | undefined> {
+  const key = passKey(words.id, d.to);
+  if (!(await claimOnce(w, key, d.item, "owner_words"))) return refuse("already", "that comment was already passed on there");
+  await recordEffect(w, key, await comment(w, d.to, { body: `${words.body}\n\n_${d.note}_\n<!-- aidenhq-passed:${words.id} -->`, by: words.author, operator: words.operator }));
+  return undefined;
+}
+/** The comment the owner wrote, where `id` is the copy `passOn` made of it on `on`: its record names the copy, so no text can claim to be one. */
+async function passedFrom(w: Pick<W, "tx" | "ws">, id: string, on: TaskId) {
+  const from = z.string().optional().parse((await w.tx.query("select substring(body from '<!-- aidenhq-passed:([0-9a-f-]{36}) -->$') as x from core.comments where workspace_id = $1 and id = $2", [w.ws, id])).rows[0]?.x ?? undefined);
+  if (!from) return undefined;
+  return z.object({ id: z.string(), task: TaskId }).optional().parse(
+    (await w.tx.query("select c.id, c.task_id as task from core.effects e join core.comments c on c.workspace_id = e.workspace_id and c.id::text = $3 where e.workspace_id = $1 and e.effect_key = $2 and e.ref_id = $4", [w.ws, passKey(from, on), from, id])).rows[0],
   );
+}
 /** The newest message the run holding `item` answers, on its task, when every one it answers is the owner's own; undefined when none started it or anyone else's words came with theirs.
  *  `passed`: one passed on to this task counts too, as the message they wrote, while that is fresh. */
 export async function askedInRun(w: Pick<W, "tx" | "ws" | "now" | "attests">, run: { item: string; task: TaskId; passed?: true }): Promise<{ id: string; author: Actor } | undefined> {
