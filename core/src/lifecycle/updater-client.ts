@@ -212,12 +212,6 @@ type UpdateLoopDeps = {
 
 export const PLATFORM_MANAGED = "this install is updated by its platform";
 
-/**
- * Every poll delivers the updater's new alerts to the owner once and acknowledges them. Every hour, and as soon as an update has
- * settled (the kernel it started checks first), it looks for an update; when the updater says it is due (the night, or the next
- * hop of a chain the last update left open) or on Update now it has the reviewer read the update and asks for it only when
- * approved. A refused release is told once and not reviewed again.
- */
 // Telemetry's record of a waiting release the automatic update did not start (lifecycle/telemetry-health.ts).
 type UpdateBlockObserver = (to: string, reason: UpdateBlock) => void;
 let updateBlocked: UpdateBlockObserver | undefined;
@@ -225,6 +219,12 @@ export function observeUpdateBlocks(fn: UpdateBlockObserver | undefined): void {
   updateBlocked = fn;
 }
 
+/**
+ * Every poll delivers the updater's new alerts to the owner once and acknowledges them. Every hour, and as soon as an update has
+ * settled (the kernel it started checks first), it looks for an update; when the updater says it is due (the night, or the next
+ * hop of a chain the last update left open) or on Update now it has the reviewer read the update and asks for it only when
+ * approved. A refused release is told once and not reviewed again.
+ */
 export function createUpdateLoop(d: UpdateLoopDeps) {
   const refused = new Set<string>();
   let lastCheck = Number.NEGATIVE_INFINITY;

@@ -269,7 +269,6 @@ export async function runKernel(env: Env): Promise<void> {
     guides: () => new Map(),
     facts: kernelFacts((k) => view?.get(ws, k), repos),
     modules: () => [],
-    attests: () => false,
     now: () => new Date(),
     log: (m, f) => kernelLog("error", "lifecycle", m, f ?? ""),
     ...(isolated ? { isolated } : {}),
