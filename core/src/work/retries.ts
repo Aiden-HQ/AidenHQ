@@ -12,8 +12,8 @@ import { retry, type W, type WorkDeps } from "./tasks.ts";
 const FAULTS: ReadonlySet<RunEndCode> = new Set(["timeout", "tool_loop", "tools_failing", "no_reply", "no_computer"]);
 
 /**
- * Whether a write of the item (`item`, on `task`) reached anyone, or may have: one its runs made or reused, or one it sends on
- * the owner's approval, that did not end with no effect. A retry could word such a send differently, which the write record
+ * Whether a write of the item (`item`, on `task`) reached anyone, or may have: one its runs made or reused, or one it was handed
+ * (approved for it to send, or unknown for it to settle), that did not end with no effect. A retry could word such a send differently, which the write record
  * would take for a new one.
  */
 const MAY_HAVE_SENT = (ws: string, task: string, item: string): string => `exists (
@@ -22,7 +22,7 @@ const MAY_HAVE_SENT = (ws: string, task: string, item: string): string => `exist
     or w.id in (select o.write_id from core.write_ops o where o.workspace_id = ${ws} and o.item = ${item})
     or w.id::text in (select n.body->>'write' from core.work_items wi
         join core.inputs n on n.workspace_id = wi.workspace_id and n.agent_id = wi.agent_id and n.task_id = wi.task_id and n.revision > wi.from_rev and n.revision <= wi.to_rev
-        where wi.workspace_id = ${ws} and wi.id = ${item} and n.body->>'kind' = 'decision.made')))`;
+        where wi.workspace_id = ${ws} and wi.id = ${item} and n.body->>'kind' in ('decision.made', 'write.unresolved'))))`;
 
 /** Claims the item's one retry after a fault (the caller holds its task's lock, in the transaction that ends the run). */
 export async function claimFaultRetry(w: Pick<W, "tx" | "ws">, o: { task: TaskId; item: string; code: RunEndCode }): Promise<boolean> {

@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { AttemptId, TaskId, WorkspaceId, type AgentId } from "../../src/kinds/index.ts";
 import { chargeChild, releaseUnstarted } from "../../src/policy/index.ts";
-import { comment, createTask, resumeRecovered, resumeWait, type AttemptBody } from "../../src/work/index.ts";
+import { comment, createTask, enqueue, resumeRecovered, resumeWait, type AttemptBody } from "../../src/work/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
 import { channelChat } from "../chat-fixture.ts";
 import { world, type World, type WorldOpts } from "../fixture.ts";
@@ -122,6 +122,24 @@ test("a write the owner approved and the run then sent prevents the retry of the
   expect(await parked(w, agent, holder)).toBe(true);
 });
 
+test("a run settling a write whose delivery stayed unknown is not retried either", async () => {
+  const w = await start({ executor: { execute: async () => ({ outcome: "unknown", why: "no answer" }), status: async () => "unknown" } });
+  const agent = await w.agent("a");
+  await w.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'chat', 'send', 'write')", [w.ws]);
+  await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'chat', 'send')", [w.ws, agent]);
+  w.bodies.set(agent, async (a) => {
+    if (a.inputs.some((n) => (n.body as { kind?: string }).kind === "write.unresolved")) return timedOut;
+    await a.tool("send", { connection: "chat", tool: "send", args: { text: "hi" } });
+    return {};
+  });
+  const task = await w.task(agent);
+  await w.settled(task);
+  const write = String((await w.q("select id from core.writes"))[0]?.id);
+  await w.tx((x) => enqueue(x, { agent, task, key: `write-unresolved:${write}`, input: { sender: { kind: "system" }, authority: "external", body: { kind: "write.unresolved", write, connection: "chat", tool: "send" } } }));
+  await w.settled(task, 2);
+  expect(await parked(w, agent, task)).toBe(true);
+});
+
 for (const via of ["slack", "telegram_bot", "whatsapp"]) {
   test(`a chat that fails for good says so on ${via} as well as the Board, and only after its retry`, async () => {
     const w = await start({ attempts: 1 });
@@ -207,10 +225,12 @@ test("work out of provider credit resumes once a run on the same account succeed
   await failsOn(l, task, 1, "quota");
   expect(await parked(l, agent, task)).toBe(true);
   expect(await recover(l)).toBe(0);
-  // Another account working says nothing about this one.
-  at.account = "acct-2";
-  await goodRun(l, other);
-  expect(await recover(l)).toBe(0);
+  // Another account working says nothing about this one, and neither does one nobody can name.
+  for (const account of ["acct-2", ""]) {
+    at.account = account;
+    await goodRun(l, other);
+    expect(await recover(l)).toBe(0);
+  }
   at.account = "acct-1";
   await goodRun(l, other);
   expect(await recover(l)).toBe(1);

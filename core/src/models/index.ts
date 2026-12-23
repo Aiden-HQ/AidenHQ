@@ -34,6 +34,7 @@ export { keyCheck, type ProviderSignin } from "./check.ts";
 export { providerSignin } from "./signin.ts";
 
 export { createClaude, kindOf as claudeErrorKind } from "./providers/claude.ts";
+export { claudeAccount } from "./providers/claude-signin.ts";
 export { launcherClaudeBox } from "./providers/claude-box.ts";
 export { activeFromSettings, ModelPicksSetting } from "./live.ts";
 export { backoffMs, deadlines, disposition, judged, ranNothing, retryable, retryAfterMs, type Disposition } from "./outcome.ts";

@@ -8,7 +8,7 @@ import { codeHostFor, githubCodeHost, localCodeHost, type CodeHost, type Gateway
 import { reposAt } from "../settings/index.ts";
 import { isRepo, secretValues, type WorkspaceId } from "../kinds/index.ts";
 import { moduleSecretName, type AppMint, type AppMints, type Vault } from "../modhost/index.ts";
-import type { Models } from "../models/index.ts";
+import { claudeAccount, type Models } from "../models/index.ts";
 import type { ModuleHost } from "../modhost/index.ts";
 
 type Env = Record<string, string | undefined>;
@@ -136,7 +136,7 @@ export function computersOpts(env: Env, o: { vault: Vault; models: Models; dataD
     // The publish rules' facts (a pushed branch is judged against them): the owner's settings, read live; an install that names
     // none has no instance or product repo to protect, and no platform role.
     publish: { instanceRepo: o.instanceRepo, productRepo: o.productRepo, platform: () => false, securityPrs: () => undefined },
-    account: (provider) => o.models.account(provider),
+    account: (provider) => (provider === "claude" ? claudeAccount(o.vault) : o.models.account(provider)),
     memory: o.models.memory,
     // A review combo may name a role (`role:checker`): the box asks the gateway for it, and its allowlist holds the id it resolves to.
     resolve: roleModel(o.models),
