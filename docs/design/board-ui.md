@@ -14,14 +14,14 @@ and type, grids that add columns, never a narrow column in the middle of a big s
 
 ## The five doors
 
-The top bar (`TopNav`) holds five doors, then Search (⌘K) and Ask Aiden (⌘J, from anywhere). Home carries the Needs-you
-count; Agents carries a live dot while agents work and what today has been charged (the limits also count running calls'
-holds). A door with several pages has a sidebar on its left
+The top bar (`TopNav`) holds five doors, then Search (⌘K) and Ask Aiden (⌘J, from anywhere). It carries no shortcut hints
+and no spend; Help lists the keys and Costs shows the money. Home carries the count of what the agents ask of the owner;
+Agents carries a live dot while agents work. A door with several pages has a sidebar on its left
 (`sidebarOf` in `Shell.tsx`); on a phone a bottom bar replaces the top bar's doors. The Settings door has its own category nav.
 
 | Door | Routes | Holds |
 | --- | --- | --- |
-| Home | `#/`, `#/approvals/<id>` | What needs the owner, their day and the team ([Home](#home)). `#/approvals/<id>` opens that card in Home's drawer. |
+| Home | `#/`, `#/approvals/<id>` | What the agents ask, the owner's to-dos and day, and the team ([Home](#home)). `#/approvals/<id>` opens that card in Home's drawer. |
 | Tasks | `#/tasks[?view=mine\|delegated\|planning\|all]`, `#/tasks/scheduled`, `#/t/<id>`, `#/r/<id>` | Mine, Delegated and All; Planning (the owner's five columns) opens from "Plan my week". All is Planning plus Needs attention, with the agents' working and queued work in Today and their done today in Done. Then Scheduled; a task's page and a run's trace open over the page beneath. |
 | Agents | `#/agents`, `#/agents/t/<key>[/c/<chat>]`, `#/agents/all/<key>[/<tab>]`, `#/agents/add[?view=installed]`, `#/agents/modules/<name>[/<tab>]`, `#/agents/costs`, `#/agents/flow`, `#/agents/decisions`, `#/agents/m/<id>[/<sub>]` | Team and Add; "How it's going" (Costs, Flow, Decisions); under "Features" the module pages that are set up, then "More features". |
 | Connections | `#/connections`, `#/connections/add`, `#/connections/setup/<module>` | Outside systems only: what needs the owner, what is connected, services to add (with their saved copy in each one's details), adding in two steps, Organisation, setup flows. No AI-model sign-in lives here. |
@@ -189,21 +189,25 @@ or px font sizes outside `tokens.css`, and no class the kit replaced (`legacy-cl
 
 `Home.tsx`, one read (`GET /api/home`). While setup is left: the greeting with what is next, **Get started**, and the roster
 (every teammate's face, opening that teammate). After it: a warning banner while no channel can reach the owner (one line,
-**Set up** opens Settings › Notifications; see [work](work.md#owner-notices)), the greeting, then two rows of two (one column on a phone): **Needs you**
-beside **You're waiting on**, and **Your day** beside **Today**. The two cards of a row are as tall as the taller one, and a card
-with no neighbour takes the whole row. Then the team, a tile each with their name, job and state (`HomeTeam.tsx`; hidden staff
-never appear). A teammate who can't work says "Not set up": everyone with no model, else one whose connections are missing. A block with no data is left out, never shown empty. A source that was never connected shows no
-error; a lost one does.
+**Set up** opens Settings › Notifications; see [work](work.md#owner-notices)), the greeting, then one list card, then
+**You're waiting on** and **Today** (side by side when their lengths are close, stacked when one would leave a large blank),
+then the team, a tile each with their name, job and state (`HomeTeam.tsx`; hidden staff never appear; two per row on a
+phone). A teammate who can't work says "Not set up": everyone with no model, else one whose connections are missing. A block
+with no data is left out, never shown empty. A source that was never connected shows no error; a lost one does.
 
-- **One row component** (`DigestRow`, `ui/DigestList.tsx`) draws every list: one line, ~40px; the whole row is the click
-  target and opens a right-hand drawer (`ui/RowDrawer.tsx`) with every action; hover buttons lie over the row's right end
-  (a touch screen has none; the drawer has them all).
-- **Needs you** holds everything waiting on the owner: teammates' asks, approval cards, handed-back tasks, and people waiting
-  on a reply (`needs-response`). A person waiting has **Reply**: what a teammate waits on is answered in the drawer (a task
-  comment); a reply owed to someone else is sent where they wrote, and the drawer has Done. Each card lists the newest ten; "View all N" expands in place. Approve, Reject (with a
-  reason) and Later are in the drawer; `#/approvals/<id>` opens one card.
-  Each row's question and reason come from the kernel (`NeedRow.title` and `why`, `board/reads/needs.ts`); a task whose runs
-  failed is one row however many wait for a retry, and asks and cards are never merged.
+- **The list card** (`HomeRows.tsx`) has two groups, classified in one query (`NeedRow.group`, `board/reads/needs.ts`):
+  - **Your agents are asking**: module questions, agent questions, approvals, unconfirmed sends, failed and stopped work, and
+    the owner's tasks that block agent work, were raised as an incident or say no agent can run. Live module questions first,
+    then questions and approvals newest first, then the rest. The badge, the greeting's count and a tile's "Needs you" are
+    this group's size (`Needs.asks`), and it is never paged.
+  - **Your to-dos**: every other `needs-response` task of the owner and, after setup, the tasks of Today, once each; put-off
+    rows and `waiting-on` tasks are out. The first ten show, "Show more" reads on. A tick closes the task, with Undo.
+- **A row is answered on the row** where the row shows all of it: an approval whose card is complete and short, up to three
+  options of a question, a module question (beside its quote, off at its deadline), Try again, Carry on (posted as a comment).
+  Otherwise its button or title opens the right-hand drawer (`HomeDrawer.tsx`) with every action. A row links to its source
+  where the task carries an address. One button on the page is filled: the first ask's.
+  Each row's words come from the kernel (`NeedRow.title` and `why`; failed and stopped work use `reads/failure.ts`); a task
+  whose runs failed is one row however many wait for a retry, and asks and cards are never merged.
 - **A card shows the content first** (`board/reads/write-card.ts`): To, From, Subject and text for a send, the event's
   fields, else every argument by name. **Approve is one tap only when the kernel marks the card `complete`**: every argument
   is on it, unshortened and readable. An argument the layout does not know, an id that points at content held elsewhere,
@@ -217,7 +221,7 @@ error; a lost one does.
   attached inside its reply (`core.attachments.attempt_id`), from the signed-in attachment route. Answers have Copy.
 - **On a phone** an install sheet shows once after setup (`InstallSheet.tsx`); a tapped notification opens its card, else its
   task. An answer cannot be taken back, so the drawer picks an option first and sends it with a second tap, with no Undo.
-- **Keys** (`needs.ts`): J/K move, Enter opens, E does the row's main action, S is Later. Off while typing or with another
+- **Keys** (`needs.ts`): J/K move, Enter opens, E does the row's main action, X dismisses, S is Later. Off while typing or with another
   layer open. Later hides a row until 08:00 next day, per account, with Undo.
 
 ## Tasks
