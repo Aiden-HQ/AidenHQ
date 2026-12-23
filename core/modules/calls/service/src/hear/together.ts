@@ -92,11 +92,18 @@ export function together({ name, people, pair, hearing, tell, drop, now }: Ports
     told.push(r);
     tell({ line: r.line, person: r.person, text: r.text, final: true });
   }
-  /** Our words came after all, once their captions were told. */
-  const late = (s: Speech) => {
+  /** Our words came after all, once their captions were told: they only correct a caption that has fewer of them. */
+  function late(s: Speech): boolean {
+    const mine = wordsOf(s.text);
     const shown = told.filter((r) => r.last >= s.from && r.first <= s.to + LAG_MS);
-    return share(wordsOf(s.text), shown.flatMap((r) => wordsOf(r.text))) >= SAME;
-  };
+    if (share(mine, shown.flatMap((r) => wordsOf(r.text))) < SAME) return false;
+    const less = shown.find((r) => wordsOf(r.text).length < mine.length && share(wordsOf(r.text), mine) >= SAME && share(mine, wordsOf(r.text)) >= SAME);
+    if (less) {
+      less.text = best(s.text, less.text, less.person);
+      tell({ line: less.line, person: less.person, text: less.text, final: true });
+    }
+    return true;
+  }
 
   function place(s: Speech): boolean {
     if (late(s)) return true;
