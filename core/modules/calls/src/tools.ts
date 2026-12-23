@@ -53,7 +53,7 @@ async function state(ctx: HostApi): Promise<unknown> {
       start: iso(r.starts_at),
       organizer: typeof r.organizer === "string" && !e.mine ? r.organizer : null,
       coming,
-      now: current?.event_id === r.id,
+      now: current?.phase === "in_call" && current.event_id === r.id,
       asks: !coming && e.guest && !e.mine && answer !== false,
       by_link: coming && !e.guest && r.can_add !== true,
     });

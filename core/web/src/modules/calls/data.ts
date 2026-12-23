@@ -18,6 +18,8 @@ export interface Next {
   /** Somebody else put the assistant on it and the owner has not answered. */
   asks: boolean;
   by_link: boolean;
+  /** The call it is in now. */
+  now: boolean;
 }
 export interface Past { id: string; title: string; at: string; outcome: string; recap: string | null }
 export interface CallsState {
@@ -26,6 +28,8 @@ export interface CallsState {
   calendar: boolean | null;
   service: { state: string; signed_in: boolean | null } | null;
   paused: boolean;
+  /** It has been in a call with others. */
+  used: boolean;
   current: Current | null;
   next: Next[];
   past: Past[];

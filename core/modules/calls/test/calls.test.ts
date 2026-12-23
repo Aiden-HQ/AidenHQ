@@ -3,62 +3,17 @@
 import { afterAll, beforeAll, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { append } from "../../../src/events/index.ts";
+import { answerQuestion } from "../../../src/notify/index.ts";
 import { AgentId } from "../../../src/kinds/index.ts";
 import type { AttemptCtx } from "../../../src/work/index.ts";
 import { drainModule, type HostWorld } from "../../../test/modhost-world.ts";
-import { CHIEF_OF_STAFF, moduleWorld, saveSetting, type Stub } from "../../../test/module-world.ts";
+import { CHIEF_OF_STAFF, moduleWorld, saveSetting } from "../../../test/module-world.ts";
 import { until } from "../../../test/until.ts";
 import { EXTRACTION } from "../../meetings/test/meetings-kit.ts";
+import { AIDEN, calendar as put, event, GOOGLE, inMinutes, type Event } from "./kit.ts";
 import { fakeMeet } from "./meet.ts";
 
 setDefaultTimeout(60_000);
-
-const AIDEN = "aiden@example.test";
-const DRIVE_TEXT = "Launch review transcript.\nSam Owner: I will send the budget to finance by Friday.";
-
-// `later` is what the event has become by the time it is read again (moved, cancelled).
-const GOOGLE: Stub = {
-  manifest: `connections:
-  google_workspace:
-    transport: { kind: worker }
-    returns: untrusted
-    tools:
-      read: [calendar_list_events, calendar_get_event, drive_read_file]
-      destructive: [calendar_set_guest, calendar_create_call]
-      review: { calendar_set_guest: none, calendar_create_call: none }
-    sends:
-      calendar_set_guest: { none: "a stand-in, nothing leaves" }
-      calendar_create_call: { none: "a stand-in, nothing leaves" }
-worker: { entry: src/main.ts }
-migrations: true
-`,
-  migration: "create table calendar_events (id text primary key, event jsonb not null, later jsonb, title text);",
-  main: `export default { tools: { google_workspace: {
-  calendar_list_events: async (a, ctx) => (await ctx.db.query("select event from calendar_events")).rows.map((r) => r.event).filter((e) => Date.parse(e.end) > Date.parse(a.start) && Date.parse(e.start) < Date.parse(a.end)),
-  calendar_get_event: async (a, ctx) => {
-    const r = (await ctx.db.query("select coalesce(later, event) as event from calendar_events where id = $1", [a.id])).rows[0];
-    if (!r) throw new Error("Google API 404: Not Found");
-    return r.event;
-  },
-  calendar_set_guest: async (a, ctx) => {
-    const r = (await ctx.db.query("select event from calendar_events where id = $1", [a.id])).rows[0];
-    if (r.event.locked) throw new Error("Google API 403: Forbidden");
-    const rest = r.event.attendees.filter((g) => g.email !== a.email);
-    await ctx.db.query("update calendar_events set event = $2 where id = $1", [a.id, JSON.stringify({ ...r.event, attendees: a.present ? [...rest, { email: a.email }] : rest })]);
-    return { id: a.id };
-  },
-  calendar_create_call: async (a, ctx) => {
-    const event = { id: "evt-try", title: "Test call with your assistant", start: new Date().toISOString(), end: new Date(Date.now() + a.minutes * 60_000).toISOString(), meet_link: "https://meet.google.com/try-abcd-efg", attendees: [{ email: a.guest }] };
-    await ctx.db.query("insert into calendar_events (id, event) values ($1, $2)", [event.id, JSON.stringify(event)]);
-    return { id: event.id };
-  },
-  drive_read_file: async (a, ctx) => {
-    const { title } = (await ctx.db.query("select title from calendar_events limit 1")).rows[0];
-    return { file: { id: a.id, name: title, modifiedTime: new Date().toISOString() }, revision: "r1", text: ${JSON.stringify(DRIVE_TEXT)}, truncated: false };
-  },
-} } };
-`,
-};
 
 let h: HostWorld;
 let nora: AgentId;
@@ -85,24 +40,12 @@ const sql = async (text: string, params: unknown[] = []) => (await h.db.owner.po
 beforeEach(async () => {
   await sql("delete from mod_google.calendar_events");
   for (const table of ["calls", "wanted", "upcoming"]) await sql(`delete from mod_calls.${table}`);
+  await sql("delete from core.owner_questions");
   await sql("update mod_calls.control set paused = false, refusals = 0, signed_out_told = false");
   meet.reset();
 });
 
-const MINUTE = 60_000;
-const inMinutes = (n: number) => new Date(Math.floor(Date.now() / 1000) * 1000 + n * MINUTE).toISOString();
-type Event = { id: string; title: string; start: string; end: string; meet_link: string; attendees: { email: string; name?: string; self?: boolean }[]; attachments: unknown[]; series_id?: string; organizer?: { name?: string; email: string; self?: boolean }; owner_can_modify?: boolean };
-const event = (id: string, from: number, to: number, code = "abc-defg-hij"): Event => ({
-  id,
-  title: `Launch review ${id}`,
-  start: inMinutes(from),
-  end: inMinutes(to),
-  meet_link: `https://meet.google.com/${code}`,
-  attendees: [{ email: "owner@example.test", self: true }, { email: AIDEN }],
-  attachments: [],
-});
-const calendar = (e: Event, later?: Partial<Event> & { status?: string }) =>
-  sql("insert into mod_google.calendar_events (id, event, later, title) values ($1, $2, $3, $4) on conflict (id) do update set event = excluded.event, later = excluded.later", [e.id, JSON.stringify(e), later ? JSON.stringify({ ...e, ...later }) : null, `${e.title} (${e.start.slice(0, 10)} ${e.start.slice(11, 16)} UTC) - Transcript`]);
+const calendar = (e: Event, later?: Parameters<typeof put>[2]) => put(h, e, later);
 
 /** The minute tick, and everything it leads to. */
 async function tick() {
@@ -132,7 +75,7 @@ test("joins a call that invites Aiden as it starts, saying who it is, and no oth
   await tick();
   await tick();
   expect(meet.joins.map((j) => [j.url, j.name])).toEqual([["https://meet.google.com/abc-defg-hij", "Aiden"]]);
-  expect(meet.joins[0]?.notice).toBe(`Hi, I'm Aiden, Sam Owner's AI assistant. I'm taking notes. Type "Aiden, leave" and I'll go.`);
+  expect(meet.joins[0]?.notice).toBe(`Hi, I'm Aiden, Sam Owner's AI assistant. I'm taking notes. Say "Aiden, …" to ask me something, or "Aiden, leave" and I'll go.`);
 });
 
 test("a call moved or cancelled since it was listed is not joined", async () => {
@@ -194,18 +137,10 @@ test("a service that restarts mid-call ends it: the partial transcript is kept, 
   await tick();
   meet.happens({ type: "state", state: "in_call" });
   meet.say(1, "Dana Example", "The checklist is");
-  meet.happens({ type: "caption", line: 1, person: { name: "Dana Example", ref: "device-7" }, text: "The checklist is ready.", final: true });
+  meet.say(1, "Dana Example", "The checklist is ready.");
   meet.say(2, "Dana Example", "Half a sen", false);
-  meet.say(3, "Lee", "Aiden, pause notes");
-  meet.say(4, "Lee", "This part stays off the record.");
-  meet.happens({ type: "chat", message: "m0", person: { name: "Lee" }, text: "aiden resume notes" });
-  meet.happens({ type: "people", people: [{ name: "Sam Owner" }] });
-  meet.happens({ type: "people", people: null });
-  meet.happens({ type: "chat", message: "m1", person: { name: "Lee" }, text: "Link is in the doc" });
+  meet.types("m1", "Lee", "Link is in the doc");
   await until("the lines", async () => (await sql("select 1 from mod_calls.lines")).length === 2);
-  await until("the two answers in the chat", async () => meet.chats.length === 2);
-  expect(meet.chats.map((c) => c.text)).toEqual([`Notes are paused. Say "Aiden, resume notes" when you want them again.`, "I'm taking notes again."]);
-  expect((await sql("select people from mod_calls.calls"))[0]?.people).toBeNull();
   const since = await head();
   meet.restart();
   await outcome("evt-broke", "broke");
@@ -213,9 +148,9 @@ test("a service that restarts mid-call ends it: the partial transcript is kept, 
   await tick();
   expect(meet.joins.length).toBe(1);
   expect((await alerts(since)).filter((a) => a.includes("broke off")).length).toBe(1);
-  expect((await sql("select key, person, ref, chat, text from mod_calls.lines order by seq"))).toEqual([
-    { key: "caption:1", person: "Dana Example", ref: "device-7", chat: false, text: "The checklist is ready." },
-    { key: "chat:m1", person: "Lee", ref: null, chat: true, text: "Link is in the doc" },
+  expect((await sql("select key, person, chat, text from mod_calls.lines order by seq"))).toEqual([
+    { key: "caption:1", person: "Dana Example", chat: false, text: "The checklist is ready." },
+    { key: "chat:m1", person: "Lee", chat: true, text: "Link is in the doc" },
   ]);
 });
 
@@ -296,18 +231,26 @@ test("a finished call becomes the meeting's source, matched by the event it join
   expect(String((await sql("select recap from mod_calls.calls"))[0]?.recap)).toContain("Ship the beta on Monday");
 });
 
-test("on somebody else's event Aiden asks once for the series, and joins only on the owner's word", async () => {
+test("on somebody else's event Aiden asks once for the series, in the owner's chat, and joins only on their word", async () => {
   const theirs = (id: string, at: number): Event => ({ ...event(id, at, at + 30), series_id: "series-tom", organizer: { name: "Tom", email: "tom@example.test" } });
   await calendar(theirs("evt-tom-1", 0));
-  await calendar(theirs("evt-tom-2", 60 * 24));
-  const since = await head();
+  await calendar(theirs("evt-tom-2", 60 * 24 - 10));
   await tick();
   await tick();
   expect(meet.joins).toEqual([]);
-  expect((await alerts(since)).filter((a) => a.includes("Should I join?")).length).toBe(1);
-  expect((await press("calls_join", { event_id: "evt-tom-1", every: true })).kind).toBe("ok");
+  const [asked, ...more] = await sql("select id, text, quote, options from core.owner_questions where state = 'open'");
+  expect([asked, more]).toMatchObject([{ text: "I've been added to this repeating call. Should I join it every time?", options: ["Join", "Don't join"] }, []]);
+  expect(String(asked?.quote)).toMatch(/^Launch review evt-tom-1, \w+,? \d\d:\d\d, from Tom$/);
+  await h.tx((w) => answerQuestion(w.tx, w.ws, { id: String(asked?.id), option: 0, by: { user: h.ownerId } }));
   await settle();
   expect(meet.joins.length).toBe(1);
+
+  // Said on the Calls page instead: the question closes.
+  await calendar({ ...event("evt-ann", 60, 90, "xyz-abcd-efg"), organizer: { name: "Ann", email: "ann@example.test" } });
+  await tick();
+  expect((await press("calls_skip", { event_id: "evt-ann" })).kind).toBe("ok");
+  await settle();
+  expect((await sql("select state from core.owner_questions order by created_at desc limit 1"))[0]?.state).toBe("withdrawn");
 });
 
 test("the owner's own event is joined once they ask: Aiden is added as a guest, or joins by the link where nobody may add one", async () => {

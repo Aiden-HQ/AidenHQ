@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery } from "../../cache";
 import { QUERIES } from "../../queries";
+import { Icon } from "../../ui/icons";
 import { SkeletonLines } from "../../Skeleton";
 import { clockTime, dayDate, todayIn } from "../../util";
 import { Banner, Button, Dialog, EmptyState, Input, LinkButton, Page, PageHeader, Section } from "../../ui";
@@ -74,71 +75,88 @@ function headline(s: CallsState, act: Act, busy: boolean): { line: string; butto
   return { line: "Ready to join when invited" };
 }
 
-function Step({ n, title, children }: { n: number; title: string; children?: React.ReactNode }) {
+/** The step the owner is on; undefined once set up, when only a lost sign-in asks for them again. */
+function stepOf(s: CallsState, hasAccount: boolean): "calendar" | "account" | "signin" | "try" | undefined {
+  if (!settingUp(s)) return undefined;
+  if (signingIn(s) || signedOutAgain(s)) return "signin";
+  if (s.calendar === false) return "calendar";
+  if (s.service?.signed_in !== true) return hasAccount ? "signin" : "account";
+  return s.address ? "try" : "signin";
+}
+
+function SignIn({ s, act, busy, save }: { s: CallsState; act: Act; busy: boolean; save: (address: string) => void }) {
+  const [address, setAddress] = useState("");
+  const [viewer] = useState(viewerId);
+  if (signingIn(s))
+    return (
+      <>
+        <p>Sign in with {s.name}'s own account, not yours. This closes by itself once Google lets it in.</p>
+        <Screen url={screenUrl(viewer)} driving />
+        <div className="cl-acts"><Button disabled={busy} onClick={() => act("calls_signin_done")}>I've signed in</Button></div>
+      </>
+    );
+  if (s.service?.signed_in !== true) return <div className="cl-acts"><Button variant="primary" disabled={busy || !s.service} onClick={() => act("calls_signin")}>Sign {s.name} in</Button></div>;
   return (
-    <div className="cl-step">
-      <span className="cl-num" aria-hidden>{n}</span>
-      <div>
-        <h3>{title}</h3>
-        {children}
-      </div>
-    </div>
+    <>
+      <p>It's signed in. Which address is it? That's what you invite to a call.</p>
+      <form className="cl-form" onSubmit={(e) => (e.preventDefault(), save(address.trim()))}>
+        <Input type="email" required aria-label={`${s.name}'s email address`} placeholder={`${s.name}'s email address`} value={address} onChange={(e) => setAddress(e.target.value)} />
+        <Button type="submit" variant="primary" disabled={busy || !address.trim()}>Save</Button>
+      </form>
+    </>
   );
 }
 
-/** The one card: an account for the assistant, its sign-in, and a call to try it. Only the step the owner is on has a button. */
-function Setup({ s, act, busy, save }: { s: CallsState; act: Act; busy: boolean; save: (address: string) => void }) {
-  const [hasAccount, setHasAccount] = useState(false);
-  const [address, setAddress] = useState("");
-  const [viewer] = useState(viewerId);
-  const signedIn = s.service?.signed_in === true;
-  const account = hasAccount || signedIn || signingIn(s) || signedOutAgain(s);
-  const step = s.calendar === false ? 0 : !account ? 1 : !signedIn || !s.address ? 2 : 3;
-  return (
-    <section className="cl-card" aria-label="Set up calls">
-      <p className="cl-lead">Your calendar tells {s.name} when to join. Its own Google account is what others see.</p>
-      {step === 0 && (
-        <Step n={1} title="Connect your calendar">
-          <div className="cl-acts"><LinkButton variant="primary" href="#/connections">Connect your calendar</LinkButton></div>
-        </Step>
-      )}
-      {step === 1 && (
-        <Step n={1} title={`Create ${s.name}'s Google account`}>
+/** The one card: an account for the assistant, its sign-in, and a call to try it. Every step shows; the one the owner is on is open. */
+function Setup({ s, step, act, busy, save, onAccount }: { s: CallsState; step: NonNullable<ReturnType<typeof stepOf>>; act: Act; busy: boolean; save: (address: string) => void; onAccount: () => void }) {
+  const signIn = <SignIn s={s} act={act} busy={busy} save={save} />;
+  // Set up before: only the sign-in was lost.
+  if (s.past.length > 0) return <section className="cl-card" aria-label="Sign in again"><h3>{`Sign ${s.name} in again`}</h3>{signIn}</section>;
+  const steps = [
+    ...(s.calendar === false ? [{ id: "calendar", title: "Connect your calendar", body: <div className="cl-acts"><LinkButton variant="primary" href="#/connections">Connect your calendar</LinkButton></div> }] : []),
+    {
+      id: "account",
+      title: `Create ${s.name}'s Google account`,
+      body: (
+        <>
+          <p>Name it so people can tell it's an AI, like “{s.name} (AI)”.</p>
           <div className="cl-acts">
             <LinkButton variant="primary" external href="https://accounts.google.com/signup">Create account</LinkButton>
-            <Button onClick={() => setHasAccount(true)}>I have one</Button>
+            <Button onClick={onAccount}>I have one</Button>
           </div>
-        </Step>
-      )}
-      {step === 2 && (
-        <Step n={2} title={signedOutAgain(s) ? `Sign ${s.name} in again` : `Sign ${s.name} in`}>
-          {signingIn(s) ? (
-            <>
-              <p>Sign in with {s.name}'s own account, not yours. This closes by itself once Google lets it in.</p>
-              <Screen url={screenUrl(viewer)} driving />
-              <div className="cl-acts"><Button disabled={busy} onClick={() => act("calls_signin_done")}>I've signed in</Button></div>
-            </>
-          ) : signedIn ? (
-            <form className="cl-form" onSubmit={(e) => (e.preventDefault(), save(address.trim()))}>
-              <Input type="email" required aria-label={`${s.name}'s email address`} placeholder={`${s.name}'s email address`} value={address} onChange={(e) => setAddress(e.target.value)} />
-              <Button type="submit" variant="primary" disabled={busy || !address.trim()}>Save</Button>
-            </form>
-          ) : (
-            <div className="cl-acts"><Button variant="primary" disabled={busy || !s.service} onClick={() => act("calls_signin")}>Sign {s.name} in</Button></div>
-          )}
-        </Step>
-      )}
-      {step === 3 && (
-        <Step n={3} title="Try a call">
-          <p>
-            A 10-minute call with only you and {s.name}. In it, ask “{s.name}, what are we testing?”
-          </p>
+        </>
+      ),
+    },
+    { id: "signin", title: `Sign ${s.name} in`, body: signIn },
+    {
+      id: "try",
+      title: "Try a call",
+      body: (
+        <>
+          <p>A 10-minute call with only you and {s.name}. In it, ask “{s.name}, what are we testing?”</p>
           <div className="cl-acts">
             {s.current ? <LinkButton variant="primary" external href={s.current.url}>Open the call</LinkButton> : <Button variant="primary" disabled={busy} onClick={() => act("calls_try")}>Try a call</Button>}
           </div>
           <p className="cl-note">If the call can't be made, paste a Meet link under Next calls.</p>
-        </Step>
-      )}
+        </>
+      ),
+    },
+  ];
+  const at = steps.findIndex((x) => x.id === step);
+  return (
+    <section className="cl-card" aria-label="Set up calls">
+      <p className="cl-lead">Your calendar tells {s.name} when to join. Its own Google account is what others see.</p>
+      <ol className="cl-steps">
+        {steps.map((x, i) => (
+          <li key={x.id} className={i === at ? "cl-step" : "cl-step cl-later"} aria-current={i === at ? "step" : undefined}>
+            <span className="cl-num" aria-hidden>{i < at ? <Icon name="check" size={14} /> : i + 1}</span>
+            <div>
+              <h3>{x.title}{i < at && <span className="sr-only"> (done)</span>}</h3>
+              {i === at && x.body}
+            </div>
+          </li>
+        ))}
+      </ol>
     </section>
   );
 }
@@ -161,7 +179,7 @@ function NextRow({ c, name, act, busy }: { c: Next; name: string; act: Act; busy
         <strong>{c.title}</strong>
         <span>{dayOf(c.start)} {clockTime(c.start)}{c.organizer ? ` · ${c.organizer}'s call` : ""}{c.repeats ? " · Repeats" : ""}</span>
         {c.asks && <span className="cl-needs">{name} was added to it. Should it join?</span>}
-        {c.by_link && <span>Ask the host to let {name} in.</span>}
+        {c.by_link && !c.now && <span>Ask the host to let {name} in.</span>}
       </div>
       <div className="cl-acts">
         {choosing ? (
@@ -170,6 +188,8 @@ function NextRow({ c, name, act, busy }: { c: Next; name: string; act: Act; busy
             <Button disabled={busy} onClick={() => pick(true)}>Every time</Button>
             <Button variant="quiet" onClick={() => setChoosing(null)}>Cancel</Button>
           </>
+        ) : c.now ? (
+          <span className="cl-coming">In the call now</span>
         ) : c.asks ? (
           <>
             {/* Asked once for the whole series. */}
@@ -179,7 +199,7 @@ function NextRow({ c, name, act, busy }: { c: Next; name: string; act: Act; busy
         ) : c.coming ? (
           <>
             <span className="cl-coming">{name} is coming</span>
-            <Button variant="quiet" disabled={busy} aria-label={`Undo: ${name} is coming to ${c.title}`} onClick={() => press("calls_skip")}>Undo</Button>
+            <Button variant="quiet" disabled={busy} aria-label={`Remove ${name} from ${c.title}`} onClick={() => press("calls_skip")}>Remove</Button>
           </>
         ) : (
           <Button disabled={busy} aria-label={`Invite ${name} to ${c.title}`} onClick={() => press("calls_join")}>Invite</Button>
@@ -213,7 +233,7 @@ function Recap({ call, onClose }: { call: Past | null; onClose: () => void }) {
     <Dialog
       open={call !== null}
       onClose={() => (setCopied(""), onClose())}
-      title="Recap"
+      title={call?.title ?? "Recap"}
       wide
       actions={
         <>
@@ -222,7 +242,8 @@ function Recap({ call, onClose }: { call: Past | null; onClose: () => void }) {
         </>
       }
     >
-      <p className="cl-recap">{call?.recap}</p>
+      {/* What is copied opens with the name of the call, which the dialog already says. */}
+      <p className="cl-recap">{call?.recap?.replace(`${call.title}\n\n`, "")}</p>
       <p className="cl-note">Made only from what was said in the call.</p>
     </Dialog>
   );
@@ -238,6 +259,7 @@ export function CallsPage() {
   const [note, setNote] = useState("");
   const [link, setLink] = useState("");
   const [recap, setRecap] = useState<Past | null>(null);
+  const [hasAccount, setHasAccount] = useState(false);
 
   if (on === false)
     return (
@@ -270,20 +292,22 @@ export function CallsPage() {
   };
   const act: Act = (action, args) => void run(() => callsApi.act(action, args));
   const head = headline(s, act, busy);
-  const setup = settingUp(s);
+  const step = stepOf(s, hasAccount);
+  // Nothing can be invited before there is an account to invite.
+  const calls = s.past.length > 0 || step === undefined || step === "try";
   return (
     <Page className="calls" label="Calls">
       <PageHeader
         title="Calls"
         status={<span role="status">{head.line}</span>}
-        sub={`Add ${s.name} to a call like you'd add a person. Say “${s.name}, …” to ask it something. Get the notes and tasks when the call ends.`}
+        sub={!s.used ? `Add ${s.name} to a call like you'd add a person. Say “${s.name}, …” to ask it something. Get the notes and tasks when the call ends.` : undefined}
         actions={head.button}
       />
       {error && <Banner tone="warn">Can't reach Calls just now. Trying again.</Banner>}
       {refused && <Banner tone="warn">{refused}</Banner>}
       {note && <Banner>{note}</Banner>}
-      {setup && <Setup s={s} act={act} busy={busy} save={(a) => void run(() => callsApi.saveAddress(a))} />}
-      <Section title="Next calls" hint="7 days">
+      {step && <Setup s={s} step={step} act={act} busy={busy} save={(a) => void run(() => callsApi.saveAddress(a))} onAccount={() => setHasAccount(true)} />}
+      {calls && <Section title="Next calls" hint="7 days">
         {s.next.length ? (
           <ul className="cl-list">{s.next.map((c) => <NextRow key={c.event_id} c={c} name={s.name} act={act} busy={busy} />)}</ul>
         ) : (
@@ -293,7 +317,7 @@ export function CallsPage() {
           <Input type="url" required aria-label="Google Meet link" placeholder="Paste a Meet link" value={link} onChange={(e) => setLink(e.target.value)} />
           <Button type="submit" disabled={busy || !link.trim() || s.service?.signed_in !== true}>Join now</Button>
         </form>
-      </Section>
+      </Section>}
       {s.past.length > 0 && (
         <Section title="Past calls">
           <ul className="cl-list">
