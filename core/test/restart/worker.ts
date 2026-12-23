@@ -215,7 +215,7 @@ const models = env.OPENROUTER_URL ? createModels({ providers: [createOpenRouter(
 await models?.refresh();
 const reviewer: ReviewHook = (r) => {
   if (!models) throw new Error("the vet tool needs OPENROUTER_URL");
-  return createLoop({ models, prompts: loadPrompts(PROMPTS_DIR), skills: () => new Map(), guides: () => new Map(), facts: () => ({ ownerName: "Owner", timezone: "UTC", timeFormat: "12h", agentsOrgs: [] }), modules: () => [], attests: () => false, now: () => new Date(), log: () => undefined }).build({ store: core.store, billing: core.billing }).review(r);
+  return createLoop({ models, prompts: loadPrompts(PROMPTS_DIR), skills: () => new Map(), guides: () => new Map(), facts: () => ({ ownerName: "Owner", timezone: "UTC", timeFormat: "12h", agentsOrgs: [] }), modules: () => [], now: () => new Date(), log: () => undefined }).build({ store: core.store, billing: core.billing, attests: () => false }).review(r);
 };
 
 const sandbox = env.SANDBOX_LAUNCHER
