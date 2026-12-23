@@ -154,6 +154,7 @@ describe("Home", () => {
     expect(byText(el.querySelector("#need-approval-d1")!, "Dismiss")).toBeUndefined();
     await act(async () => byText(el.querySelector("#need-failed-t7")!, "Dismiss").click());
     await act(async () => byText(el.querySelector("#need-answer-t2")!, "Dismiss").click());
+    expect(toastAction()!.label).toBe("Reopen");
     await act(async () => el.querySelector<HTMLButtonElement>("[aria-label='Dismiss: Reply to Sam']")!.click());
     await settle();
     for (const t of ["t7", "t2", "t1"]) expect(post(sent, `/api/tasks/${t}/close`)[0]?.body).toEqual({ as: "cancelled" });

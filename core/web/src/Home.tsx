@@ -190,7 +190,8 @@ export function HomeView({ card, name, timezone, front, day }: { card?: string; 
       throw e;
     }
   };
-  const undoClose = (row: NeedRow, task: string, how: string) => toast(`${row.title} · ${how}`, { label: "Undo", run: () => void tasksApi.reopen(task).then(() => (receipt(row, null), reload()), (e) => fail(e, "undo")) });
+  // An agent's task comes back open, its question or failure gone: that is said as what it is.
+  const undoClose = (row: NeedRow, task: string, how: string) => toast(`${row.title} · ${how}`, { label: row.group === "todo" ? "Undo" : "Reopen", run: () => void tasksApi.reopen(task).then(() => (receipt(row, null), reload()), (e) => fail(e, "undo")) });
   const acts: Acts = {
     answer: (row, text) => attempt("answer", () => answerTask(row.task.id, text, row.wait)).then(() => receipt(row, { text: `Sent: ${text}` })),
     tapped: (row, option) => attempt("answer", () => homeApi.answer(row.id, option)).then(() => receipt(row, { text: `Answered: ${row.question.options[option] ?? ""}` })),

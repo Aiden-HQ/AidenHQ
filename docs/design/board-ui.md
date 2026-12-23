@@ -205,7 +205,7 @@ with no data is left out, never shown empty. A source that was never connected s
     filed under its own task, `needs-response` and, after setup, the tasks of Today, once each; put-off rows and `waiting-on`
     tasks are out. The first ten show, "Show more" reads on. A tick closes the task as done and × dismisses it, each with
     Undo; on a touch screen "⋯" opens the drawer, which has Later.
-  - **Dismiss** closes a row's task as cancelled, with Undo, on every row whose task can close (`NeedRow.closes`): the owner's
+  - **Dismiss** closes a row's task as cancelled, with Undo (Reopen on an agent's task), on every row whose task can close (`NeedRow.closes`): the owner's
     tasks, questions, failed and stopped work. A chat never closes, so its rows have no Dismiss.
 - **Parked work** (`board/reads/stopped.ts`) is the owner's own (filed by them on the Board or from a connected app, or
   started by their words, whoever opened its chat) and the settler's `settle:` tasks, which nothing else tells them of.
