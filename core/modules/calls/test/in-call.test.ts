@@ -197,6 +197,9 @@ test("cut off before a sentence was heard whole, it starts over, then types, and
   meet.speaks = () => ends.shift() ?? { result: "spoken" };
   ask();
   await told("said: On Friday. (stopped)", "said: On Friday.");
+  ends.push({ result: "interrupted" });
+  caption("Tom Hill", "Aiden, what is the plan?");
+  await told("said: First we test. (stopped)", "said: First we test.", "and: Then we ship.", "and: Then we rest.");
   meet.speaks = () => ({ result: "interrupted" });
   ask();
   const stopped = Array(3).fill("said: On Friday. (stopped)");
@@ -218,7 +221,7 @@ test("a chat that takes nothing is tried again once somebody else comes in", asy
   meet.chat = undefined;
   meet.types("m2", "Tom Hill", "Aiden, when is the launch?");
   await told("said: On Friday.");
-  meet.people("Tom Hill", "Ann Lee");
+  meet.people("Ann Lee");
   meet.types("m3", "Tom Hill", "Aiden, when is the launch?");
   await told("typed: On Friday.");
 });

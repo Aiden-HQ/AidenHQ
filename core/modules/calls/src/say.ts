@@ -72,6 +72,7 @@ async function aloud(ctx: HostApi, call: string, key: string, text: string): Pro
   let said = 0;
   const fast = await speed(ctx);
   let ready = speech(ctx, all[0] ?? "");
+  let after: ReturnType<typeof speech> | undefined;
   let stopped = false;
   let voice = true;
   let tries = 0;
@@ -82,7 +83,7 @@ async function aloud(ctx: HostApi, call: string, key: string, text: string): Pro
       break;
     }
     const next = all[said + 1];
-    if (next) (ready = speech(ctx, next)).catch(() => undefined);
+    if (next) (after ??= speech(ctx, next)).catch(() => undefined);
     const { result, reason } = await service.say(ctx, call, `${key}:${said}:${tries}`, wav, said > 0, fast);
     if (result === "not_started") {
       voice = reason !== "muted";
@@ -94,7 +95,11 @@ async function aloud(ctx: HostApi, call: string, key: string, text: string): Pro
       break;
     }
     if (result === "interrupted") stopped = true;
-    else said++;
+    else {
+      said++;
+      if (after) ready = after;
+      after = undefined;
+    }
   }
   if (said) await keep(ctx, call, `${key}:said`, all.slice(0, said).join(" "), false);
   if (stopped) return { said: "aloud", stopped };

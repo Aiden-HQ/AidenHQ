@@ -125,7 +125,7 @@ async function poll(ctx: HostApi): Promise<void> {
   for (const e of got.events) if (e.call && e.type === "stuck") void unstick(ctx, e.call, e).catch(failed("no way past an unknown page"));
   for (const { call, event } of heard) {
     const seat = await inCall(ctx, call);
-    if (event.kind === "people") company(call, event.people?.length ?? 0);
+    if (event.kind === "people") company(call, event.people ?? []);
     seat?.hear(event);
   }
   for (const call of over) {
