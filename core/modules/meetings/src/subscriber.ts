@@ -6,6 +6,7 @@
 // batch replays the first answer instead of acting on rows already claimed or backed off. Each unit is bounded by the call's
 // deadline: a cut commits only the units that finished, returns their effects plus a continuation, and leaves the rest due.
 import { dateIn, deliverBatch, EVENT_BUDGET_MS, isMap, isPassCut, PassCut, passRead, passRoom, RetryAt, type HostApi } from "@aidenhq/core-sdk";
+import { onCall } from "./call.ts";
 import { inline, type Action } from "./extraction.ts";
 import { words } from "./text.ts";
 
@@ -471,11 +472,24 @@ async function onPublished(q: Query, e: Delivered): Promise<Out[]> {
   const rev = typeof data.rev === "number" ? data.rev : Number(str(b.revision));
   if (!meeting || !Number.isFinite(rev)) return [];
   await q("update publications set position = coalesce(position, $3), next_at = case when filed_at is null then '-infinity'::timestamptz else next_at end where meeting_id = $1 and rev = $2", [meeting, rev, e.position]);
-  return [{ kind: "emit", event: DUE, body: {} }];
+  return [{ kind: "emit", event: DUE, body: {} }, ...(await callNoted(q, meeting))];
+}
+
+/** A published meeting a call's transcript went into: the calls add-on tells the owner what came of it. */
+async function callNoted(q: Query, meetingId: string): Promise<Out[]> {
+  const { rows } = await q(
+    `select s.file_id, m.title, m.extraction from meetings m join meeting_sources l on l.meeting_id = m.id join sources s on s.id = l.source_id
+     where m.id = $1 and s.file_id like 'call:%' and s.status = 'processed' and m.extraction is not null`,
+    [meetingId],
+  );
+  return rows.map((r) => {
+    const x = fromJson<{ summary?: string; decisions?: unknown[]; actions?: unknown[] }>(r.extraction);
+    return { kind: "emit", event: "meetings.call_noted", body: { call: String(r.file_id).slice("call:".length), title: String(r.title), summary: x.summary ?? "", decisions: x.decisions ?? [], actions: x.actions ?? [] } };
+  });
 }
 
 export async function handle(handler: string, input: unknown, ctx: HostApi): Promise<Effect[]> {
-  if (handler !== "on_drive" && handler !== "own") throw new Error(`meetings has no subscriber ${handler}`);
+  if (handler !== "on_drive" && handler !== "on_call" && handler !== "own") throw new Error(`meetings has no subscriber ${handler}`);
   const events = isMap(input) && Array.isArray(input.events) ? input.events.filter(isDelivered) : [];
   // One dispatcher pass a batch, at its first wake.
   const wake = events.find((e) => e.kind === DUE || e.kind === TICK)?.position;
@@ -484,7 +498,11 @@ export async function handle(handler: string, input: unknown, ctx: HostApi): Pro
     ctx,
     events,
     stored,
-    async (e, { query: q }) => tag(e.position, handler === "on_drive" ? await onDrive(q, e) : e.kind === "meeting_published" ? await onPublished(q, e) : []),
+    async (e, { query: q }) => {
+      // A new source is work: the pass hands it to Nora now rather than at the next tick.
+      if (handler === "on_call") return tag(e.position, (await onCall(q, e.body)) ? [{ kind: "emit", event: DUE, body: {} }] : []);
+      return tag(e.position, handler === "on_drive" ? await onDrive(q, e) : e.kind === "meeting_published" ? await onPublished(q, e) : []);
+    },
     handler,
   );
 }

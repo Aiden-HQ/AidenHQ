@@ -1,0 +1,77 @@
+# Aiden in calls (Preview): Aiden joins the owner's Google Meet calls as a guest with its own Google account and takes the notes.
+# The service (service/) knows Meet and sound; this module knows calendars, agents and people.
+protocol: 2
+version: 0.1.0
+core: ^3.25.0
+name: calls
+title: Aiden in calls
+description: "Preview: add Aiden to a Google Meet call like you'd add a person, and get the notes and tasks when it ends."
+requires:
+  - google
+  - meetings
+opt_in: true
+turn_on_note: "Preview. Also turns on Meeting notes. Aiden needs a Google account of its own, which you sign in once on the Calls page, and up to 3 GB of memory. It joins the calls you invite it to and says it is an AI taking notes."
+services:
+  meet:
+    port: 8080
+    credential: true
+    sockets:
+      screen: { path: /screen, query: [viewer] }
+    limits: { memory: 3g, cpus: 2, pids: 1024 }
+connections:
+  calls:
+    title: Calls
+    about: "Aiden's seat in your video calls."
+    transport: { kind: worker }
+    returns: untrusted
+    tools:
+      read: [calls_state]
+      write: [calls_join, calls_skip, calls_leave, calls_resume, calls_signin, calls_signin_done, calls_try]
+      owner_only: [calls_resume, calls_signin, calls_signin_done, calls_try]
+    sends:
+      calls_join: { none: "adds Aiden to the guest list of a call the owner named, emailing nobody, or has it ask at the door" }
+      calls_skip: { none: "keeps Aiden out of a call, and takes it off the guest list of the owner's own event, emailing nobody" }
+      calls_leave: { none: "Aiden leaves its call" }
+      calls_resume: { none: "lets Aiden join by itself again; nothing leaves the workspace" }
+      calls_signin: { none: "opens Aiden's own browser for the owner to sign in" }
+      calls_signin_done: { none: "closes the sign-in browser" }
+      calls_try: { none: "puts an event with only the owner and Aiden on the owner's calendar, emailing nobody" }
+pages:
+  calls: { title: Calls, icon: external, order: 13, connection: calls, tools: [calls_state, calls_join, calls_skip, calls_leave, calls_resume, calls_signin, calls_signin_done, calls_try] }
+settings:
+  calls_address:
+    title: Aiden's Google account
+    doc: "The email address you invite to a call. Aiden joins the calls on your calendar that list it as a guest."
+    type: string
+    writers: [owner]
+    pattern: "^([^@\\s]+@[^@\\s]+\\.[^@\\s]+)?$"
+# The calendar is read as this identity, by the work pass alone.
+calls:
+  as: calls-reader
+  tools:
+    google_workspace: [calendar_list_events, calendar_get_event, calendar_set_guest, calendar_create_call]
+migrations: true
+retention:
+  - { table: lines, time_column: at, days: 30 }
+  - { table: calls, time_column: created_at, days: 90 }
+  - { table: wanted, time_column: at, days: 180 }
+worker: { entry: src/worker.ts }
+sources:
+  calls: { connection: calls, reads: [calls_state] }
+events:
+  kinds: [calls.due, calls.asked, calls.ended]
+ticks:
+  minute: { schedule: "* * * * *" }
+subscribes:
+  calls: { handler: on_due, filter: { kind: [calls.due, calls.tick, calls.asked] } }
+  # Meeting notes wrote up a call Aiden sat in.
+  meetings: { handler: on_note, filter: { kind: [meetings.call_noted] } }
+agents:
+  calls-reader:
+    name: Calls calendar
+    title: Holds the module's own grants on your calendar; no task is ever filed for it.
+    description: "The identity the calls add-on reads your calendar as, and adds Aiden to the calls you name. It runs no loop, and no model reads what it fetches."
+    reports_to: chief-of-staff
+    internal: true
+    connections:
+      google_workspace: [calendar_list_events, calendar_get_event, calendar_set_guest, calendar_create_call]
