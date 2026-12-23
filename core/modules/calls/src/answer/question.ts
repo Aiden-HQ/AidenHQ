@@ -55,7 +55,7 @@ type Stage =
   | { at: "replying" }
   /** It steps aside for the owner's tap, the look-up, or Share in call. */
   | { at: "asking" | "looking"; ends: number }
-  | { at: "sharing"; ends: number; words: string; /** Once they were asked in the call: until then a yes or no of theirs needs no name. */ heeds?: number };
+  | { at: "sharing"; ends: number; words: string; /** Set once they were asked in the call: until then a yes or no of theirs needs no name. */ heeds?: number };
 type Question = { id: string; person: Person; typed: boolean; text: string; before: Asked["before"]; doubt: Doubt | undefined; off: true | undefined; owner: Presence; stage: Stage; found?: string; answer?: string; about?: string; /** What it said while they wait: from then on it owes them an answer. */ checked?: string; /** The question to the owner it waits on. */ card?: string; between?: true; parts: Draft["parts"]; /** When the last of its words came. */ heard: number };
 /** `owner`: the participant the owner said they are, and `photo` the picture they had. `asked`: the one they were last asked about. `others`: those the owner said are somebody else. */
 export type State = { people: Person[]; pair?: boolean | undefined; owner?: string; photo?: string | undefined; others: string[]; asked?: { id: string; ref: string; at: number }; drafts: Draft[]; questions: Question[]; last?: { person: string; typed: boolean; question: string; answer: string; at: number }; used: string[] };
@@ -210,6 +210,8 @@ export function step(s: State, e: Event, now: number, who: Who): Action[] {
       }
     }
     talked();
+    // Somebody else has the floor: from here a plain yes may be the answer to them.
+    if (!isOwner(l.person)) for (const x of s.questions) if (x.stage.at === "sharing" && x.stage.heeds !== undefined) x.stage.heeds = 0;
     // Once somebody else speaks, the talk has moved on from its last answer.
     if (s.last && s.last.person !== from) delete s.last;
     let draft = s.drafts.find((d) => idOf(d.person) === from && d.typed === l.typed);

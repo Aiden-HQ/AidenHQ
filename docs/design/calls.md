@@ -54,8 +54,8 @@ what was being answered and shares nothing.
 - **Look-ups** are a task that can only read (`create_task` with `reads`): for the Researcher, or for the lead when it is about the server,
   the agents or their tasks. Others are answered meanwhile.
 - **Sensitive answers** the owner asked for are given at once. When somebody else asks, the owner decides: in their own chat, which shows the
-  exact words (`owner.question`: Share in call, Don't share, two minutes), or by saying yes or no in the call, within 20 seconds of being asked
-  or with the assistant's name. Only the participant known to be the owner is heeded.
+  exact words (`owner.question`: Share in call, Don't share, two minutes), or by saying yes or no in the call: with the assistant's name, or without it
+  within 20 seconds of being asked and before anybody else speaks. Only the participant known to be the owner is heeded.
 - **Typed is answered typed, aloud is answered aloud,** a sentence at a time, each one's speech made while the last is heard; somebody
   talking stops it. The service plays it at `calls_speed` (1.25 by default) at the same pitch, whatever the voice. Links and long answers go to the chat. Where the chat takes nothing, all is spoken, and links and long answers go to the
   owner's own chat. With neither chat nor voice it leaves.

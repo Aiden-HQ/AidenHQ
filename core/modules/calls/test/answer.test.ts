@@ -505,6 +505,13 @@ test("the owner says yes or no in the call: soon after it asked, or by its name"
   expect(c.said()).toEqual([]);
   await c.later(121);
   c.said();
+  // Once somebody else has spoken, a plain yes may be for them.
+  await ask();
+  await c.hears(TOM, "Sam, shall we move on?");
+  await c.hears(SAM, "Yes.");
+  expect(c.said()).toEqual([]);
+  await c.hears(SAM, "Aiden, yes.");
+  expect(c.said()).toEqual(yes);
   // With two answers waiting nobody could tell which one a yes is for: they take the tap.
   await ask();
   await c.hears(ANN, "Aiden, what is Ann's salary?");

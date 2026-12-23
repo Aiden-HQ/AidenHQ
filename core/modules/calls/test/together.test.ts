@@ -107,7 +107,7 @@ test("alone with one person, it is them without waiting for a caption", () => {
   expect(d.said()).toEqual(["Someone: Yes, share it."]);
 });
 
-test("words carry a person's id only when most of what their caption shows is in them", () => {
+test("words carry a person's id only when enough of what their caption shows is in them", () => {
   const c = call();
   c.caption("a", TOM, "yes I think we should wait for the numbers");
   c.words("Yes, share it.", 800);
@@ -115,7 +115,14 @@ test("words carry a person's id only when most of what their caption shows is in
   c.wait(10_000);
   c.caption("b", ANA, "yes share");
   c.words("Yes, share it.", 800);
-  expect(c.refs[1]).toBe(ANA.ref);
+  c.wait(10_000);
+  // One word of hers in somebody else's sentence.
+  c.caption("c", ANA, "yes");
+  c.words("Yes, I would share all of it with them.");
+  c.wait(10_000);
+  c.caption("d", ANA, "what does Ann");
+  c.words("Aiden, what does Ann earn at the moment?");
+  expect(c.refs.slice(1)).toEqual([ANA.ref, undefined, ANA.ref]);
 });
 
 test("the same short words from two people are both kept, and those of an unshown speaker are kept, each as its own person", () => {

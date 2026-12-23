@@ -17,8 +17,8 @@ const WHO_MS = 2_200;
 const HOLD_MS = 4_000;
 /** The part of a caption's words we must have heard ourselves for it to say nothing new. */
 const SAME = 0.7;
-/** The part of a caption's words that must be in ours for them to be that person's for certain, and carry their id. */
-const SURE = 0.5;
+/** Words are a person's for certain, and carry their id, when most of what their caption shows is in them and it is more than a word or two. */
+const SURE = { share: 0.5, words: 3 };
 const KEPT_MS = 60_000;
 /** Whoever no caption shows. */
 const NOBODY = "Someone";
@@ -75,7 +75,11 @@ export function together({ name, people, pair, hearing, tell, drop, now }: Ports
     const top = near.sort((a, b) => b.share - a.share || b.row.last - a.row.last)[0];
     const [only] = pair() ? people() : [];
     if (only) return { ...(top ? { row: top.row } : {}), person: only, sure: true };
-    if (top && top.share > 0) return { row: top.row, person: top.share >= SURE ? top.row.person : { name: top.row.person.name }, sure: true };
+    if (top && top.share > 0) {
+      const shown = wordsOf(beyond(top.row.text, top.row.used));
+      const certain = top.share >= SURE.share && (share(mine, shown) >= SURE.share || top.share * shown.length >= SURE.words);
+      return { row: top.row, person: certain ? top.row.person : { name: top.row.person.name }, sure: true };
+    }
     // A caption with other words is somebody else talking at the time: a yes must never pass for another person's.
     return { sure: false };
   }
