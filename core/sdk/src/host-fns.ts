@@ -103,6 +103,14 @@ export const HostFns = {
       body_secret: z.strictObject({ secret: z.string(), field: z.string() }).optional(),
     }),
   ),
+  // A short text read aloud, for module code outside an agent's run (a module with the power `speech`): the voice and engine of the Board's Listen, counted and limited
+  // as it, only at hosts that keep nothing. `audio_base64` is a whole WAV file: 16-bit mono PCM, 24 kHz. It answers within
+  // `timeout_ms`, or says why not: `unavailable` (no key, no host that keeps nothing, or Speech is on this server, which has
+  // no voice), `limit` (the install's spend limit), `busy` (the module's earlier ones are still going), `timeout` or `failed`.
+  "speech.say": fn(
+    z.strictObject({ text: z.string().trim().min(1).max(600), timeout_ms: z.number().int().min(1_000).max(30_000).default(15_000) }),
+    z.union([z.looseObject({ audio_base64: z.string(), mime: z.literal("audio/wav") }), z.looseObject({ refused: z.enum(["unavailable", "limit", "busy", "timeout", "failed"]), why: z.string() })]),
+  ),
   "connection.need": fn(
     z.strictObject({ key: z.string().regex(/^[A-Za-z0-9_.:\/-]{1,120}$/).optional(), label: z.string().min(1).max(80).optional(), value: z.string().min(1).max(300).optional(), hint: z.url({ protocol: /^https$/ }).max(500).optional(), clear: z.literal(true).optional() }),
   ),
