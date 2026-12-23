@@ -296,7 +296,8 @@ export async function fleetStatus(
       [ws],
     ),
     // A short-lived credential nobody holds a tool of (Slack's 12-hour app setup token) is no row: lapsing is expected for it.
-    // Neither is a secret map: its module says which entry was lost (`degraded_modules`), and an empty one was never set up.
+    // Neither is a secret map that reads `needs_connect`: it holds no entry, which can't be told from one never set up. Its module says
+    // when an entry that worked was lost (`degraded_modules`).
     lost_connections: await list(
       tx,
       Lost,
@@ -306,7 +307,7 @@ export async function fleetStatus(
                where g.workspace_id = c.workspace_id and g.connection = c.name order by a.key) as agents
        from core.connections c join core.modules m on m.workspace_id = c.workspace_id and m.name = c.module and m.state = 'loaded' and m.enabled
        where c.workspace_id = $1 and c.optional and c.status in ('problem', 'needs_connect') and c.last_ok_at is not null
-         and c.transport->'auth'->>'kind' is distinct from 'secret_map'
+         and not (c.status = 'needs_connect' and coalesce(c.transport->'auth'->>'kind', '') = 'secret_map')
          and exists (select 1 from core.grants g join core.tools t on t.workspace_id = g.workspace_id and t.connection = g.connection and t.tool = g.tool
                      join core.agents a on a.workspace_id = g.workspace_id and a.id = g.agent_id and a.enabled where g.workspace_id = c.workspace_id and g.connection = c.name)
        order by c.last_ok_at, c.name`,

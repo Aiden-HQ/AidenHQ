@@ -375,8 +375,8 @@ async function check(tx: Tx, ws: WorkspaceId, call: OwnerCall, agent?: AgentId):
   // same sign-in already waits on the owner. The lock makes the check and this call's record one step, serialised with the
   // upgrade check (which takes the same key): two producers never both find nothing and then both page.
   await lockSigninPage(tx, signinPageKey(ws, c.signin));
-  // A module's new incident is a new outage, whatever was said about an earlier one.
-  const since = new Date(Math.max(c.last_ok_at?.getTime() ?? 0, optional?.since.getTime() ?? 0, Date.now() - DAY_MS));
+  // A module's incident is its own outage: the row's last success may be another entry's.
+  const since = new Date(Math.max((optional?.since ?? c.last_ok_at)?.getTime() ?? 0, Date.now() - DAY_MS));
   const paged = await pagedSince(tx, ws, [...(await signinSubjects(tx, ws, c.signin)), needSubject(call.connection, optionalAction)], since);
   return paged ? refuse("already_told", `the owner was paged at ${paged.toISOString()} that ${call.connection} needs them; it waits on them, so send nothing more about it`) : undefined;
 }
