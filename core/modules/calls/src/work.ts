@@ -62,10 +62,10 @@ async function adopt(ctx: HostApi, pasted: Call, now: Date, found: Meet[]): Prom
   await ctx.db.tx(async ({ query: q }) => {
     const [row] = await calls(q, "event_id = $1 and starts_at = $2", [e.id, e.start]);
     if (row) await q("delete from calls where id = $1", [pasted.id]);
-    // The occurrence may have been joined before: the same row is asked again, so its transcript goes on.
+    // The occurrence may have been joined before: the same row is asked again, so its transcript goes on and its notes are written anew.
     await q(
       `update calls set event_id = $2, title = $3, starts_at = $4, ends_at = $5, event = $6, queued_at = $7, series_id = $8, by_link = $9, manual = true,
-         state = case when state = 'live' then state else 'due' end, outcome = null, told = null, handed = null, ended_at = null,
+         state = case when state = 'live' then state else 'due' end, outcome = null, told = null, recap = null, handed = null, ended_at = null,
          rejoins = 0, joined_at = case when state = 'live' then joined_at end where id = $1`,
       [row?.id ?? pasted.id, e.id, e.title, e.start, e.end, JSON.stringify(e.event), pasted.queued_at, e.series, !e.guest && !e.canAdd],
     );

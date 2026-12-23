@@ -31,7 +31,7 @@ export async function onNote(input: unknown, ctx: HostApi): Promise<Effect[]> {
     // `told` marks the position that told the owner, so a replayed batch says the same and a later publication says nothing.
     const first = await ctx.db.query("update calls set recap = $2, told = $3 where id::text = $1 and (recap is null or told = $3) returning questions", [n.call, recapOf(n), e.position]);
     const questions = Questions.parse(first.rows[0]?.questions);
-    if (questions.length) out.push({ position: e.position, kind: "notify", notice: { kind: "report", text: messageOf(n.title, questions), dedupe_key: `calls:notes:${n.call}` } });
+    if (questions.length) out.push({ position: e.position, kind: "notify", notice: { kind: "report", text: messageOf(n.title, questions), dedupe_key: `calls:notes:${n.call}:${questions.length}` } });
     if (!first.rowCount) await ctx.db.query("update calls set recap = $2 where id::text = $1", [n.call, recapOf(n)]);
   }
   return out;

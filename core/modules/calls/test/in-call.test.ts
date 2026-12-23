@@ -473,16 +473,29 @@ test("removed, it stays out", async () => {
 });
 
 test("after the call the owner gets one message with the questions left for them, and none when there are none", async () => {
+  const messages = "select body->>'text' as text from events.log where kind = 'notice.owner' and body->>'text' like 'Not answered in%'";
+  const noted = async () => {
+    const [call] = await sql("select id from mod_calls.calls");
+    await from("meetings", "meetings.call_noted", { call: call?.id, title: "Launch review", summary: "Short.", decisions: [{ text: "Ship it" }], actions: [] });
+    await row("the recap", "select 1 from mod_calls.calls where recap is not null");
+    await h.core.pass();
+  };
   await join("Tom Hill");
+  await end();
+  await noted();
+  expect(await sql(messages)).toEqual([]);
+
+  // The owner sends Aiden back in, and this time something is left for them.
+  expect((await h.core.writes.ownerWrite(h.ws, { connection: "calls", tool: "calls_join", args: { event_id: "evt" }, user: h.ownerId, key: "page:calls:back" })).kind).toBe("ok");
+  await joined(2);
+  meet.happens({ type: "state", state: "in_call" });
+  meet.people("Tom Hill");
+  await row("the call to be under way", "select 1 from mod_calls.calls where phase = 'in_call' and people is not null");
+  meet.told.splice(0);
   caption("Tom Hill", CONTRACT);
   await told(...AWAY);
   await end();
-  const id = (await sql("select id from mod_calls.calls"))[0]?.id;
-  const noted = () => from("meetings", "meetings.call_noted", { call: id, title: "Launch review", summary: "Short.", decisions: [{ text: "Ship it" }], actions: [] });
   await noted();
-  const messages = "select body->>'text' as text from events.log where kind = 'notice.owner' and body->>'text' like 'Not answered in%'";
-  await row("the message", messages);
   await noted();
-  await h.core.pass();
   expect((await sql(messages)).map((r) => r.text)).toEqual([`Not answered in "Launch review":\n- Tom Hill: ${CONTRACT}`]);
 });
