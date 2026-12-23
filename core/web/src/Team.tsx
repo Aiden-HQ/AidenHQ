@@ -156,6 +156,7 @@ export function TeamView() {
       sub="The people you hand work to. Aiden leads them."
       actions={
         <>
+          <SavedReceipt live={live} />
           <LinkButton variant="primary" href="#/agents/add">Add a teammate</LinkButton>
           <Menu
             label="Pause every agent, or build one in Claude"
@@ -182,7 +183,6 @@ export function TeamView() {
   return (
     <Page className="team" label="Team">
       {header}
-      <div className="team-bar"><SavedReceipt live={live} /></div>
       {noModel && <Banner action={<LinkButton size="sm" href="#/settings/model">Connect a model</LinkButton>}>Nobody is ready until a model is connected.</Banner>}
       {claude.panel}
       {error && <p className="offline" role="alert">{error}</p>}
@@ -203,23 +203,23 @@ export function TeamView() {
               <div key={a.key} className="enter" style={cssVars({ "--i": i })}>
                 <article className={`ui-tile mate-tile ${hueClass(a.key)}${t.tone === "needs" && rows.length ? " ui-tile-needs" : t.tone === "failed" ? " ui-tile-failed" : ""}`}>
                   <div className="ui-tile-head">
-                    <Face seed={a.key} {...faceProps(teammateOf(a)?.face)} state={faceStateOf(a, rows.length > 0)} size={44} label={a.name} />
+                    <Face seed={a.key} {...faceProps(teammateOf(a)?.face)} state={faceStateOf(a, rows.length > 0)} size={40} label={a.name} />
                     <h3 className="ui-tile-title">
                       <a href={`#/agents/t/${a.key}`}>{a.name}</a>
                       {job && <span className="job">{job}</span>}
                     </h3>
                     <AgentMenu agent={a} roster={roster} live={live} />
                   </div>
-                  <div className="tile-state">
+                  <div className="mate-line">
                     <StatusDot tone={t.tone}>{t.state}</StatusDot>
                     {t.detail && <span>{t.detail}</span>}
+                    {t.problem && (
+                      <div className="mate-problem">
+                        <span>{t.problem.text}</span>
+                        {t.problem.action}
+                      </div>
+                    )}
                   </div>
-                  {t.problem && (
-                    <div className="mate-problem">
-                      <span>{t.problem.text}</span>
-                      {t.problem.action}
-                    </div>
-                  )}
                 </article>
               </div>
             );
