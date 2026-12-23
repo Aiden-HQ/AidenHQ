@@ -16,6 +16,8 @@ export type Call = {
   by_link: boolean;
   joined_at: Date | null;
   recap: string | null;
+  /** Asked in the call and left for the owner. */
+  questions: string[];
   state: "due" | "live" | "done";
   phase: string | null;
   outcome: string | null;
@@ -41,6 +43,7 @@ const callOf = (r: Record<string, unknown>): Call => ({
   by_link: r.by_link === true,
   joined_at: date(r.joined_at),
   recap: text(r.recap),
+  questions: Array.isArray(r.questions) ? r.questions.map(String) : [],
   state: r.state === "live" || r.state === "done" ? r.state : "due",
   phase: text(r.phase),
   outcome: text(r.outcome),

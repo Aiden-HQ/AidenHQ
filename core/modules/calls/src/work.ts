@@ -62,10 +62,10 @@ async function adopt(ctx: HostApi, pasted: Call, now: Date, found: Meet[]): Prom
   await ctx.db.tx(async ({ query: q }) => {
     const [row] = await calls(q, "event_id = $1 and starts_at = $2", [e.id, e.start]);
     if (row) await q("delete from calls where id = $1", [pasted.id]);
-    // The occurrence may have been joined before: the same row is asked again, so its transcript goes on; questions the owner has been told of are not told again.
+    // The occurrence may have been joined before: the same row is asked again, so its transcript goes on.
     await q(
       `update calls set event_id = $2, title = $3, starts_at = $4, ends_at = $5, event = $6, queued_at = $7, series_id = $8, by_link = $9, manual = true,
-         state = case when state = 'live' then state else 'due' end, outcome = null, told = null, questions = case when told like 'notes@%' then '[]' else questions end, handed = null, ended_at = null,
+         state = case when state = 'live' then state else 'due' end, outcome = null, told = null, handed = null, ended_at = null,
          rejoins = 0, joined_at = case when state = 'live' then joined_at end where id = $1`,
       [row?.id ?? pasted.id, e.id, e.title, e.start, e.end, JSON.stringify(e.event), pasted.queued_at, e.series, !e.guest && !e.canAdd],
     );
@@ -267,6 +267,11 @@ async function report(ctx: HostApi, position: string, now: Date): Promise<Effect
   const over = await calls(q, "state = 'done' and (handed is null or handed = $1) and exists (select 1 from lines l where l.call_id = calls.id)", [position]);
   for (const c of over) {
     await q("update calls set handed = $2 where id = $1", [c.id, position]);
+    // The one message after a call, when something is left for the owner: the notes are on the Calls page.
+    if (c.questions.length) {
+      const text = `Not answered in "${c.title}":\n${c.questions.map((x) => `- ${x}`).join("\n")}`.slice(0, 4_000);
+      out.push({ position, kind: "notify", notice: { kind: "report", text, dedupe_key: `calls:questions:${c.id}:${position}` } });
+    }
     out.push({
       position,
       kind: "emit",

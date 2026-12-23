@@ -472,35 +472,17 @@ test("removed, it stays out", async () => {
   expect(meet.joins).toHaveLength(1);
 });
 
-test("after the call the owner gets one message with the questions left for them, and none when there are none", async () => {
-  const messages = "select body->>'text' as text from events.log where kind = 'notice.owner' and body->>'text' like 'Not answered in%'";
-  const noted = async () => {
-    const [call] = await sql("select id from mod_calls.calls");
-    await from("meetings", "meetings.call_noted", { call: call?.id, title: "Launch review", summary: "Short.", decisions: [{ text: "Ship it" }], actions: [] });
-    await row("the recap", "select 1 from mod_calls.calls where recap is not null");
-    await h.core.pass();
-  };
-  const back = async (n: number, question: string) => {
-    expect((await h.core.writes.ownerWrite(h.ws, { connection: "calls", tool: "calls_join", args: { event_id: "evt" }, user: h.ownerId, key: `page:calls:back${n}` })).kind).toBe("ok");
-    await joined(n);
-    meet.happens({ type: "state", state: "in_call" });
-    meet.people("Tom Hill");
-    await row("the call to be under way", "select 1 from mod_calls.calls where phase = 'in_call' and people is not null");
-    meet.told.splice(0);
-    caption("Tom Hill", question);
-    await told(...AWAY);
-    await end();
-    await noted();
-    await noted();
-  };
+test("after the call the owner gets one message with the questions left for them", async () => {
   await join("Tom Hill");
+  caption("Tom Hill", CONTRACT);
+  await told(...AWAY);
   await end();
-  await noted();
-  expect(await sql(messages)).toEqual([]);
-
-  // The owner sends Aiden back in twice, and each time something else is left for them.
-  await back(2, CONTRACT);
-  await back(3, "Aiden, how much does the contract cost?");
-  const report = 'Not answered in "Launch review":\n- Tom Hill: ';
-  expect((await sql(`${messages} order by position`)).map((r) => r.text)).toEqual([`${report}${CONTRACT}`, `${report}Aiden, how much does the contract cost?`]);
+  const mine = async () => (await notices()).filter((t) => t.includes("Launch review"));
+  await until("the message", async () => (await mine()).length > 0 || undefined, 15_000);
+  const [call] = await sql("select id from mod_calls.calls");
+  await from("meetings", "meetings.call_noted", { call: call?.id, title: "Launch review", summary: "Short.", decisions: [{ text: "Ship it" }], actions: [] });
+  await row("the recap", "select 1 from mod_calls.calls where recap like '%Ship it%'");
+  await h.core.pass();
+  const [message, ...more] = await mine();
+  expect([message, more]).toEqual([expect.stringMatching(/^Not answered in "Launch review[^"]*":\n- Tom Hill: Aiden, how long is the contract\?$/), []]);
 });

@@ -1,6 +1,6 @@
 import { z, type Effect, type HostApi } from "@aidenhq/core-sdk";
 
-// What Meeting notes wrote up from a call: kept as the recap attendees can be sent. The owner hears only of the questions left for them.
+// What Meeting notes wrote up from a call: kept as the recap attendees can be sent.
 
 const Noted = z.object({
   call: z.string(),
@@ -17,24 +17,12 @@ const action = (a: Noted["actions"][number]) => `${a.owner ? `${a.owner}: ` : ""
 /** Only what the call's own words gave: safe to send to the people who were in it. */
 const recapOf = (n: Noted) => `${n.title}\n\n${n.summary}${list("Decided", n.decisions.map((d) => d.text))}${list("Next steps", n.actions.map(action))}`;
 
-/** The one message after a call, and only when `questions` asked in it wait for the owner: the notes are on the Calls page. */
-const messageOf = (title: string, questions: string[]) => `Not answered in "${title}":\n${questions.map((x) => `- ${x}`).join("\n")}`.slice(0, 4_000);
-
-const Delivery = z.object({ events: z.array(z.object({ position: z.string(), body: z.unknown() })) });
-const Questions = z.array(z.string()).catch([]);
+const Delivery = z.object({ events: z.array(z.object({ body: z.unknown() })) });
 
 export async function onNote(input: unknown, ctx: HostApi): Promise<Effect[]> {
-  const out: Effect[] = [];
   for (const e of Delivery.parse(input).events) {
     const n = Noted.safeParse(e.body).data;
-    if (!n) continue;
-    const row = (await ctx.db.query("update calls set recap = $2 where id::text = $1 returning questions, told", [n.call, recapOf(n)])).rows[0];
-    const questions = Questions.parse(row?.questions);
-    // Told once, however often the notes are written up; a replayed batch says the same again.
-    const mark = `notes@${e.position}`;
-    if (!questions.length || (String(row?.told).startsWith("notes@") && row?.told !== mark)) continue;
-    await ctx.db.query("update calls set told = $2 where id::text = $1", [n.call, mark]);
-    out.push({ position: e.position, kind: "notify", notice: { kind: "report", text: messageOf(n.title, questions), dedupe_key: `calls:${n.call}:${mark}` } });
+    if (n) await ctx.db.query("update calls set recap = $2 where id::text = $1", [n.call, recapOf(n)]);
   }
-  return out;
+  return [];
 }
