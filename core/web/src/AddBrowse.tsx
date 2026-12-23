@@ -100,7 +100,9 @@ export function AddBrowse({ entry, setup }: { entry?: string | undefined; setup?
   const markets = [...new Set([...listings.map((l) => l.marketplace), ...(sources.data?.marketplaces ?? []).map((m) => m.name)])].filter((m) => m !== "aidenhq").sort();
   // A kind with nothing in it is not offered.
   const kinds = ADD_KINDS.filter((k) => cards.some((c) => c.kind === k));
-  const shown = cards.filter((c) => (kind === "all" || c.kind === kind) && (source === "all" || c.source === source) && (!needle || c.text.toLowerCase().includes(needle)));
+  // A filter whose last card just left reads as Everything.
+  const picked = kinds.find((k) => k === kind) ?? "all";
+  const shown = cards.filter((c) => (picked === "all" || c.kind === picked) && (source === "all" || c.source === source) && (!needle || c.text.toLowerCase().includes(needle)));
   if (!q.data || !mates)
     return q.error ? <EmptyState action={<Button variant="primary" onClick={() => void q.reload()}>Try again</Button>}><strong>Couldn't load what you can add.</strong> {q.error}</EmptyState> : <SkeletonLines lines={6} />;
   const building = openBuilds((roster.data?.roster ?? []).map((a) => ({ name: a.key })), hires.data?.builds ?? []).sort((x, y) => Number(!!needsYou(y)) - Number(!!needsYou(x)) || y.updated_at - x.updated_at);
@@ -138,7 +140,7 @@ export function AddBrowse({ entry, setup }: { entry?: string | undefined; setup?
       <DescribeBar />
       <div className="tools-row one">
         <Input type="search" placeholder="Search by name or what it does" aria-label="Search what you can add" value={search} onChange={(e) => setSearch(e.target.value)} />
-        {kinds.length > 1 && <Segmented label="Kind" value={kind} onChange={setKind} options={[["all", "Everything"], ...kinds.map((k) => [k, KINDS_WORD[k]] as const)]} />}
+        {kinds.length > 1 && <Segmented label="Kind" value={picked} onChange={setKind} options={[["all", "Everything"], ...kinds.map((k) => [k, KINDS_WORD[k]] as const)]} />}
         <span className="src">
           <Select aria-label="Source" value={source} onChange={setSource} options={[["all", "All sources"], ["aidenhq", "AidenHQ"], ...((modules ?? []).some((m) => m.tier === "local") ? [["yours", "Yours"] as const] : []), ...markets.map((m) => [m, marketName(m)] as const)]} />
         </span>
@@ -146,7 +148,7 @@ export function AddBrowse({ entry, setup }: { entry?: string | undefined; setup?
       {shown.length ? (
         <div className="team-grid">{shown.map((c, i) => c.node(i))}</div>
       ) : (
-        <EmptyState action={needle || kind !== "all" || source !== "all" ? <Button onClick={() => (setSearch(""), setKind("all"), setSource("all"))}>Clear filters</Button> : undefined}>
+        <EmptyState action={needle || picked !== "all" || source !== "all" ? <Button onClick={() => (setSearch(""), setKind("all"), setSource("all"))}>Clear filters</Button> : undefined}>
           {needle ? <strong>Nothing matches "{search.trim()}".</strong> : <><strong>Nothing more to add.</strong> New listings show here when a source adds one.</>}
         </EmptyState>
       )}
