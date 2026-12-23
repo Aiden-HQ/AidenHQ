@@ -97,7 +97,7 @@ export function useModuleSwitch(reload: () => unknown) {
     setBusy(null);
   };
   /** Every way of turning a module on: `run` happens at once, or after the owner has read its `turn_on_note` and what else it turns on. */
-  const turnOn = (m: Turnable, run: () => unknown) => (m.turnOnNote || m.turnOn?.also.length ? setStarting({ module: m, run }) : void run());
+  const turnOn = (m: Turnable, run: () => unknown) => (m.turnOnNote || m.turnOn?.also.length || m.turnOn?.connect.length ? setStarting({ module: m, run }) : void run());
   const block = starting && turnOnBlock(starting.module.title, starting.module.turnOn?.also ?? []);
   const switchFor = (m: ModuleRow) => (
     <Switch on={m.on} label={`${m.title}: ${m.on ? "on" : "off"}`} danger disabled={busy === m.name} onChange={(v) => (v ? turnOn(m, () => flip(m, true)) : setAsk(m))} />

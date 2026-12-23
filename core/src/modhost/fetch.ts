@@ -581,8 +581,8 @@ const PinRow = z.object({ name: z.string().regex(NAME), tier: z.enum(["official"
  * (recomputed, never trusted from the folder name), a third-party one at its sha. `readModules` reads the result as
  * `pinned`; a source that can't be had is refused there, so the module stays off with the reason on its row.
  */
-export async function pinnedRoots(store: Store, ws: WorkspaceId, o: { root: string; fetch: FetchOpts; instance?: InstanceAt; marketplaces: Marketplace[] }): Promise<PinnedDir[]> {
-  const { rows } = await store.pool.query("select name, tier, source from core.modules where workspace_id = $1 and enabled and source is not null order by name", [ws]);
+export async function pinnedRoots(store: Store, ws: WorkspaceId, o: { root: string; fetch: FetchOpts; instance?: InstanceAt; marketplaces: Marketplace[] }, /** Off modules read as well: a preview of turning them on. */ off: string[] = []): Promise<PinnedDir[]> {
+  const { rows } = await store.pool.query("select name, tier, source from core.modules where workspace_id = $1 and (enabled or name = any($2)) and source is not null order by name", [ws, off]);
   const out: PinnedDir[] = [];
   for (const raw of rows) {
     const r = PinRow.safeParse(raw);
@@ -659,10 +659,11 @@ export async function fetchListed(store: Store, ws: WorkspaceId, o: { root: stri
   // A manifest that can't be read is the loader's to refuse.
   const parsed = parseManifest(manifestOf(fetched.dir), "third-party");
   const manifest = parsed.ok ? parsed.manifest : undefined;
+  // A row already there keeps what its own pin said; what this listing requires is kept beside it, for the save that moves to it.
   await store.pool.query(
     `insert into core.modules (workspace_id, name, tier, digest, state, why, enabled, about) values ($1, $2, 'third-party', $3, 'refused', $4, false, $5)
-     on conflict (workspace_id, name) do update set about = excluded.about where core.modules.source is null and not core.modules.enabled`,
-    [ws, name, `git:${listed.sha}`, NOT_LOADED_YET, manifest ? JSON.stringify(aboutOf(manifest)) : null],
+     on conflict (workspace_id, name) do update set about = coalesce(core.modules.about, excluded.about) || jsonb_build_object('next', $6::jsonb) where $6::jsonb is not null`,
+    [ws, name, `git:${listed.sha}`, NOT_LOADED_YET, manifest ? JSON.stringify(aboutOf(manifest)) : null, manifest ? JSON.stringify({ sha: listed.sha, requires: manifest.requires ?? [] }) : null],
   );
   return pin;
 }

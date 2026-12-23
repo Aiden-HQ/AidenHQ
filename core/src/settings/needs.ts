@@ -29,8 +29,9 @@ export async function moduleGraph(tx: Tx, ws: WorkspaceId) {
       seen.add(name);
       const r = rows.get(name);
       for (const n of r?.about?.requires ?? []) walk(n);
-      if (r?.enabled && !goingOff.has(name)) return;
+      // One on but refused is listed too: nothing that needs it works.
       const why = unavailable(r);
+      if (r?.enabled && !goingOff.has(name) && !why) return;
       out.push({ name, title: r?.about?.title ?? name, ...(r?.about?.note ? { note: r.about.note } : {}), access: r?.about?.access ?? [], rev: revs.get(subjectKey({ kind: "module", module: name })) ?? 0, ...(r?.source ? { source: r.source } : {}), ...(why ? { unavailable: why } : {}) });
     };
     for (const n of requires) walk(n);
@@ -62,10 +63,11 @@ export async function needsProblem(tx: Tx, ws: WorkspaceId, name: string, after:
   const title = row?.about?.title ?? name;
   const switched = (on: boolean) => new Set(batch.flatMap((c) => (c.subject.kind === "module" && (ModuleValue.safeParse(c.value).data?.on ?? false) === on ? [c.subject.module] : [])));
   const sent = switched(true);
-  // The state the save would leave: one it turns off is not there for this one.
-  const { also } = graph.plan(name, undefined, switched(false));
-  // One the batch turns on by name gets another try: a refusal from its last read may no longer hold.
-  const stuck = also.find((n) => n.unavailable && !sent.has(n.name));
+  // The pin the save moves to decides what it needs, and the state the save would leave what is there for it.
+  const next = row?.about?.next;
+  const at = z.object({ source: z.object({ sha: z.string() }) }).safeParse(after).data?.source.sha;
+  const { also } = graph.plan(name, next && next.sha === at ? next.requires : undefined, switched(false));
+  const stuck = also.find((n) => n.unavailable);
   if (stuck) return refuse("needs_unavailable", `${title} needs ${stuck.title}, ${stuck.unavailable}. ${stuck.unavailable === "which isn't installed" ? "Add it first, then turn this on." : "Fix it first, then turn this on."} Nothing was turned on.`);
   const missing = also.filter((n) => !sent.has(n.name));
   if (!missing.length) return undefined;

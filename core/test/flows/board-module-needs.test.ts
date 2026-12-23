@@ -53,6 +53,13 @@ test("one that can't go on leaves all of them off: a stale revision, and an add-
   expect(stale.body).toMatchObject({ code: "stale_base" });
   expect([(await row("digest")).on, (await row("mail")).on]).toEqual([false, false]);
 
+  // One it needs that can't run holds it back, on or not, and even when the save names it.
+  await w.q("update core.modules set state = 'refused', why = 'its module API is too new' where workspace_id = $1 and name = 'mail'", [w.ws]);
+  const broken = await save(change("digest", true, digest.rev), change("mail", true, (await row("mail")).rev));
+  expect(broken.body).toMatchObject({ code: "needs_unavailable" });
+  expect((broken.body as { why: string }).why).toContain("its module API is too new");
+  expect([(await row("digest")).on, (await row("mail")).on]).toEqual([false, false]);
+
   const orphan = await row("orphan");
   expect(orphan.turnOn?.also).toMatchObject([{ name: "ghost", unavailable: "which isn't installed" }]);
   const refused = await save(change("orphan", true, orphan.rev));

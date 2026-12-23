@@ -957,8 +957,11 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     const candidate = pinnedRulesDir === undefined ? m : { ...m, pinnedRulesDir };
     // What the same save would turn on with it: published before it in the preview, as the loader orders them after.
     const beside: LoadedModule[] = [];
-    for (const name of alsoOn?.(candidate.manifest.requires ?? []) ?? []) {
-      const found = await readNamed(store, o.ws, await dirsNow(), name, { bundles, sandbox });
+    const names = alsoOn?.(candidate.manifest.requires ?? []) ?? [];
+    // An off one with a pinned source is read at it, as the loader reads it once on.
+    const dirs = names.length && o.pins ? { ...o.dirs, pinned: [...(o.dirs.pinned ?? []), ...(await pinnedRoots(store, o.ws, { ...o.pins, marketplaces: await marketplaces() }, names))] } : await dirsNow();
+    for (const name of names) {
+      const found = await readNamed(store, o.ws, dirs, name, { bundles, sandbox });
       if (found?.module && !found.why) beside.push(found.module);
     }
     const all = new Map([...registry.modules, ...beside.map((x) => [x.name, x] as const)]);
