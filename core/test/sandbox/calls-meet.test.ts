@@ -185,6 +185,8 @@ test("it says what it is before it reads anything, then hears captions and chat,
   await heard("the next line", caption("For Monday."));
   await act("caption", { key: 1, who: "Ann", photo: "ann", text: "Thanks" });
   await heard("new words in the same row", caption("Thanks"));
+  await act("caption", { key: 1, who: "Ann", photo: "ann", text: "I said thanks" });
+  await heard("words that end like the last ones", caption("I said thanks"));
   await act("caption", { key: 2, who: "You", text: "These are my own words" });
   // Somebody else calling themselves Ann, with no picture of hers.
   await act("caption", { key: 3, who: "Ann", photo: "eve", text: "I am Ann too" });

@@ -54,7 +54,8 @@ function rest(said: string[], now: string[]): string {
   if (!said.length) return now.join(" ");
   for (let n = Math.min(4, said.length); n >= Math.min(2, said.length); n--) {
     const tail = said.slice(-n).map(plain).join(" ");
-    for (let i = now.length - n; i >= 0; i--) if (now.slice(i, i + n).map(plain).join(" ") === tail) return now.slice(i + n).join(" ");
+    // All that was said, when that is so little, stands at the start or it is not the same talk.
+    for (let i = n === said.length ? 0 : now.length - n; i >= 0; i--) if (now.slice(i, i + n).map(plain).join(" ") === tail) return now.slice(i + n).join(" ");
   }
   // The said words were corrected, or Meet reused the row for something new.
   const same = said.filter((w, i) => plain(w) === plain(now[i] ?? "")).length;
