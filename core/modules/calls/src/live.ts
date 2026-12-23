@@ -88,7 +88,7 @@ function ports(ctx: HostApi, { id: call, title, url }: { id: string; title: stri
       waiting.delete(a.ref);
     }
   }
-  const act = (a: Act) => ctx.events.append({ kind: "calls.asked", sourceId: `act:${randomUUID()}`, body: { act: a } });
+  const act = (a: Act) => ctx.events.append({ kind: "calls.asked", sourceId: `act:${a.ref}`, body: { act: a } });
   /** Asks in the owner's own chat; the question closes when the call ends. */
   const ask = async (kind: "here" | "share", about: string, o: { text: string; quote?: string; options: string[]; seconds: number }) =>
     void (await ctx.host("owner.question", { key: await cardKey(q, { call, kind, about }), ...o }));
