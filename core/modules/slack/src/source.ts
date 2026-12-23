@@ -474,11 +474,14 @@ async function channelPage(env: Env, me: Me, channel: string, from: From, state:
   const now = env.now();
   const since = Date.parse(from.since);
   const oldest = tsAt(week ? now - WEEK_DAYS * DAY : since);
+  // A recovery walk reads the history back at least a week: a thread whose parent is older than the walked range is named only
+  // by that parent (its `latest_reply`), and may hold a first mention of the owner that no other read returns.
+  const historyOldest = walk === "history" ? tsAt(Math.min(since, now - FEED_ACTIVE_MS)) : oldest;
   const latest = from.until === undefined ? undefined : tsAt(Date.parse(from.until));
   // After a rate limit mid-page the next fetch (`threads`) skips the history read: the threads not yet read, and where the history
   // continues, are in the scope's state.
   const resume = from.page === THREADS;
-  const historyParams = { channel, oldest, limit: "200", ...(latest ? { latest } : {}), ...(from.page && !resume ? { cursor: from.page } : {}) };
+  const historyParams = { channel, oldest: historyOldest, limit: "200", ...(latest ? { latest } : {}), ...(from.page && !resume ? { cursor: from.page } : {}) };
   let reader: Reader;
   let r: Obj;
   if (resume) {
@@ -684,7 +687,8 @@ async function channelPage(env: Env, me: Me, channel: string, from: From, state:
     for (const m of objs(r.messages)) {
       const ts = String(m.ts);
       const replied = Number(m.reply_count) > 0;
-      await add(m, !week && owner !== undefined && replied && (strings(m.reply_users).includes(owner) || (await known()).has(ts)));
+      // An older parent is read only to name its thread: it is not of the walked range.
+      if (walk === "live" || Number(ts) > Number(oldest)) await add(m, !week && owner !== undefined && replied && (strings(m.reply_users).includes(owner) || (await known()).has(ts)));
       if (replied && Number(m.latest_reply) > Number(oldest)) named.set(ts, oldest);
     }
   } catch (err) {
