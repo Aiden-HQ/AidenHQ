@@ -524,6 +524,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       }
       const refuse = async (m: LoadedModule, why: string, final = false) => {
         if (!last && !final) return void again.push(m);
+        errors.delete(m.name);
         refusedNow = true;
         // A holder whose own publish failed this pass is retried, so keep this one in the pass that retries it.
         if (a.retry.size) a.retry.add(m.name);
@@ -538,8 +539,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
         const r = results.get(m.name) ?? { error: new Error(`module ${m.name} was not published`) };
         // At start, a revision that did not publish is nothing a later declaration may name (a later try puts it back).
         if (!("ok" in r)) a.start?.all.delete(m.name);
-        errors.delete(m.name);
         if ("ok" in r) {
+          errors.delete(m.name);
           registry.refused.delete(m.name);
           changed.push(m.name);
         } else if ("refused" in r) await refuse(m, r.refused, r.final);
@@ -862,8 +863,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   // A start that fails leaves no module code, tool refresh or pool behind.
   try {
     const started = await admit(loadRead.read.values(), { retry, start: { all: loadRead.read } });
-    const [failed] = started.errors.values();
-    if (failed !== undefined) throw failed;
+    if (started.errors.size) throw [...started.errors.values()][0];
     // Nothing still recorded reaches a module that is off, wherever its folder is: no tools, schedules, prompts or agents.
     await store.tx(async (tx) => {
       await retractModules(tx, o.ws, [...loadRead.off]);
