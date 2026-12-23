@@ -83,8 +83,8 @@ let introducing: string | undefined;
 async function introduceNow(ctx: HostApi): Promise<void> {
   const call = await live(ctx.db.query);
   if (call?.phase !== "introducing" || introducing === call.id) return;
-  introducing = call.id;
   await inCall(ctx, call.id);
+  introducing = call.id;
   chatGone(call.id);
   void introduce(ctx, call.id).catch(failed("the introduction was not said"));
 }
