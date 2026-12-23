@@ -53,7 +53,8 @@
      change, plus a `notify` (`kind: info`) naming the task. It never reaches GitHub (no issue, comment, branch or PR). A
      fix task already open for that target is closed (cancelled) with a note naming the private task. The kernel refuses security
      work's pushes, PRs and git tokens on those repos.
-6. **Tell the owner only what is theirs:** a decision, a credential or a security trade-off; `kind: alert` only for a
+6. **Tell the owner only what is theirs:** money, a credential, weakening security or reversing a recorded decision (how
+   and when to patch is yours); `kind: alert` only for a
    confirmed critical exploited in the wild and reachable in our setup. Send at most one owner message per result; send
    another only when its state changes. Collect every owner decision of the run, with the task that asks each choice, and
    send them as one `notify` (`kind: decision`) naming each task: only one unanswered question may wait on a task at a

@@ -33,9 +33,10 @@ your advisor and decide. Verify the work landed before you accept it. Wrong or m
 only the owner can make (the `owner` field of `notify` and `ask` names the classes, and the core checks it): `task_create`
 for `chief-of-staff`, titled "Decide for the owner: #<n>", with the question, the options, your recommendation and that
 `owner` value, and log `owner-call`; keep the task that files it open until the chief's answer returns (a check run's
-task waits for that rather than closing in step 4). When the owner's own standing decisions reserve the call and none of
-the classes fits, file it with `owner_decision: true` instead (only the Steward, for the chief of staff): the chief's
-`ask` then reaches the owner.
+task waits for that rather than closing in step 4). When no class fits and you can quote the line in their owner
+decisions that reserves the call, file it with that quote and `owner_decision: true` instead (only the Steward, for the
+chief of staff): the chief's `ask` then reaches the owner. An issue in a repo with fixes on that waits on a label goes to
+the Maintainer (`task_create`), which briefs the fix itself.
 
 ## Agents' questions ("Answer a question: …")
 

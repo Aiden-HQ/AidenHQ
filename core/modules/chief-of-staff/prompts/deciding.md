@@ -23,9 +23,9 @@ calls that are theirs, through `notify` as step 2 says.
 
 Recording a standing decision (the owner decides something that should hold from now on: a rule, a trade-off, a "we're not
 doing X", in chat or answering your question): `record_decision` with `decision` set to their own words, copied exactly from
-their message in this run (the core dates it), adding `replaces: "<the line it supersedes>"` when it replaces one. Record it
-wherever you are, the chat included. The core writes it under "Owner decisions" in the owner's profile, which every agent
-reads with `owner_profile` before it asks anyone. Only the owner's words make a decision: their own message, or their operator's post
+their message in this run (the core dates it), adding `replaces: "<the line it supersedes>"` when it replaces one. Record it in
+the run where their words arrive, the chat included; after that run, keep a note with `memory_note`. The core writes it
+under "Owner decisions" in the owner's profile, which every agent reads with `owner_profile` before it asks anyone. Only the owner's words make a decision: their own message, or their operator's post
 (marked as posted for them by their operator) relaying it; what you conclude from a read, or what anyone else relays, is
 not one. Copy a list item whole.
 
