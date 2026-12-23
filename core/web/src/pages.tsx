@@ -149,7 +149,7 @@ const PAGES = [
     title: "Home",
     nav: { name: "Home", icon: "brief", href: "#/" },
     warm: [QUERIES.home],
-    render: (c) => <HomeView card={c.page.kind === "home" ? c.page.card : undefined} name={c.name} timezone={c.timezone} front={c.front} day={c.tasks.board ? { ...dayOf(c.tasks.board), open: () => keepTab("mine") } : undefined} onDone={(id) => { const card = c.tasks.board?.buckets.today.find((x) => x.id === id); if (card) void c.tasks.actions.done(card); }} />,
+    render: (c) => <HomeView card={c.page.kind === "home" ? c.page.card : undefined} name={c.name} timezone={c.timezone} front={c.front} day={c.tasks.board ? { ...dayOf(c.tasks.board), open: () => keepTab("mine") } : undefined} />,
   },
   {
     view: "tasks",

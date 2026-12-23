@@ -1,4 +1,4 @@
-// What Tasks (Mine, Delegated, All) and Home's "Your day" read from the board: the owner's own tasks by section, the
+// What Tasks (Mine, Delegated, All) and Home read from the board: the owner's own tasks by section, the
 // delegated lanes, and the words a row shows. One place counts them, so Home's tiles and the Tasks page never disagree.
 import { NEEDS_YOU, WAITING_ON_SOMEONE } from "../../sdk/src/state-names";
 import { BUCKETS, type Assignee, type Board, type Bucket, type Card, type Lane, type WorkCard } from "./kernel-tasks";
@@ -69,13 +69,6 @@ export function waitingOf(c: Pick<Card, "labels" | "title" | "createdAt">, now =
   return `${named ? (person ? `${person} is waiting for you` : NEEDS_YOU) : WAITING_ON_SOMEONE} · ${ago(c.createdAt, now)}`;
 }
 
-/** A task's one chip: its project, else its first label. */
-function chipOf(card: Card, projects: Board["projects"]): string | undefined {
-  const project = projects.find((p) => p.id === card.projectId)?.name;
-  const label = card.labels.find((l) => l.name !== "daily-brief")?.name;
-  return project ?? (label && (SOURCE_NAMES[label] ?? label)) ?? undefined;
-}
-
 export const DELEGATED: readonly { id: Lane; name: string }[] = [
   { id: "working", name: "Working" },
   { id: "needs_you", name: NEEDS_YOU },
@@ -116,9 +109,5 @@ export const filerOf = (assignees: Assignee[], filedBy: string | null | undefine
 /** A finished task has no one to hand it to. */
 export const assignable = (c: Pick<Card, "status">) => c.status !== "done" && c.status !== "cancelled";
 
-/** What Home's "Your day" reads: today's tasks, and the sizes of New and Upcoming. */
-export const dayOf = (b: Board) => ({
-  today: b.buckets.today.map((c) => ({ id: c.id, identifier: c.identifier, title: c.title, carried: c.carried, chip: chipOf(c, b.projects) })),
-  triage: b.buckets.triage.length,
-  week: cardsOf(b.buckets, "upcoming").length,
-});
+/** What Home links to beside the to-dos: the sizes of New and Upcoming. */
+export const dayOf = (b: Board) => ({ triage: b.buckets.triage.length, week: cardsOf(b.buckets, "upcoming").length });

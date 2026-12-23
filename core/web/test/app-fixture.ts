@@ -16,7 +16,7 @@ export const board: Of<typeof C.Board> = {
   timezone: "UTC", timeFormat: "24h", appHosts: {}, agentsActive: 0, spend: null,
 };
 export const home: Of<typeof C.Home> = {
-  asOf: "2026-11-26T08:00:00.000Z", greeting: { needs: 0 }, needs: { total: 0, rows: [] }, waiting: { total: 0, rows: [] },
+  asOf: "2026-11-26T08:00:00.000Z", greeting: { needs: 0 }, needs: { total: 0, asks: 0, rows: [] }, waiting: { total: 0, rows: [] },
   team: [],
 };
 const roster: Of<typeof C.RosterAgent>[] = [

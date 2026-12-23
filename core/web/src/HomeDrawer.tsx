@@ -27,7 +27,8 @@ export type Acts = {
   decided: (r: NeedRow, as: "approve" | "reject") => void;
   later: (r: NeedRow, date: string) => Promise<void>;
   done: (r: NeedRow) => Promise<void>;
-  reply: (r: NeedRow & { kind: "open" }, text: string) => Promise<void>;
+  /** A comment on the row's task; `said` is its receipt. */
+  reply: (r: NeedRow & { kind: "open" | "failed" }, text: string, said?: string) => Promise<void>;
   dismiss: (r: NeedRow) => Promise<void>;
   retry: (r: NeedRow) => Promise<void>;
   resolve: (r: NeedRow & { kind: "delivery" }, outcome: "delivered" | "failed") => Promise<void>;
@@ -98,12 +99,12 @@ export function RowDetail({ row, timezone, onClose, receipt, acts }: { row: Need
     </p>
   ) : row.kind === "approval" ? (
     <>
-      <Decide d={row.decision} card={card} shown={shown} onShowFull={() => setOpenFull((n) => n + 1)} hold={busy} onBusy={setBusy} onDecided={(d) => acts.decided(row, d)} />
+      <Decide named d={row.decision} card={card} shown={shown} onShowFull={() => setOpenFull((n) => n + 1)} hold={busy} onBusy={setBusy} onDecided={(d) => acts.decided(row, d)} />
       {later}
     </>
   ) : row.kind === "open" ? (
     <>
-      <Button variant={row.agent ? "default" : "primary"} disabled={busy} onClick={run(() => acts.done(row))}>Done</Button>
+      <Button disabled={busy} onClick={run(() => acts.done(row))}>Done</Button>
       {later}
       <Button variant="quiet" disabled={busy} title="Close it as cancelled: it stays in history" onClick={run(() => acts.dismiss(row))}>Dismiss</Button>
     </>
@@ -157,12 +158,11 @@ export function RowDetail({ row, timezone, onClose, receipt, acts }: { row: Need
       ? drawer(<AnswerSheet key={key} options={row.options} onAnswer={send} extra={<>{later}{open}</>}>{question}{about}</AnswerSheet>, null, heading)
       : drawer(<>{question}<AnswerForm key={key} questions={row.questions} askedAbove onAnswer={send} />{about}</>, <>{later}{open}</>, heading);
   }
-  // What a teammate is waiting on is answered here. A reply owed to someone else is sent where they wrote: the box would
-  // only comment on the owner's own task.
-  if (row.kind === "open" && row.agent && !receipt)
+  // A comment wakes whoever filed or holds the task.
+  if (row.kind === "open" && row.group === "ask" && !receipt)
     return drawer(
       <>
-        <AnswerForm key={`${row.id}:${row.since}`} questions={[{ question: "Your reply", options: [] }]} askedAbove onAnswer={(t) => (setBusy(true), acts.reply(row, t).finally(() => setBusy(false)))} />
+        <AnswerForm key={`${row.id}:${row.since}`} questions={[{ question: "Your comment", options: [] }]} askedAbove onAnswer={(t) => (setBusy(true), acts.reply(row, t).finally(() => setBusy(false)))} />
         <TaskText task={task} />
         {facts}
       </>,
@@ -179,7 +179,7 @@ export function RowDetail({ row, timezone, onClose, receipt, acts }: { row: Need
         )}
         {row.kind === "delivery" && <p className="home-muted">It was sent on your behalf and nobody has confirmed it arrived.</p>}
         {row.kind === "delivery" && <ExplainPanel write={row.write} />}
-        {row.kind === "open" && !row.agent && <p className="home-muted">Reply where they wrote to you, then mark it done.</p>}
+        {row.kind === "open" && row.link && <p className="home-muted">Reply where they wrote to you, then mark it done.</p>}
         <TaskText task={task} />
       </DetailBody>
     </RowDrawer>
@@ -257,7 +257,7 @@ export function CardAlone({ write, onClose }: { write: string; onClose: () => vo
         )}
         {error && <p className="decide-error" role="alert">{error}</p>}
         <ExplainPanel write={write} reread={reads} openFull={openFull} onShown={setShown} onRow={setRow} onCard={setCard} />
-        {row && <Decide d={row} card={card} shown={shown} onShowFull={() => setOpenFull((n) => n + 1)} onDecided={onClose} onRefused={() => setReads((n) => n + 1)} />}
+        {row && <Decide named d={row} card={card} shown={shown} onShowFull={() => setOpenFull((n) => n + 1)} onDecided={onClose} onRefused={() => setReads((n) => n + 1)} />}
       </div>
     </RowDrawer>
   );

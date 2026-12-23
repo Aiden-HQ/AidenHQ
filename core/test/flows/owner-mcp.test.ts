@@ -206,6 +206,9 @@ test("attach_file puts the owner's file on the task, and status reads the needs-
   // The needs rows come from the Board's own paging route, and past the end the answer says there is no more.
   expect(steady(await x.data("status", { needs_from: 0 }))).toMatchObject({ needs: steady((await x.call("GET", "/api/home/needs", { input: { offset: 0, limit: 50 } })).body), next_offset: null });
   expect(await x.data("status", { needs_from: 5000 })).toMatchObject({ needs: { rows: [] }, next_offset: null });
+  // Home carries the first ten to-dos: the plain read says where the rest begin.
+  for (let i = 0; i < 12; i++) await created(x, { title: `Reply ${i}`, assignee: "me", labels: ["needs-response"] });
+  expect(await x.data("status")).toMatchObject({ next_offset: 10 });
 });
 
 test("a long list pages by size as well as count", async () => {

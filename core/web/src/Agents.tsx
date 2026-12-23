@@ -93,7 +93,7 @@ export function BehindTheScenes({ roster, attention, reload }: { roster: RosterA
   const flags = new Map(helpers.flatMap((a) => { const f = flagOf(a, attention); return f ? [[a.id, f] as const] : []; }));
   const needsOf = (key: string) => home?.needs.rows.filter((n) => n.agent?.key === key) ?? [];
   // Home carries only the newest Needs-you rows: an agent's count from them is a floor, and none found proves nothing.
-  const needsPartial = !home || home.needs.total > home.needs.rows.length;
+  const needsPartial = !home || home.needs.asks > home.needs.rows.filter((r) => r.group === "ask").length;
   const act = async (id: string, f: () => Promise<unknown>) => {
     setBusy(id);
     setError("");

@@ -1,5 +1,4 @@
 import { useEffect, useRef } from "react";
-import { Kbd } from "./Kbd";
 import { useGlobalKey } from "./keys";
 
 /** The right drawer a list row opens (Home's, Tasks') (the board's drawer look: a scrim over the page, click outside or Esc closes). Focus moves
@@ -46,7 +45,7 @@ export function RowDrawer({ rowId, onClose, head, foot, className, children }: {
         <header className="drawer-head home-drawer-head">
           {head}
           <span className="spacer" />
-          <button type="button" className="btn quiet sm" onClick={onClose} aria-label="Close details">Close <Kbd>Esc</Kbd></button>
+          <button type="button" className="btn quiet sm" onClick={onClose} aria-label="Close details">Close</button>
         </header>
         <div className="drawer-scroll">{children}</div>
         {foot && <footer className="home-drawer-foot">{foot}</footer>}
