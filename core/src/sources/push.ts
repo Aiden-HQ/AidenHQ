@@ -210,12 +210,13 @@ export function mountWebhooks(http: Http, deps: WebhookDeps): void {
 }
 
 export type Listeners = { readonly holder: string; pass(): Promise<void>; stop(): Promise<void> };
-type Held = { ws: WorkspaceId; src: LoadedSource; account: string; until: Date; ctrl: AbortController; position: string | null; done: Promise<void> };
+type Held = { ws: WorkspaceId; src: LoadedSource; account: string; ctrl: AbortController; position: string | null; done: Promise<void> };
 const Candidate = z.object({ workspace_id: WorkspaceId, source: z.string(), account: z.string() });
 
 // The lease keeper: one live `listen` per source account across every runtime. Each pass renews the leases this
 // runtime holds (a lease it cannot renew is lost and its `listen` cancelled at once) and takes free or expired ones of
-// live, connected accounts whose source listens. A `listen` that ends (a worker restart) gives its lease back, so the
+// live, connected accounts whose source listens. Expiry only lets another runtime take a lease: its holder keeps it, however
+// late the renewal, until the row names someone else. A `listen` that ends (a worker restart) gives its lease back, so the
 // next pass, here or elsewhere, starts it again.
 export function startListeners(deps: PushDeps & { loaded(): LoadedSource[] }, o: { holder?: string } = {}): Listeners {
   const holder = o.holder ?? randomUUID();
@@ -242,7 +243,7 @@ export function startListeners(deps: PushDeps & { loaded(): LoadedSource[] }, o:
     const entry: Held = { ...h, done: Promise.resolve() };
     held.set(k, entry);
     entry.done = deps.calls
-      .listen(h.src, h.account, { holds: () => held.get(k) === entry && entry.until > deps.now(), signal: h.ctrl.signal, position: h.position })
+      .listen(h.src, h.account, { holds: () => held.get(k) === entry, signal: h.ctrl.signal, position: h.position })
       .then(
         () => undefined,
         (err: unknown) => {
@@ -264,8 +265,7 @@ export function startListeners(deps: PushDeps & { loaded(): LoadedSource[] }, o:
            and c.workspace_id = a.workspace_id and c.name = $6 and (c.status = 'connected' or c.outage_since is not null)`,
         [h.ws, h.src.decl.name, h.account, holder, until, h.src.connection],
       );
-      if (r.rowCount === 1) h.until = until;
-      else await lose(k, h);
+      if (r.rowCount !== 1) await lose(k, h);
     }
     const listening = deps.loaded().filter((s) => s.listen);
     if (!listening.length) return;
@@ -289,7 +289,7 @@ export function startListeners(deps: PushDeps & { loaded(): LoadedSource[] }, o:
       );
       // The connection resumes from the last position a committed push reached.
       const position = z.string().nullable().catch(null).parse(took.rows[0]?.position);
-      if (took.rowCount === 1) start(k, { ws: c.workspace_id, src, account: c.account, until, ctrl: new AbortController(), position });
+      if (took.rowCount === 1) start(k, { ws: c.workspace_id, src, account: c.account, ctrl: new AbortController(), position });
     }
   };
 

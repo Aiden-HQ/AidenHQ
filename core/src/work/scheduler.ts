@@ -293,6 +293,8 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
   });
   // Reconciliation waits on vendors, so it runs beside the pass: a slow vendor never holds up due work or routines.
   const reconciling = singleFlight(async () => o.reconcile?.());
+  // Retention can take a minute, so it runs beside the pass too: timed wakes and due runs never wait for it.
+  const retaining = singleFlight(async () => step("retention", STEP_MS * 2, () => retention()));
   // The kernel's own liveness, one row per workspace at most a minute apart: `boot` and `uptime_ms` let a fleet read see a
   // suspend (wall time grew while monotonic time did not) or a restart past the gap it is explaining. The two hours of
   // `events` keep that evidence for a gap the Steward reads late, after a later restart moved `boot` on.
@@ -525,7 +527,7 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
       if (minutely.stalled()) await step("stalled incidents", STEP_MS, () => stalledIncidents(store, deps));
       if (o.due) await step("module due", STEP_MS, o.due);
       if (o.reconcile && !reconciling.busy && minutely.reconcile()) void reconciling.run().catch((err: unknown) => log("error", "scheduler", "reconcile failed", err));
-      if (hourly.retention()) await step("retention", STEP_MS * 2, () => retention());
+      if (!retaining.busy && hourly.retention()) void retaining.run().catch((err: unknown) => log("error", "scheduler", "retention failed", err));
     },
     o.backstopMs ?? 1000,
   );
@@ -536,6 +538,7 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
     pass: async () => {
       await Promise.all([loop.run(), routines.run()]);
       await reconciling.idle();
+      await retaining.idle();
     },
     ticks,
     retention,
@@ -545,6 +548,7 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
       await Promise.all([loop.close(), routines.close()]);
       if (!bootRecorded) booted(false);
       await reconciling.idle();
+      await retaining.idle();
       await unarming.idle();
     },
   };

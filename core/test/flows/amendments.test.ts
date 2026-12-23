@@ -714,6 +714,33 @@ test("retention keeps a write whose delivery is unknown", async () => {
   expect(await x.tx((t) => x.core.writes.resolveUnknown(t.tx, t.ws, write.id, "failed", { user: x.ownerId }))).toEqual({ id: write.id });
 });
 
+test("the hourly retention runs beside the scheduler's passes, and a close waits for it", async () => {
+  w = await world();
+  const x = w;
+  const started = latch();
+  const gate = latch();
+  let passes = 0;
+  const s = startScheduler(
+    x.core.store,
+    { engine: x.core.engine, now: () => new Date(), attests: () => false },
+    { ticks: false, backstopMs: 20, due: async () => void passes++, retain: async () => (started.resolve(), gate.promise) },
+  );
+  let closed = false;
+  let closing: Promise<void> | undefined;
+  try {
+    await started.promise;
+    const before = passes;
+    await until("passes go on while retention runs", async () => passes > before + 2, 5_000);
+    closing = s.close().then(() => void (closed = true));
+    // A whole core pass is far longer than a close that didn't wait for retention would take.
+    await x.core.pass();
+    expect(closed).toBe(false);
+  } finally {
+    gate.resolve();
+    await (closing ?? s.close());
+  }
+});
+
 test("retention drops a finished item's model outputs after 30 days and keeps the rest of its record to 62", async () => {
   w = await world();
   const a = await w.agent("a");
