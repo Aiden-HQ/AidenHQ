@@ -20,6 +20,7 @@ import {
   settle,
   settleEstimates,
   spendMeter,
+  spent,
   stampGeneration,
   type GenerationLookup,
   type Limits,
@@ -34,11 +35,6 @@ import { world, type World } from "../fixture.ts";
 import { sharedWorld } from "../shared-world.ts";
 import { until } from "../until.ts";
 
-// The day and month totals as a limit check reads them: the meter's when the limits carry one.
-const spent = async (tx: Parameters<typeof readTotals>[0], l: Limits) => {
-  const t = await (l.meter ? l.meter.totals(tx, l) : readTotals(tx, l));
-  return { spentDay: t.day, spentMonth: t.month };
-};
 // A sandbox harness call's row, written as the gateway writes it.
 const settleChild = (store: Store, c: SpendRef, r: { costUsd?: number; tokens: object }) => store.tx((tx) => settle(tx, { ...c, child: true }, r));
 const releaseChild = (store: Store, c: SpendRef) => store.tx((tx) => releaseUnstarted(tx, { ...c, child: true }));

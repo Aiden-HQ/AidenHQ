@@ -1,7 +1,7 @@
 import { lastFailure } from "./failure.ts";
 import { z } from "zod";
 import { askForm, type UserId, type WorkspaceId, CLOSED_TASK, FAILED, OPEN_TASK } from "../../kinds/index.ts";
-import { isEnvelope, openTaskSpend, readTotals, SPENT, TASK_USD, type Limits } from "../../policy/index.ts";
+import { isEnvelope, openTaskSpend, spent, SPENT, TASK_USD, type Limits } from "../../policy/index.ts";
 import { taskBucket } from "../../work/index.ts";
 import type { Tx } from "../../store/index.ts";
 import type { Registry } from "../../modhost/index.ts";
@@ -140,14 +140,14 @@ async function labelColors(tx: Tx, ws: WorkspaceId): Promise<Label[]> {
 
 /** The install's spend against its two limits, and the open tasks nearest the per-task cap, as policy counts them. */
 export async function spendNow(tx: Tx, ws: WorkspaceId, limits: Limits, now: Date): Promise<SpendNow> {
-  const s = await readTotals(tx, limits);
+  const s = await spent(tx, limits);
   const top = await openTaskSpend(tx, ws, { now, timezone: limits.timezone ?? "UTC", limit: 5 });
   const refs = new Map((await tx.query("select id, number, title from core.tasks where workspace_id = $1 and id = any($2::uuid[])", [ws, top.map((t) => t.task)])).rows.map((r) => [z.string().parse(r.id), taskRefOf(r)]));
   const tasks = top.flatMap((t) => {
     const task = refs.get(t.task);
     return task ? [{ task, spent: t.spent }] : [];
   });
-  return { day: { spent: s.day, cap: limits.dayUsd }, month: { spent: s.month, cap: limits.monthUsd }, task: { cap: limits.taskUsd ?? TASK_USD, tasks } };
+  return { day: { spent: s.spentDay, cap: s.limitDay }, month: { spent: s.spentMonth, cap: s.limitMonth }, task: { cap: limits.taskUsd ?? TASK_USD, tasks } };
 }
 
 // A schedule's settings revisions, the base a save of each field sends.

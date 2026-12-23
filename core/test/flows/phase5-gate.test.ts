@@ -92,6 +92,9 @@ browserTest(
     };
     const pending = (t: TaskId) => until("a pending owner decision", async () => (await x.q("select * from core.decisions where task_id = $1 and state = 'pending'", [t]))[0]);
 
+    // $1 already spent, before anything reads the kernel's total (it reads again only once a minute old, ADR 0032).
+    await x.q("insert into core.spend (workspace_id, effect_key, step, status, cost_usd) values ($1, 'earlier', 'earlier', 'settled', 1)", [x.ws]);
+
     // Sign in through the web's sign-in page.
     const a = await ctx!.newPage();
     await a.goto(`${url}/#/sign-in`);
@@ -109,11 +112,8 @@ browserTest(
     await a.getByRole("button", { name: "Save" }).click();
     await receipt(a).getByText("Daily spend limit: 50 → 1").waitFor();
     expect(await dayLimit()).toBe(1);
-    // Two steps each under the cap, at one frozen instant (one billing day, whatever the wall clock reads): only their sum is over it.
-    x.clock.frozenAt = Date.now();
-    expect((await modelStep(0.9))?.state).toBe("done");
+    // The money already spent has reached the new limit.
     expect((await modelStep(0.2))?.why).toContain("spend_limit");
-    delete x.clock.frozenAt;
 
     // Undo on the receipt: the old limit is live again for the next step.
     await receipt(a).getByRole("button", { name: "Undo" }).click();
