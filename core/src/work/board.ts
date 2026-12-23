@@ -216,18 +216,6 @@ export async function snooze(w: W, user: UserId, ref: string, until: Date | null
   return { ok: true };
 }
 
-// The position only moves forward.
-export async function seen(w: W, user: UserId, position: bigint): Promise<{ ok: true } | Refusal> {
-  if (position < 0n) return refuse("bad_position", "a position is not negative");
-  if (!(await ownUser(w, user))) return refuse("not_found", "no such user");
-  await w.tx.query(
-    `insert into core.user_seen (workspace_id, user_id, position) values ($1, $2, $3)
-     on conflict (workspace_id, user_id) do update set position = greatest(core.user_seen.position, excluded.position)`,
-    [w.ws, user, position.toString()],
-  );
-  return { ok: true };
-}
-
 // A Get started step the user set aside (or brought back); the model step can't be skipped.
 /** Home's Tips: `hidden` hides (or brings back) the whole card, `dismiss` retires one tip by its id. */
 export async function tips(w: W, user: UserId, b: { hidden?: boolean | undefined; dismiss?: string | undefined }): Promise<{ ok: true } | Refusal> {

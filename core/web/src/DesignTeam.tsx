@@ -116,7 +116,7 @@ function DigestSection() {
   return (
     <Section title="Digest and section card" hint="What happened while you were away, top three; a card with a header for each block of Home.">
       <div className="dsg-two">
-        <SectionCard title="Since you last looked" meta="Overnight" flush>
+        <SectionCard title="Overnight" flush>
           <DigestList items={DIGEST} more={{ label: "All 9", href: "#/design" }} />
         </SectionCard>
         <SectionCard title="Today" meta="3 meetings" action={<a href="#/design">Calendar</a>}>

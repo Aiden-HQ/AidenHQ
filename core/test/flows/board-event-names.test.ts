@@ -21,7 +21,6 @@ const NAMED: Record<string, string[]> = {
   "deploy.settled": ["updates"],
   "module.changed": ["fleet"],
   "module.live": ["fleet"],
-  "notice.owner": ["home"],
   "settings.applied": ["settings"],
   "settings.changed": ["settings"],
   "source.replayed": ["connections"],
@@ -49,8 +48,7 @@ function sources(dir: string): string[] {
 test("every dotted event kind the core writes is named for a board read, or listed as one no read shows", async () => {
   const found = new Set<string>();
   for (const f of sources(new URL("../../src", import.meta.url).pathname)) for (const m of readFileSync(f, "utf8").matchAll(/kind: "([a-z_]+\.[a-z_.]+)"/g)) found.add(m[1] ?? "");
-  // The notice digest is an event kind the board writes through its own door, never in a `kind:` literal.
-  const kinds = [...new Set([...found, ...Object.keys(NAMED), ...NONE])].filter((k) => k !== "notice.owner").sort();
+  const kinds = [...new Set([...found, ...Object.keys(NAMED), ...NONE])].sort();
   const b = await setup();
   const cookie = await b.signIn();
   const ac = new AbortController();
@@ -91,6 +89,6 @@ test("every dotted event kind the core writes is named for a board read, or list
   }
   const unplaced = kinds.filter((k) => !(k in NAMED) && !NONE.has(k) && names.get(k)?.length === 0);
   expect(unplaced).toEqual([]);
-  for (const [kind, want] of Object.entries(NAMED)) if (kind !== "notice.owner") expect([kind, names.get(kind)]).toEqual([kind, [...want].sort()]);
+  for (const [kind, want] of Object.entries(NAMED)) expect([kind, names.get(kind)]).toEqual([kind, [...want].sort()]);
   for (const kind of NONE) expect([kind, names.get(kind)]).toEqual([kind, []]);
 });

@@ -431,8 +431,6 @@ export type NeedRow = z.infer<typeof NeedRow>;
 export const Waiting = z.object({ id: Id, task: TaskRef, ageDays: z.number(), quietDays: z.number() });
 export type Waiting = z.infer<typeof Waiting>;
 /** `reopen`: an agent closed one of the owner's tasks and it is still closed, so the owner may reopen it. */
-export const SinceItem = z.object({ text: Fenced, at: At, task: TaskRef.nullable(), agent: FaceRef.nullable(), kind: z.enum(["done", "closed", "fyi"]), reopen: z.literal(true).optional() });
-export type SinceItem = z.infer<typeof SinceItem>;
 export const AgentState = z.enum(["working", "queued", "waiting", "idle", "failing", "paused"]);
 export type AgentState = z.infer<typeof AgentState>;
 export const Today = z.object({ timezone: z.string(), events: z.array(z.object({ id: Id, start: At, title: z.string(), all_day: z.boolean(), url: z.string().optional(), prep: z.string().optional() })) });
@@ -461,8 +459,6 @@ export const Home = z.object({
   /** Today's brief, for the brief overlay. */
   brief: z.object({ task: Id, identifier: z.string() }).optional(),
   waiting: z.object({ total: z.number(), rows: z.array(Waiting) }),
-  /** Past the retention watermark `clamped` is true and `from` is that watermark: the window began earlier than the log reaches, and `total` is null. */
-  since: z.object({ position: z.string(), from: z.string(), clamped: z.boolean(), total: z.number().nullable(), items: z.array(SinceItem) }),
   today: Today.optional(),
   /** The calendar's read: left out when no module declares one. */
   todayRead: TodayRead.optional(),
@@ -481,8 +477,6 @@ const NeedsPage = z.object({ offset: z.coerce.number().int().min(0).default(0), 
 // Hide or bring back all Tips, or dismiss one of them.
 const GetStartedTips = z.object({ hidden: z.boolean().optional(), dismiss: z.string().regex(/^[a-z][a-z0-9-]{0,30}$/).optional() }).refine((t) => (t.hidden === undefined) !== (t.dismiss === undefined), "name one thing: hidden or dismiss");
 const GetStartedSkip = z.object({ step: z.enum(["teammate", "reach"]), skipped: z.boolean().default(true) });
-// The newest event position the owner has seen.
-const HomeSeen = z.object({ position: z.string().regex(/^\d{1,18}$/) });
 
 // --- Agents, decisions, costs, flow, trace ---
 
@@ -1624,7 +1618,6 @@ export const ROUTES = {
   "GET /api/home": { auth: "session", input: NoInput, output: Home },
   "GET /api/home/needs": { auth: "session", input: NeedsPage, output: Needs },
   "POST /api/home/snooze": { auth: "session", input: HomeSnooze, output: Ok },
-  "POST /api/home/seen": { auth: "session", input: HomeSeen, output: Ok },
   "POST /api/get-started": { auth: "session", input: NoInput, output: Ok },
   "POST /api/get-started/skip": { auth: "session", input: GetStartedSkip, output: Ok },
   "POST /api/get-started/tips": { auth: "session", input: GetStartedTips, output: Ok },

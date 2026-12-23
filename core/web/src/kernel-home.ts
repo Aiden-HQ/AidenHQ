@@ -9,7 +9,6 @@ export type NeedRow = Of<typeof C.NeedRow>;
 export type Needs = Of<typeof C.Needs>;
 export type Question = Of<typeof C.Question>;
 export type Waiting = Of<typeof C.Waiting>;
-export type SinceItem = Of<typeof C.SinceItem>;
 export type GetStarted = Of<typeof C.GetStarted>;
 export type TaskRef = Of<typeof C.TaskRef>;
 export type FaceRef = Of<typeof C.FaceRef>;
@@ -22,7 +21,6 @@ export const homeApi = {
   needs: (offset: number, limit: number) => api("GET /api/home/needs", { input: { offset, limit } }),
   /** `until: null` is Undo: the row is back at once. */
   snooze: (ref: string, until: string | null) => api("POST /api/home/snooze", { input: { ref, until } }),
-  seen: (position: string) => api("POST /api/home/seen", { input: { position } }),
   /** Skip (or take back the skip of) the teammate or reach step; the model step can't be skipped. */
   skipStep: (step: "teammate" | "reach", skipped: boolean) => api("POST /api/get-started/skip", { input: { step, skipped } }),
   /** Hide (or bring back) all Tips, or dismiss one by its id. */
