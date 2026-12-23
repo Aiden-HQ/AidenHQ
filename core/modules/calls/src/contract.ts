@@ -1,0 +1,64 @@
+// The Meet service's private API: the module's worker and the service both use exactly this. Every name and text in it comes from
+// a web page or from people in a call: untrusted, and never proof of who someone is.
+import { z } from "zod";
+
+const Id = z.string().min(1).max(200);
+
+export const CallState = z.enum(["idle", "signing_in", "joining", "waiting", "in_call", "leaving"]);
+export const Reason = z.enum([
+  /** Google itself turned the attempt down ("You can't join this video call", a wrong code). */
+  "refused",
+  /** The host said no, or nobody answered in time. */
+  "not_admitted",
+  "bot_check", "signed_out", "removed", "ended", "left", "asked_to_leave", "chat_off",
+  /** The page is not one this service knows: Google changed it, or it shows something new. */
+  "page_changed",
+  /** The browser or the sound server ended or did not start. */
+  "crashed",
+]);
+
+/** `ref` is Meet's id for one device in this call, given only where the page itself ties it to this line or person, never by the name. */
+export const Person = z.strictObject({ ref: z.string().max(300).optional(), name: z.string().max(200), guest: z.literal(true).optional() });
+
+/** GET /status */
+export const Status = z.strictObject({
+  state: CallState,
+  /** null: not known, because the saved sign-in could not be read. */
+  signed_in: z.boolean().nullable(),
+  /** The signed-in account's own address, when Google's account page gave it. */
+  address: z.email().optional(),
+  call: z.strictObject({ id: Id, since: z.iso.datetime(), captions: z.boolean(), chat: z.boolean() }).optional(),
+});
+
+export const MEET_URL = /^https:\/\/meet\.google\.com\/([a-z]{3}-[a-z]{4}-[a-z]{3})(?:[?#].*)?$/;
+/** POST /join: 202, or 409 when busy. `name` is what people call the agent, for "<name>, leave". */
+export const JoinRequest = z.strictObject({ id: Id, url: z.string().regex(MEET_URL), notice: z.string().min(1).max(2_000), name: z.string().min(1).max(60).default("Aiden") });
+/** POST /leave */
+export const LeaveRequest = z.strictObject({ id: Id });
+
+/** POST /chat. A `key` sends once: a repeat answers with the first outcome. `unknown`: it was sent and never showed. */
+export const ChatRequest = z.strictObject({ id: Id, key: Id, text: z.string().min(1).max(5_000) });
+export const ChatReply = z.strictObject({ result: z.enum(["sent", "not_sent", "unknown"]), reason: z.enum(["not_in_call", "chat_off", "too_long", "page_changed", "not_shown"]).optional() });
+
+/** POST /say?id=&key=, a 16-bit PCM WAV as the body. */
+export const SAY_MAX_BYTES = 6 * 1024 * 1024;
+export const SayQuery = z.strictObject({ id: Id, key: Id });
+export const SayReply = z.strictObject({ result: z.enum(["spoken", "interrupted", "not_started"]), reason: z.enum(["not_in_call", "others_talking", "muted", "bad_audio", "call_over"]).optional() });
+
+const at = { n: z.number().int().positive(), call: Id.optional() };
+export const CallEvent = z.discriminatedUnion("type", [
+  z.strictObject({ ...at, type: z.literal("state"), state: CallState, reason: Reason.optional() }),
+  /** A line may come again, revised, until `final`. */
+  z.strictObject({ ...at, type: z.literal("caption"), line: z.string(), person: Person, text: z.string(), final: z.boolean() }),
+  z.strictObject({ ...at, type: z.literal("chat"), message: z.string(), person: Person, text: z.string() }),
+  /**
+   * Everyone else in the call, each with their own `ref`, within about 2 s of a change. Not Aiden, and not shared screens. null: who is
+   * there is not known now (the page cannot be read, or Meet shows fewer people than it counts), so nothing may rest on an older list.
+   */
+  z.strictObject({ ...at, type: z.literal("people"), people: z.array(Person).nullable() }),
+]);
+
+const WAIT_MAX_S = 25;
+/** GET /events?after=<n>&wait=<s>. A new `boot` means the service started again and numbers from 1: ask again from 0. */
+export const EventsQuery = z.strictObject({ after: z.coerce.number().int().nonnegative().default(0), wait: z.coerce.number().min(0).max(WAIT_MAX_S).default(0) });
+export const EventsReply = z.strictObject({ boot: z.uuid(), next: z.number().int().nonnegative(), events: z.array(CallEvent) });

@@ -28,7 +28,8 @@
     "modules/*/src",
     "modules/*/test",
     "modules/*/recipe",
-    "modules/browser/service/src"
+    "modules/browser/service/src",
+    "modules/calls/service/src"
   ],
   "exclude": [
     "test/fixtures/modules/broken",

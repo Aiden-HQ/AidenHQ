@@ -1,0 +1,135 @@
+// Meet's in-call chat: reading it and writing to it. Runs in the page; the panel must be open for messages to be there at all.
+// Portions adapted from Vexa (gmeet-chat.ts, Apache-2.0); see NOTICE. Changed: reads on each poll, tells a chat the host turned off
+// from a page it does not know, starts reading after Aiden's notice, and never repeats what Aiden itself sent.
+import { all, buttons, byIcon, byLabel, hasIcon, label, shown, words } from "./dom.ts";
+import { own, personOf, type Who } from "./people.ts";
+
+const MESSAGE = "[data-message-id]";
+const REOPEN_MS = 10_000;
+const SHOWN_WITHIN_MS = 8_000;
+const COMPOSER_WITHIN_MS = 10_000;
+/** How long a line equal to one Aiden sent is taken for Aiden's own. Meet heads those with no name, and can draw one twice. */
+const ECHO_MS = 120_000;
+/** Compared in lower case, in the languages Vexa lists. */
+const SEND = ["send", "verzend", "stuur", "senden", "nachricht", "envoyer", "enviar", "отправ", "invia"];
+
+export type Message = { message: string; person: Who; text: string };
+export type Sent = { result: "sent" | "not_sent" | "unknown"; reason?: "chat_off" | "too_long" | "page_changed" | "not_shown" };
+
+const seen = new Set<string>();
+const sent = new Map<string, number>();
+let opened = -REOPEN_MS;
+
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+async function until<T>(ms: number, find: () => T | undefined): Promise<T | undefined> {
+  for (const end = performance.now() + ms; ; await sleep(100)) {
+    const found = find();
+    if (found !== undefined || performance.now() > end) return found;
+  }
+}
+
+/** Meet numbers its side panels; chat is 2. A disabled one still counts: the host turned chat off. */
+const toggle = () => {
+  const every = all("button, [role=button]");
+  return every.find((b) => b.getAttribute("data-panel-id") === "2") ?? byIcon(["chat", "chat_bubble", "chat_bubble_outline", "forum"], every) ?? byLabel(/^chat\b/i, every);
+};
+const isOpen = () => toggle()?.getAttribute("aria-pressed") === "true";
+
+const messages = () => all(MESSAGE).filter((m) => !m.parentElement?.closest(MESSAGE));
+const textOf = (m: HTMLElement) => words((m.querySelector<HTMLElement>("[jsname=dTKtvb]") ?? m).innerText);
+
+/** The box to type in: the text field beside the messages, else the page's only one while the panel is open. */
+function composer(): HTMLElement | undefined {
+  const fields = all('textarea, [contenteditable=true]').filter((f) => shown(f) && !f.hasAttribute("disabled") && !f.closest('[class*="recaptcha" i], [id*="recaptcha" i], [name*="recaptcha" i]'));
+  const list = messages()[0];
+  for (let up = list?.parentElement; up; up = up.parentElement) {
+    const beside = fields.find((f) => up.contains(f));
+    if (beside) return beside;
+  }
+  return fields.length === 1 && isOpen() ? fields[0] : fields.find((f) => SEND.some((w) => label(f).toLowerCase().includes(w)));
+}
+
+/** Opens the panel when it is closed. Answers whether there is somewhere to type. */
+export function chatOpen(): boolean {
+  if (composer()) return true;
+  const t = toggle();
+  if (t && !isOpen() && performance.now() - opened >= REOPEN_MS) {
+    opened = performance.now();
+    t.click();
+  }
+  return false;
+}
+
+/** The send button of the box's own row; a row of several that say nothing gives none, and Enter sends. */
+function sendButton(box: HTMLElement): HTMLElement | undefined {
+  for (let up = box.parentElement, i = 0; up && i < 5; up = up.parentElement, i++) {
+    const row = all("button, [role=button]", up);
+    if (row.length) return byIcon(["send"], row) ?? row.find((b) => SEND.some((w) => label(b).toLowerCase().includes(w))) ?? (row.length === 1 && hasIcon(row[0]!) ? row[0] : undefined);
+  }
+  return undefined;
+}
+
+const written = (box: HTMLElement) => words(box instanceof HTMLTextAreaElement ? box.value : box.innerText);
+function write(box: HTMLElement, text: string): void {
+  box.focus();
+  document.execCommand("selectAll");
+  // The one edit both kinds of field take as typing, so the page's own code sees it.
+  document.execCommand(text ? "insertText" : "delete", false, text);
+}
+
+/** Writes to everyone in the call. "sent" only once the line shows in the list. */
+export async function send(text: string): Promise<Sent> {
+  const box = await until(COMPOSER_WITHIN_MS, () => (chatOpen() ? composer() : undefined));
+  if (!box) return { result: "not_sent", reason: toggle() ? "chat_off" : "page_changed" };
+  const line = words(text);
+  const count = () => messages().filter((m) => textOf(m) === line).length;
+  const before = count();
+  write(box, text);
+  if (written(box) !== line) {
+    const cut = line.startsWith(written(box)) && written(box) !== "";
+    write(box, "");
+    return { result: "not_sent", reason: cut ? "too_long" : "page_changed" };
+  }
+  sent.set(line, performance.now());
+  const button = sendButton(box);
+  if (button && (await until(2_000, () => buttons(button.parentElement ?? document).includes(button) || undefined))) button.click();
+  else box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true, cancelable: true }));
+  const landed = await until(SHOWN_WITHIN_MS, () => count() > before || undefined);
+  return landed ? { result: "sent" } : { result: "unknown", reason: "not_shown" };
+}
+
+/** Counts everything up to the notice as read, unread by anyone: what was written before Aiden said what it is stays private. */
+export function beginChat(notice: string): void {
+  const list = messages();
+  const at = list.findLastIndex((m) => textOf(m) === words(notice));
+  for (const m of list.slice(0, at + 1)) seen.add(m.getAttribute("data-message-id") ?? "");
+}
+
+/** The name over a run of messages: the nearest text above the first message of the smallest block that has one. */
+function sender(m: HTMLElement): { name: string; block: Element } {
+  for (let up = m.parentElement, i = 0; up && i < 5 && !up.matches("[aria-live], [role=list]"); up = up.parentElement, i++) {
+    const first = up.querySelector(MESSAGE);
+    const walker = document.createTreeWalker(up, NodeFilter.SHOW_TEXT);
+    for (let t = walker.nextNode(); t && !first?.contains(t); t = walker.nextNode()) {
+      const said = words(t.textContent);
+      if (said && !t.parentElement?.closest("i, button") && !/^\d{1,2}[:.]\d\d/.test(said)) return { name: said.slice(0, 200), block: up };
+    }
+  }
+  return { name: "", block: m };
+}
+
+/** New messages from other people. */
+export function newMessages(): Message[] {
+  const out: Message[] = [];
+  for (const m of messages()) {
+    const id = m.getAttribute("data-message-id") ?? "";
+    const text = textOf(m);
+    // One with no words yet is still being drawn.
+    if (seen.has(id) || !text) continue;
+    seen.add(id);
+    const { name, block } = sender(m);
+    if (performance.now() - (sent.get(text) ?? -ECHO_MS) < ECHO_MS || own(block, name)) continue;
+    out.push({ message: id.slice(0, 300), person: personOf(block, name), text: text.slice(0, 5_000) });
+  }
+  return out;
+}

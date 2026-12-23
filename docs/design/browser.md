@@ -1,7 +1,8 @@
 # The live browser
 
 One real browser on the owner's server, with one profile, that allowed agents use and the owner can watch and take over. Module
-`core/modules/browser` (official, off until the owner turns it on, a preview). Paths are relative to it.
+`core/modules/browser` (official, off until the owner turns it on, a preview). Paths are relative to it. Its image, screen and browser start
+and stop also serve the calls module (`docs/design/calls-service.md`), in a container and with a profile of its own.
 
 ## Who may use it
 

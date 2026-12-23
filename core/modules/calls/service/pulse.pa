@@ -1,0 +1,8 @@
+load-module module-native-protocol-unix
+# The speaker: everything the call plays.
+load-module module-null-sink sink_name=call_out sink_properties=device.description=Call_speaker
+# The microphone: only what `say` plays.
+load-module module-null-sink sink_name=voice sink_properties=device.description=Voice
+load-module module-remap-source source_name=voice_mic master=voice.monitor source_properties=device.description=Voice_microphone
+set-default-sink call_out
+set-default-source voice_mic
