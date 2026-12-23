@@ -786,10 +786,18 @@ async function nthBox(l: LoopWorld, task: TaskId, n: number) {
   const caller = { ws: WorkspaceId.parse(l.ws), sandbox: SandboxId.parse(String(r?.id)), gen: Number(r?.gen), kind: "session" as const, ref: owner.ref, item, untrusted: false, envelope: null };
   const served = (await calls.tools(caller))?.map((t) => t.name) ?? [];
   await calls.listed(caller, served);
-  return { id: String(r?.id), wait: String(r?.wait), handbook: String((r?.spec as { handbook: string }).handbook), served, call: (name: string, args: Record<string, unknown>) => calls.call(caller, name, args) };
+  return { id: String(r?.id), wait: String(r?.wait), item, handbook: String((r?.spec as { handbook: string }).handbook), served, call: (name: string, args: Record<string, unknown>) => calls.call(caller, name, args) };
 }
 
-test("a retried run is launched from the item's stored context, and a grant revoked meanwhile still refuses the call", async () => {
+// Ends a manual box as a failed harness, leaving its work item open for an explicit retry.
+async function failBox(l: LoopWorld, box: { id: string; wait: string }) {
+  await l.tx(async (t) => {
+    await t.tx.query("update core.sandboxes set state = 'exited', result = $2, run_state = '{}', ended_at = now() where id = $1", [box.id, JSON.stringify({ exit: "harness_failed", final: "", why: "boom" })]);
+    await resumeWait(t, box.wait, { exited: true });
+  });
+}
+
+test("a retried run reuses the item's stored context while its offered tools are unchanged, and a grant revoked meanwhile still refuses the call", async () => {
   const sent: unknown[] = [];
   const executor: Executor = { execute: async (c) => (sent.push(c.args), { outcome: "delivered", result: {} }) };
   await start({ executor, manualBoxes: true });
@@ -798,24 +806,136 @@ test("a retried run is launched from the item's stored context, and a grant revo
   await grant(agent, "slack", "post");
   const task = await w.task(agent);
   const first = await nthBox(w, task, 1);
-  await w.tx(async (t) => {
-    await t.tx.query("update core.sandboxes set state = 'exited', result = $2, run_state = '{}', ended_at = now() where id = $1", [first.id, JSON.stringify({ exit: "harness_failed", final: "", why: "boom" })]);
-    await resumeWait(t, first.wait, { exited: true });
-  });
+  await failBox(w, first);
   await until("the first run fails", async () => (await w.attempts(task))[0]?.state === "failed" || undefined);
-  // Everything a fresh render would read changes before the item runs again.
+  // A handbook change does not alter the retried item: its offered tools are the same.
   await w.q("update core.agents set handbook = 'A new handbook.' where id = $1", [agent]);
-  await w.q("delete from core.grants where agent_id = $1 and tool = 'post'", [agent]);
   await w.tx((x) => retry(x, agent, task, w.owner));
   w.clock.offsetMs += 61_000;
   await w.core.pass();
   const second = await nthBox(w, task, 2);
   expect(second.handbook).toBe(first.handbook);
   expect(own(second.served)).toEqual(["slack__post"]);
+  // The grant is rechecked when the tool runs: revoked after the read, the call is refused.
+  await w.q("delete from core.grants where agent_id = $1 and tool = 'post'", [agent]);
   const out = await second.call("slack__post", { channel: "c1" });
   expect(out.isError).toBe(true);
   expect(out.text).toContain("not_granted");
   expect(sent).toEqual([]);
+});
+
+test("a retry re-renders the item's context when its offered tool set changes, restoring or dropping a drifted tool", async () => {
+  await start({ manualBoxes: true });
+  const agent = await worker("drifter");
+  await tool("slack", "read");
+  await grant(agent, "slack", "read");
+  const drift = (reason: string | null) =>
+    w.q("update core.tools set drift = $2 where workspace_id = $1 and connection = 'slack' and tool = 'read'", [w.ws, reason]);
+  const prefix = async (item: string) => String((await w.q("select prefix_rev from core.contexts where workspace_id = $1 and work_item = $2", [w.ws, item]))[0]?.prefix_rev);
+  const offered = async (item: string) => {
+    const [stored] = await w.q("select p.tools from core.contexts c join core.context_prefixes p on p.workspace_id = c.workspace_id and p.rev = c.prefix_rev where c.workspace_id = $1 and c.work_item = $2", [w.ws, item]);
+    return (Array.isArray(stored?.tools) ? stored.tools : []).map((t: { connection: string; tool: string }) => `${t.connection}.${t.tool}`);
+  };
+  // A granted tool whose module has not yet read its tool list is held back from the first render.
+  await drift("its module did not answer its tool list");
+  const task = await w.task(agent);
+  const first = await nthBox(w, task, 1);
+  expect(own(first.served)).not.toContain("slack__read");
+  expect(await offered(first.item)).not.toContain("slack.read");
+  const before = await prefix(first.item);
+
+  // The drift clears: the retry of the retained item offers and runs the restored tool from a refreshed context.
+  await failBox(w, first);
+  await until("the first run fails", async () => (await w.attempts(task))[0]?.state === "failed" || undefined);
+  await drift(null);
+  await w.tx((x) => retry(x, agent, task, w.owner));
+  w.clock.offsetMs += 61_000;
+  await w.core.pass();
+  const second = await nthBox(w, task, 2);
+  expect(second.item).toBe(first.item);
+  expect(own(second.served)).toContain("slack__read");
+  const restored = await second.call("slack__read", { channel: "c1" });
+  expect(restored.isError).toBe(false);
+  expect(restored.text).toContain("read slack.read");
+  expect(await offered(second.item)).toContain("slack.read");
+  const afterRestore = await prefix(second.item);
+  expect(afterRestore).not.toBe(before);
+
+  // Drift back: the tool disappears from the next retry of the same item and its context refreshes again.
+  await failBox(w, second);
+  await until("the second run fails", async () => (await w.attempts(task))[1]?.state === "failed" || undefined);
+  await drift("its module did not answer its tool list");
+  await w.tx((x) => retry(x, agent, task, w.owner));
+  w.clock.offsetMs += 61_000;
+  await w.core.pass();
+  const third = await nthBox(w, task, 3);
+  expect(third.item).toBe(first.item);
+  expect(own(third.served)).not.toContain("slack__read");
+  const gone = await third.call("slack__read", { channel: "c1" });
+  expect(gone.isError).toBe(true);
+  expect(gone.text).toContain("unknown_tool");
+  expect(await offered(third.item)).not.toContain("slack.read");
+  expect(await prefix(third.item)).not.toBe(afterRestore);
+});
+
+test("a contract successor adopting a live box keeps the context its thread started with", async () => {
+  await start({ manualBoxes: true });
+  const agent = await worker("adopter");
+  await tool("slack", "read");
+  await grant(agent, "slack", "read");
+  const task = await w.task(agent);
+  const first = await nthBox(w, task, 1);
+  const [pending] = await w.q("select live_run from core.pending where workspace_id = $1 and agent_id = $2 and task_id = $3", [w.ws, agent, task]);
+  const firstRun = String(pending?.live_run);
+  const [wi] = await w.q("select origin_key from core.work_items where workspace_id = $1 and id = $2", [w.ws, first.item]);
+  const stored = async () => {
+    const [row] = await w.q("select c.prefix_rev, p.tools from core.contexts c join core.context_prefixes p on p.workspace_id = c.workspace_id and p.rev = c.prefix_rev where c.workspace_id = $1 and c.work_item = $2", [w.ws, first.item]);
+    return { prefixRev: String(row?.prefix_rev), tools: (Array.isArray(row?.tools) ? row.tools : []).map((t: { connection: string; tool: string }) => `${t.connection}.${t.tool}`) };
+  };
+  const before = await stored();
+  expect(before.tools).toContain("slack.read");
+  expect((await w.q("select state, stop_reason from core.sandboxes where id = $1", [first.id]))[0]).toEqual({ state: "launching", stop_reason: null });
+  // The offered set changes while the box is live; a contract successor (a new run of the same item) adopts that box.
+  await w.q("update core.tools set drift = $2 where workspace_id = $1 and connection = 'slack' and tool = 'read'", [w.ws, "its module did not answer its tool list"]);
+  await w.tx(async (x) => {
+    const successor = await x.engine.spawn(x.tx, { kind: "attempt", key: "successor:1", input: { ws: w.ws, agent, task, item: first.item }, contract: 1, origKey: String(wi?.origin_key) });
+    await x.tx.query("update core.pending set live_run = $2 where workspace_id = $1 and agent_id = $3 and task_id = $4 and live_run = $5", [w.ws, successor, agent, task, firstRun]);
+    await x.tx.query("update core.attempts set state = 'superseded', waiting = null, ended_at = now(), why = 'contract replaced' where id = $1 and state = 'running'", [firstRun]);
+  });
+  await until("the successor waits on the adopted box", async () =>
+    (await w.q("select 1 from core.attempts where workspace_id = $1 and task_id = $2 and id <> $3 and state = 'running' and waiting->>'name' is not null", [w.ws, task, firstRun])).length > 0 || undefined,
+  );
+  expect(await stored()).toEqual(before);
+});
+
+test("a refreshed context starts a fresh thread even when the box's served catalog is unchanged", async () => {
+  await start({ manualBoxes: true });
+  const agent = await worker("threaded");
+  await tool("slack", "read");
+  await grant(agent, "slack", "read");
+  const task = await w.task(agent);
+  const first = await nthBox(w, task, 1);
+  const prefix = async () => String((await w.q("select prefix_rev from core.contexts where workspace_id = $1 and work_item = $2", [w.ws, first.item]))[0]?.prefix_rev);
+  const before = await prefix();
+  await w.tx(async (t) => {
+    await t.tx.query("update core.sandboxes set state = 'exited', result = $2, run_state = '{}', ended_at = now() where id = $1", [first.id, JSON.stringify({ exit: "harness_failed", final: "", why: "boom", harnessSession: "thread-1" })]);
+    await resumeWait(t, first.wait, { exited: true });
+  });
+  await until("the first run fails", async () => (await w.attempts(task))[0]?.state === "failed" || undefined);
+  // A new grant on a connection that needs connecting is offered by the context, while the box's served catalog leaves it out.
+  await w.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'gh', 'official', 'd', 'loaded')", [w.ws]);
+  await w.q("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'gh', 'gh', '{\"kind\":\"http\"}', 'needs_connect')", [w.ws]);
+  await tool("gh", "pr_read");
+  await grant(agent, "gh", "pr_read");
+  await w.tx((x) => retry(x, agent, task, w.owner));
+  w.clock.offsetMs += 61_000;
+  await w.core.pass();
+  const second = await nthBox(w, task, 2);
+  expect(second.served).not.toContain("gh__pr_read");
+  expect(await prefix()).not.toBe(before);
+  expect(second.handbook).toContain("## More tools");
+  expect(second.handbook).toContain("pr_read");
+  expect((await w.q("select spec->>'fresh' as fresh from core.sandboxes where id = $1", [second.id]))[0]).toEqual({ fresh: "true" });
 });
 
 test("agent comments are never owner turns", async () => {

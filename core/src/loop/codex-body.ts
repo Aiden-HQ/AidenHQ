@@ -163,7 +163,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
       const missing = required.missing.map((m) => `${m.name} (${m.why})`).join("; ");
       return { unfinished: { why: `required scoped tools are unavailable: ${missing}`, code: "tools_failing", cause: "failed" as const } };
     }
-    await contextStep(a, store, d);
+    const { refreshed } = await contextStep(a, store, d);
     const ctx = await store.tx((tx) => readContext(tx, a));
     // The provider is read with the pick it resolves on: a launch never sends one provider's model to another.
     const provider = models.provider();
@@ -235,7 +235,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
         return { stopped: o.said, ...(o.record ? { reply: o.record } : {}), ...close, unfinished: o.unfinished };
       };
       for (;;) {
-        const end = await run(a, `${T(turn)}`, { ...ask, ...prompt });
+        const end = await run(a, `${T(turn)}`, { ...ask, ...prompt, ...(refreshed && turn === 1 ? { fresh: true as const } : {}) });
         if ("kind" in end) {
           // What an earlier turn did still stands: its close, and its report or close note. A close answers the comments those turns read;
           // with none, they stay owed.
