@@ -189,9 +189,11 @@ export function connectionStatusPort(store: Store, settings: Pick<Settings, "rea
       const on = rows.filter((r) => r.status === "connected").map((r) => z.string().parse(r.name));
       const model = on.includes(await activeProvider(settings, ws));
       const chosen = (await settings.read(ws, [CHANNELS]))[0]?.value;
-      // Only the channels delivery would try: the owner's saved order can leave one out.
-      const tried = channelOrder(chosen, await liveChannels(store.pool, ws, o.reach?.(ws) ?? []), "report");
-      const channels = tried.filter((c) => c.reaches).map((c) => ({ connection: c.connection, title: c.title }));
+      // Only the channels delivery would try (the owner's saved order can leave one out), listed in the modules' declared
+      // order: the first is where the Board says to write to Aiden, and a push-only channel comes after the chat ones.
+      const all = await liveChannels(store.pool, ws, o.reach?.(ws) ?? []);
+      const tried = new Set(channelOrder(chosen, all, "report"));
+      const channels = all.filter((c) => c.reaches && tried.has(c)).map((c) => ({ connection: c.connection, title: c.title }));
       const boardOnly = Array.isArray(chosen) && chosen.length === 0;
       return { model: { ready: model, state: model ? "ready" : "auth" }, reach: { set: channels.length > 0 || boardOnly, transports: channels.map((c) => c.connection), channels }, connected: on.filter((n) => !isProvider(n)) };
     },
