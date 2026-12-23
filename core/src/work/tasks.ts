@@ -9,7 +9,7 @@ import { taskTitle } from "../text/index.ts";
 import { lockChat, lockNumbering, lockPart, type Tx } from "../store/index.ts";
 import { cancelForRun, type TaskWaits } from "../writes/index.ts";
 import { routeTo } from "./teams.ts";
-import { pendingStep, taskStep, type Assignee, type Filer, type PendingEvent, type PendingState, type Requester, type TaskEffect, type TaskEvent, type TaskState, type WaitOn } from "./decide.ts";
+import { FAULTS, pendingStep, taskStep, type Assignee, type Filer, type PendingEvent, type PendingState, type Requester, type TaskEffect, type TaskEvent, type TaskState, type WaitOn } from "./decide.ts";
 import { requesterOf, type Purpose, type Route } from "./requester.ts";
 import { linkTasks } from "./stale-refs.ts";
 import { type OnlyIf } from "@aidenhq/core-sdk";
@@ -141,9 +141,12 @@ async function loadPending(w: W, agent: AgentId, task: TaskId, at: Date): Promis
     ).rows[0],
   );
   const dueRev = item && item.toRev > due.due_rev ? item.toRev : due.due_rev;
+  // An item waiting to run again after a fault (never one that is live or parked).
+  const faulted = r.item !== null && r.live_run === null && r.failed_rev === null
+    && FAULTS.has((await w.tx.query("select outcome->>'code' as code from core.attempts where workspace_id = $1 and task_id = $2 and work_item = $3 order by started_at desc, id desc limit 1", [w.ws, task, r.item])).rows[0]?.code);
   // No model yet is no slot: the row stays owed, and the scheduler's due pass starts it once one works.
   const noSlot = r.at_cap || (await awaitsModel(w));
-  return { agent, task, revision: r.revision, acked: r.acked, dueRev, afterDue: due.after_due, dueAt: r.due_at, liveRun: r.live_run, item, seq: r.seq, fails: r.fails, failedRev: r.failed_rev, atCap: noSlot, agentOff: r.agent_off, targetGone: r.target_gone };
+  return { agent, task, revision: r.revision, acked: r.acked, dueRev, afterDue: due.after_due, dueAt: r.due_at, liveRun: r.live_run, item, seq: r.seq, fails: r.fails, failedRev: r.failed_rev, atCap: noSlot, agentOff: r.agent_off, targetGone: r.target_gone, faulted };
 }
 
 // Applies one pending-work row (P1-P6) under the row lock; a spawn joins this transaction.
@@ -238,7 +241,7 @@ export async function mismatched(w: W, task: TaskId, policy: string): Promise<st
 }
 // The policy a task an actor creates carries: an agent's bound attempt makes its child under a derived policy (depth + 1, same
 // root, no reply); any other attempt's task carries its policy as it is, answering no ask.
-async function childOf(w: W, by: Actor): Promise<Provenance> {
+export async function childOf(w: W, by: Actor): Promise<Provenance> {
   const own = await policyOfActor(w, by);
   const p = await policyFor(w.tx, { ws: w.ws, policy: own.policy });
   if (!isBound(p)) return { policy: own.policy, ask: null };
@@ -1034,7 +1037,13 @@ export async function comment(w: W, task: TaskId, b: { body: string; by: Actor; 
   const ownerPrincipal = isOwnerPrincipal(b.by, { userRole: () => role, attests: w.attests });
   // The task lock comes before the event head's, the order every attempt transaction takes; it comes before the part's too,
   // the order a parent's close takes them (the parent, then the children waiting on it).
-  await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [w.ws, task]);
+  const row = await w.tx.query(
+    `select t.created_by->>'kind' <> 'schedule' and exists (select 1 from core.schedules s where s.workspace_id = t.workspace_id and s.id = t.schedule_id and s.task_template ? 'reads') as repeats
+       from core.tasks t where t.workspace_id = $1 and t.id = $2 for no key update of t`,
+    [w.ws, task],
+  );
+  // What is said on a repeat (`createRepeat`) is for its next runs, which read it there: the task itself never runs.
+  if (row.rows[0]?.repeats === true) b = { ...b, attach: true };
   // The owner's answer may make a filer's part. createTask takes the task-number lock and then the event head, so take
   // both before this comment's head (in the part-join order: the part lock, then the number), or a concurrent creation
   // holding the number would wait on the head this transaction holds. `created_by`'s kind and agent never change (only a
@@ -1483,11 +1492,17 @@ export async function attach(w: Pick<W, "tx" | "ws">, task: TaskId, b: { name: s
   return id;
 }
 
+/** Where a repeat's results go: the conversation it was asked in and the connection the owner wrote from there; with neither, their channels. */
+export const Report = z.object({ chat: TaskId.optional(), via: z.string().optional() });
+export type Report = z.infer<typeof Report>;
+/** `tools` and `reads`: what its runs may use (`runTools`, scheduler.ts); `note`: what every run is told after its instructions. */
+type RepeatOf = { tools: string[]; reads: true; report: Report; needs: string[]; note: string };
+
 // A recurring task: the schedule files its agent (the task's own, or `agent` for an owner's task an agent runs) a copy of
 // the template (with the task's tools and the authority it was made with) on its cron, and the task points at it. The
 // first slot is found the way the scheduler finds each next one. Downtime files one run, and a slot passes while the
-// last run is still active.
-export async function recur(w: W, task: TaskId, b: { cron: string; tz: string; by: Actor; agent?: AgentId }): Promise<string | Refusal> {
+// last run is still active. `repeat`: how a repeat made on the owner's word runs (`createRepeat`, repeat.ts).
+export async function recur(w: W, task: TaskId, b: { cron: string; tz: string; by: Actor; agent?: AgentId; repeat?: RepeatOf }): Promise<string | Refusal> {
   const { rows } = await w.tx.query("select number, title, body, assignee_agent_id, schedule_id, tools, created_authority, read_only from core.tasks where workspace_id = $1 and id = $2 for no key update", [w.ws, task]);
   const t = z.object({ read_only: z.boolean(), number: z.coerce.number(), title: z.string(), body: z.string(), assignee_agent_id: AgentId.nullable(), schedule_id: z.string().nullable(), tools: z.array(z.string()).nullable(), created_authority: Authority }).parse(rows[0]);
   const agent = b.agent ?? t.assignee_agent_id;
@@ -1499,8 +1514,9 @@ export async function recur(w: W, task: TaskId, b: { cron: string; tz: string; b
   if (problem) return refuse("invalid", problem);
   const next = nextSlot(b.cron, b.tz, w.now());
   // Each run names its definition, whose later comments change what the runs do.
-  const template = { title: t.title, body: `Definition: task #${t.number}.\n\n${t.body}`, authority: t.created_authority, catch_up: "latest", concurrency: "skip_if_active", ...(t.tools ? { tools: t.tools } : {}) };
-  const made = await w.tx.query("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at) values ($1, $2, $3, $4, $5, $6) returning id", [w.ws, agent, JSON.stringify(template), b.cron, b.tz, next]);
+  const { needs = [], note, ...runs } = b.repeat ?? {};
+  const template = { title: t.title, body: `Definition: task #${t.number}.\n\n${t.body}${note ? `\n\n${note}` : ""}`, authority: t.created_authority, catch_up: "latest", concurrency: "skip_if_active", ...(t.tools ? { tools: t.tools } : {}), ...runs };
+  const made = await w.tx.query("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at, needs) values ($1, $2, $3, $4, $5, $6, $7) returning id", [w.ws, agent, JSON.stringify(template), b.cron, b.tz, next, needs]);
   const id = z.string().parse(made.rows[0]?.id);
   await w.tx.query("update core.tasks set schedule_id = $3 where workspace_id = $1 and id = $2", [w.ws, task, id]);
   await emit(w, "task.recurring", { actor: b.by, task, body: { schedule: id } });
@@ -1520,6 +1536,9 @@ export async function stopRecurring(w: W, task: TaskId, by: Actor): Promise<bool
   );
   if (!gone.rows[0]) return false;
   await emit(w, "task.recurring_stopped", { actor: by, task, body: { schedule: z.string().parse(gone.rows[0].id) } });
+  // An agent's task that was never more than the repeat's text (`createRepeat`) ends with it.
+  const quiet = await w.tx.query(`select 1 from core.tasks t where t.workspace_id = $1 and t.id = $2 and ${OPEN_TASK("t")} and t.assignee_agent_id is not null and not exists (select 1 from core.inputs n where n.workspace_id = t.workspace_id and n.task_id = t.id)`, [w.ws, task]);
+  if (quiet.rowCount) await close(w, task, "done", by);
   return true;
 }
 

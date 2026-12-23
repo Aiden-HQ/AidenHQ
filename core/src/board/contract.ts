@@ -366,8 +366,13 @@ const TaskCreate = z.object({
   priority: Priority.optional(),
   bucket: Bucket.optional(),
   planOn: z.iso.date().optional(),
+  /** An agent's task that repeats: `needs` the connections it reads, `writes` the tools it may change something with. It runs once now. */
+  repeats: z.object({ cron: z.string().min(1).max(100), tz: z.string().min(1).max(60).optional(), needs: z.array(z.string().max(100)).max(10).default([]), writes: z.array(z.string().max(200)).max(20).default([]) }).optional(),
+  /** Made once per task and resent on a retry, so it is made once. */
+  request: z.uuid().optional(),
 });
-const TaskCreated = z.object({ id: Id, identifier: z.string() });
+/** `said`: a repeat in words, as stored. */
+const TaskCreated = z.object({ id: Id, identifier: z.string(), said: z.string().optional() });
 /** `wait`: the wait a reply answers (`TaskWait.wait`, a Needs row's `wait`); if the task no longer waits on it, the reply is refused as stale. */
 // `request`: made once per send and resent on a retry, so a chat message is posted once (the chat route's own key).
 const TaskComment = z.object({ body: z.string().trim().min(1).max(20_000), wait: Id.optional(), request: z.uuid().optional() });
@@ -415,13 +420,33 @@ const RecurringStopped = z.object({ stopped: z.boolean() });
 /** A multiple-choice question an agent asks (its recommended option first); the owner may always answer in their own words. */
 export const Question = z.object({ question: z.string(), options: z.array(z.string()), multi: z.boolean().optional() });
 export type Question = z.infer<typeof Question>;
+/** A write as its card shows it: the question, then what will be sent. `complete`: every argument is here, whole. */
+export const WriteCard = z.object({
+  layout: z.enum(["message", "event", "action"]),
+  title: z.string(),
+  /** What the approving button says. */
+  action: z.string(),
+  /** The Needs you line under the question. */
+  waits: z.string(),
+  /** The question when a send could not be confirmed. */
+  check: z.string(),
+  fields: z.array(z.object({ label: z.string(), value: z.string() })),
+  body: z.string().nullable(),
+  /** Lines of the body left out. */
+  more: z.number(),
+  /** Code confirms the card shows every argument that will be sent, so Approve works without opening the full request. */
+  complete: z.boolean(),
+});
+export type WriteCard = z.infer<typeof WriteCard>;
 /** Every row says what is asked (`title`) and why, in words the kernel chose; the board adds who and when. */
-const Asks = { title: z.string(), why: z.string() };
+// `group`: what an agent asks of the owner, or the owner's own to-do. `link`: where it came from, and the connection that reaches it.
+const Asks = { title: z.string(), why: z.string(), group: z.enum(["ask", "todo"]), link: z.object({ url: z.string(), connection: z.string().nullable() }).nullable() };
 export const NeedRow = z.discriminatedUnion("kind", [
   // `options` are the first question's, for one-tap answers; `questions` is the whole form (one typed question when the ask offered none).
   z.object({ ...Asks, kind: z.literal("answer"), id: Id, wait: Id, since: At, task: TaskRef, agent: FaceRef.nullable(), question: Fenced, options: z.array(z.string()), questions: z.array(Question) }),
-  z.object({ ...Asks, kind: z.literal("approval"), id: Id, since: At, task: TaskRef.nullable(), agent: FaceRef.nullable(), decision: DecisionRow }),
-  z.object({ ...Asks, kind: z.literal("open"), id: Id, since: At, task: TaskRef, agent: FaceRef.nullable() }),
+  z.object({ ...Asks, kind: z.literal("approval"), id: Id, since: At, task: TaskRef.nullable(), agent: FaceRef.nullable(), decision: DecisionRow, card: WriteCard, note: z.object({ note: z.string(), concern: z.boolean() }).nullable() }),
+  // The owner's own task (no `agent`), or an agent's that stopped. `chip` and `carried` (workdays in Today) show on a to-do.
+  z.object({ ...Asks, kind: z.literal("open"), id: Id, since: At, task: TaskRef, agent: FaceRef.nullable(), chip: z.string().optional(), carried: z.number().optional() }),
   z.object({ ...Asks, kind: z.literal("failed"), id: Id, since: At, task: TaskRef, agent: FaceRef, detail: Fenced.nullable() }),
   z.object({ ...Asks, kind: z.literal("question"), id: Id, since: At, task: TaskRef, agent: FaceRef.nullable(), question: OwnerQuestion }),
   // A write whose delivery no check or agent could confirm: `id` is the write's, `task` its task when it has one.
@@ -452,10 +477,13 @@ export const GetStarted = z.object({
   tips: z.object({ hidden: z.boolean(), dismissed: z.array(z.string()) }),
 });
 export type GetStarted = z.infer<typeof GetStarted>;
+/** `total`: every row, both groups (what a page is a page of). `asks`: the first group alone. */
+export const Needs = z.object({ total: z.number(), asks: z.number(), rows: z.array(NeedRow) });
+export type Needs = z.infer<typeof Needs>;
 export const Home = z.object({
   asOf: At,
   greeting: z.object({ needs: z.number() }),
-  needs: z.object({ total: z.number(), rows: z.array(NeedRow) }),
+  needs: Needs,
   /** Today's brief, for the brief overlay. */
   brief: z.object({ task: Id, identifier: z.string() }).optional(),
   waiting: z.object({ total: z.number(), rows: z.array(Waiting) }),
@@ -470,8 +498,6 @@ export const Home = z.object({
 export type Home = z.infer<typeof Home>;
 // `ref` is task:<id> or decision:<id>; `until: null` wakes it at once.
 const HomeSnooze = z.object({ ref: z.string().max(80), until: z.iso.datetime({ offset: true }).nullable() });
-export const Needs = z.object({ total: z.number(), rows: z.array(NeedRow) });
-export type Needs = z.infer<typeof Needs>;
 const NeedsPage = z.object({ offset: z.coerce.number().int().min(0).default(0), limit: z.coerce.number().int().min(1).max(100).default(50) });
 // The model step can't be skipped: nothing runs without one.
 // Hide or bring back all Tips, or dismiss one of them.
@@ -713,24 +739,6 @@ export const ApprovalSummary = z.object({
   needed: z.string(),
 });
 export type ApprovalSummary = z.infer<typeof ApprovalSummary>;
-/** A write as its card shows it: the question, then what will be sent. `complete`: every argument is here, whole. */
-export const WriteCard = z.object({
-  layout: z.enum(["message", "event", "action"]),
-  title: z.string(),
-  /** What the approving button says. */
-  action: z.string(),
-  /** The Needs you line under the question. */
-  waits: z.string(),
-  /** The question when a send could not be confirmed. */
-  check: z.string(),
-  fields: z.array(z.object({ label: z.string(), value: z.string() })),
-  body: z.string().nullable(),
-  /** Lines of the body left out. */
-  more: z.number(),
-  /** Code confirms the card shows every argument that will be sent, so Approve works without opening the full request. */
-  complete: z.boolean(),
-});
-export type WriteCard = z.infer<typeof WriteCard>;
 export const Explanation = z.object({
   id: Id,
   card: WriteCard,

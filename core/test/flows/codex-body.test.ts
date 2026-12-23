@@ -80,6 +80,12 @@ async function ends(l: LoopWorld, b: { id: string; wait: string }, result: Recor
   });
 }
 
+// The one retry after a fault (retry-faults.test.ts), started before its backoff is over.
+async function retryNow(l: LoopWorld, task: TaskId) {
+  await l.q("update core.pending set due_at = now() where task_id = $1", [task]);
+  await l.core.pass();
+}
+
 test("a run is a Codex turn in a box: launched with the legacy prompt, its final words the reply, and the task's thread resumed next time", async () => {
   const l = await codexWorld();
   const agent = await l.agent("aiden");
@@ -265,12 +271,16 @@ test("a close a call asked for closes the task at the finish, and a timed-out bo
   expect((await l.comments(task)).map((c) => c.body)).toEqual(["Done: removed the stale branches."]);
 
   const t2 = await l.task(agent, { title: "Long job" });
-  const b2 = await box(l, t2, 1);
-  await ends(l, b2, { exit: "timeout", final: "", harnessSession: "t2" });
+  await ends(l, await box(l, t2, 1), { exit: "timeout", final: "", harnessSession: "t2" });
   await l.settled(t2);
+  expect(await l.comments(t2)).toEqual([]);
+  await retryNow(l, t2);
+  await ends(l, await box(l, t2, 2), { exit: "timeout", final: "", harnessSession: "t2" });
+  await l.settled(t2, 2);
   expect((await l.comments(t2)).map((c) => c.body).join("\n")).toContain("**Timed out.**");
   // A run that did not finish is no `done` run: its attempt is recorded failed, with why.
-  expect(await l.q("select state, why, outcome from core.attempts where task_id = $1", [t2])).toEqual([{ state: "failed", why: "timed out", outcome: { kind: "failed", why: "timed out", code: "timeout" } }]);
+  const timeout = { state: "failed", why: "timed out", outcome: { kind: "failed", why: "timed out", code: "timeout" } };
+  expect(await l.q("select state, why, outcome from core.attempts where task_id = $1", [t2])).toEqual([timeout, timeout]);
   // Its notice asks for "continue": its item parks, still owed, and the owner's next word runs it again.
   expect((await l.pending(agent, t2))?.failed_rev).toBe("1");
   expect((await l.q("select state from core.attempts where task_id = $1", [task]))[0]?.state).toBe("done");
@@ -532,23 +542,27 @@ test("a run that looped on a tool call fails even when a later turn of it ends o
   await ends(l, await box(l, task, 2), { exit: "done", final: "Blocked: my arguments never arrive.", harnessSession: "t" }, { calls: 1 });
   await l.settled(task);
   expect(await l.q("select state, why, outcome->>'code' as code from core.attempts where task_id = $1", [task])).toEqual([{ state: "failed", why: "its tool calls looped: the same tool call got the same answer 4 times in a row and was made again", code: "tool_loop" }]);
+  // It loops again on its retry: now the task says so, with what the agent said.
+  await retryNow(l, task);
+  await ends(l, await box(l, task, 3), { exit: "done", final: "Blocked: my arguments never arrive.", harnessSession: "t" }, { calls: 62, looped: "the same call again" });
+  await l.settled(task, 2);
   expect((await l.comments(task)).map((c) => c.body).join("\n")).toContain("The agent said: Blocked: my arguments never arrive.");
 }, 30_000);
 
 // How a run's end and its calls' state decide what it posts: each row is one task whose box ended by hand. `said` is what the
-// agent posted (replies and notices, in order); every row is one box only (a run that made calls, or said nothing on purpose, is not sent back).
-const outcomes: { title: string; end: Record<string, unknown>; run?: Record<string, unknown>; stop?: string; said: (string | RegExp)[]; failed?: string | null; status?: string }[] = [
+// agent posted (replies and notices, in order); `fault`: the run is retried once first, and fails the same way; every other row is one box only (a run that made calls, or said nothing on purpose, is not sent back).
+const outcomes: { title: string; end: Record<string, unknown>; run?: Record<string, unknown>; stop?: string; said: (string | RegExp)[]; failed?: string | null; status?: string; fault?: true }[] = [
   { title: "NO_REPLY posts nothing", end: { exit: "done", final: "NO_REPLY" }, said: [] },
   { title: "a trailing NO_REPLY line is a note", end: { exit: "done", final: "Noted the deploy.\nNO_REPLY" }, said: ["Noted the deploy."] },
   { title: "words with calls behind them are the reply", end: { exit: "done", final: "Read them." }, run: { calls: 1 }, said: ["Read them."] },
   { title: "words after a tool's report are said once, with the report", end: { exit: "done", final: "Here." }, run: { reported: "Report." }, said: ["Report.\n\nHere."] },
   { title: "a close's note is the reply of a run that says nothing else", end: { exit: "done", final: "NO_REPLY" }, run: { close: "done", closeNote: "Closed: merged.", calls: 1 }, said: ["Closed: merged."], status: "done" },
-  { title: "a run that ended with no words says it stopped", end: { exit: "done", final: "" }, said: [/^\*\*Stopped before finishing:\*\*/], failed: "ended without a reply" },
+  { title: "a run that ended with no words says it stopped", end: { exit: "done", final: "" }, said: [/^\*\*Stopped before finishing:\*\*/], failed: "ended without a reply", fault: true },
   { title: "a harness failure says its first line and how to go on", end: { exit: "harness_failed", final: "", why: "codex app-server exited (1)\nmore" }, said: ["**Failed**: codex app-server exited (1) Say **continue** to pick up where it stopped."], failed: "the harness failed: codex app-server exited (1)" },
   { title: "a harness failure after the run closed its task: the close stands with its note, and no failure notice", end: { exit: "harness_failed", final: "", why: "codex app-server exited (137)" }, run: { close: "done", closeNote: "Closed: merged." }, said: ["Closed: merged."], failed: "the harness failed: codex app-server exited (137)", status: "done" },
   { title: "a stop another actor made says nothing, but keeps the note a tool made", end: { exit: "stopped", final: "" }, stop: "stopped", run: { reported: "needs both" }, said: ["needs both"] },
   { title: "a stop another actor made says nothing at all without a note", end: { exit: "stopped", final: "" }, stop: "stopped", said: [] },
-  { title: "a run that ended on failing tool calls failed whatever its words say", end: { exit: "done", final: "Blocked: the tool drops my arguments." }, run: { calls: 9, failing: 3 }, said: [/^\*\*Failed:\*\* its last 3 tool calls failed\. The agent said: Blocked: the tool drops my arguments\./], failed: "its last 3 tool calls failed" },
+  { title: "a run that ended on failing tool calls failed whatever its words say", end: { exit: "done", final: "Blocked: the tool drops my arguments." }, run: { calls: 9, failing: 3 }, said: [/^\*\*Failed:\*\* its last 3 tool calls failed\. The agent said: Blocked: the tool drops my arguments\./], failed: "its last 3 tool calls failed", fault: true },
   { title: "two failing calls in a row do not fail it", end: { exit: "done", final: "Done." }, run: { calls: 9, failing: 2 }, said: ["Done."] },
   { title: "a run that closed its task stands despite failing calls", end: { exit: "done", final: "NO_REPLY" }, run: { calls: 4, failing: 4, close: "done", closeNote: "Closed." }, said: ["Closed."], status: "done" },
 ];
@@ -557,16 +571,20 @@ for (const row of outcomes) {
     const l = await codexWorld();
     const agent = await l.agent("aiden");
     const task = await l.task(agent, { title: "Outcome" });
-    const b = await box(l, task, 1);
-    if (row.stop) await l.q("update core.sandboxes set stop_reason = $2 where id = $1", [b.id, row.stop]);
-    await ends(l, b, { harnessSession: "t", ...row.end }, { calls: 1, worked: false, created: 0, ...row.run });
-    await l.settled(task);
+    const runs = row.fault ? 2 : 1;
+    for (let n = 1; n <= runs; n++) {
+      if (n > 1) await retryNow(l, task);
+      const b = await box(l, task, n);
+      if (row.stop) await l.q("update core.sandboxes set stop_reason = $2 where id = $1", [b.id, row.stop]);
+      await ends(l, b, { harnessSession: "t", ...row.end }, { calls: 1, worked: false, created: 0, ...row.run });
+      await l.settled(task, n);
+    }
     const said = (await l.comments(task)).map((c) => c.body);
     expect(said).toHaveLength(row.said.length);
     row.said.forEach((want, i) => (typeof want === "string" ? expect(said[i]).toBe(want) : expect(said[i]).toMatch(want)));
     if (row.failed !== undefined) expect((await l.q("select why from core.attempts where task_id = $1", [task]))[0]?.why).toBe(row.failed);
     if (row.status) expect((await l.q("select status from core.tasks where id = $1", [task]))[0]?.status).toBe(row.status);
-    expect((await l.q("select count(*)::int as n from core.sandboxes where task_id = $1", [task]))[0]?.n).toBe(1);
+    expect((await l.q("select count(*)::int as n from core.sandboxes where task_id = $1", [task]))[0]?.n).toBe(runs);
   }, 30_000);
 }
 
@@ -1052,7 +1070,9 @@ test("a scoped run ends failed before launch when a required granted tool is dri
   expect(await l.q("select count(*)::int as n from core.contexts c join core.attempts a on a.workspace_id = c.workspace_id and a.work_item = c.work_item where a.task_id = $1", [task])).toEqual([{ n: 0 }]);
 
   await l.q("update core.tools set drift = null where workspace_id = $1 and connection = 'catalog' and tool = 'intake_items'", [l.ws]);
-  await l.tx((x) => comment(x, task, { body: "Try the scoped work again.", by: l.owner }));
+  // The tool is back by the time the run is retried, so nobody hears of it.
+  expect(await l.comments(task)).toEqual([]);
+  await retryNow(l, task);
   const recovered = await box(l, task, 1);
   const stored = await l.q(
     "select p.tools from core.contexts c join core.context_prefixes p on p.workspace_id = c.workspace_id and p.rev = c.prefix_rev join core.attempts a on a.workspace_id = c.workspace_id and a.work_item = c.work_item where a.task_id = $1",

@@ -15,15 +15,20 @@ import { mountNode, settle, toastAction, toastTexts, typeInto, unmount } from ".
 const task = (n: number, title: string) => ({ id: `t${n}`, identifier: `WOR-${n}`, title });
 const agent = { key: "iris", name: "Iris" };
 const decisionRow = { id: "w1", decision: { id: "d1", state: "pending" as const, digest: "sha256:9f2c", expiresAt: "2026-12-09T00:00:00Z", stale: false }, task: task(818, "Invoices"), agent, connection: "github", tool: "merge_pull_request", state: "awaiting_decision" as const, decidedBy: null, via: null, reason: null, outcome: null, createdAt: "2026-12-07T06:00:00Z" };
+const ask = { group: "ask" as const, link: null };
+const todo = { kind: "open" as const, group: "todo" as const, link: null, why: "yours to do", agent: null };
+const mergeCard = { layout: "action" as const, title: "Merge pull request?", action: "Merge pull request", waits: "waiting for your approval", check: "Did it go through?", fields: [{ label: "Repo", value: "acme/app" }], body: null, more: 0, complete: true };
+const approvalRow = { ...ask, kind: "approval" as const, title: "Merge pull request?", why: "waiting for your approval", id: "d1", since: "2026-12-07T06:00:00Z", task: decisionRow.task, agent, decision: decisionRow, card: { ...mergeCard, action: "Approve", complete: false }, note: null };
 const base: Home = {
   asOf: "2026-12-07T08:00:00.000Z",
-  greeting: { needs: 3 },
+  greeting: { needs: 2 },
   needs: {
     total: 3,
+    asks: 2,
     rows: [
-      { kind: "open", title: "Reply to Sam", why: "yours to reply to", id: "t1", since: "2026-12-07T07:30:00Z", task: task(1, "Reply to Sam"), agent: null },
-      { kind: "answer", title: "Which week?", why: "asked you a question", id: "t2", wait: "w-t2", since: "2026-12-07T07:00:00Z", task: task(2, "Digest"), agent: { key: "rhea", name: "Rhea" }, question: { text: "Which week?", untrusted: true }, options: [], questions: [{ question: "Which week?", options: [] }] },
-      { kind: "approval", title: "Merge pull request?", why: "waiting for your approval", id: "d1", since: "2026-12-07T06:00:00Z", task: decisionRow.task, agent, decision: decisionRow },
+      { ...ask, kind: "answer", title: "Which week?", why: "asked you a question", id: "t2", wait: "w-t2", since: "2026-12-07T07:00:00Z", task: task(2, "Digest"), agent: { key: "rhea", name: "Rhea" }, question: { text: "Which week?", untrusted: true }, options: [], questions: [{ question: "Which week?", options: [] }] },
+      approvalRow,
+      { ...todo, title: "Reply to Sam", id: "t1", since: "2026-12-07T07:30:00Z", task: task(1, "Reply to Sam") },
     ],
   },
   waiting: { total: 0, rows: [] },
@@ -77,9 +82,13 @@ describe("Home", () => {
     expect(el.querySelector("h1")?.textContent).toMatch(/^Good \w+, Alex\.$/);
     expect(el.textContent).not.toContain("Today");
     const row = el.querySelector("#need-answer-t2")!;
-    expect(row.querySelector(".home-line b")?.textContent).toBe("Which week?");
-    expect(row.querySelector(".home-line span")?.textContent).toBe("Rhea · asked you a question");
-    expect([...el.querySelectorAll(".home-needs button.primary")]).toHaveLength(1);
+    expect(row.querySelector(".hl-title")?.textContent).toBe("Which week?");
+    expect(row.querySelector(".hl-why")?.textContent).toBe("Rhea · asked you a question");
+    expect([...el.querySelectorAll(".home-list button.primary")]).toHaveLength(1);
+    // Two groups in one card: what agents ask, counted; then the owner's to-dos, checked off in place.
+    expect([...el.querySelectorAll(".home-list h2")].map((h) => h.textContent)).toEqual(["Your agents are asking", "Your to-dos"]);
+    expect(el.querySelector(".home-list .ui-badge")?.textContent).toBe("2");
+    expect(el.querySelector("[aria-label='Your to-dos'] #need-open-t1 [role=checkbox]")).not.toBeNull();
   });
 
   for (const [what, html] of [["a dialog", "<dialog open><button>OK</button></dialog>"], ["the palette", '<div class="palette-backdrop"><div class="palette"></div></div>']] as const)
@@ -92,44 +101,111 @@ describe("Home", () => {
       expect(post(sent, "/api/tasks/t1/close")).toEqual([]);
       expect(document.querySelector('[role="option"][aria-selected="true"]')).toBeNull();
       layer.remove();
-      await key("j");
+      for (const k of ["j", "j", "j"]) await key(k);
       await key("e");
       expect(post(sent, "/api/tasks/t1/close")[0]?.body).toEqual({ as: "done" });
     });
 
-  it("answers a teammate who is waiting with Reply, in the drawer; Done sits beside it", async () => {
-    const waiting = { kind: "open" as const, title: "Morning brief", why: "stopped, and nothing will restart it", id: "t9", since: "2026-12-07T07:30:00Z", task: task(9, "Morning brief"), agent };
-    const { el, sent } = await mount(undefined, () => ({ ...base, needs: { total: 1, rows: [waiting] } }));
-    const row = el.querySelector("#need-open-t9")!;
-    expect([...row.querySelectorAll("button")].map((b) => b.textContent)).not.toContain("Done");
-    await act(async () => [...row.querySelectorAll("button")].find((b) => b.textContent === "Reply")!.click());
-    await settle();
-    expect([...document.querySelectorAll("button")].map((b) => b.textContent)).toContain("Done");
-    await typeInto(document.querySelector<HTMLInputElement>(".q-own")!, "Send it at nine");
-    await act(async () => [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => /^Send/.test(b.textContent ?? ""))!.click());
-    await settle();
-    expect(post(sent, "/api/tasks/t9/comments")[0]?.body).toMatchObject({ body: "Send it at nine" });
-  });
+  const byText = (root: ParentNode, label: string) => [...root.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === label)!;
+  const stopped = { ...ask, kind: "open" as const, title: "Morning brief: stopped before finishing", why: "nothing will restart it. Tell it to carry on, or close it", id: "t9", since: "2026-12-07T07:30:00Z", task: task(9, "Morning brief"), agent };
+  const only = (...rows: Home["needs"]["rows"]) => (): Home => ({ ...base, needs: { total: rows.length, asks: rows.filter((r) => r.group === "ask").length, rows } });
 
-  it("a reply owed to someone else opens its task text with Done, and no box that would only comment on it", async () => {
-    const { el } = await mount();
-    await act(async () => [...el.querySelector("#need-open-t1")!.querySelectorAll("button")].find((b) => b.textContent === "Reply")!.click());
+  it("carries stopped work on with one tap, or with the owner's own words", async () => {
+    const { el, sent } = await mount(undefined, only(stopped));
+    await act(async () => byText(el.querySelector("#need-open-t9")!, "Carry on").click());
     await settle();
-    expect(document.body.textContent).toContain("Reply where they wrote to you, then mark it done.");
-    expect(document.querySelector(".q-own")).toBeNull();
-  });
-
-  it("closes an open task as done on J, E", async () => {
-    const { el, sent } = await mount();
+    expect(post(sent, "/api/tasks/t9/comments")[0]?.body).toEqual({ body: "Carry on" });
+    expect(el.querySelector("#need-open-t9")?.textContent).toContain("Told to carry on");
+    unmount();
+    clearCache();
+    // E is the row's main button: stopped work carries on, it is not closed.
+    const keyed = await mount(undefined, only(stopped));
     await key("j");
     await key("e");
-    expect(post(sent, "/api/tasks/t1/close")[0]?.body).toEqual({ as: "done" });
-    expect(el.querySelector("#need-open-t1")?.textContent).toContain("Marked done");
+    await settle();
+    expect(post(keyed.sent, "/api/tasks/t9/comments")[0]?.body).toEqual({ body: "Carry on" });
+    expect(post(keyed.sent, "/api/tasks/t9/close")).toEqual([]);
+    unmount();
+    clearCache();
+    const again = await mount(undefined, only(stopped));
+    await act(async () => byText(again.el.querySelector("#need-open-t9")!, "Comment").click());
+    await typeInto(again.el.querySelector<HTMLInputElement>(".hl-reason input")!, "Send it at nine");
+    await act(async () => byText(again.el.querySelector("#need-open-t9")!, "Send").click());
+    await settle();
+    expect(post(again.sent, "/api/tasks/t9/comments")[0]?.body).toEqual({ body: "Send it at nine" });
+  });
+
+  it("tries failed work again, and settles an unconfirmed send, each on its row", async () => {
+    const failed = { ...ask, kind: "failed" as const, id: "t7", since: "2026-12-07T07:00:00Z", task: task(7, "Digest"), agent, title: "Digest failed", why: "the AI model service had a problem. Try again, or comment with what to change", detail: null };
+    const sentRow = { ...ask, kind: "delivery" as const, id: "w9", since: "2026-12-07T06:00:00Z", task: null, agent, write: "w9", connection: "slack", tool: "post", title: "Did your message arrive?", why: "the send was not confirmed" };
+    const { el, sent } = await mount(undefined, only(failed, sentRow));
+    await act(async () => byText(el.querySelector("#need-failed-t7")!, "Try again").click());
+    await act(async () => byText(el.querySelector("#need-delivery-w9")!, "It didn't arrive").click());
+    await settle();
+    expect(post(sent, "/api/tasks/t7/retry")).toHaveLength(1);
+    expect(post(sent, "/api/writes/w9/resolve")[0]?.body).toEqual({ outcome: "failed" });
+  });
+
+  it("approves a card on its row only when the row shows all of it; otherwise it is read first", async () => {
+    const { el, sent } = await mount(undefined, only({ ...approvalRow, card: mergeCard, note: { note: "Touches billing.", concern: true } }));
+    const row = el.querySelector("#need-approval-d1")!;
+    expect(row.textContent).toContain("acme/app");
+    expect(row.textContent).toContain("AI reviewer: Touches billing.");
+    await act(async () => byText(row, "Merge pull request").click());
+    await settle();
+    expect(post(sent, "/api/decisions/d1/decide")[0]?.body).toEqual({ digest: "sha256:9f2c", decision: "approve" });
+    unmount();
+    clearCache();
+    const long = await mount(undefined, only({ ...approvalRow, card: { ...mergeCard, complete: false } }));
+    const cut = long.el.querySelector("#need-approval-d1")!;
+    expect(byText(cut, "Merge pull request")).toBeUndefined();
+    expect(byText(cut, "Don't merge")).not.toBeUndefined();
+    await act(async () => byText(cut, "Read and merge pull request").click());
+    await settle();
+    expect(long.el.querySelector(".home-drawer")).not.toBeNull();
+    expect(post(long.sent, "/api/decisions/d1/decide")).toEqual([]);
+  });
+
+  it("answers a module's question with its own buttons, beside what it quotes; past its deadline they are gone", async () => {
+    const q = (expiresAt: string) => ({ ...ask, kind: "question" as const, id: "q1", since: "2026-12-07T07:00:00Z", task: task(3, "Call"), agent, title: "Say this in the call?", why: "needs your answer", question: { id: "q1", text: "Say this in the call?", quote: { text: "The pilot starts in January.", untrusted: true }, options: ["Share it", "Don't share"], state: "open" as const, answer: null, expiresAt } });
+    const { el, sent } = await mount(undefined, only(q(new Date(Date.now() + 600_000).toISOString())));
+    const row = el.querySelector("#need-question-q1")!;
+    expect(row.textContent).toContain("The pilot starts in January.");
+    expect(row.textContent).toContain("10 min left");
+    await act(async () => byText(row, "Don't share").click());
+    await settle();
+    expect(post(sent, "/api/questions/q1/answer")[0]?.body).toEqual({ option: 1 });
+    unmount();
+    clearCache();
+    const late = await mount(undefined, only(q(new Date(Date.now() - 1000).toISOString())));
+    expect(late.el.querySelector("#need-question-q1")?.textContent).toContain("Expired: not answered in time");
+    expect(byText(late.el.querySelector("#need-question-q1")!, "Share it")).toBeUndefined();
+  });
+
+  it("ticks a to-do off with Undo, and shows ten before Show more", async () => {
+    const many = Array.from({ length: 12 }, (_, i) => ({ ...todo, title: `Thing ${i}`, id: `p${i}`, since: "2026-12-07T07:00:00Z", task: task(200 + i, `Thing ${i}`), link: i === 0 ? { url: "https://example.com/x", connection: "slack" } : null }));
+    const { el, sent } = await mount(undefined, () => ({ ...base, needs: { total: 12, asks: 0, rows: many.slice(0, 10) } }));
+    expect(el.querySelector("[aria-label='Your agents are asking']")).toBeNull();
+    expect(el.querySelector("#need-open-p0 a.hl-src")?.textContent).toContain("Open in Slack");
+    expect(el.querySelector("#need-open-p0 .hl-todo-title")?.getAttribute("href")).toBe("#/t/WOR-200");
+    // On a touch screen this opens the drawer, which has Later and Dismiss.
+    await act(async () => el.querySelector<HTMLButtonElement>("#need-open-p0 .hl-touch")!.click());
+    expect([...el.querySelectorAll(".home-drawer button")].map((b) => b.textContent)).toEqual(expect.arrayContaining(["Later", "Dismiss"]));
+    await act(async () => byText(el.querySelector(".home-drawer")!, "Close").click());
+    await settle();
+    expect(byText(el, "Show 2 more")).not.toBeUndefined();
+    await act(async () => el.querySelector<HTMLButtonElement>("#need-open-p0 [role=checkbox]")!.click());
+    await settle();
+    expect(post(sent, "/api/tasks/t200/close")[0]?.body).toEqual({ as: "done" });
+    expect(toastTexts().at(-1)).toBe("Thing 0 · done");
+    await act(async () => toastAction()!.run());
+    await settle();
+    expect(post(sent, "/api/tasks/t200/reopen")).toHaveLength(1);
   });
 
   it("opens a card's drawer on J, J, J, E instead of approving; Approve there sends the digest and the receipt carries no Undo", async () => {
     const { el, sent } = await mount();
-    for (const k of ["j", "j", "j"]) await key(k);
+    for (const k of ["j", "j"]) await key(k);
     await key("e");
     await settle();
     expect(post(sent, "/api/decisions/d1/decide")).toEqual([]);
@@ -162,7 +238,6 @@ describe("Home", () => {
       () => ({ ...base, needs: { ...base.needs, rows: base.needs.rows.filter((r) => !hidden.has(laterRef(r))) } }),
     );
     await key("j");
-    await key("j");
     await key("s");
     await settle();
     const tomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
@@ -178,7 +253,7 @@ describe("Home", () => {
   it("Rejects from the drawer with a reason, and holds Later while the request is in flight", async () => {
     let release!: (v: unknown) => void;
     const { el, sent } = await mount((path, method) => (path === "/api/decisions/d1/decide" && method === "POST" ? new Promise((r) => (release = r)) : undefined));
-    await act(async () => el.querySelector<HTMLElement>("#need-approval-d1 .ui-digest-open")!.click());
+    await act(async () => el.querySelector<HTMLElement>("#need-approval-d1 .hl-title")!.click());
     await settle();
     const drawer = el.querySelector<HTMLElement>(".home-drawer")!;
     const btn = (t: string) => [...drawer.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === t)!;
@@ -196,7 +271,7 @@ describe("Home", () => {
 
   it("Approves from the drawer, and a refused card comes back with why", async () => {
     const { el } = await mount((path) => (path === "/api/decisions/d1/decide" ? answer({ code: "stale", why: "the card changed" }, 409) : undefined));
-    await act(async () => el.querySelector<HTMLElement>("#need-approval-d1 .ui-digest-open")!.click());
+    await act(async () => el.querySelector<HTMLElement>("#need-approval-d1 .hl-title")!.click());
     await settle();
     const drawer = el.querySelector<HTMLElement>(".home-drawer")!;
     const details = drawer.querySelector<HTMLDetailsElement>("details.approval-full")!;
@@ -209,7 +284,7 @@ describe("Home", () => {
 
   /** Opens the ask row's drawer and types `text` into its own-answer field. */
   const typeAnswer = async (el: HTMLElement, text: string) => {
-    await act(async () => el.querySelector<HTMLElement>("#need-answer-t2 .ui-digest-open")!.click());
+    await act(async () => el.querySelector<HTMLElement>("#need-answer-t2 .hl-title")!.click());
     await settle();
     const drawer = el.querySelector<HTMLElement>(".home-drawer")!;
     await typeInto(drawer.querySelector<HTMLInputElement>("input.q-own")!, text);
@@ -226,16 +301,28 @@ describe("Home", () => {
   });
 
   it("answers a single-choice ask on its row with one tap, the first option being the agent's recommendation", async () => {
-    const asks: Home = { ...base, needs: { total: 1, rows: [{ kind: "answer", title: "Which week?", why: "asked you a question", id: "t2", wait: "w-t2", since: "2026-12-07T07:00:00Z", task: task(2, "Digest"), agent: { key: "rhea", name: "Rhea" }, question: { text: "Which week?", untrusted: true }, options: ["This week", "Next week", "Skip it", "A fourth"], questions: [{ question: "Which week?", options: ["This week", "Next week", "Skip it", "A fourth"] }] }] } };
+    const asks: Home = { ...base, needs: { total: 1, asks: 1, rows: [{ ...ask, kind: "answer", title: "Which week?", why: "asked you a question", id: "t2", wait: "w-t2", since: "2026-12-07T07:00:00Z", task: task(2, "Digest"), agent: { key: "rhea", name: "Rhea" }, question: { text: "Which week?", untrusted: true }, options: ["This week", "Next week", "Skip it", "A fourth"], questions: [{ question: "Which week?", options: ["This week", "Next week", "Skip it", "A fourth"] }] }] } };
     const { el, sent } = await mount(() => undefined, () => asks);
     const row = el.querySelector<HTMLElement>("#need-answer-t2")!;
-    const buttons = [...row.querySelectorAll<HTMLButtonElement>(".ui-digest-actions button")].map((b) => b.textContent);
+    const buttons = [...row.querySelectorAll<HTMLButtonElement>(".hl-acts button")].map((b) => b.textContent);
     // The first three options, then "Other…" for the drawer; the first is the one filled button.
     expect(buttons.slice(0, 4)).toEqual(["This week", "Next week", "Skip it", "Other…"]);
-    expect(row.querySelector(".ui-digest-actions .btn.primary")?.textContent).toBe("This week");
-    await act(async () => [...row.querySelectorAll<HTMLButtonElement>(".ui-digest-actions button")].find((b) => b.textContent === "Next week")!.click());
+    expect(row.querySelector(".hl-acts .btn.primary")?.textContent).toBe("This week");
+    await act(async () => [...row.querySelectorAll<HTMLButtonElement>(".hl-acts button")].find((b) => b.textContent === "Next week")!.click());
     await settle();
     expect(post(sent, "/api/tasks/t2/comments")[0]?.body).toEqual({ body: "Next week", wait: "w-t2" });
+  });
+
+  it("shows what an agent said around its question beside the options, and asks for the drawer when that is too long", async () => {
+    const q = (text: string): Home => ({ ...base, needs: { total: 1, asks: 1, rows: [{ ...ask, kind: "answer", title: "Which week?", why: "Two quotes are in.", id: "t2", wait: "w-t2", since: "2026-12-07T07:00:00Z", task: task(2, "Digest"), agent: { key: "rhea", name: "Rhea" }, question: { text, untrusted: true }, options: ["This week"], questions: [{ question: "Which week?", options: ["This week"] }] }] } });
+    const { el } = await mount(undefined, () => q("Two quotes are in.\nThe cheaper one ends on Friday."));
+    expect(el.querySelector("#need-answer-t2 .home-draft")?.textContent).toContain("ends on Friday");
+    expect(byText(el.querySelector("#need-answer-t2")!, "This week")).not.toBeUndefined();
+    unmount();
+    clearCache();
+    const long = await mount(undefined, () => q("A long account. ".repeat(60)));
+    expect(byText(long.el.querySelector("#need-answer-t2")!, "This week")).toBeUndefined();
+    expect(byText(long.el.querySelector("#need-answer-t2")!, "Answer")).not.toBeUndefined();
   });
 
   it("says a replaced question changed and reads Home again, keeping the typed answer", async () => {
@@ -272,7 +359,7 @@ describe("Home", () => {
     expect(el.querySelector("h1")?.textContent).toContain("First, give your team a model to think with.");
     // Day one: the whole roster, and no Ask box before there is a model, no team line, Today or Tips.
     expect(el.querySelector(".home-roster a[href='#/agents/t/iris']")?.textContent).toContain("App builder");
-    expect(el.querySelector(".gs-ask, .home-team-grid, [aria-label=Tips], [aria-label='Your day']")).toBeNull();
+    expect(el.querySelector(".gs-ask, .home-team-grid, [aria-label=Tips]")).toBeNull();
     expect(el.querySelector(".gs-now .gs-actions")?.innerHTML).toContain("Connect a model");
     // The step's button stays on a phone: there is no layout here, so this holds the rule that collapsed the card at 390.
     expect(readFileSync(new URL("../src/get-started.css", import.meta.url), "utf8")).not.toMatch(/\.gs-hero[^}]*overflow: hidden/);
@@ -300,7 +387,7 @@ describe("Home", () => {
     const gs = { phase: "done" as const, steps: [{ id: "model" as const, state: "done" as const }, { id: "teammate" as const, state: "done" as const }, { id: "reach" as const, state: "done" as const }], model: { ready: true, state: "ready" as const }, teammate: { key: "rhea", name: "Rhea", look: "done" as const }, reach: { set: true, transports: ["channel-telegram"], channels: [{ connection: "channel-telegram", title: "channel-telegram" }] }, represent: false, tips: { hidden: false, dismissed: ["hire"] } };
     const { el, sent } = await mount(undefined, () => ({ ...base, getStarted: gs }));
     const tips = el.querySelector("[aria-label=Tips]")!;
-    expect([...tips.querySelectorAll(".gs-tip-text b")].map((b) => b.textContent)).toEqual(["Talk to Aiden", "cc an agent", "Others can reach your agents too", "Let Aiden answer for you", "Decide from your phone", "Search everything"]);
+    expect([...tips.querySelectorAll(".gs-tip-text b")].map((b) => b.textContent)).toEqual(["Talk to Aiden", "cc an agent", "Others can reach your agents too", "Let Aiden answer for you", "Decide from your phone"]);
     // The top-bar button always opens Ask Aiden; a browser extension can claim the chord before the page does.
     const talk = [...tips.querySelectorAll(".gs-tip")].find((tip) => tip.querySelector("b")?.textContent === "Talk to Aiden")!;
     expect(talk.textContent).toContain("Ask Aiden");
@@ -352,7 +439,7 @@ describe("Home", () => {
     const gs = (ready: boolean) => ({ phase: "done" as const, steps: [{ id: "model" as const, state: ready ? ("done" as const) : ("todo" as const) }], model: { ready, state: "ready" as const }, teammate: null, reach: { set: true, transports: [] as string[], channels: [] }, represent: true, tips: { hidden: true, dismissed: [] as string[] } });
     const home = async (ready: boolean, rows: unknown[] = []) => {
       clearCache();
-      const { el } = await mount((path) => (path === "/api/teammates" ? answer({ rows, first: null }) : undefined), () => ({ ...base, needs: { total: 0, rows: [] }, team, getStarted: gs(ready) }));
+      const { el } = await mount((path) => (path === "/api/teammates" ? answer({ rows, first: null }) : undefined), () => ({ ...base, needs: { total: 0, asks: 0, rows: [] }, team, getStarted: gs(ready) }));
       return el;
     };
     const off = await home(false);
@@ -468,7 +555,7 @@ describe("Home", () => {
     const { el } = await mount((path) => (path === "/api/home" ? gate.then(() => answer(base)) : undefined));
     expect(el.querySelector("h1")?.textContent).toContain("Alex");
     expect(el.textContent).toContain("Showing what this device last saw");
-    expect(el.querySelector(".home-needs")).toBeNull();
+    expect(el.querySelector(".home-list")).toBeNull();
     expect(el.querySelector(".approval-actions, .approval-decide")).toBeNull();
     release();
     await settle();
@@ -478,7 +565,7 @@ describe("Home", () => {
 
   describe("Select", () => {
     const second = { ...decisionRow, id: "w2", decision: { id: "d2", state: "pending" as const, digest: "sha256:aaaa", expiresAt: "2026-12-09T00:00:00Z", stale: false }, tool: "delete_thread", connection: "gmail" };
-    const two = (): Home => ({ ...base, needs: { total: 3, rows: [...base.needs.rows, { kind: "approval", title: "Delete branch?", why: "waiting for your approval", id: "d2", since: "2026-12-07T05:00:00Z", task: null, agent, decision: second }] } });
+    const two = (): Home => ({ ...base, needs: { total: 4, asks: 3, rows: [...base.needs.rows, { ...ask, kind: "approval", card: { ...mergeCard, action: "Approve", complete: false }, note: null, title: "Delete branch?", why: "waiting for your approval", id: "d2", since: "2026-12-07T05:00:00Z", task: null, agent, decision: second }] } });
     const whole = (path: string, method: string) => {
       const m = /^\/api\/writes\/(w\d)\?full=true$/.exec(path);
       if (!m || method !== "GET") return undefined;
@@ -543,7 +630,7 @@ describe("Home", () => {
   describe("Board API G", () => {
     const withAsk = (extra: object): (() => Home) => () => ({ ...base, needs: { ...base.needs, rows: base.needs.rows.map((r) => (r.kind === "answer" ? { ...r, ...extra } : r)) } });
     const openAsk = async (el: HTMLElement) => {
-      await act(async () => el.querySelector<HTMLElement>("#need-answer-t2 .ui-digest-open")!.click());
+      await act(async () => el.querySelector<HTMLElement>("#need-answer-t2 .hl-title")!.click());
       await settle();
       return el.querySelector<HTMLElement>(".home-drawer")!;
     };
@@ -575,7 +662,7 @@ describe("Home", () => {
     });
 
     describe("View all", () => {
-      const open = (n: number, since: (n: number) => string) => ({ kind: "open" as const, id: `p${n}`, since: since(n), task: task(100 + n, `Page task ${n}`), agent: null });
+      const open = (n: number, since: (n: number) => string) => ({ ...todo, title: `Page task ${n}`, id: `p${n}`, since: since(n), task: task(100 + n, `Page task ${n}`) });
       const stamp = (n: number) => new Date(Date.UTC(2026, 11, 6, 0, 0, 0) - n * 60_000).toISOString();
       const total = 130;
       const page = (path: string) => {
@@ -583,15 +670,15 @@ describe("Home", () => {
         const offset = Number(u.searchParams.get("offset"));
         const limit = Number(u.searchParams.get("limit"));
         const rows = Array.from({ length: Math.max(0, Math.min(limit, total - offset)) }, (_, i) => open(offset + i, stamp));
-        return answer({ total, rows });
+        return answer({ total, asks: 0, rows });
       };
       const route = (path: string, method: string) => (path.startsWith("/api/home/needs") && method === "GET" ? page(path) : undefined);
-      const bigHome = () => ({ ...base, greeting: { needs: total }, needs: { total, rows: base.needs.rows } });
+      const bigHome = () => ({ ...base, needs: { total, asks: 0, rows: base.needs.rows } });
 
       it("opens the whole list from the paged route, and Show more reads the next page", async () => {
         const { el, sent } = await mount(route, bigHome);
         expect(el.textContent).not.toContain("Newest 3 of");
-        const link = buttons(el).find((b) => b.textContent === "Show all")!;
+        const link = buttons(el).find((b) => b.textContent?.startsWith("Show 127 more"))!;
         await act(async () => link.click());
         await settle();
         expect(sent.filter((s) => s.path.startsWith("/api/home/needs")).map((s) => s.path)).toEqual(["/api/home/needs?offset=0&limit=100"]);

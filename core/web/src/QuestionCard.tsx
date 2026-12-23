@@ -8,10 +8,11 @@ import { errText } from "./util";
 
 const clock = (at: string) => new Date(at).toLocaleTimeString(undefined, clockOpts());
 
-/** Whether its deadline has passed, told as it passes. */
-function usePast(at: string): boolean {
-  const [past, setPast] = useState(() => Date.parse(at) <= Date.now());
+/** Whether its deadline has passed, told as it passes (never, with no deadline). */
+export function usePast(at: string | undefined): boolean {
+  const [past, setPast] = useState(() => !!at && Date.parse(at) <= Date.now());
   useEffect(() => {
+    if (!at) return;
     const left = Date.parse(at) - Date.now();
     setPast(left <= 0);
     if (left <= 0) return;

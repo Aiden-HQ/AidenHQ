@@ -1,15 +1,12 @@
 // Settings in the owner's words: a schedule's cron as "weekdays 8:45 AM", a model id as its short name, a change as the exact
 // instance.yaml lines it asks for. Pure, so it is tested without a browser (test/settings-format.test.ts).
-import { describeCron } from "./schedule";
+import { describeCron } from "../../sdk/src/cron-words";
 import { clockFormat } from "./time-format.js";
 import type { SettingRow } from "./kernel-settings";
 import { plural } from "./format";
 
-/** A cron line in plain words, in the owner's clock format (describeCron). A minute step that doesn't divide the hour (every 45) restarts at :00, so it is shown as the line itself rather than as "every 45 min". */
-export const cronText = (cron: string) => {
-  const step = /^\*\/(\d+)\s/.exec(cron.trim());
-  return step && 60 % Number(step[1]) !== 0 ? cron.trim() : describeCron(cron, clockFormat());
-};
+/** A cron line in plain words, in the owner's clock format. */
+export const cronText = (cron: string) => describeCron(cron, clockFormat());
 
 /** What a host-applied row says about its change (the kernel's `host`, and why it failed in `hostDetail`); null when it applied. */
 export function hostWords(r: SettingRow): string | null {

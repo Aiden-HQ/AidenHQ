@@ -158,7 +158,7 @@ async function fileProof(w: W, o: { release: string; route: BoxRoute; occasion: 
   const made = (await w.tx.query("select number, created_at from core.tasks where workspace_id = $1 and id = $2", [w.ws, task])).rows[0];
   const number = Number(made?.number);
   const createdAt = z.date().parse(made?.created_at);
-  const spec: ProofSpec = { release: o.release, cause, route: o.route, number };
+  const spec: ProofSpec = { release: o.release, cause, route: o.route, number, recovery: "same-thread" };
   await w.tx.query("update core.tasks set body = $3, executor = $4 where workspace_id = $1 and id = $2", [
     w.ws,
     task,

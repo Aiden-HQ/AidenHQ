@@ -206,6 +206,9 @@ test("attach_file puts the owner's file on the task, and status reads the needs-
   // The needs rows come from the Board's own paging route, and past the end the answer says there is no more.
   expect(steady(await x.data("status", { needs_from: 0 }))).toMatchObject({ needs: steady((await x.call("GET", "/api/home/needs", { input: { offset: 0, limit: 50 } })).body), next_offset: null });
   expect(await x.data("status", { needs_from: 5000 })).toMatchObject({ needs: { rows: [] }, next_offset: null });
+  // Home carries the first ten to-dos: the plain read says where the rest begin.
+  for (let i = 0; i < 12; i++) await created(x, { title: `Reply ${i}`, assignee: "me", labels: ["needs-response"] });
+  expect(await x.data("status")).toMatchObject({ next_offset: 10 });
 });
 
 test("a long list pages by size as well as count", async () => {
@@ -796,4 +799,31 @@ test("decide through the owner MCP decides the card as the route does", async ()
     offset = p.next_offset;
   }
   expect(JSON.parse(text)).toEqual({ text: long });
+});
+
+test("create_task with `recurring` makes a task that repeats as the chat does: one definition, one first run, its result on the owner's channels", async () => {
+  const x = await plain();
+  const agent = await x.w.agent("reporter");
+  const said = "Three tickets.";
+  x.w.bodies.set(agent, async () => ({ reply: said }));
+  const ask = { title: "Ticket report", description: "List the open tickets.", agent: "reporter", recurring: { cron: "0 9 * * 1-5", tz: "Asia/Dubai" } };
+  // Refused before anything exists.
+  expect((await x.tool("create_task", { ...ask, recurring: { cron: "0 9 31 2 *", tz: "Asia/Dubai" } })).isError).toBe(true);
+  expect((await x.tool("create_task", { ...ask, bucket: "today" })).isError).toBe(true);
+  expect((await x.tool("create_task", { ...ask, writes: ["chat.post"] })).isError).toBe(true);
+  expect(await x.w.q("select 1 from core.tasks")).toEqual([]);
+  const made = z.object({ id: z.string(), said: z.string() }).parse(await x.data("create_task", { ...ask, date: "2030-01-02", request: "0b7f3c52-8a41-4c1e-9a57-3f1f2d6c9e10" }));
+  expect(await x.w.q("select plan_on::text as day from core.tasks where id = $1", [made.id])).toEqual([{ day: "2030-01-02" }]);
+  // The same request sent again (its answer was lost) is the same task, for one that repeats and one that doesn't.
+  expect(await x.data("create_task", { ...ask, date: "2030-01-02", request: "0b7f3c52-8a41-4c1e-9a57-3f1f2d6c9e10" })).toMatchObject({ id: made.id });
+  expect(await x.w.q("select 1 from core.schedules")).toHaveLength(1);
+  const once = { title: "Call the bank", request: "5d1f0e1c-6a0b-4b39-8d0e-0a4b8f7c2d11" };
+  expect(await x.data("create_task", once)).toEqual(await x.data("create_task", once));
+  expect(made.said).toMatch(/^Repeats weekdays at 9:00 AM \(Asia\/Dubai time\)\. reporter does it\. Next run: \w{3} 9:00 AM\. Running it once now\.$/);
+  const notice = await until("its result", async () => (await x.w.events("notice.owner"))[0]);
+  expect(notice.body).toMatchObject({ kind: "report", text: `**Ticket report**\n\n${said}` });
+  expect(await x.w.q("select 1 from core.tasks where created_by->>'kind' = 'schedule'")).toHaveLength(1);
+  expect(await x.w.q("select 1 from core.attempts where task_id = $1", [made.id])).toEqual([]);
+  // It reads and reports: its run holds no write.
+  expect((await x.w.q("select tools from core.tasks where created_by->>'kind' = 'schedule'"))[0]?.tools).toEqual(expect.arrayContaining(["core.report", "core.task_get"]));
 });

@@ -5,7 +5,7 @@ import { seedKernelModule } from "../../src/modhost/index.ts";
 import { ModelError, type ProviderId } from "../../src/models/index.ts";
 import { closeEnvelope } from "../../src/policy/index.ts";
 import type { ReviewTarget } from "../../src/sandbox/index.ts";
-import { openIncidents, proofCause, raiseIncident, resumeWait, CANARY, type ProofSpec } from "../../src/work/index.ts";
+import { createTask, openIncidents, proofCause, raiseIncident, resumeWait, CANARY, type ProofSpec } from "../../src/work/index.ts";
 import { TaskId } from "../../src/kinds/index.ts";
 import { answer, loopWorld, type LoopWorld } from "../loop-world.ts";
 import { until } from "../until.ts";
@@ -79,6 +79,7 @@ test("a run that lists its tools, has its self-read released and finishes passes
   await l.settled(p.task);
   expect(await verdictOf(l, p.task)).toMatchObject({ verdict: "pass", detail: "called" });
   expect(await status(l, p.task)).toBe("done");
+  expect(await l.q("select executor->'proof'->>'recovery' as recovery from core.tasks where id = $1", [p.task])).toEqual([{ recovery: "same-thread" }]);
   expect((await incidents(l)).filter((i) => i.cause.startsWith("box:"))).toEqual([]);
   // Its one turn was offered exactly its scope: no outcome tool.
   const spec = (await l.specs(agent)).at(-1);
@@ -86,11 +87,17 @@ test("a run that lists its tools, has its self-read released and finishes passes
   await quiet(l, p.task);
 });
 
-// A run that never makes the proof's call goes again on fresh threads up to the bound, and fails as a skipped call when every turn skips.
+// A run that never makes the proof's call gets one same-thread correction after a skipped fresh turn, bounded in all, then
+// fails as a skipped call when every turn skips.
 const skipped: { title: string; turns: ReturnType<typeof answer>[]; calls: number[] }[] = [
-  { title: "a run that answers without the call on every turn fails as a skipped call: bounded turns, no settle task, no owner alert", turns: [answer("ok"), answer("ok"), answer("ok")], calls: [0, 0, 0] },
-  // `task_get` without its number reads this task, but the proof asks for the explicit argument.
-  { title: "a self-read of another task is not the proof's call", turns: [answer("", { items: [call("c1", "core__task_get", {})] }), answer("ok"), answer("ok")], calls: [1, 0, 0] },
+  { title: "a run that answers without the call on every turn fails as a skipped call: bounded turns, no settle task, no owner alert", turns: [answer("ok"), answer("ok"), answer("ok"), answer("ok"), answer("ok")], calls: [0, 0, 0, 0, 0] },
+  // `task_get` without its number reads this task, but the proof asks for the explicit argument, so the correction and fresh
+  // retries still do not pass it.
+  {
+    title: "a self-read without the task number is not the proof's call",
+    turns: [answer("", { items: [call("c1", "core__task_get", {})] }), answer("ok"), answer("ok"), answer("ok"), answer("ok"), answer("ok")],
+    calls: [1, 0, 0, 0, 0],
+  },
 ];
 for (const row of skipped) {
   test(row.title, async () => {
@@ -100,63 +107,236 @@ for (const row of skipped) {
     await l.settled(p.task);
     expect(await verdictOf(l, p.task)).toMatchObject({ verdict: "failed", detail: "model_skipped_call", retried: true });
     expect(await status(l, p.task)).toBe("cancelled");
-    expect(await l.q("select 1 from core.sandboxes where task_id = $1", [p.task])).toHaveLength(3);
+    expect(await l.q("select 1 from core.sandboxes where task_id = $1", [p.task])).toHaveLength(5);
+    expect((await l.specs(agent)).map((s) => s.fresh)).toEqual([true, false, true, false, true]);
     const evidence = (await l.q("select evidence from core.task_markers where task_id = $1 and filer = $2", [p.task, CANARY]))[0]?.evidence as { turns?: number; skipped?: number; skips?: { calls: number }[] };
-    expect(evidence).toMatchObject({ turns: 3, skipped: 3 });
+    expect(evidence).toMatchObject({ turns: 3, corrections: 2, totalTurns: 5, skipped: 5, skippedFresh: 3, continued: true });
     expect(evidence.skips?.map((s) => s.calls)).toEqual(row.calls);
     expect((await incidents(l)).map((i) => i.cause)).toEqual([proofCause(route())]);
     await quiet(l, p.task);
   });
 }
 
+// The same-thread corrective continuation: a fresh turn that skipped its call goes back on its own thread, never accepting the
+// argument-less self-read as a pass.
+test("a self-read without the task argument is corrected on the same thread and passes", async () => {
+  const { l, agent } = await world();
+  const n = await nextNumber(l);
+  l.replyAs(
+    agent,
+    { events: answer("", { items: [call("c1", "core__task_get", {})] }) },
+    { events: answer("ok") },
+    { events: answer("", { items: [call("c2", "core__task_get", { task: n })] }) },
+    { events: answer("ok") },
+  );
+  const p = await proveOne(l);
+  await l.settled(p.task);
+  expect(await verdictOf(l, p.task)).toMatchObject({ verdict: "pass", detail: "called", retried: false });
+  expect(await status(l, p.task)).toBe("done");
+  const specs = await l.specs(agent);
+  expect(specs.map((s) => s.fresh)).toEqual([true, false]);
+  expect(specs[1]?.prompt).toBe(`Your last turn did not make the required core__task_get call. Call core__task_get now with the exact JSON arguments {"task": ${n}}, then answer ok in one word.`);
+  const [first, second] = await l.q("select id, volume from core.sandboxes where task_id = $1 order by created_at", [p.task]);
+  expect(second?.volume).toBe(first?.volume);
+  const evidence = (await l.q("select evidence from core.task_markers where task_id = $1 and filer = $2", [p.task, CANARY]))[0]?.evidence as Record<string, unknown>;
+  expect(evidence).toMatchObject({ verdict: "pass", detail: "called", retried: false, continued: true, turns: 1, corrections: 1, totalTurns: 2, skipped: 1, skippedFresh: 1 });
+  const skips = evidence.skips as { calls?: number; failing?: number; finalKind?: string; released?: { tool: string; args: string }[] }[];
+  expect(skips).toHaveLength(1);
+  expect(skips[0]).toMatchObject({ calls: 1, failing: 0, finalKind: "text", released: [{ tool: "core__task_get", args: "{}" }] });
+  await quiet(l, p.task);
+});
+
+test("a final that leaks tool-call markup is re-prompted on the same thread and passes", async () => {
+  const { l, agent } = await world();
+  const n = await nextNumber(l);
+  const leak = '<｜DSML｜ calls>\n<｜DSML｜ invoke name="mcp__aidenhq__core__task_get">\n</｜DSML｜ invoke>\n</｜DSML｜ calls>';
+  l.replyAs(
+    agent,
+    { events: answer(`Let me check.\n\n${leak}`) },
+    { events: answer("", { items: [call("c1", "core__task_get", { task: n })] }) },
+    { events: answer("ok") },
+  );
+  const p = await proveOne(l);
+  await l.settled(p.task);
+  expect(await verdictOf(l, p.task)).toMatchObject({ verdict: "pass", detail: "called", retried: false });
+  const specs = await l.specs(agent);
+  expect(specs.map((s) => s.fresh)).toEqual([true, false]);
+  expect(specs[1]?.prompt).toStartWith("Your last answer held tool-call markup as text, so that call was not run.");
+  const evidence = (await l.q("select evidence from core.task_markers where task_id = $1 and filer = $2", [p.task, CANARY]))[0]?.evidence as Record<string, unknown>;
+  expect(evidence).toMatchObject({ verdict: "pass", continued: true, turns: 1, corrections: 1, skipped: 1 });
+  const skips = evidence.skips as { calls?: number; failing?: number; finalKind?: string; released?: unknown[] }[];
+  expect(skips[0]).toMatchObject({ calls: 0, failing: 0, finalKind: "markup", released: [] });
+  await quiet(l, p.task);
+});
+
+// A proof filed before same-thread recovery carries no marker: its journaled fresh-thread retries keep the earlier order.
+test("a proof filed before same-thread recovery keeps its fresh-thread retry sequence", async () => {
+  const { l, agent } = await world();
+  const r = route();
+  const p = await l.tx(async (w) => {
+    const task = await createTask(w, {
+      title: `Release proof: ${r.model} on ${r.provider}`,
+      body: "Release proof.",
+      assignee: { agent },
+      tools: ["core.task_get"],
+      by: { kind: "system" },
+      authority: "external",
+      file: { key: `box-proof:${RELEASE}|${proofCause(r)}|reopen`, filer: CANARY, evidence: {} },
+    });
+    const n = Number((await w.tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [w.ws, task])).rows[0]?.number);
+    const spec = { release: RELEASE, cause: proofCause(r), route: r, number: n };
+    await w.tx.query("update core.tasks set body = $3, executor = $4 where workspace_id = $1 and id = $2", [
+      w.ws,
+      task,
+      `Call core__task_get with task ${n}, then answer ok in one word.`,
+      JSON.stringify({ provider: r.provider, model: r.model, effort: r.effort, proof: spec }),
+    ]);
+    return { task, n };
+  });
+  l.replyAs(agent, { events: answer("ok") }, { events: answer("", { items: [call("c1", "core__task_get", { task: p.n })] }) }, { events: answer("ok") });
+  await l.settled(p.task);
+  expect(await verdictOf(l, p.task)).toMatchObject({ verdict: "pass", detail: "called", retried: true });
+  const specs = await l.specs(agent);
+  expect(specs.map((s) => s.fresh)).toEqual([true, true]);
+  expect(specs[1]?.prompt).toBe(specs[0]?.prompt);
+  const evidence = (await l.q("select evidence from core.task_markers where task_id = $1 and filer = $2", [p.task, CANARY]))[0]?.evidence as Record<string, unknown>;
+  expect(evidence).toMatchObject({ verdict: "pass", detail: "called", retried: true, continued: false, turns: 2, totalTurns: 2, skipped: 1, skippedFresh: 1 });
+  expect(evidence.corrections).toBeUndefined();
+  await quiet(l, p.task);
+});
+
+// `{}` is never a pass: when the model never corrects, all bounded fresh turns and same-thread corrections fail as one skipped
+// call with one incident.
+test("a self-read without correction fails after the bounded fresh turns and corrections, raising one incident", async () => {
+  const { l, agent } = await world();
+  l.replyAs(
+    agent,
+    ...[...Array(5)].flatMap((_, i) => [
+      { events: answer("", { items: [call(`none-${i}`, "core__task_get", {})] }) },
+      { events: answer("ok") },
+    ]),
+  );
+  const p = await proveOne(l);
+  await l.settled(p.task);
+  expect(await verdictOf(l, p.task)).toMatchObject({ verdict: "failed", detail: "model_skipped_call", retried: true });
+  expect(await status(l, p.task)).toBe("cancelled");
+  expect(await l.q("select 1 from core.sandboxes where task_id = $1", [p.task])).toHaveLength(5);
+  expect((await l.specs(agent)).map((s) => s.fresh)).toEqual([true, false, true, false, true]);
+  const evidence = (await l.q("select evidence from core.task_markers where task_id = $1 and filer = $2", [p.task, CANARY]))[0]?.evidence as Record<string, unknown>;
+  expect(evidence).toMatchObject({ verdict: "failed", detail: "model_skipped_call", retried: true, continued: true, turns: 3, corrections: 2, totalTurns: 5, skipped: 5, skippedFresh: 3 });
+  const skips = evidence.skips as { calls?: number; released?: { tool: string; args: string }[] }[];
+  expect(skips.map((s) => s.calls)).toEqual([1, 1, 1, 1, 1]);
+  expect(skips.every((s) => s.released?.length === 1 && s.released[0]?.tool === "core__task_get" && s.released[0]?.args === "{}")).toBe(true);
+  // Exhaustion raises one incident task, never one per skipped attempt.
+  expect((await incidents(l)).map((i) => i.cause)).toEqual([proofCause(route())]);
+  expect(await l.q("select 1 from core.tasks where workspace_id = $1 and title like 'Agents on %'", [l.ws])).toHaveLength(1);
+  await quiet(l, p.task);
+});
+
+test("a call on an explicit wrong task number is not a pass", async () => {
+  const { l, agent } = await world();
+  // Another task exists, so a call naming its number succeeds and is released; the proof still requires its own number.
+  const other = await l.tx((w) => createTask(w, { title: "Other task", body: "Other.", assignee: { user: l.ownerId }, by: l.owner, authority: "owner" }));
+  const otherNumber = Number((await l.q("select number from core.tasks where id = $1", [other]))[0]?.number);
+  const n = await nextNumber(l);
+  expect(otherNumber).not.toBe(n);
+  l.replyAs(
+    agent,
+    ...[...Array(5)].flatMap((_, i) => [
+      { events: answer("", { items: [call(`wrong-${i}`, "core__task_get", { task: otherNumber })] }) },
+      { events: answer("ok") },
+    ]),
+  );
+  const p = await proveOne(l);
+  await l.settled(p.task);
+  expect(await verdictOf(l, p.task)).toMatchObject({ verdict: "failed", detail: "model_skipped_call", retried: true });
+  const evidence = (await l.q("select evidence from core.task_markers where task_id = $1 and filer = $2", [p.task, CANARY]))[0]?.evidence as Record<string, unknown>;
+  const skips = evidence.skips as { calls?: number; failing?: number; released?: { tool: string; args: string }[] }[];
+  expect(skips).toHaveLength(5);
+  expect(skips.every((s) => s.calls === 1 && s.failing === 0 && s.released?.[0]?.args === `{"task":${otherNumber}}`)).toBe(true);
+  expect((await incidents(l)).map((i) => i.cause)).toEqual([proofCause(route())]);
+  await quiet(l, p.task);
+});
+
+test("skip diagnostics record rejected calls and classify the final words without storing them", async () => {
+  const { l, agent } = await world();
+  const n = await nextNumber(l);
+  const secret = "sk-or-v1-abcdefghijklmnopqrstuvwxyz0123456789";
+  const leak = '<｜DSML｜ calls>\n<｜DSML｜ invoke name="mcp__aidenhq__core__task_get">\n</｜DSML｜ invoke>\n</｜DSML｜ calls>';
+  l.replyAs(
+    agent,
+    { events: answer("", { items: [call("bad", "core__task_get", { task: "not-a-number" })] }) },
+    { events: answer(`${secret}\n\n${"x".repeat(400)}\n\n${leak}`) },
+    { events: answer("", { items: [call("good", "core__task_get", { task: n })] }) },
+    { events: answer("ok") },
+  );
+  const p = await proveOne(l);
+  await l.settled(p.task);
+  expect(await verdictOf(l, p.task)).toMatchObject({ verdict: "pass", detail: "called" });
+  const evidence = (await l.q("select evidence from core.task_markers where task_id = $1 and filer = $2", [p.task, CANARY]))[0]?.evidence as Record<string, unknown>;
+  expect(evidence).toMatchObject({ verdict: "pass", continued: true, corrections: 1, skipped: 1 });
+  const skips = evidence.skips as { calls?: number; failing?: number; finalKind?: string; released?: unknown[] }[];
+  expect(skips[0]).toMatchObject({ calls: 1, failing: 1, finalKind: "markup", released: [] });
+  // The model's final words are classified, never stored: no secret or prose reaches the filing.
+  const stored = JSON.stringify(evidence);
+  expect(stored).not.toContain(secret);
+  expect(stored).not.toContain("DSML");
+  expect(stored).not.toContain("x".repeat(50));
+  await quiet(l, p.task);
+});
+
 test("a run that skipped its call passes on its retry, which starts a fresh thread, and the verdict records the retry", async () => {
   const { l, agent } = await world();
   const n = await nextNumber(l);
-  l.replyAs(agent, { events: answer("ok") }, { events: answer("", { items: [call("c1", "core__task_get", { task: n })] }) }, { events: answer("ok") });
+  // The fresh turn skips, its same-thread correction skips too, and the next fresh-thread turn passes.
+  l.replyAs(agent, { events: answer("ok") }, { events: answer("ok") }, { events: answer("", { items: [call("c1", "core__task_get", { task: n })] }) }, { events: answer("ok") });
   const p = await proveOne(l);
   await l.settled(p.task);
   expect(await verdictOf(l, p.task)).toMatchObject({ verdict: "pass", detail: "called", retried: true });
   expect(await status(l, p.task)).toBe("done");
-  expect((await l.q("select spec->>'fresh' as fresh from core.sandboxes where task_id = $1 order by created_at", [p.task])).map((r) => r.fresh)).toEqual(["true", "true"]);
+  expect((await l.q("select spec->>'fresh' as fresh from core.sandboxes where task_id = $1 order by created_at", [p.task])).map((r) => r.fresh)).toEqual(["true", "false", "true"]);
+  const evidence = (await l.q("select evidence from core.task_markers where task_id = $1 and filer = $2", [p.task, CANARY]))[0]?.evidence as Record<string, unknown>;
+  expect(evidence).toMatchObject({ verdict: "pass", detail: "called", retried: true, continued: true, turns: 2, corrections: 1, totalTurns: 3, skipped: 2, skippedFresh: 1 });
   expect((await incidents(l)).filter((i) => i.cause.startsWith("box:"))).toEqual([]);
   await quiet(l, p.task);
 });
 
-test("a run that skips twice then calls on the third fresh-thread turn passes, records the skips and resolves the route's incident", async () => {
+test("a run that skips both same-thread corrections calls on the third fresh-thread turn, passes and resolves the route's incident", async () => {
   const { l, agent } = await world();
   const r = route();
   await l.tx((t) => raiseIncident(t, CANARY, { cause: proofCause(r), episode: "1", title: "t", body: "b", facts: { harness: "codex", provider: "openrouter", model: r.model, detail: "model_skipped_call" } }));
   const n = await nextNumber(l);
-  l.replyAs(agent, { events: answer("ok") }, { events: answer("ok") }, { events: answer("", { items: [call("c1", "core__task_get", { task: n })] }) });
+  l.replyAs(agent, { events: answer("ok") }, { events: answer("ok") }, { events: answer("ok") }, { events: answer("ok") }, { events: answer("", { items: [call("c1", "core__task_get", { task: n })] }) }, { events: answer("ok") });
   const p = await proveOne(l);
   await l.settled(p.task);
   expect(await verdictOf(l, p.task)).toMatchObject({ verdict: "pass", detail: "called", retried: true });
   expect(await status(l, p.task)).toBe("done");
-  expect((await l.q("select spec->>'fresh' as fresh from core.sandboxes where task_id = $1 order by created_at", [p.task])).map((row) => row.fresh)).toEqual(["true", "true", "true"]);
+  expect((await l.q("select spec->>'fresh' as fresh from core.sandboxes where task_id = $1 order by created_at", [p.task])).map((row) => row.fresh)).toEqual(["true", "false", "true", "false", "true"]);
   const evidence = (await l.q("select evidence from core.task_markers where task_id = $1 and filer = $2", [p.task, CANARY]))[0]?.evidence as Record<string, unknown>;
-  expect(evidence).toMatchObject({ verdict: "pass", detail: "called", retried: true, turns: 3, skipped: 2 });
-  expect(evidence.skips).toHaveLength(2);
+  expect(evidence).toMatchObject({ verdict: "pass", detail: "called", retried: true, continued: true, turns: 3, corrections: 2, totalTurns: 5, skipped: 4, skippedFresh: 2 });
+  expect(evidence.skips).toHaveLength(4);
   expect((await incidents(l)).filter((i) => i.cause.startsWith("box:"))).toEqual([]);
   await quiet(l, p.task);
 });
 
 test("when all three turns skip, the proof fails once as model_skipped_call with the skip diagnostics, and raises one incident with no owner alert", async () => {
   const { l, agent } = await world();
-  l.replyAs(agent, { events: answer("ok") }, { events: answer("ok") }, { events: answer("ok") });
+  l.replyAs(agent, { events: answer("ok") }, { events: answer("ok") }, { events: answer("ok") }, { events: answer("ok") }, { events: answer("ok") });
   const p = await proveOne(l);
   await l.settled(p.task);
   expect(await verdictOf(l, p.task)).toMatchObject({ verdict: "failed", detail: "model_skipped_call", retried: true });
   expect(await status(l, p.task)).toBe("cancelled");
-  expect(await l.q("select 1 from core.sandboxes where task_id = $1", [p.task])).toHaveLength(3);
+  expect(await l.q("select 1 from core.sandboxes where task_id = $1", [p.task])).toHaveLength(5);
   const open = await incidents(l);
   expect(open.map((i) => i.cause)).toEqual([proofCause(route())]);
   const body = String((await l.q("select t.body from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id where m.workspace_id = $1 and m.marker = $2 order by t.created_at desc limit 1", [l.ws, `incident:${CANARY}|${proofCause(route())}`]))[0]?.body ?? "");
   expect(body).toContain("all 3 turns skipped its call");
   expect(body).toContain("exit done, stop none, catalog served, calls 0");
   expect(body).toContain("after 3 of 3 fresh-thread turns skipped its call");
+  expect(body).toContain("2 same-thread corrective continuations");
   const evidence = (await l.q("select evidence from core.task_markers where task_id = $1 and filer = $2", [p.task, CANARY]))[0]?.evidence as Record<string, unknown>;
-  expect(evidence).toMatchObject({ verdict: "failed", detail: "model_skipped_call", retried: true, turns: 3, skipped: 3 });
-  expect(evidence.skips).toHaveLength(3);
+  expect(evidence).toMatchObject({ verdict: "failed", detail: "model_skipped_call", retried: true, continued: true, turns: 3, corrections: 2, totalTurns: 5, skipped: 5, skippedFresh: 3 });
+  expect(evidence.skips).toHaveLength(5);
   await quiet(l, p.task);
 });
 
@@ -209,8 +389,8 @@ for (const row of verdicts) {
     const e = row.end;
     const gen = e.gen ?? 1;
     const released = e.called === false ? [] : [{ tool: "core__task_get", args: { task: n }, gen: e.readGen ?? gen }];
-    // A skipped call's retries end as its first turn did; nothing else goes again.
-    const boxes = row.detail === "model_skipped_call" ? 3 : 1;
+    // A skipped call's fresh turns and same-thread corrections end as its first turn did; nothing else goes again.
+    const boxes = row.detail === "model_skipped_call" ? 5 : 1;
     for (let box = 1; box <= boxes; box++) {
       const sbx = await until("the proof's box waits", async () => (await l.q("select s.id, s.wait from core.sandboxes s join core.attempts a on a.task_id = s.task_id and a.waiting->>'name' = s.wait where s.task_id = $1 and s.state <> 'exited'", [p.task]))[0]);
       await l.tx(async (t) => {

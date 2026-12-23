@@ -110,22 +110,46 @@ test("needs you holds asks, cards, people waiting and failed work, newest first,
 
   const home = await x.call("GET", "/api/home");
   expect(home.status).toBe(200);
-  const rows = z.object({ needs: z.object({ total: z.number(), rows: z.array(z.object({ kind: z.string(), task: z.object({ id: z.string() }).nullable() })) }) }).parse(home.body).needs;
+  const rows = z.object({ needs: z.object({ total: z.number(), asks: z.number(), rows: z.array(z.object({ kind: z.string(), task: z.object({ id: z.string() }).nullable() })) }) }).parse(home.body).needs;
   expect(new Set(rows.rows.map((r) => r.kind))).toEqual(new Set(["answer", "approval", "open", "failed"]));
   expect(rows.total).toBe(4);
-  // Newest first: the failed task's attempt ended last, the ask was filed before the owner's own task and the card.
-  const order = rows.rows.map((r) => r.kind);
-  expect(order[0]).toBe("failed");
-  expect(order.indexOf("open")).toBeLessThan(order.indexOf("answer"));
+  // What the agents ask comes first (questions and cards newest first, then failed work); the owner's own task is a to-do after them, not counted as needing them.
+  expect(rows.rows.map((r) => r.kind).slice(2)).toEqual(["failed", "open"]);
+  expect(rows.asks).toBe(3);
   expect(rows.rows.find((r) => r.kind === "answer")?.task?.id).toBe(ask);
   expect(rows.rows.some((r) => r.task?.id === cardTask && r.kind !== "approval")).toBe(false);
-  expect(home.body).toMatchObject({ waiting: { total: 1 }, greeting: { needs: 4 } });
+  expect(home.body).toMatchObject({ waiting: { total: 1 }, greeting: { needs: 3 } });
 
   // A snooze hides one row until its time.
   const waitingId = z.object({ id: z.string() }).parse(waitingOn.body).id;
   for (const ref of [`task:${ask}`, `task:${waitingId}`]) await x.q("insert into core.snoozes (workspace_id, user_id, ref, until) values ($1, $2, $3, now() + interval '1 hour')", [x.ws, x.ownerId, ref]);
   const after = await x.call("GET", "/api/home");
-  expect(after.body).toMatchObject({ needs: { total: 3 }, waiting: { total: 0, rows: [] } });
+  expect(after.body).toMatchObject({ needs: { total: 3, asks: 2 }, waiting: { total: 0, rows: [] } });
+});
+
+test("the owner's tasks are to-dos unless agent work waits on them or they were raised as an incident; Today joins once, after setup, and to-dos never page an ask out", async () => {
+  const x = await open();
+  const agent = await x.agent("idler");
+  const file = async (title: string, more: Record<string, unknown> = {}) => z.object({ id: z.string() }).parse((await x.call("POST", "/api/tasks", { input: { title, assignee: "me", ...more } })).body).id;
+  const replies = [];
+  for (let i = 0; i < 11; i++) replies.push(await file(`Reply ${i}`, { labels: ["needs-response"] }));
+  const raised = await file("Server is down", { labels: ["needs-response"] });
+  await x.q("insert into core.effects (workspace_id, effect_key, work_item, kind, ref_id) values ($1, $2, 'w', 'incident', 'r')", [x.ws, `incident-task:${raised}`]);
+  // A step of an agent's task: that work waits on it.
+  const parent = await x.tx((t) => createTask(t, { title: "Renew the lease", assignee: { agent }, by: x.owner, authority: "owner", waiting: { kind: "reply", run: "r1", wait: "o:reply:c", requester: { kind: "agent", agent, task: TaskId.parse(raised) } } }));
+  const blocking = await x.tx((t) => createTask(t, { title: "Sign the form", assignee: { user: x.ownerId }, parent, by: x.owner, authority: "owner" }));
+  const today = await file("Pay the invoice");
+  await x.q("update core.tasks set bucket = 'today' where id = $1", [today]);
+  await x.q("update core.tasks set bucket = 'today' where id = $1", [replies[0]]);
+  const read = async () => z.object({ greeting: z.object({ needs: z.number() }), needs: z.object({ total: z.number(), asks: z.number(), rows: z.array(z.object({ group: z.string(), why: z.string(), task: z.object({ id: z.string() }) })) }) }).parse((await x.call("GET", "/api/home")).body);
+  await x.q("update core.workspaces set onboarded_at = null where id = $1", [x.ws]);
+  expect((await read()).needs).toMatchObject({ total: 13, asks: 2 });
+  await x.q("update core.workspaces set onboarded_at = now() where id = $1", [x.ws]);
+  const home = await read();
+  expect([home.greeting.needs, home.needs.total, home.needs.asks]).toEqual([2, 14, 2]);
+  // Both asks and the first ten to-dos.
+  expect(home.needs.rows.map((r) => r.group)).toEqual(["ask", "ask", ...Array.from({ length: 10 }, () => "todo")]);
+  expect(new Map(home.needs.rows.slice(0, 2).map((r) => [r.task.id, r.why]))).toEqual(new Map([[raised, "raised to you: the agents could not settle it"], [blocking, "agent work is waiting on this"]]));
 });
 
 test("needs you keeps a waiting question after effect retention prunes its ask", async () => {
@@ -1136,7 +1160,7 @@ test("a failed task is one Needs you row in plain words, and its chat says why w
   await failed(2);
   const Rows = z.object({ rows: z.array(z.object({ kind: z.string(), title: z.string(), why: z.string(), detail: z.object({ text: z.string() }).nullish() })) });
   const { rows } = Rows.parse((await x.call("GET", "/api/home/needs")).body);
-  expect(rows).toEqual([expect.objectContaining({ kind: "failed", title: "Run “Weekly digest” again?", why: "failed twice: something went wrong" })]);
+  expect(rows).toEqual([expect.objectContaining({ kind: "failed", title: "Weekly digest failed twice", why: "something went wrong. Try again, or comment with what to change" })]);
   expect(rows[0]?.detail?.text).toContain("boom");
   expect((await x.call("GET", "/api/tasks/:id", { params: { id: task } })).body).toMatchObject({ failure: { says: "something went wrong", fix: "retry", connection: null } });
 });
@@ -1148,8 +1172,10 @@ test("a file a run attached belongs to that run's reply; one the owner uploaded 
     await x.tx((t) => attach(t, a.task, { name: "chart.png", mime: "image/png", bytes: Buffer.from("png"), by: { kind: "agent", agent: a.agent, attempt: a.attempt } }));
     await a.comment("reply", "Here is the chart.");
     // A progress notice after it is not the reply.
-    await x.tx((t) => comment(t, a.task, { body: "Filing it.", by: { kind: "agent", agent: a.agent, attempt: a.attempt } }));
-    await x.q("update core.comments set kind = 'notice' where body = 'Filing it.'");
+    await x.tx(async (t) => {
+      await comment(t, a.task, { body: "Filing it.", by: { kind: "agent", agent: a.agent, attempt: a.attempt } });
+      await t.tx.query("update core.comments set kind = 'notice' where body = 'Filing it.'");
+    });
     return {};
   });
   const task = await x.task(maker, { title: "Chart the tickets" });

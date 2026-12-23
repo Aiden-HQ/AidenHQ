@@ -106,6 +106,7 @@ agents:
         - fleet_control
         - chat_open
         - connect_request
+        - task_recurring
         - task_stale
         - task_snooze
         - task_pass_on

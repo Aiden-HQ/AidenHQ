@@ -27,7 +27,7 @@ import { fedEntries, applySchema, recordConnection, accountsHandler, connectAcco
 import type { AgentCalls, AgentInbox, AgentRuns, GatewayDeps, GitCache } from "../sandbox/index.ts";
 import { migrate, openStore, workspaces, type Store, type Tx } from "../store/index.ts";
 import { appEffectKey, createWrites, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
-import { askReview, askSeams, attemptHandler, boxAttempt, close, connectionChanged, incidentPort, resumeCapped, resumeInstallLimit, spendLimitReview, startConsumer, startDeliveryHealth, startScheduler, stop, taskWaits, type AttemptBody, type IncidentPort, type AttemptCtx, type ConsumerPorts, type WorkDeps } from "../work/index.ts";
+import { askReview, askSeams, attemptHandler, boxAttempt, close, connectionChanged, incidentPort, resumeCapped, resumeInstallLimit, resumeRecovered, spendLimitReview, startConsumer, startDeliveryHealth, startScheduler, stop, taskWaits, type AttemptBody, type IncidentPort, type AttemptCtx, type ConsumerPorts, type WorkDeps } from "../work/index.ts";
 import { consumerGate, consumerPorts, pausedByOf, reactionAllowed, syncSubscribers } from "./routing.ts";
 import type { Checks, CodePart, SandboxOpts } from "../code/index.ts";
 import { bindSourceHostFns, connectBuiltinSources, hostSources, loadedSource, registerSourceOps, workerSourceCalls } from "./sources.ts";
@@ -870,6 +870,8 @@ export async function startCore(
         await resumeCapped(store, work, limits).catch((err: unknown) => log("error", "spend", "resuming tasks held at their cap failed", err));
         // A task refused at the install's spend limit runs again on the same item once there is room under it.
         await resumeInstallLimit(store, work, limits).catch((err: unknown) => log("error", "spend", "resuming tasks held at the install's spend limit failed", err));
+        // Work parked on its model provider's credit or sign-in runs again, once, after a run on the same provider succeeds.
+        await resumeRecovered(store, work).catch((err: unknown) => log("error", "work", "resuming work after its model provider recovered failed", err));
         void estimates.run().catch((err: unknown) => log("error", "spend", "settling estimated calls failed", err));
         await modulesLive?.kick();
         await w.reconcileSends();
