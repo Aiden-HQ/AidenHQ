@@ -207,7 +207,7 @@ describe("Add: readiness", () => {
     const el = await mount(createElement(AddView, { entry: "recipe" }));
     await settle();
     // The card names what it needs, and the added connection settles it: nothing is left to connect.
-    expect(el.textContent).toContain("needs Mine");
+    expect(el.textContent).toContain("Needs Mine");
     expect(document.body.textContent).not.toContain("Needs Mine connected.");
   });
 });
