@@ -5,7 +5,7 @@ import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
 import { appLogin } from "../modhost/index.ts";
 import type { Store, Tx } from "../store/index.ts";
-import { listed, leave } from "./idmap.ts";
+import { listed, leave, LEFT_BEHIND } from "./idmap.ts";
 import { readOnlyPg, type ReadOnlyPg } from "./legacy.ts";
 import type { Counts, DumpSchema, StepCtx } from "./step.ts";
 
@@ -409,6 +409,8 @@ export async function warehouseTail(ctx: StepCtx, dump: DumpSchema): Promise<Cou
     const apps = [...new Set(tables.filter((t) => APP.test(t.schema)).map((t) => t.schema))];
     await ensureEach(ctx, url, apps, dump);
     await deferForeignKeys(ctx.owner, ctx.ws, apps);
+    // Before any row: a source or app must never hand out a number the copy already holds, whatever fails after this.
+    await sequences(ctx.owner, wh);
     const claimed = ctx.modules?.warehouse() ?? {};
     // The source schemas the new core's modules serve, by schema: their legacy tables are those modules' data.
     const served = new Map((await ctx.owner.pool.query("select schema, module from core.source_schemas where workspace_id = $1", [ctx.ws])).rows.map((r) => [String(r.schema), String(r.module)]));
@@ -466,8 +468,9 @@ export async function warehouseTail(ctx: StepCtx, dump: DumpSchema): Promise<Cou
       }
     });
     await restoreForeignKeys(ctx);
-    await sequences(ctx.owner, wh);
     await refreshViews(ctx, wh);
+    // The pre-copy's own failures are settled here: what still failed is listed as the tail's.
+    await ctx.owner.tx((tx) => tx.query("delete from cutover.report where workspace_id = $1 and kind = $2 and starts_with(ref, 'pre.warehouse')", [ctx.ws, LEFT_BEHIND]));
     return { legacy: tables.length, imported: tables.length - missing - rekeyed - failed, dropped: { ...(missing ? { no_table: missing } : {}), ...(rekeyed + failed ? { "not carried": rekeyed + failed } : {}) }, kinds };
   } finally {
     await wh.end();

@@ -368,7 +368,13 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
       if (have.code === 0) await ok(["docker", "volume", "rm", to], `removing ${to} before copying again`);
       else if (!/no such volume/i.test(have.err)) throw new Error(`reading ${to} failed (exit ${have.code}): ${have.err.trim().slice(0, 200)}`);
       await ok(["docker", "volume", "create", "--label", `aidenhq.app=app-${app}`, "--label", `${CUTOVER_VOLUME}=1`, to], `making ${to}`);
-      await ok(["docker", "run", "--rm", "--network", "none", "--user", "0:0", "--entrypoint", "cp", "-v", `${from.name}:/from:ro`, "-v", `${to}:/to`, image, "-a", "/from/.", "/to/"], `copying ${app}'s volume`);
+      try {
+        await ok(["docker", "run", "--rm", "--network", "none", "--user", "0:0", "--entrypoint", "cp", "-v", `${from.name}:/from:ro`, "-v", `${to}:/to`, image, "-a", "/from/.", "/to/"], `copying ${app}'s volume`);
+      } catch (e) {
+        // Never a part of it: the app starts without its files, and legacy's volume still holds them all.
+        await ok(["docker", "volume", "rm", to], `removing the partial copy ${to}`);
+        throw e;
+      }
     },
 
     // As root (legacy's modules' services wrote files under their own users), with no network and legacy read-only: only the archive is written.

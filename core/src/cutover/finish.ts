@@ -60,7 +60,7 @@ function reportBody(rows: Row[]): string {
   for (const r of rows) groups.set(r.kind, [...(groups.get(r.kind) ?? []), r]);
   const sections = [...groups].map(([kind, items]) => `## ${kind}\n\n${literal(items.map((r) => `${r.ref}: ${r.why}`))}`);
   return [
-    "These are the import report's items from the move to the new core, except its `verify` findings, grouped by kind; each line says what the import did with that item. The `archive` group was kept untouched in the AidenHQ data folder rather than dropped, and a module's legacy import can read it from there later.",
+    "These are the import report's items from the move to the new core, with the checks that failed after it, grouped by kind; each line says what the import did with that item. The `archive` group was kept untouched in the AidenHQ data folder rather than dropped, and a module's legacy import can read it from there later.",
     ...sections,
   ].join("\n\n");
 }
@@ -127,7 +127,7 @@ export async function postReport(store: Store, deps?: WorkDeps): Promise<string>
   const runs = await store.pool.query("select stage, counts from cutover.runs where workspace_id = $1 and ended_at is not null order by started_at", [ws]);
   const latest = new Map<string, number>();
   for (const r of runs.rows) for (const [step, n] of Object.entries(z.record(z.string(), z.object({ imported: z.number() })).parse(r.counts))) latest.set(step, n.imported);
-  const rows = (await store.pool.query("select kind, ref, why from cutover.report where workspace_id = $1 and kind <> 'verify' order by kind, ref", [ws])).rows.map((r) => z.object({ kind: z.string(), ref: z.string(), why: z.string() }).parse(r));
+  const rows = (await store.pool.query("select case kind when 'verify' then 'check' else kind end as kind, ref, why from cutover.report where workspace_id = $1 and (kind <> 'verify' or why like 'failed:%') order by 1, 2", [ws])).rows.map((r) => z.object({ kind: z.string(), ref: z.string(), why: z.string() }).parse(r));
   const kept = rows.filter((l) => l.kind === "archive");
   const listed = rows.filter((l) => l.kind !== "archive");
   const carried = ["tasks", "runs", "events", "obligations"].filter((s) => latest.has(s)).map((s) => `${latest.get(s)} ${s}`).join(", ");
@@ -171,11 +171,7 @@ export async function postReport(store: Store, deps?: WorkDeps): Promise<string>
       const link = boardLink(z.coerce.number().parse((await tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [ws, id])).rows[0]?.number));
       where = link ? `: ${link}` : " on the Board";
     }
-    const left = [
-      ...(await tx.query("select kind, 'check ' || ref as ref, why from cutover.report where workspace_id = $1 and kind = 'verify' and why like 'failed:%' order by ref", [ws])).rows.map((r) => z.object({ kind: z.string(), ref: z.string(), why: z.string() }).parse(r)),
-      // Last, so what a long list cuts off is on the owner's report task too.
-      ...rows.filter((l) => l.kind === LEFT_BEHIND),
-    ];
+    const left = [...rows.filter((l) => l.kind === "check"), ...rows.filter((l) => l.kind === LEFT_BEHIND)];
     const chief = left.length && deps ? (await tx.query("select id from core.agents where workspace_id = $1 and key = 'chief-of-staff' and enabled", [ws])).rows[0] : undefined;
     if (chief) await createTask({ ...work, tx, ws }, { title: "Finish what the move to the new core left behind", body: followUpBody(left), assignee: { agent: AgentId.parse(chief.id) }, by: { kind: "system" }, authority: "owner", effect: { key: FOLLOW_UP, item: FOLLOW_UP } });
     // The move is done: whatever waits on the gate resumes.

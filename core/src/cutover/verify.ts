@@ -23,8 +23,8 @@ import { LEGACY_VAPID, Vapid } from "./vault.ts";
 // is one function returning the problems it found, each naming its row; a check that throws fails by name too, so nothing
 // passes by not running. No vendor call and no refresh happens here.
 //
-// Only a few checks stop the move (`stop`): the owner could not sign in, an agent could do more than legacy let it, or something
-// legacy already handled would be done again. Whatever else is wrong is recorded and Aiden's follow-up task names it (finish.ts):
+// Only a few checks stop the move (`stop`): the owner could not sign in, an agent could do more than legacy let it, something legacy
+// already handled would be done again, or a source would reuse a number its readers have passed. Whatever else is wrong is recorded and Aiden's follow-up task names it (finish.ts):
 // legacy's data stays on the server, and a move that rolls back over one row helps nobody.
 
 export type VerifyCheck = { name: string; ok: boolean; stop: boolean; detail: string };
@@ -304,12 +304,9 @@ const repeats: Check = async (c) => {
   return problems;
 };
 
-// Positions never pass the head, each imported event has its route, copied rows never pass the sequence, and a live account has its scopes.
-const offsets: Check = async (c) => {
-  const problems: string[] = (await readerDrift(c)).other;
-  const [head] = await c.rows(Num, "select coalesce((select position from events.heads where workspace_id = $1), 0) as n", [c.ws]);
-  problems.push(...(await c.rows(Id, "select id::text as id from core.subscriptions where workspace_id = $1 and position > $2", [c.ws, head?.n ?? 0])).map((s) => `subscription ${s.id}: position is past the head ${head?.n ?? 0}`));
-  problems.push(...(await c.rows(Id, "select distinct m.position::text as id from cutover.seqmap m where m.workspace_id = $1 and m.position > 0 and not exists (select 1 from core.event_routes r where r.workspace_id = m.workspace_id and r.position = m.position)", [c.ws])).map((e) => `event ${e.id}: imported without a route`));
+// No copied row is past its sequence: a source would hand out a number again, and its readers would miss the change.
+const sequence: Check = async (c) => {
+  const problems: string[] = [];
   const [seq] = await c.rows(Num, "select coalesce((select last_value from pg_sequences where schemaname = 'src_meta' and sequencename = 'seq'), 0) as n");
   // A table copied from legacy keeps legacy's shape (no workspace_id): all its rows are this workspace's.
   const Seq = z.object({ id: z.string(), scoped: z.boolean() });
@@ -321,6 +318,15 @@ const offsets: Check = async (c) => {
     const [max] = await c.rows(Num, `select coalesce(max(seq), 0) as n from ${table}${t.scoped ? " where workspace_id = $1" : ""}`, t.scoped ? [c.ws] : []);
     if ((max?.n ?? 0) > (seq?.n ?? 0)) problems.push(`${t.id}: seq ${max?.n} is past src_meta.seq ${seq?.n}`);
   }
+  return problems;
+};
+
+// Positions never pass the head, each imported event has its route, and a live account has its scopes.
+const offsets: Check = async (c) => {
+  const problems: string[] = (await readerDrift(c)).other;
+  const [head] = await c.rows(Num, "select coalesce((select position from events.heads where workspace_id = $1), 0) as n", [c.ws]);
+  problems.push(...(await c.rows(Id, "select id::text as id from core.subscriptions where workspace_id = $1 and position > $2", [c.ws, head?.n ?? 0])).map((s) => `subscription ${s.id}: position is past the head ${head?.n ?? 0}`));
+  problems.push(...(await c.rows(Id, "select distinct m.position::text as id from cutover.seqmap m where m.workspace_id = $1 and m.position > 0 and not exists (select 1 from core.event_routes r where r.workspace_id = m.workspace_id and r.position = m.position)", [c.ws])).map((e) => `event ${e.id}: imported without a route`));
   problems.push(...(await c.rows(Pair, "select a.source as a, a.account as b from core.source_accounts a where a.workspace_id = $1 and a.live and not exists (select 1 from core.source_scopes s where s.workspace_id = a.workspace_id and s.source = a.source and s.account = a.account)", [c.ws])).map((a) => `account ${a.a}/${a.b}: live with no scopes`));
   return problems;
 };
@@ -413,7 +419,7 @@ const stores: Check = async (c) => (await census(c.src)).unclassified.map((u) =>
 
 // What stops the move first, then what is only recorded.
 const CHECKS: { name: string; check: Check; stop: boolean }[] = [
-  ...Object.entries({ permissions, approvals, repeats }).map(([name, check]) => ({ name, check, stop: true })),
+  ...Object.entries({ permissions, approvals, repeats, sequence }).map(([name, check]) => ({ name, check, stop: true })),
   ...Object.entries({ counts, references, devices, history, obligations, offsets, warehouse, credentials, apps, runs, profile, census: stores }).map(([name, check]) => ({ name, check, stop: false })),
 ];
 

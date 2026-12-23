@@ -53,6 +53,7 @@ const LABELS: Record<string, [string, string]> = {
   "archive-task": ["archive notice that could not be filed", "archive notices that could not be filed"],
   pairing: ["pairing carried as your identity on a connection", "pairings carried as your identity on a connection"],
   skipped: ["step left legacy rows out for a reason (counted in the import report)", "steps left legacy rows out for a reason (counted in the import report)"],
+  check: ["check that found something missing", "checks that found something missing"],
   left_behind: ["part of the move that failed, which Aiden is finishing", "parts of the move that failed, which Aiden is finishing"],
   push_device: ["device carried as a web push subscription", "devices carried as web push subscriptions"],
 };

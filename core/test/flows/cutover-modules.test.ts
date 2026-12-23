@@ -116,6 +116,14 @@ describe("cutover module imports", () => {
     expect(scopes[1].live).toBeNull();
   });
 
+  test("a source one of whose tables stayed behind reads its history again, though its other tables came", async () => {
+    const s = await setup({ ...RESULT, cursors: [{ ...RESULT.cursors[0], scope: "inbox", historyDays: 7 }] });
+    await s.w.db.owner.pool.query("create schema src_mail; create table src_mail.message (id text primary key); insert into src_mail.message values ('m1'); grant usage on schema src_mail to aidenhq_app; grant select on src_mail.message to aidenhq_app");
+    await s.w.q("insert into cutover.report (workspace_id, kind, ref, why, stage) values ($1, 'left_behind', 'tail.warehouse: src_mail.thread', 'broke', 'tail')", [s.w.ws]);
+    await importModuleStores(s.ctx);
+    expect((await s.w.q("select state from core.source_scopes")).map((r) => r.state)).toEqual(["starting"]);
+  });
+
   const left = (s: { w: { q: (sql: string) => Promise<Record<string, unknown>[]> } }) => s.w.q("select ref, why from cutover.report where kind = 'left_behind' order by ref");
 
   test("a module that fails is left behind by name, tried twice, and the move goes on", async () => {

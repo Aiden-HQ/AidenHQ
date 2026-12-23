@@ -23,7 +23,7 @@ const rerunModules = (i: Imported, value: unknown) => {
 };
 // The one check a mutation breaks (and any other that sees the same fact): it fails, nothing else does, and its detail names the row.
 // Only a check that stops the move fails the report.
-const STOPS = ["permissions", "approvals", "repeats"];
+const STOPS = ["permissions", "approvals", "repeats", "sequence"];
 async function breaks(i: Imported, name: string, row: string, also: string[] = []) {
   const report = await verify(i);
   expect(report.checks.filter((c) => !c.ok).map((c) => c.name)).toEqual([...also, name]);
@@ -35,10 +35,10 @@ describe("import verification", () => {
   test("a clean import passes, and its report replaces the last one", async () => {
     open = await importedWorld();
     const report = await verify(open);
-    expect(report.checks.map((c) => [c.name, c.ok])).toEqual(["permissions", "approvals", "repeats", "counts", "references", "devices", "history", "obligations", "offsets", "warehouse", "credentials", "apps", "runs", "profile", "census"].map((n) => [n, true]));
+    expect(report.checks.map((c) => [c.name, c.ok])).toEqual(["permissions", "approvals", "repeats", "sequence", "counts", "references", "devices", "history", "obligations", "offsets", "warehouse", "credentials", "apps", "runs", "profile", "census"].map((n) => [n, true]));
     await writeVerifyReport(open.owner, report);
     await writeVerifyReport(open.owner, report);
-    expect(await open.q("select ref, why from cutover.report where kind = 'verify' order by ref")).toHaveLength(15);
+    expect(await open.q("select ref, why from cutover.report where kind = 'verify' order by ref")).toHaveLength(16);
   });
 
   test("an orphan comment fails references", async () => {
@@ -107,10 +107,12 @@ describe("import verification", () => {
     await breaks(open, "warehouse", "src_tst.item");
   });
 
-  test("a reader that moved off its translated position fails offsets", async () => {
+  test("a reader ahead of its checkpoint is recorded; one behind it stops the move", async () => {
     open = await importedWorld();
     await open.q("update core.subscriptions set position = 3 where owner_kind = 'module'");
     await breaks(open, "offsets", "translates to 2");
+    await open.q("update core.subscriptions set position = 1 where owner_kind = 'module'");
+    await breaks(open, "repeats", "translates to 2");
   });
 
   test("a reader with no carried position fails offsets, unless the import listed it as having no consumer", async () => {
@@ -148,13 +150,11 @@ describe("import verification", () => {
     await breaks(open, "offsets", "past the head");
   });
 
-  test("a source row past the shared sequence fails offsets, in a table copied from legacy without workspace_id too", async () => {
+  test("a source row past the shared sequence stops the move, in a table copied from legacy without workspace_id too", async () => {
     open = await importedWorld();
     await open.owner.pool.query("create table src_tst.copied (id text primary key, seq bigint not null)");
     await open.owner.pool.query("insert into src_tst.copied values ('c1', (select last_value + 100 from src_meta.seq))");
-    const offsets = (await verify(open)).checks.find((c) => c.name === "offsets");
-    expect(offsets?.ok).toBe(false);
-    expect(offsets?.detail).toContain("src_tst.copied: seq");
+    await breaks(open, "sequence", "src_tst.copied: seq");
   });
 
   test("an imported event without a route fails offsets", async () => {

@@ -77,10 +77,14 @@ describe("the import report's task", () => {
     }
     const left = await open.q("select ref, why from cutover.report where kind = 'left_behind' order by ref");
     expect(left.map((r) => r.ref)).toEqual(optional.map((s) => `${s.stage}.${s.name}`).sort());
+    // Rows that never came: a check finds them missing, and does not stop the move either.
+    await open.q("delete from core.comments");
     const report = await verifyImport(open.owner, open.src, { vault: open.vault });
     expect(report.checks.filter((c) => c.stop && !c.ok)).toEqual([]);
     expect(report.ok).toBe(true);
     await writeVerifyReport(open.owner, report);
+    const failed = report.checks.filter((c) => !c.ok).map((c) => c.name);
+    expect(failed).toContain("references");
 
     const [chief] = await open.q("select id from core.agents where key = 'chief-of-staff' and enabled");
     expect(chief).toBeDefined();
@@ -91,6 +95,9 @@ describe("the import report's task", () => {
     expect(tasks).toHaveLength(1);
     expect(tasks[0]?.assignee_agent_id).toBe(chief?.id);
     expect(String(tasks[0]?.body)).toContain("tail.modules: modules broke");
+    // The owner's own list has them too, so an install with no chief of staff is still told.
+    const owners = String((await reportTasks(open))[0]?.body);
+    for (const body of [String(tasks[0]?.body), owners]) for (const name of failed) expect(body).toContain(`${name}: failed:`);
   });
 
   test("report values render literally, even HTML-like text and a code fence", async () => {

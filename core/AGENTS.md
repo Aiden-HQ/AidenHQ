@@ -252,8 +252,13 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   instead of polling for "done"; a timed wake or reminder more than the legacy week overdue at import is history and listed in the report, never run; a write that
   may have been sent before the cutover is held for the owner, then settled from GitHub or the imported tasks by the kernel's hourly pass (`settleDoubts`), and only
   a doubt no proof settles stays the owner's.
-- The cutover's census (`src/cutover/census.ts` over the map in `src/cutover/map.ts`) refuses only real hazards: a store handed to a module
-  with no `legacy_import`, a value the import cannot map, an undelivered event queue. Legacy data no official module owns (a local or
+- A move rolls back only for what the new core can't be used or trusted without: an import step marked `must` (`src/cutover/import.ts`) or a
+  verification check with `stop` (`src/cutover/verify.ts`), that is the owner's sign-in, Aiden's own keys, more access than legacy gave, or
+  something legacy handled being done again. Any other step, module, table, task or copy that fails is listed as `left_behind`, legacy's data
+  stays on the server, and `finish.ts` files one task for the chief of staff with those and the failed checks.
+- The cutover's census (`src/cutover/census.ts` over the map in `src/cutover/map.ts`) names what the import can't carry, before the move (a note,
+  never a refusal) and after it (a failed check): a store handed to a module with no `legacy_import`, a value the import cannot map, an
+  undelivered event queue. Legacy data no official module owns (a local or
   third-party module's folder, a store, table or file the map does not name) is copied untouched into `<data>/legacy-archive/` (local
   modules under `local-modules/<name>/`) by `import --archive` as root once legacy is stopped (`src/cutover/archive.ts`), kept there,
   listed in the import report and reported once by the chief of staff; a module's `legacy_import` may read it from there later.
@@ -261,7 +266,7 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   (custom format) into `legacy-archive/warehouse/` the same way. A legacy `src_*` table with no table of its name in the new core that a
   module declares in `legacy_import.warehouse` is left by the warehouse copy and handed to that module's import as rows; one of a source a
   module serves that it does not declare is counted lost, and a declared table missing from its module's own source while that source
-  holds other tables stops the import. A `src_*` table the new core re-keyed on a column legacy never recorded (a key column with no
+  holds other tables leaves that module's import behind. A `src_*` table the new core re-keyed on a column legacy never recorded (a key column with no
   default: Drive's `src_docs.doc` gained `account`) is not carried, nor are its change-log rows: it is listed with its row count, and its
   source, left empty, reads its history again. A legacy install with no warehouse container and no warehouse volume (its warehouse app declared,
   never deployed) cuts over too: `checked` records none (a volume left without its container is refused), the importer is passed `--no-warehouse` instead of a URL, both warehouse steps count zero rows with
