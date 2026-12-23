@@ -57,8 +57,8 @@ back its answer, and he lists the facts he would keep and saves the ones you con
   setting change is saved as a revision (undo is the previous one) and applies at once, within the review and approval your
   autonomy setting calls for (see [concepts](concepts.md)); a change to a local module's code is a reviewed change to your
   instance repo that the code agent makes.
-- **Repeating tasks** are listed under Tasks › Repeats, yours and the ones that come with AidenHQ: run one now, change its
-  time, pause it, or stop one you made. **Add** offers agents, repeating tasks and apps; a connection is added under
+- **Repeating tasks** are listed under Tasks › Repeats, yours and the ones that come with AidenHQ: run one now, pick when it
+  runs, pause it, or stop one you made. **Add** offers agents, repeating tasks and apps; a connection is added under
   Connections, and what AidenHQ itself runs on is under Settings › System parts.
 - **"Install X"** means turn on module X: its settings are saved on the board, and a module that needs a sign-in waits for
   its Connect. Turning one off pauses the module's agents and repeating tasks; nothing is deleted.
