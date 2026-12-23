@@ -89,6 +89,8 @@ async function aloud(ctx: HostApi, call: string, key: string, text: string): Pro
     else said++;
   }
   if (said) await keep(ctx, call, `${key}:said`, all.slice(0, said).join(" "), false);
+  // Not one sentence of it was heard whole.
+  if (stopped && !said) throw new Refused("somebody started talking before it was said");
   if (stopped) return { said: "aloud", stopped };
   if (said < all.length) {
     try {

@@ -348,10 +348,10 @@ export async function onDue(input: unknown, ctx: HostApi): Promise<Effect[]> {
   for (const e of events) {
     if (e.kind === "call.outcome") {
       out.push(ended(e));
-      // A test call is on the calendar now, and starts at once; one that failed can be asked for again.
+      // The test call asked for is on the calendar now, and starts at once, or could not be made.
       if (e.body.ref?.startsWith("try:")) {
-        if (e.body.outcome === "delivered") last = e;
-        else await ctx.db.query("update control set try_at = null");
+        await ctx.db.query("update control set try_at = null");
+        last = e;
       }
     } else if (e.kind === "question.outcome") {
       const { join, effect } = await answered(ctx, e);

@@ -178,14 +178,14 @@ export function seat() {
     const present = (now: Read["present"]["people"], pair = false) => {
       sure = performance.now();
       there = now ?? [];
-      two = pair;
+      two = pair ? (two ?? Date.now()) : undefined;
       const all = JSON.stringify([now, pair]);
       if (all !== known) log.push({ type: "people", call: c.id, people: now, pair });
       known = all;
     };
     const heard = inOrder({ line: (l) => log.push({ type: "caption", call: c.id, ...l }), message: (m) => log.push({ type: "chat", call: c.id, ...m }) });
     let there: Person[] = [];
-    let two = false;
+    let two: number | undefined;
     const lines = together({
       name: c.name, people: () => there, pair: () => two, hearing: { up: () => c.hearing?.up() === true, busy: () => c.hearing?.busy() === true },
       tell: (l) => heard.read([l], []), drop: heard.gone, now: Date.now,

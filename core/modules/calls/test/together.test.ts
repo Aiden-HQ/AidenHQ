@@ -5,7 +5,7 @@ import { together } from "../service/src/hear/together.ts";
 const TOM = { ref: "p/1", name: "Tom" };
 const ANA = { ref: "p/2", name: "Ana" };
 
-function call(people = [TOM, ANA], pair = false) {
+function call(people = [TOM, ANA], pair?: number) {
   let t = 100_000;
   const state = { up: true, busy: false };
   const lines = new Map<string, string>();
@@ -96,15 +96,17 @@ test("two people at once are told apart by their words, and an unshown speaker i
 });
 
 test("alone with one person, it is them without waiting for a caption", () => {
-  const c = call([TOM], true);
+  const c = call([TOM], 0);
   c.words("Aiden, leave.", 800);
   c.caption("a", { name: "Tom" }, "Aiden leave", true);
   expect(c.said()).toEqual(["Tom: Aiden, leave."]);
-  // One tile shown is not one person there.
-  const d = call([TOM]);
-  d.words("Yes, share it.", 800);
-  d.wait(3_000);
-  expect(d.said()).toEqual(["Someone: Yes, share it."]);
+  // One tile shown is not one person there, and whoever left a moment ago may have said it.
+  for (const since of [undefined, 99_500]) {
+    const d = call([TOM], since);
+    d.words("Yes, share it.", 800);
+    d.wait(3_000);
+    expect(d.said()).toEqual(["Someone: Yes, share it."]);
+  }
 });
 
 test("words carry a person's id only when enough of what their caption shows is in them", () => {

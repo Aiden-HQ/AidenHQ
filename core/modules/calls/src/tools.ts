@@ -155,8 +155,7 @@ async function tryCall(ctx: HostApi): Promise<unknown> {
   if (await live(ctx.db.query)) throw new Refused(`${await assistant(ctx)} is in a call now: open it from this page`);
   // Pressed again while the first is on its way: that one is meant.
   const { rowCount } = await ctx.db.query(
-    `update control set try_at = now() where try_at is null or try_at < now() - interval '10 minutes'
-       or exists (select 1 from calls where created_at > try_at and state <> 'due')`,
+    "update control set try_at = now() where try_at is null or try_at < now() - interval '10 minutes'",
   );
   if (!rowCount) return { making: true };
   // The next pass makes the event and the one after joins it: the page shows the call, and its link, once Aiden is asked in.

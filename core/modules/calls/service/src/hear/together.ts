@@ -37,9 +37,10 @@ function share(a: string[], b: string[]): number {
 type Ports = {
   /** What the assistant is called. */
   name: string;
-  /** Everyone else in the call, as far as is known, and whether that is one person and no more. */
+  /** Everyone else in the call, as far as is known. */
   people(): Person[];
-  pair(): boolean;
+  /** Since when that is one person and no more. */
+  pair(): number | undefined;
   hearing: { up(): boolean; busy(): boolean };
   tell(l: Line): void;
   /** A line told before, which goes on in another. */
@@ -73,7 +74,8 @@ export function together({ name, people, pair, hearing, tell, drop, now }: Ports
     const mine = wordsOf(s.text);
     const near = rows.filter((r) => r.last >= s.from && r.first <= s.to + LAG_MS).map((row) => ({ row, share: share(wordsOf(beyond(row.text, row.used)), mine) }));
     const top = near.sort((a, b) => b.share - a.share || b.row.last - a.row.last)[0];
-    const [only] = pair() ? people() : [];
+    // Somebody who left since may have said it.
+    const [only] = (pair() ?? Infinity) <= s.from ? people() : [];
     if (only) return { ...(top ? { row: top.row } : {}), person: only, sure: true };
     if (top && top.share > 0) {
       const shown = wordsOf(beyond(top.row.text, top.row.used));
