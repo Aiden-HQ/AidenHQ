@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { Service, whenKeys } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { append, recordNotice } from "../events/index.ts";
@@ -51,8 +52,6 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
   // What the host state that follows no settings revision (the foreign modules and their derived values) was when the updater last took
   // it (null: not yet since this kernel started, so the startup push carries it).
   let lastSent: string | null = null;
-  // The host state the owner was told the updater could not take; the push goes on being tried.
-  let toldFailed: string | null = null;
   const signature = (b: HostConfig) => JSON.stringify([b.foreign_enabled, b.foreign_env, b.module_services, b.module_door, b.foreign_hold, b.telemetry]);
 
   const changesOf = async (tx: Tx, ws: WorkspaceId, id: string) =>
@@ -227,21 +226,18 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
     const row = (await store.pool.query("select w.id as workspace_id, coalesce((select max(seq) from core.revisions v where v.workspace_id = w.id), 0) as seq from core.workspaces w order by w.created_at limit 1")).rows[0];
     if (!row) return;
     const b = await store.tx((tx) => body(tx, Pending.parse({ workspace_id: row.workspace_id, id: startup ? "startup" : `hosts:${Date.now()}`, seq: row.seq, by: { kind: "system" }, authority: "owner", via: "updater", undoes: null })));
-    if (!startup && signature(b) === lastSent) {
-      toldFailed = null;
-      return;
-    }
+    if (!startup && signature(b) === lastSent) return;
     const res = HostResult.safeParse(await updater.config(b));
     if (res.success && res.data.state === "applied") {
       started = true;
       lastSent = signature(b);
-      toldFailed = null;
     } else log("error", "settings", `the updater did not take the ${startup ? "startup" : "host"} state${startup || !res.success ? "" : ` (${res.data.detail ?? "failed"})`}; it is pushed again at the next pass`);
-    // No revision settles for this state (a module just turned on, whose service can't start), so the owner hears it here, once.
-    if (startup || !res.success || res.data.state !== "failed" || toldFailed === signature(b)) return;
+    // No revision settles for this state (a module just turned on, whose service can't start), so the owner hears it here: once a
+    // day for one state, whichever kernel tries it.
+    if (!res.success || res.data.state !== "failed") return;
     const text = `The server could not start what your add-ons need: ${(res.data.detail ?? "it gave no reason").slice(0, 500)}. It is tried again every minute.`;
-    await store.tx((tx) => recordNotice(tx, WorkspaceId.parse(row.workspace_id), { source: "core", key: `host-failed:${b.revision}`, actor: { kind: "system" }, notice: { kind: "alert", text } }));
-    toldFailed = signature(b);
+    const key = `host-failed:${createHash("sha256").update(signature(b)).digest("hex").slice(0, 16)}:${now().toISOString().slice(0, 10)}`;
+    await store.tx((tx) => recordNotice(tx, WorkspaceId.parse(row.workspace_id), { source: "core", key, actor: { kind: "system" }, notice: { kind: "alert", text } }));
   }
 
   async function drain(): Promise<void> {
