@@ -200,7 +200,7 @@ export const CORE_DECLS = {
   },
   memory_read: {
     access: "read", fenced: true,
-    text: "Read your memory: all your facts (date, src, fact, ends), oldest first, in pages; your context shows the newest that fit. A long memory comes in pages: when the reply has `next`, call again with `from` set to it and `digest` set to the first page's digest.",
+    text: "Read your memory: all your facts (date, src, fact, ends), oldest first, in pages; your context shows the newest that fit. A long memory comes in pages: omit `from` for the first page; when the reply has `next`, call again with `from` set to it (a 0-based offset) and `digest` set to the first page's digest.",
     schema: z.object({ from: z.number().int().min(0).optional(), digest: z.string().optional() }),
   },
   skill_read: {
