@@ -183,14 +183,15 @@ const scripts: Record<string, AttemptBody> = {
     const { name, prompt, repos } = z.object({ name: z.string(), prompt: z.string(), repos: z.array(z.string()) }).parse(rows[0]);
     const ask = { prompt, fullPrompt: prompt, handbook: "# Gate\n", model: env.SANDBOX_MODEL, effort: "high", skills: [], repos, notes: [], tools: [], catalog: { all: [], core: [] }, web: false, agentName: "Gate", provider: "openrouter" as const };
     const keep = (result: unknown) => pool.query("insert into public.test_results (task, name, result) values ($1, $2, $3) on conflict (task, name) do update set result = $3", [a.task, name, JSON.stringify(result)]);
-    const launched = Launched.parse(await a.step("box:launch", () => r.launch(a, ask, "box")));
+    const step = a.gen ? `box@${a.gen}` : "box";
+    const launched = Launched.parse(await a.step(`${step}:launch`, () => r.launch(a, ask, step)));
     if ("kind" in launched) return (await keep(launched), {});
     const deadline = Date.parse(launched.deadline);
     const first = await a.waitOn(launched.id, { kind: "sandbox", expiresAt: new Date(deadline + r.lateMs), schema: Exited });
-    if (first === "expired" && z.boolean().parse(await a.step("box:deadline", () => r.late(a, launched.id)))) {
+    if (first === "expired" && z.boolean().parse(await a.step(`${step}:deadline`, () => r.late(a, launched.id)))) {
       await a.waitOn(`${launched.id}:late`, { kind: "sandbox", expiresAt: new Date(deadline + r.lateMs + r.stopWaitMs), schema: Exited });
     }
-    await keep(await a.step("box:collect", () => r.collect(a, launched.id)));
+    await keep(await a.step(`${step}:collect`, () => r.collect(a, launched.id)));
     return {};
   },
   async intake(a) {
