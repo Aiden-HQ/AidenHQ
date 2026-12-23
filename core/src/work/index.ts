@@ -21,6 +21,7 @@ export { assign, attach, attachOnce, authorityFor, chatTask, quietChatTask, clos
 export { attachFiling, attachFilingToTask } from "./tasks.ts"; // test seam: the Open Loops flow files evidence and adoptions through the kernel's own task writer
 export { claimEffect, claimOnce, recordEffect } from "../engine/index.ts";
 export { resumeCapped, resumeInstallLimit } from "./capped.ts";
+export { resumeRecovered } from "./retries.ts";
 export { alertOnly, checkOwnerCall, fleetWork, needSubject, OWNER_CALL_DOC, OwnerCall, ownerGate, pageSpendLimit, signinPageKey, signinSubjects, spendLimitReview, subjectOf } from "./owner-call.ts";
 export { spendPageKey } from "./owner-call.ts"; // test seam: the episode page lock's key, so a flow proves page producers serialise on it
 export { awaitingOwner, PENDING_QUESTION, questionBrake, questionRoute, questionTarget, type AskRoute } from "./requester.ts";
