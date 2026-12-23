@@ -16,7 +16,7 @@ import { GetStartedCard, HomeAsk, ModelPauseCard, setupHeadline, Tips } from "./
 import { Roster, TeamTiles } from "./HomeTeam";
 import { AskRow, StoppedRow, TodoRow } from "./HomeRows";
 import { Bone } from "./Skeleton";
-import { Banner, Button, Input, LinkButton, DigestList, Monogram, Page, SectionCard } from "./ui";
+import { Banner, Button, Input, LinkButton, DigestList, Page, SectionCard } from "./ui";
 import { addDays, clockOpts, todayIn, untilLabel, errText, cssVars } from "./util";
 import "./home.css";
 import { toast } from "./toast";

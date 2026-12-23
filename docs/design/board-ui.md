@@ -210,8 +210,9 @@ with no data is left out, never shown empty. A source that was never connected s
 - **Parked work** (`board/reads/stopped.ts`) is the owner's own (filed by them on the Board or from a connected app, or
   started by their words, whoever opened its chat) and the settler's `settle:` tasks, which nothing else tells them of.
   Work stopped for one cause they can fix (a provider's credit or sign-in, the spend limit, a connection) is one row per
-  cause and account: the cause, how many tasks wait, its one button and a link to each. It says when they continue by
-  themselves (`work/retries.ts`, `work/capped.ts`); a task that won't has Try again. Settle work with no such cause is one
+  cause and account: the cause, how many tasks wait, its one button and a link to each. Each has Try again,
+  except under the spend limit, where work continues by itself (`work/capped.ts`); after a provider's fix one that works starts
+  the rest (`work/retries.ts`), and the row says so. Settle work with no such cause is one
   row, "Some work stopped and needs another try."; the owner's is a row per task. A row stays while its work is parked,
   whatever else runs, and has no Later.
 - **A row is answered on the row** where the row shows all of it: an approval whose card is complete and short, up to three

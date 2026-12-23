@@ -441,7 +441,7 @@ export type WriteCard = z.infer<typeof WriteCard>;
 /** Every row says what is asked (`title`) and why, in words the kernel chose; the board adds who and when. */
 // `group`: what an agent asks of the owner, or the owner's own to-do. `closes`: Dismiss closes its task (never a chat). `link`: where it came from, and the connection that reaches it.
 const Asks = { title: z.string(), why: z.string(), group: z.enum(["ask", "todo"]), closes: z.boolean(), link: z.object({ url: z.string(), connection: z.string().nullable() }).nullable() };
-/** Parked work stopped for one cause: `fix` is its row's button. `retry`: the task waits for a Try again; else it continues by itself once fixed. */
+/** Parked work stopped for one cause: `fix` is its row's button. `retry`: the task takes a Try again; else it continues by itself once fixed. */
 export const StoppedWork = z.object({ fix: z.enum(["retry", "signin", "credit", "limit", "connection"]), connection: z.string().nullable(), tasks: z.array(TaskRef.extend({ agent: z.string(), retry: z.boolean() })) });
 export const NeedRow = z.discriminatedUnion("kind", [
   // `options` are the first question's, for one-tap answers; `questions` is the whole form (one typed question when the ask offered none).

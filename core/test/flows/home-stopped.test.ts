@@ -59,12 +59,12 @@ test("tasks out of credit are one row with their count, another cause is another
     await refused(l, task, "quota");
   }
   expect(await home()).toEqual([
-    expect.objectContaining({ kind: "stopped", fix: "credit", title: "Your OpenRouter account is out of credit", why: "3 tasks are waiting. They continue by themselves once fixed." }),
+    expect.objectContaining({ kind: "stopped", fix: "credit", title: "Your OpenRouter account is out of credit", why: "3 tasks are waiting. Once fixed, try one again and the rest follow." }),
   ]);
-  expect((await home())[0]?.tasks?.map((t) => [t.id, t.retry]).sort()).toEqual(tasks.map((t) => [t, false]).sort());
+  expect((await home())[0]?.tasks?.map((t) => [t.id, t.retry]).sort()).toEqual(tasks.map((t) => [t, true]).sort());
   // An agent's page counts that agent's tasks only.
   const page = z.object({ needs: Needs.omit({ asks: true }) }).parse((await call("GET", "/api/agents/:key", { params: { key: "b" } })).body);
-  expect(page.needs).toMatchObject({ total: 1, rows: [{ why: "1 task is waiting. It continues by itself once fixed." }] });
+  expect(page.needs).toMatchObject({ total: 1, rows: [{ why: "1 task is waiting. Try it again once fixed." }] });
 
   const signin = await l.task(a, { title: "Four" });
   await refused(l, signin, "auth");
@@ -80,6 +80,16 @@ test("tasks out of credit are one row with their count, another cause is another
   for (const t of [...tasks, signin]) await succeeds(l, t, 2);
   expect(await home()).toEqual([]);
 }, 120_000);
+
+test("failed work whose newer input is for later stays on Home until that input is due", async () => {
+  const { l, home } = await start();
+  const task = await l.task(await l.agent("a"), { title: "Digest" });
+  await failsOn(l, task, 1, "request");
+  await l.q("update core.pending set revision = failed_rev + 1, due_at = now() + interval '1 day' where task_id = $1", [task]);
+  expect(await home()).toEqual([expect.objectContaining({ kind: "failed", task: { id: task } })]);
+  await l.q("update core.pending set due_at = now() - interval '1 second' where task_id = $1", [task]);
+  expect(await home()).toEqual([]);
+}, 60_000);
 
 test("a task filed from a connected app shows when it fails, and an agent's own task does not", async () => {
   const { l, home } = await start();
