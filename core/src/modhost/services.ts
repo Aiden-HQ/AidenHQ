@@ -81,7 +81,7 @@ export async function moduleServices(tx: Tx, ws: WorkspaceId, modules: string[],
           ...(s.command ? { command: s.command } : {}),
           env,
           volume: s.volume === true,
-          limits: { memoryMb: megabytes(s.limits.memory), cpus: s.limits.cpus, pids: s.limits.pids ?? DEFAULT_PIDS },
+          limits: { memoryMb: megabytes(s.limits.memory), ...(s.limits.cpus ? { cpus: s.limits.cpus } : {}), pids: s.limits.pids ?? DEFAULT_PIDS },
         }),
       );
     }

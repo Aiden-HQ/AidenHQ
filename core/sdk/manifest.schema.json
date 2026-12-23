@@ -3816,8 +3816,7 @@
               }
             },
             "required": [
-              "memory",
-              "cpus"
+              "memory"
             ],
             "additionalProperties": false
           }

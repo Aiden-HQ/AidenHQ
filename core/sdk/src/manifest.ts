@@ -988,10 +988,11 @@ export const Service = z.strictObject({
   limits: z.strictObject(
     {
       memory: z.string().regex(/^[1-9][0-9]{0,5}[mg]$/, "memory is a whole number of megabytes or gigabytes (at most 6 digits), like 512m or 2g"),
-      cpus: z.number().positive().max(64),
+      // Without it the service may use every processor of the host.
+      cpus: z.number().positive().max(64).optional(),
       pids: z.number().int().min(16).max(32768).optional(),
     },
-    { error: "give the service its limits: { memory: <like 512m>, cpus: <number> }" },
+    { error: "give the service its limits: { memory: <like 512m> }, and cpus: <number> to cap its processors" },
   ),
 });
 export type Service = z.infer<typeof Service>;

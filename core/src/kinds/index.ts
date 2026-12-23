@@ -162,7 +162,7 @@ export const ModuleServiceSpec = z.strictObject({
   command: z.array(z.string()).optional(),
   env: z.record(z.string(), z.string()),
   volume: z.boolean(),
-  limits: z.strictObject({ memoryMb: z.number().int().positive(), cpus: z.number().positive(), pids: z.number().int().positive() }),
+  limits: z.strictObject({ memoryMb: z.number().int().positive(), cpus: z.number().positive().optional(), pids: z.number().int().positive() }),
 });
 export type ModuleServiceSpec = z.infer<typeof ModuleServiceSpec>;
 

@@ -67,7 +67,7 @@ one line for each thing said (`together.ts`):
   either source caught it. A caption we did not hear ourselves is kept as a line of its own; one that repeats our words is dropped.
 - **Captions alone** carry the call while the model is not there yet (670 MB, fetched once in the background into the service's volume, each file pinned and
   checked), and for as long as its words come more than 4 s late. Speech already too late is let go, so it catches up by itself; a model that
-  ended is started again. The service may use every processor of the host and goes before other containers when they are short.
+  ended is started again. The service has no processor limit.
 
 **Speaking** waits up to 20 s for a gap: 0.6 s in which the model hears no speech, whatever other noise there is. About a second of speech
 stops it, so a "yeah", a cough or typing doesn't. Words of which no sentence was heard whole are started over twice, then typed. Before the

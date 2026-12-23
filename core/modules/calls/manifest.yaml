@@ -15,13 +15,12 @@ turn_on_note: "Preview. Also turns on Meeting notes. Aiden needs a Google accoun
 # Answers in the call: a short model answer, the Listen voice, questions to the owner with buttons, and their own words in chat.
 powers: [answers, speech, owner_questions, owner_words]
 services:
-  # As many processors as the host has: words that come late are no use in a live call.
   meet:
     port: 8080
     credential: true
     sockets:
       screen: { path: /screen, query: [viewer] }
-    limits: { memory: 4g, cpus: 64, pids: 1024 }
+    limits: { memory: 4g, pids: 1024 }
 connections:
   calls:
     title: Calls
