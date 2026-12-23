@@ -40,8 +40,10 @@ what was being answered and shares nothing.
 
 - **Spoken to:** code decides whether a line calls the name, as captions mishear it. A plain question right after an ordinary word that is
   close to the name ("either" for "Aiden") goes to the model too, told that it may be for someone else.
-- **The owner there or not** is checked for each question. Only their own "I'm here" tap in their own chat proves which participant
-  they are. While they are away the model gets neither memory nor a look-up, and what needs them is noted. A large call may not
+- **Its name alone** gets "Yes?", and that person's next line within 15 seconds is what they want. The few things it says in every call are
+  made into speech as the call begins, so they are heard at once.
+- **The owner there or not** is checked for each question. Only their own "Yes, that's me" tap in their own chat proves which participant
+  they are; "No" settles that this one is somebody else. It says in the call that it waits for the tap. While they are away the model gets neither memory nor a look-up, and what needs them is noted. A large call may not
   draw their tile, which counts as away.
 - **The model call** is one `model.answer`; the memory of the lead agent is lent only while the owner is there.
 - **Look-ups** are a task for the Researcher that can only read (`create_task` with `reads`); others are answered meanwhile.

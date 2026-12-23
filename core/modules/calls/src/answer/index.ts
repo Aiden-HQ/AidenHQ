@@ -18,7 +18,7 @@ export type Ports = {
   chat(): boolean;
   /** Told to the owner alone, in their own chat. */
   toOwner(text: string): Promise<void>;
-  /** The owner's own chat: "Are you on this call?" (the tap comes back with this id), and the exact words with Share in call and Don't share. */
+  /** The owner's own chat: whether they are on this call (the tap comes back with this id), and the exact words with Share in call and Don't share. */
   askHere(x: { id: string; lasts: boolean }): Promise<void>;
   askShare(x: { id: string; words: string }): Promise<void>;
   withdrawShare(id: string): Promise<void>;

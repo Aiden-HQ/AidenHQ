@@ -50,7 +50,7 @@ type Stage =
   /** It has the turn: one question at a time. */
   | { at: "thinking"; ends: number }
   | { at: "replying" }
-  /** It steps aside for the owner's "I'm here", the look-up, or Share in call. */
+  /** It steps aside for the owner's tap, the look-up, or Share in call. */
   | { at: "asking" | "looking"; ends: number }
   | { at: "sharing"; ends: number; words: string };
 type Question = { id: string; person: Person; typed: boolean; text: string; before: Asked["before"]; unsure: true | undefined; off: true | undefined; owner: Presence; stage: Stage; found?: string; answer?: string; about?: string; /** What it said while they wait: from then on it owes them an answer. */ checked?: string; between?: true };
