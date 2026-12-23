@@ -157,7 +157,7 @@ function ScheduleRow({ r, waiting, zone, stale, reload }: { r: ScheduledRow; wai
       <div className="sched-actions">
         <Button size="sm" variant="quiet" disabled={busy || r.paused || stale || r.waiting.length > 0} onClick={() => void run()}>Run now</Button>
         <Button size="sm" variant="quiet" disabled={busy} onClick={() => void pause()}>{r.paused ? "Resume" : "Pause"}</Button>
-        <span className="sched-more">{r.definition && <Menu label={`More for ${r.title}`} items={[{ label: "Stop repeating", danger: true, onSelect: () => void stop(r.definition!) }]} />}</span>
+        <span className="sched-more">{r.definition && <Menu label={`More for ${r.title}`} items={[{ label: "Stop repeating", danger: true, onSelect: () => void (busy || stale ? undefined : stop(r.definition!)) }]} />}</span>
       </div>
       {editing && (
         <form className="sched-change" onSubmit={(e) => (e.preventDefault(), readSchedule(text).ok && void change())}>

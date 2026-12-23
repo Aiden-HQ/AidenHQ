@@ -61,12 +61,13 @@
 .sched-actions { grid-column: 2; display: grid; grid-template-columns: 5rem 4.5rem 2.25rem; justify-items: center; align-items: center; gap: 4px; }
 .sched-more .ui-menu > .btn { border-color: transparent; background: transparent; box-shadow: none; }
 @media (min-width: 1200px) {
-  .sched-rows { grid-template-columns: minmax(0, 1fr) repeat(5, auto); column-gap: 24px; }
+  .sched-rows { grid-template-columns: minmax(14rem, 1fr) repeat(5, auto); column-gap: 24px; }
   .rep-head, .sched-rows > .sched-row { display: grid; grid-template-columns: subgrid; column-gap: 24px; align-items: center; }
   .rep-col { display: block; }
   .sched-name, .sched-state { grid-column: auto; }
   .sched-facts { display: contents; }
-  .sched-facts > span { white-space: nowrap; font-size: var(--text-sm); color: var(--muted); }
+  /* A long time or wait wraps inside its column instead of squeezing the names. */
+  .sched-facts > span, .sched-state { max-width: 18rem; font-size: var(--text-sm); color: var(--muted); }
   .sched-facts > span:empty { display: block; }
   .sched-actions { grid-column: auto; }
 }
@@ -74,7 +75,6 @@
 .sched-change .ui-field { min-width: 0; }
 .sched-change-actions { display: flex; gap: 6px; padding-top: 1px; }
 @media (max-width: 560px) {
-  .sched-next { display: none; }
   /* A touch screen has no tooltip: the name shows whole. */
   .sched-main { height: auto; }
   .sched-title { white-space: normal; }
