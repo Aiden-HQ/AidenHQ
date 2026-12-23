@@ -31,6 +31,9 @@ const Parked = z.object({ id: z.string(), number: Num, title: z.string(), agent_
 
 type Group = z.infer<typeof StoppedWork>;
 
+/** A settle task on Home: its own title is the settler's cue, in words only its handbook knows. */
+const SETTLE_SHOWN = "Check on work that stopped";
+
 type Row = { kind: "failed" | "stopped"; id: string; since: string; task_id: string | null; number: number | null; title: string; agent_key: string | null; agent_name: string | null; extra: string | null; fact: unknown };
 
 const waiting = (tasks: Group["tasks"]): string => `${tasks.length === 1 ? "1 task is" : `${tasks.length} tasks are`} waiting.`;
@@ -69,7 +72,7 @@ export async function stopped(tx: Tx, ws: WorkspaceId, user: UserId, now: Date, 
     }
     // A spend limit's work resumes when there is room (work/capped.ts); a provider's when it answers again (work/retries.ts).
     const resumes = fix === "limit" || ((fix === "signin" || fix === "credit") && provider.has(p.id));
-    group.tasks.push({ id: p.id, identifier: identifier(p.number), title: p.title, agent: p.agent_key, retry: !resumes });
+    group.tasks.push({ id: p.id, identifier: identifier(p.number), title: p.settle ? SETTLE_SHOWN : p.title, agent: p.agent_key, retry: !resumes });
   }
   const grouped = [...groups].map(([id, { title, since, ...fact }]): Row => ({
     kind: "stopped", id, since: iso(since), task_id: null, number: null, title, agent_key: agentKey, agent_name: null,

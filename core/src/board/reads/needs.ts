@@ -19,8 +19,8 @@ const firstLine = (t: string) => t.split("\n").map((l) => l.replace(/^[#>*\s-]+|
 // Home's one list, in two groups. Ranks 0-2 are what the agents ask of the owner, and only these are counted (the badge, the
 // greeting, a teammate's "Needs you"): 0 a module's live question, 1 asks (a reply wait on the owner) and cards (pending
 // decisions), 2 parked work of the owner's and of the settler's settle tasks (`stopped.ts`), stopped agent work, unknown writes no agent can settle, and
-// the owner's own tasks that block agent work, are a raised incident or say no agent can run. Rank 3 is the owner's to-dos: every
-// other needs-response task, and after setup the tasks of Today. A task waiting on a decision shows as its card only, and a task
+// a raised incident or word that no agent can run. Rank 3 is the owner's to-dos: what a blocked agent task waits on first, then any
+// other an agent filed under its own task, needs-response, and after setup the tasks of Today. A task waiting on a decision shows as its card only, and a task
 // waiting on another agent's reply is that agent's to answer.
 const incident = `exists (select 1 from core.effects x where x.workspace_id = t.workspace_id and x.effect_key = 'incident-task:' || t.id::text)`;
 const noComputers = `exists (select 1 from core.task_markers k where k.workspace_id = t.workspace_id and k.task_id = t.id and k.marker = 'core:no-computers')`;
@@ -54,10 +54,11 @@ const needsBody = (today: string, parked: string) => `with n as (
     where q.workspace_id = $1 and q.state = 'open' and q.expires_at > clock_timestamp() and ${awake("'question:' || q.id")}
     union all
     select 'open', t.id::text, t.updated_at, t.id, t.number, t.title, null, null, o.why, null, null,
-      case when o.why is null then 3 else 2 end, case when o.why is null then t.bucket_rank end
-    from core.tasks t cross join lateral (select case when ${incident} then 'incident' when ${blocksAgentWork("t")} or ${noComputers} then 'blocker' end as why) o
+      case when o.why in ('incident', 'computers') then 2 else 3 end, case when o.why is null then t.bucket_rank when o.why = 'blocks' then '-infinity' end
+    from core.tasks t cross join lateral (select case when ${incident} then 'incident' when ${noComputers} then 'computers'
+      when exists (select 1 from core.task_blockers b where b.workspace_id = t.workspace_id and b.blocker_id = t.id) then 'blocks' end as why) o
     where t.workspace_id = $1 and t.assignee_user_id = $2 and t.status = 'open' and t.merged_into is null and ${awake("'task:' || t.id")}
-      and (o.why is not null or (not ('waiting-on' = any(t.labels)) and ('needs-response' = any(t.labels)
+      and (o.why is not null or ${blocksAgentWork("t")} or (not ('waiting-on' = any(t.labels)) and ('needs-response' = any(t.labels)
         or (${taskBucketSql("t", today)} = 'today' and exists (select 1 from core.workspaces w where w.id = $1 and w.onboarded_at is not null)))))
     union all
     -- An agent's task of the owner's own that stopped with nothing armed: told here once, with no page (work/unarmed.ts).
@@ -85,13 +86,13 @@ const NEEDS = `${needsBody("$7", "$9")} select *, count(*) over () as total, cou
   order by rank, ord nulls last, since desc, id offset $4 limit $5 + case when $8 then (select count(*) from n where rank < 3 and ($6::text is null or agent_key = $6)) else 0 end`;
 const NEEDS_COUNT = `${needsBody("$5", "$6")} select count(*) as total, count(*) filter (where rank < 3) as asks from n where ($4::text is null or agent_key = $4)`;
 
-const TASK_FACTS = `select t.id, t.labels, t.bucket, t.bucket_since::text as bucket_since, t.plan_on::text as plan_on, p.name as project,
+const TASK_FACTS = `select t.id, t.chat_agent is not null as chat, t.labels, t.bucket, t.bucket_since::text as bucket_since, t.plan_on::text as plan_on, p.name as project,
     coalesce(m.url, t.conversation_url) as url, coalesce(m.connection, nullif(split_part(t.conversation, '|', 1), '')) as connection
   from core.tasks t left join core.projects p on p.workspace_id = t.workspace_id and p.id = t.project_id
     left join lateral (select evidence->'origin'->>'url' as url, evidence->'origin'->>'connection' as connection from core.task_markers
       where workspace_id = t.workspace_id and task_id = t.id and evidence->'origin'->>'url' is not null order by (role = 'owner') desc, marker limit 1) m on true
   where t.workspace_id = $1 and t.id = any($2::uuid[])`;
-const TaskFacts = z.object({ id: z.string(), labels: z.array(z.string()), bucket: z.enum(BUCKETS).nullable(), bucket_since: z.string().nullable(), plan_on: z.string().nullable(), project: z.string().nullable(), url: z.string().nullable(), connection: z.string().nullable() });
+const TaskFacts = z.object({ id: z.string(), chat: z.boolean(), labels: z.array(z.string()), bucket: z.enum(BUCKETS).nullable(), bucket_since: z.string().nullable(), plan_on: z.string().nullable(), project: z.string().nullable(), url: z.string().nullable(), connection: z.string().nullable() });
 type Facts = z.infer<typeof TaskFacts>;
 
 const sentence = (says: string, wanted: string) => `${says}. ${wanted}`;
@@ -126,7 +127,7 @@ export async function needs(tx: Tx, ws: WorkspaceId, user: UserId, now: Date, pa
     const f = r.task_id ? facts.get(r.task_id) : undefined;
     // A module's question is answered here and in its chat: it names no source.
     const link = f?.url && r.kind !== "question" ? { url: f.url, connection: f.connection } : null;
-    const base = { group: r.rank < 3 ? ("ask" as const) : ("todo" as const), link, since, agent };
+    const base = { group: r.rank < 3 ? ("ask" as const) : ("todo" as const), link, since, agent, closes: !!f && !f.chat && ["open", "answer", "failed"].includes(r.kind) };
     if (r.kind === "approval") {
       const decision = r.extra ? decisions.get(r.extra) : undefined;
       if (decision && card) out.push({ ...base, kind: "approval", id: r.id, task, decision, card, note: (r.extra && notes.get(r.extra)) || null, title: card.title, why: card.waits });
@@ -139,8 +140,8 @@ export async function needs(tx: Tx, ws: WorkspaceId, user: UserId, now: Date, pa
       const failed = failureOf(r.fact);
       out.push({ ...base, kind: "open", id: r.id, task, title: `${task.title}: stopped before finishing`, why: sentence(failed?.says ?? "nothing will restart it", "Tell it to carry on, or close it") });
     } else if (task && r.kind === "open") {
-      const why = r.extra === "incident" ? "raised to you: the agents could not settle it" : r.extra === "blocker" ? "agent work is waiting on this" : "yours to do";
-      out.push({ ...base, kind: "open", id: r.id, task, title: task.title, why, ...(r.rank === 3 ? todoFacts(f, today) : {}) });
+      const why = r.extra === "incident" ? "raised to you: the agents could not settle it" : r.extra === "computers" ? "agent work is waiting on this" : "yours to do";
+      out.push({ ...base, kind: "open", id: r.id, task, title: task.title, why, ...(r.rank === 3 ? todoFacts(f, today) : {}), ...(r.extra === "blocks" ? { chip: "An agent is waiting" } : {}) });
     } else if (task && agent && r.kind === "failed") {
       const failed = failureOf(r.fact);
       out.push({ ...base, agent, kind: "failed", id: r.id, task, why: sentence(failed?.says ?? "the run did not finish", "Try again, or comment with what to change"), title: `${task.title} ${timesWords(failed?.times ?? 1)}`, detail: r.extra ? { text: r.extra, untrusted: true } : null });

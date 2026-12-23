@@ -127,7 +127,7 @@ test("needs you holds asks, cards, people waiting and failed work, newest first,
   expect(after.body).toMatchObject({ needs: { total: 3, asks: 2 }, waiting: { total: 0, rows: [] } });
 });
 
-test("the owner's tasks are to-dos unless agent work waits on them or they were raised as an incident; Today joins once, after setup, and to-dos never page an ask out", async () => {
+test("the owner's tasks are to-dos, a blocked agent task's first, unless raised as an incident; Today joins once, after setup, and to-dos never page an ask out", async () => {
   const x = await open();
   const agent = await x.agent("idler");
   const file = async (title: string, more: Record<string, unknown> = {}) => z.object({ id: z.string() }).parse((await x.call("POST", "/api/tasks", { input: { title, assignee: "me", ...more } })).body).id;
@@ -135,21 +135,25 @@ test("the owner's tasks are to-dos unless agent work waits on them or they were 
   for (let i = 0; i < 11; i++) replies.push(await file(`Reply ${i}`, { labels: ["needs-response"] }));
   const raised = await file("Server is down", { labels: ["needs-response"] });
   await x.q("insert into core.effects (workspace_id, effect_key, work_item, kind, ref_id) values ($1, $2, 'w', 'incident', 'r')", [x.ws, `incident-task:${raised}`]);
-  // A step of an agent's task: that work waits on it.
+  // A step an agent filed under its own task, and one another task is blocked on.
   const parent = await x.tx((t) => createTask(t, { title: "Renew the lease", assignee: { agent }, by: x.owner, authority: "owner", waiting: { kind: "reply", run: "r1", wait: "o:reply:c", requester: { kind: "agent", agent, task: TaskId.parse(raised) } } }));
   const blocking = await x.tx((t) => createTask(t, { title: "Sign the form", assignee: { user: x.ownerId }, parent, by: x.owner, authority: "owner" }));
+  const blocker = await file("Pick the venue");
+  await x.q("insert into core.task_blockers (workspace_id, task_id, blocker_id, authority) values ($1, $2, $3, 'owner')", [x.ws, parent, blocker]);
   const today = await file("Pay the invoice");
   await x.q("update core.tasks set bucket = 'today' where id = $1", [today]);
   await x.q("update core.tasks set bucket = 'today' where id = $1", [replies[0]]);
-  const read = async () => z.object({ greeting: z.object({ needs: z.number() }), needs: z.object({ total: z.number(), asks: z.number(), rows: z.array(z.object({ group: z.string(), why: z.string(), task: z.object({ id: z.string() }) })) }) }).parse((await x.call("GET", "/api/home")).body);
+  const read = async () => z.object({ greeting: z.object({ needs: z.number() }), needs: z.object({ total: z.number(), asks: z.number(), rows: z.array(z.object({ group: z.string(), why: z.string(), chip: z.string().optional(), closes: z.boolean(), task: z.object({ id: z.string() }) })) }) }).parse((await x.call("GET", "/api/home")).body);
   await x.q("update core.workspaces set onboarded_at = null where id = $1", [x.ws]);
-  expect((await read()).needs).toMatchObject({ total: 13, asks: 2 });
+  expect((await read()).needs).toMatchObject({ total: 14, asks: 1 });
   await x.q("update core.workspaces set onboarded_at = now() where id = $1", [x.ws]);
   const home = await read();
-  expect([home.greeting.needs, home.needs.total, home.needs.asks]).toEqual([2, 14, 2]);
-  // Both asks and the first ten to-dos.
-  expect(home.needs.rows.map((r) => r.group)).toEqual(["ask", "ask", ...Array.from({ length: 10 }, () => "todo")]);
-  expect(new Map(home.needs.rows.slice(0, 2).map((r) => [r.task.id, r.why]))).toEqual(new Map([[raised, "raised to you: the agents could not settle it"], [blocking, "agent work is waiting on this"]]));
+  expect([home.greeting.needs, home.needs.total, home.needs.asks]).toEqual([1, 15, 1]);
+  // The ask and the first ten to-dos.
+  expect(home.needs.rows.map((r) => r.group)).toEqual(["ask", ...Array.from({ length: 10 }, () => "todo")]);
+  expect(home.needs.rows.slice(0, 2).map((r) => [r.task.id, r.why, r.chip, r.closes])).toEqual([[raised, "raised to you: the agents could not settle it", undefined, true], [blocker, "yours to do", "An agent is waiting", true]]);
+  const all = z.object({ rows: z.array(z.object({ group: z.string(), task: z.object({ id: z.string() }) })) }).parse((await x.call("GET", "/api/home/needs?limit=50")).body);
+  expect(all.rows.find((r) => r.task.id === blocking)?.group).toBe("todo");
 });
 
 test("needs you keeps a waiting question after effect retention prunes its ask", async () => {

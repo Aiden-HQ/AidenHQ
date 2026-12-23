@@ -164,7 +164,7 @@ describe("Ask Aiden", () => {
     expect(panel.contains(document.activeElement)).toBe(true);
     expect(document.activeElement?.tagName).toBe("TEXTAREA");
     // No backdrop: a Home button still works (a row's Reply opens its drawer; Dismiss acts in place).
-    const done = [...el.querySelectorAll<HTMLButtonElement>("#need-open-t1 button")].find((b) => b.textContent === "Dismiss")!;
+    const done = el.querySelector<HTMLButtonElement>("#need-open-t1 [aria-label^='Dismiss']")!;
     await act(async () => done.click());
     await settle();
     expect(sent.some((s) => s.path === "/api/tasks/t1/close")).toBe(true);

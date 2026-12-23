@@ -29,9 +29,6 @@ export const needText = (row: NeedRow): string => row.title;
 export function doneAction(row: NeedRow): "done" | "retry" | null {
   return row.kind === "open" ? "done" : row.kind === "failed" ? "retry" : null;
 }
-/** X closes an open task as cancelled. */
-const dismissable = (row: NeedRow) => row.kind === "open";
-
 const CONTROL = "button, a[href], summary, [role=button], [role=link]";
 
 type Opts = { open: (r: NeedRow) => void; done: (r: NeedRow) => void; dismiss: (r: NeedRow) => void; later: (r: OneRow) => void };
@@ -65,7 +62,7 @@ export function useNeedsKeys(rows: NeedRow[], opts: Opts, on = true): { at: stri
     if (e.key === "Enter" && closestTo(e.target, CONTROL)) return;
     if (e.key === "Enter") return e.preventDefault(), opts.open(row);
     if (k === "e") return e.preventDefault(), e.repeat ? undefined : opts.done(row);
-    if (k === "x" && dismissable(row)) return e.preventDefault(), opts.dismiss(row);
+    if (k === "x" && row.closes) return e.preventDefault(), opts.dismiss(row);
     if (k === "s" && row.kind !== "stopped") return e.preventDefault(), opts.later(row);
   });
   return { at, setAt: setPick };

@@ -84,6 +84,7 @@ export function RowDetail({ row, timezone, onClose, receipt, acts }: { row: OneR
   const task = useTask(row.task?.id ?? "");
   const mate = useQuery(QUERIES.roster).data?.roster.find((a) => a.key === row.agent?.key)?.teammate;
   const later = <LaterMenu timezone={timezone} className="btn quiet" disabled={busy} onPick={(d) => run(() => acts.later(row, d))()} />;
+  const dismiss = row.closes && <Button variant="quiet" disabled={busy} title="Close it: it stays in history" onClick={run(() => acts.dismiss(row))}>Dismiss</Button>;
   const age = agoLabel(row.since);
   const asked = row.kind === "answer" || row.kind === "question" ? `Asked ${age}` : row.kind === "approval" ? `Filed ${age}` : row.kind === "failed" ? `Failed ${age}` : `Waiting ${age}`;
   const head = (
@@ -106,12 +107,13 @@ export function RowDetail({ row, timezone, onClose, receipt, acts }: { row: OneR
     <>
       <Button disabled={busy} onClick={run(() => acts.done(row))}>Done</Button>
       {later}
-      <Button variant="quiet" disabled={busy} title="Close it as cancelled: it stays in history" onClick={run(() => acts.dismiss(row))}>Dismiss</Button>
+      {dismiss}
     </>
   ) : row.kind === "failed" ? (
     <>
       <Button variant="primary" disabled={busy} title="Run the failed work again" onClick={run(() => acts.retry(row))}>Try again</Button>
       {later}
+      {dismiss}
     </>
   ) : row.kind === "answer" || row.kind === "question" ? null : (
     <>
@@ -155,8 +157,8 @@ export function RowDetail({ row, timezone, onClose, receipt, acts }: { row: OneR
     const send = (t: string) => (setBusy(true), acts.answer(row, t).finally(() => setBusy(false)));
     const key = `${row.id}:${row.wait}:${row.since}`;
     return one
-      ? drawer(<AnswerSheet key={key} options={row.options} onAnswer={send} extra={<>{later}{open}</>}>{question}{about}</AnswerSheet>, null, heading)
-      : drawer(<>{question}<AnswerForm key={key} questions={row.questions} askedAbove onAnswer={send} />{about}</>, <>{later}{open}</>, heading);
+      ? drawer(<AnswerSheet key={key} options={row.options} onAnswer={send} extra={<>{later}{dismiss}{open}</>}>{question}{about}</AnswerSheet>, null, heading)
+      : drawer(<>{question}<AnswerForm key={key} questions={row.questions} askedAbove onAnswer={send} />{about}</>, <>{later}{dismiss}{open}</>, heading);
   }
   // A comment wakes whoever filed or holds the task.
   if (row.kind === "open" && row.group === "ask" && !receipt)

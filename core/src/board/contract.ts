@@ -439,8 +439,8 @@ export const WriteCard = z.object({
 });
 export type WriteCard = z.infer<typeof WriteCard>;
 /** Every row says what is asked (`title`) and why, in words the kernel chose; the board adds who and when. */
-// `group`: what an agent asks of the owner, or the owner's own to-do. `link`: where it came from, and the connection that reaches it.
-const Asks = { title: z.string(), why: z.string(), group: z.enum(["ask", "todo"]), link: z.object({ url: z.string(), connection: z.string().nullable() }).nullable() };
+// `group`: what an agent asks of the owner, or the owner's own to-do. `closes`: Dismiss closes its task (never a chat). `link`: where it came from, and the connection that reaches it.
+const Asks = { title: z.string(), why: z.string(), group: z.enum(["ask", "todo"]), closes: z.boolean(), link: z.object({ url: z.string(), connection: z.string().nullable() }).nullable() };
 /** Parked work stopped for one cause: `fix` is its row's button. `retry`: the task waits for a Try again; else it continues by itself once fixed. */
 export const StoppedWork = z.object({ fix: z.enum(["retry", "signin", "credit", "limit", "connection"]), connection: z.string().nullable(), tasks: z.array(TaskRef.extend({ agent: z.string(), retry: z.boolean() })) });
 export const NeedRow = z.discriminatedUnion("kind", [
@@ -461,7 +461,7 @@ export type Waiting = z.infer<typeof Waiting>;
 /** `reopen`: an agent closed one of the owner's tasks and it is still closed, so the owner may reopen it. */
 export const AgentState = z.enum(["working", "queued", "waiting", "idle", "failing", "paused"]);
 export type AgentState = z.infer<typeof AgentState>;
-export const Today = z.object({ timezone: z.string(), events: z.array(z.object({ id: Id, start: At, title: z.string(), all_day: z.boolean(), url: z.string().optional(), prep: z.string().optional() })) });
+export const Today = z.object({ timezone: z.string(), events: z.array(z.object({ id: Id, start: At, end: At.optional(), title: z.string(), all_day: z.boolean(), url: z.string().optional(), prep: z.string().optional() })) });
 export type Today = z.infer<typeof Today>;
 /** When the calendar was last read (null before the first read) and why the newest attempt failed (null when it did not).
  * `lost`: the calendar's connection, when its sign-in stopped working. */

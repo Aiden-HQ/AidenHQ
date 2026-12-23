@@ -189,20 +189,24 @@ or px font sizes outside `tokens.css`, and no class the kit replaced (`legacy-cl
 
 `Home.tsx`, one read (`GET /api/home`). While setup is left: the greeting with what is next, **Get started**, and the roster
 (every teammate's face, opening that teammate). After it: a warning banner while no channel can reach the owner (one line,
-**Set up** opens Settings › Notifications; see [work](work.md#owner-notices)), the greeting, then one list card, then
-**You're waiting on** and **Today** (side by side when their lengths are close, stacked when one would leave a large blank),
-then the team, a tile each with their name, job and state (`HomeTeam.tsx`; hidden staff never appear; two per row on a
+**Set up** opens Settings › Notifications; see [work](work.md#owner-notices)), the greeting, then two columns
+from 1180 px (one below it): the list card, what needs the owner, and a rail of what to know, **Today** over **You're waiting on**,
+one line a row. The rail ends about where the list does: You're waiting on shows as many rows as fit, the rest behind "Show more".
+Today folds finished meetings behind "Show N earlier". A column with nothing in it is not drawn. Then the team, a tile each with their name, job and state (`HomeTeam.tsx`; hidden staff never appear; two per row on a
 phone). A teammate who can't work says "Not set up": everyone with no model, else one whose connections are missing. A block
 with no data is left out, never shown empty. A source that was never connected shows no error; a lost one does.
 
 - **The list card** (`HomeRows.tsx`) has two groups, classified in one query (`NeedRow.group`, `board/reads/needs.ts`):
   - **Your agents are asking**: module questions, agent questions, approvals, unconfirmed sends, failed and stopped work, and
-    the owner's tasks that block agent work, were raised as an incident or say no agent can run. Live module questions first,
+    a problem raised to the owner (an incident, or no agent can run). Live module questions first,
     then questions and approvals newest first, then the rest. The badge, the greeting's count and a tile's "Needs you" are
     this group's size (`Needs.asks`), and it is never paged.
-  - **Your to-dos**: every other `needs-response` task of the owner and, after setup, the tasks of Today, once each; put-off
-    rows and `waiting-on` tasks are out. The first ten show, "Show more" reads on. A tick closes the task, with Undo; on a
-    touch screen "⋯" opens the drawer, which has Later and Dismiss.
+  - **Your to-dos**: the owner's own tasks: first those a blocked agent task waits on ("An agent is waiting"), then any an agent
+    filed under its own task, `needs-response` and, after setup, the tasks of Today, once each; put-off rows and `waiting-on`
+    tasks are out. The first ten show, "Show more" reads on. A tick closes the task as done and × dismisses it, each with
+    Undo; on a touch screen "⋯" opens the drawer, which has Later.
+  - **Dismiss** closes a row's task as cancelled, with Undo, on every row whose task can close (`NeedRow.closes`): the owner's
+    tasks, questions, failed and stopped work. A chat never closes, so its rows have no Dismiss.
 - **Parked work** (`board/reads/stopped.ts`) is the owner's own (filed by them on the Board or from a connected app, or
   started by their words, whoever opened its chat) and the settler's `settle:` tasks, which nothing else tells them of.
   Work stopped for one cause they can fix (a provider's credit or sign-in, the spend limit, a connection) is one row per

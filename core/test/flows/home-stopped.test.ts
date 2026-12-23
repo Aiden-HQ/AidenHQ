@@ -16,7 +16,7 @@ afterEach(async () => {
   for (const w of worlds.splice(0)) await w.close();
 });
 
-const Row = z.object({ kind: z.string(), title: z.string(), why: z.string(), task: z.object({ id: z.string() }).nullable(), fix: z.string().optional(), tasks: z.array(z.object({ id: z.string(), agent: z.string(), retry: z.boolean() })).optional() });
+const Row = z.object({ kind: z.string(), title: z.string(), why: z.string(), task: z.object({ id: z.string() }).nullable(), fix: z.string().optional(), tasks: z.array(z.object({ id: z.string(), title: z.string(), agent: z.string(), retry: z.boolean() })).optional() });
 const Needs = z.object({ total: z.number(), asks: z.number(), rows: z.array(Row) });
 
 async function start() {
@@ -113,4 +113,5 @@ test("the settler's parked settle tasks show as one row that names no one, throu
   const rows = await home();
   expect(rows).toEqual([expect.objectContaining({ kind: "stopped", fix: "retry", title: "Some work stopped and needs another try.", why: "2 tasks are waiting." })]);
   expect(rows[0]?.tasks?.map((t) => [t.id, t.retry]).sort()).toEqual(parked.map((t) => [t, true]).sort());
+  expect(new Set(rows[0]?.tasks?.map((t) => t.title))).toEqual(new Set(["Check on work that stopped"]));
 }, 90_000);
