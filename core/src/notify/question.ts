@@ -8,7 +8,7 @@ import { deciderOf, type Decider } from "../writes/index.ts";
 import { fitsNotice } from "./text.ts";
 
 // A module's short question to the owner (`owner.question`): one to three buttons and a deadline, shown in the owner's chat with
-// the lead agent, on the phone and in Telegram. It is a question, not an approval: no write hangs on it and no agent run starts.
+// the lead agent and sent as an urgent notice (one channel, in the owner's order). It is a question, not an approval: no write hangs on it and no agent run starts.
 // Every end (a tap, the deadline, the module taking it back) is one guarded update of the open row, so it ends once.
 
 const State = z.enum(["open", "answered", "expired", "withdrawn"]);

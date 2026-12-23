@@ -258,8 +258,8 @@ test("a module asks only with the power, once per key, in plain words, and a han
   await b.ask("k1", q);
   expect(await b.host("line", "owner.question", q)).toEqual({ state: "open" });
   expect(await b.host("line", "owner.question", { ...q, text: "Leave?" })).toEqual({ error: expect.stringContaining("already names another question") });
-  expect(await b.host("line", "owner.question", { ...q, key: "k2", quote: "pay \u202Eeno" })).toEqual({ error: expect.stringContaining("plain text") });
-  for (const n of [2, 3, 4, 5]) await b.ask(`k${n}`);
+  for (const hidden of ["\u202E", "\u200B", "\u2060", "\u00AD", "\u3164"]) expect(await b.host("line", "owner.question", { ...q, key: "k2", quote: `pay ${hidden}eno` })).toEqual({ error: expect.stringContaining("plain text") });
+  for (const n of [2, 3, 4, 5]) await b.ask(`k${n}`, { quote: "नमस्ते 👩\u200D💻 ❤\uFE0F" });
   expect(await b.host("line", "owner.question", { ...q, key: "k6" })).toEqual({ error: expect.stringContaining("already wait for the owner") });
   // Another module never hears this one's answers.
   await b.host("line", "owner.withdraw", { key: "k1" });
