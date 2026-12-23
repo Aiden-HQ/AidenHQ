@@ -10,6 +10,7 @@ import { CardAlone, RowDetail, WaitingDetail, type Acts, type Receipt } from "./
 import { LaterMenu, localInstant } from "./LaterMenu";
 import { doneAction, needKey, laterRef, useNeedsKeys } from "./needs";
 import { useHome } from "./queries";
+import { channelName } from "./channel-names";
 import { clearDelivered, hereId, pushSupported } from "./phone";
 import { GetStartedCard, HomeAsk, ModelPauseCard, setupHeadline, Tips } from "./GettingStarted";
 import { Roster, TeamTiles } from "./HomeTeam";
@@ -144,8 +145,7 @@ export function HomeView({ card, name, timezone, front, day }: { card?: string; 
   const allTodos = shown.filter((r): r is NeedRow & { kind: "open" } => r.group === "todo" && r.kind === "open");
   const todos = viewAll ? allTodos : allTodos.slice(0, TODO_ROWS);
   const live = [...asks, ...todos].filter((r) => !receipts.has(needKey(r)));
-  const conns = useQuery(QUERIES.connections).data;
-  const linkLabel = (r: NeedRow) => (r.link?.connection ? `Open in ${productNames([r.link.connection], conns ? [...conns.tiles, ...conns.added] : [])[0]}` : "Open source");
+  const linkLabel = (r: NeedRow) => (r.link?.connection ? `Open in ${channelName(r.link.connection, r.link.url)}` : "Open source");
   // Select: tick several cards, then review and approve them together or reject them. Only cards with a pending decision can be ticked.
   const [selecting, setSelecting] = useState(false);
   // Reject n asks for one reason first (optional): every agent is told it.

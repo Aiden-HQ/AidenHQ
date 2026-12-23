@@ -37,7 +37,7 @@ export function ChatList({ agent, chats, href, onPick, selected }: Props) {
             <b>{c.task.title}</b>
             <time>{ago(c.updatedAt)}</time>
           </a>
-          {c.link && <a className="link-btn" href={c.link} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}>Open in {c.source ? channelName(c.source) : "its source"}</a>}
+          {c.link && <a className="link-btn" href={c.link} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}>Open in {c.source ? channelName(c.source, c.link) : "its source"}</a>}
         </li>
       ))}
     </ul>
