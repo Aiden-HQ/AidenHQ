@@ -69,7 +69,8 @@ export function bringsOf(man: Manifest): Brings {
   if (man.recipe) return "repeats";
   if (has(man.pages)) return "apps";
   if (has(man.routines)) return has(man.agents) || has(man.connections) ? "system" : "repeats";
-  return has(man.connections) ? "connections" : "system";
+  // An internal agent is the module's own code at work, not one a person gets.
+  return has(man.connections) && Object.values(man.agents ?? {}).every((a) => a.internal) ? "connections" : "system";
 }
 
 /** The consent a manifest asks for; with `access`, its grant lines are the effective access the install grants. */
