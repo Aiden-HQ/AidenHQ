@@ -217,7 +217,7 @@ async function summons(db: Db, c: Ctx, w: Window) {
        not exists (${sent} and x.state = 'delivered' and ${inTime("x.updated_at")})
        and not exists (${noticed} and n.state = 'delivered' and ${inTime("x.updated_at")})
        and not (coalesce((select a.state = 'done' from core.attempts a where a.workspace_id = s.workspace_id and a.task_id = s.task_id and a.agent_id = s.agent_id and ${inTime("a.ended_at")} order by a.ended_at desc limit 1), false)
-         and not exists (${sent}) and not exists (${noticed})
+         and not exists (${sent} and x.attempt_id in (select a.id from core.attempts a where a.workspace_id = s.workspace_id and a.task_id = s.task_id)) and not exists (${noticed})
          and not exists (select 1 from core.comments m where m.workspace_id = s.workspace_id and m.task_id = s.task_id and m.kind = 'comment' and m.author->>'agent' = s.agent_id::text and ${inTime("m.at")}))
      ) as unconfirmed
      from core.summon_claims s where s.workspace_id = $1 and s.kind = 'summon' and s.reacted_at is not null and s.opened_at >= $2 and s.opened_at < $3`,
