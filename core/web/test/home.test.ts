@@ -632,6 +632,16 @@ describe("Home", () => {
         expect(post(sent, "/api/get-started/skip")[1]?.body).toEqual({ step: "teammate", skipped: false });
       });
 
+      it("finishes setup itself once every step is done or skipped, so the after-setup runs start without a last tap", async () => {
+        let state = gs({ steps: [{ id: "model", state: "done" }, { id: "teammate", state: "skipped" }, { id: "reach", state: "done" }] });
+        const { sent } = await mount(undefined, () => ({ ...base, getStarted: state }));
+        await settle();
+        expect(post(sent, "/api/get-started")).toHaveLength(1);
+        await act(async () => void (await readAgain(QUERIES.home.key)));
+        await settle();
+        expect(post(sent, "/api/get-started")).toHaveLength(1);
+      });
+
       it.each([
         ["running", "is taking a first look"],
         ["done", "has taken a first look"],

@@ -1,7 +1,7 @@
 // Home's setup: the Get started card (the step the owner is on beside the list of steps) and the Ask Aiden box. What is left comes
 // from the kernel's `Home.getStarted`; each item opens the page that does it (Connections, Agents), so a thing is set
-// up in one place only. "Finish setup" skips what is left (`POST /api/get-started`). Nothing here waits on a model.
-import { useRef, useState, type ReactNode } from "react";
+// up in one place only. "Finish setup" skips what is left (`POST /api/get-started`), and with nothing left the card finishes by itself. Nothing here waits on a model.
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { NEEDS_REPLY } from "../../sdk/src/state-names";
 import { openAsk } from "./AskAiden";
 import { channelName } from "./channel-names";
@@ -178,6 +178,28 @@ export function GetStartedCard({ gs, reload }: { gs: GetStarted; reload: () => P
     }
     setBusy(false);
   };
+  const finish = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      await homeApi.finishGetStarted();
+      await reload();
+      // Back to the summary: a step taken back earlier no longer holds the card open.
+      setReopened(false);
+    } catch (e) {
+      setError(errText(e));
+    }
+    setBusy(false);
+  };
+  // With every step done or skipped nothing is left to press for: finishing is what starts the after-setup runs. Once per
+  // mount, so a failure shows and leaves "Finish setup" to try again.
+  const autoFinished = useRef(false);
+  const nothingLeft = gs.phase === "open" && steps.every((s) => s.state !== "todo");
+  useEffect(() => {
+    if (!nothingLeft || autoFinished.current) return;
+    autoFinished.current = true;
+    void finish();
+  }, [nothingLeft]);
   if (gs.phase === "done" && !reopened) {
     if (dismissed) return null;
     // Only a finished setup gets the tick: one with steps left says the first of them, with its one button.
@@ -197,19 +219,6 @@ export function GetStartedCard({ gs, reload }: { gs: GetStarted; reload: () => P
       </section>
     );
   }
-  const finish = async () => {
-    setBusy(true);
-    setError("");
-    try {
-      await homeApi.finishGetStarted();
-      await reload();
-      // Back to the summary: a step taken back earlier no longer holds the card open.
-      setReopened(false);
-    } catch (e) {
-      setError(errText(e));
-    }
-    setBusy(false);
-  };
   if (!shown) return null;
   const at = steps.indexOf(shown);
   const skippable = shown.id === "model" ? null : shown.id;

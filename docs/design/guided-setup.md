@@ -118,7 +118,7 @@ Agents), so a thing is set up in one place only; all but the first can be skippe
    calendar**. Its first look runs in the background and shows on Home as a card, never a screen to wait on.
 3. **Choose where we reach you.** Telegram, Slack, the phone app or the board only.
 
-Finishing setup runs each routine that declares `after_setup` once ([featureful-start.md](featureful-start.md)). Under the
+Finishing setup runs each routine that declares `after_setup` once ([featureful-start.md](featureful-start.md)). With every step done or skipped, the card finishes setup by itself. Under the
 card: **Ask Aiden** once a model is connected, then the roster. Tips (each dismissable, Hide tips, kept per owner) and
 Your day wait until setup is done. Only a finished setup gets the tick: one
 finished with steps skipped says the first of them as the card's title, with its one button and a dismiss.
