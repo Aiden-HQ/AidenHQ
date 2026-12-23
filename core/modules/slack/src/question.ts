@@ -8,8 +8,8 @@ export const QUESTION_TAP = "owner_question:";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 // What the owner sees must be what is sent: printable ASCII, at most Slack's button length.
 const LABEL = /^[\x20-\x7E]{1,75}$/;
-// An https address in the module's own words, up to the punctuation that only ends its sentence.
-const LINK = /(https:\/\/[^\s<>"|]*[^\s<>"|.,;:!?'")\]}])/;
+// A web address in the module's words or the kernel's (a local install's Board is http), up to the punctuation that only ends its sentence.
+const LINK = /(https?:\/\/[^\s<>"|]*[^\s<>"|.,;:!?'")\]}])/;
 
 type Block = Record<string, unknown>;
 const literal = (text: string): Block => ({ type: "text", text });

@@ -152,7 +152,13 @@ test("with Phone approvals off there are no buttons, only where to answer; taken
   expect(q.message.blocks.map((b) => b.type)).toEqual(["rich_text", "rich_text"]);
   expect(q.message.blocks[1]).toMatchObject({ elements: [{ elements: [{ type: "text", text: "Answer on the Board: " }, { type: "link", url: expect.stringMatching(/^https:\/\/board\.example\/#\/agents\/t\/aiden\/c\//) }] }] });
   const before = sent.length;
+  // Slack rate-limits the edit: it did not run, so it is tried again rather than left showing as open.
+  const answer = vendor.state.answer;
+  vendor.state.answer = () => ({ status: 429, body: { ok: false, error: "ratelimited" } });
   await host("owner.withdraw", { key: "t2" });
-  await until("the message says it ended", async () => (await settlePass(), sent.length > before));
+  await until("the edit is turned away", async () => (await settlePass(), sent.length > before));
+  vendor.state.answer = answer;
+  await h.q("update core.owner_questions set settle_after = now() where key = 't2'");
+  await until("the message says it ended", async () => (await settlePass(), sent.length > before + 1));
   expect(sent.at(-1)).toMatchObject({ method: "chat.update", body: { ts: q.ts, blocks: [{ type: "rich_text" }, { type: "context", elements: [{ text: "No longer needed" }] }] } });
 }, 60_000);

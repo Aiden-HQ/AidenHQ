@@ -422,6 +422,10 @@ connections:
         error: '^(?=[\s\S]*"ok"\s*:\s*false)[\s\S]*"error"\s*:\s*"(channel_not_found|not_in_channel|cannot_dm_bot|not_allowed_token_type|user_not_found|invalid_auth|not_authed|account_inactive|token_revoked|token_expired)"'
         doc: https://docs.slack.dev/reference/methods/chat.postMessage/#errors
         reach: true
+      # A rate-limited call was not run, so it is tried again.
+      - status: [429]
+        error: '"error"\s*:\s*"ratelimited"'
+        doc: https://docs.slack.dev/apis/web-api/rate-limits/
       - status: [200]
         error: '^(?=[\s\S]*"ok"\s*:\s*false)[\s\S]*"error"\s*:\s*"(is_archived|msg_too_long|no_text|invalid_blocks|restricted_action|missing_scope)"'
         doc: https://docs.slack.dev/reference/methods/chat.postMessage/#errors
