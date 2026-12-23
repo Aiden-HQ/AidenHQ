@@ -1,5 +1,5 @@
 import { z } from "@aidenhq/core-sdk";
-import type { Who } from "./words.ts";
+import { holdsSecret, type Who } from "./words.ts";
 
 // The one model call. What was heard goes in as JSON, so no words of a call can pass for another part of it, and the kernel fences the
 // whole as untrusted data. While the owner is away, neither their memory nor a look-up is even mentioned.
@@ -73,6 +73,7 @@ export function reading(raw: unknown): Reading {
   const r = Raw.safeParse(raw);
   if (!r.success) return { outcome: "failed", text: "", sensitive: true };
   const known = Outcome.safeParse(r.data.outcome);
+  if (holdsSecret(r.data.text)) return { outcome: "secret", text: "", sensitive: true };
   const outcome = known.success ? known.data : "answer";
   const text = r.data.text.trim().slice(0, ANSWER_MAX);
   if (outcome === "answer" && !text) return { outcome: "failed", text, sensitive: true };

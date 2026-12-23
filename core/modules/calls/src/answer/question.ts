@@ -1,7 +1,7 @@
 import { called, followsUp, sentences } from "./address.ts";
 import type { Asked, Reading } from "./model.ts";
 import { idOf, presence, stayed, type Person, type Presence, type Stay } from "./presence.ts";
-import { commandOf, holdsSecret, SAY, type Who } from "./words.ts";
+import { commandOf, SAY, type Who } from "./words.ts";
 
 // One question from hearing it to its answer, as plain state: `step` takes what happened and when, and says what to do. It holds no
 // clock and calls nothing. A lost state is safe: nothing held is shared, and the owner is asked again whether they are there.
@@ -62,9 +62,9 @@ export function step(s: State, e: Event, now: number, who: Who): Action[] {
     s.questions = s.questions.filter((x) => x !== q);
   };
   const answer = (q: Question, text: string) => {
-    q.answer = holdsSecret(text) ? SAY.secret : text;
+    q.answer = text;
     q.stage = { at: "replying" };
-    reply(q, q.answer, true);
+    reply(q, text, true);
   };
   const think = (q: Question) => {
     q.stage = { at: "thinking", ends: now + WAIT_MS };
@@ -115,7 +115,7 @@ export function step(s: State, e: Event, now: number, who: Who): Action[] {
         out.push({ kind: "look_up", id: q.id, question: q.text, what: r.text });
         return;
       case "answer":
-        if (!r.sensitive || holdsSecret(r.text)) return answer(q, r.text);
+        if (!r.sensitive) return answer(q, r.text);
         if (!there) return needsOwner(q);
         q.stage = { at: "sharing", ends: now + WAIT_MS, words: r.text };
         out.push({ kind: "ask_share", id: q.id, person: q.person.name, question: q.text, words: r.text });

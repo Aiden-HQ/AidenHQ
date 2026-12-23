@@ -292,7 +292,7 @@ test("an unclear model answer counts as sensitive, and no answer or a key is nev
   };
   for (const raw of [{ outcome: "answer", text: "Late." }, { outcome: "answer", sensitive: "no", text: "Late." }, { outcome: "maybe", sensitive: false, text: "Late." }]) expect(await says(raw)).toEqual(["share? Late.", `say: ${ASK_SAM}`]);
   for (const raw of [undefined, {}, { outcome: "answer", sensitive: false, text: " " }]) expect(await says(raw)).toEqual(["say: Sorry, I couldn't answer that just now."]);
-  for (const raw of [{ outcome: "secret" }, { outcome: "answer", sensitive: true, text: "The password is hunter22" }, { outcome: "answer", sensitive: false, text: `Use sk-${"a1".repeat(12)}` }]) expect(await says(raw)).toEqual(["say: I never share passwords or keys."]);
+  for (const raw of [{ outcome: "secret" }, { outcome: "answer", sensitive: true, text: "The password is hunter22" }, { outcome: "answer", sensitive: false, text: `${"word ".repeat(397)}Use sk-${"a1".repeat(12)}` }]) expect(await says(raw)).toEqual(["say: I never share passwords or keys."]);
   expect(await says({ outcome: "none", sensitive: false, text: "" })).toEqual([]);
   expect(await says({ outcome: "owner", sensitive: false, text: "" })).toEqual(["say: That's one for Sam Owner to answer."]);
 });
