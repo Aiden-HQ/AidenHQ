@@ -910,7 +910,13 @@ export async function startCore(
   let modulesLive: Awaited<ReturnType<typeof startModuleConvergence>> | undefined;
   const startModulesLive = async () => {
     // The apps follow once the modules' sources are in place: their grants read the source schemas.
-    if (host && !closing) modulesLive = await startModuleConvergence(store, host, (names) => modulesChanged(names).finally(() => appsFollow?.changed()));
+    if (host && !closing) modulesLive = await startModuleConvergence(store, host, (names) =>
+      modulesChanged(names).finally(() => {
+        // A module's own services run once the updater hears the module is on, which only a loaded one says.
+        void writers?.hostApply.kick();
+        return appsFollow?.changed();
+      }),
+    );
   };
   // The `sources.*` host functions exist before the writers open the lease keeper, whose first pass starts each listen at once.
   const reader = runSources && schemaDeps ? sourceReader(schemaDeps) : undefined;

@@ -25,9 +25,9 @@ function probeDir(manifestExtra = ""): string {
   return root;
 }
 
-// The owner turns the probe module on or off in settings, as the board does.
-async function save(w: HostWorld, on: boolean) {
-  const subject = { kind: "module" as const, module: "probe" };
+// The owner turns a module (the probe) on or off in settings, as the board does.
+async function save(w: HostWorld, on: boolean, module = "probe") {
+  const subject = { kind: "module" as const, module };
   const cur = (await w.core.settings.read(w.ws, [subject]))[0];
   const r = await w.core.settings.ownerSave(w.ws, w.ownerId, [{ subject, value: { on }, base: cur?.rev ?? 0 }], "board");
   if ("code" in r) throw new Error(`${r.code}: ${r.why}`);
@@ -134,6 +134,23 @@ test("the owner turns a running module off and on again, its code, tools and sub
   expect(r).toMatchObject({ ok: true });
   expect(await subs()).toEqual(["on_note"]);
 }, 90_000);
+
+// 2026-12-23: turning on the browser on a clean server saved the switch and started nothing until the kernel next restarted.
+test("a module with a service of its own, off at start, runs once turned on, and the updater hears of it at once", async () => {
+  const enabled: string[][] = [];
+  const root = mkdtempSync(join(tmpdir(), "ahq-browser-"));
+  cpSync(new URL("../../modules/browser", import.meta.url).pathname, join(root, "browser"), { recursive: true });
+  h = await hostWorld({
+    dirs: { official: root },
+    updater: { status: async () => ({}), config: async (c) => (enabled.push(c.foreign_enabled), { revision: c.revision, state: "applied" }) },
+  });
+  const w = h;
+  await until("the updater has the first state", async () => enabled.length > 0 || undefined);
+  expect(w.host.registry.modules.has("browser")).toBe(false);
+  await save(w, true, "browser");
+  await until("the updater is told to run it", async () => enabled.at(-1)?.includes("browser") || undefined);
+  expect(w.host.registry.modules.has("browser")).toBe(true);
+}, 60_000);
 
 // 2026-12-10: core-2026.12.10.22 moved the module API to 2 and refused the instance's `library` module (its manifest said
 // `core: ^1.0.0`), which only reached the owner's digest as an fyi. A local module the core refuses, or that the release waiting

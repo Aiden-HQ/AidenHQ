@@ -30,12 +30,13 @@ function testVault() {
 }
 
 export async function hostWorld(
-  o: { moduleTicks?: boolean; restart?: WorldOpts["restart"]; upgradeReview?: WorldOpts["upgradeReview"]; dirs?: Partial<ModuleHostOpts["dirs"]>; livenessMs?: number; sandbox?: ModuleHostOpts["sandbox"]; net?: NetPolicy; credentials?: Record<string, Record<string, string>>; pathTokens?: Record<string, string>; attempts?: number; executor?: Executor; review?: ReviewHook; instance?: { agentRules: Record<string, string> }; http?: boolean; probeKey?: string; board?: string; pins?: ModuleHostOpts["pins"]; serviceUrl?: (module: string, service: string, port: number) => string; settings?: SettingsView; withBoard?: boolean | NonNullable<WorldOpts["board"]>; sources?: WorldOpts["sources"]; consumer?: WorldOpts["consumer"]; sourceNeeds?: WorldOpts["sourceNeeds"]; apps?: WorldOpts["apps"]; repos?: NonNullable<ModuleHostOpts["repos"]>; marketplaces?: NonNullable<ModuleHostOpts["marketplaces"]>; adapter?: ModuleHostOpts["adapter"]; mints?: ModuleHostOpts["mints"]; code?: WorldOpts["sandbox"]; loop?: WorldOpts["loop"]; parts?: WorldOpts["parts"]; leaseSeconds?: number; kernelCredentials?: boolean } = {},
+  o: { moduleTicks?: boolean; updater?: WorldOpts["updater"]; restart?: WorldOpts["restart"]; upgradeReview?: WorldOpts["upgradeReview"]; dirs?: Partial<ModuleHostOpts["dirs"]>; livenessMs?: number; sandbox?: ModuleHostOpts["sandbox"]; net?: NetPolicy; credentials?: Record<string, Record<string, string>>; pathTokens?: Record<string, string>; attempts?: number; executor?: Executor; review?: ReviewHook; instance?: { agentRules: Record<string, string> }; http?: boolean; probeKey?: string; board?: string; pins?: ModuleHostOpts["pins"]; serviceUrl?: (module: string, service: string, port: number) => string; settings?: SettingsView; withBoard?: boolean | NonNullable<WorldOpts["board"]>; sources?: WorldOpts["sources"]; consumer?: WorldOpts["consumer"]; sourceNeeds?: WorldOpts["sourceNeeds"]; apps?: WorldOpts["apps"]; repos?: NonNullable<ModuleHostOpts["repos"]>; marketplaces?: NonNullable<ModuleHostOpts["marketplaces"]>; adapter?: ModuleHostOpts["adapter"]; mints?: ModuleHostOpts["mints"]; code?: WorldOpts["sandbox"]; loop?: WorldOpts["loop"]; parts?: WorldOpts["parts"]; leaseSeconds?: number; kernelCredentials?: boolean } = {},
 ) {
   const v = testVault();
   const runDir = mkdtempSync(join(tmpdir(), "ahq-run-"));
   const w = await world({
     ...(o.moduleTicks ? { moduleTicks: true } : {}),
+    ...(o.updater ? { updater: o.updater, hostStartup: true } : {}),
     ...(o.restart ? { restart: o.restart } : {}),
     ...(o.upgradeReview ? { upgradeReview: o.upgradeReview } : {}),
     ...(o.attempts ? { attempts: o.attempts } : {}),
