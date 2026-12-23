@@ -51,6 +51,8 @@ export type AgentRunAsk = {
   since?: Date;
   // Starts a new thread whatever the task's last run left (a release proof's every turn).
   fresh?: true;
+  // The persisted context prefix the handbook was read from: a fresh box consumes its pending fresh-thread need.
+  prefixRev: string;
 };
 export type AgentRunEnd = {
   exit: "done" | "timeout" | "stopped" | "harness_failed" | "lost";
@@ -382,6 +384,12 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; launcher: Launche
                    $13, $10, $11, $12)`,
           [a.ws, id, a.item, a.attempt, a.agent, a.task, `${a.origKey}:sandbox:${id}`, JSON.stringify(row), env.id, deadline, ask.provider, volume, untrusted, JSON.stringify(texts)],
         );
+        if (thread.fresh) {
+          await tx.query(
+            "update core.contexts set fresh_thread = false where workspace_id = $1 and work_item = $2 and prefix_rev = $3 and fresh_thread",
+            [a.ws, a.item, ask.prefixRev],
+          );
+        }
         await append(tx, a.ws, { source: "core", sourceId: `sandbox.requested:${id}`, kind: "sandbox.requested", actor: { kind: "agent", agent: a.agent, attempt: a.attempt }, taskId: a.task, body: { sandbox: id, mode: "agent" } });
         await tx.query("select pg_notify('sandbox', $1)", [id]);
         return { id, deadline: deadline.toISOString() };
