@@ -128,6 +128,27 @@ test("a fleet resync_source re-baselines one scope: the settler's card names it,
   );
 }, 30_000);
 
+test("a fleet resync_source of a disconnected account is refused when filed, before the reviewer reads it", () => {
+  const cards: unknown[] = [];
+  return run(
+    {
+      historyDays: 7,
+      review: async (r) => {
+        cards.push(r.write.args);
+        return { decision: "approve" as const, reason: "checked" };
+      },
+    },
+    async (s) => {
+      await s.connect();
+      await s.idle("c1");
+      const steward = await stewardOf(s);
+      await s.api.disconnect(s.w.ws, "test", "acct");
+      expect(await fleetOp(s, steward, { op: "resync_source", source: "test", account: "acct", scope: "c1", reason: "the writer fix is live" })).toMatchObject({ kind: "refused", code: "not_live" });
+      expect(cards).toEqual([]);
+    },
+  );
+}, 30_000);
+
 test("a fleet resync_source rechecks the settler's authority in the transaction that rebuilds the scope", () =>
   run({ historyDays: 7, review: async () => ({ decision: "approve" as const, reason: "checked" }) }, async (s, v) => {
     await s.connect();
