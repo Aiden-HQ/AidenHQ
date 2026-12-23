@@ -46,7 +46,7 @@ export async function runEnv(d: EnvDeps, a: AttemptCtx): Promise<{ row: AgentRow
       row.executor = { ...row.executor, model: r.model, effort: row.executor.effort ?? r.effort };
     } catch (err) {
       if (!(err instanceof ModelError)) throw err;
-      log("error", "loop", `the task's model ${String(row.executor.model).slice(0, 60)} is not run (${err.message}): the agent's pick runs`);
+      log("error", "loop", `the task's model ${String(row.executor.model).slice(0, 60)} is not run: the agent's pick runs`, err);
       row.executor = null;
     }
   }
@@ -95,7 +95,7 @@ function declared(models: Models, row: AgentRow, role: Role): AgentModels {
     return pick(rolePick ? `role:${role}` : id);
   } catch (err) {
     if (!(err instanceof ModelError)) throw err;
-    log("error", "loop", `the agent's declared model ${id.slice(0, 120)} is not run (${err.message}): its role's pick runs`);
+    log("error", "loop", `the agent's declared model ${id.slice(0, 120)} is not run: its role's pick runs`, err);
     // The declared effort still stands on the role's pick.
     if (!row.effort || rolePick) return own;
     try {

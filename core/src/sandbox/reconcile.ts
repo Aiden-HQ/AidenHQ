@@ -6,7 +6,7 @@ import { z } from "zod";
 import { CheckResult, CONTEXT_MAX, patchedSpec, redactTokens, SessionResult, sessionRowError, SessionSpec, type LaunchSpec, type Limits, type RunView } from "../../launcher/protocol.ts";
 import type { Engine } from "../engine/index.ts";
 import { append } from "../events/index.ts";
-import { SandboxId, TaskId, WorkspaceId, checkInputKey, errText, CLOSED_TASK, log } from "../kinds/index.ts";
+import { SandboxId, TaskId, WorkspaceId, checkInputKey, CLOSED_TASK, log } from "../kinds/index.ts";
 import { claudeErrorKind } from "../models/index.ts";
 import { closeEnvelope, interruptChildren, recordPlanCost, type TrueUp } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
@@ -234,7 +234,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     );
     if (!stopped.rowCount) return;
     r.stop_reason = "progress";
-    log("error", "sandbox", `${r.id} stopped for lack of progress: ${why}`);
+    log("warn", "sandbox", `${r.id} stopped for lack of progress: ${why}`);
   }
 
   async function one(r: Row, view: RunView | undefined, busy: Map<string, number>) {
@@ -366,7 +366,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
       // A plan run with no Claude sign-in says so; any other refusal is a computer that couldn't start.
       const signedOut = out.refused.startsWith("refused: claude_signed_out");
       await exited({ ...r, gen }, { exit: "lost", why: signedOut ? "claude_signed_out" : "no_computer" }, r.stop_reason);
-      if (signedOut) await d.planSignedOut?.(r.workspace_id, r.queued_at.getTime()).catch((e: unknown) => log("error", "sandbox", "recording the Claude sign-out failed", errText(e)));
+      if (signedOut) await d.planSignedOut?.(r.workspace_id, r.queued_at.getTime()).catch((e: unknown) => log("error", "sandbox", "recording the Claude sign-out failed", e));
       return "refused";
     }
     return true;
@@ -406,7 +406,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     try {
       scope = images ? await d.scanScope?.(spec.repo) : undefined;
     } catch (e) {
-      log("error", "sandbox", `check ${r.id}'s scan scope is not known yet`, errText(e));
+      log("error", "sandbox", `check ${r.id}'s scan scope is not known yet`, e);
       return false;
     }
     const out = await launch_(r, gen, {
@@ -451,7 +451,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     const ended = SessionResult.safeParse(result).data;
     const error = ended?.exit === "harness_failed" ? ended.harnessError : undefined;
     if (moved && r.kind === "session" && r.provider === "claude" && error && claudeErrorKind(error) === "auth") {
-      await d.planSignedOut?.(r.workspace_id, r.queued_at.getTime()).catch((e: unknown) => log("error", "sandbox", "recording the Claude sign-out failed", errText(e)));
+      await d.planSignedOut?.(r.workspace_id, r.queued_at.getTime()).catch((e: unknown) => log("error", "sandbox", "recording the Claude sign-out failed", e));
     }
   }
 

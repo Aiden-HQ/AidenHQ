@@ -356,7 +356,7 @@ export async function reserveKeyed(
   ws: WorkspaceId,
   // `policy`: the request policy the call is for (an outsider's item's triage), counted toward the outsider share. `outside`: a
   // call for someone else made before their policy exists (admission's routing step): refused once the outsider share is used.
-  o: { key: string; component: string; estimateUsd: number; policy?: string | null; outside?: true },
+  o: { key: string; component: string; estimateUsd: number; model?: string; provider?: string; policy?: string | null; outside?: true },
   limits: Limits | LimitsOf,
 ): Promise<{ id: string; fresh: boolean; status: KeyedStatus } | Refusal> {
   checkUsd(o.estimateUsd);
@@ -372,8 +372,8 @@ export async function reserveKeyed(
     if (!v.ok) return refuse("request_limit", v.why);
   }
   const { rows } = await tx.query(
-    "insert into core.spend (workspace_id, effect_key, step, try, status, reserved_usd, component, policy_id) values ($1, $2, $3, 1, 'reserved', $4, $3, $5) returning id",
-    [ws, o.key, o.component, o.estimateUsd, by.policy?.id ?? null],
+    "insert into core.spend (workspace_id, effect_key, step, try, status, reserved_usd, component, policy_id, model, provider) values ($1, $2, $3, 1, 'reserved', $4, $3, $5, $6, $7) returning id",
+    [ws, o.key, o.component, o.estimateUsd, by.policy?.id ?? null, o.model ?? null, o.provider ?? null],
   );
   const meter = l.meter;
   if (meter) afterCommit(tx, () => meter.add(o.estimateUsd));
@@ -382,7 +382,7 @@ export async function reserveKeyed(
 
 /** A keyed reservation's billing, bound to the install's limits: a model call outside an attempt reserves and settles here. */
 export type KeyedBilling = {
-  reserveKeyed(tx: Tx, ws: WorkspaceId, o: { key: string; component: string; estimateUsd: number }): Promise<{ id: string; fresh: boolean; status: KeyedStatus } | Refusal>;
+  reserveKeyed(tx: Tx, ws: WorkspaceId, o: { key: string; component: string; estimateUsd: number; model?: string; provider?: string }): Promise<{ id: string; fresh: boolean; status: KeyedStatus } | Refusal>;
   settle(tx: Tx, r: SpendRow, s: Settlement): Promise<void>;
 };
 

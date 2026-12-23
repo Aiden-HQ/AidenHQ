@@ -1,5 +1,4 @@
 import type { AttemptId, AttemptRef, TaskId, WorkspaceId } from "../kinds/index.ts";
-import { errText } from "../kinds/index.ts";
 
 // Live text of a running model call and the tool a run is calling, in memory in the kernel process and never persisted: a preview for the Board and
 // channels. A rerun of a step republishes its deltas; the final rendering is always the reply comment `finish` posts.
@@ -24,7 +23,7 @@ export function createStream(log: (msg: string, fields?: Record<string, unknown>
         fn(e);
       } catch (err) {
         // A subscriber's failure is its own: the run and the other subscribers carry on.
-        log("stream: a subscriber failed", { error: errText(err) });
+        log("stream: a subscriber failed", { error: err });
       }
     }
   };

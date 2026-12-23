@@ -203,7 +203,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
     // promises nothing, whatever authority the wake carries.
     let suspended = false;
     const fromOwner = a.inputs.some((i) => i.authority === "owner" && OwnerComment.safeParse(i.body).success && ownerSaid(i.sender));
-    const ack = chat ? setTimeout(() => void ackIfOwed(a, fromOwner).catch((e: unknown) => d.log("codex: acknowledgement not posted", { error: String(e) })), d.ackAfterMs) : undefined;
+    const ack = chat ? setTimeout(() => void ackIfOwed(a, fromOwner).catch((e: unknown) => d.log("codex: acknowledgement not posted", { error: e })), d.ackAfterMs) : undefined;
     try {
       let turn = 1;
       let nudged = 0;

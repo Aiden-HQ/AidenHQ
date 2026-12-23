@@ -193,7 +193,7 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
     const applies = PromptApplies.safeParse(p.applies);
     // The loader refuses such a row first; one that slipped through drops only its own prompt, loudly.
     if (!applies.success) {
-      d.log("context: module prompt skipped, its when/unless selectors are invalid", { prompt: `${p.module}.${p.id}`, error: applies.error.message });
+      d.log("context: module prompt skipped, its when/unless selectors are invalid", { prompt: `${p.module}.${p.id}`, error: applies.error });
       return [];
     }
     return [{ module: p.module, id: p.id, text: p.text, first: p.first, applies: applies.data }];

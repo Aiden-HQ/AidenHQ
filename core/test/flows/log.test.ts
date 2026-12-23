@@ -38,3 +38,17 @@ test("a log line names an error's code and cause, and leaves out a field named f
   assert.match(String(seen[0]?.[1]), /fetch failed[\s\S]*caused by: [\s\S]*ECONNREFUSED[\s\S]*\[code ECONNREFUSED\]/);
   assert.deepEqual(seen[1]?.[1], { status: 401, access_token: "[masked]", body: { refresh_token: "[masked]", detail: "denied" } });
 });
+
+test("a logged error's message is cut, however long", () => {
+  const seen: unknown[][] = [];
+  const was = console.error;
+  console.error = (...a: unknown[]) => void seen.push(a);
+  try {
+    log("error", "sources", "the pass failed", new Error("a page of a vendor's answer ".repeat(1000)));
+  } finally {
+    console.error = was;
+  }
+  // The message is cut; the stack still says where.
+  assert.ok(String(seen[0]?.[1]).length <= 4000);
+  assert.match(String(seen[0]?.[1]), /\n {4}at /);
+});

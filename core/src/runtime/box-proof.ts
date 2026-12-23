@@ -246,7 +246,7 @@ const timeOf = (v: Date | string, missingMs: number): number => {
 export function startBoxProof(d: BoxProofDeps & { everyMs?: number; now?(): Date }): { ready: Promise<void>; stop(): void; pass(): Promise<number> } {
   const intervalMs = d.everyMs ?? RECHECK_MS;
   const nowDate = () => d.now?.() ?? new Date();
-  const fail = (what: string) => (e: unknown) => d.log(`release proof: ${what} failed`, { err: errText(e).slice(0, 300) });
+  const fail = (what: string) => (e: unknown) => d.log(`release proof: ${what} failed`, { err: e });
   // Retry and join deadlines live in memory: a restart recomputes from stored timestamps, making at most one catch-up attempt per open.
   const routes = new Map<string, RouteState>();
   let globalFailures = 0;
@@ -288,7 +288,7 @@ export function startBoxProof(d: BoxProofDeps & { everyMs?: number; now?(): Date
         }),
       );
     } catch (noticeError) {
-      d.log("release proof: the recheck failure notice could not be recorded", { cause: incident.cause, err: errText(noticeError).slice(0, 300) });
+      d.log("release proof: the recheck failure notice could not be recorded", { cause: incident.cause, err: noticeError });
     }
   };
 
@@ -307,7 +307,7 @@ export function startBoxProof(d: BoxProofDeps & { everyMs?: number; now?(): Date
     try {
       open = (await d.run(d.ws, (w) => openIncidents(w, CANARY))).filter((i) => i.cause.startsWith("box:"));
     } catch (e) {
-      d.log("release proof: could not read open incidents", { err: errText(e).slice(0, 300) });
+      d.log("release proof: could not read open incidents", { err: e });
       return globalBackoff();
     }
     // fileProof's lock and markers are keyed by cause, not by task: one open incident per route.
@@ -334,7 +334,7 @@ export function startBoxProof(d: BoxProofDeps & { everyMs?: number; now?(): Date
       baselines = await d.run(d.ws, (w) => proofBaselines(w, d.release));
     } catch (e) {
       const failures = ++globalFailures;
-      d.log("release proof: could not read proof timestamps", { err: errText(e).slice(0, 300) });
+      d.log("release proof: could not read proof timestamps", { err: e });
       for (const { incident } of active) {
         if (!routes.has(incident.cause)) {
           const rawMs = timeOf(incident.since, nowMs);
@@ -377,7 +377,7 @@ export function startBoxProof(d: BoxProofDeps & { everyMs?: number; now?(): Date
     try {
       effort = new Map((await boxInventory(d)).routes.map((r) => [proofCause(r), r.effort]));
     } catch (e) {
-      d.log("release proof: the hourly recheck failed", { err: errText(e).slice(0, 300) });
+      d.log("release proof: the hourly recheck failed", { err: e });
       for (const { incident } of due) {
         await noticeFailure(incident, e);
         failRoute(incident.cause, nowDate().getTime());
@@ -405,7 +405,7 @@ export function startBoxProof(d: BoxProofDeps & { everyMs?: number; now?(): Date
         }
         state.fromProof = true;
       } catch (e) {
-        d.log("release proof: the hourly recheck failed", { cause: incident.cause, episode: incident.episode, err: errText(e).slice(0, 300) });
+        d.log("release proof: the hourly recheck failed", { cause: incident.cause, episode: incident.episode, err: e });
         await noticeFailure(incident, e);
         failRoute(incident.cause, nowDate().getTime());
       }
@@ -431,7 +431,7 @@ export function startBoxProof(d: BoxProofDeps & { everyMs?: number; now?(): Date
       try {
         delay = await recheck();
       } catch (e) {
-        d.log("release proof: the hourly recheck failed", { err: errText(e).slice(0, 300) });
+        d.log("release proof: the hourly recheck failed", { err: e });
         delay = globalBackoff();
       }
       if (!stopped) arm(delay);

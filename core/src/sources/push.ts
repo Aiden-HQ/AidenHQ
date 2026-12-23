@@ -204,7 +204,7 @@ export function mountWebhooks(http: Http, deps: WebhookDeps): void {
         { maxBody: WEBHOOK_MAX },
       );
     } catch (err) {
-      log("error", "sources", `${name}'s webhook path ${path} is not available: ${errText(err)}; its webhook is off`);
+      log("error", "sources", `${name}'s webhook path ${path} is not available; its webhook is off`, err);
     }
   }
 }
@@ -233,7 +233,7 @@ export function startListeners(deps: PushDeps & { loaded(): LoadedSource[] }, o:
     held.delete(k);
     // A listener that ends cannot report its own health again (host calls need a live call), so the module's degraded row is
     // cleared here, before the call is cancelled. A listener still running says it again on its next pass.
-    await deps.store.pool.query("delete from core.module_health where workspace_id = $1 and module = $2", [h.ws, h.src.module]).catch((err: unknown) => log("error", "sources", `could not clear the health of ${h.src.module}`, errText(err).slice(0, 500)));
+    await deps.store.pool.query("delete from core.module_health where workspace_id = $1 and module = $2", [h.ws, h.src.module]).catch((err: unknown) => log("error", "sources", `could not clear the health of ${h.src.module}`, err));
     h.ctrl.abort();
     await release(h);
   };
@@ -246,11 +246,11 @@ export function startListeners(deps: PushDeps & { loaded(): LoadedSource[] }, o:
       .then(
         () => undefined,
         (err: unknown) => {
-          if (!h.ctrl.signal.aborted) log("error", "sources", `listen of ${h.src.decl.name}/${h.account} ended`, errText(err).slice(0, 500));
+          if (!h.ctrl.signal.aborted) log("error", "sources", `listen of ${h.src.decl.name}/${h.account} ended`, err);
         },
       )
       .then(() => lose(k, entry))
-      .catch((err: unknown) => log("error", "sources", `releasing the lease of ${h.src.decl.name}/${h.account} failed`, errText(err).slice(0, 500)));
+      .catch((err: unknown) => log("error", "sources", `releasing the lease of ${h.src.decl.name}/${h.account} failed`, err));
   };
 
   const tick = async () => {
@@ -299,7 +299,7 @@ export function startListeners(deps: PushDeps & { loaded(): LoadedSource[] }, o:
     chain = p.catch(() => undefined);
     return p;
   };
-  const keep = () => void pass().catch((err: unknown) => log("error", "sources", "the lease keeper failed", errText(err).slice(0, 500)));
+  const keep = () => void pass().catch((err: unknown) => log("error", "sources", "the lease keeper failed", err));
   const timer = setInterval(keep, RENEW_MS);
   // The first pass at once: a listen (a doorbell) is up as the kernel starts, not a renewal period later.
   keep();

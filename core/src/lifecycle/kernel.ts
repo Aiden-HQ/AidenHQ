@@ -443,7 +443,8 @@ export async function runKernel(env: Env): Promise<void> {
   mountOps(core.http, { store: core.store, ws, key: () => vault.get("ops_key"), settings: core.settings, work: () => core.work, identity: core.identity, ...(core.modules ? { signin: core.modules.signin } : {}), transport: (c) => core.modules?.registry.connection(c)?.transport, ...(updater ? { updater } : {}) });
   const gateway = core.gateway;
   if (gateway) {
-    const log = (m: string, f?: Record<string, unknown>) => kernelLog("error", "kernel", `${m}`, f ?? "");
+    // A line that carries no `err` reports a normal outcome (a probe's summary, incidents moved).
+    const log = (m: string, f?: Record<string, unknown>) => kernelLog(f && "err" in f ? "error" : "info", "kernel", m, f ?? "");
     const review = core.modules ? reviewTargetsFrom(core.modules, gateway.resolve) : undefined;
     void gate.whenOpen().then(async () => {
       // A key the install was given (seeded, or imported into the vault) that nothing has checked yet: checked here, so
@@ -454,7 +455,7 @@ export async function runKernel(env: Env): Promise<void> {
         if (await worked()) return clearInterval(keyRecheck);
         if (keyed && vault.get(keyed.secret)) await provider(core.store).test(ws, "openrouter");
       };
-      const failed = (err: unknown) => log("the saved model key could not be checked", { err: String(err) });
+      const failed = (err: unknown) => log("the saved model key could not be checked", { err });
       keyRecheck = setInterval(() => void checkKey().catch(failed), KEY_RECHECK_MS);
       await checkKey().catch(failed);
       // A real agent run per route the agents take (box-proof.ts); its carry-forward of old model incidents runs before the probe.
@@ -481,8 +482,8 @@ export async function runKernel(env: Env): Promise<void> {
   await settleCheckpoint(core.writes, host?.credentials);
   boot.lap("checkpoint settle");
   lifecycle.markPrepared();
-  kernelLog("error", "lifecycle", `kernel ${release}: prepared${lifecycle.isOpen() ? ", open" : ", held until reopened"}`);
-  kernelLog("error", "kernel", `boot stages, ${boot.summary()}`);
+  kernelLog("info", "lifecycle", `kernel ${release}: prepared${lifecycle.isOpen() ? ", open" : ", held until reopened"}`);
+  kernelLog("info", "kernel", `boot stages, ${boot.summary()}`);
   let updates: { stop(): void } | undefined;
   let attesting: ReturnType<typeof setInterval> | undefined;
   let stopping = false;

@@ -48,6 +48,8 @@ export const FIRST_TOKEN_MS = 300_000;
 export const STREAM_IDLE_MS = 120_000;
 /** Task search's embedding model (OpenRouter, zero data retention) and its list price, USD per million input tokens. */
 export const EMBEDDING_MODEL = "openai/text-embedding-3-large";
+/** The one provider that serves embeddings. */
+export const EMBEDDING_PROVIDER = "openrouter";
 /** The embedding model's list price, USD per million input tokens (task search books its estimate with it). */
 export const EMBEDDING_USD_PER_M = 0.13;
 const EMBED_TIMEOUT_MS = 30_000;
@@ -75,7 +77,7 @@ type TurnPorts = {
 const IMAGE_EST_BYTES = 6_000;
 export type Models = {
   turn(r: TurnRequest, x: TurnPorts): Promise<{ value: Turn; receipt: Receipt }>;
-  estimateUsd(r: TurnRequest, room: number): { usd: number; maxOutput: number };
+  estimateUsd(r: TurnRequest, room: number): { usd: number; maxOutput: number; provider: ProviderId };
   trueUp(gen: string): Promise<number | undefined>;
   /** The vendor's record of a generation: its cost, `absent` when it has none, undefined when it cannot say now. */
   generation(gen: string): Promise<GenerationRecord | undefined>;
@@ -139,7 +141,7 @@ export async function keyedTurn(
   const held = await d.store.tx(async (tx) => {
     // The caller's time may have run out waiting for the database: then no spend is held.
     o.signal?.throwIfAborted();
-    return d.billing.reserveKeyed(tx, ws, { key: o.key, component: o.component, estimateUsd: est.usd });
+    return d.billing.reserveKeyed(tx, ws, { key: o.key, component: o.component, estimateUsd: est.usd, model: o.request.model, provider: est.provider });
   });
   if ("kind" in held) return held;
   if (!held.fresh) return { held: held.status };
@@ -255,7 +257,7 @@ export function createModels(o: ModelsOptions): Models {
       await Promise.all([active.refresh(), ...(or && or !== active ? [or.refresh()] : [])]);
       memory.clear();
     } catch (e) {
-      o.log("model catalog refresh failed", { err: errText(e).slice(0, 200) });
+      o.log("model catalog refresh failed", { err: e });
     }
   };
   void refreshActive();
@@ -264,7 +266,7 @@ export function createModels(o: ModelsOptions): Models {
 
   // A failed record never hides the call's own error.
   const failure = async (id: string, startedAt: number, kind: ModelErrorKind, c: Classified, x: { status?: number; retryAfter?: string | null }) => {
-    if (kind === "auth") await o.authFailed?.(id, startedAt).catch((e: unknown) => o.log("recording a provider sign-in failure failed", { err: errText(e).slice(0, 200) }));
+    if (kind === "auth") await o.authFailed?.(id, startedAt).catch((e: unknown) => o.log("recording a provider sign-in failure failed", { err: e }));
     return new ModelError(kind, c.message, { resetAt: c.resetAt, retryAfterMs: retryAfterMs(x.retryAfter), status: x.status });
   };
 
@@ -442,10 +444,10 @@ export function createModels(o: ModelsOptions): Models {
       const perOut = price.out / 1e6;
       const ceiling = r.maxOutput > 0 ? Math.min(r.maxOutput, price.output) : price.output;
       // A provider that can't bound output may write its whole ceiling, so that is what is reserved.
-      if (!p.boundsOutput) return { usd: inUsd + perOut * price.output, maxOutput: price.output };
+      if (!p.boundsOutput) return { usd: inUsd + perOut * price.output, maxOutput: price.output, provider: p.id };
       const fits = perOut > 0 ? Math.floor((room - inUsd) / perOut) : ceiling;
       const maxOutput = Math.min(ceiling, Math.max(MIN_OUTPUT, fits));
-      return { usd: inUsd + perOut * maxOutput, maxOutput };
+      return { usd: inUsd + perOut * maxOutput, maxOutput, provider: p.id };
     },
     async embed(texts, x) {
       const p = o.providers.find((q) => q.embed);
@@ -475,7 +477,6 @@ export function createModels(o: ModelsOptions): Models {
         const call = { latencyMs: Date.now() - startedAt, outcome: "ok", httpStatus: res.status, provider: p.id };
         return { vectors, receipt: { model: body.model ?? EMBEDDING_MODEL, tokens: { input: tokens ?? 0, cached: 0, output: 0 }, ...(costUsd === undefined ? {} : { costUsd }), ...(body.id ? { generationId: body.id } : {}), call } };
       } catch (e) {
-        o.log("embedding call failed", { effectKey: x.effectKey, err: errText(e).slice(0, 200) });
         if (e instanceof ModelError) throw e;
         throw new ModelError("ambiguous", `the embedding call failed: ${errText(e).slice(0, 300)}`);
       }

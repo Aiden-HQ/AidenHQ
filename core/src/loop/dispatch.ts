@@ -81,7 +81,7 @@ export async function pageSpendLimitFor(store: Store, a: AttemptCtx): Promise<vo
       if (await holds(tx, refOf(a))) await pageSpendLimit(tx, a.ws, a);
     });
   } catch (e) {
-    log("error", "loop", "spend-limit page failed; the call is answered without it", String(e).slice(0, 200));
+    log("error", "loop", "spend-limit page failed; the call is answered without it", e);
   }
 }
 

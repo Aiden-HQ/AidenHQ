@@ -2,7 +2,8 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { EMBEDDING_MODEL, createModels, createOpenRouter, type Models } from "../../src/models/index.ts";
 import { indexTask, search, searchTasks, startSearchIndexer, type SearchPorts } from "../../src/search/index.ts";
 import { block, close, comment, createAgent, createTask, reopen } from "../../src/work/index.ts";
-import { AttemptId } from "../../src/kinds/index.ts";
+import { AttemptId, log, onErrorReport, type ErrorReport } from "../../src/kinds/index.ts";
+import { errorRow } from "../../src/lifecycle/index.ts";
 import { world, type World } from "../fixture.ts";
 
 let w: World;
@@ -50,7 +51,8 @@ function fakeEmbeddings() {
 async function setup(o: { limits?: { dayUsd: number; monthUsd: number }; embeddings?: boolean; summaries?: SearchPorts["summaries"]; ready?: SearchPorts["ready"] } = {}) {
   const fake = fakeEmbeddings();
   w = await world(o.limits ? { limits: o.limits } : {});
-  const models = createModels({ providers: [createOpenRouter({ secret: { secret: () => "sk-test" }, upstream: fake.url })], active: () => undefined, log: () => undefined });
+  const models = createModels({ providers: [createOpenRouter({ secret: { secret: () => "sk-test" }, upstream: fake.url })], // The gateway's lines are wired as the kernel wires them: as errors.
+    active: () => undefined, log: (m, f) => log("error", "lifecycle", m, f ?? "") });
   closers.push(() => models.close());
   const ports: SearchPorts = { model: EMBEDDING_MODEL, billing: w.core.billing, ...(o.embeddings === false ? {} : { embed: (texts, x) => models.embed(texts, x) }), ...(o.summaries ? { summaries: o.summaries } : {}), ...(o.ready ? { ready: o.ready } : {}) };
   const indexer = startSearchIndexer(w.core.store, ports, { backstopMs: 3_600_000 });
@@ -152,6 +154,20 @@ test("a not-yet-embedded task is found by keyword, marked keyword-only", async (
   await s.indexer.pass();
   expect((await w.q("select embedding is not null as has, embedded_hash = doc_hash as settled from core.task_search"))[0]).toEqual({ has: true, settled: true });
   expect((await w.q("select effect_key from core.spend where effect_key like '%:1'")).length).toBe(1);
+});
+
+test("a failed embedding is counted as one error with its cause, and its spend row names the model and provider", async () => {
+  const s = await setup();
+  s.fake.state.fail = true;
+  const reports: ErrorReport[] = [];
+  onErrorReport((r) => reports.push(r));
+  closers.push(() => onErrorReport(undefined));
+  await s.task("Invoice reconciliation");
+  await s.indexer.pass();
+  // The fake lists no models, so the price refresh fails on its own (a plain Error); only the embedding's lines are judged.
+  const rows = reports.map((r) => errorRow(r, { files: new Set(), assets: new Set() })).filter((r) => r.name !== "Error");
+  expect(rows).toMatchObject([{ component: "search", name: "other", status: 500 }]);
+  expect(await w.q("select model, provider from core.spend")).toEqual([{ model: EMBEDDING_MODEL, provider: "openrouter" }]);
 });
 
 test("the embedder bills the ledger, and an unchanged text keeps its vector through a status change", async () => {
@@ -374,7 +390,7 @@ function summarizer(state: { on: boolean; fail: boolean; mandatory?: boolean }) 
   const models: Models = {
     resolve: () => ({ model: "cheap/model", effort: "low" }),
     provider: () => "openrouter",
-    estimateUsd: () => ({ usd: 0.001, maxOutput: 600 }),
+    estimateUsd: () => ({ usd: 0.001, maxOutput: 600, provider: "openrouter" as const }),
     turn: async (r) => {
       asked.push(JSON.stringify(r.input));
       efforts.push(r.effort);

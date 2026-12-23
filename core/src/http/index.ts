@@ -196,7 +196,7 @@ export function startHttp(o: HttpOptions): Http {
       return { res: file ?? notFound(), label: file ? "static" : "other" };
     } catch (err) {
       // A one-time address carries its credential in the path (`/mcp/files/<token>`): the log never holds it.
-      log("error", "http", `${req.method} ${path.replace(/^(\/mcp\/files\/).+/, "$1<token>")} failed`, err instanceof Error ? err.message : err);
+      log("error", "http", `${req.method} ${path.replace(/^(\/mcp\/files\/).+/, "$1<token>")} failed`, err);
       return { res: Response.json({ code: "internal", why: "the kernel failed to answer" }, { status: 500 }), label: "other" };
     }
   };

@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { closeEnvelope, reserveEnvelope } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
-import { errText, isMap, type WorkspaceId } from "../kinds/index.ts";
+import { isMap, type WorkspaceId } from "../kinds/index.ts";
 import { emitted, forwardModel, type BoxProvider, type GatewayDeps, type ModelRoute } from "./gateway.ts";
 
 // The post-update model canary: one minimal request per configured model, a second only after a refused probe, sent through
@@ -145,7 +145,7 @@ export async function runCanary(d: CanaryDeps, targets: CanaryTarget[]): Promise
       return await Promise.race([asked, new Promise<"skipped">((r) => (timer = setTimeout(() => (stop.abort(), r("skipped")), 2 * gateway.idleMs)))]);
     } catch (e) {
       // A stream cut off, or a call that could not run: nothing to say about the model.
-      d.log("model canary: the probe failed to run", { model, err: errText(e).slice(0, 200) });
+      d.log("model canary: the probe failed to run", { model, err: e });
       return "skipped";
     } finally {
       clearTimeout(timer);

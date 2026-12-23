@@ -336,7 +336,7 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
   const list = on("GET /api/connections", async (ctx) => {
     const ds = decls(ctx.ws);
     // Now that GitHub is signed in, its tile says the App is still missing before a box has to fail for it.
-    if (ctx.via !== "mcp") await d.appState(ctx.ws).catch((err: unknown) => log("error", "connections", "the GitHub App's need was not recorded:", err instanceof Error ? err.message : "failed"));
+    if (ctx.via !== "mcp") await d.appState(ctx.ws).catch((err: unknown) => log("error", "connections", "the GitHub App's need was not recorded:", err));
     const rows = await store.tx((tx) => joined(tx, ctx.ws, ds));
     const users = await usedBy(ctx.ws);
     const counts = await toolCounts(ctx.ws);
