@@ -98,7 +98,7 @@ const VALID = new Map<string, Valid>([
   ["status", oneOf("open", "waiting_owner", "done", "cancelled", "connected", "needs_connect", "problem", "disabled")],
   ["state", oneOf(...STATES)],
   ["label", oneOf(...CONNECTION_LABELS)],
-  ["kind", oneOf("answer", "approval", "open", "failed", "delivery", "done", "closed", "fyi", "me", "user", "agent", "connector", "schedule", "system", "comment", "notice", "reply", "decision", "code", "reviewer", "owner", "pending-owner", "none", "setting", "module", "grant", "tool")],
+  ["kind", oneOf("answer", "approval", "open", "failed", "delivery", "question", "done", "closed", "fyi", "me", "user", "agent", "connector", "schedule", "system", "comment", "notice", "reply", "decision", "code", "reviewer", "owner", "pending-owner", "none", "setting", "module", "grant", "tool")],
   ["lane", oneOf(...Lane.options)],
   ["bucket", oneOf(...Bucket.options)],
   ["priority", oneOf(...Priority.options)],

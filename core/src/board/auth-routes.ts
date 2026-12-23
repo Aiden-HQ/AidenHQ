@@ -3,7 +3,7 @@ import { readJson } from "../http/index.ts";
 import { recordUserAction } from "../events/index.ts";
 import { createOidc, isOwner, type Identity, type OidcSettings } from "../identity/index.ts";
 import { refuse, UserId, type WorkspaceId } from "../kinds/index.ts";
-import { tapDecision } from "../notify/index.ts";
+import { answerQuestion, tapDecision } from "../notify/index.ts";
 import { catalogOf, phoneDecides, type Catalog, type LoginPolicy } from "../settings/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { Writes } from "../writes/index.ts";
@@ -251,6 +251,16 @@ export function authRoutes(d: AuthDeps): AnyRoute[] {
       const catalog = d.catalog?.(ws) ?? catalogOf([]).catalog;
       return tapDecision(tx, ws, { decide: d.writes.decide, covers: (t, call) => phoneDecides(t, ws, call, catalog) }, { id, digest: input.digest, decision: input.decision, by: { device }, via: "device", needShown: push, shown: input.shown, reason: input.reason, stale: input.stale });
     })),
+
+    // A module's question answered on a paired device's notification, held to the same setting and to the question's own words.
+    on("POST /api/questions/:id", async ({ ws, device, params, input }) => {
+      const id = z.uuid().safeParse(params.id);
+      if (!id.success) return refuse("not_found", "no such question");
+      const catalog = d.catalog?.(ws) ?? catalogOf([]).catalog;
+      return d.store.tx(async (tx) =>
+        (await phoneDecides(tx, ws, { connection: "questions", tool: "question" }, catalog)) ? answerQuestion(tx, ws, { id: id.data, option: input.option, by: { device }, shown: { text: input.shown, label: input.label } }) : refuse("forbidden", "Phone approvals are off: answer it on the Board"),
+      );
+    }),
 
     // The owner MCP's OAuth server. Client endpoints carry the client's own credentials and Better Auth's checks.
     {

@@ -8,6 +8,8 @@ import { maybeTaskQuery } from "./queries";
 import { TaskFacts } from "./TaskDetail";
 import { AnswerForm, AnswerSheet } from "./AnswerForm";
 import { ExplainPanel, Decide, FencedText } from "./ApprovalCard";
+import { QuestionCard } from "./QuestionCard";
+import { needHref } from "./needs";
 import { homeApi, type NeedRow, type Waiting } from "./kernel-home";
 import type { IssueView } from "./kernel-tasks";
 import type { DecisionRow, WriteCard } from "./kernel-ops";
@@ -20,6 +22,8 @@ import { Button, Facts, Monogram, RowDrawer, TeammateChip } from "./ui";
 /** What a row's buttons do: each reports a receipt or says why it could not. */
 export type Acts = {
   answer: (r: NeedRow & { kind: "answer" }, text: string) => Promise<void>;
+  /** A button of a module's question. */
+  tapped: (r: NeedRow & { kind: "question" }, option: number) => Promise<void>;
   decided: (r: NeedRow, as: "approve" | "reject") => void;
   later: (r: NeedRow, date: string) => Promise<void>;
   done: (r: NeedRow) => Promise<void>;
@@ -80,7 +84,7 @@ export function RowDetail({ row, timezone, onClose, receipt, acts }: { row: Need
   const mate = useQuery(QUERIES.roster).data?.roster.find((a) => a.key === row.agent?.key)?.teammate;
   const later = <LaterMenu timezone={timezone} className="btn quiet" disabled={busy} onPick={(d) => run(() => acts.later(row, d))()} />;
   const age = agoLabel(row.since);
-  const asked = row.kind === "answer" ? `Asked ${age}` : row.kind === "approval" ? `Filed ${age}` : row.kind === "failed" ? `Failed ${age}` : `Waiting ${age}`;
+  const asked = row.kind === "answer" || row.kind === "question" ? `Asked ${age}` : row.kind === "approval" ? `Filed ${age}` : row.kind === "failed" ? `Failed ${age}` : `Waiting ${age}`;
   const head = (
     <>
       {row.agent ? <TeammateChip agent={{ key: row.agent.key, name: row.agent.name, teammate: mate ?? null }} size={32} href={`#/agents/t/${row.agent.key}`} job={false} /> : <span className="ui-mate"><Monogram name={row.task?.title ?? "Task"} size={32} /><span className="ui-mate-text"><b>Waiting for you</b></span></span>}
@@ -108,7 +112,7 @@ export function RowDetail({ row, timezone, onClose, receipt, acts }: { row: Need
       <Button variant="primary" disabled={busy} title="Run the failed work again" onClick={run(() => acts.retry(row))}>Try again</Button>
       {later}
     </>
-  ) : row.kind === "answer" ? null : (
+  ) : row.kind === "answer" || row.kind === "question" ? null : (
     <>
       <Button variant="primary" disabled={busy} onClick={run(() => acts.resolve(row, "delivered"))}>It arrived</Button>
       <Button disabled={busy} onClick={run(() => acts.resolve(row, "failed"))}>It didn't arrive</Button>
@@ -136,6 +140,7 @@ export function RowDetail({ row, timezone, onClose, receipt, acts }: { row: Need
   );
   // A card and a question put their content first and their actions at the foot, in reach of a thumb.
   if (row.kind === "approval") return drawer(<ExplainPanel write={row.decision.id} openFull={openFull} onShown={setShown} onCard={setCard} />, <>{actions}{open}</>);
+  if (row.kind === "question" && !receipt) return drawer(<QuestionCard q={row.question} bare onAnswer={(option) => acts.tapped(row, option)} />, <>{later}<a className="home-drawer-open" href={needHref(row)}>Open chat <span aria-hidden>→</span></a></>);
   if (row.kind === "answer" && !receipt) {
     // A short question is the heading itself; anything longer keeps the heading short. What the agent wrote and what it asks
     // are both written out above the answer unless the heading already says them.

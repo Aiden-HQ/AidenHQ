@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^3.24.0
+core: ^3.27.0
 name: channel-telegram
 title: Chat with Aiden on Telegram
 description: "Chat with Aiden in Telegram through a bot you make with BotFather: type, send photos and files, and decide approvals with one tap. Telegram itself is optional."
@@ -41,6 +41,7 @@ connections:
         - send_notice
         - send_typing
         - send_unpaired
+        - settle_question
       destructive: []
     sends:
       send_notice:
@@ -51,6 +52,14 @@ connections:
             - POST /bot%3Ctoken%3E/sendMessage
           only:
             body: [chat_id, text, entities, disable_web_page_preview, reply_markup]
+      settle_question:
+        none: how a question ended, on the message in the owner's own paired chat that asked it
+        verify:
+          format: json
+          routes:
+            - POST /bot%3Ctoken%3E/editMessageText
+          only:
+            body: [chat_id, message_id, text, entities, disable_web_page_preview]
       send_typing:
         none: Telegram's "typing…" in the owner's own paired chat, while an answer is being written (the kernel sends it)
         verify:
@@ -77,6 +86,7 @@ connections:
       order: 20
       typing: send_typing
       unpaired: send_unpaired
+      settle: settle_question
     # The owner's paired private chat is the owner: pairing (`/start <code>`) records which chat that is.
     attests: true
     # The link the Board's pairing step opens in Telegram: the bot's own address, with the code as its `/start` argument.

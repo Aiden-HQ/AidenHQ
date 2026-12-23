@@ -268,17 +268,18 @@ function unicodePatterns(value: unknown, seen = new WeakSet<object>()): void {
 export function inputValidator(schema: Record<string, unknown>): z.ZodType | { unreadable: string } {
   const key = JSON.stringify(schema);
   let v = validators.get(key);
-  if (v === undefined) {
-    try {
-      const compiled = z.fromJSONSchema(schema);
-      unicodePatterns(compiled);
-      v = compiled;
-    } catch (err) {
-      v = { unreadable: `its input schema cannot be read (${err instanceof Error ? err.message.slice(0, 200) : "unreadable"})` };
-    }
-    validators.set(key, v);
-  }
+  if (v === undefined) validators.set(key, (v = schemaValidator(schema)));
   return v;
+}
+/** The same, not kept: for a schema made for one call. */
+export function schemaValidator(schema: Record<string, unknown>): z.ZodType | { unreadable: string } {
+  try {
+    const compiled = z.fromJSONSchema(schema);
+    unicodePatterns(compiled);
+    return compiled;
+  } catch (err) {
+    return { unreadable: `its input schema cannot be read (${err instanceof Error ? err.message.slice(0, 200) : "unreadable"})` };
+  }
 }
 
 /**

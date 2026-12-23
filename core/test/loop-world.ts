@@ -98,12 +98,16 @@ export async function loopWorld(
     // A module host whose modules serve their own connections (the `reads` stub then serves none).
     modules?: WorldOpts["modules"];
     attests?: (connection: string) => boolean;
+    // The kernel's own calls run too, on the fake OpenRouter, which lists these hosts as keeping nothing.
+    zdr?: () => unknown[];
   } = {},
 ): Promise<LoopWorld> {
   const scripts = new Map<string, Reply[]>();
   const or = fakeServer({
     route: (h) => scripts.get((h.get("x-session-id") ?? "").replace(/^aidenhq:/, ""))?.shift(),
-    models: { data: Object.values(OPENROUTER_PICKS).map((p) => ({ id: p.model, pricing: { prompt: "1e-7", completion: "2e-7" }, context_length: 200_000, top_provider: { max_completion_tokens: 8_000 } })) },
+    ...(o.zdr ? { zdr: o.zdr } : {}),
+    // A moving alias names the model it stands for, which is listed too, as OpenRouter's list does.
+    models: { data: Object.values(OPENROUTER_PICKS).flatMap((p) => { const now = `${p.model.slice(1)}-now`; return (p.model.startsWith("~") ? [{ id: p.model, alias_target: { slug: now } }, { id: now }] : [{ id: p.model }]).map((m) => ({ ...m, pricing: { prompt: "1e-7", completion: "2e-7" }, context_length: 200_000, top_provider: { max_completion_tokens: 8_000 } })); }) },
   });
   const models = createModels({ providers: [createOpenRouter({ secret: { secret: () => "k" }, upstream: or.url })], active: () => undefined, log: () => undefined });
   await models.refresh();
@@ -171,6 +175,7 @@ export async function loopWorld(
     ...(o.attempts ? { attempts: o.attempts } : {}),
     ...(o.leaseSeconds ? { leaseSeconds: o.leaseSeconds } : {}),
     ...(o.noComputers ? {} : { sandbox, parts: { code: codePart } }),
+    ...(o.zdr ? { models } : {}),
     ...(o.sources ? { sources: o.sources } : {}),
     ...(o.admission ? { admission: o.admission } : {}),
     ...(o.attests ? { attests: o.attests } : {}),

@@ -3,11 +3,11 @@ import { AgentId, Authority, type AttemptRef } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
 import { staleWhy, type Run } from "./decide.ts";
 
-const Held = z.object({ agent_id: AgentId, task_id: z.string(), work_item: z.string(), state: z.string(), fence: z.number(), authority: Authority, status: z.string(), assignee_agent_id: AgentId.nullable(), enabled: z.boolean(), policy_id: z.uuid().nullable(), ask_id: z.uuid().nullable() });
+const Held = z.object({ agent_id: AgentId, task_id: z.string(), work_item: z.string(), state: z.string(), fence: z.number(), authority: Authority, status: z.string(), assignee_agent_id: AgentId.nullable(), enabled: z.boolean(), policy_id: z.uuid().nullable(), ask_id: z.uuid().nullable(), read_only: z.boolean() });
 
 const read = async (tx: Tx, ref: AttemptRef, lock: string) => {
   const { rows } = await tx.query(
-    `select a.agent_id, a.task_id, a.work_item, a.state, a.fence, a.authority, a.policy_id, a.ask_id, t.status, t.assignee_agent_id, ag.enabled
+    `select a.agent_id, a.task_id, a.work_item, a.state, a.fence, a.authority, a.policy_id, a.ask_id, t.read_only, t.status, t.assignee_agent_id, ag.enabled
      from core.attempts a
      join core.tasks t on t.workspace_id = a.workspace_id and t.id = a.task_id
      join core.agents ag on ag.workspace_id = a.workspace_id and ag.id = a.agent_id

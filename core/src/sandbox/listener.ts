@@ -190,7 +190,7 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
       // erase a newer refusal (each refusal carries its own id; a legacy id-less marker is '').
       const clearSeen = s.spendLimitId === undefined ? undefined : () => store.tx(async (tx) => void (await tx.query("update core.sandboxes set run_state = coalesce(run_state, '{}'::jsonb) - 'spendLimit' where workspace_id = $1 and id = $2 and gen = $3 and run_state ? 'spendLimit' and coalesce(run_state->'spendLimit'->>'id', '') = $4", [box.ws, box.id, box.gen, s.spendLimitId])));
       const refused = (code: string, why: string) => (code === "spend_limit" ? spendLimit(why) : (clearSeen?.() ?? Promise.resolve()));
-      return forwardModel({ env: { ws: s.c.ws, id: s.c.envelope }, models: s.spec.models, route, req, token: bearer(req) ?? "", web, provider, ...(s.agentId ? { affinity: `agent:${s.agentId}` } : {}), paused, failed, refused, ...(clearSeen ? { admitted: clearSeen } : {}) }, { ...d.gateway, store });
+      return forwardModel({ env: { ws: s.c.ws, id: s.c.envelope }, models: s.spec.models, route, req, token: bearer(req) ?? "", web, ...(s.spec.toolless ? { toolless: true } : {}), provider, ...(s.agentId ? { affinity: `agent:${s.agentId}` } : {}), paused, failed, refused, ...(clearSeen ? { admitted: clearSeen } : {}) }, { ...d.gateway, store });
     }),
   }));
 

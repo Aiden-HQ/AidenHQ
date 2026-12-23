@@ -593,6 +593,12 @@ test("model calls follow the chosen provider through settings changes, with no r
   await x.turn("custom/or-pick", "low");
   expect(x.or.requests.length).toBeGreaterThan(orSent);
   expect(x.codex.requests.filter((r) => r.path === "/responses")).toHaveLength(1);
+
+  // With ChatGPT chosen again, a private call still goes to OpenRouter, on the owner's OpenRouter pick.
+  await x.save("model_provider", "chatgpt");
+  await x.follow("model_provider", "chatgpt");
+  expect(x.models.resolve("role:checker").model).not.toBe("custom/or-pick");
+  expect(x.models.resolve("role:checker", { private: true }).model).toBe("custom/or-pick");
 });
 
 test("a chosen provider that is not connected refuses with the Board's reason, never another provider", async () => {

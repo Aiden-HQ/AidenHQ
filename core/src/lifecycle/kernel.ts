@@ -224,7 +224,7 @@ export async function runKernel(env: Env): Promise<void> {
   const chosen = activeFromSettings((k) => view?.get(ws, k));
   const models = createModels({
     providers: [openrouter, chatgpt, ...(claude ? [claude] : [])],
-    active: () => (view ? chosen() : undefined),
+    active: (of) => (view ? chosen(of) : undefined),
     // OpenRouter is the default and fails loudly at the vendor without its key; a plan provider must be signed in.
     ready: (id) => (id === "openrouter" ? Promise.resolve(undefined) : providerReadiness(lcStore, ws, { id: id === "chatgpt" ? "chatgpt" : "claude", label: id === "chatgpt" ? "ChatGPT" : "Claude" })),
     // A revoked or expired login or key reads as needing a reconnect, as a failed Test does (Get started asks for the model again until it is).

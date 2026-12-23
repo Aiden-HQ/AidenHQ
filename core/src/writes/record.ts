@@ -340,6 +340,18 @@ const noCard = { kind: "refused" as const, code: "review_refused", why: "work fo
 /** How a refusal that is the owner's own decision on a write (rejected, expired, cancelled) begins its words. */
 export const OWNER_DECISION = "the owner's decision is ";
 
+/** The owner, by identity: an enabled owner user, or a paired device of one that is not revoked. */
+export async function deciderOf(tx: Tx, ws: WorkspaceId, by: Decider): Promise<UserId | undefined> {
+  if ("user" in by) return (await isOwner(tx, ws, by.user, { lock: "share" })) ? by.user : undefined;
+  if ("channel" in by) return ownerId(tx, ws, { lock: "share" });
+  const { rows } = await tx.query(
+    `select u.id from core.devices dv join core.users u on u.workspace_id = dv.workspace_id and u.id = dv.user_id
+     where dv.workspace_id = $1 and dv.id = $2 and dv.revoked_at is null and u.role = 'owner' and u.disabled_at is null for share of dv, u`,
+    [ws, by.device],
+  );
+  return rows[0] ? UserId.parse(rows[0].id) : undefined;
+}
+
 export function createWrites(d: WriteDeps) {
   const { store } = d;
   // Every write transition, then its ask's settlement in the same transaction.
@@ -678,7 +690,7 @@ export function createWrites(d: WriteDeps) {
     }
     if (w.origin.kind === "owner") {
       const o = OwnerOrigin.safeParse(w.origin);
-      if (!o.success || !(await ownerOf(tx, ws, { user: o.data.user }))) return refuse("not_owner", "only the owner's own session starts this action");
+      if (!o.success || !(await deciderOf(tx, ws, { user: o.data.user }))) return refuse("not_owner", "only the owner's own session starts this action");
     } else if (w.origin.kind === "system") {
       if (!(d.systemTools?.() ?? []).some((t) => t.tool === w.tool && (t.connection === undefined || t.connection === w.connection))) return refuse("not_allowed", `${w.connection} ${w.tool} is not a kernel receipt`);
     } else {
@@ -1071,7 +1083,7 @@ export function createWrites(d: WriteDeps) {
   function ownerWrite(ws: WorkspaceId, w: ToolCall & { user: UserId; key: string }): Promise<ToolResult> {
     const call = { connection: w.connection, tool: w.tool, args: w.args };
     return unattended(ws, { kind: "owner", user: w.user }, sha256(`owner:${w.user}:${w.key}`), call, async (tx) =>
-      (await ownerOf(tx, ws, { user: w.user })) ? undefined : refuse("not_owner", "only the owner's own session starts this action"),
+      (await deciderOf(tx, ws, { user: w.user })) ? undefined : refuse("not_owner", "only the owner's own session starts this action"),
     );
   }
 
@@ -1086,7 +1098,7 @@ export function createWrites(d: WriteDeps) {
         const { rows } = await tx.query("select id, state from core.writes where workspace_id = $1 and effect_key = $2", [ws, sha256(`owner:${w.user}:${key}`)]);
         const state = rows[0]?.state;
         if (state !== "delivered" && state !== "unknown") return state;
-        if (!(await ownerOf(tx, ws, { user: w.user }))) return refuse("not_owner", "only the owner's own session starts this action");
+        if (!(await deciderOf(tx, ws, { user: w.user }))) return refuse("not_owner", "only the owner's own session starts this action");
         return result(await loadWrite(tx, ws, rows[0].id));
       });
       if (typeof settled === "object") return settled;
@@ -1152,18 +1164,6 @@ export function createWrites(d: WriteDeps) {
     return true;
   }
 
-  // The owner, by identity: an enabled owner user, or a paired device of one that is not revoked.
-  async function ownerOf(tx: Tx, ws: WorkspaceId, by: Decider): Promise<UserId | undefined> {
-    if ("user" in by) return (await isOwner(tx, ws, by.user, { lock: "share" })) ? by.user : undefined;
-    if ("channel" in by) return ownerId(tx, ws, { lock: "share" });
-    const { rows } = await tx.query(
-      `select u.id from core.devices dv join core.users u on u.workspace_id = dv.workspace_id and u.id = dv.user_id
-       where dv.workspace_id = $1 and dv.id = $2 and dv.revoked_at is null and u.role = 'owner' and u.disabled_at is null for share of dv, u`,
-      [ws, by.device],
-    );
-    return rows[0] ? UserId.parse(rows[0].id) : undefined;
-  }
-
   // The owner's decision, its write, the task and the run's resume commit together, bound to the exact digest and deadline.
   async function decide(
     tx: Tx,
@@ -1172,7 +1172,7 @@ export function createWrites(d: WriteDeps) {
     // `stale`: a reject that clears a stale or duplicate decision, never the owner's veto.
     b: { digest: string; decision: "approve" | "reject"; by: Decider; via: "board" | "mcp" | "device" | "channel"; reason?: string; stale?: boolean },
   ): Promise<{ id: string; state: "approved" | "rejected" } | Refusal> {
-    const user = await ownerOf(tx, ws, b.by);
+    const user = await deciderOf(tx, ws, b.by);
     if (!user) return refuse("not_owner", "only the owner or the owner's paired device decides");
     if (b.stale && b.decision !== "reject") return refuse("invalid", "only a reject can mark a decision stale");
     const state = b.decision === "approve" ? "approved" : "rejected";
@@ -1270,7 +1270,7 @@ export function createWrites(d: WriteDeps) {
 
   // The owner's word on a write whose delivery is unknown.
   async function resolveUnknown(tx: Tx, ws: WorkspaceId, id: string, outcome: "delivered" | "failed", by: Decider): Promise<{ id: string } | Refusal> {
-    const user = await ownerOf(tx, ws, by);
+    const user = await deciderOf(tx, ws, by);
     if (!user) return refuse("not_owner", "only the owner or the owner's paired device resolves a delivery");
     const actor: Actor = { kind: "user", user };
     // The owner's word replaces the lost send's reason, so the run never reads that reason as the vendor's result.

@@ -95,6 +95,15 @@ const rows: Row[] = [
     then: async (w) => expect(w.or.requests[0]?.body["model"]).toBe(MODEL),
   },
   {
+    title: "a run with only the kernel's tools offers its model nothing its own computer would run",
+    world: { spec: { toolless: true } },
+    asks: [
+      ...[{ type: "function", name: "exec_command" }, { type: "custom", name: "apply_patch" }, { type: "web_search" }, { type: "namespace", name: "mcp__other", tools: [] }].map((tool) => ({ body: { model: MODEL, input: "a", stream: true, tools: [{ type: "namespace", name: "mcp__aidenhq", tools: [] }, tool] }, status: 400, error: { type: "request" } })),
+      { body: { model: MODEL, input: "a", stream: true, tools: [{ type: "namespace", name: "mcp__aidenhq", tools: [] }, { type: "function", name: "request_user_input" }] }, status: 200 },
+    ],
+    upstream: 1,
+  },
+  {
     title: "an error answer is typed: a refusal costs nothing and a 5xx that named a generation may have run, so it is never replayed",
     asks: [
       { reply: { status: 400, body: JSON.stringify({ error: { message: "bad request" } }) }, body: { model: MODEL, input: "a" }, status: 400, error: { type: "request" } },

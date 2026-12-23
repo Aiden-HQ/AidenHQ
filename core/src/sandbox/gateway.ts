@@ -66,6 +66,16 @@ const DEFAULT_TOOL: Record<ModelRoute, string | undefined> = { responses: undefi
 // A request may carry arbitrarily many tools the harness cannot run: only the first few get their own warning.
 const DROPPED_TOOL_WARNINGS = 5;
 // Tool choices that name no particular tool: with a surviving tool they stay valid as they are.
+// What a run with only the kernel's tools may offer its model (`toolless`): the kernel's own MCP tools, and Codex's reads of what
+// that server lists and its question to nobody. Any other tool would run in the box.
+const KERNEL_TOOLS = "mcp__aidenhq";
+const HARMLESS = new Set(["list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource", "request_user_input"]);
+const ownTool = (tools: unknown): string | undefined => {
+  if (tools === undefined) return undefined;
+  if (!Array.isArray(tools)) return "tools";
+  const t = tools.find((x) => !isMap(x) || !(x["type"] === "namespace" ? x["name"] === KERNEL_TOOLS : HARMLESS.has(String(x["name"]))));
+  return t === undefined ? undefined : isMap(t) ? String(t["name"] ?? t["type"]) : "tools";
+};
 const GENERIC_TOOL_CHOICES = new Set(["auto", "none", "required", "any"]);
 const HOLD_MS = 90_000;
 const JSON_MAX = 8 * 1024 * 1024;
@@ -404,7 +414,7 @@ const pause = (ms: number, signal: AbortSignal) =>
 type Inspect = () => { generation: string | undefined; lost: string[]; failure: string | undefined };
 type Out = { res: Response; inspect?: Inspect } | { retry: { afterMs?: number | undefined } } | { reask: true };
 
-export async function forwardModel(call: { confirm?: boolean; env: SpendRef; models: readonly string[] | null; route: ModelRoute; req: Request; token: string; web?: boolean; provider?: BoxProvider; affinity?: string; paused?(p: Pause): Promise<void>; failed?(kind: ModelErrorKind, message: string): Promise<void>; refused?(code: string, why: string): Promise<void>; admitted?(): Promise<void> }, d: GatewayDeps): Promise<Response> {
+export async function forwardModel(call: { confirm?: boolean; env: SpendRef; models: readonly string[] | null; route: ModelRoute; req: Request; token: string; web?: boolean; toolless?: boolean; provider?: BoxProvider; affinity?: string; paused?(p: Pause): Promise<void>; failed?(kind: ModelErrorKind, message: string): Promise<void>; refused?(code: string, why: string): Promise<void>; admitted?(): Promise<void> }, d: GatewayDeps): Promise<Response> {
   const { env, models, route, req } = call;
   // A terminal answer is also told to the run (its box's state), so the run's recovery reads the typed outcome rather than text.
   const refuse = async (kind: ModelErrorKind, message: string, extra: Record<string, unknown> = {}) => (await call.failed?.(kind, message).catch((e: unknown) => log("error", "sandbox gateway", "recording a call's outcome failed", e)), typed(kind, message, extra));
@@ -421,6 +431,8 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
   if (!head.success || !isMap(parsed)) return error(400, "bad_request", "the body names no model");
   const model = d.resolve?.(head.data.model) ?? head.data.model;
   if (models && !models.includes(model)) return error(400, "model_not_allowed", `this session may not call ${model}`);
+  const own = call.toolless ? ownTool(parsed["tools"]) : undefined;
+  if (own !== undefined) return await refuse("request", `this run has only the kernel's tools, and its harness offered the model ${own.slice(0, 80)}, which runs in its computer`);
   // The Claude plan serves only its own models: a review combo naming an OpenRouter model goes to OpenRouter, under the same
   // envelope (the plan's own Claude Code calls never come here).
   if (provider === "claude" && d.price(model, "claude") === "unlisted") provider = "openrouter";

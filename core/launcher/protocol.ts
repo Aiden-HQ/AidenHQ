@@ -58,6 +58,9 @@ const AgentSessionFields = z
     notes: z.array(z.string().max(2000)).max(AGENT_REPOS_MAX).default([]),
     // Codex's own web search: on unless the agent (`web_search: disabled`) or its recipe turned it off.
     web: z.boolean(),
+    // The harness runs no tool of its own (no shell, file, web or subagent): the model has only the run's tools over MCP. The
+    // run of a task that can only read, whose box would otherwise reach the Internet.
+    toolless: z.literal(true).optional(),
     agent: z.string().min(1),
     harness: z.enum(["codex", "claude"]),
     model: z.string().min(1),

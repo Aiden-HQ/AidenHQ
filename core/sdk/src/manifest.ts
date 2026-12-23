@@ -48,7 +48,7 @@ const moduleName = z.string().regex(MODULE_NAME, "a module name is lowercase let
  * The module API this SDK provides (SemVer, `core/sdk/package.json`'s version): the manifest schema, `HostApi`, the
  * helpers and the zod major the SDK re-exports. A manifest's `core:` range must cover it.
  */
-export const MODULE_API = "3.26.0";
+export const MODULE_API = "3.27.0";
 /** The header a manifest the kernel writes for a new module starts with: `core` stays at the base API a new module uses, so any kernel of this major can load it. */
 export const MANIFEST_HEADER = { protocol: 2, version: "1.0.0", core: "^3.0.0" } as const;
 // semver.org's grammar.
@@ -430,9 +430,12 @@ const Connection = z
     // private (`{ chat_id }`), sent for each `unpaired` event the connection logs (its module limits how often).
     // `by_entry`: a notice into a thread that came in through another of the module's identities sends through that one
     // (`slack:app:<id>`: the agent's own app, the only bot in that DM), named `<connection>.<tool>`: it is a write tool of
-    // the module, and its plan routes to the credential that identity's own account names. `order`: its place in the owner's
+    // the module, and its plan routes to the credential that identity's own account names. `settle`: the channel's `send` shows a
+    // `question`'s buttons (`{ id, options, quote? }`: no options where only the Board answers; `quote` is the `{ offset, length }` of someone
+    // else's words in the text, to show as they are), and this tool makes that message say how it ended (`{ text, ended, sent, question }`,
+    // `sent`: what the vendor answered to the message); without it the owner is pointed to the Board. `order`: its place in the owner's
     // channel order while the `channels` setting is unsaved (lower first; none last).
-    channel: z.strictObject({ send: text, silent: z.boolean().optional(), typing: text.optional(), unpaired: text.optional(), by_entry: z.record(text, text).optional(), order: z.number().int().min(0).max(1000).optional() }).optional(),
+    channel: z.strictObject({ send: text, silent: z.boolean().optional(), typing: text.optional(), unpaired: text.optional(), settle: text.optional(), by_entry: z.record(text, text).optional(), order: z.number().int().min(0).max(1000).optional() }).optional(),
     // A vendor that answers every call with a success status and says in the body whether it acted (Slack's `"ok":
     // true`): a 2xx answer whose body does not match is not proof of delivery, so it is `unknown` unless a `no_effect`
     // entry names it.
@@ -498,7 +501,7 @@ const Connection = z
     }
     if (c.compute && c.transport.kind !== "worker") fail(["compute"], "compute is for a worker connection: its tools run in the module's own worker");
     // The kernel sends these on its own, unreviewed: only a plain write tool qualifies.
-    for (const k of ["typing", "unpaired"] as const) {
+    for (const k of ["typing", "unpaired", "settle"] as const) {
       const t = c.channel?.[k];
       if (t !== undefined && !write.includes(t)) fail(["channel", k], `channel.${k} ${t} must be a write tool`);
     }
@@ -1243,8 +1246,9 @@ export const Manifest = z.strictObject({
   // marketplace advisories); `apps_host`, the apps platform's (run the declared apps on the launcher: start, stop, status, logs,
   // images); `owner_words`, reading the owner's own comment a tool carries (`owner.words`: a tool that files something in the
   // owner's words, official modules only: OWNER_IDENTITY_ONLY); `local_repos`, the local code host's (create repos of org `local`, open and merge their change requests);
+  // `answers`, a short model answer that may draw on an agent's memory (`model.answer`), and `owner_questions`, a short question to the owner with buttons (`owner.question`), official modules only.
   // `speech`, a short text read aloud with the install's voice (`speech.say`), official modules only.
-  powers: z.array(z.enum(["hub", "apps_host", "owner_words", "local_repos", "speech"])).min(1).optional(),
+  powers: z.array(z.enum(["hub", "apps_host", "owner_words", "local_repos", "answers", "owner_questions", "speech"])).min(1).optional(),
   // The folder at the module's root a new app's repository is seeded from: the apps platform's (`apps_host`) first, then the
   // other modules' by name (the ci template).
   app_seed: z.string().regex(/^[a-z0-9][a-z0-9_-]*$/, "a folder at the module's root").optional(),
@@ -1475,6 +1479,8 @@ export const OWNER_IDENTITY_ONLY = [
   "connections.<name>.identity",
   "connections.<name>.tools.owner_granted",
   "powers: owner_words",
+  "powers: answers",
+  "powers: owner_questions",
   "powers: speech",
   "services.<name>.share",
   "services.<name>.env: settings.door_url",
@@ -1487,6 +1493,8 @@ const ownerIdentityUses: Record<(typeof OWNER_IDENTITY_ONLY)[number], (m: Manife
   "connections.<name>.identity": onConnection("identity", (c) => c.identity !== undefined),
   "connections.<name>.tools.owner_granted": onConnection("tools.owner_granted", (c) => c.tools.owner_granted !== undefined),
   "powers: owner_words": (m) => (m.powers?.includes("owner_words") ? ["powers: owner_words"] : []),
+  "powers: answers": (m) => (m.powers?.includes("answers") ? ["powers: answers"] : []),
+  "powers: owner_questions": (m) => (m.powers?.includes("owner_questions") ? ["powers: owner_questions"] : []),
   "powers: speech": (m) => (m.powers?.includes("speech") ? ["powers: speech"] : []),
   "services.<name>.share": (m) => Object.entries(m.services ?? {}).flatMap(([svc, def]) => (def.share ? [`services.${svc}.share`] : [])),
   "services.<name>.sockets": (m) => Object.entries(m.services ?? {}).flatMap(([svc, def]) => (def.sockets ? [`services.${svc}.sockets`] : [])),

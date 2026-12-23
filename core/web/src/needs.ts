@@ -10,10 +10,10 @@ import { closestTo } from "./util";
 export const needKey = (r: NeedRow) => `${r.kind}:${r.id}`;
 /** The id of the row's element on the page. */
 export const needDom = (r: NeedRow) => `need-${r.kind}-${r.id}`;
-/** Where the row goes: a card to its own page in Home's drawer (which reads the write), every other kind to its task. */
-export const needHref = (r: NeedRow) => (r.kind === "approval" ? `#/approvals/${r.decision.id}` : r.task ? `#/t/${r.task.id}` : "#/");
-/** The row's Later reference: a card is put off by its decision, a delivery by its write, every other kind by its task. */
-export const laterRef = (r: NeedRow) => (r.kind === "approval" ? `decision:${r.id}` : r.kind === "delivery" ? `write:${r.write}` : `task:${r.task.id}`);
+/** Where the row goes: a card to its own page in Home's drawer (which reads the write), a module's question to the chat it is asked in, every other kind to its task. */
+export const needHref = (r: NeedRow) => (r.kind === "approval" ? `#/approvals/${r.decision.id}` : r.kind === "question" && r.agent ? `#/agents/t/${r.agent.key}/c/${r.task.id}` : r.task ? `#/t/${r.task.id}` : "#/");
+/** The row's Later reference: a card is put off by its decision, a module's question by its own id, a delivery by its write, every other kind by its task. */
+export const laterRef = (r: NeedRow) => (r.kind === "approval" ? `decision:${r.id}` : r.kind === "delivery" ? `write:${r.write}` : r.kind === "question" ? `question:${r.id}` : `task:${r.task.id}`);
 /** An ask with one single-choice question: answered on the row. */
 export const oneTap = (row: Extract<NeedRow, { kind: "answer" }>) => row.questions.length === 1 && !row.questions[0]!.multi && row.options.length > 0;
 /** What the row asks, in the kernel's words; the agent page shows the same line as Home does. */

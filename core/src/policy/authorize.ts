@@ -7,7 +7,7 @@ import { currentPrincipal } from "./principal.ts";
 import { held } from "./held.ts";
 import { reserveCall } from "./limits.ts";
 import { policyFor, policyOfPositions } from "./request.ts";
-import { scopeOf } from "./scope.ts";
+import { readOnlyWhy, scopeOf } from "./scope.ts";
 import { spent, type Limits } from "./spend.ts";
 
 type Refused = Extract<Verdict, { kind: "refused" }>;
@@ -94,6 +94,8 @@ export async function authorize(tx: Tx, ref: AttemptRef, call: BoundCall, limits
     ...(await requestFacts(tx, ref.ws, policy, pc, tool, call.effect, ref.attempt)),
   });
   if (v.kind === "refused") return v;
+  const unread = r.read_only ? readOnlyWhy(scope, call, tool) : undefined;
+  if (unread) return { kind: "refused", code: "not_granted", why: unread };
   if (tool?.drift) return disabledTool(tool.drift);
   return { ...v, access: tool?.access ?? "destructive", signs: tool?.signs ?? null, rule: tool?.review ?? "owner", authority, ...(call.via !== undefined ? { via: call.via } : {}), ...(boundReply ? { boundReply: true as const } : {}) };
 }
