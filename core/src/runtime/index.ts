@@ -33,6 +33,7 @@ import type { Checks, CodePart, SandboxOpts } from "../code/index.ts";
 import { bindSourceHostFns, connectBuiltinSources, hostSources, loadedSource, registerSourceOps, workerSourceCalls } from "./sources.ts";
 import { bindFactWaits } from "./fact-waits.ts";
 import { bindOwnerWords } from "./owner-words.ts";
+import { bindModelAnswer } from "./model-answer.ts";
 import { startModuleConvergence } from "./modules-live.ts";
 import { seedProviders } from "./providers.ts";
 import { bindBoxOps } from "./box-ops.ts";
@@ -510,6 +511,7 @@ export async function startCore(
   };
   const base = { now: deps.now ?? (() => new Date()), attests, ...(deps.modelWorked ? { modelWorked: deps.modelWorked } : {}), ...(host ? { due: routineDue(host, store, host.registry.ws) } : {}), ...(waits ? { waits } : {}), ...(failedReply ? { failedReply } : {}), ...(origin ? { taskLink: (n: number) => `${origin}/#/t/${taskIdentifier(n)}` } : {}) };
   if (host) bindOwnerWords(host, { store, ws: host.registry.ws, work: base });
+  if (host && deps.models) bindModelAnswer(host, { store, ws: host.registry.ws, models: deps.models, billing, now: base.now });
   const incidents = incidentPort((fn) => store.tx(fn), () => fleetWork);
   if (host) bindIncidents(host, { store, ws: host.registry.ws, run: incidents });
   if (host) registerSourceOps(host);

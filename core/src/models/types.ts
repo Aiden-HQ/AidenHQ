@@ -35,6 +35,8 @@ export const CatalogModel = z.object({
   reasoningMandatory: z.boolean().optional(),
   /** OpenRouter's `reasoning.supported_efforts`: the efforts the model takes; absent, the list says it takes any. */
   reasoningEfforts: z.array(z.string()).optional(),
+  /** The model a moving alias (`~vendor/family-latest`) stands for now. */
+  alias: z.string().optional(),
 });
 export type CatalogModel = z.infer<typeof CatalogModel>;
 
@@ -52,6 +54,8 @@ export type TurnRequest = {
   maxOutput: number;
   /** The provider's own hosted web search may run in this call (the `web.search` tool), billed with it. */
   web?: boolean;
+  /** Its words must be kept nowhere: it runs only on hosts that promise so (`Provider.privateHosts`), whatever provider runs the agents, or not at all. */
+  private?: true;
 };
 
 export const ItemSchema = z.record(z.string(), z.unknown());
@@ -113,7 +117,10 @@ export type Provider = {
   key?: { secret: string };
   picks(): Picks;
   prices(): Promise<CatalogModel[]>;
-  send(body: RequestBody, x: { signal: AbortSignal; affinity: string }): Promise<Response>;
+  /** `only`: the hosts a private call is pinned to. */
+  send(body: RequestBody, x: { signal: AbortSignal; affinity: string; only?: readonly string[] }): Promise<Response>;
+  /** The hosts of a model that keep nothing of a call, or why there is none; absent on a provider that can't promise it. Throws when it can't say now. */
+  privateHosts?(model: string, signal: AbortSignal): Promise<{ only: string[] } | { why: string }>;
   /** What the vendor's own record says of a generation: its cost, `absent` when the vendor has no such generation (it never billed one), undefined when it could not say now. */
   generation?(gen: string): Promise<GenerationRecord | undefined>;
   /** Embeds texts with the one embedding model; absent on a provider that serves none. */

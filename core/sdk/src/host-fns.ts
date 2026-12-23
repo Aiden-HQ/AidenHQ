@@ -167,6 +167,27 @@ export const HostFns = {
     }),
   ),
 
+  // The newest answer of a task the calling module filed (`create_task`): `key` the module's own filing key, `state` how its newest
+  // run stands (`working` before one ends, `failed` when it did not finish), `text` the run's last message, once committed. Null for any other
+  // task. A run's end reaches a subscription naming `core` and its kind (`attempt.done`, `attempt.failed`, `attempt.refused`), with the task's id.
+  "tasks.answer": fn(z.strictObject({ task: z.uuid() }), z.looseObject({ key: z.string().nullable(), state: z.enum(["working", "answered", "failed"]), text: z.string().nullable() }).nullable()),
+
+  // One short model answer with no tools, outside any agent's run (a module with the power `answers`): `instructions` are the module's,
+  // `text` is anyone's words, which the model reads as data; `memory` lends it what the agent of that key remembers, the facts closest to `text`
+  // first, which the module never sees itself; `schema` is the JSON Schema the answer is held to. The kernel picks the model,
+  // counts the spend and calls only hosts that keep nothing. It answers within `timeout_ms`, or says why not: `unavailable`
+  // (no host promises to keep nothing), `limit` (the install's spend limit), `timeout`, `malformed` (not in the schema) or `failed`.
+  "model.answer": fn(
+    z.strictObject({
+      instructions: z.string().trim().min(1).max(8_000),
+      text: z.string().trim().min(1).max(24_000),
+      memory: z.string().min(1).max(100).optional(),
+      schema: z.record(z.string(), z.unknown()),
+      timeout_ms: z.number().int().min(1_000).max(60_000).default(20_000),
+    }),
+    z.union([z.looseObject({ answer: z.unknown() }), z.looseObject({ refused: z.enum(["unavailable", "limit", "timeout", "malformed", "failed"]), why: z.string() })]),
+  ),
+
   // The library (a `hub` module).
   "share.export": fn(z.strictObject({ module: ModuleName, sha: Sha.optional() })),
   "advisories.read": fn(none),

@@ -12,7 +12,7 @@ import { AgentSessionSpec, KERNEL_ANSWER, type ProgressFact, SessionResult, Sess
 import { ListenerUnreachable, listenerReachable, mcpReady, runAgent, type AgentRunOpts } from "../../image/runner/agent.ts";
 import { BundleUnavailable } from "../../image/runner/clone.ts";
 import { kernelInbox, kernelStream } from "../../image/runner/kernel.ts";
-import { CODEX_MODEL_CATALOG, codex, codexArgv } from "../../image/runner/harness-codex.ts";
+import { CODEX_MODEL_CATALOG, codex, codexArgv, toollessCatalog } from "../../image/runner/harness-codex.ts";
 import { OPENROUTER_PICKS } from "../fake-openrouter.ts";
 import { loadSession, saveSession, type Harness, type HarnessOpts, type HarnessResult, type Inbox } from "../../image/runner/harness.ts";
 import { until } from "../until.ts";
@@ -57,6 +57,18 @@ test("an agent run's codex searches the web as its agent may and waits on its to
   expect(flags(agentSpec())).toEqual(expect.arrayContaining(["mcp_servers.aidenhq.tool_timeout_sec=600", "mcp_servers.aidenhq.startup_timeout_sec=20", 'mcp_servers.aidenhq.default_tools_approval_mode="approve"']));
   // A mid-run comment queues for the next model call instead of preempting an in-flight request.
   expect(codexArgv(agentSpec())).toContain("features.instant_interrupt=false");
+});
+
+test("a run with only the kernel's tools turns off Codex's own, and no model in its catalog has a shell or a patch tool", () => {
+  const argv = codexArgv(agentSpec({ toolless: true, web: false }), "/state/toolless-models.json");
+  for (const f of ["shell_tool", "unified_exec", "view_image", "multi_agent", "goals", "sleep_tool"]) {
+    expect(argv).toContain(`features.${f}=false`);
+    expect(codexArgv(agentSpec())).not.toContain(`features.${f}=false`);
+  }
+  expect(argv).toContain('model_catalog_json="/state/toolless-models.json"');
+  const shipped = readFileSync(join(import.meta.dirname, "../../image/codex-model-catalog.json"), "utf8");
+  const models = (raw: string) => z.object({ models: z.array(z.looseObject({ slug: z.string(), shell_type: z.string(), apply_patch_tool_type: z.string().nullable() })) }).parse(JSON.parse(raw)).models;
+  expect(models(toollessCatalog(shipped))).toEqual(models(shipped).map((m) => ({ ...m, shell_type: "disabled", apply_patch_tool_type: null })));
 });
 
 test("the codex catalog names the OpenRouter default alias and its argv points at it", () => {

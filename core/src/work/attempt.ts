@@ -400,7 +400,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
             );
             if (!done.rowCount) return (await superseded(w, ref)) ? { kind: "refused", code: "superseded", why: "a newer run owns this attempt" } : end(w, ref, { state: "refused", why: await lostWhy(w, ref), actor });
             if (out.reply) {
-              await comment(w, i.task, { body: out.reply, by: actor, effect: own("finish:reply") });
+              await comment(w, i.task, { body: out.reply, by: actor, effect: key(finishReply(entry.gen)) });
               // The item's inputs as they stand now: a comment its Codex turn read mid-run (ADR 0024) is one of them, so the answer goes where
               // the last of the owner's words came from.
               const seen = await inputsOf(w.tx, w.ws, i.item);
@@ -456,6 +456,29 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
       }
     },
   });
+}
+
+// The step a run's final reply is committed under: each execution of an item answers anew.
+const finishReply = (gen: number) => (gen ? `finish:reply@${gen}` : "finish:reply");
+const Newest = z.object({ state: z.string(), work_item: z.string(), gen: z.number(), owed: z.boolean() });
+/** The newest run's committed answer on a task this module's own subscriber filed; null for any other task (`tasks.answer`). */
+export async function answerOf(tx: Tx, ws: WorkspaceId, module: string, task: TaskId): Promise<{ key: string | null; state: "working" | "answered" | "failed"; text: string | null } | null> {
+  const mine = await tx.query("select m.marker from core.tasks t left join core.task_markers m on m.workspace_id = t.workspace_id and m.task_id = t.id and m.filer = t.filed_by and m.role = 'owner' where t.workspace_id = $1 and t.id = $2 and t.filed_by = $3 order by m.marker limit 1", [ws, task, module]);
+  if (!mine.rows[0]) return null;
+  const key = z.string().nullable().parse(mine.rows[0].marker);
+  const { rows } = await tx.query(
+    `select a.state, a.work_item, wi.exec_gen as gen, coalesce(p.failed_rev is null and p.revision > p.acked, false) as owed
+     from core.attempts a join core.work_items wi on wi.workspace_id = a.workspace_id and wi.id = a.work_item
+     left join core.pending p on p.workspace_id = a.workspace_id and p.agent_id = a.agent_id and p.task_id = a.task_id
+     where a.workspace_id = $1 and a.task_id = $2 order by a.started_at desc limit 1`,
+    [ws, task],
+  );
+  const run = Newest.optional().parse(rows[0]);
+  // A run the machinery cut off goes on by itself.
+  if (!run || run.state === "running" || (run.state !== "done" && run.owed)) return { key, state: "working", text: null };
+  const said = await tx.query("select c.body from core.effects e join core.comments c on c.workspace_id = e.workspace_id and c.id::text = e.ref_id where e.workspace_id = $1 and e.effect_key = $2", [ws, effectKey(run.work_item, finishReply(run.gen))]);
+  const text = z.string().nullable().parse(said.rows[0]?.body ?? null);
+  return { key, state: run.state === "done" && text !== null ? "answered" : "failed", text };
 }
 
 // One reply, when done: a summoned task (`summoned`: it answers in a conversation; else one of its agent's claims is filed on it)

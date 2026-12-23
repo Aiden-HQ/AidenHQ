@@ -229,6 +229,7 @@ describe("manifest", () => {
       "connections.<name>.tools.owner_granted": ["connections.demo.tools.owner_granted", { connections: { demo: conn({ tools: { read: ["list"], write: ["post"], destructive: [], owner_granted: ["list"] } }) } }],
       "connections.<name>.identity": ["connections.demo.identity", { connections: { demo: conn({ attests: true, identity: "list" }) } }],
       "powers: owner_words": ["powers: owner_words", { powers: ["owner_words"] }],
+      "powers: answers": ["powers: answers", { powers: ["answers"] }],
       "services.<name>.share": ["services.web.share", { services: { web: svc({ share: true }) } }],
       "services.<name>.env: settings.door_url": ["services.web.env.DOOR", { services: { web: svc({ env: { DOOR: "${settings.door_url}" } }) } }],
       "services.<name>.sockets": ["services.web.sockets", { services: { web: svc({ sockets: { screen: { path: "/screen", query: ["viewer"] } } }) } }],
@@ -603,8 +604,8 @@ describe("request-policy contracts (module API 3.6)", () => {
     expect(r.manifest.connections?.demo?.tools.egress).toBeUndefined();
     expect(r.manifest.connections?.demo?.sends.post).toEqual({ signs: "text" });
   });
-  test("MODULE_API is 3.25.0 and a ^3.0.0 module loads", () => {
-    expect(MODULE_API).toBe("3.25.0");
+  test("MODULE_API is 3.26.0 and a ^3.0.0 module loads", () => {
+    expect(MODULE_API).toBe("3.26.0");
     expect(errorsOf(base({ core: "^3.0.0" }))).toEqual([]);
     expect(errorsOf(base({ core: "^3.7.0" }))).toEqual([]);
     expect(errorsOf(base({ core: "^3.9.0" }))).toEqual([]);

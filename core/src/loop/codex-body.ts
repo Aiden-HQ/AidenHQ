@@ -45,6 +45,7 @@ const Prompt = z.object({ prompt: z.string(), fullPrompt: z.string(), name: z.st
 const Named = z.object({ repos: z.array(z.string()), notes: z.array(z.string()) });
 const InputKind = z.object({ kind: z.string() });
 const SandboxRoute = z.object({ provider: z.string(), model: z.string(), effort: z.string() });
+const READ_ONLY = "This task can only read: you have the tools listed and no shell, files or web, and nothing you do is sent or saved anywhere. Your last message is its answer.";
 const NO_WORK_CONTINUE = "You wrote a message and stopped, but nothing is done: do the work now, or close, block or hand off the task, and then report what you did.";
 // A final that wrote a tool call as text (DeepSeek's DSML markup) goes back up to twice on the same thread, as the loop's
 // corrective turn does; its markup is never posted.
@@ -177,10 +178,11 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
         store.tx(async (tx) => {
           // Its conversation is in the item's persisted context; the prompt names only the ask it answers.
           if (bound) return { ...(await outsiderPrompt(tx, a.ws, asked.ask).then((t) => ({ prompt: t, fullPrompt: t }))), name: z.string().parse((await tx.query("select name from core.agents where workspace_id = $1 and id = $2", [a.ws, a.agent])).rows[0]?.name) };
-          const { context } = await loadContext(tx, a, d, ctx.at);
+          const { context, readOnly } = await loadContext(tx, a, d, ctx.at);
+          const notes = [...held, ...(readOnly ? [READ_ONLY] : [])];
           const meta = await tx.query("select g.name, t.number from core.agents g, core.tasks t where g.workspace_id = $1 and g.id = $2 and t.workspace_id = $1 and t.id = $3", [a.ws, a.agent, a.task]);
           const name = String(meta.rows[0]?.name);
-          return { ...codexPrompt(context, { agentName: name, taskNumber: Number(meta.rows[0]?.number), ...(held.length ? { notes: held } : {}) }), name };
+          return { ...codexPrompt(context, { agentName: name, taskNumber: Number(meta.rows[0]?.number), ...(notes.length ? { notes } : {}) }), name };
         }),
       ),
     );

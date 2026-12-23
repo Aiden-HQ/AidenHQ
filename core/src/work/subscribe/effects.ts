@@ -325,6 +325,7 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
           filedBy: s.module,
           ...(e.labels ? { labels: e.labels } : {}),
           ...(e.priority ? { priority: e.priority } : {}),
+          ...(e.reads ? { tools: e.reads, readOnly: true } : {}),
           ...(attachment ? { hold: true } : {}),
           by: { kind: "system" },
           authority,

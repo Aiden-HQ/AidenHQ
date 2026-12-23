@@ -351,6 +351,7 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; launcher: Launche
         // A task already marked untrusted asks for no hosted search (the gateway would refuse its every call): ADR 0022.
         const untrusted = Boolean((await tx.query("select 1 from core.code_untrusted where workspace_id = $1 and task_id = $2", [a.ws, a.task])).rowCount);
         const plan = ask.provider === "claude";
+        const toolless = (await tx.query("select read_only from core.tasks where workspace_id = $1 and id = $2", [a.ws, a.task])).rows[0]?.read_only === true;
         // The plan login never goes to a box whose task holds code from outside its repositories (ADR 0022): on the plan, such a
         // task's agent can't run.
         if (plan && untrusted) return refuse("untrusted_plan", "this task holds code from outside its repositories, and the Claude plan's login never goes to such a computer");
@@ -366,9 +367,9 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; launcher: Launche
         // Built through the runner's own schema, so a spec the box would refuse fails here, loudly. On the plan Claude Code calls
         // Anthropic itself; the gateway serves only its box tools' calls (the review models) on the plan.
         const spec = AgentSessionSpec.parse({
-          mode: "agent", sandbox: id, agent: ask.agentName, harness: plan ? "claude" : "codex", model: ask.model, effort: ask.effort, models: [...new Set([ask.model, ...(untrusted ? [] : review)])], skills: ask.skills,
+          mode: "agent", sandbox: id, agent: ask.agentName, harness: plan ? "claude" : "codex", model: ask.model, effort: ask.effort, models: [...new Set([ask.model, ...(untrusted ? [] : review)])], skills: toolless ? [] : ask.skills,
           // An untrusted task's box brings no repo its text names (ADR 0022: its code reaches nothing beyond what it holds).
-          repos: untrusted ? [] : ask.repos, notes: untrusted ? [] : ask.notes, web: ask.web && !untrusted, handbook: thread.handbook, fresh: thread.fresh, toolSet, prompt: ask.prompt, fullPrompt: ask.fullPrompt, deadlineAt: deadline.toISOString(), kernelUrl: d.boxUrl,
+          repos: untrusted ? [] : ask.repos, notes: untrusted ? [] : ask.notes, web: ask.web && !untrusted, ...(toolless ? { toolless } : {}), handbook: thread.handbook, fresh: thread.fresh, toolSet, prompt: ask.prompt, fullPrompt: ask.fullPrompt, deadlineAt: deadline.toISOString(), kernelUrl: d.boxUrl,
           ...(plan ? { plan: { budgetUsd: Math.max(0.01, Math.min(envelopeUsd, held)), ...(!thread.fresh && thread.billedUsd > 0 ? { billedUsd: thread.billedUsd } : {}) } } : {}),
         });
         // The long texts go beside the spec (the box reads both back as one); a first-turn prompt that is the prompt is not stored twice.

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { refusalStatus, spent } from "../outcome.ts";
 import { MAX_OUTPUT } from "../prices.ts";
+import { privateEndpoints } from "./openrouter-private.ts";
 import type { CatalogModel, Classified, GenerationRecord, Picks, Provider, RequestBody, SecretPort } from "../types.ts";
 
 export const OPENROUTER = "https://openrouter.ai/api/v1";
@@ -9,6 +10,8 @@ export const OPENROUTER = "https://openrouter.ai/api/v1";
 export const OPENROUTER_KEY = "openrouter_key";
 /** The one OpenRouter routing every call carries: zero data retention. */
 export const ZDR_ROUTING: Readonly<{ zdr: true }> = Object.freeze({ zdr: true });
+/** The same, for a call pinned to the hosts that keep nothing at all (openrouter-private.ts). */
+export const pinnedRouting = (only: readonly string[]) => ({ ...ZDR_ROUTING, only });
 // OpenRouter's hosted search (its `openrouter:web_search` server tool, billed per search on the generation), on Exa, a
 // few results and at most two searches a call, so one `web.search` stays a few cents.
 const OPENROUTER_WEB_SEARCH = Object.freeze({ type: "openrouter:web_search", parameters: Object.freeze({ engine: "exa", max_results: 5, max_uses: 2 }) });
@@ -76,6 +79,7 @@ const Entry = z.looseObject({
   created: z.unknown().optional(),
   supported_parameters: z.unknown().optional(),
   reasoning: z.unknown().optional(),
+  alias_target: z.looseObject({ slug: z.string() }).nullish().catch(undefined),
   context_length: z.unknown().optional(),
   pricing: z.looseObject({ overrides: z.array(Tier).optional() }).optional(),
   top_provider: z.looseObject({ max_completion_tokens: z.unknown().optional() }).nullish(),
@@ -118,6 +122,7 @@ function openRouterModel(raw: unknown): CatalogModel | undefined {
     ...(supports ? { tools: supports.includes("tools"), reasoning: supports.includes("reasoning") } : {}),
     ...(reasoning.success && reasoning.data.mandatory === true ? { reasoningMandatory: true } : {}),
     ...(efforts?.length ? { reasoningEfforts: efforts } : {}),
+    ...(e.alias_target ? { alias: e.alias_target.slug } : {}),
   };
 }
 
@@ -236,6 +241,7 @@ export async function servedBy(o: { upstream: string; key: string; generation: s
 export function createOpenRouter(o: { secret: SecretPort; upstream?: string }): Provider {
   const upstream = o.upstream ?? OPENROUTER;
   const key = () => o.secret.secret(OPENROUTER_KEY) ?? "";
+  const endpoints = privateEndpoints(upstream);
   // OpenRouter answers 404 for an id it never billed (a refused or rate-limited call that still named one).
   const generation = async (gen: string): Promise<GenerationRecord | undefined> => {
     const k = key();
@@ -267,10 +273,15 @@ export function createOpenRouter(o: { secret: SecretPort; upstream?: string }): 
       const list = OpenRouterModels.parse(await res.json());
       return list.data.map(openRouterModel).filter((m): m is CatalogModel => m !== undefined);
     },
+    async privateHosts(model, signal) {
+      if (!key()) return { why: "no OpenRouter key is saved, and only OpenRouter can promise that nothing is kept" };
+      const only = (await endpoints(model, signal)).map((e) => e.tag);
+      return only.length ? { only } : { why: `no host of ${model.slice(0, 120)} promises to keep nothing` };
+    },
     send(body: RequestBody, x) {
       const model = String(body["model"]);
       // ZDR is written last, so nothing in the body can unset it.
-      const b: RequestBody = { ...body, provider: ZDR_ROUTING };
+      const b: RequestBody = { ...body, provider: x.only ? pinnedRouting(x.only) : ZDR_ROUTING };
       if (Array.isArray(b["tools"])) b["tools"] = b["tools"].map((t: unknown) => (t && typeof t === "object" && "type" in t && t.type === "web_search" ? OPENROUTER_WEB_SEARCH : t));
       // Anthropic caches only at explicit breakpoints; a body marking its own is left alone (one more passes the limit of 4).
       if (/^~?anthropic\//.test(model) && !marksCache(b)) b["cache_control"] = { type: "ephemeral" };

@@ -6,7 +6,7 @@ import { clip, sameOf, withArg } from "./steps.ts";
 
 // Claude Code's scheduling, worktree, messaging and remote tools stay off: the kernel owns those.
 const TOOLS = ["Task", "Bash", "Read", "Edit", "Write", "NotebookEdit", "Glob", "Grep", "Skill", "ToolSearch", "TodoWrite"];
-// An agent run's web tools, only when it has the web.
+// An agent run's web tools, only when it has the web. A run with only the kernel's tools (`spec.toolless`) has none of either.
 const WEB = ["WebSearch", "WebFetch"];
 // An agent run's tool calls may wait minutes on AI review.
 const AGENT_TOOL_TIMEOUT_MS = 600_000;
@@ -19,7 +19,7 @@ const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 // session's skills come as a plugin of only its skills folder.
 export function claudeArgv(spec: SessionSpec, o: { home: string; mcpConfig: string; resume: string | null; plugin?: string | undefined }): string[] {
   return ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--system-prompt-file", join(o.home, "AGENTS.md"), "--verbose",
-    "--mcp-config", o.mcpConfig, "--strict-mcp-config", "--setting-sources", "", "--tools", [...TOOLS, ...(spec.web ? WEB : [])].join(","), "--permission-mode", "bypassPermissions",
+    "--mcp-config", o.mcpConfig, "--strict-mcp-config", "--setting-sources", "", "--tools", spec.toolless ? "" : [...TOOLS, ...(spec.web ? WEB : [])].join(","), "--permission-mode", "bypassPermissions",
     "--model", spec.model, ...(EFFORTS.includes(spec.effort) ? ["--effort", spec.effort] : []), ...(o.resume ? ["--resume", o.resume] : []),
     ...(spec.plan ? ["--max-budget-usd", String(spec.plan.budgetUsd)] : []), ...(o.plugin ? ["--plugin-dir", o.plugin] : [])];
 }

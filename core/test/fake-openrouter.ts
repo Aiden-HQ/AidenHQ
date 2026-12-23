@@ -48,7 +48,7 @@ export function answer(text: string, o: { items?: Record<string, unknown>[]; cos
 }
 
 // `route` answers a request before the shared script (a per-caller script, keyed by its headers); `path` is after the prefix (`/responses`, `/messages`, …).
-export function fakeServer(o: { prefix?: string; models?: unknown; modelsMs?: number; token?: () => unknown; /** The token endpoint refuses instead (a revoked refresh token). */ tokenFails?: { status: number; body: unknown }; route?: (headers: Headers, body: Record<string, unknown>, path: string) => Reply | undefined } = {}) {
+export function fakeServer(o: { prefix?: string; models?: unknown; /** The hosts that keep nothing, read at each ask. */ zdr?: () => unknown[]; modelsMs?: number; token?: () => unknown; /** The token endpoint refuses instead (a revoked refresh token). */ tokenFails?: { status: number; body: unknown }; route?: (headers: Headers, body: Record<string, unknown>, path: string) => Reply | undefined } = {}) {
   const prefix = o.prefix ?? "/api/v1";
   const requests: Recorded[] = [];
   const served = new Map<string, { name: string; lag: number }>();
@@ -67,6 +67,7 @@ export function fakeServer(o: { prefix?: string; models?: unknown; modelsMs?: nu
         if (o.modelsMs) await sleep(o.modelsMs);
         return Response.json(o.models ?? { data: [] });
       }
+      if (req.method === "GET" && path === "/endpoints/zdr") return Response.json({ data: o.zdr?.() ?? [] });
       if (path === "/oauth/token") {
         requests.push({ path, body: {}, headers: req.headers, at });
         if (o.tokenFails) return Response.json(o.tokenFails.body, { status: o.tokenFails.status });

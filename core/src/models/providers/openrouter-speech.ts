@@ -1,11 +1,10 @@
-import { z } from "zod";
-import { OPENROUTER, OPENROUTER_KEY } from "./openrouter.ts";
+import { OPENROUTER, OPENROUTER_KEY, pinnedRouting } from "./openrouter.ts";
+import { privateEndpoints } from "./openrouter-private.ts";
 import type { SecretPort } from "../types.ts";
 
 export const TRANSCRIBE_MODEL = "openai/whisper-large-v3-turbo";
 export const SPEAK_MODEL = "hexgrad/kokoro-82m";
 const SPEAK_VOICE = "af_heart";
-const LIST_MS = 10 * 60_000;
 
 /** Endpoints a call is pinned to and the dearest one's price per unit (a second of audio, a character of text). */
 type Pinned = { only: string[]; usdPerUnit: number };
@@ -19,39 +18,26 @@ export type SpeechVendor = {
   speak(o: { text: string; only: string[]; signal: AbortSignal }): Promise<Response>;
 };
 
-const ZdrList = z.looseObject({
-  data: z.array(z.looseObject({ model_id: z.string(), tag: z.string(), pricing: z.looseObject({ prompt: z.coerce.number() }), safety_retention: z.boolean().optional() })),
-});
-
-/**
- * OpenRouter speech under zero data retention. `zdr: true` alone also admits "Safety Retention" endpoints on an account
- * that allows them (https://openrouter.ai/docs/guides/features/zdr.md), so each call is also pinned (`only`) to the
- * endpoints the public ZDR list marks as keeping nothing. A model with none, or a list that can't be read, gets no call.
- */
+/** OpenRouter speech, every call pinned to endpoints that keep nothing (openrouter-private.ts). */
 export function createOpenRouterSpeech(o: { secret: SecretPort; upstream?: string }): SpeechVendor {
   const upstream = o.upstream ?? OPENROUTER;
   const key = () => o.secret.secret(OPENROUTER_KEY) ?? "";
-  let list: { at: number; data: z.infer<typeof ZdrList>["data"] } | undefined;
+  const endpoints = privateEndpoints(upstream);
   const post = (path: string, body: object, only: string[], signal: AbortSignal) =>
     fetch(`${upstream}${path}`, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${key()}` },
-      body: JSON.stringify({ ...body, provider: { zdr: true, only } }),
+      body: JSON.stringify({ ...body, provider: pinnedRouting(only) }),
       signal,
     });
   return {
     hasKey: () => key() !== "",
     async route(model) {
-      if (!list || Date.now() - list.at > LIST_MS) {
-        const res = await fetch(`${upstream}/endpoints/zdr`, { signal: AbortSignal.timeout(15_000) });
-        if (!res.ok) throw new Error(`OpenRouter's zero data retention list answered ${res.status}`);
-        list = { at: Date.now(), data: ZdrList.parse(await res.json()).data };
-      }
-      const private_ = list.data.filter((e) => e.model_id === model && e.safety_retention === false);
+      const private_ = await endpoints(model);
       if (!private_.length) return undefined;
-      const prices = private_.map((e) => e.pricing.prompt);
+      const prices = private_.map((e) => e.price);
       const low = Math.min(...prices);
-      return { only: private_.map((e) => e.tag), usdPerUnit: Math.max(...prices), cheapest: { only: private_.filter((e) => e.pricing.prompt === low).map((e) => e.tag), usdPerUnit: low } };
+      return { only: private_.map((e) => e.tag), usdPerUnit: Math.max(...prices), cheapest: { only: private_.filter((e) => e.price === low).map((e) => e.tag), usdPerUnit: low } };
     },
     transcribe: (x) => post("/audio/transcriptions", { model: TRANSCRIBE_MODEL, input_audio: { data: x.audio, format: x.format } }, x.only, x.signal),
     speak: (x) => post("/audio/speech", { model: SPEAK_MODEL, input: x.text, voice: SPEAK_VOICE, response_format: "mp3" }, x.only, x.signal),

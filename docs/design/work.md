@@ -28,6 +28,24 @@ files one run for the slots it missed (`catch_up: latest`), and a slot passes wh
 (`concurrency: skip_if_active`; the definition task itself is no run). A module's routine declares its own `catch_up`
 (`core/modules/agent-anatomy.md`).
 
+## A task that can only read
+
+A module that files work from an outsider's words names the reads it may make: `create_task` with `reads`
+(`<connection>.<tool>`, `core.<tool>`). They become the task's recipe scope (`core.tasks.tools`) and the task is `read_only`
+for as long as it lives, whoever comments on it or takes it over. It is held to that in code, at each place a run could act:
+
+- **Offered** (`loadContext`): only its named reads that send nothing out (`egress`), with no outcome tool (close, hand off,
+  comment). Naming a write or a tool its agent doesn't hold gives nothing.
+- **Dispatch** (`authorize` for connections, `requestStep` for core tools, the web and questions): refused `not_granted`
+  unless the tool is in the scope and its row, as it stands then, is a read that sends nothing out.
+- **Its computer**: the harness starts with no tools of its own, no skills and no web, and the gateway refuses a model request
+  that lists one ([sandboxing](sandboxing.md)). A scoped run already gets no GitHub token, repository or upload.
+
+It can't be made to repeat. Its answer is its run's last message: `attempt.done` (or `attempt.failed`, `attempt.refused`) reaches
+a subscription that names `core` and the kind, and `tasks.answer` reads the newest answer back, for a task the calling module filed
+and no other (`answerOf`, `src/work/attempt.ts`). Label it `one-run` to close it then. A read's own arguments still reach that
+connection's vendor, so a module names only reads whose vendor may see the asker's words.
+
 ## Work left open with nothing armed
 
 - Work left open with nothing armed is told once, by code (`src/work/unarmed.ts`). One predicate (`unarmedSql`) finds an open task an enabled agent holds whose newest work item finished and that has no run or owed input, timed wake, open fact wait, module wait (`hook:waits`, asked outside any transaction; a module that cannot answer counts as holding one), or reachable blocker or child; chats, standing tasks, a stopped item and a task that never ran are intentional idle. A run's end and a close's dependents request the check in their own transaction (`core.unarmed_checks`), the scheduler runs it right after commit, and an hourly safety net runs it for any task with no report. The report is claimed under the item's episode key (`episodeKey`, shared with a parked failure's and a parking refusal's report) and goes to whoever asked: the asking agent's input (`child.unarmed`), the filing module as the addressed core event `task.unarmed` (only the module its body names takes it, and only when one of its subscriptions selects it; else the settler; its body's `why` says which: `idle` (the run ended with nothing left), `parked` (a failed run waiting for input or a retry; `reason` is the failure), `refused` (a refused run that parked; `reason` is the code) (both parked kinds go through the same post-commit check as an idle item, so a module's own waits hold them back); `item` is what a `close_marked` effect's `unarmed_item` guard rereads, accepting an idle item or a parked one; Ship records it and its next round ends the fix task it filed (`core/modules/ship/src/subscriber.ts` `onTask`, `settleFixes`)), or, for the owner's own task, nothing pushed: Home's "Needs you" lists it and `fleet_status.unarmed` shows what stands reported. `fleet_status`'s `unarmed` list reads the same module-wait check outside its transactions (bounded batches, each capped by the remaining share of one hook deadline; a check that does not answer in time counts as armed) and excludes the armed task ids inside the unarmed SQL, so its 20-row cap stays exact; the list is in task-number order, and when `more` is set, `after` names the task number to pass back as `unarmed_after` so a slow module cannot keep later candidates out of every read. An idle item whose requester is the settler goes into one open digest per settler (effect key `settle-digest:<settler>:<generation>`, its body listing every task number and title); a later pass appends the new items and comments once, and a closed digest is no longer found, so the next generation files a new one. A task filed as a settle notice (`settle:` or `settle-digest:`) whose own run fails has the failure recorded on the notice and files no further task. The owner is paged once when a task of theirs first blocks agent work (`ownerWaitStarts`, key `owner-wait:<task>`); the 09:00 digest says what still waits on them. A report is never a wake of the holder. A `report` on a task with no parent is the run's reply there.

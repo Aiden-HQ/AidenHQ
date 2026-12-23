@@ -1,3 +1,5 @@
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { z } from "zod";
 import type { ProgressFact, SessionSpec } from "../../launcher/protocol.ts";
 import { killGroup } from "./proc.ts";
@@ -15,7 +17,14 @@ const AGENT_TOOL_TIMEOUT_SEC = 600;
 /** The catalog shipped in the image: without it Codex uses fallback metadata for every OpenRouter alias. */
 export const CODEX_MODEL_CATALOG = "/opt/aidenhq/codex-model-catalog.json";
 
-export function codexArgv(spec: SessionSpec): string[] {
+// Codex's own tools that run commands, write files, look at them or start subagents: off for a run with only the kernel's tools
+// (`spec.toolless`), with the catalog that says no model has a shell or a patch tool (`toollessCatalog`). A call of one is then
+// Codex's own `unsupported call`, whatever a model writes, and the gateway refuses a request that lists one.
+const OWN_TOOLS = ["shell_tool", "unified_exec", "view_image", "multi_agent", "goals", "sleep_tool"];
+const Catalog = z.looseObject({ models: z.array(z.looseObject({})) });
+export const toollessCatalog = (raw: string): string => JSON.stringify({ models: Catalog.parse(JSON.parse(raw)).models.map((m) => ({ ...m, shell_type: "disabled", apply_patch_tool_type: null })) });
+
+export function codexArgv(spec: SessionSpec, catalog = CODEX_MODEL_CATALOG): string[] {
   const p = "model_providers.aidenhq";
   const c = (kv: string) => ["-c", kv];
   // An agent run searches the web (`spec.web`: live unless the agent or its recipe turned it off), and
@@ -24,10 +33,10 @@ export function codexArgv(spec: SessionSpec): string[] {
   const web = spec.web ? "live" : "disabled";
   const mcp = [...c("mcp_servers.aidenhq.startup_timeout_sec=20"), ...c(`mcp_servers.aidenhq.tool_timeout_sec=${AGENT_TOOL_TIMEOUT_SEC}`), ...c('mcp_servers.aidenhq.default_tools_approval_mode="approve"')];
   return ["codex", "app-server", ...c('sandbox_mode="danger-full-access"'), ...c('approval_policy="never"'), ...(spec.effort ? c(`model_reasoning_effort="${spec.effort}"`) : []),
-    ...c(`web_search="${web}"`), ...c('model_provider="aidenhq"'), ...c(`model_catalog_json=${JSON.stringify(CODEX_MODEL_CATALOG)}`), ...c(`${p}.name="AidenHQ"`), ...c(`${p}.base_url=${JSON.stringify(`${spec.kernelUrl}/api/v1`)}`),
+    ...c(`web_search="${web}"`), ...c('model_provider="aidenhq"'), ...c(`model_catalog_json=${JSON.stringify(catalog)}`), ...c(`${p}.name="AidenHQ"`), ...c(`${p}.base_url=${JSON.stringify(`${spec.kernelUrl}/api/v1`)}`),
     ...c(`${p}.env_key="AIDENHQ_SANDBOX_TOKEN"`), ...c(`${p}.wire_api="responses"`), ...c(`${p}.stream_max_retries=${NO_RETRIES}`), ...c(`${p}.request_max_retries=${NO_RETRIES}`),
     ...c(`mcp_servers.aidenhq.url=${JSON.stringify(`${spec.kernelUrl}/mcp`)}`), ...c('mcp_servers.aidenhq.bearer_token_env_var="AIDENHQ_SANDBOX_TOKEN"'), ...mcp,
-    ...c("shell_environment_policy.ignore_default_excludes=true"), ...OFF.flatMap((f) => c(`features.${f}=false`)), ...c(NO_INSTANT_INTERRUPT), ...c("skills.bundled.enabled=false")];
+    ...c("shell_environment_policy.ignore_default_excludes=true"), ...[...OFF, ...(spec.toolless ? OWN_TOOLS : [])].flatMap((f) => c(`features.${f}=false`)), ...c(NO_INSTANT_INTERRUPT), ...c("skills.bundled.enabled=false")];
 }
 
 // Codex re-sends nothing itself: the gateway owns the retries of a call proven to have run nothing, and a call that may have run
@@ -221,7 +230,9 @@ export const codex: Harness = {
       for (const c of calls.values()) c.no(new Error(why));
       calls.clear();
     };
-    const proc = startProcess(codexArgv(spec), {
+    let catalog: string | undefined;
+    if (spec.toolless) writeFileSync((catalog = join(o.stateDir, "toolless-models.json")), toollessCatalog(readFileSync(CODEX_MODEL_CATALOG, "utf8")));
+    const proc = startProcess(codexArgv(spec, catalog), {
       ...o,
       cwd: o.workdir,
       env,
