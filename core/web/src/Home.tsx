@@ -41,7 +41,8 @@ export type Day = { triage: number; week: number; /** Opens Tasks on Mine (the l
 const TODO_ROWS = 10;
 const NEEDS_PAGE = 100;
 const NO_ROWS: NeedRow[] = [];
-function useAllNeeds(open: boolean, asOf: string | undefined) {
+/** The read's first page already holds every ask (`asks` of them), so each step reads that many more to-dos. */
+function useAllNeeds(open: boolean, asOf: string | undefined, asks: number) {
   const [rows, setRows] = useState<NeedRow[]>([]);
   const [total, setTotal] = useState(0);
   const [want, setWant] = useState(NEEDS_PAGE);
@@ -57,11 +58,11 @@ function useAllNeeds(open: boolean, asOf: string | undefined) {
         got.push(...page.rows);
         all = page.total;
         if (!page.rows.length) break;
-      } while (got.length < Math.min(want, all));
+      } while (got.length < Math.min(asks + want, all));
       if (live) (setRows(got), setTotal(all), setError(""));
     })().catch((e) => live && (setError(errText(e))));
     return () => void (live = false);
-  }, [open, asOf, want]);
+  }, [open, asOf, want, asks]);
   return { rows: open ? rows : NO_ROWS, total, error, more: open && rows.length < total, showMore: () => setWant((w) => w + NEEDS_PAGE) };
 }
 
@@ -96,7 +97,7 @@ export function HomeView({ card, name, timezone, front, day }: { card?: string; 
     } catch {}
   };
   const [viewAll, setViewAll] = useState(false);
-  const allNeeds = useAllNeeds(viewAll, data?.asOf);
+  const allNeeds = useAllNeeds(viewAll, data?.asOf, data?.needs.asks ?? 0);
   // The newest rows Home read, then (View all) the rest of the list below them.
   const listedNeeds = useMemo(() => {
     const top = data?.needs.rows ?? [];
@@ -216,7 +217,9 @@ export function HomeView({ card, name, timezone, front, day }: { card?: string; 
       }
       else if (act === "retry") await acts.retry(row);
     },
-    reply: (row, text, said = "Comment sent") => attempt("send that", () => tasksApi.comment(row.task.id, text)).then(() => receipt(row, { text: said })),
+    reply: async (row, text, said = "Comment sent") => {
+      if (!receipts.has(needKey(row))) await attempt("send that", () => tasksApi.comment(row.task.id, text)).then(() => receipt(row, { text: said }));
+    },
     dismiss: async (row) => {
       if (receipts.has(needKey(row)) || row.kind !== "open") return;
       await attempt("dismiss", () => tasksApi.close(row.task.id, "cancelled")).then(() => receipt(row, { text: "Dismissed" }));
@@ -249,7 +252,7 @@ export function HomeView({ card, name, timezone, front, day }: { card?: string; 
   const quiet = (f: () => Promise<void>) => void f().catch(() => {});
   // A to-do's title opens its task; an ask opens in Home's drawer.
   const openRow = (r: NeedRow) => (keys.setAt(needKey(r)), r.group === "todo" && r.task ? void (location.hash = `#/t/${r.task.identifier}`) : setPane({ kind: "row", key: needKey(r) }));
-  const keys = useNeedsKeys(live, { open: openRow, done: (r) => quiet(() => acts.done(r)), dismiss: (r) => quiet(() => acts.dismiss(r)), later: (r) => quiet(() => acts.later(r, addDays(todayIn(timezone), 1))) }, front);
+  const keys = useNeedsKeys(live, { open: openRow, done: (r) => quiet(() => (r.kind === "open" && r.agent ? acts.reply(r, "Carry on", "Told to carry on") : acts.done(r))), dismiss: (r) => quiet(() => acts.dismiss(r)), later: (r) => quiet(() => acts.later(r, addDays(todayIn(timezone), 1))) }, front);
 
   // #/approvals/<id>: that row's pane, or the card read alone when it isn't in Needs you (decided, or not listed).
   const inNeeds = card ? rows.find((r) => r.kind === "approval" && (r.id === card || r.decision.id === card)) : undefined;

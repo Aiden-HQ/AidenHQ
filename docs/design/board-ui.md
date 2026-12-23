@@ -220,7 +220,7 @@ with no data is left out, never shown empty. A source that was never connected s
   one action for that cause (`board/reads/failure.ts`; the raw reason under "Technical details"), and shows the files a run
   attached inside its reply (`core.attachments.attempt_id`), from the signed-in attachment route. Answers have Copy.
 - **On a phone** an install sheet shows once after setup (`InstallSheet.tsx`); a tapped notification opens its card, else its
-  task. An answer cannot be taken back, so the drawer picks an option first and sends it with a second tap, with no Undo.
+  task. An answer cannot be taken back: Home's row sends on the tap of an option, the drawer picks first and sends with a second tap, and neither has an Undo.
 - **Keys** (`needs.ts`): J/K move, Enter opens, E does the row's main action, X dismisses, S is Later. Off while typing or with another
   layer open. Later hides a row until 08:00 next day, per account, with Undo.
 

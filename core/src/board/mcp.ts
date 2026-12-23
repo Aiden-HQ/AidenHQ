@@ -219,6 +219,12 @@ function cutLong(v: unknown, path: string, cut: string[]): unknown {
   if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, cutLong(x, path ? `${path}.${k}` : k, cut)]));
   return v;
 }
+// Needs rows for a reply: long texts cut to a preview (their paths in `kept`) and the rows sharing the reply's budget.
+function previewRows<T>(rows: T[]) {
+  const cut: string[] = [];
+  const sent = page(rows.map((r, i) => cutLong(r, String(i), cut)), undefined, rows.length).items;
+  return { sent, kept: cut.filter((x) => Number(x.split(".")[0]) < sent.length) };
+}
 function textAt(v: unknown, path: string): string | undefined {
   let at: unknown = v;
   for (const k of path.split(".")) {
@@ -264,10 +270,7 @@ function boardTools(): OwnerTool[] {
         if (a.needs_from !== undefined) {
           const n = await c.call("GET /api/home/needs", { input: { offset: String(a.needs_from), limit: "50" } });
           if (fail(n)) return n;
-          // Long texts are cut to a preview and the rows share the reply's budget; the next offset is past the rows sent.
-          const cut: string[] = [];
-          const sent = page(n.rows.map((r, i) => cutLong(r, String(i), cut)), undefined, n.rows.length).items;
-          const kept = cut.filter((x) => Number(x.split(".")[0]) < sent.length);
+          const { sent, kept } = previewRows(n.rows);
           const next = a.needs_from + sent.length;
           return { text: `${sent.length} of ${n.total} rows from ${a.needs_from}; ${n.asks} need you, the rest are to-dos.`, data: { needs: { total: n.total, asks: n.asks, rows: sent }, next_offset: next < n.total && sent.length > 0 ? next : null, ...(kept.length ? { cut: kept } : {}) } };
         }
@@ -289,7 +292,10 @@ function boardTools(): OwnerTool[] {
         const stopped = connections.filter((d) => d.state !== "not_set_up");
         // Counts only: a module's own titles stay in the fenced data.
         const words = [stopped.length ? ` ${stopped.length} connection${stopped.length === 1 ? "" : "s"} stopped working: see the links in \`connections\`.` : "", connections.length > stopped.length ? ` ${connections.length - stopped.length} still to set up.` : ""].join("");
-        return { text: `${home.needs.asks} need you, ${home.needs.total - home.needs.asks} to-dos, ${home.waiting.total} waiting on others.${words}`, data: { ...home, connections } };
+        // Every ask is on Home, cards included: cut and budgeted as a page from `needs_from` 0 is.
+        const { sent, kept } = previewRows(home.needs.rows);
+        const rest = sent.length < home.needs.rows.length ? { next_offset: sent.length } : {};
+        return { text: `${home.needs.asks} need you, ${home.needs.total - home.needs.asks} to-dos, ${home.waiting.total} waiting on others.${words}`, data: { ...home, needs: { ...home.needs, rows: sent }, connections, ...rest, ...(kept.length ? { cut: kept } : {}) } };
       },
     }),
     ownerTool({

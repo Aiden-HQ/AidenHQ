@@ -118,6 +118,15 @@ describe("Home", () => {
     expect(el.querySelector("#need-open-t9")?.textContent).toContain("Told to carry on");
     unmount();
     clearCache();
+    // E is the row's main button: stopped work carries on, it is not closed.
+    const keyed = await mount(undefined, only(stopped));
+    await key("j");
+    await key("e");
+    await settle();
+    expect(post(keyed.sent, "/api/tasks/t9/comments")[0]?.body).toEqual({ body: "Carry on" });
+    expect(post(keyed.sent, "/api/tasks/t9/close")).toEqual([]);
+    unmount();
+    clearCache();
     const again = await mount(undefined, only(stopped));
     await act(async () => byText(again.el.querySelector("#need-open-t9")!, "Comment").click());
     await typeInto(again.el.querySelector<HTMLInputElement>(".hl-reason input")!, "Send it at nine");
@@ -647,7 +656,7 @@ describe("Home", () => {
         return answer({ total, asks: 0, rows });
       };
       const route = (path: string, method: string) => (path.startsWith("/api/home/needs") && method === "GET" ? page(path) : undefined);
-      const bigHome = () => ({ ...base, needs: { total, asks: 2, rows: base.needs.rows } });
+      const bigHome = () => ({ ...base, needs: { total, asks: 0, rows: base.needs.rows } });
 
       it("opens the whole list from the paged route, and Show more reads the next page", async () => {
         const { el, sent } = await mount(route, bigHome);

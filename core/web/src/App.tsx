@@ -319,7 +319,7 @@ function Help({ onClose }: { onClose: () => void }) {
     ["1 – 5", "Move the task to that column of the view, left to right"],
     ["c", "New task"],
     ["/", "Search tasks"],
-    ["J / K", "On Home: move through the list; Enter opens, E is done or tries again, X dismisses, S is later"],
+    ["J / K", "On Home: move through the list; Enter opens, E does the row's main button, X dismisses, S is later"],
     ["?", "This list"],
     ["⌘↵", "Send"],
     ["Esc", "Close"],

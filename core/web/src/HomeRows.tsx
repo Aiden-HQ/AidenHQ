@@ -69,8 +69,9 @@ export function AskRow({ row, lead, active, receipt, leaving, onGone, linkLabel,
   const past = usePast(question?.expiresAt);
   const left = useTimeLeft(question?.expiresAt);
   useEffect(() => {
-    if (past && question && !receipt) onExpired();
-  }, [past, !!question, !!receipt]);
+    // Not while a tap is on its way: the kernel may still take it, and says how it ended.
+    if (past && question && !receipt && !busy) onExpired();
+  }, [past, !!question, !!receipt, busy]);
   const who = row.agent?.name;
   const why = who ? `${who} · ${row.why}` : row.why.replace(/^./, (c) => c.toUpperCase());
   const stopped = row.kind === "open" && !!row.agent;

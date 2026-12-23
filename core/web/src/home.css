@@ -83,7 +83,7 @@
   .home-team-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .home-team-grid .ui-tile { padding: 10px; }
   .home-team-grid .ui-tile-head { flex-wrap: wrap; gap: 6px 8px; }
-  .home-team-grid .ui-tile-title { white-space: normal; overflow-wrap: anywhere; }
+  .home-team-grid .ui-tile-title { flex: 1 1 auto; white-space: normal; overflow-wrap: break-word; }
   .home-team-grid .ui-tile-desc { display: block; overflow-wrap: anywhere; }
 }
 
