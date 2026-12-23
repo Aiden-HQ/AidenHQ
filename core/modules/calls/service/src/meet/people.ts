@@ -45,25 +45,29 @@ function headcount(): number | undefined {
 
 /** Meet draws a tile and changes the number a moment apart. */
 const AGREE_WITHIN_MS = 1_000;
-let last: Who[] | null = null;
+export type Present = { people: Who[] | null; complete: boolean };
+let me: string | undefined;
+let last: Present = { people: null, complete: false };
 let agreed = 0;
 
 /**
- * Everyone else in the call, or null when that is not certain. Meet does not draw a tile for everybody in a large call, so the tiles
- * count only when they are as many as Meet says there are people.
+ * Everyone else whose tile Meet draws now. `complete` when they are as many as Meet says there are people: in a large call it does not
+ * draw everybody. null when there is nothing to go by.
  */
-export function people(): Who[] | null {
-  const me = selfId();
+export function people(): Present {
+  me = selfId() ?? me;
   const others = [...tiles()].filter(([id, t]) => id !== me && !isScreen(t));
-  if (me !== undefined && others.length + 1 === headcount() && others.every(([, t]) => nameOf(t))) {
-    agreed = performance.now();
-    last = others.map(([ref, t]) => {
-      const name = nameOf(t);
-      const guest = lines(t).some((l) => l !== name && /^\(?(guest|visitor)\)?$/i.test(l));
-      return { ref: ref.slice(0, 300), name, ...(guest ? { guest: true as const } : {}) };
-    });
-  } else if (performance.now() - agreed > AGREE_WITHIN_MS) last = null;
-  return last;
+  const named = others.filter(([, t]) => nameOf(t));
+  const complete = me !== undefined && named.length === others.length && others.length + 1 === headcount();
+  if (complete) agreed = performance.now();
+  else if (performance.now() - agreed < AGREE_WITHIN_MS) return last;
+  const seen = named.map(([ref, t]) => {
+    const name = nameOf(t);
+    const guest = lines(t).some((l) => l !== name && /^\(?(guest|visitor)\)?$/i.test(l));
+    return { ref: ref.slice(0, 300), name, ...(guest ? { guest: true as const } : {}) };
+  });
+  // Without its own tile Aiden could take itself for somebody else.
+  return (last = { people: me === undefined || !tiles().size ? null : seen, complete });
 }
 
 /** Whether a caption or message headed `name` is Aiden's own. */

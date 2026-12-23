@@ -37,9 +37,11 @@ A sign-in nobody finishes closes after 15 minutes.
 Every step looks for its effect: a message counts as sent only once it shows, and one sent that never shows is `unknown` and not sent again.
 After a restart the seat is empty and events number from 1 under a new `boot`; it never rejoins by itself.
 
-**Who is there** decides what the agent may say, so `people` is the whole list or `null`, never a guess: tiles count only when they are as many
-as the number Meet shows on its people button. In a call with more people than Meet draws tiles, the list is `null`.
-A `ref` is Meet's id for one device. A caption or message carries one only when the page ties it to that device (the id itself, or a
+**Who is there** decides what the agent may say. `people` is `{people, complete}`: everybody whose tile Meet draws, and whether they are as many
+as the number on its people button. In a large call Meet draws only some, so `complete` is false and somebody missing from the list may
+still be there. `people` is `null` when nothing can be read (the page hangs, or shows no tiles). Meet's own list of people is not
+used: it takes the place of the chat panel, which must stay open for messages to be read.
+A `ref` is Meet's id for one device, the same for as long as it stays in the call, also when its tile goes and comes back. A caption or message carries one only when the page ties it to that device (the id itself, or a
 picture only that person's tile shows), never because the names match.
 
 **Sound.** What the call plays is measured for loudness and dropped: nothing is recorded. Speech waits for 0.6 s of quiet and stops when somebody
