@@ -365,6 +365,15 @@ test("a shared-drive page token Drive rejects restarts the enumeration from its 
   });
 }, 60_000);
 
+test("a shared-drive token rejected again after the restart stops the enumeration", async () => {
+  const sc = script({ drivePages: { "": { drives: ["d1"], nextPageToken: "stale" } }, badToken: "stale", list: { shared: { files: [] } } });
+  await world(sc, async (s) => {
+    const state = { email: MAIL, historyDrives: { ids: [], page: "stale", complete: false, listed: true } };
+    await expect(s.impl.fetch({ account: "acct", scope: "drive" }, { since: AT.toISOString(), until: AT.toISOString(), page: "shared|" }, "history", state, s.ctx)).rejects.toThrow("Google API 400");
+    expect(sc.driveLists).toBe(3);
+  });
+}, 60_000);
+
 test("a pending relist resumes shared-drive enumeration without relisting the shared files page", async () => {
   const sc = script({ drives: ["d1"], drivePages: { next: { drives: ["d2"] } }, list: { shared: { files: [] } } });
   await world(sc, async (s) => {

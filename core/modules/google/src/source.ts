@@ -541,16 +541,22 @@ function docsFns(g: Google, ctx: HostApi, { now }: Deps) {
 
   // The shared drives the account belongs to, in a fixed order: the reader lists each as its own corpus, beside `user`.
   async function memberDrives(scan: DriveScan = { ids: [] }): Promise<{ ids: string[]; page?: string; complete: boolean }> {
-    const ids = [...scan.ids];
+    let ids = [...scan.ids];
     let page = scan.page;
+    let restarted = false;
     for (;;) {
       if (!driveRoom()) return { ids, ...(page === undefined ? {} : { page }), complete: false };
       let r: z.infer<typeof Drives>;
       try {
         r = await g.get(Drives, `${DRIVE}/drives`, { pageSize: 100, pageToken: page, fields: "nextPageToken,drives(id)" });
       } catch (err) {
-        // A page token Drive rejects (400) restarts the enumeration: ids collected under the dead token would duplicate on page one.
-        if (page !== undefined && gone(err, 400)) return memberDrives();
+        // A page token Drive rejects (400) restarts the enumeration once: ids collected under the dead token would duplicate on page one.
+        if (page !== undefined && gone(err, 400) && !restarted) {
+          restarted = true;
+          ids = [];
+          page = undefined;
+          continue;
+        }
         throw err;
       }
       ids.push(...(r.drives ?? []).map((d) => d.id));
