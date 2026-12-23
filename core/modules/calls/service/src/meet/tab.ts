@@ -63,6 +63,7 @@ export async function openTab(url: string) {
   return {
     look: async () => Look.parse(await run(call("look"))),
     read: async () => Read.parse(await run(call("read"))),
+    setUp: () => run(call("setUp")),
     muted: async () => z.boolean().parse(await run(call("muted"))),
     /** Once asked of the page, an answer that never came leaves it unknown. */
     async send(text: string): Promise<z.infer<typeof ChatReply>> {

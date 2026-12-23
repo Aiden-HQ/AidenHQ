@@ -8,13 +8,12 @@ import { iAm, people } from "./people.ts";
 let begun = false;
 
 const meet = {
-  account, look, leave, muted, press, send, view,
-  /** Once Aiden has said what it is; `me` is its account's name. Meet can let somebody in muted; whoever mutes Aiden later is not overruled. */
+  account, look, leave, muted, press, send, setUp, view,
+  /** Once Aiden has said what it is; `me` is its account's name. */
   begin(notice: string, me: string): void {
     iAm(me);
     beginChat(notice);
     begun = true;
-    setUp();
   },
   /** Everything new since the last time. Only after `begin`. */
   read() {

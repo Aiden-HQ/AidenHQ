@@ -22,25 +22,34 @@ A person signs the account in by hand on the live screen; only then do keys and 
 service watches a copy of the profile's cookie file, and once Google has written a session there it closes the browser itself (Chromium
 writes within 30 s); `POST /signin/done` closes it at once. The quit is SIGINT: on SIGTERM Chromium drops its newest cookies.
 After that it opens Google's account page once to read the account's address, and leaves the address out when the page does not name exactly one.
-A sign-in nobody finishes closes after 15 minutes.
+A sign-in nobody finishes closes after 15 minutes. With a call's `url`, `POST /signin` opens that call instead, for a person to do a
+check Google asks for; only `/signin/done` closes that one.
 
 ## In a call
 
-1. It opens the link, turns the microphone on (so speech needs no click) and the camera off, and presses Join. It never joins as a guest: Meet asking for a
-   name means the account is signed out.
-2. It posts the notice, and leaves if that does not show. Captions are turned on, and chat and people read, only after. A message
-   written before the notice is never passed on.
+1. It opens the link, turns the microphone on (so speech needs no click) and the camera off, and presses Join, then Join again where Meet asks a second
+   time because the call is recorded or written down. It never joins as a guest: Meet asking for a name, or "Verify it's you", means
+   the account is signed out.
+2. It posts the notice. Where that does not stand (the host turned chat off, or Meet delivers nothing from an account outside the
+   host's organisation, which shows only after sending), the call is `introducing` until the module has said the same words aloud,
+   whole, through `/say`; after two minutes without that it leaves (`unheard`). Captions are turned on, and chat and people read, only
+   after one of the two. A message written before is never passed on.
 3. It follows the call by reading the page four times a second. A caption is revised until 1.5 s pass with no change; what the same person
    says next is a new line. The agent's own captions and messages are left out.
 4. "<name>, leave" in the chat, from anyone, is obeyed here. So is being alone for five minutes.
 
 Every step looks for its effect: a message counts as sent only once it shows, and one sent that never shows is `unknown` and not sent again.
-After a restart the seat is empty and events number from 1 under a new `boot`; it never rejoins by itself.
+After a restart the seat is empty and events number from 1 under a new `boot`; it never rejoins by itself. A call whose connection or
+page is gone for ten seconds ends as `lost`; the module may ask it back in with `again`, and then nothing is said on the way in.
 
-**Who is there** decides what the agent may say. `people` is `{people, complete}`: everybody whose tile Meet draws, and whether they are as many
-as the number on its people button. In a large call Meet draws only some, so `complete` is false and somebody missing from the list may
-still be there. `people` is `null` when nothing can be read (the page hangs, or shows no tiles). Meet's own list of people is not
-used: it takes the place of the chat panel, which must stay open for messages to be read.
+**A page it does not know** on the way in, once it has stood for five seconds, is reported as `stuck` with its words and buttons, five
+times a call at most. `POST /press` presses one of those buttons, and only while the page is still none of the known ones: never on a
+refusal, a check, a sign-in or anything outside Meet. Each press is logged with the buttons it chose from, so the step can be added here.
+
+**Who is there** decides what the agent may say. `people` is everybody whose tile Meet draws. In a large call it draws only some, so
+somebody missing from the list may still be there. It is `null` when nothing can be read: the page hangs, or the agent's own tile is not
+known. That tile is the one Meet marks as its own or, where it marks none, the only one under the account's name, which is read from
+Google's account page after the sign-in. Meet's own list of people is not used: it takes the place of the chat panel, which must stay open for messages to be read.
 A `ref` is Meet's id for one device, the same for as long as it stays in the call, also when its tile goes and comes back. A caption or message carries one only when the page ties it to that device (the id itself, or a
 picture only that person's tile shows), never because the names match.
 

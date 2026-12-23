@@ -69,11 +69,7 @@ export function people(): Present {
   const complete = readable && named.length === others.length && others.length + 1 === headcount();
   if (complete) agreed = performance.now();
   else if (performance.now() - agreed < AGREE_WITHIN_MS) return last;
-  const seen = named.map(([ref, t]) => {
-    const name = nameOf(t);
-    const guest = lines(t).some((l) => l !== name && /^\(?(guest|visitor)\)?$/i.test(l));
-    return { ref: ref.slice(0, 300), name, ...(guest ? { guest: true as const } : {}) };
-  });
+  const seen = named.map(([ref, t]) => ({ ref: ref.slice(0, 300), name: nameOf(t) }));
   // Without its own tile Aiden could take itself for somebody else.
   return (last = { people: readable ? seen : null, complete });
 }

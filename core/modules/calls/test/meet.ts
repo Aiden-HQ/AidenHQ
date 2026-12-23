@@ -46,7 +46,7 @@ export function fakeMeet() {
     say: (line: number, who: string, text: string, final = true) => meet.happens({ type: "caption", line: String(line), person: person(who), text, final }),
     types: (message: string, who: string, text: string) => meet.happens({ type: "chat", message, person: person(who), text }),
     /** Who is in the call besides Aiden. */
-    people: (...who: string[]) => meet.happens({ type: "people", people: who.map(person), complete: true }),
+    people: (...who: string[]) => meet.happens({ type: "people", people: who.map(person) }),
     restart() {
       meet.boot = randomUUID();
       meet.events.length = 0;

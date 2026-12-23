@@ -23,7 +23,9 @@ const OVER: [RegExp, Over][] = [
 const OFFLINE = /lost your network connection|trying to reconnect/i;
 const SAID = `${REGION}, [data-message-id], [data-participant-id]`;
 const WAITING = /asking to (be let in|join)|lets? you in|waiting for the host|brings you into the call/i;
-const JOIN = /^(join now|ask to join|join anyway|switch here)$/i;
+/** Meet may add to it: "Join now without camera". */
+const JOIN = /^(join now|ask to join|join anyway|switch here)\b/i;
+const joins = (b: HTMLElement) => JOIN.test(words(b.innerText)) || JOIN.test(label(b));
 /** Notes that stand in the way before a call. */
 const DISMISS = /^(got it|dismiss|use microphone( and camera)?|continue without (a )?camera)$/i;
 
@@ -56,12 +58,12 @@ const dismissed = new WeakSet<Element>();
 
 const inDialog = (b: Element) => b.closest("[role=dialog], [role=alertdialog]") !== null;
 /** A notice about the call ("Gemini is taking notes") asks once more, over the page, after Join was pressed. */
-const noticed = () => all("[role=dialog] button[data-mdc-dialog-action=ok]").find((b) => shown(b) && (JOIN.test(words(b.innerText)) || (!entered && clicks > 0)));
+const noticed = () => all("[role=dialog] button[data-mdc-dialog-action=ok]").find((b) => shown(b) && (joins(b) || (!entered && clicks > 0)));
 
 /** The button that joins: by its words, or in another language the only one with words, no icon and no label. */
 function joinButton(): HTMLElement | undefined {
   const seen = buttons().filter(shown);
-  const named = seen.filter((b) => JOIN.test(words(b.innerText)));
+  const named = seen.filter(joins);
   const plain = seen.filter((b) => !b.hasAttribute("aria-label") && !hasIcon(b) && words(b.innerText).length > 1 && words(b.innerText).length <= 48);
   return noticed() ?? named.find(inDialog) ?? named[0] ?? (plain.length === 1 && camera() ? plain[0] : undefined);
 }

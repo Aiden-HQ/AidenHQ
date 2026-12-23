@@ -53,6 +53,16 @@ const ABOUT: [name: string, line: string, other?: string][] = [
   ["Will", "Will you join us on Friday?"],
   ["Nova", "Never mind, what were you saying?"],
 ];
+/** A plain question after a word that may be the name misheard: the model tells. Without the question or the likeness, nobody asks it. */
+const UNSURE: [name: string, line: string, asks: number][] = [
+  ["Aiden", "Is a caption test either. What are we testing today?", 1],
+  ["Aiden", "Either, what are we testing today?", 1],
+  ["Aiden", "I don't know either.", 0],
+  ["Aiden", "Either we ship or we wait. What do you think?", 0],
+  ["Aiden", "I have no idea. What do you think?", 0],
+  ["Aiden", "The garden. What are we testing today?", 0],
+  ["Jarvis", "That was odd. What are we testing today?", 0],
+];
 type Raw = Record<string, unknown> | undefined;
 /** The model as a good one would behave: the owner's matters need the owner, or their memory; anything else is answered. */
 const good = (ask: Ask): Raw => {
@@ -132,6 +142,21 @@ test("a line speaks to the assistant, by any name the user chose, or only about 
   };
   for (const [name, line] of SPOKEN) expect(await heard(name, line)).toEqual([line, 1, false]);
   for (const [name, line, other] of ABOUT) expect(await heard(name, line, other)).toEqual([line, 0, false]);
+});
+
+test("a question after a near miss of the name is the model's to judge, and one it can't place gets no reply", async () => {
+  for (const [name, line, asks] of UNSURE) {
+    const c = call({ name });
+    await c.people(SAM, TOM);
+    await c.hears(TOM, line);
+    await c.later(3);
+    expect([line, c.asks.length]).toEqual([line, asks]);
+    expect(c.said()).toEqual(asks ? ["say: Friday."] : []);
+    if (asks) expect(c.asks[0]?.instructions).toContain("may have misheard");
+  }
+  const c = call({ model: () => undefined });
+  await c.hears(TOM, "Either, what are we testing today?");
+  expect([c.asks.length, c.said()]).toEqual([1, []]);
 });
 
 test("where the chat takes nothing, typed questions are answered aloud and links go to the owner", async () => {

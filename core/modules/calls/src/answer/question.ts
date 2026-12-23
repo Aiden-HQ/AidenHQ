@@ -1,4 +1,4 @@
-import { called, followsUp, sentences } from "./address.ts";
+import { called, followsUp, maybeCalled, sentences } from "./address.ts";
 import { MODEL_MS, type Asked, type Reading } from "./model.ts";
 import { idOf, named, presence, type Person, type Presence } from "./presence.ts";
 import { commandOf, fromQuestion, SAY, type Who } from "./words.ts";
@@ -39,7 +39,7 @@ export type Action =
   | { kind: "leave" };
 
 /** Words being gathered: a question may go on over several lines. */
-type Draft = { id: string; person: Person; typed: boolean; parts: { key: string; text: string; rest: string }[]; ends: number; owner: Presence; before?: Asked["before"] };
+type Draft = { id: string; person: Person; typed: boolean; parts: { key: string; text: string; rest: string }[]; ends: number; owner: Presence; before?: Asked["before"]; unsure?: true };
 type Stage =
   /** Its turn to think is due (`heard`) or its words are ready to be given. */
   | { at: "heard" }
@@ -50,7 +50,7 @@ type Stage =
   /** It steps aside for the owner's "I'm here", the look-up, or Share in call. */
   | { at: "asking" | "looking"; ends: number }
   | { at: "sharing"; ends: number; words: string };
-type Question = { id: string; person: Person; typed: boolean; text: string; before: Asked["before"]; owner: Presence; stage: Stage; found?: string; answer?: string; about?: string; checked?: true; between?: true };
+type Question = { id: string; person: Person; typed: boolean; text: string; before: Asked["before"]; unsure: true | undefined; owner: Presence; stage: Stage; found?: string; answer?: string; about?: string; checked?: true; between?: true };
 /** `owner`: the participant the owner said they are. `asked`: the one they were last asked about. */
 export type State = { people: Person[]; owner?: string; asked?: { id: string; ref: string; at: number }; drafts: Draft[]; questions: Question[]; last?: { person: string; typed: boolean; question: string; answer: string; at: number }; used: string[] };
 
@@ -86,7 +86,7 @@ export function step(s: State, e: Event, now: number, who: Who): Action[] {
   };
   const think = (q: Question) => {
     q.stage = { at: "thinking", ends: now + MODEL_MS };
-    out.push({ kind: "think", id: q.id, asked: { person: q.person.name, text: q.text, there: q.owner === "there", before: q.before, found: q.found } });
+    out.push({ kind: "think", id: q.id, asked: { person: q.person.name, text: q.text, there: q.owner === "there", before: q.before, unsure: q.unsure, found: q.found } });
   };
   const check = (q: Question) => {
     if (!q.checked) reply(q, SAY.check, false);
@@ -132,7 +132,7 @@ export function step(s: State, e: Event, now: number, who: Who): Action[] {
       case "none":
         return q.checked ? miss(q) : drop(q);
       case "failed":
-        return miss(q);
+        return q.unsure ? drop(q) : miss(q);
       case "secret":
         return answer(q, SAY.secret);
       case "owner":
@@ -165,16 +165,16 @@ export function step(s: State, e: Event, now: number, who: Who): Action[] {
   const hear = (l: Extract<Event, { kind: "line" }>) => {
     const from = idOf(l.person);
     const names = s.people.filter((p) => idOf(p) !== from).map((p) => p.name);
-    const c = called(l.text, who.assistant, names);
+    const c = called(l.text, who.assistant, names) ?? maybeCalled(l.text, who.assistant, names);
     const again = s.drafts.flatMap((d) => d.parts).find((p) => p.key === l.key);
     if (again) Object.assign(again, { text: c?.text ?? l.text, rest: c?.rest ?? l.text });
     if (again || s.used.includes(l.key)) return;
     talked();
     let draft = s.drafts.find((d) => idOf(d.person) === from && d.typed === l.typed);
     const last = s.last && s.last.person === from && s.last.typed === l.typed && now - s.last.at <= FOLLOW_MS ? s.last : undefined;
-    if (c || (!draft && last && followsUp(l.text, names))) {
+    if ((c && !(c.unsure && draft)) || (!draft && last && followsUp(l.text, names))) {
       s.drafts = s.drafts.filter((d) => d !== draft);
-      draft = { id: l.key, person: l.person, typed: l.typed, parts: [], ends: 0, owner: "away", ...(last ? { before: { question: last.question, answer: last.answer } } : {}) };
+      draft = { id: l.key, person: l.person, typed: l.typed, parts: [], ends: 0, owner: "away", ...(c?.unsure ? { unsure: true as const } : {}), ...(last ? { before: { question: last.question, answer: last.answer } } : {}) };
       s.drafts.push(draft);
     }
     if (!draft) return;
@@ -189,7 +189,7 @@ export function step(s: State, e: Event, now: number, who: Who): Action[] {
   const close = (d: Draft) => {
     const rest = d.parts.map((p) => p.rest).filter(Boolean).join(" ");
     if (!sentences(rest).length) return;
-    const command = commandOf(rest);
+    const command = d.unsure ? undefined : commandOf(rest);
     if (command === "leave") {
       for (const q of s.questions) drop(q);
       s.drafts = [];
@@ -198,7 +198,7 @@ export function step(s: State, e: Event, now: number, who: Who): Action[] {
     else if (command) out.push({ kind: "notes", id: d.id, typed: d.typed, on: command === "resume" });
     else {
       for (const q of s.questions) if (idOf(q.person) === idOf(d.person) && q.stage.at !== "replying") drop(q);
-      s.questions.push({ id: d.id, person: d.person, typed: d.typed, text: d.parts.map((p) => p.text).join(" "), before: d.before, owner: d.owner, stage: { at: "heard" } });
+      s.questions.push({ id: d.id, person: d.person, typed: d.typed, text: d.parts.map((p) => p.text).join(" "), before: d.before, unsure: d.unsure, owner: d.owner, stage: { at: "heard" } });
     }
   };
 

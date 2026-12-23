@@ -31,6 +31,8 @@ export interface CallsState {
   /** It has been in a call with others. */
   used: boolean;
   current: Current | null;
+  /** The last call turned it away and is still on: the owner may do Google's check in its browser. */
+  check: boolean;
   next: Next[];
   past: Past[];
 }

@@ -5,7 +5,7 @@ import { holdsSecret, shown, type Who } from "./words.ts";
 // whole as untrusted data. While the owner is away, neither their memory nor a look-up is even mentioned.
 
 export type Said = { person: string; text: string };
-export type Asked = { person: string; text: string; there: boolean; before?: { question: string; answer: string } | undefined; found?: string | undefined };
+export type Asked = { person: string; text: string; there: boolean; before?: { question: string; answer: string } | undefined; found?: string | undefined; /** The name may have been misheard, so this may be for somebody else. */ unsure?: true | undefined };
 /** `memory`: whether the assistant's memory may be lent to this call. */
 export type Ask = { instructions: string; text: string; schema: Record<string, unknown>; memory: boolean; timeout_ms: number };
 
@@ -33,6 +33,7 @@ function instructions(w: Who, a: Asked): string {
     `- owner: it asks ${owner} to decide, agree, promise or give an opinion${a.there ? "" : `, or it needs anything about ${owner}, their work or their company that was not said in this call`}.`,
     "- secret: it asks for a password, key or access code.",
     "- none: it was said to or about someone else, or needs no reply.",
+    ...(a.unsure ? [`The captions may have misheard "${w.assistant}" just before the question, or it was said to someone else: choose none unless it plainly suits an AI assistant in this call.`] : []),
     `"sensitive" is true when the answer reveals pay, health, legal matters, how someone performs, private life or an unannounced deal, and it was not already said in this call. If unsure, true.`,
     '"about" names the subject of the question in two to five words taken from it.',
     `If you don't know, say so${mayLookUp ? " or choose look_up" : ""}. Leave "text" empty for the other outcomes.`,

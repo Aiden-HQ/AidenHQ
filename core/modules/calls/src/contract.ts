@@ -24,7 +24,7 @@ export const Reason = z.enum([
 ]);
 
 /** `ref` is Meet's id for one device in this call, given only where the page itself ties it to this line or person, never by the name. */
-export const Person = z.strictObject({ ref: z.string().max(300).optional(), name: z.string().max(200), guest: z.literal(true).optional() });
+export const Person = z.strictObject({ ref: z.string().max(300).optional(), name: z.string().max(200) });
 
 /** GET /status */
 export const Status = z.strictObject({
@@ -71,11 +71,10 @@ export const CallEvent = z.discriminatedUnion("type", [
   /** On the way in, a page the service does not know has stood for 5 s: its words, and the buttons POST /press may be asked for. */
   z.strictObject({ ...at, type: z.literal("stuck"), text: z.string(), buttons: z.array(z.string()) }),
   /**
-   * Everyone else the page shows, each with their own `ref`, within about 2 s of a change. Not Aiden, and not shared screens. `complete`:
-   * they are all, by Meet's own count; otherwise somebody missing here may still be in the call. null: who is there cannot be read
-   * at all now, so nothing may rest on an older list.
+   * Everyone else the page shows, each with their own `ref`, within about 2 s of a change. Not Aiden, and not shared screens. In a
+   * large call Meet shows only some. null: who is there cannot be read at all now, so nothing may rest on an older list.
    */
-  z.strictObject({ ...at, type: z.literal("people"), people: z.array(Person).nullable(), complete: z.boolean() }),
+  z.strictObject({ ...at, type: z.literal("people"), people: z.array(Person).nullable() }),
 ]);
 
 const WAIT_MAX_S = 25;

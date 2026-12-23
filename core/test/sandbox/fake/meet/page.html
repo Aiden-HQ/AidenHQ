@@ -173,7 +173,7 @@ new EventSource("/acts").onmessage = (e) => {
 if (mode === "refused") show("<h1>You can't join this video call</h1><button>Return to home screen</button>");
 else if (mode === "bot_check") show("<h1>Our systems have detected unusual traffic from your computer network</h1>");
 else {
-  show(`${signedIn ? "" : "<label>Your name <input type=text></label>"}${devices}<button><span>${T.join}</span></button>`);
+  show(`${signedIn ? "" : "<label>Your name <input type=text></label>"}${devices}<button${lang === "en" && mode !== "knock" ? ' aria-label="Join now without camera"' : ""}><span>${T.join}</span></button>`);
   $("#app > button:last-child").onclick = join;
 }
 </script>

@@ -115,9 +115,9 @@ export async function send(text: string): Promise<Sent> {
   return { result: "sent" };
 }
 
-/** From here on messages are read, except those written before Aiden said what it is: they stay private. */
+/** From here on messages are read, except those written before Aiden said what it is (`text`, or "" when not in the chat): they stay private. */
 export function beginChat(text: string): void {
-  notice = messages().findLast((m) => textOf(m) === words(text))?.getAttribute("data-message-id") ?? undefined;
+  notice = messages().findLast((m) => text !== "" && textOf(m) === words(text))?.getAttribute("data-message-id") ?? undefined;
   from = notice === undefined ? performance.now() + HISTORY_MS : 0;
   chatOpen();
 }

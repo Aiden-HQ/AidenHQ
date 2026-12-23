@@ -13,7 +13,9 @@ const ASKED = set("you we i");
 const TELLING = set("said told went got made sent gave took wrote thought found came left knew ran kept and or but to in on at for from with by as than then that just already also never always probably only");
 /** Before a name that ends a question, these make it the one talked about. */
 const TAKING = set("ask asked asking tell told to with for by from about is was are and or the a an like call called thank know knows met meet see saw invite invited add added give gave of than let this that not");
-const COMMON = new Set([...OPENERS, ...CLOSERS, ...QUESTIONS, ...REQUESTS, ...HELPERS, ...ASKED, ...TELLING, ...TAKING]);
+/** Never the name misheard, however close. */
+const EVERYDAY = set("idea");
+const COMMON = new Set([...EVERYDAY, ...OPENERS, ...CLOSERS, ...QUESTIONS, ...REQUESTS, ...HELPERS, ...ASKED, ...TELLING, ...TAKING]);
 
 const PAUSE = /[,:;،、，：—–-]/;
 const ASKS = /[?？؟]/;
@@ -55,6 +57,14 @@ function distance(a: string, b: string): number {
 function soundsLike(heard: string, name: string): boolean {
   const [h, n] = [sound(heard), sound(name)];
   return consonants(h) === consonants(n) && distance(h, n) <= Math.max(1, Math.floor(n.length / 2));
+}
+
+/** Voiced and unvoiced alike, which is as close as captions of an odd voice come. */
+const rough = (word: string) => sound(word).replace(/th?/g, "d").replace(/p/g, "b").replace(/f/g, "v").replace(/k/g, "g").replace(/s/g, "z");
+/** An ordinary word that captions may have made of `name` ("either" of "Aiden"). */
+function nearMiss(heard: string, name: string): boolean {
+  const [h, n] = [rough(heard), rough(name)];
+  return !COMMON.has(heard) && consonants(h)[0] === consonants(n)[0] && distance(h, n) <= Math.floor((n.length - 1) / 2);
 }
 
 /** `short`: too few sounds to trust a likeness. `ordinary`: the name is an everyday word ("Will"). */
@@ -111,7 +121,7 @@ function spokenTo(sentence: string, words: Word[], hit: Hit): boolean {
 }
 
 /** What was asked: `text` as it was said, `rest` without the name ("" when only the name was said). */
-export type Called = { text: string; rest: string };
+export type Called = { text: string; rest: string; unsure?: true };
 
 export function called(line: string, name: string, others: string[]): Called | undefined {
   const theirs = new Set(others.flatMap(plainWords));
@@ -126,6 +136,22 @@ export function called(line: string, name: string, others: string[]): Called | u
     const said = plainWords(rest);
     if (said.length && said.every((w) => CLOSERS.has(stem(w)))) return undefined;
     return { text: all.slice(i).join(" "), rest: said.length ? rest : "" };
+  }
+  return undefined;
+}
+
+/** A plain question right after a pause, and before the pause a word that may be the name misheard: only the model can tell. */
+export function maybeCalled(line: string, name: string, others: string[]): Called | undefined {
+  const theirs = new Set(others.flatMap(plainWords));
+  const like = (w: Word | undefined) => w !== undefined && !theirs.has(w.text) && nearMiss(w.text, plainWords(name).join(""));
+  const all = sentences(line);
+  for (const [i, sentence] of all.entries()) {
+    const words = wordsOf(sentence);
+    if (!ASKS.test(sentence)) continue;
+    const at = words.findIndex((w, n) => (n ? like(words[n - 1]) && PAUSE.test(sentence.slice(words[n - 1]?.to, w.from)) : like(wordsOf(all[i - 1] ?? "").at(-1))) && asks(words.slice(n).map((x) => x.text)));
+    if (at < 0) continue;
+    const text = [sentence.slice(words[at]?.from), ...all.slice(i + 1)].join(" ");
+    return { text, rest: text, unsure: true };
   }
   return undefined;
 }

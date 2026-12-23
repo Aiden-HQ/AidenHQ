@@ -140,16 +140,20 @@ export function seat() {
       await report(seen.unknown === true);
       if (waiting === undefined ? now - began > OPEN_MS : now - waiting > KNOCK_MS) return waiting === undefined ? "page_changed" : "not_admitted";
     }
+    // Meet can let somebody in muted. Whoever mutes Aiden later is not overruled.
+    await tab.setUp();
+    let typed = false;
     if (!c.again) {
       const notice = await tab.send(c.notice);
-      if (notice.result !== "sent") {
+      typed = notice.result === "sent";
+      if (!typed) {
         console.error("the notice did not show in the chat, so it is said aloud", notice);
         to("introducing");
         for (const end = performance.now() + INTRODUCE_MS; !c.introduced && !c.end; await Bun.sleep(READ_MS)) if (performance.now() > end) return "unheard";
       }
     }
     if (c.end) return c.end;
-    await tab.begin(c.notice, account?.name ?? "");
+    await tab.begin(typed ? c.notice : "", account?.name ?? "");
     c.since = new Date().toISOString();
     to("in_call");
     return undefined;
@@ -159,13 +163,13 @@ export function seat() {
   async function follow(c: Call, tab: Tab): Promise<Why> {
     let known: string | undefined;
     let sure = performance.now();
-    const present = (now: Read["present"]) => {
+    const present = (now: Read["present"]["people"]) => {
       sure = performance.now();
-      if (JSON.stringify(now) !== known) log.push({ type: "people", call: c.id, ...now });
+      if (JSON.stringify(now) !== known) log.push({ type: "people", call: c.id, people: now });
       known = JSON.stringify(now);
     };
     // Beside the loop, which a page that hangs would hold up.
-    const doubt = setInterval(() => void (performance.now() - sure > UNSURE_MS && present({ people: null, complete: false })), READ_MS);
+    const doubt = setInterval(() => void (performance.now() - sure > UNSURE_MS && present(null)), READ_MS);
     try {
       return await rounds(c, tab, present);
     } finally {
@@ -173,7 +177,7 @@ export function seat() {
     }
   }
 
-  async function rounds(c: Call, tab: Tab, present: (now: Read["present"]) => void): Promise<Why> {
+  async function rounds(c: Call, tab: Tab, present: (now: Read["present"]["people"]) => void): Promise<Why> {
     const began = performance.now();
     let deaf = false;
     let company = began;
@@ -192,7 +196,7 @@ export function seat() {
         const r = await tab.read();
         lost = undefined;
         Object.assign(c, { captions: r.captions, chat: r.chat });
-        present(r.present);
+        present(r.present.people);
         if (!r.captions && !deaf && now - began > DEAF_MS) {
           deaf = true;
           console.error("captions did not come on, so nothing said is heard", await tab.view());

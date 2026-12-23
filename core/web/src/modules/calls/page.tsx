@@ -54,21 +54,25 @@ function useCalls(on: boolean) {
 
 type Act = (action: Action, args?: Record<string, unknown>) => void;
 const signingIn = (s: CallsState) => s.service?.state === "signing_in";
+/** Its browser is open on a call that turned it away, not on a sign-in. */
+const checking = (s: CallsState) => signingIn(s) && s.service?.signed_in === true;
 const signedOutAgain = (s: CallsState) => s.past.length > 0 && s.service?.signed_in === false;
 /** Set up on this page until the first call: after that, only a lost sign-in brings the card back. */
 const settingUp = (s: CallsState) => (s.past.length === 0 && s.service !== null) || signedOutAgain(s) || signingIn(s);
 
 /** One line of state, and the one button when there is something to do. While the setup card shows, the primary button is its own. */
 function headline(s: CallsState, act: Act, busy: boolean): { line: string; button?: React.ReactNode } {
-  const press = (label: string, action: Action) => <Button variant={settingUp(s) ? "default" : "primary"} disabled={busy} onClick={() => act(action)}>{label}</Button>;
+  const press = (label: string, action: Action, args?: Record<string, unknown>) => <Button variant={settingUp(s) ? "default" : "primary"} disabled={busy} onClick={() => act(action, args)}>{label}</Button>;
   const c = s.current;
   if (c?.phase === "in_call") return { line: `In “${c.title}”${c.since ? ` since ${clockTime(c.since)}` : ""}`, button: press("Leave", "calls_leave") };
+  if (c?.phase === "rejoining") return { line: `“${c.title}” broke off. Going back in…`, button: press("Leave", "calls_leave") };
   if (c?.phase === "waiting") return { line: `Waiting to be let in to “${c.title}”. Ask the host to let ${s.name} in.` };
   if (c?.phase === "leaving") return { line: `Leaving “${c.title}”…` };
   if (c) return { line: `Joining “${c.title}”…` };
+  if (s.check && !signingIn(s)) return { line: `Google Meet turned ${s.name} away from “${s.past[0]?.title}”. Ask the host to let it in, or do Google's check yourself.`, button: press(`Open ${s.name}'s screen`, "calls_signin", { check: true }) };
   if (s.paused) return { line: `Stopped joining: Google Meet turned ${s.name} away twice in a row.`, button: press("Resume", "calls_resume") };
   if (!s.service) return { line: `${s.name} isn't running yet. It starts by itself; the first time takes a few minutes.` };
-  if (signingIn(s)) return { line: "Signing in…" };
+  if (signingIn(s)) return { line: checking(s) ? `${s.name}'s screen is open` : "Signing in…" };
   if (signedOutAgain(s)) return { line: `Needs you: sign ${s.name} in again` };
   if (s.calendar === false) return { line: "Your calendar can't be read.", ...(settingUp(s) ? {} : { button: <LinkButton variant="primary" href="#/connections">Check Connections</LinkButton> }) };
   if (s.service.signed_in !== true || !s.address) return { line: "Not set up yet" };
@@ -90,9 +94,9 @@ function SignIn({ s, act, busy, save }: { s: CallsState; act: Act; busy: boolean
   if (signingIn(s))
     return (
       <>
-        <p>Sign in with {s.name}'s own account, not yours. This closes by itself once Google lets it in.</p>
+        <p>{checking(s) ? `Do what Google asks, but don't join. ${s.name} goes into the call by itself once you're done.` : `Sign in with ${s.name}'s own account, not yours. This closes by itself once Google lets it in.`}</p>
         <Screen url={screenUrl(viewer)} driving />
-        <div className="cl-acts"><Button disabled={busy} onClick={() => act("calls_signin_done")}>I've signed in</Button></div>
+        <div className="cl-acts"><Button variant={checking(s) ? "primary" : "default"} disabled={busy} onClick={() => act("calls_signin_done")}>{checking(s) ? "Done" : "I've signed in"}</Button></div>
       </>
     );
   if (s.service?.signed_in !== true) return <div className="cl-acts"><Button variant="primary" disabled={busy || !s.service} onClick={() => act("calls_signin")}>Sign {s.name} in</Button></div>;
@@ -111,7 +115,7 @@ function SignIn({ s, act, busy, save }: { s: CallsState; act: Act; busy: boolean
 function Setup({ s, step, act, busy, save, onAccount }: { s: CallsState; step: NonNullable<ReturnType<typeof stepOf>>; act: Act; busy: boolean; save: (address: string) => void; onAccount: () => void }) {
   const signIn = <SignIn s={s} act={act} busy={busy} save={save} />;
   // Set up before: only the sign-in was lost.
-  if (s.past.length > 0) return <section className="cl-card" aria-label="Sign in again"><h3>{`Sign ${s.name} in again`}</h3>{signIn}</section>;
+  if (s.past.length > 0) return <section className="cl-card" aria-label={checking(s) ? "Google's check" : "Sign in again"}><h3>{checking(s) ? `${s.name}'s screen` : `Sign ${s.name} in again`}</h3>{signIn}</section>;
   const steps = [
     ...(s.calendar === false ? [{ id: "calendar", title: "Connect your calendar", body: <div className="cl-acts"><LinkButton variant="primary" href="#/connections">Connect your calendar</LinkButton></div> }] : []),
     {
@@ -216,8 +220,9 @@ const OUTCOME: Record<string, string> = {
   bot_check: "Stopped by Google's check",
   signed_out: "Signed out",
   removed: "Removed",
-  chat_off: "Left: chat was off",
+  unheard: "Left: couldn't write or speak",
   page_changed: "Left early",
+  lost: "Broke off",
   broke: "Broke off",
   crashed: "Broke off",
 };

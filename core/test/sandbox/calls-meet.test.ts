@@ -222,10 +222,10 @@ test("it says what it is before it reads anything, then hears captions and chat,
 
 test("who is in the call comes at once, whole, and as unknown when the page does not say", async () => {
   const id = await inCall();
-  const people = async (what: string, wanted: unknown, complete = true, withinMs = 2_500) => {
+  const people = async (what: string, wanted: unknown, withinMs = 2_500) => {
     const from = log.length;
     const started = Date.now();
-    await heard(what, (e) => log.indexOf(e) >= from && e.type === "people" && e.complete === complete && Bun.deepEquals(e.people, wanted), 15_000);
+    await heard(what, (e) => log.indexOf(e) >= from && e.type === "people" && Bun.deepEquals(e.people, wanted), 15_000);
     expect(Date.now() - started).toBeLessThan(withinMs);
   };
   await heard("the first list", (e) => e.type === "people" && e.call === id && e.people?.length === 0);
@@ -244,19 +244,17 @@ test("who is in the call comes at once, whole, and as unknown when the page does
   // A shared screen is no person. In a large call Meet counts people it does not draw, and scrolls tiles away and back.
   await act("tile", { id: "s", name: "Mudit (Presenting)" });
   await count(3);
-  await people("somebody not drawn", [device("b", "Mudit")], false);
   await act("untile", { id: "b" });
-  await people("Mudit's tile scrolled away", [], false);
+  await people("Mudit's tile scrolled away", []);
   await act("tile", { id: "b", name: "Mudit" });
-  await people("Mudit's tile back", [device("b", "Mudit")], false);
+  await people("Mudit's tile back", [device("b", "Mudit")]);
   await count(2);
-  await people("the list again", [device("b", "Mudit")]);
   await act("hang", { ms: 5_000 });
-  await people("a page that hangs", null, false);
-  await people("the page back", [device("b", "Mudit")], true, 10_000);
+  await people("a page that hangs", null);
+  await people("the page back", [device("b", "Mudit")], 10_000);
   for (const id of ["b", "s", "me"]) await act("untile", { id });
   await count(1);
-  await people("no tiles at all", null, false);
+  await people("no tiles at all", null);
   await leave(id);
 }, 300_000);
 
