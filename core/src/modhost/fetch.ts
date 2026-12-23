@@ -10,8 +10,12 @@ import { z } from "zod";
 import { errText, isMap, MarketplacePin, PIN_URL, type WorkspaceId } from "../kinds/index.ts";
 import { within } from "../proc/index.ts";
 import type { Store } from "../store/index.ts";
+import { aboutOf } from "./about.ts";
 import { consentOf, type Consent } from "./consent.ts";
 import { treeDigest, type PinnedDir } from "./registry.ts";
+
+/** The row's `why` from an install until the module host first loads it: not a refusal. */
+export const NOT_LOADED_YET = "installed: it starts when the module host loads it";
 
 /** A git repository (https URL or, for the owner's own, a local absolute path), a folder in it, a commit. `owned`: the owner's settings name this repository, so the install's credential and local paths are allowed. */
 export type Where = { url: string; path: string; sha: string; owned?: boolean };
@@ -577,8 +581,8 @@ const PinRow = z.object({ name: z.string().regex(NAME), tier: z.enum(["official"
  * (recomputed, never trusted from the folder name), a third-party one at its sha. `readModules` reads the result as
  * `pinned`; a source that can't be had is refused there, so the module stays off with the reason on its row.
  */
-export async function pinnedRoots(store: Store, ws: WorkspaceId, o: { root: string; fetch: FetchOpts; instance?: InstanceAt; marketplaces: Marketplace[] }): Promise<PinnedDir[]> {
-  const { rows } = await store.pool.query("select name, tier, source from core.modules where workspace_id = $1 and enabled and source is not null order by name", [ws]);
+export async function pinnedRoots(store: Store, ws: WorkspaceId, o: { root: string; fetch: FetchOpts; instance?: InstanceAt; marketplaces: Marketplace[] }, /** Off modules read as well: a preview of turning them on. */ off: string[] = []): Promise<PinnedDir[]> {
+  const { rows } = await store.pool.query("select name, tier, source from core.modules where workspace_id = $1 and (enabled or name = any($2)) and source is not null order by name", [ws, off]);
   const out: PinnedDir[] = [];
   for (const raw of rows) {
     const r = PinRow.safeParse(raw);
@@ -652,10 +656,14 @@ export async function fetchListed(store: Store, ws: WorkspaceId, o: { root: stri
   if (!MarketplacePin.safeParse(pin).success) return { refused: `${name}: the marketplace lists it at a repository or folder too long to pin` };
   const fetched = await fetchThirdParty(o.fetch, o.root, name, listed);
   if ("refused" in fetched) return fetched;
+  // A manifest that can't be read is the loader's to refuse.
+  const parsed = parseManifest(manifestOf(fetched.dir), "third-party");
+  const manifest = parsed.ok ? parsed.manifest : undefined;
+  // A row already there keeps what its own pin said; what this listing says is kept beside it, for when the pin moves there.
   await store.pool.query(
-    `insert into core.modules (workspace_id, name, tier, digest, state, why, enabled) values ($1, $2, 'third-party', $3, 'refused', 'installed: it starts when the module host loads it', false)
-     on conflict (workspace_id, name) do nothing`,
-    [ws, name, `git:${listed.sha}`],
+    `insert into core.modules (workspace_id, name, tier, digest, state, why, enabled, about) values ($1, $2, 'third-party', $3, 'refused', $4, false, $5)
+     on conflict (workspace_id, name) do update set about = coalesce(core.modules.about, excluded.about) || jsonb_build_object('next', $6::jsonb) where $6::jsonb is not null`,
+    [ws, name, `git:${listed.sha}`, NOT_LOADED_YET, manifest ? JSON.stringify(aboutOf(manifest)) : null, manifest ? JSON.stringify({ sha: listed.sha, ...aboutOf(manifest) }) : null],
   );
   return pin;
 }

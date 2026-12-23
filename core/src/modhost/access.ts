@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { Store } from "../store/index.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
 import { Refused as DeclRefused } from "./declarations.ts";
+import type { Access, AgentAccess } from "./consent.ts";
 import type { LoadedModule } from "./module.ts";
 import { publishBody, type GrantView, type PublishOpts } from "./registry.ts";
 
@@ -9,12 +10,7 @@ import { publishBody, type GrantView, type PublishOpts } from "./registry.ts";
 // publish pass seeds every agent's grants (peers' default grants, companions, saved choices, agents a fresh install has
 // not made yet, team members), so what the owner is shown is what the install grants. [R:core.module-powers]
 
-/** One agent's access around the candidate's publish: `before` and `after` as `<connection>.<tool>` with its access then and now,
- *  `proposed` what the declarations seed for it (a tool here and not in `after` is one the owner's saved choice keeps off),
- *  and `waits` the optional connections it is granted that are not connected yet. */
-export type AgentAccess = { agent: string; name: string; before: { tool: string; access: string }[]; after: { tool: string; access: string }[]; proposed: string[]; waits: { connection: string; why: string }[] };
-/** `consent`: each shown agent's `after` as `<connection>.<tool>:<access>`, sorted: what the install or update carries back and the publish holds to. */
-export type Access = { agents: AgentAccess[]; consent: Record<string, string[]>; refused?: string };
+export type { Access };
 
 class Rollback extends Error {
   readonly result: Access;
@@ -33,20 +29,30 @@ const sorted = (xs: Iterable<string>) => [...xs].sort();
  * transaction waits at most 2 s for a lock and lives at most 5 s, so it holds the declarations lock no longer than one
  * publish; it never takes the event head (`preview`). `busy` when the locks were not had in time.
  */
-export async function effectiveAccess(store: Store, ws: WorkspaceId, m: LoadedModule, o: PublishOpts): Promise<Access | { busy: string }> {
+export async function effectiveAccess(store: Store, ws: WorkspaceId, m: LoadedModule, o: PublishOpts, /** Published ahead of it, dependencies first: what goes on in the same save. */ beside: LoadedModule[] = []): Promise<Access | { busy: string }> {
   try {
     await store.tx(async (tx) => {
       await tx.query("set local lock_timeout = '2s'");
       await tx.query("set local transaction_timeout = '5s'");
       let r: Awaited<ReturnType<typeof publishBody>>;
+      // The access before is the access with none of them on.
+      let before: GrantView | undefined;
       try {
-        r = await publishBody(tx, ws, m, { ...o, preview: true });
+        // Each is admitted before the next, as the loader has it, so its agents are granted what the next brings.
+        const admitted = new Map(o.admitted);
+        for (const x of beside) {
+          const dep = await publishBody(tx, ws, x, { ...o, admitted, preview: true });
+          if ("refused" in dep) continue;
+          before ??= dep.before;
+          admitted.set(x.name, x);
+        }
+        r = await publishBody(tx, ws, m, { ...o, admitted, preview: true });
       } catch (e) {
         if (!(e instanceof DeclRefused)) throw e;
         r = { refused: e.message };
       }
       if ("refused" in r) throw new Rollback({ agents: [], consent: {}, refused: r.refused });
-      throw new Rollback(await accessOf(tx, ws, m, r.before, r.after));
+      throw new Rollback(await accessOf(tx, ws, m, before ?? r.before, r.after));
     });
   } catch (e) {
     if (e instanceof Rollback) return e.result;

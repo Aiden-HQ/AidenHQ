@@ -261,6 +261,13 @@ teammates as "Name · Role" everywhere (`TeammateChip`: Home, Team, Add, chat he
   `browser_state` while open (every 2 s, 20 s when hidden: the module frees a lost viewer's control). A tab is one viewer.
   On a touch device a hidden input raises the keyboard; paste is typed as keys, so it stays in no remote clipboard.
   A module with a `turn_on_note` (what it uses, what it lets agents do) asks with it before it is turned on.
+- **Turning on an add-on takes what it `requires` with it**, in one save (one Undo), on every path: a save that would leave
+  one off is refused (`needs_on`) naming each with what it gets and the change to add, so the Board sends them together and an
+  agent tells the owner first. The confirmation says what each is (description and note), folds
+  everything they get under one "What they can do" (open when one is third-party), and links what still has to be connected
+  (turning on connects nothing). One that isn't installed or can't run is named with the fix, and nothing is turned on
+  (`needs_unavailable`). The words come from `core.modules.about`, kept from each manifest so an off module has them.
+  Turning one off does not turn off what needs it: the dialog names those.
 - **The model picker** (`ui/ModelPicker.tsx`) is the one picker everywhere; Settings › Model and provider holds the provider
   choice, its sign-in, reconnect and key, and the role picks.
 

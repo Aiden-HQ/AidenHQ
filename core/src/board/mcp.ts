@@ -642,7 +642,8 @@ function boardTools(): OwnerTool[] {
         const mod = all.find((m) => m.name === a.name);
         if (!mod) return refuse("unknown_module", "no such module: use a name from modules");
         const s = await c.call("GET /api/settings", { input: { scope: mod.name } });
-        return fail(s) ? s : { text: `Module ${mod.name}.`, data: { module: mod, settings: s } };
+        const turnOn = listed.modules.find((m) => m.name === mod.name)?.turnOn;
+        return fail(s) ? s : { text: `Module ${mod.name}.`, data: { module: mod, settings: s, ...(turnOn?.also.length ? { turning_it_on_also_turns_on: turnOn.also, then_to_connect: turnOn.connect } : {}) } };
       },
     }),
     ownerTool({

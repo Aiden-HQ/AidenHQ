@@ -167,7 +167,7 @@ describe("Add: browse", () => {
 
   it("?install=<module> opens that module's teammate pane, with its connection to set up and the owner's one action", async () => {
     stubKernel((p) => {
-      if (p === "/api/modules") return { modules: [{ name: "sales", title: "Sales", description: "d", tier: "official", on: false, running: false, why: null, source: null, rev: 1, requires: ["crm"], neededBy: [], advisories: [], newer: null }], library: [], problems: [] };
+      if (p === "/api/modules") return { modules: [{ name: "sales", title: "Sales", description: "d", tier: "official", on: false, running: false, why: null, source: null, rev: 1, requires: ["crm"], turnOn: { also: [{ name: "crm", title: "CRM", access: [], rev: 0 }], connect: [] }, neededBy: [], advisories: [], newer: null }], library: [], problems: [] };
       if (p === "/api/teammates") return { rows: [mate({ onTeam: false, connections: [] })], first: null };
       if (p === "/api/session") return { user: "u", name: "Mudit", role: "owner", ready: true, login: "password", build: "" };
       return undefined;
@@ -175,7 +175,7 @@ describe("Add: browse", () => {
     const el = await mount(createElement(AddView, { entry: "sales" }));
     const dialog = document.querySelector("dialog[open]");
     expect(dialog?.textContent).toContain("Cleo · Closes deals");
-    expect(dialog?.textContent).toContain("Needs CRM turned on too");
+    expect(dialog?.textContent).toContain("Also turns on CRM.");
     expect([...dialog!.querySelectorAll("button")].map((b) => b.textContent)).toContain("Add Cleo");
     expect(el.textContent).toContain("Advanced");
   });

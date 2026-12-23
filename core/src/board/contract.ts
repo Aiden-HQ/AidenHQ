@@ -1061,6 +1061,12 @@ export const Disconnected = Ok.extend({ revoked: z.boolean().optional() });
 // --- Modules and the Library ---
 
 const ModuleName = z.string().max(63).regex(MODULE_NAME);
+/** What else turning a module on turns on, in the same save: each with its own note and access, and `connect`, the add-ons among them all (by title) with a connection still to connect. */
+const TurnOn = z.object({
+  also: z.array(z.object({ name: z.string(), title: z.string(), description: z.string().optional(), thirdParty: z.boolean().optional(), note: z.string().optional(), access: z.array(z.string()), rev: z.number(), source: z.unknown().optional(), unavailable: z.string().optional() })),
+  connect: z.array(z.string()),
+});
+export type TurnOn = z.infer<typeof TurnOn>;
 const ModuleSource = z.union([
   z.object({ marketplace: z.string(), url: z.string(), path: z.string(), sha: z.string() }),
   z.object({ repo: z.string(), path: z.string(), sha: z.string(), digest: z.string() }),
@@ -1072,6 +1078,8 @@ export const ModuleRow = z.object({
   description: z.string(),
   /** What the Board says, and asks about, before turning it on. */
   turnOnNote: z.string().optional(),
+  /** For an off module: what turning it on takes with it. */
+  turnOn: TurnOn.optional(),
   tier: z.enum(["official", "local", "third-party"]),
   on: z.boolean(),
   running: z.boolean(),
@@ -1107,7 +1115,7 @@ const LibraryListing = z.object({
 const ModulesIn = z.object({ library: z.enum(["true", "false"]).default("true") });
 const ModulesList = z.object({ modules: z.array(ModuleRow), library: z.array(LibraryListing), problems: z.array(z.string()) });
 /** The official modules that fit what is connected now (at most three): each `because` names the connected modules it waits on and `rev` is its `module` setting's revision (the base of Turn on). */
-const LibrarySuggestions = z.object({ suggestions: z.array(z.object({ name: z.string(), title: z.string(), description: z.string(), because: z.array(z.string()), rev: z.number() })) });
+const LibrarySuggestions = z.object({ suggestions: z.array(z.object({ name: z.string(), title: z.string(), description: z.string(), because: z.array(z.string()), rev: z.number(), turnOnNote: z.string().optional(), turnOn: TurnOn })) });
 /** The repository, folder and commit a listing shows or an update moves to. */
 const ListedPin = z.strictObject({ url: z.string().max(2048), path: z.string().max(2048), sha: z.string().regex(/^[0-9a-f]{40}$/) });
 /** `pin` (required: a request without it, or from a board tab that still sends `sha`, is refused as invalid): the repository, folder and commit the dialog showed; if the marketplace lists another since, the install is refused (`moved`) before anything is recorded, so what the owner read is what installs. */
@@ -1116,11 +1124,13 @@ const LibraryInstall = z.strictObject({
   name: ModuleName,
   pin: ListedPin,
   consent: ConsentSet,
+  /** The add-ons the dialog listed as turned on with it (`turnOn.also`), each at the revision it showed. */
+  also: z.array(z.strictObject({ name: ModuleName, rev: z.number().int().min(0) })).max(49).default([]),
 });
 /** The install dialog's consent: the listing's pin run as an install on this server and rolled back (nothing recorded). */
 const LibraryConsentInput = z.strictObject({ marketplace: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}$/), name: ModuleName, pin: ListedPin });
 /** The effective consent: its lines (`added`: the line texts new against the running pin, on an update), and `effective`, the set the install or update carries back. */
-export const ConsentShown = z.object({ consent: ModuleConsent, effective: ConsentSet, added: z.array(z.string()) });
+export const ConsentShown = z.object({ consent: ModuleConsent, effective: ConsentSet, added: z.array(z.string()), turnOn: TurnOn.optional() });
 // A local module's Share (docs/design/sharing.md): the owner previews what would leave and where it lands, then saves exactly that.
 const ShareRepo = z.string().regex(/^[\w.-]{1,100}\/[\w.-]{1,100}$/);
 const ShareRef = z.string().regex(/^(?!-)(?!.*\.\.)[\w./-]{1,200}$/);
