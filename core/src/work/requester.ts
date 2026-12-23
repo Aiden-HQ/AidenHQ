@@ -68,7 +68,7 @@ function routeOf(f: Facts, purpose: Purpose): Route {
   if (q?.ownerCall === true) return owner(true);
   const manager = f.assignee !== null && f.settler_reports_to === f.assignee;
   const settles = q?.ownerCall === false && f.fleet && !(q.ownerDecision === true && f.owner_decision);
-  if (told && manager && !settles) return owner(true);
+  if (told && purpose !== "action" && manager && !settles) return owner(true);
   const parentLive = f.parent_status === "open" || f.parent_status === "waiting_owner";
   if (f.created_by.kind === "agent" && f.parent_id && parentLive && f.parent_agent && f.parent_enabled && !(question && f.parent_agent === f.assignee)) return { kind: "agent", agent: f.parent_agent, task: f.parent_id };
   if (f.settler && (f.settler !== f.assignee || purpose === "answer") && (!manager || settles)) return { kind: "settler", agent: f.settler };

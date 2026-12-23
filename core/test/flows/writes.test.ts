@@ -872,6 +872,16 @@ test.each([
   expect(await ownerAlerts()).toEqual([]);
 });
 
+test("a failed write on the settler's manager's delegated task tells the agent that asked", async () => {
+  const d = await delegated({ execute: async () => ({ outcome: "failed", error: "not_in_channel" }) });
+  const settler = await w.agent("steward", true);
+  await w.q("update core.agents set reports_to = $2 where id = $1", [settler, d.child]);
+  const kid = await d.byParent();
+  await w.settled(kid);
+  await until("the parent's notice", async () => (await failedInputs(d.parent, d.ptask)).length === 1);
+  expect(await ownerAlerts()).toEqual([]);
+});
+
 test("two failed writes in one delegated attempt tell the agent that asked once", async () => {
   const d = await delegated({ execute: async () => ({ outcome: "failed", error: "not_in_channel" }), writes: 2 });
   const kid = await d.byParent();
