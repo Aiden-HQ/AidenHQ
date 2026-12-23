@@ -183,6 +183,8 @@ test("it says what it is before it reads anything, then hears captions and chat,
   expect(line.person).toEqual({ ref: "spaces/x/devices/ann", name: "Ann" });
   await act("caption", { key: 1, who: "Ann", photo: "ann", text: "Aiden, what is the plan? For Monday." });
   await heard("the next line", caption("For Monday."));
+  await act("caption", { key: 1, who: "Ann", photo: "ann", text: "Something else" });
+  await heard("new words in the same row", caption("Something else"));
   await act("caption", { key: 2, who: "You", text: "These are my own words" });
   // Somebody else calling themselves Ann, with no picture of hers.
   await act("caption", { key: 3, who: "Ann", photo: "eve", text: "I am Ann too" });
@@ -193,7 +195,12 @@ test("it says what it is before it reads anything, then hears captions and chat,
   expect(await heard("Bob's message", (e) => e.type === "chat")).toMatchObject({ person: { name: "Bob" }, text: "Aiden, leave a note for Sam" });
   expect(await chat(id, "one", "The plan is\nto ship.")).toEqual({ result: "sent" });
   expect(await chat(id, "one", "The plan is\nto ship.")).toEqual({ result: "sent" });
-  expect(await chat(id, "two", "this one is swallowed")).toEqual({ result: "unknown", reason: "not_shown" });
+  const swallowed = chat(id, "two", "this one is swallowed");
+  await sawPage("the swallowed one", (s) => s.typed === "this one is swallowed");
+  // The same words from somebody else are theirs, and no proof that Aiden's arrived.
+  await act("message", { who: "Bob", text: "this one is swallowed" });
+  expect(await swallowed).toEqual({ result: "unknown", reason: "not_shown" });
+  await heard("Bob's own words", (e) => e.type === "chat" && e.person.name === "Bob" && e.text === "this one is swallowed");
   expect(await chat(id, "two", "this one is swallowed")).toEqual({ result: "unknown", reason: "not_shown" });
   expect(await chat(id, "three", "long ".repeat(200))).toEqual({ result: "not_sent", reason: "too_long" });
   expect(await chat("another-call", "four", "hello")).toEqual({ result: "not_sent", reason: "not_in_call" });
@@ -204,7 +211,7 @@ test("it says what it is before it reads anything, then hears captions and chat,
   expect(await ending(id)).toBe("asked_to_leave");
   await sawPage("Aiden leave", (s) => s.left === true);
   const read = log.flatMap((e) => ("text" in e && "call" in e && e.call === id ? [e.text] : []));
-  expect(read.filter((t) => /before the notice|own words|I take notes|The plan is|swallowed/.test(t))).toEqual([]);
+  expect(read.filter((t) => /before the notice|my own words|I take notes|The plan is/.test(t))).toEqual([]);
   await idle();
   expect(docker("exec", run, "sh", "-c", "cat /proc/[0-9]*/comm")).not.toMatch(/chromium|pulseaudio/);
 }, 300_000);

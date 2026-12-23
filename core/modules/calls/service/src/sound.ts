@@ -31,9 +31,9 @@ export function wav(b: Uint8Array): Wav | null {
   let format: { rate: number; channels: number } | undefined;
   for (let at = 12; at + 8 <= b.length;) {
     const size = v.getUint32(at + 4, true);
-    if (tag(at) === "fmt " && at + 24 <= b.length) {
+    if (tag(at) === "fmt " && size >= 16 && at + 24 <= b.length) {
       const [channels, rate, bits] = [v.getUint16(at + 10, true), v.getUint32(at + 12, true), v.getUint16(at + 22, true)];
-      if (bits !== 16 || ![1, 2].includes(channels) || rate < 8_000 || rate > 48_000) return null;
+      if (v.getUint16(at + 8, true) !== 1 || bits !== 16 || ![1, 2].includes(channels) || rate < 8_000 || rate > 48_000) return null;
       format = { rate, channels };
     }
     if (tag(at) === "data") {

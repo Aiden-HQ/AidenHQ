@@ -3,6 +3,7 @@
 import { z } from "zod";
 
 const Id = z.string().min(1).max(200);
+const Text = z.string().regex(/\S/);
 
 export const CallState = z.enum(["idle", "signing_in", "joining", "waiting", "in_call", "leaving"]);
 export const Reason = z.enum([
@@ -32,12 +33,12 @@ export const Status = z.strictObject({
 
 export const MEET_URL = /^https:\/\/meet\.google\.com\/([a-z]{3}-[a-z]{4}-[a-z]{3})(?:[?#].*)?$/;
 /** POST /join: 202, or 409 when busy. `name` is what people call the agent, for "<name>, leave". */
-export const JoinRequest = z.strictObject({ id: Id, url: z.string().regex(MEET_URL), notice: z.string().min(1).max(2_000), name: z.string().min(1).max(60).default("Aiden") });
+export const JoinRequest = z.strictObject({ id: Id, url: z.string().regex(MEET_URL), notice: Text.max(2_000), name: z.string().min(1).max(60).default("Aiden") });
 /** POST /leave */
 export const LeaveRequest = z.strictObject({ id: Id });
 
 /** POST /chat. A `key` sends once: a repeat answers with the first outcome. `unknown`: it was sent and never showed. */
-export const ChatRequest = z.strictObject({ id: Id, key: Id, text: z.string().min(1).max(5_000) });
+export const ChatRequest = z.strictObject({ id: Id, key: Id, text: Text.max(5_000) });
 export const ChatReply = z.strictObject({ result: z.enum(["sent", "not_sent", "unknown"]), reason: z.enum(["not_in_call", "chat_off", "too_long", "page_changed", "not_shown"]).optional() });
 
 /** POST /say?id=&key=, a 16-bit PCM WAV as the body. */

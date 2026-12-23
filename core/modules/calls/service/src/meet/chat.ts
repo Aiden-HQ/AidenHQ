@@ -8,7 +8,7 @@ const MESSAGE = "[data-message-id]";
 const REOPEN_MS = 10_000;
 const SHOWN_WITHIN_MS = 8_000;
 const COMPOSER_WITHIN_MS = 10_000;
-/** How long a line equal to one Aiden sent is taken for Aiden's own. Meet heads those with no name, and can draw one twice. */
+/** How long a line under no name that equals one Aiden sent is taken for Aiden's own: Meet can draw one twice. */
 const ECHO_MS = 120_000;
 /** Compared in lower case, in the languages Vexa lists. */
 const SEND = ["send", "verzend", "stuur", "senden", "nachricht", "envoyer", "enviar", "отправ", "invia"];
@@ -36,6 +36,7 @@ const toggle = () => {
 const isOpen = () => toggle()?.getAttribute("aria-pressed") === "true";
 
 const messages = () => all(MESSAGE).filter((m) => !m.parentElement?.closest(MESSAGE));
+const idOf = (m: Element) => m.getAttribute("data-message-id") ?? "";
 const textOf = (m: HTMLElement) => words((m.querySelector<HTMLElement>("[jsname=dTKtvb]") ?? m).innerText);
 
 /** The box to type in: the text field beside the messages, else the page's only one while the panel is open. */
@@ -82,8 +83,7 @@ export async function send(text: string): Promise<Sent> {
   const box = await until(COMPOSER_WITHIN_MS, () => (chatOpen() ? composer() : undefined));
   if (!box) return { result: "not_sent", reason: toggle() ? "chat_off" : "page_changed" };
   const line = words(text);
-  const count = () => messages().filter((m) => textOf(m) === line).length;
-  const before = count();
+  const before = new Set(messages().map(idOf));
   write(box, text);
   if (written(box) !== line) {
     const cut = line.startsWith(written(box)) && written(box) !== "";
@@ -94,15 +94,17 @@ export async function send(text: string): Promise<Sent> {
   const button = sendButton(box);
   if (button && (await until(2_000, () => buttons(button.parentElement ?? document).includes(button) || undefined))) button.click();
   else box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true, cancelable: true }));
-  const landed = await until(SHOWN_WITHIN_MS, () => count() > before || undefined);
-  return landed ? { result: "sent" } : { result: "unknown", reason: "not_shown" };
+  const mine = await until(SHOWN_WITHIN_MS, () => messages().find((m) => textOf(m) === line && !before.has(idOf(m)) && isOwn(m)));
+  if (!mine) return { result: "unknown", reason: "not_shown" };
+  seen.add(idOf(mine));
+  return { result: "sent" };
 }
 
 /** Counts everything up to the notice as read, unread by anyone: what was written before Aiden said what it is stays private. */
 export function beginChat(notice: string): void {
   const list = messages();
   const at = list.findLastIndex((m) => textOf(m) === words(notice));
-  for (const m of list.slice(0, at + 1)) seen.add(m.getAttribute("data-message-id") ?? "");
+  for (const m of list.slice(0, at + 1)) seen.add(idOf(m));
 }
 
 /** The name over a run of messages: the nearest text above the first message of the smallest block that has one. */
@@ -118,17 +120,23 @@ function sender(m: HTMLElement): { name: string; block: Element } {
   return { name: "", block: m };
 }
 
+/** Meet heads Aiden's own messages with no name, or with what it calls you. */
+function isOwn(m: HTMLElement): boolean {
+  const { name, block } = sender(m);
+  return name === "" || own(block, name);
+}
+
 /** New messages from other people. */
 export function newMessages(): Message[] {
   const out: Message[] = [];
   for (const m of messages()) {
-    const id = m.getAttribute("data-message-id") ?? "";
+    const id = idOf(m);
     const text = textOf(m);
     // One with no words yet is still being drawn.
     if (seen.has(id) || !text) continue;
     seen.add(id);
     const { name, block } = sender(m);
-    if (performance.now() - (sent.get(text) ?? -ECHO_MS) < ECHO_MS || own(block, name)) continue;
+    if (own(block, name) || (name === "" && performance.now() - (sent.get(text) ?? -ECHO_MS) < ECHO_MS)) continue;
     out.push({ message: id.slice(0, 300), person: personOf(block, name), text: text.slice(0, 5_000) });
   }
   return out;

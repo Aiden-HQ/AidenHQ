@@ -188,9 +188,9 @@ export function seat() {
       why = c.end ?? "crashed";
     }
     to("leaving");
+    c.sound?.stop();
     await c.tab?.leave().catch(() => {});
     c.tab?.close();
-    c.sound?.stop();
     await browser.stop();
     signedIn = why === "signed_out" ? false : session();
     to("idle", why);
@@ -215,10 +215,11 @@ export function seat() {
   }
 
   let opened = 0;
+  let opening = Promise.resolve();
   /** Quits the sign-in browser cleanly, which keeps its cookies; the address is read after that. */
   function closeSignIn(): Promise<void> {
     if (state !== "signing_in") return Promise.resolve();
-    return (closing ??= browser.stop().then(() => {
+    return (closing ??= opening.catch(() => {}).then(browser.stop).then(() => {
       signedIn = session();
       const fresh = session(opened);
       void (fresh ? readAddress().then((a) => saveAddress((address = a))) : Promise.resolve()).finally(() => {
@@ -247,13 +248,14 @@ export function seat() {
       if (state !== "idle") return false;
       to("signing_in");
       opened = Date.now();
-      await browser.start(SIGN_IN);
-      if (browser.status() !== "up") {
+      opening = browser.start(SIGN_IN).then(async () => {
+        if (browser.status() === "up") return;
         // A profile this Chromium cannot open held only the last sign-in, which is about to be replaced.
         browser.erase();
         await browser.start(SIGN_IN);
-      }
-      void watchSignIn();
+      });
+      void opening.then(watchSignIn, closeSignIn);
+      await opening;
       return true;
     },
     signInDone: closeSignIn,

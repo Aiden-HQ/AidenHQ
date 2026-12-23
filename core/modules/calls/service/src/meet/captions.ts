@@ -56,7 +56,9 @@ function rest(said: string[], now: string[]): string {
     const tail = said.slice(-n).map(plain).join(" ");
     for (let i = now.length - n; i >= 0; i--) if (now.slice(i, i + n).map(plain).join(" ") === tail) return now.slice(i + n).join(" ");
   }
-  return now.slice(said.length).join(" ");
+  // The said words were corrected, or Meet reused the row for something new.
+  const same = said.filter((w, i) => plain(w) === plain(now[i] ?? "")).length;
+  return (same >= said.length / 2 ? now.slice(said.length) : now).join(" ");
 }
 
 /** The lines that are new or changed since the last call. */
