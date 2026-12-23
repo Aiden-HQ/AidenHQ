@@ -389,19 +389,20 @@ export function startWorkers(d: WorkersDeps): Workers {
   // A worker is ready for a module once it answers for it: a module whose code failed to load answers why, any other
   // answers that it has no handler for this op. With no module named, it is ready once it answers a ping.
   const READY_OP = "hook:ready";
+  const limit = Math.max(10_000, 5 * d.livenessMs);
+  const LATE = `its worker did not answer within ${limit / 1000} s`;
   const ready = async (w: Worker, m?: LoadedModule): Promise<string | undefined> => {
-    const limit = Math.max(10_000, 5 * d.livenessMs);
     const late = () => ({ late: true as const });
     const ask = (op: string, input: unknown = null) => within(request(w, "invoke", { call: CallId.parse(randomUUID()), deadline: Date.now() + limit, module: m!.name, op, input }), limit, late);
     const first = await (m ? ask(READY_OP) : within(request(w, "ping"), limit, late));
-    if ("late" in first) return `its worker did not answer within ${limit / 1000} s`;
+    if ("late" in first) return LATE;
     if ("error" in first && first.error.code !== ERR.none) return first.error.message;
     // Every page the manifest declares is served by the module's `page` op, asked as the frame asks it: a page that is missing,
     // throws or answers another view is a board frame that 502s.
     for (const [id, page] of Object.entries(m?.manifest.pages ?? {})) {
       if (m && nativePage(id, m.manifest) === "own") continue;
       const res = await ask(`page:${id}`, {});
-      if ("late" in res) return `its worker did not answer within ${limit / 1000} s`;
+      if ("late" in res) return LATE;
       if ("error" in res) return res.error.code === ERR.none ? `the manifest declares the page ${id}, but the module serves no page:${id}` : `page:${id} failed: ${res.error.message}`;
       const view = page.view ?? `ui://${m?.name}/page`;
       const contents = typeof res.result === "object" && res.result !== null && "contents" in res.result && Array.isArray(res.result.contents) ? res.result.contents : [];
@@ -598,7 +599,8 @@ export function startWorkers(d: WorkersDeps): Workers {
         alone,
         async commit(admitted) {
           const ok = (m: LoadedModule) => admitted.has(m.name) && !refused.has(m.name);
-          // Every slot's worker is ready before any route moves: a slot that can't start leaves every worker as it was.
+          // Every slot's worker is ready before any route moves: a slot that can't start leaves every worker as it was. A slot
+          // with none running (a start, or a new slot) has nothing to keep, so there a late worker is no failure: its calls wait.
           const plan: { slot: string; cur: Worker | undefined; want: LoadedModule[]; next?: Worker | undefined }[] = [];
           const started: Worker[] = [];
           try {
@@ -614,7 +616,7 @@ export function startWorkers(d: WorkersDeps): Workers {
                 const again = spawnWorker(slot, want);
                 started.push(again);
                 const bads = await Promise.all(want.map((m) => ready(again, m)));
-                const bad = bads.find((b) => b !== undefined);
+                const bad = bads.find((b) => b !== undefined && (cur || b !== LATE));
                 if (bad) throw new Error(`modhost: the ${slot} worker did not start again with the admitted revisions: ${bad}`);
                 plan.push({ slot, cur, want, next: again });
               }

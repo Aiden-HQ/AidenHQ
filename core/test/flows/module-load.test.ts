@@ -1,7 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
-import { appendFileSync, cpSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { detectSandbox, devSandbox } from "../../src/modhost/index.ts";
 import { checkNextRelease, checkRefusedModules, type AddedModule, type NextRelease } from "../../src/lifecycle/index.ts";
 import { createAgent, type IncidentPort } from "../../src/work/index.ts";
 import { world } from "../fixture.ts";
@@ -60,6 +61,41 @@ test("a revision whose follow-up step failed once is finished by the next conver
   // The same digest already runs; the next pass finishes the steps and reports the module.
   expect(await w.host.converge()).toEqual({ changed: ["probe"], retry: false });
   expect(await w.host.converge()).toEqual({ changed: [], retry: false });
+}, 60_000);
+
+// A start where one module's code cannot load starts the shared worker once more without it. On a slow host that second
+// worker is late: nothing runs yet that it could replace, so the start routes it and calls wait, rather than refusing
+// every module beside it and failing the start (which restarts the kernel, on the same slow host).
+test("a worker that is late at a start refuses no module that loads, and the module that cannot load is still refused", async () => {
+  const root = probeDir();
+  mkdirSync(join(root, "broke", "src"), { recursive: true });
+  writeFileSync(
+    join(root, "broke", "manifest.yaml"),
+    "protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: broke\ntitle: Broke\ndescription: A module whose code cannot load.\nworker: { entry: src/main.ts }\nconnections:\n  broke:\n    transport: { kind: worker }\n    tools: { read: [look] }\n",
+  );
+  writeFileSync(join(root, "broke", "src", "main.ts"), 'throw new Error("cannot load");\n');
+  const detected = detectSandbox();
+  const base = "sandbox" in detected ? detected.sandbox : devSandbox();
+  const launched = join(mkdtempSync(join(tmpdir(), "ahq-late-")), "launched");
+  const late = {
+    ...base,
+    // The second worker's first launch takes longer to connect than a start waits for an answer.
+    spawnArgs: (r: Parameters<typeof base.spawnArgs>[0]) => {
+      const spawned = base.spawnArgs(r);
+      if (!r.rw?.[0]?.from.endsWith("/w/1")) return spawned;
+      return {
+        argv: ["/bin/sh", "-c", 'if [ ! -e "$1" ]; then : > "$1"; exec sleep 60; fi; shift; exec "$@"', "sh", launched, ...spawned.argv],
+        env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin", ...spawned.env },
+      };
+    },
+  };
+  h = await hostWorld({ dirs: { official: root }, sandbox: late, livenessMs: 2_000 });
+  const w = h;
+  expect([...w.host.registry.refused.keys()]).toEqual(["broke"]);
+  expect(w.host.registry.refused.get("broke")).toContain("cannot load");
+  expect(await w.q("select status, problem from core.connections where name = 'probe'")).toEqual([{ status: "connected", problem: null }]);
+  expect(await w.q("select 1 from events.log where workspace_id = $1 and kind = 'connection.status' and body->>'module' = 'probe' and body->>'status' = 'problem'", [w.ws])).toEqual([]);
+  expect(await probe(w, [])).toEqual({ ok: true, value: [] });
 }, 60_000);
 
 // A module that declares a board page: when its code is staged (at start, turned on, or a new revision), the module host
