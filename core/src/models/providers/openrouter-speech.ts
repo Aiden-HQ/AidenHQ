@@ -5,13 +5,13 @@ import type { SecretPort } from "../types.ts";
 export const TRANSCRIBE_MODEL = "openai/whisper-large-v3-turbo";
 /** The voices the owner can pick (the `voice` setting): one speaker of each model. */
 export const VOICES = {
-  kokoro: { model: "hexgrad/kokoro-82m", speaker: "af_heart" },
   inworld: { model: "inworld/inworld-tts-2-flash", speaker: "Ashley" },
   elevenlabs: { model: "elevenlabs/eleven-v4-turbo", speaker: "sarah" },
   voxtral: { model: "mistralai/voxtral-mini-tts-3-1", speaker: "gb_jane_neutral" },
+  kokoro: { model: "hexgrad/kokoro-82m", speaker: "af_heart" },
 } as const;
 export type Voice = keyof typeof VOICES;
-export const DEFAULT_VOICE: Voice = "kokoro";
+export const DEFAULT_VOICE: Voice = "inworld";
 export const isVoice = (v: unknown): v is Voice => typeof v === "string" && Object.hasOwn(VOICES, v);
 
 /** Endpoints a call is pinned to and the dearest one's price per unit (a second of audio, a character of text). */

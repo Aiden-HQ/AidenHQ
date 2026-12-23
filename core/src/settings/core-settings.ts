@@ -61,9 +61,9 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
   },
   voice: {
     title: "Voice",
-    doc: "The voice that reads replies aloud and speaks in calls, on OpenRouter at a provider that keeps nothing. inworld = Inworld TTS-2 Flash ($15 per million characters); elevenlabs = ElevenLabs v4 Turbo ($40); voxtral = Mistral Voxtral 3.1 ($13); kokoro (default) = Kokoro ($1, an older open model). An hour of speech is about 50,000 characters. Not used while Speech is on this server.",
-    default: "kokoro",
-    values: ["kokoro", "inworld", "elevenlabs", "voxtral"],
+    doc: "The voice that reads replies aloud and speaks in calls, on OpenRouter at a provider that keeps nothing. inworld (default) = Inworld TTS-2 Flash, the quickest ($15 per million characters); elevenlabs = ElevenLabs v4 Turbo ($40); voxtral = Mistral Voxtral 3.1 ($13); kokoro = Kokoro, the cheapest ($1) and several seconds slower to start. An hour of speech is about 50,000 characters. Not used while Speech is on this server.",
+    default: "inworld",
+    values: ["inworld", "elevenlabs", "voxtral", "kokoro"],
     writers: ["owner"],
   },
   exposure: {

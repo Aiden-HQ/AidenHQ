@@ -23,8 +23,8 @@ const vendor = {
 const listed = () => [
   endpoint("openai/whisper-large-v3-turbo", "keeps-nothing/a", false),
   endpoint("openai/whisper-large-v3-turbo", "keeps-for-safety", true),
-  endpoint("hexgrad/kokoro-82m", "keeps-nothing/b", false, "0.000001"),
-  endpoint("hexgrad/kokoro-82m", "dearer", false, "0.000004"),
+  endpoint("inworld/inworld-tts-2-flash", "keeps-nothing/b", false, "0.000001"),
+  endpoint("inworld/inworld-tts-2-flash", "dearer", false, "0.000004"),
 ];
 const server = Bun.serve({
   port: 0,
@@ -78,9 +78,9 @@ describe("speech through OpenRouter", () => {
   it("reads a reply aloud at the cheapest endpoint, whose listed price it costs", async () => {
     const got = await w.call("POST", "/api/speech/say", { input: { text: SAID } });
     expect(got.body).toEqual({ audio: Buffer.from("mp3 bytes").toString("base64"), mime: "audio/mpeg" });
-    expect(vendor.calls.at(-1)!.body).toMatchObject({ model: "hexgrad/kokoro-82m", input: SAID, provider: { zdr: true, only: ["keeps-nothing/b"] } });
+    expect(vendor.calls.at(-1)!.body).toMatchObject({ model: "inworld/inworld-tts-2-flash", input: SAID, provider: { zdr: true, only: ["keeps-nothing/b"] } });
     const [row] = await w.q("select model, cost_usd::float from core.spend order by at desc limit 1");
-    expect(row.model).toBe("hexgrad/kokoro-82m");
+    expect(row.model).toBe("inworld/inworld-tts-2-flash");
     expect(row.cost_usd).toBeCloseTo(SAID.length * 0.000001, 8);
   });
 
@@ -173,7 +173,7 @@ describe("speech for a module", () => {
     // PCM, mono, 24 kHz, 16-bit, then the samples as the vendor sent them.
     expect([wav.toString("ascii", 0, 4), wav.toString("ascii", 8, 12), wav.readUInt16LE(20), wav.readUInt16LE(22), wav.readUInt32LE(24), wav.readUInt16LE(34), wav.readUInt32LE(40)]).toEqual(["RIFF", "WAVE", 1, 1, 24_000, 16, wav.length - 44]);
     expect(wav.subarray(44).toString()).toBe("pcm bytes!");
-    expect(vendor.calls.at(-1)!.body).toEqual({ model: "hexgrad/kokoro-82m", input: SAID, voice: "af_heart", response_format: "pcm", provider: { zdr: true, only: ["keeps-nothing/b"] } });
+    expect(vendor.calls.at(-1)!.body).toEqual({ model: "inworld/inworld-tts-2-flash", input: SAID, voice: "Ashley", response_format: "pcm", provider: { zdr: true, only: ["keeps-nothing/b"] } });
     expect(await spend(w)).toMatchObject([{ component: "speech", status: "settled" }]);
 
     // Another voice is another model and speaker, at its own rate and price.
@@ -201,7 +201,7 @@ describe("speech for a module", () => {
   }, 60_000);
 
   it("sends nothing when every endpoint retains, and gives up at its deadline", async () => {
-    vendor.list = [endpoint("hexgrad/kokoro-82m", "keeps-for-safety", true)];
+    vendor.list = [endpoint("inworld/inworld-tts-2-flash", "keeps-for-safety", true)];
     const retaining = await boardModulesWorld(mods, { speech: speech() });
     const before = vendor.calls.length;
     expect(await say(retaining, { text: SAID })).toMatchObject({ refused: "unavailable", why: expect.stringContaining("keeps nothing") });
