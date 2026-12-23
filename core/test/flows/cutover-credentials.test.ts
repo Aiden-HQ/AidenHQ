@@ -405,7 +405,7 @@ describe("verifying the carried sign-ins", () => {
     expect(states.find((s) => s.connection === "google_workspace" && s.account === "default")).toEqual({ connection: "google_workspace", account: "default", probe: "skipped" });
     expect(port.probes).toEqual(["notion"]);
     const check = async () => (await verifyImport(i.owner, i.src, { vault: i.vault, carried })).checks.find((c) => c.name === "credentials");
-    expect(await check()).toEqual({ name: "credentials", ok: true, detail: "ok" });
+    expect(await check()).toEqual({ name: "credentials", ok: true, stop: false, detail: "ok" });
     // A token not bound to the connection's destination, and one the kernel no longer holds, fail by name.
     i.vault.put(`${connectionDir(i.w.ws, "slack")}/t1.json`, JSON.stringify({ access_token: "x", endpoint: "https://elsewhere.example" }));
     await i.q("delete from core.connection_accounts where connection = 'slack_bot'");

@@ -63,9 +63,9 @@ describe("run history and the vault map", () => {
 
   test("the check names an unset release, an unmapped connection and a wrong owner", async () => {
     open = await importedWorld();
-    const problems = await checkLegacy(open.src, { owner: "someone@example.test", manifests: new Map(), now: new Date() });
+    const { problems, notes } = await checkLegacy(open.src, { owner: "someone@example.test", manifests: new Map(), now: new Date() });
     expect(problems).toContainEqual(expect.stringContaining("release: LEGACY_RELEASE is not set"));
-    expect(problems).toContainEqual("connections: legacy connection attesting: no module of the new core declares this connection");
+    expect(notes).toContainEqual("connections: legacy connection attesting: no module of the new core declares this connection");
     expect(problems).toContainEqual(expect.stringContaining("owner: --owner someone@example.test is not the legacy owner"));
   });
 

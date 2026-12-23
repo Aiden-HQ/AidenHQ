@@ -243,7 +243,7 @@ export async function importApps(ctx: StepCtx): Promise<Counts> {
     }
     landed.secrets = [];
     for (const key of p.secrets) {
-      const r = await carrySecret(ctx, p.app, key);
+      const r = await carrySecret(ctx, p.app, key).catch((e: unknown) => (e instanceof Error ? e.message : String(e)));
       if (r === "carried") landed.secrets.push(key);
       else landed.not.push(`secret ${key}: ${r}`);
     }

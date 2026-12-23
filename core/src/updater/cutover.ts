@@ -5,7 +5,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync } from 
 import { dirname, join } from "node:path";
 import { type CoreManifest } from "./decide.ts";
 import { Paths, masterKeyFile } from "./compose.ts";
-import { APP_HOST_ENV, Connections, StageOut, type CutoverResult, type CutoverState, checkedProblems, checkpointRefusal, ciRunnerCounts, ciRunnerLines, ciRunnersValue, cutoverResume, cutoverSettled, cutoverStep } from "./decide-cutover.ts";
+import { APP_HOST_ENV, LEFT_ENV, Connections, StageOut, type CutoverResult, type CutoverState, checkedProblems, checkpointRefusal, ciRunnerCounts, ciRunnerLines, ciRunnersValue, cutoverResume, cutoverSettled, cutoverStep } from "./decide-cutover.ts";
 import { type CoreSide, type CutoverPaths, cutoverCore } from "./cutover-core.ts";
 import { adapterLine, adapterPlans } from "./adapters-plan.ts";
 import { serviceLine, servicePlans } from "./services-carry.ts";
@@ -197,20 +197,32 @@ async function step(d: CutoverDeps, s: CutoverState): Promise<CutoverResult> {
         // Each app's volume, with its app stopped, into the app the held kernel loaded; the tail carries its host and secrets. The
         // vault copy is unpacked only then, so a failed copy leaves none behind.
         const facts = await legacy.appHost();
-        for (const a of await core.appsPlan(s.to, facts, true)) if (a.copy) await core.copyAppVolume(s.to, a.app, a.copy);
+        // A copy that fails is left behind by name and the move goes on: legacy keeps the original, and Aiden finishes it once the
+        // new core is open (cutover/finish.ts).
+        const left: { ref: string; why: string }[] = [];
+        const orLeave = async <T>(what: string, run: () => Promise<T>): Promise<T | undefined> =>
+          run().catch((e: unknown) => {
+            left.push({ ref: `copy: ${what}`, why: why(e) });
+            d.say?.(`cutover: ${what} stays behind: ${why(e)}`);
+            return undefined;
+          });
+        for (const a of (await orLeave("the apps' volumes", () => core.appsPlan(s.to, facts, true))) ?? []) {
+          const from = a.copy;
+          if (from) await orLeave(`app ${a.app}'s volume`, () => core.copyAppVolume(s.to, a.app, from));
+        }
         await legacy.archiveVault(P.archive);
         await core.legacyVault(P.archive);
         // Legacy's adapters are stopped now (one client per session): their sessions and keys go to the new adapters before the tail reads the vault.
         const mounts = await legacy.mounts();
-        for (const line of await core.carryAdapters(s.to, mounts.data ?? join(mounts.root, "data"))) d.say?.(`cutover: ${line}`);
+        for (const line of (await orLeave("the chat adapters' sessions", () => core.carryAdapters(s.to, mounts.data ?? join(mounts.root, "data")))) ?? []) d.say?.(`cutover: ${line}`);
         // Legacy's own services are stopped too: their data and keys go to the release's before anything provisions new ones.
-        for (const line of await core.carryServices(s.to, mounts.data ?? join(mounts.root, "data"))) d.say?.(`cutover: ${line}`);
+        for (const line of (await orLeave("legacy's own services' data", () => core.carryServices(s.to, mounts.data ?? join(mounts.root, "data")))) ?? []) d.say?.(`cutover: ${line}`);
         // The local code host's repositories, before the tail (whose settings may name the local instance repository).
-        for (const line of await core.carryLocalRepos(await legacy.localRepos())) d.say?.(`cutover: ${line}`);
+        for (const line of (await orLeave("the local repositories", async () => core.carryLocalRepos(await legacy.localRepos()))) ?? []) d.say?.(`cutover: ${line}`);
         // What no official module owns is kept untouched in the archive (never a reason to stop); the tail lists it and files its report.
-        const warehouse = await legacy.archiveWarehouse(recOf(s), join(P.kept, "warehouse"));
-        for (const line of await core.legacyArchive(s.to, warehouse)) d.say?.(`cutover: ${line}`);
-        await core.kernel([...(await importArgs(legacy, s, P, "tail")), "--legacy-vault", P.vault, "--archived", P.archived], s.to, { env: { [APP_HOST_ENV]: JSON.stringify(facts) }, legacy: recOf(s) });
+        const archived = await orLeave("the archive of what no module owns", async () => core.legacyArchive(s.to, await legacy.archiveWarehouse(recOf(s), join(P.kept, "warehouse"))));
+        for (const line of archived ?? []) d.say?.(`cutover: ${line}`);
+        await core.kernel([...(await importArgs(legacy, s, P, "tail")), "--legacy-vault", P.vault, ...(archived ? ["--archived", P.archived] : [])], s.to, { env: { [APP_HOST_ENV]: JSON.stringify(facts), [LEFT_ENV]: JSON.stringify(left) }, legacy: recOf(s) });
         return { ok: true, interrupted: [...new Set([...s.interrupted, ...killed])].sort() };
       }
       case "verified":

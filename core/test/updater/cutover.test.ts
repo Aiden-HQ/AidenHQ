@@ -41,6 +41,8 @@ type World = {
   /** Legacy's instance checkout, and the local modules the final import stage reports it left off. */
   instance: string | null;
   finalLeft: string[];
+  /** What the verb told the tail it could not copy. */
+  left: unknown[];
   verifySaw: { warehouseRunning: boolean } | null;
 };
 
@@ -61,7 +63,7 @@ function world(): World {
       ci: { enabled: false, fleetOrg: null, group: "" }, busyRunners: [],
     },
     core: { mark: null, installed: false, running: new Set(), vault: new Map(), live: false, routed: 0, opened: new Set(), adopted: null, started: 0, layouts: 0, discards: 0, apps: [], copied: [] },
-    tailSaw: null, verifySaw: null, git: null, local: [], stagedAt: [], instance: null, finalLeft: [],
+    tailSaw: null, verifySaw: null, git: null, local: [], stagedAt: [], instance: null, finalLeft: [], left: [],
   };
 }
 
@@ -222,7 +224,8 @@ function hosts(w: World): { legacy: LegacyHost; core: CoreSide } {
       C.running.add("kernel");
     }),
     // Paths and the flags that carry them are left out of the logged name.
-    kernel: (args) => call(`kernel ${args.filter((a, i) => !a.startsWith("/") && !args[i + 1]?.startsWith("/") && a !== "--pc-schema" && a !== "cutover_pc").join(" ")}`, () => {
+    kernel: (args, _r, o) => call(`kernel ${args.filter((a, i) => !a.startsWith("/") && !args[i + 1]?.startsWith("/") && a !== "--pc-schema" && a !== "cutover_pc").join(" ")}`, () => {
+      if (args.includes("tail")) w.left = JSON.parse(o?.env?.AIDENHQ_MOVE_LEFT ?? "[]");
       if (args.includes("tail")) w.tailSaw = { ro: L.warehouseRO, others: L.warehouseOthers, running: byId("c-wh")?.running ?? false };
       if (args[0] === "verify") w.verifySaw = { warehouseRunning: byId("c-wh")?.running ?? false };
       if (args[0] === "accounts") C.live = true;
@@ -398,6 +401,19 @@ describe("the checkpoint", () => {
 });
 
 describe("cutover", () => {
+  test("a copy that fails is left behind by name and handed to the import, and the move still ends good", async () => {
+    const t = setup();
+    t.w.core.apps = [{ app: "notes", line: "notes", copy: { name: "legacy_notes" } }, { app: "pulse", line: "pulse", copy: { name: "legacy_pulse" } }] as typeof t.w.core.apps;
+    t.w.fail["core.copyAppVolume notes"] = "no space left";
+    t.w.fail["core.legacyArchive"] = "the archive broke";
+    expect(await cutover(t.deps(), ROOT, opts)).toMatchObject({ phase: "good", settled: true });
+    expect(t.w.core.copied).toEqual(["pulse"]);
+    expect(t.w.left).toEqual([
+      { ref: "copy: app notes's volume", why: "no space left" },
+      { ref: "copy: the archive of what no module owns", why: "the archive broke" },
+    ]);
+  });
+
   test("a clean cutover runs every phase in order and ends good", async () => {
     const t = setup();
     const s = await cutover(t.deps(), ROOT, opts);

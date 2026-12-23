@@ -6,7 +6,7 @@ import { subscriptionDisposition } from "../work/index.ts";
 import { sourceEmpty, type Tx } from "../store/index.ts";
 import { translateOffset } from "./decide.ts";
 import { eventScopes, loadSeqMap } from "./events.ts";
-import { listed, upsertMapped } from "./idmap.ts";
+import { listed, upsertMapped, leave, LEFT_BEHIND } from "./idmap.ts";
 import { openSqlite, readOnlyPg } from "./legacy.ts";
 import { READER } from "./map.ts";
 import { ADAPTER_ACCOUNT, adapterAccount } from "./connections.ts";
@@ -114,7 +114,7 @@ export type SourceState = { source: string; account: string; approved?: string[]
  * A source whose schema this workspace does not hold stops the import by name.
  */
 export async function importSourceState(tx: Tx, ws: WorkspaceId, s: SourceState, reopenAt: Date): Promise<void> {
-  const held = await tx.query("select 1 from core.source_schemas where workspace_id = $1 and source = $2", [ws, s.source]);
+  const held = await tx.query("select schema from core.source_schemas where workspace_id = $1 and source = $2", [ws, s.source]);
   if (!held.rowCount) throw new Error(`source ${s.source} has no schema in this workspace: its module is not loaded`);
   await tx.query(
     `insert into core.source_accounts (workspace_id, source, account, live, live_since, approved) values ($1, $2, $3, false, $4, $5)
@@ -124,7 +124,9 @@ export async function importSourceState(tx: Tx, ws: WorkspaceId, s: SourceState,
   // A scope whose rows were not carried must not claim to be caught up: it starts over in history instead of live. A
   // schema that was never applied has no tables to have carried rows, so it is not evidence either.
   const probe = await sourceEmpty(tx, ws, s.source);
-  const carried = probe.applied && !probe.empty;
+  // One table of it left behind is the same claim: the whole source reads its history again.
+  const short = await tx.query("select 1 from cutover.report where workspace_id = $1 and kind = $2 and (ref = 'tail.warehouse' or starts_with(ref, 'tail.warehouse: ' || $3::text || '.')) limit 1", [ws, LEFT_BEHIND, String(held.rows[0]?.schema)]);
+  const carried = probe.applied && !probe.empty && !short.rowCount;
   for (const sc of s.scopes ?? []) {
     // A feed scope has no history to recompute its rows from: only its saved cursor can read what arrived before reopen.
     const keep = carried || sc.historyDays === 0;
@@ -189,11 +191,13 @@ export async function sourceScopes(ctx: StepCtx): Promise<Counts> {
   const rows = eventScopes(ctx.src.root);
   counts.legacy = rows.length;
   const have = ctx.connections ?? {};
-  const missing = rows.filter((r) => !have[r.connection]).map((r) => r.connection);
-  if (missing.length) throw new Error(`the import has no source and account for connection ${missing.join(", ")}: name it in the connections the import is given`);
   for (const r of rows) {
     const c = have[r.connection];
-    if (!c) continue;
+    if (!c) {
+      counts.dropped["not carried"] = (counts.dropped["not carried"] ?? 0) + 1;
+      await store.tx((tx) => leave(tx, ws, "tail", `tail.scopes: ${r.connection}`, new Error("no source and account in the new core for this connection: approve its scope again once it is connected")));
+      continue;
+    }
     // An adapter's account is only known once it links: its session is carried with the adapter, so it links as the owner who wrote the
     // messages legacy stored, and the approval is kept under that account. Without such a message there is no account to name, and the
     // owner approves the chats again when it links.

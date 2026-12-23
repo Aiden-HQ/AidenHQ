@@ -166,7 +166,7 @@ describe("the legacy archive", () => {
     expect(tasks).toHaveLength(1);
     expect(tasks[0]).toMatchObject({ key: "chief-of-staff" });
     // The task is the import's own: its filing, its input and its queued turn are no history of their own.
-    expect((await verifyImport(open.owner, open.src, { vault: open.vault })).checks.find((c) => c.name === "history")).toEqual({ name: "history", ok: true, detail: "ok" });
+    expect((await verifyImport(open.owner, open.src, { vault: open.vault })).checks.find((c) => c.name === "history")).toEqual({ name: "history", ok: true, stop: false, detail: "ok" });
     const body = String(tasks[0]?.body);
     expect(body).toContain("tables `brand_new`");
     // Module folders no official module owns are the owner's own: the product issue counts them, without their names.

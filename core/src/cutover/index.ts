@@ -15,7 +15,7 @@ export { importObligations } from "./effects.ts";
 export { eventsTail, routingTail } from "./events.ts";
 export { NO_CONSUMER, readerPositions, sourceScopes } from "./cursors.ts";
 export { hostImports, importModuleStores, legacyImportOp, reimportModuleWarehouse } from "./modules.ts";
-export { AppsRequest, askKernel, ReimportRequest, controlSocket, credentialsCheck, heldAppsPlan, ImportRequest, kernelRunDir, runStage, serveCutover, signinCheck, type ControlDeps } from "./control.ts";
+export { AppsRequest, askKernel, ReimportRequest, controlSocket, leftOf, credentialsCheck, heldAppsPlan, ImportRequest, kernelRunDir, runStage, serveCutover, signinCheck, type ControlDeps } from "./control.ts";
 export { EDITED_NOTES, stageCopy } from "./copy.ts";
 export { accountsLive, openGate, postReport } from "./finish.ts";
 export { githubDoubtFacts, settleDoubts, type DoubtFacts, type PullFact, type PullState } from "./doubts.ts";

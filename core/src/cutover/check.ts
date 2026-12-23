@@ -37,18 +37,20 @@ export async function connectionsFor(root: string, manifests: Map<string, Manife
 }
 
 /**
- * The reasons the import would refuse this legacy install; none means `checked` may go on. `manifests` are the release's
- * own modules: each legacy store a module owns must be declared in its `legacy_import`, and each legacy connection must map.
+ * What the import finds before it starts. `problems` refuse the move: a legacy release it can't read, or no one owner to sign in.
+ * `notes` are what it already knows will stay behind (`manifests` are the release's own modules: a store none of them declares, a
+ * connection none of them serves); the move goes on, and each is listed where the import meets it.
  */
-export async function checkLegacy(src: LegacySources, o: { owner?: string; connections?: Connections; manifests: Map<string, Manifest>; now: Date; release?: { name?: string; sha: string } }): Promise<string[]> {
+export async function checkLegacy(src: LegacySources, o: { owner?: string; connections?: Connections; manifests: Map<string, Manifest>; now: Date; release?: { name?: string; sha: string } }): Promise<{ problems: string[]; notes: string[] }> {
   const problems: string[] = [];
+  const notes: string[] = [];
   const release = checkRelease(legacyRelease(src.root), o.release ?? LEGACY_RELEASE);
   if (release) problems.push(`release: ${release.why}`);
   const found = await census(src, { declares: (m) => o.manifests.get(m)?.legacy_import?.files });
-  problems.push(...found.unclassified.map((u) => (u.why ? `census: ${u.store} ${u.why}` : u.table.startsWith("legacy_import:") ? `census: ${u.store} is not declared by ${u.table}` : `census: ${u.store} ${u.table} is not in the import's map`)));
+  notes.push(...found.unclassified.map((u) => (u.why ? `census: ${u.store} ${u.why}` : u.table.startsWith("legacy_import:") ? `census: ${u.store} is not declared by ${u.table}` : `census: ${u.store} ${u.table} is not in the import's map`)));
   const { missing } = await connectionsFor(src.root, o.manifests, o.connections);
-  problems.push(...missing.map((m) => `connections: legacy connection ${m.connection}: ${m.why}`));
+  notes.push(...missing.map((m) => `connections: legacy connection ${m.connection}: ${m.why}`));
   const owner = await legacyOwner(src.root, o.owner, o.now);
   if ("kind" in owner) problems.push(`owner: ${owner.why}`);
-  return problems;
+  return { problems, notes };
 }

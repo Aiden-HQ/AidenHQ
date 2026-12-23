@@ -126,7 +126,7 @@ describe("warehouse", () => {
     expect(await warehouseDiff(next.owner, ws, src.warehouseUrl)).toEqual([]);
   });
 
-  test("a served source's legacy table with rows and no new-core table refuses the copy instead of dropping it", async () => {
+  test("a served source's legacy table with rows and no new-core table never stops the pre-copy: the tail counts it as lost", async () => {
     const { legacy, next, ws, src } = await sides();
     await legacy.store.tx((tx) =>
       tx.query(`create schema src_meta; create sequence src_meta.seq;
@@ -134,9 +134,11 @@ describe("warehouse", () => {
         insert into src_tst.item (id, seq) values ('a', 1), ('b', 2)`),
     );
     await next.owner.pool.query("insert into core.source_schemas (workspace_id, source, module, schema, applied_at) values ($1, 'tst', 'tst', 'src_tst', now())", [ws]);
-    const err = await importLegacy(next.store, next.owner, src, "pre", { now: () => new Date(), settings: createSettings(next.store, NO_MODULES), dumpSchema: dockerDump, modules: moduleHost(), only: ["warehouse"] }).then(() => undefined, (e: unknown) => String(e));
-    expect(err).toContain("src_tst.item holds 2 rows");
-    expect(err).toContain("module tst serves src_tst");
+    const o = { now: () => new Date(), settings: createSettings(next.store, NO_MODULES), dumpSchema: dockerDump, modules: moduleHost(), only: ["warehouse"] };
+    await importLegacy(next.store, next.owner, src, "pre", o);
+    const { counts } = await importLegacy(next.store, next.owner, src, "tail", o);
+    expect(counts.warehouse?.kinds?.["src_tst.item"]).toEqual({ legacy: 2, imported: 0, dropped: {} });
+    expect(await rowsOf({ store: next.owner }, "select why from cutover.report where ref = 'src_tst.item'")).toEqual([{ why: expect.stringContaining("module tst serves src_tst") }]);
   });
 
   test("a connection whose legacy source schema held rows ends bulk-on; one that held none keeps the new default", async () => {
@@ -160,11 +162,11 @@ describe("warehouse", () => {
     expect((await rowsOf({ store: empty.next.owner }, "select bulk_ingest from core.connections where name = 'test'"))[0]).toEqual({ bulk_ingest: false });
   });
 
-  test("a source declaration that fails stops the pre-copy instead of skipping its served rows", async () => {
+  test("a source declaration that fails is listed, and the pre-copy goes on", async () => {
     const { legacy, next, ws, src } = await sides();
     await legacy.store.tx((tx) => tx.query("create schema src_tst; create table src_tst.item (id text primary key); insert into src_tst.item values ('a')"));
     await next.owner.pool.query("insert into core.source_schemas (workspace_id, source, module, schema) values ($1, 'tst', 'tst', 'src_tst')", [ws]);
-    const err = await importLegacy(next.store, next.owner, src, "pre", {
+    await importLegacy(next.store, next.owner, src, "pre", {
       now: () => new Date(),
       settings: createSettings(next.store, NO_MODULES),
       dumpSchema: dockerDump,
@@ -172,8 +174,8 @@ describe("warehouse", () => {
         throw new Error("source tst.decl timed out");
       }),
       only: ["warehouse"],
-    }).then(() => undefined, (e: unknown) => String(e));
-    expect(err).toContain("source tst.decl timed out");
+    });
+    expect(await rowsOf({ store: next.owner }, "select ref, why from cutover.report where kind = 'left_behind'")).toEqual([{ ref: "pre.warehouse: source declarations", why: "source tst.decl timed out" }]);
   });
 
   test("a connection feeding several sources ends bulk-on when any of them held rows", async () => {
@@ -365,6 +367,33 @@ describe("warehouse", () => {
     const [nextId] = await rowsOf({ store: next.owner }, `insert into ${app}.feedback (note) values ('new core') returning id::int`);
     expect(nextId).toEqual({ id: 32 });
     expect(await warehouseDiff(next.owner, ws, src.warehouseUrl)).toEqual([{ table: `${app}.feedback`, missing: 0, changed: 0, extra: 1 }]);
+  });
+
+  test("a table, a sequence and a key that can't be carried are left behind by name; the app keeps its other tables and its key on new rows", async () => {
+    const { legacy, next, stage } = await sides();
+    const app = `app_t${randomBytes(4).toString("hex")}`;
+    const login = appLogin(String((await next.owner.pool.query("select current_database() as db")).rows[0]?.db), app.slice("app_".length));
+    cleanups.push(() => next.owner.pool.query(`drop schema if exists ${app} cascade; drop owned by ${login}; drop role if exists ${login}`));
+    await legacy.store.tx((tx) =>
+      tx.query(`create schema ${app};
+        create table ${app}.feedback (id bigserial primary key, note text not null);
+        create table ${app}.vote (id int primary key, feedback bigint not null references ${app}.feedback (id));
+        insert into ${app}.feedback (note) values ('one'), ('two');
+        insert into ${app}.vote values (1, 1)`),
+    );
+    await stage("pre");
+    // The new side refuses the next row and the next number; legacy adds both, and a row that needs them.
+    await next.owner.pool.query(`alter table ${app}.feedback add check (note <> 'three'); alter sequence ${app}.feedback_id_seq maxvalue 2`);
+    await legacy.store.pool.query(`insert into ${app}.feedback (note) values ('three')`);
+    await legacy.store.pool.query(`insert into ${app}.vote values (2, 3)`);
+    await stage("tail");
+    expect((await rowsOf({ store: next.owner }, "select ref from cutover.report where kind = 'left_behind' order by ref")).map((r) => (r as { ref: string }).ref)).toEqual([
+      `tail.warehouse: ${app}.feedback`,
+      `tail.warehouse: ${app}.vote foreign key vote_feedback_fkey`,
+      `tail.warehouse: sequence ${app}.feedback_id_seq`,
+    ]);
+    expect(await rowsOf({ store: next.owner }, `select id from ${app}.vote order by id`)).toEqual([{ id: 1 }, { id: 2 }]);
+    await expect(next.owner.pool.query(`insert into ${app}.vote values (3, 99)`)).rejects.toThrow("vote_feedback_fkey");
   });
 
   test("a legacy install with no warehouse: both warehouse steps read nothing, say so once, and verification finds nothing to compare", async () => {

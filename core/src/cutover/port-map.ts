@@ -313,8 +313,8 @@ function mapSecrets(L: Obj, conns: Obj, f: Findings, out: Obj): void {
       return;
     }
     const setup = isObj(p) && isObj(p.setup) ? p.setup : {};
-    f.closed(["secrets", "provided", i, "setup"], setup, new Set(["label", "pattern", "help", "address", "public_client", "suggest"]));
-    if (["label", "help", "suggest"].some((k) => setup[k] !== undefined)) display = true;
+    f.closed(["secrets", "provided", i, "setup"], setup, new Set(["label", "pattern", "help", "address", "public_client", "suggest", "required"]));
+    if (["label", "help", "suggest", "required"].some((k) => setup[k] !== undefined)) display = true;
     const use = injected.get(name);
     const entry: Obj = {
       header: use?.header ?? todo(`${name} is not injected into a header yet: name the header the kernel sends it in, or declare a setting if it is an address or an id`),
@@ -332,7 +332,7 @@ function mapSecrets(L: Obj, conns: Obj, f: Findings, out: Obj): void {
     }
     mapped[name] = entry;
   });
-  if (display) f.note(["secrets", "provided"], "a secret's prompt text (label, help, suggest) has no manifest key", "the setup flow's frame owns it (phase 5)");
+  if (display) f.note(["secrets", "provided"], "a secret's prompt (label, help, suggest, required) has no manifest key: a secret that is not set is simply absent", "the setup flow's frame owns it (phase 5)");
   if (Object.keys(mapped).length) out.secrets = mapped;
 }
 

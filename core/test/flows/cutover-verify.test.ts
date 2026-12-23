@@ -22,21 +22,23 @@ const rerunModules = (i: Imported, value: unknown) => {
   return importLegacy(i.w.core.store, i.owner, i.src, "tail", { now: () => new Date(), settings: createSettings(i.w.core.store, NO_MODULES), modules, only: ["modules"] });
 };
 // The one check a mutation breaks (and any other that sees the same fact): it fails, nothing else does, and its detail names the row.
+// Only a check that stops the move fails the report.
+const STOPS = ["permissions", "approvals", "repeats", "sequence"];
 async function breaks(i: Imported, name: string, row: string, also: string[] = []) {
   const report = await verify(i);
   expect(report.checks.filter((c) => !c.ok).map((c) => c.name)).toEqual([...also, name]);
   expect(report.checks.find((c) => c.name === name)?.detail).toContain(row);
-  expect(report.ok).toBe(false);
+  expect(report.ok).toBe(![...also, name].some((n) => STOPS.includes(n)));
 }
 
 describe("import verification", () => {
   test("a clean import passes, and its report replaces the last one", async () => {
     open = await importedWorld();
     const report = await verify(open);
-    expect(report.checks.map((c) => [c.name, c.ok])).toEqual(["counts", "references", "permissions", "history", "obligations", "offsets", "warehouse", "credentials", "apps", "runs", "profile"].map((n) => [n, true]));
+    expect(report.checks.map((c) => [c.name, c.ok])).toEqual(["permissions", "approvals", "repeats", "sequence", "counts", "references", "devices", "history", "obligations", "offsets", "warehouse", "credentials", "apps", "runs", "profile", "census"].map((n) => [n, true]));
     await writeVerifyReport(open.owner, report);
     await writeVerifyReport(open.owner, report);
-    expect(await open.q("select ref, why from cutover.report where kind = 'verify' order by ref")).toHaveLength(11);
+    expect(await open.q("select ref, why from cutover.report where kind = 'verify' order by ref")).toHaveLength(16);
   });
 
   test("an orphan comment fails references", async () => {
@@ -69,13 +71,16 @@ describe("import verification", () => {
     await breaks(open, "credentials", "expired and cannot be refreshed");
   });
 
-  test("a changed password, a lost Web Push subscription and a lost pairing fail permissions", async () => {
+  test("a changed password stops the move; a lost Web Push subscription and a lost pairing are recorded", async () => {
     open = await importedWorld();
     await open.q(`update auth.account set password = 'changed'`);
     await open.q("delete from core.push_subscriptions");
     await open.q("delete from core.connection_owners");
-    const detail = (await verify(open)).checks.find((c) => c.name === "permissions")?.detail ?? "";
-    for (const part of ["differs from legacy", "web push d1: no subscription", "channel pairing USLACK"]) expect(detail).toContain(part);
+    const { ok, checks } = await verify(open);
+    const detail = (name: string) => checks.find((c) => c.name === name)?.detail ?? "";
+    expect(ok).toBe(false);
+    expect(detail("permissions")).toContain("differs from legacy");
+    for (const part of ["web push d1: no subscription", "channel pairing USLACK"]) expect(detail("devices")).toContain(part);
   });
 
   test("a lost task mapping fails references", async () => {
@@ -84,16 +89,16 @@ describe("import verification", () => {
     await breaks(open, "references", `task ${open.pc.issue}: not imported`);
   });
 
-  test("Web Push keys that differ from legacy fail permissions", async () => {
+  test("Web Push keys that differ from legacy are recorded", async () => {
     open = await importedWorld();
     await open.q("update core.push_subscriptions set p256dh = 'other'");
-    await breaks(open, "permissions", "web push d1: its keys differ");
+    await breaks(open, "devices", "web push d1: its keys differ");
   });
 
-  test("a held original routed for delivery fails offsets", async () => {
+  test("a held original routed for delivery stops the move", async () => {
     open = await importedWorld();
     open.mini.exec(KERNEL.replace("kernel/kernel", "kernel/events"), "update events set held = 1 where seq = 11");
-    await breaks(open, "offsets", "event 11: a held original routed for delivery");
+    await breaks(open, "repeats", "event 11: a held original routed for delivery");
   });
 
   test("a carried warehouse table that vanished fails the warehouse check", async () => {
@@ -102,10 +107,12 @@ describe("import verification", () => {
     await breaks(open, "warehouse", "src_tst.item");
   });
 
-  test("a reader that moved off its translated position fails offsets", async () => {
+  test("a reader ahead of its checkpoint is recorded; one behind it stops the move", async () => {
     open = await importedWorld();
     await open.q("update core.subscriptions set position = 3 where owner_kind = 'module'");
     await breaks(open, "offsets", "translates to 2");
+    await open.q("update core.subscriptions set position = 1 where owner_kind = 'module'");
+    await breaks(open, "repeats", "translates to 2");
   });
 
   test("a reader with no carried position fails offsets, unless the import listed it as having no consumer", async () => {
@@ -122,7 +129,7 @@ describe("import verification", () => {
     const { w } = open;
     const [task] = await w.q("select id from core.tasks limit 1");
     await w.tx((x) => comment(x, task.id, { body: "held", by: { kind: "system" }, effect: { key: "import:summon-line:1:x", item: "import:summon-line:1" }, hold: true }));
-    expect((await verify(open)).checks.find((c) => c.name === "history")).toEqual({ name: "history", ok: true, detail: "ok" });
+    expect((await verify(open)).checks.find((c) => c.name === "history")).toEqual({ name: "history", ok: true, stop: false, detail: "ok" });
   });
 
   test("an undisposed wake fails obligations", async () => {
@@ -143,13 +150,11 @@ describe("import verification", () => {
     await breaks(open, "offsets", "past the head");
   });
 
-  test("a source row past the shared sequence fails offsets, in a table copied from legacy without workspace_id too", async () => {
+  test("a source row past the shared sequence stops the move, in a table copied from legacy without workspace_id too", async () => {
     open = await importedWorld();
     await open.owner.pool.query("create table src_tst.copied (id text primary key, seq bigint not null)");
     await open.owner.pool.query("insert into src_tst.copied values ('c1', (select last_value + 100 from src_meta.seq))");
-    const offsets = (await verify(open)).checks.find((c) => c.name === "offsets");
-    expect(offsets?.ok).toBe(false);
-    expect(offsets?.detail).toContain("src_tst.copied: seq");
+    await breaks(open, "sequence", "src_tst.copied: seq");
   });
 
   test("an imported event without a route fails offsets", async () => {
@@ -205,7 +210,7 @@ describe("import verification", () => {
     open = await importedWorld();
     const report = await rerunModules(open, { counts: { pending: { read: 3, carried: 1, skipped: { "refs not readable": 2 } } } });
     expect(report.listed).toContainEqual({ kind: "skipped", ref: "tail.modules: intake.pending: refs not readable", why: "2 legacy rows not carried" });
-    expect((await verify(open)).checks.find((c) => c.name === "counts")).toEqual({ name: "counts", ok: true, detail: "ok" });
+    expect((await verify(open)).checks.find((c) => c.name === "counts")).toEqual({ name: "counts", ok: true, stop: false, detail: "ok" });
   });
 
   test("a legacy table of a source a module serves, with rows no importer reads, fails counts; a scope, an unserved source or an empty one is listed", async () => {
@@ -235,7 +240,7 @@ describe("import verification", () => {
   test("the Board's Today refresh in the held kernel is no history of its own", async () => {
     open = await importedWorld();
     await open.w.tx((x) => append(x.tx, x.ws, { source: "core", sourceId: "board.today:1:1", kind: "board.today", actor: { kind: "system" }, body: {} }));
-    expect((await verify(open)).checks.find((c) => c.name === "history")).toEqual({ name: "history", ok: true, detail: "ok" });
+    expect((await verify(open)).checks.find((c) => c.name === "history")).toEqual({ name: "history", ok: true, stop: false, detail: "ok" });
     // A module's own event of that kind is no Board refresh.
     await open.w.tx((x) => append(x.tx, x.ws, { source: "attesting", sourceId: "today", kind: "board.today", actor: { kind: "system" }, body: {} }));
     await breaks(open, "history", "(board.today): not an imported event");

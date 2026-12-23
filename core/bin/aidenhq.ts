@@ -45,7 +45,7 @@ import { join } from "node:path";
 import type { Manifest } from "@aidenhq/core-sdk";
 import { loadConfig } from "../src/config/index.ts";
 import { migrationsDir, moduleMigrations, packagedSchema, probeReady, recordOpen, runKernel, runMigrate, runProvision, runReset, runSetupLink, watchKernel, withVault } from "../src/lifecycle/index.ts";
-import { accountsLive, appHostOf, archiveLegacy, appsPlan, askKernel, bundledManifests, connectionHostOf, connectionsPlan, AppsAnswer, legacyApps, manifestApps, planLine, CarriedStates, checkLegacy, controlSocket, ImportRequest, instanceAtHead, instanceDir, localLine, localManifests, modulesDir, portLocalModules, type LocalModule, readConnections, stageCopy, verifyImport, writeVerifyReport } from "../src/cutover/index.ts";
+import { accountsLive, appHostOf, leftOf, archiveLegacy, appsPlan, askKernel, bundledManifests, connectionHostOf, connectionsPlan, AppsAnswer, legacyApps, manifestApps, planLine, CarriedStates, checkLegacy, controlSocket, ImportRequest, instanceAtHead, instanceDir, localLine, localManifests, modulesDir, portLocalModules, type LocalModule, readConnections, stageCopy, verifyImport, writeVerifyReport } from "../src/cutover/index.ts";
 import { bwrapSandbox } from "../src/modhost/index.ts";
 import { pingParent } from "../src/proc/index.ts";
 import { openStore } from "../src/store/index.ts";
@@ -189,7 +189,7 @@ switch (cmd) {
       await writeVerifyReport(owner, report);
       console.log(JSON.stringify(report));
       // The last line names what failed: the updater's alert quotes the end of this output.
-      if (!report.ok) console.log(`failed: ${report.checks.filter((k) => !k.ok).map((k) => `${k.name}: ${k.detail.slice(0, 150)}`).join("; ")}`);
+      if (!report.ok) console.log(`failed: ${report.checks.filter((k) => k.stop && !k.ok).map((k) => `${k.name}: ${k.detail.slice(0, 150)}`).join("; ")}`);
       process.exitCode = report.ok ? 0 : 1;
     } finally {
       await owner.close();
@@ -226,12 +226,11 @@ switch (cmd) {
       if (!from) throw new Error(`import --check needs --from\n${usage}`);
       const owner = flag("--owner");
       const bundled = bundledManifests(modulesDir(process.env));
-      const problems = [
-        ...bundled.refused.map((r) => `manifest: ${r}`),
-        ...(await checkLegacy({ root: from, pcSchema: "cutover_pc", warehouseUrl: warehouseUrlOf("import --check", warehouseUrl) }, { manifests: bundled.manifests, now: new Date(), ...(connections ? { connections: readConnections(connections) } : {}), ...(owner ? { owner } : {}) })),
-      ];
+      const found = await checkLegacy({ root: from, pcSchema: "cutover_pc", warehouseUrl: warehouseUrlOf("import --check", warehouseUrl) }, { manifests: bundled.manifests, now: new Date(), ...(connections ? { connections: readConnections(connections) } : {}), ...(owner ? { owner } : {}) });
+      const problems = [...bundled.refused.map((r) => `manifest: ${r}`), ...found.problems];
+      for (const n of found.notes) console.error(`stays behind: ${n}`);
       for (const p of problems) console.error(p);
-      console.log(JSON.stringify({ ok: problems.length === 0, problems }));
+      console.log(JSON.stringify({ ok: problems.length === 0, problems, notes: found.notes }));
       process.exitCode = problems.length ? 1 : 0;
     } else if (args.includes("--archive")) {
       const to = flag("--to");
@@ -250,7 +249,7 @@ switch (cmd) {
       const req = ImportRequest.parse({
         stage: flag("--stage"), from, warehouseUrl: warehouseUrlOf("import --stage", warehouseUrl), pcSchema: opt("--pc-schema") ?? "cutover_pc",
         ddl: opt("--ddl"), runnerLogs: opt("--runner-logs"), connections: opt("--connections"), legacyVault: opt("--legacy-vault"), owner: opt("--owner"), ciRunners: opt("--ci-runners"), archived: opt("--archived"),
-        appHost: appHostOf(process.env),
+        appHost: appHostOf(process.env), left: leftOf(process.env),
       });
       const out = await askKernel(controlSocket(process.env), "/import", req);
       console.log(JSON.stringify(out));

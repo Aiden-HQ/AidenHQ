@@ -5,7 +5,7 @@ import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
 import { appLogin } from "../modhost/index.ts";
 import type { Store, Tx } from "../store/index.ts";
-import { listed } from "./idmap.ts";
+import { listed, leave, LEFT_BEHIND } from "./idmap.ts";
 import { readOnlyPg, type ReadOnlyPg } from "./legacy.ts";
 import type { Counts, DumpSchema, StepCtx } from "./step.ts";
 
@@ -201,6 +201,23 @@ async function ensureAppSchemas(owner: Store, ws: WorkspaceId, legacyUrl: string
   }
 }
 
+/** Each app's schema on its own: one whose DDL the new database refuses is left behind by name, with its tables. */
+async function ensureEach(ctx: StepCtx, url: string, apps: string[], dump: DumpSchema) {
+  for (const app of apps)
+    await ensureAppSchemas(ctx.owner, ctx.ws, url, [app], dump).catch((e: unknown) => ctx.owner.tx((tx) => leave(tx, ctx.ws, ctx.stage, `${ctx.stage}.warehouse: ${app}`, e)));
+}
+
+/** One table's part of the copy: a table that can't be copied is left behind by name, and the others still come. */
+async function eachTable(ctx: StepCtx, tables: Table[], one: (t: Table) => Promise<void>): Promise<number> {
+  let failed = 0;
+  for (const t of tables)
+    await one(t).catch(async (e: unknown) => {
+      failed++;
+      await ctx.owner.tx((tx) => leave(tx, ctx.ws, ctx.stage, `${ctx.stage}.warehouse: ${t.schema}.${t.name}`, e));
+    });
+  return failed;
+}
+
 /**
  * Sets aside every live foreign key of the app schemas in `cutover.deferred_fks` (tables copy one at a time, in name
  * order, so a key would refuse a child before its parent), on every run: a re-run after `tail` restored them too. Only
@@ -220,13 +237,20 @@ async function deferForeignKeys(owner: Store, ws: WorkspaceId, schemas: string[]
   });
 }
 
-/** Puts back every app foreign key set aside at `pre`, validating it against the copied rows. */
-async function restoreForeignKeys(owner: Store, ws: WorkspaceId) {
-  await owner.tx(async (tx) => {
-    const { rows } = await tx.query("select tbl, name, def from cutover.deferred_fks where workspace_id = $1 order by schema, tbl, name", [ws]);
-    for (const f of rows.map((x) => Fk.parse(x))) await tx.query(`alter table ${f.tbl} add constraint ${ident(f.name)} ${f.def}`);
-    await tx.query("delete from cutover.deferred_fks where workspace_id = $1", [ws]);
-  });
+/** Puts back every app foreign key set aside at `pre`, validating it against the copied rows; one the rows don't satisfy still holds for new writes, and is listed. */
+async function restoreForeignKeys(ctx: StepCtx) {
+  const { rows } = await ctx.owner.pool.query("select tbl, name, def from cutover.deferred_fks where workspace_id = $1 order by schema, tbl, name", [ctx.ws]);
+  for (const f of rows.map((x) => Fk.parse(x))) {
+    const add = (def: string) =>
+      ctx.owner.tx(async (tx) => {
+        await tx.query(`alter table ${f.tbl} add constraint ${ident(f.name)} ${def}`);
+        await tx.query("delete from cutover.deferred_fks where workspace_id = $1 and tbl = $2 and name = $3", [ctx.ws, f.tbl, f.name]);
+      });
+    await add(f.def).catch(async (e: unknown) => {
+      await add(`${f.def.replace(/ NOT VALID$/i, "")} not valid`).catch(() => undefined);
+      await ctx.owner.tx((tx) => leave(tx, ctx.ws, ctx.stage, `${ctx.stage}.warehouse: ${f.tbl} foreign key ${f.name}`, e));
+    });
+  }
 }
 
 /** `pre`: copies `src_*` rows up to the legacy `seq` watermark and every keyed `app_*` row, while legacy runs. */
@@ -237,42 +261,25 @@ export async function warehousePre(ctx: StepCtx, dump: DumpSchema): Promise<Coun
   try {
     // The loaded modules' source declarations first: a served source's tables must exist before its legacy rows are copied,
     // or the copy below would leave them behind.
-    await ctx.modules?.schemas?.();
+    await ctx.modules?.schemas?.().catch((e: unknown) => ctx.owner.tx((tx) => leave(tx, ctx.ws, ctx.stage, "pre.warehouse: source declarations", e)));
     const mark = await watermark(wh);
     const tables = await legacyTables(wh);
     await leaveHistory(ctx.owner, tables);
     const apps = [...new Set(tables.filter((t) => APP.test(t.schema)).map((t) => t.schema))];
-    await ensureAppSchemas(ctx.owner, ctx.ws, url, apps, dump);
+    await ensureEach(ctx, url, apps, dump);
     await deferForeignKeys(ctx.owner, ctx.ws, apps);
-    const claimed = ctx.modules?.warehouse() ?? {};
-    // The source schemas the new core's modules serve, by schema: their legacy tables are those modules' data.
-    const served = new Map((await ctx.owner.pool.query("select schema, module from core.source_schemas where workspace_id = $1", [ctx.ws])).rows.map((r) => [String(r.schema), String(r.module)]));
     let legacy = 0;
-    for (const t of tables) {
-      if (!t.key.length || (SRC.test(t.schema) && !t.seq)) continue;
+    await eachTable(ctx, tables, async (t) => {
+      if (!t.key.length || (SRC.test(t.schema) && !t.seq)) return;
       const n = await ctx.owner.tx((tx) => targetOf(tx, t));
-      if (!n) {
-        const ref = `${t.schema}.${t.name}`;
-        // A module's declared warehouse table is that module's to carry (the `modules` step counts it); the legacy writer's
-        // `scope` table is the new core's own per-scope state, and `tail` lists it.
-        const by = Object.entries(claimed).find(([, ts]) => ts.includes(ref))?.[0];
-        if (by || t.name === "scope" || !SRC.test(t.schema)) continue;
-        const owner = served.get(t.schema);
-        if (!owner) continue;
-        const [count] = await wh.rows(z.object({ n: z.coerce.number() }), `select count(*) as n from ${ident(t.schema)}.${ident(t.name)}`);
-        const rows = count?.n ?? 0;
-        // A served source's table with rows and no new-core table is a loss, not a skip: stop while legacy is still live.
-        if (rows > 0) throw new Error(`warehouse: ${ref} holds ${rows} row${rows === 1 ? "" : "s"} and module ${owner} serves ${t.schema}, but the new core has no table ${t.name}: its rows would be lost (apply the module's source schema and run pre again)`);
-        continue;
-      }
-      // Listed at `tail`.
-      if (unkeyed(t, n).length) continue;
+      // One with no table in the new core, or re-keyed there, is counted and listed at `tail`.
+      if (!n || unkeyed(t, n).length) return;
       const [where, params] = t.seq && SRC.test(t.schema) ? ["seq <= $1", [mark.toString()]] : ["true", []];
       for await (const page of pages(wh, t, { where, params, select: rowJson(t, "x"), size: BATCH })) {
-        legacy += page.length;
         await ctx.owner.tx(async (tx) => (await session(tx), upsert(tx, ctx.ws, t, n, page.map((p) => p.v))));
+        legacy += page.length;
       }
-    }
+    });
     return { legacy, imported: legacy, dropped: {} };
   } finally {
     await wh.end();
@@ -358,7 +365,7 @@ async function keylessDiffers(tx: Tx, wh: ReadOnlyPg, ws: WorkspaceId, t: Table,
 
 const SeqRow = z.object({ schema: z.string(), name: z.string(), last: z.string().nullable(), called: z.boolean() });
 /** Sets each carried sequence to legacy's value; `src_meta.seq` never goes lower than it already is. */
-async function sequences(owner: Store, wh: ReadOnlyPg) {
+async function sequences(ctx: StepCtx, wh: ReadOnlyPg) {
   const rows = await wh.rows(
     SeqRow,
     `select schemaname as schema, sequencename as name, last_value::text as last, last_value is not null as called from pg_sequences
@@ -367,23 +374,29 @@ async function sequences(owner: Store, wh: ReadOnlyPg) {
   for (const s of rows) {
     if (s.last === null) continue;
     const name = `${ident(s.schema)}.${ident(s.name)}`;
-    const exists = await owner.pool.query("select 1 from pg_sequences where schemaname = $1 and sequencename = $2", [s.schema, s.name]);
+    const exists = await ctx.owner.pool.query("select 1 from pg_sequences where schemaname = $1 and sequencename = $2", [s.schema, s.name]);
     if (!exists.rowCount) continue;
-    if (s.schema === "src_meta") await owner.pool.query(`select setval($1::regclass, greatest((select last_value from ${name}), $2::bigint))`, [name, s.last]);
-    else await owner.pool.query("select setval($1::regclass, $2::bigint, $3)", [name, s.last, s.called]);
+    const set = s.schema === "src_meta"
+      ? ctx.owner.pool.query(`select setval($1::regclass, greatest((select last_value from ${name}), $2::bigint))`, [name, s.last])
+      : ctx.owner.pool.query("select setval($1::regclass, $2::bigint, $3)", [name, s.last, s.called]);
+    // The shared source sequence left behind its rows stops the move (verify.ts `sequence`); an app's own is its app's to repair.
+    await set.catch((e: unknown) => ctx.owner.tx((tx) => leave(tx, ctx.ws, ctx.stage, `${ctx.stage}.warehouse: sequence ${s.schema}.${s.name}`, e)));
   }
 }
 
 /** Fills each app materialized view legacy had filled (the schema-only dump makes it `WITH NO DATA`), once its tables are in. */
-async function refreshViews(owner: Store, wh: ReadOnlyPg) {
+async function refreshViews(ctx: StepCtx, wh: ReadOnlyPg) {
   const views = await wh.rows(z.object({ schema: z.string(), name: z.string() }), "select schemaname as schema, matviewname as name from pg_matviews where schemaname ~ '^app_[a-z0-9_]+$' and schemaname !~ '_pr_[0-9]+$' and ispopulated order by 1, 2");
   // A view that reads another view waits for it: each pass refreshes what it can, until a pass makes no progress.
   let left = views;
   while (left.length) {
     const failed: typeof left = [];
     let last: unknown;
-    for (const v of left) await owner.pool.query(`refresh materialized view ${qual(v)}`).catch((e: unknown) => (failed.push(v), (last = e)));
-    if (failed.length === left.length) throw new Error(`warehouse: materialized views ${failed.map((v) => `${v.schema}.${v.name}`).join(", ")} could not be refreshed: ${String(last)}`);
+    for (const v of left) await ctx.owner.pool.query(`refresh materialized view ${qual(v)}`).catch((e: unknown) => (failed.push(v), (last = e)));
+    if (failed.length === left.length) {
+      const names = failed.map((v) => `${v.schema}.${v.name}`).join(", ");
+      return void (await ctx.owner.tx((tx) => leave(tx, ctx.ws, ctx.stage, `${ctx.stage}.warehouse: materialized views`, new Error(`${names} could not be refreshed: ${String(last)}`))));
+    }
     left = failed;
   }
 }
@@ -397,8 +410,10 @@ export async function warehouseTail(ctx: StepCtx, dump: DumpSchema): Promise<Cou
     const tables = await legacyTables(wh);
     await leaveHistory(ctx.owner, tables);
     const apps = [...new Set(tables.filter((t) => APP.test(t.schema)).map((t) => t.schema))];
-    await ensureAppSchemas(ctx.owner, ctx.ws, url, apps, dump);
+    await ensureEach(ctx, url, apps, dump);
     await deferForeignKeys(ctx.owner, ctx.ws, apps);
+    // Before any row: a source or app must never hand out a number the copy already holds, whatever fails after this.
+    await sequences(ctx, wh);
     const claimed = ctx.modules?.warehouse() ?? {};
     // The source schemas the new core's modules serve, by schema: their legacy tables are those modules' data.
     const served = new Map((await ctx.owner.pool.query("select schema, module from core.source_schemas where workspace_id = $1", [ctx.ws])).rows.map((r) => [String(r.schema), String(r.module)]));
@@ -406,17 +421,17 @@ export async function warehouseTail(ctx: StepCtx, dump: DumpSchema): Promise<Cou
     let rekeyed = 0;
     // Each table the new core has no table of, in rows: left out for a reason, or lost (verification fails on it).
     const kinds: Record<string, Counts> = {};
-    for (const t of tables) {
+    const failed = await eachTable(ctx, tables, async (t) => {
       const n = await ctx.owner.tx((tx) => targetOf(tx, t));
-      // An app table made after the pre-copy has no DDL here yet; the cutover stops rather than leave its rows behind.
-      if (!n && APP.test(t.schema)) throw new Error(`warehouse: ${t.schema}.${t.name} appeared after the pre-copy; drop the new core's ${t.schema} and run pre again`);
+      // Its app's DDL never came, or the app made it after the pre-copy.
+      if (!n && APP.test(t.schema)) throw new Error("the new core has no such table: the app's schema did not come, or the app made the table after the pre-copy");
       if (!n) {
         const ref = `${t.schema}.${t.name}`;
         // A table a module declares (`legacy_import.warehouse`) is that module's to carry, and to count, in the modules step.
         const by = Object.entries(claimed).find(([, ts]) => ts.includes(ref))?.[0];
         if (by) {
           await ctx.owner.tx((tx) => listed(tx, ctx.ws, ctx.stage, { kind: "warehouse_table", ref, why: `carried by module ${by}'s legacy_import` }));
-          continue;
+          return;
         }
         missing++;
         const [count] = await wh.rows(z.object({ n: z.coerce.number() }), `select count(*) as n from ${ident(t.schema)}.${ident(t.name)}`);
@@ -426,7 +441,7 @@ export async function warehouseTail(ctx: StepCtx, dump: DumpSchema): Promise<Cou
         const why = owner ? `module ${owner} serves ${t.schema} and declares no legacy_import for this table: its rows are not carried` : t.name === "scope" ? "the legacy source writer's sync position: the new core keeps its own per-scope state" : "no table of that name in the new core";
         kinds[ref] = { legacy: rows, imported: 0, dropped: owner || !rows ? {} : { [why]: rows } };
         await ctx.owner.tx((tx) => listed(tx, ctx.ws, ctx.stage, { kind: "warehouse_table", ref, why: `${rows} row${rows === 1 ? "" : "s"}: ${why}` }));
-        continue;
+        return;
       }
       const lacks = unkeyed(t, n);
       if (lacks.length) {
@@ -437,13 +452,13 @@ export async function warehouseTail(ctx: StepCtx, dump: DumpSchema): Promise<Cou
         const why = `the new core keys it by ${lacks.join(", ")}, which legacy never recorded: its rows and their change history are not carried, and the source reads its history again`;
         kinds[ref] = { legacy: rows, imported: 0, dropped: rows ? { [why]: rows } : {} };
         await ctx.owner.tx((tx) => listed(tx, ctx.ws, ctx.stage, { kind: "warehouse_table", ref, why: `${rows} row${rows === 1 ? "" : "s"}: ${why}` }));
-        continue;
+        return;
       }
-      // An app's DDL came from `pre`; a column it added since would be left behind, so the cutover stops instead.
-      const drift = APP.test(t.schema) ? t.cols.filter((c) => !n.cols.has(c)) : [];
-      if (drift.length) throw new Error(`warehouse: ${t.schema}.${t.name} gained ${drift.join(", ")} after the pre-copy; drop the new core's ${t.schema} and run pre again`);
       if (t.key.length) await reconcile(ctx.owner, wh, ctx.ws, t, n);
       else await copyWhole(ctx.owner, wh, ctx.ws, t, n);
+      // An app's DDL came from `pre`: a column it added since stays behind, and its other columns are carried.
+      const drift = APP.test(t.schema) ? t.cols.filter((c) => !n.cols.has(c)) : [];
+      if (drift.length) await ctx.owner.tx((tx) => leave(tx, ctx.ws, ctx.stage, `${ctx.stage}.warehouse: ${t.schema}.${t.name} columns`, new Error(`${drift.join(", ")} appeared after the pre-copy and did not come`)));
       if (t.left?.length) {
         const ref = `${t.schema}.${t.name}`;
         const [count] = await wh.rows(z.object({ n: z.coerce.number() }), `select count(*) as n from ${qual(t)} where entity = any($1::text[])`, [t.left]);
@@ -454,13 +469,14 @@ export async function warehouseTail(ctx: StepCtx, dump: DumpSchema): Promise<Cou
           await ctx.owner.tx((tx) => listed(tx, ctx.ws, ctx.stage, { kind: "warehouse_history", ref, why: `${rows} row${rows === 1 ? "" : "s"} left: ${why}` }));
         }
       }
-    }
-    await restoreForeignKeys(ctx.owner, ctx.ws);
-    await sequences(ctx.owner, wh);
-    await refreshViews(ctx.owner, wh);
-    return { legacy: tables.length, imported: tables.length - missing - rekeyed, dropped: { ...(missing ? { no_table: missing } : {}), ...(rekeyed ? { "not carried": rekeyed } : {}) }, kinds };
+    });
+    await refreshViews(ctx, wh);
+    // The pre-copy's own failures are settled here: what still failed is listed as the tail's.
+    await ctx.owner.tx((tx) => tx.query("delete from cutover.report where workspace_id = $1 and kind = $2 and starts_with(ref, 'pre.warehouse')", [ctx.ws, LEFT_BEHIND]));
+    return { legacy: tables.length, imported: tables.length - missing - rekeyed - failed, dropped: { ...(missing ? { no_table: missing } : {}), ...(rekeyed + failed ? { "not carried": rekeyed + failed } : {}) }, kinds };
   } finally {
-    await wh.end();
+    // Whatever stopped the copy, the apps open with their foreign keys (the pre-copy set them aside too).
+    await restoreForeignKeys(ctx).finally(() => wh.end());
   }
 }
 

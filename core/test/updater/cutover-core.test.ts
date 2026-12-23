@@ -178,6 +178,15 @@ describe("the new core's cutover adapter", () => {
   });
 
 
+  test("an app volume that copies only in part is removed again, and the move goes on", async () => {
+    const t = setup({ fail: (line) => (line.includes("--entrypoint cp") && line.includes("app-notes_data") ? { code: 1, out: "", err: "No space left on device" } : undefined) });
+    expect((await t.run()).phase).toBe("good");
+    const made = t.calls.find((c) => c.argv.slice(0, 3).join(" ") === "docker volume create" && c.argv.includes("aidenhq.app=app-notes"))?.argv.at(-1);
+    expect(made).toBeDefined();
+    expect(t.calls.some((c) => c.argv.join(" ") === `docker volume rm ${made}`)).toBe(true);
+    expect(t.calls.some((c) => c.env?.AIDENHQ_MOVE_LEFT?.includes("No space left on device"))).toBe(true);
+  });
+
   test("before the commit point it changes nothing legacy owns", async () => {
     const t = setup();
     const end = await t.run();
