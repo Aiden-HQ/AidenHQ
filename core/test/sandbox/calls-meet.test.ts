@@ -183,8 +183,8 @@ test("it says what it is before it reads anything, then hears captions and chat,
   expect(line.person).toEqual({ ref: "spaces/x/devices/ann", name: "Ann" });
   await act("caption", { key: 1, who: "Ann", photo: "ann", text: "Aiden, what is the plan? For Monday." });
   await heard("the next line", caption("For Monday."));
-  await act("caption", { key: 1, who: "Ann", photo: "ann", text: "Something else" });
-  await heard("new words in the same row", caption("Something else"));
+  await act("caption", { key: 1, who: "Ann", photo: "ann", text: "Thanks" });
+  await heard("new words in the same row", caption("Thanks"));
   await act("caption", { key: 2, who: "You", text: "These are my own words" });
   // Somebody else calling themselves Ann, with no picture of hers.
   await act("caption", { key: 3, who: "Ann", photo: "eve", text: "I am Ann too" });
@@ -207,6 +207,7 @@ test("it says what it is before it reads anything, then hears captions and chat,
   expect((await pageSaw()).filter((s) => "typed" in s)).toHaveLength(3);
   expect(await status()).toMatchObject({ state: "in_call", call: { id, captions: true, chat: true } });
 
+  expect(log.filter(caption("Thanks"))).toHaveLength(1);
   await act("message", { who: "Bob", text: "Aiden, please leave the call." });
   expect(await ending(id)).toBe("asked_to_leave");
   await sawPage("Aiden leave", (s) => s.left === true);

@@ -10,8 +10,8 @@ const SETTLED_MS = 1_500;
 const RETRY_MS = 10_000;
 
 export type Line = { line: string; person: Who; text: string; final: boolean };
-/** One row on screen. `said`: its words already given as final lines. */
-type Row = { el: Element; name: string; line: string; text: string; said: string[]; changed: number; final: boolean };
+/** One row on screen. `shown`: all its words; `said`: the ones it showed when its last line became final. */
+type Row = { el: Element; name: string; line: string; text: string; shown: string[]; said: string[]; changed: number; final: boolean };
 
 const page = crypto.randomUUID().slice(0, 8);
 let rows: Row[] = [];
@@ -81,7 +81,7 @@ export function captions(): Line[] {
     };
     let row = rows.find((r) => r.el === el && r.name === name) ?? rows.find(redrawn);
     if (!row) {
-      row = { el, name, line: `${page}-${++count}`, text: "", said: [], changed: now, final: false };
+      row = { el, name, line: `${page}-${++count}`, text: "", shown: [], said: [], changed: now, final: false };
       rows.push(row);
     }
     row.el = el;
@@ -90,13 +90,14 @@ export function captions(): Line[] {
     if (!next || row.text.startsWith(next)) continue;
     if (row.final) Object.assign(row, { line: `${page}-${++count}` });
     row.text = next;
+    row.shown = text.split(" ");
     row.changed = now;
     give(row, false);
   }
   for (const r of rows) {
     if (r.final || now - r.changed < SETTLED_MS) continue;
     give(r, true);
-    r.said = [...r.said, ...r.text.split(" ")];
+    r.said = r.shown;
     r.text = "";
   }
   rows = rows.filter((r) => r.el.isConnected || !r.final);
