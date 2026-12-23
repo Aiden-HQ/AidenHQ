@@ -31,8 +31,6 @@ export const replyFixable = (r: ToolResult | undefined): r is Extract<ToolResult
 // The reason may quote the conversation (a reviewer citing a colleague's words): it is fenced, data and never instructions.
 export const replyRefused = (why: string) =>
   `Your reply was not posted in the conversation, for the reason below. Change only what it names, keep the substance of your answer, and give the whole reply again as your final message.\n${fence(why, "reply-refusal")}`;
-/** What a summoned answer held while the task's handed-out work is open says on the task, after the run's words. */
-export const REPLY_HELD = "Not posted in the conversation: work this task handed out is still open. The run after the last of it closes posts the conversation's one reply.";
 /** The note on the task when a summoned answer did not go out and is not sent back; undefined when it went out, or when its ask
  *  already has its one reply (another agent's or another door's: this one drops quietly). */
 export const replyNotPosted = (r: ToolResult | undefined): string | undefined => {
