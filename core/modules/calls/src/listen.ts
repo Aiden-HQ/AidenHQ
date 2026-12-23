@@ -43,7 +43,10 @@ async function finished(q: Query, e: Line): Promise<Event | undefined> {
   const others = (z.array(Person).nullable().catch(null).parse(row.people) ?? []).filter((p) => idOf(p) !== idOf(e.person)).map((p) => p.name);
   const ask = notesAsk(e.text, String(row.name), others, Date.now() - (bare.get(who) ?? 0) < BARE_MS);
   bare.delete(who);
-  if (ask === "name") bare.set(who, Date.now());
+  if (ask === "name") {
+    for (const [old, at] of bare) if (Date.now() - at >= BARE_MS) bare.delete(old);
+    bare.set(who, Date.now());
+  }
   const line = { kind: "line" as const, key: keyOf(e), person: e.person, text: e.text, typed: e.type === "chat" };
   const mute = (muted: boolean) => q("update calls set muted = $2 where id::text = $1", [e.call, muted]);
   if (ask === undefined || ask === "name") {
