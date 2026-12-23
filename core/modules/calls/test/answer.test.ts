@@ -644,8 +644,6 @@ test("a model gets 15 seconds and a look-up 90, then the question is noted for t
   expect(c.said()).toEqual([]);
   await c.later(1);
   expect(c.said()).toEqual([STILL]);
-  await c.types(TOM, "Aiden, is there an email from Ann?");
-  c.said();
   await c.later(14);
   for (let n = 0; n < 43; n++) await c.later(1);
   expect(c.said()).toEqual([STILL, STILL, STILL]);
@@ -654,6 +652,11 @@ test("a model gets 15 seconds and a look-up 90, then the question is noted for t
   found("Yes, at noon.");
   await c.later(0);
   expect(c.said()).toEqual([]);
+  // Typed, the first word stays in sight.
+  const typed = await withOwner({});
+  await typed.types(TOM, "Aiden, did the email arrive?");
+  await typed.later(30);
+  expect(typed.said()).toEqual(["look up: Aiden, did the email arrive?", LOOKING.replace("say", "chat")]);
   // It runs out while another answer has the turn, and a subject that says more than the question did is not used.
   let answered: (r: Raw) => void = () => {};
   const d = await withOwner({ model: (a) => (/email/.test(a.text) ? { outcome: "look_up", about: "the Brightleaf email", text: "it" } : new Promise((done) => (answered = done))) });

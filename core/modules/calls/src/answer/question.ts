@@ -284,7 +284,7 @@ export function step(s: State, e: Event, now: number, who: Who): Action[] {
     const next = s.questions.find((q) => q.stage.at === "heard" || q.stage.at === "ready");
     if (next?.stage.at === "ready") give(next, next.stage.words, next.stage.approved);
     else if (next) think(next);
-    else if (now - (s.spoke ?? 0) >= SILENCE_MS) {
+    else if (e.kind === "tick" && now - (s.spoke ?? 0) >= SILENCE_MS) {
       const waits = s.questions.flatMap((q) => (q.stage.at === "looking" && !q.typed ? [{ q, stage: q.stage }] : []));
       const due = waits.find((x) => now >= x.stage.still);
       if (!due) return;
