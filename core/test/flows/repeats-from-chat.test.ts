@@ -266,3 +266,29 @@ test("one stopped while its first run is owed never runs", async () => {
   expect(await runs(l)).toEqual([]);
   expect(await said(l, chat, rhea)).toEqual([]);
 }, 60_000);
+
+test("a schedule stored before repeats had a scope runs as it did: its own tools or all of its agent's, and nothing posted anywhere", async () => {
+  const l = await fresh();
+  const { rhea } = await team(l);
+  // A task made to repeat (over MCP or on the Board), and a module's routines without and with tools of their own.
+  const definition = await l.tx((w) => createTask(w, { title: "Old report", body: "Report.", assignee: { agent: rhea }, by: l.owner, authority: "owner", quiet: true }));
+  const n = await numberOf(l, definition);
+  const store = async (template: Record<string, unknown>, module: string | null, key: string | null) =>
+    String((await l.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at, module, key) values ($1, $2, $3, '0 8 * * *', 'UTC', now() + interval '1 day', $4, $5) returning id", [l.ws, rhea, JSON.stringify(template), module, key]))[0]?.id);
+  const old = await store({ title: "Old report", body: `Definition: task #${n}.\n\nReport.`, authority: "owner", catch_up: "latest", concurrency: "skip_if_active" }, null, null);
+  await l.q("update core.tasks set schedule_id = $2 where id = $1", [definition, old]);
+  const brief = await store({ title: "Brief", body: "Brief." }, "m", "m.brief");
+  const recipe = await store({ title: "Recipe", body: "Recipe.", tools: ["jira.search"] }, "m", "m.recipe");
+  l.replyAs(rhea, words("Done."), words("Done."), words("Done."));
+  await nextSlot(l);
+  await done(l, 3);
+  const filed = Object.fromEntries((await l.q("select title, schedule_id, tools from core.tasks where created_by->>'kind' = 'schedule'")).map((r) => [String(r.title), { schedule: r.schedule_id, tools: r.tools }]));
+  expect(filed).toEqual({ "Old report": { schedule: old, tools: null }, Brief: { schedule: brief, tools: null }, Recipe: { schedule: recipe, tools: ["jira.search"] } });
+  expect(l.served(rhea).filter((names) => names.includes("slack__post"))).toHaveLength(2);
+  expect(await notices(l)).toEqual([]);
+  // Its definition is a task like any other: what the owner says on it still reaches its agent.
+  expect(await l.attempts(definition)).toEqual([]);
+  l.replyAs(rhea, words("Will do."));
+  await l.tx((w) => comment(w, definition, { body: "Shorter, please", by: l.owner }));
+  await l.settled(definition);
+}, 60_000);
