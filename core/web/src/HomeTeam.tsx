@@ -53,7 +53,7 @@ export function TeamTiles({ team, asking, noModel, pending }: { team: Mate[]; as
       </header>
       <div className="home-team-grid">
         {team.map((t) => (
-          <Tile key={t.agent.key} href={`#/agents/t/${t.agent.key}`} name={t.agent.key} title={t.agent.name} status={status(t)} face={<Face seed={t.agent.key} {...faceProps(t.face)} state={faceState(t.state, asking.has(t.agent.key))} size={40} label={t.agent.name} />}>
+          <Tile key={t.agent.key} href={`#/agents/t/${t.agent.key}`} name={t.agent.key} title={t.agent.name} status={status(t)} face={<Face seed={t.agent.key} {...faceProps(t.face)} state={faceState(unknown ? "idle" : t.state, asking.has(t.agent.key))} size={40} label={t.agent.name} />}>
             {t.job}
           </Tile>
         ))}
