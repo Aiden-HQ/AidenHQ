@@ -2722,6 +2722,10 @@
               ]
             }
           },
+          "read_only": {
+            "type": "boolean",
+            "const": true
+          },
           "max_parallel": {
             "type": "integer",
             "minimum": 1,
@@ -3097,6 +3101,10 @@
                 }
               ]
             }
+          },
+          "report": {
+            "type": "string",
+            "const": "chat"
           }
         },
         "required": [
@@ -4641,5 +4649,5 @@
     "description"
   ],
   "additionalProperties": false,
-  "title": "AidenHQ module manifest (module API 3.29.0)"
+  "title": "AidenHQ module manifest (module API 3.30.0)"
 }

@@ -14,7 +14,7 @@ import { closeRetiredRoutineTasks, handOverRoutine } from "./subscribe/routines.
 import { plan } from "./board.ts";
 import { blocksAgentWork } from "./blocking.ts";
 import { rebalance } from "./rebalance.ts";
-import { applyPending, authorityFor, awaitsModel, childOf, createTask, emit, fireWake, Report, scopeOfActor, type W, type WorkDeps } from "./tasks.ts";
+import { applyPending, authorityFor, awaitsModel, childOf, createTask, emit, fireWake, quietChatTask, Report, scopeOfActor, type W, type WorkDeps } from "./tasks.ts";
 import { routineModel } from "./routine-model.ts";
 import { renderRoutineBody } from "./routine-body.ts";
 import { stalledIncidents } from "./incidents.ts";
@@ -50,6 +50,8 @@ type Pressed = { authority: Authority; scope: string[] | null; provenance: Prove
 // Every run is the schedule's own, whoever asked for it. A slot's task points at its schedule, so the Board shows it as recurring
 // and the stale pass leaves it alone; one the owner `pressed` is a one-off with no `schedule_id`, filed once under its key.
 async function fileRun(w: W, s: { id: string; agent_id: AgentId; task_template: z.infer<typeof Template>; tz: string | null }, input: { key: string; body: Record<string, unknown> }, o: { markers?: string[]; slot?: Date; pressed?: Pressed } = {}) {
+  // Its result lands in its agent's own chat, made here when the owner never wrote in it.
+  if (s.task_template.report?.own) await quietChatTask(w, s.agent_id, { kind: "system" });
   const { authority: own = "owner", reads, tools: listed } = s.task_template;
   const scope = o.pressed?.scope ?? null;
   const tools = (scope && listed?.filter((t) => scope.includes(t))) ?? listed ?? scope;
@@ -451,7 +453,8 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
       });
     }
     // A routine's run is owed the first time its after_connect connection is connected; owed runs file once eligible.
-    const connectedSql = "exists (select 1 from core.connections c where c.workspace_id = s.workspace_id and c.name = s.after_connect and c.status = 'connected')";
+    // What the core serves itself (its own tools, the web) has no connection row: it is always there.
+    const connectedSql = "(s.after_connect in ('core', 'web') or exists (select 1 from core.connections c where c.workspace_id = s.workspace_id and c.name = s.after_connect and c.status = 'connected'))";
     const owing = await store.pool.query(
       `select distinct workspace_id from core.schedules s where cardinality(owed) > 0 or (${connectedSql} and not ${filedSql("after_connect")})`,
     );

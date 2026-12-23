@@ -5,7 +5,6 @@ import type { ModuleRow } from "./kernel-modules";
 
 export const ADD_KINDS = ["agents", "repeats", "apps"] as const;
 export type AddKind = (typeof ADD_KINDS)[number];
-export const KIND_WORD: Record<AddKind, string> = { agents: "Agent", repeats: "Repeating task", apps: "App" };
 export const KINDS_WORD: Record<AddKind, string> = { agents: "Agents", repeats: "Repeating tasks", apps: "Apps" };
 
 /** A part AidenHQ ships to run on. Anyone else's module with no other kind runs agents of its own. */

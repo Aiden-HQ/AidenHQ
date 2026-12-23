@@ -19,22 +19,25 @@
 .helper-flag { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 0 16px 10px; font-size: var(--text-sm); }
 
 /* Add: the describe card, the tools row, a card's foot, the receipt and the installed rows. */
-.describe { display: grid; gap: 8px; }
+.describe { display: grid; gap: 10px; }
+.describe-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; }
 .describe label { font-weight: 650; font-size: var(--text-lg); }
 .describe p { margin: 0; color: var(--muted); font-size: var(--text-sm); }
 .describe p a { white-space: normal; }
 .describe-row { display: flex; gap: 8px 10px; flex-wrap: wrap; align-items: center; }
 .describe-row > .ui-input { flex: 1 1 22rem; }
+/* One line for a sentence; it grows with a longer ask. */
+.describe textarea { field-sizing: content; resize: none; max-height: 14rem; line-height: 1.45; }
 .tools-row { display: flex; gap: 10px 12px; align-items: center; flex-wrap: wrap; }
 .tools-row > .ui-input, .tools-row > .mods-search { max-width: 26rem; flex: 1 1 16rem; }
 .tools-row.one .src { margin-left: auto; }
 .tools-row.one .src .ui-select { width: 11rem; }
 .tools-row .ui-seg { max-width: 100%; }
-.add-tile .ui-tile-desc { -webkit-line-clamp: 3; line-clamp: 3; }
+.add-tile { gap: 8px; padding: 12px 14px; align-content: start; }
+.add-tile .ui-tile-desc { -webkit-line-clamp: 3; line-clamp: 3; min-height: 0; }
+.add-tile .job { margin-left: 4px; }
+.add-facts { display: inline-block; color: var(--text); }
 .add-tile .ui-tile-title button { position: relative; z-index: 1; }
-.add-foot > span:first-child { flex: 1; min-width: 0; }
-.add-foot { margin-top: auto; display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: var(--text-sm); color: var(--muted); }
-.add-foot .btn { position: relative; z-index: 1; }
 .add-note { margin: 0; font-size: var(--text-sm); color: var(--muted); }
 .add-foot-line { font-size: var(--text-sm); }
 .receipt { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; padding: 12px 16px; border-radius: var(--radius); border: 1px solid color-mix(in srgb, var(--working) 45%, var(--border)); background: color-mix(in srgb, var(--working) 7%, var(--surface)); font-size: var(--text-md); }
@@ -60,8 +63,11 @@
 @media (max-width: 860px) {
   .installed .li-text > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
   .tools-row > .ui-input, .tools-row > .mods-search { max-width: none; }
-  .tools-row.one .src { margin-left: 0; width: 100%; }
-  .tools-row.one .src .ui-select { width: 100%; }
+  /* Search and source share a line; the kinds sit under them. */
+  .tools-row.one > .ui-input { flex: 1 1 10rem; }
+  .tools-row.one .src .ui-select { width: 9rem; }
+  .tools-row.one .ui-seg { order: 1; }
+  .describe-row > .ui-input { flex-basis: 100%; }
   /* The switch stays on the row; a row with a state or a button gives them their own line. */
   .list-card.installed > li:has(.li-acts > * + *) { flex-wrap: wrap; }
   .list-card.installed > li:has(.li-acts > * + *) > .li-acts { width: 100%; justify-content: flex-start; padding-left: 44px; }

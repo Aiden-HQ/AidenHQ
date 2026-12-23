@@ -23,6 +23,7 @@ agents:
       - tasks.look-first
     connections:
       core?: [fleet_catalog]
+      code?: [agent_new]
       apps?:
         - app_list
         - app_status

@@ -3,6 +3,7 @@
 // name, Undo); a listing from a source opens the install dialog. A card's name opens its details. Packages that only bring a
 // connection are on Connections, and system parts are under Settings.
 import { useEffect, useMemo, useRef, useState } from "react";
+import { openAsk } from "./AskAiden";
 import { actionOf } from "./Connections";
 import { FirstLook } from "./FirstLook";
 import { InstallDialog, isEntry } from "./InstallDialog";
@@ -11,11 +12,10 @@ import { chatApi, sendRequests } from "./kernel-chat";
 import type { ConnectionTile } from "./kernel-connections";
 import type { Listing, ModuleRow } from "./kernel-modules";
 import { marketName, Marketplaces } from "./Marketplaces";
-import { addKind, ADD_KINDS, KIND_WORD, KINDS_WORD, type AddKind } from "./brings";
+import { addKind, ADD_KINDS, KINDS_WORD, type AddKind } from "./brings";
 import { publisher, turnOnChanges, useModuleSwitch } from "./ModuleParts";
 import { SavedReceipt } from "./live-save";
 import { BuildCard } from "./modules/apps-platform/BuildCard";
-import { BUILDER_KEYS } from "./modules/apps-platform/data";
 import { needsYou, openBuilds } from "./modules/apps-platform/apps-model";
 import { APP_QUERIES } from "./modules/apps-platform/hooks";
 import { useBuildInClaude } from "./modules/apps-platform/build-in-claude";
@@ -33,6 +33,9 @@ type Kind = "all" | AddKind;
 const teammateFor = (rows: TeammateRow[], ref: string) => rows.find((r) => r.ref === ref) ?? rows.find((r) => r.module === ref && !r.onTeam) ?? rows.find((r) => r.module === ref);
 /** Which source a module or listing comes from: AidenHQ, the owner's own modules, or a marketplace. */
 const sourceOf = (m: ModuleRow | undefined) => (m?.tier === "local" ? "yours" : m?.tier === "third-party" && m.source && "marketplace" in m.source ? m.source.marketplace : "aidenhq");
+
+/** A repeating task looks like an app on its card, so it says so. */
+const marked = (kind: AddKind) => (kind === "repeats" ? "Repeating task" : "");
 
 type Card = { key: string; kind: Kind; source: string; text: string; rank: number; node: (i: number) => React.ReactNode };
 
@@ -87,13 +90,14 @@ export function AddBrowse({ entry, setup }: { entry?: string | undefined; setup?
     for (const m of modules ?? []) {
       const kind = addKind(m.brings, m.tier === "official");
       if (m.on || teammateModules.has(m.name) || !kind) continue;
-      out.push({ key: `m:${m.name}`, kind, source: sourceOf(m), rank: 1, text: `${m.name} ${m.title} ${m.description}`, node: (i) => <AddonCard key={m.name} i={i} name={m.title} desc={m.description} foot={`${KIND_WORD[kind]}${m.tier === "official" ? "" : ` · ${publisher(m)}`}`} onOpen={() => (location.hash = `#/agents/modules/${m.name}`)} action={<Button size="sm" onClick={() => add(m)}>Add</Button>} /> });
+      const facts = [marked(kind), m.tier === "official" ? "" : publisher(m)];
+      out.push({ key: `m:${m.name}`, kind, source: sourceOf(m), rank: 1, text: `${m.name} ${m.title} ${m.description}`, node: (i) => <AddonCard key={m.name} i={i} name={m.title} desc={m.description} facts={facts} onOpen={() => (location.hash = `#/agents/modules/${m.name}`)} action={<Button size="sm" onClick={() => add(m)}>Add</Button>} /> });
     }
     for (const l of listings) {
       const kind = addKind(l.consent.brings, false);
       if (!kind) continue;
-      const need = l.consent.needs.length ? `needs ${products(l.consent.needs).join(", ")}` : "";
-      out.push({ key: `l:${l.marketplace}/${l.name}`, kind, source: l.marketplace, rank: 1, text: `${l.name} ${l.title} ${l.description}`, node: (i) => <AddonCard key={`${l.marketplace}/${l.name}`} i={i} name={l.title || titleOf(l.name)} desc={l.description} foot={[KIND_WORD[kind], marketName(l.marketplace), need].filter(Boolean).join(" · ")} onOpen={() => setOpen(`${l.name}@${l.marketplace}`)} action={<Button size="sm" onClick={() => setOpen(`${l.name}@${l.marketplace}`)}>Install</Button>} /> });
+      const facts = [marked(kind), marketName(l.marketplace), needsLine(products(l.consent.needs))];
+      out.push({ key: `l:${l.marketplace}/${l.name}`, kind, source: l.marketplace, rank: 1, text: `${l.name} ${l.title} ${l.description}`, node: (i) => <AddonCard key={`${l.marketplace}/${l.name}`} i={i} name={l.title || titleOf(l.name)} desc={l.description} facts={facts} onOpen={() => setOpen(`${l.name}@${l.marketplace}`)} action={<Button size="sm" onClick={() => setOpen(`${l.name}@${l.marketplace}`)}>Install</Button>} /> });
     }
     return out.sort((a, b) => a.rank - b.rank);
   }, [mates, q.data, conns.data, roster.data, setup]);
@@ -139,7 +143,7 @@ export function AddBrowse({ entry, setup }: { entry?: string | undefined; setup?
       )}
       <DescribeBar />
       <div className="tools-row one">
-        <Input type="search" placeholder="Search by name or what it does" aria-label="Search what you can add" value={search} onChange={(e) => setSearch(e.target.value)} />
+        <Input type="search" placeholder="Search agents or apps" aria-label="Search what you can add" value={search} onChange={(e) => setSearch(e.target.value)} />
         {kinds.length > 1 && <Segmented label="Kind" value={picked} onChange={setKind} options={[["all", "Everything"], ...kinds.map((k) => [k, KINDS_WORD[k]] as const)]} />}
         <span className="src">
           <Select aria-label="Source" value={source} onChange={setSource} options={[["all", "All sources"], ["aidenhq", "AidenHQ"], ...((modules ?? []).some((m) => m.tier === "local") ? [["yours", "Yours"] as const] : []), ...markets.map((m) => [m, marketName(m)] as const)]} />
@@ -167,16 +171,23 @@ export function AddBrowse({ entry, setup }: { entry?: string | undefined; setup?
   );
 }
 
+const needsLine = (names: string[]) => (names.length ? `Needs ${andList(names)}` : "");
+/** What a card says under its name: what it does, then what a reader should know before adding it (its source, what it needs). */
+function Says({ text, facts }: { text: string; facts: string[] }) {
+  const more = facts.filter(Boolean).join(" · ");
+  return text || more ? <p className="ui-tile-desc">{text} {more && <span className="add-facts">{more}</span>}</p> : null;
+}
+
 /** A card of a module or a listing: its name opens its details, one press adds it. */
-function AddonCard({ i, name, desc, foot, action, onOpen }: { i: number; name: string; desc: string; foot: string; action: React.ReactNode; onOpen: () => void }) {
+function AddonCard({ i, name, desc, facts, action, onOpen }: { i: number; name: string; desc: string; facts: string[]; action: React.ReactNode; onOpen: () => void }) {
   return (
     <article className={`ui-tile mate-tile add-tile enter ${hueClass(name)}`} style={cssVars({ "--i": Math.min(i, 12) })}>
       <div className="ui-tile-head">
-        <Monogram name={name} />
+        <Monogram name={name} size={36} />
         <h3 className="ui-tile-title"><button type="button" onClick={onOpen}>{name}</button></h3>
+        <span className="ui-tile-action">{action}</span>
       </div>
-      <p className="ui-tile-desc">{desc}</p>
-      <div className="add-foot"><span>{foot}</span>{action}</div>
+      <Says text={desc} facts={facts} />
     </article>
   );
 }
@@ -206,19 +217,13 @@ function TeammateCard({ row, i, marked, mod, products, roster, onAdd, onOpen }: 
   };
   const needs = row.onTeam && row.connections.length > 0;
   const paused = row.onTeam && roster.some((a) => (a.key === row.key || row.staff.includes(a.key)) && a.schedules.some((s) => s.paused));
-  const foot = !row.onTeam ? `Agent${row.connections.length ? ` · needs ${products(row.connections).join(", ")}` : ""}` : needs ? `On your team · needs ${products(row.connections).join(", ")}` : paused ? "On your team · repeating tasks paused" : "On your team";
+  const facts = [needsLine(products(row.connections)), paused && !needs ? "Repeating tasks paused" : ""];
   return (
     <article className={`ui-tile mate-tile add-tile enter ${hueClass(row.key)}${marked ? " ui-tile-needs" : ""}`} style={cssVars({ "--i": Math.min(i, 12) })} data-ref={row.ref}>
       <div className="ui-tile-head">
-        <Face seed={row.key} {...faceProps(row.face)} size={40} label={row.name} />
-        <h3 className="ui-tile-title"><button type="button" onClick={onOpen}>{row.name} · {row.job}</button></h3>
-      </div>
-      {(row.does || row.sample) && <p className="ui-tile-desc">{aboutTeammate(row)}</p>}
-      {note && <p className="add-note" role="status">{note}</p>}
-      {started && <FirstLook row={row} />}
-      <div className="add-foot">
-        <span>{foot}</span>
-        <span className="describe-row">
+        <Face seed={row.key} {...faceProps(row.face)} size={36} label={row.name} />
+        <h3 className="ui-tile-title"><button type="button" onClick={onOpen}>{row.name} <span className="job">{row.job}</span></button></h3>
+        <span className="ui-tile-action">
           {!row.onTeam ? (
             mod ? <Button size="sm" onClick={() => onAdd(mod)}>Add</Button> : <LinkButton size="sm" href={`#/agents/add?entry=${encodeURIComponent(row.module)}`}>Add</LinkButton>
           ) : needs ? (
@@ -231,56 +236,70 @@ function TeammateCard({ row, i, marked, mod, products, roster, onAdd, onOpen }: 
           )}
         </span>
       </div>
+      <Says text={aboutTeammate(row)} facts={facts} />
+      {note && <p className="add-note" role="status">{note}</p>}
+      {started && <FirstLook row={row} />}
     </article>
   );
 }
 
+const FRONT = "chief-of-staff";
 /**
- * The page's one primary action: describe the job in a sentence and the Agent Architect looks for an existing teammate first, then
- * designs one. "New teammate: <text>" goes to its chat; the owner lands in the hire's Studio, which holds the request open by its
- * identifier until the Architect's record exists. Without the agent builder on the roster the bar says where to turn it on.
+ * The page's one primary action: a job in a sentence, sent to the chief of staff as the owner's message in a chat that opens here. It
+ * checks the team, makes an agent that reads and reports at once, and brings in the Agent Architect for more. Without it on the roster
+ * the bar says where to turn it on.
  */
 function DescribeBar() {
-  // The roster follows module and agent changes, so turning the agent builder on from this page enables the bar.
+  // The roster follows module and agent changes, so turning it on from this page enables the bar.
   const roster = useQuery(QUERIES.roster);
-  const builder = roster.data ? roster.data.roster.some((a) => a.key === BUILDER_KEYS.teammate && a.state !== "paused") : roster.error ? false : null;
+  const front = roster.data?.roster.find((a) => a.key === FRONT);
+  const name = front?.name ?? "Aiden";
+  const ready = roster.data ? !!front && front.state !== "paused" : roster.error ? false : null;
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const requests = useRef(sendRequests());
   const claude = useBuildInClaude("teammate");
   const job = text.trim();
-  const file = async () => {
-    if (!job || busy) return;
+  const ask = async () => {
+    if (!job || busy || !ready) return;
     setBusy(true);
     setError("");
-    const words = `New teammate: ${job}`;
+    const words = `New agent: ${job}`;
+    const at = location.hash;
     try {
-      const { identifier } = await chatApi.start(BUILDER_KEYS.teammate, words, requests.current.idFor(words));
-      // The owner may have moved on while it was filed: only the page that asked is taken to the Studio.
-      if (location.hash.startsWith("#/agents/add")) location.hash = `#/agents/m/apps/hire/${identifier.toLowerCase()}`;
+      const { task } = await chatApi.start(FRONT, words, requests.current.idFor(words));
+      requests.current.landed();
+      setText("");
+      // The owner may have moved on while it was sent: the panel opens only over the page that asked.
+      if (location.hash === at) openAsk({ chat: task });
     } catch (e) {
-      setError(`Couldn't ask the Agent Architect: ${errText(e)}`);
+      setError(`Couldn't ask ${name}: ${errText(e)}`);
     } finally {
       setBusy(false);
     }
   };
   return (
-    <form className="describe ui-card" onSubmit={(e) => (e.preventDefault(), void file())}>
-      <label htmlFor="hire-describe">Describe who you need</label>
+    <form className="describe ui-card" onSubmit={(e) => (e.preventDefault(), void ask())}>
+      <div className="describe-head">
+        <label htmlFor="hire-describe">Describe who you need</label>
+        {ready === false ? (
+          <p>{name} makes new agents, and is off. <a href={front ? `#/agents/all/${FRONT}` : "#/agents/add?view=installed"}>Turn {name} on</a>.</p>
+        ) : (
+          <p>An agent that reads and reports is ready in about a minute. For more than that, you design it together first.</p>
+        )}
+      </div>
       <div className="describe-row">
-        <Input id="hire-describe" placeholder="One sentence, like: chase unpaid invoices" value={text} disabled={builder === false} onChange={(e) => setText(e.target.value)} />
-        <Button type="submit" variant="primary" disabled={!job || busy || !builder}>{busy ? "Asking…" : "Design this teammate"}</Button>
-        <Button type="button" variant="quiet" title="Copies a prompt for your own Claude Code or Codex session; the teammate lands here when it is done" onClick={() => void claude.start(job)}>Build it in Claude Code instead</Button>
+        <textarea
+          id="hire-describe" className="ui-input" rows={1} placeholder="Tell me every morning which tickets nobody picked up" value={text} disabled={ready === false}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void ask(); } }}
+        />
+        <Button type="submit" variant="primary" disabled={!job || busy || !ready}>{busy ? "Asking…" : `Ask ${name}`}</Button>
+        <Button type="button" variant="quiet" title="Copies a prompt for your own Claude Code or Codex session; the agent lands here when it is done" onClick={() => void claude.start(job)}>Build it in Claude Code instead</Button>
       </div>
       {claude.panel}
-      {builder === false ? (
-        <p>Describing a new teammate needs the agent builder. <a href="#/agents/add?view=installed">Turn it on in Installed</a>.</p>
-      ) : error ? (
-        <p className="hire-bar-error" role="alert">{error}</p>
-      ) : (
-        <p>The Agent Architect checks your team first, so two don't do the same job.</p>
-      )}
+      {error && <p className="hire-bar-error" role="alert">{error}</p>}
     </form>
   );
 }

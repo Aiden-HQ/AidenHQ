@@ -134,8 +134,8 @@ describe("Add: browse", () => {
       return undefined;
     });
     const el = await mount(createElement(AddView, {}));
-    expect(el.textContent).toContain("Cleo · Closes deals");
-    expect(el.textContent).toContain("needs Hubspot");
+    expect(el.textContent).toContain("Cleo Closes deals");
+    expect(el.textContent).toContain("Needs Hubspot");
     // A card says what the teammate does; a sample is never shown as something that happened.
     expect(el.textContent).toContain("Finds people worth writing to.");
     expect(el.textContent).toContain("Example: I follow up on every open deal.");
@@ -145,11 +145,11 @@ describe("Add: browse", () => {
     expect(el.textContent).toContain("2 repeating tasks resumed");
   });
 
-  it("describes a teammate in one sentence: the Agent Architect is asked, and the hire opens in its Studio", async () => {
+  it("describes who you need in one sentence: it is sent to Aiden, whose chat opens on it", async () => {
     const sent = stubKernel((p, m) => {
       if (p === "/api/modules") return { modules: [], library: [], problems: [] };
       if (p === "/api/teammates") return { rows: [], first: null };
-      if (p === "/api/agents") return { roster: [agent("architect", "Agent Architect")], attention: none };
+      if (p === "/api/agents") return { roster: [agent("chief-of-staff", "Aiden")], attention: none };
       if (p === "/api/chats" && m === "POST") return { identifier: "WOR-77", task: "t-77" };
       return undefined;
     });
@@ -157,12 +157,35 @@ describe("Add: browse", () => {
     const el = await mount(createElement(AddView, {}));
     expect(el.textContent).toContain("Describe who you need");
     const box = el.querySelector<HTMLInputElement>("#hire-describe")!;
-    expect(button(el, "Design this teammate").disabled).toBe(true);
+    expect(button(el, "Ask Aiden").disabled).toBe(true);
+    expect(button(el, "Build it in Claude Code instead").disabled).toBe(false);
     await typeInto(box, "Chase open deals");
-    await act(async () => button(el, "Design this teammate").click());
+    await act(async () => button(el, "Ask Aiden").click());
     await settle();
-    expect(posts(sent, "/api/chats")[0]!.body).toEqual({ agent: "architect", text: "New teammate: Chase open deals", request: expect.any(String) });
-    expect(location.hash).toBe("#/agents/m/apps/hire/wor-77");
+    expect(posts(sent, "/api/chats")[0]!.body).toEqual({ agent: "chief-of-staff", text: "New agent: Chase open deals", request: expect.any(String) });
+    expect(box.value).toBe("");
+    expect(location.hash).toBe("#/agents/add");
+  });
+
+  it("leaves the page the owner moved on to alone: the chat is made, and the panel stays closed", async () => {
+    const sent = stubKernel((p, m) => {
+      if (p === "/api/modules") return { modules: [], library: [], problems: [] };
+      if (p === "/api/teammates") return { rows: [], first: null };
+      if (p === "/api/agents") return { roster: [agent("chief-of-staff", "Aiden")], attention: none };
+      if (p === "/api/chats" && m === "POST") return (location.hash = "#/agents/add?view=installed"), { identifier: "WOR-77", task: "t-77" };
+      return undefined;
+    });
+    location.hash = "#/agents/add";
+    let opened = 0;
+    const heard = () => void opened++;
+    window.addEventListener("aidenhq:ask", heard);
+    const el = await mount(createElement(AddView, {}));
+    await typeInto(el.querySelector<HTMLInputElement>("#hire-describe")!, "Chase open deals");
+    await act(async () => button(el, "Ask Aiden").click());
+    await settle();
+    window.removeEventListener("aidenhq:ask", heard);
+    expect(posts(sent, "/api/chats")).toHaveLength(1);
+    expect(opened).toBe(0);
   });
 
   it("?install=<module> opens that module's teammate pane, with its connection to set up and the owner's one action", async () => {
@@ -195,11 +218,11 @@ describe("Add: browse", () => {
     expect(el.textContent).toContain("beta");
   });
 
-  it("says where to turn on the agent builder when it is not on the roster", async () => {
+  it("says where to turn Aiden on when he is not on the roster", async () => {
     stubKernel((p) => (p === "/api/modules" ? { modules: [], library: [], problems: [] } : p === "/api/teammates" ? { rows: [], first: null } : p === "/api/agents" ? { roster: [], attention: none } : undefined));
     const el = await mount(createElement(AddView, {}));
     expect(el.querySelector(".describe a")?.getAttribute("href")).toBe("#/agents/add?view=installed");
-    expect(button(el, "Design this teammate").disabled).toBe(true);
+    expect(button(el, "Ask Aiden").disabled).toBe(true);
   });
 });
 

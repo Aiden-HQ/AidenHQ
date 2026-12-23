@@ -9,14 +9,14 @@ description: "The Agent Architect's six steps (ask, design, build, applied, onbo
 
 ### 1. Ask (asking)
 
-- **Look first**, as skill `look-first` says: your first answer to a new request is its form. Only `Build new` (or the person's own words) continues below.
+- **Look first**, as skill `look-first` says. An agent that only reads and reports is made at once there, with no form or design; the steps below are for every other `Build new` (or the person's own words).
 - **Get the full picture before designing (more questions are good).** Ask until you understand the job completely: what it
   is for, scope (teams, repos, channels, projects), sources, what counts as done and the domain's key states, how often,
   what it may change on its own vs. draft for approval, who it may contact, how they want to see results, and anything
   you'd otherwise guess. Each round is a form: up to 4 related questions, its text saying what you learned and why you ask.
   Read what you can first (`team`, Glean, Slack, GitHub) so you ask about what you can't find, and read only what
   shapes the questions; how the product would build it (source, schemas, limits) is designing-stage work, so each answer
-  comes back within minutes. Every new agent starts with at least one form round, however clear the request looks: the
+  comes back within minutes. Every agent you design starts with at least one form round, however clear the request looks: the
   person's answers are what the design stands on.
 - **The last round** plays back your understanding in a few lines and asks "Anything missing or wrong?" and, when Primer is
   connected, "Where do you want to review the design?" with the options "On Primer: a visual doc you can edit and comment
@@ -102,4 +102,5 @@ task reports it applied.
 Upkeep of an agent that already runs on its own (a correction, "it keeps doing X", a proposed rule fix, grants, access,
 schedules) that reaches you from another agent or a routine is not yours to judge: hand it unchanged with `task_assign` (`to` the
 agent key) to the agent whose description covers it, say on the proposer's task that you did, and stay out of the diff. A change the person
-asks for in their chat with you is a design like any other.
+asks for in their chat with you is a design like any other. An agent made from one sentence says `read_only: true` in its manifest:
+one that is to change something drops that line and names the tools it may write with, in the same module and under the same key.

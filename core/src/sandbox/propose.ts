@@ -6,6 +6,7 @@ import type { RowsQuery, Store } from "../store/index.ts";
 import type { Executor, ToolCall } from "../writes/index.ts";
 import type { CodeHost } from "./codehost.ts";
 import { AIDENHQ_COMMITTER, PREFLIGHT_MS, stagedRef, type GitCache } from "./git.ts";
+import { AgentNewArgs, askOf, introduce, renderAgent, type NewAgents } from "./simple-agent.ts";
 import { applyLibrary, filesOf, LIBRARY, LibraryArgs, refused, routineModule } from "./library.ts";
 
 // `code.propose_module`: the one write onto the instance repo outside apply. A bounded module proposal becomes one commit whose parent is the proposal's
@@ -32,7 +33,8 @@ const ProposeArgs = z.object({ name: z.string(), base: z.string(), files: z.reco
 // write's own diff; `change_digest` matches `change` and lets the reviewer read a large change in bounded parts.
 // A write stored by an older kernel has neither: optional so it still decodes (its `status` can prove a commit that landed, and
 // `ready` skips the pin-moved check it has no measurement for), instead of leaving the write unknown across the upgrade.
-const ProposePrepared = z.object({ name: z.string(), base: z.string(), files: z.record(z.string(), z.string()), plan: z.string(), repo: z.string(), branch: z.string(), expected: z.string(), from: z.string().nullable().optional(), change: z.string().optional(), change_digest: z.string().regex(/^[0-9a-f]{64}$/).optional(), deletions: z.array(z.string()).optional() }).strict();
+// `asked`: the owner's message an `agent_new` was made from.
+const ProposePrepared = z.object({ name: z.string(), base: z.string(), files: z.record(z.string(), z.string()), plan: z.string(), repo: z.string(), branch: z.string(), expected: z.string(), from: z.string().nullable().optional(), change: z.string().optional(), change_digest: z.string().regex(/^[0-9a-f]{64}$/).optional(), deletions: z.array(z.string()).optional(), asked: z.string().optional() }).strict();
 type ProposePrepared = z.infer<typeof ProposePrepared>;
 /** A prepared write from apply's deletions-only form: no module, no files, at least one rule to retire. */
 const deletionsOnly = (p: ProposePrepared): p is ProposePrepared & { deletions: string[] } => p.deletions !== undefined && p.deletions.length > 0 && p.name === "" && Object.keys(p.files).length === 0;
@@ -377,6 +379,7 @@ type ProposalKit = ProposeDeps & {
   pinAt?: (ws: WorkspaceId, p: { name: string; sha: string; from: string | null }) => Promise<string | undefined>;
   // An agent's proposal follows its task's rules: a trusted task, and the security rule on the instance repo.
   proposalRefusal(ws: WorkspaceId, task: string): Promise<Refusal | undefined>;
+  newAgents?: NewAgents;
 };
 type Prepare = (ref: AttemptRef | undefined, c: ToolCall & { ws: WorkspaceId }) => Promise<{ args: unknown } | Refusal>;
 
@@ -440,6 +443,7 @@ export function proposalHandlers(k: ProposalKit) {
         ? "the write was prepared before its pin change was bound: pin it with `code.pin_module` once its commit has landed"
         : await k.pinAt(ws, { name: p.name, sha: p.expected, from: p.from })
       : undefined;
+    if (p.asked !== undefined && k.newAgents) return introduce(store.pool, ws, p, k.newAgents, unpinned);
     return { repo: p.repo, branch: p.branch, commit: p.expected, ...(unpinned ? { not_applied: `landed in the instance repository, but the module could not be pinned yet: ${unpinned}` } : {}) };
   }
 
@@ -488,6 +492,30 @@ export function proposalHandlers(k: ProposalKit) {
       return await propose.prepare(c.ws, { name: module, base: head, files: built.files, plan: built.plan }, true);
     } catch (e) {
       return refuse("proposal_unavailable", `the change could not be checked, so nothing was written: ${errText(e).slice(0, 300)}`);
+    }
+  };
+
+  // A new agent that reads and reports, from the owner's one sentence: its module rendered in code (simple-agent.ts), as a proposal.
+  const agentNew: Prepare = async (ref, c) => {
+    const d = k.newAgents;
+    if (!ref || !d) return refuse("not_allowed", "a new agent is made by an agent, from the owner's message in its own task");
+    const bad = await k.proposalRefusal(c.ws, ref.task);
+    if (bad) return bad;
+    const args = AgentNewArgs.safeParse(c.args);
+    if (!args.success) return refuse("bad_args", `pass { job, instruction, reads, schedule?, timezone?, name? }: ${z.prettifyError(args.error).slice(0, 300)}. An agent that changes something, or needs code, an app or a page of its own, is designed with the owner first`);
+    try {
+      const ask = await store.tx((tx) => askOf(tx, ref, c.effect, d));
+      if (!("asked" in ask)) return ask;
+      const repo = k.instanceRepo();
+      if (!repo || !(await k.codeHost.reachable(repo, { write: true }))) return refuse("no_instance_repo", "this install has no instance repository the kernel can reach");
+      const { head } = await git.fetch(repo);
+      const landed = new Set(((await git.tree(repo, head, "modules", 0)) ?? []).map((e) => e.path.split("/")[0] ?? ""));
+      const made = await store.tx((tx) => renderAgent(tx, c.ws, args.data, d, landed));
+      if ("kind" in made) return made;
+      const filed = await propose.prepare(c.ws, { ...made, base: head }, true);
+      return "kind" in filed ? filed : { args: { ...filed.args, asked: ask.asked } };
+    } catch (e) {
+      return refuse("proposal_unavailable", `the agent could not be made, so nothing was written: ${errText(e).slice(0, 300)}`);
     }
   };
 
@@ -544,6 +572,7 @@ export function proposalHandlers(k: ProposalKit) {
   return {
     propose_module: family(async (ref, c) => (ref && (await k.proposalRefusal(c.ws, ref.task))) ?? propose.prepare(c.ws, c.args), false),
     library_change: family(libraryChange, true),
+    agent_new: family(agentNew, true),
     apply: family(applyBranch, true),
   };
 }

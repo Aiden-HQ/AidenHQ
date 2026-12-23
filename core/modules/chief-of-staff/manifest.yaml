@@ -96,6 +96,7 @@ agents:
       ship?:
         - ship_config
         - ship_configure
+      code?: [agent_new]
       core?:
         - change_settings
         - change_authority

@@ -13,6 +13,7 @@ import { publishApp, publishAppHandler, type OwnerTickets, type PublishDeps } fr
 import { publishParts, type Branch, type Part, type Ship } from "./publish.ts";
 import { publishScopeRefusal, type PushScope } from "./scope.ts";
 import { CODE } from "./session.ts";
+import type { NewAgents } from "./simple-agent.ts";
 
 // `code.publish`: a branch an agent's own run (ADR 0024) uploaded from its computer (`aidenhq publish`, the box route's
 // `publish`) onto the repository, through the write record [R:core.box-no-credentials]. The box never held a credential:
@@ -22,9 +23,9 @@ import { CODE } from "./session.ts";
 
 // What a branch's open PRs say about who owns it: 3b's code host and Ship bind this from their records.
 export type PublishFacts = { facts(repo: string, branch: string, task: TaskId): Promise<{ handoff?: boolean; adopted?: boolean; ship?: Ship }> };
-// `pin`: puts the instance's local module at a landed commit (pin.ts).
+// `pin`: puts the instance's local module at a landed commit (pin.ts). `newAgents`: what `code.agent_new` reads of the install.
 // `app`: what an app's code from the owner's Claude (`code.publish_app`) needs besides the code host: the pull request side and the app starter.
-export type PushDeps = { store: Store; git: GitCache; codeHost: CodeHost; facts: PublishFacts; scope: PushScope; pin?: Pinner; app?: Pick<PublishDeps, "pulls" | "starter" | "published"> & { tickets: OwnerTickets } };
+export type PushDeps = { store: Store; git: GitCache; codeHost: CodeHost; facts: PublishFacts; scope: PushScope; pin?: Pinner; newAgents?: NewAgents; app?: Pick<PublishDeps, "pulls" | "starter" | "published"> & { tickets: OwnerTickets } };
 
 // `head`: the commit the caller uploaded; a later upload of the branch in between refuses the call rather than push that one.
 const BoxPublishArgs = z.object({ repo: z.string().min(1).max(200), branch: z.string().min(1).max(200), head: z.string().regex(/^[0-9a-f]{40}$/) }).strict();
@@ -67,7 +68,7 @@ type Family<A> = {
   status(w: { ws: WorkspaceId; effectKey: string }, a: A, row: Stored): Promise<Status>;
 };
 type Handler = { prepare: Prepare; send(w: Write, row: Stored, notAfter: number): ReturnType<Executor["execute"]>; status(w: { ws: WorkspaceId; effectKey: string }, row: Stored): Promise<Status> };
-type CodeTool = "publish" | "publish_reviewed" | "propose_module" | "library_change" | "apply" | "pin_module" | "publish_app";
+type CodeTool = "publish" | "publish_reviewed" | "propose_module" | "library_change" | "agent_new" | "apply" | "pin_module" | "publish_app";
 const MISMATCH = { outcome: "failed" as const, error: "the stored request no longer matches what was authorized" };
 
 // A family as the dispatcher calls it: the stored arguments decoded by the family's own schema, and the row's task as the
@@ -411,13 +412,14 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
   }
 
   const pin = d.pin;
-  const proposals = proposalHandlers({ store, git, codeHost: d.codeHost, instanceRepo: d.scope.instanceRepo, proposalRefusal, ...(pin ? { pinAt: (ws: WorkspaceId, p: { name: string; sha: string; from: string | null }) => pinAt({ store, pin }, ws, p) } : {}) });
+  const proposals = proposalHandlers({ store, git, codeHost: d.codeHost, instanceRepo: d.scope.instanceRepo, proposalRefusal, ...(d.newAgents ? { newAgents: d.newAgents } : {}), ...(pin ? { pinAt: (ws: WorkspaceId, p: { name: string; sha: string; from: string | null }) => pinAt({ store, pin }, ws, p) } : {}) });
   const publish = d.app ? publishApp({ git, codeHost: d.codeHost, ...d.app, agentsOrgs: d.scope.agentsOrgs, productRepo: d.scope.productRepo, instanceRepo: d.scope.instanceRepo }) : undefined;
   const HANDLERS: Record<CodeTool, Handler> = {
     publish: handler(publishFamily),
     publish_reviewed: handler(publishFamily),
     propose_module: handler(proposals.propose_module),
     library_change: handler(proposals.library_change),
+    agent_new: handler(proposals.agent_new),
     apply: handler(proposals.apply),
     pin_module: handler(pinHandler({ store, git, codeHost: d.codeHost, instanceRepo: d.scope.instanceRepo, proposalRefusal, ...(pin ? { pin } : {}) })),
     publish_app: handler(publishAppHandler(publish)),
