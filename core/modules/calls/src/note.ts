@@ -28,11 +28,13 @@ export async function onNote(input: unknown, ctx: HostApi): Promise<Effect[]> {
   for (const e of Delivery.parse(input).events) {
     const n = Noted.safeParse(e.body).data;
     if (!n) continue;
-    // `told` marks the position that told the owner, so a replayed batch says the same and a later publication says nothing.
-    const first = await ctx.db.query("update calls set recap = $2, told = $3 where id::text = $1 and (recap is null or told = $3) returning questions", [n.call, recapOf(n), e.position]);
-    const questions = Questions.parse(first.rows[0]?.questions);
-    if (questions.length) out.push({ position: e.position, kind: "notify", notice: { kind: "report", text: messageOf(n.title, questions), dedupe_key: `calls:notes:${n.call}:${questions.length}` } });
-    if (!first.rowCount) await ctx.db.query("update calls set recap = $2 where id::text = $1", [n.call, recapOf(n)]);
+    const row = (await ctx.db.query("update calls set recap = $2 where id::text = $1 returning questions, told", [n.call, recapOf(n)])).rows[0];
+    const questions = Questions.parse(row?.questions);
+    // Told once, however often the notes are written up; a replayed batch says the same again.
+    const mark = `notes@${e.position}`;
+    if (!questions.length || (String(row?.told).startsWith("notes@") && row?.told !== mark)) continue;
+    await ctx.db.query("update calls set told = $2 where id::text = $1", [n.call, mark]);
+    out.push({ position: e.position, kind: "notify", notice: { kind: "report", text: messageOf(n.title, questions), dedupe_key: `calls:${n.call}:${mark}` } });
   }
   return out;
 }

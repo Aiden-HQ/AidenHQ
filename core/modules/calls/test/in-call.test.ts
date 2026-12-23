@@ -480,22 +480,27 @@ test("after the call the owner gets one message with the questions left for them
     await row("the recap", "select 1 from mod_calls.calls where recap is not null");
     await h.core.pass();
   };
+  const back = async (n: number, question: string) => {
+    expect((await h.core.writes.ownerWrite(h.ws, { connection: "calls", tool: "calls_join", args: { event_id: "evt" }, user: h.ownerId, key: `page:calls:back${n}` })).kind).toBe("ok");
+    await joined(n);
+    meet.happens({ type: "state", state: "in_call" });
+    meet.people("Tom Hill");
+    await row("the call to be under way", "select 1 from mod_calls.calls where phase = 'in_call' and people is not null");
+    meet.told.splice(0);
+    caption("Tom Hill", question);
+    await told(...AWAY);
+    await end();
+    await noted();
+    await noted();
+  };
   await join("Tom Hill");
   await end();
   await noted();
   expect(await sql(messages)).toEqual([]);
 
-  // The owner sends Aiden back in, and this time something is left for them.
-  expect((await h.core.writes.ownerWrite(h.ws, { connection: "calls", tool: "calls_join", args: { event_id: "evt" }, user: h.ownerId, key: "page:calls:back" })).kind).toBe("ok");
-  await joined(2);
-  meet.happens({ type: "state", state: "in_call" });
-  meet.people("Tom Hill");
-  await row("the call to be under way", "select 1 from mod_calls.calls where phase = 'in_call' and people is not null");
-  meet.told.splice(0);
-  caption("Tom Hill", CONTRACT);
-  await told(...AWAY);
-  await end();
-  await noted();
-  await noted();
-  expect((await sql(messages)).map((r) => r.text)).toEqual([`Not answered in "Launch review":\n- Tom Hill: ${CONTRACT}`]);
+  // The owner sends Aiden back in twice, and each time something else is left for them.
+  await back(2, CONTRACT);
+  await back(3, "Aiden, how much does the contract cost?");
+  const report = 'Not answered in "Launch review":\n- Tom Hill: ';
+  expect((await sql(`${messages} order by position`)).map((r) => r.text)).toEqual([`${report}${CONTRACT}`, `${report}Aiden, how much does the contract cost?`]);
 });
