@@ -4,7 +4,7 @@
 import { z } from "zod";
 import { errText, PIN_URL, refuse, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
 import { browse, consentOf, fetchListed, fetchPinned, KERNEL_DIGEST, listedAt, marketplacesOf, resolveRef, sameRepo, suggestions, type Access, type Facts, type FetchOpts, type Marketplace, type ModuleHost, type Registry } from "../modhost/index.ts";
-import { urlProblem, type Settings } from "../settings/index.ts";
+import { moduleGraph, urlProblem, type Settings } from "../settings/index.ts";
 import { within } from "../proc/index.ts";
 import type { Store } from "../store/index.ts";
 import { ModuleRow, SharePreview, ShareSave } from "./contract.ts";
@@ -84,13 +84,18 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
     if (now.url !== shown.url || now.path !== shown.path || now.sha !== shown.sha) return refuse("moved", `${name} changed while you were reading: its marketplace now lists another version. Read the ${again} again.`);
     const tree = await fetchPinned(d.fetch, d.root, name, now);
     if ("refused" in tree) return refuse("fetch_refused", tree.refused);
-    const got = await d.modules.consent(tree.dir, "third-party");
+    // What goes on with it is published first in the same rolled-back run, so the access shown is the access that save gives.
+    const before = again === "install" ? await d.store.tx((tx) => moduleGraph(tx, ws)) : undefined;
+    const got = await d.modules.consent(tree.dir, "third-party", (requires) => before?.plan(name, requires).also.map((n) => n.name) ?? []);
     if ("refused" in got) return refuse("invalid", got.refused);
     if ("busy" in got) return refuse("busy", got.busy);
     // On an update, the lines new against what the running pin grants now (each agent's access before the update).
     const was = running ? consentOf(running.manifest, { agents: got.access.agents.map((a) => ({ ...a, after: a.before, proposed: a.before.map((t) => t.tool) })), consent: {} } satisfies Access) : undefined;
     const old = new Set(was?.lines.map((l) => l.text) ?? []);
-    return { consent: got.consent, effective: got.access.consent, added: was ? got.consent.lines.map((l) => l.text).filter((t) => !old.has(t)) : [] };
+    const shownNow = { consent: got.consent, effective: got.access.consent, added: was ? got.consent.lines.map((l) => l.text).filter((t) => !old.has(t)) : [] };
+    if (again === "update") return shownNow;
+    const graph = await d.store.tx((tx) => moduleGraph(tx, ws));
+    return { ...shownNow, turnOn: graph.plan(name, got.manifest.requires ?? []) };
   };
 
   return [
@@ -107,7 +112,8 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
       const mkts = lean ? [] : await marketplaces(ctx.ws);
       const open = z.array(Advisory).catch([]).parse(await d.modules.advisories?.(ctx.ws).catch(() => []));
       const enabled = new Set(mods.filter((m) => m.enabled).map((m) => m.name));
-      const needs = (name: string) => reg?.modules.get(name)?.manifest.requires ?? [];
+      const graph = await d.store.tx((tx) => moduleGraph(tx, ctx.ws));
+      const needs = (name: string) => graph.row(name)?.about?.requires ?? [];
       const giveUpAt = Date.now() + UPDATE_HINT_MS;
       const modules = await Promise.all(
         mods.map(async (m) => {
@@ -131,6 +137,7 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
             why: m.state === "refused" ? m.why : null,
             source: m.source ?? null,
             rev: revs.get(`module:${m.name}`) ?? 0,
+            ...(m.enabled ? {} : { turnOn: graph.plan(m.name) }),
             requires: needs(m.name),
             neededBy: [...enabled].filter((n) => n !== m.name && needs(n).includes(m.name)).sort(),
             advisories: open.filter((a) => a.module === m.name).map(({ id, severity, summary, url, fixed }) => ({ id, severity, summary, url, fixed })),
@@ -151,7 +158,8 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
       const fit = suggestions(d.modules.catalogue(), off, connected);
       // `rev` is the module setting's revision, so Turn on needs nothing from the marketplace-reading modules list.
       const revs = new Map((await d.settings.read(ctx.ws, fit.map((f) => subject(f.name)))).map((r) => [r.key, r.rev]));
-      return { suggestions: fit.map((f) => ({ ...f, rev: revs.get(`module:${f.name}`) ?? 0 })) };
+      const graph = await d.store.tx((tx) => moduleGraph(tx, ctx.ws));
+      return { suggestions: fit.map((f) => ({ ...f, rev: revs.get(`module:${f.name}`) ?? 0, turnOnNote: graph.row(f.name)?.about?.note, turnOn: graph.plan(f.name) })) };
     }),
     // A saved marketplace is pinned at a commit, never a ref: this turns the owner's branch or tag into that commit and
     // its date, the way a save checks the address.
@@ -200,7 +208,21 @@ export function moduleRoutes(d: ModulesDeps): Route[] {
       if ("code" in got) return got;
       const cur = await current(ctx.ws, ctx.input.name);
       if (!cur) return refuse("unknown_module", `there is no module ${ctx.input.name}`);
-      return save(ctx.ws, ctx.user, ctx.input.name, { on: true, source: { ...got, consent: ctx.input.consent } }, cur.rev, ctx.via);
+      // One save with what the dialog listed beside it: all of them go on, or none (the module kind's check refuses one left out).
+      const also = ctx.input.also.map((n) => subject(n.name));
+      const held = new Map((await d.settings.read(ctx.ws, also)).map((r) => [r.key, r.value]));
+      return d.settings.ownerSave(
+        ctx.ws,
+        ctx.user,
+        [
+          { subject: subject(ctx.input.name), value: { on: true, source: { ...got, consent: ctx.input.consent } }, base: cur.rev },
+          ...ctx.input.also.map((n) => {
+            const source = z.object({ source: z.unknown() }).safeParse(held.get(`module:${n.name}`)).data?.source;
+            return { subject: subject(n.name), value: { on: true, ...(source ? { source } : {}) }, base: n.rev };
+          }),
+        ],
+        ctx.via,
+      );
     }),
     ...(d.share ? shareRoutes(d.share) : []),
   ];

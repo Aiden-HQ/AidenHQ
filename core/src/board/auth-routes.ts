@@ -258,7 +258,7 @@ export function authRoutes(d: AuthDeps): AnyRoute[] {
       if (!id.success) return refuse("not_found", "no such question");
       const catalog = d.catalog?.(ws) ?? catalogOf([]).catalog;
       return d.store.tx(async (tx) =>
-        (await phoneDecides(tx, ws, { connection: "questions", tool: "question" }, catalog)) ? answerQuestion(tx, ws, { id: id.data, option: input.option, by: { device }, shown: { text: input.shown } }) : refuse("forbidden", "Phone approvals are off: answer it on the Board"),
+        (await phoneDecides(tx, ws, { connection: "questions", tool: "question" }, catalog)) ? answerQuestion(tx, ws, { id: id.data, option: input.option, by: { device }, shown: { text: input.shown, label: input.label } }) : refuse("forbidden", "Phone approvals are off: answer it on the Board"),
       );
     }),
 

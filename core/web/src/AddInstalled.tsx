@@ -25,10 +25,9 @@ export function AddInstalled({ features }: { features: boolean }) {
   const toSetUp = (m: ModuleRow) => m.feature && !(m.on && (!pages || pages.some((p) => p.module === m.name && p.ready)));
   const askOf = (m: ModuleRow) => {
     if (!m.on) return undefined;
-    // A feature still to set up may wait on a connection of an add-on it requires: its own come first.
-    const from = toSetUp(m) ? [m.name, ...m.requires] : [m.name];
+    // It may wait on a connection of an add-on it requires: its own come first. An optional extra of those asks nothing here.
     const all = [...(conns.data?.tiles ?? []), ...(conns.data?.added ?? [])];
-    const tiles = from.flatMap((n) => all.filter((t) => t.module === n));
+    const tiles = [m.name, ...m.requires].flatMap((n) => all.filter((t) => t.module === n && (n === m.name || !t.optional)));
     const t = tiles.find((x) => x.view.state !== "connected" && x.view.action && x.view.state !== "disabled");
     if (t) return { state: t.view.state === "not_connected" ? WORK_STATE.notSetUp : t.view.label, action: actionOf(t) };
     const p = tiles.find((x) => x.pairing && !x.pairing.paired);

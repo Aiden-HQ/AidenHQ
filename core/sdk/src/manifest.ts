@@ -48,7 +48,7 @@ const moduleName = z.string().regex(MODULE_NAME, "a module name is lowercase let
  * The module API this SDK provides (SemVer, `core/sdk/package.json`'s version): the manifest schema, `HostApi`, the
  * helpers and the zod major the SDK re-exports. A manifest's `core:` range must cover it.
  */
-export const MODULE_API = "3.26.0";
+export const MODULE_API = "3.27.0";
 /** The header a manifest the kernel writes for a new module starts with: `core` stays at the base API a new module uses, so any kernel of this major can load it. */
 export const MANIFEST_HEADER = { protocol: 2, version: "1.0.0", core: "^3.0.0" } as const;
 // semver.org's grammar.
@@ -1101,7 +1101,6 @@ export const NATIVE_APPS_PAGE = "apps";
 const NATIVE_PAGES: Record<string, (m: { name: string; powers?: readonly string[] | undefined }) => boolean> = {
   [NATIVE_APPS_PAGE]: (m) => m.powers?.includes("apps_host") === true,
   browser: (m) => m.name === "browser",
-  calls: (m) => m.name === "calls",
 };
 /** `own`: the Board draws this module's page `id`. `taken`: the id is the Board's and this module may not have it. */
 export function nativePage(id: string, m: { name: string; powers?: readonly string[] | undefined }): "own" | "taken" | undefined {
@@ -1247,9 +1246,9 @@ export const Manifest = z.strictObject({
   // marketplace advisories); `apps_host`, the apps platform's (run the declared apps on the launcher: start, stop, status, logs,
   // images); `owner_words`, reading the owner's own comment a tool carries (`owner.words`: a tool that files something in the
   // owner's words, official modules only: OWNER_IDENTITY_ONLY); `local_repos`, the local code host's (create repos of org `local`, open and merge their change requests);
-  // `speech`, a short text read aloud with the install's voice (`speech.say`), official modules only.
   // `answers`, a short model answer that may draw on an agent's memory (`model.answer`), and `owner_questions`, a short question to the owner with buttons (`owner.question`), official modules only.
-  powers: z.array(z.enum(["hub", "apps_host", "owner_words", "local_repos", "speech", "answers", "owner_questions"])).min(1).optional(),
+  // `speech`, a short text read aloud with the install's voice (`speech.say`), official modules only.
+  powers: z.array(z.enum(["hub", "apps_host", "owner_words", "local_repos", "answers", "owner_questions", "speech"])).min(1).optional(),
   // The folder at the module's root a new app's repository is seeded from: the apps platform's (`apps_host`) first, then the
   // other modules' by name (the ci template).
   app_seed: z.string().regex(/^[a-z0-9][a-z0-9_-]*$/, "a folder at the module's root").optional(),
@@ -1480,9 +1479,9 @@ export const OWNER_IDENTITY_ONLY = [
   "connections.<name>.identity",
   "connections.<name>.tools.owner_granted",
   "powers: owner_words",
-  "powers: speech",
   "powers: answers",
   "powers: owner_questions",
+  "powers: speech",
   "services.<name>.share",
   "services.<name>.env: settings.door_url",
   "services.<name>.sockets",
@@ -1494,9 +1493,9 @@ const ownerIdentityUses: Record<(typeof OWNER_IDENTITY_ONLY)[number], (m: Manife
   "connections.<name>.identity": onConnection("identity", (c) => c.identity !== undefined),
   "connections.<name>.tools.owner_granted": onConnection("tools.owner_granted", (c) => c.tools.owner_granted !== undefined),
   "powers: owner_words": (m) => (m.powers?.includes("owner_words") ? ["powers: owner_words"] : []),
-  "powers: speech": (m) => (m.powers?.includes("speech") ? ["powers: speech"] : []),
   "powers: answers": (m) => (m.powers?.includes("answers") ? ["powers: answers"] : []),
   "powers: owner_questions": (m) => (m.powers?.includes("owner_questions") ? ["powers: owner_questions"] : []),
+  "powers: speech": (m) => (m.powers?.includes("speech") ? ["powers: speech"] : []),
   "services.<name>.share": (m) => Object.entries(m.services ?? {}).flatMap(([svc, def]) => (def.share ? [`services.${svc}.share`] : [])),
   "services.<name>.sockets": (m) => Object.entries(m.services ?? {}).flatMap(([svc, def]) => (def.sockets ? [`services.${svc}.sockets`] : [])),
   "services.<name>.env: settings.door_url": (m) =>

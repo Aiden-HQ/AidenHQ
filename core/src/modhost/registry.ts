@@ -1,3 +1,4 @@
+import { aboutOf, type About } from "./about.ts";
 import { parseManifest, toolsOf, withLegacyLocalHeader, type Connection, type Manifest, type Tier } from "@aidenhq/core-sdk";
 import { revokePolicies } from "../policy/index.ts";
 import { spawnSync } from "node:child_process";
@@ -331,7 +332,7 @@ export async function publishBody(tx: Tx, ws: WorkspaceId, m: LoadedModule, o: P
   const claimed = contested(m, await ownersOf(tx, ws, [m], o.admitted), { running: o.admitted, pass: o.all, rivals: (o.rivals ?? o.all).values() });
   if (claimed) return { refused: claimed };
   await lockRoutines(tx, ws, [m.name], o.admitted);
-  await upsertModule(tx, ws, m.name, { tier: m.tier, version: m.manifest.version, digest: m.digest, why: null, services: m.manifest.services ?? {}, optIn: m.manifest.opt_in === true });
+  await upsertModule(tx, ws, m.name, { tier: m.tier, version: m.manifest.version, digest: m.digest, why: null, services: m.manifest.services ?? {}, optIn: m.manifest.opt_in === true, about: aboutOf(m.manifest) });
   if (m.manifest.publish_scope) await tx.query("insert into core.publish_scopes (workspace_id, module, holder_tool) values ($1, $2, $3) on conflict do nothing", [ws, m.name, m.manifest.publish_scope.holder_tool]);
   // Every row this revision may report on is locked before the first status event takes the event head.
   const held = await tx.query(`select name, module from core.connections where workspace_id = $1 and name = any($2) order by name collate "C" for update`, [ws, names]);
@@ -447,13 +448,13 @@ async function upsertTools(tx: Tx, ws: WorkspaceId, connection: string, c: Conne
   await retractGrants(tx, ws, connection, rows.filter((t) => t.grants === "owner").map((t) => t.tool), { byOwner: "stay" });
 }
 
-async function upsertModule(tx: Tx, ws: WorkspaceId, name: string, r: { tier: Tier; version: string | null; digest: string; why: string | null; services: Record<string, unknown>; optIn?: boolean }) {
+async function upsertModule(tx: Tx, ws: WorkspaceId, name: string, r: { tier: Tier; version: string | null; digest: string; why: string | null; services: Record<string, unknown>; optIn?: boolean; about?: About }) {
   // `enabled` is set only when the row is made: from then on it is the owner's.
   await tx.query(
-    `insert into core.modules (workspace_id, name, tier, version, digest, state, why, services, enabled) values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+    `insert into core.modules (workspace_id, name, tier, version, digest, state, why, services, enabled, about) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
      on conflict (workspace_id, name) do update set tier = excluded.tier, version = excluded.version, digest = excluded.digest, state = excluded.state, why = excluded.why,
-       services = excluded.services, loaded_at = now()`,
-    [ws, name, r.tier, r.version, r.digest, r.why === null ? "loaded" : "refused", r.why, JSON.stringify(r.services), r.optIn !== true],
+       services = excluded.services, about = coalesce(excluded.about, core.modules.about), loaded_at = now()`,
+    [ws, name, r.tier, r.version, r.digest, r.why === null ? "loaded" : "refused", r.why, JSON.stringify(r.services), r.optIn !== true, r.about ? JSON.stringify(r.about) : null],
   );
 }
 
@@ -681,9 +682,11 @@ export async function readModules(store: Store, ws: WorkspaceId, dirs: ModuleDir
     if (why) await refuse(name, tier, why, digest);
     else if (module?.manifest.opt_in && !known.has(name)) {
       // One that starts off is off from its first start: its row is made now, so it is listed and can be turned on.
-      await store.tx((tx) => upsertModule(tx, ws, name, { tier, version: module.manifest.version, digest, why: null, services: module.manifest.services ?? {}, optIn: true }));
+      await store.tx((tx) => upsertModule(tx, ws, name, { tier, version: module.manifest.version, digest, why: null, services: module.manifest.services ?? {}, optIn: true, about: aboutOf(module.manifest) }));
       off.add(name);
     } else if (module && !off.has(name)) read.set(name, module);
+    // An off module is not published, so what it says about turning it on is written here.
+    else if (module) await store.pool.query("update core.modules set about = $3 where workspace_id = $1 and name = $2", [ws, name, JSON.stringify(aboutOf(module.manifest))]);
   }
   return { read, refused, off };
 }

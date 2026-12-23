@@ -17,6 +17,7 @@ export { catalogOf, manifestFacts, type Catalog, type ModuleFacts } from "./cata
 export { Subject, urlProblem, whenActive } from "./decide.ts";
 export { CORE_CONNECTION, coreToolRows } from "./executor.ts";
 export { HostConfig, HostResult, startHostApply, telemetryConsent, type UpdaterClient } from "./host-apply.ts";
+export { moduleGraph } from "./needs.ts";
 export { scheduleProblem, type Organisation, type SettingsPorts } from "./kinds.ts";
 export { moduleScope, phoneDecides, signatureOf, summonsOn, startSettingsView, type LoginPolicy, type SettingsView } from "./live.ts";
 export { seedDefault, type Change } from "./revisions.ts";

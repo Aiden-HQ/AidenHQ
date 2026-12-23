@@ -25,9 +25,12 @@ export const SAY = {
       : `I take notes and tasks, answer questions and look things up for ${owner(w)}. You can also say "${w.assistant}, pause notes" or "${w.assistant}, leave".`,
 };
 
+/** What `owner.question` refuses: control, direction and invisible characters, but not the ones that join letters and emoji. */
+const HIDDEN = /(?![\u200C\u200D\uFE0E\uFE0F])[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u2028\u2029\uFFF9-\uFFFB\p{Default_Ignorable_Code_Point}]/gu;
+
 /** Words as a person may be shown them before a tap: nothing hidden or reordered, and at most `bytes` long as sent. */
 export function shown(text: string, bytes: number): string {
-  let t = text.replace(/[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u2028\u2029\p{Bidi_Control}\u{E0000}-\u{E007F}]/gu, "").trim();
+  let t = text.replace(HIDDEN, "").trim();
   while (new TextEncoder().encode(JSON.stringify(t)).length > bytes) t = `${Array.from(t).slice(0, -20).join("")}…`;
   return t;
 }

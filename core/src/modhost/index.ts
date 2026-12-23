@@ -78,8 +78,9 @@ export { redirectOf, resolveRoute, signinOrigin } from "./route.ts";
 export { authOf, resolveConnections, signingSecret } from "./connection.ts";
 export { channelReceipts, KERNEL_DIGEST, notReadOnly, reservedNameClaim, seedKernelModule } from "./registry.ts";
 export type { Access } from "./access.ts";
+export { About } from "./about.ts";
 export { consentOf } from "./consent.ts";
-export { AGENT_KEY, browse, settleUnsplitCaches, fetchListed, fetchPinned, listedAt, placeLocal, marketplacesOf, resolveRef, sameRepo, savedMarketplaces, type FetchOpts, type Marketplace } from "./fetch.ts";
+export { AGENT_KEY, browse, NOT_LOADED_YET, settleUnsplitCaches, fetchListed, fetchPinned, listedAt, placeLocal, marketplacesOf, resolveRef, sameRepo, savedMarketplaces, type FetchOpts, type Marketplace } from "./fetch.ts";
 export { READ_MAX } from "./share.ts";
 export { bwrapSandbox, detectSandbox, isolatedRunner } from "./sandbox.ts";
 export { devSandbox } from "./sandbox.ts"; // test seam: a flow test builds a local module worker without bwrap
@@ -186,7 +187,7 @@ export type ModuleHost = {
   timezoneChanged(): Promise<void>;
   // What a module's tree would hand out here, read as `tier` (third-party for a marketplace candidate or a share): its
   // install run and rolled back (access.ts). Only the install, update and share dialogs ask; never a list or a page read.
-  consent(dir: string, tier: Tier): Promise<{ consent: Consent; access: Access; manifest: Manifest } | { refused: string } | { busy: string }>;
+  consent(dir: string, tier: Tier, /** Given what it requires, the modules one save turns on with it. */ alsoOn?: (requires: string[]) => string[]): Promise<{ consent: Consent; access: Access; manifest: Manifest } | { refused: string } | { busy: string }>;
   credentials: CredentialStore;
   // The modules' pasted secrets: the owner's checked saves, an organisation's shared values, which are set (never a value).
   secrets: ModuleSecrets;
@@ -950,11 +951,21 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
 
   // A candidate module folder read as the loader reads it and its publish pass rolled back against the modules running now:
   // the one preview of what installing it would grant, and of whether a local pin may become the live revision.
-  const previewCandidate = async (dir: string, tier: Tier, pinnedRulesDir?: string, read?: { bundles: Bundles; sandbox: Sandbox | { unavailable: string } }): Promise<{ m: LoadedModule; access: Access } | { refused: string } | { busy: string }> => {
+  const previewCandidate = async (dir: string, tier: Tier, pinnedRulesDir?: string, read?: { bundles: Bundles; sandbox: Sandbox | { unavailable: string } }, alsoOn?: (requires: string[]) => string[]): Promise<{ m: LoadedModule; access: Access } | { refused: string } | { busy: string }> => {
     const m = await readCandidate(dir, tier, read);
     if ("refused" in m) return m;
     const candidate = pinnedRulesDir === undefined ? m : { ...m, pinnedRulesDir };
-    const access = await effectiveAccess(store, o.ws, candidate, { ...decl, all: registry.modules, admitted: registry.modules, settled: true, rivals: registry.modules });
+    // What the same save would turn on with it: published before it in the preview, as the loader orders them after.
+    const beside: LoadedModule[] = [];
+    const names = alsoOn?.(candidate.manifest.requires ?? []) ?? [];
+    // An off one with a pinned source is read at it, as the loader reads it once on.
+    const dirs = names.length && o.pins ? { ...o.dirs, pinned: [...(o.dirs.pinned ?? []), ...(await pinnedRoots(store, o.ws, { ...o.pins, marketplaces: await marketplaces() }, names))] } : await dirsNow();
+    for (const name of names) {
+      const found = await readNamed(store, o.ws, dirs, name, { bundles, sandbox });
+      if (found?.module && !found.why) beside.push(found.module);
+    }
+    const all = new Map([...registry.modules, ...beside.map((x) => [x.name, x] as const)]);
+    const access = await effectiveAccess(store, o.ws, candidate, { ...decl, all, admitted: registry.modules, settled: true, rivals: all }, beside);
     return "busy" in access ? access : { m: candidate, access };
   };
 
@@ -1000,8 +1011,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
         return undefined;
       }),
     settingsChanged,
-    consent: async (dir, tier) => {
-      const got = await previewCandidate(dir, tier);
+    consent: async (dir, tier, alsoOn) => {
+      const got = await previewCandidate(dir, tier, undefined, undefined, alsoOn);
       if ("refused" in got) return got;
       if ("busy" in got) return got;
       return { consent: consentOf(got.m.manifest, got.access), access: got.access, manifest: got.m.manifest };

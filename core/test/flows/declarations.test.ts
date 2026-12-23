@@ -889,6 +889,8 @@ test("two modules claiming one name get the same winner at boot and turned on li
   };
   await turn(h, false);
   expect(names.filter((n) => h?.host.registry.modules.has(n))).toEqual([]);
+  // `requires` here only orders the publishes: a refused module would hold back the one that requires it.
+  await h.q("update core.modules set state = 'loaded', why = null where name like 'a-%'");
   await turn(h, true);
   expect(winners(h)).toEqual(all);
   expect(doomed(h)).toEqual([true, "connection core is the core's own"]);

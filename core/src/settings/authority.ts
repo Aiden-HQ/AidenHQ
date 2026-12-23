@@ -7,6 +7,7 @@ import type { Tx } from "../store/index.ts";
 import type { ReviewHook } from "../writes/index.ts";
 import type { ModuleFacts } from "./catalog.ts";
 import { classifySave, shapeProblem, subjectKey, type ClassifyInput, type Rating, type Subject } from "./decide.ts";
+import { needsProblem } from "./needs.ts";
 import { notGrantable, rowTier, type KindCtx, type SettingsPorts } from "./kinds.ts";
 import { current, effectiveAfter, lockSubjects, parseChanges, save, type Change, type Saved, type SaveRefusal, type Via } from "./revisions.ts";
 import { isOwner } from "../identity/index.ts";
@@ -61,6 +62,9 @@ async function effectiveChange(tx: Tx, ws: WorkspaceId, changes: Change[], ctx: 
     // Told before anyone reviews the change; the save checks it again (`grant`).
     const kept = s.kind === "grant" && selfAgent ? await notGrantable(tx, ws, s, after, undefined) : undefined;
     if (kept) return { ...kept, subject: key };
+    // An agent hears it before the review; the save checks it again (the module kind).
+    const needs = s.kind === "module" && selfAgent ? await needsProblem(tx, ws, s.module, after, parsed.changes) : undefined;
+    if (needs) return { ...needs, subject: key };
     inputs.push({ subject: s, before: before.value, after, dropsSafeguard, ownerGranted, ...(decl ? { decl } : {}), ...(tier ? { tier } : {}), ...(selfAgent ? { selfAgent } : {}) });
     effective.push({ key, before: before.value, after });
   }

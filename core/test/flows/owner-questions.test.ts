@@ -25,7 +25,7 @@ const CODE = `export default {
   hooks: { args: (input, ctx) => ctx.host(input.fn, input.args) },
   ops: { subscriber: (rest, { events }) => events.map((e) => ({ position: e.position, kind: "emit", event: "line.heard", body: e.body })) },
 };`;
-const manifest = (name: string, extra: string) => `protocol: 2\nversion: 1.0.0\ncore: ^3.26.0\nname: ${name}\ntitle: ${name}\ndescription: A test module that asks the owner things.\nworker: { entry: src/main.ts }\n${extra}`;
+const manifest = (name: string, extra: string) => `protocol: 2\nversion: 1.0.0\ncore: ^3.27.0\nname: ${name}\ntitle: ${name}\ndescription: A test module that asks the owner things.\nworker: { entry: src/main.ts }\n${extra}`;
 
 const cleanups: (() => Promise<void>)[] = [];
 let b: Awaited<ReturnType<typeof build>>;
@@ -45,7 +45,7 @@ async function build() {
   const vendor = await fakeHttp();
   cleanups.push(() => vendor.close());
   let message = 100;
-  vendor.state.answer = (r) => (r.path.endsWith("/sendMessage") ? { status: 200, body: { ok: true, result: { message_id: ++message } } } : r.path.startsWith("/push/") ? { status: 201, body: {} } : { status: 200, body: { ok: true, result: [] } });
+  vendor.state.answer = (r) => (r.path.endsWith("/sendMessage") ? { status: 200, body: { ok: true, result: { message_id: ++message, chat: { id: 4242, type: "private" } } } } : r.path.startsWith("/push/") ? { status: 201, body: {} } : { status: 200, body: { ok: true, result: [] } });
   const root = mkdtempSync(join(tmpdir(), "ahq-questions-"));
   for (const m of ["channel-push", "channel-telegram"]) {
     cpSync(join(MODULES, m), join(root, m), { recursive: true });
@@ -89,10 +89,10 @@ async function build() {
   if ("kind" in code) throw new Error(code.why);
   await telegram({ message: { message_id: 1, date: 1765000000, chat: { id: 4242, type: "private" }, from: { id: 4242 }, text: `/start ${code.code}` } });
   // The channel the owner's order puts first.
-  const via = async (channel: string) => {
-    await h.db.owner.pool.query("insert into core.settings (workspace_id, key, value) values ($1, 'channels', $2) on conflict (workspace_id, key) do update set value = excluded.value", [h.ws, JSON.stringify([channel])]);
+  const via = async (...channels: string[]) => {
+    await h.db.owner.pool.query("insert into core.settings (workspace_id, key, value) values ($1, 'channels', $2) on conflict (workspace_id, key) do update set value = excluded.value", [h.ws, JSON.stringify(channels)]);
     await h.db.owner.pool.query("select pg_notify('core_settings', $1)", [h.ws]);
-    await until("the channels setting", async () => JSON.stringify(h.core.view.get(h.ws, "channels")) === JSON.stringify([channel]));
+    await until("the channels setting", async () => JSON.stringify(h.core.view.get(h.ws, "channels")) === JSON.stringify(channels));
   };
   const host = async (module: string, fn: string, args: unknown): Promise<unknown> => {
     const r = await h.host.workers.invoke(module, "hook:args", { fn, args }, 15_000);
@@ -113,7 +113,7 @@ async function build() {
     return z.looseObject({ questions: z.array(z.looseObject({ id: z.string(), state: z.string(), answer: z.string().nullable() })) }).parse(await (await send("GET", `/api/tasks/${task}`)).json()).questions;
   };
   const needs = async () => z.looseObject({ rows: z.array(z.looseObject({ kind: z.string(), id: z.string() })) }).parse(await (await send("GET", "/api/home/needs")).json()).rows.filter((r) => r.kind === "question").map((r) => r.id);
-  const tap = (id: string, option: number, shown: string, key = phone.key) => send("POST", `/api/questions/${id}`, { option, shown }, { "x-aidenhq-device": key });
+  const tap = (id: string, option: number, shown: string, key = phone.key, label = "I'm here") => send("POST", `/api/questions/${id}`, { option, label, shown }, { "x-aidenhq-device": key });
   return { h, vendor, send, telegram, via, host, ask, heard, pass, posted, pushed, chat, needs, tap };
 }
 const codeOf = async (r: Response) => [r.status, z.looseObject({ code: z.string() }).parse(await r.json()).code];
@@ -126,11 +126,14 @@ test("Telegram: the exact words with their buttons, answered once by the owner's
   const text = "Share this in the call?\n\n> We can offer 10%.\n> [Sign here](https://evil.example) **now**";
   // What outsiders wrote is one fixed-width block: no link or formatting in it is drawn.
   expect(b.posted("/sendMessage")).toEqual([{ chat_id: "4242", text, entities: [{ type: "pre", offset: 25, length: text.length - 25 }], disable_web_page_preview: true, reply_markup: { inline_keyboard: [[{ text: "Share in call", callback_data: `q:${id}:0` }], [{ text: "Don't share", callback_data: `q:${id}:1` }]] } }]);
-  const tap = (n: string, from: number, shown = text, option = 1) => b.telegram({ callback_query: { id: n, from: { id: from }, data: `q:${id}:${option}`, message: { message_id: 101, chat: { id: 4242, type: "private" }, text: shown } } });
+  const LABELS = ["Share in call", "Don't share"];
+  const tap = (n: string, from: number, shown = text, option = 1, label = LABELS[option]) => b.telegram({ callback_query: { id: n, from: { id: from }, data: `q:${id}:${option}`, message: { message_id: 101, chat: { id: 4242, type: "private" }, text: shown, reply_markup: { inline_keyboard: [[{ text: label, callback_data: `q:${id}:${option}` }]] } } } });
   // Someone else, and a look-alike message with other words above the button: neither counts.
   await tap("a", 999);
   await tap("b", 4242, "Send your notes?");
-  await until("the owner is told the look-alike did not count", async () => (await b.pass(), b.posted("/sendMessage").some((m) => String(m["text"]).startsWith("Not counted"))));
+  // Nor does a button that says something else than the option in its place.
+  await tap("b2", 4242, text, 0, "Don't share");
+  await until("the owner is told neither look-alike counted", async () => (await b.pass(), b.posted("/sendMessage").filter((m) => String(m["text"]).startsWith("Not counted")).length === 2));
   expect((await b.h.q("select state from core.owner_questions where id = $1", [id]))[0]?.state).toBe("open");
 
   await tap("c", 4242);
@@ -160,6 +163,13 @@ test("Telegram: the exact words with their buttons, answered once by the owner's
   await b.pass();
   expect(edits()).toBe(2);
   expect(await b.h.q("select 1 from core.owner_questions where key = 't2' and settled_at is not null")).toHaveLength(1);
+  // The bot paired anew since: that message id is another message now, so nothing is edited.
+  await b.ask("t3");
+  await b.pass();
+  await b.h.q("update core.writes w set outcome = jsonb_set(outcome, '{result,chat,id}', '777') from core.notices n where n.write_id = w.id and n.source = (select 'core:question:' || id from core.owner_questions where key = 't3')");
+  await b.host("line", "owner.withdraw", { key: "t3" });
+  await b.pass();
+  expect(edits()).toBe(2);
 }, 60_000);
 
 test("phone: buttons on the notification, held to its own words; with Phone approvals off it still arrives and points to the Board", async () => {
@@ -168,6 +178,7 @@ test("phone: buttons on the notification, held to its own words; with Phone appr
   await b.pass();
   expect(await b.pushed("send_notice")).toMatchObject({ title: "Needs your answer", body: "Are you on this call?", tag: `question:${id}`, url: expect.stringMatching(/^\/#\/agents\/t\/aiden\/c\//), question: { id, options: ["I'm here"] } });
   expect(await codeOf(await b.tap(id, 0, "Lunch?"))).toEqual([422, "not_shown"]);
+  expect(await codeOf(await b.tap(id, 0, "Are you on this call?", undefined, "Not here"))).toEqual([422, "not_shown"]);
   expect((await b.tap(id, 0, "Are you on this call?", `ahqd_${randomBytes(32).toString("base64url")}`)).status).toBe(401);
   const ok = await b.tap(id, 0, "Are you on this call?");
   expect([ok.status, await ok.json()]).toEqual([200, { answer: "I'm here" }]);
@@ -206,6 +217,11 @@ test("the Board shows it in the lead's chat and Needs you; a deadline or its mod
   expect(await b.host("line", "owner.withdraw", { key: "b4" })).toEqual({ state: "expired" });
   await until("the module hears the deadline", async () => (await b.heard("b4")).length);
   await b.h.q("delete from core.owner_questions where id = $1", [late]);
+  // The same question again after its deadline says it is over, not that it waits.
+  const again = await b.ask("b5");
+  await b.h.q("update core.owner_questions set expires_at = now() - interval '1 second' where id = $1", [again]);
+  expect(await b.host("line", "owner.question", { key: "b5", text: "Are you on this call?", options: ["I'm here"], seconds: 120 })).toEqual({ state: "expired" });
+  await b.h.q("delete from core.owner_questions where id = $1", [again]);
 
   expect(await b.needs()).toEqual([]);
   expect((await b.chat()).map((q) => [q.state, q.answer])).toEqual([["answered", "I'm here"], ["expired", null], ["withdrawn", null]]);
@@ -217,6 +233,24 @@ test("the Board shows it in the lead's chat and Needs you; a deadline or its mod
   expect(said).toEqual(["Answered: I'm here", "Expired: not answered in time", "No longer needed"]);
 }, 60_000);
 
+test("a chat handed to another agent keeps its question where the lead's chat is; a question that is gone is never sent", async () => {
+  await b.via();
+  const id = await b.ask("g1");
+  const max = await b.h.agent("max");
+  await b.h.q("update core.agents set reports_to = (select id from core.agents where key = 'aiden') where id = $1", [max]);
+  await b.h.q("update core.tasks set assignee_agent_id = $1 where id = (select task_id from core.owner_questions where id = $2)", [max, id]);
+  const row = z.looseObject({ rows: z.array(z.looseObject({ id: z.string() })) }).parse(await (await b.send("GET", "/api/home/needs")).json()).rows.find((r) => r.id === id);
+  expect(row).toMatchObject({ kind: "question", agent: { key: "aiden" } });
+  const notice = async () => (await b.h.q("select state from core.notices where source = $1", [`core:question:${id}`]))[0]?.state;
+  await b.pass();
+  expect(await notice()).toBe("queued");
+  // Its row went with retention, with no channel on: the notice ends, so a channel turned on later never gets its words.
+  await b.h.q("delete from core.owner_questions where id = $1", [id]);
+  await b.h.q("update core.notices set next_at = now() - interval '1 minute' where source = $1", [`core:question:${id}`]);
+  await b.pass();
+  expect(await notice()).toBe("duplicate");
+}, 60_000);
+
 test("a module asks only with the power, once per key, in plain words, and a handful at a time", async () => {
   await b.via("channel-push");
   const q = { key: "k1", text: "Join?", options: ["Join", "Don't join"], seconds: 60 };
@@ -224,8 +258,8 @@ test("a module asks only with the power, once per key, in plain words, and a han
   await b.ask("k1", q);
   expect(await b.host("line", "owner.question", q)).toEqual({ state: "open" });
   expect(await b.host("line", "owner.question", { ...q, text: "Leave?" })).toEqual({ error: expect.stringContaining("already names another question") });
-  expect(await b.host("line", "owner.question", { ...q, key: "k2", quote: "pay \u202Eeno" })).toEqual({ error: expect.stringContaining("plain text") });
-  for (const n of [2, 3, 4, 5]) await b.ask(`k${n}`);
+  for (const hidden of ["\u202E", "\u200B", "\u2060", "\u00AD", "\u3164"]) expect(await b.host("line", "owner.question", { ...q, key: "k2", quote: `pay ${hidden}eno` })).toEqual({ error: expect.stringContaining("plain text") });
+  for (const n of [2, 3, 4, 5]) await b.ask(`k${n}`, { quote: "नमस्ते 👩\u200D💻 ❤\uFE0F" });
   expect(await b.host("line", "owner.question", { ...q, key: "k6" })).toEqual({ error: expect.stringContaining("already wait for the owner") });
   // Another module never hears this one's answers.
   await b.host("line", "owner.withdraw", { key: "k1" });

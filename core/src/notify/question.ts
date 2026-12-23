@@ -8,7 +8,7 @@ import { deciderOf, type Decider } from "../writes/index.ts";
 import { fitsNotice } from "./text.ts";
 
 // A module's short question to the owner (`owner.question`): one to three buttons and a deadline, shown in the owner's chat with
-// the lead agent, on the phone and in Telegram. It is a question, not an approval: no write hangs on it and no agent run starts.
+// the lead agent and sent as an urgent notice (one channel, in the owner's order). It is a question, not an approval: no write hangs on it and no agent run starts.
 // Every end (a tap, the deadline, the module taking it back) is one guarded update of the open row, so it ends once.
 
 const State = z.enum(["open", "answered", "expired", "withdrawn"]);
@@ -42,7 +42,7 @@ export async function askQuestion(tx: Tx, ws: WorkspaceId, a: { module: string; 
   const quote = a.quote ?? null;
   await lockHead(tx, ws);
   const had = await load(tx, ws, a);
-  if (had) return had.text === a.text && had.quote === quote && had.options.join("\n") === a.options.join("\n") ? { state: had.state } : refuse("conflict", `the key ${a.key} already names another question`);
+  if (had) return had.text === a.text && had.quote === quote && had.options.join("\n") === a.options.join("\n") ? { state: (await end(tx, ws, had.id, { state: "expired" }))?.state ?? had.state } : refuse("conflict", `the key ${a.key} already names another question`);
   if (!fitsNotice(questionText({ text: a.text, quote }))) return refuse("too_long", "the question does not fit one notification whole: ask it shorter");
   const open = await tx.query("select count(*)::int as n from core.owner_questions where workspace_id = $1 and module = $2 and state = 'open' and expires_at > clock_timestamp()", [ws, a.module]);
   if (Number(open.rows[0]?.n) >= OPEN_MAX) return refuse("too_many", `${OPEN_MAX} of this module's questions already wait for the owner`);
@@ -82,14 +82,14 @@ export async function withdrawQuestion(tx: Tx, ws: WorkspaceId, by: { module: st
   return { state: ((await end(tx, ws, q.id, { state: "expired" })) ?? (await end(tx, ws, q.id, { state: "withdrawn" })))?.state ?? (await load(tx, ws, by))?.state ?? q.state };
 }
 
-/** `option`: the button's place. `shown`: the words the button sat under, which a phone or a channel must name: only the kernel's own message of this question answers it. */
-export type QuestionAnswer = { id: string; option: number; by: Decider; shown?: { text: string | undefined } };
+/** `option`: the button's place. `shown`: the button's own words and the words it sat under, which a phone or a channel must name: only the kernel's own message of this question answers it. */
+export type QuestionAnswer = { id: string; option: number; by: Decider; shown?: { text: string | undefined; label: string | undefined } };
 export async function answerQuestion(tx: Tx, ws: WorkspaceId, a: QuestionAnswer): Promise<{ answer: string } | Refusal> {
   if (!(await deciderOf(tx, ws, a.by))) return refuse("not_owner", "only the owner answers this");
   const q = await load(tx, ws, { id: a.id });
   const answer = q?.options[a.option];
   if (!q || answer === undefined) return refuse("not_found", "no such question");
-  if (a.shown && q.state === "open" && a.shown.text !== questionText(q)) return refuse("not_shown", "this wasn't tapped on the question's own message: answer it on the Board");
+  if (a.shown && q.state === "open" && (a.shown.text !== questionText(q) || a.shown.label !== answer)) return refuse("not_shown", "this wasn't tapped on the question's own message: answer it on the Board");
   if (await end(tx, ws, q.id, { state: "answered", answer, by: a.by })) return { answer };
   await end(tx, ws, q.id, { state: "expired" });
   return refuse("not_pending", endedText((await load(tx, ws, { id: a.id })) ?? q));

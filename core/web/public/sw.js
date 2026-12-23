@@ -93,7 +93,7 @@ self.addEventListener("notificationclick", (event) => {
     d && (event.action === "approve" || event.action === "reject")
       ? { path: `/api/decisions/${encodeURIComponent(d.id)}`, body: { digest: d.digest, decision: event.action, shown: n.body } }
       : option !== null
-        ? { path: `/api/questions/${encodeURIComponent(q.id)}`, body: { option, shown: n.body } }
+        ? { path: `/api/questions/${encodeURIComponent(q.id)}`, body: { option, label: q.options[option], shown: n.body } }
         : null;
   if (!tap) {
     n.close();

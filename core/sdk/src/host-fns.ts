@@ -39,8 +39,9 @@ const Pr = z.strictObject({ app: App, pr: z.number().int().positive() });
 const RENDER_SCRIPT_MAX = 256 * 1024;
 const EXPORT_MAX = { rows: 20_000, bytes: 32 * 1024 * 1024 };
 
-// Text a person reads before they tap: nothing in it may hide or reorder what it says.
-const PlainText = (max: number) => z.string().trim().min(1).max(max).regex(/^[^\u0000-\u0008\u000B-\u001F\u007F-\u009F\u2028\u2029\p{Bidi_Control}\u{E0000}-\u{E007F}]*$/u, "plain text: no control, direction or hidden characters");
+// Text a person reads before they tap: nothing in it may hide or reorder what it says. The joiners and the emoji style marks stay:
+// some scripts and emoji are written with them.
+const PlainText = (max: number) => z.string().trim().min(1).max(max).regex(/^(?:[^\u0000-\u0008\u000B-\u001F\u007F-\u009F\u2028\u2029\uFFF9-\uFFFB\p{Default_Ignorable_Code_Point}]|[\u200C\u200D\uFE0E\uFE0F])*$/u, "plain text: no control, direction or hidden characters");
 const QuestionState = z.enum(["open", "answered", "expired", "withdrawn"]);
 
 export const HostFns = {
@@ -181,11 +182,12 @@ export const HostFns = {
 
   // The newest answer of a task the calling module filed (`create_task`): `key` the module's own filing key, `state` how its newest
   // run stands (`working` before one ends, `failed` when it did not finish), `text` the run's last message, once committed. Null for any other
-  // task. A run's end reaches a subscription naming `core` and its kind (`attempt.done`, `attempt.failed`, `attempt.refused`), with the task's id.
+  // task. A run's end reaches a subscription naming `core` and its kind (`attempt.done`, `attempt.failed`, `attempt.refused`), with the task's id:
+  // read it then. A run's record goes 62 days after it ends, and its answer here with it.
   "tasks.answer": fn(z.strictObject({ task: z.uuid() }), z.looseObject({ key: z.string().nullable(), state: z.enum(["working", "answered", "failed"]), text: z.string().nullable() }).nullable()),
 
   // A short question to the owner with one to three buttons and a deadline (a module with the power `owner_questions`), shown in their
-  // chat with the lead agent, on the phone and in Telegram. It starts no agent run and approves nothing: the module hears which button
+  // chat with the lead agent and sent like any urgent notice, to the first of the owner's channels that works. It starts no agent run and approves nothing: the module hears which button
   // was tapped as its own `question.outcome` event (`{ key, outcome: "answered", option }` or `{ key, outcome: "expired" }`, once) and does the rest.
   // `text` is the module's own words, `quote` anyone's: both are shown as plain text, the quote marked as one. The same call again
   // under one `key` asks nothing new and says how the question stands; another question under it is refused.
@@ -206,7 +208,7 @@ export const HostFns = {
   // One short model answer with no tools, outside any agent's run (a module with the power `answers`): `instructions` are the module's,
   // `text` is anyone's words, which the model reads as data; `memory` lends it what the agent of that key remembers, the facts closest to `text`
   // first, which the module never sees itself; `schema` is the JSON Schema the answer is held to. The kernel picks the model,
-  // counts the spend and calls only hosts that keep nothing. It answers within `timeout_ms`, or says why not: `unavailable`
+  // counts the spend and calls only hosts that keep nothing. The model is not asked, or is cut off, once `timeout_ms` has passed; a wait for the kernel's database can add to that. It answers, or says why not: `unavailable`
   // (no host promises to keep nothing), `limit` (the install's spend limit), `timeout`, `malformed` (not in the schema) or `failed`.
   "model.answer": fn(
     z.strictObject({

@@ -816,7 +816,7 @@ test("GET /api/library/suggestions reads the catalogue, the off official modules
   await connection("needs_connect");
   expect(await get()).toEqual([]);
   await connection("connected");
-  expect(await get()).toEqual([{ name: "digest", rev: 0, because: ["mailbox"], title: "digest", description: "A test module." }]);
+  expect(await get()).toEqual([{ name: "digest", rev: 0, because: ["mailbox"], title: "digest", description: "A test module.", turnOn: { also: [], connect: [] } }]);
   // A provider turned off leaves its connection row connected; it counts for nothing.
   await set("mailbox", false);
   expect(await get()).toEqual([]);
@@ -937,4 +937,32 @@ test("the shipped browser starts switched off and says what turning it on costs"
   await w.pin("browser", { on: true });
   await w.reload();
   expect(await w.row("browser")).toMatchObject({ enabled: true });
+});
+
+test("installing what needs an off module shows the access of both on, and one install turns both on with exactly that", async () => {
+  const official = temp("ahq-official-");
+  mkdirSync(join(official, "peer"), { recursive: true });
+  writeFileSync(join(official, "peer", "manifest.yaml"), manifest("peer", "connections:\n  peer:\n    transport: { kind: http, base: 'https://peer.test/api', auth: { kind: none } }\n    tools: { read: [peer_read] }\n"));
+  const w = await libraryWorld({ official });
+  const repo = fakeRepo();
+  const sha = repo.commit({
+    "marketplace.json": JSON.stringify({ plugins: [{ name: "chaser", source: "./chaser" }] }),
+    "chaser/manifest.yaml": manifest("chaser", "requires: [peer]\nagents:\n  chase-bot: { name: Chase Bot, connections: { peer: [peer_read] } }\n"),
+    "chaser/agents/chase-bot/AGENTS.md": "# Chase\n\nYou chase.\n",
+  });
+  w.serve(MARKET, repo.dir);
+  await w.setMarketplaces([{ name: "acme", url: MARKET, sha }]);
+  await w.reload();
+  await w.pin("peer", { on: false });
+  await w.host.converge();
+  const pin = (await w.listedPin("chaser", "acme"))!;
+  const shown = (await w.call("POST", "/api/library/consent", { marketplace: "acme", name: "chaser", pin })).body as { effective: Record<string, string[]>; turnOn: { also: { name: string; rev: number }[] } };
+  expect(shown.turnOn.also).toMatchObject([{ name: "peer", title: "peer" }]);
+  expect(shown.effective).toEqual({ "chase-bot": ["peer.peer_read:read"] });
+  // Left out of the install, nothing goes on.
+  expect((await w.call("POST", "/api/library/install", { marketplace: "acme", name: "chaser", pin, consent: shown.effective })).body).toMatchObject({ code: "needs_on" });
+  expect((await w.row("peer"))?.enabled).toBe(false);
+  expect((await w.call("POST", "/api/library/install", { marketplace: "acme", name: "chaser", pin, consent: shown.effective, also: shown.turnOn.also.map(({ name, rev }) => ({ name, rev })) })).status).toBe(200);
+  await w.host.converge();
+  expect([await w.row("peer"), await w.row("chaser")]).toMatchObject([{ enabled: true, state: "loaded" }, { enabled: true, state: "loaded" }]);
 });

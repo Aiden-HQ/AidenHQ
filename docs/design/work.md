@@ -43,7 +43,7 @@ for as long as it lives, whoever comments on it or takes it over. It is held to 
 
 It can't be made to repeat, and a filing whose `key` is already on a task not held to these very reads is refused. Its answer is its run's last message: `attempt.done` (or `attempt.failed`, `attempt.refused`) reaches
 a subscription that names `core` and the kind, and `tasks.answer` reads the newest answer back, for a task the calling module filed
-and no other (`answerOf`, `src/work/attempt.ts`). Label it `one-run` to close it then. A read's own arguments still reach that
+and no other, while the run's record is kept (`RECORD_DAYS`, 62, after it ends; `answerOf`, `src/work/attempt.ts`). Label it `one-run` to close it then. A read's own arguments still reach that
 connection's vendor, so a module names only reads whose vendor may see the asker's words.
 
 ## Work left open with nothing armed
@@ -67,11 +67,11 @@ connection's vendor, so a module names only reads whose vendor may see the asker
 ## A module's question to the owner
 
 - `owner.question` (`src/runtime/owner-questions.ts`, `src/notify/question.ts`; power `owner_questions`, official modules only) asks the owner something short from module code: `{ key, text, quote?, options (1 to 3), seconds (10 to 86,400) }`. It is a question, not an approval: no write hangs on it, no agent run starts, and whatever the module does next goes through the normal write path. Text that must not leave before the owner agrees stays with the module, which releases it when it hears the answer.
-- It lives in the owner's chat with the lead agent (`core.owner_questions`, one row per module and key): a card in that chat, a row in Needs you, and an urgent `decision` notice to the phone and Telegram. At most five of a module's questions are open at once. A question must fit one notification whole, or it is refused.
+- It lives in the owner's chat with the lead agent (`core.owner_questions`, one row per module and key): a card in that chat, a row in Needs you, and an urgent `decision` notice, which goes where every notice does: the first channel in the owner's order that works. At most five of a module's questions are open at once. A question must fit one notification whole, or it is refused.
 - `text` is the module's own words and `quote` is anyone else's. Both are shown as plain text, never as links or formatting; control, direction and invisible characters are refused, and every quoted line is marked in a message.
-- Only the owner's tap counts, checked like an approval's (`deciderOf` in `src/writes/record.ts`), and a tap on a phone or in a channel must name the words it sat under. The row ends once: `answered`, `expired` at its deadline, or `withdrawn` by `owner.withdraw`. Every place that showed it then says which: the Board at once, a channel through its `channel.settle` tool, called for every message that carried it. A tap after the end is refused with the same words.
+- Only the owner's tap counts, checked like an approval's (`deciderOf` in `src/writes/record.ts`), and a tap on a phone or in a channel must name the button's words and the words it sat under. The row ends once: `answered`, `expired` at its deadline, or `withdrawn` by `owner.withdraw`. Every place that showed it then says which: the Board at once, a channel through its `channel.settle` tool, called for every message that carried it (not one in a Telegram chat the bot was paired away from). A tap after the end is refused with the same words.
 - The asking module alone gets `question.outcome` with `{ key, outcome: answered | expired, option? }`. A question it withdrew gives no event.
-- Phone approvals set to `none` still lets a question reach the phone and Telegram at once, without its buttons and with a link to the chat on the Board; a tap from a device or a channel is refused. A channel with no `channel.settle` (Slack, WhatsApp) draws Markdown and can't take buttons back, so it gets the module's own words and the link, not the quote. iOS shows no buttons on a web notification, so a tap there opens the chat.
+- Phone approvals set to `none` still lets a question reach the phone or Telegram at once, without its buttons and with a link to the chat on the Board; a tap from a device or a channel is refused. A channel with no `channel.settle` (Slack, WhatsApp) draws Markdown and can't take buttons back, so it gets the module's own words and the link, not the quote. iOS shows no buttons on a web notification, so a tap there opens the chat.
 
 ## Agent teams
 

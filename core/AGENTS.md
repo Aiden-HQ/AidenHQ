@@ -74,7 +74,7 @@ The core: Postgres 18 and TypeScript on Bun. A standalone package with its own `
   and, official only, `services.<name>.sockets` (`<id>: { path, query }`): the service's WebSocket endpoints
   the owner's Board page opens through the kernel's relay (`/api/sockets/<module>/<service>/<id>`, `src/board/sockets.ts`).
   Module API 3.26 adds, official only, `powers: [speech]` and the host function `speech.say` (`docs/design/models-and-tools.md`, speech).
-  Module API 3.26 adds what a module needs to answer people live: `create_task`'s `reads` (a task that can only read,
+  Module API 3.27 adds what a module needs to answer people live: `create_task`'s `reads` (a task that can only read,
   `docs/design/work.md`), `tasks.answer` (the newest answer of a task the module filed) and, official only, the power `answers`
   with `model.answer` (one short model answer with no tools, `docs/design/models-and-tools.md`) and the power `owner_questions`
   with `owner.question` and `owner.withdraw` (a question with one to three buttons and a deadline; its answer arrives as
@@ -90,6 +90,6 @@ Paths in these docs are relative to `core/` unless they start with `core/`, `doc
 - Models and tools: [models-and-tools](../docs/design/models-and-tools.md) (tool search, provider outcomes, `ModelErrorKind`, core task tools).
 - Work: [work](../docs/design/work.md) (fact waits, unarmed tasks, loop guards, phone approvals, teams, dispatch, incidents), [events-and-delivery](../docs/design/events-and-delivery.md) (module delivery, ticks, source passes, task search) and [fleet-settler](../docs/design/fleet-settler.md) (the settler and owner calls).
 - Sandbox: [sandbox-and-checks](../docs/design/sandbox-and-checks.md) (foreign-runtime adapters, check runs, the model canary); see also [sandboxing](../docs/design/sandboxing.md).
-- Modules: [code-review-module](../docs/design/code-review-module.md), [code-and-ship-modules](../docs/design/code-and-ship-modules.md) (repo sharing, Ship repair, flow churn, approval carry-forward), [sign-in-and-build-handover](../docs/design/sign-in-and-build-handover.md) (`build_kit`, `propose_module`, vendor sign-in callbacks) and [calls-service](../docs/design/calls-service.md) (the container that sits in a Google Meet call).
+- Modules: [code-review-module](../docs/design/code-review-module.md), [code-and-ship-modules](../docs/design/code-and-ship-modules.md) (repo sharing, Ship repair, flow churn, approval carry-forward), [sign-in-and-build-handover](../docs/design/sign-in-and-build-handover.md) (`build_kit`, `propose_module`, vendor sign-in callbacks), [calls](../docs/design/calls.md) (the assistant in the owner's video calls) and [calls-service](../docs/design/calls-service.md) (the container that sits in one).
 - Updater and release: [updater-and-release](../docs/design/updater-and-release.md) (release image, module services, upgrade problems, diagnosis).
 - Vault: [vault](../docs/design/vault.md).
