@@ -685,6 +685,9 @@ test("a release the night does not start is noted with why; a wait for the night
     await manual.l.tick();
     await manual.l.updateNow();
     expect(noted.splice(0)).toEqual([`${TARGET.release} manual_upgrade`]);
+    // With automatic updates off nothing is held back from starting.
+    await loop(pair({ available: waiting }), { auto: false }).l.tick();
+    expect(noted).toEqual([]);
     await loop(pair({}), { verdict: "reject" }).l.tick();
     expect(noted.splice(0)).toEqual([`${TARGET.release} review_refused`]);
     // Past the retry cap the night never files it again, whatever the hour.

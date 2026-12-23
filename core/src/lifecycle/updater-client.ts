@@ -32,7 +32,7 @@ const UpdaterStatus = z.object({
   // Whether the updater files the waiting release now, and why not (it judges the window, auto-update, the retry record and the
   // chain the last hop left open); `owner`: the next hop of the owner's Update now. Absent from an updater older than the kernel
   // (a dev build keeps the installed one): the night files nothing.
-  night: z.object({ due: z.boolean(), why: z.string(), window: z.object({ from: z.number(), to: z.number() }), timezone: z.string(), owner: z.boolean().default(false), retry_requires_owner: z.boolean().optional() }).nullable().default(null),
+  night: z.object({ due: z.boolean(), why: z.string(), window: z.object({ from: z.number(), to: z.number() }), timezone: z.string(), owner: z.boolean().default(false), retry_requires_owner: z.boolean().optional(), off: z.boolean().optional() }).nullable().default(null),
   last_run: z.object({ phases: z.record(z.string(), z.number()), error: z.string().optional() }),
   disk: z.object({ free: z.number(), reserve: z.number(), used_by: z.string().nullable().default(null) }),
   alerts: z.array(Alert),
@@ -286,7 +286,7 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
     // A retry or Update now names the release itself, so its upgrade mode is not what stands: the owner asked for it. A manual
     // release stays pending on the installer path (the updater refuses it with origin "kernel"), never "started".
     const asked = Boolean(retry);
-    const auto = !now && !asked;
+    const auto = !now && !asked && !s.night?.off;
     if (!retry && "upgrade" in a && a.upgrade === "manual") {
       blocked(auto, a.release, "manual_upgrade");
       return `${a.release} is a manual upgrade and stays pending`;

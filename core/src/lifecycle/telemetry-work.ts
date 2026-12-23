@@ -208,15 +208,15 @@ async function notices(db: Db, c: Ctx, w: Window) {
  */
 async function summons(db: Db, c: Ctx, w: Window) {
   const inTime = (at: string) => `${at} >= s.opened_at and ${at} < s.opened_at + interval '24 hours'`;
-  // What the agent's runs sent the conversation, and the task's reply notices: tried (any state), and seen delivered in time.
-  const sent = `select 1 from core.writes x where x.workspace_id = s.workspace_id and x.agent_id = s.agent_id and x.attempt_id is not null and x.args->>'conversation' = s.conversation and ${inTime("x.created_at")}`;
+  // The messages (signed: a reaction is not one) the agent's runs sent the conversation, and the task's reply notices: tried (any state), and seen delivered in time.
+  const sent = `select 1 from core.writes x where x.workspace_id = s.workspace_id and x.agent_id = s.agent_id and x.attempt_id is not null and x.signed is not null and x.args->>'conversation' = s.conversation and ${inTime("x.created_at")}`;
   const noticed = `select 1 from core.notices n left join core.writes x on x.workspace_id = n.workspace_id and x.id = n.write_id where n.workspace_id = s.workspace_id and n.task_id = s.task_id and n.kind = 'reply' and ${inTime("n.created_at")}`;
   const [r] = await rows(
     db,
     `select count(*) as acknowledged, count(*) filter (where
        not exists (${sent} and x.state = 'delivered' and ${inTime("x.updated_at")})
        and not exists (${noticed} and n.state = 'delivered' and ${inTime("x.updated_at")})
-       and not (coalesce((select a.state = 'done' from core.attempts a where a.workspace_id = s.workspace_id and a.task_id = s.task_id and a.agent_id = s.agent_id and ${inTime("a.ended_at")} order by a.ended_at desc limit 1), false)
+       and not (coalesce((select a.state = 'done' from core.attempts a where a.workspace_id = s.workspace_id and a.task_id = s.task_id and a.agent_id = s.agent_id and a.started_at >= s.opened_at and ${inTime("a.ended_at")} order by a.ended_at desc limit 1), false)
          and not exists (${sent} and x.attempt_id in (select a.id from core.attempts a where a.workspace_id = s.workspace_id and a.task_id = s.task_id)) and not exists (${noticed})
          and not exists (select 1 from core.comments m where m.workspace_id = s.workspace_id and m.task_id = s.task_id and m.kind = 'comment' and m.author->>'agent' = s.agent_id::text and ${inTime("m.at")}))
      ) as unconfirmed
