@@ -61,13 +61,13 @@ const Drives = z.looseObject({ drives: z.array(z.looseObject({ id: z.string() })
 const DriveChange = z.looseObject({ fileId: z.string().optional(), removed: z.boolean().optional(), changeType: z.string().optional(), file: DriveFile.optional() });
 type DriveChange = z.infer<typeof DriveChange>;
 const Changes = z.looseObject({ changes: z.array(DriveChange).optional(), nextPageToken: z.string().optional(), newStartPageToken: z.string().optional() });
-const DriveScanState = z.object({ page: z.string().optional(), ids: z.array(z.string()), listed: z.boolean().optional() });
+const DriveScanState = z.object({ page: z.string().optional(), ids: z.array(z.string()), listed: z.boolean().optional(), restarted: z.boolean().optional() });
 type DriveScan = z.infer<typeof DriveScanState>;
 const RelistState = z.object({ since: z.string(), page: z.string().optional(), drives: z.array(z.string()).optional(), scan: DriveScanState.optional(), seen: z.array(z.string()).optional() });
 type Relist = z.infer<typeof RelistState>;
-const HistoryDrivesState = z.object({ ids: z.array(z.string()), page: z.string().optional(), complete: z.boolean(), listed: z.boolean().optional() });
+const HistoryDrivesState = z.object({ ids: z.array(z.string()), page: z.string().optional(), complete: z.boolean(), listed: z.boolean().optional(), restarted: z.boolean().optional() });
 const ChangeDoneState = z.object({ page: z.string(), keys: z.array(z.string()) });
-const driveScanJson = (s: DriveScan): Json => ({ ...(s.page === undefined ? {} : { page: s.page }), ids: s.ids, ...(s.listed === true ? { listed: true } : {}) });
+const driveScanJson = (s: DriveScan): Json => ({ ...(s.page === undefined ? {} : { page: s.page }), ids: s.ids, ...(s.listed === true ? { listed: true } : {}), ...(s.restarted === true ? { restarted: true } : {}) });
 const relistJson = (r: Relist): Json => ({
   since: r.since,
   ...(r.page === undefined ? {} : { page: r.page }),
@@ -75,7 +75,7 @@ const relistJson = (r: Relist): Json => ({
   ...(r.scan === undefined ? {} : { scan: driveScanJson(r.scan) }),
   ...(r.seen?.length ? { seen: r.seen } : {}),
 });
-const historyDrivesJson = (r: z.infer<typeof HistoryDrivesState>): Json => ({ ids: r.ids, complete: r.complete, ...(r.page === undefined ? {} : { page: r.page }), ...(r.listed === true ? { listed: true } : {}) });
+const historyDrivesJson = (r: z.infer<typeof HistoryDrivesState>): Json => ({ ids: r.ids, complete: r.complete, ...(r.page === undefined ? {} : { page: r.page }), ...(r.listed === true ? { listed: true } : {}), ...(r.restarted === true ? { restarted: true } : {}) });
 const changeKey = (c: DriveChange) => [
   c.changeType ?? "", c.fileId ?? c.file?.id ?? "", c.removed === true ? "removed" : "",
   c.file?.version ?? "", c.file?.modifiedTime ?? "", c.file?.mimeType ?? "", c.file?.trashed === true ? "trashed" : "",
@@ -540,17 +540,17 @@ function docsFns(g: Google, ctx: HostApi, { now }: Deps) {
     typeof state.email === "string" ? { email: state.email, learned: false } : { email: (await g.get(About, `${DRIVE}/about`, { fields: "user(emailAddress)" })).user.emailAddress.toLowerCase(), learned: true };
 
   // The shared drives the account belongs to, in a fixed order: the reader lists each as its own corpus, beside `user`.
-  async function memberDrives(scan: DriveScan = { ids: [] }): Promise<{ ids: string[]; page?: string; complete: boolean }> {
+  async function memberDrives(scan: DriveScan = { ids: [] }): Promise<{ ids: string[]; page?: string; complete: boolean; restarted?: boolean }> {
     let ids = [...scan.ids];
     let page = scan.page;
-    let restarted = false;
+    let restarted = scan.restarted === true;
     for (;;) {
-      if (!driveRoom()) return { ids, ...(page === undefined ? {} : { page }), complete: false };
+      if (!driveRoom()) return { ids, ...(page === undefined ? {} : { page }), complete: false, ...(restarted ? { restarted: true } : {}) };
       let r: z.infer<typeof Drives>;
       try {
         r = await g.get(Drives, `${DRIVE}/drives`, { pageSize: 100, pageToken: page, fields: "nextPageToken,drives(id)" });
       } catch (err) {
-        // A page token Drive rejects (400) restarts the enumeration once: ids collected under the dead token would duplicate on page one.
+        // A page token Drive rejects (400) restarts the enumeration once per scan: ids collected under the dead token would duplicate on page one.
         if (page !== undefined && gone(err, 400) && !restarted) {
           restarted = true;
           ids = [];
@@ -610,7 +610,7 @@ function docsFns(g: Google, ctx: HostApi, { now }: Deps) {
     }
     if (cachedDrives === undefined) {
       const found = await memberDrives(scan);
-      if (!found.complete) return { items, incomplete, scan: { ids: found.ids, ...(found.page === undefined ? {} : { page: found.page }), ...(incomplete ? {} : { listed: true }) } };
+      if (!found.complete) return { items, incomplete, scan: { ids: found.ids, ...(found.page === undefined ? {} : { page: found.page }), ...(incomplete ? {} : { listed: true }), ...(found.restarted ? { restarted: true } : {}) } };
       const after = corpus === SHARED ? found.ids[0] : found.ids.find((d) => d > corpus);
       return { items, incomplete, drives: found.ids, ...(after === undefined ? {} : { next: `${after}|` }) };
     }
@@ -675,7 +675,7 @@ function docsFns(g: Google, ctx: HostApi, { now }: Deps) {
           const savedDrives = HistoryDrivesState.safeParse(state.historyDrives);
           const cachedDrives = savedDrives.success && savedDrives.data.complete ? savedDrives.data.ids : undefined;
           const scan = savedDrives.success && !savedDrives.data.complete
-            ? { ids: savedDrives.data.ids, ...(savedDrives.data.page === undefined ? {} : { page: savedDrives.data.page }), ...(savedDrives.data.listed === true ? { listed: true } : {}) }
+            ? { ids: savedDrives.data.ids, ...(savedDrives.data.page === undefined ? {} : { page: savedDrives.data.page }), ...(savedDrives.data.listed === true ? { listed: true } : {}), ...(savedDrives.data.restarted === true ? { restarted: true } : {}) }
             : undefined;
           // The window's frozen end is when the walk began: a row no listing has shown since then, once every corpus has been read, is asked of Drive.
           const until = "until" in from ? from.until : undefined;
