@@ -99,6 +99,8 @@ const ANN = { ref: "d3", name: "Ann Lee" };
 const FAKE = { ref: "d9", name: "Sam Owner" };
 const MISSED = "Sorry, I couldn't get that. I've noted it as a question for Sam Owner.";
 const ASK_SAM = "Sam Owner, can I share that? Say yes or no, or tap in the message I sent you.";
+const LOOKING = "say: I'm looking that up, I'll have an answer for you soon.";
+const STILL = "say: Still looking, one moment.";
 const AWAY = "I can't answer that while Sam Owner isn't here. I've noted it as a question for them.";
 const TAP = `say: Sam Owner, tap Yes in the message I sent you, and I'll answer.`;
 const ACME = "Aiden, what did we agree with Acme?";
@@ -318,7 +320,7 @@ test("the only other person there needs no name, until somebody joins", async ()
 test("what the owner asks for is said without asking them, and how things are here is looked up here", async () => {
   const c = await withOwner({ found: "Ann's salary is 90,000." });
   await c.hears(SAM, "Aiden, what is Ann's salary?");
-  expect(c.said()).toEqual(["look up: Aiden, what is Ann's salary?", "say: Let me check.", "say: Ann's salary is 90,000."]);
+  expect(c.said()).toEqual(["look up: Aiden, what is Ann's salary?", LOOKING, "say: Ann's salary is 90,000."]);
   expect(c.asks[0]?.instructions).toContain('"asked_by" is Sam Owner');
   expect(c.asks[0]?.schema).toMatchObject({ properties: { outcome: { enum: ["answer", "look_up", "status", "secret", "none"] } } });
   // The name alone never makes it theirs.
@@ -329,7 +331,7 @@ test("what the owner asks for is said without asking them, and how things are he
   expect(c.said().at(-1)).toBe(`say: ${ASK_SAM}`);
   const d = await withOwner({ found: "All is well.", model: (a) => (JSON.parse(a.text).found ? good(a) : { outcome: "status", sensitive: false, text: "the server" }) });
   await d.hears(SAM, "Aiden, how is the server doing?");
-  expect(d.said()).toEqual(["look up here: the server", "say: Let me check.", "say: All is well."]);
+  expect(d.said()).toEqual(["look up here: the server", LOOKING, "say: All is well."]);
 });
 
 test("the owner is known by their account picture in later calls, on each of their devices, and only under their name", async () => {
@@ -365,7 +367,7 @@ test("a No keeps the owner's matters shut and is not asked again; a new question
   await d.hears(TOM, "Aiden, when is the launch?");
   expect(d.said()).toEqual(["here?", TAP, "say: Friday."]);
   await d.here();
-  expect(d.said()).toEqual(["look up: Aiden, did the email arrive?", "say: Let me check.", "say: On the email: It came at noon."]);
+  expect(d.said()).toEqual(["look up: Aiden, did the email arrive?", LOOKING, "say: On the email: It came at noon."]);
 });
 
 test("one question at a time: others wait their turn, and a newer one from the same person replaces the unanswered one", async () => {
@@ -481,7 +483,7 @@ async function withOwner(o: Parameters<typeof call>[0]) {
 test("a sensitive answer waits for the owner's tap, whoever says yes, and is given once in the exact words", async () => {
   const c = await withOwner({ found: "Ann's salary is 90,000." });
   await c.hears(TOM, "Aiden, what is Ann's salary?", "pay");
-  expect(c.said()).toEqual(["look up: Aiden, what is Ann's salary?", "say: Let me check.", "share? On Ann's pay: Ann's salary is 90,000.", `say: ${ASK_SAM}`]);
+  expect(c.said()).toEqual(["look up: Aiden, what is Ann's salary?", LOOKING, "share? On Ann's pay: Ann's salary is 90,000.", `say: ${ASK_SAM}`]);
   // Nobody else's yes counts.
   await c.hears(TOM, "Yes, go ahead and share it.");
   await c.hears({ name: "Someone", ref: "unshown-1" }, "Yes.");
@@ -541,6 +543,20 @@ test("the owner says yes or no in the call: soon after it asked, or by its name"
   expect(c.said()).toEqual([]);
 });
 
+test("a reminder whose turn comes once the look-up is over is not said", async () => {
+  let found: (text: string) => void = () => {};
+  let spoken: () => void = () => {};
+  const c = await withOwner({ found: new Promise((done) => (found = done)), says: (text) => (LOOKING.endsWith(text) ? new Promise((done) => (spoken = done)) : undefined) });
+  await c.hears(TOM, "Aiden, did the email arrive?");
+  await c.later(16);
+  await c.later(16);
+  found("It came at noon.");
+  await c.later(0);
+  spoken();
+  await c.later(0);
+  expect(c.said()).toEqual(["look up: Aiden, did the email arrive?", "say: It came at noon."]);
+});
+
 test("a yes said before the call heard the question is no answer to it", async () => {
   let heard: () => void = () => {};
   const c = await withOwner({ found: "Ann's salary is 90,000.", says: (text) => (text === ASK_SAM ? new Promise((done) => (heard = done)) : undefined) });
@@ -556,7 +572,7 @@ test("a yes said before the call heard the question is no answer to it", async (
 test("an answer the owner could not be asked about is noted for them, never said to be asked", async () => {
   const c = await withOwner({ found: "Ann's salary is 90,000.", unasked: true });
   await c.hears(TOM, "Aiden, what is Ann's salary?");
-  expect(c.said()).toEqual(["look up: Aiden, what is Ann's salary?", "say: Let me check.", "noted: Tom Hill: Aiden, what is Ann's salary?", `say: ${MISSED}`]);
+  expect(c.said()).toEqual(["look up: Aiden, what is Ann's salary?", LOOKING, "noted: Tom Hill: Aiden, what is Ann's salary?", `say: ${MISSED}`]);
 });
 
 test("an unclear model answer counts as sensitive, and no answer or a key is never given", async () => {
@@ -631,13 +647,30 @@ test("a model gets 15 seconds and a look-up 90, then the question is noted for t
   let found: (text: string) => void = () => {};
   const c = await withOwner({ found: new Promise((done) => (found = done)) });
   await c.hears(TOM, "Aiden, did the email arrive?");
-  await c.later(89);
-  expect(c.said()).toEqual(["look up: Aiden, did the email arrive?", "say: Let me check."]);
+  await c.later(14);
+  expect(c.said()).toEqual(["look up: Aiden, did the email arrive?", LOOKING]);
+  // Nobody waits in silence without a word, and nobody is talked over.
   await c.later(1);
-  expect(c.said()).toEqual(["noted: Tom Hill: Aiden, did the email arrive?", `say: ${MISSED}`]);
+  expect(c.said()).toEqual([STILL]);
+  await c.later(12);
+  await c.hears(SAM, "Meanwhile, the budget.");
+  await c.later(4);
+  expect(c.said()).toEqual([]);
+  await c.later(1);
+  expect(c.said()).toEqual([STILL]);
+  await c.later(14);
+  for (let n = 0; n < 43; n++) await c.later(1);
+  expect(c.said()).toEqual([STILL, STILL, STILL]);
+  await c.later(1);
+  expect(c.said()).toEqual(["noted: Tom Hill: Aiden, did the email arrive?", `say: On the email: ${MISSED}`]);
   found("Yes, at noon.");
   await c.later(0);
   expect(c.said()).toEqual([]);
+  // Typed, the first word stays in sight.
+  const typed = await withOwner({});
+  await typed.types(TOM, "Aiden, did the email arrive?");
+  await typed.later(30);
+  expect(typed.said()).toEqual(["look up: Aiden, did the email arrive?", LOOKING.replace("say", "chat")]);
   // It runs out while another answer has the turn, and a subject that says more than the question did is not used.
   let answered: (r: Raw) => void = () => {};
   const d = await withOwner({ model: (a) => (/email/.test(a.text) ? { outcome: "look_up", about: "the Brightleaf email", text: "it" } : new Promise((done) => (answered = done))) });

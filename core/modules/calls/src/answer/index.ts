@@ -70,6 +70,10 @@ export function answering(who: Who, ports: Ports, photo?: string) {
         const said = await speak(a);
         return a.final ? on({ kind: "given", id: a.id, reached: said }) : undefined;
       }
+      case "still":
+        speaking = reached(speaking.then(() => (state.questions.some((q) => q.id === a.id && q.stage.at === "looking") ? ports.say(SAY.still, false) : undefined)));
+        await speaking;
+        return on({ kind: "waited", id: a.id });
       case "ask_here":
         if (!(await reached(ports.askHere({ id: a.id, lasts: a.lasts })))) return on({ kind: "unasked", id: a.id });
         await speak({ typed: a.typed, text: SAY.tap(who) });
@@ -106,7 +110,7 @@ export function answering(who: Who, ports: Ports, photo?: string) {
   return on;
 }
 
-const reached = (sent: Promise<void>): Promise<boolean> => sent.then(() => true, (e: unknown) => (failed(e), false));
+const reached = (sent: Promise<unknown>): Promise<boolean> => sent.then(() => true, (e: unknown) => (failed(e), false));
 
 function failed(e: unknown): undefined {
   console.error(`calls: an answer in the call failed: ${e instanceof Error ? e.message : String(e)}`);

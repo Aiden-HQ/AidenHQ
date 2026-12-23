@@ -6,7 +6,8 @@ export type Who = { assistant: string; owner: string };
 
 const owner = (w: Who) => w.owner || "my owner";
 export const SAY = {
-  check: "Let me check.",
+  check: "I'm looking that up, I'll have an answer for you soon.",
+  still: "Still looking, one moment.",
   /** To its name alone. */
   yes: "Yes?",
   /** The owner's tap is needed before anything of theirs is used. */

@@ -52,7 +52,8 @@ what was being answered and shares nothing.
   draw their tile, which counts as away.
 - **The model call** is one `model.answer`; the memory of the lead agent is lent only while the owner is there.
 - **Look-ups** are a task that can only read (`create_task` with `reads`): for the Researcher, or for the lead when it is about the server,
-  the agents or their tasks. Others are answered meanwhile.
+  the agents or their tasks. The assistant says at once that it is looking, and again every 15 s while everybody waits in silence. Others are
+  answered meanwhile.
 - **Sensitive answers** the owner asked for are given at once. When somebody else asks, the owner decides: in their own chat, which shows the
   exact words (`owner.question`: Share in call, Don't share, two minutes), or by saying yes or no in the call: with the assistant's name, or without it
   within 20 seconds of being asked and before anybody else speaks. Only the participant known to be the owner is heeded.
