@@ -65,7 +65,7 @@ async function adopt(ctx: HostApi, pasted: Call, now: Date, found: Meet[]): Prom
     // The occurrence may have been joined before: the same row is asked again, so its transcript goes on; questions the owner has been told of are not told again.
     await q(
       `update calls set event_id = $2, title = $3, starts_at = $4, ends_at = $5, event = $6, queued_at = $7, series_id = $8, by_link = $9, manual = true,
-         state = case when state = 'live' then state else 'due' end, outcome = null, told = null, questions = case when recap is null then questions else '[]' end, handed = null, ended_at = null,
+         state = case when state = 'live' then state else 'due' end, outcome = null, told = null, questions = case when told like 'notes@%' then '[]' else questions end, handed = null, ended_at = null,
          rejoins = 0, joined_at = case when state = 'live' then joined_at end where id = $1`,
       [row?.id ?? pasted.id, e.id, e.title, e.start, e.end, JSON.stringify(e.event), pasted.queued_at, e.series, !e.guest && !e.canAdd],
     );
