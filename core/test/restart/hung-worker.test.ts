@@ -101,10 +101,16 @@ test("a kernel that was blocked itself does not kill a worker that kept answerin
   h = await hostWorld({ livenessMs: 500 });
   expect(await probe(h, [])).toEqual({ ok: true, value: [] });
   const pid = h.host.workers.pid("official");
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < 3; i++) {
     Bun.sleepSync(1_500);
     // Answered over several turns of the freed loop, so the watchdog has looked by the time the answer is in.
     expect(await probe(h, [])).toEqual({ ok: true, value: [] });
     expect(h.host.workers.pid("official")).toBe(pid);
   }
+  // A hung worker is still caught by a kernel that keeps blocking: the blocks excuse its silence once, not each time.
+  const hung = h.host.workers.invoke("hang", "tool:hang.spin", {}, 30_000);
+  let blocks = 0;
+  await until("the hung worker is replaced", async () => (Bun.sleepSync(700), ++blocks, h?.host.workers.pid("official") !== pid));
+  expect(blocks).toBeLessThan(8);
+  expect(await hung).toMatchObject({ why: expect.stringContaining("no answer for two liveness intervals") });
 }, 30_000);
