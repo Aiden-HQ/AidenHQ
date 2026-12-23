@@ -28,6 +28,27 @@ files one run for the slots it missed (`catch_up: latest`), and a slot passes wh
 (`concurrency: skip_if_active`; the definition task itself is no run). A module's routine declares its own `catch_up`
 (`core/modules/agent-anatomy.md`).
 
+**Asked for in a chat, or over MCP** (`createRepeat`, `src/work/repeat.ts`; `task_recurring` `create` and the owner MCP's `create_task` with
+`recurring`): the definition, its schedule and its first run are one transaction, checked before anything is written. The definition only
+holds the words and never runs itself. From a chat:
+
+- **Whose word:** the run must have owner authority (someone else's words in it lower that) and hold a message of the owner's
+  (`askedInRun`). That message's id with the agent and the time is the effect key, so its second delivery answers with the same task.
+  A run a schedule filed can neither make nor change a repeat, and a run held to some tools makes none. An agent stops or starts a repeat that is not its own work only on such a message too. Over MCP the caller's `request` is the key.
+- **What its runs may use:** the task's scope (`core.tasks.tools`): the agent's reads as it holds them when the run is filed, `report`,
+  and the write tools named at creation from the owner's words (`writes`; each must be the agent's already). Those writes pass the same
+  gate and AI review as any other. A repeat made on the board from an existing task has no scope of its own.
+- **Where its result goes:** the template's `report` names the conversation. As a run's task closes, its final words are posted there once as that
+  agent's comment, and through the connection the owner wrote from (`postResult`, `src/work/chats.ts`). It wakes nobody. Over MCP there is no
+  conversation, so the result is an owner notice. The first run, and one started with Run now, always reports; any other with nothing to say is quiet.
+- **When a run fails:** one retried by itself (Loop guards, below) says nothing until it ends. One that parks for good says so in that same place, once (`parkItem`), beside whoever else a failed task tells; a run held at the spend limit is paged instead, and runs again by itself.
+- **First run:** the schedule owes `first` until its `needs` are connected, its agent has their tools and a model works (the same `owed` a routine's one-off runs use). A slot due meanwhile, or Run now, is that first run, never a second. Run now refuses while a need is not connected.
+- **What the owner adds:** a comment on the definition starts nothing; its next runs read it there.
+- **Change and end:** the time, a pause and a resume are the schedule's settings; `stop` (or Stop repeating on the task) ends it. A routine that
+  comes with an agent has no definition task, so it is paused or moved, never stopped here.
+
+Every run is the schedule's own (`created_by`), Run now included; who pressed it is on its input, and an agent that did lends the run its own tool scope and request policy.
+
 ## A task that can only read
 
 A module that files work from an outsider's words names the reads it may make: `create_task` with `reads`

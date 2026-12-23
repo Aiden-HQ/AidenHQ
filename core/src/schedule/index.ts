@@ -1,4 +1,6 @@
 import { Cron } from "croner";
+import { clockWords, type ClockFormat } from "../../sdk/src/cron-words.ts";
+export { describeCron, type ClockFormat } from "../../sdk/src/cron-words.ts";
 export { dayIn, ownerClock, startOfDay, validZone, zoneOr } from "./zone.ts";
 
 // One reading of a schedule for every caller (the loader, settings and the scheduler): a schedule is a five-field cron line
@@ -51,6 +53,13 @@ export function lastSlot(cron: string, tz: string, at: Date): Date | undefined {
 export function nextSlot(cron: string | null, tz: string | null, after: Date): Date {
   if (cron === null || tz === null) return NEVER_RUNS;
   return new Cron(cron, { timezone: tz, paused: true, domAndDow: true }).nextRun(after) ?? NEVER_RUNS;
+}
+
+/** A coming slot as its zone's clock says it: "Thu 09:00", with the date once it is a week or more away ("Thu 7 Jan 09:00"). */
+export function slotWords(slot: Date, tz: string, now: Date, fmt: ClockFormat): string {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-GB", { timeZone: tz, weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(slot).map((p) => [p.type, p.value]));
+  const date = slot.getTime() - now.getTime() < 7 * 86_400_000 ? "" : ` ${parts.day} ${parts.month}`;
+  return `${parts.weekday}${date} ${clockWords(Number(parts.hour), Number(parts.minute), fmt)}`;
 }
 
 // A fixed leap-year start, so "never fires" (a date no month has) doesn't depend on today.

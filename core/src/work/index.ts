@@ -25,7 +25,8 @@ export { resumeRecovered } from "./retries.ts";
 export { alertOnly, checkOwnerCall, fleetWork, needSubject, OWNER_CALL_DOC, OwnerCall, ownerGate, pageSpendLimit, signinPageKey, signinSubjects, spendLimitReview, subjectOf } from "./owner-call.ts";
 export { spendPageKey } from "./owner-call.ts"; // test seam: the episode page lock's key, so a flow proves page producers serialise on it
 export { awaitingOwner, PENDING_QUESTION, questionBrake, questionRoute, questionTarget, type AskRoute } from "./requester.ts";
-export { FRESH_MS, myChat, ownerWords } from "./owner-words.ts";
+export { askedInRun, FRESH_MS, myChat, ownerWords } from "./owner-words.ts";
+export { createRepeat, repeatWords } from "./repeat.ts";
 export { CANARY, PROOF_FILER, ProofEvidence, ProofSpec, proofCause, settleProof, type ProofSkip, type ProofVerdict } from "./proofs.ts";
 export { IncidentRaise, IncidentResolve, incidentPort, openIncidents, raiseIncident, recordIncidentFacts, replaceIncidentFacts, rekeyIncident, resolveIncident, type IncidentPort } from "./incidents.ts";
 export { stalledIncidents } from "./incidents.ts"; // test seam: the scheduler runs it once a minute on the wall clock; the stall tests drive it on the world clock
