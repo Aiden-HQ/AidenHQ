@@ -223,6 +223,25 @@ test("a message that came while the run was failing starts its retry at once; a 
   await until("the retry", async () => (await said(w, held)).includes("Done."));
 });
 
+test("a run that asked to close its task and then timed out is retried when later input keeps the task open", async () => {
+  const w = await start();
+  const agent = await w.agent("a");
+  let runs = 0;
+  w.bodies.set(agent, async (a) => {
+    if (runs++) return { reply: "Done." };
+    await w.tx((x) => enqueue(x, { agent, task: a.task, due: new Date(Date.now() + 3 * 3_600_000), key: "later", input: { sender: { kind: "system" }, authority: "external", body: { kind: "reminder" } } }));
+    return { close: "done", reply: "Closed: merged.", unfinished: { why: "timed out", code: "timeout", cause: "failed" } };
+  });
+  const task = await w.task(agent);
+  await w.settled(task);
+  expect(await parked(w, agent, task)).toBe(false);
+  expect(await said(w, task)).toEqual([]);
+  w.clock.offsetMs += 120_000;
+  await w.core.pass();
+  await w.settled(task, 2);
+  expect(await said(w, task)).toEqual(["Done."]);
+});
+
 test("a kernel restart between the failure and its retry neither loses nor doubles it", async () => {
   const w = await start();
   const agent = await w.agent("a");

@@ -408,7 +408,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
             );
             if (!done.rowCount) return (await superseded(w, ref)) ? { kind: "refused", code: "superseded", why: "a newer run owns this attempt" } : end(w, ref, { state: "refused", why: await lostWhy(w, ref), actor });
             // Decided before anything is said: a run that is retried by itself never tells anyone it failed.
-            const retried = unfinished !== undefined && !out.close && (await claimFaultRetry(w, { task: i.task, item: i.item, code: unfinished.code }));
+            const retried = unfinished !== undefined && (await claimFaultRetry(w, { task: i.task, item: i.item, code: unfinished.code }));
             const recovery: Recovery | undefined = unfinished && (retried ? { kind: "resume", fault: true } : recoveryOf(unfinished));
             // A chat that failed for good always says so, whether or not its body had words for it.
             const reply = retried ? undefined : out.reply || (recovery?.kind === "park" && w.failedReply ? await w.failedReply(w.tx, ref) : undefined);
