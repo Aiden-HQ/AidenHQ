@@ -99,6 +99,9 @@ export function effectOf<T extends z.ZodType<string>>(task: T) {
     // text the button sat under (`shown`). `all`: every decision this channel delivered no later than `before` that still waits and showed its whole request, each on its own
     // digest. `quoted`: the owner quoted the notification itself (WhatsApp's group), which stands for the text the button would name. Refused unless the event carries owner authority; how it went is told to the owner on that channel.
     z.strictObject({ kind: z.literal("decide"), position, answer: z.enum(["approve", "reject"]), decision: z.uuid().optional(), digest: z.string().min(16).max(64).optional(), shown: z.string().max(8_000).optional(), all: z.literal(true).optional(), before: z.number().int().positive().optional(), quoted: z.strictObject({ at: z.string().regex(/^(\/[A-Za-z0-9_]{1,64}){1,6}$/), id: z.string().min(1).max(200) }).optional() }),
+    // The owner's tap on a button of a module's question the channel showed (`owner.question`): answered as the owner, bound to the
+    // question, its option's place and the text the button sat under. Refused unless the event carries owner authority; the owner is told only when it did not count.
+    z.strictObject({ kind: z.literal("answer"), position, question: z.uuid(), option: z.number().int().min(0).max(2), shown: z.string().max(8_000) }),
     // The owner's own `/stop` from a source: stops the live run on that agent's chat task (never another task), under the same
     // owner attestation as `reply`. Its outcome comes back to the module alone, as its own `stop.outcome` event
     // (`{ position, task, outcome: "stopped" | "idle" | "refused", why? }`).

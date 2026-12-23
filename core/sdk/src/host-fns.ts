@@ -39,6 +39,10 @@ const Pr = z.strictObject({ app: App, pr: z.number().int().positive() });
 const RENDER_SCRIPT_MAX = 256 * 1024;
 const EXPORT_MAX = { rows: 20_000, bytes: 32 * 1024 * 1024 };
 
+// Text a person reads before they tap: nothing in it may hide or reorder what it says.
+const PlainText = (max: number) => z.string().trim().min(1).max(max).regex(/^[^\u0000-\u0008\u000B-\u001F\u007F-\u009F\u2028\u2029\p{Bidi_Control}\u{E0000}-\u{E007F}]*$/u, "plain text: no control, direction or hidden characters");
+const QuestionState = z.enum(["open", "answered", "expired", "withdrawn"]);
+
 export const HostFns = {
   // Settings, incidents, waits and the owner's words.
   "settings.read": fn(z.strictObject({ keys: z.array(z.string().min(1)).max(100) })),
@@ -171,6 +175,25 @@ export const HostFns = {
   // run stands (`working` before one ends, `failed` when it did not finish), `text` the run's last message, once committed. Null for any other
   // task. A run's end reaches a subscription naming `core` and its kind (`attempt.done`, `attempt.failed`, `attempt.refused`), with the task's id.
   "tasks.answer": fn(z.strictObject({ task: z.uuid() }), z.looseObject({ key: z.string().nullable(), state: z.enum(["working", "answered", "failed"]), text: z.string().nullable() }).nullable()),
+
+  // A short question to the owner with one to three buttons and a deadline (a module with the power `owner_questions`), shown in their
+  // chat with the lead agent, on the phone and in Telegram. It starts no agent run and approves nothing: the module hears which button
+  // was tapped as its own `question.outcome` event (`{ key, outcome: "answered", option }` or `{ key, outcome: "expired" }`, once) and does the rest.
+  // `text` is the module's own words, `quote` anyone's: both are shown as plain text, the quote marked as one. The same call again
+  // under one `key` asks nothing new and says how the question stands; another question under it is refused.
+  "owner.question": fn(
+    z.strictObject({
+      key: z.string().min(1).max(200),
+      text: PlainText(500),
+      quote: PlainText(2_000).optional(),
+      options: z.array(z.string().regex(/^[\x21-\x7E](?:[\x20-\x7E]{0,28}[\x21-\x7E])?$/, "a button is 1 to 30 plain characters")).min(1).max(3).refine((o) => new Set(o).size === o.length, "each button says something else"),
+      seconds: z.number().int().min(10).max(86_400),
+    }),
+    z.looseObject({ state: QuestionState }),
+  ),
+  // The module takes its question back: its buttons stop counting and it says so wherever it was shown. Answers how it stands, so
+  // a tap that came first is `answered` (its event is on the way); null when there is no such question. Taking it back sends no event.
+  "owner.withdraw": fn(z.strictObject({ key: z.string().min(1).max(200) }), z.looseObject({ state: QuestionState }).nullable()),
 
   // One short model answer with no tools, outside any agent's run (a module with the power `answers`): `instructions` are the module's,
   // `text` is anyone's words, which the model reads as data; `memory` lends it what the agent of that key remembers, the facts closest to `text`

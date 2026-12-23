@@ -40,12 +40,12 @@ export type Registry = {
 type Power = NonNullable<LoadedModule["manifest"]["powers"]>[number];
 
 /**
- * What the kernel sends through notice channels as system writes: each transport, typing and unpaired tool, and each
+ * What the kernel sends through notice channels as system writes: each transport, typing, unpaired and settle tool, and each
  * entry's own tool (`slack:app:<id>`), so a notice into a thread that came in by another identity is a kernel receipt.
  */
 export function channelReceipts(channels: readonly Channel[]): { connection: string; tool: string }[] {
   return channels.flatMap((c) => [
-    ...[c.tool, c.typing, c.unpaired].flatMap((tool) => (tool ? [{ connection: c.connection, tool }] : [])),
+    ...[c.tool, c.typing, c.unpaired, c.settle].flatMap((tool) => (tool ? [{ connection: c.connection, tool }] : [])),
     ...Object.values(c.byEntry ?? {}).map((ref) => {
       const dot = ref.indexOf(".");
       return dot > 0 ? { connection: ref.slice(0, dot), tool: ref.slice(dot + 1) } : { connection: c.connection, tool: ref };
@@ -527,7 +527,7 @@ export function registryOf(ws: WorkspaceId, modules: Map<string, LoadedModule>, 
       .sort((a, b) => orderOf(a) - orderOf(b) || (a.name < b.name ? -1 : 1))
       .flatMap((m) =>
         Object.entries(m.manifest.connections ?? {}).flatMap(([connection, c]) =>
-          c.channel ? [{ module: m.name, connection, tool: c.channel.send, silent: c.channel.silent === true, ...(c.channel.typing ? { typing: c.channel.typing } : {}), ...(c.channel.unpaired ? { unpaired: c.channel.unpaired } : {}), ...(c.channel.by_entry ? { byEntry: c.channel.by_entry } : {}) }] : [],
+          c.channel ? [{ module: m.name, connection, tool: c.channel.send, silent: c.channel.silent === true, ...(c.channel.typing ? { typing: c.channel.typing } : {}), ...(c.channel.unpaired ? { unpaired: c.channel.unpaired } : {}), ...(c.channel.settle ? { settle: c.channel.settle } : {}), ...(c.channel.by_entry ? { byEntry: c.channel.by_entry } : {}) }] : [],
         ),
       );
   return {

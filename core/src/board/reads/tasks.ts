@@ -8,6 +8,8 @@ import type { Registry } from "../../modhost/index.ts";
 import { Bucket, type Assignee, type Board, type Card, type CommentView, type IssueView, type Label, type Lane, type Lineage, type LineageRow, type SpendNow, type WorkCard } from "../contract.ts";
 import { jobOf } from "./agents.ts";
 import { decisionRows } from "./decisions.ts";
+import { questionsOf } from "../../notify/index.ts";
+import { questionView } from "./questions.ts";
 import { dayIn, zoneOr } from "../../schedule/index.ts";
 import { agentRef, identifier, iso, isoOrNull, modelPauseOf, Num, revsOf, revsSql, taskRef, taskRefOf, waitingSql, workdaysBetween } from "./common.ts";
 
@@ -429,6 +431,7 @@ export async function issueRead(tx: Tx, i: BoardIn, id: string): Promise<IssueVi
     waiting: w ? { kind: w.kind, wait: w.wait, since: iso(r.updated_at), toOwner: w.kind !== "reply" || w.requester?.kind === "owner", ...(w.write ? { write: w.write } : {}), ...(w.kind === "reply" ? { questions: askForm(z.string().nullable().parse((await tx.query("select c.body from core.effects e join core.work_items wi on wi.workspace_id = e.workspace_id and wi.id = e.work_item join core.comments c on c.workspace_id = e.workspace_id and c.id::text = e.ref_id where e.workspace_id = $1 and e.kind = 'ask' and (wi.task_id = $2 or ($3::text like 'handoff:%' and e.effect_key = substr($3::text, 9) || ':question')) order by e.at desc limit 1", [i.ws, id, w.wait])).rows[0]?.body ?? null) ?? "").questions } : {}) } : null,
     decisions: await decisionRows(tx, i.ws, { task: id, pending: true, limit: 20 }),
     expired: await decisionRows(tx, i.ws, { task: id, expired: true, limit: 5 }),
+    ...(c0.key === null ? {} : { questions: (await questionsOf(tx, i.ws, id)).map(questionView) }),
     attempts: attempts.rows.map((a) => z.object({ id: z.string(), name: z.string(), state: z.string(), started_at: z.date(), ended_at: z.date().nullable(), why: z.string().nullable() }).transform((x) => ({ id: x.id, agent: x.name, state: x.state, startedAt: iso(x.started_at), endedAt: isoOrNull(x.ended_at), why: x.why })).parse(a)),
     mergedInto: merged?.rows[0] ? taskRefOf(merged.rows[0]) : null,
     chat: c0.key !== null && c0.name !== null ? { agent: { key: c0.key, name: c0.name }, settled: c0.settled } : null,

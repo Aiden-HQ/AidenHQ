@@ -3,11 +3,13 @@ import { askForm, type UserId, type WorkspaceId, FAILED, OPEN_TASK } from "../..
 import type { Tx } from "../../store/index.ts";
 import type { NeedRow, Needs } from "../contract.ts";
 import { decisionRows, writeCards } from "./decisions.ts";
+import { loadQuestion } from "../../notify/index.ts";
+import { questionView } from "./questions.ts";
 import { failureFacts, failureOf } from "./failure.ts";
 import { identifier, iso, Num, PER_CARD } from "./common.ts";
 import { blocksAgentWork, unarmedSql } from "../../work/index.ts";
 
-const NeedsRow = z.object({ kind: z.enum(["answer", "approval", "open", "failed", "delivery"]), id: z.string(), since: z.date(), task_id: z.string().nullable(), number: Num.nullable(), title: z.string().nullable(), agent_key: z.string().nullable(), agent_name: z.string().nullable(), extra: z.string().nullable(), wait: z.string().nullable(), fact: z.unknown(), total: Num });
+const NeedsRow = z.object({ kind: z.enum(["answer", "approval", "open", "failed", "delivery", "question"]), id: z.string(), since: z.date(), task_id: z.string().nullable(), number: Num.nullable(), title: z.string().nullable(), agent_key: z.string().nullable(), agent_name: z.string().nullable(), extra: z.string().nullable(), wait: z.string().nullable(), fact: z.unknown(), total: Num });
 // A delivery row's `wait` holds its write's connection and tool, joined by a dot.
 
 // Not snoozed: a snooze names `task:<id>`, `decision:<id>` or `write:<id>` until a time.
@@ -42,6 +44,10 @@ const needsBody = (agent: string) => `with n as (
     from core.decisions d join core.writes w on w.workspace_id = d.workspace_id and w.id = d.write_id
       left join core.tasks t on t.workspace_id = d.workspace_id and t.id = coalesce(d.task_id, w.task_id) left join core.agents g on g.workspace_id = w.workspace_id and g.id = w.agent_id
     where d.workspace_id = $1 and d.state = 'pending' and d.expires_at > $3 and ${awake("'decision:' || d.id")}
+    union all
+    select 'question', q.id::text, q.created_at, t.id, t.number, t.title, g.key, g.name, null, null, null
+    from core.owner_questions q join core.tasks t on t.workspace_id = q.workspace_id and t.id = q.task_id left join core.agents g on g.workspace_id = t.workspace_id and g.id = t.assignee_agent_id
+    where q.workspace_id = $1 and q.state = 'open' and q.expires_at > clock_timestamp() and ${awake("'question:' || q.id")}
     union all
     select 'open', t.id::text, t.updated_at, t.id, t.number, t.title, null, null, null, null, null
     from core.tasks t where t.workspace_id = $1 and t.assignee_user_id = $2 and t.status = 'open' and ('needs-response' = any(t.labels) or ${blocksAgentWork("t")}) and t.merged_into is null and ${awake("'task:' || t.id")}
@@ -99,6 +105,9 @@ export async function needs(tx: Tx, ws: WorkspaceId, user: UserId, now: Date, pa
       const f = failureOf(r.fact);
       const times = !f || f.times < 2 ? "failed" : f.times === 2 ? "failed twice" : `failed ${f.times} times`;
       out.push({ kind: "failed", id: r.id, since, task, agent, why: f ? `${times}: ${f.says}` : times, title: `Run “${task.title}” again?`, detail: r.extra ? { text: r.extra, untrusted: true } : null });
+    } else if (task && r.kind === "question") {
+      const q = await loadQuestion(tx, ws, r.id);
+      if (q) out.push({ kind: "question", id: r.id, since, task, agent, question: questionView(q), title: q.text, why: "needs your answer" });
     } else if (r.kind === "delivery" && r.extra && r.wait && card) {
       const dot = r.wait.indexOf(".");
       out.push({ kind: "delivery", id: r.id, since, task, agent, write: r.extra, connection: r.wait.slice(0, dot), tool: r.wait.slice(dot + 1), title: card.check, why: "the send was not confirmed" });

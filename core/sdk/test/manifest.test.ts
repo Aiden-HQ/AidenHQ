@@ -230,6 +230,7 @@ describe("manifest", () => {
       "connections.<name>.identity": ["connections.demo.identity", { connections: { demo: conn({ attests: true, identity: "list" }) } }],
       "powers: owner_words": ["powers: owner_words", { powers: ["owner_words"] }],
       "powers: answers": ["powers: answers", { powers: ["answers"] }],
+      "powers: owner_questions": ["powers: owner_questions", { powers: ["owner_questions"] }],
       "services.<name>.share": ["services.web.share", { services: { web: svc({ share: true }) } }],
       "services.<name>.env: settings.door_url": ["services.web.env.DOOR", { services: { web: svc({ env: { DOOR: "${settings.door_url}" } }) } }],
       "services.<name>.sockets": ["services.web.sockets", { services: { web: svc({ sockets: { screen: { path: "/screen", query: ["viewer"] } } }) } }],

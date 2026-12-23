@@ -532,6 +532,16 @@ kbd {
 @media (max-width: 640px) { .conv-empty { margin: 8px 0; } }
 .approval-list.inline { margin: 12px 0 12px var(--indent); animation: msg-in 220ms var(--ease) both; }
 .approval-card.inline { box-shadow: var(--shadow); }
+/* A module's question to the owner: its words, what it quotes, one to three buttons; ended, one muted line in their place. */
+.question-card { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; margin: 12px 0 12px var(--indent); padding: 14px 16px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface); box-shadow: var(--shadow); animation: msg-in 220ms var(--ease) both; }
+.question-card.bare { margin: 0; padding: 0; border: 0; background: none; box-shadow: none; }
+.question-card.ended { box-shadow: none; background: var(--surface-2); }
+.question-text { margin: 0; font-weight: 600; font-size: var(--text-body); line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+.question-quote { margin: 0; padding: 2px 0 2px 12px; border-left: 3px solid var(--border); font-size: var(--text-body); line-height: 1.5; color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
+.question-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.question-foot .btn { align-self: stretch; }
+.question-until { margin-left: auto; font-size: var(--text-xs); color: var(--muted); }
+.question-ended { margin: 0; font-size: var(--text-base); font-weight: 600; color: var(--muted); }
 .live-row { width: 100%; max-width: calc(var(--conv-w) + 2 * var(--gutter)); margin: 0 auto; padding: 10px var(--gutter) 2px calc(var(--gutter) + var(--indent)); font-size: var(--text-base); color: var(--muted); display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; border-top: 1px solid var(--border); animation: msg-in 200ms var(--ease) both; }
 .live-row.you { color: var(--warn-text); }
 .live-row.paused { color: var(--warn-text); }

@@ -75,7 +75,10 @@ The core: Postgres 18 and TypeScript on Bun. A standalone package with its own `
   the owner's Board page opens through the kernel's relay (`/api/sockets/<module>/<service>/<id>`, `src/board/sockets.ts`).
   Module API 3.26 adds what a module needs to answer people live: `create_task`'s `reads` (a task that can only read,
   `docs/design/work.md`), `tasks.answer` (the newest answer of a task the module filed) and, official only, the power `answers`
-  with `model.answer` (one short model answer with no tools, `docs/design/models-and-tools.md`).
+  with `model.answer` (one short model answer with no tools, `docs/design/models-and-tools.md`) and the power `owner_questions`
+  with `owner.question` and `owner.withdraw` (a question with one to three buttons and a deadline; its answer arrives as
+  `question.outcome`, `docs/design/work.md`). A channel that can change a message it sent names `channel.settle`, and its
+  handlers return the effect `answer` for a tapped button.
 - `core/modules/<m>/manifest.yaml` is a protocol 2 module; `core/modules/defaults.json` is the default bundle.
 
 ## Where each area is documented

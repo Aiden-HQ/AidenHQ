@@ -54,6 +54,7 @@ export async function retain(store: Store, deps: WorkDeps, inWs: InWs, o: { owne
     await store.pool.query("delete from core.tool_use where workspace_id = $1 and day < $2::date", [ws, new Date(now - 31 * DAY).toISOString().slice(0, 10)]);
     // Outsider limits count rolling windows of at most a day.
     await pruneUsage(store.pool, ws, new Date(now));
+    await store.pool.query("delete from core.owner_questions where workspace_id = $1 and ended_at < $2", [ws, new Date(now - 30 * DAY)]);
     // A file staged for a message that never landed (its reply refused) goes after a day.
     await store.pool.query("delete from core.staged_files where workspace_id = $1 and created_at < $2", [ws, new Date(now - DAY)]);
     await inWs(ws, async (w) => {

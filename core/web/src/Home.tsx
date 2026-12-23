@@ -236,6 +236,7 @@ export function HomeView({ card, name, timezone, front, day, onDone }: { card?: 
   };
   const acts: Acts = {
     answer: (row, text) => attempt("answer", () => answerTask(row.task.id, text, row.wait)).then(() => receipt(row, { text: `Sent: ${text}` })),
+    tapped: (row, option) => attempt("answer", () => homeApi.answer(row.id, option)).then(() => receipt(row, { text: `Answered: ${row.question.options[option] ?? ""}` })),
     decided: (row, as) => receipt(row, { text: as === "approve" ? "Approved" : "Rejected" }),
     later: async (row, date) => {
       const ref = laterRef(row);
@@ -476,7 +477,7 @@ function RowActions({ row, lead, timezone, acts, onOpen }: { row: NeedRow; lead:
         {later}
         {row.kind === "open" && <Button size="sm" variant="quiet" className="press" disabled={busy} onClick={run(() => acts.dismiss(row))}>Dismiss</Button>}
       </span>
-      {row.kind === "approval" ? main("Review", onOpen) : row.kind === "open" ? main("Reply", onOpen) : row.kind === "failed" ? main("Try again", run(() => acts.retry(row))) : main(row.kind === "answer" ? "Answer" : "Check", onOpen)}
+      {row.kind === "approval" ? main("Review", onOpen) : row.kind === "open" ? main("Reply", onOpen) : row.kind === "failed" ? main("Try again", run(() => acts.retry(row))) : main(row.kind === "answer" || row.kind === "question" ? "Answer" : "Check", onOpen)}
     </>
   );
 }

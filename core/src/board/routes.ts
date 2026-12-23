@@ -4,6 +4,7 @@ import { AgentId, FAILED, RECORD_DAYS, refuse, TaskId, type Actor, type Refusal,
 import type { Tx } from "../store/index.ts";
 import { scheduleProblem } from "../settings/index.ts";
 import { facts } from "../memory/index.ts";
+import { answerQuestion } from "../notify/index.ts";
 import { assign, attach, authorityFor, chatTask, close, comment, correct, createTask, edit, leadAgent, markRead, merge, order, plan, recur, reopen, retry, runNow, retryTrial, runTrial, seen, settleChat, sideChat, skipStep, snooze, startChat, tips, stop, stopRecurring, type Plan, type W } from "../work/index.ts";
 import { Board, Bucket, CostsWindow, Home, Priority, Teammates, type SettingRow } from "./contract.ts";
 import type { BoardDeps, BoxProofRow } from "./ports.ts";
@@ -369,6 +370,12 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       if (!id) return notFound("decision");
       const user = ctx.user;
       return store.tx((tx) => writes.decide(tx, ctx.ws, id, { digest: ctx.input.digest, decision: ctx.input.decision, by: { user }, via: ctx.via, ...(ctx.input.reason ? { reason: ctx.input.reason } : {}), ...(ctx.input.stale ? { stale: true } : {}) }));
+    }),
+    on("POST /api/questions/:id/answer", async (ctx): Promise<unknown> => {
+      const id = uuid(ctx.params.id);
+      if (!id) return notFound("question");
+      const user = ctx.user;
+      return store.tx((tx) => answerQuestion(tx, ctx.ws, { id, option: ctx.input.option, by: { user } }));
     }),
     on("POST /api/writes/:id/resolve", async (ctx): Promise<unknown> => {
       const id = uuid(ctx.params.id);

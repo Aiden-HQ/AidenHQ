@@ -2,6 +2,7 @@ import { z } from "zod";
 
 // Approve and Reject go only beside the whole request: its text must fit one phone notification (as a JSON string).
 const WHOLE_BYTES = 2_400;
+export const fitsNotice = (text: string): boolean => Buffer.byteLength(JSON.stringify(text)) <= WHOLE_BYTES;
 // What each vendor request does: its method and address, then its query and body unless the body is the arguments
 // themselves (a planner may add fields the arguments don't name, such as a series' start and end). A request of another
 // shape is shown whole.
@@ -33,6 +34,6 @@ export function decisionText(summary: string, w: { args: unknown; rendered: unkn
   const why = w.reason ? `${summary}\nWhy it needs you: ${w.reason.slice(0, 1_000)}` : summary;
   const sent = w.rendered === null || w.rendered === undefined ? "" : `\nSends: ${sends(w.rendered, w.args)}`;
   const whole = `${why}\nRequest${on}: ${JSON.stringify(w.args) ?? "null"}${sent}`;
-  return Buffer.byteLength(JSON.stringify(whole)) <= WHOLE_BYTES ? { text: whole, whole: true } : { text: `${why}\nThe request is too long for a notification: open it on the Board to read it and decide.`, whole: false };
+  return fitsNotice(whole) ? { text: whole, whole: true } : { text: `${why}\nThe request is too long for a notification: open it on the Board to read it and decide.`, whole: false };
 }
 

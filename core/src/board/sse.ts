@@ -21,6 +21,8 @@ function boardEventOf(kind: string, task?: string | null, chatTasks?: ReadonlySe
   if (is("decision", "write")) names.push("approvals", "home");
   if (is("task", "comment", "attempt")) names.push("tasks", "home");
   if (is("task", "comment") && task && chatTasks?.has(task)) names.push("chat");
+  // A module's question to the owner, asked or ended: it shows in the lead's chat and in Needs you.
+  if (kind === "question.open" || kind === "question.answered" || kind === "question.expired" || kind === "question.withdrawn") names.push("chat", "tasks", "home");
   if (is("attempt", "agent", "module")) names.push("fleet");
   // A second account's sign-in is an account event, not a status change: the page waiting on it wakes on either.
   if (kind === "connection.status" || kind === "connection.account" || kind === "connection.signin_failed") names.push("connections", "home");

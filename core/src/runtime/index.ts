@@ -33,6 +33,7 @@ import type { Checks, CodePart, SandboxOpts } from "../code/index.ts";
 import { bindSourceHostFns, connectBuiltinSources, hostSources, loadedSource, registerSourceOps, workerSourceCalls } from "./sources.ts";
 import { bindFactWaits } from "./fact-waits.ts";
 import { bindOwnerWords } from "./owner-words.ts";
+import { bindOwnerQuestions } from "./owner-questions.ts";
 import { bindModelAnswer } from "./model-answer.ts";
 import { startModuleConvergence } from "./modules-live.ts";
 import { seedProviders } from "./providers.ts";
@@ -744,6 +745,7 @@ export async function startCore(
   const work: WorkDeps = { ...base, engine: started.engine };
   // Admission is real: outsiders' claims filed before it existed close, their running work stopped (idempotent).
   await cutoverUnboundClaims(store, async (tx, ws, task) => (await stop({ ...work, tx, ws }, task, { kind: "system" }, "admission replaced unbound outsider requests"), await close({ ...work, tx, ws }, task, "cancelled", { kind: "system" })));
+  if (host) bindOwnerQuestions(host, { store, ws: host.registry.ws, work });
   if (host) bindFactWaits(host, { store, ws: host.registry.ws, work, ...(origin ? { board: origin } : {}) });
   const w = writes;
   if (sd && host && runSources) await connectBuiltinSources(host, sd, runSources.ws);

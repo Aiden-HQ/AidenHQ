@@ -11,7 +11,7 @@ import { openIncidents, raiseIncident } from "../incidents.ts";
 import { matches, Selector, type SelectedEvent } from "@aidenhq/core-sdk";
 import { applyPending, authorityFor, enqueue, type W, type WorkDeps, awaitsModel } from "../tasks.ts";
 import { policyOfPositions } from "../../policy/index.ts";
-import { applyEffects, CALL_RECEIPT, COMMENT_RECEIPT, effectAuthority, Effect, EffectDeferred, eventFileKeys, RECEIPT, refusedResult, STOP_RECEIPT, type ApplyCtx, type Delivered, type Tap, type Keyed, type KeyOf } from "./effects.ts";
+import { type Answer, applyEffects, CALL_RECEIPT, COMMENT_RECEIPT, effectAuthority, Effect, EffectDeferred, eventFileKeys, QUESTION_RECEIPT, RECEIPT, refusedResult, STOP_RECEIPT, type ApplyCtx, type Delivered, type Tap, type Keyed, type KeyOf } from "./effects.ts";
 import { AGENT_COLS, AgentSub, behind, routineInput, routineTask, RoutineBusy, subscriptionDisposition, tryLockRoutineFor, tryLockRoutineText, withinWindow } from "./routines.ts";
 
 // The ports runtime binds: module subscriber code in workers, a module's own write as its `calls.as` agent, the module's
@@ -32,6 +32,7 @@ export type ConsumerPorts = {
   readsOf?(connection: string): readonly string[] | undefined;
   // An owner channel's button press, decided like a phone's tap (the notify module's `tapFromChannel`); the words come back for the owner.
   tap?: Tap;
+  answer?: Answer;
   // The workspace whose module host runs subscriber code: other workspaces' module subscriptions are not dispatched here.
   workspace?: WorkspaceId;
   // The module that declares a source connection: its own subscribers read it without a grant.
@@ -74,7 +75,7 @@ const SETTINGS_CHANGED = "settings.changed";
 // Each changed setting key's declaring module, as the settings catalog named it when the change was saved.
 const Changed = z.object({ revision: z.unknown(), modules: z.record(z.string(), z.string()) });
 
-const receipt = (e: Pick<Logged, "kind" | "actor" | "sourceId">) => (e.kind === RECEIPT || e.kind === STOP_RECEIPT || e.kind === CALL_RECEIPT || e.kind === COMMENT_RECEIPT) && emitted(e);
+const receipt = (e: Pick<Logged, "kind" | "actor" | "sourceId">) => (e.kind === RECEIPT || e.kind === STOP_RECEIPT || e.kind === CALL_RECEIPT || e.kind === COMMENT_RECEIPT || e.kind === QUESTION_RECEIPT) && emitted(e);
 
 
 const MODULE_BATCH = 50;
@@ -524,6 +525,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
     owns: owns(module),
     ...(ports.ownerOf ? { ownerOf: ports.ownerOf } : {}),
     ...(ports.tap ? { tap: ports.tap } : {}),
+    ...(ports.answer ? { answer: ports.answer } : {}),
     ownerVoice: ports.ownerVoice?.(module) === true,
     closesLabelled: ports.closesLabelled?.(module) ?? [],
     verifyOf: (tx, ws, positions) => verifyOf(tx, ws, module, positions),
