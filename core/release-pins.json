@@ -353,7 +353,7 @@
             "retries": 6
           },
           "limits": {
-            "memory": "3g",
+            "memory": "4g",
             "cpus": 2,
             "pids": 1024
           }

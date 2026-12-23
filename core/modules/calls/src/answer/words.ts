@@ -7,8 +7,12 @@ export type Who = { assistant: string; owner: string };
 const owner = (w: Who) => w.owner || "my owner";
 export const SAY = {
   check: "Let me check.",
+  /** To its name alone. */
+  yes: "Yes?",
+  /** The owner's tap is needed before anything of theirs is used. */
+  tap: (w: Who) => `${owner(w)}, tap Yes in the message I sent you, and I'll answer.`,
   inChat: "I've put that in the chat.",
-  toOwner: (w: Who) => `I can't use the chat here, so I've sent that to ${owner(w)}.`,
+  toOwner: (w: Who) => `That's better read, so I've sent it to ${owner(w)}'s chat with me.`,
   never: "I never share passwords or keys.",
   paused: "Okay, I've paused the notes.",
   resumed: "Okay, I'm taking notes again.",
@@ -45,7 +49,9 @@ export const fromQuestion = (subject: string, question: string): boolean => {
 
 export type Command = "leave" | "can";
 const COMMANDS: [Command, RegExp][] = [
-  ["leave", /^(please |can you |you can )?leave( (now|please|us|this|the|call|meeting))*$/],
+  ["leave", /^(please |can you |could you |you can |you may |just )*(leave|go away|hang up|drop off|get out|exit|you can go)( (now|please|us|this|the|of|here|call|meeting|room|thanks|thank you))*$/],
+  // "leave" alone, as transcripts mishear it.
+  ["leave", /^(lee|leigh|leaf|leaves|live)$/],
   ["can", /^(so )?(what can you do|what do you do|how can you help|what are you able to do)( (here|for us|for me|in this call|exactly))*$/],
 ];
 

@@ -1,5 +1,5 @@
-// The call's virtual speaker and microphone (../pulse.pa). What the call plays is measured for loudness and thrown away: no sound is
-// kept, written to disk or sent anywhere.
+// The call's virtual speaker and microphone (../pulse.pa). What the call plays is measured for loudness, handed to `heard` and thrown
+// away: no sound is kept, written to disk or sent anywhere.
 import { spawn, type Subprocess } from "bun";
 import { mkdirSync, rmSync } from "node:fs";
 import type { z } from "zod";
@@ -49,7 +49,7 @@ export function wav(b: Uint8Array): Wav | null {
 
 export type Sound = Awaited<ReturnType<typeof startSound>>;
 
-export async function startSound(onExit: () => void) {
+export async function startSound(onExit: () => void, heard: (frames: Uint8Array) => void) {
   rmSync(RUNTIME, { recursive: true, force: true });
   mkdirSync(RUNTIME, { mode: 0o700 });
   mkdirSync("/data/home", { recursive: true });
@@ -92,6 +92,7 @@ export async function startSound(onExit: () => void) {
   void (async () => {
     let rest = Buffer.alloc(0);
     for await (const chunk of ear.stdout) {
+      heard(chunk);
       rest = Buffer.concat([rest, chunk]);
       for (; rest.length >= FRAME_BYTES; rest = rest.subarray(FRAME_BYTES)) hear(rest.subarray(0, FRAME_BYTES));
     }

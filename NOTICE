@@ -52,3 +52,8 @@ header says: finding and reading the call's captions and join screen (dom.ts, ca
 extension (https://github.com/openclaw/openclaw, commit 6ee9c2c0), Copyright (c) 2026 OpenClaw Foundation, used under the MIT License
 (see LICENSES/openclaw-MIT.txt); and the call's chat (dom.ts, chat.ts) from Vexa (https://github.com/Vexa-ai/vexa, commit 6b26f7b9),
 Copyright 2025-2026 Vexa.ai Inc. and the Vexa contributors, used under the Apache License 2.0 (see LICENSES/vexa-Apache-2.0.txt).
+
+The calls module's Meet service downloads, unmodified, at first use: Parakeet TDT 0.6B v3 (https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3)
+by NVIDIA, as converted to ONNX int8 by the sherpa-onnx project, used under the Creative Commons Attribution 4.0 International License
+(https://creativecommons.org/licenses/by/4.0/); and Silero VAD 6.3 (https://github.com/snakers4/silero-vad), Copyright (c) 2020-present
+Silero Team, used under the MIT License. It runs them with sherpa-onnx (https://github.com/k2-fsa/sherpa-onnx, Apache License 2.0).

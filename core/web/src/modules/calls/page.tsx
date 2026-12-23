@@ -112,6 +112,13 @@ function SignIn({ s, act, busy, save }: { s: CallsState; act: Act; busy: boolean
   );
 }
 
+/** A short call with only the owner and the assistant: made on their calendar, then opened from here. */
+function TryCall({ s, act, busy, variant }: { s: CallsState; act: Act; busy: boolean; variant?: "primary" }) {
+  const look = variant ? { variant } : {};
+  if (s.current) return <LinkButton {...look} external href={s.current.url}>Open the call</LinkButton>;
+  return <Button {...look} disabled={busy} onClick={() => act("calls_try")}>Try a call</Button>;
+}
+
 /** The one card: an account for the assistant, its sign-in, and a call to try it. Every step shows; the one the owner is on is open. */
 function Setup({ s, step, act, busy, save, onAccount }: { s: CallsState; step: NonNullable<ReturnType<typeof stepOf>>; act: Act; busy: boolean; save: (address: string) => void; onAccount: () => void }) {
   const signIn = <SignIn s={s} act={act} busy={busy} save={save} />;
@@ -138,9 +145,9 @@ function Setup({ s, step, act, busy, save, onAccount }: { s: CallsState; step: N
       title: "Try a call",
       body: (
         <>
-          <p>A 10-minute call with only you and {s.name}. In it, ask “{s.name}, what are we testing?”</p>
+          <p>A 10-minute call with only you and {s.name}. In it, ask “{s.name}, what can you do?”</p>
           <div className="cl-acts">
-            {s.current ? <LinkButton variant="primary" external href={s.current.url}>Open the call</LinkButton> : <Button variant="primary" disabled={busy} onClick={() => act("calls_try")}>Try a call</Button>}
+            <TryCall s={s} act={act} busy={busy} variant="primary" />
           </div>
           <p className="cl-note">If the call can't be made, paste a Meet link under Next calls.</p>
         </>
@@ -322,6 +329,8 @@ export function CallsPage() {
         <form className="cl-form" onSubmit={(e) => (e.preventDefault(), void run(() => callsApi.act("calls_join", { url: link.trim() }).then((n) => (setLink(""), n))))}>
           <Input type="url" required aria-label="Google Meet link" placeholder="Paste a Meet link" value={link} onChange={(e) => setLink(e.target.value)} />
           <Button type="submit" disabled={busy || !link.trim() || s.service?.signed_in !== true}>Join now</Button>
+          {/* While the setup card shows, the trial is its last step. */}
+          {!step && s.calendar !== false && s.service?.signed_in === true && s.address && <TryCall s={s} act={act} busy={busy} />}
         </form>
       </Section>}
       {s.past.length > 0 && (

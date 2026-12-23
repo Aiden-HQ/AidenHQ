@@ -18,7 +18,7 @@ export type Ports = {
   chat(): boolean;
   /** Told to the owner alone, in their own chat. */
   toOwner(text: string): Promise<void>;
-  /** The owner's own chat: "Are you on this call?" (the tap comes back with this id), and the exact words with Share in call and Don't share. */
+  /** The owner's own chat: whether they are on this call (the tap comes back with this id), and the exact words with Share in call and Don't share. */
   askHere(x: { id: string; lasts: boolean }): Promise<void>;
   askShare(x: { id: string; words: string }): Promise<void>;
   withdrawShare(id: string): Promise<void>;
@@ -50,9 +50,9 @@ export function answering(who: Who, ports: Ports) {
 
   /** Whether it reached the call. */
   function speak(a: Reply): Promise<boolean> {
-    const reached = speaking.then(() => give(a)).then(() => true, (e: unknown) => (failed(e), false));
-    speaking = reached;
-    return reached;
+    const said = reached(speaking.then(() => give(a)));
+    speaking = said;
+    return said;
   }
 
   async function perform(a: Action): Promise<void> {
@@ -64,14 +64,15 @@ export function answering(who: Who, ports: Ports) {
       case "look_up":
         return on({ kind: "found", id: a.id, text: await ports.lookUp({ id: a.id, question: a.question, what: a.what }).catch(failed) });
       case "reply": {
-        const reached = await speak(a);
-        return a.final ? on({ kind: "given", id: a.id, reached }) : undefined;
+        const said = await speak(a);
+        return a.final ? on({ kind: "given", id: a.id, reached: said }) : undefined;
       }
       case "ask_here":
-        return ports.askHere({ id: a.id, lasts: a.lasts }).catch((e: unknown) => (failed(e), on({ kind: "unasked", id: a.id })));
+        if (!(await reached(ports.askHere({ id: a.id, lasts: a.lasts })))) return on({ kind: "unasked", id: a.id });
+        await speak({ typed: a.typed, text: SAY.tap(who) });
+        return;
       case "ask_share": {
-        const asked = await ports.askShare({ id: a.id, words: a.words }).then(() => true, (e: unknown) => (failed(e), false));
-        if (!asked) return on({ kind: "unasked", id: a.id });
+        if (!(await reached(ports.askShare({ id: a.id, words: a.words })))) return on({ kind: "unasked", id: a.id });
         await speak({ typed: a.typed, text: SAY.asked(who) });
         return;
       }
@@ -99,6 +100,8 @@ export function answering(who: Who, ports: Ports) {
   /** Takes what happened, at once. A `tick` about twice a second lets time pass. */
   return on;
 }
+
+const reached = (sent: Promise<void>): Promise<boolean> => sent.then(() => true, (e: unknown) => (failed(e), false));
 
 function failed(e: unknown): undefined {
   console.error(`calls: an answer in the call failed: ${e instanceof Error ? e.message : String(e)}`);

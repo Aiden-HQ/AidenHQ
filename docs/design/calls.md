@@ -38,10 +38,14 @@ listed (`src/unstick.ts`).
 state with no clock and no I/O. `src/live.ts` holds it for the current call, in the memory of the worker that listens: a restart forgets
 what was being answered and shares nothing.
 
-- **Spoken to:** code decides whether a line calls the name, as captions mishear it. A plain question right after an ordinary word that is
+- **Spoken to:** code decides whether a line calls the name, by its sound, since transcripts mishear it. "Hey AI" and "AI, what's …?" work
+  too, unless somebody in the call has AI in their name. A plain question right after an ordinary word that is
   close to the name ("either" for "Aiden") goes to the model too, told that it may be for someone else.
-- **The owner there or not** is checked for each question. Only their own "I'm here" tap in their own chat proves which participant
-  they are. While they are away the model gets neither memory nor a look-up, and what needs them is noted. A large call may not
+- **A short pause** doesn't end a question: what the same person says in the next 4 seconds, before anything was said back, is added to it.
+- **Its name alone** gets "Yes?", and that person's next line within 15 seconds is what they want. The few things it says in every call are
+  made into speech as the call begins, so they are heard at once.
+- **The owner there or not** is checked for each question. Only their own "Yes, that's me" tap in their own chat proves which participant
+  they are; "No" settles that this one is somebody else. It says in the call that it waits for the tap. While they are away the model gets neither memory nor a look-up, and what needs them is noted. A large call may not
   draw their tile, which counts as away.
 - **The model call** is one `model.answer`; the memory of the lead agent is lent only while the owner is there.
 - **Look-ups** are a task for the Researcher that can only read (`create_task` with `reads`); others are answered meanwhile.
@@ -54,7 +58,7 @@ what was being answered and shares nothing.
 - **The owner's own chat is a private line:** the lead agent reads the call so far (`calls_heard`) and has something said there
   (`calls_tell`) only on the owner's own message (`owner.words`). In a chat where the call has been read (`calls.read_in`), whose words
   could steer what is said, the owner sees the exact words first and taps Share in call.
-- **When it can't hear** (the service reports captions off for 20 seconds) it says so in the call, or tells the owner once where it can't.
+- **When it can't hear** (the service reports no captions and no words of its own for 20 seconds) it says so in the call, or tells the owner once where it can't.
 
 Questions to the owner are rows in `cards`, asked under the row's own key. Those still open close when the call ends.
 

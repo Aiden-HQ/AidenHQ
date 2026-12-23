@@ -1,6 +1,6 @@
 import { plainWords } from "./address.ts";
 
-// Is the owner in the call? Only their own "I'm here" tap proves which participant they are; from then on that participant's `ref` in
+// Is the owner in the call? Only their own "Yes, that's me" tap proves which participant they are; from then on that participant's `ref` in
 // the latest list says it. A name alone proves nothing, and a list that can't be read is empty here: not there.
 
 export type Person = { ref?: string | undefined; name: string };
