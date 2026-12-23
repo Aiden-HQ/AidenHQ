@@ -1,4 +1,4 @@
-// Tasks › Scheduled (#/tasks/scheduled): everything that runs on its own, the owner's routines first and AidenHQ's own upkeep
+// Tasks › Scheduled (#/tasks/scheduled): everything that runs on its own, the owner's first and AidenHQ's own upkeep
 // under Maintenance. Each row: the switch, what runs and who runs it, its time in words, the next run, how the last one went,
 // Run now (the schedule doesn't move) and Change (the time, one English field). Rows are the board read's `schedules`; saves are
 // live revisions of the schedule's fields.
@@ -36,10 +36,10 @@ export function ScheduledView() {
         if (!rows.length)
           return (
             <EmptyState action={<a className="btn primary" href="#/agents/add">Add to your team</a>}>
-              <strong>Nothing is scheduled yet.</strong> Add a recipe, or ask Aiden in your own words: "Every weekday at 9, list my overdue tasks."
+              <strong>Nothing is scheduled yet.</strong> Ask Aiden in your own words: "Every weekday at 9, list my overdue tasks."
             </EmptyState>
           );
-        // One zone for everything is said once; a routine read in another one says its own.
+        // One zone for everything is said once; one in another zone says its own.
         const zones = [...new Set(rows.map((r) => r.tz))];
         const zone = zones.length === 1 ? zones[0] : undefined;
         const yours = rows.filter((r) => !r.maintenance);
@@ -47,8 +47,8 @@ export function ScheduledView() {
         const list = (of: ScheduledRow[]) => <div className="sched-rows">{of.map((r) => <ScheduleRow key={r.id} r={r} waiting={andList(productNames(r.waiting, tiles))} zone={zone} stale={q.stale} reload={q.reload} />)}</div>;
         return (
           <>
-            <Section title="Yours" hint={zone ? `Times are ${zone} time.` : "Times are in each routine's time zone."} aside={more}>
-              {yours.length ? list(yours) : <p className="mod-none">Nothing of yours is scheduled. Add a recipe, or ask Aiden to do something every week.</p>}
+            <Section title="Yours" hint={zone ? `Times are ${zone} time.` : "Each row names its time zone."} aside={more}>
+              {yours.length ? list(yours) : <p className="mod-none">Nothing of yours is scheduled. Ask Aiden to do something every week.</p>}
             </Section>
             {upkeep.length > 0 && <Section title="Maintenance" hint="What AidenHQ runs to look after itself.">{list(upkeep)}</Section>}
           </>
@@ -115,7 +115,7 @@ function ScheduleRow({ r, waiting, zone, stale, reload }: { r: ScheduledRow; wai
         : r.last ? (
           <span className={`sched-result${failedLast ? " bad" : ""}`}>
             {failedLast ? WORK_STATE.failed : r.last.state === "done" ? "Worked" : r.last.state}
-            {r.lastRunAt && <span title="The last time this routine came due. A paused one skips its slots."> {agoLabel(r.lastRunAt)}</span>}
+            {r.lastRunAt && <span title="The last time this came due. While paused it skips its slots."> {agoLabel(r.lastRunAt)}</span>}
             {failedLast && r.last.why ? `: ${r.last.why.text.slice(0, 120)}` : ""} · <a href={`#/r/${r.last.run}`}>{failedLast ? "See why" : "Open run"}</a>
           </span>
         ) : null}

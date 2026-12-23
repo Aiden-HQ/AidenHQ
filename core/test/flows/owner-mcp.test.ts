@@ -797,3 +797,23 @@ test("decide through the owner MCP decides the card as the route does", async ()
   }
   expect(JSON.parse(text)).toEqual({ text: long });
 });
+
+test("create_task with `recurring` makes a task that repeats as the chat does: one definition, one first run, its result on the owner's channels", async () => {
+  const x = await plain();
+  const agent = await x.w.agent("reporter");
+  const said = "Three tickets.";
+  x.w.bodies.set(agent, async () => ({ reply: said }));
+  const ask = { title: "Ticket report", description: "List the open tickets.", agent: "reporter", recurring: { cron: "0 9 * * 1-5", tz: "Asia/Dubai" } };
+  // Refused before anything exists.
+  expect((await x.tool("create_task", { ...ask, recurring: { cron: "0 9 31 2 *", tz: "Asia/Dubai" } })).isError).toBe(true);
+  expect((await x.tool("create_task", { ...ask, writes: ["chat.post"] })).isError).toBe(true);
+  expect(await x.w.q("select 1 from core.tasks")).toEqual([]);
+  const made = z.object({ id: z.string(), said: z.string() }).parse(await x.data("create_task", ask));
+  expect(made.said).toMatch(/^Repeats weekdays at 9:00 AM \(Asia\/Dubai time\)\. reporter does it\. Next run: \w{3} 9:00 AM\. Running it once now\.$/);
+  const notice = await until("its result", async () => (await x.w.events("notice.owner"))[0]);
+  expect(notice.body).toMatchObject({ kind: "report", text: `**Ticket report**\n\n${said}` });
+  expect(await x.w.q("select 1 from core.tasks where created_by->>'kind' = 'schedule'")).toHaveLength(1);
+  expect(await x.w.q("select 1 from core.attempts where task_id = $1", [made.id])).toEqual([]);
+  // It reads and reports: its run holds no write.
+  expect((await x.w.q("select tools from core.tasks where created_by->>'kind' = 'schedule'"))[0]?.tools).toEqual(expect.arrayContaining(["core.report", "core.task_get"]));
+});

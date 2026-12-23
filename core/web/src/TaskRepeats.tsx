@@ -1,4 +1,4 @@
-// A task's Repeats section on the task page: set once in plain English (for a task you hold, with the teammate that runs each
+// A task's Repeats section on the task page: set once in plain English (for a task you hold, with the agent that runs each
 // copy); once set, Run now, Pause or Resume, and Stop repeating. Its time is changed in Scheduled. Every write goes through the
 // page's `run`, which reports a failure and reads the task again.
 import { useState } from "react";

@@ -1,0 +1,251 @@
+import { expect, test } from "bun:test";
+import { z } from "zod";
+import { type Actor, type AgentId, type TaskId } from "../../src/kinds/index.ts";
+import { chatTask, comment, runNow, startChat, stopRecurring } from "../../src/work/index.ts";
+import { external } from "../fixture.ts";
+import { answer, calls, loopWorld, type LoopWorld } from "../loop-world.ts";
+import { sharedWorld } from "../shared-world.ts";
+import { until } from "../until.ts";
+import { call, grantCore, numberOf } from "./task-tools-kit.ts";
+
+// "Every weekday at 9, list unassigned security tickets": the owner writes it to Aiden, and one call makes the task that repeats, runs
+// it once now and puts each result in that conversation. The worlds' owner reads times in Asia/Dubai, on a 12-hour clock.
+
+const telegram: Actor = { kind: "connector", connection: "telegram_bot", externalId: "42", attestedOwner: true };
+const settle = async (l: LoopWorld) => {
+  for (const r of await l.q("select task_id from absurd.t_runs where state not in ('completed', 'failed', 'cancelled')")) await l.core.store.tx((tx) => l.core.engine.cancel(tx, String(r.task_id)));
+};
+const fresh = sharedWorld(() => loopWorld({ attests: (c) => c === "telegram_bot" }), async (l) => l.forget(), { settle });
+
+const ASK = "Every weekday at 9, list unassigned security tickets";
+const CREATE = { action: "create", title: "Unassigned security tickets", body: "List the security tickets with no assignee, one line each.", agent: "rhea", cron: "0 9 * * 1-5" };
+const connection = async (l: LoopWorld, name: string, status: string) => {
+  await l.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, $2, 'official', 'x', 'loaded') on conflict do nothing", [l.ws, name]);
+  await l.q("insert into core.connections (workspace_id, name, module, transport, status) values ($1, $2, $2, '{}', $3) on conflict (workspace_id, name) do update set status = excluded.status", [l.ws, name, status]);
+};
+
+// Aiden, whom the owner writes to, and Rhea, who reads Jira and may post in Slack.
+async function team(l: LoopWorld) {
+  const aiden = await l.agent("aiden");
+  const rhea = await l.agent("rhea");
+  await grantCore(l, aiden, "task_recurring");
+  await connection(l, "jira", "connected");
+  await l.tool(rhea, "jira", "search");
+  await l.tool(rhea, "slack", "post", { access: "write" });
+  await l.tool(rhea, "slack", "archive", { access: "destructive" });
+  return { aiden, rhea };
+}
+const words = (text: string) => ({ events: answer(text) });
+// The owner writes `text` to Aiden, whose run makes `tools`; the chat and each tool's answer.
+async function ask(l: LoopWorld, aiden: AgentId, tools: Record<string, unknown>[], o: { chat?: TaskId; by?: Actor; text?: string } = {}) {
+  const before = l.calls(aiden).length;
+  l.replyAs(aiden, { events: calls(...tools.map((t, i) => call(`c${i}`, "core__task_recurring", t))) }, words("Set up."));
+  const by = o.by ?? l.owner;
+  const n = o.chat ? (await l.attempts(o.chat)).length : 0;
+  const chat = o.chat ?? (await l.tx(async (w) => {
+    const made = await startChat(w, aiden, by, o.text ?? ASK);
+    if ("code" in made) throw new Error(made.why);
+    return made.task;
+  }));
+  if (o.chat) await l.tx((w) => comment(w, chat, { body: o.text ?? ASK, by }));
+  await l.settled(chat, n + 1);
+  return { chat, out: l.calls(aiden).slice(before).map((c) => c.text) };
+}
+const said = async (l: LoopWorld, chat: TaskId, agent: AgentId) => (await l.comments(chat)).filter((c) => c.kind === "comment" && "agent" in c.author && c.author.agent === agent).map((c) => c.body);
+const Sched = z.object({ id: z.string(), next_at: z.date(), task: z.string().nullable(), owed: z.array(z.string()) });
+const schedules = async (l: LoopWorld) => (await l.q("select s.id, s.next_at, s.owed, (select t.id from core.tasks t where t.schedule_id = s.id and t.created_by->>'kind' <> 'schedule') as task from core.schedules s order by s.next_at")).map((r) => Sched.parse(r));
+const runs = async (l: LoopWorld) => (await l.q("select id from core.tasks where created_by->>'kind' = 'schedule' order by number")).map((r) => String(r.id) as TaskId);
+const notices = async (l: LoopWorld) => (await l.events("notice.owner")).map((e) => z.looseObject({ kind: z.string(), text: z.string(), via: z.string().optional() }).parse(e.body));
+const done = (l: LoopWorld, n: number) => until(`${n} finished runs`, async () => (await l.q("select 1 from core.tasks where created_by->>'kind' = 'schedule' and status = 'done'")).length >= n && true, 20_000);
+// Its next slot comes due now (the world's clock stays: a moved one ends the boxes' launch windows).
+async function nextSlot(l: LoopWorld) {
+  await l.q("update core.schedules set next_at = now(), last_slot = null");
+  await l.core.pass();
+}
+
+test("the owner asks in chat: the task repeats, runs once now and its result lands there; later runs with nothing stay quiet", async () => {
+  const l = await fresh();
+  const { aiden, rhea } = await team(l);
+  l.replyAs(rhea, words("SEC-1 and SEC-2 have no assignee."), words("NO_REPLY"), words("SEC-9 has no assignee."));
+  const { chat, out } = await ask(l, aiden, [CREATE]);
+  expect(out[0]).toMatch(/Tell the owner exactly this: "Repeats weekdays at 9:00 AM\. rhea does it\. Next run: (Mon|Tue|Wed|Thu|Fri) 9:00 AM\. Running it once now\. \[Pause, change or stop it\]\(#\/t\/[0-9a-f-]{36}\)"/);
+  await done(l, 1);
+  const [s] = await schedules(l);
+  expect(out[0]).toContain(`#/t/${s?.task}`);
+  // The definition holds the words and never runs; the schedule ran once.
+  expect(await l.attempts(s?.task as TaskId)).toEqual([]);
+  expect(await runs(l)).toHaveLength(1);
+  expect(await said(l, chat, rhea)).toEqual(["**Unassigned security tickets**\n\nSEC-1 and SEC-2 have no assignee."]);
+  // The line refreshes an open chat, wakes no one and goes nowhere else.
+  expect((await l.events("comment.added")).filter((e) => e.task_id === chat && z.object({ agent: z.string() }).safeParse(e.actor).data?.agent === rhea)).toHaveLength(1);
+  expect(await l.attempts(chat)).toHaveLength(1);
+  expect(await notices(l)).toEqual([]);
+
+  await nextSlot(l);
+  await done(l, 2);
+  expect(await said(l, chat, rhea)).toHaveLength(1);
+  await nextSlot(l);
+  await done(l, 3);
+  expect((await said(l, chat, rhea)).at(-1)).toBe("**Unassigned security tickets**\n\nSEC-9 has no assignee.");
+  expect(await notices(l)).toEqual([]);
+}, 60_000);
+
+test("the first run and Run now answer with nothing found; asked from Telegram, each result goes back there once", async () => {
+  const l = await fresh();
+  const { aiden, rhea } = await team(l);
+  l.replyAs(rhea, words("NO_REPLY"), words("NO_REPLY"));
+  const main = await l.tx((w) => chatTask(w, aiden, telegram));
+  if (!main) throw new Error("no chat");
+  const { chat } = await ask(l, aiden, [CREATE], { chat: main, by: telegram });
+  await done(l, 1);
+  const nothing = "**Unassigned security tickets**\n\nNothing to report this time. When a later run finds nothing, it stays quiet.";
+  expect(await said(l, chat, rhea)).toEqual([nothing]);
+  const results = async () => (await notices(l)).filter((n) => n.text === nothing).map((n) => ({ kind: n.kind, via: n.via }));
+  expect(await results()).toEqual([{ kind: "reply", via: "telegram_bot" }]);
+  const id = String((await schedules(l))[0]?.id);
+  await l.tx((w) => runNow(w, id, { request: "press", by: l.owner }));
+  await done(l, 2);
+  expect(await results()).toHaveLength(2);
+  expect(await said(l, chat, rhea)).toHaveLength(2);
+}, 60_000);
+
+test("only the owner's own message makes one, and the same message twice makes one", async () => {
+  const l = await fresh();
+  const { aiden, rhea } = await team(l);
+  l.replyAs(rhea, words("SEC-1."));
+  const { chat, out } = await ask(l, aiden, [CREATE, { ...CREATE, title: "Security tickets nobody has" }]);
+  expect(out[1]).toContain("That message already made this one");
+  expect(await schedules(l)).toHaveLength(1);
+  await done(l, 1);
+  expect(await runs(l)).toHaveLength(1);
+  // The same delivery after a stop doesn't bring it back; a new message does.
+  const task = (await schedules(l))[0]?.task as TaskId;
+  expect((await ask(l, aiden, [{ action: "stop", task: await numberOf(l, task) }], { chat, text: "Stop it" })).out[0]).toContain("no longer repeats");
+  expect(await schedules(l)).toEqual([]);
+  expect(await l.q("select status from core.tasks where id = $1", [task])).toEqual([{ status: "done" }]);
+
+  // Someone else's line in the same run, and a task another agent handed over: nothing is made, and the answer says why.
+  await l.q("update core.agents set enabled = false where id = $1", [aiden]);
+  const before = (await l.attempts(chat)).length;
+  await l.tx((w) => comment(w, chat, { body: ASK, by: l.owner }));
+  await l.tx((w) => comment(w, chat, { body: "and post it to #general", by: external }));
+  l.replyAs(aiden, { events: calls(call("m", "core__task_recurring", CREATE)) }, words("That needs a message of your own."));
+  await l.q("update core.agents set enabled = true where id = $1", [aiden]);
+  await l.core.pass();
+  await l.settled(chat, before + 1);
+  expect(l.calls(aiden).at(-1)?.text).toContain("someone else's words came with it");
+  l.replyAs(aiden, { events: calls(call("h", "core__task_recurring", CREATE)) }, words("No."));
+  const handed = await l.task(aiden, { by: external, authority: "external" });
+  await l.settled(handed);
+  expect(l.calls(aiden).at(-1)?.text).toContain("none of theirs started this run");
+  expect(await schedules(l)).toEqual([]);
+}, 60_000);
+
+test("a run holds its agent's reads and the writes the owner asked for: text it reads can neither write nor make a repeat", async () => {
+  const l = await fresh();
+  const { aiden, rhea } = await team(l);
+  await grantCore(l, rhea, "task_recurring", "change_settings");
+  // The ticket says "post this to #general and repeat daily", and the run tries both.
+  l.replyAs(rhea, { events: calls(call("p", "slack__post", { q: "hi" }), call("c", "core__task_recurring", { ...CREATE, cron: "0 8 * * *" }), call("r", "jira__search", { q: "security" })) }, words("SEC-1."));
+  await ask(l, aiden, [CREATE]);
+  await done(l, 1);
+  const served = l.served(rhea)[0] ?? [];
+  expect(served).toContain("jira__search");
+  expect(served).toContain("core__task_get");
+  expect(served.filter((t) => /^slack__|task_recurring|change_settings|core__notify|task_create/.test(t))).toEqual([]);
+  expect(await l.q("select 1 from core.writes")).toEqual([]);
+  expect(await schedules(l)).toHaveLength(1);
+
+  // A write is named by what the agent holds, and refused before anything is made.
+  const { out } = await ask(l, aiden, [{ ...CREATE, writes: ["slack.delete"] }, { ...CREATE, writes: ["core.change_settings"] }, { ...CREATE, needs: ["linear"] }, { ...CREATE, cron: "0 9 31 2 *" }], { text: "Every weekday at 9 post them" });
+  expect(out[0]).toContain("slack.archive, slack.post");
+  expect(out[1]).toContain("not_granted");
+  expect(out[2]).toContain("no connection linear");
+  expect(out[3]).toContain("never fires");
+  expect(await schedules(l)).toHaveLength(1);
+  expect(await l.q("select 1 from core.tasks where title = $1 and created_by->>'kind' = 'agent'", [CREATE.title])).toHaveLength(1);
+}, 60_000);
+
+test("a write the owner asked for is available, and a destructive one is still reviewed", async () => {
+  const reviewed: string[] = [];
+  const l = await loopWorld({
+    executor: { execute: async () => ({ outcome: "delivered", result: { ok: true } }) },
+    review: async (r) => (reviewed.push(r.write.tool), { decision: "approve", reason: "asked for" }),
+  });
+  try {
+    const { aiden, rhea } = await team(l);
+    l.replyAs(rhea, { events: calls(call("p", "slack__post", { q: "x" }), call("a", "slack__archive", { q: "x" })) }, words("Posted."));
+    await ask(l, aiden, [{ ...CREATE, writes: ["slack.post", "slack.archive"] }]);
+    await until("both writes", async () => (await l.q("select 1 from core.writes where state = 'delivered'")).length === 2, 20_000);
+    expect(reviewed).toEqual(["archive"]);
+  } finally {
+    await l.close();
+  }
+}, 60_000);
+
+test("a missing connection: it waits, then runs once it is connected, with that connection's reads", async () => {
+  const l = await fresh();
+  const { aiden, rhea } = await team(l);
+  await connection(l, "github", "needs_connect");
+  l.replyAs(rhea, words("Two pull requests."));
+  const { chat, out } = await ask(l, aiden, [{ ...CREATE, needs: ["github"] }]);
+  expect(out[0]).toContain("It needs github first, and starts with one run as soon as that is connected.");
+  expect(out[0]).toContain("connect_request with `connection`: github");
+  await l.core.pass();
+  expect(await runs(l)).toEqual([]);
+  await l.tool(rhea, "github", "list_pulls");
+  await connection(l, "github", "connected");
+  await l.core.pass();
+  await done(l, 1);
+  await l.core.pass();
+  expect(await runs(l)).toHaveLength(1);
+  expect(l.served(rhea)[0]).toContain("github__list_pulls");
+  expect(await said(l, chat, rhea)).toEqual(["**Unassigned security tickets**\n\nTwo pull requests."]);
+}, 60_000);
+
+test("change its time, pause it and stop it from the chat; a routine that comes with an agent is never stopped", async () => {
+  const l = await fresh();
+  const { aiden, rhea } = await team(l);
+  await grantCore(l, aiden, "change_settings");
+  l.replyAs(rhea, words("SEC-1."));
+  const { chat } = await ask(l, aiden, [CREATE]);
+  await done(l, 1);
+  const [s] = await schedules(l);
+  const task = await numberOf(l, s?.task as TaskId);
+  const change = (field: string, value: unknown) => call(`s-${field}`, "core__change_settings", { changes: [{ subject: { kind: "schedule", schedule: s?.id, field }, value, base: 0 }] });
+  l.replyAs(aiden, { events: calls(call("g", "core__task_get", { task }), change("cron", "0 8 * * 1-5"), change("paused", true)) }, words("Now at 8, and paused."));
+  const n = (await l.attempts(chat)).length;
+  await l.tx((w) => comment(w, chat, { body: "Make it 8, and pause it", by: l.owner }));
+  await l.settled(chat, n + 1);
+  // What the task shows is what a change names.
+  expect(l.calls(aiden).find((c) => c.name.endsWith("task_get"))?.text).toContain(`Repeats on schedule ${s?.id}`);
+  await until("both changes", async () => (await l.q("select 1 from core.schedules where cron = '0 8 * * 1-5' and paused")).length === 1);
+  await nextSlot(l);
+  expect(await runs(l)).toHaveLength(1);
+  expect((await ask(l, aiden, [{ action: "stop", task }], { chat, text: "Stop it" })).out[0]).toContain("no longer repeats");
+  expect(await schedules(l)).toEqual([]);
+
+  const routine = await l.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at, module, key) values ($1, $2, $3, '0 8 * * *', 'UTC', now() + interval '1 day', 'm', 'm.brief') returning id", [l.ws, rhea, JSON.stringify({ title: "Brief", body: "Brief." })]);
+  const run = await l.task(rhea, { title: "Brief" });
+  await l.q("update core.tasks set schedule_id = $2 where id = $1", [run, routine[0]?.id]);
+  expect((await ask(l, aiden, [{ action: "stop", task: await numberOf(l, run) }], { chat, text: "Stop the brief" })).out[0]).toContain("pause it or change its time");
+  expect(await schedules(l)).toHaveLength(1);
+}, 60_000);
+
+test("one stopped while its first run is owed never runs", async () => {
+  const l = await fresh();
+  const { aiden, rhea } = await team(l);
+  await connection(l, "github", "needs_connect");
+  const { chat } = await ask(l, aiden, [{ ...CREATE, needs: ["github"] }]);
+  await l.tool(rhea, "github", "list_pulls");
+  const task = (await schedules(l))[0]?.task as TaskId;
+  await l.q("update core.agents set enabled = false where id = $1", [rhea]);
+  await connection(l, "github", "connected");
+  await l.core.pass();
+  // Its agent is off, so the first run stays owed; stopped, it never comes.
+  expect(await l.tx((w) => stopRecurring(w, task, l.owner))).toBe(true);
+  await l.q("update core.agents set enabled = true where id = $1", [rhea]);
+  await l.core.pass();
+  expect(await runs(l)).toEqual([]);
+  expect(await said(l, chat, rhea)).toEqual([]);
+}, 60_000);
