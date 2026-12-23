@@ -12,7 +12,7 @@ import { fileVault } from "../file-vault.ts";
 import { answer, calls, fnCall, inputOf, loopWorld, type LoopWorld } from "../loop-world.ts";
 import { until } from "../until.ts";
 
-// What a module that answers people live gets from the kernel (module API 3.26): `model.answer`, a filed task that can only read,
+// What a module that answers people live gets from the kernel (module API 3.27): `model.answer`, a filed task that can only read,
 // and `tasks.answer`. The words in all three may be an outsider's, so each refusal here is the kernel's, never the prompt's.
 
 const CHAT = `${(OPENROUTER_PICKS.chat ?? OPENROUTER_PICKS.default).model.slice(1)}-now`;
@@ -34,7 +34,7 @@ const CODE = `export default {
     return out;
   } },
 };`;
-const manifest = (name: string, extra: string) => `protocol: 2\nversion: 1.0.0\ncore: ^3.26.0\nname: ${name}\ntitle: ${name}\ndescription: A test module that answers people live.\nworker: { entry: src/main.ts }\n${extra}`;
+const manifest = (name: string, extra: string) => `protocol: 2\nversion: 1.0.0\ncore: ^3.27.0\nname: ${name}\ntitle: ${name}\ndescription: A test module that answers people live.\nworker: { entry: src/main.ts }\n${extra}`;
 
 let l: LoopWorld;
 let root: string;

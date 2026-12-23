@@ -25,7 +25,7 @@ const CODE = `export default {
   hooks: { args: (input, ctx) => ctx.host(input.fn, input.args) },
   ops: { subscriber: (rest, { events }) => events.map((e) => ({ position: e.position, kind: "emit", event: "line.heard", body: e.body })) },
 };`;
-const manifest = (name: string, extra: string) => `protocol: 2\nversion: 1.0.0\ncore: ^3.26.0\nname: ${name}\ntitle: ${name}\ndescription: A test module that asks the owner things.\nworker: { entry: src/main.ts }\n${extra}`;
+const manifest = (name: string, extra: string) => `protocol: 2\nversion: 1.0.0\ncore: ^3.27.0\nname: ${name}\ntitle: ${name}\ndescription: A test module that asks the owner things.\nworker: { entry: src/main.ts }\n${extra}`;
 
 const cleanups: (() => Promise<void>)[] = [];
 let b: Awaited<ReturnType<typeof build>>;
