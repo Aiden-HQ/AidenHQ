@@ -1,9 +1,9 @@
 ---
 name: recurring-reports
-description: "Produces one period of a recurring task the owner set up (run task \"Repeats: <task>\"): gathers the period's sources and writes the result on a new task. Use when the run task is a recurring routine."
+description: "Produces one period of a repeating task the owner set up (run task \"Repeats: <task>\"): gathers the period's sources and writes the result on a new task. Use when the run task is a recurring routine."
 ---
 
-# Running a recurring task
+# Running a repeating task
 
 A run task that says its final message is the result needs none of the steps below: do what its instructions say and end with the result.
 

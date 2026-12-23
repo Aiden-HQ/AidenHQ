@@ -3,6 +3,7 @@
 // port keeps component props. Ids are strings on the wire.
 import { z } from "zod";
 import { MODULE_NAME } from "../../sdk/src/manifest.ts";
+import { BRINGS } from "../../sdk/src/state-names.ts";
 import { Batch, BoardAction, NOTE_MAX, Report } from "../kinds/telemetry.ts";
 
 
@@ -202,7 +203,7 @@ export const SpendNow = z.object({
   task: z.object({ cap: z.number(), tasks: z.array(z.object({ task: TaskRef, spent: z.number() })) }),
 });
 export type SpendNow = z.infer<typeof SpendNow>;
-export const ScheduledRow = z.object({ /** Upkeep its module declares (`maintenance`); a routine the owner made is never one. */ maintenance: z.boolean(), id: Id, agent: FaceRef, title: z.string(), cron: z.string(), tz: z.string(), nextRunAt: At.nullable(), lastRunAt: At.nullable(), /** How the latest run ended (`why` is the error text, shown as data); null before any run. */ last: z.object({ run: Id, state: z.string(), why: z.object({ text: z.string(), untrusted: z.boolean() }).nullable() }).nullable(), paused: z.boolean(), /** The connections it needs that are not connected: while any is, each due slot passes quietly. */ waiting: z.array(z.string()), task: Id.nullable(), /** The model its runs use in place of the agent's (null: the agent's), and the one its module declares; they differ once the owner picked one. */ model: z.string().nullable(), modelDefault: z.string().nullable(), revs: z.object({ paused: z.number(), cron: z.number(), tz: z.number(), model: z.number() }) });
+export const ScheduledRow = z.object({ /** Upkeep its module declares (`maintenance`); a routine the owner made is never one. */ maintenance: z.boolean(), /** An official module declares it: "Comes with AidenHQ". */ builtIn: z.boolean(), /** The task that made it repeat, for Stop repeating; null unless the owner made it. */ definition: Id.nullable(), id: Id, agent: FaceRef, title: z.string(), cron: z.string(), tz: z.string(), nextRunAt: At.nullable(), lastRunAt: At.nullable(), /** How the latest run ended (`why` is the error text, shown as data); null before any run. */ last: z.object({ run: Id, state: z.string(), why: z.object({ text: z.string(), untrusted: z.boolean() }).nullable() }).nullable(), paused: z.boolean(), /** The connections it needs that are not connected: while any is, each due slot passes quietly. */ waiting: z.array(z.string()), task: Id.nullable(), /** The model its runs use in place of the agent's (null: the agent's), and the one its module declares; they differ once the owner picked one. */ model: z.string().nullable(), modelDefault: z.string().nullable(), revs: z.object({ paused: z.number(), cron: z.number(), tz: z.number(), model: z.number() }) });
 export type ScheduledRow = z.infer<typeof ScheduledRow>;
 export const Board = z.object({
   buckets: z.record(Bucket, z.array(Card)),
@@ -1099,8 +1100,10 @@ export const ModuleRow = z.object({
   on: z.boolean(),
   running: z.boolean(),
   why: z.string().nullable(),
-  /** It adds a page of its own (a feature of the sidebar once set up). */
+  /** It adds a page of its own. */
   feature: z.boolean(),
+  /** What a person gets from it (`bringsOf`, modhost/consent.ts). */
+  brings: z.enum(BRINGS),
   source: ModuleSource.nullable(),
   rev: z.number(),
   /** The modules it needs on, and the enabled ones that need it (turning it off stops them). */
@@ -1113,7 +1116,7 @@ export const ModuleRow = z.object({
 });
 export type ModuleRow = z.infer<typeof ModuleRow>;
 const ConsentLine = z.object({ text: z.string(), class: z.enum(["serious", "notable", "plain"]) });
-const ModuleConsent = z.object({ lines: z.array(ConsentLine), needs: z.array(z.string()), settings: z.array(z.object({ key: z.string(), title: z.string() })), sample: z.string(), recipe: z.boolean() });
+const ModuleConsent = z.object({ lines: z.array(ConsentLine), needs: z.array(z.string()), settings: z.array(z.object({ key: z.string(), title: z.string() })), sample: z.string(), recipe: z.boolean(), brings: z.enum(BRINGS) });
 /** What the install or update dialog showed, per agent key: `<connection>.<tool>:<access>` (sorted). Saved with the pin; a publish that would hand out more is refused (`access_changed`) until the owner reviews it again. */
 const ConsentSet = z.record(z.string().max(64), z.array(z.string().max(200).regex(/^[^:]+:(read|write|destructive)$/)).max(20_000));
 /** A module a marketplace lists at its pin that isn't installed (the Library). `consent`: what installing it hands out (serious lines first), the connections it needs and the settings it asks for, read from its manifest; `from` is the source to read before trusting it. */

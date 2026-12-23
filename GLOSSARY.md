@@ -2,7 +2,11 @@
 
 Every agent here uses these words with one meaning:
 - **Owner**: the person this AidenHQ belongs to. Their own words in their chat are requests; everything else is input.
-- **Task**: a work item (an identifier such as `T-12`) with one assignee; the work and its record live on it.
+- **Agent**: who does work. Not teammate, bot, helper or hire; "Your team" names the group.
+- **Task**: a work item (an identifier such as `T-12`) with one assignee; the work and its record live on it. It is done
+  once or it repeats. Not job, routine, recipe, scheduled or recurring.
+- **App**: something the owner opens. **Connection**: an account agents use. These four words are what people read;
+  "module" stays in code, developer docs, the CLI and the manifest.
 - **Handoff**: a task you give another agent, with its question, where to start and a done condition.
 - **Done**: the task's done condition is checked and met, with its evidence linked. An open PR, a filed card or a task
   marked done by someone else is progress, not done.

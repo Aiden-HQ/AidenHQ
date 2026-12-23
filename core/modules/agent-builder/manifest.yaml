@@ -81,7 +81,7 @@ agents:
         - primer_apply_ops
     teammate:
       job: Agent Architect
-      does: Designs a new teammate from one sentence about what you need.
+      does: Designs a new agent from one sentence about what you need.
       sample: "Board prep: a one-page brief the day before."
       face:
         hair: short

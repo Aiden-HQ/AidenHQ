@@ -9,6 +9,7 @@ export const CATEGORIES = [
   { key: "autonomy", name: "Autonomy", group: "Agents" },
   { key: "spend", name: "Spend", group: "Agents" },
   { key: "skills", name: "Skills", group: "Agents" },
+  { key: "system", name: "System parts", group: "System" },
   { key: "updates", name: "Updates", group: "System" },
   { key: "privacy", name: "Privacy", group: "System" },
   { key: "access", name: "Board access", group: "System" },

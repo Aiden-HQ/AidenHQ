@@ -36,6 +36,10 @@ export const CONNECTION_STATE = {
 /** An add-on (a module, as the Board calls it). */
 export const ADDON_STATE = { on: "On", off: "Off", cantRun: "Can't run", updateAvailable: "Update available" } as const;
 
+/** What a person gets from a module, in the board's words. `system`: a part AidenHQ runs on, listed under Settings, never in Add. */
+export const BRINGS = ["agents", "repeats", "apps", "connections", "system"] as const;
+export type Brings = (typeof BRINGS)[number];
+
 /** A write (a send, a merge, a change). */
 export const WRITE_STATE = {
   needsYou: NEEDS_YOU,

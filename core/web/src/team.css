@@ -59,21 +59,31 @@
 .list-card > li { display: flex; gap: 12px; align-items: center; padding: 10px 16px; min-width: 0; }
 .list-card > li + li { border-top: 1px solid var(--border); }
 .li-text { flex: 1; min-width: 0; display: grid; gap: 1px; color: var(--text); }
-.li-text b { font-weight: 600; font-size: var(--text-row); }
+.li-text b { font-weight: 600; font-size: var(--text-row); overflow-wrap: anywhere; }
 .li-text > span { font-size: var(--text-sm); color: var(--muted); line-height: 1.45; overflow-wrap: anywhere; }
 .li-acts { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
 .row-link { color: var(--text); font-weight: 600; text-decoration: none; }
 .row-link:hover { text-decoration: underline; }
 .quiet-link { font-weight: 600; font-size: var(--text-sm); text-decoration: none; white-space: nowrap; }
+/* Installed: one line a row where the width allows it; the whole description is on the row's own page. */
+@media (min-width: 1100px) {
+  .list-card.installed > li { padding-block: 8px; }
+  .installed .li-text { display: flex; gap: 16px; align-items: baseline; }
+  .installed .li-text b { flex: 0 0 15rem; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .installed .li-text > span { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .installed .li-acts { flex-wrap: nowrap; }
+}
 @media (max-width: 860px) {
+  .installed .li-text > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
   .tools-row > .ui-input, .tools-row > .mods-search { max-width: none; }
   /* Search and source share a line; the kinds sit under them. */
   .tools-row.one > .ui-input { flex: 1 1 10rem; }
   .tools-row.one .src .ui-select { width: 9rem; }
   .tools-row.one .ui-seg { order: 1; }
   .describe-row > .ui-input { flex-basis: 100%; }
-  .list-card.installed > li { flex-wrap: wrap; }
-  .list-card.installed > li > .li-acts { width: 100%; justify-content: flex-start; padding-left: 44px; }
+  /* The switch stays on the row; a row with a state or a button gives them their own line. */
+  .list-card.installed > li:has(.li-acts > * + *) { flex-wrap: wrap; }
+  .list-card.installed > li:has(.li-acts > * + *) > .li-acts { width: 100%; justify-content: flex-start; padding-left: 44px; }
 }
 
 /* The Chat tab: the chat beside a side column (stacked under 1100px). */

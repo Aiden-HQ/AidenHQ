@@ -61,7 +61,7 @@ export function speechRoutes(d: SpeechDeps): AnyRoute[] {
         if (ctx.input.engine !== now) return refuse("speech_changed", "Speech settings changed since you recorded this. Record it again.");
         if (now === "server") {
           const read = await onServer(ctx.ws);
-          if (!read) return refuse("server_speech_off", "Turn on the Voice notes add-on to dictate on this server.");
+          if (!read) return refuse("server_speech_off", "Turn on Voice notes to dictate on this server.");
           const got = await d.modules
             .readOwner({ connection: read.connection, tool: read.tool, args: { audio_base64: ctx.input.audio, filename: `dictation.${format}` } })
             .catch(() => undefined);

@@ -276,12 +276,12 @@ function FeatureTable({ d }: { d: CostLedger }) {
   return (
     <section className="cost-card" aria-labelledby="cost-features">
       <div className="cost-card-head">
-        <h2 id="cost-features">Features</h2>
+        <h2 id="cost-features">By part</h2>
         <p className="muted">Which part of AidenHQ made the calls: your agents, the reviewers and the rest.</p>
       </div>
-      <div className="ct ct-features" role="table" aria-label="Spend by feature">
+      <div className="ct ct-features" role="table" aria-label="Spend by part">
         <div className="ct-row ct-head" role="row">
-          <span role="columnheader" className="ct-name">Feature</span>
+          <span role="columnheader" className="ct-name">Part</span>
           <span role="columnheader" className="ct-usd">Spend</span>
           <span role="columnheader">Share</span>
           <span role="columnheader">Calls</span>

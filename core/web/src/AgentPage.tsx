@@ -17,11 +17,12 @@ import { QUERIES, agentPageQuery, chatsQuery, scorecardQuery } from "./queries";
 import { go } from "./route";
 import { useQuery } from "./cache";
 import { SkeletonLines } from "./Skeleton";
+import { agentOfPage } from "./Shell";
 import { ago, stamp, stampOpts, errText } from "./util";
 import { TASK_TONE, TASK_WORD } from "./own-tasks";
 import { Icon } from "./ui/icons";
 import { Dialog } from "./ui/Dialog";
-import { Button, EmptyState, Face, ListRow, ListRows, Menu, PageHeader, Section, StatBlock, StatusDot, Tabs, hueClass, faceProps, faceStateOf } from "./ui";
+import { Button, EmptyState, Face, LinkButton, ListRow, ListRows, Menu, PageHeader, Section, StatBlock, StatusDot, Tabs, hueClass, faceProps, faceStateOf } from "./ui";
 import "./settings.css";
 import "./agent-page.css";
 import "./agent-work.css";
@@ -41,6 +42,7 @@ export function AgentPage({ agentKey, tab, chat, text, onSearch }: { agentKey: s
   const [sheet, setSheet] = useState(false);
   useEffect(() => setSheet(false), [chat, tab]);
   const roster = useQuery(QUERIES.roster);
+  const pages = useQuery(QUERIES.pages).data?.pages;
   // Aiden's first chat is one column with one header: the tabs and the side column come with a second chat.
   const chats = useQuery(chatsQuery(agentKey));
   const mayBeFirst = agentKey === "chief-of-staff" && tab === "chat" && !chat;
@@ -61,6 +63,9 @@ export function AgentPage({ agentKey, tab, chat, text, onSearch }: { agentKey: s
     );
   const p = page.profile;
   const chatTab = takesChat(p);
+  // The pages that set up or report on this agent: they open from here.
+  const own = (pages ?? []).filter((x) => x.ready && agentOfPage(x, roster.data?.roster ?? [])?.key === p.key);
+  const ownName = (x: { title: string }) => (x.title === p.name ? `${p.name}'s page` : x.title);
   const paused = p.state === "paused";
   // The board's needs, so a card on a chat or someone else's task has a row here too. A task it names is not listed again below.
   const needs = page.needs.rows;
@@ -105,7 +110,7 @@ export function AgentPage({ agentKey, tab, chat, text, onSearch }: { agentKey: s
           <span>{[paused ? WORK_STATE.paused : null, (chat && c.title) || teammateOf(p)?.job, c.archived ? CHAT_WORD.archived : null].filter(Boolean).join(" · ")}</span>
         </span>
         <button type="button" className="icon-btn" onClick={onSearch} aria-label="Search and jump"><Icon name="search" size={20} /></button>
-        <Menu label={`More for ${p.name}`} items={[...tabItems, { label: "All chats", onSelect: () => setSheet(true) }, newChat, ...c.items, ...menu]} />
+        <Menu label={`More for ${p.name}`} items={[...tabItems, ...own.map((x) => ({ label: ownName(x), onSelect: () => go(`#/agents/m/${x.id}`) })), { label: "All chats", onSelect: () => setSheet(true) }, newChat, ...c.items, ...menu]} />
       </header>
     );
     return (
@@ -142,6 +147,7 @@ export function AgentPage({ agentKey, tab, chat, text, onSearch }: { agentKey: s
         status={status}
         actions={
           <>
+            {own.map((x) => <LinkButton key={x.id} size="sm" href={`#/agents/m/${x.id}`}>{ownName(x)}</LinkButton>)}
             <Menu label={`More for ${p.name}`} items={menu} />
           </>
         }
@@ -220,7 +226,7 @@ function Behind({ rows, onDone }: { rows: BehindRow[]; onDone: () => unknown }) 
 /** The week at a glance: tasks done and cost per day, and the counts worth a look. Diagnostics, not a ranking. */
 function Week({ agentKey }: { agentKey: string }) {
   const { data: s, error } = useQuery(scorecardQuery(agentKey));
-  const info = "Diagnostics, not a ranking: agents have different jobs.";
+  const info = "Diagnostics, not a ranking: agents do different work.";
   if (!s) return <Section title="This week" info={info} className="agp-rail">{error ? <EmptyState>Couldn't load this week's numbers.</EmptyState> : <SkeletonLines lines={5} />}</Section>;
   const day = (d: string) => new Date(`${d}T12:00:00`);
   const bars = (f: (d: Scorecard["daily"][number]) => number, say: (n: number) => string) =>

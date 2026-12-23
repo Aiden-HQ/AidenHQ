@@ -77,6 +77,12 @@ test("a grant of many tools lists every one, so a write after the eighth is stil
   expect(c?.lines[0]?.text).toContain("delete_everything");
 });
 
+test("a package is only a connection when it brings no agent a person gets", async () => {
+  const connections = { vendor: { transport: { kind: "worker" }, tools: { read: ["list"] } } };
+  const got = await listed({ plain: { connections }, worker: { connections, agents: { feed: { name: "Feed", internal: true } } }, keeper: { connections, agents: { keeper: { name: "Keeper" } } } });
+  expect(["plain", "worker", "keeper"].map((n) => got.get(n)?.brings)).toEqual(["connections", "connections", "system"]);
+});
+
 test("a recipe lists its tools and web search, and its settings that must be filled; its text is plain data", async () => {
   const c = (await listed({
     gadget: {
@@ -95,5 +101,6 @@ test("a recipe lists its tools and web search, and its settings that must be fil
     settings: [{ key: "who", title: "Who" }],
     sample: "Three things.",
     recipe: true,
+    brings: "repeats",
   });
 });

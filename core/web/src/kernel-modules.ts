@@ -1,7 +1,7 @@
-// Agents › Modules, Library, Hire and the module pages in the sidebar, on the kernel's Board API.
+// Agents › Add, the module pages and the sidebar pages, on the kernel's Board API.
 import { api, type C, type In, type Of, type Output } from "./kernel";
 
-type ModulesList = Output<"GET /api/modules">;
+export type ModulesList = Output<"GET /api/modules">;
 export type ModuleRow = ModulesList["modules"][number];
 export type Listing = ModulesList["library"][number];
 export type TurnOn = Of<typeof C.ModuleRow>["turnOn"] & {};

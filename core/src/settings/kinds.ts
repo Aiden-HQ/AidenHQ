@@ -331,7 +331,7 @@ const schedule: SubjectKind = {
     const row = await one(tx, "select cron, tz, paused from core.schedules where workspace_id = $1 and id = $2", [ws, s.schedule]);
     if (!row) return undefined;
     const r = ScheduleRow.parse(row);
-    return (s.field === "cron" ? r.tz : r.cron) === null ? refuse("invalid", "this routine runs only when started or on its events: it has no time to change") : undefined;
+    return (s.field === "cron" ? r.tz : r.cron) === null ? refuse("invalid", "this repeating task runs only when started or on its events: it has no time to change") : undefined;
   },
   async write(tx, ws, s, v) {
     if (s.kind !== "schedule") return;
@@ -396,7 +396,7 @@ const marketplace: SubjectKind = {
   async check(tx, ws, s, after) {
     if (s.kind !== "marketplace" || after !== null) return undefined;
     const used = await one(tx, "select name from core.modules where workspace_id = $1 and enabled and source->>'marketplace' = $2 limit 1", [ws, s.name]);
-    return used ? refuse("in_use", `${String(used.name)} runs from ${s.name}: turn it off before removing the marketplace`) : undefined;
+    return used ? refuse("in_use", `${String(used.name)} runs from ${s.name}: turn it off before removing the source`) : undefined;
   },
   async read(tx, ws, s) {
     if (s.kind !== "marketplace") return undefined;

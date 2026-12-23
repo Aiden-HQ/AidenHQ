@@ -46,13 +46,13 @@ export function ModulePage({ name, tab }: { name: string; tab: ModuleTab }) {
   if (!q.data)
     return (
       <main className="mods">
-        {q.error ? <EmptyState action={<button className="btn" onClick={() => void q.reload()}>Try again</button>}><strong>Couldn't load this add-on.</strong> {q.error}</EmptyState> : <SkeletonLines lines={6} />}
+        {q.error ? <EmptyState action={<button className="btn" onClick={() => void q.reload()}>Try again</button>}><strong>Couldn't load this page.</strong> {q.error}</EmptyState> : <SkeletonLines lines={6} />}
       </main>
     );
   if (!m)
     return (
       <main className="mods">
-        <EmptyState action={<a className="btn" href="#/agents/add?view=installed">Back to Installed</a>}><strong>No add-on called {name}.</strong> It may have been removed, or the link has a typo.</EmptyState>
+        <EmptyState action={<a className="btn" href="#/agents/add?view=installed">Back to Installed</a>}><strong>Nothing called {name} is here.</strong> It may have been removed, or the link has a typo.</EmptyState>
       </main>
     );
   const s = moduleState(m);
@@ -105,7 +105,7 @@ export function ModulePage({ name, tab }: { name: string; tab: ModuleTab }) {
       {m.advisories.map((a) => <AdvisoryBanner key={a.id} m={m} a={a} />)}
       {m.newer && (
         <Banner action={<Button size="sm" variant="primary" onClick={() => void read(m.newer!)}>Update</Button>}>
-          A newer version of {m.title} is available from its marketplace, at commit <code>{m.newer.sha.slice(0, 10)}</code>. Updating keeps it {m.on ? "on" : "off"} and you can undo it for 30 seconds.
+          A newer version of {m.title} is available from its source, at commit <code>{m.newer.sha.slice(0, 10)}</code>. Updating keeps it {m.on ? "on" : "off"} and you can undo it for 30 seconds.
         </Banner>
       )}
       <Dialog
@@ -145,13 +145,13 @@ export function ModulePage({ name, tab }: { name: string; tab: ModuleTab }) {
                   ))}
                 </div>
               ) : (
-                <p className="mod-none">{m.on ? "This add-on has no page of its own." : "Its pages show in the sidebar once it is set up."}</p>
+                <p className="mod-none">{m.on ? "It has no page of its own." : "Its pages show in the sidebar once it is set up."}</p>
               )}
             </Section>
           </div>
           <div className="mod-side">
             <Card title="If you turn it off">
-              <p>Its agents, routines and connections stop. Their tasks and the add-on's data are kept; turning it back on resumes.</p>
+              <p>Its agents, repeating tasks and connections stop. Their tasks and its data are kept; turning it back on resumes.</p>
               {m.neededBy.length > 0 && <p><b>Stays on:</b> {m.neededBy.map((n, i) => <span key={n}>{i > 0 && ", "}<a href={`#/agents/modules/${n}`}>{n}</a></span>)}, which {m.neededBy.length > 1 ? "need" : "needs"} it and may not work without it.</p>}
             </Card>
             {m.requires.length > 0 && (
@@ -216,7 +216,7 @@ function Contents({ name, live, share }: { name: string; live: ReturnType<typeof
   const c = q.data ?? null;
   const error = q.error;
   const load = q.reload;
-  if (error) return <EmptyState><strong>Couldn't load what this add-on brings.</strong> {error}</EmptyState>;
+  if (error) return <EmptyState><strong>Couldn't load what this brings.</strong> {error}</EmptyState>;
   if (!c) return <SkeletonLines lines={5} />;
   const pause = async (r: ModuleContents["routines"][number]) => {
     if (await live.save([{ subject: { kind: "schedule", schedule: r.id, field: "paused" }, value: !r.paused, base: r.revs.paused }])) await load();
@@ -248,8 +248,8 @@ function Contents({ name, live, share }: { name: string; live: ReturnType<typeof
             </div>
           )}
         </Section>
-        <Section title="Routines" count={c.routines.length || undefined}>
-          {!c.routines.length ? <p className="mod-none">No routines.</p> : (
+        <Section title="Repeating tasks" count={c.routines.length || undefined}>
+          {!c.routines.length ? <p className="mod-none">No repeating tasks.</p> : (
             <div className="mod-rows">
               {c.routines.map((r) => (
                 <div key={r.id} className="mod-row-with-action">

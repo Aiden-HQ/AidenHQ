@@ -32,7 +32,7 @@ export function reachRoutes(d: ReachDeps): AnyRoute[] {
   return [
     on("GET /api/teammates/:key/reach", async (ctx) => {
       const agent = ctx.params.key ?? "";
-      if (!AGENT_KEY.test(agent)) return refuse("not_found", `no teammate called ${agent}`);
+      if (!AGENT_KEY.test(agent)) return refuse("not_found", `no agent called ${agent}`);
       const pages = d.pages.pages(ctx.ws);
       const rows = await Promise.all(
         (await points(d.store, ctx.ws)).map(async (p): Promise<Row> => {

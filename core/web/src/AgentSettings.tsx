@@ -79,10 +79,10 @@ function Parallel({ page, live }: { page: AgentPage; live: ReturnType<typeof use
   const bad = !Number.isInteger(num) || num < 1;
   return (
     <div className="agp-jobs">
-      <span className="agp-described-label">Jobs at once</span>
+      <span className="agp-described-label">Tasks at once</span>
       <span className="mod-none">More finish sooner and spend faster.</span>
       <div className="agp-field">
-        <Input type="number" aria-label="Jobs at once" min={1} step={1} aria-invalid={bad} value={n} onChange={(e) => setN(e.target.value)} />
+        <Input type="number" aria-label="Tasks at once" min={1} step={1} aria-invalid={bad} value={n} onChange={(e) => setN(e.target.value)} />
         <Button variant="primary" disabled={!row || live.busy || bad || num === value} onClick={() => row && void live.save([{ subject: row.subject, value: num, base: row.rev }])}>Save</Button>
         {bad && <span className="live-note live-bad" role="alert">Use a whole number, 1 or more.</span>}
       </div>
@@ -93,7 +93,7 @@ function Parallel({ page, live }: { page: AgentPage; live: ReturnType<typeof use
 // What an instance may say about an agent: one trimmed line each, as the kernel checks (kinds/agent-text.ts).
 const DESCRIBED = [
   { field: "title", label: "Title", max: 200, hint: "Its role in one line." },
-  { field: "description", label: "Description", max: 1000, hint: "What it is for: teammates read this to decide who gets a task." },
+  { field: "description", label: "Description", max: 1000, hint: "What it is for: other agents read this to decide who gets a task." },
 ] as const;
 const problem = (v: string, max: number) => (!v.trim() ? "Write at least a word." : /[\r\n]/.test(v) ? "Keep it to one line." : v.trim().length > max ? `Use at most ${max.toLocaleString("en-US")} characters.` : null);
 
@@ -109,7 +109,7 @@ function Described({ page, live }: { page: AgentPage; live: ReturnType<typeof us
   const bad = dirty.map((r) => problem(drafts(r.field).draft, r.max)).find(Boolean);
   const send = (changes: { subject: SettingRow["subject"]; value: unknown; base: number }[]) => live.save(changes).catch((e: unknown) => (live.fail(e), false));
   return (
-    <Section title="How it's described" hint="Teammates read this to decide who gets a task. Your wording replaces the add-on's until you reset it.">
+    <Section title="How it's described" hint="Other agents read this to decide who gets a task. Your wording replaces the original until you reset it.">
       <div className="agp-described">
         {rows.map(({ field: name, label, hint, row }) => {
           // Reset needs a module default to go back to: an agent made by hand has none.
@@ -126,7 +126,7 @@ function Described({ page, live }: { page: AgentPage; live: ReturnType<typeof us
                 )}
               </label>
               <div className="agp-described-note">
-                <span>{row?.overridden ? (def ? `The add-on says: ${def}` : "Your wording") : hint}</span>
+                <span>{row?.overridden ? (def ? `The original says: ${def}` : "Your wording") : hint}</span>
                 {d.conflict && <FieldConflict keepMine={d.keepMine} useTheirs={d.useTheirs} disabled={live.busy} />}
                 {row?.overridden && def !== undefined && (
                   <Button variant="quiet" disabled={live.busy} onClick={() => row && void send([{ subject: row.subject, value: null, base: row.rev }]).then((ok) => ok && d.follow())}>Reset</Button>
@@ -152,7 +152,7 @@ function Routines({ page, live, reload }: { page: AgentPage; live: ReturnType<ty
   const mine = (board.data?.schedules ?? []).filter((s) => s.agent.key === page.profile.key);
   if (!mine.length) return null;
   return (
-    <Section title="Routines" hint="Each runs on its schedule while it is on.">
+    <Section title="Repeating tasks" hint="Each runs at its time while it is on.">
       <ul className="agp-routines">
         {mine.map((s) => <Routine key={s.id} s={s} live={live} done={() => void load().then(reload)} />)}
       </ul>
@@ -204,7 +204,7 @@ function Details({ page }: { page: AgentPage }) {
     <Section title="Details">
       <dl className="fleet-facts">
         <dt>Came from</dt>
-        <dd>{p.module ? `${titleOf(p.module)} add-on` : "You made it"}</dd>
+        <dd>{p.module ? titleOf(p.module) : "You made it"}</dd>
         <dt>Reports to</dt>
         <dd>{boss ? <a href={`#/agents/all/${boss.key}`}>{boss.name}</a> : "Nobody"}</dd>
       </dl>
@@ -212,7 +212,7 @@ function Details({ page }: { page: AgentPage }) {
   );
 }
 
-const WHAT: Record<string, string> = { name: "Name", enabled: "Paused or resumed", models: "Model", max_parallel: "Jobs at once" };
+const WHAT: Record<string, string> = { name: "Name", enabled: "Paused or resumed", models: "Model", max_parallel: "Tasks at once" };
 
 /** The settings changes to this agent (not its handbook, which has its own History), newest first. */
 function Recent({ page, live }: { page: AgentPage; live: ReturnType<typeof useLiveSave> }) {
@@ -255,7 +255,7 @@ export function RoutineTime({ s, live, done }: { s: ScheduledRow; live: ReturnTy
     ...(cron.trim() !== s.cron ? [{ subject: { kind: "schedule" as const, schedule: s.id, field: "cron" as const }, value: cron.trim(), base: s.revs.cron }] : []),
     ...(tz.trim() !== s.tz ? [{ subject: { kind: "schedule" as const, schedule: s.id, field: "tz" as const }, value: tz.trim(), base: s.revs.tz }] : []),
   ];
-  const bad = !validZone(tz.trim()) ? "Not a time zone (for example Asia/Dubai)." : !cron.trim() ? "A schedule needs a cron line." : "";
+  const bad = !validZone(tz.trim()) ? "Not a time zone (for example Asia/Dubai)." : !cron.trim() ? "Pick when it runs." : "";
   return (
     <div className="agp-routine-time">
       <Disclosure summary="Change when it runs">
@@ -277,7 +277,7 @@ export function RoutineModel({ s, live, done }: { s: ScheduledRow; live: ReturnT
   return (
     <div className="agp-routine-time">
       <Disclosure summary={s.model ? `Runs on ${s.model}` : "Runs on the agent's model"}>
-        <ModelPicker label={`${s.title}: model`} value={model} onChange={setModel} catalog={catalog} recommended={[]} none={s.modelDefault ? `The add-on's model (${s.modelDefault})` : "The agent's model"} onOpen={refreshCatalog} />
+        <ModelPicker label={`${s.title}: model`} value={model} onChange={setModel} catalog={catalog} recommended={[]} none={s.modelDefault ? `The original model (${s.modelDefault})` : "The agent's model"} onOpen={refreshCatalog} />
         <Button size="sm" variant="primary" disabled={live.busy || model.trim() === (s.model ?? "")} onClick={() => save(model.trim() || null)}>Save model</Button>
         {s.model !== s.modelDefault && <Button size="sm" variant="quiet" disabled={live.busy} onClick={() => save(null)}>{s.modelDefault ? `Reset to ${s.modelDefault}` : "Reset to the agent's model"}</Button>}
       </Disclosure>

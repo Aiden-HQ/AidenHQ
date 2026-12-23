@@ -39,7 +39,7 @@ export function ConnectionTools({ connection, title }: { connection: string; tit
       <Dialog open={open} onClose={() => setOpen(false)} title={`${title} tools`} wide actions={<Button onClick={() => setOpen(false)}>Close</Button>}>
         {error && <Banner tone="danger">{error}</Banner>}
         {!tools && !error && <SkeletonLines lines={4} />}
-        {tools && tools.length === 0 && <p className="setup-hint">No tools are listed yet. They arrive when the add-on loads.</p>}
+        {tools && tools.length === 0 && <p className="setup-hint">No tools are listed yet. They arrive once it loads.</p>}
         {tools && CLASSES.map(([cls, heading]) => {
           const rows = tools.filter((t) => t.class === cls);
           return rows.length === 0 ? null : (
@@ -47,13 +47,13 @@ export function ConnectionTools({ connection, title }: { connection: string; tit
               <h3 className="conn-tools-head">{heading} ({rows.length})</h3>
               <ul className="conn-lines">
                 {rows.map((t) => (
-                  <li key={t.name}><code>{t.name}</code> {t.holders.length ? <span>{t.holders.join(", ")}</span> : <Tag>No teammate holds it</Tag>}</li>
+                  <li key={t.name}><code>{t.name}</code> {t.holders.length ? <span>{t.holders.join(", ")}</span> : <Tag>No agent holds it</Tag>}</li>
                 ))}
               </ul>
             </section>
           );
         })}
-        <p className="setup-hint">Who may use a tool is set on each teammate's Settings page.</p>
+        <p className="setup-hint">Who may use a tool is set on each agent's Settings page.</p>
       </Dialog>
     </div>
   );

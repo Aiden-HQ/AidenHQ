@@ -1,10 +1,13 @@
-// Add › Installed: one row per add-on on this server. The name opens its detail page; the row says what is wrong or missing and
-// offers the press that fixes it; the switch turns it on or off live, with Undo. "Features to set up" keeps the add-ons that add a
-// page to the sidebar and aren't set up yet.
+// Add › Installed (and Settings › System parts, `system`): one row per module on this server. The name opens its detail page; the
+// row says what is wrong or missing and offers the press that fixes it; the switch turns it on or off live, with Undo. "To set up"
+// keeps those with a page that isn't set up yet.
 import { useState, type ReactNode } from "react";
 import { ADDON_STATE, NEEDS_YOU, WORK_STATE } from "../../sdk/src/state-names";
 import { actionOf } from "./Connections";
 import type { ModuleRow } from "./kernel-modules";
+import { isSystem } from "./brings";
+import "./modules.css";
+import "./team.css";
 import { AdvisoryBanner, publisher, useModuleSwitch } from "./ModuleParts";
 import { SavedReceipt } from "./live-save";
 import { QUERIES } from "./queries";
@@ -12,14 +15,14 @@ import { useQuery } from "./cache";
 import { SkeletonLines } from "./Skeleton";
 import { Banner, Button, EmptyState, LinkButton, Monogram, Segmented, StatusDot, type StatusTone } from "./ui";
 
-export function AddInstalled({ features }: { features: boolean }) {
+export function AddInstalled({ features = false, system = false }: { features?: boolean; system?: boolean }) {
   const q = useQuery(QUERIES.modules);
   const pages = useQuery(QUERIES.pages).data?.pages;
   // What a module's connections ask of the owner (Set up, Connect, Reconnect, finish pairing), read from the Connections door's tiles.
   const conns = useQuery(QUERIES.connections);
   const sw = useModuleSwitch(() => Promise.all([q.reload(), conns.reload()]));
   const [search, setSearch] = useState("");
-  if (!q.data) return q.error ? <EmptyState action={<Button variant="primary" onClick={() => void q.reload()}>Try again</Button>}><strong>Couldn't load your add-ons.</strong> {q.error}</EmptyState> : <SkeletonLines lines={6} />;
+  if (!q.data) return q.error ? <EmptyState action={<Button variant="primary" onClick={() => void q.reload()}>Try again</Button>}><strong>Couldn't load what you have.</strong> {q.error}</EmptyState> : <SkeletonLines lines={6} />;
   const { modules, problems } = q.data;
   /** A feature that isn't in the sidebar: off, or on with something it needs not connected. */
   const toSetUp = (m: ModuleRow) => m.feature && !(m.on && (!pages || pages.some((p) => p.module === m.name && p.ready)));
@@ -48,23 +51,27 @@ export function AddInstalled({ features }: { features: boolean }) {
   const rank = (m: ModuleRow) => (m.advisories.length ? 0 : m.why ? 1 : m.on && !m.running ? 2 : m.newer ? 3 : m.on ? 4 : 5);
   const needle = search.trim().toLowerCase();
   const shown = modules
-    .filter((m) => (!features || toSetUp(m)) && (!needle || `${m.title} ${m.name} ${m.description}`.toLowerCase().includes(needle)))
+    // A system part that needs a look is listed with the rest too.
+    .filter((m) => (system ? isSystem(m) : !isSystem(m) || !!m.why || m.advisories.length > 0) && (!features || toSetUp(m)) && (!needle || `${m.title} ${m.name} ${m.description}`.toLowerCase().includes(needle)))
     .sort((a, b) => rank(a) - rank(b) || a.title.localeCompare(b.title));
-  const newer = modules.filter((m) => m.newer);
+  const newer = modules.filter((m) => m.newer && isSystem(m) === system);
   return (
     <>
       {problems.map((p) => <Banner key={p} tone="warn">{p}</Banner>)}
-      {modules.flatMap((m) => m.advisories.map((a) => <AdvisoryBanner key={`${m.name}:${a.id}`} m={m} a={a} />))}
+      {modules.filter((m) => !system || isSystem(m)).flatMap((m) => m.advisories.map((a) => <AdvisoryBanner key={`${m.name}:${a.id}`} m={m} a={a} />))}
       {newer.length > 0 && (
         <Banner tone="info">
           A newer version is available for {newer.map((m, i) => <span key={m.name}>{i > 0 && (i === newer.length - 1 ? " and " : ", ")}<a href={`#/agents/modules/${m.name}`}>{m.title}</a></span>)}. Open one to review and update it.
         </Banner>
       )}
-      <div className="tools-row">
-        <input className="mods-search" type="search" placeholder="Search what you have" aria-label="Search installed" value={search} onChange={(e) => setSearch(e.target.value)} />
-        <Segmented label="Show" value={features ? "features" : "all"} onChange={(v) => (location.hash = v === "features" ? "#/agents/add?view=installed&show=features" : "#/agents/add?view=installed")} options={[["all", "Everything"], ["features", "Features to set up"]]} />
-        <SavedReceipt live={sw.live} />
-      </div>
+      {/* System parts are few: no search or filter there. */}
+      {system ? <SavedReceipt live={sw.live} /> : (
+        <div className="tools-row">
+          <input className="mods-search" type="search" placeholder="Search what you have" aria-label="Search installed" value={search} onChange={(e) => setSearch(e.target.value)} />
+          <Segmented label="Show" value={features ? "features" : "all"} onChange={(v) => (location.hash = v === "features" ? "#/agents/add?view=installed&show=features" : "#/agents/add?view=installed")} options={[["all", "Everything"], ["features", "To set up"]]} />
+          <SavedReceipt live={sw.live} />
+        </div>
+      )}
       {features && shown.length > 0 && <p className="muted add-note">Each one appears in the sidebar once it is set up.</p>}
       {shown.length ? (
         <ul className="list-card installed">
@@ -75,7 +82,7 @@ export function AddInstalled({ features }: { features: boolean }) {
                 <Monogram name={m.title} />
                 <span className="li-text">
                   <b><a className="row-link" href={`#/agents/modules/${m.name}`}>{m.title} <span aria-hidden="true">›</span></a></b>
-                  <span>{m.description}{m.tier !== "official" && ` · ${publisher(m)}`}</span>
+                  <span title={m.description}>{m.tier !== "official" && `${publisher(m)} · `}{m.description}</span>
                 </span>
                 <span className="li-acts">
                   {s.word && <StatusDot tone={s.tone ?? "idle"}>{s.word}</StatusDot>}
@@ -89,9 +96,9 @@ export function AddInstalled({ features }: { features: boolean }) {
       ) : needle ? (
         <EmptyState action={<Button onClick={() => setSearch("")}>Clear search</Button>}><strong>Nothing matches "{search.trim()}".</strong></EmptyState>
       ) : features ? (
-        <EmptyState action={<LinkButton href="#/agents/add?view=installed">Show everything</LinkButton>}><strong>Every feature is set up.</strong></EmptyState>
+        <EmptyState action={<LinkButton href="#/agents/add?view=installed">Show everything</LinkButton>}><strong>Everything is set up.</strong></EmptyState>
       ) : (
-        <EmptyState action={<LinkButton href="#/agents/add">Browse</LinkButton>}><strong>No add-ons yet.</strong> Add one to give your agents something to do.</EmptyState>
+        <EmptyState action={<LinkButton href="#/agents/add">Browse</LinkButton>}><strong>Nothing installed yet.</strong> Add something to give your agents work to do.</EmptyState>
       )}
       {sw.dialog}
     </>

@@ -22,10 +22,10 @@ Agents carries a live dot while agents work. A door with several pages has a sid
 | Door | Routes | Holds |
 | --- | --- | --- |
 | Home | `#/`, `#/approvals/<id>` | What the agents ask, the owner's to-dos and day, and the team ([Home](#home)). `#/approvals/<id>` opens that card in Home's drawer. |
-| Tasks | `#/tasks[?view=mine\|delegated\|planning\|all]`, `#/tasks/scheduled`, `#/t/<id>`, `#/r/<id>` | Mine, Delegated and All; Planning (the owner's five columns) opens from "Plan my week". All is Planning plus Needs attention, with the agents' working and queued work in Today and their done today in Done. Then Scheduled; a task's page and a run's trace open over the page beneath. |
-| Agents | `#/agents`, `#/agents/t/<key>[/c/<chat>]`, `#/agents/all/<key>[/<tab>]`, `#/agents/add[?view=installed]`, `#/agents/modules/<name>[/<tab>]`, `#/agents/costs`, `#/agents/flow`, `#/agents/decisions`, `#/agents/m/<id>[/<sub>]` | Team and Add; "How it's going" (Costs, Flow, Decisions); under "Features" the module pages that are set up, then "More features". |
+| Tasks | `#/tasks[?view=mine\|delegated\|planning\|all]`, `#/tasks/scheduled`, `#/t/<id>`, `#/r/<id>` | Mine, Delegated and All; Planning (the owner's five columns) opens from "Plan my week". All is Planning plus Needs attention, with the agents' working and queued work in Today and their done today in Done. Then Repeats; a task's page and a run's trace open over the page beneath. |
+| Agents | `#/agents`, `#/agents/t/<key>[/c/<chat>]`, `#/agents/all/<key>[/<tab>]`, `#/agents/add[?view=installed]`, `#/agents/modules/<name>[/<tab>]`, `#/agents/costs`, `#/agents/flow`, `#/agents/decisions`, `#/agents/m/<id>[/<sub>]` | Team and Add; "Manage" (Costs, Flow, Decisions); under "Apps" the set-up pages you work in, then "More apps". A page about one agent opens from that agent. |
 | Connections | `#/connections`, `#/connections/add`, `#/connections/setup/<module>` | Outside systems only: what needs the owner, what is connected, services to add (with their saved copy in each one's details), adding in two steps, Organisation, setup flows. No AI-model sign-in lives here. |
-| Settings | `#/settings[/<page>]` | You (General, Notifications, Accounts and devices), Agents (Model and provider, Autonomy, Spend), System (Updates, Board access). |
+| Settings | `#/settings[/<page>]` | You (General, Notifications, Accounts and devices), Agents (Model and provider, Autonomy, Spend), System (System parts, Updates, Board access). |
 
 Also `#/help`, `#/sign-in` and `#/consent` (no door).
 
@@ -35,8 +35,9 @@ Also `#/help`, `#/sign-in` and `#/consent` (no door).
   (`#/agents/hire`, `#/agents/library`, `#/agents/modules`, `#/agents/all`, `#/fleet/library`, `#/settings/connections[/add]`, `#/setup/<module>` and `#/c/<task>`: a source's reconnect link, a chat link in a
   message). Nothing builds them any more; the rows stay, because a link already sent cannot be rewritten. `#/t/`, `#/approvals/` and `#/r/` never move. A
   change that moves an address repoints everything that builds it and adds a row for the links already stored; the older board's addresses are retired.
-- Settings › Skills is the list of skills every agent gets (the setting `agent_skills_all`; the Library adds more); Add-ons (turn on, set up) are under the Agents door, on Add.
-- **Words.** The board says "add-on" for a module; code and developer docs say "module". The names of a state (Ready, Working,
+- Settings › Skills is the list of skills every agent gets (the setting `agent_skills_all`; the Library adds more); agents, repeating tasks and apps are added under the Agents door, on Add.
+- **Words.** A person reads four nouns: agent, task (once or repeating), app and connection. Code, developer docs, the CLI
+  and the manifest say "module". The board's lint rule `board/no-retired-noun` keeps the old nouns out. The names of a state (Ready, Working,
   Not set up, Needs you, Waiting on someone and the rest) are defined once, in `core/sdk/src/state-names.ts`.
 
 ## Talking to the kernel
@@ -242,8 +243,12 @@ with no data is left out, never shown empty. A source that was never connected s
 `Tasks.tsx` (`#/tasks`): a tool row (tabs, Project | Source | Agent filters, List | Board) over one card of sections.
 
 - **Mine** is what is assigned to the owner (`own-tasks.ts`): New, Today, Upcoming, Later. **Delegated** is the kernel's lanes:
-  Working, Waiting on you, Blocked, Queued, Done today. **All** is the full board. **Scheduled** (`#/tasks/scheduled`) lists
-  the owner's routines first and, under Maintenance, those whose module declares `maintenance: true`; each has Run now. Saved boards do not exist.
+  Working, Waiting on you, Blocked, Queued, Done today. **All** is the full board. **Repeats** (`#/tasks/scheduled`) is the one
+  list of repeating tasks, a line each under column names: agent, time, next run and last run (its words are the link to the
+  run). The time is the button that changes it, with a picker (how often, which days, at what time; Custom for any other
+  schedule); Run now and Pause sit on the row, and Stop repeating, for a task the owner
+  made, is in its "…" menu. One an official module declares says "Comes with AidenHQ" behind the name; those it declares
+  `maintenance: true` are folded away at the end. Planning links to it (key R). Saved boards do not exist.
 - A row is Home's `DigestRow` in columns; the assignee chip opens `AssignPicker` (one component for every trigger: a
   suggested agent, You, then every agent; handing a Working task to another agent confirms first; every assign ends in a toast
   with Undo).
@@ -262,16 +267,18 @@ teammates as "Name · Role" everywhere (`TeammateChip`: Home, Team, Add, chat he
   `#/agents/all/<key>`). On a phone a chat is the whole screen under one header (back, face, name and job, search, "…"):
   the menu holds the agent's other tabs, its chats and reach, New chat, the chat's Details, Last run and Archive, and Pause.
   Pause pauses only the teammate; "Pause every agent" is one save, with Undo.
-- **Add** (`#/agents/add`) is one page. **Browse** describes a new teammate or finds teammates, add-ons and recipes across
-  sources; **Installed** (`?view=installed`) turns add-ons on and off and sets them up, each opening its page. Add and Get
+- **Add** (`#/agents/add`) is one page. **Browse** describes a new agent or finds agents, repeating tasks and apps across
+  sources; **Installed** (`?view=installed`) turns them on and off and sets them up, each opening its page. A module's kind is
+  what it brings (`brings`, from its manifest). A package that only brings a connection is listed under Connections, and
+  system parts under Settings › System parts. Add and Get
   started run one setup sequence (`TeammateSetup`).
 - **Costs**, **Flow** (journeys) and **Decisions** (the write record) say how it is going.
 - **Module pages** (`#/agents/m/<id>`): a module's `board.pages` views, in the sandboxed frame (`ModuleView.tsx`), listed in the
-  Agents sidebar under Features once the module is set up (`PageRow.ready`, from what the module declares); "More features"
-  lists the rest. A page's proposed settings change shows in the bar outside the frame
+  Agents sidebar under Apps once the module is set up (`PageRow.ready`, from what the module declares); "More apps"
+  lists the rest. A page whose module has one agent opens from that agent's page instead (`agentOfPage`). A page's proposed settings change shows in the bar outside the frame
   and saves only on the owner's click, through the same revision API. How a module is built:
   [core/AGENTS.md](../../core/AGENTS.md).
-  Two pages the Board draws itself (`nativePage` in the SDK): **Apps** and **Browser** (`modules/browser/`). Browser is the
+  Two pages the Board draws itself (`nativePage` in the SDK): **Your apps** and **Browser** (`modules/browser/`). Browser is the
   screen of the browser the owner and agents share (noVNC over the module's socket), who drives it with a link to the task,
   one primary button (Take control, then Done; Skip while an agent waits) and "Forget all sign-ins". It reads
   `browser_state` while open (every 2 s, 20 s when hidden: the module frees a lost viewer's control). A tab is one viewer.

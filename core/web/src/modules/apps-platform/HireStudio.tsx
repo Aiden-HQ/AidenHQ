@@ -45,9 +45,9 @@ export function HireStudio({ name, ...thread }: { name: string } & ThreadProps) 
     return (
       <main className="studio studio-missing" aria-label={name}>
         <nav className="ui-crumb"><a href="#/agents">Agents</a> / {name}</nav>
-        <EmptyState action={<LinkButton href={`#/t/${name.toUpperCase()}`}>Open the request</LinkButton>}>No new teammate shows for {name.toUpperCase()}: the Agent Architect may have found one you already have, or a new one is still being added to the team.</EmptyState>
+        <EmptyState action={<LinkButton href={`#/t/${name.toUpperCase()}`}>Open the request</LinkButton>}>No new agent shows for {name.toUpperCase()}: the Agent Architect may have found one you already have, or a new one is still being added to the team.</EmptyState>
       </main>
     );
-  const waiting: BuildRow[] = data && asRequest ? [{ name, title: "New teammate", task: name.toUpperCase(), builder: "fleet", stage: "plan", updated_at: Date.now() }] : [];
+  const waiting: BuildRow[] = data && asRequest ? [{ name, title: "New agent", task: name.toUpperCase(), builder: "fleet", stage: "plan", updated_at: Date.now() }] : [];
   return <Studio kind="teammate" name={real?.name ?? name} data={data && { apps: [], builds: real ? all : waiting }} error={error} here={here} {...thread} />;
 }

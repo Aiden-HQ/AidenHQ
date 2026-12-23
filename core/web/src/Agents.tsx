@@ -138,7 +138,7 @@ export function BehindTheScenes({ roster, attention, reload }: { roster: RosterA
   return (
     <details className="behind-box">
       <summary>
-        Behind the scenes <span>Helpers for your teammates</span>
+        Behind the scenes <span>They help the agents above</span>
         {flags.size > 0 && <StatusDot tone="needs">{summaryOf([...flags.values()])}</StatusDot>}
       </summary>
       <div className="behind-body">
@@ -243,16 +243,16 @@ function AgentRow({ a, depth, now, open, toggle, needs, partial, flag: problem }
             <h4>About</h4>
             <dl className="fleet-facts">
               <dt>From</dt>
-              <dd>{a.module ? `${titleOf(a.module)} add-on` : "You"}</dd>
+              <dd>{a.module ? titleOf(a.module) : "You"}</dd>
               <dt>Today</dt>
               <dd><TodaySpend id={a.key} /></dd>
               <dt>Model</dt>
               <dd title={a.model}>{a.model || "the default"}</dd>
-              <dt>Jobs at once</dt>
+              <dt>Tasks at once</dt>
               <dd>{a.maxParallel}</dd>
               {a.schedules.length > 0 && (
                 <>
-                  <dt>Routines</dt>
+                  <dt>Repeating tasks</dt>
                   <dd>{a.schedules.map((s) => `${s.title}${s.paused ? " (paused)" : ""}`).join(", ")}</dd>
                 </>
               )}

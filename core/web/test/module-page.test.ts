@@ -7,6 +7,7 @@ import { ModulePage } from "../src/ModulePage";
 import { ModuleView } from "../src/ModuleView";
 import { ModuleSettings } from "../src/module-settings";
 import { AddView } from "../src/Add";
+import { AddInstalled } from "../src/AddInstalled";
 import type { PageRow } from "../src/kernel-modules";
 import { answer, button, mountNode, type Sent, settle, stubApi, stubKernel, typeInto } from "./render";
 
@@ -146,7 +147,7 @@ describe("module page", () => {
 
 // ------------------------------------------------------------------ Modules
 
-const mod = (name: string, over: Record<string, unknown> = {}) => ({ name, title: name.toUpperCase(), description: `${name} module`, tier: "official", on: true, running: true, why: null, source: null, rev: 3, requires: [], neededBy: [], advisories: [], newer: null, ...over });
+const mod = (name: string, over: Record<string, unknown> = {}) => ({ name, title: name.toUpperCase(), description: `${name} module`, tier: "official", on: true, running: true, why: null, source: null, rev: 3, requires: [], neededBy: [], advisories: [], newer: null, brings: "agents", ...over });
 
 describe("Add › Installed", () => {
   it("turns a module on at once with Undo, and asks before turning one off", async () => {
@@ -179,7 +180,7 @@ describe("Add › Installed", () => {
 
   it("Browse asks with the module's note before Add turns it on", async () => {
     const sent = stubKernel((p, m) => {
-      if (p === "/api/modules") return { modules: [mod("browser", { on: false, running: false, turnOnNote: "About 0.5 GB to download." })], library: [], problems: [] };
+      if (p === "/api/modules") return { modules: [mod("browser", { brings: "apps", on: false, running: false, turnOnNote: "About 0.5 GB to download." })], library: [], problems: [] };
       if (p === "/api/settings" && m === "POST") return { revision: "rev-1", rev: {} };
       if (p === "/api/marketplaces") return { marketplaces: [] };
       if (p === "/api/connections") return { tiles: [], added: [], groups: [] };
@@ -198,10 +199,38 @@ describe("Add › Installed", () => {
 
 });
 
+describe("Add: what is listed", () => {
+  const modules = [mod("helpdesk"), mod("kanban", { brings: "apps", on: false, running: false }), mod("digest", { brings: "repeats", on: false, running: false }), mod("inbox_link", { brings: "connections", on: false, running: false }), mod("memory", { brings: "system" })];
+  const routes = (p: string) => (p === "/api/modules" ? { modules, library: [], problems: [] } : p === "/api/marketplaces" ? { marketplaces: [] } : p === "/api/connections" ? { tiles: [], added: [], groups: [] } : undefined);
+
+  it("names what each thing is, and leaves connections and system parts out", async () => {
+    stubKernel(routes);
+    const el = await mount(createElement(AddView, {}));
+    await settle();
+    const text = el.textContent ?? "";
+    expect(text).toContain("KANBAN");
+    expect(text).toContain("DIGEST");
+    expect(text).toContain("Repeating tasks");
+    expect(text).not.toContain("INBOX_LINK");
+    expect(text).not.toContain("MEMORY");
+  });
+
+  it("keeps a system part off Installed and lists it under Settings, where it still turns off", async () => {
+    stubKernel(routes);
+    const installed = await mount(createElement(AddView, { view: "installed" }));
+    await settle();
+    expect(installed.querySelector("[aria-label='MEMORY: on']")).toBeNull();
+    const system = await mount(createElement(AddInstalled, { system: true }));
+    await settle();
+    expect(system.querySelector("[aria-label='MEMORY: on']")).not.toBeNull();
+    expect(system.textContent).not.toContain("HELPDESK");
+  });
+});
+
 describe("Add: readiness", () => {
   it("counts a connection the owner added as connected", async () => {
     const sha = "a".repeat(40);
-    const listing = { name: "recipe", marketplace: "acme", title: "Recipe", description: "d", sha, from: { url: "https://github.com/acme/m", path: "recipe" }, consent: { lines: [], needs: ["mine"], settings: [], sample: "", recipe: true } };
+    const listing = { name: "recipe", marketplace: "acme", title: "Recipe", description: "d", sha, from: { url: "https://github.com/acme/m", path: "recipe" }, consent: { lines: [], needs: ["mine"], settings: [], sample: "", recipe: true, brings: "repeats" } };
     const tile = { name: "mine", module: "local", title: "Mine", view: { state: "connected" } };
     stubKernel((p) => (p === "/api/modules" ? { modules: [], library: [listing], problems: [] } : p === "/api/marketplaces" ? { marketplaces: [] } : p === "/api/connections" ? { tiles: [], added: [tile], groups: [] } : undefined));
     const el = await mount(createElement(AddView, { entry: "recipe" }));
@@ -213,24 +242,25 @@ describe("Add: readiness", () => {
 });
 
 describe("Add: install", () => {
-  it("shows what installing hands out on this server, and installs with exactly that", async () => {
+  it("says adding it runs its code, shows what it hands out here, and adds it with exactly that", async () => {
     const sha = "a".repeat(40);
-    const listing = { name: "chaser", marketplace: "acme", title: "Chaser", description: "d", sha, from: { url: "https://github.com/acme/m", path: "chaser" }, consent: { lines: [{ text: "Chaser can read and change slack", class: "serious" }], needs: [], settings: [], sample: "", recipe: false } };
+    const listing = { name: "chaser", marketplace: "acme", title: "Chaser", description: "d", sha, from: { url: "https://github.com/acme/m", path: "chaser" }, consent: { lines: [{ text: "Chaser can read and change slack", class: "serious" }], needs: [], settings: [], sample: "", recipe: false, brings: "agents" } };
     const effective = { chaser: ["slack.slack_read_channel:read"] };
     const sent = stubKernel((p, m) => {
       if (p === "/api/modules") return { modules: [], library: [listing], problems: [] };
       if (p === "/api/marketplaces") return { marketplaces: [] };
       if (p === "/api/connections") return { tiles: [], added: [], groups: [] };
-      if (p === "/api/library/consent" && m === "POST") return { consent: { lines: [{ text: "Chaser can read slack", class: "notable" }], needs: [], settings: [], sample: "", recipe: false }, effective, added: [] };
+      if (p === "/api/library/consent" && m === "POST") return { consent: { lines: [{ text: "Chaser can read slack", class: "notable" }], needs: [], settings: [], sample: "", recipe: false, brings: "agents" }, effective, added: [] };
       if (p === "/api/library/install" && m === "POST") return { revision: "rev-i", rev: {} };
       return undefined;
     });
     const el = await mount(createElement(AddView, { entry: "chaser" }));
     await settle();
     expect(sent.find((s) => s.path === "/api/library/consent")!.body).toEqual({ marketplace: "acme", name: "chaser", pin: { url: listing.from.url, path: "chaser", sha } });
+    expect(document.body.textContent).toContain("Adding it runs its code on this server");
     expect(document.body.textContent).toContain("Chaser can read slack");
     expect(document.body.textContent).not.toContain("Chaser can read and change slack");
-    await act(async () => button(document.body, "Install and turn on").click());
+    await act(async () => button(document.querySelector<HTMLElement>("dialog")!, "Add").click());
     await settle();
     expect(sent.find((s) => s.path === "/api/library/install")!.body).toEqual({ marketplace: "acme", name: "chaser", pin: { url: listing.from.url, path: "chaser", sha }, consent: effective, also: [] });
   });
@@ -334,7 +364,7 @@ describe("module page update", () => {
       if (p === "/api/modules/gadget/consent" && m === "POST")
         return calls++ === 0
           ? answer({ code: "moved", why: "gadget changed while you were reading: its marketplace now lists another version. Read the update again." }, 409)
-          : { consent: { lines: [{ text: "Gadget can read and change slack", class: "serious" }], needs: [], settings: [], sample: "", recipe: false }, effective, added: ["Gadget can read and change slack"] };
+          : { consent: { lines: [{ text: "Gadget can read and change slack", class: "serious" }], needs: [], settings: [], sample: "", recipe: false, brings: "agents" }, effective, added: ["Gadget can read and change slack"] };
       if (p === "/api/modules/gadget/update" && m === "POST") return { revision: "rev-u", rev: {} };
       return undefined;
     });

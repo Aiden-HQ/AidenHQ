@@ -1,8 +1,10 @@
-// "When should it run?": one text field in plain English ("every weekday at 8am"; a five-field cron line still reads). The preview
-// says the schedule in words with its time zone and next runs, or why it can't be read with two examples that work. The core
+// "When should it run?": a picker (how often, which days, at what time) for the schedules it can show, and Custom: one text
+// field in plain English ("every weekday at 8am"; a five-field cron line still reads). The preview under either says the schedule in words with its time zone and next runs, or why it can't be read with two examples that work. The core
 // holds one cron line per schedule, so `cronOf` is what a caller saves: the parsed line, never the typed words.
-import { useId } from "react";
-import { clockWords } from "../../sdk/src/cron-words";
+import { useId, useState } from "react";
+import { clockWords, ordinal } from "../../sdk/src/cron-words";
+import { cronToPick, DEFAULT_PICK, HOUR_STEPS, pickToCron, type Every, type Pick } from "./schedule-pick";
+import { Select } from "./ui/Field";
 import { isRefusal, nextRuns, parseSchedule, type Parsed } from "./schedule";
 import { clockFormat } from "./time-format";
 import { runTime } from "./util";
@@ -63,13 +65,61 @@ function SchedulePreview({ value, zone, defaultTime }: { value: string; zone: st
   );
 }
 
+const EVERY: readonly (readonly [Every | "custom", string])[] = [["day", "Every day"], ["weekdays", "Weekdays"], ["week", "Every week"], ["month", "Every month"], ["hours", "Every few hours"], ["custom", "Custom"]];
+/** Monday first; a day's number is cron's (0 is Sunday). */
+const DAYS: readonly (readonly [number, string])[] = [[1, "Mon"], [2, "Tue"], [3, "Wed"], [4, "Thu"], [5, "Fri"], [6, "Sat"], [0, "Sun"]];
+
+/** How often, the day or days, and the time, on one line. */
+function SchedulePick({ pick, onPick, disabled }: { pick: Pick; onPick: (p: Pick) => void; disabled?: boolean }) {
+  // Quarter hours, and the time it has now where that is none of them.
+  const now = pick.hour * 60 + pick.minute;
+  const times = [...new Set([...Array.from({ length: 96 }, (_, i) => i * 15), now])].sort((a, b) => a - b);
+  const toggle = (d: number) => {
+    const days = pick.days.includes(d) ? pick.days.filter((x) => x !== d) : [...pick.days, d];
+    if (days.length) onPick({ ...pick, days });
+  };
+  return (
+    <>
+      {pick.every === "week" && (
+        <span className="sched-days" role="group" aria-label="Days">
+          {DAYS.map(([d, name]) => <button key={d} type="button" className="btn sm" aria-pressed={pick.days.includes(d)} disabled={disabled} onClick={() => toggle(d)}>{name}</button>)}
+        </span>
+      )}
+      {pick.every === "month" && (
+        <label>on the <Select aria-label="Day of the month" disabled={disabled} value={String(pick.date)} options={Array.from({ length: 31 }, (_, i) => [String(i + 1), ordinal(i + 1)] as const)} onChange={(v) => onPick({ ...pick, date: Number(v) })} /></label>
+      )}
+      {pick.every === "month" && pick.date > 28 && <span className="sched-skips">Months without a {ordinal(pick.date)} are skipped.</span>}
+      {pick.every === "hours" ? (
+        <label>every <Select aria-label="Hours between runs" disabled={disabled} value={String(pick.hours)} options={HOUR_STEPS.map((n) => [String(n), n === 1 ? "hour" : `${n} hours`] as const)} onChange={(v) => onPick({ ...pick, hours: Number(v) })} /></label>
+      ) : (
+        <label>at <Select aria-label="Time" disabled={disabled} value={String(now)} options={times.map((t) => [String(t), clockWords(Math.floor(t / 60), t % 60, clockFormat())] as const)} onChange={(v) => onPick({ ...pick, hour: Math.floor(Number(v) / 60), minute: Number(v) % 60 })} /></label>
+      )}
+    </>
+  );
+}
+
 export function ScheduleField({ value, onChange, zone, label = "When should it run?", disabled, defaultTime }: { value: string; onChange: (v: string) => void; zone: string; label?: string; disabled?: boolean; defaultTime?: number }) {
   const id = useId();
+  // What the owner is picking; null while Custom. A line the picker can't show starts there, so nothing is lost.
+  const [pick, setPick] = useState(() => cronToPick(value));
+  const choose = (p: Pick) => {
+    setPick(p);
+    onChange(pickToCron(p));
+  };
+  const every = (e: Every | "custom") => {
+    if (e === "custom") return setPick(null);
+    const read = readSchedule(value);
+    const from = pick ?? (read.ok ? cronToPick(read.cron) : null) ?? DEFAULT_PICK;
+    choose({ ...from, every: e });
+  };
   return (
     <div className="sched-field">
       <label className="ui-field-label" htmlFor={id}>{label}</label>
-      <input id={id} className="ui-input" value={value} disabled={disabled} placeholder="every weekday at 8am" onChange={(e) => onChange(e.target.value)} spellCheck={false} />
-      {!value.trim() && !disabled && (
+      <div className="sched-pick">
+        <Select id={id} disabled={disabled} value={pick?.every ?? "custom"} options={EVERY} onChange={every} />
+        {pick ? <SchedulePick pick={pick} onPick={choose} disabled={disabled} /> : <input className="ui-input" aria-label="Custom schedule" value={value} disabled={disabled} placeholder="every weekday at 8am" onChange={(e) => onChange(e.target.value)} spellCheck={false} />}
+      </div>
+      {!pick && !value.trim() && !disabled && (
         <div className="sched-examples">
           {EXAMPLES.map((e) => <button key={e} type="button" className="btn" onClick={() => onChange(e)}>{e}</button>)}
         </div>

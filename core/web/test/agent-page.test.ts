@@ -66,7 +66,7 @@ describe("agent page", () => {
   it("saves a field at once on its revision, and Undo restores it", async () => {
     const sent = stubKernel(agentRoutes());
     const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "settings" }));
-    await typeInto(el.querySelector("input[aria-label='Jobs at once']") as HTMLInputElement, "5");
+    await typeInto(el.querySelector("input[aria-label='Tasks at once']") as HTMLInputElement, "5");
     await act(async () => button(el, "Save", 1).click());
     await settle();
     expect(posts(sent, "/api/settings")[0]!.body).toMatchObject({ changes: [{ subject: { kind: "agent", agent: "id-iris", field: "max_parallel" }, value: 5, base: 4 }] });
@@ -172,7 +172,7 @@ describe("agent page", () => {
     const rows = [...el.querySelectorAll(".flow-list li")];
     expect(rows[0]!.textContent).toContain("Agent");
     expect(rows[0]!.textContent).toContain("AI review · waiting on checks for 3h");
-    expect(rows[1]!.textContent).toContain("Bot");
+    expect(rows[1]!.textContent).toContain("Automation");
     // Only an item with steps or waits has a Steps button.
     expect(el.querySelectorAll("button[aria-label^='Steps of']")).toHaveLength(1);
     await act(async () => (el.querySelector("button[aria-label='Steps of acme/api#3']") as HTMLButtonElement).click());
@@ -251,7 +251,7 @@ describe("agent page", () => {
     const sent = stubKernel(agentRoutes((p) => (p === "/api/agents/iris" ? agentPage({ settings: [...agentPage().settings, ...described] }) : undefined)));
     const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "settings" }));
     expect(el.textContent).toContain("How it's described");
-    expect(el.textContent).toContain("The add-on says: Module role");
+    expect(el.textContent).toContain("The original says: Module role");
     expect((el.querySelector("input[aria-label='Title']") as HTMLInputElement).value).toBe("Billing triager");
     // Nothing to save until a field changes; a blank or over-long text is not sent.
     expect(button(el, "Save", 2).disabled).toBe(true);
@@ -280,7 +280,7 @@ describe("agent page", () => {
     expect(el.textContent).toContain("Reads only.");
     expect(el.querySelector(".access-group")).toBeNull();
     await change(el);
-    expect(el.textContent).toContain("add-on default");
+    expect(el.textContent).toContain("default");
     expect(button(el, "Discard").disabled).toBe(true);
     await act(async () => button(el, "Select all in Send or change").click());
     await act(async () => (el.querySelector(".access-drawer .btn.primary, .access-drawer button.primary") as HTMLButtonElement).click());
@@ -362,8 +362,8 @@ describe("Costs", () => {
     expect(el.querySelector("a[href='#/t/t-9']")?.textContent).toBe("Rebuild the digest");
     expect(el.textContent).not.toContain("Coming with the next update");
     for (const cut of ["department", "Wasted", "Insight"]) expect(el.textContent).not.toContain(cut);
-    // The Features card: which part of the system spent it.
-    expect(el.querySelector("[aria-label='Spend by feature']")?.textContent).toContain("Agents");
+    // The By part card: which part of the system spent it.
+    expect(el.querySelector("[aria-label='Spend by part']")?.textContent).toContain("Agents");
     // The range follows the address and asks again.
     await act(async () => ([...el.querySelectorAll("[role=radio], button")].find((b) => b.textContent === "30 days") as HTMLButtonElement).click());
     await settle();

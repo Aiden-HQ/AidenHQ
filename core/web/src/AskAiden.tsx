@@ -15,7 +15,7 @@ import { Button, Face, SidePanel, faceProps } from "./ui";
 
 const FRONT = "chief-of-staff";
 // The example asks above the composer once the chat has begun (an empty one opens with `useAidenOpening`'s).
-const STARTERS = ["Every weekday at 9, list my overdue tasks", "What can you do?", "What needs me today?", "Hire a teammate…"];
+const STARTERS = ["Every weekday at 9, list my overdue tasks", "What can you do?", "What needs me today?", "Add an agent…"];
 
 /** The panel's state, outside React: any button, key or page opens it. `agent`: whose chat it shows; `chat`: one of its other chats, or "new" (none: its channel chat); `textAt`: counts requests to put words in the composer, so the same words asked for twice seed twice. */
 const store: { open: boolean; agent: string; chat: string | null; text: string; textAt: number; n: number; /** Counts the owner's moves between chats: a send that finishes later repoints the panel only if none happened. */ nav: number; listeners: Set<() => void> } = { open: false, agent: FRONT, chat: null, text: "", textAt: 0, n: 0, nav: 0, listeners: new Set() };
@@ -116,7 +116,7 @@ function AskPanel() {
     return true;
   };
 
-  const job = agent.key === FRONT ? "Chief of staff · knows your whole team" : jobOf(mates, agent.key) ?? "Teammate";
+  const job = agent.key === FRONT ? "Chief of staff · knows your whole team" : jobOf(mates, agent.key) ?? "Agent";
   const historyBtn = (
     <Button variant="quiet" aria-label={history ? "Back to the chat" : "Chats"} aria-pressed={history} title={history ? "Back to the chat" : "Chats"} onClick={() => setHistory(!history)}>
       <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden><path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3 2" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>

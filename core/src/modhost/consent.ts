@@ -1,3 +1,4 @@
+import type { Brings } from "../../sdk/src/state-names.ts";
 import type { Manifest } from "@aidenhq/core-sdk";
 
 /** One agent's access around the candidate's publish: `before` and `after` as `<connection>.<tool>` with its access then and now,
@@ -24,6 +25,7 @@ export type Consent = {
   /** A recipe's sample result, shown as data. */
   sample: string;
   recipe: boolean;
+  brings: Brings;
 };
 
 const grantLine = (who: string, connection: string, grant: "read" | "write" | string[]): ConsentLine => {
@@ -59,6 +61,16 @@ function accessLines(a: AgentAccess, waits: Map<string, "read" | "write" | strin
     lines.push({ text: `${who} waits for ${text(w.connection, 80)} (${text(w.why, 80)}); once it is, ${who} ${gets}`, class: g && g !== "read" ? "serious" : "notable" });
   }
   return lines;
+}
+
+export function bringsOf(man: Manifest): Brings {
+  const has = (o: object | undefined) => Object.keys(o ?? {}).length > 0;
+  if (Object.values(man.agents ?? {}).some((a) => a.teammate !== undefined)) return "agents";
+  if (man.recipe) return "repeats";
+  if (has(man.pages)) return "apps";
+  if (has(man.routines)) return has(man.agents) || has(man.connections) ? "system" : "repeats";
+  // An internal agent is the module's own code at work, not one a person gets.
+  return has(man.connections) && Object.values(man.agents ?? {}).every((a) => a.internal) ? "connections" : "system";
 }
 
 /** The consent a manifest asks for; with `access`, its grant lines are the effective access the install grants. */
@@ -108,5 +120,5 @@ export function consentOf(man: Manifest, access?: Access): Consent {
   const needs = new Set([...names(man.connections), ...(man.recipe?.needs ?? []).map((n) => text(n.replace(/\?$/, ""), 80))]);
   const settings = Object.entries(man.settings ?? {}).flatMap(([key, d]) => (d.default === undefined && d.required === true ? [{ key: text(key, 80), title: text(d.title, 120) || text(key, 80) }] : []));
   const rank = { serious: 0, notable: 1, plain: 2 } as const;
-  return { lines: lines.map((l, i) => ({ l, i })).sort((a, b) => rank[a.l.class] - rank[b.l.class] || a.i - b.i).map((x) => x.l), needs: [...needs].filter(Boolean).slice(0, 20), settings, sample: text(man.recipe?.sample, 400), recipe };
+  return { lines: lines.map((l, i) => ({ l, i })).sort((a, b) => rank[a.l.class] - rank[b.l.class] || a.i - b.i).map((x) => x.l), needs: [...needs].filter(Boolean).slice(0, 20), settings, sample: text(man.recipe?.sample, 400), recipe, brings: bringsOf(man) };
 }

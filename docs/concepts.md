@@ -8,19 +8,22 @@ install AidenHQ. It keeps track of everything: it reads widely, turns messages a
 chases what others owe, delegates the doing to other agents, follows each task to a verified result, sends a daily brief and
 relays the owner's decisions, so the owner focuses on what matters. It never needs the owner to write prompts.
 
+**The four words.** An **agent** does work, a **task** is what gets done (once or repeating), an **app** is something you
+open and a **connection** is an account agents use. Everything below is how these are built.
+
 **AidenHQ.** A self-hosted platform for creating, running and managing your own AI agents and the applications they
 build, for one person (the *owner*). It runs on one server you control: one kernel on one Postgres, with the agents' computers
 beside it. New agents and apps are designed, deployed and maintained by agents, behind the gates the owner controls. You talk
 to Aiden; a fleet works behind it.
 
-**Agents.** Specialist agents under Aiden: the Researcher (long research and drafts, recurring reports), the Agent
+**Agents.** Specialist agents under Aiden: the Researcher (long research and drafts, repeating reports), the Agent
 Architect (designs new agents), the code agent (changes the instance and the product), the Maintainer (issues on the repos you
 list), Ship (merges pull requests once checks pass), code review, Intake (turns your inbox, Slack and meetings into
 tasks), and whatever modules add (Open Loops, Aria, Security Watch, ...). Each agent is defined by a module's manifest
 plus an `AGENTS.md` handbook ([agent anatomy](../core/modules/agent-anatomy.md)). Agents wake on schedules, on events or when
 a task is assigned to them; they don't loop.
 
-**Modules.** Product features ship as modules: `core/modules/<name>/manifest.yaml` (settings, agents, connections, tools,
+**Modules.** A module is the package agents, apps, connections and repeating tasks ship in: `core/modules/<name>/manifest.yaml` (settings, agents, connections, tools,
 sources, pages), agent handbooks and, where needed, code that runs in a sandboxed worker. Official modules are MIT; your own
 local modules live in your private instance repo, and third parties publish theirs. A module is
 configured from the Board's Settings; every value applies live.

@@ -26,7 +26,7 @@ export function dur(ms: number): string {
   return h % 24 ? `${Math.floor(h / 24)}d ${h % 24}h` : `${Math.floor(h / 24)}d`;
 }
 type Row = Lifecycle["rows"][number];
-const AUTHOR = { agent: "Agent", bot: "Bot", human: "Person" } as const;
+const AUTHOR = { agent: "Agent", bot: "Automation", human: "Person" } as const;
 const ms = (iso: string) => Date.parse(iso);
 const endOf = (iso: string | null) => (iso ? ms(iso) : Date.now());
 /** The wait a row is in now, if any. */
@@ -70,7 +70,7 @@ function Lifecycles({ lifecycles }: { lifecycles: Lifecycle[] }) {
         const slow = [...l.steps].filter((x) => x.medianMs !== null).sort((a, b) => b.medianMs! - a.medianMs!)[0];
         const idle = [...l.idle].filter((x) => x.medianMs !== null).sort((a, b) => b.medianMs! - a.medianMs!)[0];
         return (
-          <Section key={`${l.module}/${l.name}`} title={l.label} info="Counted from the events the add-on records: it starts at one kind of event and ends at another.">
+          <Section key={`${l.module}/${l.name}`} title={l.label} info="Counted from recorded events: it starts at one kind of event and ends at another.">
             <p className="flow-note">{l.open} in progress{l.waiting ? ` (${l.waiting} waiting)` : ""} · {l.finished} finished{l.medianMs !== null ? ` · typically ${dur(l.medianMs)} to finish` : ""}</p>
             {(slow || idle) && (
               <p className="flow-note">

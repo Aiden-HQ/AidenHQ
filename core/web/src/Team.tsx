@@ -63,7 +63,7 @@ export function RenameDialog({ agent, roster, live, open, onClose, hire }: { age
       }
     >
       <form onSubmit={(e) => (e.preventDefault(), void save())}>
-        <Field label="Name" error={problem || null} help={hire ? "Their job stays the same. You can rename them any time from Your team." : "Its job stays the same."}>
+        <Field label="Name" error={problem || null} help={hire ? "What they do stays the same. You can rename them any time from Your team." : "What it does stays the same."}>
           {(id, note) => <Input id={id} aria-describedby={note} value={name} autoFocus maxLength={24} aria-invalid={!!problem} onChange={(e) => setName(e.target.value)} />}
         </Field>
       </form>
@@ -120,7 +120,7 @@ function tileOf(a: RosterAgent, mate: TeammateRow | undefined, o: { needs: { tex
     : failed ? { text: <a href={`#/t/${failed.task.id}`}>{failed.task.title} failed{failed.why ? `: ${failed.why.text}` : "."}</a>, action: act("Try again", () => tasksApi.retry(failed.task.id)) }
     : behind ? { text: `Missed updates from ${behind.sources.join(", ") || behind.kinds.join(", ") || "what it listens for"}.`, action: act("Catch up", () => agentsApi.resync(behind.id)) }
     : quiet ? { text: `${QUIET_WHY}: ${quiet.task.title}`, action: <LinkButton size="sm" href={`#/t/${quiet.task.id}`}>Open</LinkButton> }
-    : mate?.onTeam && a.module === mate.module && a.schedules.some((s) => s.paused) ? { text: "Routines paused.", action: act("Start", () => agentsApi.start(mate.ref)) }
+    : mate?.onTeam && a.module === mate.module && a.schedules.some((s) => s.paused) ? { text: "Repeating tasks paused.", action: act("Start", () => agentsApi.start(mate.ref)) }
     : undefined;
   return { ...state, problem };
 }
@@ -157,7 +157,7 @@ export function TeamView() {
       actions={
         <>
           <SavedReceipt live={live} />
-          <LinkButton variant="primary" href="#/agents/add">Add a teammate</LinkButton>
+          <LinkButton variant="primary" href="#/agents/add">Add an agent</LinkButton>
           <Menu
             label="Pause every agent, or build one in Claude"
             items={[...(roster?.some((a) => a.state !== "paused") ? [{ label: "Pause every agent", onSelect: () => setPausing(true) }] : []), { label: "Build in Claude", onSelect: () => void claude.start() }]}
@@ -187,7 +187,7 @@ export function TeamView() {
       {claude.panel}
       {error && <p className="offline" role="alert">{error}</p>}
       {building.length > 0 && (
-        <div className="apps-cards team-builds" aria-label="Hires under way">
+        <div className="apps-cards team-builds" aria-label="Agents being built">
           {building.map((b) => <BuildCard key={b.name} b={b} href={`#/agents/m/apps/hire/${b.name}`} />)}
         </div>
       )}
@@ -226,7 +226,7 @@ export function TeamView() {
           })}
         </div>
       ) : (
-        <EmptyState action={<LinkButton variant="primary" href="#/agents/add">Add a teammate</LinkButton>}>No teammate yet. Add one to take a part of your work.</EmptyState>
+        <EmptyState action={<LinkButton variant="primary" href="#/agents/add">Add an agent</LinkButton>}>No agent yet. Add one to take a part of your work.</EmptyState>
       )}
       <BehindTheScenes roster={roster} attention={data.attention} reload={rosterQ.reload} />
       <PauseEveryone open={pausing} onClose={() => setPausing(false)} roster={roster} live={live} />

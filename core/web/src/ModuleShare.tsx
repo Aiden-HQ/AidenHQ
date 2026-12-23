@@ -40,7 +40,7 @@ export function ModuleShare({ m }: { m: ModuleRow }) {
   const total = p ? p.files.reduce((n, f) => n + f.bytes, 0) : 0;
   return (
     <div className="mod-card mod-share">
-      <p>Publish {m.title} to a public GitHub repository, for other AidenHQ installs to add. Its agents, skills, routines and code go; memory, your profile, secrets and setting values never do.</p>
+      <p>Publish {m.title} to a public GitHub repository, for other AidenHQ installs to add. Its agents, skills, repeating tasks and code go; memory, your profile, secrets and setting values never do.</p>
       <div className="mod-share-form">
         <Field label="Public repository (owner/name)">{(id, d) => <Input id={id} aria-describedby={d} value={repo} placeholder="acme/modules" onChange={edit(setRepo)} />}</Field>
         <Field label="Branch">{(id, d) => <Input id={id} aria-describedby={d} value={ref} onChange={edit(setRef)} />}</Field>

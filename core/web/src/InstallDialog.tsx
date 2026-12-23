@@ -1,5 +1,6 @@
-// The install dialog of an add-on from a source the owner added: that AidenHQ hasn't checked it, the code, what it can do on this
-// server, what it needs, and the tick for serious things. Install pins it at the commit shown, turned on, with Undo.
+// The confirm step for adding something from a source the owner added: that AidenHQ hasn't checked it and that adding it runs
+// its code here, what it can do on this server, what it needs, and the tick for serious things. Add installs it at the commit
+// shown, turned on, with Undo.
 import { useEffect, useState } from "react";
 import { HttpStatusError } from "./kernel";
 import { modulesApi, type ConsentShown, type Listing } from "./kernel-modules";
@@ -73,20 +74,20 @@ export function InstallDialog({ target, waiting, reload, onInstalled, onClose }:
       <Dialog
         open={target !== undefined}
         onClose={onClose}
-        title={target ? `Install ${target.title}` : "Install"}
+        title={target ? `Add ${target.title}` : "Add"}
         actions={target && (
           <>
             <Button variant="quiet" onClick={onClose}>Cancel</Button>
-            <Button variant="primary" disabled={installing || !effective || !!block || (needsBox && understood !== pinKey(target))} onClick={() => void install(target)}>{installing ? "Installing…" : "Install and turn on"}</Button>
+            <Button variant="primary" disabled={installing || !effective || !!block || (needsBox && understood !== pinKey(target))} onClick={() => void install(target)}>{installing ? "Adding…" : "Add"}</Button>
           </>
         )}
       >
       {target && (
         <div className="lib-dialog">
           <Banner tone="warn" action={sourceLink(target) ? <a className="btn" href={safeHref(sourceLink(target)!)} target="_blank" rel="noreferrer noopener">See the code</a> : undefined}>
-              <b>From a source you added: AidenHQ hasn't checked it.</b> It can do everything listed below with your accounts. Install only if you trust {marketName(target.marketplace)}.
+              <b>From a source you added: AidenHQ hasn't checked it.</b> Adding it runs its code on this server, and it can do everything listed below with your accounts. Add it only if you trust {marketName(target.marketplace)}.
             </Banner>
-            {moved && <Banner tone="warn">This changed while you were reading. What is shown now is the new one: read it again before you install.</Banner>}
+            {moved && <Banner tone="warn">This changed while you were reading. What is shown now is the new one: read it again before you add it.</Banner>}
           <p className="lib-dialog-desc">{target.description}</p>
           {target.consent.sample && <blockquote className="lib-sample">{target.consent.sample}</blockquote>}
           <section aria-label="What it can do">
@@ -109,9 +110,9 @@ export function InstallDialog({ target, waiting, reload, onInstalled, onClose }:
           </section>
           {block ? <Banner tone="danger" action={<a className="btn" href={block.href} onClick={onClose}>{block.fix}</a>}>{block.why} Nothing has been turned on.</Banner> : turnOn && <AlsoTurnsOn turnOn={{ also: turnOn.also, connect: turnOn.connect }} />}
           <div className="lib-facts">
-              {waiting.length > 0 && <p className="mod-none">Needs {waiting.join(", ")} connected. Install it first, then connect {waiting.length > 1 ? "them" : "it"} on <a href="#/connections">Connections</a>.</p>}
-              {target.consent.settings.length > 0 && <p className="mod-none">You set {target.consent.settings.map((x) => x.title).join(", ")} after installing.</p>}
-              <p className="mod-none">From the {marketName(target.marketplace)} marketplace, at commit <code>{target.sha.slice(0, 10)}</code>. You can undo the install for 30 seconds.</p>
+              {waiting.length > 0 && <p className="mod-none">Needs {waiting.join(", ")} connected. Add it first, then connect {waiting.length > 1 ? "them" : "it"} on <a href="#/connections">Connections</a>.</p>}
+              {target.consent.settings.length > 0 && <p className="mod-none">You set {target.consent.settings.map((x) => x.title).join(", ")} after adding it.</p>}
+              <p className="mod-none">From the {marketName(target.marketplace)} source, at commit <code>{target.sha.slice(0, 10)}</code>. You can undo this for 30 seconds.</p>
             </div>
             {needsBox && (
             <label className="lib-understand">

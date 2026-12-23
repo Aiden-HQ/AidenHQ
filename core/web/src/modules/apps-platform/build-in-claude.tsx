@@ -46,7 +46,7 @@ export function useBuildInClaude(kind: "app" | "teammate") {
       setError(`Couldn't prepare the prompt: ${errText(e)}`);
     }
   }
-  const lands = kind === "app" ? "Claude posts its plan and each step here; the app shows on this page." : "Claude posts its plan and each step; the teammate shows on Team.";
+  const lands = kind === "app" ? "Claude posts its plan and each step here; the app shows on this page." : "Claude posts its plan and each step; the agent shows on Team.";
   const panel: ReactNode = error ? (
     <Banner tone="danger">{error}</Banner>
   ) : done ? (

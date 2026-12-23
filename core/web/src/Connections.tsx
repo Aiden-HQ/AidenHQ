@@ -12,12 +12,14 @@ import { connectionsApi, type ConnectionTile } from "./kernel-connections";
 import { displayName, groupTiles, tileLine, tonesFor, canSignIn } from "./connection-groups";
 import type { AddedTile } from "./kernel-added";
 import { ConnectionTools } from "./ConnectionTools";
-import { serviceFor } from "./gallery";
+import { SERVICES, serviceFor } from "./gallery";
+import type { ModulesList } from "./kernel-modules";
+import { titleOf } from "./shared/library-title";
 import { ListedPanel } from "./ListedConnections";
 import { OrganisationPicker } from "./Organisation";
 import { QUERIES } from "./queries";
 import { useQuery } from "./cache";
-import { ServiceGallery } from "./ServiceGallery";
+import { ServiceGallery, type Offered } from "./ServiceGallery";
 import { ServiceRow } from "./ServiceRow";
 import { SkeletonLines } from "./Skeleton";
 import { resyncWord, SourceList, troubleOf, useSources, type Sources } from "./SourcesSection";
@@ -42,8 +44,18 @@ export function actionOf(t: ConnectionTile, primary?: boolean) {
 }
 
 /** Who holds a connection's tools, in words: "Used by Max and Sam". */
+/** What "Add a service" offers beside the listed services: packages that only bring a connection and aren't on. */
+function offeredOf(d: ModulesList | undefined): Offered[] {
+  const listed = new Set(SERVICES.flatMap((s) => ("module" in s ? [s.module] : [])));
+  const off = (d?.modules ?? []).filter((m) => !m.on && m.brings === "connections" && !listed.has(m.name));
+  const sources = (d?.library ?? []).filter((l) => l.consent.brings === "connections");
+  return [
+    ...off.map((m): Offered => ({ key: m.name, name: m.title, about: m.description, href: `#/agents/modules/${m.name}`, action: "Set up" })),
+    ...sources.map((l): Offered => ({ key: `${l.name}@${l.marketplace}`, name: l.title || titleOf(l.name), about: l.description, href: `#/agents/add?entry=${encodeURIComponent(`${l.name}@${l.marketplace}`)}`, action: "Add" })),
+  ];
+}
 function usedBy(t: ConnectionTile) {
-  if (t.kind === "service") return "Used by Engineer jobs";
+  if (t.kind === "service") return "Used by Engineer tasks";
   const names = t.usedBy.map((u) => u.agent.name);
   if (!names.length) return "No agents use it yet";
   const shown = names.length > 3 ? [...names.slice(0, 2), `${names.length - 2} more`] : names;
@@ -72,6 +84,7 @@ function SignInFailed({ why, t, onDismiss }: { why: string; t?: ConnectionTile; 
 
 export function ConnectionsView({ add }: { add?: boolean }) {
   const q = useQuery(QUERIES.connections);
+  const mods = useQuery(QUERIES.modules).data;
   const sources = useSources();
   // A connect/authorize link (a source's `needs_authorization` state, Aiden's connect tool) opens that connection's dialog,
   // including when the owner follows a second one while this page is already open (the route's `connect` changes).
@@ -202,7 +215,7 @@ export function ConnectionsView({ add }: { add?: boolean }) {
       ) : (
         <>
           {done && <Banner>{displayName(done)} is connected. You can close this tab.</Banner>}
-          {saved && <Banner action={<Button size="sm" onClick={() => setSaved(null)}>Dismiss</Button>}>{addedByName.get(saved)?.title ?? displayName(saved)} is on. Agents get its tools on their next job.</Banner>}
+          {saved && <Banner action={<Button size="sm" onClick={() => setSaved(null)}>Dismiss</Button>}>{addedByName.get(saved)?.title ?? displayName(saved)} is on. Agents get its tools on their next task.</Banner>}
           {modelOff && <Banner tone="warn" action={<LinkButton variant="primary" href="#/settings/model">Connect a model</LinkButton>}>Aiden needs a model to think with. Connect one first; the rest can wait.</Banner>}
           {sources.error && <Banner tone="danger">{sources.error}</Banner>}
           {g.needs.length > 0 && (
@@ -251,7 +264,8 @@ export function ConnectionsView({ add }: { add?: boolean }) {
             </Section>
           )}
           <Suggestions />
-          <ServiceGallery waiting={g.notConnected} all={all} added={d.added} onOpen={openOne} action={(t) => actionOf(t)} onStarted={started} />
+          {mods?.problems.map((p) => <Banner key={p} tone="warn">{p}</Banner>)}
+          <ServiceGallery waiting={g.notConnected} offered={offeredOf(mods)} all={all} added={d.added} onOpen={openOne} action={(t) => actionOf(t)} onStarted={started} />
           {(loose.length > 0) && (
             <Section title="Other saved copies">
               <SourceList sources={sources} rows={loose} coverage={[]} />
@@ -396,7 +410,7 @@ function Detail({ t, sources, failure, addedTile, onClose, reload }: { t: Connec
           </div>
         )}
         <Section title="Saved copy for search">
-          <FieldRow title="Keep a saved copy" help={`Copied to your own server. Agents read ${t.title} live either way; a feature that needs the copy turns it on itself and says so.`}>
+          <FieldRow title="Keep a saved copy" help={`Copied to your own server. Agents read ${t.title} live either way; an agent that needs the copy turns it on itself and says so.`}>
             <Switch on={t.bulkIngest} label="Keep a saved copy" onChange={(on) => void act(() => connectionsApi.ingest(t.name, on))} disabled={busy} />
           </FieldRow>
           <SourceList sources={sources} rows={sources.rows.filter((r) => r.connection === t.name)} coverage={sources.coverage.filter((c) => c.connection === t.name)} />

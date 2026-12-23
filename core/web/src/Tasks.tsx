@@ -1,7 +1,7 @@
 // Tasks: Mine (the owner's tasks by section: New, Today, Upcoming, Later), Delegated (the agents' tasks by the kernel's lane),
 // Planning (the owner's five planning buckets as columns, with drag and quick add) and All (one board: Needs you, then the
 // planning buckets with the agents' working and queued work in Today and their done today in Done), each as a list or a board
-// where its view allows one; Scheduled is the fifth tab (Scheduled.tsx). One key map for all four (task-keys.ts). A click or
+// where its view allows one; Repeats is the fifth tab (Scheduled.tsx). One key map for all four (task-keys.ts). A click or
 // Enter opens the slide-over drawer; the drawer's "Open task" is the whole task page (Drawer.tsx). Every write goes through
 // tasks-state.ts, with its toast and Undo.
 import { Fragment, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -17,9 +17,8 @@ import { LaterButton, LaterItems, TaskActions, TaskFacts } from "./TaskDetail";
 import { NEEDS_YOU } from "../../sdk/src/state-names";
 import { answerTask, isWork, BUCKETS, BUCKET_NAMES, prefixOf, StaleAnswer, tasksApi, type Board, type Bucket, type Card, type IssueView, type WorkCard } from "./kernel-tasks";
 import { sendRequests } from "./kernel-chat";
-import { cap } from "./format";
+import { go } from "./route";
 import { Markdown } from "./markdown";
-import { cronText } from "./settings-format";
 import { DELEGATED, NEW_ROWS, SECTIONS, assignable, cardsOf, delegatedCount, delegatedOf, filerOf, mineCount, personOf, progressOf, sectionOf, shortName, sourceOf, upcomingGroups, waitingOf, type Section } from "./own-tasks";
 import { NOTE_TEXT, searchKey, useTaskSearch } from "./search";
 import { FilterChips, FilterSheet } from "./TaskFilterBar";
@@ -48,7 +47,7 @@ const readTab = (): TasksTab => {
 // ignore: no storage: the tab isn't kept
 export const keepTab = (t: TasksTab) => { try { localStorage.setItem(TAB_KEY, t); } catch {} };
 
-/** Tasks' tabs, on the Tasks page and over Scheduled: a tab is a link, so Scheduled's address stays its own. */
+/** Tasks' tabs, on the Tasks page and over Repeats: a tab is a link, so Repeats' address stays its own. */
 export function TasksTabs({ tab, counts }: { tab: TasksTab | "scheduled"; counts?: { mine: number; delegated: number } }) {
   const item = (id: TasksTab | "scheduled", name: string, href: string, n?: number) => (
     <a key={id} className="tt-tab" href={href} aria-current={tab === id ? "page" : undefined} onClick={() => id !== "scheduled" && keepTab(id)}>
@@ -63,7 +62,7 @@ export function TasksTabs({ tab, counts }: { tab: TasksTab | "scheduled"; counts
       {/* Planning opens from "Plan my week"; it shows here only while you are on it. */}
       {tab === "planning" && item("planning", "Planning", "#/tasks?view=planning")}
       {item("all", "All", "#/tasks?view=all")}
-      {item("scheduled", "Scheduled", "#/tasks/scheduled")}
+      {item("scheduled", "Repeats", "#/tasks/scheduled")}
     </nav>
   );
 }
@@ -73,33 +72,6 @@ const keeps = (f: Filters, hits: ReadonlySet<string> | undefined, board: Board) 
 
 /** A column's second line on All: today's date, and when Tomorrow rolls into Today. */
 const hintOf = (column: string, today: string) => (column === "today" ? new Date(`${today}T12:00:00`).toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric" }) : column === "tomorrow" ? "Rolls into Today" : "");
-
-/** Schedules All's Recurring list shows before "Show all N". */
-const RECURRING_ROWS = 10;
-
-/** The tasks that repeat: each schedule with its teammate, its time in words and its next run; its time changes in Scheduled. */
-function RecurringList({ rows }: { rows: Board["schedules"] }) {
-  const [all, setAll] = useState(false);
-  const shown = all ? rows : rows.slice(0, RECURRING_ROWS);
-  return (
-    <section className="tk-recurring" aria-label="Recurring">
-      <h2>Recurring <span className="tk-cnt">{rows.length}</span> <a className="tk-rec-link" href="#/tasks/scheduled">Change times in Scheduled</a></h2>
-      {rows.length === 0 ? (
-        <p className="tk-none">Nothing repeats yet. Open a task and choose Make it repeat.</p>
-      ) : (
-        <ul>
-          {shown.map((r) => (
-            <li key={r.id} className={r.paused ? "paused" : undefined}>
-              {r.task ? <a href={`#/t/${r.task}`}>{r.title}</a> : <span>{r.title}</span>}
-              <small>{r.agent.name} · {cap(cronText(r.cron))}{r.paused ? " · paused" : r.nextRunAt ? ` · next ${when(r.nextRunAt)}` : ""}</small>
-            </li>
-          ))}
-        </ul>
-      )}
-      {rows.length > RECURRING_ROWS && <button type="button" className="tk-more" onClick={() => setAll(!all)}>{all ? "Show fewer" : `Show all ${rows.length}`}</button>}
-    </section>
-  );
-}
 
 type Glyph = Section | "working" | "needs_you" | "blocked" | "queued" | "done_today" | Bucket;
 const EDGE: Record<string, string> = { new: "var(--triage)", triage: "var(--triage)", today: "var(--today)", upcoming: "var(--tomorrow)", tomorrow: "var(--tomorrow)", later: "var(--later)", backlog: "var(--later)", working: "var(--working)", needs_you: "var(--warn)", blocked: "var(--urgent)", queued: "var(--later)", done_today: "var(--working)" };
@@ -205,7 +177,6 @@ export function TasksPage({ t, view, show, create, onCreate }: TasksPageProps) {
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [phoneCol, setPhoneCol] = useState("");
   const [showDone, setShowDone] = useState(false);
-  const [showRecurring, setShowRecurring] = useState(false);
   // A column's quick-add draft lives here, not in the column: a column that unmounts (a phone's tab) keeps it.
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const draftsNow = useRef(drafts);
@@ -310,12 +281,12 @@ export function TasksPage({ t, view, show, create, onCreate }: TasksPageProps) {
     if (phoneBoard) setPhoneCol(blocks.find((b) => cardsIn(b).some((c) => c.id === id))?.id ?? onCol);
   };
   useTaskKeys({ rows: rows.map((c) => c.id), at, setAt: setAtKey, act, columns, toColumn, hop: mode === "board" ? hop : undefined, drawer: !!open }, !creating);
-  // The page's own keys: / searches, C or N starts a new task, R shows the recurring tasks on All.
+  // The page's own keys: / searches, C or N starts a new task, R opens Repeats from Planning.
   useGlobalKey((e) => {
     if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || isTyping(e.target) || overlayOpen()) return;
     if (e.key === "/") (e.preventDefault(), searchRef.current?.focus());
     else if (e.key === "c" || e.key === "n") (e.preventDefault(), setCreating(++dialogs.current));
-    else if (e.key === "r" && tab === "planning") (e.preventDefault(), setShowRecurring((x) => !x));
+    else if (e.key === "r" && tab === "planning") (e.preventDefault(), go("#/tasks/scheduled"));
   });
   const openCard = cardOf(open);
   // A row that leaves (done, moved, filtered out) closes its drawer.
@@ -535,7 +506,7 @@ export function TasksPage({ t, view, show, create, onCreate }: TasksPageProps) {
           <span className="spacer" />
           {tab === "delegated" && <span className={`tt-asof${t.stale ? " stale" : ""}`} title="Every lane is one snapshot of the board">As of {clockTime(board.asOf)}</span>}
           {(tab === "mine" || tab === "delegated") && <LayoutSwitch mode={mode} onChange={tab === "mine" ? setMineMode : setDelegatedMode} />}
-          {tab === "planning" && <button type="button" className={`btn${showRecurring ? " on" : ""}`} aria-pressed={showRecurring} title="The tasks that repeat (r)" onClick={() => setShowRecurring(!showRecurring)}>Recurring</button>}
+          {tab === "planning" && <a className="btn" href="#/tasks/scheduled" title="The tasks that repeat (r)">Repeats</a>}
           {(tab === "planning" || tab === "all") && <button type="button" className={`btn${showDone ? " on" : ""}`} aria-pressed={showDone} title="Done (d)" onClick={() => setShowDone(!showDone)}>Done</button>}
           {tab !== "planning" && <a className="btn" href="#/tasks?view=planning" onClick={() => keepTab("planning")}>Plan my week</a>}
           {!mobile && search}
@@ -554,7 +525,6 @@ export function TasksPage({ t, view, show, create, onCreate }: TasksPageProps) {
       <main className={`tk${mode === "board" ? " tk-board" : ""}`} aria-label={tab === "mine" ? "Mine" : tab === "delegated" ? "Delegated" : tab === "planning" ? "Planning" : "All"}>
         {board.incomplete && <p className="tk-incomplete" role="status">Showing the newest tasks only: the board holds more than it lists. Search finds the rest.</p>}
         {empty ? <div className="tk-empty"><b>Nothing is delegated yet.</b><span>Ask Aiden to take a task and it shows up here.</span></div> : mode === "board" ? boardView : list}
-        {tab === "planning" && showRecurring && <RecurringList rows={board.schedules} />}
         {(elsewhere.length > 0 || (olderOn && found.more)) && (
           <section className="tk-elsewhere" aria-label="Older matches">
             <h2>Older matches</h2>

@@ -47,7 +47,7 @@ export type Action = "calls_join" | "calls_skip" | "calls_leave" | "calls_resume
 export const callsApi = {
   state: async () => {
     const v = body((await modulesApi.tool(CALLS_PAGE, "calls_state", {})).result);
-    if (!isState(v)) throw new Error("the Calls add-on answered nothing this page understands");
+    if (!isState(v)) throw new Error("Calls answered nothing this page understands");
     return v;
   },
   /** One press, one request id. */

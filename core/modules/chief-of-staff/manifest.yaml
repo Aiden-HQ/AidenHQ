@@ -3,7 +3,7 @@ version: 1.0.0
 core: ^3.21.0
 name: chief-of-staff
 title: Aiden and the daily brief
-description: Aiden (the chief of staff the owner talks to, who delegates and follows up), the Researcher (long research, drafts, task replies and recurring reports) and the daily brief.
+description: Aiden (the chief of staff the owner talks to, who delegates and follows up), the Researcher (long research, drafts, task replies and repeating reports) and the daily brief.
 # Its github_wait ends on the change feed, which covers the repos the other modules list.
 feeds: [github.feed]
 agents:

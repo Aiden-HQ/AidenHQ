@@ -228,7 +228,7 @@ function Frame({ route, view, page, closeOverlay }: { route: Route; view: View; 
         />
       )}
       <div className="app-row">
-      {!mobile && <SubNav view={view} onNav={nav} pages={pages} page={route.kind === "page" ? route.id : undefined} />}
+      {!mobile && <SubNav view={view} onNav={nav} pages={pages} roster={rosterQ.data?.roster ?? []} page={route.kind === "page" ? route.id : undefined} />}
       <div className="app-main">
       {mobile && (
         <header className="topbar" hidden={fullPhone || chatPhone}>
@@ -262,7 +262,7 @@ function Frame({ route, view, page, closeOverlay }: { route: Route; view: View; 
       {route.kind === "setup" && <SetupFlow key={route.module} module={route.module} onDone={route.back ? () => go(route.back!) : closeOverlay} />}
       </ErrorBoundary>
 
-      {mobile && !fullPhone && route.kind !== "task" && <BottomBar view={view} needs={needsCount} working={board?.agentsActive ?? 0} onNav={nav} pages={pages} page={route.kind === "page" ? route.id : undefined} reconnect={reconnectLine((reconnectQ.data?.rows ?? []).map((r) => r.name))} onPalette={() => setPalette(true)} />}
+      {mobile && !fullPhone && route.kind !== "task" && <BottomBar view={view} needs={needsCount} working={board?.agentsActive ?? 0} onNav={nav} pages={pages} roster={rosterQ.data?.roster ?? []} page={route.kind === "page" ? route.id : undefined} reconnect={reconnectLine((reconnectQ.data?.rows ?? []).map((r) => r.name))} onPalette={() => setPalette(true)} />}
       </div>
       <AskAiden />
       </div>
@@ -302,7 +302,7 @@ function Frame({ route, view, page, closeOverlay }: { route: Route; view: View; 
 
 function Help({ onClose }: { onClose: () => void }) {
   const rows: [string, string][] = [
-    ["⌘K", "Search and jump to any page, agent or add-on"],
+    ["⌘K", "Search and jump to any page, agent or app"],
     ["b", "Today's brief"],
     ["⌘J", "Ask Aiden"],
     ["j / k  ↓ ↑", "Tasks (Mine, Delegated, All): select next / previous"],

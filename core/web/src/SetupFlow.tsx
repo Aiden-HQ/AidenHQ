@@ -62,7 +62,7 @@ export function SetupFlow({ module, inline, onDone }: { module: string; inline?:
     return () => ((live = false), off());
   }, [module, pressed]);
   const body = !flows || !tile ? (
-    <p className="setup-hint" role="status">{error || tiles.error ? `Couldn't load setup: ${error || tiles.error}` : flows === null ? "This add-on has no setup." : "Loading…"}</p>
+    <p className="setup-hint" role="status">{error || tiles.error ? `Couldn't load setup: ${error || tiles.error}` : flows === null ? "There is no setup." : "Loading…"}</p>
   ) : (
     <Ways module={module} flows={flows} redirect={redirect} connect={signin ? { id: signin.name, label: signin.title, signin: signin.signin } : undefined} onPressed={() => setPressed((n) => n + 1)} onDone={onDone} done={mine?.setup?.done === true} pairings={[...tile.tiles, ...tile.added].flatMap((t) => (t.module === module && t.pairing ? [t.pairing] : []))} inline={inline} />
   );
@@ -150,7 +150,7 @@ function Ways({ module, flows, redirect, connect, onPressed, done, pairings, inl
   };
   // Done steps fold to one line, so only the current one asks for anything.
   const [showDone, setShownDone] = useState(false);
-  if (!flow) return <p className="setup-hint">This add-on has no setup.</p>;
+  if (!flow) return <p className="setup-hint">There is no setup.</p>;
   const complete = done || n >= flow.steps.length;
   return (
     <div className="setup-ways">

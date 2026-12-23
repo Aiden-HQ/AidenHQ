@@ -1,6 +1,6 @@
-// Agents › Add (#/agents/add): everything that can join the team. Browse (AddBrowse.tsx) has teammates, add-ons and recipes;
-// Installed (AddInstalled.tsx, `?view=installed`, `&show=features` for the features still to set up) has what is here, each row
-// with its state and its switch. `?entry=<name>` opens an add-on's install dialog, `?setup=<ref>` marks a teammate's card.
+// Agents › Add (#/agents/add): everything that can be added. Browse (AddBrowse.tsx) has agents, repeating tasks and apps;
+// Installed (AddInstalled.tsx, `?view=installed`, `&show=features` for the apps still to set up) has what is here, each row
+// with its state and its switch. `?entry=<name>` opens a listing's install dialog, `?setup=<ref>` marks an agent's card.
 import { AddBrowse } from "./AddBrowse";
 import { AddInstalled } from "./AddInstalled";
 import { PageHeader, Page, Tabs } from "./ui";

@@ -1,5 +1,5 @@
 // The frame's roster and pages on the kernel (web/src/queries.ts, Shell.tsx, AgentChat.tsx): the roster is GET /api/agents, a
-// 404 from GET /api/pages (before the kernel serves it) is no Features, and `?text=` on a teammate's address fills its composer.
+// 404 from GET /api/pages (before the kernel serves it) is no Apps, and `?text=` on a teammate's address fills its composer.
 import { describe, expect, it } from "bun:test";
 import { act } from "react";
 import { answer, key, mountApp, settle } from "./app-fixture";
@@ -18,7 +18,7 @@ describe("the frame's roster", () => {
       await act(async () => box.dispatchEvent(new Event("input", { bubbles: true })));
       return [...document.querySelectorAll("#palette-list li")].map((o) => o.textContent ?? "");
     };
-    expect((await found("max")).some((t) => t.includes("Teammate") && t.includes("Max"))).toBe(true);
+    expect((await found("max")).some((t) => t.includes("Agent") && t.includes("Max"))).toBe(true);
     expect((await found("scout")).some((t) => t.includes("Agent") && t.includes("Scout"))).toBe(true);
   });
 

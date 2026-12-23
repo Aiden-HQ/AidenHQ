@@ -39,11 +39,11 @@ describe("Team", () => {
     extra(p, m, b) ??
     (p === "/api/agents" ? { roster, attention: none } : p === "/api/home" ? home : p.startsWith("/api/agents/") ? page(roster.find((a) => `/api/agents/${a.key}` === p) ?? roster[0]!, { name: 7, enabled: 2 }) : undefined);
 
-  it("lists the people you hand work to, with Add a teammate as the one primary action and helpers behind the scenes", async () => {
+  it("lists the people you hand work to, with Add an agent as the one primary action and staff behind the scenes", async () => {
     stubKernel(base());
     const el = await mount(createElement(TeamView, {}));
     const primary = el.querySelectorAll("a.btn.primary, button.btn.primary");
-    expect([...primary].filter((b) => !b.closest("dialog")).map((b) => b.textContent)).toEqual(["Add a teammate"]);
+    expect([...primary].filter((b) => !b.closest("dialog")).map((b) => b.textContent)).toEqual(["Add an agent"]);
     expect([...el.querySelectorAll(".mate-tile h3 a")].map((l) => l.getAttribute("href"))).toEqual(["#/agents/t/chief-of-staff", "#/agents/t/rhea"]);
     expect(el.querySelector(".mate-tile")?.textContent).toContain("Chief of staff");
     expect(el.textContent).toContain("Paused");
@@ -142,7 +142,7 @@ describe("Add: browse", () => {
     await act(async () => button(el, "Start").click());
     await settle();
     expect(posts(sent, "/api/teammates/sales%3Acloser/start")).toHaveLength(1);
-    expect(el.textContent).toContain("2 routines resumed");
+    expect(el.textContent).toContain("2 repeating tasks resumed");
   });
 
   it("describes who you need in one sentence: it is sent to Aiden, whose chat opens on it", async () => {
@@ -204,7 +204,7 @@ describe("Add: browse", () => {
   });
 
   it("filters the marketplace listings by the marketplace they come from", async () => {
-    const listing = (marketplace: string, name: string) => ({ name, marketplace, title: name, description: "", sha: "a".repeat(40), from: { url: "https://x", path: name }, consent: { lines: [], needs: [], settings: [], sample: "", recipe: false } });
+    const listing = (marketplace: string, name: string) => ({ name, marketplace, title: name, description: "", sha: "a".repeat(40), from: { url: "https://x", path: name }, consent: { lines: [], needs: [], settings: [], sample: "", recipe: false, brings: "agents" } });
     stubKernel((p) => (p === "/api/modules" ? { modules: [], library: [listing("acme", "alpha"), listing("zed", "beta")], problems: [] } : p === "/api/teammates" ? { rows: [], first: null } : undefined));
     const el = await mount(createElement(AddView, {}));
     expect(el.textContent).toContain("alpha");
