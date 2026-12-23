@@ -3,7 +3,7 @@ import { CODE, CODING_TOOLS } from "../../sandbox/index.ts";
 import { AgentId, TaskId, Actor, type Authority, type Refusal, ownerSaid, CLOSED_TASK, OPEN_TASK, refuse } from "../../kinds/index.ts";
 
 
-import { askAndWait, asked, askedInRun, assign, comment, ownerGate, questionBrake, questionRoute, questionTarget, subjectOf, block, chatTask, claimOnce, createRepeat, createTask, claimEffect, edit, merge, plan, recordEffect, recur, repeatWords, runNow, snooze, stopRecurring, tellRequester, askNotice, waitOn, type AskRoute, type W, myChat, ownerWords } from "../../work/index.ts";
+import { askAndWait, asked, askedInRun, assign, comment, ownerGate, questionBrake, questionRoute, questionTarget, subjectOf, block, chatTask, claimOnce, createRepeat, createTask, claimEffect, edit, merge, plan, recordEffect, recur, repeatWords, runNow, snooze, stopRecurring, tellRequester, askNotice, waitOn, type AskRoute, type W, myChat, ownerWords, passOn } from "../../work/index.ts";
 import { cap } from "../fence.ts";
 import { error, formMarker, ok, infoByNumber, type Handlers, choicesText, infoById, type Info, task, answer, isRefusal, refused, LIST_MAX } from "../core-kit.ts";
 import { ownerId } from "../../identity/index.ts";
@@ -19,14 +19,6 @@ import { scheduled } from "../scheduled.ts";
 
 const closed = (t: Info) => t.status === "done" || t.status === "cancelled";
 const filedBy = (t: Info, agent: AgentId) => t.created_by.kind === "agent" && t.created_by.agent === agent;
-
-// The owner's words posted as theirs on `to`, once per comment and place.
-async function deliver(w: W, words: { id: string; author: Actor; body: string; operator: boolean }, d: { to: TaskId; note: string; item: string }): Promise<Refusal | undefined> {
-  if (!(await claimOnce(w, `owner-words:${words.id}:${d.to}`, d.item, "owner_words"))) return refused("already", "that comment was already passed on there");
-  // Passed on as it came: their operator's post stays the operator's.
-  await comment(w, d.to, { body: `${words.body}\n\n_${d.note}_\n<!-- aidenhq-passed:${words.id} -->`, by: words.author, operator: words.operator });
-  return undefined;
-}
 
 export const TASK_OPS = {
   task_update: task(async ({ act, target }, p) => {
@@ -318,7 +310,7 @@ export const TASK_OPS = {
         if (p.task !== undefined) {
           const t = await infoByNumber(w.tx, ws, p.task);
           if (!t || closed(t) || !t.assignee_agent_id || t.assignee_agent_id === a.agent) return refused("bad_target", "pass on to an open task another agent holds");
-          const r = await deliver(w, words, { to: t.id, note: "Passed on from the owner's message.", item: by.effect.item });
+          const r = await passOn(w, words, { to: t.id, note: "Passed on from the owner's message.", item: by.effect.item });
           return r ?? { text: `passed on to task #${t.number}` };
         }
         const to = z.string().optional().parse((await w.tx.query("select id from core.agents where workspace_id = $1 and key = $2 and enabled and not internal", [ws, p.to])).rows[0]?.id);
@@ -337,7 +329,7 @@ export const TASK_OPS = {
         const part =
           z.string().optional().parse(rows[0]?.id) ??
           (await createTask(w, { title: `${owners.title.slice(0, 180)} (passed on)`, body: `Your part of the owner's task #${owners.number}.`, assignee: { agent: AgentId.parse(to) }, parent: owners.id, by: by.actor, authority: by.authority, effect: by.effect, route: true }));
-        const r = await deliver(w, words, { to: TaskId.parse(part), note: "Passed on from the owner's task.", item: by.effect.item });
+        const r = await passOn(w, words, { to: TaskId.parse(part), note: "Passed on from the owner's task.", item: by.effect.item });
         return r ?? { text: `passed on to ${p.to}` };
       }),
     );
@@ -351,7 +343,7 @@ export const TASK_OPS = {
         if (!to || to === a.agent) return refused("unknown_agent", `no other enabled agent with key ${p.agent.slice(0, 60)}`);
         const chat = await chatTask(w, AgentId.parse(to), words.author);
         if (!chat) return refused("unknown_agent", "that agent has no chat");
-        const r = await deliver(w, words, { to: chat, note: "Opened from the owner's chat with the chief of staff.", item: a.item });
+        const r = await passOn(w, words, { to: chat, note: "Opened from the owner's chat with the chief of staff.", item: a.item });
         if (r) return r;
         const n = await infoById(w.tx, ws, chat);
         return { text: `the owner's message opened ${p.agent}'s chat, task #${n?.number ?? "?"}: link it as [the chat](#/t/${chat})` };

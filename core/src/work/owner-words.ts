@@ -3,7 +3,8 @@ import { FENCE_OPEN } from "@aidenhq/core-sdk/fence";
 import { Actor, AgentId, refuse, stripHidden, TaskId, type Refusal } from "../kinds/index.ts";
 import { isOwnerPrincipal } from "../policy/index.ts";
 import type { Tx } from "../store/index.ts";
-import type { W } from "./tasks.ts";
+import { claimOnce, recordEffect } from "../engine/index.ts";
+import { comment, type W } from "./tasks.ts";
 
 // An owner's message acts now only while it is fresh: an older one may no longer be what they meant.
 export const FRESH_MS = 2 * 3_600_000;
@@ -34,8 +35,25 @@ export async function ownerWords(w: Pick<W, "tx" | "ws" | "now" | "attests">, id
 
 // Inputs the kernel makes that carry nobody's words.
 const WORDLESS = ["assigned", "reopened", "unblocked", "wait_expired", "decision.made"];
-/** The newest message the run holding `item` answers, on its task, when every one it answers is the owner's own; undefined when none started it or anyone else's words came with theirs. */
-export async function askedInRun(w: Pick<W, "tx" | "ws" | "now" | "attests">, run: { item: string; task: TaskId }): Promise<{ id: string; author: Actor } | undefined> {
+const passKey = (from: string, to: string) => `owner-words:${from}:${to}`;
+/** The owner's words posted as theirs on `to`, once per comment and place. Passed on as they came: their operator's post stays the operator's. */
+export async function passOn(w: W, words: { id: string; author: Actor; body: string; operator: boolean }, d: { to: TaskId; note: string; item: string }): Promise<Refusal | undefined> {
+  const key = passKey(words.id, d.to);
+  if (!(await claimOnce(w, key, d.item, "owner_words"))) return refuse("already", "that comment was already passed on there");
+  await recordEffect(w, key, await comment(w, d.to, { body: `${words.body}\n\n_${d.note}_\n<!-- aidenhq-passed:${words.id} -->`, by: words.author, operator: words.operator }));
+  return undefined;
+}
+/** The comment the owner wrote, where `id` is the copy `passOn` made of it on `on`: its record names the copy, so no text can claim to be one. */
+async function passedFrom(w: Pick<W, "tx" | "ws">, id: string, on: TaskId) {
+  const from = z.string().optional().parse((await w.tx.query("select substring(body from '<!-- aidenhq-passed:([0-9a-f-]{36}) -->$') as x from core.comments where workspace_id = $1 and id = $2", [w.ws, id])).rows[0]?.x ?? undefined);
+  if (!from) return undefined;
+  return z.object({ id: z.string(), task: TaskId }).optional().parse(
+    (await w.tx.query("select c.id, c.task_id as task from core.effects e join core.comments c on c.workspace_id = e.workspace_id and c.id::text = $3 where e.workspace_id = $1 and e.effect_key = $2 and e.ref_id = $4", [w.ws, passKey(from, on), from, id])).rows[0],
+  );
+}
+/** The newest message the run holding `item` answers, on its task, when every one it answers is the owner's own; undefined when none started it or anyone else's words came with theirs.
+ *  `passed`: one passed on to this task counts too, as the message they wrote, while that is fresh. */
+export async function askedInRun(w: Pick<W, "tx" | "ws" | "now" | "attests">, run: { item: string; task: TaskId; passed?: true }): Promise<{ id: string; author: Actor } | undefined> {
   const { rows } = await w.tx.query(
     `select n.comment_id as id, n.body->>'kind' = any($3) or (n.authority = 'owner' and n.sender->>'kind' in ('user', 'connector')) as fine from core.work_items wi join core.inputs n on n.workspace_id = wi.workspace_id and n.agent_id = wi.agent_id and n.task_id = wi.task_id and n.revision > wi.from_rev and n.revision <= wi.to_rev
       where wi.workspace_id = $1 and wi.id = $2 order by n.revision desc`,
@@ -46,7 +64,8 @@ export async function askedInRun(w: Pick<W, "tx" | "ws" | "now" | "attests">, ru
     // Another run's result, a reminder's note, an event: words the owner didn't write here.
     if (r.id === null && r.fine !== true) return undefined;
     if (r.id === null) continue;
-    const words = await ownerWords(w, String(r.id), [run.task], false);
+    const from = run.passed && (await passedFrom(w, String(r.id), run.task));
+    const words = from ? await ownerWords(w, from.id, [from.task], true) : await ownerWords(w, String(r.id), [run.task], false);
     if ("code" in words) return undefined;
     newest ??= words;
   }

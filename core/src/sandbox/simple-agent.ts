@@ -68,7 +68,7 @@ export async function askOf(tx: Tx, ref: AttemptRef, effect: string | undefined,
   const run = z.object({ item: z.string(), scheduled: z.boolean() }).optional().parse(
     (await tx.query("select a.work_item as item, t.created_by->>'kind' = 'schedule' as scheduled from core.attempts a join core.tasks t on t.workspace_id = a.workspace_id and t.id = a.task_id where a.workspace_id = $1 and a.id = $2", [ref.ws, ref.attempt])).rows[0],
   );
-  const asked = run && !run.scheduled ? await askedInRun({ tx, ws: ref.ws, ...d }, { item: run.item, task: ref.task }) : undefined;
+  const asked = run && !run.scheduled ? await askedInRun({ tx, ws: ref.ws, ...d }, { item: run.item, task: ref.task, passed: true }) : undefined;
   if (ref.authority !== "owner" || !asked) return refuse("not_the_owners_message", "nothing was made: a new agent comes only from the owner's own message, and this run has none, or has someone else's words beside it. Tell them so plainly; sending it again as a message of its own works");
   // One message makes one agent, however often it is delivered (`writes_agent_new` holds two calls at once to it).
   const made = Made.optional().parse(

@@ -46,7 +46,8 @@ tool is `code.agent_new` (`core/src/sandbox/simple-agent.ts`), on the same revie
   One that reads a connection has the web off (`web_search: disabled`), so nothing it reads can send the owner's data out, unless the job itself
   needs the web: then `reads` names `web` too, and the introduction says so.
 - **Whose word.** Only a run that answers the owner's own message, with nobody else's words in it, makes one (`needs_owner` and
-  `askedInRun`); a run a schedule started never does. One message makes one agent, however often it is delivered.
+  `askedInRun`); a run a schedule started never does. Their message passed on word for word to another agent's chat (the Architect's) counts as
+  the message they wrote, for two hours. One message makes one agent, however often it is delivered.
 - **Its name** is picked from the job and free here, unless the owner gave one; nothing that exists is taken over. Its face is drawn from its key.
 - **First run:** as soon as what it reads is connected (`after_connect`), so at once when it is. Until then the chief of staff shows the Connect card.
   Results land in its own chat (`report: chat`).
