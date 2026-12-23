@@ -1,4 +1,6 @@
 // The owner's button presses from Slack, as the Slack source logs them on the attesting `slack` connection:
+//   slack.action   (`owner_question:<n>`, value: the question's id) a tap on a module's question in the owner's DM with the bot:
+//                  the kernel answers it with the words shown (src/question.ts);
 //   slack.action   a press on one of the owner's buttons (`owner_tap:<n>`, value `{ l, t, w? }`): its label is the owner's
 //                  reply on task `t`, bound to the exact wait `w` when the buttons asked a question;
 //   reply.outcome  the kernel's word on that reply, which this module shows on the pressed message;
@@ -13,10 +15,11 @@ import { text as str, type HostApi, isMap } from "@aidenhq/core-sdk";
 import { botCall } from "./live.ts";
 import { SlackError } from "./source.ts";
 import { noteRefused } from "./pair.ts";
+import { QUESTION_TAP, questionPress } from "./question.ts";
 
 type Query = HostApi["db"]["query"];
 export type Delivered = { position: string; source: string; connection?: string; kind: string; actor: unknown; body: unknown };
-export type Effect = { kind: "reply"; position: string; task: string; wait?: string; exact?: true; body: string } | { kind: "emit"; position: string; event: "slack.due"; body: { redraw: string; key: string } | { pair: string } };
+export type Effect = { kind: "answer"; position: string; question: string; option: number; label: string; shown: string } | { kind: "reply"; position: string; task: string; wait?: string; exact?: true; body: string } | { kind: "emit"; position: string; event: "slack.due"; body: { redraw: string; key: string } | { pair: string } };
 
 const TAP = "owner_tap:";
 // What the owner sees must be what is sent: printable ASCII, at most Slack's button length (the rendering's rule).
@@ -62,6 +65,16 @@ async function redraw(q: Query, ctx: HostApi, trigger: string, t: Record<string,
       body: JSON.stringify({ replace_original: true, text: text || line, blocks: [...kept, { type: "context", elements: [{ type: "plain_text", text: line }] }] }),
     })
     .catch(() => undefined);
+}
+
+// A tap on a module's question: the paired owner's own, in their DM with the bot. The kernel checks the words shown.
+async function onQuestion(q: Query, e: Delivered): Promise<Effect[]> {
+  const d = dataOf(e);
+  const user = isMap(e.actor) ? str(e.actor.externalId) : "";
+  const press = questionPress(str(d.action), str(d.value), d.message);
+  if (!fromOwner(e) || !press) return [];
+  const dm = (await q("select 1 from owner_dm where owner = $1 and channel = $2", [user, str(d.channel)])).rows[0];
+  return dm ? [{ kind: "answer", position: e.position, ...press }] : [];
 }
 
 async function onTap(q: Query, ctx: HostApi, e: Delivered): Promise<Effect[]> {
@@ -142,7 +155,7 @@ export async function handle(handler: string, input: unknown, ctx: HostApi): Pro
   if (handler !== "owner_input") throw new Error(`no handler ${handler}`);
   const out: Effect[] = [];
   for (const e of events) {
-    if (e.kind === "slack.action") out.push(...(await onTap(ctx.db.query, ctx, e)));
+    if (e.kind === "slack.action") out.push(...(str(dataOf(e).action).startsWith(QUESTION_TAP) ? await onQuestion(ctx.db.query, e) : await onTap(ctx.db.query, ctx, e)));
     else if (e.kind === "reply.outcome") await onOutcome(ctx.db.query, ctx, e);
     else if (e.kind === "slack.pair") {
       const key = str(dataOf(e).key);
