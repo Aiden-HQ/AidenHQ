@@ -65,7 +65,7 @@ export function createSpeech(d: SpeechDeps) {
     try {
       route = await vendor.route(model);
     } catch (e) {
-      log("error", "speech", "the zero data retention list could not be read", errText(e).slice(0, 200));
+      log("error", "board", "speech: the zero data retention list could not be read", errText(e).slice(0, 200));
       return noRoute;
     }
     if (!route) return noRoute;
@@ -92,7 +92,7 @@ export function createSpeech(d: SpeechDeps) {
       if (!res.ok) {
         // Never the body: an upstream may echo what it was sent.
         await res.body?.cancel();
-        log("error", "speech", `${model} answered ${res.status}`);
+        log("error", "board", `speech: ${model} answered ${res.status}`);
         if (res.status >= 400 && res.status < 500) await settle({ costUsd: 0 }, "request", res.status, startedAt);
         return res.status === 401 || res.status === 402 ? refuse("speech_failed", "OpenRouter refused the key or it has no credit. Check it under Settings.") : failed;
       }
@@ -104,7 +104,7 @@ export function createSpeech(d: SpeechDeps) {
       if (out.costUsd !== undefined || !generationId) await settle({ costUsd: out.costUsd, generationId }, "ok", res.status, startedAt);
       return { value: out.value };
     } catch (e) {
-      log("error", "speech", `${model} failed`, e instanceof Error ? e.name : "error");
+      log("error", "board", `speech: ${model} failed`, e instanceof Error ? e.name : "error");
       return failed;
     }
   }
