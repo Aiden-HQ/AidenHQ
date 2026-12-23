@@ -221,10 +221,15 @@ export const FLEET_HANDLERS = {
           }
         }
         if (!quoted) return refused("not_quoted", "`quote` must be the owner's exact words asking for it, from their own message here in the last 2 hours");
-        if (!(await claimOnce(w, `fleet_control:${quoted}:${schedule}`, by.effect.item, "fleet_control"))) return refused("already", "that message already ran this routine");
+        const once = `fleet_control:${quoted}:${schedule}`;
+        if (!(await claimOnce(w, once, by.effect.item, "fleet_control"))) return refused("already", "that message already ran this routine");
         const run = await runNow(w, schedule, { request: by.effect.key, by: by.actor });
         if (!run) return refused("unknown_routine", "that routine is gone");
-        if (isRefusal(run)) return run;
+        if (isRefusal(run)) {
+          // Nothing ran, so the same message may ask again once it can.
+          await w.tx.query("delete from core.effects where workspace_id = $1 and effect_key = $2", [ws, once]);
+          return run;
+        }
         const n = await infoById(w.tx, ws, run);
         return { text: `${String(found[0]?.title)} runs now as task #${n?.number ?? "?"}` };
       }),

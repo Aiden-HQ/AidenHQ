@@ -53,8 +53,10 @@ async function fileRun(w: W, s: { id: string; agent_id: AgentId; task_template: 
   const { authority: own = "owner", reads, tools: listed } = s.task_template;
   const scope = o.pressed?.scope ?? null;
   const tools = (scope && listed?.filter((t) => scope.includes(t))) ?? listed ?? scope;
+  let made = false;
   const id = await createTask(w, {
     route: true,
+    inserted: () => (made = true),
     title: s.task_template.title,
     body: await renderRoutineBody(w, s.task_template, w.now(), s.tz, o.slot),
     assignee: { agent: s.agent_id },
@@ -67,7 +69,7 @@ async function fileRun(w: W, s: { id: string; agent_id: AgentId; task_template: 
     ...(o.pressed ? { effect: { key: input.key, item: input.key }, provenance: o.pressed.provenance } : {}),
   });
   // Every read held by whoever got it (a team's address hands it to a member), so a connection made since the repeat was is read too.
-  if (reads)
+  if (reads && made)
     await w.tx.query(
       `update core.tasks x set tools = array(select unnest(x.tools) union select t.connection || '.' || t.tool from core.grants g join core.tools t on t.workspace_id = g.workspace_id and t.connection = g.connection and t.tool = g.tool
           where g.workspace_id = x.workspace_id and g.agent_id = x.assignee_agent_id and t.access = 'read' and t.drift is null and ($3::text[] is null or t.connection || '.' || t.tool = any($3)) order by 1)
@@ -120,15 +122,17 @@ async function hasOpenWork(w: W, agent: AgentId): Promise<boolean> {
  * request id (a resent click returns the recorded task). Like a slot, it waits for the connections the schedule needs.
  */
 export async function runNow(w: W, schedule: string, b: { request: string; by: Actor }): Promise<TaskId | Refusal | undefined> {
+  const key = `run:${schedule}:${b.request}`;
   const { rows } = await w.tx.query(
-    `select agent_id, task_template, tz, array(select n from unnest(needs) n where not exists (select 1 from core.connections c where c.workspace_id = s.workspace_id and c.name = n and c.status = 'connected')) as waits
+    `select agent_id, task_template, tz, array(select n from unnest(needs) n where not exists (select 1 from core.connections c where c.workspace_id = s.workspace_id and c.name = n and c.status = 'connected')
+         and not exists (select 1 from core.effects e where e.workspace_id = s.workspace_id and e.effect_key = $3)) as waits
        from core.schedules s where workspace_id = $1 and id = $2`,
-    [w.ws, schedule],
+    [w.ws, schedule, key],
   );
   const s = z.object({ agent_id: AgentId, task_template: Template, tz: z.string().nullable(), waits: z.array(z.string()) }).safeParse(rows[0]);
   if (!s.success) return undefined;
   if (s.data.waits.length) return refuse("not_connected", `it needs ${s.data.waits.join(" and ")} connected first`);
-  return fileRun(w, { id: schedule, ...s.data }, { key: `run:${schedule}:${b.request}`, body: { kind: "run_now", by: b.by } }, { pressed: { authority: await authorityFor(w, b.by), scope: await scopeOfActor(w, b.by), provenance: await childOf(w, b.by) } });
+  return fileRun(w, { id: schedule, ...s.data }, { key, body: { kind: "run_now", by: b.by } }, { pressed: { authority: await authorityFor(w, b.by), scope: await scopeOfActor(w, b.by), provenance: await childOf(w, b.by) } });
 }
 
 // A schedule's one-off runs (a repeat's first, a routine's after its connection first connects, after Get started, the teammate's trial) are owed on

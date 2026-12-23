@@ -103,7 +103,12 @@ test("the first run and Run now answer with nothing found; asked from Telegram, 
   const results = async () => (await notices(l)).filter((n) => n.text === nothing).map((n) => ({ kind: n.kind, via: n.via }));
   expect(await results()).toEqual([{ kind: "reply", via: "telegram_bot" }]);
   const id = String((await schedules(l))[0]?.id);
-  await l.tx((w) => runNow(w, id, { request: "press", by: l.owner }));
+  const pressed = await l.tx((w) => runNow(w, id, { request: "press", by: l.owner }));
+  // The same press again is the same run, held to what it was filed with, whatever changed since.
+  await l.tool(rhea, "jira", "read_new");
+  await l.q("update core.schedules set needs = '{gone}' where id = $1", [id]);
+  expect(await l.tx((w) => runNow(w, id, { request: "press", by: l.owner }))).toBe(pressed as TaskId);
+  expect(await l.q("select 1 from core.tasks where id = $1 and 'jira.read_new' = any(tools)", [pressed])).toEqual([]);
   await done(l, 2);
   expect(await results()).toHaveLength(2);
   expect(await said(l, chat, rhea)).toHaveLength(2);
