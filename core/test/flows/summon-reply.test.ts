@@ -371,58 +371,29 @@ test("Slack: the owner's own `cc Ada` chat is answered in that thread from their
 
 const ownerWrites = async (s: Awaited<ReturnType<typeof setup>>) => (await s.writes("summon_reply")).filter((r) => r["connection"] === "slack_user");
 
-test("Slack: owner summons in two DMs share the agent's timeline chat and each is answered in its own DM, from their account", async () => {
-  const s = await setup();
-  s.lw.replyAs(s.ada, { events: answer("One answered.") }, { events: answer("Two answered.") });
-  await s.post({ connection: "slack", id: "D0ONE:300.1", resource: "D0ONE", text: "cc Ada one", owner: true });
-  const task = await s.filed();
-  await s.lw.settled(task);
-  await s.post({ connection: "slack", id: "D0TWO:310.1", resource: "D0TWO", text: "cc Ada two", owner: true });
-  expect(await s.filed(2)).toBe(task);
-  await s.lw.settled(task, 2);
-  // Each answer goes top-level into the DM its summons came from, never the other DM on the shared timeline.
-  const rows = await ownerWrites(s);
-  expect(rows.map((r) => replyOf([r]))).toEqual([
-    { conversation: "slack|acct|D0ONE|", message: "D0ONE:300.1", text: signed("One answered.") },
-    { conversation: "slack|acct|D0TWO|", message: "D0TWO:310.1", text: signed("Two answered.") },
-  ]);
-  expect(rows.every((r) => r["state"] === "delivered")).toBe(true);
-  expect(await notices(s.lw)).toEqual([]);
-});
-
-test("Slack: an attempt answers in the DM of the words it had read, not one that came in since", async () => {
-  const s = await setup();
-  s.lw.replyAs(s.ada, { events: answer("One.") }, { events: answer("Two.") });
-  await s.post({ connection: "slack", id: "D0ONE:300.1", resource: "D0ONE", text: "cc Ada one", owner: true });
-  const task = await s.filed();
-  await s.lw.settled(task);
-  await s.post({ connection: "slack", id: "D0TWO:310.1", resource: "D0TWO", text: "cc Ada two", owner: true });
-  await s.filed(2);
-  await s.lw.settled(task, 2);
-  const summonOf = () => ({ src: { module: "slack", connection: "slack", chats: true, summon: SOURCES[0]!.summon } as never, react: undefined });
-  const attempts = await s.lw.q("select id from core.attempts where task_id = $1 order by started_at", [task]);
-  expect(attempts).toHaveLength(2);
-  const at = (attempt?: string) => s.lw.tx((x) => summonReplyTo(x.tx, x.ws, task, s.ada, summonOf, attempt));
-  // With no attempt in view the owner's newest word decides; an attempt that had read only the first DM's line answers there even
-  // though the second DM has written since.
-  expect((await at())?.conversation).toBe("slack|acct|D0TWO|");
-  expect((await at(z.string().parse(attempts[0]?.["id"])))?.conversation).toBe("slack|acct|D0ONE|");
-  expect((await at(z.string().parse(attempts[1]?.["id"])))?.conversation).toBe("slack|acct|D0TWO|");
-});
-
-test("Slack: a follow-up in the first DM is answered there, not in the DM summoned since", async () => {
+test("Slack: the owner's summons in two DMs are two chats, each answered in its own DM from their account", async () => {
   const s = await setup();
   s.lw.replyAs(s.ada, { events: answer("One.") }, { events: answer("Two.") }, { events: answer("One again.") });
   await s.post({ connection: "slack", id: "D0ONE:300.1", resource: "D0ONE", text: "cc Ada one", owner: true });
-  const task = await s.filed();
-  await s.lw.settled(task);
+  const one = await s.filed();
+  await s.lw.settled(one);
   await s.post({ connection: "slack", id: "D0TWO:310.1", resource: "D0TWO", text: "cc Ada two", owner: true });
   await s.filed(2);
-  await s.lw.settled(task, 2);
+  const chatOf = async (channel: string) => z.string().parse((await s.lw.q("select id from core.tasks where conversation_channel = $1 and conversation_thread is null", [channel]))[0]?.["id"]) as TaskId;
+  const two = await chatOf("D0TWO");
+  expect([one, two]).toEqual([await chatOf("D0ONE"), two]);
+  expect(two).not.toBe(one);
+  await s.lw.settled(two);
+  // Neither is the agent's own channel chat, which the Board shares.
+  expect((await s.lw.q("select chat_task from core.agents where id = $1", [s.ada]))[0]?.["chat_task"]).toBeNull();
   await s.post({ connection: "slack", id: "D0ONE:300.2", resource: "D0ONE", text: "cc Ada one more thing here", owner: true });
-  await s.lw.settled(task, 3);
+  await s.lw.settled(one, 2);
   const rows = await ownerWrites(s);
-  expect(rows.map((r) => replyOf([r]).conversation)).toEqual(["slack|acct|D0ONE|", "slack|acct|D0TWO|", "slack|acct|D0ONE|"]);
+  expect(rows.map((r) => [replyOf([r]).conversation, replyOf([r]).text, r["state"]])).toEqual([
+    ["slack|acct|D0ONE|", signed("One."), "delivered"],
+    ["slack|acct|D0TWO|", signed("Two."), "delivered"],
+    ["slack|acct|D0ONE|", signed("One again."), "delivered"],
+  ]);
   expect(await notices(s.lw)).toEqual([]);
 });
 
@@ -434,7 +405,7 @@ test("Slack: the owner's reply in a thread under a DM summons is answered in tha
   await s.lw.settled(task);
   await s.post({ connection: "slack", id: "D0TWO:310.1", resource: "D0TWO", text: "cc Ada two", owner: true });
   await s.filed(2);
-  await s.lw.settled(task, 2);
+  await s.lw.settled(z.string().parse((await s.lw.q("select id from core.tasks where conversation_channel = 'D0TWO'"))[0]?.["id"]) as TaskId);
   // The owner continues under the first DM's top-level message: that thread is a chat of its own, parented on the first DM's claim.
   await s.post({ connection: "slack", id: "D0ONE:300.2", resource: "D0ONE", thread: "300.1", text: "and in the thread", owner: true });
   const thread = z.string().parse(await until("the thread chat", async () => {
@@ -750,129 +721,83 @@ test("the hourly cap's refusal alerts at once instead of waiting", async () => {
 });
 
 
-// One reply, when done: a summoned task holds its conversation reply while work it handed out is still open, and the run after
-// the last of it closes posts the one reply (the 👀 already acknowledged the ask).
+test("Slack: the owner's line in somebody else's thread of a DM is for them, not for an agent summoned there before", async () => {
+  const s = await setup();
+  s.lw.replyAs(s.ada, { events: answer("Yes.") }, { events: answer("Under my answer.") }, { events: answer("Named.") });
+  await s.post({ connection: "slack", id: "D0ONE:320.1", resource: "D0ONE", text: "is it up? cc Ada", owner: true });
+  const task = await s.filed();
+  await s.lw.settled(task);
+  const chats = async () => (await s.lw.q("select conversation_thread as t from core.tasks where chat_agent is not null and conversation_thread is not null order by 1")).map((r) => r["t"]);
+  await s.post({ connection: "slack", id: "D0ONE:320.2", resource: "D0ONE", text: "it is still broken", owner: false, author: "U9" });
+  // Under a colleague's message: context on the chat, no chat of its own, nobody woken.
+  await s.post({ connection: "slack", id: "D0ONE:320.3", resource: "D0ONE", thread: "320.2", text: "will be fixed tomorrow", owner: true });
+  await until("the line is context", async () => (await s.lw.core.pass(), true) && (await s.lw.comments(task)).some((c) => c.body.includes("will be fixed tomorrow")) || undefined);
+  expect(await chats()).toEqual([]);
+  expect((await s.lw.q("select 1 from core.attempts where agent_id = $1", [s.ada]))).toHaveLength(1);
+  // Under a message that summoned the agent, or naming it, it is the agent's.
+  await s.post({ connection: "slack", id: "D0ONE:320.5", resource: "D0ONE", thread: "320.1", text: "and this?", owner: true });
+  await until("the agent's thread opens", async () => (await s.lw.core.pass(), true) && (await chats()).length === 1 || undefined);
+  await s.post({ connection: "slack", id: "D0ONE:320.6", resource: "D0ONE", thread: "320.2", text: "cc Ada can you check?", owner: true });
+  await until("the named thread opens", async () => (await s.lw.core.pass(), true) && (await chats()).length === 2 || undefined);
+  expect(await chats()).toEqual(["320.1", "320.2"]);
+});
+
+// A run's final words are its answer: they go out when it ends, whatever other work is open. Only NO_REPLY stays silent.
 const call = (id: string, name: string, args: unknown) => fnCall(id, name, JSON.stringify(args));
 const handOut = (title: string) => calls(call(`file-${title}`, "core__task_create", { title, body: "Do it.", assignee: { agent: "mia" } }));
 const childTitled = async (lw: LoopWorld, parent: TaskId, title: string): Promise<TaskId> =>
   (await until(`child ${title}`, async () => (await lw.q("select id from core.tasks where parent_id = $1 and title = $2", [parent, title]))[0]?.["id"] as TaskId | undefined));
-const heldNotes = async (lw: LoopWorld, task: TaskId) => (await lw.comments(task)).filter((c) => c.kind === "notice" && c.body.includes("Not posted in the conversation"));
-
-test("Slack: the owner's chat that hands work out replies once, after that work closes, through the app", async () => {
-  const s = await setup({ botFirst: true, botRefuses });
-  const mia = await s.lw.agent("mia");
-  // The incident: run 1 files a child for Mia and ends with words; Mia closes it; the close wakes the chat and run 2 answers.
-  s.lw.replyAs(s.ada, { events: handOut("file the bug") }, { events: answer("Filed with Mia.") }, { events: answer("Filed and open: #4800.") });
-  s.lw.replyAs(mia, { events: calls(call("x", "core__task_close", { status: "done" })) }, { events: answer("Filed as #4800.") });
-  await s.post({ connection: "slack", id: "C0PUB:400.1", resource: "C0PUB", thread: "400.1", text: "cc Ada file this bug", owner: true });
-  const task = await s.filed();
-  await s.lw.settled(task, 2);
-  // Run 1's words stay on the task as a note; only run 2's go to the conversation, once, and no notice goes too.
-  expect((await heldNotes(s.lw, task)).map((c) => c.body.startsWith("Filed with Mia."))).toEqual([true]);
-  expect(await slackWrites(s)).toEqual(["slack_bot:delivered"]);
-  expect(replyOf(await s.writes("summon_reply")).text).toBe(signed("Filed and open: #4800."));
-  expect(await notices(s.lw)).toEqual([]);
-});
-
 // A child whose agent keeps it open (a reminder armed) until the test closes it, as its agent would.
 const keepsOpen = () => calls(call("wait", "core__remind_at", { at: new Date(Date.now() + 86_400_000).toISOString(), note: "later" }));
 
-test("a colleague's summons holds its reply too, a later line while the work is open is held, and the result posts once", async () => {
+test("an answer goes out at once though its run also handed work out, and the work's close posts only what is new", async () => {
   const s = await setup();
   const mia = await s.lw.agent("mia");
   s.lw.replyAs(mia, { events: keepsOpen() }, { events: answer("NO_REPLY") });
-  s.lw.replyAs(s.ada, { events: handOut("check the build") }, { events: answer("Asked Mia.") });
-  await s.post({ connection: "slack", id: "C0TEAM:410.1", resource: "C0TEAM", thread: "410.1", text: "can you check the build?", owner: false, author: "U9", to_agent: "ada", entry: "slack:bot" });
+  s.lw.replyAs(s.ada, { events: handOut("fix the reviewer") }, { events: answer("Not an attack, and safe to retry. I filed the reviewer bug.") });
+  await s.post({ connection: "slack", id: "C0TEAM:410.1", resource: "C0TEAM", thread: "410.1", text: "is this an attack?", owner: false, author: "U9", to_agent: "ada", entry: "slack:bot" });
   const task = await s.filed();
   await s.lw.settled(task);
-  const child = await childTitled(s.lw, task, "check the build");
+  const texts = async () => (await s.writes("summon_reply")).map((r) => replyOf([r]).text);
+  expect(await texts()).toEqual([signed("Not an attack, and safe to retry. I filed the reviewer bug.")]);
+  // Another question while that work is open is answered too.
+  const child = await childTitled(s.lw, task, "fix the reviewer");
   await s.lw.settled(child);
-  // The colleague asks again while Mia works: that run is held as well.
-  s.lw.replyAs(s.ada, { events: answer("Still on it.") });
+  s.lw.replyAs(s.ada, { events: answer("No news yet.") });
   await s.post({ connection: "slack", id: "C0TEAM:410.2", resource: "C0TEAM", thread: "410.1", text: "any news?", owner: false, author: "U9" });
   await s.lw.settled(task, 2);
-  expect(await s.writes("summon_reply")).toEqual([]);
-  expect(await heldNotes(s.lw, task)).toHaveLength(2);
-  // The child closes: the run its close starts posts the one reply.
-  s.lw.replyAs(s.ada, { events: answer("Checked: the build is green.") });
+  expect(await texts()).toEqual([signed("Not an attack, and safe to retry. I filed the reviewer bug."), signed("No news yet.")]);
+  // Its close wakes the agent, which has nothing new for the people there.
+  s.lw.replyAs(s.ada, { events: answer("NO_REPLY") });
   await s.lw.tx((x) => close(x, child, "done", { kind: "system" }));
   await s.lw.settled(task, 3);
-  const rows = await s.writes("summon_reply");
-  expect(rows.map((r) => `${String(r["connection"])}:${replyOf([r]).text}`)).toEqual([`slack_bot:${signed("Checked: the build is green.")}`]);
+  expect(await texts()).toHaveLength(2);
 });
 
-test("a run that hands work out and closes its own task replies at once: no later run would", async () => {
+test("Slack: work left open from an earlier ask never keeps the owner's next answer back", async () => {
   const s = await setup();
   const mia = await s.lw.agent("mia");
   s.lw.replyAs(mia, { events: keepsOpen() }, { events: answer("NO_REPLY") });
-  s.lw.replyAs(s.ada, { events: calls(call("file", "core__task_create", { title: "book the room", body: "Do it.", assignee: { agent: "mia" } }), call("done", "core__task_close", { status: "done" })) }, { events: answer("Mia is booking it.") });
-  await s.post({ connection: "telegram_account", id: "-1001:420", resource: "-1001", text: "cc Ada book the room", owner: true });
+  s.lw.replyAs(s.ada, { events: handOut("a long job") }, { events: answer("NO_REPLY") });
+  await s.post({ connection: "slack", id: "D0OWNER:420.1", resource: "D0OWNER", text: "cc Ada start the long job", owner: true });
   const task = await s.filed();
   await s.lw.settled(task);
-  await s.lw.settled(await childTitled(s.lw, task, "book the room"));
-  expect((await s.writes("telegram_summon_reply")).map((r) => replyOf([r]).text)).toEqual([signed("Mia is booking it.")]);
-  expect(await heldNotes(s.lw, task)).toEqual([]);
-});
-
-test("a stale child keeps the reply held: its agent hears the child stopped, and cancelling it posts the one reply", async () => {
-  const s = await setup();
-  const mia = await s.lw.agent("mia");
-  // Mia's run ends with nothing armed: the summoned agent is told on its task (`child.unarmed`), and cancels the child.
-  s.lw.replyAs(mia, { events: answer("NO_REPLY") });
-  s.lw.replyAs(s.ada, { events: handOut("book the room") }, { events: answer("Asked Mia.") });
-  await s.post({ connection: "telegram_account", id: "-1001:430", resource: "-1001", text: "cc Ada book the room", owner: true });
-  const task = await s.filed();
-  await s.lw.settled(task);
-  const child = await childTitled(s.lw, task, "book the room");
-  const n = Number((await s.lw.q("select number from core.tasks where id = $1", [child]))[0]?.["number"]);
-  s.lw.replyAs(s.ada, { events: calls(call("cancel", "core__task_close", { task: n, status: "cancelled" })) }, { events: answer("Mia could not book it: no room is free.") });
-  await until("the requester is told", async () => (await s.lw.q("select 1 from core.inputs where task_id = $1 and body->>'kind' = 'child.unarmed'", [task])).length === 1 || undefined);
+  await s.lw.settled(await childTitled(s.lw, task, "a long job"));
+  expect(await slackWrites(s)).toEqual([]);
+  s.lw.replyAs(s.ada, { events: answer("Yes, it works.") });
+  await s.post({ connection: "slack", id: "D0OWNER:420.2", resource: "D0OWNER", text: "cc Ada does this work?", owner: true });
   await s.lw.settled(task, 2);
-  expect((await s.writes("telegram_summon_reply")).map((r) => replyOf([r]).text)).toEqual([signed("Mia could not book it: no room is free.")]);
+  expect((await s.lw.q("select args->>'text' as text from core.writes where tool = 'summon_reply' and state = 'delivered'")).map((r) => r["text"])).toEqual([signed("Yes, it works.")]);
 });
 
-test("Slack: a chat that came in through the bot holds its notice while handed-out work is open", async () => {
+test("Slack: a chat that came in through the bot is answered at once though its run handed work out", async () => {
   const s = await setup();
   const mia = await s.lw.agent("mia");
   s.lw.replyAs(mia, { events: keepsOpen() }, { events: answer("NO_REPLY") });
-  // Run 1 says its part as a report and ends silent: a report finish would relay to the chat waits the same way.
-  s.lw.replyAs(s.ada, { events: calls(call("file-look", "core__task_create", { title: "look into it", body: "Do it.", assignee: { agent: "mia" } }), call("said", "core__report", { body: "Asked Mia." })) }, { events: answer("NO_REPLY") });
+  s.lw.replyAs(s.ada, { events: handOut("look into it") }, { events: answer("Asked Mia.") });
   await s.post({ connection: "slack", id: "D0BOT:440.1", resource: "D0BOT", thread: "440.1", text: "look at this", owner: true, to_agent: "ada", entry: "slack:bot" });
-  const task = await s.filed();
-  await s.lw.settled(task);
-  const child = await childTitled(s.lw, task, "look into it");
-  await s.lw.settled(child);
-  expect(await notices(s.lw)).toEqual([]);
-  expect((await heldNotes(s.lw, task)).map((c) => c.body.startsWith("Asked Mia."))).toEqual([true]);
-  s.lw.replyAs(s.ada, { events: answer("Mia found it.") });
-  await s.lw.tx((x) => close(x, child, "done", { kind: "system" }));
-  await s.lw.settled(task, 2);
+  await s.lw.settled(await s.filed());
   expect(await notices(s.lw)).toHaveLength(1);
-});
-
-test("Slack: a thread chat under a bot DM's summons holds its notice while handed-out work is open", async () => {
-  const s = await setup();
-  const mia = await s.lw.agent("mia");
-  s.lw.replyAs(mia, { events: keepsOpen() }, { events: answer("NO_REPLY") });
-  s.lw.replyAs(s.ada, { events: answer("Hello.") }, { events: handOut("dig in") }, { events: answer("Asked Mia.") });
-  await s.post({ connection: "slack", id: "D0BOT:460.1", resource: "D0BOT", text: "hi Ada", owner: true, to_agent: "ada", entry: "slack:bot" });
-  const task = await s.filed();
-  await s.lw.settled(task);
-  expect(await notices(s.lw)).toHaveLength(1);
-  // The owner continues in a thread under that message: the thread is a chat of its own, answering for the timeline's claim.
-  await s.post({ connection: "slack", id: "D0BOT:460.2", resource: "D0BOT", thread: "460.1", text: "dig into it", owner: true, to_agent: "ada", entry: "slack:bot" });
-  const thread = z.string().parse(await until("the thread chat", async () => {
-    await s.lw.core.pass();
-    return (await s.lw.q("select id from core.tasks where conversation_thread = '460.1' and chat_agent is not null"))[0]?.["id"];
-  })) as TaskId;
-  await s.lw.settled(thread);
-  const child = await childTitled(s.lw, thread, "dig in");
-  await s.lw.settled(child);
-  expect(await notices(s.lw)).toHaveLength(1);
-  s.lw.replyAs(s.ada, { events: answer("Mia dug in.") });
-  await s.lw.tx((x) => close(x, child, "done", { kind: "system" }));
-  await s.lw.settled(thread, 2);
-  expect(await notices(s.lw)).toHaveLength(2);
 });
 
 test("one reply per ask: two agents answering the same ask post once", async () => {

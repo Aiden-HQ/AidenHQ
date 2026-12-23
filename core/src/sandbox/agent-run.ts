@@ -106,7 +106,7 @@ export function filingGate(d: { store: Store; named: NamedDeps }): FilingGate {
       const off = repos.length ? await d.store.tx((tx) => securityPrsOff(tx, from, repos, d.named)) : [];
       return off.length ? { off: off.sort(), words: securityPrsWords(off, repos) } : undefined;
     } catch (e) {
-      log("error", "tasks", "the push policy for a filing is not read", String(e).slice(0, 200));
+      log("error", "tasks", "the push policy for a filing is not read", e);
       return undefined;
     }
   };
@@ -331,14 +331,14 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; launcher: Launche
       const note = await (async () => {
         const facts = await Promise.all(repos.map(async (repo) => ({ repo, listed: await deps.securityPrs(repo) })));
         return store.tx((tx) => securityPrsNote(tx, { ws: a.ws, task: TaskId.parse(a.task) }, facts, deps));
-      })().catch((e: unknown) => (d.log?.("codex: push policy not read", { task: a.task, error: String(e).slice(0, 200) }), undefined));
+      })().catch((e: unknown) => (d.log?.("codex: push policy not read", { task: a.task, error: e }), undefined));
       return { repos, notes: note ? [`Before you build: ${note}.`] : [] };
     },
     async launch(a, ask, step) {
       const id = sandboxIdOf(a.item, step);
       // The models the gate's reviews run, beside the run's own: its self-review calls them through this box's gateway, billed to
       // the run. Asked before the transaction; a read that fails leaves the run's own model only.
-      const review = ask.repos.length ? await (d.reviewModels?.() ?? Promise.resolve([])).catch((e: unknown) => (d.log?.("codex: review models not read", { task: a.task, error: String(e).slice(0, 200) }), [])) : [];
+      const review = ask.repos.length ? await (d.reviewModels?.() ?? Promise.resolve([])).catch((e: unknown) => (d.log?.("codex: review models not read", { task: a.task, error: e }), [])) : [];
       return store.tx(async (tx) => {
         const had = await tx.query("select deadline_at from core.sandboxes where workspace_id = $1 and id = $2", [a.ws, id]);
         if (had.rowCount) return { id, deadline: z.date().parse(had.rows[0]?.deadline_at).toISOString() };

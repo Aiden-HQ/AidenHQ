@@ -23,6 +23,7 @@
     // The updater, proc and the standalone bundler print their own process output (a CLI's answer, a worker's lines); log() is the one console call.
     { "files": ["core/src/updater/**", "core/src/proc/**", "core/src/modhost/bundle.ts", "core/src/kinds/log.ts"], "rules": { "no-console": "off" } },
     { "files": ["core/src/store/locks.ts"], "rules": { "aidenhq/no-advisory-key-sql": "off" } },
+    { "files": ["core/src/**"], "rules": { "aidenhq/no-error-text-in-error-log": "error" } },
     { "files": ["core/src/**"], "rules": { "aidenhq/no-race-timeout": "error" } },
     { "files": ["core/src/**"], "rules": { "aidenhq/no-module-name-lookup": "error" } },
     { "files": ["core/src/code/computers.ts"], "rules": { "aidenhq/no-module-name-lookup": "off" } },

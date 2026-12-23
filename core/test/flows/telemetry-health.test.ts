@@ -54,6 +54,8 @@ test("a server error is its class, a fixed code and shipped frames; nothing it s
   const vendor = errorRow({ origin: "server", component: "acme-crm", fields: Object.assign(new Error("x"), { code: "ACME_TOKEN_EXPIRED" }), site }, { root: ROOT, files: FILES, assets: new Set() });
   expect(vendor).toMatchObject({ component: "other", name: "Error", code: null });
   expect(errorRow({ origin: "server", component: "kernel", fields: "plain text", site }, { root: ROOT, files: FILES, assets: new Set() })).toMatchObject({ name: "none", frames: ["core/src/work/scheduler.ts:300"] });
+  // A list of fields holds its error too.
+  expect(errorRow({ origin: "server", component: "owner MCP", fields: ["a-tool", new RangeError("x")], site }, { root: ROOT, files: FILES, assets: new Set() })).toMatchObject({ name: "RangeError" });
   const pg = Object.assign(new Error("duplicate key"), { name: "error", severity: "ERROR", code: "23505" });
   expect(errorRow({ origin: "server", component: "store", fields: pg, site }, { root: ROOT, files: FILES, assets: new Set() })).toMatchObject({ name: "DatabaseError", code: "23505" });
 });

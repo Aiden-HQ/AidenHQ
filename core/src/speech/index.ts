@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { errText, log, refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
+import { log, refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import { DEFAULT_VOICE, isVoice, VOICES, type PrivateRoute, type SpeechVendor } from "../models/index.ts";
 import { stampGeneration, type KeyedBilling } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
@@ -87,11 +87,11 @@ export function createSpeech(d: SpeechDeps) {
       const gaveUp = new Promise<never>((_, reject) => signal?.addEventListener("abort", () => reject(signal.reason), { once: true }));
       route = await Promise.race([vendor.route(model), gaveUp]);
     } catch (e) {
-      log("error", "board", "speech: the zero data retention list could not be read", errText(e).slice(0, 200));
+      log("error", "board", "speech: the zero data retention list could not be read", e);
       return noRoute;
     }
     if (!route) return noRoute;
-    const held = await d.store.tx((tx) => d.billing.reserveKeyed(tx, ws, { key: `speech:${randomUUID()}`, component: "speech", estimateUsd: price(route) }));
+    const held = await d.store.tx((tx) => d.billing.reserveKeyed(tx, ws, { key: `speech:${randomUUID()}`, component: "speech", estimateUsd: price(route), model, provider: "openrouter" }));
     if ("kind" in held) return held;
     const row = { ws, id: held.id };
     const settle = (s: { costUsd?: number | undefined; generationId?: string | undefined }, outcome: string, httpStatus: number | undefined, startedAt: number) =>

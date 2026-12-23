@@ -5,17 +5,24 @@ type LogLevel = "debug" | "info" | "warn" | "error";
 // A field named for a credential is never printed, whatever its value looks like.
 const SECRET_KEY = /token|secret|password|passwd|authorization|api[_-]?key|credential|cookie|private[_-]?key|bearer/i;
 const DEPTH = 5;
+// One error's message, and apart from it its stack: a message can carry a whole response body.
+const ERROR_CHARS = 2000;
+
+function cut(text: string): string {
+  const at = text.indexOf("\n    at ");
+  return at < 0 ? text.slice(0, ERROR_CHARS) : text.slice(0, Math.min(at, ERROR_CHARS)) + text.slice(at, at + ERROR_CHARS);
+}
 
 // An Error as text: its masked stack, its `code` and its causes (a refused connection and a reset look alike without them).
 function errorText(e: Error, depth: number): string {
   const code = "code" in e && (typeof e.code === "string" || typeof e.code === "number") ? ` [code ${String(e.code)}]` : "";
-  const cause = e.cause === undefined || depth <= 0 ? "" : `\ncaused by: ${e.cause instanceof Error ? errorText(e.cause, depth - 1) : maskLog(String(e.cause))}`;
-  return `${maskLog(e.stack ?? e.message)}${code}${cause}`;
+  const cause = e.cause === undefined || depth <= 0 ? "" : `\ncaused by: ${e.cause instanceof Error ? errorText(e.cause, depth - 1) : cut(maskLog(String(e.cause)))}`;
+  return `${cut(maskLog(e.stack ?? e.message))}${code}${cause}`;
 }
 
 // A copy of a logged value with strings masked as a log line is, Errors as text, and credential-named fields left out, to DEPTH levels.
 function masked(v: unknown, depth = DEPTH): unknown {
-  if (typeof v === "string") return maskLog(v);
+  if (typeof v === "string") return cut(maskLog(v));
   if (v instanceof Error) return errorText(v, 3);
   if (depth <= 0) return typeof v === "object" && v !== null ? "[deep]" : v;
   if (Array.isArray(v)) return v.map((x) => masked(x, depth - 1));

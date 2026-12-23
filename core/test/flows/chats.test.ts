@@ -125,10 +125,13 @@ test("a thread chat answers in its thread, the DM's chat without; each keeps its
   const owner = { kind: "connector" as const, connection: "attesting", externalId: "owner", attestedOwner: true };
   const thread: Conversation = { key: "attesting|acct|C0TEAM123|100.1", channel: "C0TEAM123", thread: "100.1", url: "https://example.slack.com/archives/C0TEAM123/p1001" };
   const inThread = await w.tx((x) => conversationChat(x, agent, owner, thread));
-  const dm = await w.tx((x) => conversationChat(x, agent, owner, { key: "attesting|acct|D0|" }));
+  const own = { key: "attesting|acct|D0||slack:bot", entry: "slack:bot" };
+  const dm = await w.tx((x) => conversationChat(x, agent, owner, own));
   // A second message in the thread lands on the same chat, and so does a second on the DM's timeline.
   expect(await w.tx((x) => conversationChat(x, agent, owner, thread))).toBe(inThread);
-  expect(await w.tx((x) => conversationChat(x, agent, owner, { key: "attesting|acct|D0|" }))).toBe(dm);
+  expect(await w.tx((x) => conversationChat(x, agent, owner, own))).toBe(dm);
+  // The owner's DM with somebody else is a chat of its own, apart from the agent's DM and the Board's.
+  expect(await w.tx((x) => conversationChat(x, agent, owner, { key: "attesting|acct|D9|" }))).not.toBe(dm);
   expect([inThread, dm]).not.toContain(undefined);
   expect(inThread).not.toBe(dm);
   // The thread is stored on its chat: the Board reads it as the link back.

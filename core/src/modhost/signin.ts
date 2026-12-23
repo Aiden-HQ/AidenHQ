@@ -392,7 +392,7 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
         const r = await d.saveSecret?.(t.m.name, secret, value);
         if (r && "kind" in r) log("error", "signin", `${row.connection} could not save ${secret}: ${r.why}`);
       } catch (err) {
-        log("error", "signin", `${row.connection} could not save ${secret}: ${errText(err)}`);
+        log("error", "signin", `${row.connection} could not save ${secret}`, err);
       }
     }
     return { ok: true, connection: row.connection, account: row.account, ...(row.return_to ? { returnTo: row.return_to } : {}) };

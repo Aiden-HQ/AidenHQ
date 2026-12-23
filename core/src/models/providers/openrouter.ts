@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { refusalStatus, spent } from "../outcome.ts";
-import { MAX_OUTPUT } from "../prices.ts";
+import { MAX_OUTPUT, MIN_OUTPUT } from "../prices.ts";
 import { privateEndpoints } from "./openrouter-private.ts";
 import type { CatalogModel, Classified, GenerationRecord, Picks, Provider, RequestBody, SecretPort } from "../types.ts";
 
@@ -48,6 +48,8 @@ function marksCache(body: unknown): boolean {
 
 // A 402 about one request, not the key: it asks for more output than the remaining credit buys.
 const ONE_REQUEST = /requires more credits|fewer max_tokens|can only afford/i;
+// The output tokens that 402 says the remaining credit does buy.
+const AFFORDS = /can only afford (\d+)/i;
 // The key's own words for being spent (OpenRouter answers a key limit 402 or 403 depending on the limit).
 const KEY_SPENT = /insufficient credits|key limit exceeded|credit limit|out of credits/i;
 // A 404 that says the model has no usable route (zero data retention, or an empty allow-list), not a missing path.
@@ -227,7 +229,9 @@ function readOpenRouter(status: number, text: string): Classified {
   // The key's room frees as its own calls end; credit does not come back by waiting.
   if (e.metadata?.limit_source === "openrouter_in_flight_budget") return { kind: "transient", message };
   // Credit that cannot buy this request's output bound: waiting does not change the request, and a smaller one could run.
-  if (ONE_REQUEST.test(said)) return { kind: "request", message };
+  // Under the least bound a call is ever given, none can: the key is out of credit.
+  const affordable = Number(AFFORDS.exec(said)?.[1] ?? NaN);
+  if (ONE_REQUEST.test(said) && !(affordable < MIN_OUTPUT)) return { kind: "request", message, ...(affordable ? { affordable } : {}) };
   if (at === 402 || KEY_SPENT.test(said)) {
     return { kind: "quota", message: said || "the key has no credit left", ...(typeof e.reset_at === "string" ? { resetAt: e.reset_at } : {}) };
   }

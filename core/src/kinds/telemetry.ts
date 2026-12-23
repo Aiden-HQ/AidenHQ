@@ -137,7 +137,7 @@ export const Component = z.enum([
   "agent mcp", "app request", "apps", "board", "board sse", "box call", "connections", "consumer", "credentials", "delivery health", "engine", "executor", "host", "http", "identity", "jobs", "kernel", "kube", "launcher", "lifecycle", "loop", "metrics", "modhost", "modules", "notify", "ops", "owner MCP", "policy", "runners", "runtime", "sandbox", "sandbox gateway", "scheduler", "search", "settings", "setup", "signin", "sources", "spend", "store", "tasks", "telemetry", "unarmed", "update loop", "updater", "upgrade check", "work", "writes", "other",
 ]);
 /** The thrown value's class, from the runtime's and our libraries' own names; anything else is `other`, and `none` for an error line that carried no thrown value. */
-export const ErrorName = z.enum(["none", "Error", "TypeError", "RangeError", "SyntaxError", "ReferenceError", "AggregateError", "AbortError", "TimeoutError", "DOMException", "ZodError", "DatabaseError", "other"]);
+export const ErrorName = z.enum(["none", "Error", "TypeError", "RangeError", "SyntaxError", "ReferenceError", "AggregateError", "AbortError", "TimeoutError", "DOMException", "ZodError", "DatabaseError", "ModelError", "other"]);
 /** System and network error codes the runtime sets (a fixed list), or a Postgres SQLSTATE; never a code a vendor or module chose. */
 export const Errno = z.enum([
   "ECONNREFUSED", "ECONNRESET", "ECONNABORTED", "ETIMEDOUT", "ENOTFOUND", "EAI_AGAIN", "EHOSTUNREACH", "ENETUNREACH", "EPIPE", "EADDRINUSE", "ENOENT", "EACCES", "EPERM", "EEXIST", "EISDIR", "ENOTDIR", "ENOTEMPTY", "EBUSY", "EROFS", "ENOSPC", "EMFILE", "ENFILE", "ENOMEM", "EINVAL",

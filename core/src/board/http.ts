@@ -133,7 +133,7 @@ export function boardGate(gate: Gate): (route: AnyRoute) => Handler {
     if (isRefusal(out)) return refused(statusOf(out.code, r.statuses), out);
     const parsed = r.output.safeParse(bodyOf(out));
     if (!parsed.success) {
-      log("error", "board", "a route's answer didn't match its contract", [r.method, r.path, parsed.error.message]);
+      log("error", "board", "a route's answer didn't match its contract", [r.method, r.path, parsed.error]);
       return json(500, { code: "internal", why: "the kernel's answer didn't match its contract" });
     }
     const res = json(200, parsed.data);

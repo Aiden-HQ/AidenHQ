@@ -712,7 +712,8 @@ export async function scopeOfActor(w: W, by: Actor): Promise<string[] | null> {
 
 // Where a chat lives in its source: the conversation key the router uses, and the channel, thread root and permalink it
 // names (a Slack DM's main timeline has no thread). A chat made for one conversation answers there.
-export type Conversation = { key: string; channel?: string | undefined; thread?: string | undefined; url?: string | undefined };
+// `entry`: the agent's own door the words came in by (its bot's or app's DM); absent, the owner's account in a chat with others.
+export type Conversation = { key: string; channel?: string | undefined; thread?: string | undefined; url?: string | undefined; entry?: string | undefined };
 
 // A source conversation's identity, shared by the router (which opens and finds claims by it) and the chats (one per
 // conversation): the connection, its resource (channel, chat), the thread's root, if any, and the entry point it came in by
@@ -730,10 +731,11 @@ export function eventConversation(connection: string, body: unknown): Conversati
     channel: b.data.resource,
     ...(b.data.thread === undefined ? {} : { thread: b.data.thread }),
     ...(b.data.url === undefined ? {} : { url: b.data.url }),
+    ...(typeof b.data.entry === "string" && b.data.entry ? { entry: b.data.entry } : {}),
   };
 }
 
-/** Whether a conversation is its source's main timeline (a Slack DM's top-level messages): that chat is the agent's own. */
+/** Whether a conversation is its source's main timeline (a Slack DM's top-level messages). */
 const onMainTimeline = (c: Conversation): boolean => c.thread === undefined;
 
 // An enabled agent's chat task, made the first time the owner writes to it: without a conversation, the Board chat and the
@@ -783,13 +785,14 @@ async function findConversationChat(w: W, agent: AgentId, conversation: Conversa
 }
 
 /**
- * The chat an owner's own message lands on, found or made: a thread is a chat of its own, and the DM's main timeline is the
- * agent's channel chat (`chatTask`, `agents.chat_task`), so a non-threaded message keeps the chat it always had. A new
+ * The chat an owner's own message lands on, found or made. The main timeline of the agent's own DM (`entry`) is its channel chat
+ * (`chatTask`, `agents.chat_task`), which the Board shares; a thread, and the owner's DM with somebody else, is a chat of its own,
+ * so what is said to the agent alone and what comes of it never reach other people's conversation. A new
  * chat's first input is held so the message the caller adds beside it is in the same run: nothing starts on the placeholder,
  * as a Board chat's first line starts its own. `input` carries the source's own conversation (a summoned thread) to that run.
  */
 export async function conversationChat(w: W, agent: AgentId, by: Actor, conversation: Conversation, title?: string, input?: { key?: string; body: unknown }, due?: Date): Promise<TaskId | undefined> {
-  if (onMainTimeline(conversation)) return channelChat(w, agent, by, due ? { due } : {});
+  if (onMainTimeline(conversation) && conversation.entry !== undefined) return channelChat(w, agent, by, due ? { due } : {});
   const found = await findConversationChat(w, agent, conversation, "for no key update");
   if (found) return found;
   const { rows } = await w.tx.query("select name from core.agents where workspace_id = $1 and id = $2 and enabled and not internal", [w.ws, agent]);
@@ -994,14 +997,6 @@ export const UNARMED = `not exists (select 1 from core.wakes k where k.workspace
   and not exists (select 1 from core.tasks c where c.workspace_id = t.workspace_id and c.parent_id = t.id and not ${STANDING("c")} and ${OPEN_TASK("c")})
   and not ${STANDING("t")}
   and not exists (select 1 from core.fact_waits f where f.workspace_id = t.workspace_id and f.task_id = t.id and f.ended_at is null)`;
-
-/**
- * SQL over task `c` under task `t`: work the agent `agent` (an SQL text expression) handed out from `t`, whose close wakes `t`
- * (`child.done`): a task it filed under `t`, other than a stalled-work check (`check:`) or a standing task.
- */
-export const HANDED = (agent: string) => `c.workspace_id = t.workspace_id and c.parent_id = t.id and not ${STANDING("c")}
-  and c.created_by->>'kind' = 'agent' and c.created_by->>'agent' = ${agent}
-  and not exists (select 1 from core.task_markers m where m.workspace_id = c.workspace_id and m.task_id = c.id and m.marker like 'check:%')`;
 
 export const ONE_RUN = "one-run";
 

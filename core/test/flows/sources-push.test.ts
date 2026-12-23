@@ -404,6 +404,51 @@ test("a listener that ends unasked is counted by how it ended; a lease another r
   }).finally(() => observeListenEnds(undefined));
 });
 
+// A second runtime on the same database, its clock moved by `clock.offsetMs`.
+async function secondRuntime(s: S) {
+  const pusher = fakePusher();
+  const clock = { offsetMs: 0 };
+  const core = await startCore(s.w.db.url, {
+    parts: {},
+    body: async () => ({}),
+    secret: () => "test-secret-0123456789-0123456789-0123456789",
+    now: () => new Date(Date.now() + clock.offsetMs),
+    limits: () => ({ dayUsd: 100, monthUsd: 1000 }),
+    sources: { ...sourcesOpts(pusher), ws: s.w.ws },
+    sourceNeeds: allNeeds,
+  });
+  if (!core.sources) throw new Error("the second runtime runs no sources");
+  return { core, api: core.sources, pusher, clock };
+}
+
+test("a lease that expired under a slow keeper is its holder's until another runtime takes it", () =>
+  run(async (s) => {
+    await s.api.keep();
+    const [l] = s.pusher.listens;
+    if (!l) throw new Error("listen did not start");
+    const other = await secondRuntime(s);
+    try {
+      // The keeper's renewal has not landed for longer than the lease, and nobody else has taken it.
+      await s.w.q("update core.source_accounts set lease_until = now() - interval '1 second' where source = 'test'");
+      s.w.clock.offsetMs += 61_000;
+      expect(l.holds()).toBe(true);
+      expect(await s.listenPush(message(nowTs()))).toEqual({ committed: true });
+      // Now the other runtime takes it: the first one's pushes are refused at once, and its next pass ends the listen.
+      other.clock.offsetMs += 61_000;
+      await other.api.keep();
+      expect(other.pusher.listens.length).toBe(1);
+      const late = await s.listenPush(message(nowTs(5), "late"));
+      expect("kind" in late && late.code).toBe("superseded");
+      await s.api.keep();
+      expect(l.signal.aborted).toBe(true);
+      expect(l.holds()).toBe(false);
+      expect((await s.rows()).map((r) => r.text)).toEqual(["hello"]);
+      expect((await s.w.q("select lease_holder from core.source_accounts where source = 'test'"))[0]?.lease_holder).toBe(other.api.holder);
+    } finally {
+      await other.core.close();
+    }
+  }), 30_000);
+
 test("a listen that ends gives its lease back and the next pass restarts it", () =>
   run(async (s) => {
     s.pusher.ends = true;
@@ -444,20 +489,8 @@ test("a route's body cap holds whether or not the length is declared", async () 
 
 test("one lease holder", async () => {
   const s = await setup();
-  const other = fakePusher();
-  const clock = { offsetMs: 0 };
-  const second = await startCore(s.w.db.url, {
-    parts: {},
-    body: async () => ({}),
-    secret: () => "test-secret-0123456789-0123456789-0123456789",
-    now: () => new Date(Date.now() + clock.offsetMs),
-    limits: () => ({ dayUsd: 100, monthUsd: 1000 }),
-    sources: { ...sourcesOpts(other), ws: s.w.ws },
-    sourceNeeds: allNeeds,
-  });
+  const { core: second, api: api2, pusher: other, clock } = await secondRuntime(s);
   try {
-    const api2 = second.sources;
-    if (!api2) throw new Error("the second runtime runs no sources");
     await s.api.keep();
     await api2.keep();
     await s.api.keep();

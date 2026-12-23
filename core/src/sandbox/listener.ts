@@ -239,7 +239,7 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
   // code from outside the repository (`untrusted`, read again after the mint), for a repo outside the scope, and for org `local`.
   // The answer is never logged.
   const appGap = async (repo: string, gap: AppGapKind) => {
-    await d.appNeed?.(repo, gap).catch((err: unknown) => log("error", "sandbox", "the GitHub App's need was not recorded:", err instanceof Error ? err.message : "failed"));
+    await d.appNeed?.(repo, gap).catch((err: unknown) => log("error", "sandbox", "the GitHub App's need was not recorded:", err));
     return status(gap === "broken" ? 502 : 403, `gh in agent computers needs the GitHub App: ${APP_GAP[gap](repo)}. Tell the owner; this is not a product bug.`);
   };
   const gitToken = box(async (who, req) => {
@@ -271,7 +271,7 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
         // (autonomy off, a recipe-scoped run, or the run becoming untrusted), so read both again before touching the need.
         const again = await caller(req);
         if (again && !again.c.untrusted && !d.listed(repo) && !(await d.tokenRefusal(again.c)))
-          await d.scopeNeed(repo, !isPublic).catch((err: unknown) => log("error", "sandbox", "the repository-list need was not recorded:", err instanceof Error ? err.message : "failed"));
+          await d.scopeNeed(repo, !isPublic).catch((err: unknown) => log("error", "sandbox", "the repository-list need was not recorded:", err));
       }
       return status(out.code === "unavailable" ? 503 : 403, out.why);
     }
@@ -285,7 +285,7 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     } catch (e) {
       // Only the App gives a box a token: what it lacks is the owner's to fix, said in one line the agent passes on.
       if (e instanceof AppGap) return appGap(repo, e.gap);
-      log("error", "sandbox", `no GitHub token for ${repo}:`, e instanceof Error ? e.message : "failed");
+      log("error", "sandbox", `no GitHub token for ${repo}:`, e);
       return status(502, `GitHub could not give a token for ${repo} just now: try again shortly`);
     }
     await d.appNeed?.(repo, null).catch(() => undefined);

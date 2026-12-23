@@ -292,7 +292,7 @@ export function createNotices(d: Deps) {
         // Only `recordNotice` writes this kind (the event log refuses it from anything else), so every one is a notice.
         if (e.kind !== NOTICE_EVENT) continue;
         const b = OwnerNotice.safeParse(e.body);
-        if (!b.success) log("error", "notify", `event ${e.position} (${e.source}) is not a notice: ${b.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`);
+        if (!b.success) log("error", "notify", `event ${e.position} (${e.source}) is not a notice`, b.error);
         // Keyed by the id the recorder gave it, so the notice is the same one however often it was handed over.
         else {
           // Only the kernel's own notice names a decision to answer: from anything else the field is dropped.

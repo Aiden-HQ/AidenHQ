@@ -93,10 +93,10 @@ function shippedFiles(root: string): Set<string> {
   return out;
 }
 
-/** The first Error a log line carries: its fields, or a field of them. */
+/** The first Error a log line carries: its fields, or one of them (a field's value, or an item of a list). */
 function errorIn(fields: unknown): Error | undefined {
   if (fields instanceof Error) return fields;
-  if (typeof fields === "object" && fields !== null && !Array.isArray(fields)) return Object.values(fields).find((v): v is Error => v instanceof Error);
+  if (typeof fields === "object" && fields !== null) return Object.values(fields).find((v): v is Error => v instanceof Error);
   return undefined;
 }
 

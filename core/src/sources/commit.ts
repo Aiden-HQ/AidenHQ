@@ -214,12 +214,12 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
     if (!acct.rowCount) return refuse("not_live", "the account is not live or was disconnected");
     activation = z.date().parse(acct.rows[0]?.live_since);
   } else {
-    const { rows } = await tx.query("select live, disconnected_at, live_since, lease_holder, lease_until from core.source_accounts where workspace_id = $1 and source = $2 and account = $3 for no key update", [ws, key.source, key.account]);
-    const acct = z.object({ live: z.boolean(), disconnected_at: z.date().nullable(), live_since: z.date(), lease_holder: z.string().nullable(), lease_until: z.date().nullable() }).safeParse(rows[0]);
+    const { rows } = await tx.query("select live, disconnected_at, live_since, lease_holder from core.source_accounts where workspace_id = $1 and source = $2 and account = $3 for no key update", [ws, key.source, key.account]);
+    const acct = z.object({ live: z.boolean(), disconnected_at: z.date().nullable(), live_since: z.date(), lease_holder: z.string().nullable() }).safeParse(rows[0]);
     if (!acct.success) return refuse("unknown_account", `no account ${key.account} for source ${key.source}`);
     // Live input is taken only while the account is live and connected; a replay (the shadow week) runs while it is not.
     if (guard.kind !== "replay" && (!acct.data.live || acct.data.disconnected_at)) return refuse("not_live", "the account is not live or was disconnected");
-    if (guard.kind === "push" && (acct.data.lease_holder !== guard.holder || !acct.data.lease_until || acct.data.lease_until <= ctx.now || guard.alive?.() === false)) return refuse("superseded", "the lease is held elsewhere");
+    if (guard.kind === "push" && (acct.data.lease_holder !== guard.holder || guard.alive?.() === false)) return refuse("superseded", "the lease is held elsewhere");
     // A push that keeps the scope's module state current (a pin the live feed saw) reads the scope under its lock, so the state moves with its events.
     if (page.state) scope = await loadScope(tx, ws, key, { lock: true });
     liveSince = acct.data.live_since;

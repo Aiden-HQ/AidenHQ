@@ -37,7 +37,7 @@ function summaryWorld(o: { fail?: boolean; leaky?: boolean; hold?: Promise<void>
   const models: Models = {
     resolve: () => ({ model: "cheap/model", effort: "low" }),
     provider: () => "openrouter",
-    estimateUsd: () => ({ usd: 0.001, maxOutput: 600 }),
+    estimateUsd: () => ({ usd: 0.001, maxOutput: 600, provider: "openrouter" as const }),
     turn: async (r) => {
       calls.push(JSON.stringify(r.input));
       if (o.hold) await o.hold;

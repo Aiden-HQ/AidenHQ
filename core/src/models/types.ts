@@ -87,8 +87,8 @@ export class ModelError extends Error {
   // How long the upstream asked to be left alone (`Retry-After`), and the HTTP status it answered, when it did.
   readonly retryAfterMs: number | undefined;
   readonly status: number | undefined;
-  constructor(kind: ModelErrorKind, message: string, o: { resetAt?: string | undefined; unsent?: boolean; retryAfterMs?: number | undefined; status?: number | undefined } = {}) {
-    super(message);
+  constructor(kind: ModelErrorKind, message: string, o: { resetAt?: string | undefined; unsent?: boolean; retryAfterMs?: number | undefined; status?: number | undefined; cause?: unknown } = {}) {
+    super(message, o.cause === undefined ? undefined : { cause: o.cause });
     this.name = "ModelError";
     this.kind = kind;
     this.resetAt = o.resetAt;
@@ -103,6 +103,8 @@ export type Classified = {
   kind: Exclude<ModelErrorKind, "ambiguous">;
   message: string;
   resetAt?: string;
+  /** A request refused for its output bound alone: the output tokens the key's credit still buys. */
+  affordable?: number;
   /** Read from a stream's failure event: the vendor refused the call it never ran (no output, no usage), so it cost nothing. */
   refused?: boolean;
 };

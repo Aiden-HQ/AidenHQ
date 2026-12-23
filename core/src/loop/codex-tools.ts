@@ -334,7 +334,7 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
       await tx.query("release savepoint tool_call");
     } catch (e) {
       await tx.query("rollback to savepoint tool_call");
-      log("error", "box call", "its record was refused; the run's record is marked not whole", errText(e).slice(0, 200));
+      log("error", "box call", "its record was refused; the run's record is marked not whole", e);
       s.unrecorded = true;
     }
     s.failing = !out || out.isError ? s.failing + 1 : 0;

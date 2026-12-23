@@ -170,9 +170,28 @@ test("owner summons an agent", async () => {
   });
 });
 
-test("the owner's thread is its own chat, the DM's its channel chat, and a later line in the thread lands on it", () =>
+test("a line in a colleague's thread that arrives while the DM's summons is pending wakes nobody either", async () => {
+  const gate = gated();
+  await run({ answer: gate.answer }, async (s) => {
+    await s.post({ id: "D3:1", text: "cc Ada start here", owner: true, resource: "D3" });
+    await pass(s.w);
+    await until("the source is asked", async () => gate.asked, 15_000);
+    await s.post({ id: "D3:2", text: "still broken", owner: false, resource: "D3" });
+    await s.post({ id: "D3:3", text: "fixed tomorrow", owner: true, resource: "D3", thread: "2" });
+    await s.post({ id: "D3:4", text: "and under my ask", owner: true, resource: "D3", thread: "1" });
+    await pass(s.w);
+    gate.open("ok", true);
+    await claimIs(s, "filed");
+    await until("the ask's own thread opens", async () => (await s.chats(s.ada)).length === 2, 15_000);
+    expect((await s.chats(s.ada)).map((c) => c.conversation_thread)).toEqual([null, "1"]);
+    const rows = await s.w.q("select c.body, c.author->>'kind' as by from core.comments c join core.tasks t on t.workspace_id = c.workspace_id and t.id = c.task_id where t.conversation_channel = 'D3' and c.body like '%fixed tomorrow%'");
+    expect(rows).toMatchObject([{ by: "system", body: expect.stringContaining("not addressed to you") }]);
+  });
+});
+
+test("each of the owner's threads and DMs with others is a chat of its own, and a later line in the thread lands on it", () =>
   run({}, async (s) => {
-    // Two threads and the DM's main timeline each open their own chat; a second message in a thread reuses its chat.
+    // Two threads and a DM's main timeline each open their own chat; a second message in a thread reuses its chat.
     await s.post({ id: "C0TEAM:100.1", text: "cc Ada look at this", owner: true, resource: "C0TEAM", thread: "100.1" });
     await pass(s.w);
     await claimIs(s, "filed");
@@ -184,21 +203,21 @@ test("the owner's thread is its own chat, the DM's its channel chat, and a later
     await claimIs(s, "filed", 3);
     await s.post({ id: "C0TEAM:100.3", text: "cc Ada again in the first thread", owner: true, resource: "C0TEAM", thread: "100.1" });
     await pass(s.w);
-    // Two thread chats and the DM's one: the DM's is the channel chat, with no conversation; each thread names its own.
+    // Two thread chats and the DM's one, each naming its own conversation.
     const chats = z.array(z.object({ id: z.string(), conversation: z.string().nullable(), conversation_channel: z.string().nullable(), conversation_thread: z.string().nullable(), conversation_url: z.string().nullable() })).parse(await s.chats(s.ada));
-    expect(chats.map((c) => c.conversation_thread)).toEqual([null, "100.1", "200.2"]);
-    expect(chats[0]).toMatchObject({ conversation: null });
-    expect(chats[1]).toMatchObject({ conversation: `${CONN}|acct|C0TEAM|100.1`, conversation_channel: "C0TEAM", conversation_url: expect.stringContaining("/archives/C0TEAM/p100.1") });
-    expect(chats[2]).toMatchObject({ conversation: `${CONN}|acct|C0TEAM|200.2`, conversation_thread: "200.2" });
+    expect(chats.map((c) => c.conversation_thread)).toEqual(["100.1", "200.2", null]);
+    expect(chats[2]).toMatchObject({ conversation: `${CONN}|acct|D0DM|`, conversation_channel: "D0DM" });
+    expect(chats[0]).toMatchObject({ conversation: `${CONN}|acct|C0TEAM|100.1`, conversation_channel: "C0TEAM", conversation_url: expect.stringContaining("/archives/C0TEAM/p100.1") });
+    expect(chats[1]).toMatchObject({ conversation: `${CONN}|acct|C0TEAM|200.2`, conversation_thread: "200.2" });
     // The first thread's chat holds both its lines; the DM's its one. Each thread's chat is one chat on the Board.
     expect((await s.w.q("select count(*)::int as n from core.tasks where chat_agent = $1", [s.ada]))[0]).toMatchObject({ n: 3 });
     const held = async (conversation: string | null) => (await s.w.q("select c.body from core.comments c join core.tasks t on t.workspace_id = c.workspace_id and t.id = c.task_id where t.chat_agent = $1 and t.conversation is not distinct from $2::text order by c.at", [s.ada, conversation])).map((r) => String(r.body));
     expect(await held(`${CONN}|acct|C0TEAM|100.1`)).toEqual(["cc Ada look at this", "cc Ada again in the first thread"]);
     expect(await held(`${CONN}|acct|C0TEAM|200.2`)).toEqual(["cc Ada and this one"]);
-    expect(await held(null)).toEqual(["cc Ada in the DM"]);
+    expect(await held(`${CONN}|acct|D0DM|`)).toEqual(["cc Ada in the DM"]);
     // The thread chat's first run carries the summons' own conversation and message, so the agent can fetch the thread it answers.
     const input = z.object({ body: z.object({ kind: z.string().optional(), conversation: z.string().optional(), message: z.string().optional() }) }).parse(
-      (await s.w.q("select sender, body from core.inputs where task_id = $1 order by revision", [chats[1]?.id])).find((r) => String((r.sender as { kind?: string }).kind ?? "") === "connector" && (r.body as { kind?: string }).kind === "summon"),
+      (await s.w.q("select sender, body from core.inputs where task_id = $1 order by revision", [chats[0]?.id])).find((r) => String((r.sender as { kind?: string }).kind ?? "") === "connector" && (r.body as { kind?: string }).kind === "summon"),
     );
     expect(input.body).toMatchObject({ conversation: `${CONN}|acct|C0TEAM|100.1`, message: "C0TEAM:100.1" });
   }));
@@ -384,12 +403,12 @@ test("a channel keeps the owner's account and the bot as separate conversations 
 
 test("the owner's reply in a DM thread opens that thread's chat, apart from the DM's own", () =>
   run({}, async (s) => {
-    // The DM's top-level line opens the DM's channel chat; the owner's reply inside that message's thread opens the thread's.
+    // The DM's top-level line opens the DM's chat; the owner's reply inside that message's thread opens the thread's.
     await s.post({ id: "D1:1", text: "cc Ada start here", owner: true, resource: "D1" });
     await pass(s.w);
     await claimIs(s, "filed");
-    // The DM's timeline is the agent's channel chat: the one `agents.chat_task` names, with no conversation of its own.
-    expect(await s.chats(s.ada)).toEqual([{ id: expect.any(String), conversation: null, conversation_channel: null, conversation_thread: null, conversation_url: null }]);
+    // The DM with somebody else is that conversation's chat, not the agent's channel chat.
+    expect(await s.chats(s.ada)).toMatchObject([{ conversation: `${CONN}|acct|D1|`, conversation_channel: "D1", conversation_thread: null }]);
     await s.post({ id: "D1:2", text: "cc Ada and in this thread", owner: true, resource: "D1", thread: "1" });
     await pass(s.w);
     await until("the follow-up lands", async () => (await s.chats(s.ada)).length === 2 && true, 15_000);

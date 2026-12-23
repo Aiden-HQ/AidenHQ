@@ -555,7 +555,7 @@ export async function startCore(
   // A slow vendor lookup holds up nothing else and never overlaps itself.
   const estimates = singleFlight(async () => {
     const n = await settleEstimates(store, deps.generation);
-    if (n) log("error", "spend", `settled ${n} calls that were closed at their estimate`);
+    if (n) log("info", "spend", `settled ${n} calls that were closed at their estimate`);
   });
   if (srcCfg && schemaDeps) {
     for (const l of srcCfg.loaded) {
@@ -614,7 +614,7 @@ export async function startCore(
       const pick = models.resolve("role:default");
       const request = { model: pick.model, effort: pick.effort, instructions: call.instructions, input: [{ role: "user" as const, content: call.input }], tools: [], affinity: "route", maxOutput: 100 };
       // For someone else before their policy exists: the outsider share decides whether it runs at all.
-      const routing = { ...billing, reserveKeyed: (tx: Tx, w: WorkspaceId, o: { key: string; component: string; estimateUsd: number }) => reserveKeyed(tx, w, { ...o, outside: true }, limits) };
+      const routing = { ...billing, reserveKeyed: (tx: Tx, w: WorkspaceId, o: Parameters<KeyedBilling["reserveKeyed"]>[2]) => reserveKeyed(tx, w, { ...o, outside: true }, limits) };
       const out = await keyedTurn({ store, models, billing: routing }, ws, { key: call.key, component: OUTSIDE_ROUTE, request, roomUsd: 0.05, timeoutMs: 60_000 });
       return "turn" in out && out.turn.kind === "final" ? out.turn.text : null;
     },

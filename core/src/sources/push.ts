@@ -205,7 +205,7 @@ export function mountWebhooks(http: Http, deps: WebhookDeps): void {
         { maxBody: WEBHOOK_MAX },
       );
     } catch (err) {
-      log("error", "sources", `${name}'s webhook path ${path} is not available: ${errText(err)}; its webhook is off`);
+      log("error", "sources", `${name}'s webhook path ${path} is not available; its webhook is off`, err);
     }
   }
 }
@@ -216,19 +216,20 @@ let listenEnded: ListenEndObserver | undefined;
 export function observeListenEnds(fn: ListenEndObserver | undefined): void {
   listenEnded = fn;
 }
-// The module host's own word for how the call ended (runtime/sources.ts); `letGo`: it asked whether the lease still held and heard no.
-function endOf(err: unknown, letGo: boolean): ListenEnd {
+// The module host's own word for how the call ended (runtime/sources.ts). A lease another runtime took is counted by the keeper.
+function endOf(err: unknown): ListenEnd {
   const how = z.object({ invoke: z.enum(["worker_restarted", "timeout", "cancelled"]) }).safeParse(err).data?.invoke;
-  return how === "cancelled" ? (letGo ? "lease" : "replaced") : (how ?? "failed");
+  return how === "cancelled" ? "replaced" : (how ?? "failed");
 }
 
 export type Listeners = { readonly holder: string; pass(): Promise<void>; stop(): Promise<void> };
-type Held = { ws: WorkspaceId; src: LoadedSource; account: string; until: Date; ctrl: AbortController; position: string | null; done: Promise<void> };
+type Held = { ws: WorkspaceId; src: LoadedSource; account: string; ctrl: AbortController; position: string | null; done: Promise<void> };
 const Candidate = z.object({ workspace_id: WorkspaceId, source: z.string(), account: z.string() });
 
 // The lease keeper: one live `listen` per source account across every runtime. Each pass renews the leases this
 // runtime holds (a lease it cannot renew is lost and its `listen` cancelled at once) and takes free or expired ones of
-// live, connected accounts whose source listens. A `listen` that ends (a worker restart) gives its lease back, so the
+// live, connected accounts whose source listens. Expiry only lets another runtime take a lease: its holder keeps it, however
+// late the renewal, until the row names someone else. A `listen` that ends (a worker restart) gives its lease back, so the
 // next pass, here or elsewhere, starts it again.
 export function startListeners(deps: PushDeps & { loaded(): LoadedSource[] }, o: { holder?: string } = {}): Listeners {
   const holder = o.holder ?? randomUUID();
@@ -246,7 +247,7 @@ export function startListeners(deps: PushDeps & { loaded(): LoadedSource[] }, o:
     held.delete(k);
     // A listener that ends cannot report its own health again (host calls need a live call), so the module's degraded row is
     // cleared here, before the call is cancelled. A listener still running says it again on its next pass.
-    await deps.store.pool.query("delete from core.module_health where workspace_id = $1 and module = $2", [h.ws, h.src.module]).catch((err: unknown) => log("error", "sources", `could not clear the health of ${h.src.module}`, errText(err).slice(0, 500)));
+    await deps.store.pool.query("delete from core.module_health where workspace_id = $1 and module = $2", [h.ws, h.src.module]).catch((err: unknown) => log("error", "sources", `could not clear the health of ${h.src.module}`, err));
     h.ctrl.abort();
     await release(h);
   };
@@ -254,23 +255,17 @@ export function startListeners(deps: PushDeps & { loaded(): LoadedSource[] }, o:
   const start = (k: string, h: Omit<Held, "done">) => {
     const entry: Held = { ...h, done: Promise.resolve() };
     held.set(k, entry);
-    let letGo = false;
-    const holds = () => {
-      const still = held.get(k) === entry && entry.until > deps.now();
-      letGo ||= !still;
-      return still;
-    };
     entry.done = deps.calls
-      .listen(h.src, h.account, { holds, signal: h.ctrl.signal, position: h.position })
+      .listen(h.src, h.account, { holds: () => held.get(k) === entry, signal: h.ctrl.signal, position: h.position })
       .then(
         () => undefined,
         (err: unknown) => {
-          if (!h.ctrl.signal.aborted && !stopped) listenEnded?.(h.src.decl.name, endOf(err, letGo));
-          if (!h.ctrl.signal.aborted) log("error", "sources", `listen of ${h.src.decl.name}/${h.account} ended`, errText(err).slice(0, 500));
+          if (!h.ctrl.signal.aborted && !stopped) listenEnded?.(h.src.decl.name, endOf(err));
+          if (!h.ctrl.signal.aborted) log("error", "sources", `listen of ${h.src.decl.name}/${h.account} ended`, err);
         },
       )
       .then(() => lose(k, entry))
-      .catch((err: unknown) => log("error", "sources", `releasing the lease of ${h.src.decl.name}/${h.account} failed`, errText(err).slice(0, 500)));
+      .catch((err: unknown) => log("error", "sources", `releasing the lease of ${h.src.decl.name}/${h.account} failed`, err));
   };
 
   const tick = async () => {
@@ -284,11 +279,8 @@ export function startListeners(deps: PushDeps & { loaded(): LoadedSource[] }, o:
            and c.workspace_id = a.workspace_id and c.name = $6 and (c.status = 'connected' or c.outage_since is not null)`,
         [h.ws, h.src.decl.name, h.account, holder, until, h.src.connection],
       );
-      if (r.rowCount === 1) {
-        h.until = until;
-        continue;
-      }
-      // Another runtime took an account that is still wanted: the lease lapsed. A disconnect or a switch-off is not a loss.
+      if (r.rowCount === 1) continue;
+      // Another runtime took an account that is still wanted. A disconnect or a switch-off is not a loss.
       const taken = await deps.store.pool.query("select 1 from core.source_accounts where workspace_id = $1 and source = $2 and account = $3 and lease_holder is distinct from $4 and live and disconnected_at is null", [h.ws, h.src.decl.name, h.account, holder]);
       if (taken.rowCount && held.get(k) === h) listenEnded?.(h.src.decl.name, "lease");
       await lose(k, h);
@@ -315,7 +307,7 @@ export function startListeners(deps: PushDeps & { loaded(): LoadedSource[] }, o:
       );
       // The connection resumes from the last position a committed push reached.
       const position = z.string().nullable().catch(null).parse(took.rows[0]?.position);
-      if (took.rowCount === 1) start(k, { ws: c.workspace_id, src, account: c.account, until, ctrl: new AbortController(), position });
+      if (took.rowCount === 1) start(k, { ws: c.workspace_id, src, account: c.account, ctrl: new AbortController(), position });
     }
   };
 
@@ -325,7 +317,7 @@ export function startListeners(deps: PushDeps & { loaded(): LoadedSource[] }, o:
     chain = p.catch(() => undefined);
     return p;
   };
-  const keep = () => void pass().catch((err: unknown) => log("error", "sources", "the lease keeper failed", errText(err).slice(0, 500)));
+  const keep = () => void pass().catch((err: unknown) => log("error", "sources", "the lease keeper failed", err));
   const timer = setInterval(keep, RENEW_MS);
   // The first pass at once: a listen (a doorbell) is up as the kernel starts, not a renewal period later.
   keep();
