@@ -26,21 +26,41 @@ import type { ToolCall, ToolResult } from "../writes/index.ts";
 // channel failed waits and retries with backoff until one delivers. Routine notices (`done`, `info`) wait for the owner's
 // 9:00 digest instead; the channel the owner last wrote from goes first.
 
+/**
+ * The one answer to "can this channel reach the owner", for delivery and the Board. `up` unless its connection is known and
+ * not connected (a credential-free one, like push, is connected once loaded); `reaches` when it is up, the owner has paired
+ * where its setup pairs them, and a device has push turned on where it sends to devices.
+ */
+export async function liveChannels<C extends Channel>(db: Pick<Tx, "query">, ws: WorkspaceId, channels: C[]): Promise<(C & { up: boolean; reaches: boolean })[]> {
+  const { rows } = await db.query(
+    `select array(select name from core.connections where workspace_id = $1 and status <> 'connected') as down,
+            array(select connection from core.connection_owners where workspace_id = $1) as paired,
+            exists (select 1 from core.push_subscriptions where workspace_id = $1) as devices`,
+    [ws],
+  );
+  const s = z.object({ down: z.array(z.string()), paired: z.array(z.string()), devices: z.boolean() }).parse(rows[0]);
+  return channels.map((c) => {
+    const up = !s.down.includes(c.connection);
+    return { ...c, up, reaches: up && (c.pairs === undefined || s.paired.includes(c.pairs)) && (!c.devices || s.devices) };
+  });
+}
+
 type NoticeKind = (typeof NOTICE_KINDS)[number];
 type Notice = OwnerNotice & { source: string; task?: TaskId; at: Date };
 /** A held notice re-checked as the digest promotes it or a stale retry starts: its rebuilt text, `drop` when it no longer stands, undefined when it is not its kind. */
 export type HeldReview = (notice: { subject: string | null; source: string; text: string }, context: { id: string; stale: boolean }) => Promise<{ text: string } | { drop: true } | undefined>;
 /** A channel module's notice transport: its connection's declared `channel.send` tool, and its optional `typing` and
- *  `unpaired` tools, and the `settle` tool of one that shows a question's buttons. */
-export type Channel = { module: string; connection: string; tool: string; silent: boolean; typing?: string; unpaired?: string; settle?: string; byEntry?: Record<string, string> };
-/** A notice transport, and whether its connection can send now. */
-type Live = Channel & { up: boolean };
+ *  `unpaired` tools, and the `settle` tool of one that shows a question's buttons. `pairs`: the connection a setup step pairs
+ *  the owner on before this one has anyone to send to; `devices`: it sends to the owner's devices (web push). */
+export type Channel = { module: string; connection: string; tool: string; silent: boolean; typing?: string; unpaired?: string; settle?: string; byEntry?: Record<string, string>; pairs?: string; devices?: true };
+/** A notice transport, whether its connection can send now (`up`), and whether the owner would get it (`reaches`). */
+type Live = Channel & { up: boolean; reaches: boolean };
 type SystemWrite = (ws: WorkspaceId, w: ToolCall & { run: string; name: string; claim?: string }) => Promise<ToolResult>;
 type SystemResume = (ws: WorkspaceId, w: { run: string; name: string; claim?: string }) => Promise<ToolResult | undefined>;
 type Deps = {
   store: Store;
   ws: WorkspaceId;
-  // Every declared channel, and whether its connection is connected now.
+  // Every declared channel, as it stands now (`liveChannels`).
   channels(): Promise<Live[]>;
   // The module that owns a connection (the owner's words name the connection they came in on).
   moduleOf(connection: string): string | undefined;
@@ -98,7 +118,7 @@ const Cursor = z.coerce.bigint();
 /** The order to try: the channel the owner last wrote from, then the owner's channel setting among the connected channels
  *  (a saved name for no installed module falls back to every channel, in the modules' declared order); silent ones go
  *  last for what needs the owner now. An explicit empty setting tries none. */
-function channelOrder(setting: unknown, connected: Channel[], kind: NoticeKind, last?: string | null): Channel[] {
+export function channelOrder<C extends Channel>(setting: unknown, connected: C[], kind: NoticeKind, last?: string | null): C[] {
   const modules = connected.map((c) => c.module);
   const saved = z.array(z.string()).safeParse(setting);
   let listed: string[];
@@ -321,6 +341,10 @@ export function createNotices(d: Deps) {
     // Today's digest already went: one plain read, no transaction.
     const was = await d.store.pool.query("select 1 from core.notice_cursor where workspace_id = $1 and digest_date = $2", [d.ws, local.date]);
     if (was.rowCount) return;
+    // While no channel can reach the owner the held rows wait, and are re-checked when one can: one catch-up, not one a day.
+    const all = await d.channels();
+    const tried = channelOrder(d.setting("channels"), all, "report");
+    if (all.length && !tried.some((c) => c.reaches)) return;
     await d.store.tx(async (tx) => {
       const c = await tx.query("select digest_date, last_channel from core.notice_cursor where workspace_id = $1 for update", [d.ws]);
       if (!c.rowCount || c.rows[0]?.digest_date === local.date) return;
@@ -491,8 +515,9 @@ async function stillWaiting(tx: Tx, ws: WorkspaceId, at: Date): Promise<string |
   // A notice that waited out its moment (an outage held it) is settled by what is true now, one rule for every kind: a decision
   // or a question goes only while it is still open; an alert goes unless the same re-check as a held notice's says it no
   // longer stands (its text rebuilt if it changed); news (a report, a done, an info) goes into the next digest instead of a
-  // burst. Returns true when it was settled here (dropped or held), false when it goes now.
-  async function stale(n: z.infer<typeof Row>): Promise<boolean> {
+  // burst. With no channel that can reach the owner, an alert waits for that digest too. Returns true when it was settled here
+  // (dropped or held), false when it goes now.
+  async function stale(n: z.infer<typeof Row>, reachable: boolean): Promise<boolean> {
     const settle = async (state: "duplicate" | "digest") => {
       await d.store.pool.query("update core.notices set state = $3 where workspace_id = $1 and id = $2 and state = 'queued'", [d.ws, n.id, state]);
       return true;
@@ -503,11 +528,12 @@ async function stillWaiting(tx: Tx, ws: WorkspaceId, at: Date): Promise<string |
     if (n.source.startsWith("digest:") || n.kind === "reply") return false;
     if (n.kind !== "alert") return settle("digest");
     const v = await d.review?.({ subject: n.subject, source: n.source, text: n.text }, { id: n.id, stale: true });
-    if (!v) return false;
-    if ("drop" in v) return settle("duplicate");
-    n.text = v.text;
-    await setNotice(n.id, { text: v.text });
-    return false;
+    if (v && "drop" in v) return settle("duplicate");
+    if (v) {
+      n.text = v.text;
+      await setNotice(n.id, { text: v.text });
+    }
+    return reachable ? false : settle("digest");
   }
 
   // Is what a decision notice asks still open: its decision pending, its question still what the task waits on, its owner-wait
@@ -537,7 +563,7 @@ async function stillWaiting(tx: Tx, ws: WorkspaceId, at: Date): Promise<string |
       n = { ...n, channels };
     }
     // A notice whose round has not started and that waited past STALE_MS is re-checked first, once per round start.
-    if (n.at === 0 && n.channel === null && now().getTime() - n.created_at.getTime() > STALE_MS && (await stale(n))) return;
+    if (n.at === 0 && n.channel === null && now().getTime() - n.created_at.getTime() > STALE_MS && (await stale(n, n.channels.some((m) => by.get(m)?.reaches === true)))) return;
     // A question that is no longer open (or whose row is gone) is never asked: its notice ends here, whatever channels there are.
     const asks = n.source.startsWith(QUESTION);
     const live = async () => {
@@ -555,8 +581,9 @@ async function stillWaiting(tx: Tx, ws: WorkspaceId, at: Date): Promise<string |
         const question = asks ? await live() : undefined;
         if (asks && !question) return void (await setNotice(n.id, { state: "duplicate" }));
         const c = by.get(module);
-        // A channel that is off or not connected now is passed over on this round.
-        if (!c?.up) continue;
+        // A channel that can't reach the owner now is passed over on this round; a reply into the thread they asked in needs
+        // only its connection.
+        if (!c?.up || (!c.reaches && !(n.to_channel && n.to_thread && module === n.prefer))) continue;
         await setNotice(n.id, { at: i, channel: module });
         // A thread answered through the identity that received it: the notice's entry names another connection tool of this
         // module (`slack:app:<id>`: that app's bot, the only one in that DM). Its own account is pinned by the module's hook.
@@ -631,9 +658,9 @@ async function stillWaiting(tx: Tx, ws: WorkspaceId, at: Date): Promise<string |
       if (r.kind === "unknown") return { sent: false, reason: "it may have been sent: check the channel before trying again" };
       return { sent: false, reason: r.kind === "refused" ? r.why : r.error };
     },
-    /** Every installed notice transport and whether its connection can send now: the Board's set-up dot. */
+    /** Every installed notice transport and whether it can reach the owner now: the Board's set-up dot. */
     async ready(): Promise<{ module: string; up: boolean }[]> {
-      return (await d.channels()).map((c) => ({ module: c.module, up: c.up }));
+      return (await d.channels()).map((c) => ({ module: c.module, up: c.reaches }));
     },
     /** Takes in every new notice and delivers every due one; resolves when the pass is done. */
     pass: () => (loop ? loop.run() : pass()),

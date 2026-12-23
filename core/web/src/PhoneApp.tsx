@@ -1,6 +1,8 @@
 // Settings' Phone app card: install AidenHQ on a phone or desktop, turn on its notifications, and see which devices get them.
 import { useCallback, useEffect, useState } from "react";
 import { pushApi, type PushDevice } from "./kernel-push";
+import { readAgain } from "./cache";
+import { channelsQuery } from "./queries";
 import { hereId, platformOf, preparePush, pushSupported, removeDevice, standalone, subscribeHere, type Prepared } from "./phone";
 import { agoLabel, errText } from "./util";
 import { Button, FieldRow, Input, StatusDot } from "./ui";
@@ -33,7 +35,8 @@ export function PhoneApp({ owner }: { owner: boolean }) {
     preparePush().then((p) => (setPrepared(p), setDevices(p.devices)), refused);
   }, [owner, supported, needsInstall, refused]);
 
-  const reload = () => pushApi.list().then((l) => setDevices(l.devices), fail);
+  // A device added or removed changes whether push can reach the owner: the channel dots below read it again.
+  const reload = () => (void readAgain(channelsQuery.key), pushApi.list().then((l) => setDevices(l.devices), fail));
   const turnOn = () => {
     if (!prepared || busy) return;
     setBusy(true);
