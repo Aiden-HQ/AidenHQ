@@ -222,7 +222,7 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
       secrets,
     }),
     ...setupTripRoutes({ setup }),
-    ...speechRoutes({ store, setting: async (ws) => (await settings.read(ws, [{ kind: "setting", key: "speech" }]))[0]?.value, billing: p.billing, modules: m, vendor: o.speech }),
+    ...speechRoutes({ store, setting: async (ws, key) => (await settings.read(ws, [{ kind: "setting", key }]))[0]?.value, billing: p.billing, modules: m, vendor: o.speech }),
     ...(o.routes ? o.routes({ ...p, ws: o.ws }) : []),
     ...moduleRoutes({ store, settings, modules: { registry: () => m.registry, catalogue: () => m.catalogue(), consent: (dir, tier, alsoOn) => m.consent(dir, tier, alsoOn), marketplaces: (ws) => savedMarketplaces(store, ws), advisories: async () => { const got = await m.readOwner({ connection: "library_hub", tool: "advisories", args: {} }); return got.kind === "ok" ? got.result : []; } }, fetch: o.library.fetch, root: o.library.root, share: sharePort(m, p.writes) }),
   ];

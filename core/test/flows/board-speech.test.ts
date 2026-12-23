@@ -14,6 +14,7 @@ const vendor = {
   calls: [] as { path: string; body: Record<string, unknown> }[],
   list: [] as unknown[],
   status: 200,
+  pcm: "audio/pcm",
   cut: false,
   // `hang`: the next answer never comes; `dropped` counts the calls their caller gave up on.
   hang: false,
@@ -36,7 +37,7 @@ const server = Bun.serve({
     if (vendor.cut) return new Response("{not json", { headers: { "x-generation-id": "gen-cut" } });
     if (path === "/audio/speech") {
       const pcm = vendor.calls.at(-1)!.body["response_format"] === "pcm";
-      return new Response(pcm ? "pcm bytes!" : "mp3 bytes", { headers: { "content-type": pcm ? "audio/pcm" : "audio/mpeg", "x-generation-id": "gen-say" } });
+      return new Response(pcm ? "pcm bytes!" : "mp3 bytes", { headers: { "content-type": pcm ? vendor.pcm : "audio/mpeg", "x-generation-id": "gen-say" } });
     }
     return Response.json({ text: ` ${SAID} `, usage: { seconds: 2, cost: 0.0004 } });
   },
@@ -174,6 +175,18 @@ describe("speech for a module", () => {
     expect(wav.subarray(44).toString()).toBe("pcm bytes!");
     expect(vendor.calls.at(-1)!.body).toEqual({ model: "hexgrad/kokoro-82m", input: SAID, voice: "af_heart", response_format: "pcm", provider: { zdr: true, only: ["keeps-nothing/b"] } });
     expect(await spend(w)).toMatchObject([{ component: "speech", status: "settled" }]);
+
+    // Another voice is another model and speaker, at its own rate and price.
+    vendor.list = [...listed(), endpoint("elevenlabs/eleven-v4-turbo", "elevenlabs", false, "0.00004")];
+    vendor.pcm = "audio/pcm;rate=44100;channels=1";
+    const other = await boardModulesWorld(mods, { speech: speech() });
+    await setting(other, "voice", "elevenlabs");
+    const heard = Buffer.from(((await say(other, { text: SAID })) as { audio_base64: string }).audio_base64, "base64");
+    expect([heard.readUInt32LE(24), heard.readUInt32LE(28)]).toEqual([44_100, 88_200]);
+    expect(vendor.calls.at(-1)!.body).toMatchObject({ model: "elevenlabs/eleven-v4-turbo", voice: "sarah", provider: { zdr: true, only: ["elevenlabs"] } });
+    expect(await spend(other)).toMatchObject([{ status: "settled", cost_usd: expect.closeTo(0.00004 * SAID.length, 8) }]);
+    vendor.pcm = "audio/pcm";
+    await other.close();
 
     const before = vendor.calls.length;
     expect(await say(w, { text: SAID }, "nosy")).toEqual({ error: expect.stringContaining("speech.say") });

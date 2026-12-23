@@ -5,8 +5,6 @@ import { createSpeech, type SpeechDeps } from "../speech/index.ts";
 
 // `speech.say`: a short text in the voice and engine of the Board's Listen, as a WAV a module can play. The same spend
 // limit, zero-retention rule and one-at-a-time turn as Listen (src/speech), the turn counted per module.
-// Kokoro's `pcm`: 16-bit little-endian mono.
-const RATE = 24_000;
 
 export function bindSpeechSay(host: ModuleHost, d: SpeechDeps & { ws: WorkspaceId }): void {
   const Args = HostFns["speech.say"].args;
@@ -27,8 +25,9 @@ export function bindSpeechSay(host: ModuleHost, d: SpeechDeps & { ws: WorkspaceI
       if (out === "late" || ("kind" in out && signal.aborted)) return { refused: "timeout", why: "the speech service gave no audio in time" };
       if ("kind" in out) return refused(out);
       // An answer that is not whole 16-bit samples is no audio.
-      if (!out.value.length || out.value.length % 2) return { refused: "failed", why: "the speech service sent no usable audio. Try again." };
-      return { audio_base64: wav(out.value).toString("base64"), mime: "audio/wav" };
+      const { audio, rate } = out.value;
+      if (!audio.length || audio.length % 2) return { refused: "failed", why: "the speech service sent no usable audio. Try again." };
+      return { audio_base64: wav(audio, rate).toString("base64"), mime: "audio/wav" };
     },
     (m) => m.manifest.powers?.includes("speech") === true,
   );
@@ -37,8 +36,8 @@ export function bindSpeechSay(host: ModuleHost, d: SpeechDeps & { ws: WorkspaceI
 const WHY: Record<string, "unavailable" | "limit" | "busy"> = { no_key: "unavailable", no_private_endpoint: "unavailable", reading_unavailable: "unavailable", spend_limit: "limit", speech_busy: "busy" };
 const refused = (r: Refusal) => ({ refused: WHY[r.code] ?? "failed", why: r.why });
 
-/** The samples behind the 44-byte header of a PCM WAV file. */
-function wav(pcm: Buffer): Buffer {
+/** 16-bit little-endian mono samples behind the 44-byte header of a PCM WAV file. */
+function wav(pcm: Buffer, rate: number): Buffer {
   const h = Buffer.alloc(44);
   h.write("RIFF", 0);
   h.writeUInt32LE(36 + pcm.length, 4);
@@ -46,8 +45,8 @@ function wav(pcm: Buffer): Buffer {
   h.writeUInt32LE(16, 16);
   h.writeUInt16LE(1, 20); // PCM
   h.writeUInt16LE(1, 22); // mono
-  h.writeUInt32LE(RATE, 24);
-  h.writeUInt32LE(RATE * 2, 28);
+  h.writeUInt32LE(rate, 24);
+  h.writeUInt32LE(rate * 2, 28);
   h.writeUInt16LE(2, 32);
   h.writeUInt16LE(16, 34);
   h.write("data", 36);

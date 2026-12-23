@@ -109,7 +109,7 @@ export const HostFns = {
     }),
   ),
   // A short text read aloud, for module code outside an agent's run (a module with the power `speech`): the voice and engine of the Board's Listen, counted and limited
-  // as it, only at hosts that keep nothing. `audio_base64` is a whole WAV file: 16-bit mono PCM, 24 kHz. It answers within
+  // as it, only at hosts that keep nothing. `audio_base64` is a whole WAV file: 16-bit mono PCM, at the rate its header names, which depends on the voice. It answers within
   // `timeout_ms`, or says why not: `unavailable` (no key, no host that keeps nothing, or Speech is on this server, which has
   // no voice), `limit` (the install's spend limit), `busy` (the module's earlier ones are still going), `timeout` or `failed`.
   "speech.say": fn(

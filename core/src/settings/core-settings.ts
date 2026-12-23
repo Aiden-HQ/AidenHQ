@@ -54,9 +54,16 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
   },
   speech: {
     title: "Speech",
-    doc: "Where the board turns speech into text and reads replies aloud. openrouter (default): Whisper large v3 turbo and Kokoro on OpenRouter, only at providers that keep nothing. server: dictation runs on this server (the Voice notes add-on: about 2 GB of memory and 8 GB of disk) and reading aloud is off, as no on-server voice ships yet. Telegram voice notes are always turned into text on this server.",
+    doc: "Where the board turns speech into text and reads replies aloud. openrouter (default): Whisper large v3 turbo and the picked voice on OpenRouter, only at providers that keep nothing. server: dictation runs on this server (the Voice notes add-on: about 2 GB of memory and 8 GB of disk) and reading aloud is off, as no on-server voice ships yet. Telegram voice notes are always turned into text on this server.",
     default: "openrouter",
     values: ["openrouter", "server"],
+    writers: ["owner"],
+  },
+  voice: {
+    title: "Voice",
+    doc: "The voice that reads replies aloud and speaks in calls, on OpenRouter at a provider that keeps nothing. inworld = Inworld TTS-2 Flash ($15 per million characters); elevenlabs = ElevenLabs v4 Turbo ($40); voxtral = Mistral Voxtral 3.1 ($13); kokoro (default) = Kokoro ($1, an older open model). An hour of speech is about 50,000 characters. Not used while Speech is on this server.",
+    default: "kokoro",
+    values: ["kokoro", "inworld", "elevenlabs", "voxtral"],
     writers: ["owner"],
   },
   exposure: {

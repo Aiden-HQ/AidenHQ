@@ -518,7 +518,7 @@ export async function startCore(
   if (host) bindIncidents(host, { store, ws: host.registry.ws, run: incidents });
   if (host) registerSourceOps(host);
   // The speech vendor is the Board's: a core with no Board has no voice.
-  if (host) bindSpeechSay(host, { store, ws: host.registry.ws, billing, vendor: deps.board?.speech, setting: async (ws) => (await settings.read(ws, [{ kind: "setting", key: "speech" }]))[0]?.value });
+  if (host) bindSpeechSay(host, { store, ws: host.registry.ws, billing, vendor: deps.board?.speech, setting: async (ws, key) => (await settings.read(ws, [{ kind: "setting", key }]))[0]?.value });
   // The apps gate's view of the install (its route table, who a visitor is): the deployed apps' keys and addresses come from it too.
   const gateDeps: GateDeps | undefined = host && deps.modules
     ? { store, ws: host.registry.ws, vault: deps.modules.vault, passes: appPasses(), url: deps.appsGate?.url ?? PASS_DOOR, ...(appSessions ? { boxSession: appSessions.check } : {}), signin: () => deps.board?.origin ?? http?.url ?? "", ...(deps.appsGate?.appOrigin ? { appOrigin: deps.appsGate.appOrigin } : {}), ...(deps.appsGate?.doorOrigin ? { doorOrigin: deps.appsGate.doorOrigin } : {}), setting: (k) => view.get(host.registry.ws, k), session: (c) => identity.session(c) }
