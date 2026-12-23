@@ -28,40 +28,58 @@
 }
 
 /* Tasks › Repeats */
-/* One card, one line a task, facts in shared columns. Narrower than 1280px the facts go under the name. */
-.sched-rows { display: grid; grid-template-columns: minmax(0, 1fr) auto; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); }
-.rep-head, .rep-none, .sched-rows > .sched-row { grid-column: 1 / -1; padding: 8px 14px; }
-.rep-head { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; font-size: var(--text-sm); color: var(--muted); }
+/* One card, one line a task, under column names. Narrower than 1200px: name, then agent and time, then last run beside
+   the buttons. */
+.sched-rows { display: grid; grid-template-columns: minmax(0, 1fr); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); }
+.rep-head, .rep-none, .sched-rows > .sched-row { grid-column: 1 / -1; padding: 6px 14px; }
+.rep-head { display: flex; justify-content: flex-end; font-size: var(--text-xs); color: var(--muted); }
+.rep-col { display: none; font-weight: 600; }
+.rep-tools { display: flex; justify-content: flex-end; align-items: center; gap: 14px; white-space: nowrap; }
 .rep-none { margin: 0; border-top: 1px solid var(--border); font-size: var(--text-base); color: var(--muted); }
-.sched-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 16px; align-items: center; }
+.sched-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; align-items: center; }
 .sched-row + .sched-row, .rep-head + .sched-row { border-top: 1px solid var(--border); }
 .sched-row.failed { background: color-mix(in srgb, var(--urgent) 7%, transparent); }
-.sched-main { min-width: 0; line-height: 1.4; }
-.sched-title { display: inline; margin: 0 8px 0 0; font-size: var(--text-body); font-weight: 600; letter-spacing: -0.01em; overflow-wrap: anywhere; }
+.sched-name { grid-column: 1 / -1; min-width: 0; }
+/* One line: what doesn't fit wraps out of sight, so "Comes with AidenHQ" goes before the name is cut. */
+.sched-main { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; height: 1.5em; line-height: 1.5; overflow: hidden; }
+.sched-title { min-width: 0; max-width: 100%; margin: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: var(--text-body); font-weight: 600; letter-spacing: -0.01em; }
 .sched-title a { color: inherit; text-decoration: none; }
 .sched-title a:hover { text-decoration: underline; }
 .sched-own { font-size: var(--text-xs); color: var(--muted); white-space: nowrap; }
-.sched-facts { grid-column: 1; display: flex; flex-wrap: wrap; gap: 0 14px; font-size: var(--text-sm); color: var(--muted); font-variant-numeric: tabular-nums; }
+.sched-facts, .sched-state, .rep-head { font-variant-numeric: tabular-nums; }
+.sched-facts { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; font-size: var(--text-sm); color: var(--muted); }
 .sched-facts > span:empty { display: none; }
+.sched-time { padding: 2px 0; border: 0; background: none; font: inherit; color: var(--text); cursor: pointer; text-align: left; }
+.sched-time:hover, .sched-time:focus-visible { text-decoration: underline; }
+.sched-time::after { content: "✎"; margin-left: 5px; color: var(--muted); visibility: hidden; }
+.sched-time:hover::after, .sched-time:focus-visible::after { visibility: visible; }
+.sched-state { grid-column: 1; font-size: var(--text-sm); color: var(--muted); }
+.sched-state a { color: inherit; }
 .sched-state.bad, .sched-why { color: var(--bad-text); }
-.sched-why { margin: 2px 0 0; font-size: var(--text-sm); }
-.sched-actions .ghost { color: var(--muted); }
-.sched-actions { grid-column: 2; grid-row: 1 / span 2; display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
-@media (min-width: 1280px) {
-  .sched-rows { grid-template-columns: minmax(0, 1fr) repeat(5, auto); column-gap: 16px; }
-  .sched-rows > .sched-row { grid-template-columns: subgrid; }
+.sched-why { margin: 0; font-size: var(--text-sm); }
+/* Fixed slots, so the buttons line up down the card whatever a row says or has. */
+.sched-actions { grid-column: 2; display: grid; grid-template-columns: 5rem 4.5rem 2.25rem; justify-items: center; align-items: center; gap: 4px; }
+.sched-more .ui-menu > .btn { border-color: transparent; background: transparent; box-shadow: none; }
+@media (min-width: 1200px) {
+  .sched-rows { grid-template-columns: minmax(0, 1fr) repeat(5, auto); column-gap: 24px; }
+  .rep-head, .sched-rows > .sched-row { display: grid; grid-template-columns: subgrid; column-gap: 24px; align-items: center; }
+  .rep-col { display: block; }
+  .sched-name, .sched-state { grid-column: auto; }
   .sched-facts { display: contents; }
-  .sched-facts > span { white-space: nowrap; }
+  .sched-facts > span { white-space: nowrap; font-size: var(--text-sm); color: var(--muted); }
   .sched-facts > span:empty { display: block; }
-  .sched-actions { grid-column: auto; grid-row: auto; flex-wrap: nowrap; }
+  .sched-actions { grid-column: auto; }
 }
 .sched-change { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; align-items: start; padding-top: 4px; }
 .sched-change .ui-field { min-width: 0; }
 .sched-change-actions { display: flex; gap: 6px; padding-top: 1px; }
+@media (max-width: 560px) {
+  .sched-next { display: none; }
+  /* A touch screen has no tooltip: the name shows whole. */
+  .sched-main { height: auto; }
+  .sched-title { white-space: normal; }
+}
 @media (max-width: 900px) {
-  .sched-rows > .sched-row { grid-template-columns: minmax(0, 1fr); gap: 6px; }
-  .sched-actions { grid-column: 1; grid-row: auto; justify-content: flex-start; gap: 4px; }
-  .sched-actions .ghost { order: 1; }
   .sched-change { grid-template-columns: minmax(0, 1fr); }
 }
 .sched-note { grid-column: 1 / -1; margin: 0; }

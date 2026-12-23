@@ -244,8 +244,9 @@ with no data is left out, never shown empty. A source that was never connected s
 
 - **Mine** is what is assigned to the owner (`own-tasks.ts`): New, Today, Upcoming, Later. **Delegated** is the kernel's lanes:
   Working, Waiting on you, Blocked, Queued, Done today. **All** is the full board. **Repeats** (`#/tasks/scheduled`) is the one
-  list of repeating tasks, a line each: the agent, time, next run and last result, with Run now, Change time, Pause, and Stop
-  repeating for one the owner made. One an official module declares says "Comes with AidenHQ"; those it declares
+  list of repeating tasks, a line each under column names: agent, time, next run and last run (its words are the link to the
+  run). The time is the button that changes it; Run now and Pause sit on the row, and Stop repeating, for a task the owner
+  made, is in its "…" menu. One an official module declares says "Comes with AidenHQ" behind the name; those it declares
   `maintenance: true` are folded away at the end. Planning links to it (key R). Saved boards do not exist.
 - A row is Home's `DigestRow` in columns; the assignee chip opens `AssignPicker` (one component for every trigger: a
   suggested agent, You, then every agent; handing a Working task to another agent confirms first; every assign ends in a toast

@@ -1,7 +1,7 @@
 // Tasks › Repeats (#/tasks/scheduled): every task that repeats, the owner's and the ones that come with AidenHQ alike, and
 // AidenHQ's own upkeep folded away at the end. One line a task: what runs and who runs it, its time in words, the next run,
-// how the last one went, and Run now (the time doesn't move), Change time (one English field), Pause, and Stop repeating for a task
-// the owner made. Rows are the board read's `schedules`; saves are live revisions of the schedule's fields.
+// how the last one went, under column names. The time is the button that changes it (one English field). Run now (the time doesn't
+// move) and Pause on the row; Stop repeating, for a task the owner made, under "…". Rows are the board read's `schedules`; saves are live revisions of the schedule's fields.
 import { useState } from "react";
 import { HttpStatusError } from "./kernel";
 import { opsApi, type ScheduledRow } from "./kernel-ops";
@@ -13,8 +13,8 @@ import { SkeletonLines } from "./Skeleton";
 import { cronText } from "./settings-format";
 import { tasksApi } from "./kernel-tasks";
 import { WORK_STATE } from "../../sdk/src/state-names";
-import { agoLabel, errText, inZone } from "./util";
-import { Disclosure, EmptyState } from "./ui";
+import { agoLabel, clockOpts, errText, inZone, todayIn } from "./util";
+import { Button, Disclosure, EmptyState, Menu } from "./ui";
 import { ScheduleField, readSchedule } from "./ScheduleField";
 import { cap } from "./format";
 import { andList, productNames } from "./shared/library-title";
@@ -24,6 +24,21 @@ import "./library.css";
 
 const message = (e: unknown) =>
   e instanceof HttpStatusError && e.code === "stale_base" ? "This schedule changed elsewhere. It now shows the latest." : errText(e);
+
+/** The next run as the owner says it: "Tomorrow 9:00 AM", "Fri 4:00 PM", further off the date. */
+function nextWords(iso: string, tz: string): string {
+  try {
+    const at = new Date(iso);
+    const days = Math.round((Date.parse(todayIn(tz, at)) - Date.parse(todayIn(tz))) / 86_400_000);
+    const clock = at.toLocaleTimeString(undefined, { ...clockOpts(), timeZone: tz });
+    if (days === 0) return `Today ${clock}`;
+    if (days === 1) return `Tomorrow ${clock}`;
+    if (days > 1 && days < 7) return `${at.toLocaleDateString(undefined, { weekday: "short", timeZone: tz })} ${clock}`;
+    return `${at.toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: tz })}, ${clock}`;
+  } catch {
+    return inZone(iso, tz);
+  }
+}
 
 export function RepeatsView() {
   const q = useQuery(QUERIES.board);
@@ -50,8 +65,12 @@ export function RepeatsView() {
           <>
             <div className="sched-rows">
               <div className="rep-head">
-                <span>{zone ? `Times are ${zone} time.` : "Each row names its time zone."}</span>
-                {more}
+                <span className="rep-col">Task</span>
+                <span className="rep-col">Agent</span>
+                <span className="rep-col">Repeats</span>
+                <span className="rep-col">Next</span>
+                <span className="rep-col">Last run</span>
+                <span className="rep-tools">{zone && <span>Times in {zone}</span>}{more}</span>
               </div>
               {yours.length ? list(yours) : <p className="rep-none">Nothing of yours repeats. Ask Aiden to do something every week.</p>}
             </div>
@@ -109,33 +128,36 @@ function ScheduleRow({ r, waiting, zone, stale, reload }: { r: ScheduledRow; wai
   const failedLast = r.last?.state === "failed" || r.last?.state === "refused";
   return (
     <article className={`sched-row${r.paused ? " paused" : ""}${failedLast ? " failed" : ""}`}>
-      <div className="sched-main">
-        <h3 className="sched-title">{r.task ? <a href={`#/t/${r.task}`} title={r.title}>{r.title}</a> : <span title={r.title}>{r.title}</span>}</h3>
-        {r.builtIn && !r.maintenance && <span className="sched-own">Comes with AidenHQ</span>}
+      <div className="sched-name">
+        <div className="sched-main">
+          <h3 className="sched-title">{r.task ? <a href={`#/t/${r.task}`} title={r.title}>{r.title}</a> : <span title={r.title}>{r.title}</span>}</h3>
+          {r.builtIn && !r.maintenance && <span className="sched-own">Comes with AidenHQ</span>}
+        </div>
         {failedLast && !r.paused && r.last?.why && <p className="sched-why">{r.last.why.text.slice(0, 160)}</p>}
       </div>
       <div className="sched-facts">
-        <span>{r.agent.name}</span>
-        <span>{cap(cronText(r.cron))}{r.tz !== zone && ` · ${r.tz}`}</span>
-        <span>{!r.paused && (r.nextRunAt ? `Next ${inZone(r.nextRunAt, r.tz)}` : "No next run")}</span>
-        <span className={`sched-state${failedLast && !r.paused ? " bad" : ""}`}>
-          {r.paused ? "Paused"
-          : r.waiting.length > 0 ? <><span title={`It skips each slot until ${waiting} is connected.`}>Waiting for {waiting}</span> · <a href="#/connections">Connect</a></>
-          : r.last ? (
-            <>
-              <span title="The last time this came due.">
-                {failedLast ? WORK_STATE.failed : r.last.state === "done" ? "Worked" : r.last.state}
-                {r.lastRunAt && ` ${agoLabel(r.lastRunAt)}`}
-              </span> · <a href={`#/r/${r.last.run}`}>{failedLast ? "See why" : "Open run"}</a>
-            </>
-          ) : null}
+        <span className="sched-agent">{r.agent.name}</span>
+        <span>
+          <button type="button" className="sched-time" title="Change time" disabled={busy} aria-expanded={editing} aria-label={`Change time: ${cap(cronText(r.cron))}, ${r.title}`} onClick={() => (setText(r.cron), setBase(r.revs.cron), setEditing(!editing))}>
+            {cap(cronText(r.cron))}{r.tz !== zone && ` · ${r.tz}`}
+          </button>
         </span>
+        <span className="sched-next" title={r.nextRunAt && !r.paused ? inZone(r.nextRunAt, r.tz) : undefined}>{!r.paused && (r.nextRunAt ? nextWords(r.nextRunAt, r.tz) : "No next run")}</span>
       </div>
+      <span className={`sched-state${failedLast && !r.paused ? " bad" : ""}`}>
+        {r.paused ? "Paused"
+        : r.waiting.length > 0 ? <><span title={`It skips each slot until ${waiting} is connected.`}>Waiting for {waiting}</span> · <a href="#/connections">Connect</a></>
+        : r.last ? (
+          <a href={`#/r/${r.last.run}`} title={failedLast ? "See why" : "Open the run"}>
+            {failedLast ? WORK_STATE.failed : r.last.state === "done" ? "Worked" : r.last.state}
+            {r.lastRunAt && ` ${agoLabel(r.lastRunAt)}`}
+          </a>
+        ) : "Not run yet"}
+      </span>
       <div className="sched-actions">
-        {r.definition && <button className="btn sm ghost" disabled={busy || stale} onClick={() => void stop(r.definition!)}>Stop repeating</button>}
-        <button className="btn sm" disabled={busy || r.paused || stale || r.waiting.length > 0} onClick={() => void run()}>Run now</button>
-        <button className="btn sm" disabled={busy} aria-expanded={editing} aria-label={`Change when ${r.title} runs`} onClick={() => (setText(r.cron), setBase(r.revs.cron), setEditing(!editing))}>Change time</button>
-        <button className="btn sm" disabled={busy} onClick={() => void pause()}>{r.paused ? "Resume" : "Pause"}</button>
+        <Button size="sm" variant="quiet" disabled={busy || r.paused || stale || r.waiting.length > 0} onClick={() => void run()}>Run now</Button>
+        <Button size="sm" variant="quiet" disabled={busy} onClick={() => void pause()}>{r.paused ? "Resume" : "Pause"}</Button>
+        <span className="sched-more">{r.definition && <Menu label={`More for ${r.title}`} items={[{ label: "Stop repeating", danger: true, onSelect: () => void stop(r.definition!) }]} />}</span>
       </div>
       {editing && (
         <form className="sched-change" onSubmit={(e) => (e.preventDefault(), readSchedule(text).ok && void change())}>

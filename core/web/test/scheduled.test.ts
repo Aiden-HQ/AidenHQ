@@ -89,7 +89,7 @@ describe("Repeats", () => {
   it("Change time on a task's schedule saves the cron field on the revision the row showed", async () => {
     const tasked = { ...row, task: "22222222-2222-4222-8222-222222222222", revs: { ...row.revs, cron: 7 } };
     const { el, posts } = await mount(() => reply(200, { revision: "r2", rev: { [`schedule:${row.id}:cron`]: 8 } }), [tasked]);
-    await act(async () => button(el, "Change time").click());
+    await act(async () => el.querySelector<HTMLButtonElement>("[aria-label^='Change time']")!.click());
     const box = el.querySelector<HTMLInputElement>(".sched-change input, .sched-change textarea")!;
     Object.getOwnPropertyDescriptor(Object.getPrototypeOf(box), "value")!.set!.call(box, "0 9 * * *");
     await act(async () => box.dispatchEvent(new Event("input", { bubbles: true })));
@@ -103,7 +103,7 @@ describe("Repeats", () => {
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
     const { el } = await mount(() => gate.then(() => reply(200, { revision: "r2", rev: {} })) as never);
-    await act(async () => button(el, "Change time").click());
+    await act(async () => el.querySelector<HTMLButtonElement>("[aria-label^='Change time']")!.click());
     const box = () => el.querySelector<HTMLInputElement>(".sched-change input")!;
     await typeInto(box(), "every day at 9am");
     await act(async () => button(el, "Save").click());
@@ -114,7 +114,7 @@ describe("Repeats", () => {
 
   it("reads plain English into the one cron line it saves, and refuses what it can't read with examples that work", async () => {
     const { el, posts } = await mount(() => reply(400, { code: "invalid", why: "not a cron expression" }));
-    await act(async () => button(el, "Change time").click());
+    await act(async () => el.querySelector<HTMLButtonElement>("[aria-label^='Change time']")!.click());
     const box = el.querySelector<HTMLInputElement>(".sched-change input")!;
     expect(box.value).toBe(row.cron);
     await typeInto(box, "blorp o'clock");
@@ -143,12 +143,13 @@ describe("Repeats", () => {
     const { el, posts } = await mount(() => reply(200, { stopped: true, revision: "r2", rev: {} }), rows);
     const [mine, ready, upkeep] = [...el.querySelectorAll(".sched-row")];
     const words = (r: Element) => [...r.querySelectorAll(".sched-actions button")].map((b) => b.textContent);
-    expect(words(mine!)).toEqual(["Stop repeating", "Run now", "Change time", "Pause"]);
-    expect(words(ready!)).toEqual(["Run now", "Change time", "Pause"]);
+    expect(words(mine!)).toEqual(["Run now", "Pause", ""]);
+    expect(words(ready!)).toEqual(["Run now", "Pause"]);
     expect(ready!.textContent).toContain("Comes with AidenHQ");
     expect(mine!.textContent).not.toContain("Comes with AidenHQ");
     expect(upkeep!.closest(".ui-disc")!.classList.contains("open")).toBe(false);
     await act(async () => button(ready as HTMLElement, "Pause").click());
+    await act(async () => mine!.querySelector<HTMLButtonElement>(".ui-menu-btn")!.click());
     await act(async () => button(mine as HTMLElement, "Stop repeating").click());
     await settle();
     expect(posts.map((p) => p.path)).toEqual(["/api/settings", "/api/tasks/22222222-2222-4222-8222-222222222222/recurring/stop"]);
