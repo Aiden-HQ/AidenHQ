@@ -188,6 +188,11 @@ describe("Home", () => {
     expect(el.querySelector("[aria-label='Your agents are asking']")).toBeNull();
     expect(el.querySelector("#need-open-p0 a.hl-src")?.textContent).toContain("Open in Slack");
     expect(el.querySelector("#need-open-p0 .hl-todo-title")?.getAttribute("href")).toBe("#/t/WOR-200");
+    // On a touch screen this opens the drawer, which has Later and Dismiss.
+    await act(async () => el.querySelector<HTMLButtonElement>("#need-open-p0 .hl-touch")!.click());
+    expect([...el.querySelectorAll(".home-drawer button")].map((b) => b.textContent)).toEqual(expect.arrayContaining(["Later", "Dismiss"]));
+    await act(async () => byText(el.querySelector(".home-drawer")!, "Close").click());
+    await settle();
     expect(byText(el, "Show 2 more")).not.toBeUndefined();
     await act(async () => el.querySelector<HTMLButtonElement>("#need-open-p0 [role=checkbox]")!.click());
     await settle();
@@ -306,6 +311,18 @@ describe("Home", () => {
     await act(async () => [...row.querySelectorAll<HTMLButtonElement>(".hl-acts button")].find((b) => b.textContent === "Next week")!.click());
     await settle();
     expect(post(sent, "/api/tasks/t2/comments")[0]?.body).toEqual({ body: "Next week", wait: "w-t2" });
+  });
+
+  it("shows what an agent said around its question beside the options, and asks for the drawer when that is too long", async () => {
+    const q = (text: string): Home => ({ ...base, needs: { total: 1, asks: 1, rows: [{ ...ask, kind: "answer", title: "Which week?", why: "Two quotes are in.", id: "t2", wait: "w-t2", since: "2026-12-07T07:00:00Z", task: task(2, "Digest"), agent: { key: "rhea", name: "Rhea" }, question: { text, untrusted: true }, options: ["This week"], questions: [{ question: "Which week?", options: ["This week"] }] }] } });
+    const { el } = await mount(undefined, () => q("Two quotes are in.\nThe cheaper one ends on Friday."));
+    expect(el.querySelector("#need-answer-t2 .home-draft")?.textContent).toContain("ends on Friday");
+    expect(byText(el.querySelector("#need-answer-t2")!, "This week")).not.toBeUndefined();
+    unmount();
+    clearCache();
+    const long = await mount(undefined, () => q("A long account. ".repeat(60)));
+    expect(byText(long.el.querySelector("#need-answer-t2")!, "This week")).toBeUndefined();
+    expect(byText(long.el.querySelector("#need-answer-t2")!, "Answer")).not.toBeUndefined();
   });
 
   it("says a replaced question changed and reads Home again, keeping the typed answer", async () => {

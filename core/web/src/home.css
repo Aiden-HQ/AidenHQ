@@ -170,6 +170,8 @@ a.hl-src { font-weight: 600; white-space: nowrap; }
 .hl-todo a.hl-src { flex: none; font-size: var(--text-sm); padding: 6px 0; }
 .hl-todo .hl-ended { margin: 0; flex: none; }
 .hl-hover { display: none; flex: none; gap: 4px; }
+.hl-touch { display: none; flex: none; width: 32px; min-height: 40px; margin: -8px -8px -8px 0; border: 0; background: none; color: var(--muted); font: 700 var(--text-body) var(--font); cursor: pointer; }
+@media (hover: none) { .hl-touch { display: block; } }
 @media (hover: hover) { .hl-todo:hover .hl-hover, .hl-todo:focus-within .hl-hover, .hl-todo[aria-selected="true"] .hl-hover { display: flex; } }
 .hl-more { display: block; width: 100%; border: 0; border-top: 1px solid var(--border); background: none; text-align: left; padding: 11px 16px; font: 600 var(--text-sm) var(--font); cursor: pointer; }
 

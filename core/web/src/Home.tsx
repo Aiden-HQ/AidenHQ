@@ -376,7 +376,7 @@ export function HomeView({ card, name, timezone, front, day }: { card?: string; 
               </header>
               {todos.length > 0 && (
                 <div className="hl-todos" role="listbox" aria-label="Your to-dos">
-                  {todos.map((r) => <TodoRow key={needKey(r)} row={r} {...rowProps(r)} />)}
+                  {todos.map((r) => <TodoRow key={needKey(r)} row={r} {...rowProps(r)} onOpen={() => (keys.setAt(needKey(r)), setPane({ kind: "row", key: needKey(r) }))} />)}
                 </div>
               )}
               {viewAll && allNeeds.error && <p className="home-note home-note-warn" role="alert">Couldn't load the rest: {allNeeds.error}</p>}

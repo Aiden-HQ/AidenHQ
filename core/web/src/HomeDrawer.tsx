@@ -159,7 +159,7 @@ export function RowDetail({ row, timezone, onClose, receipt, acts }: { row: Need
       : drawer(<>{question}<AnswerForm key={key} questions={row.questions} askedAbove onAnswer={send} />{about}</>, <>{later}{open}</>, heading);
   }
   // A comment wakes whoever filed or holds the task.
-  if (row.kind === "open" && !receipt)
+  if (row.kind === "open" && row.group === "ask" && !receipt)
     return drawer(
       <>
         <AnswerForm key={`${row.id}:${row.since}`} questions={[{ question: "Your comment", options: [] }]} askedAbove onAnswer={(t) => (setBusy(true), acts.reply(row, t).finally(() => setBusy(false)))} />
@@ -179,6 +179,7 @@ export function RowDetail({ row, timezone, onClose, receipt, acts }: { row: Need
         )}
         {row.kind === "delivery" && <p className="home-muted">It was sent on your behalf and nobody has confirmed it arrived.</p>}
         {row.kind === "delivery" && <ExplainPanel write={row.write} />}
+        {row.kind === "open" && row.link && <p className="home-muted">Reply where they wrote to you, then mark it done.</p>}
         <TaskText task={task} />
       </DetailBody>
     </RowDrawer>

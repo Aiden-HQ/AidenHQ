@@ -201,9 +201,10 @@ with no data is left out, never shown empty. A source that was never connected s
     then questions and approvals newest first, then the rest. The badge, the greeting's count and a tile's "Needs you" are
     this group's size (`Needs.asks`), and it is never paged.
   - **Your to-dos**: every other `needs-response` task of the owner and, after setup, the tasks of Today, once each; put-off
-    rows and `waiting-on` tasks are out. The first ten show, "Show more" reads on. A tick closes the task, with Undo.
+    rows and `waiting-on` tasks are out. The first ten show, "Show more" reads on. A tick closes the task, with Undo; on a
+    touch screen "⋯" opens the drawer, which has Later and Dismiss.
 - **A row is answered on the row** where the row shows all of it: an approval whose card is complete and short, up to three
-  options of a question, a module question (beside its quote, off at its deadline), Try again, Carry on (posted as a comment).
+  options of a question whose whole text shows on the row, a module question (beside its quote, off at its deadline), Try again, Carry on (posted as a comment).
   Otherwise its button or title opens the right-hand drawer (`HomeDrawer.tsx`) with every action. A row links to its source
   where the task carries an address. One button on the page is filled: the first ask's.
   Each row's words come from the kernel (`NeedRow.title` and `why`; failed and stopped work use `reads/failure.ts`); a task

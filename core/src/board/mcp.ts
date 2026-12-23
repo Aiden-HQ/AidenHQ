@@ -294,7 +294,7 @@ function boardTools(): OwnerTool[] {
         const words = [stopped.length ? ` ${stopped.length} connection${stopped.length === 1 ? "" : "s"} stopped working: see the links in \`connections\`.` : "", connections.length > stopped.length ? ` ${connections.length - stopped.length} still to set up.` : ""].join("");
         // Every ask is on Home, cards included: cut and budgeted as a page from `needs_from` 0 is.
         const { sent, kept } = previewRows(home.needs.rows);
-        const rest = sent.length < home.needs.rows.length ? { next_offset: sent.length } : {};
+        const rest = sent.length < home.needs.total ? { next_offset: sent.length } : {};
         return { text: `${home.needs.asks} need you, ${home.needs.total - home.needs.asks} to-dos, ${home.waiting.total} waiting on others.${words}`, data: { ...home, needs: { ...home.needs, rows: sent }, connections, ...rest, ...(kept.length ? { cut: kept } : {}) } };
       },
     }),

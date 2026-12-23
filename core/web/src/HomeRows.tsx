@@ -12,7 +12,8 @@ import { ago, closestTo, SOURCE_NAMES } from "./util";
 
 const CONTROLS = "button, a, input, textarea, select, label, form";
 /** A card the row can show whole: every argument, and a text short enough to read in place. */
-const readHere = (c: (NeedRow & { kind: "approval" })["card"]) => c.complete && (c.body?.length ?? 0) <= 600 && (c.body?.split("\n").length ?? 0) <= 10;
+const short = (text: string) => text.length <= 600 && text.split("\n").length <= 10;
+const readHere = (c: (NeedRow & { kind: "approval" })["card"]) => c.complete && short(c.body ?? "");
 
 type RowProps<R extends NeedRow = NeedRow> = {
   row: R;
@@ -72,8 +73,12 @@ export function AskRow({ row, lead, active, receipt, leaving, onGone, linkLabel,
     // Not while a tap is on its way: the kernel may still take it, and says how it ended.
     if (past && question && !receipt && !busy) onExpired();
   }, [past, !!question, !!receipt, busy]);
+  // What an agent said around its question: an answer on the row is offered only where all of it shows.
+  const context = row.kind === "answer" && row.question.text.trim() !== row.title.trim() ? row.question.text : null;
+  const whole = !context || short(context);
   const who = row.agent?.name;
-  const why = who ? `${who} · ${row.why}` : row.why.replace(/^./, (c) => c.toUpperCase());
+  const said = context && whole ? "asked you a question" : row.why;
+  const why = who ? `${who} · ${said}` : said.replace(/^./, (c) => c.toUpperCase());
   const stopped = row.kind === "open" && !!row.agent;
   const main = (label: string, act: () => void) => <Button size="sm" variant={lead ? "primary" : "default"} className="press" disabled={busy} onClick={act}>{label}</Button>;
   const quiet = (label: string, act: () => void) => <Button size="sm" variant="quiet" className="press" disabled={busy} onClick={act}>{label}</Button>;
@@ -83,7 +88,7 @@ export function AskRow({ row, lead, active, receipt, leaving, onGone, linkLabel,
       case "approval":
         return <Decide d={row.decision} card={row.card} shown={readHere(row.card) ? row.decision.decision?.digest ?? null : null} onShowFull={onOpen} named row={{ primary: lead }} hold={busy} onBusy={setBusy} onDecided={(as) => acts.decided(row, as)} onRefused={onOpen} />;
       case "answer":
-        return oneTap(row) ? (
+        return oneTap(row) && whole ? (
           <>
             {row.options.slice(0, 3).map((o, i) => (
               <Button key={o} size="sm" variant={lead && i === 0 ? "primary" : "default"} className="press hl-option" title={o} disabled={busy} onClick={run(() => acts.answer(row, o))}>{o}</Button>
@@ -110,6 +115,7 @@ export function AskRow({ row, lead, active, receipt, leaving, onGone, linkLabel,
       {row.kind === "approval" && row.note?.concern && <div className="hl-why hl-note">AI reviewer: {row.note.note}</div>}
       {row.kind === "approval" && <div className={`hl-full${readHere(row.card) ? "" : " cut"}`}><CardContent card={row.card} connection={row.decision.connection} tool={row.decision.tool} /></div>}
       {question?.quote && <blockquote className="home-draft">{question.quote.text}</blockquote>}
+      {context && whole && <blockquote className="home-draft">{context}</blockquote>}
       {receipt ? <Ended receipt={receipt} /> : (
         <>
           {!writing && (
@@ -131,7 +137,7 @@ export function AskRow({ row, lead, active, receipt, leaving, onGone, linkLabel,
   );
 }
 
-export function TodoRow({ row, active, receipt, leaving, onGone, linkLabel, timezone, acts, onPick }: Omit<RowProps<NeedRow & { kind: "open" }>, "lead">) {
+export function TodoRow({ row, active, receipt, leaving, onGone, linkLabel, timezone, acts, onPick, onOpen }: Omit<RowProps<NeedRow & { kind: "open" }>, "lead"> & { onOpen: () => void }) {
   const { busy, run } = useRun();
   return (
     <div id={needDom(row)} role="option" aria-selected={active} data-row={needKey(row)} className={`hl-todo${leaving ? " need-out" : ""}`} onAnimationEnd={leaving ? (e) => e.target === e.currentTarget && onGone() : undefined} onClick={onPick}>
@@ -146,6 +152,8 @@ export function TodoRow({ row, active, receipt, leaving, onGone, linkLabel, time
             <Button size="sm" variant="quiet" className="press" disabled={busy} title="Close it as cancelled: it stays in history" onClick={run(() => acts.dismiss(row))}>Dismiss</Button>
           </span>
           <Source row={row} label={linkLabel} />
+          {/* A touch screen has no hover: its drawer holds Later and Dismiss. */}
+          <button type="button" className="hl-touch" aria-label={`More: ${row.title}`} onClick={onOpen}>⋯</button>
         </>
       )}
     </div>
