@@ -443,6 +443,12 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
   // it lands there and its answer goes back in the thread rather than onto the timeline the claim was opened on.
   const tasks: TaskId[] = [];
   const chatty = summ?.src.chats === true;
+  // What the thread this line is in began with, when that message is one of the claims' own lines.
+  const root = z.string().nullish().parse(
+    chatty && owner && f.thread !== undefined && r.filed.length
+      ? (await tx.query("select l.body->>'text' as text from core.summon_claims c join events.log l on l.workspace_id = c.workspace_id and l.position = any(c.events) where c.workspace_id = $1 and c.id = any($2::uuid[]) and l.body->>'id' = any($3::text[]) limit 1", [ws, r.filed, [f.thread, `${f.resource ?? ""}:${f.thread}`]])).rows[0]?.text
+      : undefined,
+  );
   const filed = r.filed.flatMap((id) => {
     const claim = claims.find((c) => c.id === id);
     const task = claim?.task;
@@ -451,11 +457,10 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
     // claim already opened in the thread keeps its own task, so the owner's follow-up keeps that thread's history. Same rule
     // as `file()`: a colleague's thread task stays that task whether the owner replies before or after it files.
     const split = chatty && owner && (claim.conversation.split("|")[3] ?? "") === "" && f.thread !== undefined;
-    const where = split ? eventConversation(connection, e.body) : undefined;
-    // The owner's later line that lands on the claim's task, in a conversation they summoned from their own account (no entry
-    // point), is for the people there unless it addresses this agent: it stays on the task as context and wakes nobody. A reply
-    // that opens the owner's own thread chat is that chat's.
-    const aside = where === undefined && isAside({ owner, entry, agent: claim.agent, conversation: claim.conversation, text: f.text ?? "", reach: addressed, roster, vocative });
+    // The owner's later line in a conversation they summoned from their own account (no entry point) is for the people there
+    // unless it addresses this agent, or is in a thread that began by addressing it: it stays on the task as context and wakes nobody.
+    const aside = !(split && root && addressesAgent(claim.agent, root, undefined, roster, vocative)) && isAside({ owner, entry, agent: claim.agent, conversation: claim.conversation, text: f.text ?? "", reach: addressed, roster, vocative });
+    const where = split && !aside ? eventConversation(connection, e.body) : undefined;
     return [{ id, claim, task, where, aside }];
   });
   // A comment locks its task before the event head, so every task the lines land on is locked before the first comment takes the

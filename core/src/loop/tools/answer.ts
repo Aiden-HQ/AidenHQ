@@ -29,7 +29,6 @@ export const ANSWER_HANDLERS = {
     if (!g.pass) return hold(`${name}:held`, g.why);
     const sent = await a.conversationReply(name, verdict.text, { gatedReply: true });
     if (sent === undefined) return error("no_conversation", "this task answers no conversation");
-    if (sent === "held") return ok("not posted yet: the work this task handed out is still open, so the reply waits for it");
     if (sent.kind === "ok") return ok("posted. End your turn with exactly NO_REPLY: the reply is already in the conversation.");
     if (sent.kind === "unknown") return ok("sent, but its delivery is unknown: it is never sent again. End your turn with exactly NO_REPLY.");
     // Refused or failed at the send (the thread changed at its claim, the reviewer, the vendor): held like a failed gate.
