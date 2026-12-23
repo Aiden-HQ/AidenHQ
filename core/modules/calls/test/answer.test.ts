@@ -163,6 +163,17 @@ test("a line speaks to the assistant, by any name the user chose, or only about 
   for (const [name, line, other] of ABOUT) expect(await heard(name, line, other)).toEqual([line, 0, false]);
 });
 
+test("the model reads its own name where it was misheard, and once an answer is promised it gives one", async () => {
+  const c = call({ found: "At five." });
+  await c.people(TOM, SAM);
+  await c.hears(SAM, "Okay. Hayden, did the email arrive? I need it.");
+  expect(c.said()).toEqual(["here?", TAP]);
+  await c.here();
+  expect(c.asks.map((a) => JSON.parse(a.text).question)).toEqual(Array(3).fill("Aiden, did the email arrive? I need it."));
+  const none = c.asks.map((a) => JSON.stringify(a.schema).includes('"none"') || a.instructions.includes("- none"));
+  expect(none).toEqual([true, false, false]);
+});
+
 test("a question after a near miss of the name is the model's to judge, and one it can't place gets no reply", async () => {
   for (const [name, line, asks] of UNSURE) {
     const c = call({ name });
