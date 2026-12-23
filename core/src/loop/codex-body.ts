@@ -427,16 +427,17 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
     const launchedAsk: AgentRunAsk = { ...ask, tools: threadTools(served), catalog: { all: catalogTools(served, false), core: catalogTools(served, true) }, web };
     // A computer's model calls go to the provider its model was picked on: one no agent runs on refuses the launch. Inside the
     // step, so a run already launched is collected whatever the provider is now.
-    const launched = Launched.parse(
-      await a.step(`${name}:launch`, () =>
-        !agentProvider(ask.provider)
-          ? Promise.resolve(refuse("provider", `agent computers can't run an agent on ${ask.provider}`))
-          : // The Claude plan's login is mounted into the computer: never for a run answering someone other than the owner.
-            isBound(own) && ask.provider === "claude"
-            ? Promise.resolve(refuse("provider", "a run answering someone other than the owner never runs on the owner's Claude plan login"))
-            : d.runs.launch(a, launchedAsk, name),
-      ),
-    );
+    const launch = () =>
+      !agentProvider(ask.provider)
+        ? Promise.resolve(refuse("provider", `agent computers can't run an agent on ${ask.provider}`))
+        : // The Claude plan's login is mounted into the computer: never for a run answering someone other than the owner.
+          isBound(own) && ask.provider === "claude"
+          ? Promise.resolve(refuse("provider", "a run answering someone other than the owner never runs on the owner's Claude plan login"))
+          : d.runs.launch(a, launchedAsk, name);
+    let launched = Launched.parse(await a.step(`${name}:launch`, launch));
+    // A wait-for-room refusal an earlier release journaled [R:core.step-contract]: launched under its own step, which adopts
+    // a box that release went on to start.
+    if ("kind" in launched && launched.code === "spend_held") launched = Launched.parse(await a.step(`${name}:relaunch`, launch));
     // The install's limit itself ends the attempt: refused, its work item left to retry. The task's own cap fails it the same
     // way as a model call's does, so the item is retried by itself once the counted spend is back under the cap.
     if ("kind" in launched && !o.once && (launched.code === "spend_limit" || launched.code === "task_limit")) throw new PolicyRefused(launched.code, launched.why);

@@ -866,7 +866,7 @@ async function tracesById(tx: Tx, ws: string, agent: string, ids: string[]): Pro
   return traceEntries(tx, ws, rows);
 }
 
-/** An agent's model spend over the last 7 days, newest day first, from the spend ledger (`fleetCosts`: settled calls). */
+/** An agent's model spend over the last 7 days, newest day first, from the spend ledger (`fleetCosts`: priced calls). */
 async function agentSpend(tx: Tx, ws: string, key: string, now: Date) {
   const days = (await fleetCosts(tx, ws, now, 7)).filter((c) => c.agent === key).map(({ day, calls, usd, tokens_in, tokens_out }) => ({ day, calls, usd, tokens_in, tokens_out }));
   return { days, total_usd: days.reduce((n, d) => n + d.usd, 0) };
@@ -874,7 +874,7 @@ async function agentSpend(tx: Tx, ws: string, key: string, now: Date) {
 
 const Cost = z.object({ day: z.string(), agent: z.string(), calls: z.coerce.number(), usd: z.coerce.number(), tokens_in: z.coerce.number(), tokens_out: z.coerce.number() });
 /**
- * Model spend per agent per day (UTC) over the last `days`, from the spend ledger: calls and settled dollars, newest day
+ * Model spend per agent per day (UTC) over the last `days`, from the spend ledger: priced calls and the money spent (as `SPENT` counts it), newest day
  * first. A call the provider priced at nothing adds nothing, so tokens and calls are the volume to rely on.
  */
 export async function fleetCosts(tx: Tx, ws: string, now: Date, days: number) {
@@ -883,7 +883,7 @@ export async function fleetCosts(tx: Tx, ws: string, now: Date, days: number) {
     `select s.day::text as day, coalesce(a.key, 'kernel') as agent, count(*) as calls, coalesce(sum(s.cost_usd), 0) as usd,
             coalesce(sum((s.tokens->>'input')::numeric), 0) as tokens_in, coalesce(sum((s.tokens->>'output')::numeric), 0) as tokens_out
      from core.spend s left join core.attempts x on x.workspace_id = s.workspace_id and x.id = s.attempt_id left join core.agents a on a.workspace_id = x.workspace_id and a.id = x.agent_id
-     where s.workspace_id = $1 and s.day >= $2::date and s.status = 'settled'
+     where s.workspace_id = $1 and s.day >= $2::date and s.status in ('settled', 'interrupted')
      group by s.day, a.key order by s.day desc, usd desc`,
     [ws, since],
   );

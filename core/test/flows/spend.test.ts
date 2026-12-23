@@ -27,7 +27,7 @@ import {
   type SpendRef,
 } from "../../src/policy/index.ts";
 import { lockSpendPage, openStore, type Store } from "../../src/store/index.ts";
-import { pageSpendLimit, resumeCapped, resumeInstallLimit, retry, spendPageKey, startScheduler } from "../../src/work/index.ts";
+import { fleetCosts, pageSpendLimit, resumeCapped, resumeInstallLimit, retry, spendPageKey, startScheduler } from "../../src/work/index.ts";
 import { attemptDb, modelAttempt } from "../attempt-world.ts";
 import { boardWorld } from "../board-world.ts";
 import { world, type World } from "../fixture.ts";
@@ -253,11 +253,13 @@ test("the Spend page and the costs tool show the same money, with runs open and 
   try {
     const sql = (q: string) => b.db.owner.pool.query(q, [b.ws]);
     await sql("insert into core.spend (workspace_id, effect_key, step, status, cost_usd) values ($1, 'done', 'done', 'settled', 2.7)");
+    await sql("insert into core.spend (workspace_id, effect_key, step, status, cost_usd) values ($1, 'cut', 'cut', 'interrupted', 0.3), ($1, 'unpriced', 'unpriced', 'estimated', 7)");
     await sql("insert into core.spend (workspace_id, effect_key, step, try, status, reserved_usd, component) select $1, 'envelope:w' || n, 'code', 1, 'reserved', 5, 'sandbox' from generate_series(1, 9) n");
     await sql("insert into core.spend (workspace_id, effect_key, step, try, status, reserved_usd) values ($1, 'flying', 'flying', 1, 'reserved', 3)");
     const res = await b.call("GET", "/api/costs", { input: { days: "7" } });
     const shown = z.object({ overview: z.object({ today: z.object({ usd: z.number() }), limits: z.object({ day: z.object({ spent: z.number() }), month: z.object({ spent: z.number() }) }) }) }).parse(res.body).overview;
-    expect([shown.today.usd, shown.limits.day.spent, shown.limits.month.spent]).toEqual([2.7, 2.7, 2.7]);
+    const tool = (await b.db.store.tx((tx) => fleetCosts(tx, b.ws, new Date(), 7))).reduce((n, c) => n + c.usd, 0);
+    expect([shown.today.usd, shown.limits.day.spent, shown.limits.month.spent, tool]).toEqual([3, 3, 3, 3]);
   } finally {
     await b.close();
   }
