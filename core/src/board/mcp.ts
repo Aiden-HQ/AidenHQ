@@ -269,7 +269,7 @@ function boardTools(): OwnerTool[] {
           const sent = page(n.rows.map((r, i) => cutLong(r, String(i), cut)), undefined, n.rows.length).items;
           const kept = cut.filter((x) => Number(x.split(".")[0]) < sent.length);
           const next = a.needs_from + sent.length;
-          return { text: `${sent.length} of ${n.total} need you, from ${a.needs_from}.`, data: { needs: { total: n.total, rows: sent }, next_offset: next < n.total && sent.length > 0 ? next : null, ...(kept.length ? { cut: kept } : {}) } };
+          return { text: `${sent.length} of ${n.total} rows from ${a.needs_from}; ${n.asks} need you, the rest are to-dos.`, data: { needs: { total: n.total, asks: n.asks, rows: sent }, next_offset: next < n.total && sent.length > 0 ? next : null, ...(kept.length ? { cut: kept } : {}) } };
         }
         const home = await c.call("GET /api/home");
         if (fail(home)) return home;
