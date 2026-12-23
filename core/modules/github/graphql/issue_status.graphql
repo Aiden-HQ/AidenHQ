@@ -1,1 +1,1 @@
-query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { issue(number: $number) { status { name category } viewerCanSetStatus } } }
+query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { issue(number: $number) { viewerCanSetStatus } } }
