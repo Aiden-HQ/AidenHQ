@@ -201,7 +201,7 @@ export function ModelProviderPage({ owner, models, settings: { data, error, relo
   const rows = data?.rows ?? [];
   const provider = pick(rows, ["model_provider"]);
   const picks = pick(rows, ["model_picks"]);
-  const speech = pick(rows, ["speech"]);
+  const speech = pick(rows, ["speech", "voice"]);
   const active = String(provider[0]?.value ?? conns?.model.active ?? "openrouter");
   const tiles = conns?.model.providers ?? [];
   // `?then=<page>`: a chat sent the owner here to connect a model; once the one in use answers, they go back to it.
@@ -233,12 +233,13 @@ export function ModelProviderPage({ owner, models, settings: { data, error, relo
           />
         ) : <p className="muted">Loading…</p>}
       </Group>}
-      <Group title="Voice">
+      <Group title="Speech">
         {data ? (
           <SettingsCard
             rows={speech}
             reload={reload}
-            opts={{ speech: { sub: "Where dictation and Listen run. OpenRouter keeps nothing. On this server: dictation only, so audio never leaves it; reading aloud isn't available there yet.", labels: { openrouter: "OpenRouter", server: "On this server" } } }}
+            opts={{ speech: { sub: "Where dictation and Listen run. OpenRouter keeps nothing. On this server: dictation only, so audio never leaves it; reading aloud isn't available there yet.", labels: { openrouter: "OpenRouter", server: "On this server" } },
+              voice: { sub: "Reads replies aloud and speaks in calls, through OpenRouter, where nothing is kept. An hour of speech costs about $0.05 with Kokoro, $0.65 with Voxtral, $0.75 with Inworld and $2 with ElevenLabs.", labels: { kokoro: "Kokoro", inworld: "Inworld", elevenlabs: "ElevenLabs", voxtral: "Voxtral" } } }}
           />
         ) : <p className="muted">Loading…</p>}
       </Group>

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { errText, log, refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
-import { SPEAK_MODEL, type PrivateRoute, type SpeechVendor } from "../models/index.ts";
+import { DEFAULT_VOICE, isVoice, VOICES, type PrivateRoute, type SpeechVendor } from "../models/index.ts";
 import { stampGeneration, type KeyedBilling } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
 
@@ -11,13 +11,15 @@ import type { Store } from "../store/index.ts";
  */
 export type SpeechDeps = {
   store: Store;
-  setting(ws: WorkspaceId): Promise<unknown>;
+  setting(ws: WorkspaceId, key: "speech" | "voice"): Promise<unknown>;
   billing: KeyedBilling;
   /** Absent where the core runs with no OpenRouter provider (test and development worlds). */
   vendor?: SpeechVendor | undefined;
 };
 
 const CALL_MS = 90_000;
+/** What a vendor's `pcm` runs at when its answer names no rate. */
+const PCM_RATE = 24_000;
 const WAITING = 2;
 // A request that waited longer than this is refused unsent: its caller may have given up, and a call made then would still cost.
 const WAIT_MS = 15_000;
@@ -27,7 +29,7 @@ const noRoute = refuse("no_private_endpoint", "OpenRouter has no speech endpoint
 const failed = refuse("speech_failed", "The speech service did not answer. Try again.");
 
 export function createSpeech(d: SpeechDeps) {
-  const engine = async (ws: WorkspaceId) => ((await d.setting(ws)) === "server" ? ("server" as const) : ("openrouter" as const));
+  const engine = async (ws: WorkspaceId) => ((await d.setting(ws, "speech")) === "server" ? ("server" as const) : ("openrouter" as const));
 
   // One request at a time per caller: the next one waits its turn, and a pile-up is refused. A waiter whose `signal` aborts
   // leaves the queue at once.
@@ -129,16 +131,18 @@ export function createSpeech(d: SpeechDeps) {
     }
   }
 
-  /** `text` read aloud in the Listen voice: `mp3`, or `pcm` as Kokoro sends it (16-bit little-endian mono, 24 kHz). */
-  async function say(ws: WorkspaceId, o: { text: string; format: "mp3" | "pcm"; signal?: AbortSignal }): Promise<{ value: Buffer } | Refusal> {
+  /** `text` read aloud in the owner's `voice`: `mp3`, or `pcm` as the vendor sends it (16-bit little-endian mono, at `rate`). */
+  async function say(ws: WorkspaceId, o: { text: string; format: "mp3" | "pcm"; signal?: AbortSignal }): Promise<{ value: { audio: Buffer; rate: number } } | Refusal> {
     if ((await engine(ws)) === "server") return refuse("reading_unavailable", "Reading aloud isn't available when Speech is on this server.");
+    const picked = await d.setting(ws, "voice");
+    const voice = isVoice(picked) ? picked : DEFAULT_VOICE;
     return metered(
       ws,
-      SPEAK_MODEL,
+      VOICES[voice].model,
       (route) => route.cheapest.usdPerUnit * o.text.length,
-      (v, { cheapest }, signal) => v.speak({ text: o.text, format: o.format, only: cheapest.only, signal }),
+      (v, { cheapest }, signal) => v.speak({ voice, text: o.text, format: o.format, only: cheapest.only, signal }),
       // The answer is the audio alone, so it is pinned to the cheapest endpoints, whose listed price is the cost.
-      async (res, { cheapest }) => ({ value: Buffer.from(await res.arrayBuffer()), costUsd: cheapest.usdPerUnit * o.text.length }),
+      async (res, { cheapest }) => ({ value: { audio: Buffer.from(await res.arrayBuffer()), rate: Number(/rate=(\d+)/.exec(res.headers.get("content-type") ?? "")?.[1] ?? PCM_RATE) }, costUsd: cheapest.usdPerUnit * o.text.length }),
       o.signal,
     );
   }

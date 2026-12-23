@@ -13,7 +13,7 @@ import { on, type AnyRoute } from "./route.ts";
 /** The board's speech: dictation and reading aloud, over the shared speech calls (src/speech). */
 type SpeechDeps = {
   store: Store;
-  setting(ws: WorkspaceId): Promise<unknown>;
+  setting(ws: WorkspaceId, key: "speech" | "voice"): Promise<unknown>;
   billing: KeyedBilling;
   modules: ModuleHost;
   /** Absent where the board runs with no OpenRouter provider (test and development worlds). */
@@ -88,7 +88,7 @@ export function speechRoutes(d: SpeechDeps): AnyRoute[] {
     on("POST /api/speech/say", (ctx) =>
       asOwner(ctx, async () => {
         const out = await say(ctx.ws, { text: ctx.input.text, format: "mp3" });
-        return "kind" in out ? out : { audio: out.value.toString("base64"), mime: "audio/mpeg" };
+        return "kind" in out ? out : { audio: out.value.audio.toString("base64"), mime: "audio/mpeg" };
       }),
     ),
   ];

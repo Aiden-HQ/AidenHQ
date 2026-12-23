@@ -29,7 +29,7 @@ import {
 
 export { createOpenRouter, OPENROUTER, OPENROUTER_WEB_SEARCH_TOKENS, OPENROUTER_WEB_SEARCH_USD, servedBy, ZDR_ROUTING } from "./providers/openrouter.ts";
 export { createChatGPT } from "./providers/chatgpt.ts";
-export { createOpenRouterSpeech, SPEAK_MODEL, TRANSCRIBE_MODEL, type PrivateRoute, type SpeechVendor } from "./providers/openrouter-speech.ts";
+export { createOpenRouterSpeech, DEFAULT_VOICE, isVoice, TRANSCRIBE_MODEL, VOICES, type PrivateRoute, type SpeechVendor } from "./providers/openrouter-speech.ts";
 export { keyCheck, type ProviderSignin } from "./check.ts";
 export { providerSignin } from "./signin.ts";
 

@@ -3,8 +3,16 @@ import { privateEndpoints } from "./openrouter-private.ts";
 import type { SecretPort } from "../types.ts";
 
 export const TRANSCRIBE_MODEL = "openai/whisper-large-v3-turbo";
-export const SPEAK_MODEL = "hexgrad/kokoro-82m";
-const SPEAK_VOICE = "af_heart";
+/** The voices the owner can pick (the `voice` setting): one speaker of each model. */
+export const VOICES = {
+  kokoro: { model: "hexgrad/kokoro-82m", speaker: "af_heart" },
+  inworld: { model: "inworld/inworld-tts-2-flash", speaker: "Ashley" },
+  elevenlabs: { model: "elevenlabs/eleven-v4-turbo", speaker: "sarah" },
+  voxtral: { model: "mistralai/voxtral-mini-tts-3-1", speaker: "gb_jane_neutral" },
+} as const;
+export type Voice = keyof typeof VOICES;
+export const DEFAULT_VOICE: Voice = "kokoro";
+export const isVoice = (v: unknown): v is Voice => typeof v === "string" && Object.hasOwn(VOICES, v);
 
 /** Endpoints a call is pinned to and the dearest one's price per unit (a second of audio, a character of text). */
 type Pinned = { only: string[]; usdPerUnit: number };
@@ -15,7 +23,7 @@ export type SpeechVendor = {
   /** Throws when the public list can't be read; undefined when no endpoint of the model qualifies. */
   route(model: string): Promise<PrivateRoute | undefined>;
   transcribe(o: { audio: string; format: string; only: string[]; signal: AbortSignal }): Promise<Response>;
-  speak(o: { text: string; format: "mp3" | "pcm"; only: string[]; signal: AbortSignal }): Promise<Response>;
+  speak(o: { voice: Voice; text: string; format: "mp3" | "pcm"; only: string[]; signal: AbortSignal }): Promise<Response>;
 };
 
 /** OpenRouter speech, every call pinned to endpoints that keep nothing (openrouter-private.ts). */
@@ -40,6 +48,6 @@ export function createOpenRouterSpeech(o: { secret: SecretPort; upstream?: strin
       return { only: private_.map((e) => e.tag), usdPerUnit: Math.max(...prices), cheapest: { only: private_.filter((e) => e.price === low).map((e) => e.tag), usdPerUnit: low } };
     },
     transcribe: (x) => post("/audio/transcriptions", { model: TRANSCRIBE_MODEL, input_audio: { data: x.audio, format: x.format } }, x.only, x.signal),
-    speak: (x) => post("/audio/speech", { model: SPEAK_MODEL, input: x.text, voice: SPEAK_VOICE, response_format: x.format }, x.only, x.signal),
+    speak: (x) => post("/audio/speech", { model: VOICES[x.voice].model, input: x.text, voice: VOICES[x.voice].speaker, response_format: x.format }, x.only, x.signal),
   };
 }
