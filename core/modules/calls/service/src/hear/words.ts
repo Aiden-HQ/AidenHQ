@@ -1,7 +1,7 @@
 // A program of its own, so the model's memory and work end with the call: the call's sound comes in on stdin (16 kHz mono s16le) and
 // each stretch of speech goes out as one JSON line. Nothing is kept: a stretch is let go once it is words.
 import { writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
+import sherpa from "sherpa-onnx-node";
 import type { Heard } from "./index.ts";
 
 const RATE = 16_000;
@@ -13,14 +13,7 @@ const LONGEST_S = 15;
 /** Sound given to the model before and after a stretch, so its first word is whole. */
 const EDGE = RATE * 0.3;
 
-type Stream = { acceptWaveform(x: { sampleRate: number; samples: Float32Array }): void };
-type Sherpa = {
-  OfflineRecognizer: new (config: unknown) => { createStream(): Stream; decodeAsync(s: Stream): Promise<{ text: string }> };
-  Vad: new (config: unknown, seconds: number) => { acceptWaveform(samples: Float32Array): void; isEmpty(): boolean; isDetected(): boolean; front(external?: boolean): { start: number; samples: Float32Array }; pop(): void };
-};
-
 const [dir = "", name = ""] = Bun.argv.slice(2);
-const sherpa = createRequire(import.meta.url)("sherpa-onnx-node") as Sherpa;
 
 /** The name in the fewest of the model's own pieces: words it is told to expect. None where it has no such letters. */
 function pieces(word: string, known: Set<string>): string[] {

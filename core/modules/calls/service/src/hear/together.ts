@@ -18,6 +18,9 @@ const HOLD_MS = 4_000;
 /** The part of a caption's words we must have heard ourselves for it to say nothing new. */
 const SAME = 0.7;
 const KEPT_MS = 60_000;
+/** No caption shows who it was. */
+const NOBODY: Person = { name: "Someone" };
+const same = (a: Person, b: Person) => (a.ref ?? a.name) === (b.ref ?? b.name);
 
 const wordsOf = (s: string) => s.toLowerCase().replace(/['’]/g, "").split(/[^\p{L}\p{N}]+/u).filter(Boolean);
 /** What a caption shows beyond its first `n` words. */
@@ -45,8 +48,10 @@ export function together({ name, people, hearing, tell, drop, now }: Ports) {
   let said: Said[] = [];
   let unknown: Speech[] = [];
   let count = 0;
+  // A call it comes back to has lines already.
+  const own = `own-${crypto.randomUUID().slice(0, 8)}`;
 
-  const others = (p: Person) => people().filter((o) => (o.ref ?? o.name) !== (p.ref ?? p.name)).map((o) => o.name);
+  const others = (p: Person) => people().filter((o) => !same(o, p)).map((o) => o.name);
 
   /** Our words, with the assistant's name where only the caption caught it. */
   function best(text: string, caption: string, person: Person): string {
@@ -72,30 +77,30 @@ export function together({ name, people, hearing, tell, drop, now }: Ports) {
     const { row, person, sure } = speaker(s);
     if (!sure && now() < s.to + WHO_MS) return false;
     // Nobody is shown to speak: a word or two is a cough or a noise.
-    if (!person && wordsOf(s.text).length < 3) return true;
-    const who = person ?? { name: "Someone" };
+    if (!person && wordsOf(s.text).length < 3 && !called(s.text, name, [])) return true;
+    const who = person ?? NOBODY;
     const from = row?.used ?? 0;
     const caption = row ? beyond(row.text, from) : "";
     const sent = best(s.text, caption, who);
-    const mine: Said = { ...s, line: `own-${++count}`, person: who, sent, ...(row ? { row: { of: row, from } } : {}) };
+    const mine: Said = { ...s, line: `${own}-${++count}`, person: who, sent, ...(row ? { row: { of: row, from } } : {}) };
+    said.push(mine);
+    // Before its caption is let go, which may let a chat message pass that was typed after these words.
+    tell({ line: mine.line, person: who, text: sent, final: true });
     if (row) {
       row.used = row.text.trim().split(/\s+/).length;
       drop(row.line);
     }
-    said.push(mine);
-    tell({ line: mine.line, person: who, text: sent, final: true });
     return true;
   }
 
-  /** Whether we heard it ourselves. */
+  /** Whether we heard it ourselves, from the same person as far as we know. */
   const covered = (r: Row) => {
-    const mine = said.filter((s) => s.to >= r.first - LAG_MS && s.from <= r.last);
+    const mine = said.filter((s) => (s.person === NOBODY || same(s.person, r.person)) && s.to >= r.first - LAG_MS && s.from <= r.last);
     return share(wordsOf(r.text), mine.flatMap((s) => wordsOf(s.sent))) >= SAME;
   };
 
   function settle(r: Row): boolean {
     if (covered(r)) {
-      drop(r.line);
       // The caption may have caught the name only after our words went out.
       const last = said.findLast((s) => s.row?.of === r);
       const sent = last && best(last.text, beyond(r.text, last.row?.from ?? 0), last.person);
@@ -103,6 +108,7 @@ export function together({ name, people, hearing, tell, drop, now }: Ports) {
         last.sent = sent;
         tell({ line: last.line, person: last.person, text: sent, final: true });
       }
+      drop(r.line);
       return true;
     }
     if (hearing.up() && (hearing.busy() || unknown.length) && now() - r.last < HOLD_MS) return false;

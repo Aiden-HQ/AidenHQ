@@ -95,6 +95,19 @@ test("alone with one person, it is them without waiting for a caption", () => {
   expect(c.said()).toEqual(["Tom: Aiden, leave."]);
 });
 
+test("the same short words from two people are both kept, and a request is kept from an unshown speaker", () => {
+  const c = call();
+  c.caption("a", TOM, "sounds good");
+  c.words("Sounds good.", 800);
+  c.caption("b", ANA, "Sounds good", true);
+  expect(c.said()).toEqual(["Tom: Sounds good.", "Ana: Sounds good"]);
+  c.wait(10_000);
+  c.words("Uh.", 300);
+  c.words("Aiden, leave.", 800);
+  c.wait(3_000);
+  expect(c.said().slice(2)).toEqual(["Someone: Aiden, leave."]);
+});
+
 test("without our own hearing the captions are told as they come", () => {
   const c = call();
   c.state.up = false;

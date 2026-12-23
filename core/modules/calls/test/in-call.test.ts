@@ -373,7 +373,7 @@ test("without captions it says it can't hear, and tells the owner once where it 
   meet.happens({ type: "deaf" });
   await until("the second try to end", async () => (await sql("select 1 from core.writes where tool = 'calls_say' and state = 'failed'")).length >= 3 || undefined);
   await h.core.pass();
-  expect((await notices()).filter((t) => /captions/.test(t))).toHaveLength(1);
+  expect((await notices()).filter((t) => /hear the call/.test(t))).toHaveLength(1);
 });
 
 test("on a page the service does not know, the model picks one of its buttons, or none", async () => {
