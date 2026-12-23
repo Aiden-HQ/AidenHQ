@@ -125,6 +125,8 @@ type Worker = {
 };
 
 const HUNG_WINDOW_MS = 5 * 60_000;
+// What a request still open when its worker goes down answers: the next generation never saw it.
+const GONE = "the worker restarted before it answered";
 const PRE_REVIEW = new Set(["hook:args", "hook:result", "hook:answer"]);
 
 // The op namespaces every worker speaks, plus those later phases register; an op outside them is refused at parse.
@@ -275,10 +277,12 @@ export function startWorkers(d: WorkersDeps): Workers {
       if (c.worker !== w.key) continue;
       end(c.id, c.id === culprit ? { error: "failed", why: `the worker restarted because this call blocked its event loop: ${why}` } : { error: "worker_restarted", why: `the worker restarted: ${why}` });
     }
+    const open = [...w.waiting];
     w.waiting.clear();
     w.conn?.destroy();
     w.conn = undefined;
     w.queue = [];
+    for (const [id, answer] of open) answer({ jsonrpc: "2.0", id, error: { code: ERR.cancelled, message: GONE } });
     // A replaced worker's trouble is not the live revision's.
     if (why !== SILENT || retiring.has(w)) return;
     const now = Date.now();
@@ -393,8 +397,18 @@ export function startWorkers(d: WorkersDeps): Workers {
   const LATE = `its worker did not answer within ${limit / 1000} s`;
   const ready = async (w: Worker, m?: LoadedModule): Promise<string | undefined> => {
     const late = () => ({ late: true as const });
-    const ask = (op: string, input: unknown = null) => within(request(w, "invoke", { call: CallId.parse(randomUUID()), deadline: Date.now() + limit, module: m!.name, op, input }), limit, late);
-    const first = await (m ? ask(READY_OP) : within(request(w, "ping"), limit, late));
+    // A worker restarted before it answered is asked again, so a load error in its next generation is still heard.
+    const asked = (send: () => ReturnType<typeof request>) => {
+      const end = Date.now() + limit;
+      const again = async (): Promise<z.infer<typeof Response> | { late: true }> => {
+        const r = await send();
+        if (!("error" in r && r.error.message === GONE)) return r;
+        return Date.now() < end ? again() : late();
+      };
+      return within(again(), limit, late);
+    };
+    const ask = (op: string, input: unknown = null) => asked(() => request(w, "invoke", { call: CallId.parse(randomUUID()), deadline: Date.now() + limit, module: m!.name, op, input }));
+    const first = await (m ? ask(READY_OP) : asked(() => request(w, "ping")));
     if ("late" in first) return LATE;
     if ("error" in first && first.error.code !== ERR.none) return first.error.message;
     // Every page the manifest declares is served by the module's `page` op, asked as the frame asks it: a page that is missing,
@@ -600,7 +614,8 @@ export function startWorkers(d: WorkersDeps): Workers {
         async commit(admitted) {
           const ok = (m: LoadedModule) => admitted.has(m.name) && !refused.has(m.name);
           // Every slot's worker is ready before any route moves: a slot that can't start leaves every worker as it was. A slot
-          // with none running (a start, or a new slot) has nothing to keep, so there a late worker is no failure: its calls wait.
+          // with none running (a start, or a new slot) has nothing to keep, so there a late worker is no failure: its calls wait, each
+          // within its own deadline.
           const plan: { slot: string; cur: Worker | undefined; want: LoadedModule[]; next?: Worker | undefined }[] = [];
           const started: Worker[] = [];
           try {

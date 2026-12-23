@@ -63,6 +63,23 @@ test("a revision whose follow-up step failed once is finished by the next conver
   expect(await w.host.converge()).toEqual({ changed: [], retry: false });
 }, 60_000);
 
+// The host's sandbox with a slow start: a launch `held` picks (by its worker's number) waits for the gate file before it connects.
+function slowSandbox(held: (worker: string) => boolean, gate: string): NonNullable<Parameters<typeof hostWorld>[0]>["sandbox"] {
+  const detected = detectSandbox();
+  const base = "sandbox" in detected ? detected.sandbox : devSandbox();
+  return {
+    ...base,
+    spawnArgs: (r: Parameters<typeof base.spawnArgs>[0]) => {
+      const spawned = base.spawnArgs(r);
+      if (!held(r.rw?.[0]?.from.split("/").pop() ?? "")) return spawned;
+      return {
+        argv: ["/bin/sh", "-c", 'while [ ! -e "$1" ]; do sleep 0.02; done; shift; exec "$@"', "sh", gate, ...spawned.argv],
+        env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin", ...spawned.env },
+      };
+    },
+  };
+}
+
 // A start where one module's code cannot load starts the shared worker once more without it. On a slow host that second
 // worker is late: nothing runs yet that it could replace, so the start routes it and calls wait, rather than refusing
 // every module beside it and failing the start (which restarts the kernel, on the same slow host).
@@ -74,28 +91,26 @@ test("a worker that is late at a start refuses no module that loads, and the mod
     "protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: broke\ntitle: Broke\ndescription: A module whose code cannot load.\nworker: { entry: src/main.ts }\nconnections:\n  broke:\n    transport: { kind: worker }\n    tools: { read: [look] }\n",
   );
   writeFileSync(join(root, "broke", "src", "main.ts"), 'throw new Error("cannot load");\n');
-  const detected = detectSandbox();
-  const base = "sandbox" in detected ? detected.sandbox : devSandbox();
-  const launched = join(mkdtempSync(join(tmpdir(), "ahq-late-")), "launched");
-  const late = {
-    ...base,
-    // The second worker's first launch takes longer to connect than a start waits for an answer.
-    spawnArgs: (r: Parameters<typeof base.spawnArgs>[0]) => {
-      const spawned = base.spawnArgs(r);
-      if (!r.rw?.[0]?.from.endsWith("/w/1")) return spawned;
-      return {
-        argv: ["/bin/sh", "-c", 'if [ ! -e "$1" ]; then : > "$1"; exec sleep 60; fi; shift; exec "$@"', "sh", launched, ...spawned.argv],
-        env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin", ...spawned.env },
-      };
-    },
-  };
-  h = await hostWorld({ dirs: { official: root }, sandbox: late, livenessMs: 2_000 });
+  const gate = join(mkdtempSync(join(tmpdir(), "ahq-late-")), "open");
+  // The second worker connects only after the start has stopped waiting for it.
+  h = await hostWorld({ dirs: { official: root }, sandbox: slowSandbox((n) => n === "1", gate), livenessMs: 2_000 });
   const w = h;
   expect([...w.host.registry.refused.keys()]).toEqual(["broke"]);
   expect(w.host.registry.refused.get("broke")).toContain("cannot load");
   expect(await w.q("select status, problem from core.connections where name = 'probe'")).toEqual([{ status: "connected", problem: null }]);
   expect(await w.q("select 1 from events.log where workspace_id = $1 and kind = 'connection.status' and body->>'module' = 'probe' and body->>'status' = 'problem'", [w.ws])).toEqual([]);
-  expect(await probe(w, [])).toEqual({ ok: true, value: [] });
+  writeFileSync(gate, "");
+  await until("the late worker answers", async () => "ok" in (await probe(w, [])), 40_000);
+}, 90_000);
+
+// A worker silent too long before it connects is killed and started again; the start's question went with the first one.
+test("a worker restarted before it answered the start is asked again, and its module is not refused", async () => {
+  const gate = join(mkdtempSync(join(tmpdir(), "ahq-late-")), "open");
+  let launches = 0;
+  // The first worker's first process (its arguments are made twice before it runs) never connects.
+  h = await hostWorld({ dirs: { official: probeDir() }, sandbox: slowSandbox((n) => n === "0" && ++launches <= 2, gate), livenessMs: 2_000 });
+  expect([...h.host.registry.refused.keys()]).toEqual([]);
+  expect(await probe(h, [])).toEqual({ ok: true, value: [] });
 }, 60_000);
 
 // A module that declares a board page: when its code is staged (at start, turned on, or a new revision), the module host
