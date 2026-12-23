@@ -7,7 +7,7 @@ import { AUTH_FAILS, HISTORY_ALL_DAYS } from "../sources/index.ts";
 import { refuse, type Refusal, type UserId, type WorkspaceId, log } from "../kinds/index.ts";
 import { OUTAGE_NOTICE_MS, reportStatus, STATUS_COLS, StatusAccount, StatusRow as StatusCols, type Added, type Pairing, type Signin, type Status } from "../modhost/index.ts";
 import { PROVIDER_CONNECTIONS, type ProviderId, type ProviderSignin } from "../models/index.ts";
-import { liveChannels, type Channel } from "../notify/index.ts";
+import { channelOrder, liveChannels, type Channel } from "../notify/index.ts";
 import type { Settings } from "../settings/index.ts";
 import { sourceEmpty, type Store, type Tx } from "../store/index.ts";
 import type { ConnectionStateView, ConnectionTile } from "./contract.ts";
@@ -188,8 +188,10 @@ export function connectionStatusPort(store: Store, settings: Pick<Settings, "rea
       const { rows } = await store.pool.query("select name, status from core.connections where workspace_id = $1", [ws]);
       const on = rows.filter((r) => r.status === "connected").map((r) => z.string().parse(r.name));
       const model = on.includes(await activeProvider(settings, ws));
-      const channels = (await liveChannels(store.pool, ws, o.reach?.(ws) ?? [])).filter((c) => c.reaches).map((c) => ({ connection: c.connection, title: c.title }));
       const chosen = (await settings.read(ws, [CHANNELS]))[0]?.value;
+      // Only the channels delivery would try: the owner's saved order can leave one out.
+      const tried = channelOrder(chosen, await liveChannels(store.pool, ws, o.reach?.(ws) ?? []), "report");
+      const channels = tried.filter((c) => c.reaches).map((c) => ({ connection: c.connection, title: c.title }));
       const boardOnly = Array.isArray(chosen) && chosen.length === 0;
       return { model: { ready: model, state: model ? "ready" : "auth" }, reach: { set: channels.length > 0 || boardOnly, transports: channels.map((c) => c.connection), channels }, connected: on.filter((n) => !isProvider(n)) };
     },

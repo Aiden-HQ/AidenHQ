@@ -118,7 +118,7 @@ const Cursor = z.coerce.bigint();
 /** The order to try: the channel the owner last wrote from, then the owner's channel setting among the connected channels
  *  (a saved name for no installed module falls back to every channel, in the modules' declared order); silent ones go
  *  last for what needs the owner now. An explicit empty setting tries none. */
-function channelOrder(setting: unknown, connected: Channel[], kind: NoticeKind, last?: string | null): Channel[] {
+export function channelOrder<C extends Channel>(setting: unknown, connected: C[], kind: NoticeKind, last?: string | null): C[] {
   const modules = connected.map((c) => c.module);
   const saved = z.array(z.string()).safeParse(setting);
   let listed: string[];
@@ -562,7 +562,7 @@ async function stillWaiting(tx: Tx, ws: WorkspaceId, at: Date): Promise<string |
       n = { ...n, channels };
     }
     // A notice whose round has not started and that waited past STALE_MS is re-checked first, once per round start.
-    if (n.at === 0 && n.channel === null && now().getTime() - n.created_at.getTime() > STALE_MS && (await stale(n, [...by.values()].some((c) => c.reaches)))) return;
+    if (n.at === 0 && n.channel === null && now().getTime() - n.created_at.getTime() > STALE_MS && (await stale(n, n.channels.some((m) => by.get(m)?.reaches === true)))) return;
     // A question that is no longer open (or whose row is gone) is never asked: its notice ends here, whatever channels there are.
     const asks = n.source.startsWith(QUESTION);
     const live = async () => {
