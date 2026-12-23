@@ -43,7 +43,7 @@
 .list-card > li { display: flex; gap: 12px; align-items: center; padding: 10px 16px; min-width: 0; }
 .list-card > li + li { border-top: 1px solid var(--border); }
 .li-text { flex: 1; min-width: 0; display: grid; gap: 1px; color: var(--text); }
-.li-text b { font-weight: 600; font-size: var(--text-row); }
+.li-text b { font-weight: 600; font-size: var(--text-row); overflow-wrap: anywhere; }
 .li-text > span { font-size: var(--text-sm); color: var(--muted); line-height: 1.45; overflow-wrap: anywhere; }
 .li-acts { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
 .row-link { color: var(--text); font-weight: 600; text-decoration: none; }
