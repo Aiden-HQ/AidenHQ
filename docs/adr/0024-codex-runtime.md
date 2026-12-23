@@ -13,9 +13,8 @@ queue, which the new kernel removed. Owner, 2026-12-08: "Codex for all agents no
 - **One runtime.** A new attempt (crew, Engineers, owner chat) on OpenRouter or ChatGPT is a `codex app-server` turn (Codex 0.166.0, legacy's pin)
   in the agent's computer (on the Claude plan, a Claude Code turn: see below): ADR 0022's `session` box in an `agent` mode, where the task's named repos arrive as bundles
   and no repo is needed. The agent's own model pick goes through the box gateway (OpenRouter with ZDR, or the ChatGPT plan's
-  Codex backend, as legacy's gateway served both), with one spend envelope per run. A launch that open reservations crowd out
-  (a burst of launches) waits for them and tries again, as legacy's held job did; the install's limit itself refuses the
-  attempt as it refuses the owned loop's. A provider that refuses for its plan limit or a lost sign-in pauses the run: the
+  Codex backend, as legacy's gateway served both), with one spend envelope per run, which groups its calls and holds no
+  money (ADR 0032): the install's limit refuses the attempt as it refuses the owned loop's. A provider that refuses for its plan limit or a lost sign-in pauses the run: the
   box is told not to retry, and the attempt sleeps until the reset (or the loop's pause) and goes on, on the same thread.
 - **A task keeps its Codex thread.** CODEX_HOME is on the task's workspace volume. A run resumes the thread its task's
   last run left, under the handbook frozen when the thread began. A thread starts fresh after 20 runs or when the
@@ -82,7 +81,7 @@ queue, which the new kernel removed. Owner, 2026-12-08: "Codex for all agents no
   as the harness. The frozen handbook is its system prompt (`--system-prompt-file`), the kernel's MCP server its tools (600 s
   tool timeout), no setting source is read, its skills come as a plugin, and web search and fetch are its own, on only when
   the agent has the web. The claude box's login folder is mounted read-write at `/claude-login` and is the CLI's config folder,
-  so the conversation (`--resume`) lives there across runs. Each run is held to its envelope (`--max-budget-usd`, above what a
+  so the conversation (`--resume`) lives there across runs. Each run is held to what is left under the spend limits (`--max-budget-usd`, above what a
   and settled from Claude Code's `total_cost_usd`. A plan limit or a lost sign-in (its own
   error text) pauses the run until the limit resets, as a gateway refusal pauses a Codex run. The gateway serves the run's box
   tools (self-review) on the plan, as legacy's gateway served them through the plan's adapter. As legacy's one-turn engine, a

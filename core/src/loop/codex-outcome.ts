@@ -62,7 +62,10 @@ export function codexOutcome(end: Pick<AgentRunEnd, "exit" | "final" | "why" | "
   // fleet's failing agents list it. A run that closed its task stands.
   const broken = end.exit === "done" && !state.close ? toolsFailed(state) : undefined;
   // What it reported or said goes with the failure, as the record of what it found.
-  const words = [state.reported, final === NO_REPLY ? "" : final].filter(Boolean).join("\n\n");
+  // A run a gateway refusal ended has the harness's HTTP error as its last words (status, internal address): the notice says
+  // our own sentence instead.
+  const refused = end.exit === "harness_failed" && (state.spendLimit || state.provider);
+  const words = [state.reported, final === NO_REPLY || refused ? "" : final].filter(Boolean).join("\n\n");
   // A tool's note (a `task_block` comment, a report) is part of this run's one post even when the notice replaces its reply.
   // A tool's note is this run's record, so it is kept whole; only the agent's own final words are bounded.
   const withNote = words ? ` The agent said: ${state.reported ? words : head(words, 1500)}` : "";

@@ -2,6 +2,7 @@ import { Envelope, WebhookResult, type Json } from "@aidenhq/core-sdk";
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import type { Http } from "../http/index.ts";
+import type { ListenEnd } from "../kinds/telemetry.ts";
 import { errText, type Refusal, refuse, type SourceKey, WorkspaceId, log } from "../kinds/index.ts";
 import { CHUNK, commitPage, disposition, type Guard } from "./commit.ts";
 import { owe, reconcileScopes, writesOf, type LoadedSource, type SourcesDeps, type SourceWebhook } from "./pass.ts";
@@ -209,6 +210,18 @@ export function mountWebhooks(http: Http, deps: WebhookDeps): void {
   }
 }
 
+// Telemetry's count of the listeners that ended without being asked to (lifecycle/telemetry-health.ts); a kernel stop is never one.
+type ListenEndObserver = (source: string, reason: ListenEnd) => void;
+let listenEnded: ListenEndObserver | undefined;
+export function observeListenEnds(fn: ListenEndObserver | undefined): void {
+  listenEnded = fn;
+}
+// The module host's own word for how the call ended (runtime/sources.ts). A lease another runtime took is counted by the keeper.
+function endOf(err: unknown): ListenEnd {
+  const how = z.object({ invoke: z.enum(["worker_restarted", "timeout", "cancelled"]) }).safeParse(err).data?.invoke;
+  return how === "cancelled" ? "replaced" : (how ?? "failed");
+}
+
 export type Listeners = { readonly holder: string; pass(): Promise<void>; stop(): Promise<void> };
 type Held = { ws: WorkspaceId; src: LoadedSource; account: string; ctrl: AbortController; position: string | null; done: Promise<void> };
 const Candidate = z.object({ workspace_id: WorkspaceId, source: z.string(), account: z.string() });
@@ -247,6 +260,7 @@ export function startListeners(deps: PushDeps & { loaded(): LoadedSource[] }, o:
       .then(
         () => undefined,
         (err: unknown) => {
+          if (!h.ctrl.signal.aborted && !stopped) listenEnded?.(h.src.decl.name, endOf(err));
           if (!h.ctrl.signal.aborted) log("error", "sources", `listen of ${h.src.decl.name}/${h.account} ended`, err);
         },
       )
@@ -265,7 +279,11 @@ export function startListeners(deps: PushDeps & { loaded(): LoadedSource[] }, o:
            and c.workspace_id = a.workspace_id and c.name = $6 and (c.status = 'connected' or c.outage_since is not null)`,
         [h.ws, h.src.decl.name, h.account, holder, until, h.src.connection],
       );
-      if (r.rowCount !== 1) await lose(k, h);
+      if (r.rowCount === 1) continue;
+      // Another runtime took an account that is still wanted. A disconnect or a switch-off is not a loss.
+      const taken = await deps.store.pool.query("select 1 from core.source_accounts where workspace_id = $1 and source = $2 and account = $3 and lease_holder is distinct from $4 and live and disconnected_at is null", [h.ws, h.src.decl.name, h.account, holder]);
+      if (taken.rowCount && held.get(k) === h) listenEnded?.(h.src.decl.name, "lease");
+      await lose(k, h);
     }
     const listening = deps.loaded().filter((s) => s.listen);
     if (!listening.length) return;

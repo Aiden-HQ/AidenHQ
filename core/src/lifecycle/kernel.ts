@@ -1,8 +1,10 @@
 import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { toolsOf } from "@aidenhq/core-sdk";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { appsPart } from "../apps/index.ts";
 import { boardPart, firstRunRoutes } from "../board/index.ts";
+import { isCoreTool } from "../tool-rows/index.ts";
 import { search } from "../search/index.ts";
 import { WorkspaceId, log as kernelLog, refuse } from "../kinds/index.ts";
 import { zoneOr } from "../schedule/index.ts";
@@ -392,7 +394,11 @@ export async function runKernel(env: Env): Promise<void> {
   startedCore = core;
   if (updater) {
     const host = async () => (await updater.state()).telemetry;
-    telemetry = startTelemetry({ store: core.store, ws, view: core.view, host, release, fetch, recipe: (m) => core.modules?.registry.modules.get(m)?.manifest.recipe !== undefined });
+    telemetry = startTelemetry({ store: core.store, ws, view: core.view, host, release, fetch, recipe: (m) => core.modules?.registry.modules.get(m)?.manifest.recipe !== undefined, shippedTool: (m, c, t) => {
+      if (m === null) return isCoreTool(t);
+      const declared = core.modules?.registry.modules.get(m)?.manifest.connections?.[c];
+      return declared !== undefined && toolsOf(declared).some((x) => x.tool === t);
+    } });
     const exporter = telemetry;
     boardHealth = startBoardHealth({ store: core.store, ws, view: core.view, sending: () => exporter.sending() });
     reports = reportProblems({ store: core.store, ws, view: core.view, host, updater: () => updater.state(), release, fetch });

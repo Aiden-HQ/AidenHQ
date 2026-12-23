@@ -89,12 +89,12 @@ test("task cap refuses past task_usd", async () => {
   if (!mine || !other) throw new Error("no attempts");
   const limits = { dayUsd: 100, monthUsd: 1000, taskUsd: 0.05 };
   await db.store.tx((tx) =>
-    tx.query("insert into core.spend (workspace_id, attempt_id, effect_key, step, status, cost_usd, at) values ($1, $2, 'old', 'old', 'settled', 0.04, now() - interval '1 day')", [f.ws, mine.attempt]),
+    tx.query("insert into core.spend (workspace_id, attempt_id, effect_key, step, status, cost_usd, at) values ($1, $2, 'old', 'old', 'settled', 0.05, now() - interval '1 day')", [f.ws, mine.attempt]),
   );
   let calls = 0;
   const call = paid(0.02, () => calls++);
   const refused = billedCall(mine, "model#1", { schema: Out, estimateUsd: 0.02, call }, deps(db.store, limits));
-  await expect(refused).rejects.toMatchObject({ code: "task_limit", message: expect.stringContaining("come to $0.04 of $0.05 (settings.task_usd)") });
+  await expect(refused).rejects.toMatchObject({ code: "task_limit", message: expect.stringContaining("has spent $0.05 of $0.05 (settings.task_usd)") });
   expect(calls).toBe(0);
   // Another task in the same workspace has its own cap.
   expect(await billedCall(other, "model#1", { schema: Out, estimateUsd: 0.02, call }, deps(db.store, limits))).toEqual({ say: "hi" });
@@ -111,6 +111,7 @@ test("the task cap fails the attempt and parks it: the owner's own task lists it
   let calls = 0;
   w.bodies.set(a, async (ctx) => {
     await ctx.model("model#1", { schema: Out, estimateUsd: 0.06, call: paid(0.06, () => calls++) });
+    await ctx.model("model#2", { schema: Out, estimateUsd: 0.06, call: paid(0.06, () => calls++) });
     return { reply: "never" };
   });
   const task = await w.task(a);
@@ -118,7 +119,7 @@ test("the task cap fails the attempt and parks it: the owner's own task lists it
   const [run] = await w.attempts(task);
   expect(run?.state).toBe("failed");
   expect(run?.why).toContain("Task spend cap reached");
-  expect(calls).toBe(0);
+  expect(calls).toBe(1);
   expect((await w.events("notice.owner")).filter((e) => e.task_id === task)).toHaveLength(0);
   expect((await w.pending(a, task)).failed_rev).toBe("1");
 });
@@ -130,7 +131,6 @@ test("keyed reservation bills once", async () => {
   if (!ref) throw new Error("no attempt");
   const limits = { dayUsd: 1, monthUsd: 100 };
   const keyed = (key: string, usd: number) => db.store.tx((tx) => reserveKeyed(tx, f.ws, { key, component: "search", estimateUsd: usd }, limits));
-  expect(await keyed("embed:big", 1.5)).toMatchObject({ kind: "refused", code: "spend_limit" });
   // Only the fresh claimant calls the provider; a racing or later caller gets the recorded row.
   let provider = 0;
   const embed = async (key: string) => {
@@ -148,8 +148,8 @@ test("keyed reservation bills once", async () => {
   expect(await settledRows(db.store, f.ws)).toEqual([{ status: "settled", usd: 0.05, attempt_id: null }]);
   expect(await embed("embed:q:1")).toMatchObject({ fresh: false, status: "settled" });
   expect(provider).toBe(1);
-  // The keyed path and a model call race for the last room. The cap is approximate (no lock, ADR 0032):
-  // at least one gets through, and the overshoot is at most the other's estimate.
+  // The keyed path and a model call start while there is room. The limit counts money spent (ADR 0032), so both
+  // run, and what they settle at is the overshoot.
   await db.store.tx((tx) => tx.query("insert into core.spend (workspace_id, effect_key, step, status, cost_usd) values ($1, 'old', 'old', 'settled', 0.75)", [f.ws]));
   let calls = 0;
   const gate = latch();
@@ -159,15 +159,10 @@ test("keyed reservation bills once", async () => {
   ]);
   gate.resolve();
   const [k, m] = await both;
-  const keyedWon = k?.status === "fulfilled" && "fresh" in k.value && k.value.fresh;
-  const through = [keyedWon, m?.status === "fulfilled"].filter(Boolean).length;
-  expect(through).toBeGreaterThanOrEqual(1);
-  expect(calls).toBe(m?.status === "fulfilled" ? 1 : 0);
-  const held = await db.store.pool.query<{ usd: number }>(
-    "select coalesce(sum(case when status = 'reserved' then reserved_usd when status = 'estimated' then 0 else cost_usd end), 0)::float8 usd from core.spend where workspace_id = $1",
-    [f.ws],
-  );
-  expect(held.rows[0]?.usd ?? 0).toBeLessThanOrEqual(limits.dayUsd + 0.15 + 1e-9);
+  expect([k?.status, m?.status, calls]).toEqual(["fulfilled", "fulfilled", 1]);
+  if (k?.status !== "fulfilled" || !("id" in k.value)) throw new Error("no reservation");
+  const won = k.value.id;
+  await db.store.tx((tx) => settle(tx, { ws: f.ws, id: won }, { model: "e", costUsd: 0.15, tokens: {} }));
   // Once the race is over, the shared cap binds both paths.
   expect(await keyed("embed:q:3", 0.15)).toMatchObject({ kind: "refused", code: "spend_limit" });
   await expect(billedCall(ref, "model#2", { schema: Out, estimateUsd: 0.15, call: paid(0.15) }, deps(db.store, limits))).rejects.toMatchObject({ code: "spend_limit" });
@@ -180,7 +175,7 @@ test("the spend limit is one cap across workspaces", async () => {
   const [r1, r2] = [one.refs[0], two.refs[0]];
   if (!r1 || !r2) throw new Error("no attempts");
   const limits = { dayUsd: 1, monthUsd: 100 };
-  expect(await billedCall(r1, "model#1", { schema: Out, estimateUsd: 0.6, call: paid(0.6) }, deps(db.store, limits))).toEqual({ say: "hi" });
+  expect(await billedCall(r1, "model#1", { schema: Out, estimateUsd: 0.6, call: paid(1) }, deps(db.store, limits))).toEqual({ say: "hi" });
   await expect(billedCall(r2, "model#1", { schema: Out, estimateUsd: 0.6, call: paid(0.6) }, deps(db.store, limits))).rejects.toMatchObject({ code: "spend_limit" });
 });
 
@@ -907,7 +902,7 @@ test("a task's cap counts the spend retention pruned", async () => {
   const x = w;
   let calls = 0;
   w.bodies.set(a, async (ctx) => {
-    await ctx.model(`model#${ctx.inputs.length}-${calls}`, { schema: Out, estimateUsd: 0.03, call: paid(0.03, () => calls++) });
+    await ctx.model(`model#${ctx.inputs.length}-${calls}`, { schema: Out, estimateUsd: 0.05, call: paid(0.05, () => calls++) });
     return {};
   });
   const task = await x.task(a);
@@ -916,8 +911,8 @@ test("a task's cap counts the spend retention pruned", async () => {
   await s.retention();
   await s.close();
   expect(await x.q("select 1 from core.spend where attempt_id is not null")).toEqual([]);
-  expect((await x.q("select usd::float8 as usd from core.task_spend_pruned where task_id = $1", [task]))[0].usd).toBe(0.03);
-  // $0.03 pruned plus a $0.03 estimate is past the $0.05 cap only if the pruned spend still counts.
+  expect((await x.q("select usd::float8 as usd from core.task_spend_pruned where task_id = $1", [task]))[0].usd).toBe(0.05);
+  // The cap is spent only if the pruned spend still counts.
   await x.tx((t) => comment(t, task, { body: "once more", by: x.owner }));
   // Retention removed the first attempt's row, so the new one is the only attempt left.
   await x.settled(task, 1);

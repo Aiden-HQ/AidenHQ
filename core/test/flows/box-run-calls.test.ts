@@ -600,7 +600,6 @@ const spendLimits: { title: string; opts: Parameters<typeof loopWorld>[0]; tool:
     tool: ["pr_comment", "write"],
     over: async (l) => {
       await l.q("insert into core.settings (workspace_id, key, value) values ($1, 'spend_day_usd', '0.5'::jsonb)", [l.ws]);
-      await l.q("insert into core.spend (workspace_id, effect_key, step, try, status, reserved_usd, cost_usd, component) values ($1, 'spent', 'spent', 1, 'settled', 0, 1, 'sandbox')", [l.ws]);
     },
   },
 ];
@@ -609,6 +608,8 @@ for (const row of spendLimits) {
     w = await loopWorld({ manualBoxes: true, executor: { execute: async () => ({ outcome: "delivered", result: "ok" }) }, ...row.opts });
     const l = w;
     const [tool, access] = row.tool;
+    // Money spent before the box launches, so the total the launch reads holds it.
+    await l.q("insert into core.spend (workspace_id, effect_key, step, status, cost_usd) values ($1, 'spent', 'spent', 'settled', 1)", [l.ws]);
     const { ac, caller, task } = await waiting(l, (agent) => l.tool(agent, "gh", tool, { access, fenced: false }));
     await row.over?.(l);
     const r = await ac.call(caller(), `gh__${tool}`, tool === "pr_comment" ? { q: "hi" } : {});

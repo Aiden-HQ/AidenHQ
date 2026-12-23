@@ -108,6 +108,8 @@ describe("speech through OpenRouter", () => {
 
   it("is refused at the install's spend limit before anything is sent", async () => {
     await setting(w, "spend_day_usd", 0.000001);
+    // A new timezone makes the kernel read the money spent again now (else within a minute, ADR 0032).
+    await setting(w, "timezone", "Asia/Tokyo");
     const before = vendor.calls.length;
     expect(await dictate(w)).toMatchObject({ body: { code: "spend_limit" } });
     expect(vendor.calls.length).toBe(before);
@@ -192,6 +194,8 @@ describe("speech for a module", () => {
     expect(await say(w, { text: SAID }, "nosy")).toEqual({ error: expect.stringContaining("speech.say") });
     expect(await say(w, { text: "a".repeat(601) })).toEqual({ error: expect.stringContaining("speech.say") });
     await setting(w, "spend_day_usd", 0.000001);
+    // A new timezone makes the kernel read the money spent again now (else within a minute, ADR 0032).
+    await setting(w, "timezone", "Asia/Tokyo");
     expect(await say(w, { text: SAID })).toMatchObject({ refused: "limit" });
     await setting(w, "spend_day_usd", 50);
     await setting(w, "speech", "server");

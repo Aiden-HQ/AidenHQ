@@ -17,7 +17,6 @@ import { Face, faceProps } from "./ui";
 import { Icon, isIcon, type IconName } from "./ui/icons";
 import { THEMES, setTheme, useTheme } from "./ui/theme";
 import { useGlobalKey } from "./ui/keys";
-import { usd } from "./format";
 import { go } from "./route";
 
 type PageRow = Of<typeof C.PageRow>;

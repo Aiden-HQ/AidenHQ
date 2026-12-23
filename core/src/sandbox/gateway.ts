@@ -519,7 +519,7 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
 
   // One upstream call, billed as its own child of the envelope.
   async function attempt(avoid: readonly string[] = [], quiet = false, firstMs = d.firstTokenMs ?? FIRST_TOKEN_MS): Promise<Out> {
-    const child = await chargeChild(d.store, env, usd, model, d.limits, outputBudget);
+    const child = await chargeChild(d.store, env, usd, model, d.limits);
     if ("kind" in child) {
       // Every admission refusal is recorded on the box's run state (the install's own spend limit parks its run; another
       // refusal clears a stale spend marker). The provider's quota 402 never reaches here: it is an upstream answer.
@@ -534,8 +534,7 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
     }
     // ZDR is written last, so nothing in the body can unset it; the run's learned upstreams are ignored beside it.
     const ignored = [...new Set([...(AVOIDED.get(avoidKey) ?? []), ...avoid])];
-    const bounded = child.output === undefined ? body : { ...body, [OUTPUT_FIELD[route]]: child.output };
-    const sent = provider === "openrouter" ? { ...bounded, provider: { ...ZDR_ROUTING, ...(ignored.length ? { ignore: ignored } : {}) } } : bounded;
+    const sent = provider === "openrouter" ? { ...body, provider: { ...ZDR_ROUTING, ...(ignored.length ? { ignore: ignored } : {}) } } : body;
     const t0 = Date.now();
     let firstAt: number | undefined;
     const rec = (outcome: string, status?: number): CallRecord => ({ latencyMs: Date.now() - t0, ...(firstAt === undefined ? {} : { firstTokenMs: firstAt - t0 }), outcome, ...(status === undefined ? {} : { httpStatus: status }), provider });
@@ -546,7 +545,7 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
     // A call refused only for its output bound, when the gateway wrote that bound itself: lowered to what the credit still
     // buys, for the call to be made again. Each bound is smaller than the last, so this ends.
     const lowerBound = (r: Classified): boolean => {
-      if (quiet || r.kind !== "request" || !outputBudget || r.affordable === undefined || r.affordable >= (child.output ?? outputBudget.max)) return false;
+      if (quiet || r.kind !== "request" || !outputBudget || r.affordable === undefined || r.affordable >= outputBudget.max) return false;
       body[OUTPUT_FIELD[route]] = outputBudget.max = r.affordable;
       usd = outputBudget.fixedUsd + r.affordable * outputBudget.perTokenUsd;
       return true;

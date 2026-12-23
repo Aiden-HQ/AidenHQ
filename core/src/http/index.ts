@@ -48,6 +48,11 @@ export type Http = {
 };
 
 const MAX_BODY = 64 * 1024;
+// The listener's idle cut, which also counts while an answer is worked out. Bun's own 10 s is short of an ordinary read on a
+// loaded host, where each retry runs the same read again.
+const IDLE_S = 30;
+// Bun counts the cut in ticks this long, so it may come this much before its time.
+const TICK_S = 4;
 // The most any registered route may ask for: an attachment sent base64 inside JSON (board/contract.ts UPLOAD_MAX).
 const SERVER_MAX = 34 * 1024 * 1024;
 const NOT_STATIC = /^\/(?:api|v1|mcp|oauth2|\.well-known|c)\//;
@@ -187,7 +192,20 @@ export function startHttp(o: HttpOptions): Http {
         const held = await capped(req, r.maxBody, r.json);
         if (held instanceof Response) return { res: held, label };
         if (r.stream) srv.timeout(req, 0);
-        const res = await r.h(held, params);
+        // Bun tells only its console of a cut, so it is counted here, as it happens: the handler may never end. A caller that
+        // leaves before the cut was due is its own doing.
+        const at = performance.now();
+        const gone = () => {
+          const s = (performance.now() - at) / 1000;
+          if (s >= (r.seconds ?? idle) - TICK_S) log("error", "http", `${label} got no answer: the connection closed after ${Math.round(s)} s`);
+        };
+        if (!r.stream && (r.seconds ?? idle) > 0) req.signal.addEventListener("abort", gone, { once: true });
+        let res: Response;
+        try {
+          res = await r.h(held, params);
+        } finally {
+          req.signal.removeEventListener("abort", gone);
+        }
         // Its own pings keep it alive; the listener's idle cut would end it before the first.
         if (res.headers.get("content-type")?.startsWith("text/event-stream")) srv.timeout(req, 0);
         return { res, label };
@@ -200,11 +218,12 @@ export function startHttp(o: HttpOptions): Http {
       return { res: Response.json({ code: "internal", why: "the kernel failed to answer" }, { status: 500 }), label: "other" };
     }
   };
+  const idle = o.idleTimeout ?? IDLE_S;
   const server = Bun.serve({
     port: o.port,
     hostname,
     maxRequestBodySize: SERVER_MAX,
-    ...(o.idleTimeout === undefined ? {} : { idleTimeout: o.idleTimeout }),
+    idleTimeout: idle,
     websocket: relaySockets({ ...RELAY_LIMITS, ...o.relayLimits }),
     async fetch(req, srv) {
       const started = performance.now();

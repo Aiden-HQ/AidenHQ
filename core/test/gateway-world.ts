@@ -57,7 +57,7 @@ export async function world(o: WorldOpts = {}) {
     }
     return { agent, task, ref };
   });
-  const env = await db.store.tx((tx) => reserveEnvelope(tx, { workItem: "w1", attempt: ref }, "code:a", 5, limits));
+  const env = await db.store.tx((tx) => reserveEnvelope(tx, { workItem: "w1", attempt: ref }, "code:a", limits));
   if (!("id" in env)) throw new Error(env.why);
   const agent = o.agent ?? {};
   const spec: AgentSessionSpec = {

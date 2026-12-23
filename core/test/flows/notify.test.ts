@@ -420,10 +420,10 @@ test("a stale spend-limit backlog sends one alert while the limit is reached", a
   expect(paths()).toHaveLength(1);
 });
 
-test("a stale spend-limit alert stands when the install cannot fund a minimum call", async () => {
+test("a stale spend-limit alert stands while the money spent is at the limit", async () => {
   const { x } = await world();
   await x.db.owner.pool.query(
-    "insert into core.spend (workspace_id, effect_key, step, try, status, reserved_usd, cost_usd, at) values ($1, 'stale-spend-edge', 'call', 1, 'settled', 49.995, 49.995, now())",
+    "insert into core.spend (workspace_id, effect_key, step, try, status, reserved_usd, cost_usd, at) values ($1, 'stale-spend-edge', 'call', 1, 'settled', 50, 50, now())",
     [x.ws],
   );
   const text = spendLimitText(1320);

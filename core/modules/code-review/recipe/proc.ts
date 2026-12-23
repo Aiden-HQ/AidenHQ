@@ -43,7 +43,7 @@ const SPEND_REFUSAL = /\b402:?\s+(?:\{[^}\n]*)?\bcap_reached\b|"type"\s*:\s*"cap
 const RATE_LIMITED = /\brate_limit_(?:exceeded|error)\b|\brate[- ]limit(?:ed| exceeded)\b|error event: 429\b|\b(?:status|http)[ :]*429\b|\b429 Too Many Requests\b/i;
 export const stopped = (r: { code: number | null; stderr: string; timedOut: boolean; aborted?: string | undefined }, said = "") =>
   // `said` is the engine's own error events; stderr also echoes what the reviewer read, so a spend there counts only when the events report no rate limit.
-  r.aborted ?? (r.timedOut ? "timed out" : SPEND_REFUSAL.test(said) || (!RATE_LIMITED.test(said) && SPEND_REFUSAL.test(r.stderr)) ? "the install's spend limit was reached" : RATE_LIMITED.test(`${said}\n${r.stderr}`) ? "the model provider rate limited the call" : /spend_held/i.test(said + r.stderr) ? "the gateway held the call for room (503)" : /\b402\b/.test(said + r.stderr) ? "the model provider refused the call (402)" : `the engine stopped (exit ${r.code})`);
+  r.aborted ?? (r.timedOut ? "timed out" : SPEND_REFUSAL.test(said) || (!RATE_LIMITED.test(said) && SPEND_REFUSAL.test(r.stderr)) ? "the install's spend limit was reached" : RATE_LIMITED.test(`${said}\n${r.stderr}`) ? "the model provider rate limited the call" : /\b402\b/.test(said + r.stderr) ? "the model provider refused the call (402)" : `the engine stopped (exit ${r.code})`);
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 

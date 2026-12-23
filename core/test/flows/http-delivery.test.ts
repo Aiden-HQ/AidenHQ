@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -54,3 +54,30 @@ test("every answer carries Server-Timing, labelled by route template, never by p
   expect([missing.status, await missing.json()]).toEqual([404, { code: "not_found", why: "no such route" }]);
   expect(await route("/assets/index-abc.js")).toBe("static");
 });
+
+// Bun's own cut is 10 s and says nothing to the log or telemetry: a Board read that a loaded host answered later failed every
+// time it was asked, and left no trace. Real time (Bun checks idle sockets on a coarse tick), so all run at once.
+test("an answer slower than ten seconds still arrives, and a request the listener cuts is logged by its route as it is cut", async () => {
+  // sleep: Bun's idle cut is measured in real time, so the handlers take real time.
+  const slow = (ms: number) => async () => (await Bun.sleep(ms), Response.json({ ok: true }));
+  const errors = spyOn(console, "error").mockImplementation(() => undefined);
+  const patient = startHttp({ port: 0 });
+  http = startHttp({ port: 0, idleTimeout: 1 });
+  try {
+    patient.route("GET", "/api/slow", slow(16_000));
+    // Never ends: the cut is told without it.
+    http.route("GET", "/api/things/:id", () => new Promise<Response>(() => undefined));
+    const [late, cut, left] = await Promise.allSettled([
+      fetch(`${patient.url}/api/slow`),
+      fetch(`${http.url}/api/things/secret-id`),
+      // A caller that leaves long before the cut is due is no error.
+      fetch(`${patient.url}/api/slow`, { signal: AbortSignal.timeout(500) }),
+    ]);
+    expect(late.status === "fulfilled" && late.value.status).toBe(200);
+    expect([cut.status, left.status]).toEqual(["rejected", "rejected"]);
+    expect(errors.mock.calls.map((c) => String(c[0]))).toEqual([expect.stringMatching(/^http: GET \/api\/things\/:id got no answer: the connection closed after \d+ s$/)]);
+  } finally {
+    await patient.stop();
+    errors.mockRestore();
+  }
+}, 30_000);

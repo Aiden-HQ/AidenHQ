@@ -14,10 +14,12 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { append } from "../events/index.ts";
 import { log, onErrorReport, type ErrorReport, type WorkspaceId } from "../kinds/index.ts";
-import { Component, Errno, ErrorName, Frame, Hour, IngestFailure, LATENCY_BUCKETS_MS, SqlState, TableName } from "../kinds/telemetry.ts";
+import { Component, Errno, ErrorName, Frame, Hour, IngestFailure, LATENCY_BUCKETS_MS, type ListenEnd, SqlState, TableName, type UpdateBlock } from "../kinds/telemetry.ts";
 import { observeSteps } from "../proc/index.ts";
 import type { SettingsView } from "../settings/index.ts";
+import { observeListenEnds } from "../sources/index.ts";
 import type { Store, Tx } from "../store/index.ts";
+import { observeUpdateBlocks } from "./updater-client.ts";
 
 /** The event-log kind each hour is written as (source `core`). */
 export const HOUR_KIND = "telemetry.hour";
@@ -40,7 +42,7 @@ const SHIPPED = /^(src|bin|modules|launcher|sdk)\//;
 
 type ErrorRow = { origin: "server" | "board"; component: z.infer<typeof Component>; name: z.infer<typeof ErrorName>; code: string | null; status: number | null; frames: string[]; fingerprint: string; count: number };
 type Db = Pick<Tx, "query">;
-type Counted = { hour: number; errors: Map<string, ErrorRow>; steps: { count: number; overran: number; max: number; buckets: number[] }; lag: { max: number; buckets: number[] }; wake: number | null };
+type Counted = { hour: number; errors: Map<string, ErrorRow>; steps: { count: number; overran: number; max: number; buckets: number[] }; lag: { max: number; buckets: number[] }; wake: number | null; listens: Map<string, { source: string; reason: ListenEnd; n: number }>; blocked: { to: string; reason: UpdateBlock } | null };
 
 const hourOf = (ms: number) => Math.floor(ms / HOUR_MS) * HOUR_MS;
 const clamp = (n: number, hi: number) => Math.min(hi, Math.max(0, Math.round(n)));
@@ -207,7 +209,7 @@ export function startHealthTelemetry(d: Deps) {
     });
   };
   const boot = now();
-  const fresh = (at: number): Counted => ({ hour: hourOf(at), errors: new Map(), steps: { count: 0, overran: 0, max: 0, buckets: emptyBuckets() }, lag: { max: 0, buckets: emptyBuckets() }, wake: null });
+  const fresh = (at: number): Counted => ({ hour: hourOf(at), errors: new Map(), steps: { count: 0, overran: 0, max: 0, buckets: emptyBuckets() }, lag: { max: 0, buckets: emptyBuckets() }, wake: null, listens: new Map(), blocked: null });
   let cur = fresh(now());
   /** Hours that ended since the last tick, waiting to be closed into rows. */
   let ended: Counted[] = [];
@@ -258,6 +260,20 @@ export function startHealthTelemetry(d: Deps) {
     if (outcome === "overran") s.overran += 1;
     s.max = Math.max(s.max, ms);
     s.buckets[bucketOf(ms)]! += 1;
+  }
+
+  function listenEnd(source: string, reason: ListenEnd) {
+    const c = hourNow();
+    if (!c) return;
+    const name = d.officialSource(source) ?? "custom";
+    const row = c.listens.get(`${name}|${reason}`);
+    if (row) row.n += 1;
+    else c.listens.set(`${name}|${reason}`, { source: name, reason, n: 1 });
+  }
+
+  function updateBlock(to: string, reason: UpdateBlock) {
+    const c = hourNow();
+    if (c) c.blocked = { to, reason };
   }
 
   // The event loop's lag: how late a 500 ms timer fires.
@@ -355,6 +371,8 @@ export function startHealthTelemetry(d: Deps) {
       steps: { count: c.steps.count, overran: c.steps.overran, max_ms: clamp(c.steps.max, MAX_MS), buckets: c.steps.buckets },
       loop_lag: { max_ms: clamp(c.lag.max, MAX_MS), buckets: c.lag.buckets },
       ...db,
+      listen_ends: [...c.listens.values()].slice(0, 100),
+      ...(c.blocked ? { update_blocked: c.blocked } : {}),
     };
   }
 
@@ -406,6 +424,8 @@ export function startHealthTelemetry(d: Deps) {
     start() {
       onErrorReport(count);
       observeSteps(step);
+      observeListenEnds(listenEnd);
+      observeUpdateBlocks(updateBlock);
       lagAt = performance.now();
       lagTimer = setInterval(sampleLag, LAG_MS);
       lagTimer.unref?.();
@@ -420,6 +440,8 @@ export function startHealthTelemetry(d: Deps) {
       clearInterval(lagTimer);
       onErrorReport(undefined);
       observeSteps(undefined);
+      observeListenEnds(undefined);
+      observeUpdateBlocks(undefined);
       await ticking;
       if (!hourNow()) return;
       for (const c of ended.splice(0)) await close(c, true, c.hour + HOUR_MS);

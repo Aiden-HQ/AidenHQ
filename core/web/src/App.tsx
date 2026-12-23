@@ -191,7 +191,7 @@ function Frame({ route, view, page, closeOverlay }: { route: Route; view: View; 
   // A member's session is real but the Board is the owner's: the kernel answers its reads 403 not_owner, so say so (never a connectivity splash).
   if (session?.role === "member") return <NotOwner name={session.name} />;
   // Nothing of the board shows before the session is confirmed: a cached copy may be another account's or a revoked one's. The frame then
-  // paints at once: the board's inventory (Tasks, the door's live dot and spend) fills in when it lands, from this device's copy first.
+  // paints at once: the board's inventory (Tasks, the door's live dot) fills in when it lands, from this device's copy first.
   const unreachable = session ? null : sessionQ.error;
   if (!session || adopted !== session.user)
     return unreachable ? (
