@@ -11,7 +11,7 @@ import type { LauncherClient } from "./client.ts";
 import { whyText } from "./decide.ts";
 import { catalogDigest } from "./catalog.ts";
 import { repoScope, type CodeHost } from "./codehost.ts";
-import { securityPrsNote, securityPrsOff, securityPrsWords, type PushScope } from "./scope.ts";
+import { isProductRepo, securityPrsNote, securityPrsOff, securityPrsWords, type PushScope } from "./scope.ts";
 import { sandboxIdOf } from "./session.ts";
 
 // An agent's run as one turn of its harness in its computer (ADR 0024): Codex, or Claude Code on the owner's Claude plan. Launch records the intent (the reconciler starts the box), the attempt waits on the box durably, and collect
@@ -51,6 +51,8 @@ export type AgentRunAsk = {
   since?: Date;
   // Starts a new thread whatever the task's last run left (a release proof's every turn).
   fresh?: true;
+  // The persisted context prefix the handbook was read from: a fresh box consumes its pending fresh-thread need.
+  prefixRev: string;
 };
 export type AgentRunEnd = {
   exit: "done" | "timeout" | "stopped" | "harness_failed" | "lost";
@@ -87,14 +89,14 @@ function mentionedRepos(text: string): string[] {
 /** What a run brings to its computer: the repos its task names that are in scope (at most 5), and the push policy. */
 export type Named = { repos: string[]; notes: string[] };
 // The install's repo scope and push rules (the core's `sb.scope` and publish facts), for the repos a run's task names.
-type NamedDeps = { codeHost: CodeHost; listed(repo: string): boolean } & Pick<PushScope, "agentsOrgs" | "holderTools" | "securityPrs">;
+type NamedDeps = { codeHost: CodeHost; listed(repo: string): boolean } & Pick<PushScope, "agentsOrgs" | "holderTools" | "securityPrs" | "productRepo">;
 
 /**
  * The repos a task about to be filed names whose security fix PRs are off, when the filing work (`from`, the task filing it) is
  * security-scoped: the push gate's answer, asked when the task is filed so the work is not built to be refused at its push. A read
  * that fails answers none (the push gate still holds).
  */
-export type FilingGate = (from: { ws: WorkspaceId; task: TaskId }, text: string) => Promise<{ off: string[]; words: string } | undefined>;
+export type FilingGate = (from: { ws: WorkspaceId; task: TaskId }, text: string) => Promise<{ off: string[]; words: string; productOnly: boolean } | undefined>;
 export function filingGate(d: { store: Store; named: NamedDeps }): FilingGate {
   return async (from, text) => {
     try {
@@ -104,7 +106,9 @@ export function filingGate(d: { store: Store; named: NamedDeps }): FilingGate {
         if (AGENT_REPO.test(repo) && (await repoScope(repo, d.named))) repos.push({ repo, listed: await d.named.securityPrs(repo) });
       }
       const off = repos.length ? await d.store.tx((tx) => securityPrsOff(tx, from, repos, d.named)) : [];
-      return off.length ? { off: off.sort(), words: securityPrsWords(off, repos) } : undefined;
+      const product = d.named.productRepo();
+      const [only] = off;
+      return off.length ? { off: off.sort(), words: securityPrsWords(off, repos, product), productOnly: off.length === 1 && only !== undefined && isProductRepo(product, only) } : undefined;
     } catch (e) {
       log("error", "tasks", "the push policy for a filing is not read", e);
       return undefined;
@@ -380,6 +384,12 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; launcher: Launche
                    $13, $10, $11, $12)`,
           [a.ws, id, a.item, a.attempt, a.agent, a.task, `${a.origKey}:sandbox:${id}`, JSON.stringify(row), env.id, deadline, ask.provider, volume, untrusted, JSON.stringify(texts)],
         );
+        if (thread.fresh) {
+          await tx.query(
+            "update core.contexts set fresh_thread = false where workspace_id = $1 and work_item = $2 and prefix_rev = $3 and fresh_thread",
+            [a.ws, a.item, ask.prefixRev],
+          );
+        }
         await append(tx, a.ws, { source: "core", sourceId: `sandbox.requested:${id}`, kind: "sandbox.requested", actor: { kind: "agent", agent: a.agent, attempt: a.attempt }, taskId: a.task, body: { sandbox: id, mode: "agent" } });
         await tx.query("select pg_notify('sandbox', $1)", [id]);
         return { id, deadline: deadline.toISOString() };

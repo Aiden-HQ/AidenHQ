@@ -13,11 +13,11 @@ import { render, ToolView, type Context, type Down, type Envelope, type Facts, t
 import type { SkillIndex } from "../modhost/index.ts";
 import { THREAD_BUDGET, THREAD_EACH } from "./fence.ts";
 import { namedIn, tailOf, toolUse } from "./tail.ts";
-import { loadOutsiderContext, renderOutsider } from "./outsider-context.ts";
+import { loadOutsiderContext, outsiderToolNames, renderOutsider } from "./outsider-context.ts";
 
 // The context shell: one read transaction loads what a work item's first attempt renders, and the rendered text is
 // persisted once per work item, so every attempt of the item (engine retries, P5, a contract successor) sends the same
-// bytes. [R:core.context-per-item]
+// bytes while the tools it is offered are unchanged. [R:core.context-per-item]
 
 const CHAT_HISTORY = 20;
 const CHAT_WINDOW_MS = 86_400_000;
@@ -69,7 +69,7 @@ const ItemRow = z.object({ work_item: z.string(), from_rev: z.coerce.bigint(), t
 const CommentRow = z.object({ author: Actor, body: z.string(), kind: z.enum(["comment", "notice"]), from_task: z.string().nullable(), operator: z.boolean() });
 const Named = z.object({ id: z.string(), name: z.string() });
 const UserRow = Named.extend({ role: z.enum(["owner", "member"]) });
-const Persisted = z.object({ instructions: z.string(), tools: z.array(ToolView), at: z.date() });
+const Persisted = z.object({ instructions: z.string(), tools: z.array(ToolView), at: z.date(), prefix_rev: z.string() });
 const Said = z.object({ kind: z.literal("comment"), body: z.string(), operator: z.literal(true).optional() });
 
 async function itemOf(tx: Tx, ref: Ref) {
@@ -111,7 +111,12 @@ export async function attemptPolicy(tx: Tx, ref: Pick<Ref, "ws" | "attempt">) {
  */
 async function boundRender(tx: Tx, ref: Ref, d: ContextDeps, run: { policy: RequestPolicy; ask: string | null; at: Date }): Promise<{ instructions: string; tools: ToolView[] }> {
   const oc = await loadOutsiderContext(tx, ref.ws, run.policy, { now: run.at, ask: run.ask });
-  const allowed = new Set(oc.tools);
+  const name = z.string().parse((await tx.query("select name from core.agents where workspace_id = $1 and id = $2", [ref.ws, ref.agent])).rows[0]?.name);
+  return { instructions: renderOutsider(oc, { agentName: name }), tools: await boundTools(tx, ref, d, new Set(oc.tools)) };
+}
+
+/** The tools a bound run is offered: the outsider context's allowed names, held grants and core tools that are not drifted. */
+async function boundTools(tx: Tx, ref: Ref, d: ContextDeps, allowed: ReadonlySet<string>): Promise<ToolView[]> {
   const granted = (
     await tx.query(
       `select t.connection, t.tool, t.description, t.input_schema, t.access, t.fenced from core.grants g
@@ -126,14 +131,11 @@ async function boundRender(tx: Tx, ref: Ref, d: ContextDeps, run: { policy: Requ
   });
   const held = new Set(granted.map((t) => `${t.connection}.${t.tool}`));
   const core = d.coreTools().map((l) => l.view).filter((v) => allowed.has(`core.${v.tool}`) && !held.has(`core.${v.tool}`));
-  const name = z.string().parse((await tx.query("select name from core.agents where workspace_id = $1 and id = $2", [ref.ws, ref.agent])).rows[0]?.name);
-  return { instructions: renderOutsider(oc, { agentName: name }), tools: [...granted, ...core].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) };
+  return [...granted, ...core].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 }
 
-/** Everything a work item's context renders, read in the caller's transaction. */
-export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): Promise<{ context: Context; chat: boolean; readOnly: boolean }> {
-  const item = await itemOf(tx, ref);
-  const agent = AgentRow.parse(
+const agentOf = async (tx: Tx, ref: Ref) =>
+  AgentRow.parse(
     (
       await tx.query(
         "select key, name, model, effort, enabled, settler, max_parallel, module, handbook, rules, skills from core.agents where workspace_id = $1 and id = $2",
@@ -141,8 +143,10 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
       )
     ).rows[0],
   );
-  // An owner chat (one of the agent's many) or a task.
-  const own = TaskRow.parse(
+
+// An owner chat (one of the agent's many) or a task.
+const ownTask = async (tx: Tx, ref: Ref) =>
+  TaskRow.parse(
     (
       await tx.query(
         `select t.title, t.body, p.title as ptitle, p.body as pbody, t.chat_agent is not null as chat, t.aside_of, coalesce(t.executor ? 'proof', false) as proof, t.read_only from core.tasks t
@@ -151,6 +155,10 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
       )
     ).rows[0],
   );
+
+/** The tools a work item is offered at render time: grant, scope, read-only, core-tool and drift filters, before the tail ranking. */
+async function offeredTools(tx: Tx, ref: Ref, d: ContextDeps, o: { item: z.infer<typeof ItemRow>; agent: z.infer<typeof AgentRow>; own: z.infer<typeof TaskRow> }): Promise<ToolView[]> {
+  const { item, agent, own } = o;
   const chat = own.chat;
 
   const granted = (
@@ -183,6 +191,16 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
     if (names.has(t.name)) throw new Error(`two tools are offered as ${t.name}`);
     names.add(t.name);
   }
+  return tools;
+}
+
+/** Everything a work item's context renders, read in the caller's transaction. */
+export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): Promise<{ context: Context; chat: boolean; readOnly: boolean }> {
+  const item = await itemOf(tx, ref);
+  const agent = await agentOf(tx, ref);
+  const own = await ownTask(tx, ref);
+  const chat = own.chat;
+  const tools = await offeredTools(tx, ref, d, { item, agent, own });
 
   // Every agent on this loop is a crew agent (Engineers run through the coding harness), so `profile` is `crew`.
   const fields = { profile: "crew", key: agent.key, name: agent.name, model: agent.model, effort: agent.effort, enabled: agent.enabled, settler: agent.settler, max_parallel: agent.max_parallel, module: agent.module };
@@ -358,21 +376,49 @@ export function toolView(connection: string, tool: string, o: Pick<ToolView, "de
   return { name, connection, tool, ...o };
 }
 
+/** Whether two offered tool lists hold the same tool identities, whatever their order or presentation. */
+function sameToolSet(a: readonly ToolView[], b: readonly ToolView[]): boolean {
+  const keys = (tools: readonly ToolView[]) => tools.map((t) => `${t.connection}.${t.tool}`).sort();
+  const x = keys(a);
+  const y = keys(b);
+  return x.length === y.length && x.every((k, i) => k === y[i]);
+}
+
 /**
- * The item's persisted context, written by its first attempt: an existing row is returned unchanged; otherwise the
- * context is loaded and rendered at `now`, its prefix stored once per distinct text, and the first row wins a race.
+ * The item's persisted context: its existing row is returned unchanged while the tools `loadContext` would offer are the same
+ * set; when that set changes (a grant, scope, read-only, core-tool or drift filter now keeps or drops a tool), the context is
+ * loaded and rendered again at `now`, its prefix stored once per distinct text, and a fresh thread is owed until a box
+ * launches with the new prefix (`fresh_thread`).
  */
-async function ensureContext(tx: Tx, ref: Ref, d: ContextDeps): Promise<{ prefixRev: string; at: string }> {
+async function ensureContext(tx: Tx, ref: Ref, d: ContextDeps): Promise<{ prefixRev: string; at: string; refreshed: boolean }> {
   const item = await itemOf(tx, ref);
   const stored = async () => {
-    const { rows } = await tx.query("select prefix_rev, at from core.contexts where workspace_id = $1 and work_item = $2", [ref.ws, item.work_item]);
-    const r = rows[0] ? z.object({ prefix_rev: z.string(), at: z.date() }).parse(rows[0]) : undefined;
-    return r && { prefixRev: r.prefix_rev, at: r.at.toISOString() };
+    const { rows } = await tx.query(
+      `select c.prefix_rev, c.at, c.fresh_thread, p.tools from core.contexts c join core.context_prefixes p on p.workspace_id = c.workspace_id and p.rev = c.prefix_rev
+       where c.workspace_id = $1 and c.work_item = $2`,
+      [ref.ws, item.work_item],
+    );
+    const r = rows[0] ? z.object({ prefix_rev: z.string(), at: z.date(), fresh_thread: z.boolean(), tools: z.array(ToolView) }).parse(rows[0]) : undefined;
+    return r && { prefixRev: r.prefix_rev, at: r.at.toISOString(), tools: r.tools, freshThread: r.fresh_thread };
   };
   const had = await stored();
-  if (had) return had;
-  const at = d.now();
+  if (had) {
+    // An agent box that has not exited keeps the context its thread started with: a contract successor adopts it rather than launching.
+    const live = await tx.query(
+      `select 1 from core.sandboxes where workspace_id = $1 and work_item = $2 and kind = 'session' and spec->>'mode' = 'agent'
+       and state in ('launching', 'running', 'stopping')`,
+      [ref.ws, item.work_item],
+    );
+    if (live.rowCount) return { prefixRev: had.prefixRev, at: had.at, refreshed: false };
+  }
   const { policy, ask } = await attemptPolicy(tx, ref);
+  if (had) {
+    const offered = isBound(policy)
+      ? await boundTools(tx, ref, d, new Set(await outsiderToolNames(tx, ref.ws, policy)))
+      : await offeredTools(tx, ref, d, { item, agent: await agentOf(tx, ref), own: await ownTask(tx, ref) });
+    if (sameToolSet(had.tools, offered)) return { prefixRev: had.prefixRev, at: had.at, refreshed: had.freshThread };
+  }
+  const at = d.now();
   const r = isBound(policy) ? await boundRender(tx, ref, d, { policy, ask, at }) : await loadContext(tx, ref, d, at).then(({ context, chat }) => render(context, { chat }));
   const tools = canonicalJson(r.tools);
   const rev = createHash("sha256").update(r.instructions).update(tools).digest("hex");
@@ -385,16 +431,23 @@ async function ensureContext(tx: Tx, ref: Ref, d: ContextDeps): Promise<{ prefix
   );
   if (!holder.rowCount) throw new Error(`context for ${item.work_item}: attempt ${ref.attempt} no longer holds the item`);
   await tx.query("insert into core.context_prefixes (workspace_id, rev, instructions, tools) values ($1, $2, $3, $4) on conflict do nothing", [ref.ws, rev, r.instructions, tools]);
-  await tx.query("insert into core.contexts (workspace_id, work_item, prefix_rev, at) values ($1, $2, $3, $4) on conflict do nothing", [ref.ws, item.work_item, rev, at]);
+  if (had) {
+    await tx.query(
+      "update core.contexts set prefix_rev = $3, at = $4, fresh_thread = true where workspace_id = $1 and work_item = $2 and prefix_rev = $5",
+      [ref.ws, item.work_item, rev, at, had.prefixRev],
+    );
+  } else {
+    await tx.query("insert into core.contexts (workspace_id, work_item, prefix_rev, at) values ($1, $2, $3, $4) on conflict do nothing", [ref.ws, item.work_item, rev, at]);
+  }
   const won = await stored();
   if (!won) throw new Error(`context for ${item.work_item} was not stored`);
-  return won;
+  return { prefixRev: won.prefixRev, at: won.at, refreshed: won.freshThread };
 }
 
-/** Step `context`: the work item's persisted context, journaled as `{ prefixRev, at }`. */
-export async function contextStep(a: AttemptCtx, store: Store, d: ContextDeps): Promise<{ prefixRev: string; at: string }> {
+/** Step `context`: the work item's persisted context, journaled as `{ prefixRev, at, refreshed }`. */
+export async function contextStep(a: AttemptCtx, store: Store, d: ContextDeps): Promise<{ prefixRev: string; at: string; refreshed: boolean }> {
   const out = await a.step("context", () => store.tx((tx) => ensureContext(tx, a, d)));
-  return z.object({ prefixRev: z.string(), at: z.string() }).parse(out);
+  return z.object({ prefixRev: z.string(), at: z.string(), refreshed: z.boolean().default(false) }).parse(out);
 }
 
 /** The connections whose tools can only fail now: one that needs connecting, or is disabled. */
@@ -420,10 +473,10 @@ const routesDown = async (tx: Tx, ws: string, offline: Set<string>): Promise<Set
  * per call: their calls can only fail, each is a function in the model request (OpenRouter loses arguments from
  * TOOL_SEARCH_LIMIT), and a reconnect brings them back on the next read. [R:core.context-per-item]
  */
-export async function readContext(tx: Tx, ref: Ref): Promise<{ instructions: string; tools: ToolView[]; at: Date }> {
+export async function readContext(tx: Tx, ref: Ref): Promise<{ instructions: string; tools: ToolView[]; at: Date; prefixRev: string }> {
   const workItem = (await itemOf(tx, ref)).work_item;
   const { rows } = await tx.query(
-    `select p.instructions, p.tools, c.at from core.contexts c join core.context_prefixes p on p.workspace_id = c.workspace_id and p.rev = c.prefix_rev
+    `select p.instructions, p.tools, c.at, c.prefix_rev from core.contexts c join core.context_prefixes p on p.workspace_id = c.workspace_id and p.rev = c.prefix_rev
      where c.workspace_id = $1 and c.work_item = $2`,
     [ref.ws, workItem],
   );
@@ -431,5 +484,5 @@ export async function readContext(tx: Tx, ref: Ref): Promise<{ instructions: str
   const r = Persisted.parse(rows[0]);
   const offline = await offlineNow(tx, ref.ws);
   const down = await routesDown(tx, ref.ws, offline);
-  return { instructions: r.instructions, tools: r.tools.filter((t) => !offline.has(t.connection) && !down.has(`${t.connection}.${t.tool}`)), at: r.at };
+  return { instructions: r.instructions, tools: r.tools.filter((t) => !offline.has(t.connection) && !down.has(`${t.connection}.${t.tool}`)), at: r.at, prefixRev: r.prefix_rev };
 }

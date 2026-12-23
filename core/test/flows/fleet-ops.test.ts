@@ -777,7 +777,7 @@ test("a valid unconnected required connection still reaches the owner through an
 }, 30_000);
 
 test("a security filing sends its finding to the owner's board, while its owner calls still pass the gate", async () => {
-  l = await loopWorld({ filing: async (_from, text) => (text.includes("off/repo") ? { off: ["off/repo"], words: "Security fix PRs are off for off/repo" } : undefined) });
+  l = await loopWorld({ filing: async (_from, text) => (text.includes("off/repo") ? { off: ["off/repo"], words: "Security fix PRs are off for off/repo", productOnly: false } : undefined) });
   const steward = await l.agent("steward", true);
   l.replyAs(
     steward,
