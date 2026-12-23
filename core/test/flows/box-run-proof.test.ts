@@ -86,11 +86,11 @@ test("a run that lists its tools, has its self-read released and finishes passes
   await quiet(l, p.task);
 });
 
-// A run that never makes the proof's call goes again once on a fresh thread, and fails as a skipped call when that one skips too.
-const skipped: { title: string; turns: ReturnType<typeof answer>[] }[] = [
-  { title: "a run that answers without the call, twice, fails as a skipped call: one retry, no settle task, no owner alert", turns: [answer("ok"), answer("ok")] },
+// A run that never makes the proof's call goes again on fresh threads up to the bound, and fails as a skipped call when every turn skips.
+const skipped: { title: string; turns: ReturnType<typeof answer>[]; calls: number[] }[] = [
+  { title: "a run that answers without the call on every turn fails as a skipped call: bounded turns, no settle task, no owner alert", turns: [answer("ok"), answer("ok"), answer("ok")], calls: [0, 0, 0] },
   // `task_get` without its number reads this task, but the proof asks for the explicit argument.
-  { title: "a self-read of another task is not the proof's call", turns: [answer("", { items: [call("c1", "core__task_get", {})] }), answer("ok")] },
+  { title: "a self-read of another task is not the proof's call", turns: [answer("", { items: [call("c1", "core__task_get", {})] }), answer("ok"), answer("ok")], calls: [1, 0, 0] },
 ];
 for (const row of skipped) {
   test(row.title, async () => {
@@ -100,7 +100,10 @@ for (const row of skipped) {
     await l.settled(p.task);
     expect(await verdictOf(l, p.task)).toMatchObject({ verdict: "failed", detail: "model_skipped_call", retried: true });
     expect(await status(l, p.task)).toBe("cancelled");
-    expect(await l.q("select 1 from core.sandboxes where task_id = $1", [p.task])).toHaveLength(2);
+    expect(await l.q("select 1 from core.sandboxes where task_id = $1", [p.task])).toHaveLength(3);
+    const evidence = (await l.q("select evidence from core.task_markers where task_id = $1 and filer = $2", [p.task, CANARY]))[0]?.evidence as { turns?: number; skipped?: number; skips?: { calls: number }[] };
+    expect(evidence).toMatchObject({ turns: 3, skipped: 3 });
+    expect(evidence.skips?.map((s) => s.calls)).toEqual(row.calls);
     expect((await incidents(l)).map((i) => i.cause)).toEqual([proofCause(route())]);
     await quiet(l, p.task);
   });
@@ -116,6 +119,67 @@ test("a run that skipped its call passes on its retry, which starts a fresh thre
   expect(await status(l, p.task)).toBe("done");
   expect((await l.q("select spec->>'fresh' as fresh from core.sandboxes where task_id = $1 order by created_at", [p.task])).map((r) => r.fresh)).toEqual(["true", "true"]);
   expect((await incidents(l)).filter((i) => i.cause.startsWith("box:"))).toEqual([]);
+  await quiet(l, p.task);
+});
+
+test("a run that skips twice then calls on the third fresh-thread turn passes, records the skips and resolves the route's incident", async () => {
+  const { l, agent } = await world();
+  const r = route();
+  await l.tx((t) => raiseIncident(t, CANARY, { cause: proofCause(r), episode: "1", title: "t", body: "b", facts: { harness: "codex", provider: "openrouter", model: r.model, detail: "model_skipped_call" } }));
+  const n = await nextNumber(l);
+  l.replyAs(agent, { events: answer("ok") }, { events: answer("ok") }, { events: answer("", { items: [call("c1", "core__task_get", { task: n })] }) });
+  const p = await proveOne(l);
+  await l.settled(p.task);
+  expect(await verdictOf(l, p.task)).toMatchObject({ verdict: "pass", detail: "called", retried: true });
+  expect(await status(l, p.task)).toBe("done");
+  expect((await l.q("select spec->>'fresh' as fresh from core.sandboxes where task_id = $1 order by created_at", [p.task])).map((row) => row.fresh)).toEqual(["true", "true", "true"]);
+  const evidence = (await l.q("select evidence from core.task_markers where task_id = $1 and filer = $2", [p.task, CANARY]))[0]?.evidence as Record<string, unknown>;
+  expect(evidence).toMatchObject({ verdict: "pass", detail: "called", retried: true, turns: 3, skipped: 2 });
+  expect(evidence.skips).toHaveLength(2);
+  expect((await incidents(l)).filter((i) => i.cause.startsWith("box:"))).toEqual([]);
+  await quiet(l, p.task);
+});
+
+test("when all three turns skip, the proof fails once as model_skipped_call with the skip diagnostics, and raises one incident with no owner alert", async () => {
+  const { l, agent } = await world();
+  l.replyAs(agent, { events: answer("ok") }, { events: answer("ok") }, { events: answer("ok") });
+  const p = await proveOne(l);
+  await l.settled(p.task);
+  expect(await verdictOf(l, p.task)).toMatchObject({ verdict: "failed", detail: "model_skipped_call", retried: true });
+  expect(await status(l, p.task)).toBe("cancelled");
+  expect(await l.q("select 1 from core.sandboxes where task_id = $1", [p.task])).toHaveLength(3);
+  const open = await incidents(l);
+  expect(open.map((i) => i.cause)).toEqual([proofCause(route())]);
+  const body = String((await l.q("select t.body from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id where m.workspace_id = $1 and m.marker = $2 order by t.created_at desc limit 1", [l.ws, `incident:${CANARY}|${proofCause(route())}`]))[0]?.body ?? "");
+  expect(body).toContain("all 3 turns skipped its call");
+  expect(body).toContain("exit done, stop none, catalog served, calls 0");
+  expect(body).toContain("after 3 of 3 fresh-thread turns skipped its call");
+  const evidence = (await l.q("select evidence from core.task_markers where task_id = $1 and filer = $2", [p.task, CANARY]))[0]?.evidence as Record<string, unknown>;
+  expect(evidence).toMatchObject({ verdict: "failed", detail: "model_skipped_call", retried: true, turns: 3, skipped: 3 });
+  expect(evidence.skips).toHaveLength(3);
+  await quiet(l, p.task);
+});
+
+test("a retry launch refused at the spend limit does not count as a turn run or a retry", async () => {
+  const { l } = await world({ manualBoxes: true });
+  const p = await proveOne(l);
+  const sbx = await until("the proof's box waits", async () => (await l.q("select s.id, s.wait from core.sandboxes s join core.attempts a on a.task_id = s.task_id and a.waiting->>'name' = s.wait where s.task_id = $1 and s.state <> 'exited'", [p.task]))[0]);
+  // The install is at its spend limit before the skipped turn ends, so the retry's launch is refused.
+  await l.q("insert into core.settings (workspace_id, key, value) values ($1, 'spend_day_usd', '0.000001'::jsonb)", [l.ws]);
+  await l.tx(async (t) => {
+    const ended = await t.tx.query(
+      "update core.sandboxes set state = 'exited', result = $2, run_state = $3, stop_reason = null, gen = 1, spec = spec || $4::jsonb, ended_at = now() where id = $1 returning envelope::text as envelope",
+      [sbx.id, JSON.stringify({ exit: "done", final: "ok", harnessSession: "t" }), JSON.stringify({ released: [] }), JSON.stringify({ toolCatalogGen: 1 })],
+    );
+    await closeEnvelope(t.tx, { ws: t.ws, id: String(ended.rows[0]?.envelope) });
+    await resumeWait(t, String(sbx.wait), { exited: true });
+  });
+  await l.settled(p.task);
+  expect(await verdictOf(l, p.task)).toMatchObject({ verdict: "inconclusive", detail: "spend_limit", retried: false });
+  expect(await l.q("select 1 from core.sandboxes where task_id = $1", [p.task])).toHaveLength(1);
+  const evidence = (await l.q("select evidence from core.task_markers where task_id = $1 and filer = $2", [p.task, CANARY]))[0]?.evidence as Record<string, unknown>;
+  expect(evidence).toMatchObject({ verdict: "inconclusive", detail: "spend_limit", retried: false, turns: 1, skipped: 1 });
+  expect(evidence.skips).toHaveLength(1);
   await quiet(l, p.task);
 });
 
@@ -144,8 +208,8 @@ for (const row of verdicts) {
     const e = row.end;
     const gen = e.gen ?? 1;
     const released = e.called === false ? [] : [{ tool: "core__task_get", args: { task: n }, gen: e.readGen ?? gen }];
-    // A skipped call's retry ends as its first turn did; nothing else goes again.
-    const boxes = row.detail === "model_skipped_call" ? 2 : 1;
+    // A skipped call's retries end as its first turn did; nothing else goes again.
+    const boxes = row.detail === "model_skipped_call" ? 3 : 1;
     for (let box = 1; box <= boxes; box++) {
       const sbx = await until("the proof's box waits", async () => (await l.q("select s.id, s.wait from core.sandboxes s join core.attempts a on a.task_id = s.task_id and a.waiting->>'name' = s.wait where s.task_id = $1 and s.state <> 'exited'", [p.task]))[0]);
       await l.tx(async (t) => {
@@ -162,7 +226,7 @@ for (const row of verdicts) {
       });
     }
     await l.settled(p.task);
-    expect(await verdictOf(l, p.task)).toMatchObject({ verdict: row.verdict, detail: row.detail, retried: boxes === 2 });
+    expect(await verdictOf(l, p.task)).toMatchObject({ verdict: row.verdict, detail: row.detail, retried: boxes > 1 });
     expect(await l.q("select 1 from core.sandboxes where task_id = $1", [p.task])).toHaveLength(boxes);
   }, 30_000);
 }
