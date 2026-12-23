@@ -216,3 +216,15 @@ test("a deferred invoke queued while its worker is disconnected gets its full de
   expect(await queued).toEqual({ ok: true, value: [{ ok: { rows: [{ one: 1 }], rowCount: 1 } }] });
 }, 60_000);
 
+// Liveness is judged from the kernel's side: while the kernel itself is blocked it hears no answer, and that silence is its own.
+test("a kernel that was blocked itself does not kill a worker that kept answering", async () => {
+  h = await hostWorld({ livenessMs: 500 });
+  expect(await probe(h, [])).toEqual({ ok: true, value: [] });
+  const pid = h.host.workers.pid("official");
+  for (let i = 0; i < 5; i++) {
+    Bun.sleepSync(1_500);
+    // Answered over several turns of the freed loop, so the watchdog has looked by the time the answer is in.
+    expect(await probe(h, [])).toEqual({ ok: true, value: [] });
+    expect(h.host.workers.pid("official")).toBe(pid);
+  }
+}, 30_000);

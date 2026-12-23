@@ -154,12 +154,18 @@ export function supervise(spec: SuperviseSpec): Supervised {
     reason ??= why;
     killLive(c);
   };
+  const everyMs = Math.min(100, spec.livenessMs);
+  let looked = performance.now();
   const timer = setInterval(() => {
-    if (child && performance.now() - lastSeen > 2 * spec.livenessMs) {
-      lastSeen = performance.now();
+    const at = performance.now();
+    // A late look means this process was blocked itself, with the child's answers unread: that time is not the child's silence.
+    lastSeen = Math.min(at, lastSeen + Math.max(0, at - looked - everyMs));
+    looked = at;
+    if (child && at - lastSeen > 2 * spec.livenessMs) {
+      lastSeen = at;
       kill(SILENT);
     }
-  }, Math.min(100, spec.livenessMs));
+  }, everyMs);
   start();
   return {
     pid: () => child?.pid,
