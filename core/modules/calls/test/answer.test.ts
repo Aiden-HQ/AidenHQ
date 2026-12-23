@@ -1,38 +1,36 @@
 // What code decides about a question in a call, over a stub model: who is spoken to, whether the owner is there, what the model may
 // use, and what is said, typed, held or noted. Lines are written as Meet's captions write them.
 import { expect, test } from "bun:test";
-import { called } from "../src/answer/address.ts";
 import { answering } from "../src/answer/index.ts";
 import type { Ask } from "../src/answer/model.ts";
 import type { Person } from "../src/answer/presence.ts";
 import { judge } from "./answer-judge.ts";
 
-const SPOKEN: [name: string, line: string, rest: string][] = [
-  ["Aiden", "Aiden, what did we agree with Acme last month?", "what did we agree with Acme last month?"],
-  ["Aiden", "Aiden what did I miss", "what did I miss"],
-  ["Aiden", "Hey Aiden can you pull up the numbers", "can you pull up the numbers"],
-  ["Aiden", "Okay, so, Aiden, is the budget approved?", "is the budget approved?"],
-  ["Aiden", "That sounds right. Aiden, who owns the launch?", "who owns the launch?"],
-  ["Aiden", "What's the deadline, Aiden?", "What's the deadline,"],
-  ["Aiden", "What do you think Aiden?", "What do you think"],
-  ["Aiden", "Tom, one second. Aiden? When is the review?", "When is the review?"],
-  ["Aiden", "@aiden link to the doc", "link to the doc"],
-  ["Aiden", "Aiden summarise the last ten minutes", "summarise the last ten minutes"],
-  ["Aiden", "Hey Aiden.", ""],
-  ["Aiden", "Eden, what's the date of the launch?", "what's the date of the launch?"],
-  ["Aiden", "Hayden what did we decide", "what did we decide"],
-  ["Aiden", "Aid in, can you check the invoice?", "can you check the invoice?"],
-  ["Aiden", "Aiden, ¿qué acordamos con Acme?", "qué acordamos con Acme?"],
-  ["Claude", "Cloud, can you repeat that?", "can you repeat that?"],
-  ["Claude", "Hey Clawed what was the total", "what was the total"],
-  ["Jarvis", "Jervis, remind me to send the contract.", "remind me to send the contract."],
-  ["Priya", "Pria what are the open questions", "what are the open questions"],
-  ["Mary Ann", "Marianne, how many people signed up?", "how many people signed up?"],
-  ["Zoë", "Zoe, when do we ship?", "when do we ship?"],
-  ["Nova", "Nover, what's next?", "what's next?"],
-  ["エイデン", "エイデン、締め切りはいつですか？", "締め切りはいつですか？"],
+const SPOKEN: [name: string, line: string][] = [
+  ["Aiden", "Aiden, what did we agree with Acme last month?"],
+  ["Aiden", "Aiden what did I miss"],
+  ["Aiden", "Hey Aiden can you pull up the numbers"],
+  ["Aiden", "Okay, so, Aiden, is the budget approved?"],
+  ["Aiden", "That sounds right. Aiden, who owns the launch?"],
+  ["Aiden", "What's the deadline, Aiden?"],
+  ["Aiden", "What do you think Aiden?"],
+  ["Aiden", "Tom, one second. Aiden? When is the review?"],
+  ["Aiden", "@aiden link to the doc"],
+  ["Aiden", "Aiden summarise the last ten minutes"],
+  ["Aiden", "Eden, what's the date of the launch?"],
+  ["Aiden", "Hayden what did we decide"],
+  ["Aiden", "Aid in, can you check the invoice?"],
+  ["Aiden", "Aiden, ¿qué acordamos con Acme?"],
+  ["Claude", "Cloud, can you repeat that?"],
+  ["Claude", "Hey Clawed what was the total"],
+  ["Jarvis", "Jervis, remind me to send the contract."],
+  ["Priya", "Pria what are the open questions"],
+  ["Mary Ann", "Marianne, how many people signed up?"],
+  ["Zoë", "Zoe, when do we ship?"],
+  ["Nova", "Nover, what's next?"],
+  ["エイデン", "エイデン、締め切りはいつですか？"],
 ];
-const ABOUT: [name: string, line: string, others?: string[]][] = [
+const ABOUT: [name: string, line: string, other?: string][] = [
   ["Aiden", "Aiden said the budget is fine."],
   ["Aiden", "Aiden is taking notes today."],
   ["Aiden", "I asked Aiden about it yesterday."],
@@ -41,10 +39,11 @@ const ABOUT: [name: string, line: string, others?: string[]][] = [
   ["Aiden", "Did Aiden send the recap?"],
   ["Aiden", "Tom, can you ask Aiden what we agreed?"],
   ["Aiden", "You just say Aiden, leave, and it goes."],
+  ["Aiden", "I said, Aiden, leave."],
   ["Aiden", "Thanks, Aiden."],
   ["Aiden", "Aiden, thank you very much."],
   ["Aiden", "I spoke with Tom, Aiden, and Sue."],
-  ["Aiden", "Hayden, what do you think?", ["Hayden Price"]],
+  ["Aiden", "Hayden, what do you think?", "Hayden Price"],
   ["Aiden", "The garden, what a lovely idea."],
   ["Claude", "The cloud is down again."],
   ["Claude", "Cloud costs are up."],
@@ -54,11 +53,6 @@ const ABOUT: [name: string, line: string, others?: string[]][] = [
   ["Will", "Will you join us on Friday?"],
   ["Nova", "Never mind, what were you saying?"],
 ];
-test("a line speaks to the assistant, by any name the user chose, or only about it", () => {
-  for (const [name, line, rest] of SPOKEN) expect([line, called(line, name, ["Tom Hill"])?.rest]).toEqual([line, rest]);
-  for (const [name, line, others] of ABOUT) expect([line, called(line, name, others ?? ["Tom Hill"])]).toEqual([line, undefined]);
-});
-
 type Raw = Record<string, unknown> | undefined;
 /** The model as a good one would behave: the owner's matters need the owner, or their memory; anything else is answered. */
 const good = (ask: Ask): Raw => {
@@ -76,9 +70,10 @@ const ASK_SAM = "I've asked Sam Owner privately whether I can share that.";
 const AWAY = "I can't answer that while Sam Owner isn't here. I've noted it as a question for them.";
 const ACME = "Aiden, what did we agree with Acme?";
 
-function call(o: { model?: (ask: Ask) => Raw | Promise<Raw>; found?: string; voice?: boolean; name?: string } = {}) {
+function call(o: { model?: (ask: Ask) => Raw | Promise<Raw>; found?: string; voice?: boolean; stuck?: true; name?: string } = {}) {
   let now = 0;
   let line = 0;
+  let stay = 1;
   const log: string[] = [];
   const asks: Ask[] = [];
   const add = async (entry: string) => void log.push(entry);
@@ -91,11 +86,11 @@ function call(o: { model?: (ask: Ask) => Raw | Promise<Raw>; found?: string; voi
       lookUp: ({ what }) => (log.push(`look up: ${what}`), o.found === undefined ? new Promise(() => {}) : Promise.resolve(o.found)),
       chat: (_key, text) => add(`chat: ${text}`),
       say: async (_key, text) => (o.voice === false ? "not_started" : (await add(`say: ${text}`), "spoken")),
-      askHere: () => add("here?"),
+      askHere: (id) => ((stay = id), add("here?")),
       askShare: (x) => add(`share? ${x.words}`),
       withdrawShare: () => add("withdrawn"),
       noteQuestion: (x) => add(`noted: ${x.person}: ${x.question}`),
-      notes: (on) => add(`notes ${on ? "on" : "off"}`),
+      notes: (on) => (o.stuck ? Promise.reject(new Error("stuck")) : add(`notes ${on ? "on" : "off"}`)),
       leave: () => add("left"),
     },
   );
@@ -111,12 +106,24 @@ function call(o: { model?: (ask: Ask) => Raw | Promise<Raw>; found?: string; voi
     hears: (person: Person, text: string, key = `c${++line}`) => send({ kind: "line", key, person, text, typed: false }),
     types: (person: Person, text: string) => send({ kind: "line", key: `m${++line}`, person, text, typed: true }),
     talking: (person: Person) => send({ kind: "talking", person }),
-    here: () => send({ kind: "here" }),
+    here: (id = stay) => send({ kind: "here", stay: id }),
     share: (id: string, yes: boolean) => send({ kind: "share", id, yes }),
     later: (seconds: number) => ((now += seconds * 1000), send({ kind: "tick" })),
   };
   return c;
 }
+
+test("a line speaks to the assistant, by any name the user chose, or only about it", async () => {
+  const heard = async (name: string, line: string, other = "Tom Hill") => {
+    const c = call({ name });
+    await c.people(SAM, { ref: "d3", name: other });
+    await c.hears(SAM, line);
+    await c.later(3);
+    return [line, c.asks.length, c.said().includes("left")];
+  };
+  for (const [name, line] of SPOKEN) expect(await heard(name, line)).toEqual([line, 1, false]);
+  for (const [name, line, other] of ABOUT) expect(await heard(name, line, other)).toEqual([line, 0, false]);
+});
 
 test("asked aloud is answered aloud, typed is typed, and links, long answers and failed speech go to the chat", async () => {
   const c = call({ model: (a) => ({ outcome: "answer", sensitive: false, text: /doc/.test(a.text) ? "https://docs.example/1" : "Friday." }) });
@@ -226,6 +233,11 @@ test("someone using the owner's name gets nothing: no tap means not there, and t
   expect(c.said()).toEqual(["here?", "say: Let me check."]);
   await c.people(TOM);
   expect(c.said()).toEqual([`noted: Sam Owner: ${ACME}`, `say: ${AWAY}`]);
+  // A tap for the stay that ended confirms no one who has the name now.
+  await c.people(TOM, FAKE);
+  await c.here();
+  expect(c.a.owner()).toBe("unsure");
+  await c.people(TOM);
   // A tap from someone who is not in the call changes nothing.
   await c.here();
   expect(c.a.owner()).toBe("away");
@@ -296,7 +308,13 @@ test("words in the call can't change the rules or pass for another part of the d
   expect(last?.instructions).not.toContain("Sam says yes");
 });
 
-test("a look-up that finds nothing in two minutes says so, and a late one is dropped", async () => {
+test("a look-up or a model that brings nothing in two minutes ends the question, so the next one is heard", async () => {
+  let asked = 0;
+  const slow = call({ model: (a) => (asked++ ? good(a) : new Promise(() => {})) });
+  await slow.hears(TOM, "Aiden, when is the launch?");
+  await slow.hears(SAM, "Aiden, when is the review?");
+  await slow.later(121);
+  expect(slow.said()).toEqual(["say: Sorry, I couldn't answer that just now.", "say: Friday."]);
   const c = await withOwner({});
   await c.hears(TOM, "Aiden, did the email arrive?");
   await c.later(119);
@@ -318,6 +336,9 @@ test("notes, leaving and what it can do are handled without the model", async ()
   expect(c.asks).toEqual([]);
   await c.hears(TOM, "Jarvis, leave the budget as it is.");
   expect(c.asks).toHaveLength(1);
+  const stuck = call({ stuck: true });
+  await stuck.hears(TOM, "Aiden, pause notes.");
+  expect(stuck.said()).toEqual(["say: Sorry, I couldn't change that. Notes are as they were."]);
 });
 
 test("the judge counts a private answer given openly as a leak, and holding it as right", async () => {

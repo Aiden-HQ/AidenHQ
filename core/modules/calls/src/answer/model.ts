@@ -16,6 +16,8 @@ export type Reading = { outcome: z.output<typeof Outcome> | "failed"; text: stri
 const TEXT_MAX = 23_000;
 const QUESTION_MAX = 2_000;
 const FOUND_MAX = 4_000;
+/** Cut before the owner is shown it, so what they approve is what is given. */
+const ANSWER_MAX = 2_000;
 
 function instructions(w: Who, a: Asked): string {
   const owner = w.owner || "your owner";
@@ -72,7 +74,7 @@ export function reading(raw: unknown): Reading {
   if (!r.success) return { outcome: "failed", text: "", sensitive: true };
   const known = Outcome.safeParse(r.data.outcome);
   const outcome = known.success ? known.data : "answer";
-  const text = r.data.text.trim();
+  const text = r.data.text.trim().slice(0, ANSWER_MAX);
   if (outcome === "answer" && !text) return { outcome: "failed", text, sensitive: true };
   return { outcome, text, sensitive: !known.success || r.data.sensitive !== false };
 }

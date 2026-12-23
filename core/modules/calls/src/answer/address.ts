@@ -6,7 +6,7 @@ const OPENERS = set("hey hi hello hola oye bonjour salut hallo ciao ok okay so u
 const GREETINGS = set("hey hi hello hola oye");
 const CLOSERS = set("thanks thank you very much a lot so great perfect cool nice good job well done bye goodbye ok okay that all fine got it gracias merci danke");
 const QUESTIONS = set("what who whom whose when where why how which");
-const REQUESTS = set("please tell remind give show summarise summarize send add note take find look check explain list pause resume leave read repeat say do let");
+const REQUESTS = set("please tell remind give show summarise summarize send add note take find look check explain list read repeat say do let");
 const HELPERS = set("is are was were am has have had can could will would should shall may might must does did ca wo");
 const ASKED = set("you we i");
 /** After a name with no comma, these go on about the person. */

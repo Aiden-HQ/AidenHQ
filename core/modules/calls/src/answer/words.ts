@@ -9,6 +9,7 @@ export const SAY = {
   check: "Let me check.",
   inChat: "I've put that in the chat.",
   failed: "Sorry, I couldn't answer that just now.",
+  notDone: "Sorry, I couldn't change that. Notes are as they were.",
   notFound: "Sorry, I couldn't find that.",
   secret: "I never share passwords or keys.",
   paused: "Okay, I've paused the notes.",
@@ -38,12 +39,10 @@ export function commandOf(rest: string): Command | undefined {
 
 /** About 20 seconds of speech. */
 const SPOKEN_MAX = 300;
-const CHAT_MAX = 5_000;
 /** Typed is answered typed. Asked aloud is answered aloud, with links and long answers in the chat. */
 export function delivery(text: string, typed: boolean): { chat?: string; say?: string } {
-  const chat = text.slice(0, CHAT_MAX);
-  if (typed) return { chat };
-  return text.length > SPOKEN_MAX || /https?:\/\/|\bwww\./i.test(text) ? { chat, say: SAY.inChat } : { say: text };
+  if (typed) return { chat: text };
+  return text.length > SPOKEN_MAX || /https?:\/\/|\bwww\./i.test(text) ? { chat: text, say: SAY.inChat } : { say: text };
 }
 
 const KEYS = /-----BEGIN [A-Z ]*PRIVATE KEY|\b(sk-[\w-]{16,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|glpat-[\w-]{16,}|xox[abeprs]-[\w-]{10,}|(AKIA|ASIA)[0-9A-Z]{16}|AIza[\w-]{30,}|ahq[a-z]?_[\w.-]{16,}|eyJ[\w-]{10,}\.[\w-]{10,})/;

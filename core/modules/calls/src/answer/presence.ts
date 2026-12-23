@@ -4,8 +4,8 @@ import { plainWords } from "./address.ts";
 // nothing, and a list that can't be read means not there.
 
 export type Person = { ref?: string | undefined; name: string };
-/** `named`: everyone in the call under the owner's name. `asked`: when "Are you on this call?" went out for this stay. */
-export type Stay = { named: string[]; here: boolean; asked?: number | undefined };
+/** `id`: this stay, which a tap must name. `named`: everyone in the call under the owner's name. `asked`: when "Are you on this call?" went out for this stay. */
+export type Stay = { id: number; named: string[]; here: boolean; asked?: number | undefined };
 export type Presence = "there" | "unsure" | "away";
 
 export const idOf = (p: Person): string => p.ref ?? p.name;
@@ -25,7 +25,7 @@ export function stayed(stay: Stay, people: Person[] | null, owner: string): Stay
     if (i >= 0) left.splice(i, 1);
     return i >= 0;
   });
-  if (!allStill || !stay.named.length) return { named, here: false };
+  if (!allStill || !stay.named.length) return { id: stay.id + 1, named, here: false };
   return { ...stay, named, asked: left.length ? undefined : stay.asked };
 }
 
