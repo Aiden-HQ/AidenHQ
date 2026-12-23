@@ -12,7 +12,7 @@ import { Banner, Button, Input, LinkButton, Section } from "./ui";
 import { errText } from "./util";
 
 /** A package that only brings a connection and isn't on yet. */
-export type Offered = { key: string; name: string; about: string; href: string; action: "Set up" | "Install" };
+export type Offered = { key: string; name: string; about: string; href: string; action: "Set up" | "Add" };
 
 export function ServiceGallery({ waiting, offered, all, added, onOpen, action, onStarted }: {
   /** Installed and not connected yet. */

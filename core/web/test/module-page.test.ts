@@ -242,7 +242,7 @@ describe("Add: readiness", () => {
 });
 
 describe("Add: install", () => {
-  it("shows what installing hands out on this server, and installs with exactly that", async () => {
+  it("says adding it runs its code, shows what it hands out here, and adds it with exactly that", async () => {
     const sha = "a".repeat(40);
     const listing = { name: "chaser", marketplace: "acme", title: "Chaser", description: "d", sha, from: { url: "https://github.com/acme/m", path: "chaser" }, consent: { lines: [{ text: "Chaser can read and change slack", class: "serious" }], needs: [], settings: [], sample: "", recipe: false, brings: "agents" } };
     const effective = { chaser: ["slack.slack_read_channel:read"] };
@@ -257,9 +257,10 @@ describe("Add: install", () => {
     const el = await mount(createElement(AddView, { entry: "chaser" }));
     await settle();
     expect(sent.find((s) => s.path === "/api/library/consent")!.body).toEqual({ marketplace: "acme", name: "chaser", pin: { url: listing.from.url, path: "chaser", sha } });
+    expect(document.body.textContent).toContain("Adding it runs its code on this server");
     expect(document.body.textContent).toContain("Chaser can read slack");
     expect(document.body.textContent).not.toContain("Chaser can read and change slack");
-    await act(async () => button(document.body, "Install and turn on").click());
+    await act(async () => button(document.querySelector<HTMLElement>("dialog")!, "Add").click());
     await settle();
     expect(sent.find((s) => s.path === "/api/library/install")!.body).toEqual({ marketplace: "acme", name: "chaser", pin: { url: listing.from.url, path: "chaser", sha }, consent: effective, also: [] });
   });

@@ -1,6 +1,6 @@
 // Add › Browse: describe who you need, then one grid of everything that can be added (agents, repeating tasks and apps: what
 // ships off and what the owner's sources list), searched and filtered. Add turns one on in one press, with a receipt (Connect,
-// name, Undo); a listing from a source opens the install dialog. A card's name opens its details. Packages that only bring a
+// name, Undo); a listing from a source asks to be confirmed first. A card's name opens its details. Packages that only bring a
 // connection are on Connections, and system parts are under Settings.
 import { useEffect, useMemo, useRef, useState } from "react";
 import { openAsk } from "./AskAiden";
@@ -97,7 +97,7 @@ export function AddBrowse({ entry, setup }: { entry?: string | undefined; setup?
       const kind = addKind(l.consent.brings, false);
       if (!kind) continue;
       const facts = [marked(kind), marketName(l.marketplace), needsLine(products(l.consent.needs))];
-      out.push({ key: `l:${l.marketplace}/${l.name}`, kind, source: l.marketplace, rank: 1, text: `${l.name} ${l.title} ${l.description}`, node: (i) => <AddonCard key={`${l.marketplace}/${l.name}`} i={i} name={l.title || titleOf(l.name)} desc={l.description} facts={facts} onOpen={() => setOpen(`${l.name}@${l.marketplace}`)} action={<Button size="sm" onClick={() => setOpen(`${l.name}@${l.marketplace}`)}>Install</Button>} /> });
+      out.push({ key: `l:${l.marketplace}/${l.name}`, kind, source: l.marketplace, rank: 1, text: `${l.name} ${l.title} ${l.description}`, node: (i) => <AddonCard key={`${l.marketplace}/${l.name}`} i={i} name={l.title || titleOf(l.name)} desc={l.description} facts={facts} onOpen={() => setOpen(`${l.name}@${l.marketplace}`)} action={<Button size="sm" onClick={() => setOpen(`${l.name}@${l.marketplace}`)}>Add</Button>} /> });
     }
     return out.sort((a, b) => a.rank - b.rank);
   }, [mates, q.data, conns.data, roster.data, setup]);

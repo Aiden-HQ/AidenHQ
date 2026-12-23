@@ -60,7 +60,7 @@ tool is `code.agent_new` (`core/src/sandbox/simple-agent.ts`), on the same revie
 off, and one action; a row opens the module page. Turning a module on or off is live, with Undo; its dialog lists what stops and
 what stays, and is refused when another installed module requires it. A module's connections that need the owner (Set up,
 Connect, Reconnect) show on its row and are finished on the Connections door. What else can be added is on Browse
-(`#/agents/add`): what the owner's marketplaces list that isn't installed; Install adds one at the commit the marketplace pins,
+(`#/agents/add`): what the owner's marketplaces list that isn't installed; Add installs one, after a confirm step that says it runs the source's code, at the commit the marketplace pins,
 turned on. A banner links to a newer version or a security advisory.
 
 ### Module page

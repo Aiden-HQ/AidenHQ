@@ -60,13 +60,13 @@ describe("Connect through the Connections door: a pairing adapter", () => {
 });
 
 describe("Connections door", () => {
-  it("lists a package that only brings a connection, to set up if it is off and to install if a source has it", async () => {
+  it("lists a package that only brings a connection, to set up if it is off and to add if a source has it", async () => {
     const module = { name: "acme_crm", title: "Acme CRM", description: "Your CRM.", tier: "official", on: false, running: false, why: null, source: null, rev: 1, requires: [], neededBy: [], advisories: [], newer: null, brings: "connections" };
     const listing = { name: "tracker", marketplace: "acme", title: "Tracker", description: "Your issues.", sha: "a".repeat(40), from: { url: "https://github.com/acme/m", path: "tracker" }, consent: { lines: [], needs: [], settings: [], sample: "", recipe: false, brings: "connections" } };
     const { el } = await mount(createElement(ConnectionsView, {}), { "GET /api/connections": () => list, "GET /api/modules": () => ({ modules: [module], library: [listing], problems: [] }) });
     const rows = [...el.querySelectorAll(".svc-grid > li")].map((r) => r.textContent);
     expect(rows.find((r) => r?.includes("Acme CRM"))).toContain("Set up");
-    expect(rows.find((r) => r?.includes("Tracker"))).toContain("Install");
+    expect(rows.find((r) => r?.includes("Tracker"))).toContain("Add");
   });
 
   it("a module's connection says who uses it, and See its tools lists each with who holds it", async () => {

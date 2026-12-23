@@ -51,7 +51,7 @@ function offeredOf(d: ModulesList | undefined): Offered[] {
   const sources = (d?.library ?? []).filter((l) => l.consent.brings === "connections");
   return [
     ...off.map((m): Offered => ({ key: m.name, name: m.title, about: m.description, href: `#/agents/modules/${m.name}`, action: "Set up" })),
-    ...sources.map((l): Offered => ({ key: `${l.name}@${l.marketplace}`, name: l.title || titleOf(l.name), about: l.description, href: `#/agents/add?entry=${encodeURIComponent(`${l.name}@${l.marketplace}`)}`, action: "Install" })),
+    ...sources.map((l): Offered => ({ key: `${l.name}@${l.marketplace}`, name: l.title || titleOf(l.name), about: l.description, href: `#/agents/add?entry=${encodeURIComponent(`${l.name}@${l.marketplace}`)}`, action: "Add" })),
   ];
 }
 function usedBy(t: ConnectionTile) {
