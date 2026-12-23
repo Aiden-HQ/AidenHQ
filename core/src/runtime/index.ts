@@ -427,7 +427,7 @@ export async function startCore(
   }
   // An agent's run as a Codex turn in its computer (ADR 0024), wherever the core runs a launcher.
   // An Engineer's run brings the repos its task names that sessions may reach (the instance repo too); every other run only the listed ones.
-  const namedFacts = sb ? { codeHost: sb.codeHost, agentsOrgs: sb.scope.agentsOrgs, holderTools, securityPrs: publish?.securityPrs ?? (() => undefined) } : undefined;
+  const namedFacts = sb ? { codeHost: sb.codeHost, agentsOrgs: sb.scope.agentsOrgs, holderTools, securityPrs: publish?.securityPrs ?? (() => undefined), productRepo: publish?.productRepo ?? (() => undefined) } : undefined;
   const named = sb && namedFacts ? { clone: { ...namedFacts, listed: sb.scope.clone ?? sb.scope.listed }, listed: { ...namedFacts, listed: sb.scope.listed } } : undefined;
   // A run log is masked against the install's own secrets, as well as the token shapes maskLog knows.
   const runSecrets = sb?.secrets ?? (deps.modules ? () => deps.modules!.vault.list().flatMap((name) => secretValues(deps.modules!.vault.get(name) ?? "")) : undefined);

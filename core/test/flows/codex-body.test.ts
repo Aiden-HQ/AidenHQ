@@ -661,6 +661,8 @@ test("an Engineer's run brings the repos its task names in scope with the push p
   expect(first.spec.repos).toEqual(["local/demo", "local/two", "local/inst"]);
   expect(first.spec.notes).toHaveLength(1);
   expect(first.spec.notes[0]).toStartWith("Before you build: Security fix PRs are off for local/demo (");
+  expect(first.spec.notes[0]).toContain("report the verified finding to the owner privately instead, with no GitHub issue, comment, branch or PR");
+  expect(first.spec.notes[0]).not.toContain("github_product_issue");
 
   await ends(l, first, { exit: "done", final: "Patched and published.", harnessSession: "t", steps: 4 });
   await l.settled(task);
@@ -698,6 +700,51 @@ test("an Engineer's run brings the repos its task names in scope with the push p
   await l.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'code', 'publish')", [l.ws, thirdParty]);
   const thirdEngineer = await l.task(thirdParty, { title: "Fix local/demo" });
   expect((await box(l, thirdEngineer, 1)).spec.repos).toEqual(["local/demo"]);
+}, 30_000);
+
+test("a security-scoped run naming the product repo is told to hand the finding upstream, not to the owner privately", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "codexrt-product-"));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  const local = localCodeHost(join(dir, "local"));
+  const reachable = (repo: string) => repo === "local/demo" || repo.toLowerCase() === "aiden-hq/aidenhq";
+  const codeHost = codeHostFor({
+    local: { ...local, reachable: async (repo) => reachable(repo) },
+    github: { ...local, reachable: async (repo) => reachable(repo), defaultBranch: async () => "main" },
+  });
+  const l = await codexWorld({
+    sandbox: {
+      codeHost,
+      scope: { listed: reachable, clone: reachable, agentsOrgs: () => ["local"] },
+      // maintainer_repos empty: the product repo is unlisted and its org is not an agents org; local/demo's setting is off.
+      publish: { instanceRepo: () => undefined, productRepo: () => "Aiden-HQ/AidenHQ", platform: () => false, securityPrs: (repo) => (repo === "local/demo" ? false : undefined), holderTools: () => ["security.finding_verdict"] },
+    },
+  });
+  const eng = await l.agent("eng");
+  await l.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'code', 'publish')", [l.ws, eng]);
+  await l.tool(eng, "security", "finding_verdict");
+  const product = await l.task(eng, { title: "Patch the scanner finding", body: "Fix aiden-hq/aidenhq" });
+  const first = await box(l, product, 1);
+  expect(first.spec.repos).toEqual(["aiden-hq/aidenhq"]);
+  expect(first.spec.notes).toHaveLength(1);
+  const note = first.spec.notes[0] ?? "";
+  expect(note).toStartWith("Before you build: Security fix PRs are off for aiden-hq/aidenhq (");
+  expect(note).toContain("hand the verified finding upstream instead, with no branch or PR");
+  expect(note).toContain("github_product_issue");
+  expect(note).toContain("github_issue_comment");
+  expect(note).toContain("open tracker issue");
+  expect(note).toContain("work in any other repository named by the task goes ahead as usual");
+  expect(note).not.toContain("owner privately");
+  await ends(l, first, { exit: "done", final: "Handed upstream.", harnessSession: "t" });
+  await l.settled(product);
+  // A mixed list states each repository's route.
+  const mixed = await l.task(eng, { title: "Patch the scanner finding", body: "Fix Aiden-HQ/AidenHQ and local/demo" });
+  const second = await box(l, mixed, 1);
+  expect(second.spec.repos).toEqual(["Aiden-HQ/AidenHQ", "local/demo"]);
+  expect(second.spec.notes).toHaveLength(1);
+  const mixedNote = second.spec.notes[0] ?? "";
+  expect(mixedNote).toContain("For Aiden-HQ/AidenHQ, hand the verified finding upstream instead, with no branch or PR");
+  expect(mixedNote).toContain("For local/demo, report the verified finding to the owner privately instead, with no GitHub issue, comment, branch or PR");
+  expect(mixedNote).toContain("work in any other repository named by the task goes ahead as usual");
 }, 30_000);
 
 test("any agent's run that only wrote a message, with no tool call, goes back once, then fails saying so", async () => {

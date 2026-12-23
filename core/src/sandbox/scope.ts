@@ -27,6 +27,8 @@ const TaskRow = z.object({ parent_id: z.string().nullable(), created_by: z.unkno
 /** Why `repo` may not change, when it is the install's instance repository (compared case-insensitively). */
 export const INSTANCE_WHY = "the instance repo changes only through apply";
 export const isInstance = (instance: string | undefined, repo: string): boolean => instance !== undefined && instance.toLowerCase() === repo.toLowerCase();
+/** Whether `repo` is the install's product repository (compared case-insensitively). */
+export const isProductRepo = (productRepo: string | undefined, repo: string): boolean => productRepo !== undefined && productRepo.toLowerCase() === repo.toLowerCase();
 /** Why `branch` is not a branch of the task numbered `number` (`agent/<number>/<topic>`), or undefined when it is. */
 export const taskBranchRefusal = (branch: string, number: number | string): string | undefined =>
   branch.startsWith(`agent/${number}/`) ? undefined : `\`${branch}\` isn't this task's branch: name it \`agent/${number}/<topic>\` and publish again`;
@@ -40,13 +42,23 @@ export function securityPrsOpen(repo: string, listed: boolean | undefined, agent
   return listed ?? agentsOrgs.some((o) => o.toLowerCase() === repo.split("/")[0]?.toLowerCase());
 }
 
-export async function publishScopeRefusal(tx: Tx, ws: WorkspaceId, task: TaskId, repo: string, scope: Pick<PushScope, "agentsOrgs" | "holderTools">, listed: boolean | undefined): Promise<Refusal | undefined> {
+/** Where a verified finding goes when security fix PRs are off: upstream on the product repo, else privately to the owner. */
+const findingRoute = (repo: string, productRepo: string | undefined, forNote: boolean): string =>
+  isProductRepo(productRepo, repo)
+    ? "hand the verified finding upstream instead, with no branch or PR: file it with github_product_issue or comment on an open tracker issue with github_issue_comment"
+    : forNote
+      ? "report the verified finding to the owner privately instead, with no GitHub issue, comment, branch or PR"
+      : "report the verified finding to the owner privately instead, with no branch or PR";
+
+export async function publishScopeRefusal(tx: Tx, ws: WorkspaceId, task: TaskId, repo: string, scope: Pick<PushScope, "agentsOrgs" | "holderTools" | "productRepo">, listed: boolean | undefined): Promise<Refusal | undefined> {
   if (securityPrsOpen(repo, listed, scope.agentsOrgs())) return undefined;
   const scoped = await scopedWork(tx, ws, task, scope);
   if (scoped !== true) return scoped || undefined;
+  const route = findingRoute(repo, scope.productRepo(), false);
+  const sentence = `${route.slice(0, 1).toUpperCase()}${route.slice(1)}`;
   return listed === undefined
-    ? refuse("repo_not_maintained", `Security fix PRs are off for ${repo}: ${closedBecause(repo, listed)}. Report the verified finding to the owner privately instead, with no branch or PR`)
-    : refuse("security_prs_off", `Security fix PRs are off for ${repo}: ${closedBecause(repo, listed)}. Report the verified finding to the owner privately instead, with no branch or PR`);
+    ? refuse("repo_not_maintained", `Security fix PRs are off for ${repo}: ${closedBecause(repo, listed)}. ${sentence}`)
+    : refuse("security_prs_off", `Security fix PRs are off for ${repo}: ${closedBecause(repo, listed)}. ${sentence}`);
 }
 
 // Which of the two it is, so nobody acts on the wrong one: the owner's setting says no (or couldn't be read just now), or the
@@ -62,16 +74,22 @@ export async function securityPrsOff(tx: Tx, at: { ws: WorkspaceId; task: TaskId
   return off.length && (await scopedWork(tx, at.ws, at.task, scope)) === true ? off : [];
 }
 
-export const securityPrsWords = (off: string[], repos: { repo: string; listed: boolean | undefined }[]): string =>
-  `Security fix PRs are off for ${off.map((repo) => `${repo} (${closedBecause(repo, repos.find((r) => r.repo === repo)?.listed)})`).join("; ")}. For ${off.length === 1 ? "that repository" : "those repositories"}, report the verified finding to the owner privately instead, with no GitHub issue, comment, branch or PR; work in any other repository named by the task goes ahead as usual`;
+export const securityPrsWords = (off: string[], repos: { repo: string; listed: boolean | undefined }[], productRepo: string | undefined): string => {
+  const [only] = off;
+  const routes =
+    off.length === 1 && only !== undefined
+      ? `For that repository, ${findingRoute(only, productRepo, true)}`
+      : off.map((repo) => `For ${repo}, ${findingRoute(repo, productRepo, true)}`).join(". ");
+  return `Security fix PRs are off for ${off.map((repo) => `${repo} (${closedBecause(repo, repos.find((r) => r.repo === repo)?.listed)})`).join("; ")}. ${routes}; work in any other repository named by the task goes ahead as usual`;
+};
 
 /**
  * The "Before you build" words for the repos a task names: why a push or PR on any of them is
  * refused for this task's work, told before it builds. Undefined when none is, or when the task's chain can't be read.
  */
-export async function securityPrsNote(tx: Tx, at: { ws: WorkspaceId; task: TaskId }, repos: { repo: string; listed: boolean | undefined }[], scope: Pick<PushScope, "agentsOrgs" | "holderTools">): Promise<string | undefined> {
+export async function securityPrsNote(tx: Tx, at: { ws: WorkspaceId; task: TaskId }, repos: { repo: string; listed: boolean | undefined }[], scope: Pick<PushScope, "agentsOrgs" | "holderTools" | "productRepo">): Promise<string | undefined> {
   const off = await securityPrsOff(tx, at, repos, scope);
-  return off.length ? securityPrsWords(off, repos) : undefined;
+  return off.length ? securityPrsWords(off, repos, scope.productRepo()) : undefined;
 }
 
 // Whether work on `task` is scoped: it, or an ancestor, was created or is held by an agent granted a holder tool. A chain too
