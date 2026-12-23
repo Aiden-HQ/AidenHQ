@@ -1287,6 +1287,11 @@ export async function close(w: W, task: TaskId, as: "done" | "cancelled", by: Ac
     return;
   }
   await applyTask(w, task, { kind: "close", as }, by);
+  // Only an agent's self-filed mark goes: a routine's schedule-filed mark is how its standing task is found.
+  await w.tx.query(
+    "update core.tasks set created_by = created_by - 'standing' where workspace_id = $1 and id = $2 and created_by->>'kind' = 'agent' and created_by->>'standing' = 'true'",
+    [w.ws, task],
+  );
   const freed = await releaseEdges(w, task);
   const told = await deliverClose(w, task, as, by, freed, said);
   // What this close was holding up is looked at right after commit: a dependent left with nothing armed is reported, once.
