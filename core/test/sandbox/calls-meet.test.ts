@@ -17,7 +17,7 @@ const image = `${run}:latest`;
 const token = "test-credential";
 const dir = mkdtempSync(join(tmpdir(), "ahq-calls-"));
 const auth = { authorization: `Bearer ${token}` };
-const NOTICE = "Hello, I am Aiden, an AI. I take notes for Mudit. Type \"Aiden, leave\" and I go.";
+const NOTICE = "Hello, I am Aiden, an AI. I take notes for Sam. Type \"Aiden, leave\" and I go.";
 const URL_OF_CALL = "https://meet.google.com/abc-defg-hij";
 
 function docker(...args: string[]): string {
@@ -232,26 +232,26 @@ test("who is in the call comes at once, whole, and as unknown when the page does
   const device = (n: string, name: string) => ({ ref: `spaces/x/devices/${n}`, name });
   const count = (n: number) => act("count", { n });
 
-  await act("tile", { id: "a", name: "Mudit" });
+  await act("tile", { id: "a", name: "Sam" });
   await count(2);
-  await people("Mudit", [device("a", "Mudit")]);
-  await act("tile", { id: "b", name: "Mudit" });
+  await people("Sam", [device("a", "Sam")]);
+  await act("tile", { id: "b", name: "Sam" });
   await count(3);
-  await people("a second Mudit", [device("a", "Mudit"), device("b", "Mudit")]);
+  await people("a second Sam", [device("a", "Sam"), device("b", "Sam")]);
   await act("untile", { id: "a" });
   await count(2);
-  await people("the first one gone", [device("b", "Mudit")]);
+  await people("the first one gone", [device("b", "Sam")]);
   // A shared screen is no person. In a large call Meet counts people it does not draw, and scrolls tiles away and back.
-  await act("tile", { id: "s", name: "Mudit (Presenting)" });
+  await act("tile", { id: "s", name: "Sam (Presenting)" });
   await count(3);
   await act("untile", { id: "b" });
-  await people("Mudit's tile scrolled away", []);
-  await act("tile", { id: "b", name: "Mudit" });
-  await people("Mudit's tile back", [device("b", "Mudit")]);
+  await people("Sam's tile scrolled away", []);
+  await act("tile", { id: "b", name: "Sam" });
+  await people("Sam's tile back", [device("b", "Sam")]);
   await count(2);
   await act("hang", { ms: 5_000 });
   await people("a page that hangs", null);
-  await people("the page back", [device("b", "Mudit")], 10_000);
+  await people("the page back", [device("b", "Sam")], 10_000);
   for (const id of ["b", "s", "me"]) await act("untile", { id });
   await count(1);
   await people("no tiles at all", null);
