@@ -233,13 +233,13 @@ export function ModelProviderPage({ owner, models, settings: { data, error, relo
           />
         ) : <p className="muted">Loading…</p>}
       </Group>}
-      <Group title="Speech">
+      <Group title="Speech and voice">
         {data ? (
           <SettingsCard
             rows={speech}
             reload={reload}
             opts={{ speech: { sub: "Where dictation and Listen run. OpenRouter keeps nothing. On this server: dictation only, so audio never leaves it; reading aloud isn't available there yet.", labels: { openrouter: "OpenRouter", server: "On this server" } },
-              voice: { sub: "Reads replies aloud and speaks in calls, through OpenRouter, where nothing is kept. An hour of speech costs about $0.05 with Kokoro, $0.65 with Voxtral, $0.75 with Inworld and $2 with ElevenLabs.", labels: { kokoro: "Kokoro", inworld: "Inworld", elevenlabs: "ElevenLabs", voxtral: "Voxtral" } } }}
+              voice: { wide: true, sub: "Reads replies aloud and speaks in calls, through OpenRouter, where nothing is kept. An hour of speech costs about $0.05 with Kokoro, $0.65 with Voxtral, $0.75 with Inworld and $2 with ElevenLabs.", labels: { kokoro: "Kokoro", inworld: "Inworld", elevenlabs: "ElevenLabs", voxtral: "Voxtral" } } }}
           />
         ) : <p className="muted">Loading…</p>}
       </Group>

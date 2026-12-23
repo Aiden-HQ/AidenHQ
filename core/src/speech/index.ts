@@ -142,7 +142,7 @@ export function createSpeech(d: SpeechDeps) {
       (route) => route.cheapest.usdPerUnit * o.text.length,
       (v, { cheapest }, signal) => v.speak({ voice, text: o.text, format: o.format, only: cheapest.only, signal }),
       // The answer is the audio alone, so it is pinned to the cheapest endpoints, whose listed price is the cost.
-      async (res, { cheapest }) => ({ value: { audio: Buffer.from(await res.arrayBuffer()), rate: Number(/rate=(\d+)/.exec(res.headers.get("content-type") ?? "")?.[1] ?? PCM_RATE) }, costUsd: cheapest.usdPerUnit * o.text.length }),
+      async (res, { cheapest }) => ({ value: { audio: Buffer.from(await res.arrayBuffer()), rate: Number(/;\s*rate="?(\d+)/i.exec(res.headers.get("content-type") ?? "")?.[1] ?? PCM_RATE) }, costUsd: cheapest.usdPerUnit * o.text.length }),
       o.signal,
     );
   }
