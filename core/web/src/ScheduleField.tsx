@@ -2,7 +2,8 @@
 // says the schedule in words with its time zone and next runs, or why it can't be read with two examples that work. The core
 // holds one cron line per schedule, so `cronOf` is what a caller saves: the parsed line, never the typed words.
 import { useId } from "react";
-import { clockWords, isRefusal, nextRuns, parseSchedule, type Parsed } from "./schedule";
+import { clockWords } from "../../sdk/src/cron-words";
+import { isRefusal, nextRuns, parseSchedule, type Parsed } from "./schedule";
 import { clockFormat } from "./time-format";
 import { runTime } from "./util";
 

@@ -9,7 +9,7 @@ import type { Recovery } from "./decide.ts";
 import type { ToolAttempt, ToolResult, ToolStep } from "../writes/index.ts";
 import type { RunEndCode } from "../kinds/index.ts";
 import { questionTarget, requesterOf, type AskRoute } from "./requester.ts";
-import { chatOf, recordChatReply } from "./chats.ts";
+import { chatOf, postResult, recordChatReply, reportOf } from "./chats.ts";
 import { annotateClosedTasks } from "./stale-refs.ts";
 import { lockHead, recordNotice } from "../events/index.ts";
 import { pageSpendLimit, spendLimitNotice } from "./owner-call.ts";
@@ -373,6 +373,9 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
           tx(async (w): Promise<Outcome> => {
             await lockTask(w.tx, ref);
             if (out.close) await lockQuestions(w, i.task);
+            // The conversation a repeat's result lands in is locked with the tasks, before the event head.
+            const report = out.unfinished ? undefined : await reportOf(w, i.task);
+            if (report?.report.chat) await lockTask(w.tx, { ws: w.ws, task: report.report.chat });
             // A report or a settlement may file a task (the settler's, an incident): the numbering lock goes before the event head, as every filing takes them.
             if (out.unfinished || out.settle) await lockNumbering(w.tx, w.ws);
             // A requested close wins over not finishing only while no input arrived that this run did not read.
@@ -430,6 +433,9 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
                 if (oneRun) await closeOneRun(w, i.task, actor, told);
                 else await close(w, i.task, closeAs, actor, undefined, told);
               }
+              // A run the owner just asked for (a repeat's first, Run now) answers even with nothing found; a slot's is then quiet.
+              const asked = snap.inputs.some((n) => AskedRun.safeParse(n.body).success);
+              if (report && (out.reply || (closeAs && asked))) await postResult(w, report, { task: i.task, actor, effect: own("result"), words: out.reply });
               // A run that ends with nothing armed on a task it still holds is looked at right after commit (`work/unarmed.ts`).
               await requestUnarmed(w, [i.task]);
             }
@@ -453,6 +459,9 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
     },
   });
 }
+
+/** The input of a run the owner just asked for: a repeat's first, or Run now. */
+const AskedRun = z.union([z.object({ kind: z.literal("run_now") }), z.object({ kind: z.literal("schedule"), run: z.literal("first") })]);
 
 // The step a run's final reply is committed under: each execution of an item answers anew.
 const finishReply = (gen: number) => (gen ? `finish:reply@${gen}` : "finish:reply");

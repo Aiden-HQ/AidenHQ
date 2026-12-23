@@ -20,6 +20,11 @@ export function localToolRows(): ToolRow[] {
 const DECLS: Record<string, CoreDecl> = CORE_DECLS;
 export const OFFER_ONLY: readonly string[] = Object.entries(DECLS).filter(([, t]) => t.offered).map(([n]) => n);
 
+/** What a repeat's runs may use of the core's own tools (`createRepeat`): each ungranted read, and, where the owner's words ask for it, an
+ * ungranted write. A granted one (settings, repeats, the fleet) is never a repeat's, nor is telling the owner: its result does that. */
+const plain = (access: CoreDecl["access"]) => Object.entries(DECLS).filter(([n, t]) => t.access === access && !t.granted && n !== "notify").map(([n]) => `core.${n}`);
+export const REPEAT_CORE = { reads: plain("read"), writes: plain("write") };
+
 export const WEB = "web";
 export const WEB_TOOLS = {
   search: {

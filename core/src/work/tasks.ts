@@ -1483,11 +1483,17 @@ export async function attach(w: Pick<W, "tx" | "ws">, task: TaskId, b: { name: s
   return id;
 }
 
+/** Where a repeat's results go: the conversation it was asked in and the connection the owner wrote from there; with neither, their channels. */
+export const Report = z.object({ chat: TaskId.optional(), via: z.string().optional() });
+export type Report = z.infer<typeof Report>;
+/** `tools` and `reads`: what its runs may use (`runTools`, scheduler.ts); `note`: what every run is told after its instructions. */
+type RepeatOf = { tools: string[]; reads: true; report: Report; needs: string[]; note: string };
+
 // A recurring task: the schedule files its agent (the task's own, or `agent` for an owner's task an agent runs) a copy of
 // the template (with the task's tools and the authority it was made with) on its cron, and the task points at it. The
 // first slot is found the way the scheduler finds each next one. Downtime files one run, and a slot passes while the
-// last run is still active.
-export async function recur(w: W, task: TaskId, b: { cron: string; tz: string; by: Actor; agent?: AgentId }): Promise<string | Refusal> {
+// last run is still active. `repeat`: how a repeat made on the owner's word runs (`createRepeat`, repeat.ts).
+export async function recur(w: W, task: TaskId, b: { cron: string; tz: string; by: Actor; agent?: AgentId; repeat?: RepeatOf }): Promise<string | Refusal> {
   const { rows } = await w.tx.query("select number, title, body, assignee_agent_id, schedule_id, tools, created_authority, read_only from core.tasks where workspace_id = $1 and id = $2 for no key update", [w.ws, task]);
   const t = z.object({ read_only: z.boolean(), number: z.coerce.number(), title: z.string(), body: z.string(), assignee_agent_id: AgentId.nullable(), schedule_id: z.string().nullable(), tools: z.array(z.string()).nullable(), created_authority: Authority }).parse(rows[0]);
   const agent = b.agent ?? t.assignee_agent_id;
@@ -1499,8 +1505,9 @@ export async function recur(w: W, task: TaskId, b: { cron: string; tz: string; b
   if (problem) return refuse("invalid", problem);
   const next = nextSlot(b.cron, b.tz, w.now());
   // Each run names its definition, whose later comments change what the runs do.
-  const template = { title: t.title, body: `Definition: task #${t.number}.\n\n${t.body}`, authority: t.created_authority, catch_up: "latest", concurrency: "skip_if_active", ...(t.tools ? { tools: t.tools } : {}) };
-  const made = await w.tx.query("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at) values ($1, $2, $3, $4, $5, $6) returning id", [w.ws, agent, JSON.stringify(template), b.cron, b.tz, next]);
+  const { needs = [], note, ...runs } = b.repeat ?? {};
+  const template = { title: t.title, body: `Definition: task #${t.number}.\n\n${t.body}${note ? `\n\n${note}` : ""}`, authority: t.created_authority, catch_up: "latest", concurrency: "skip_if_active", ...(t.tools ? { tools: t.tools } : {}), ...runs };
+  const made = await w.tx.query("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at, needs) values ($1, $2, $3, $4, $5, $6, $7) returning id", [w.ws, agent, JSON.stringify(template), b.cron, b.tz, next, needs]);
   const id = z.string().parse(made.rows[0]?.id);
   await w.tx.query("update core.tasks set schedule_id = $3 where workspace_id = $1 and id = $2", [w.ws, task, id]);
   await emit(w, "task.recurring", { actor: b.by, task, body: { schedule: id } });
@@ -1520,6 +1527,9 @@ export async function stopRecurring(w: W, task: TaskId, by: Actor): Promise<bool
   );
   if (!gone.rows[0]) return false;
   await emit(w, "task.recurring_stopped", { actor: by, task, body: { schedule: z.string().parse(gone.rows[0].id) } });
+  // An agent's task that was never more than the repeat's text (`createRepeat`) ends with it.
+  const quiet = await w.tx.query(`select 1 from core.tasks t where t.workspace_id = $1 and t.id = $2 and ${OPEN_TASK("t")} and t.assignee_agent_id is not null and not exists (select 1 from core.inputs n where n.workspace_id = t.workspace_id and n.task_id = t.id)`, [w.ws, task]);
+  if (quiet.rowCount) await close(w, task, "done", by);
   return true;
 }
 

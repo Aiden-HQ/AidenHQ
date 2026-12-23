@@ -32,6 +32,20 @@ export async function ownerWords(w: Pick<W, "tx" | "ws" | "now" | "attests">, id
   return { id, task: c.task_id, author: c.author, body: words, operator: c.operator };
 }
 
+/** The newest message of the owner's own that the run holding `item` answers, on its task; undefined when none started it. */
+export async function askedInRun(w: Pick<W, "tx" | "ws" | "now" | "attests">, run: { item: string; task: TaskId }): Promise<{ id: string; author: Actor } | undefined> {
+  const { rows } = await w.tx.query(
+    `select n.comment_id as id from core.work_items wi join core.inputs n on n.workspace_id = wi.workspace_id and n.agent_id = wi.agent_id and n.task_id = wi.task_id and n.revision > wi.from_rev and n.revision <= wi.to_rev
+      where wi.workspace_id = $1 and wi.id = $2 and n.comment_id is not null order by n.revision desc`,
+    [w.ws, run.item],
+  );
+  for (const r of rows) {
+    const words = await ownerWords(w, String(r.id), [run.task], false);
+    if ("author" in words) return words;
+  }
+  return undefined;
+}
+
 export const myChat = async (tx: Tx, ws: string, agent: AgentId): Promise<TaskId[]> => {
   const { rows } = await tx.query("select chat_task from core.agents where workspace_id = $1 and id = $2 and chat_task is not null", [ws, agent]);
   return rows.map((r) => TaskId.parse(r.chat_task));

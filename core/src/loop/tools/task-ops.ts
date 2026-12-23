@@ -3,11 +3,14 @@ import { CODE, CODING_TOOLS } from "../../sandbox/index.ts";
 import { AgentId, TaskId, Actor, type Authority, type Refusal, ownerSaid, CLOSED_TASK, OPEN_TASK, refuse } from "../../kinds/index.ts";
 
 
-import { askAndWait, asked, assign, comment, ownerGate, questionBrake, questionRoute, questionTarget, subjectOf, block, chatTask, claimOnce, createTask, claimEffect, edit, merge, plan, recordEffect, recur, runNow, snooze, tellRequester, askNotice, waitOn, type AskRoute, type W, myChat, ownerWords } from "../../work/index.ts";
+import { askAndWait, asked, askedInRun, assign, comment, ownerGate, questionBrake, questionRoute, questionTarget, subjectOf, block, chatTask, claimOnce, createRepeat, createTask, claimEffect, edit, merge, plan, recordEffect, recur, repeatWords, runNow, snooze, stopRecurring, tellRequester, askNotice, waitOn, type AskRoute, type W, myChat, ownerWords } from "../../work/index.ts";
 import { cap } from "../fence.ts";
 import { error, formMarker, ok, infoByNumber, type Handlers, choicesText, infoById, type Info, task, answer, isRefusal, refused, LIST_MAX } from "../core-kit.ts";
 import { ownerId } from "../../identity/index.ts";
+import { slotWords } from "../../schedule/index.ts";
 import { lockNumbering, lockPart } from "../../store/index.ts";
+import { REPEAT_CORE } from "../../tool-rows/index.ts";
+import { scheduled } from "../scheduled.ts";
 
 // The task tools that act through the work module's own ops: editing and planning a task, blockers and hand-backs, joining
 // the owner's task, the cards filed on it, recurring work, merges and passing on the owner's own words. Each acts in one
@@ -207,19 +210,61 @@ export const TASK_OPS = {
       }),
     );
   }),
-  task_recurring: task(async ({ a, ws, ownerAct }, p) => {
+  task_recurring: task(async (c, p) => {
+    const { a, e, ws, act, ownerAct } = c;
+    // The owner asks for a repeat and changes one: a run a schedule started never does, whatever it read.
+    if (scheduled(a.inputs)) return error("scheduled_run", "a run a schedule started never makes or changes a task that repeats: only the owner's own message does");
+    const { timezone, timeFormat } = e.facts();
+    const tz = p.tz ?? timezone;
+    if (p.action === "create") {
+      const { title, body, cron } = p;
+      if (!title || !body || !cron) return error("bad_args", "create takes `title`, `body` (what each run reads and reports) and `cron` (five fields, e.g. 0 9 * * 1-5)");
+      return answer(
+        act(async (w, by) => {
+          const asked = await askedInRun(w, a);
+          if (by.authority !== "owner" || !asked) return refused("not_the_owners_message", `nothing was made: a task that repeats comes only from the owner's own message, and ${asked ? "someone else's words came with it" : "none of theirs started this run"}. Tell them so plainly; sending it again as a message of its own works`);
+          const agent = p.agent === undefined ? a.agent : AgentId.optional().parse((await w.tx.query("select id from core.agents where workspace_id = $1 and key = $2 and enabled and not internal", [ws, p.agent])).rows[0]?.id);
+          if (!agent) return refused("unknown_agent", `no enabled agent with key ${String(p.agent).slice(0, 60)}; core__team lists them`);
+          const ask = { title, body, agent, cron, tz, needs: [...new Set(p.needs ?? [])], writes: [...new Set(p.writes ?? [])] };
+          const made = await createRepeat(w, {
+            ...ask,
+            by: by.actor,
+            authority: by.authority,
+            core: REPEAT_CORE,
+            report: { chat: a.task, ...(asked.author.kind === "connector" ? { via: asked.author.connection } : {}) },
+            effect: { key: `repeat:${asked.id}:${agent}:${cron}:${tz}`, item: by.effect.item },
+          });
+          if (isRefusal(made)) return made;
+          const label = (n: string) => e.connects?.offers().find((o) => o.connection === n)?.label ?? n;
+          const words = repeatWords(ask, made, { now: w.now(), timezone, timeFormat, label });
+          const t = await infoById(w.tx, ws, made.task);
+          return {
+            text: [
+              made.already ? `That message already made this one, task #${t?.number} "${t?.title}": nothing new was made.` : "Made.",
+              `Tell the owner exactly this: "${words} [Pause, change or stop it](#/t/${made.task})"`,
+              ...(made.waits.length ? [`Then ask them to connect ${made.waits.map(label).join(" and ")} (connect_request with \`connection\`: ${made.waits.join(", ")}).`] : []),
+              ...(made.started ? ["Its result comes here by itself."] : []),
+            ].join(" "),
+          };
+        }),
+      );
+    }
     return answer(
       ownerAct(async (w, by) => {
-        const t = await infoByNumber(w.tx, ws, p.task);
-        if (!t) return refused("unknown_task", `no task #${p.task}`);
-        if (!t.owner_held && t.assignee_agent_id !== a.agent && t.parent_id !== a.task) return refused("not_yours", "you make recurring only one of the owner's tasks or your own work");
+        const t = p.task === undefined ? undefined : await infoByNumber(w.tx, ws, p.task);
+        if (!t) return refused("unknown_task", p.task === undefined ? `${p.action} takes \`task\`, its number` : `no task #${p.task}`);
+        if (p.action === "stop") {
+          if (await stopRecurring(w, t.id, by.actor)) return { text: `task #${t.number} no longer repeats` };
+          return refused("not_yours_to_stop", t.schedule_id ? "that one comes with its agent, or is one run of a task that repeats: name the task that repeats, or pause it or change its time with change_settings on its schedule" : `task #${t.number} doesn't repeat`);
+        }
         if (p.action === "run_now") {
           if (!t.schedule_id) return refused("not_recurring", `task #${t.number} doesn't repeat`);
           const run = await runNow(w, t.schedule_id, { request: by.effect.key, by: by.actor });
           if (!run) return refused("not_recurring", "its schedule is gone");
           return { text: `task #${t.number}'s run started` };
         }
-        if (!p.cron || !p.tz) return refused("bad_args", "set takes `cron` (five fields, e.g. 0 9 * * 1-5) and `tz` (an IANA zone, e.g. Asia/Dubai)");
+        if (!t.owner_held && t.assignee_agent_id !== a.agent && t.parent_id !== a.task) return refused("not_yours", "you make only one of the owner's tasks or your own work repeat");
+        if (!p.cron) return refused("bad_args", "set takes `cron` (five fields, e.g. 0 9 * * 1-5)");
         if (t.schedule_id) {
           // What a change through change_settings names: the schedule and each field's revision.
           const revs = await w.tx.query("select subject_key, rev from core.subject_revs where workspace_id = $1 and subject_key = any($2)", [ws, ["cron", "tz", "paused"].map((f) => `schedule:${String(t.schedule_id).toLowerCase()}:${f}`)]);
@@ -228,13 +273,13 @@ export const TASK_OPS = {
         }
         let made: string | Refusal;
         try {
-          made = await recur(w, t.id, { cron: p.cron, tz: p.tz, by: by.actor, ...(t.owner_held ? { agent: a.agent } : {}) });
+          made = await recur(w, t.id, { cron: p.cron, tz, by: by.actor, ...(t.owner_held ? { agent: a.agent } : {}) });
         } catch {
           return refused("invalid", "that is not a five-field cron with an IANA time zone");
         }
         if (typeof made !== "string") return made;
-        const next = (await w.tx.query("select next_at from core.schedules where workspace_id = $1 and id = $2", [ws, made])).rows[0]?.next_at;
-        return { text: `task #${t.number} repeats on schedule ${made}; the next run is ${next instanceof Date ? next.toISOString() : "unknown"}` };
+        const next = z.date().parse((await w.tx.query("select next_at from core.schedules where workspace_id = $1 and id = $2", [ws, made])).rows[0]?.next_at);
+        return { text: `task #${t.number} repeats on schedule ${made}; the next run is ${slotWords(next, tz, w.now(), timeFormat)}` };
       }),
     );
   }),

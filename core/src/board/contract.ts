@@ -366,8 +366,11 @@ const TaskCreate = z.object({
   priority: Priority.optional(),
   bucket: Bucket.optional(),
   planOn: z.iso.date().optional(),
+  /** An agent's task that repeats: `needs` the connections it reads, `writes` the tools it may change something with. It runs once now. */
+  repeats: z.object({ cron: z.string().min(1).max(100), tz: z.string().min(1).max(60).optional(), needs: z.array(z.string().max(100)).max(10).default([]), writes: z.array(z.string().max(200)).max(20).default([]) }).optional(),
 });
-const TaskCreated = z.object({ id: Id, identifier: z.string() });
+/** `said`: a repeat in words, as stored. */
+const TaskCreated = z.object({ id: Id, identifier: z.string(), said: z.string().optional() });
 /** `wait`: the wait a reply answers (`TaskWait.wait`, a Needs row's `wait`); if the task no longer waits on it, the reply is refused as stale. */
 // `request`: made once per send and resent on a retry, so a chat message is posted once (the chat route's own key).
 const TaskComment = z.object({ body: z.string().trim().min(1).max(20_000), wait: Id.optional(), request: z.uuid().optional() });

@@ -2,10 +2,12 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { AgentId, FAILED, RECORD_DAYS, refuse, TaskId, type Actor, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
+import { zoneOr } from "../schedule/index.ts";
 import { scheduleProblem } from "../settings/index.ts";
+import { REPEAT_CORE } from "../tool-rows/index.ts";
 import { facts } from "../memory/index.ts";
 import { answerQuestion } from "../notify/index.ts";
-import { assign, attach, authorityFor, chatTask, close, comment, correct, createTask, edit, leadAgent, markRead, merge, order, plan, recur, reopen, retry, runNow, retryTrial, runTrial, settleChat, sideChat, skipStep, snooze, startChat, tips, stop, stopRecurring, type Plan, type W } from "../work/index.ts";
+import { assign, attach, authorityFor, chatTask, close, comment, correct, createRepeat, createTask, edit, leadAgent, markRead, merge, order, plan, recur, repeatWords, reopen, retry, runNow, retryTrial, runTrial, settleChat, sideChat, skipStep, snooze, startChat, tips, stop, stopRecurring, type Plan, type W } from "../work/index.ts";
 import { Board, Bucket, CostsWindow, Home, Priority, Teammates, type SettingRow } from "./contract.ts";
 import type { BoardDeps, BoxProofRow } from "./ports.ts";
 import { agentPageRest, attention, chatsOf, connectionAccess, roster, scorecard, teammateOrder, teammateStaff, teammates, trialOf } from "./reads/agents.ts";
@@ -124,9 +126,23 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
     }),
     on("POST /api/tasks", async (ctx) => {
       const i = ctx.input;
+      const clock = i.repeats ? await readIn(ctx) : undefined;
       return asOwner(ctx, async (tx, o) => {
         const agent = i.assignee === "me" ? undefined : await teammate(tx, ctx.ws, i.assignee);
-        if (i.assignee !== "me" && !agent) return refuse("unknown_agent", "no such teammate");
+        if (i.assignee !== "me" && !agent) return refuse("unknown_agent", "no such agent");
+        if (i.repeats && clock) {
+          const { cron, tz = zoneOr(clock.tz), needs, writes } = i.repeats;
+          if (!agent) return refuse("owner_task", "only a task an agent holds can repeat: name the agent");
+          const x = w(tx, ctx.ws);
+          const ask = { title: i.title, body: i.body?.trim() || i.title, agent, cron, tz, needs, writes };
+          const made = await createRepeat(x, { ...ask, by: o.by, authority: await authorityFor(x, o.by), core: REPEAT_CORE, report: {} });
+          if ("kind" in made) return made;
+          if (i.labels || i.priority) {
+            const planned = await plan(x, made.task, { ...(i.labels ? { labels: i.labels } : {}), ...(i.priority ? { priority: i.priority } : {}) }, o.by);
+            if ("kind" in planned) throw new Rollback(planned);
+          }
+          return { id: made.task, identifier: await identifierOf(tx, ctx.ws, made.task), said: repeatWords(ask, made, { now: clock.now, timezone: zoneOr(clock.tz), timeFormat: clock.timeFormat }) };
+        }
         const parent = i.parent === undefined ? undefined : await taskIn(tx, ctx.ws, i.parent);
         if (i.parent !== undefined && !parent) return notFound("parent task");
         const x = w(tx, ctx.ws);
@@ -323,7 +339,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
         if (t.schedule) return { existing: t.schedule };
         // A task the owner holds repeats through an agent that runs each copy; an agent's own task repeats with its holder.
         const runner = t.agent || !ctx.input.agent ? undefined : await teammate(tx, ctx.ws, ctx.input.agent);
-        if (!t.agent && !runner) return refuse("owner_task", "name the teammate that runs each copy of a task you hold");
+        if (!t.agent && !runner) return refuse("owner_task", "name the agent that runs each copy of a task you hold");
         const made = await recur(w(tx, ctx.ws), t.id, { cron, tz, by: o.by, ...(runner ? { agent: runner } : {}) });
         return typeof made === "string" ? { schedule: made } : made;
       });
