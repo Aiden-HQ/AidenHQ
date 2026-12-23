@@ -73,6 +73,7 @@ The core: Postgres 18 and TypeScript on Bun. A standalone package with its own `
   Module API 3.25 adds `turn_on_note` (only for a module the release ships: the Board asks with it before turning the module on)
   and, official only, `services.<name>.sockets` (`<id>: { path, query }`): the service's WebSocket endpoints
   the owner's Board page opens through the kernel's relay (`/api/sockets/<module>/<service>/<id>`, `src/board/sockets.ts`).
+  Module API 3.26 adds, official only, `powers: [speech]` and the host function `speech.say` (`docs/design/models-and-tools.md`, speech).
 - `core/modules/<m>/manifest.yaml` is a protocol 2 module; `core/modules/defaults.json` is the default bundle.
 
 ## Where each area is documented

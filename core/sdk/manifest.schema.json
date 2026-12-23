@@ -3682,7 +3682,8 @@
           "hub",
           "apps_host",
           "owner_words",
-          "local_repos"
+          "local_repos",
+          "speech"
         ]
       }
     },
@@ -4635,5 +4636,5 @@
     "description"
   ],
   "additionalProperties": false,
-  "title": "AidenHQ module manifest (module API 3.25.0)"
+  "title": "AidenHQ module manifest (module API 3.26.0)"
 }

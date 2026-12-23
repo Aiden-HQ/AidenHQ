@@ -32,6 +32,7 @@ import { consumerGate, consumerPorts, pausedByOf, reactionAllowed, syncSubscribe
 import type { Checks, CodePart, SandboxOpts } from "../code/index.ts";
 import { bindSourceHostFns, connectBuiltinSources, hostSources, loadedSource, registerSourceOps, workerSourceCalls } from "./sources.ts";
 import { bindFactWaits } from "./fact-waits.ts";
+import { bindSpeechSay } from "./speech-say.ts";
 import { bindOwnerWords } from "./owner-words.ts";
 import { startModuleConvergence } from "./modules-live.ts";
 import { seedProviders } from "./providers.ts";
@@ -743,6 +744,8 @@ export async function startCore(
   // Admission is real: outsiders' claims filed before it existed close, their running work stopped (idempotent).
   await cutoverUnboundClaims(store, async (tx, ws, task) => (await stop({ ...work, tx, ws }, task, { kind: "system" }, "admission replaced unbound outsider requests"), await close({ ...work, tx, ws }, task, "cancelled", { kind: "system" })));
   if (host) bindFactWaits(host, { store, ws: host.registry.ws, work, ...(origin ? { board: origin } : {}) });
+  // The speech vendor is the Board's: a core with no Board has no voice.
+  if (host) bindSpeechSay(host, { store, ws: host.registry.ws, billing, vendor: deps.board?.speech, setting: async (ws) => (await settings.read(ws, [{ kind: "setting", key: "speech" }]))[0]?.value });
   const w = writes;
   if (sd && host && runSources) await connectBuiltinSources(host, sd, runSources.ws);
   // A slow module's proof holds up no other reconciling and never overlaps itself.
