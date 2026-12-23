@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readSetting, Refused, z, type HostApi } from "@aidenhq/core-sdk";
 import { sentences } from "./answer/address.ts";
-import { shown } from "./answer/words.ts";
+import { SAY, shown } from "./answer/words.ts";
 import { chatGone, chatWorks, type Act } from "./live.ts";
 import * as service from "./service.ts";
 import { finish, live } from "./store.ts";
@@ -16,9 +16,28 @@ type Said = { said: "aloud" | "in the chat"; stopped?: true; unconfirmed?: true 
 
 /** `speech.say` takes 600 characters. */
 const PART = /[^]{1,600}(?=\s|$)|[^]{1,600}/g;
-const parts = (text: string): string[] => sentences(text).flatMap((s) => s.match(PART) ?? []).map((s) => s.trim()).filter(Boolean);
+/** A long first sentence starts with its opening clause, so the voice is heard while the rest is still being made. */
+const OPENING = /^(?=[^]{90})([^]{25,}?[,;:—])\s+([^]+)$/;
+function parts(text: string): string[] {
+  const [first = "", ...more] = sentences(text);
+  const opening = OPENING.exec(first);
+  return [...(opening ? opening.slice(1) : [first]), ...more].flatMap((s) => s.match(PART) ?? []).map((s) => s.trim()).filter(Boolean);
+}
+
+/** The speech of what it says in every call, made as the call begins: these are said at once. */
+const made = new Map<string, string>();
+export async function prepare(ctx: HostApi): Promise<void> {
+  made.clear();
+  const owner = await ownerName(ctx);
+  for (const part of [SAY.yes, SAY.check, SAY.tap({ assistant: "", owner })].flatMap(parts)) {
+    const wav = await speech(ctx, part);
+    if (wav) made.set(part, wav);
+  }
+}
 
 async function speech(ctx: HostApi, text: string): Promise<string | undefined> {
+  const had = made.get(text);
+  if (had) return had;
   const r = await ctx.host("speech.say", { text });
   if ("audio_base64" in r) return String(r.audio_base64);
   console.error(`calls: no speech, so it is typed: ${String(r.why)}`);
@@ -80,10 +99,15 @@ async function aloud(ctx: HostApi, call: string, key: string, text: string): Pro
 const keep = (ctx: HostApi, call: string, key: string, text: string, chat: boolean) =>
   ctx.db.query("insert into lines (call_id, key, person, chat, text) select id, $2, name, $3, $4 from calls where id = $1 and not muted for share on conflict do nothing", [call, `own:${key}`, chat, text]);
 
+async function ownerName(ctx: HostApi): Promise<string> {
+  const owner = await readSetting(ctx, "owner_name");
+  return typeof owner === "string" ? owner : "";
+}
+
 /** What the assistant says of itself as it joins: typed by the service, or said aloud where the chat takes nothing. */
 export async function introduction(ctx: HostApi, name: string): Promise<string> {
-  const owner = await readSetting(ctx, "owner_name");
-  const whose = typeof owner === "string" && owner ? `${owner}'s AI assistant` : "an AI assistant";
+  const owner = await ownerName(ctx);
+  const whose = owner ? `${owner}'s AI assistant` : "an AI assistant";
   return `Hi, I'm ${name}, ${whose}. I'm taking notes. Say my name to ask me something, or "${name}, leave" and I'll go.`;
 }
 

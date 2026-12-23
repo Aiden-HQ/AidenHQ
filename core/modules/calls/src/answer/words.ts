@@ -7,8 +7,12 @@ export type Who = { assistant: string; owner: string };
 const owner = (w: Who) => w.owner || "my owner";
 export const SAY = {
   check: "Let me check.",
+  /** To its name alone. */
+  yes: "Yes?",
+  /** The owner's tap is needed before anything of theirs is used. */
+  tap: (w: Who) => `${owner(w)}, tap Yes in the message I just sent you, and I'll answer.`,
   inChat: "I've put that in the chat.",
-  toOwner: (w: Who) => `I can't use the chat here, so I've sent that to ${owner(w)}.`,
+  toOwner: (w: Who) => `That's better read, so I've sent it to ${owner(w)}'s chat with me.`,
   never: "I never share passwords or keys.",
   paused: "Okay, I've paused the notes.",
   resumed: "Okay, I'm taking notes again.",

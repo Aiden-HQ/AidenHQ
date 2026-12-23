@@ -38,7 +38,7 @@ check Google asks for; only `/signin/done` closes that one.
    says next is a new line. A chat message waits up to 3 s for words that had not settled when it came, so events are
    in the order things happened. The agent's own captions and messages are left out.
 4. Captions that have been off for 20 seconds are reported once (`deaf`) each time.
-5. "<name>, leave" in the chat, from anyone, is obeyed here. So is being alone for five minutes.
+5. "<name>, leave" in the chat, from anyone, is obeyed here. It also leaves a minute after everybody else has, or after five minutes in a call nobody came to.
 
 Every step looks for its effect: a message counts as sent only once it shows, and one sent that never shows is `unknown` and not sent again.
 After a restart the seat is empty and events number from 1 under a new `boot`; it never rejoins by itself. A call whose connection or

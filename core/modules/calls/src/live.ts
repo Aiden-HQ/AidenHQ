@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readSetting, z, type HostApi } from "@aidenhq/core-sdk";
 import { answering, type Ports } from "./answer/index.ts";
+import { shown } from "./answer/words.ts";
 import type { Event } from "./answer/question.ts";
 import { Person } from "./contract.ts";
 import * as service from "./service.ts";
@@ -14,10 +15,12 @@ const LEAD = "chief-of-staff";
 const TICK_MS = 500;
 /** The newest lines an answer may need; the model call cuts them to what fits. */
 const LINES = 600;
-const HERE = "I'm here";
+const HERE = "Yes, that's me";
+const NOT_HERE = "No";
 export const SHARE = "Share in call";
 export const TAP_S = 120;
 const DAY_S = 86_400;
+const TITLE_BYTES = 200;
 
 /** What the work pass does for the call, since a module's writes and tasks are that pass's effects. `ref` names who waits for it. */
 export const Act = z.discriminatedUnion("kind", [
@@ -35,11 +38,11 @@ let current: Live | undefined;
 export async function inCall(ctx: HostApi, call: string): Promise<Live | undefined> {
   if (current?.call === call) return current;
   current?.stop();
-  const row = (await ctx.db.query("select name, people from calls where id::text = $1 and state = 'live'", [call])).rows[0];
+  const row = (await ctx.db.query("select name, people, title, url from calls where id::text = $1 and state = 'live'", [call])).rows[0];
   if (!row) return undefined;
   const owner = await readSetting(ctx, "owner_name");
   const waiting: Live["waiting"] = new Map();
-  const hear = answering({ assistant: String(row.name), owner: typeof owner === "string" ? owner : "" }, ports(ctx, call, waiting));
+  const hear = answering({ assistant: String(row.name), owner: typeof owner === "string" ? owner : "" }, ports(ctx, { id: call, title: String(row.title), url: String(row.url) }, waiting));
   hear({ kind: "people", people: z.array(Person).nullable().catch(null).parse(row.people) });
   const timer = setInterval(() => hear({ kind: "tick" }), TICK_MS);
   const stop = () => {
@@ -65,14 +68,14 @@ export const chatWorks = (call: string): boolean => current?.call !== call || cu
 export function tapped({ call, kind, about: id }: Card, option: string | undefined): void {
   if (current?.call !== call) return;
   if (kind === "share") current.hear({ kind: "share", id, yes: option === SHARE });
-  else if (kind === "here" && option === HERE) current.hear({ kind: "here", id });
+  else if (kind === "here" && option !== undefined) current.hear({ kind: option === HERE ? "here" : "not_here", id });
 }
 
 /** Who waits for `ref`; with none given, whether anybody waits at all. */
 export const waiting = (ref: string): Waiting | undefined => current?.waiting.get(ref);
 export const anyWaiting = (): boolean => (current?.waiting.size ?? 0) > 0;
 
-function ports(ctx: HostApi, call: string, waiting: Live["waiting"]): Ports {
+function ports(ctx: HostApi, { id: call, title, url }: { id: string; title: string; url: string }, waiting: Live["waiting"]): Ports {
   const q = ctx.db.query;
   /** Has the work pass do it, and waits for how it ended. */
   async function done(a: Act): Promise<string | undefined> {
@@ -106,7 +109,7 @@ function ports(ctx: HostApi, call: string, waiting: Live["waiting"]): Ports {
       if ((await live(q))?.id === call) await act({ kind: "owner", ref: `deaf:${call}`, text: "I can't hear the call, because its captions aren't on, and I couldn't say so there." });
     },
     say: async (text, typed) => void (await done({ kind: "say", ref: `say:${randomUUID()}`, call, text, typed })),
-    askHere: ({ id, lasts }) => ask("here", id, { text: "Are you on this call?", options: [HERE], seconds: lasts ? DAY_S : TAP_S }),
+    askHere: ({ id, lasts }) => ask("here", id, { text: `Are you on “${shown(title, TITLE_BYTES)}” now? Someone with your name is.\n${url}`, options: [HERE, NOT_HERE], seconds: lasts ? DAY_S : TAP_S }),
     askShare: ({ id, words }) => ask("share", id, { text: "Share this in the call?", quote: words, options: [SHARE, "Don't share"], seconds: TAP_S }),
     withdrawShare: (id) => closeCards(ctx, "call_id::text = $1 and kind = 'share' and about = $2", [call, id]),
     noteQuestion: async ({ person, question }) => void (await q("update calls set questions = questions || jsonb_build_array($2::text) where id::text = $1", [call, `${person}: ${question}`])),

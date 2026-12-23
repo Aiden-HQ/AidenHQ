@@ -2,10 +2,10 @@ import { randomUUID } from "node:crypto";
 import { z, type HostApi } from "@aidenhq/core-sdk";
 import { notesAsk } from "./answer/notes.ts";
 import { idOf } from "./answer/presence.ts";
-import type { Event } from "./answer/question.ts";
+import { NAMED_MS, type Event } from "./answer/question.ts";
 import { Person } from "./contract.ts";
 import { callOver, chatGone, inCall } from "./live.ts";
-import { introduce } from "./say.ts";
+import { introduce, prepare } from "./say.ts";
 import * as service from "./service.ts";
 import { control, finish, goBack, live, type Query } from "./store.ts";
 import { unstick } from "./unstick.ts";
@@ -33,7 +33,6 @@ const keep = (q: Query, e: Line, text: string) =>
 
 /** When each person last said the assistant's name alone: their next line may be what they want of it. */
 const bare = new Map<string, number>();
-const BARE_MS = 8_000;
 
 /** Keeps a finished line, in the order said, with a pause or resume of the notes taking effect right there. Answers it as it is heard. */
 async function finished(q: Query, e: Line): Promise<Event | undefined> {
@@ -41,10 +40,10 @@ async function finished(q: Query, e: Line): Promise<Event | undefined> {
   if (!row) return undefined;
   const who = `${e.call}|${e.type}|${idOf(e.person)}`;
   const others = (z.array(Person).nullable().catch(null).parse(row.people) ?? []).filter((p) => idOf(p) !== idOf(e.person)).map((p) => p.name);
-  const ask = notesAsk(e.text, String(row.name), others, Date.now() - (bare.get(who) ?? 0) < BARE_MS);
+  const ask = notesAsk(e.text, String(row.name), others, Date.now() - (bare.get(who) ?? 0) < NAMED_MS);
   bare.delete(who);
   if (ask === "name") {
-    for (const [old, at] of bare) if (Date.now() - at >= BARE_MS) bare.delete(old);
+    for (const [old, at] of bare) if (Date.now() - at >= NAMED_MS) bare.delete(old);
     bare.set(who, Date.now());
   }
   const line = { kind: "line" as const, key: keyOf(e), person: e.person, text: e.text, typed: e.type === "chat" };
@@ -119,6 +118,7 @@ async function poll(ctx: HostApi): Promise<void> {
     await q("update control set boot = $1, after = $2", [got.boot, got.next]);
     return [lost, ...got.events.map((e) => (e.type === "state" && ends(e) ? e.call : undefined))].filter((id) => id !== undefined);
   });
+  if (got.events.some((e) => e.type === "state" && e.state === "in_call")) void prepare(ctx).catch(failed("its usual words were not made ahead"));
   for (const e of got.events) if (e.call && e.type === "stuck") void unstick(ctx, e.call, e).catch(failed("no way past an unknown page"));
   for (const { call, event } of heard) (await inCall(ctx, call))?.hear(event);
   for (const call of over) {

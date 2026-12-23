@@ -46,6 +46,8 @@ const MIC_MS = 5_000;
 const UNSURE_MS = 1_500;
 /** Everyone else has gone, or never came. */
 const ALONE_MS = 5 * 60_000;
+/** Once somebody has been there and everybody left. */
+const LEFT_MS = 60_000;
 const KEPT_ANSWERS = 1_000;
 
 /** Runs `act` once for each key, and answers a repeat with the first outcome. */
@@ -187,6 +189,7 @@ export function seat() {
     let deaf = false;
     let lone = false;
     let company = began;
+    let met = false;
     let lost: number | undefined;
     for (;; await Bun.sleep(READ_MS)) {
       if (c.end) return c.end;
@@ -215,8 +218,8 @@ export function seat() {
         }
         heard.read(r.lines, r.messages);
         if (r.messages.some((m) => asksToLeave(m.text, c.name))) return "asked_to_leave";
-        if (!r.present.alone || r.lines.length || r.messages.length) company = now;
-        else if (now - company > ALONE_MS) return "ended";
+        if (!r.present.alone || r.lines.length || r.messages.length) [company, met] = [now, met || !!r.present.people?.length];
+        else if (now - company > (met ? LEFT_MS : ALONE_MS)) return "ended";
       } catch (e) {
         lost ??= now;
         if (now - lost > LOST_MS) {
