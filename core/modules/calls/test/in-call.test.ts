@@ -369,7 +369,7 @@ test("without captions it says it can't hear, and tells the owner once where it 
   await told("said: I can't hear right now, please type to me.");
   meet.speaks = () => ({ result: "not_started", reason: "others_talking" });
   meet.happens({ type: "deaf" });
-  await notice("the owner's message", /captions aren't on/);
+  await notice("the owner's message", /can't hear the call/);
   meet.happens({ type: "deaf" });
   await until("the second try to end", async () => (await sql("select 1 from core.writes where tool = 'calls_say' and state = 'failed'")).length >= 3 || undefined);
   await h.core.pass();

@@ -106,7 +106,7 @@ function ports(ctx: HostApi, { id: call, title, url }: { id: string; title: stri
     toOwner: async (text) => void (await act({ kind: "owner", ref: `own:${randomUUID()}`, text })),
     // One that left because of it says so itself.
     deaf: async () => {
-      if ((await live(q))?.id === call) await act({ kind: "owner", ref: `deaf:${call}`, text: "I can't hear the call, because its captions aren't on, and I couldn't say so there." });
+      if ((await live(q))?.id === call) await act({ kind: "owner", ref: `deaf:${call}`, text: "I can't hear the call, and I couldn't say so there." });
     },
     say: async (text, typed) => void (await done({ kind: "say", ref: `say:${randomUUID()}`, call, text, typed })),
     askHere: ({ id, lasts }) => ask("here", id, { text: `Are you on “${shown(title, TITLE_BYTES)}” now? Someone with your name is.\n${url}`, options: [HERE, NOT_HERE], seconds: lasts ? DAY_S : TAP_S }),

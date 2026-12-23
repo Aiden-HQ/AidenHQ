@@ -1,0 +1,116 @@
+// Our own words and the call's captions becoming one line for each thing said, with nothing lost and nothing twice.
+import { expect, test } from "bun:test";
+import { together } from "../service/src/hear/together.ts";
+
+const TOM = { ref: "p/1", name: "Tom" };
+const ANA = { ref: "p/2", name: "Ana" };
+
+function call(people = [TOM, ANA]) {
+  let t = 100_000;
+  const state = { up: true, busy: false };
+  const lines = new Map<string, string>();
+  const order: string[] = [];
+  const x = together({
+    name: "Aiden", people: () => people, hearing: { up: () => state.up, busy: () => state.busy }, now: () => t, drop: () => {},
+    tell: (l) => {
+      if (!l.final) return;
+      if (!lines.has(l.line)) order.push(l.line);
+      lines.set(l.line, `${l.person.name}: ${l.text}`);
+    },
+  });
+  return {
+    state, said: () => order.map((l) => lines.get(l)),
+    wait: (ms: number) => { for (const end = t + ms; t < end; x.captions([])) t += 250; },
+    caption: (line: string, person: typeof TOM, text: string, final = false) => x.captions([{ line, person, text, final }]),
+    /** Said over the last `ms`, half a second ago. */
+    words: (text: string, ms = 2_000) => x.words({ from: t - 500 - ms, to: t - 500, text }),
+    end: x.end,
+  };
+}
+
+test("each thing said is one line: our words, with the speaker the captions show", () => {
+  const c = call();
+  c.caption("a", TOM, "Aiden");
+  c.words("Aiden, what's the pricing for on-ramp?");
+  expect(c.said()).toEqual(["Tom: Aiden, what's the pricing for on-ramp?"]);
+  c.caption("a", TOM, "Aiden, what's the pricing for on ramp");
+  c.wait(1_500);
+  c.caption("a", TOM, "Aiden, what's the pricing for on ramp", true);
+  expect(c.said()).toHaveLength(1);
+});
+
+test("a caption that lost most of the words adds nothing, and one we did not hear is kept", () => {
+  const c = call();
+  c.caption("a", TOM, "Aiden.");
+  c.words("Aiden, remind me to send Dana the budget on Friday.");
+  c.wait(1_500);
+  c.caption("a", TOM, "Aiden.", true);
+  c.wait(8_000);
+  c.caption("b", ANA, "I'll take the launch post", true);
+  expect(c.said()).toEqual(["Tom: Aiden, remind me to send Dana the budget on Friday.", "Ana: I'll take the launch post"]);
+});
+
+test("the name counts when either caught it, even when the caption shows it later", () => {
+  const c = call();
+  c.caption("a", TOM, "Aiden what's on");
+  c.words("Even, what's on my calendar tomorrow?");
+  expect(c.said()).toEqual(["Tom: Aiden, what's on my calendar tomorrow?"]);
+  c.wait(10_000);
+  c.caption("b", ANA, "tell us");
+  c.words("Even, tell us about the launch.");
+  c.caption("b", ANA, "Aiden tell us about the launch", true);
+  expect(c.said()[1]).toBe("Ana: Aiden, tell us about the launch.");
+});
+
+test("a name said before is not carried into what the same person says next", () => {
+  const c = call();
+  c.caption("a", TOM, "Aiden can you hear this");
+  c.words("Aiden, can you hear this?");
+  c.wait(3_000);
+  c.caption("a", TOM, "Aiden can you hear this I think we should ship it");
+  c.words("I think we should ship it.");
+  expect(c.said()[1]).toBe("Tom: I think we should ship it.");
+});
+
+test("two people at once are told apart by their words, and an unshown speaker is waited for", () => {
+  const c = call();
+  c.caption("a", TOM, "we could move it to Friday");
+  c.caption("b", ANA, "Aiden who owns the launch");
+  c.words("Aiden, who owns the launch?");
+  expect(c.said()).toEqual(["Ana: Aiden, who owns the launch?"]);
+  c.wait(10_000);
+  c.words("Let's go with the second option.");
+  expect(c.said()).toHaveLength(1);
+  c.caption("c", TOM, "let's go with the");
+  expect(c.said()[1]).toBe("Tom: Let's go with the second option.");
+  c.wait(10_000);
+  c.words("Nobody's caption ever shows this.");
+  c.wait(3_000);
+  expect(c.said()[2]).toBe("Someone: Nobody's caption ever shows this.");
+});
+
+test("alone with one person, it is them without waiting for a caption", () => {
+  const c = call([TOM]);
+  c.words("Aiden, leave.", 800);
+  expect(c.said()).toEqual(["Tom: Aiden, leave."]);
+});
+
+test("without our own hearing the captions are told as they come", () => {
+  const c = call();
+  c.state.up = false;
+  c.caption("a", TOM, "Aiden, leave", true);
+  expect(c.said()).toEqual(["Tom: Aiden, leave"]);
+});
+
+test("a finished caption waits for our words of it, and is kept when they never come", () => {
+  const c = call();
+  c.state.busy = true;
+  c.caption("a", TOM, "Aiden what is", true);
+  expect(c.said()).toEqual([]);
+  c.words("Aiden, what is the plan for Friday?");
+  expect(c.said()).toEqual(["Tom: Aiden, what is the plan for Friday?"]);
+  c.wait(10_000);
+  c.caption("b", ANA, "yes on Monday", true);
+  c.wait(4_500);
+  expect(c.said()[1]).toBe("Ana: yes on Monday");
+});

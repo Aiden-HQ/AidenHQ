@@ -1,9 +1,9 @@
 # The Meet service
 
-What sits in a Google Meet call for the agent: it joins with the agent's own Google account, reads the captions, the chat and who is
-there, writes in the chat, speaks, and leaves. Module `core/modules/calls` (official), service `meet`; paths are relative to the module.
+What sits in a Google Meet call for the agent: it joins with the agent's own Google account, hears what is said, reads the captions, the
+chat and who is there, writes in the chat, speaks, and leaves. Module `core/modules/calls` (official), service `meet`; paths are relative to the module.
 It knows Meet and sound. The module knows calendars, agents and people, and asks everything through `src/contract.ts`. The service
-calls neither the kernel nor a model.
+calls neither the kernel nor a model over the network: the speech model runs inside it.
 
 ## What it runs
 
@@ -37,7 +37,7 @@ check Google asks for; only `/signin/done` closes that one.
 3. It follows the call by reading the page four times a second. A caption is revised until 1.5 s pass with no change; what the same person
    says next is a new line. A chat message waits up to 3 s for words that had not settled when it came, so events are
    in the order things happened. The agent's own captions and messages are left out.
-4. Captions that have been off for 20 seconds are reported once (`deaf`) each time.
+4. Captions that have been off for 20 seconds, while no words are written here either, are reported once (`deaf`) each time.
 5. "<name>, leave" in the chat, from anyone, is obeyed here. It also leaves a minute after everybody else has, or after five minutes in a call nobody came to.
 
 Every step looks for its effect: a message counts as sent only once it shows, and one sent that never shows is `unknown` and not sent again.
@@ -55,7 +55,34 @@ account page, read after a sign-in, gives it where that page does not. Meet's ow
 A `ref` is Meet's id for one device, the same for as long as it stays in the call, also when its tile goes and comes back. A caption or message carries one only when the page ties it to that device (the id itself, or a
 picture only that person's tile shows), never because the names match.
 
-**Sound.** What the call plays is measured for loudness and dropped: nothing is recorded. Speech waits for 0.6 s of quiet and stops when somebody
+**Hearing** (`service/src/hear/`). Meet's live captions lose words: in the first real call most sentences to the agent came through as its
+name alone. So the service also writes down what the call plays, in its own container: no sound is stored or sent anywhere. Two sources make
+one line for each thing said (`together.ts`):
+
+- **Our words** come about a second after a stretch of speech ends (half a second of quiet, then the model). `words.ts` is a program of its
+  own that lives as long as the call and gets sound only once the agent has said what it is. The model is told to expect the agent's name.
+- **The captions** say who is speaking: the person whose caption changed meanwhile, by its words when there are several. The name counts when
+  either source caught it. A caption we did not hear ourselves is kept as a line of its own; one that repeats our words is dropped.
+- **Captions alone** carry the call while the model is not there yet (670 MB, fetched once in the background into the service's volume, each file pinned and
+  checked), when it stops, and when its words come more than 4 s late three times running, as on a small server.
+
+The model is NVIDIA's Parakeet TDT 0.6B v3 (25 European languages) through sherpa-onnx, with Silero VAD 6.3 finding the speech. Measured on
+23 December 2026 on two processor threads, with 96 short requests in 8 voices over noise and 88 real clips of accented video calls and meetings:
+
+| Model | Typical wait | Wrong words, real clips | Requests to the agent noticed, of 72 |
+| --- | --- | --- | --- |
+| Parakeet v3, told the name | 0.6 s | 17.7% | 69 |
+| Parakeet v3 | 0.5 s | 16.3% | 64 |
+| Cohere Transcribe 2.0 nano | 0.4 s | 15.9% | 63 |
+| Parakeet Unified (English) | 0.5 s | 19.0% | 58 |
+| Parakeet Ultra | 0.6 s | 19.6% | 48 |
+| Nemotron Speech Streaming (English) | 0.7 s | 22.0% | 51 |
+| Nemotron 3.5 Streaming | 0.5 s | 25.8% | 26 |
+
+Rumble 2 Flash (1.1 s), Qwen3-ASR 0.6B (1.5 s), Moonshine Base and Parakeet Redux did worse in a first round. Cohere's is worth another look
+once a released sherpa-onnx runs it (2.0.4 does not) and it can be told a name.
+
+**Sound.** What the call plays is also measured for loudness. Speech waits for 0.6 s of quiet and stops when somebody
 talks (about 100 ms of sound above -45 dB, so steady loud noise counts as talking too). When the host mutes the agent it stays muted.
 
 ## When Meet changes

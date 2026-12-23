@@ -1,0 +1,141 @@
+// What was said, from two sources: the words written down here and the call's own captions, which know who is speaking, come later and
+// miss more. Each thing said becomes one line, and what only one of them caught is kept.
+import { called } from "../../../src/answer/address.ts";
+import type { Read } from "../meet/tab.ts";
+import type { Speech } from "./index.ts";
+
+type Line = Read["lines"][number];
+type Person = Line["person"];
+type Row = { line: string; person: Person; text: string; first: number; last: number; final: boolean; /** How many of its words went with an earlier stretch. */ used: number };
+type Said = Speech & { line: string; person: Person; sent: string; row?: { of: Row; from: number } };
+
+/** A caption shows this long after the words were said, at most. */
+const LAG_MS = 2_000;
+/** Words nobody's caption has shown yet wait this long for one, from when they were said. */
+const WHO_MS = 2_200;
+/** A finished caption waits this long for our own words of the same thing. */
+const HOLD_MS = 4_000;
+/** The part of a caption's words we must have heard ourselves for it to say nothing new. */
+const SAME = 0.7;
+const KEPT_MS = 60_000;
+
+const wordsOf = (s: string) => s.toLowerCase().replace(/['’]/g, "").split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+/** What a caption shows beyond its first `n` words. */
+const beyond = (text: string, n: number) => text.trim().split(/\s+/).slice(n).join(" ");
+/** How much of `a` is in `b`. */
+function share(a: string[], b: string[]): number {
+  const has = new Set(b);
+  return a.length ? a.filter((w) => has.has(w)).length / a.length : 0;
+}
+
+type Ports = {
+  /** What the assistant is called. */
+  name: string;
+  /** Everyone else in the call, as far as is known. */
+  people(): Person[];
+  hearing: { up(): boolean; busy(): boolean };
+  tell(l: Line): void;
+  /** A line told before, which goes on in another. */
+  drop(line: string): void;
+  now(): number;
+};
+
+export function together({ name, people, hearing, tell, drop, now }: Ports) {
+  let rows: Row[] = [];
+  let said: Said[] = [];
+  let unknown: Speech[] = [];
+  let count = 0;
+
+  const others = (p: Person) => people().filter((o) => (o.ref ?? o.name) !== (p.ref ?? p.name)).map((o) => o.name);
+
+  /** Our words, with the assistant's name where only the caption caught it. */
+  function best(text: string, caption: string, person: Person): string {
+    const names = others(person);
+    if (called(text, name, names) || !called(caption, name, names)) return text;
+    const [first = ""] = wordsOf(text);
+    const rest = wordsOf(caption).includes(first) ? text : text.replace(/^\P{L}*[\p{L}\p{N}'’]+[^\p{L}\p{N}]*/u, "");
+    return rest ? `${name}, ${rest}` : `${name}.`;
+  }
+
+  /** The caption that shows it, by when it changed and then by its words. `sure`: no other could still turn up. */
+  function speaker(s: Speech): { row?: Row; person?: Person; sure: boolean } {
+    const mine = wordsOf(s.text);
+    const near = rows.filter((r) => r.last >= s.from && r.first <= s.to + LAG_MS).map((row) => ({ row, share: share(wordsOf(beyond(row.text, row.used)), mine) }));
+    const top = near.sort((a, b) => b.share - a.share || b.row.last - a.row.last)[0];
+    const all = people();
+    if (top && (top.share > 0 || all.length === 1)) return { row: top.row, person: top.row.person, sure: true };
+    if (all.length === 1) return { person: all[0]!, sure: true };
+    return { ...(top ? { row: top.row, person: top.row.person } : {}), sure: false };
+  }
+
+  function place(s: Speech): boolean {
+    const { row, person, sure } = speaker(s);
+    if (!sure && now() < s.to + WHO_MS) return false;
+    // Nobody is shown to speak: a word or two is a cough or a noise.
+    if (!person && wordsOf(s.text).length < 3) return true;
+    const who = person ?? { name: "Someone" };
+    const from = row?.used ?? 0;
+    const caption = row ? beyond(row.text, from) : "";
+    const sent = best(s.text, caption, who);
+    const mine: Said = { ...s, line: `own-${++count}`, person: who, sent, ...(row ? { row: { of: row, from } } : {}) };
+    if (row) {
+      row.used = row.text.trim().split(/\s+/).length;
+      drop(row.line);
+    }
+    said.push(mine);
+    tell({ line: mine.line, person: who, text: sent, final: true });
+    return true;
+  }
+
+  /** Whether we heard it ourselves. */
+  const covered = (r: Row) => {
+    const mine = said.filter((s) => s.to >= r.first - LAG_MS && s.from <= r.last);
+    return share(wordsOf(r.text), mine.flatMap((s) => wordsOf(s.sent))) >= SAME;
+  };
+
+  function settle(r: Row): boolean {
+    if (covered(r)) {
+      drop(r.line);
+      // The caption may have caught the name only after our words went out.
+      const last = said.findLast((s) => s.row?.of === r);
+      const sent = last && best(last.text, beyond(r.text, last.row?.from ?? 0), last.person);
+      if (last && sent && sent !== last.sent) {
+        last.sent = sent;
+        tell({ line: last.line, person: last.person, text: sent, final: true });
+      }
+      return true;
+    }
+    if (hearing.up() && (hearing.busy() || unknown.length) && now() - r.last < HOLD_MS) return false;
+    tell({ line: r.line, person: r.person, text: r.text, final: true });
+    return true;
+  }
+
+  function pass(): void {
+    unknown = unknown.filter((s) => !place(s));
+    rows = rows.filter((r) => (r.final ? !settle(r) : now() - r.last < KEPT_MS));
+    said = said.filter((s) => now() - s.to < KEPT_MS);
+  }
+
+  return {
+    words(s: Speech): void {
+      unknown.push(s);
+      pass();
+    },
+    /** The captions that changed since the last look, if any. */
+    captions(lines: Line[]): void {
+      for (const l of lines) {
+        let r = rows.find((x) => x.line === l.line);
+        if (!r) rows.push((r = { line: l.line, person: l.person, text: "", first: now(), last: now(), final: false, used: 0 }));
+        if (r.text !== l.text) r.last = now();
+        Object.assign(r, { person: l.person, text: l.text, final: l.final });
+        if (!l.final && !covered(r)) tell(l);
+      }
+      pass();
+    },
+    /** The call is over, or nothing is heard here any more: what still waits is told as it is. */
+    end(): void {
+      for (const r of rows.filter((x) => x.final)) if (!covered(r)) tell({ line: r.line, person: r.person, text: r.text, final: true });
+      rows = rows.filter((x) => !x.final);
+    },
+  };
+}

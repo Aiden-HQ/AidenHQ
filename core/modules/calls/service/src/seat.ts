@@ -4,6 +4,9 @@ import { chromium } from "../../../browser/service/src/browser.ts";
 import { MEET_URL, type CallState, type ChatReply, type ChatRequest, type JoinRequest, type PressRequest, type Reason, type SayQuery, type SayReply, type Status } from "../../src/contract.ts";
 import { saveAccount, savedAccount, session } from "./account.ts";
 import { events } from "./events.ts";
+import { type Hearing, hearing, type Speech } from "./hear/index.ts";
+import { model } from "./hear/model.ts";
+import { together } from "./hear/together.ts";
 import { type Account, openTab, type Read, type Tab } from "./meet/tab.ts";
 import { inOrder } from "./order.ts";
 import { type Sound, SOUND_ENV, startSound, wav } from "./sound.ts";
@@ -11,9 +14,12 @@ import { type Sound, SOUND_ENV, startSound, wav } from "./sound.ts";
 type Why = z.infer<typeof Reason>;
 type Chat = z.infer<typeof ChatReply>;
 type Said = z.infer<typeof SayReply>;
+type Person = Read["lines"][number]["person"];
 type Call = {
   id: string; name: string; notice: string; code: string; since: string; captions: boolean; chat: boolean; again: boolean;
-  tab?: Tab; sound?: Sound;
+  tab?: Tab; sound?: Sound; hearing?: Hearing;
+  /** Our own words of what is said, once it is in the call and has said what it is. */
+  words?: (s: Speech) => void;
   /** The buttons of the unknown page last reported, until one is pressed. */
   offered?: string[];
   /** It has said aloud what it is, where the chat did not take it. */
@@ -39,7 +45,7 @@ const UNKNOWN_MS = 5_000;
 const REPORTS = 5;
 /** How long the words that say what it is may wait for a quiet moment. */
 const INTRODUCE_MS = 2 * 60_000;
-/** Without captions Aiden is deaf, and without its own tile it knows nobody. */
+/** Without captions or its own hearing Aiden is deaf, and without its own tile it knows nobody. */
 const DEAF_MS = 20_000;
 const MIC_MS = 5_000;
 /** A page that has not answered for this long no longer says who is there. */
@@ -91,6 +97,8 @@ export function seat() {
   const sayOnce = once<Said>();
   const writing = queue();
   const talking = queue();
+  // Fetched ahead of the first call, which the captions alone carry until it is here.
+  void model();
 
   // nl.so: without it Chromium has no list of networks under gVisor, so no call connects (../nl.c).
   const browser = chromium(() => {
@@ -169,21 +177,30 @@ export function seat() {
     let sure = performance.now();
     const present = (now: Read["present"]["people"]) => {
       sure = performance.now();
+      there = now ?? [];
       if (JSON.stringify(now) !== known) log.push({ type: "people", call: c.id, people: now });
       known = JSON.stringify(now);
     };
     const heard = inOrder({ line: (l) => log.push({ type: "caption", call: c.id, ...l }), message: (m) => log.push({ type: "chat", call: c.id, ...m }) });
+    let there: Person[] = [];
+    const lines = together({
+      name: c.name, people: () => there, hearing: { up: () => c.hearing?.up() === true, busy: () => c.hearing?.busy() === true },
+      tell: (l) => heard.read([l], []), drop: heard.gone, now: Date.now,
+    });
+    c.words = lines.words;
     // Beside the loop, which a page that hangs would hold up.
     const doubt = setInterval(() => void (performance.now() - sure > UNSURE_MS && present(null)), READ_MS);
     try {
-      return await rounds(c, tab, present, heard);
+      return await rounds(c, tab, present, heard, lines);
     } finally {
+      delete c.words;
+      lines.end();
       heard.end();
       clearInterval(doubt);
     }
   }
 
-  async function rounds(c: Call, tab: Tab, present: (now: Read["present"]["people"]) => void, heard: ReturnType<typeof inOrder>): Promise<Why> {
+  async function rounds(c: Call, tab: Tab, present: (now: Read["present"]["people"]) => void, heard: ReturnType<typeof inOrder>, lines: ReturnType<typeof together>): Promise<Why> {
     const began = performance.now();
     let captioned = began;
     let deaf = false;
@@ -210,13 +227,14 @@ export function seat() {
           lone = true;
           console.error("its own tile was not found, so nobody counts as there");
         }
-        if (r.captions) [captioned, deaf] = [now, false];
+        if (r.captions || c.hearing?.up()) [captioned, deaf] = [now, false];
         else if (!deaf && now - captioned > DEAF_MS) {
           deaf = true;
           log.push({ type: "deaf", call: c.id });
-          console.error("captions are not on, so nothing said is heard; the page's buttons:", (await tab.view()).buttons);
+          console.error("captions are not on and no words are written here, so nothing said is heard; the page's buttons:", (await tab.view()).buttons);
         }
-        heard.read(r.lines, r.messages);
+        lines.captions(r.lines);
+        heard.read([], r.messages);
         if (r.messages.some((m) => asksToLeave(m.text, c.name))) return "asked_to_leave";
         if (!r.present.alone || r.lines.length || r.messages.length) [company, met] = [now, met || !!(r.present.people?.length || r.lines.length || r.messages.length)];
         else if (now - company > (met ? LEFT_MS : ALONE_MS)) return "ended";
@@ -233,7 +251,9 @@ export function seat() {
   async function attend(c: Call): Promise<void> {
     let why: Why = "crashed";
     try {
-      c.sound = await startSound(() => void (c.end ??= "crashed"));
+      const ear = (c.hearing = hearing(c.name, (s) => c.words?.(s), () => {}));
+      // Nothing is listened to before it has said what it is.
+      c.sound = await startSound(() => void (c.end ??= "crashed"), (frames) => c.words && ear.sound(frames));
       await browser.start();
       // A profile this Chromium cannot open holds no sign-in it can use.
       if (browser.profile() === "held" || browser.profile() === "damaged") why = "signed_out";
@@ -248,6 +268,7 @@ export function seat() {
       why = c.end ?? "crashed";
     }
     to("leaving");
+    c.hearing?.stop();
     c.sound?.stop();
     await c.tab?.leave().catch(() => {});
     c.tab?.close();

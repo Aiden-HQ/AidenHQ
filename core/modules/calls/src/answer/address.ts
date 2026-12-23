@@ -7,12 +7,17 @@ const GREETINGS = set("hey hi hello hola oye");
 const CLOSERS = set("thanks thank you very much a lot so great perfect cool nice good job well done bye goodbye ok okay that all fine got it gracias merci danke");
 const QUESTIONS = set("what who whom whose when where why how which");
 const REQUESTS = set("please tell remind give show summarise summarize send add note take find look check explain list read repeat say do let");
+/** Said to the assistant right after its name, these are requests too. */
+const ORDERS = set("leave pause resume");
 const HELPERS = set("is are was were am has have had can could will would should shall may might must does did ca wo");
 const ASKED = set("you we i");
 /** After a name with no comma, these go on about the person. */
 const TELLING = set("said told went got made sent gave took wrote thought found came left knew ran kept and or but to in on at for from with by as than then that just already also never always probably only");
 /** Before a name that ends a question, these make it the one talked about. */
 const TAKING = set("ask asked asking tell told to with for by from about is was are and or the a an like call called thank know knows met meet see saw invite invited add added give gave of than let this that not");
+/** What people call any assistant, whatever its name, and how a transcript may write that. */
+const ANYONES = set("ai assistant");
+const ANYONES_MISHEARD = set("aye eye");
 /** Never the name misheard, however close. */
 const EVERYDAY = set("idea");
 const COMMON = new Set([...EVERYDAY, ...OPENERS, ...CLOSERS, ...QUESTIONS, ...REQUESTS, ...HELPERS, ...ASKED, ...TELLING, ...TAKING]);
@@ -114,10 +119,23 @@ function spokenTo(sentence: string, words: Word[], hit: Hit): boolean {
   const pauseBefore = PAUSE.test(sentence.slice(words[hit.from - 1]?.to ?? 0, start));
   const pauseAfter = !after.length || PAUSE.test(sentence.slice(words[hit.to - 1]?.to ?? 0, words[hit.to]?.from));
   const question = ASKS.test(sentence);
-  if (before.every((w) => OPENERS.has(w))) return pauseAfter || (hit.exact ? !hit.ordinary && !tells(after, question) : !hit.short && asks(after));
+  if (before.every((w) => OPENERS.has(w))) return pauseAfter || (hit.exact ? !hit.ordinary && !tells(after, question) : !hit.short && (asks(after) || ORDERS.has(after[0] ?? "")));
   if (!after.length) return pauseBefore || (hit.exact && question && !TAKING.has(before.at(-1) ?? ""));
   if (hit.exact && GREETINGS.has(before.at(-1) ?? "")) return !tells(after, question);
   return pauseBefore && (hit.exact || pauseAfter) && asks(after);
+}
+
+/** "Hey AI, …", "OK assistant, …" or "AI, what's …?": not talk about AI, and not another AI in the call. */
+function anyones(sentence: string, words: Word[], others: Set<string>): Hit | undefined {
+  const from = words.findIndex((w) => !OPENERS.has(w.text));
+  const word = words[from]?.text ?? "";
+  if (!(ANYONES.has(word) || ANYONES_MISHEARD.has(word)) || others.has(word)) return undefined;
+  const hit = { from, to: from + 1, exact: ANYONES.has(word), short: false, ordinary: false };
+  const after = words.slice(hit.to).map((w) => w.text);
+  const greeted = /^(ok|okay)$/.test(words[from - 1]?.text ?? "") || GREETINGS.has(words[from - 1]?.text ?? "");
+  const pause = PAUSE.test(sentence.slice(words[from]?.to, words[hit.to]?.from));
+  if (greeted && hit.exact) return !after.length || pause || asks(after) ? hit : undefined;
+  return (greeted || (hit.exact && pause)) && asks(after) ? hit : undefined;
 }
 
 /** What was asked: `text` as it was said, `rest` without the name ("" when only the name was said). */
@@ -128,7 +146,7 @@ export function called(line: string, name: string, others: string[]): Called | u
   const all = sentences(line);
   for (const [i, sentence] of all.entries()) {
     const words = wordsOf(sentence);
-    const hit = hits(words, name, theirs).find((h) => spokenTo(sentence, words, h));
+    const hit = hits(words, name, theirs).find((h) => spokenTo(sentence, words, h)) ?? anyones(sentence, words, theirs);
     if (!hit) continue;
     const after = words[hit.to] ? sentence.slice(words[hit.to]?.from) : "";
     const before = after ? "" : words.slice(0, hit.from).every((w) => OPENERS.has(w.text)) ? "" : sentence.slice(0, words[hit.from]?.from);

@@ -21,6 +21,14 @@ const SPOKEN: [name: string, line: string][] = [
   ["Aiden", "Eden, what's the date of the launch?"],
   ["Aiden", "Hayden what did we decide"],
   ["Aiden", "Aid in, can you check the invoice?"],
+  ["Aiden", "Ayden, what's next?"],
+  ["Aiden", "Aidan can you hear this"],
+  ["Aiden", "Hidden, what are we testing?"],
+  ["Aiden", "Hey AI, who owns the launch?"],
+  ["Aiden", "Okay AI can you sum that up"],
+  ["Aiden", "Hey aye, who owns the launch?"],
+  ["Aiden", "Hey assistant, what did we decide?"],
+  ["Jarvis", "AI, what's the deadline?"],
   ["Aiden", "Aiden, ¿qué acordamos con Acme?"],
   ["Claude", "Cloud, can you repeat that?"],
   ["Claude", "Hey Clawed what was the total"],
@@ -45,6 +53,11 @@ const ABOUT: [name: string, line: string, other?: string][] = [
   ["Aiden", "Aiden, thank you very much."],
   ["Aiden", "I spoke with Tom, Aiden, and Sue."],
   ["Aiden", "Hayden, what do you think?", "Hayden Price"],
+  ["Aiden", "Okay, AI is moving fast."],
+  ["Aiden", "Hey, AI budgets went up again."],
+  ["Aiden", "Hey AI, can you start recording?", "Fireflies AI Notetaker"],
+  ["Aiden", "We could ask an AI, what do you think?"],
+  ["Aiden", "Hi, I think we should start."],
   ["Aiden", "The garden, what a lovely idea."],
   ["Claude", "The cloud is down again."],
   ["Claude", "Cloud costs are up."],
@@ -486,6 +499,23 @@ test("leaving and what it can do are handled without the model", async () => {
   expect(c.asks).toEqual([]);
   await c.hears(TOM, "Jarvis, leave the budget as it is.");
   expect(c.asks).toHaveLength(1);
+  for (const line of ["Jarvis. Lee.", "Hey AI, you can go now.", "Jarvis, please hang up."]) {
+    const d = call({ name: "Jarvis" });
+    await d.hears(TOM, line);
+    await d.later(1);
+    expect([line, d.said()]).toEqual([line, ["left"]]);
+  }
+});
+
+test("a question goes on after a short pause, and is read once with all its words", async () => {
+  const c = call({ model: () => new Promise(() => {}) });
+  await c.hears(TOM, "Aiden, what's the pricing?");
+  await c.later(1);
+  await c.hears(TOM, "For on-ramp and off-ramp.");
+  await c.hears(ANN, "I think it changed.");
+  await c.later(1);
+  expect(c.asks.map((a) => a.text).at(-1)).toContain("Aiden, what's the pricing? For on-ramp and off-ramp.");
+  expect(c.asks.at(-1)?.text).not.toContain("off-ramp. I think");
 });
 
 test("a line that turns the notes off is kept up to that, and one that turns them on from there", () => {

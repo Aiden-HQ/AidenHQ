@@ -53,7 +53,7 @@ type Stage =
   /** It steps aside for the owner's tap, the look-up, or Share in call. */
   | { at: "asking" | "looking"; ends: number }
   | { at: "sharing"; ends: number; words: string };
-type Question = { id: string; person: Person; typed: boolean; text: string; before: Asked["before"]; unsure: true | undefined; off: true | undefined; owner: Presence; stage: Stage; found?: string; answer?: string; about?: string; /** What it said while they wait: from then on it owes them an answer. */ checked?: string; /** The question to the owner it waits on. */ card?: string; between?: true };
+type Question = { id: string; person: Person; typed: boolean; text: string; before: Asked["before"]; unsure: true | undefined; off: true | undefined; owner: Presence; stage: Stage; found?: string; answer?: string; about?: string; /** What it said while they wait: from then on it owes them an answer. */ checked?: string; /** The question to the owner it waits on. */ card?: string; between?: true; parts: Draft["parts"]; /** When the last of its words came. */ heard: number };
 /** `owner`: the participant the owner said they are. `asked`: the one they were last asked about. `others`: those the owner said are somebody else. */
 export type State = { people: Person[]; owner?: string; others: string[]; asked?: { id: string; ref: string; at: number }; drafts: Draft[]; questions: Question[]; last?: { person: string; typed: boolean; question: string; answer: string; at: number }; used: string[] };
 
@@ -69,6 +69,8 @@ const TALKING_MS = 2_000;
 /** After the name alone, how long that person's next line may be what they want. */
 export const NAMED_MS = 15_000;
 const FOLLOW_MS = 15_000;
+/** Words this soon after a question, from the same person, before anything was said back, go on with it: people pause in mid-sentence. */
+const GOES_ON_MS = 4_000;
 const USED_MAX = 200;
 
 export function step(s: State, e: Event, now: number, who: Who): Action[] {
@@ -193,6 +195,12 @@ export function step(s: State, e: Event, now: number, who: Who): Action[] {
       draft = { id: l.key, person: l.person, typed: l.typed, parts: [], ends: 0, owner: "away", ...(c?.unsure ? { unsure: true as const } : {}), ...(last ? { before: { question: last.question, answer: last.answer } } : {}) };
       s.drafts.push(draft);
     }
+    const open = c || draft || l.typed ? undefined : s.questions.find((q) => idOf(q.person) === from && !q.typed && !q.checked && (q.stage.at === "heard" || q.stage.at === "thinking") && now - q.heard <= GOES_ON_MS);
+    if (open) {
+      drop(open);
+      draft = { id: l.key, person: open.person, typed: false, parts: open.parts, ends: 0, owner: open.owner, before: open.before, ...(open.unsure ? { unsure: true as const } : {}), ...(open.off ? { off: true as const } : {}) };
+      s.drafts.push(draft);
+    }
     if (!draft) return;
     s.used = [...s.used.slice(1 - USED_MAX), l.key];
     draft.parts.push({ key: l.key, text: c?.text ?? l.text, rest: c?.rest ?? l.text });
@@ -219,7 +227,7 @@ export function step(s: State, e: Event, now: number, who: Who): Action[] {
     } else if (command === "can") reply(d, SAY.can(who, d.owner === "away"), false);
     else {
       for (const q of s.questions) if (idOf(q.person) === idOf(d.person) && !q.checked && (q.stage.at === "heard" || q.stage.at === "thinking")) drop(q);
-      s.questions.push({ id: d.id, person: d.person, typed: d.typed, text: d.parts.map((p) => p.text).join(" "), before: d.before, unsure: d.unsure, off: d.off, owner: d.owner, stage: { at: "heard" } });
+      s.questions.push({ id: d.id, person: d.person, typed: d.typed, text: d.parts.map((p) => p.text).join(" "), before: d.before, unsure: d.unsure, off: d.off, owner: d.owner, stage: { at: "heard" }, parts: d.parts, heard: now });
     }
   };
 

@@ -49,7 +49,9 @@ export const fromQuestion = (subject: string, question: string): boolean => {
 
 export type Command = "leave" | "can";
 const COMMANDS: [Command, RegExp][] = [
-  ["leave", /^(please |can you |you can )?leave( (now|please|us|this|the|call|meeting))*$/],
+  ["leave", /^(please |can you |could you |you can |you may |just )*(leave|go away|hang up|drop off|get out|exit|you can go)( (now|please|us|this|the|of|here|call|meeting|room|thanks|thank you))*$/],
+  // "leave" alone, as transcripts mishear it.
+  ["leave", /^(lee|leigh|leaf|leaves|live)$/],
   ["can", /^(so )?(what can you do|what do you do|how can you help|what are you able to do)( (here|for us|for me|in this call|exactly))*$/],
 ];
 

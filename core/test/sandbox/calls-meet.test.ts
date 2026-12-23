@@ -46,7 +46,9 @@ beforeAll(async () => {
   writeFileSync(join(dir, "credential"), `${token}\n`);
   chmodSync(join(dir, "credential"), 0o644);
   docker("run", "-d", "--name", run, "--init", "--cap-add=SYS_ADMIN", "--security-opt=seccomp=unconfined", "--security-opt=apparmor=unconfined", "--shm-size=512m",
-    ...["meet", "accounts", "myaccount"].map((n) => `--add-host=${n}.google.com:127.0.0.1`), "-p", "127.0.0.1::8080", "-p", "127.0.0.1::9000",
+    ...["meet", "accounts", "myaccount"].map((n) => `--add-host=${n}.google.com:127.0.0.1`),
+    // No speech model (670 MB), so the captions alone are heard here; the two together are in modules/calls/test/together.test.ts.
+    ...["huggingface.co", "raw.githubusercontent.com"].map((n) => `--add-host=${n}:127.0.0.1`), "-p", "127.0.0.1::8080", "-p", "127.0.0.1::9000",
     "-v", `${dir}/credential:/run/secrets/credential:ro`, "-v", `${new URL("./fake/meet", import.meta.url).pathname}:/fake:ro`, "-v", `${run}:/data`,
     image, "bun", "/app/calls/service/src/main.ts");
   docker("exec", "-u", "root", run, "sh", "/fake/start.sh");

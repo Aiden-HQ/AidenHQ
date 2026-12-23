@@ -12,6 +12,10 @@ export function inOrder(tell: { line(l: Line): void; message(m: Message): void }
   const open = new Set<string>();
   /** Messages in the order they came, each with the lines that were open then. */
   const held: { message: Message; behind: Set<string>; until: number }[] = [];
+  const closed = (line: string) => {
+    open.delete(line);
+    for (const h of held) h.behind.delete(line);
+  };
   const release = (now: number) => {
     for (let first = held[0]; first && (first.behind.size === 0 || first.until <= now); first = held[0]) {
       held.shift();
@@ -25,13 +29,17 @@ export function inOrder(tell: { line(l: Line): void; message(m: Message): void }
         tell.line(l);
         if (!l.final) open.add(l.line);
         else {
-          open.delete(l.line);
-          for (const h of held) h.behind.delete(l.line);
+          closed(l.line);
           release(now);
         }
       }
       for (const message of messages) held.push({ message, behind: new Set(open), until: now + HOLD_MS });
       release(now);
+    },
+    /** This line goes on in another one. */
+    gone(line: string): void {
+      closed(line);
+      release(performance.now());
     },
     /** The call is over: nothing settles any more. */
     end: () => release(Number.POSITIVE_INFINITY),
