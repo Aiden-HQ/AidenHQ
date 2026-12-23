@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { join } from "node:path";
 import { TaskId } from "../../src/kinds/index.ts";
+import { filingGate, type CodeHost } from "../../src/sandbox/index.ts";
 import { search } from "../../src/search/index.ts";
 import { forget, note, PROMPT_MEMORY, read, view } from "../../src/memory/index.ts";
 import { close, createTask } from "../../src/work/index.ts";
@@ -390,7 +391,7 @@ test("task_create refuses an agent's task with no brief, and files the owner's o
 
 test("task_create asks the push policy when security work files a task: an agent's task for a repo with security PRs off is refused, and the owner's is filed once per finding", async () => {
   const asked: string[] = [];
-  w = await alone({ filing: async (_from, text) => (asked.push(text), text.includes("off/repo") ? { off: ["off/repo"], words: "Security fix PRs are off for off/repo" } : undefined) });
+  w = await alone({ filing: async (_from, text) => (asked.push(text), text.includes("off/repo") ? { off: ["off/repo"], words: "Security fix PRs are off for off/repo", productOnly: false } : undefined) });
   const agent = await w.agent("filer");
   await w.agent("other");
   w.replyAs(agent, { events: answer("NO_REPLY") });
@@ -404,6 +405,68 @@ test("task_create asks the push policy when security work files a task: an agent
   expect(made.filter((t) => t.assignee_agent_id !== null).length).toBe(1);
   expect(made.filter((t) => t.assignee_user_id !== null).length).toBe(2);
   expect(outputs(w).join("\n")).toContain("error: security_prs_off: Security fix PRs are off for off/repo");
+  expect(outputs(w).join("\n")).toContain("Nothing was filed: leave `assignee` out, so one task goes to the owner's board for the finding.");
   expect(outputs(w).join("\n")).toContain("deduplicated");
   expect(asked.length).toBe(5);
 });
+
+test("task_create routes a security finding on the product repo upstream, keeping the owner board for other and mixed off repos", async () => {
+  let booted: LoopWorld | undefined;
+  const reachable = new Set(["aiden-hq/aidenhq", "off/repo", "local/demo"]);
+  const codeHost: CodeHost = {
+    defaultBranch: async () => "main",
+    token: async () => ({ token: "", expiresAt: new Date(8.64e15) }),
+    remote: (repo) => repo,
+    openPulls: async () => [],
+    as: async () => ({ token: "", as: "anonymous" }),
+    reachable: async (repo) => reachable.has(repo.toLowerCase()),
+    isPublic: async () => false,
+  };
+  const product = "Aiden-HQ/AidenHQ";
+  w = await alone({
+    filing: (from, text) =>
+      filingGate({
+        store: booted!.core.store,
+        // maintainer_repos empty: the product repo is unlisted and its org is not an agents org; local/demo's setting is off.
+        named: { codeHost, listed: () => true, agentsOrgs: () => ["local"], holderTools: () => ["security.finding_verdict"], securityPrs: (repo) => (repo === "local/demo" ? false : undefined), productRepo: () => product },
+      })(from, text),
+  });
+  booted = w;
+  const filer = await w.agent("filer");
+  await w.agent("other");
+  await w.tool(filer, "security", "finding_verdict");
+  w.replyAs(filer, { events: answer("NO_REPLY") });
+  const first = await w.task(filer, { title: "security root" });
+  await w.settled(first);
+  w.replyAs(filer, { events: calls(
+    call("p1", "core__task_create", { title: "Report a finding", body: "Fix aiden-hq/aidenhq", assignee: { agent: "other" } }),
+    call("p2", "core__task_create", { title: "Report a finding", body: "Fix off/repo", assignee: { agent: "other" } }),
+    call("p3", "core__task_create", { title: "Report a finding", body: "Fix Aiden-HQ/AidenHQ and off/repo", assignee: { agent: "other" } }),
+    call("p4", "core__task_create", { title: "Report a finding", body: "Fix Aiden-HQ/AidenHQ" }),
+  ) }, { events: answer("NO_REPLY") });
+  const second = await w.task(filer, { title: "filing" });
+  await w.settled(second);
+  const said = w.calls(filer).filter((c) => c.name === "core__task_create").map((c) => c.text);
+  expect(said).toHaveLength(4);
+  // The product repo alone: a published advisory goes upstream, an unpatched product vulnerability stays private, and an
+  // agent holding neither GitHub tool is given the owner-board fallback; its gated agent fix task is still refused.
+  expect(said[0]).toContain("Security fix PRs are off for aiden-hq/aidenhq");
+  expect(said[0]).toContain("For that repository, hand a published advisory upstream instead, with no branch or PR: comment on an open tracker issue with github_issue_comment or file it with github_product_issue; report an unpatched vulnerability in the product's own code, or a non-public or exploit-sensitive detail, privately to the owner (SECURITY.md)");
+  expect(said[0]).toContain("without github_product_issue or github_issue_comment, leave `assignee` out of `task_create` so one task goes to the owner's board to hand the finding upstream");
+  expect(said[0]).toContain("Nothing was filed: hand a published advisory upstream: file it with `github_product_issue` or comment on an open tracker issue with `github_issue_comment`; report an unpatched vulnerability in the product's own code, or a non-public or exploit-sensitive detail, privately to the owner (SECURITY.md).");
+  expect(said[0]).toContain("Without either GitHub tool, leave `assignee` out so one task goes to the owner's board to hand it upstream.");
+  expect(said[0]).toContain("If the work also changes another repository, file that part as its own task without naming these repositories.");
+  expect(said[0]).not.toContain("Nothing was filed: leave `assignee` out, so one task goes to the owner's board for the finding.");
+  // A non-product repo keeps the private-owner route and the owner's board.
+  expect(said[1]).toContain("For that repository, report the verified finding to the owner privately instead, with no GitHub issue, comment, branch or PR");
+  expect(said[1]).toContain("Nothing was filed: leave `assignee` out, so one task goes to the owner's board for the finding.");
+  // A mixed list states each repository's route and keeps the owner-board route.
+  expect(said[2]).toContain("For Aiden-HQ/AidenHQ, hand a published advisory upstream instead, with no branch or PR");
+  expect(said[2]).toContain("For off/repo, report the verified finding to the owner privately instead, with no GitHub issue, comment, branch or PR");
+  expect(said[2]).toContain("Nothing was filed: leave `assignee` out, so one task goes to the owner's board for the finding.");
+  // The unassigned filing (the no-GitHub-tools fallback) lands on the owner's board; the gated agent filings created no task.
+  const made = await childrenOf(w, second);
+  expect(made).toHaveLength(1);
+  expect(made[0]?.assignee_agent_id).toBeNull();
+  expect(made[0]?.assignee_user_id).not.toBeNull();
+}, 30_000);

@@ -43,7 +43,7 @@ async function localWorld(instanceRepo?: string) {
   const holders: string[] = [];
   // The Maintainer's answer for whether security fixes open PRs in the repo: none until a test sets it.
   const maintained: { open: boolean | undefined } = { open: undefined };
-  const scope = { instanceRepo: () => instanceRepo, platform: (a: string) => a === platform, securityPrs: () => maintained.open, agentsOrgs: () => [], holderTools: () => holders };
+  const scope = { instanceRepo: () => instanceRepo, productRepo: () => undefined, platform: (a: string) => a === platform, securityPrs: () => maintained.open, agentsOrgs: () => [], holderTools: () => holders };
   bindLocalRepoFns(x.host, { store, ws: x.ws, changes: localChanges(repos), checks, scope });
   for (const a of [agent, platform]) await x.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) select workspace_id, $2, connection, tool from core.tools where workspace_id = $1 and connection = 'codehost_local'", [x.ws, a]);
   h = x;

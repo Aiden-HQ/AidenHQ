@@ -268,7 +268,7 @@ export function bindCheckFns(host: ModuleHost, d: { store: Store; ws: WorkspaceI
   );
 }
 
-type LocalScope = Pick<PushScope, "securityPrs" | "agentsOrgs" | "holderTools" | "instanceRepo" | "platform">;
+type LocalScope = Pick<PushScope, "securityPrs" | "agentsOrgs" | "holderTools" | "instanceRepo" | "productRepo" | "platform">;
 const CreateArgs = HostFns["codehost.local_create"].args;
 const OpenArgs = HostFns["codehost.local_open"].args;
 const ReadArgs = HostFns["codehost.local_read"].args;

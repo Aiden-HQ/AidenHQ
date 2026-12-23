@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { AttemptId } from "../../src/kinds/index.ts";
+import { codeHostFor, type CodeHost } from "../../src/sandbox/index.ts";
 
 import { createTask } from "../../src/work/index.ts";
 import { grant } from "../grant.ts";
@@ -34,7 +35,56 @@ test(`security work publishes only where security fixes open PRs${off ? ", also 
   await p.push({ name: "p1", branch: `agent/${p.number}/fix` });
   expect(said(p.got.get("p1"))).toBe(refused);
   expect(p.got.get("p1")?.text).toContain(listed === undefined ? "not one of the Maintainer's repositories" : "\"Security fixes open PRs\" is off");
+  expect(p.got.get("p1")?.text).toContain("Report the verified finding to the owner privately instead, with no branch or PR");
+  expect(p.got.get("p1")?.text).not.toContain("github_product_issue");
   expect(await tip(r, `agent/${p.number}/fix`)).toBeNull();
+}, 60_000);
+
+// The local code host serves only local/*: point the product repo at a bare repo here so the push reaches the security rule.
+const aliasRepo = (local: CodeHost, from: string, to: string): CodeHost => {
+  const at = (repo: string) => (repo.toLowerCase() === from.toLowerCase() ? to : repo);
+  return {
+    ...local,
+    defaultBranch: (repo) => local.defaultBranch(at(repo)),
+    token: (repo, access) => local.token(at(repo), access),
+    remote: (repo) => local.remote(at(repo)),
+    as: (repo, access, o) => local.as(at(repo), access, o),
+    reachable: (repo, o) => local.reachable(at(repo), o),
+    openPulls: (repo, branch) => local.openPulls(at(repo), branch),
+    isPublic: (repo) => local.isPublic(at(repo)),
+  };
+};
+
+test("security work on the product repo names the upstream route, keeping branches and PRs refused", async () => {
+  const product = "Aiden-HQ/AidenHQ";
+  // maintainer_repos empty: the product repo is unlisted and its org is not an agents org; the agents org is local.
+  const r = await boxRig({
+    productRepo: product,
+    agentsOrgs: ["local"],
+    codeHost: (local) => {
+      const alias = aliasRepo(local, product, "local/demo");
+      return codeHostFor({ local: alias, github: alias });
+    },
+  });
+  const sec = await r.x.agent("security-watch");
+  await r.x.tx((x) => grant(x, sec, "security", "finding_verdict"));
+  const p = await engineer(r);
+  const parent = await r.x.tx((x) => createTask(x, { title: "finding", assignee: { agent: p.agent }, by: { kind: "agent", agent: sec, attempt: AttemptId.parse("a-1") }, authority: "owner" }));
+  await r.x.db.owner.tx((t) => t.query("update core.tasks set parent_id = $1 where id = $2", [parent, p.task]));
+  const branch = `agent/${p.number}/fix`;
+  await p.upload({ repo: product, branch });
+  await p.push({ name: "p1", repo: product, branch });
+  expect(said(p.got.get("p1"))).toBe("repo_not_maintained");
+  const text = p.got.get("p1")?.text ?? "";
+  expect(text).toContain(`Security fix PRs are off for ${product}`);
+  expect(text).toContain("not one of the Maintainer's repositories");
+  expect(text).toContain("Hand a published advisory upstream instead, with no branch or PR");
+  expect(text).toContain("github_product_issue");
+  expect(text).toContain("github_issue_comment");
+  expect(text).toContain("report an unpatched vulnerability in the product's own code, or a non-public or exploit-sensitive detail, privately to the owner (SECURITY.md)");
+  expect(text).toContain("without github_product_issue or github_issue_comment, leave `assignee` out of `task_create` so one task goes to the owner's board to hand the finding upstream");
+  expect(text).not.toContain("owner privately");
+  expect(await tip(r, branch)).toBeNull();
 }, 60_000);
 
 // What the reviewer is shown and what the push does when the branch's history involves the default branch. `history` builds the
