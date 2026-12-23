@@ -2,6 +2,8 @@
 // [R:core.strict-output]
 
 export const NO_REPLY = "NO_REPLY";
+// A final that wrote a tool call as text goes back on the same thread; its markup is never posted.
+export const MARKUP_CONTINUE = "Your last answer held tool-call markup as text, so that call was not run. Make the call through your tools now, then answer in plain words.";
 
 // The element names a model writes as a tool call when it leaks call markup into its text, the DSML spelling included.
 // The DSML prefix may carry spaces (`<｜DSML｜ invoke`), and its own wrapper is `calls`.

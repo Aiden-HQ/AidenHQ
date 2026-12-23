@@ -19,7 +19,7 @@ import { scheduled } from "./scheduled.ts";
 import { resultText } from "../tool-text/index.ts";
 import { runEnv, type EnvDeps } from "./env.ts";
 import { fence, head } from "./fence.ts";
-import { leaksMarkup, NO_REPLY } from "./parse.ts";
+import { leaksMarkup, MARKUP_CONTINUE, NO_REPLY } from "./parse.ts";
 import { runProof } from "./proof.ts";
 import { searchesWeb } from "./web.ts";
 import { sideCall } from "./tools/side.ts";
@@ -48,7 +48,6 @@ const READ_ONLY = "This task can only read: you have the tools listed and no she
 const NO_WORK_CONTINUE = "You wrote a message and stopped, but nothing is done: do the work now, or close, block or hand off the task, and then report what you did.";
 // A final that wrote a tool call as text (DeepSeek's DSML markup) goes back up to twice on the same thread, as the loop's
 // corrective turn does; its markup is never posted.
-const MARKUP_CONTINUE = "Your last answer held tool-call markup as text, so that call was not run. Make the call through your tools now, then answer in plain words.";
 const MARKUP_RETRIES = 2;
 // A turn the provider's pause cut off goes on once the pause is over, on the same thread.
 const PAUSE_MAX_MS = 24 * 3_600_000;
@@ -191,9 +190,25 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
     const bounded = bound !== null || required.scope !== null;
     const named = bounded ? { repos: [], notes: [] } : Named.parse(await a.step("codex:repos", () => d.runs.named(a, engineer ? "clone" : "listed")));
     const ask: Omit<AgentRunAsk, "prompt" | "fullPrompt" | "provider" | "tools" | "catalog" | "web"> & { provider: ProviderId } = { handbook: ctx.instructions, model: pick.model, effort: pick.effort, skills: bound ? [] : env.agentSkills, ...named, agentName: p.name, provider, ...(taskSince ? { since: taskSince } : {}) };
-    // A release proof's turns, on the route it was filed for, each on a fresh thread (loop/proof.ts): no reply, pause or nudge.
+    // A release proof's turns, on the route it was filed for: fresh turns start a fresh thread and a corrective continuation
+    // resumes the same one (loop/proof.ts): no reply, pause or nudge.
     const proof = row.executor?.proof;
-    if (proof) return runProof(a, { store, provider }, proof, (name) => run(a, name, { ...ask, model: proof.route.model, effort: proof.route.effort, prompt: p.prompt, fullPrompt: p.fullPrompt, fresh: true }, { once: true }));
+    if (proof)
+      return runProof(a, { store, provider }, proof, (name, turn) =>
+        run(
+          a,
+          name,
+          {
+            ...ask,
+            model: proof.route.model,
+            effort: proof.route.effort,
+            prompt: turn.kind === "continuation" ? turn.prompt : p.prompt,
+            fullPrompt: turn.kind === "continuation" ? `${p.fullPrompt}\n\n${turn.prompt}` : p.fullPrompt,
+            ...(turn.kind === "fresh" ? { fresh: true } : {}),
+          },
+          { once: true },
+        ),
+      );
 
     // The lane's acknowledgement: an answer to the owner's own message still owed after 8 s gets "On it", once, whatever
     // restarts in between. A run woken only by the fleet (a part's result, a reminder, an event) owes the owner nothing, so it

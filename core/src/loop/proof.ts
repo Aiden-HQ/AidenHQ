@@ -1,30 +1,47 @@
 import { z } from "zod";
-import { SandboxId } from "../kinds/index.ts";
+import { head, maskLog, SandboxId } from "../kinds/index.ts";
 import { ModelErrorKind, type ProviderId } from "../models/index.ts";
 import { sandboxIdOf, type AgentRunEnd } from "../sandbox/index.ts";
 import type { Store } from "../store/index.ts";
 import { ProofSpec, settleProof, type AttemptCtx, type ProofSkip, type ProofVerdict, type W } from "../work/index.ts";
 import { RunState } from "./codex-tools.ts";
+import { leaksMarkup, MARKUP_CONTINUE } from "./parse.ts";
 
 // A release proof's turn (runtime/box-proof.ts files it): the ordinary launch, wait and collect of an agent run, then a verdict
 // read from what the kernel recorded, never from the model's words. No pause, nudge, reply or alert: whatever happens, the proof
 // closes (done when it passed, cancelled otherwise) and a later occasion files a fresh one. A capable model now and then answers
-// without the call it was asked for, so a skipped call alone goes again on a fresh thread up to a bounded number of turns; the
-// verdict records how many turns ran and what the skipped ones showed.
+// without the call it was asked for, so a skipped fresh turn gets one bounded same-thread corrective continuation (the DSML
+// re-prompt when its words leak markup, else a proof-specific nudge) before the next fresh-thread turn, all within a strict
+// continuation bound; the verdict records how many turns ran and what each skipped one showed.
 
 const STEP = "proof";
 const RETRY = "proof:retry";
 const PROOF_TURNS = 3;
+const PROOF_CONTINUES = 2;
+const SKIP_CALLS_MAX = 8;
+const SKIP_TOOL_MAX = 80;
+const SKIP_ARGS_MAX = 200;
+const SKIP_FINAL_MAX = 160;
 const turnName = (i: number): string => (i === 1 ? STEP : i === 2 ? RETRY : `${RETRY}:${i}`);
+const proofNudge = (number: number): string =>
+  `Your last turn did not make the required core__task_get call. Call core__task_get now with the exact JSON arguments {"task": ${number}}, then answer ok in one word.`;
 const skipSummary = (skips: ProofSkip[]): string =>
   skips
-    .map((s) => `turn ${s.turn} (${s.sandbox}): exit ${s.exit}, stop ${s.stopReason ?? "none"}, ${s.catalog ? "catalog served" : "catalog missing"}, calls ${s.calls}`)
+    .map((s) => {
+      const extra = [s.failing ? `failing ${s.failing}` : "", s.markup ? "markup" : "", s.released?.length ? `released ${s.released.map((c) => `${c.tool}(${c.args})`).join(", ")}` : ""].filter(Boolean);
+      return `turn ${s.turn} (${s.sandbox}): exit ${s.exit}, stop ${s.stopReason ?? "none"}, ${s.catalog ? "catalog served" : "catalog missing"}, calls ${s.calls}${extra.length ? `, ${extra.join(", ")}` : ""}`;
+    })
     .join("; ");
 type ProofOutcome = { close: "done" | "cancelled"; note: string; settle: (w: W) => Promise<void> };
 type Refusal = { kind: "refused"; code: string; why: string };
 const Box = z.object({ gen: z.number().int(), stop_reason: z.string().nullable(), catalog_gen: z.number().int().nullable(), run_state: z.unknown(), envelope: z.string().nullable(), open: z.boolean() });
 const Outcomes = z.array(ModelErrorKind);
 const FAILED_KINDS = new Set<string>(["auth", "request", "model_unavailable"]);
+// The proof's call carries the task number explicitly (`{}` reads the run's own task and is not a pass).
+const taskArgOf = (args: unknown): number | undefined => {
+  const o = z.object({ task: z.unknown() }).catch({ task: undefined }).parse(args);
+  return typeof o.task === "number" && Number.isInteger(o.task) ? o.task : undefined;
+};
 
 /**
  * The verdict a proof's run earns, from the box's record, never the model's words. A listener fault fails it whatever followed; the
@@ -37,7 +54,7 @@ function proofVerdict(spec: ProofSpec, end: Pick<AgentRunEnd, "exit" | "why" | "
   if (box.stop_reason === "fault") return { verdict: "failed", detail: "fault", why: z.object({ stalled: z.string().optional() }).catch({}).parse(end.runState).stalled ?? "the box's calls were refused" };
   const released = RunState.parse(end.runState ?? {}).released ?? [];
   // Only the generation that finished: a box relaunched after its read must make it again.
-  const called = released.some((c) => c.gen === box.gen && c.tool === "core__task_get" && Number(z.object({ task: z.unknown() }).catch({ task: undefined }).parse(c.args).task) === spec.number);
+  const called = released.some((c) => c.gen === box.gen && c.tool === "core__task_get" && taskArgOf(c.args) === spec.number);
   const served = box.catalog_gen === box.gen;
   if (end.exit === "done" && served && called && !box.open) return { verdict: "pass", detail: "called" };
   const last = outcomes.at(-1);
@@ -52,7 +69,10 @@ function proofVerdict(spec: ProofSpec, end: Pick<AgentRunEnd, "exit" | "why" | "
 /** What a proof's launch refusal means: the route's pick is gone (failed), or no room or computer now (inconclusive). */
 const refusalVerdict = (r: Refusal): ProofVerdict => ({ verdict: "inconclusive", detail: r.code, why: r.why.slice(0, 300) });
 
-type ProofRun = (name: string) => Promise<(Pick<AgentRunEnd, "exit" | "why" | "stopReason" | "unreachable"> & { runState: unknown }) | Refusal>;
+// A fresh proof turn starts a new thread; a corrective continuation resumes the same thread with a prompt chosen from the skip.
+type ProofTurnAsk = { kind: "fresh" } | { kind: "continuation"; prompt: string };
+type ProofRunEnd = Pick<AgentRunEnd, "exit" | "final" | "why" | "stopReason" | "unreachable"> & { runState: unknown };
+type ProofRun = (name: string, turn: ProofTurnAsk) => Promise<ProofRunEnd | Refusal>;
 
 export async function runProof(a: AttemptCtx, d: { store: Pick<Store, "pool">; provider: ProviderId }, spec: ProofSpec, run: ProofRun): Promise<ProofOutcome> {
   const r = spec.route;
@@ -61,37 +81,65 @@ export async function runProof(a: AttemptCtx, d: { store: Pick<Store, "pool">; p
   else if (r.provider !== d.provider) v = { verdict: "inconclusive", detail: "provider_changed" };
   else {
     const skips: ProofSkip[] = [];
-    let turns = 0;
-    const attempt = async (i: number) => {
-      const name = turnName(i);
-      const { verdict, skip, ran } = await proofTurn(a, d.store, spec, { name, end: await run(name) });
-      if (ran) turns += 1;
-      if (skip) skips.push(skip);
-      return verdict;
+    let freshTurns = 0;
+    let corrections = 0;
+    let skippedFresh = 0;
+    const attempt = async (name: string, turn: ProofTurnAsk) => {
+      const res = await proofTurn(a, d.store, spec, { name, end: await run(name, turn) });
+      if (res.ran) {
+        if (turn.kind === "fresh") freshTurns += 1;
+        else corrections += 1;
+      }
+      if (res.skip) {
+        skips.push(res.skip);
+        if (turn.kind === "fresh") skippedFresh += 1;
+      }
+      return res;
     };
-    v = await attempt(1);
-    while (v.detail === "model_skipped_call" && turns < PROOF_TURNS) {
-      v = await attempt(turns + 1);
+    v = { verdict: "inconclusive", detail: "unstarted" };
+    for (let i = 1; i <= PROOF_TURNS; i++) {
+      const name = turnName(i);
+      const fresh = await attempt(name, { kind: "fresh" });
+      v = fresh.verdict;
+      if (v.detail !== "model_skipped_call") break;
+      // One same-thread corrective continuation after a skipped fresh turn, never chained from a continuation.
+      if (fresh.ran && corrections < PROOF_CONTINUES) {
+        const prompt = leaksMarkup(fresh.final) ? MARKUP_CONTINUE : proofNudge(spec.number);
+        const correction = await attempt(`${name}:continue`, { kind: "continuation", prompt });
+        v = correction.verdict;
+        if (v.detail !== "model_skipped_call") break;
+      }
     }
     if (skips.length) {
       const diagnostics = skipSummary(skips);
+      const correctionNote = corrections > 0 ? ` after ${corrections} same-thread corrective continuation${corrections === 1 ? "" : "s"}` : "";
       const why =
         v.verdict === "pass"
-          ? `recovered after ${skips.length} skipped turn${skips.length === 1 ? "" : "s"}: ${diagnostics}`
+          ? `recovered${correctionNote} (${skips.length} skipped turn${skips.length === 1 ? "" : "s"}): ${diagnostics}`
           : v.detail === "model_skipped_call"
-            ? `all ${turns} turns skipped its call: ${diagnostics}`
+            ? `all ${freshTurns} turns skipped its call${correctionNote}: ${diagnostics}`
             : `${v.why ? `${v.why}; ` : ""}${skips.length} earlier turn${skips.length === 1 ? "" : "s"} skipped its call: ${diagnostics}`;
-      v = { ...v, ...(turns > 1 ? { retried: true } : {}), ...(turns > 0 ? { turns } : {}), skipped: skips.length, skips, why: why.slice(0, 1_000) };
-    } else if (turns > 0) {
-      v = { ...v, turns };
+      v = {
+        ...v,
+        ...(freshTurns > 1 ? { retried: true } : {}),
+        ...(corrections > 0 ? { continued: true, corrections } : {}),
+        ...(freshTurns > 0 ? { turns: freshTurns } : {}),
+        ...(freshTurns + corrections > 0 ? { totalTurns: freshTurns + corrections } : {}),
+        skipped: skips.length,
+        ...(skippedFresh > 0 ? { skippedFresh } : {}),
+        skips,
+        why: why.slice(0, 1_000),
+      };
+    } else if (freshTurns > 0) {
+      v = { ...v, turns: freshTurns, ...(freshTurns + corrections > 0 ? { totalTurns: freshTurns + corrections } : {}) };
     }
   }
   return proofEnd(a, spec, v);
 }
 
 /** One proof turn's verdict: how its run (named for its box and steps) ended, read with the box's record. */
-async function proofTurn(a: AttemptCtx, store: Pick<Store, "pool">, spec: ProofSpec, { name, end }: { name: string; end: Awaited<ReturnType<ProofRun>> }): Promise<{ verdict: ProofVerdict; skip?: ProofSkip; ran: boolean }> {
-  if ("kind" in end) return { verdict: refusalVerdict(end), ran: false };
+async function proofTurn(a: AttemptCtx, store: Pick<Store, "pool">, spec: ProofSpec, { name, end }: { name: string; end: Awaited<ReturnType<ProofRun>> }): Promise<{ verdict: ProofVerdict; skip?: ProofSkip; ran: boolean; final: string }> {
+  if ("kind" in end) return { verdict: refusalVerdict(end), ran: false, final: "" };
   const id = SandboxId.parse(sandboxIdOf(a.item, name));
   const read = z.object({ box: Box, outcomes: Outcomes }).parse(
     await a.step(`${name}:record`, async () => {
@@ -109,17 +157,41 @@ async function proofTurn(a: AttemptCtx, store: Pick<Store, "pool">, spec: ProofS
     }),
   );
   const verdict = proofVerdict(spec, end, read.box, read.outcomes);
-  if (verdict.detail !== "model_skipped_call") return { verdict, ran: true };
+  const final = end.final;
+  if (verdict.detail !== "model_skipped_call") return { verdict, ran: true, final };
+  const own = RunState.parse(end.runState ?? {});
+  // Bounded, masked: the final generation's released calls (names and arguments) and the words the turn ended on.
+  const released = (own.released ?? [])
+    .filter((c) => c.gen === read.box.gen)
+    .slice(-SKIP_CALLS_MAX)
+    .map((c) => ({ tool: head(maskLog(c.tool), SKIP_TOOL_MAX), args: head(maskLog(JSON.stringify(c.args ?? {})), SKIP_ARGS_MAX) }));
   return {
     verdict,
     ran: true,
-    skip: { turn: name, sandbox: id, exit: end.exit, stopReason: end.stopReason ?? null, catalog: read.box.catalog_gen === read.box.gen, calls: RunState.parse(end.runState ?? {}).calls },
+    final,
+    skip: {
+      turn: name,
+      sandbox: id,
+      exit: end.exit,
+      stopReason: end.stopReason ?? null,
+      catalog: read.box.catalog_gen === read.box.gen,
+      calls: own.calls,
+      failing: own.failing,
+      markup: leaksMarkup(final),
+      final: head(maskLog(final.trim()), SKIP_FINAL_MAX),
+      released,
+    },
   };
 }
 
 /** How a proof ends: closed (done only on a pass) with its verdict, which its finish records with the route's incident. */
 function proofEnd(a: Pick<AttemptCtx, "task">, spec: ProofSpec, v: ProofVerdict): ProofOutcome {
-  const skipNote = v.retried ? ` (${v.turns} turns ran, ${v.skipped} skipped its call${v.verdict === "pass" ? "; the last called" : ""})` : "";
+  const parts: string[] = [];
+  if (v.retried) parts.push(`${v.turns ?? 0} fresh turns ran`);
+  if (v.corrections) parts.push(`${v.corrections} same-thread correction${v.corrections === 1 ? "" : "s"}`);
+  if (v.skipped) parts.push(`${v.skipped} skipped its call`);
+  if (v.verdict === "pass" && (v.retried || v.continued)) parts.push("the last called");
+  const skipNote = parts.length ? ` (${parts.join(", ")})` : "";
   const note = `Release proof of ${spec.release} on ${spec.route.model} (${spec.route.provider}): ${v.verdict}, ${v.detail}${v.why ? `: ${v.why}` : ""}${skipNote}.`;
   return { close: v.verdict === "pass" ? "done" : "cancelled", note, settle: (w) => settleProof(w, a.task, spec, v) };
 }
