@@ -436,6 +436,8 @@ export type WriteCard = z.infer<typeof WriteCard>;
 /** Every row says what is asked (`title`) and why, in words the kernel chose; the board adds who and when. */
 // `group`: what an agent asks of the owner, or the owner's own to-do. `link`: where it came from, and the connection that reaches it.
 const Asks = { title: z.string(), why: z.string(), group: z.enum(["ask", "todo"]), link: z.object({ url: z.string(), connection: z.string().nullable() }).nullable() };
+/** Parked work stopped for one cause: `fix` is its row's button. `retry`: the task waits for a Try again; else it continues by itself once fixed. */
+export const StoppedWork = z.object({ fix: z.enum(["retry", "signin", "credit", "limit", "connection"]), connection: z.string().nullable(), tasks: z.array(TaskRef.extend({ agent: z.string(), retry: z.boolean() })) });
 export const NeedRow = z.discriminatedUnion("kind", [
   // `options` are the first question's, for one-tap answers; `questions` is the whole form (one typed question when the ask offered none).
   z.object({ ...Asks, kind: z.literal("answer"), id: Id, wait: Id, since: At, task: TaskRef, agent: FaceRef.nullable(), question: Fenced, options: z.array(z.string()), questions: z.array(Question) }),
@@ -443,6 +445,7 @@ export const NeedRow = z.discriminatedUnion("kind", [
   // The owner's own task (no `agent`), or an agent's that stopped. `chip` and `carried` (workdays in Today) show on a to-do.
   z.object({ ...Asks, kind: z.literal("open"), id: Id, since: At, task: TaskRef, agent: FaceRef.nullable(), chip: z.string().optional(), carried: z.number().optional() }),
   z.object({ ...Asks, kind: z.literal("failed"), id: Id, since: At, task: TaskRef, agent: FaceRef, detail: Fenced.nullable() }),
+  StoppedWork.extend({ ...Asks, kind: z.literal("stopped"), id: Id, since: At, task: z.null(), agent: z.null() }),
   z.object({ ...Asks, kind: z.literal("question"), id: Id, since: At, task: TaskRef, agent: FaceRef.nullable(), question: OwnerQuestion }),
   // A write whose delivery no check or agent could confirm: `id` is the write's, `task` its task when it has one.
   z.object({ ...Asks, kind: z.literal("delivery"), id: Id, since: At, task: TaskRef.nullable(), agent: FaceRef.nullable(), write: Id, connection: z.string(), tool: z.string() }),

@@ -46,3 +46,6 @@ export const revsOf = <K extends string>(fields: readonly K[]) =>
 /** SQL: the connections a schedule (alias `s`) needs that are not connected, by name: the same test that keeps it quiet (lifecycle/problems.ts), so a routine that skips says why. */
 export const waitingSql = (s: string) =>
   `coalesce((select array_agg(n order by n) from unnest(${s}.needs) n where not exists (select 1 from core.connections c where c.workspace_id = ${s}.workspace_id and c.name = n and c.status = 'connected')), '{}')`;
+
+/** Not snoozed ($1 the workspace, $2 the user, $3 now): a snooze names `task:<id>`, `decision:<id>`, `question:<id>` or `write:<id>` until a time. */
+export const awake = (ref: string) => `not exists (select 1 from core.snoozes z where z.workspace_id = $1 and z.user_id = $2 and z.ref = ${ref} and z.until > $3)`;

@@ -9,7 +9,7 @@ import { TaskFacts } from "./TaskDetail";
 import { AnswerForm, AnswerSheet } from "./AnswerForm";
 import { ExplainPanel, Decide, FencedText } from "./ApprovalCard";
 import { QuestionCard } from "./QuestionCard";
-import { needHref } from "./needs";
+import { needHref, type OneRow } from "./needs";
 import { homeApi, type NeedRow, type Waiting } from "./kernel-home";
 import type { IssueView } from "./kernel-tasks";
 import type { DecisionRow, WriteCard } from "./kernel-ops";
@@ -25,7 +25,7 @@ export type Acts = {
   /** A button of a module's question. */
   tapped: (r: NeedRow & { kind: "question" }, option: number) => Promise<void>;
   decided: (r: NeedRow, as: "approve" | "reject") => void;
-  later: (r: NeedRow, date: string) => Promise<void>;
+  later: (r: OneRow, date: string) => Promise<void>;
   done: (r: NeedRow) => Promise<void>;
   /** A comment on the row's task; `said` is its receipt. */
   reply: (r: NeedRow & { kind: "open" | "failed" }, text: string, said?: string) => Promise<void>;
@@ -75,7 +75,7 @@ const useBusy = () => {
 };
 
 /** A Needs row in the drawer. */
-export function RowDetail({ row, timezone, onClose, receipt, acts }: { row: NeedRow; timezone: string; onClose: () => void; receipt?: Receipt; acts: Acts }) {
+export function RowDetail({ row, timezone, onClose, receipt, acts }: { row: OneRow; timezone: string; onClose: () => void; receipt?: Receipt; acts: Acts }) {
   const { busy, setBusy, run } = useBusy();
   // The digest of the full request the explanation shows: Approve waits for it.
   const [shown, setShown] = useState<string | null>(null);

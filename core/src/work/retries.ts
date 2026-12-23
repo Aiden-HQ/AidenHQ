@@ -32,11 +32,12 @@ const recoveryKey = (item: string) => `retry:provider:${item}`;
 const Parked = z.object({ agent: AgentId, task: TaskId, item: z.string() });
 
 /**
- * Work parked on its provider's credit or sign-in, never retried for it, whose provider answered since: a computer launched on
- * the same provider after the failed one ended, in a run that finished (the key or sign-in may be a new one: replacing it is the repair). A chat is left out: its person was told, and
- * asks again. Any other refusal (a bad request, a model gone) says nothing about that.
+ * Work parked on its provider's credit or sign-in and never retried for it. A chat is left out: its person was told, and asks
+ * again. Any other refusal (a bad request, a model gone) says nothing about the provider. `answered`: only what its provider
+ * answered since, by a computer launched on the same provider after the failed one ended, in a run that finished (the key or
+ * sign-in may be a new one: replacing it is the repair).
  */
-async function recovered(tx: Tx, ws: WorkspaceId, item: string | null = null): Promise<z.infer<typeof Parked>[]> {
+async function onProvider(tx: Tx, ws: WorkspaceId, answered: boolean, item: string | null = null): Promise<z.infer<typeof Parked>[]> {
   const { rows } = await tx.query(
     `select p.agent_id as agent, p.task_id as task, p.item from core.pending p
      join core.tasks t on t.workspace_id = p.workspace_id and t.id = p.task_id and ${OPEN_TASK("t")} and t.merged_into is null and t.chat_agent is null
@@ -47,20 +48,23 @@ async function recovered(tx: Tx, ws: WorkspaceId, item: string | null = null): P
      where p.workspace_id = $1 and ($2::text is null or p.item = $2) and p.item is not null and ${PARKED("p")}
        and not exists (select 1 from core.effects e where e.workspace_id = p.workspace_id and e.effect_key = '${recoveryKey("")}' || p.item)
        and not ${MAY_HAVE_SENT("p.workspace_id", "p.task_id", "p.item")}
-       and exists (select 1 from core.sandboxes g join core.attempts d on d.workspace_id = g.workspace_id and d.id = g.launched_by and d.state = 'done'
-         where g.workspace_id = p.workspace_id and g.provider = s.provider and g.created_at > s.ended_at and g.result->>'exit' = 'done')`,
-    [ws, item],
+       and (not $3::boolean or exists (select 1 from core.sandboxes g join core.attempts d on d.workspace_id = g.workspace_id and d.id = g.launched_by and d.state = 'done'
+         where g.workspace_id = p.workspace_id and g.provider = s.provider and g.created_at > s.ended_at and g.result->>'exit' = 'done'))`,
+    [ws, item, answered],
   );
   return rows.map((r) => Parked.parse(r));
 }
+
+/** The tasks whose parked work runs again by itself once its model provider works. */
+export const waitingForProvider = async (tx: Tx, ws: WorkspaceId): Promise<Set<string>> => new Set((await onProvider(tx, ws, false)).map((p) => p.task));
 
 /** Runs each such item again, once. Returns how many. */
 export async function resumeRecovered(store: Store, deps: WorkDeps): Promise<number> {
   let resumed = 0;
   for (const ws of await workspaces(store)) {
-    for (const p of await store.tx((tx) => recovered(tx, ws))) {
+    for (const p of await store.tx((tx) => onProvider(tx, ws, true))) {
       const after = await store.tx((tx) =>
-        retry({ ...deps, tx, ws }, p.agent, p.task, { kind: "system" }, async (_loaded, q) => (await recovered(q, ws, p.item)).length > 0 && (await claimOnce({ tx: q, ws }, recoveryKey(p.item), p.item, "retry"))),
+        retry({ ...deps, tx, ws }, p.agent, p.task, { kind: "system" }, async (_loaded, q) => (await onProvider(q, ws, true, p.item)).length > 0 && (await claimOnce({ tx: q, ws }, recoveryKey(p.item), p.item, "retry"))),
       );
       if (after.failedRev === null) resumed++;
     }

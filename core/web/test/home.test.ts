@@ -146,6 +146,19 @@ describe("Home", () => {
     expect(post(sent, "/api/writes/w9/resolve")[0]?.body).toEqual({ outcome: "failed" });
   });
 
+  it("shows work stopped for one cause as one row, with its fix, a link to each task and Try again only where it is needed", async () => {
+    const tasks = [{ ...task(7, "Digest"), agent: "iris", retry: false }, { ...task(8, "Brief"), agent: "iris", retry: true }];
+    const row = { kind: "stopped" as const, group: "ask" as const, id: "credit:openrouter", since: "2026-12-07T07:00:00Z", task: null, agent: null, link: null, title: "Your OpenRouter account is out of credit", why: "2 tasks are waiting. Those without Try again continue by themselves once fixed.", fix: "credit" as const, connection: null, tasks };
+    const { el, sent } = await mount(undefined, only(row));
+    const shown = el.querySelector("[id='need-stopped-credit:openrouter']")!;
+    expect([...shown.querySelectorAll("a")].map((a) => a.textContent)).toEqual(["Digest", "Brief", "Add credit"]);
+    expect(shown.querySelector("a")?.getAttribute("href")).toBe("#/t/WOR-7");
+    expect([...shown.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"))).toEqual(["Try again: Brief"]);
+    await act(async () => byText(shown, "Try again").click());
+    await settle();
+    expect(post(sent, "/api/tasks/t8/retry")).toHaveLength(1);
+  });
+
   it("approves a card on its row only when the row shows all of it; otherwise it is read first", async () => {
     const { el, sent } = await mount(undefined, only({ ...approvalRow, card: mergeCard, note: { note: "Touches billing.", concern: true } }));
     const row = el.querySelector("#need-approval-d1")!;
@@ -235,7 +248,7 @@ describe("Home", () => {
         }
         return undefined;
       },
-      () => ({ ...base, needs: { ...base.needs, rows: base.needs.rows.filter((r) => !hidden.has(laterRef(r))) } }),
+      () => ({ ...base, needs: { ...base.needs, rows: base.needs.rows.filter((r) => r.kind === "stopped" || !hidden.has(laterRef(r))) } }),
     );
     await key("j");
     await key("s");

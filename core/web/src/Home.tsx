@@ -8,13 +8,13 @@ import { answerTask, StaleAnswer, tasksApi } from "./kernel-tasks";
 import { BatchReview, type CardRow } from "./BatchReview";
 import { CardAlone, RowDetail, WaitingDetail, type Acts, type Receipt } from "./HomeDrawer";
 import { LaterMenu, localInstant } from "./LaterMenu";
-import { doneAction, needKey, laterRef, useNeedsKeys } from "./needs";
+import { doneAction, needAgents, needHref, needKey, laterRef, useNeedsKeys, type OneRow } from "./needs";
 import { useHome } from "./queries";
 import { channelName } from "./channel-names";
 import { clearDelivered, hereId, pushSupported } from "./phone";
 import { GetStartedCard, HomeAsk, ModelPauseCard, setupHeadline, Tips } from "./GettingStarted";
 import { Roster, TeamTiles } from "./HomeTeam";
-import { AskRow, TodoRow } from "./HomeRows";
+import { AskRow, StoppedRow, TodoRow } from "./HomeRows";
 import { Bone } from "./Skeleton";
 import { Banner, Button, Input, LinkButton, DigestList, Monogram, Page, SectionCard } from "./ui";
 import { addDays, clockOpts, todayIn, untilLabel, errText, cssVars } from "./util";
@@ -28,7 +28,7 @@ import { andList, productNames } from "./shared/library-title";
 const NOTIFY_KEY = "aidenhq.notify-ask";
 const RECEIPT_MS = 1800;
 /** What the detail drawer shows: a Needs row (by its key), a You're waiting on row (by its task's id), or a card that isn't in Needs (#/approvals/<id>). */
-const askingOf = (rows: NeedRow[]) => new Set(rows.flatMap((r) => (r.group === "ask" ? (r.agent?.key ?? []) : [])));
+const askingOf = (rows: NeedRow[]) => new Set(rows.flatMap((r) => (r.group === "ask" ? needAgents(r) : [])));
 type Pane = { kind: "row"; key: string } | { kind: "waiting"; id: string } | { kind: "card"; id: string } | null;
 
 /** What Later's toast says: "Hidden until tomorrow", else "Hidden until Fri". */
@@ -163,7 +163,7 @@ export function HomeView({ card, name, timezone, front, day }: { card?: string; 
   const stopSelecting = () => (setSelecting(false), setTicked(new Set()), setReviewing(false), setRejectAsk(false), setReason(""));
   const tick = (k: string) => setTicked((t) => { const n = new Set(t); if (n.has(k)) n.delete(k); else n.add(k); return n; });
 
-  const paneRow = pane?.kind === "row" ? rows.find((r) => needKey(r) === pane.key) : undefined;
+  const paneRow = pane?.kind === "row" ? rows.find((r): r is OneRow => r.kind !== "stopped" && needKey(r) === pane.key) : undefined;
   const paneWaiting = pane?.kind === "waiting" ? waitingOn.rows.find((w) => w.id === pane.id) : undefined;
 
   // A Later snooze ends at 08:00 in the owner's timezone with no event: read Home again at the next 08:00.
@@ -230,6 +230,8 @@ export function HomeView({ card, name, timezone, front, day }: { card?: string; 
     },
     resolve: (row, outcome) => attempt("save that", () => homeApi.resolve(row.write, outcome)).then(() => receipt(row, { text: outcome === "delivered" ? "Marked as arrived" : "Marked as not arrived" })),
   };
+  // One task of a stopped row: the row stays for the rest.
+  const retryTask = (task: string) => attempt("retry", () => tasksApi.retry(task)).then(async () => (toast("Retrying"), await reload()));
   const rejectPicked = async () => {
     setRejecting(true);
     let failed = 0;
@@ -251,8 +253,8 @@ export function HomeView({ card, name, timezone, front, day }: { card?: string; 
   // ignore: a failed key action was already said by fail()
   const quiet = (f: () => Promise<void>) => void f().catch(() => {});
   // A to-do's title opens its task; an ask opens in Home's drawer.
-  const openRow = (r: NeedRow) => (keys.setAt(needKey(r)), r.group === "todo" && r.task ? void (location.hash = `#/t/${r.task.identifier}`) : setPane({ kind: "row", key: needKey(r) }));
-  const keys = useNeedsKeys(live, { open: openRow, done: (r) => quiet(() => (r.kind === "open" && r.agent ? acts.reply(r, "Carry on", "Told to carry on") : acts.done(r))), dismiss: (r) => quiet(() => acts.dismiss(r)), later: (r) => quiet(() => acts.later(r, addDays(todayIn(timezone), 1))) }, front);
+  const openRow = (r: NeedRow) => (keys.setAt(needKey(r)), r.kind === "stopped" ? void (location.hash = needHref(r)) : r.group === "todo" && r.task ? void (location.hash = `#/t/${r.task.identifier}`) : setPane({ kind: "row", key: needKey(r) }));
+  const keys = useNeedsKeys(live, { open: openRow, done: (r) => quiet(async () => (r.kind === "stopped" ? openRow(r) : r.kind === "open" && r.agent ? acts.reply(r, "Carry on", "Told to carry on") : acts.done(r))), dismiss: (r) => quiet(() => acts.dismiss(r)), later: (r) => quiet(() => acts.later(r, addDays(todayIn(timezone), 1))) }, front);
 
   // #/approvals/<id>: that row's pane, or the card read alone when it isn't in Needs you (decided, or not listed).
   const inNeeds = card ? rows.find((r) => r.kind === "approval" && (r.id === card || r.decision.id === card)) : undefined;
@@ -292,7 +294,7 @@ export function HomeView({ card, name, timezone, front, day }: { card?: string; 
   const moreTodos = data.needs.total - data.needs.rows.length + allTodos.length - todos.length;
   // Side by side while the two are about as long; stacked when one would leave the other's card mostly blank.
   const side = !!waitingOn.card && !!todayCard && Math.abs(waitingOn.rows.length - (todayV && "events" in todayV ? todayV.events.length : 1)) <= 2;
-  const rowProps = (r: NeedRow) => {
+  const rowProps = (r: OneRow) => {
     const k = needKey(r);
     return { active: keys.at === k || (pane?.kind === "row" && pane.key === k), receipt: receipts.get(k) ?? null, leaving: leaving.has(k), onGone: () => setGone((g) => new Set(g).add(k)), linkLabel: linkLabel(r), timezone, acts, onPick: () => keys.setAt(k) };
   };
@@ -340,6 +342,7 @@ export function HomeView({ card, name, timezone, front, day }: { card?: string; 
               <div className="hl-asks" role="listbox" aria-label="Your agents are asking">
                 {asks.map((r, i) => {
                   const k = needKey(r);
+                  if (r.kind === "stopped") return <StoppedRow key={k} row={r} lead={i === 0 && !selecting} active={keys.at === k} onPick={() => keys.setAt(k)} onRetry={retryTask} />;
                   return <AskRow key={k} row={r} lead={i === 0 && !selecting} {...rowProps(r)} onOpen={() => openRow(r)} onExpired={() => (receipt(r, { text: "Expired: not answered in time" }), void reload())} pick={selecting && cards.some((c) => c === r) ? { on: ticked.has(k), toggle: () => tick(k) } : undefined} />;
                 })}
               </div>

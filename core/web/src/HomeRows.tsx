@@ -5,9 +5,10 @@ import type { Acts, Receipt } from "./HomeDrawer";
 import { MateFace } from "./HomeTeam";
 import type { NeedRow } from "./kernel-home";
 import { LaterMenu } from "./LaterMenu";
-import { needDom, needKey, oneTap } from "./needs";
+import { needDom, needKey, oneTap, type OneRow } from "./needs";
 import { usePast } from "./QuestionCard";
-import { Button, Input, Monogram, safeHref } from "./ui";
+import { stoppedFix } from "./run-fix";
+import { Button, Input, LinkButton, Monogram, safeHref } from "./ui";
 import { ago, closestTo, SOURCE_NAMES } from "./util";
 
 const CONTROLS = "button, a, input, textarea, select, label, form";
@@ -15,7 +16,7 @@ const CONTROLS = "button, a, input, textarea, select, label, form";
 const short = (text: string) => text.length <= 600 && text.split("\n").length <= 10;
 const readHere = (c: (NeedRow & { kind: "approval" })["card"]) => c.complete && short(c.body ?? "");
 
-type RowProps<R extends NeedRow = NeedRow> = {
+type RowProps<R extends NeedRow = OneRow> = {
   row: R;
   /** The first ask: its button is the page's one filled button. */
   lead: boolean;
@@ -133,6 +134,36 @@ export function AskRow({ row, lead, active, receipt, leaving, onGone, linkLabel,
           )}
         </>
       )}
+    </div>
+  );
+}
+
+/** A stopped row's tasks shown before "Show all". */
+const SHOWN = 5;
+
+/** Work stopped for one cause: its fix, and the tasks it holds. It leaves when they run again, so it takes no receipt and no Later. */
+export function StoppedRow({ row, lead, active, onPick, onRetry }: { row: NeedRow & { kind: "stopped" }; lead: boolean; active: boolean; onPick: () => void; onRetry: (task: string) => Promise<void> }) {
+  const { busy, run } = useRun();
+  const [all, setAll] = useState(false);
+  const fix = stoppedFix(row);
+  // With no fix to make, the first Try again is the row's filled button.
+  const first = fix ? undefined : row.tasks.find((t) => t.retry);
+  return (
+    <div id={needDom(row)} role="option" aria-selected={active} className="hl-ask hl-stopped wide" onClick={onPick}>
+      <span className="hl-face"><Monogram name="!" size={28} /></span>
+      <span className="hl-title">{row.title}</span>
+      <span className="hl-age">{ago(row.since)}</span>
+      <div className="hl-why">{row.why}</div>
+      <ul className="hl-tasks">
+        {(all ? row.tasks : row.tasks.slice(0, SHOWN)).map((t) => (
+          <li key={t.id}>
+            <a href={`#/t/${t.identifier}`}>{t.title}</a>
+            {t.retry && <Button size="sm" variant={lead && t === first ? "primary" : "quiet"} className="press" disabled={busy} aria-label={`Try again: ${t.title}`} onClick={run(() => onRetry(t.id))}>Try again</Button>}
+          </li>
+        ))}
+        {!all && row.tasks.length > SHOWN && <li><button type="button" className="link-btn small" onClick={() => setAll(true)}>Show all {row.tasks.length}</button></li>}
+      </ul>
+      {fix && <div className="hl-acts"><LinkButton size="sm" variant={lead ? "primary" : undefined} href={fix.href}>{fix.label}</LinkButton></div>}
     </div>
   );
 }

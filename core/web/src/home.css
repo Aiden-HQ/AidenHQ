@@ -201,3 +201,8 @@ a.hl-src { font-weight: 600; white-space: nowrap; }
 .qsheet-own .q-own { flex: 1; min-width: 0; min-height: 44px; }
 .qsheet-foot { position: sticky; bottom: -1px; display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px 0; border-top: 1px solid var(--border); background: var(--surface); }
 .qsheet-foot .home-drawer-open { margin-left: auto; }
+.hl-stopped { cursor: default; }
+.hl-tasks { grid-column: 2 / -1; list-style: none; margin: 0; padding: 0; font-size: var(--text-md); min-width: 0; }
+.hl-tasks li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; min-height: 28px; }
+.hl-tasks a { min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 860px) { .hl-tasks { grid-column: 1 / -1; } .hl-tasks li { min-height: 40px; } .hl-tasks .btn { min-height: 40px; } }
