@@ -890,9 +890,11 @@ test("a recovery walk finds a first mention in a thread the owner is not in, its
   const at = (msAgo: number) => tsAt(NOW - msAgo);
   const reply = { ts: at(1_800_000), thread_ts: at(3 * 86_400_000), user: "UX", text: "<@UOWNER> can you check?" };
   const root = { ts: reply.thread_ts, thread_ts: reply.thread_ts, user: "UY", text: "old question", reply_count: 1, latest_reply: reply.ts, reply_users: ["UX"], reply_users_count: 1 };
-  // Slack answers history with the top-level messages newer than `oldest`, and only those.
+  // Slack answers history with the top-level messages newer than `oldest`, and only those. The walk reaches this page days after
+  // its range was frozen (a long pause): the week is counted from the range's end, not from the clock.
   const env: Env = {
     ...tapeEnv(),
+    now: () => NOW + 5 * 86_400_000,
     async api(method, params = {}) {
       if (method === "conversations.history") return { ok: true, messages: [root].filter((m) => Number(m.ts) > Number(params.oldest)), response_metadata: { next_cursor: "" } };
       return { ok: true, messages: [root, reply], response_metadata: { next_cursor: "" } };

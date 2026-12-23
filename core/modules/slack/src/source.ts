@@ -475,8 +475,10 @@ async function channelPage(env: Env, me: Me, channel: string, from: From, state:
   const since = Date.parse(from.since);
   const oldest = tsAt(week ? now - WEEK_DAYS * DAY : since);
   // A recovery walk reads the history back at least a week: a thread whose parent is older than the walked range is named only
-  // by that parent (its `latest_reply`), and may hold a first mention of the owner that no other read returns.
-  const historyOldest = walk === "history" ? tsAt(Math.min(since, now - FEED_ACTIVE_MS)) : oldest;
+  // by that parent (its `latest_reply`), and may hold a first mention of the owner that no other read returns. Counted from the walk's
+  // frozen end, so every page asks for the same range.
+  // Counted from the walk's frozen end, so every page of the walk asks for the same range.
+  const historyOldest = from.until === undefined ? oldest : tsAt(Math.min(since, Date.parse(from.until) - FEED_ACTIVE_MS));
   const latest = from.until === undefined ? undefined : tsAt(Date.parse(from.until));
   // After a rate limit mid-page the next fetch (`threads`) skips the history read: the threads not yet read, and where the history
   // continues, are in the scope's state.
