@@ -26,7 +26,7 @@ Bun.serve({
       visits++;
       return html('<title>sign in</title><a href="/in" style="position: fixed; inset: 0">Sign in</a>');
     }
-    if (url.hostname === "myaccount.google.com") return signedIn ? html('<a href="https://accounts.google.com/SignOutOptions?hl=en" aria-label="Google Account: Aiden (AI assistant)  (aiden@example.com)">A</a>') : Response.redirect("https://accounts.google.com/");
+    if (url.hostname === "myaccount.google.com") return signedIn ? html('<a href="https://accounts.google.com/SignOutOptions?hl=en" aria-label="Google Account: Aiden Konto  (aiden@example.com)">A</a>') : Response.redirect("https://accounts.google.com/");
     if (url.pathname === "/seen") {
       seen.push(await req.json());
       return new Response();

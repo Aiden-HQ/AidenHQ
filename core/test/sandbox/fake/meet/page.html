@@ -10,8 +10,10 @@
 // the test through server.ts. Every word a person says or types here comes from the test.
 const { lang, mode, chat, signedIn } = {{setup}};
 const T = lang === "de"
-  ? { join: "Teilnahme anfragen", wait: "Bitte warten", leave: "Anruf verlassen", chat: "Mit allen chatten", say: "Nachricht senden", cc: "Untertitel", region: "Live-Text", people: "Personen", you: "Ich", mic: "Mikrofon", cam: "Kamera" }
-  : { join: mode === "knock" ? "Ask to join" : "Join now", wait: "Asking to be let in...", leave: "Leave call", chat: "Chat with everyone", say: "Send a message", cc: "Turn on captions", region: "Captions", people: "People", you: "You", mic: "Turn on microphone", cam: "Turn off camera" };
+  ? { join: "Teilnahme anfragen", wait: "Bitte warten", leave: "Anruf verlassen", chat: "Mit allen chatten", say: "Nachricht senden", cc: "Untertitel", region: "Live-Text", people: "Personen", account: "Konto wechseln", camOff: "Kamera ist aus", mic: "Mikrofon", cam: "Kamera" }
+  : { join: mode === "knock" ? "Ask to join" : "Join now", wait: "Asking to be let in...", leave: "Leave call", chat: "Chat with everyone", say: "Send a message", cc: "Turn on captions", region: "Captions", people: "People", account: "Switch account", camOff: "Camera is off", mic: "Turn on microphone", cam: "Turn off camera" };
+// The page before joining says it in English only, so in German the service needs the one from the account page (server.ts).
+const ME = lang === "de" ? "Aiden Konto" : "Aiden (AI assistant)";
 const $ = (s, root = document) => root.querySelector(s);
 const make = (html) => Object.assign(document.createElement("div"), { innerHTML: html }).firstElementChild;
 const tell = (what) => fetch("/seen", { method: "POST", body: JSON.stringify(what) });
@@ -95,8 +97,8 @@ function enter() {
     <div id=captions></div>
     <div id=panel hidden>${chat === "off" ? "<p>The host turned off chat</p>" : ""}<div id=list aria-live=polite></div>
       ${chat === "off" ? "" : `<div><textarea aria-label="${T.say}" maxlength=500></textarea><button id=send aria-label="${T.say}"><i>send</i></button></div>`}</div>`);
-  // As seen in a real call: Aiden's own tile bears its account's name and no mark of its own.
-  act.tile(lang === "de" ? { id: "me", name: T.you, self: true } : { id: "me", name: "Aiden (AI assistant)" });
+  // As seen in a real call: nothing marks Aiden's own tile but its account's name.
+  act.tile({ id: "me", name: ME, photo: "me" });
   message("Ann", "a word before the notice");
   $("#chat").onclick = (e) => {
     const open = $("#panel").hidden;
@@ -147,8 +149,8 @@ const act = {
     $(".said", row(key)).textContent = text;
   },
   redraw: ({ key }) => row(key).replaceWith(row(key).cloneNode(true)),
-  tile: ({ id, name, photo, self }) => {
-    $("#tiles").append(make(`<div data-participant-id="spaces/x/devices/${id}">${photo ? picture(photo) : ""}${self ? `<div data-self-name="${name}"></div>` : ""}<span class=notranslate></span></div>`));
+  tile: ({ id, name, photo }) => {
+    $("#tiles").append(make(`<div data-participant-id="spaces/x/devices/${id}">${photo ? picture(photo) : ""}<span class=notranslate></span></div>`));
     $("#tiles").lastElementChild.querySelector(".notranslate").textContent = name;
   },
   untile: ({ id }) => $(`[data-participant-id$="/${id}"]`).remove(),
@@ -173,7 +175,7 @@ new EventSource("/acts").onmessage = (e) => {
 if (mode === "refused") show("<h1>You can't join this video call</h1><button>Return to home screen</button>");
 else if (mode === "bot_check") show("<h1>Our systems have detected unusual traffic from your computer network</h1>");
 else {
-  show(`${signedIn ? "" : "<label>Your name <input type=text></label>"}${devices}<button${lang === "en" && mode !== "knock" ? ' aria-label="Join now without camera"' : ""}><span>${T.join}</span></button>`);
+  show(`${signedIn ? `<div>aiden@example.com</div><button aria-label="${T.account}">${T.account}</button><div>${T.camOff}</div><div>${ME}</div>` : "<label>Your name <input type=text></label>"}${devices}<button${lang === "en" && mode !== "knock" ? ' aria-label="Join now without camera"' : ""}><span>${T.join}</span></button>`);
   $("#app > button:last-child").onclick = join;
 }
 </script>

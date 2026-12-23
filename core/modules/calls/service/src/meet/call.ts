@@ -1,7 +1,7 @@
 // Getting into a call and out of it: what the page shows now, and the one next step. Runs in the page.
 // Portions adapted from OpenClaw (google-meet-page-scripts.ts, MIT); see NOTICE. Changed: signed-in accounts only, one step for each
 // look, and the wording that means refused, declined, removed or ended told apart.
-import { all, buttons, byIcon, byLabel, hasIcon, label, says, shown, words } from "./dom.ts";
+import { all, buttons, byIcon, byLabel, hasIcon, label, lines, says, shown, words } from "./dom.ts";
 import { REGION } from "./captions.ts";
 import type { Reason } from "../../../src/contract.ts";
 import type { z } from "zod";
@@ -68,6 +68,15 @@ function joinButton(): HTMLElement | undefined {
   return noticed() ?? named.find(inDialog) ?? named[0] ?? (plain.length === 1 && camera() ? plain[0] : undefined);
 }
 
+let shownAs = "";
+/** Aiden's name as Meet's page before joining shows it, under "Camera is off". Its tile bears the same, and no other sign that it is its own. */
+export const nameBefore = () => shownAs;
+function readName(): void {
+  const page = lines(document.body);
+  const at = page.findIndex((l) => /^camera is off\b/i.test(l));
+  shownAs = (at < 0 ? undefined : page[at + 1]) ?? shownAs;
+}
+
 /** What the page shows, with nothing pressed. */
 function where(): Look {
   const text = document.body?.innerText ?? "";
@@ -95,6 +104,7 @@ export function look(): Look {
   const now = performance.now();
   const join = joinButton();
   if (join && clicks < 5) {
+    readName();
     if (join === last && now - clicked < 3_000) return { at: "outside" };
     if (changes < 4 && !inDialog(join) && setUp()) changes++;
     else {

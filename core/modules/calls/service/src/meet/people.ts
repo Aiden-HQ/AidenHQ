@@ -6,25 +6,21 @@ import { all, byIcon, label, lines, words } from "./dom.ts";
 export type Who = z.infer<typeof Person>;
 
 const TILE = "[data-participant-id]";
-/** Meet's mark on its own tile. Its value is what Meet calls you in the page's language ("You"). */
-const SELF = "[data-self-name]";
 /** Pictures of one account differ only in the size asked for, after the "=". */
 const photo = (el: Element) => el.querySelector("img")?.src.split("=")[0];
 
 const idOf = (tile: Element) => tile.getAttribute("data-participant-id") ?? "";
 const nameOf = (tile: HTMLElement) => words(tile.querySelector<HTMLElement>("span.notranslate")?.innerText).slice(0, 200) || (lines(tile)[0] ?? "").slice(0, 200);
 
-let account: string | undefined;
-/** The name of the account Aiden is signed in with, which its own tile shows. */
-export const iAm = (name: string): void => void (account = name || undefined);
+let names: string[] = [];
+/** What Aiden's own tile may be headed: Meet marks it in no other way. */
+export const iAm = (...known: string[]): void => void (names = known.filter(Boolean));
 
 let me: string | undefined;
-/** Aiden's own tile: the marked one, else the only one under its account's name, else the one it was before. */
+/** The only tile under Aiden's name, or while another one has that name too, the one it was before. */
 function selfId(): string | undefined {
-  const mark = document.querySelector(SELF);
-  const tile = mark?.closest(TILE) ?? mark?.querySelector(TILE);
-  const [only, another] = tile || !account ? [] : [...tiles()].filter(([, t]) => nameOf(t) === account);
-  return (me = tile ? idOf(tile) : only && !another ? only[0] : me);
+  const [only, another] = [...tiles()].filter(([, t]) => [nameOf(t), ...lines(t)].some((l) => names.includes(l)));
+  return (me = only && !another ? only[0] : me);
 }
 
 /** One for each device in the call, Aiden's and shared screens included. Something can have several tiles; one with a name counts first. */
@@ -52,36 +48,36 @@ function headcount(): number | undefined {
 
 /** Meet draws a tile and changes the number a moment apart. */
 const AGREE_WITHIN_MS = 1_000;
-export type Present = { people: Who[] | null; complete: boolean };
-let last: Present = { people: null, complete: false };
+/** `alone`: nobody else is drawn, and Meet counts nobody else. */
+export type Present = { people: Who[] | null; alone: boolean };
+let last: Present = { people: null, alone: false };
 let agreed = 0;
 
-/**
- * Everyone else whose tile Meet draws now. `complete` when they are as many as Meet says there are people: in a large call it does not
- * draw everybody. null when there is nothing to go by.
- */
+/** Everyone else whose tile Meet draws now: in a large call it does not draw everybody. null when there is nothing to go by. */
 export function people(): Present {
   const me = selfId();
-  const drawn = [...tiles()];
-  const others = drawn.filter(([id, t]) => id !== me && !isScreen(t));
+  // Without its own tile Aiden could take itself for somebody else.
+  const readable = me !== undefined && document.querySelector(TILE) !== null;
+  const others = [...tiles()].filter(([id, t]) => id !== me && !isScreen(t));
   const named = others.filter(([, t]) => nameOf(t));
-  const readable = me !== undefined && drawn.length > 0;
-  const complete = readable && named.length === others.length && others.length + 1 === headcount();
-  if (complete) agreed = performance.now();
+  const count = headcount();
+  if (readable && named.length === others.length && others.length + 1 === count) agreed = performance.now();
   else if (performance.now() - agreed < AGREE_WITHIN_MS) return last;
   const seen = named.map(([ref, t]) => ({ ref: ref.slice(0, 300), name: nameOf(t) }));
-  // Without its own tile Aiden could take itself for somebody else.
-  return (last = { people: readable ? seen : null, complete });
+  return (last = { people: readable ? seen : null, alone: readable && !others.length && (count ?? 1) <= 1 });
 }
 
-/** Whether a caption or message headed `name` is Aiden's own. */
+/** The tiles that show the same account picture as this. */
+function pictured(el: Element): [string, HTMLElement][] {
+  const pic = photo(el);
+  return pic ? [...tiles()].filter(([, t]) => photo(t) === pic) : [];
+}
+
+/** Whether a caption or message headed `name` is Aiden's own: "You", its name, or in another language the picture only its tile shows. */
 export function own(el: Element, name: string): boolean {
-  const marked = el.closest("[data-is-self]") ?? el.querySelector("[data-is-self]");
-  if (marked) return marked.getAttribute("data-is-self") === "true";
-  const me = selfId();
-  const tile = me === undefined ? undefined : tiles().get(me);
-  const mine = [document.querySelector(SELF)?.getAttribute("data-self-name"), tile && nameOf(tile), account, "You"];
-  return mine.some((m) => m && words(m).toLowerCase() === name.toLowerCase());
+  if ([...names, "You"].some((m) => m.toLowerCase() === name.toLowerCase())) return true;
+  const [only, another] = pictured(el);
+  return only !== undefined && !another && only[0] === selfId();
 }
 
 /**
@@ -91,8 +87,6 @@ export function own(el: Element, name: string): boolean {
 export function personOf(el: Element, name: string): Who {
   const direct = (el.closest(TILE) ?? el.querySelector(TILE))?.getAttribute("data-participant-id");
   if (direct) return { ref: direct.slice(0, 300), name };
-  const pic = photo(el);
-  const same = pic ? [...tiles()].filter(([, t]) => photo(t) === pic) : [];
-  const [only] = same;
-  return only && same.length === 1 && nameOf(only[1]) === name ? { ref: only[0].slice(0, 300), name } : { name };
+  const [only, another] = pictured(el);
+  return only && !another && nameOf(only[1]) === name ? { ref: only[0].slice(0, 300), name } : { name };
 }

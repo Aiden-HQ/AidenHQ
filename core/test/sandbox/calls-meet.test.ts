@@ -290,9 +290,12 @@ test("the waiting room, in a page in another language, and every way a call does
   await entered(id);
   await act("caption", { key: 1, who: "Uwe", photo: "uwe", text: "Guten Morgen" });
   await heard("a caption", caption("Guten Morgen"));
+  await act("caption", { key: 2, who: "Ich", photo: "me", text: "Meine eigenen Worte" });
   await act("message", { who: "Uwe", text: "Hallo Aiden" });
   await heard("a message", (e) => e.type === "chat" && e.call === id && e.text === "Hallo Aiden");
   expect(await chat(id, "de", "Hallo Uwe")).toEqual({ result: "sent" });
+  await heard("who is there", (e) => e.type === "people" && e.call === id && e.people !== null);
+  expect(log.some((e) => e.type === "caption" && e.text === "Meine eigenen Worte")).toBe(false);
   await act("remove");
   expect(await ending(id)).toBe("removed");
 

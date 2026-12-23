@@ -48,8 +48,8 @@ refusal, a check, a sign-in or anything outside Meet. Each press is logged with 
 
 **Who is there** decides what the agent may say. `people` is everybody whose tile Meet draws. In a large call it draws only some, so
 somebody missing from the list may still be there. It is `null` when nothing can be read: the page hangs, or the agent's own tile is not
-known. That tile is the one Meet marks as its own or, where it marks none, the only one under the account's name, which is read from
-Google's account page after the sign-in. Meet's own list of people is not used: it takes the place of the chat panel, which must stay open for messages to be read.
+known. Meet marks that tile with nothing but the account's name, which the page before joining shows under "Camera is off". Google's
+account page, read after a sign-in, gives it where that page does not. Meet's own list of people is not used: it takes the place of the chat panel, which must stay open for messages to be read.
 A `ref` is Meet's id for one device, the same for as long as it stays in the call, also when its tile goes and comes back. A caption or message carries one only when the page ties it to that device (the id itself, or a
 picture only that person's tile shows), never because the names match.
 

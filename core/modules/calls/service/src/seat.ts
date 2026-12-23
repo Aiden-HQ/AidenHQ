@@ -180,6 +180,7 @@ export function seat() {
   async function rounds(c: Call, tab: Tab, present: (now: Read["present"]["people"]) => void): Promise<Why> {
     const began = performance.now();
     let deaf = false;
+    let lone = false;
     let company = began;
     let lost: number | undefined;
     for (;; await Bun.sleep(READ_MS)) {
@@ -197,6 +198,10 @@ export function seat() {
         lost = undefined;
         Object.assign(c, { captions: r.captions, chat: r.chat });
         present(r.present.people);
+        if (r.present.people === null && !lone && now - began > DEAF_MS) {
+          lone = true;
+          console.error("its own tile was not found, so nobody counts as there");
+        }
         if (!r.captions && !deaf && now - began > DEAF_MS) {
           deaf = true;
           console.error("captions did not come on, so nothing said is heard", await tab.view());
@@ -204,7 +209,7 @@ export function seat() {
         for (const l of r.lines) log.push({ type: "caption", call: c.id, ...l });
         for (const m of r.messages) log.push({ type: "chat", call: c.id, ...m });
         if (r.messages.some((m) => asksToLeave(m.text, c.name))) return "asked_to_leave";
-        if (!r.present.complete || r.present.people?.length || r.lines.length || r.messages.length) company = now;
+        if (!r.present.alone || r.lines.length || r.messages.length) company = now;
         else if (now - company > ALONE_MS) return "ended";
       } catch (e) {
         lost ??= now;
@@ -224,6 +229,7 @@ export function seat() {
       // A profile this Chromium cannot open holds no sign-in it can use.
       if (browser.profile() === "held" || browser.profile() === "damaged") why = "signed_out";
       else {
+        if (!account && signedIn !== false) await readAccount();
         // English, where the account does not say otherwise: Meet's words are looked at last, but looked at.
         c.tab = await openTab(`https://meet.google.com/${c.code}?hl=en`);
         why = (await enter(c, c.tab)) ?? (await follow(c, c.tab));
@@ -242,20 +248,16 @@ export function seat() {
     call = null;
   }
 
-  /** Google's own account page, in a browser opened for it: the profile keeps no address or name. */
-  async function readAccount(): Promise<Account | undefined> {
+  /** Google's own account page, in the running browser: the profile keeps no address or name. */
+  async function readAccount(): Promise<void> {
     try {
-      await browser.start();
       const tab = await openTab("https://myaccount.google.com/?hl=en");
       let found: Account | undefined;
       for (const end = performance.now() + ACCOUNT_MS; !found && performance.now() < end; await Bun.sleep(LOOK_MS)) found = await tab.account().catch(() => undefined);
       tab.close();
-      return found;
+      saveAccount((account = found));
     } catch (e) {
       console.error("the account's name and address could not be read", e);
-      return undefined;
-    } finally {
-      await browser.stop();
     }
   }
 
@@ -267,7 +269,7 @@ export function seat() {
     return (closing ??= opening.catch(() => {}).then(browser.stop).then(() => {
       signedIn = session();
       const fresh = session(opened);
-      void (fresh ? readAccount().then((a) => saveAccount((account = a))) : Promise.resolve()).finally(() => {
+      void (fresh ? browser.start().then(readAccount).finally(browser.stop) : Promise.resolve()).finally(() => {
         closing = null;
         to("idle");
       });
