@@ -1,7 +1,7 @@
 // Home's setup: the Get started card (the step the owner is on beside the list of steps) and the Ask Aiden box. What is left comes
 // from the kernel's `Home.getStarted`; each item opens the page that does it (Connections, Agents), so a thing is set
-// up in one place only. "Finish setup" skips what is left (`POST /api/get-started`), and with nothing left the card finishes by itself. Nothing here waits on a model.
-import { useEffect, useRef, useState, type ReactNode } from "react";
+// up in one place only. "Finish setup" skips what is left (`POST /api/get-started`). Nothing here waits on a model.
+import { useRef, useState, type ReactNode } from "react";
 import { NEEDS_REPLY } from "../../sdk/src/state-names";
 import { openAsk } from "./AskAiden";
 import { channelName } from "./channel-names";
@@ -27,7 +27,7 @@ const headingOf = (id: StepId) => (id === "teammate" ? "See which messages need 
 /** What the page's headline says while setup is open: it matches the step the owner is on. */
 export function setupHeadline(gs: GetStarted): string {
   const next = gs.steps.find((s) => s.state === "todo")?.id;
-  return next === "model" ? "First, give your team a model to think with." : next === "teammate" ? "Let's start with your inbox." : next === "reach" ? "Last, choose where Aiden reaches you." : "";
+  return next === "model" ? "First, give your team a model to think with." : next === "teammate" ? "Let's start with your inbox." : next === "reach" ? "Last, choose where Aiden reaches you." : "Finish setup to start your team's first runs.";
 }
 
 const DISMISSED = "aidenhq.gs-dismissed";
@@ -155,8 +155,7 @@ export function ModelPauseCard({ model }: { model: GetStarted["model"] }) {
 }
 
 /** The Get started card while anything is left; nothing once setup is finished. */
-/** `fresh`: `gs` was read since Home opened, not painted from the cache. */
-export function GetStartedCard({ gs, fresh, reload }: { gs: GetStarted; fresh: boolean; reload: () => Promise<unknown> }) {
+export function GetStartedCard({ gs, reload }: { gs: GetStarted; reload: () => Promise<unknown> }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   // The step the owner picked, held only while it stays as it was: once it is done or skipped, the next one shows.
@@ -179,28 +178,6 @@ export function GetStartedCard({ gs, fresh, reload }: { gs: GetStarted; fresh: b
     }
     setBusy(false);
   };
-  const finish = async () => {
-    setBusy(true);
-    setError("");
-    try {
-      await homeApi.finishGetStarted();
-      await reload();
-      // Back to the summary: a step taken back earlier no longer holds the card open.
-      setReopened(false);
-    } catch (e) {
-      setError(errText(e));
-    }
-    setBusy(false);
-  };
-  // With every step done or skipped nothing is left to press for: finishing is what starts the after-setup runs. Once per
-  // mount, so a failure shows and leaves "Finish setup" to try again.
-  const autoFinished = useRef(false);
-  const nothingLeft = fresh && gs.phase === "open" && steps.every((s) => s.state !== "todo");
-  useEffect(() => {
-    if (!nothingLeft || autoFinished.current) return;
-    autoFinished.current = true;
-    void finish();
-  }, [nothingLeft]);
   if (gs.phase === "done" && !reopened) {
     if (dismissed) return null;
     // Only a finished setup gets the tick: one with steps left says the first of them, with its one button.
@@ -220,8 +197,23 @@ export function GetStartedCard({ gs, fresh, reload }: { gs: GetStarted; fresh: b
       </section>
     );
   }
+  const finish = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      await homeApi.finishGetStarted();
+      await reload();
+      // Back to the summary: a step taken back earlier no longer holds the card open.
+      setReopened(false);
+    } catch (e) {
+      setError(errText(e));
+    }
+    setBusy(false);
+  };
   if (!shown) return null;
   const at = steps.indexOf(shown);
+  // With every step done or skipped, finishing is the one thing left to do.
+  const left = steps.some((s) => s.state === "todo");
   const skippable = shown.id === "model" ? null : shown.id;
   const mate = shown.id === "teammate" ? gs.teammate : null;
   return (
@@ -254,7 +246,7 @@ export function GetStartedCard({ gs, fresh, reload }: { gs: GetStarted; fresh: b
             </li>
           ))}
         </ol>
-        <p className="gs-skip"><Button variant="quiet" size="sm" disabled={busy} title="Skip what is left: you can still set each thing up later" onClick={() => void finish()}>{busy ? "Finishing…" : "Finish setup"}</Button></p>
+        <p className="gs-skip"><Button variant={left ? "quiet" : "primary"} size="sm" disabled={busy} title={left ? "Skip what is left: you can still set each thing up later" : undefined} onClick={() => void finish()}>{busy ? "Finishing…" : "Finish setup"}</Button></p>
       </div>
     </section>
   );

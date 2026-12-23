@@ -6,7 +6,6 @@ import { act, createElement } from "react";
 import { HomeView } from "../src/Home";
 import { laterRef } from "../src/needs";
 import { clearCache, load, readAgain } from "../src/cache";
-import { until } from "../../test/until";
 import { QUERIES } from "../src/queries";
 import type { Home } from "../src/kernel-home";
 import { stubGlobal } from "./stubs";
@@ -633,27 +632,13 @@ describe("Home", () => {
         expect(post(sent, "/api/get-started/skip")[1]?.body).toEqual({ step: "teammate", skipped: false });
       });
 
-      it("finishes setup itself once every step is done or skipped, so the after-setup runs start without a last tap", async () => {
-        let state = gs({ steps: [{ id: "model", state: "done" }, { id: "teammate", state: "skipped" }, { id: "reach", state: "done" }] });
-        const { sent } = await mount(undefined, () => ({ ...base, getStarted: state }));
-        await settle();
+      it("asks for the finish as the one primary action once every step is done or skipped", async () => {
+        const { el, sent } = await mount(undefined, () => ({ ...base, getStarted: gs({ steps: [{ id: "model", state: "done" }, { id: "teammate", state: "skipped" }, { id: "reach", state: "done" }] }) }));
+        expect(el.querySelector("h1")?.textContent).toContain("Finish setup to start your team's first runs.");
+        const finish = el.querySelector<HTMLButtonElement>(".gs-card .btn.primary")!;
+        expect(finish.textContent).toBe("Finish setup");
+        await act(async () => finish.click());
         expect(post(sent, "/api/get-started")).toHaveLength(1);
-        await act(async () => void (await readAgain(QUERIES.home.key)));
-        await settle();
-        expect(post(sent, "/api/get-started")).toHaveLength(1);
-      });
-
-      it("never finishes setup from a cached Home: the fresh read decides", async () => {
-        clearCache();
-        const done = gs({ steps: [{ id: "model", state: "done" }, { id: "teammate", state: "done" }, { id: "reach", state: "done" }] });
-        stubGlobal("fetch", vi.fn(async () => answer({ ...base, getStarted: done })));
-        await load(QUERIES.home);
-        const read = Date.now();
-        await until("the clock passes the cached read", async () => Date.now() > read);
-        const { el, sent } = await mount(undefined, () => ({ ...base, getStarted: gs() }));
-        await settle();
-        expect(el.querySelector(".gs-count")?.textContent).toBe("Step 2 of 3");
-        expect(post(sent, "/api/get-started")).toHaveLength(0);
       });
 
       it.each([
