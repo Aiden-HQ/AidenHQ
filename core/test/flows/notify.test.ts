@@ -348,25 +348,16 @@ test("with no channel that can reach the owner nothing is tried, and the first o
     await x.q("update core.notices set next_at = now() - interval '1 second' where workspace_id = $1", [x.ws]);
     await pass(x);
     await pass(x);
+    // All held: no digest is made while there is nobody to get it, however many mornings pass.
+    x.clock.offsetMs += 24 * 3_600_000;
+    await pass(x);
     expect((await notices(x)).map((r) => r.state)).toEqual(["digest", "digest", "digest"]);
-    x.clock.offsetMs += 24 * 3_600_000;
-    await pass(x);
-    // All held in one digest, which waits.
-    expect((await notices(x)).map((r) => r.state)).toEqual(["digested", "digested", "digested", "queued"]);
-    // The next day adds no second digest behind it: what is new waits for the one after.
-    await notice(x, { kind: "done", text: "Report filed." });
-    x.clock.offsetMs += 24 * 3_600_000;
-    await x.q("update core.notices set next_at = now() - interval '1 second' where workspace_id = $1", [x.ws]);
-    await pass(x);
-    expect((await notices(x)).map((r) => r.state)).toEqual(["digested", "digested", "digested", "queued", "digest"]);
     expect(paths()).toEqual([]);
     await status("connected");
-    await x.q("update core.notices set next_at = now() - interval '1 second' where workspace_id = $1", [x.ws]);
     await pass(x);
     await pass(x);
-    // The waiting digest, then one with what came after it.
-    expect((await notices(x)).map((r) => r.state)).toEqual(["digested", "digested", "digested", "delivered", "digested", "delivered"]);
-    expect(v.seen).toHaveLength(2);
+    expect((await notices(x)).map((r) => r.state)).toEqual(["digested", "digested", "digested", "delivered"]);
+    expect(v.seen).toHaveLength(1);
   } finally {
     await status("connected");
   }

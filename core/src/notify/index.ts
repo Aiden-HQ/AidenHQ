@@ -341,9 +341,10 @@ export function createNotices(d: Deps) {
     // Today's digest already went: one plain read, no transaction.
     const was = await d.store.pool.query("select 1 from core.notice_cursor where workspace_id = $1 and digest_date = $2", [d.ws, local.date]);
     if (was.rowCount) return;
-    // While a digest still waits to go out the held rows wait too, so an owner who couldn't be reached gets no pile of them.
-    const unsent = await d.store.pool.query("select 1 from core.notices where workspace_id = $1 and state = 'queued' and source like 'digest:%' limit 1", [d.ws]);
-    if (unsent.rowCount) return;
+    // While no channel can reach the owner the held rows wait, and are re-checked when one can: one catch-up, not one a day.
+    const all = await d.channels();
+    const tried = channelOrder(d.setting("channels"), all, "report");
+    if (all.length && !tried.some((c) => c.reaches)) return;
     await d.store.tx(async (tx) => {
       const c = await tx.query("select digest_date, last_channel from core.notice_cursor where workspace_id = $1 for update", [d.ws]);
       if (!c.rowCount || c.rows[0]?.digest_date === local.date) return;
