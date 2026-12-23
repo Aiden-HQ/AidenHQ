@@ -60,6 +60,10 @@ test("the name counts when either caught it, even when the caption shows it late
   c.words("Even, tell us about the launch.");
   c.caption("b", ANA, "Aiden tell us about the launch", true);
   expect(c.said()[1]).toBe("Ana: Aiden, tell us about the launch.");
+  c.wait(10_000);
+  c.caption("c", TOM, "Aiden what is the plan");
+  c.words("Whats the plan?");
+  expect(c.said()[2]).toBe("Tom: Aiden, Whats the plan?");
 });
 
 test("a name said before is not carried into what the same person says next", () => {
@@ -96,7 +100,7 @@ test("alone with one person, it is them without waiting for a caption", () => {
   expect(c.said()).toEqual(["Tom: Aiden, leave."]);
 });
 
-test("the same short words from two people are both kept, and a request is kept from an unshown speaker", () => {
+test("the same short words from two people are both kept, and those of an unshown speaker are kept, each as its own person", () => {
   const c = call();
   c.caption("a", TOM, "sounds good");
   c.words("Sounds good.", 800);
@@ -106,7 +110,7 @@ test("the same short words from two people are both kept, and a request is kept 
   c.words("Uh.", 300);
   c.words("Aiden, leave.", 800);
   c.wait(3_000);
-  expect(c.said().slice(2)).toEqual(["Someone: Aiden, leave."]);
+  expect(c.said().slice(2)).toEqual(["Someone: Uh.", "Someone: Aiden, leave."]);
 });
 
 test("without our own hearing the captions are told as they come", () => {

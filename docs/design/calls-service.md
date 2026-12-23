@@ -61,7 +61,8 @@ one line for each thing said (`together.ts`):
 
 - **Our words** come about a second after a stretch of speech ends (half a second of quiet, then the model). `words.ts` is a program of its
   own that lives as long as the call and gets sound only once the agent has said what it is. The model is told to expect the agent's name.
-- **The captions** say who is speaking: the person whose caption changed meanwhile, by its words when there are several. The name counts when
+- **The captions** say who is speaking: the person whose caption changed meanwhile, by its words when there are several. Where none shows
+  it, each stretch is "Someone", a new person each time, so nobody's words go on with another's. The name counts when
   either source caught it. A caption we did not hear ourselves is kept as a line of its own; one that repeats our words is dropped.
 - **Captions alone** carry the call while the model is not there yet (670 MB, fetched once in the background into the service's volume, each file pinned and
   checked), when it stops, and when its words come more than 4 s late three times running, as on a small server.

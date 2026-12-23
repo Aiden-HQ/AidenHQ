@@ -14,6 +14,7 @@ const LONGEST_S = 15;
 const EDGE = RATE * 0.3;
 
 const [dir = "", name = ""] = Bun.argv.slice(2);
+const at = (file: string) => `${dir}/${file}`;
 
 /** The name in the fewest of the model's own pieces: words it is told to expect. None where it has no such letters. */
 function pieces(word: string, known: Set<string>): string[] {
@@ -26,7 +27,7 @@ function pieces(word: string, known: Set<string>): string[] {
   return best[word.length] ?? [];
 }
 
-const known = new Set((await Bun.file(`${dir}/tokens.txt`).text()).split("\n").map((l) => l.slice(0, l.lastIndexOf(" "))));
+const known = new Set((await Bun.file(at("tokens.txt")).text()).split("\n").map((l) => l.slice(0, l.lastIndexOf(" "))));
 const hint = pieces(`▁${name.trim().replace(/\s+/g, "▁")}`, known).join(" ");
 const hints = `/tmp/hint-${process.pid}.txt`;
 if (hint) writeFileSync(hints, `${hint}\n`);
@@ -34,13 +35,13 @@ if (hint) writeFileSync(hints, `${hint}\n`);
 const recognizer = new sherpa.OfflineRecognizer({
   featConfig: { sampleRate: RATE, featureDim: 80 },
   modelConfig: {
-    transducer: { encoder: `${dir}/encoder.int8.onnx`, decoder: `${dir}/decoder.int8.onnx`, joiner: `${dir}/joiner.int8.onnx` },
-    tokens: `${dir}/tokens.txt`, numThreads: 2, provider: "cpu", modelType: "nemo_transducer", modelingUnit: "",
+    transducer: { encoder: at("encoder.int8.onnx"), decoder: at("decoder.int8.onnx"), joiner: at("joiner.int8.onnx") },
+    tokens: at("tokens.txt"), numThreads: 2, provider: "cpu", modelType: "nemo_transducer", modelingUnit: "",
   },
   ...(hint ? { decodingMethod: "modified_beam_search", maxActivePaths: 4, hotwordsFile: hints, hotwordsScore: 3 } : {}),
 });
 const vad = new sherpa.Vad({
-  sileroVad: { model: `${dir}/silero_vad.onnx`, threshold: 0.5, minSpeechDuration: 0.1, minSilenceDuration: PAUSE_S, maxSpeechDuration: LONGEST_S, windowSize: WINDOW },
+  sileroVad: { model: at("silero_vad.onnx"), threshold: 0.5, minSpeechDuration: 0.1, minSilenceDuration: PAUSE_S, maxSpeechDuration: LONGEST_S, windowSize: WINDOW },
   sampleRate: RATE, numThreads: 1, provider: "cpu",
 }, 60);
 
@@ -69,11 +70,11 @@ function hear(window: Float32Array): void {
   kept = next;
   vad.acceptWaveform(window);
   const total = first + kept.length;
-  const at = (sample: number) => Date.now() - ((total - sample) / RATE) * 1_000;
+  const when = (sample: number) => Date.now() - ((total - sample) / RATE) * 1_000;
   for (; !vad.isEmpty(); vad.pop()) {
     const { start, samples } = vad.front(false);
     const end = start + samples.length;
-    const [from, to] = [at(start), at(end)];
+    const [from, to] = [when(start), when(end)];
     const sound = kept.slice(Math.max(0, start - EDGE - first), Math.max(0, end + EDGE - first));
     tell({ from, to });
     last = last.then(async () => {

@@ -18,8 +18,8 @@ const HOLD_MS = 4_000;
 /** The part of a caption's words we must have heard ourselves for it to say nothing new. */
 const SAME = 0.7;
 const KEPT_MS = 60_000;
-/** No caption shows who it was. */
-const NOBODY: Person = { name: "Someone" };
+/** Whoever no caption shows. */
+const NOBODY = "Someone";
 /** By Meet's id where both have one: a caption may come with the name alone. */
 const same = (a: Person, b: Person) => (a.ref && b.ref ? a.ref === b.ref : a.name === b.name);
 
@@ -57,10 +57,12 @@ export function together({ name, people, hearing, tell, drop, now }: Ports) {
   /** Our words, with the assistant's name where only the caption caught it. */
   function best(text: string, caption: string, person: Person): string {
     const names = others(person);
-    if (called(text, name, names) || !called(caption, name, names)) return text;
-    const [first = ""] = wordsOf(text);
-    const rest = wordsOf(caption).includes(first) ? text : text.replace(/^\P{L}*[\p{L}\p{N}'’]+[^\p{L}\p{N}]*/u, "");
-    return rest ? `${name}, ${rest}` : `${name}.`;
+    const theirs = called(caption, name, names);
+    if (called(text, name, names) || !theirs) return text;
+    // Our first word is the name misheard when the caption goes on after the name with our second.
+    const [, second] = wordsOf(text);
+    const misheard = second !== undefined && second === wordsOf(theirs.rest)[0];
+    return `${name}, ${misheard ? text.replace(/^\P{L}*[\p{L}\p{N}'’]+[^\p{L}\p{N}]*/u, "") : text}`;
   }
 
   /** The caption that shows it, by when it changed and then by its words. `sure`: no other could still turn up. */
@@ -77,9 +79,8 @@ export function together({ name, people, hearing, tell, drop, now }: Ports) {
   function place(s: Speech): boolean {
     const { row, person, sure } = speaker(s);
     if (!sure && now() < s.to + WHO_MS) return false;
-    // Nobody is shown to speak: a word or two is a cough or a noise.
-    if (!person && wordsOf(s.text).length < 3 && !called(s.text, name, [])) return true;
-    const who = person ?? NOBODY;
+    // Nobody knows whether two of these are one person, so each is its own.
+    const who = person ?? { ref: `unshown-${++count}`, name: NOBODY };
     const from = row?.used ?? 0;
     const caption = row ? beyond(row.text, from) : "";
     const sent = best(s.text, caption, who);
@@ -96,7 +97,7 @@ export function together({ name, people, hearing, tell, drop, now }: Ports) {
 
   /** Whether we heard it ourselves, from the same person as far as we know. */
   const covered = (r: Row) => {
-    const mine = said.filter((s) => (s.person === NOBODY || same(s.person, r.person)) && s.to >= r.first - LAG_MS && s.from <= r.last);
+    const mine = said.filter((s) => (s.person.name === NOBODY || same(s.person, r.person)) && s.to >= r.first - LAG_MS && s.from <= r.last);
     return share(wordsOf(r.text), mine.flatMap((s) => wordsOf(s.sent))) >= SAME;
   };
 
