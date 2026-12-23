@@ -806,6 +806,7 @@ test("create_task with `recurring` makes a task that repeats as the chat does: o
   const ask = { title: "Ticket report", description: "List the open tickets.", agent: "reporter", recurring: { cron: "0 9 * * 1-5", tz: "Asia/Dubai" } };
   // Refused before anything exists.
   expect((await x.tool("create_task", { ...ask, recurring: { cron: "0 9 31 2 *", tz: "Asia/Dubai" } })).isError).toBe(true);
+  expect((await x.tool("create_task", { ...ask, date: "2030-01-02" })).isError).toBe(true);
   expect((await x.tool("create_task", { ...ask, writes: ["chat.post"] })).isError).toBe(true);
   expect(await x.w.q("select 1 from core.tasks")).toEqual([]);
   const made = z.object({ id: z.string(), said: z.string() }).parse(await x.data("create_task", ask));

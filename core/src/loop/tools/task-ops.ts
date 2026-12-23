@@ -253,6 +253,9 @@ export const TASK_OPS = {
       ownerAct(async (w, by) => {
         const t = p.task === undefined ? undefined : await infoByNumber(w.tx, ws, p.task);
         if (!t) return refused("unknown_task", p.task === undefined ? `${p.action} takes \`task\`, its number` : `no task #${p.task}`);
+        // One it neither holds nor filed is stopped or started only on the owner's own message to this run.
+        const own = t.owner_held || t.assignee_agent_id === a.agent || t.parent_id === a.task;
+        if (!own && (p.action === "set" || !(await askedInRun(w, a)))) return refused("not_yours", "you make only one of the owner's tasks or your own work repeat, and you stop or start another agent's only when the owner's own message here asks for it");
         if (p.action === "stop") {
           if (await stopRecurring(w, t.id, by.actor)) return { text: `task #${t.number} no longer repeats` };
           return refused("not_yours_to_stop", t.schedule_id ? "that one comes with its agent, or is one run of a task that repeats: name the task that repeats, or pause it or change its time with change_settings on its schedule" : `task #${t.number} doesn't repeat`);
@@ -264,7 +267,6 @@ export const TASK_OPS = {
           if (isRefusal(run)) return run;
           return { text: `task #${t.number}'s run started` };
         }
-        if (!t.owner_held && t.assignee_agent_id !== a.agent && t.parent_id !== a.task) return refused("not_yours", "you make only one of the owner's tasks or your own work repeat");
         if (!p.cron) return refused("bad_args", "set takes `cron` (five fields, e.g. 0 9 * * 1-5)");
         if (t.schedule_id) {
           // What a change through change_settings names: the schedule and each field's revision.

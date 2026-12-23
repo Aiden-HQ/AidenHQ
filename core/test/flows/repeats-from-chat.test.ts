@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { z } from "zod";
 import { type Actor, type AgentId, type TaskId } from "../../src/kinds/index.ts";
-import { type AttemptBody, chatTask, comment, createRepeat, createTask, runNow, startChat, stopRecurring } from "../../src/work/index.ts";
+import { type AttemptBody, comment, createRepeat, createTask, quietChatTask, runNow, startChat, stopRecurring } from "../../src/work/index.ts";
 import { channelChat } from "../chat-fixture.ts";
 import { external, world } from "../fixture.ts";
 import { answer, calls, loopWorld, type LoopWorld } from "../loop-world.ts";
@@ -95,7 +95,7 @@ test("the first run and Run now answer with nothing found; asked from Telegram, 
   const l = await fresh();
   const { aiden, rhea } = await team(l);
   l.replyAs(rhea, words("NO_REPLY"), words("NO_REPLY"));
-  const main = await l.tx((w) => chatTask(w, aiden, telegram));
+  const main = await l.tx((w) => quietChatTask(w, aiden, telegram));
   if (!main) throw new Error("no chat");
   const { chat } = await ask(l, aiden, [CREATE], { chat: main, by: telegram });
   await done(l, 1);
@@ -242,10 +242,15 @@ test("change its time, pause it and stop it from the chat; a routine that comes 
   await until("both changes", async () => (await l.q("select 1 from core.schedules where cron = '0 8 * * 1-5' and paused")).length === 1);
   await nextSlot(l);
   expect(await runs(l)).toHaveLength(1);
-  // Started by an agent held to some tools, a run is held to them too.
-  l.replyAs(aiden, { events: calls(call("rn", "core__task_recurring", { action: "run_now", task })) }, words("Started."));
+  // Another agent's is started or stopped only on a message of the owner's own, and a run started by an agent held to some tools is held to them too.
+  l.replyAs(aiden, { events: calls(call("rn", "core__task_recurring", { action: "run_now", task }), call("st", "core__task_recurring", { action: "stop", task })) }, words("No."));
+  const held = await l.tx((w) => createTask(w, { title: "Run it", assignee: { agent: aiden }, by: l.owner, authority: "owner", tools: ["core.task_recurring", "core.task_get"] }));
+  await l.settled(held);
+  expect(l.calls(aiden).slice(-2).map((c) => c.text)).toEqual([expect.stringContaining("not_yours"), expect.stringContaining("not_yours")]);
+  l.replyAs(aiden, { events: calls(call("rn2", "core__task_recurring", { action: "run_now", task })) }, words("Started."));
   l.replyAs(rhea, words("NO_REPLY"));
-  await l.settled(await l.tx((w) => createTask(w, { title: "Run it", assignee: { agent: aiden }, by: l.owner, authority: "owner", tools: ["core.task_recurring", "core.task_get"] })));
+  await l.tx((w) => comment(w, held, { body: "Run it now", by: l.owner }));
+  await l.settled(held, 2);
   await done(l, 2);
   expect(await l.q("select tools from core.tasks where created_by->>'kind' = 'schedule' order by number desc limit 1")).toEqual([{ tools: ["core.task_get"] }]);
   expect((await ask(l, aiden, [{ action: "stop", task }], { chat, text: "Stop it" })).out[0]).toContain("no longer repeats");

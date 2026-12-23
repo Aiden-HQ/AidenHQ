@@ -133,6 +133,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
         if (i.repeats && clock) {
           const { cron, tz = zoneOr(clock.tz), needs, writes } = i.repeats;
           if (!agent) return refuse("owner_task", "only a task an agent holds can repeat: name the agent");
+          if (i.planOn || i.bucket || i.parent || i.project) return refuse("invalid", "a task that repeats takes no date, bucket, parent or project: its times are when it runs");
           const x = w(tx, ctx.ws);
           const ask = { title: i.title, body: i.body?.trim() || i.title, agent, cron, tz, needs, writes };
           const made = await createRepeat(x, { ...ask, by: o.by, authority: await authorityFor(x, o.by), core: REPEAT_CORE, report: {} });
