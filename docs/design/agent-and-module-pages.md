@@ -33,6 +33,25 @@ to; action Chat (a teammate only), and a menu to Pause/Resume (or pause and stop
 
 Pause is a setting (`enabled`), so Undo resumes; Pause and stop now also stops every running attempt.
 
+## An agent from one sentence
+
+"Make me a bot that tells me every morning which tickets nobody has picked up", said to the chief of staff (or typed on Add, which opens
+that chat with it), makes an agent at once: no form, no design. Skill `look-first` (`core/modules/tasks/skills/`) owns the choice of path; the
+tool is `code.agent_new` (`core/src/sandbox/simple-agent.ts`), on the same review, landing and pin as `library_change` (`propose.ts`).
+
+- **It only reads.** The tool takes a job, an instruction, the connections it reads, an optional schedule and an optional name; there is no
+  field for a write, code, an app or a page. The module it renders says `read_only: true`, and the loader gives such an agent the read tools of
+  its connections and nothing else, default grants included (`seedGrants`, `core/src/modhost/declarations.ts`). It can still write to
+  the owner and keep its memory.
+- **Whose word.** Only a run that answers the owner's own message, with nobody else's words in it, makes one (`needs_owner` and
+  `askedInRun`); a run a schedule started never does. One message makes one agent, however often it is delivered.
+- **Its name** is picked from the job and free here, unless the owner gave one; nothing that exists is taken over. Its face is drawn from its key.
+- **First run:** as soon as what it reads is connected (`after_connect`), so at once when it is. Until then the chief of staff shows the Connect card.
+  Results land in its own chat (`report: chat`).
+- **When it fails** (the review says no, or the module can't be put on), nobody joins the team and the chief of staff says why.
+- **More for it later** is the Agent Architect's change to the same module under the same key, so its chat, memory and history stay.
+- **Delete it:** its module is turned off, as any other.
+
 ## Add-ons
 
 `#/agents/add?view=installed` lists the installed modules with one search: name, state, what it brings, why it can't be turned

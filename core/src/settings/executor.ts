@@ -8,7 +8,7 @@ import { FENCE_CLOSE, FENCE_OPEN } from "@aidenhq/core-sdk/fence";
 import { COMPILER_SECTIONS, compilerCatalog, compilerSuffixStart, findCompilerLabel, findCompilerSection, type CompilerCatalog } from "../loop/index.ts";
 import type { Executor, ToolCall, ToolPorts } from "../writes/index.ts";
 import { lastRevision, ownerSet, rate, validateSettings } from "./authority.ts";
-import { Subject, SubjectIn, subjectKey, withDecision } from "./decide.ts";
+import { ModuleValue, Subject, SubjectIn, subjectKey, withDecision } from "./decide.ts";
 import { kindOf, type KindCtx, type SettingsPorts } from "./kinds.ts";
 import { ctxOf, parseChanges, read, save } from "./revisions.ts";
 
@@ -239,7 +239,7 @@ async function ownerSaidAt(tx: Tx, ref: AttemptRef, quote: string, inherited = f
 
 /** The core tools' rows; the loader writes them like any connection's tools. */
 const CORE_TOOLS = [
-  { tool: "change_settings", access: "write", needsOwner: false, description: `Change settings, agents, grants, schedules or modules where the change widens no authority. Applies at once with Undo. A schedule's \`cron\` is a five-field cron line (minute hour day month weekday): write it from the owner's words. To pause a schedule, send ${EXAMPLE_JSON} with the schedule's full id and its \`paused_rev\` from fleet_status as \`base\`.`, inputSchema: changesSchema },
+  { tool: "change_settings", access: "write", needsOwner: false, description: `Change settings, agents, grants, schedules or modules where the change widens no authority. Applies at once with Undo. A module's value \`{ "on": false }\` turns it off and keeps its source. A schedule's \`cron\` is a five-field cron line (minute hour day month weekday): write it from the owner's words. To pause a schedule, send ${EXAMPLE_JSON} with the schedule's full id and its \`paused_rev\` from fleet_status as \`base\`.`, inputSchema: changesSchema },
   {
     tool: "change_authority",
     access: "destructive",
@@ -280,12 +280,14 @@ const CORE_TOOLS = [
 export const coreToolRows = (): ToolRow[] =>
   CORE_TOOLS.map((t) => ({ connection: CORE_CONNECTION, tool: t.tool, access: t.access, needsOwner: t.needsOwner, description: t.description, schema: t.inputSchema, fenced: false, review: "ai", sends: { none: "settings revision; recorded with Undo" } }));
 
-/** The changes with each agent the caller named by its key read to its id; an agent that does not exist is refused by name. */
+/** The changes with each agent the caller named by its key read to its id (one that does not exist is refused by name), and a module switched by `{ on }` alone keeping the source it runs from. */
 async function withAgentIds(tx: Tx, ws: WorkspaceId, args: z.infer<typeof ChangesIn>): Promise<Changes | Refusal> {
   const changes: Changes["changes"] = [];
   for (const c of args.changes) {
     if (c.subject.kind !== "agent" && c.subject.kind !== "grant") {
-      changes.push({ ...c, subject: c.subject });
+      const v = c.subject.kind === "module" ? ModuleValue.safeParse(c.value).data : undefined;
+      const source = v && !v.source && c.subject.kind === "module" ? (await tx.query("select source from core.modules where workspace_id = $1 and name = $2", [ws, c.subject.module])).rows[0]?.source : undefined;
+      changes.push({ ...c, subject: c.subject, ...(v && source ? { value: { ...v, source } } : {}) });
       continue;
     }
     const named = c.subject.agent;

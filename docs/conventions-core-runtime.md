@@ -85,7 +85,8 @@ cite them) for any change under `core/` that touches them; the other areas are `
 - **[R:core.no-chat-suspension]** MUST: a chat task never waits on a timer, a decision or a delivery. A reminder is a timed
   wake (`core.wakes`) that runs the agent again on its task, and one set in the chat follows the chat across a rollover; each wake's
   life is in the event log (`wake.set`, `wake.fired`, `wake.dropped` with why: the task closed, was reassigned or is gone);
-  checks are self-tasks with `due`, and destructive tools are not offered there. Each send detaches an unknown delivery, or an
+  checks are self-tasks with `due`, and destructive tools are not offered there, but for one that takes only the owner's own request
+  (`needs_owner`: making an agent), whose review is seconds. Each such call and each send detaches an unknown delivery, or an
   escalated one, to a self-task. The chat waits only on the owner's own reply to `ask` and on a plan-limit pause.
   Enforced by: `core/test/flows/chat.test.ts`.
 - **[R:core.evals-on-recorded-tasks]** SHOULD: a change to a prompt file, a model pick or the loop's render cites an eval

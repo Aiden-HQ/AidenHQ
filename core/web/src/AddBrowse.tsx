@@ -2,6 +2,7 @@
 // owner's sources list), searched and filtered. Add turns an add-on on in one press, with a receipt (Connect, name, Undo); a
 // listing from a source opens the install dialog. A card's name opens its details.
 import { useEffect, useMemo, useRef, useState } from "react";
+import { openAsk } from "./AskAiden";
 import { actionOf } from "./Connections";
 import { FirstLook } from "./FirstLook";
 import { InstallDialog, isEntry } from "./InstallDialog";
@@ -13,7 +14,6 @@ import { marketName, Marketplaces } from "./Marketplaces";
 import { publisher, turnOnChanges, useModuleSwitch } from "./ModuleParts";
 import { SavedReceipt } from "./live-save";
 import { BuildCard } from "./modules/apps-platform/BuildCard";
-import { BUILDER_KEYS } from "./modules/apps-platform/data";
 import { needsYou, openBuilds } from "./modules/apps-platform/apps-model";
 import { APP_QUERIES } from "./modules/apps-platform/hooks";
 import { useBuildInClaude } from "./modules/apps-platform/build-in-claude";
@@ -226,51 +226,55 @@ function TeammateCard({ row, i, marked, mod, products, roster, onAdd, onOpen }: 
   );
 }
 
+const FRONT = "chief-of-staff";
 /**
- * The page's one primary action: describe the job in a sentence and the Agent Architect looks for an existing teammate first, then
- * designs one. "New teammate: <text>" goes to its chat; the owner lands in the hire's Studio, which holds the request open by its
- * identifier until the Architect's record exists. Without the agent builder on the roster the bar says where to turn it on.
+ * The page's one primary action: a job in a sentence, sent to the chief of staff as the owner's message in a chat that opens here. It
+ * checks the team, makes an agent that reads and reports at once, and brings in the Agent Architect for more. Without it on the roster
+ * the bar says where to turn it on.
  */
 function DescribeBar() {
-  // The roster follows module and agent changes, so turning the agent builder on from this page enables the bar.
+  // The roster follows module and agent changes, so turning it on from this page enables the bar.
   const roster = useQuery(QUERIES.roster);
-  const builder = roster.data ? roster.data.roster.some((a) => a.key === BUILDER_KEYS.teammate && a.state !== "paused") : roster.error ? false : null;
+  const front = roster.data?.roster.find((a) => a.key === FRONT);
+  const name = front?.name ?? "Aiden";
+  const ready = roster.data ? !!front && front.state !== "paused" : roster.error ? false : null;
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const requests = useRef(sendRequests());
   const claude = useBuildInClaude("teammate");
   const job = text.trim();
-  const file = async () => {
+  const ask = async () => {
     if (!job || busy) return;
     setBusy(true);
     setError("");
-    const words = `New teammate: ${job}`;
+    const words = `New agent: ${job}`;
     try {
-      const { identifier } = await chatApi.start(BUILDER_KEYS.teammate, words, requests.current.idFor(words));
-      // The owner may have moved on while it was filed: only the page that asked is taken to the Studio.
-      if (location.hash.startsWith("#/agents/add")) location.hash = `#/agents/m/apps/hire/${identifier.toLowerCase()}`;
+      const { task } = await chatApi.start(FRONT, words, requests.current.idFor(words));
+      requests.current.landed();
+      setText("");
+      openAsk({ chat: task });
     } catch (e) {
-      setError(`Couldn't ask the Agent Architect: ${errText(e)}`);
+      setError(`Couldn't ask ${name}: ${errText(e)}`);
     } finally {
       setBusy(false);
     }
   };
   return (
-    <form className="describe ui-card" onSubmit={(e) => (e.preventDefault(), void file())}>
+    <form className="describe ui-card" onSubmit={(e) => (e.preventDefault(), void ask())}>
       <label htmlFor="hire-describe">Describe who you need</label>
       <div className="describe-row">
-        <Input id="hire-describe" placeholder="One sentence, like: chase unpaid invoices" value={text} disabled={builder === false} onChange={(e) => setText(e.target.value)} />
-        <Button type="submit" variant="primary" disabled={!job || busy || !builder}>{busy ? "Asking…" : "Design this teammate"}</Button>
-        <Button type="button" variant="quiet" title="Copies a prompt for your own Claude Code or Codex session; the teammate lands here when it is done" onClick={() => void claude.start(job)}>Build it in Claude Code instead</Button>
+        <Input id="hire-describe" placeholder="One sentence, like: tell me every morning which tickets nobody picked up" value={text} disabled={ready === false} onChange={(e) => setText(e.target.value)} />
+        <Button type="submit" variant="primary" disabled={!job || busy || !ready}>{busy ? "Asking…" : `Ask ${name}`}</Button>
+        <Button type="button" variant="quiet" title="Copies a prompt for your own Claude Code or Codex session; the agent lands here when it is done" onClick={() => void claude.start(job)}>Build it in Claude Code instead</Button>
       </div>
       {claude.panel}
-      {builder === false ? (
-        <p>Describing a new teammate needs the agent builder. <a href="#/agents/add?view=installed">Turn it on in Installed</a>.</p>
+      {ready === false ? (
+        <p>{name} makes new agents, and is off. <a href={front ? `#/agents/all/${FRONT}` : "#/agents/add?view=installed"}>Turn {name} on</a>.</p>
       ) : error ? (
         <p className="hire-bar-error" role="alert">{error}</p>
       ) : (
-        <p>The Agent Architect checks your team first, so two don't do the same job.</p>
+        <p>An agent that reads and reports is ready in about a minute. For more than that, you design it together first.</p>
       )}
     </form>
   );

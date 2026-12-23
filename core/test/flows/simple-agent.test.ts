@@ -91,16 +91,14 @@ const results = (p: P, key: string, n: number) =>
 
 test("one sentence makes a live agent that only reads, runs once at once and reports in its own chat", async () => {
   const p = await office();
-  const at = performance.now();
   const [r] = await p.ask([NEW]);
-  console.log(`message to live agent: ${Math.round(performance.now() - at)} ms`);
-  expect(told(r)).toEqual({ tell_the_owner_exactly: "Meet Tess, ticket watcher. Weekdays at 9:00 AM. Reads Jira, changes nothing. [Open Tess](#/agents/t/tess). The first result lands there in a few minutes." });
-  expect(await team(p)).toEqual([{ key: "tess", name: "Tess", on: true }]);
+  expect(told(r)).toEqual({ tell_the_owner_exactly: "Meet Tara, ticket watcher. Weekdays at 9:00 AM. Reads Jira, changes nothing. [Open Tara](#/agents/t/tara). The first result lands there in a few minutes." });
+  expect(await team(p)).toEqual([{ key: "tara", name: "Tara", on: true }]);
   // Every read of what it named, and nothing that writes: not even the post and the library change every agent is given.
-  expect((await grants(p, "tess")).filter((t) => !t.startsWith("core."))).toEqual(["jira.get_issue", "jira.search"]);
+  expect((await grants(p, "tara")).filter((t) => !t.startsWith("core."))).toEqual(["jira.get_issue", "jira.search"]);
   // No form, no question, no card.
   expect(await p.h.q("select 1 from core.decisions")).toEqual([]);
-  expect(await results(p, "tess", 1)).toEqual(["SEC-1 has no assignee."]);
+  expect(await results(p, "tara", 1)).toEqual(["SEC-1 has no assignee."]);
 }, 60_000);
 
 test("the call has no room for a write, code, an app or a page, and reads only connections that are here", async () => {
@@ -139,31 +137,31 @@ test("only the owner's own message makes one, once: not someone else's words, be
   const twice = await p.ask([NEW, { ...NEW, job: "bug counter" }]);
   told(twice[0]);
   expect(refusedWith(twice[1])).toBe("already");
-  expect(await team(p)).toEqual([{ key: "tess", name: "Tess", on: true }]);
+  expect(await team(p)).toEqual([{ key: "tara", name: "Tara", on: true }]);
 }, 60_000);
 
 test("a name is never taken over: the next free one is picked, and one the owner chose is asked about", async () => {
   const p = await office();
-  await p.h.tx((t) => createAgent(t, { key: "helper", name: "Tess", model: "m" }));
-  expect(told((await p.ask([NEW]))[0]).tell_the_owner_exactly).toStartWith("Meet Tara, ticket watcher.");
-  const [taken] = await p.ask([{ ...NEW, name: "tara" }]);
+  await p.h.tx((t) => createAgent(t, { key: "helper", name: "Tara", model: "m" }));
+  expect(told((await p.ask([NEW]))[0]).tell_the_owner_exactly).toStartWith("Meet Toby, ticket watcher.");
+  const [taken] = await p.ask([{ ...NEW, name: "toby" }]);
   expect(refusedWith(taken)).toBe("name_taken");
   const [chosen] = await p.ask([{ job: "ticket desk", instruction: "Answer what they ask about a ticket.", reads: ["jira", "chatter"], name: "Dr. Watson" }]);
   expect(told(chosen).tell_the_owner_exactly).toStartWith("Meet Dr. Watson, ticket desk. Works when you ask. Reads Jira and Chatter, changes nothing. [Open Dr. Watson](#/agents/t/dr-watson).");
   expect((await grants(p, "dr-watson")).filter((t) => !t.startsWith("core."))).toEqual(["chatter.history", "jira.get_issue", "jira.search"]);
-  expect((await team(p)).map((a) => a.name)).toEqual(["Dr. Watson", "Tara"]);
+  expect((await team(p)).map((a) => a.name)).toEqual(["Dr. Watson", "Toby"]);
 }, 60_000);
 
 test("with its connection missing it asks for that, and runs once as soon as it is connected; nothing found is said the first time", async () => {
   const p = await office({ jira: "needs_connect" });
   p.made.reply = "";
   const said = told((await p.ask([NEW]))[0]);
-  expect(said.tell_the_owner_exactly).toEndWith("Connect Jira and Tess can start.");
+  expect(said.tell_the_owner_exactly).toEndWith("Connect Jira and Tara can start.");
   expect(said.then).toContain("connect_request with `connection`: jira");
   await p.h.core.pass();
   expect(await p.h.q("select 1 from core.tasks where created_by->>'kind' = 'schedule'")).toEqual([]);
   await p.h.q("update core.connections set status = 'connected' where name = 'jira'");
-  expect(await results(p, "tess", 1)).toEqual(["Nothing to report this time. When a later run finds nothing, it stays quiet."]);
+  expect(await results(p, "tara", 1)).toEqual(["Nothing to report this time. When a later run finds nothing, it stays quiet."]);
   await p.h.core.pass();
   expect(await p.h.q("select 1 from core.tasks where created_by->>'kind' = 'schedule'")).toHaveLength(1);
 }, 60_000);
@@ -179,7 +177,7 @@ test("a review that says no, or a module that can't be put on, leaves nobody on 
   rmSync(p.root, { recursive: true, force: true });
   await Bun.write(p.root, "not a folder");
   const said = told((await p.ask([NEW]))[0]);
-  expect(said.tell_the_owner).toStartWith("Tess, ticket watcher, could not start: ");
+  expect(said.tell_the_owner).toStartWith("Tara, ticket watcher, could not start: ");
   expect(await team(p)).toEqual([]);
   expect(await p.h.q("select name from core.modules where tier = 'local'")).toEqual([]);
 }, 60_000);
@@ -188,35 +186,39 @@ test("turned off it stops and comes back with Undo; edited to do more, it stays 
   const p = await office();
   const { h } = p;
   told((await p.ask([NEW]))[0]);
-  await results(p, "tess", 1);
-  const id = await idOf(p, "tess");
-  const [mod] = await h.core.settings.read(h.ws, [{ kind: "module", module: "tess" }]);
-  const off = await h.core.settings.ownerSave(h.ws, h.ownerId, [{ subject: { kind: "module", module: "tess" }, value: { ...z.record(z.string(), z.unknown()).parse(mod?.value), on: false }, base: mod?.rev ?? 0 }], "board");
-  if (!("revision" in off)) throw new Error(JSON.stringify(off));
-  await until("Tess to stop", async () => (await team(p))[0]?.on === false);
-  expect(await h.q("select 1 from core.schedules where module = 'tess'")).toEqual([]);
-  expect(await h.core.settings.undo(h.ws, off.revision, h.ownerId)).toMatchObject({ revision: expect.any(String) });
-  await until("Tess to be back", async () => (await team(p))[0]?.on === true);
+  await results(p, "tara", 1);
+  const id = await idOf(p, "tara");
+  // "Delete Tara", in chat: the module's own switch, by name alone.
+  await h.tx((t) => grant(t, p.aiden, "core", "change_settings"));
+  const rev = (await h.core.settings.read(h.ws, [{ kind: "module", module: "tara" }]))[0]?.rev ?? 0;
+  let off: ToolResult | undefined;
+  h.bodies.set(p.aiden, async (ctx: AttemptCtx) => ((off = await ctx.tool("off", { connection: "core", tool: "change_settings", args: { changes: [{ subject: { kind: "module", module: "tara" }, value: { on: false }, base: rev }] } })), {}));
+  await h.tx((t) => startChat(t, p.aiden, h.owner, "Delete Tara"));
+  const { revision } = z.object({ revision: z.string() }).parse(await until("the switch to answer", async () => (off?.kind === "ok" ? off.result : undefined)));
+  await until("Tara to stop", async () => (await team(p))[0]?.on === false);
+  expect(await h.q("select 1 from core.schedules where module = 'tara'")).toEqual([]);
+  expect(await h.core.settings.undo(h.ws, revision, h.ownerId)).toMatchObject({ revision: expect.any(String) });
+  await until("Tara to be back", async () => (await team(p))[0]?.on === true);
   await h.core.pass();
-  expect(await results(p, "tess", 1)).toHaveLength(1);
+  expect(await results(p, "tara", 1)).toHaveLength(1);
 
   // The Architect's change lands in the same module, under the same key.
-  const file = "modules/tess/manifest.yaml";
-  const now = z.looseObject({ agents: z.looseObject({ tess: z.looseObject({ connections: z.unknown() }) }) }).parse(Bun.YAML.parse((await p.at(file)) ?? ""));
-  now.agents.tess.connections = { jira: ["search", "get_issue", "create"] };
+  const file = "modules/tara/manifest.yaml";
+  const now = z.looseObject({ agents: z.looseObject({ tara: z.looseObject({ connections: z.unknown() }) }) }).parse(Bun.YAML.parse((await p.at(file)) ?? ""));
+  now.agents.tara.connections = { jira: ["search", "get_issue", "create"] };
   const architect = await h.tx((t) => createAgent(t, { key: "architect", name: "Archie", model: "m", reportsTo: p.aiden }));
   await h.tx((t) => grant(t, architect, "code", "pin_module"));
   const pin = async (message: string) => {
     await p.commit({ [file]: Bun.YAML.stringify(now, null, 2) }, message);
     let got: ToolResult | undefined;
-    h.bodies.set(architect, async (ctx: AttemptCtx) => ((got = await ctx.tool("pin", { connection: "code", tool: "pin_module", args: { name: "tess" } })), {}));
+    h.bodies.set(architect, async (ctx: AttemptCtx) => ((got = await ctx.tool("pin", { connection: "code", tool: "pin_module", args: { name: "tara" } })), {}));
     await h.task(architect);
     return until("the pin to answer", async () => got, 30_000);
   };
   expect(refusedWith(await pin("may create, still read_only"))).toContain("it is read_only, and jira.create can change something");
-  delete now.agents.tess.read_only;
+  delete now.agents.tara.read_only;
   expect((await pin("may create")).kind).toBe("ok");
-  expect(await grants(p, "tess")).toEqual(expect.arrayContaining(["jira.create", "chatter.post"]));
-  expect(await idOf(p, "tess")).toBe(id);
-  expect(await results(p, "tess", 1)).toHaveLength(1);
+  expect(await grants(p, "tara")).toEqual(expect.arrayContaining(["jira.create", "chatter.post"]));
+  expect(await idOf(p, "tara")).toBe(id);
+  expect(await results(p, "tara", 1)).toHaveLength(1);
 }, 90_000);

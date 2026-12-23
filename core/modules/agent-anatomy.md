@@ -4,6 +4,8 @@ Read this before changing an agent, skill, routine or memory.
 
 - **Parts.** `manifest.yaml` declares the agents, routines, connections and grants. `agents/<key>/AGENTS.md` is the mission
   only; `skills/<name>/SKILL.md` is the how-to. An agent grants a connection as `connection: read|write|[tools]`.
+- **`read_only: true`** on an agent: of every connection it holds the read tools alone, whatever a default grant would add; naming a
+  tool that writes refuses the module. AidenHQ's own tools (`core`) stay.
 - **Skills.** Each agent lists the skills it uses in `skills:`. The owner's every-agent list (Settings → Skills,
   `overrides.all.skills.add`) is added to every agent's effective list; a kit there says when it applies.
   A skill declares the connection tools it calls in its SKILL.md frontmatter (`tools: [ <connection>.<tool> ]`). Load
@@ -11,7 +13,7 @@ Read this before changing an agent, skill, routine or memory.
   (`checkSkillTools`, `core/src/modhost/declarations.ts`). The every-agent list is not checked at load: a tool-calling skill
   there reaches an agent without the grant, which can read the skill but has its tool calls refused.
 - **Moving work between agents** changes both agents' `skills:` lists and grants. The skill text stays where it is.
-- **Routines** run on a schedule or on events (and, with `after_connect: <connection>`, once when that connection first connects): `event: <selector>` (`connection`, `resource`, `kind`, `author`, `label`,
+- **Routines** run on a schedule or on events (and, with `after_connect: <connection>`, once when that connection first connects; `web` and `core` always are): `event: <selector>` (`connection`, `resource`, `kind`, `author`, `label`,
   `contains`, `bot`, `data`; the same selector a module's `subscribes:` uses). A routine with `event` and no schedule is live
   (a run starts as events arrive); `event` with `schedules` reads on its schedule, or also live with `wake: live`. Events
   arrive as task inputs on the routine's standing task, and are acknowledged when the run finishes. A connection adds an event
@@ -49,6 +51,7 @@ Read this before changing an agent, skill, routine or memory.
     was deleted (a source posts it without a reply-to when none stands); an answer that still does not go out is noted on the task
     and the owner is told once (`replyMissed`). A deletion or wordless revision is held with the claim and says nothing on the task;
   - a routine or delegated task: a report on its task. The owner hears of it only through `notify`;
+  - a routine with `report: chat`: its agent's own chat with the owner (the run's final message, once);
   - a fast-lane chat: the lane's reply on the agent's chat task, or `core__notify` from a background run.
 
   A run with nothing to say ends with exactly `NO_REPLY` as its whole final message (`core/src/loop/parse.ts`). A new run

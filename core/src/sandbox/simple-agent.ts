@@ -38,8 +38,8 @@ export const AGENT_NEW_SCHEMA = {
 /** What `agent_new` needs of the install beyond the code host. `label`: a connection's name as the owner knows it. */
 export type NewAgents = Pick<WorkDeps, "now" | "attests"> & { label(connection: string): string; timeFormat(ws: WorkspaceId): Promise<ClockFormat> };
 
-// A name is picked by the job's first letter (Tess, ticket watcher), then the rest in order, the first that is free.
-const NAMES = "Ada Ben Cleo Dana Eli Finn Gwen Hugo Iris Jude Kira Leo Mona Nico Olga Pia Quinn Remy Suki Tess Uma Vera Wes Xena Yara Zane Amos Bea Cole Demi Ezra Faye Gus Hana Ivo Juno Kit Lena Milo Nell Otis Petra Rafa Saul Tara Vik Wren Yuri Zoe".split(" ");
+// A name is picked by the job's first letter (Tara, ticket watcher), then the rest in order, the first that is free. None is a shipped agent's.
+const NAMES = "Ada Ben Cleo Dana Eli Finn Gwen Hugo Ida Jude Kira Leo Mona Nico Olga Pia Quinn Remy Suki Tara Uma Vera Wes Xena Yara Zane Amos Bea Cole Demi Ezra Faye Gus Hana Ivo Juno Kit Lena Milo Nell Otis Petra Rafa Saul Toby Vince Wren Yuri Zoe".split(" ");
 const candidates = (job: string) => {
   const first = job.charAt(0).toUpperCase();
   return [...NAMES.filter((n) => n.startsWith(first)), ...NAMES.filter((n) => !n.startsWith(first))];

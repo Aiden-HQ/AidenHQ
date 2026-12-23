@@ -39,8 +39,9 @@ Aiden leads a team, and the team is yours to extend.
 - **Install from the catalog.** Ship merges pull requests once checks pass. The Maintainer triages and fixes the issues in
   repos you point it at. Aria runs your calendar. Security Watch scans for vulnerabilities and the Red Teamer attacks your
   own apps. Open Loops tracks what people owe you and drafts the chasers. Meeting notes, a UI designer and more.
-- **Or describe one in a sentence.** Tell the Agent Architect who you need. It first looks for an agent you could extend
-  or install, otherwise it designs a new one: handbook, tools, schedule. The code agent ships it behind your approval.
+- **Or describe one in a sentence.** Tell Aiden who you need. He first looks for an agent you could extend. One that reads
+  and reports is on your team in about a minute; for more, the Agent Architect designs it with you (handbook, tools, schedule) and
+  the code agent ships it behind your approval.
 
 What makes the agents powerful is the Agent OS under them. Each agent gets its own computer, its own memory, only the tools
 you grant it, and a team to hand work to. Every write an agent makes (a push, a deploy, a message, a config change)
