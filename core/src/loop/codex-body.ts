@@ -401,15 +401,20 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
     }
   };
 
-  // Whether the item's box before this one ended the same way: stopped for making no progress, or killed for memory.
+  // Whether the item's box before this one ended the same way: stopped for making no progress, or killed for memory. A stall the
+  // provider alone caused counts for neither side: every call the box made failed to connect (the gateway tries it again until
+  // the box is stopped), so it says nothing of the work.
   async function endedBefore(a: AttemptCtx, name: string, how: "progress" | "oom"): Promise<boolean> {
+    const cutOff = `(s.stop_reason = 'progress' and exists (select 1 from core.spend c where c.workspace_id = s.workspace_id and c.parent_id = s.envelope)
+      and not exists (select 1 from core.spend c where c.workspace_id = s.workspace_id and c.parent_id = s.envelope and (c.outcome is distinct from 'transient' or c.http_status is not null)))`;
     const seen = await a.step(`${name}:${how === "progress" ? "stalled" : "oom"}-before`, async () => {
       const { rows } = await store.pool.query(
-        `select stop_reason, coalesce((result->>'oom')::boolean, false) as oom from core.sandboxes where workspace_id = $1 and work_item = $2 and id <> $3 and kind = 'session' and spec->>'mode' = 'agent' and state in ('exited', 'collected')
-         order by coalesce(ended_at, created_at) desc, created_at desc limit 1`,
+        `select s.id, s.stop_reason, coalesce((s.result->>'oom')::boolean, false) as oom from core.sandboxes s where s.workspace_id = $1 and s.work_item = $2 and s.kind = 'session' and s.spec->>'mode' = 'agent' and s.state in ('exited', 'collected') and not ${cutOff}
+         order by s.id = $3 desc, coalesce(s.ended_at, s.created_at) desc, s.created_at desc limit 2`,
         [a.ws, a.item, sandboxIdOf(a.item, name)],
       );
-      return how === "progress" ? rows[0]?.stop_reason === "progress" : rows[0]?.oom === true;
+      const before = rows[0]?.id === sandboxIdOf(a.item, name) ? rows[1] : undefined;
+      return how === "progress" ? before?.stop_reason === "progress" : before?.oom === true;
     });
     return z.boolean().parse(seen);
   }
