@@ -1,7 +1,7 @@
 ---
 name: security-triage
 description: "Triages new vulnerability findings: reads what is new from src_security, verifies each critical or high one against the web, records verdicts, files one fix task per remediation target, tells the owner only what is theirs and logs the day's posture. Use on the Security scan triage routine and on a task about a scanner finding."
-tools: [ app_auditor.start_vibe_audit, security.scan_status, security.finding_verdict, security.security_app_audit, security.security_audit_started, apps.source_new, apps.source_ack, apps.warehouse_query, apps.app_list, apps.app_status, core.task_create, core.task_search, core.task_comment, core.task_close, core.team, core.notify, core.remind_at ]
+tools: [ app_auditor.start_vibe_audit, security.scan_status, security.finding_verdict, security.security_app_audit, security.security_audit_started, apps.source_new, apps.source_export, apps.source_ack, apps.warehouse_query, apps.app_list, apps.app_status, core.task_create, core.task_search, core.task_comment, core.task_close, core.team, core.notify, core.remind_at ]
 ---
 
 # Security scan triage
@@ -39,16 +39,22 @@ task's comments are the record: read them first; the closed-task path above appl
 reports exploited that no finding carries: find what we run that it affects (`package ILIKE`, `app_list`, the deployed
 version); each target to fix gets one task for the whole briefing, marker `security:zerowire:<guid>:<target>`, "exploited" in the title, routed as in step 5 of `references/file-and-report.md`.
 
-1. **Read what is new:** `source_new` on `src_security.findings`: triage that page's rows (steps 2-5), then `source_ack` the
-   cursor it returned (the page's highest `seq`), and repeat while `more` is true, since only the ack moves the cursor on.
-   Then do the same for `src_security.changes`, reading each change through its finding. Ack only a `seq` up to which every
-   row is triaged and judged: a row the run leaves unjudged — the task budget ran out, or the "Finish inside the run"
-   reservation deferred its target — blocks the ack at its `seq`, whether or not the budget ended mid-page, so ack the
-   `seq` of the last row of the longest fully triaged prefix, never higher (with no cursor yet, `source_new` reaches back
-   only a day). Work a page in `seq` order from its oldest row, so a prefix exists to ack even with no cursor yet and a
-   deferred row is never older than the cursor the next run resumes from. The next run starts after it, judges the next
-   targets, and passes a group once every row in it is judged. The per-target markers keep a re-read from filing twice (a
-   fixed target's new finding files as step 5 of `references/file-and-report.md` says).
+1. **Read what is new:** read `src_security.findings` in `seq` order from its oldest untriaged row, triage those rows
+   (steps 2-5), and then do the same for `src_security.changes`, reading each change through its finding; each view needs
+   its own `source_ack`. An ack cursor must meet two constraints: it must be at or below a cursor `source_new` or
+   `source_export` served to this agent for this view and filter (never a `seq` computed with `warehouse_query` above what
+   was served; a filtered read's cursor keeps its filter suffix), and it must be the `seq` of the last row of the longest
+   fully triaged and judged prefix — an unjudged or deferred row (the task budget ran out, or the "Finish inside the run"
+   reservation deferred its target) blocks the ack at its `seq`, whether or not the budget ended mid-page, so never ack
+   higher (with no cursor yet, either read reaches back only a day). Work
+   in `seq` order so a prefix exists to ack even with no cursor yet and the next run, which resumes after the ack, never
+   skips a deferred row; it judges the next targets, and passes a group once every row in it is judged. `source_new` is
+   the ordinary paging path: triage its character-capped page (about 12,000 characters), `source_ack` the cursor it
+   returned, and repeat while `more` is true, since only the ack moves the cursor on. A large backlog needs
+   `source_export`, the bulk path: it writes up to 5,000 rows per call as JSON Lines to the attempt workspace and returns
+   a cursor `source_ack` accepts; judge the exported rows, ack its cursor, and call it again until a batch returns no rows.
+   The per-target markers keep a re-read from
+   filing twice (a fixed target's new finding files as step 5 of `references/file-and-report.md` says).
 2. **Resolved rows** (`present = false`): first split by `out_of_scope_reason`. A reason starting `product:` is a product
    target this install no longer scans: close the open fix task you filed for it (`task_close` cancelled, one note saying its
    fixes arrive by upgrading) and leave a closed one as it is. Any other row with `out_of_scope_reason` set is
