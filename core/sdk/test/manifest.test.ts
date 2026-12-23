@@ -472,6 +472,12 @@ describe("oauth scope groups", () => {
     expect(errorsOf(base({ calls: { as: "bot", demo: ["list"] } })).length).toBeGreaterThan(0);
   });
 
+  test("report: chat is for a routine on a schedule, not one an event wakes", () => {
+    const r = { title: "R", agent: "assistant", description: "Reads.", report: "chat" };
+    expect(errorsOf(base({ routines: { r: { ...r, schedules: [{ schedule: "0 8 * * 1-5" }] } } }))).toEqual([]);
+    expect(errorsOf(base({ routines: { r: { ...r, event: { connection: "demo" } } } })).join()).toContain("report: chat is for a routine that runs on a schedule");
+  });
+
   test("a recipe is its recipe block: one routine on an existing agent, held to the tools it uses", () => {
     const routine = { title: "R", agent: "assistant", description: "Reads.", schedules: [{ schedule: "0 8 * * 1-5" }] };
     const recipe = (over: Record<string, unknown> = {}) => base({ connections: undefined, routines: { r: routine }, recipe: { needs: ["demo"], uses: { core: ["notify"] }, web_search: true, group: "g", sample: "Two things.", ...over } });

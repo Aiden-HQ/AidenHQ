@@ -41,8 +41,8 @@ tool is `code.agent_new` (`core/src/sandbox/simple-agent.ts`), on the same revie
 
 - **It only reads.** The tool takes a job, an instruction, the connections it reads, an optional schedule and an optional name; there is no
   field for a write, code, an app or a page. The module it renders says `read_only: true`, and the loader gives such an agent the read tools of
-  its connections and nothing else, default grants included (`seedGrants`, `core/src/modhost/declarations.ts`). It can still write to
-  the owner and keep its memory.
+  its connections and nothing else, default grants included (`seedGrants`, `core/src/modhost/declarations.ts`). A write granted to it any other way counts for nothing
+  (`toolFacts`, `core/src/policy/authorize.ts`), and saving one on its page is refused with why. It can still write to the owner and keep its memory.
 - **Whose word.** Only a run that answers the owner's own message, with nobody else's words in it, makes one (`needs_owner` and
   `askedInRun`); a run a schedule started never does. One message makes one agent, however often it is delivered.
 - **Its name** is picked from the job and free here, unless the owner gave one; nothing that exists is taken over. Its face is drawn from its key.

@@ -52,19 +52,20 @@ const keyOf = (name: string) => {
 const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 const list = (xs: string[]) => (xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs.at(-1)}`);
 
-/** The owner's message this run answers, or why no agent is made from it. */
-export async function askOf(tx: Tx, ref: AttemptRef, d: NewAgents): Promise<string | Refusal> {
+/** The owner's message this run answers, the request this very call (`effect`) already recorded, or why no agent is made. */
+export async function askOf(tx: Tx, ref: AttemptRef, effect: string | undefined, d: NewAgents): Promise<{ asked: string } | { args: unknown } | Refusal> {
   const run = z.object({ item: z.string(), scheduled: z.boolean() }).optional().parse(
     (await tx.query("select a.work_item as item, t.created_by->>'kind' = 'schedule' as scheduled from core.attempts a join core.tasks t on t.workspace_id = a.workspace_id and t.id = a.task_id where a.workspace_id = $1 and a.id = $2", [ref.ws, ref.attempt])).rows[0],
   );
   const asked = run && !run.scheduled ? await askedInRun({ tx, ws: ref.ws, ...d }, { item: run.item, task: ref.task }) : undefined;
   if (ref.authority !== "owner" || !asked) return refuse("not_the_owners_message", "nothing was made: a new agent comes only from the owner's own message, and this run has none, or has someone else's words beside it. Tell them so plainly; sending it again as a message of its own works");
-  // One message makes one agent, however often it is delivered.
-  const made = z.object({ name: z.string() }).optional().parse(
-    (await tx.query("select args->>'name' as name from core.writes where workspace_id = $1 and connection = 'code' and tool = 'agent_new' and args->>'asked' = $2 and state not in ('failed', 'refused', 'cancelled') limit 1", [ref.ws, asked.id])).rows[0],
+  // One message makes one agent, however often it is delivered (`writes_agent_new` holds two calls at once to it).
+  const made = z.object({ name: z.string(), args: z.unknown(), mine: z.boolean() }).optional().parse(
+    (await tx.query("select args->>'name' as name, args, effect_key is not distinct from $3 as mine from core.writes where workspace_id = $1 and connection = 'code' and tool = 'agent_new' and args->>'asked' = $2 and state not in ('failed', 'refused', 'cancelled') limit 1", [ref.ws, asked.id, effect ?? null])).rows[0],
   );
+  if (made?.mine) return { args: made.args };
   if (made) return refuse("already", `that message already made an agent, and nothing new was made: [open it](#/agents/t/${made.name}). For another one, the owner asks in a message of its own`);
-  return asked.id;
+  return { asked: asked.id };
 }
 
 const Conn = z.object({ name: z.string(), known: z.boolean(), reads: z.boolean() });

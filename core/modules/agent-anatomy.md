@@ -4,7 +4,7 @@ Read this before changing an agent, skill, routine or memory.
 
 - **Parts.** `manifest.yaml` declares the agents, routines, connections and grants. `agents/<key>/AGENTS.md` is the mission
   only; `skills/<name>/SKILL.md` is the how-to. An agent grants a connection as `connection: read|write|[tools]`.
-- **`read_only: true`** on an agent: of every connection it holds the read tools alone, whatever a default grant would add; naming a
+- **`read_only: true`** on an agent: of every connection it holds the read tools alone, whatever a default or a saved grant would add; naming a
   tool that writes refuses the module. AidenHQ's own tools (`core`) stay.
 - **Skills.** Each agent lists the skills it uses in `skills:`. The owner's every-agent list (Settings → Skills,
   `overrides.all.skills.add`) is added to every agent's effective list; a kit there says when it applies.
@@ -51,7 +51,7 @@ Read this before changing an agent, skill, routine or memory.
     was deleted (a source posts it without a reply-to when none stands); an answer that still does not go out is noted on the task
     and the owner is told once (`replyMissed`). A deletion or wordless revision is held with the claim and says nothing on the task;
   - a routine or delegated task: a report on its task. The owner hears of it only through `notify`;
-  - a routine with `report: chat`: its agent's own chat with the owner (the run's final message, once);
+  - a scheduled routine with `report: chat`: its agent's own chat with the owner (the run's final message, once);
   - a fast-lane chat: the lane's reply on the agent's chat task, or `core__notify` from a background run.
 
   A run with nothing to say ends with exactly `NO_REPLY` as its whole final message (`core/src/loop/parse.ts`). A new run

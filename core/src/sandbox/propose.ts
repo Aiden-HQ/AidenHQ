@@ -504,8 +504,8 @@ export function proposalHandlers(k: ProposalKit) {
     const args = AgentNewArgs.safeParse(c.args);
     if (!args.success) return refuse("bad_args", `pass { job, instruction, reads, schedule?, timezone?, name? }: ${z.prettifyError(args.error).slice(0, 300)}. An agent that changes something, or needs code, an app or a page of its own, is designed with the owner first`);
     try {
-      const asked = await store.tx((tx) => askOf(tx, ref, d));
-      if (typeof asked !== "string") return asked;
+      const ask = await store.tx((tx) => askOf(tx, ref, c.effect, d));
+      if (!("asked" in ask)) return ask;
       const repo = k.instanceRepo();
       if (!repo || !(await k.codeHost.reachable(repo, { write: true }))) return refuse("no_instance_repo", "this install has no instance repository the kernel can reach");
       const { head } = await git.fetch(repo);
@@ -513,7 +513,7 @@ export function proposalHandlers(k: ProposalKit) {
       const made = await store.tx((tx) => renderAgent(tx, c.ws, args.data, d, landed));
       if ("kind" in made) return made;
       const filed = await propose.prepare(c.ws, { ...made, base: head }, true);
-      return "kind" in filed ? filed : { args: { ...filed.args, asked } };
+      return "kind" in filed ? filed : { args: { ...filed.args, asked: ask.asked } };
     } catch (e) {
       return refuse("proposal_unavailable", `the agent could not be made, so nothing was written: ${errText(e).slice(0, 300)}`);
     }

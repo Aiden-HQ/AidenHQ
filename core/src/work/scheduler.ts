@@ -4,7 +4,7 @@ import { append } from "../events/index.ts";
 import { AgentId, AttemptId, Authority, onceEvery, type Provenance, refuse, type Refusal, TaskId, WorkspaceId, type Actor, ARMED, ELIGIBLE_SQL, OPEN_TASK, SLOTS, log } from "../kinds/index.ts";
 import type { SkipCode } from "../kinds/telemetry.ts";
 import { lowest } from "../policy/index.ts";
-import { lockDeclarations, tryLockRoutine, type Store, type Tx } from "../store/index.ts";
+import { lockDeclarations, lockNumbering, tryLockRoutine, type Store, type Tx } from "../store/index.ts";
 import { lastSlot, nextSlot } from "../schedule/index.ts";
 import { end, ONE_RUN, parkUnclaimed } from "./attempt.ts";
 import { serialPass, singleFlight, steps, within } from "../proc/index.ts";
@@ -51,7 +51,11 @@ type Pressed = { authority: Authority; scope: string[] | null; provenance: Prove
 // and the stale pass leaves it alone; one the owner `pressed` is a one-off with no `schedule_id`, filed once under its key.
 async function fileRun(w: W, s: { id: string; agent_id: AgentId; task_template: z.infer<typeof Template>; tz: string | null }, input: { key: string; body: Record<string, unknown> }, o: { markers?: string[]; slot?: Date; pressed?: Pressed } = {}) {
   // Its result lands in its agent's own chat, made here when the owner never wrote in it.
-  if (s.task_template.report?.own) await quietChatTask(w, s.agent_id, { kind: "system" });
+  if (s.task_template.report?.own) {
+    // A slot's lock order (locks.ts): numbering before the event head, which making the chat takes.
+    await lockNumbering(w.tx, w.ws);
+    await quietChatTask(w, s.agent_id, { kind: "system" });
+  }
   const { authority: own = "owner", reads, tools: listed } = s.task_template;
   const scope = o.pressed?.scope ?? null;
   const tools = (scope && listed?.filter((t) => scope.includes(t))) ?? listed ?? scope;

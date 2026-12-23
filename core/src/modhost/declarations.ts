@@ -192,8 +192,8 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
       [ws, key, a.name, a.model ?? "role:default", a.effort ?? null, [...new Set([...heldSkills(a.skills, skills), ...extraOf(key)])], m.name, a.description ?? ""],
     );
     const id = AgentId.parse(Row.parse(up.rows[0] ?? refuse(`agent ${key} belongs to another module`)).id);
-    // `internal` is the module's own routing declaration, not an owner-editable subject: it never takes a task.
-    await tx.query("update core.agents set internal = $3 where workspace_id = $1 and id = $2", [ws, id, a.internal === true]);
+    // `internal` (never takes a task) and `read_only` (authorize.ts holds it to reads) are the module's own declarations, not owner-editable subjects.
+    await tx.query("update core.agents set internal = $3, read_only = $4 where workspace_id = $1 and id = $2", [ws, id, a.internal === true, a.read_only === true]);
     const seeds: [Extract<Subject, { kind: "agent" }>["field"], unknown][] = [
       ["name", a.name],
       ["models", a.models ?? {}],
@@ -1003,6 +1003,7 @@ const TeamTemplate = z.object({
   max_parallel: z.coerce.number(),
   enabled: z.boolean(),
   reports_to: AgentId.nullable(),
+  read_only: z.boolean(),
 });
 
 /** Writes every team's members; a member no longer listed stops. */
@@ -1011,7 +1012,7 @@ export async function syncTeams(tx: Tx, ws: WorkspaceId, seed: Seed): Promise<vo
   const listed = new Map<string, string[]>();
   for (const team of Object.values(teams)) {
     const [mod = "", key = ""] = team.template.split(".");
-    const got = (await tx.query("select id, key, module, model, effort, skills, description, title, handbook, rules, models, max_parallel, enabled, reports_to from core.agents where workspace_id = $1 and key = $2 and module = $3 and template is null", [ws, key, mod])).rows[0];
+    const got = (await tx.query("select id, key, module, model, effort, skills, description, title, handbook, rules, models, max_parallel, enabled, reports_to, read_only from core.agents where workspace_id = $1 and key = $2 and module = $3 and template is null", [ws, key, mod])).rows[0];
     // The template's module isn't loaded: its members wait for its publish.
     if (!got) continue;
     const tpl = TeamTemplate.parse(got);
@@ -1048,7 +1049,7 @@ export async function syncTeams(tx: Tx, ws: WorkspaceId, seed: Seed): Promise<vo
           : models;
       for (const [field, value] of [["name", own.name ?? k], ["models", picks], ["enabled", tpl.enabled], ["handbook", handbook], ["rules", tpl.rules], ["max_parallel", own.max_parallel ?? tpl.max_parallel], ["title", own.title?.trim() ?? tpl.title], ["description", own.description?.trim() ?? tpl.description]] as const)
         await seed(tx, ws, { kind: "agent", agent: id, field }, value);
-      await tx.query("update core.agents set reports_to = $3 where workspace_id = $1 and id = $2", [ws, id, tpl.reports_to]);
+      await tx.query("update core.agents set reports_to = $3, read_only = $4 where workspace_id = $1 and id = $2", [ws, id, tpl.reports_to, tpl.read_only]);
       for (const g of grants) await seed(tx, ws, { kind: "grant", agent: id, connection: g.connection }, g.tools);
       // Nothing beyond its template's connections: an adopted agent's own grants go.
       const held = (await tx.query("select distinct connection from core.grants where workspace_id = $1 and agent_id = $2", [ws, id])).rows.map((r) => String(r.connection));

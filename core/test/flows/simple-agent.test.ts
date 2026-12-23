@@ -44,7 +44,7 @@ afterEach(async () => {
 
 const SAY = "Make me a bot that tells me every morning which security tickets nobody has picked up";
 const NEW = { job: "ticket watcher", instruction: "List the open security tickets with no assignee, one line each.", reads: ["jira"], schedule: "0 9 * * 1-5" };
-async function office(o: { review?: ReviewHook; jira?: string } = {}) {
+async function office(o: { review?: ReviewHook; jira?: string; together?: true } = {}) {
   open = await instanceWorld({ VERSION: "1\n" }, { official: OFFICIAL, ...(o.review ? { review: o.review } : {}) });
   const { h } = open;
   await h.q("update core.connections set status = $2 where workspace_id = $1 and name = 'jira'", [h.ws, o.jira ?? "connected"]);
@@ -59,7 +59,9 @@ async function office(o: { review?: ReviewHook; jira?: string } = {}) {
   h.bodies.set(aiden, async (ctx: AttemptCtx) => {
     const mine = asks;
     asks = [];
-    for (const [i, args] of mine.entries()) answers.push(await ctx.tool(`new${i}`, { connection: "code", tool: "agent_new", args }));
+    const call = (args: unknown, i: number) => ctx.tool(`new${i}`, { connection: "code", tool: "agent_new", args });
+    if (o.together) answers = await Promise.all(mine.map(call));
+    else for (const [i, args] of mine.entries()) answers.push(await call(args, i));
     return {};
   });
   /** The owner's message (or another's) starts Aiden's run, which makes these calls: what each answered. */
@@ -140,6 +142,13 @@ test("only the owner's own message makes one, once: not someone else's words, be
   expect(await team(p)).toEqual([{ key: "tara", name: "Tara", on: true }]);
 }, 60_000);
 
+test("two calls at once for one message still make one agent", async () => {
+  const p = await office({ together: true });
+  const both = await p.ask([NEW, { ...NEW, job: "bug counter" }]);
+  expect(both.map((r) => (r.kind === "ok" ? "made" : refusedWith(r))).sort()).toEqual(["already", "made"]);
+  expect(await team(p)).toHaveLength(1);
+}, 60_000);
+
 test("a name is never taken over: the next free one is picked, and one the owner chose is asked about", async () => {
   const p = await office();
   await p.h.tx((t) => createAgent(t, { key: "helper", name: "Tara", model: "m" }));
@@ -201,6 +210,17 @@ test("turned off it stops and comes back with Undo; edited to do more, it stays 
   await until("Tara to be back", async () => (await team(p))[0]?.on === true);
   await h.core.pass();
   expect(await results(p, "tara", 1)).toHaveLength(1);
+
+  // It only reads whoever gives it more: the owner's save says why, and a write it holds anyway is refused.
+  const subject = { kind: "grant" as const, agent: id, connection: "jira" };
+  const base = (await h.core.settings.read(h.ws, [subject]))[0]?.rev ?? 0;
+  expect(await h.core.settings.save(h.ws, { changes: [{ subject, value: ["create", "search"], base }], by: h.owner, authority: "owner", via: "board" })).toMatchObject({ kind: "refused", code: "read_only" });
+  await h.tx((t) => grant(t, id, "jira", "create"));
+  let wrote: ToolResult | undefined;
+  h.bodies.set(id, async (ctx: AttemptCtx) => ((wrote = await ctx.tool("write", { connection: "jira", tool: "create", args: {} })), {}));
+  await h.task(id);
+  expect(refusedWith(await until("the write to answer", async () => wrote))).toBe("not_granted");
+  h.bodies.delete(id);
 
   // The Architect's change lands in the same module, under the same key.
   const file = "modules/tara/manifest.yaml";

@@ -903,7 +903,7 @@ export const Routine = z.strictObject({
   // The tools its runs are held to, as a recipe's `recipe.uses` (resolved against its agent's grants): what a run of this routine
   // may call, whatever else its agent holds.
   uses: Grants.optional(),
-  // Each run's final message is posted in its agent's own chat with the owner, instead of staying on the run's task.
+  // Each scheduled run's final message is posted in its agent's own chat with the owner, instead of staying on the run's task.
   report: z.literal("chat").optional(),
 });
 export type RoutineDecl = z.infer<typeof Routine>;
@@ -1300,6 +1300,7 @@ export const Manifest = z.strictObject({
     }
   }
   for (const [id, pg] of Object.entries(m.pages ?? {})) if (!Object.hasOwn(m.connections ?? {}, pg.connection)) fail(["pages", id, "connection"], `page ${id} names ${pg.connection}, which is not one of this module's connections`);
+  for (const [r, x] of Object.entries(m.routines ?? {})) if (x.event && x.report) fail(["routines", r, "report"], "report: chat is for a routine that runs on a schedule: an event's runs share one task and post nothing");
   for (const [key, a] of Object.entries(m.agents ?? {})) {
     if (a.reports_to === key) fail(["agents", key, "reports_to"], "an agent does not report to itself");
     if (RESERVED_AGENT_KEYS.has(key)) fail(["agents", key], `an agent key can't be one of the board's page names (${[...RESERVED_AGENT_KEYS].join(", ")})`);
