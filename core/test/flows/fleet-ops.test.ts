@@ -657,6 +657,12 @@ test("an owner call reaches the owner only while live state backs it", async () 
   expect(afterPage[0]).toContain("queued for the owner");
   expect(afterPage[1]).toContain("already_told");
   expect((await l.events("notice.owner")).at(-1)?.body).toMatchObject({ kind: "alert", text: "Extra lost its credential: re-save it on its module page.", subject: "connection:extra:reconnect" });
+  // Repaired and lost again the same day: a new incident is told again.
+  const again = () => l!.tx((t) => checkOwnerCall(t.tx, t.ws, { class: "access", connection: "extra", need: "reconnect" }));
+  expect(await again()).toMatchObject({ code: "already_told" });
+  await l.q("update core.tasks set status = 'done' where workspace_id = $1 and id in (select task_id from core.task_markers where marker = 'incident:conn|health')", [l.ws]);
+  await l.tx((t) => raiseIncident(t, "conn", { cause: "health", episode: "2", title: "conn keeps failing", body: "Another app stopped connecting.", facts: { connection: "extra", owner_action: "reconnect" } }));
+  expect(await again()).toBeUndefined();
 }, 30_000);
 
 test("an optional connection pages the owner only for a verified secret-map reconnect or reinstall", async () => {
