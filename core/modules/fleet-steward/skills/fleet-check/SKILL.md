@@ -35,8 +35,8 @@ for `chief-of-staff`, titled "Decide for the owner: #<n>", with the question, th
 `owner` value, and log `owner-call`; keep the task that files it open until the chief's answer returns (a check run's
 task waits for that rather than closing in step 4). When no class fits and you can quote the line in their owner
 decisions that reserves the call, file it with that quote and `owner_decision: true` instead (only the Steward, for the
-chief of staff): the chief's `ask` then reaches the owner. An issue in a repo with fixes on that waits on a label goes to
-the Maintainer (`task_create`), which briefs the fix itself.
+chief of staff): the chief's `ask` then reaches the owner. An issue waiting on a label goes to the Maintainer
+(`task_create`), which briefs the fix itself where that repo takes fixes.
 
 ## Agents' questions ("Answer a question: …")
 
