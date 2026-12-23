@@ -10,7 +10,6 @@ export const screenUrl = (viewer: string) => `${location.protocol === "https:" ?
 export interface Current { title: string; url: string; phase: string; since: string | null; by_link: boolean }
 export interface Next {
   event_id: string;
-  account?: string;
   repeats: boolean;
   title: string;
   start: string;

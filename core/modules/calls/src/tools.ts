@@ -14,7 +14,6 @@ const wake = (ctx: HostApi, change?: Change) => ctx.events.append({ kind: "calls
 const none = z.strictObject({});
 const Event = z.strictObject({
   event_id: z.string().min(1).max(1024).describe("the calendar event's id, as calendar_list_events gives it"),
-  account: z.string().max(320).optional(),
   every: z.boolean().optional().describe("every occurrence of a repeating call, not only this one"),
 });
 
@@ -47,7 +46,6 @@ async function state(ctx: HostApi): Promise<unknown> {
     const coming = isComing(e, answer);
     next.push({
       event_id: String(r.id),
-      ...(typeof r.account === "string" ? { account: r.account } : {}),
       repeats: series !== null,
       title: String(r.title),
       start: iso(r.starts_at),
@@ -78,7 +76,7 @@ async function state(ctx: HostApi): Promise<unknown> {
 /** The event the owner named, read as it stands, and the key their word goes on. */
 async function named(ctx: HostApi, a: z.output<typeof Event>): Promise<{ self: string | undefined; e: Meet; key: string }> {
   const self = await address(ctx);
-  const e = await reread(ctx, self, a.event_id, a.account ?? null);
+  const e = await reread(ctx, self, a.event_id);
   if (e === "gone") throw new Refused("that event is gone, cancelled, or has no Google Meet link");
   if (e === "unknown") throw new Refused("the calendar could not be read just now: try again in a minute");
   return { self, e, key: a.every && e.series ? e.series : e.id };
@@ -93,19 +91,22 @@ async function answer(ctx: HostApi, key: string, series: string | null, join: bo
 
 async function joinEvent(ctx: HostApi, a: z.output<typeof Event>): Promise<unknown> {
   const { self, e, key } = await named(ctx, a);
+  const running = e.start.getTime() <= Date.now() && e.end.getTime() > Date.now();
+  const current = running ? await live(ctx.db.query) : undefined;
+  if (current && current.event_id !== e.id) throw new Refused(`${await assistant(ctx)} is in another call: ask it to leave first`);
   await answer(ctx, key, a.every ? e.series : null, true);
-  const change = !e.guest && e.canAdd && self !== undefined ? guestChange(key, e.account, self, true) : undefined;
+  const change = !e.guest && e.canAdd && self !== undefined ? guestChange(key, self, true) : undefined;
   const added = e.guest || change !== undefined;
   // A call already running is joined now; a later one when it starts.
-  if (e.start.getTime() <= Date.now() && e.end.getTime() > Date.now()) await ask(ctx, e.url);
+  if (running && !current) await ask(ctx, e.url);
   await wake(ctx, change);
   return { coming: true, title: e.title, ...(added ? {} : { by_link: true, note: "You can't add guests to this event, so it joins by the link: ask the host to let it in." }) };
 }
 
-const Join = z.strictObject({ url: z.string().min(1).max(500).optional().describe("a Google Meet link"), event_id: Event.shape.event_id.optional(), account: Event.shape.account, every: Event.shape.every });
+const Join = z.strictObject({ url: z.string().min(1).max(500).optional().describe("a Google Meet link"), event_id: Event.shape.event_id.optional(), every: Event.shape.every });
 
 async function join(a: z.output<typeof Join>, ctx: HostApi): Promise<unknown> {
-  if (a.event_id !== undefined && a.url === undefined) return joinEvent(ctx, { event_id: a.event_id, account: a.account, every: a.every });
+  if (a.event_id !== undefined && a.url === undefined) return joinEvent(ctx, { event_id: a.event_id, every: a.every });
   if (a.url === undefined || a.event_id !== undefined) throw new Refused("give either the event's id or a Google Meet link");
   const got = await ask(ctx, a.url);
   if (got === "not_meet") throw new Refused("that is not a Google Meet link, like https://meet.google.com/abc-defg-hij");
@@ -117,7 +118,8 @@ async function join(a: z.output<typeof Join>, ctx: HostApi): Promise<unknown> {
 async function leaveCall(ctx: HostApi, id: string): Promise<void> {
   // Recorded first: a call asked to leave is over even if the service can't be told right now.
   await finish(ctx.db.query, id, "left");
-  await service.leave(ctx, id);
+  // The next pass asks again while the service still holds the call.
+  await service.leave(ctx, id).catch(() => undefined);
 }
 
 async function skip(a: z.output<typeof Event>, ctx: HostApi): Promise<unknown> {
@@ -128,7 +130,7 @@ async function skip(a: z.output<typeof Event>, ctx: HostApi): Promise<unknown> {
   await q(`delete from calls where state = 'due' and ${of}`, [key]);
   const [current] = await calls(q, `state = 'live' and ${of}`, [key]);
   if (current) await leaveCall(ctx, current.id);
-  await wake(ctx, e.guest && e.mine && self ? guestChange(key, e.account, self, false) : undefined);
+  await wake(ctx, e.guest && e.mine && self ? guestChange(key, self, false) : undefined);
   return { coming: false, title: e.title };
 }
 
@@ -143,9 +145,8 @@ async function leave(ctx: HostApi): Promise<unknown> {
 async function tryCall(ctx: HostApi): Promise<unknown> {
   const self = await address(ctx);
   if (!self) throw new Refused("sign the assistant in first, so it can be invited");
-  const name = await assistant(ctx);
   // The next pass makes the event and the one after joins it: the page shows the call, and its link, once Aiden is asked in.
-  await wake(ctx, { tool: "calendar_create_call", args: { title: `Try a call with ${name}`, minutes: 10, guest: self, request_key: `calls-try-${randomUUID()}` } });
+  await wake(ctx, { tool: "calendar_create_call", args: { minutes: 10, guest: self, request_key: `calls-try-${randomUUID()}` } });
   return { making: true };
 }
 

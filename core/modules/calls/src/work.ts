@@ -19,6 +19,8 @@ const PASTED_MS = 60 * 60_000;
 async function reconcile(ctx: HostApi, now: Date, status: service.Status): Promise<void> {
   const q = ctx.db.query;
   const on = status.call?.id;
+  // Asked to leave while the service could not be told: asked again until it has left.
+  if (on && (await calls(q, "id::text = $1 and state = 'done'", [on])).length) await service.leave(ctx, on).catch(() => undefined);
   // A join whose answer was lost: the service took it, so it is the call Aiden is in.
   if (on && !(await live(q))) await q("update calls set state = 'live', phase = 'joining', asked_at = $2 where id::text = $1 and state = 'due'", [on, now]);
   const call = await live(q);
@@ -42,9 +44,9 @@ export const isComing = (e: { guest: boolean; mine: boolean }, answer: boolean |
 async function owe(ctx: HostApi, now: Date, e: Meet): Promise<void> {
   const late = now.getTime() - e.start.getTime() > GRACE_MS;
   await ctx.db.query(
-    `insert into calls (event_id, series_id, account, url, title, starts_at, ends_at, event, by_link, state, outcome) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+    `insert into calls (event_id, series_id, url, title, starts_at, ends_at, event, by_link, state, outcome) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
      on conflict (event_id, starts_at) do update set url = excluded.url, title = excluded.title, ends_at = excluded.ends_at, event = excluded.event, by_link = excluded.by_link`,
-    [e.id, e.series, e.account, e.url, e.title, e.start, e.end, JSON.stringify(e.event), !e.guest && !e.canAdd, late ? "done" : "due", late ? "missed" : null],
+    [e.id, e.series, e.url, e.title, e.start, e.end, JSON.stringify(e.event), !e.guest && !e.canAdd, late ? "done" : "due", late ? "missed" : null],
   );
 }
 
@@ -57,9 +59,9 @@ async function adopt(ctx: HostApi, pasted: Call, now: Date, found: Meet[]): Prom
     if (row) await q("delete from calls where id = $1", [pasted.id]);
     // The occurrence may have been joined before: the same row is asked again, so its transcript goes on.
     await q(
-      `update calls set event_id = $2, account = $3, title = $4, starts_at = $5, ends_at = $6, event = $7, queued_at = $8, series_id = $9, by_link = $10, manual = true,
+      `update calls set event_id = $2, title = $3, starts_at = $4, ends_at = $5, event = $6, queued_at = $7, series_id = $8, by_link = $9, manual = true,
          state = case when state = 'live' then state else 'due' end, outcome = null, told = null, handed = null, ended_at = null where id = $1`,
-      [row?.id ?? pasted.id, e.id, e.account, e.title, e.start, e.end, JSON.stringify(e.event), pasted.queued_at, e.series, !e.guest && !e.canAdd],
+      [row?.id ?? pasted.id, e.id, e.title, e.start, e.end, JSON.stringify(e.event), pasted.queued_at, e.series, !e.guest && !e.canAdd],
     );
   });
 }
@@ -107,9 +109,11 @@ async function sync(ctx: HostApi, now: Date, self: string | undefined, position:
   await ctx.db.tx(async ({ query }) => {
     await query("delete from upcoming");
     for (const e of found) {
-      await query("insert into upcoming (id, series_id, account, title, starts_at, ends_at, url, guest, can_add, mine, organizer) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) on conflict (id) do nothing", [e.id, e.series, e.account, e.title, e.start, e.end, e.url, e.guest, e.canAdd, e.mine, e.organizer]);
+      await query("insert into upcoming (id, series_id, title, starts_at, ends_at, url, guest, can_add, mine, organizer) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) on conflict (id) do nothing", [e.id, e.series, e.title, e.start, e.end, e.url, e.guest, e.canAdd, e.mine, e.organizer]);
     }
     await query("update control set calendar = true");
+    // A word about a call still on the calendar is kept; retention drops the others.
+    await query("update wanted set at = now() where key = any($1::text[])", [found.flatMap((e) => [e.id, ...(e.series ? [e.series] : [])])]);
   });
   return out;
 }
@@ -164,19 +168,24 @@ async function join(ctx: HostApi, now: Date, self: string | undefined, status: s
       return out;
     }
     if ((paused && !call.manual) || !status) continue;
+    let url = call.url;
     if (call.event_id) {
-      const e = await reread(ctx, self, call.event_id, call.account);
+      const e = await reread(ctx, self, call.event_id);
       if (e === "unknown") return out;
       // Moved, cancelled or uninvited since it was listed: a moved one is owed again at its new time.
       if (!call.manual && (e === "gone" || e.start.getTime() !== call.starts_at.getTime() || !isComing(e, await answerFor(q, e.id, e.series)))) {
         await q("delete from calls where id = $1", [call.id]);
         continue;
       }
+      if (e !== "gone") {
+        url = e.url;
+        await q("update calls set url = $2, event = $3 where id = $1", [call.id, url, JSON.stringify(e.event)]);
+      }
     }
     const { name, notice } = await introduction(ctx);
     // Recorded before asking, so a lost answer can never lead to asking twice.
     await q("update calls set state = 'live', phase = 'joining', asked_at = $2, missing_since = null, name = $3, muted = false, people = null where id = $1 and state = 'due'", [call.id, now, name]);
-    if (!(await service.join(ctx, { id: call.id, url: call.url, notice, name: name.slice(0, 60) }))) await q("update calls set state = 'due', phase = null, asked_at = null where id = $1 and state = 'live'", [call.id]);
+    if (!(await service.join(ctx, { id: call.id, url, notice, name: name.slice(0, 60) }))) await q("update calls set state = 'due', phase = null, asked_at = null where id = $1 and state = 'live'", [call.id]);
     return out;
   }
   return out;
@@ -232,7 +241,14 @@ async function report(ctx: HostApi, position: string, now: Date): Promise<Effect
   return out;
 }
 
-const Due = z.object({ events: z.array(z.object({ position: z.string(), at: z.string(), kind: z.string(), body: z.object({ change: Change.optional() }).loose().catch({}) })) });
+const Due = z.object({ events: z.array(z.object({ position: z.string(), at: z.string(), kind: z.string(), body: z.object({ change: Change.optional(), ref: z.string().optional(), outcome: z.string().optional() }).loose().catch({}) })) });
+
+/** A calendar change that did not happen is said once; Aiden still goes where the owner said, by the link. */
+const NOT_CHANGED: Record<string, string> = {
+  add: "I couldn't add myself to that event as a guest, so I'll join by the link: let me in when I ask.",
+  remove: "I couldn't take myself off that event's guest list. I still won't join it.",
+  try: "I couldn't put a test call on your calendar. Paste a Meet link on the Calls page instead.",
+};
 
 export async function onDue(input: unknown, ctx: HostApi): Promise<Effect[]> {
   const { events } = Due.parse(input);
@@ -241,7 +257,18 @@ export async function onDue(input: unknown, ctx: HostApi): Promise<Effect[]> {
   // A nudge from the page or the listener is an event delivery, kept to the database: it only asks for the pass.
   const nudges = events.filter((e) => e.kind === "calls.asked");
   if (nudges.length === events.length) return nudges.map((e) => ({ position: e.position, kind: "emit" as const, event: "calls.due", body: e.body }));
-  const changes = events.flatMap((e): Effect[] => (e.kind === "calls.due" && e.body.change ? [{ position: e.position, kind: "call", connection: "google_workspace", ...e.body.change }] : []));
+  const changes = events.flatMap((e): Effect[] => {
+    const change = e.kind === "calls.due" ? e.body.change : undefined;
+    if (!change) return [];
+    const what = change.tool === "calendar_create_call" ? "try" : change.args.present ? "add" : "remove";
+    return [{ position: e.position, kind: "call", connection: "google_workspace", ...change, ref: `${what}:${e.position}` }];
+  });
+  // How those calls ended comes back as their own events.
+  const failed = events.flatMap((e): Effect[] => {
+    const text = e.kind === "call.outcome" && e.body.outcome !== "delivered" ? NOT_CHANGED[e.body.ref?.split(":")[0] ?? ""] : undefined;
+    return text ? [{ position: e.position, kind: "notify", notice: { kind: "alert", text, dedupe_key: `calls:change:${e.body.ref}` } }] : [];
+  });
+  if (events.every((e) => e.kind === "call.outcome")) return failed;
   const now = new Date(last.at);
   const status = await service.status(ctx);
   if (status?.address) await ctx.db.query("update control set address = $1", [status.address]);
@@ -250,7 +277,7 @@ export async function onDue(input: unknown, ctx: HostApi): Promise<Effect[]> {
   if (status) await reconcile(ctx, now, status);
   const asks = await sync(ctx, now, self, last.position);
   const joins = await join(ctx, now, self, status, last.position);
-  return [...nudges.map((e): Effect => ({ position: e.position, kind: "emit", event: "calls.due", body: e.body })), ...changes, ...asks, ...joins, ...(await report(ctx, last.position, now))];
+  return [...nudges.map((e): Effect => ({ position: e.position, kind: "emit", event: "calls.due", body: e.body })), ...changes, ...failed, ...asks, ...joins, ...(await report(ctx, last.position, now))];
 }
 
 /** A pasted link, asked for by hand: the next pass stamps it with its own clock and joins it. */

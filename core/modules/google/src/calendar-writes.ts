@@ -219,9 +219,9 @@ calendarWrites.calendar_set_guest = write(
 );
 calendarWrites.calendar_create_call = write(
   "Make a short Google Meet call starting now on the owner's calendar with one guest, emailing nobody. request_key makes a retried call create one event. Reviewed before it runs.",
-  z.strictObject({ title: z.string().trim().min(1).max(120), minutes: z.number().int().min(5).max(60), guest: z.email().max(320), request_key: z.string().min(8).max(100), account }),
+  z.strictObject({ minutes: z.number().int().min(5).max(60), guest: z.email().max(320), request_key: z.string().min(8).max(100), account }),
   (a, c) => {
     const start = Date.now();
-    return calendarWrites.calendar_create_event!.plan({ title: a.title, start: iso(start), end: iso(start + a.minutes * 60_000), attendees: [a.guest], meet: true, send_updates: "none", allow_conflict: true, request_key: a.request_key, account: a.account }, c);
+    return calendarWrites.calendar_create_event!.plan({ title: "Test call with your assistant", start: iso(start), end: iso(start + a.minutes * 60_000), attendees: [a.guest], meet: true, send_updates: "none", allow_conflict: true, request_key: a.request_key, account: a.account }, c);
   },
 );

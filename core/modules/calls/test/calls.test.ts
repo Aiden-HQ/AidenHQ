@@ -42,12 +42,13 @@ migrations: true
   },
   calendar_set_guest: async (a, ctx) => {
     const r = (await ctx.db.query("select event from calendar_events where id = $1", [a.id])).rows[0];
+    if (r.event.locked) throw new Error("Google API 403: Forbidden");
     const rest = r.event.attendees.filter((g) => g.email !== a.email);
     await ctx.db.query("update calendar_events set event = $2 where id = $1", [a.id, JSON.stringify({ ...r.event, attendees: a.present ? [...rest, { email: a.email }] : rest })]);
     return { id: a.id };
   },
   calendar_create_call: async (a, ctx) => {
-    const event = { id: "evt-try", title: a.title, start: new Date().toISOString(), end: new Date(Date.now() + a.minutes * 60_000).toISOString(), meet_link: "https://meet.google.com/try-abcd-efg", attendees: [{ email: a.guest }] };
+    const event = { id: "evt-try", title: "Test call with your assistant", start: new Date().toISOString(), end: new Date(Date.now() + a.minutes * 60_000).toISOString(), meet_link: "https://meet.google.com/try-abcd-efg", attendees: [{ email: a.guest }] };
     await ctx.db.query("insert into calendar_events (id, event) values ($1, $2)", [event.id, JSON.stringify(event)]);
     return { id: event.id };
   },
@@ -142,6 +143,12 @@ test("a call moved or cancelled since it was listed is not joined", async () => 
   expect(await rows()).toEqual([]);
 });
 
+test("the link is the one the calendar holds as Aiden joins", async () => {
+  await calendar(event("evt-relinked", 0, 30), { meet_link: "https://meet.google.com/new-link-abc" });
+  await tick();
+  expect(meet.joins.map((j) => j.url)).toEqual(["https://meet.google.com/new-link-abc"]);
+});
+
 test("a start missed by downtime is not joined late", async () => {
   await calendar(event("evt-late", -20, 30));
   await tick();
@@ -175,6 +182,8 @@ test("asked to leave in the call, or from the page, Aiden never joins that call 
 
   await calendar(event("evt-page", 0, 30, "xyz-abcd-efg"));
   await tick();
+  // The service can't be told at once; the next pass tells it.
+  meet.deaf = 1;
   expect((await press("calls_leave")).kind).toBe("ok");
   await tick();
   expect([meet.joins.length, meet.left.length]).toEqual([2, 1]);
@@ -317,6 +326,25 @@ test("the owner's own event is joined once they ask: Aiden is added as a guest, 
   await settle();
   expect(await guests("evt-locked")).not.toContain(AIDEN);
   expect(meet.joins.map((j) => j.url)).toEqual(["https://meet.google.com/xyz-abcd-efg"]);
+});
+
+test("asked into a running call while in another, Aiden says so; a guest it could not add is said once", async () => {
+  await calendar(event("evt-busy", -1, 30));
+  await tick();
+  const plain = (id: string, from: number, code: string): Event => ({ ...event(id, from, from + 30, code), attendees: [{ email: "owner@example.test", self: true }] });
+  await calendar(plain("evt-second-mine", -1, "xyz-abcd-efg"));
+  await calendar({ ...plain("evt-refused", 60, "qrs-tuvw-xyz"), locked: true } as Event); // as: a flag only the stand-in reads
+  await tick();
+  expect((await press("calls_join", { event_id: "evt-second-mine" })).kind).not.toBe("ok");
+  expect(await guests("evt-second-mine")).not.toContain(AIDEN);
+  const since = await head();
+  expect((await press("calls_join", { event_id: "evt-refused" })).kind).toBe("ok");
+  const said = await until("the word about the guest list", async () => {
+    await drainModule(h, "calls");
+    const got = (await alerts(since)).filter((a) => a.includes("couldn't add myself"));
+    return got.length > 0 && got;
+  }, 30_000);
+  expect(said.length).toBe(1);
 });
 
 test("Try a call makes a short call with Aiden on the calendar and joins it", async () => {

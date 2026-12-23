@@ -2,7 +2,6 @@
 create table calls (
   id uuid primary key default gen_random_uuid(),
   event_id text,
-  account text,
   url text not null,
   title text not null,
   starts_at timestamptz not null,
@@ -42,7 +41,6 @@ create unique index calls_one_live on calls (state) where state = 'live';
 create table upcoming (
   id text primary key,
   series_id text,
-  account text,
   title text not null,
   starts_at timestamptz not null,
   ends_at timestamptz not null,

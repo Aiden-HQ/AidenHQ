@@ -152,7 +152,7 @@ const dayOf = (iso: string) => {
 function NextRow({ c, name, act, busy }: { c: Next; name: string; act: Act; busy: boolean }) {
   // A repeating call asks which: this one, or every time.
   const [choosing, setChoosing] = useState<Action | null>(null);
-  const args = { event_id: c.event_id, ...(c.account ? { account: c.account } : {}) };
+  const args = { event_id: c.event_id };
   const press = (action: Action) => (c.repeats ? setChoosing(action) : act(action, args));
   const pick = (every: boolean) => (setChoosing(null), act(choosing!, { ...args, ...(every ? { every } : {}) }));
   return (

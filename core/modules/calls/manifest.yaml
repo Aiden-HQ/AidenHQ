@@ -63,7 +63,7 @@ events:
 ticks:
   minute: { schedule: "* * * * *" }
 subscribes:
-  calls: { handler: on_due, filter: { kind: [calls.due, calls.tick, calls.asked] } }
+  calls: { handler: on_due, filter: { kind: [calls.due, calls.tick, calls.asked, call.outcome] } }
   # Meeting notes wrote up a call Aiden sat in.
   meetings: { handler: on_note, filter: { kind: [meetings.call_noted] } }
 agents:

@@ -32,3 +32,6 @@ refusals in a row pause joining until the owner resumes. Each problem is one mes
 A call with lines becomes `calls.ended`; `meetings` (if on) keeps it as a source matched to the calendar event by id, so
 notes and tasks are filed once, and Google's own transcript lands on the same meeting. When the meeting is published,
 `meetings.call_noted` gives this module the recap (only from what was said) and the owner's one message.
+
+Limits: only the calendar of the default Google account is read (the listing tool is not swept across accounts). A guest
+change that fails is said once and Aiden joins by the link instead.

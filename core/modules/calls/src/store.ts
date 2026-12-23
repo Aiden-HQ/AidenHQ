@@ -6,7 +6,6 @@ export type Query = HostApi["db"]["query"];
 export type Call = {
   id: string;
   event_id: string | null;
-  account: string | null;
   url: string;
   title: string;
   starts_at: Date;
@@ -33,7 +32,6 @@ const text = (v: unknown): string | null => (typeof v === "string" ? v : null);
 const callOf = (r: Record<string, unknown>): Call => ({
   id: String(r.id),
   event_id: text(r.event_id),
-  account: text(r.account),
   url: String(r.url),
   title: String(r.title),
   starts_at: must(r.starts_at),

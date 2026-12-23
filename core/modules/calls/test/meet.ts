@@ -20,6 +20,8 @@ export function fakeMeet() {
     on: undefined as string | undefined, // as: the fake's own state
     joins: [] as { id: string; url: string; notice: string; name: string }[], // as: the fake's own state
     left: [] as string[], // as: the fake's own state
+    /** Leave requests that fail before one gets through. */
+    deaf: 0,
     events: [] as Body[], // as: the fake's own state
     /** Something that happens in the call Aiden is in. */
     happens(e: Body) {
@@ -40,6 +42,7 @@ export function fakeMeet() {
       meet.left.length = 0;
       meet.chats.length = 0;
       meet.signedIn = true;
+      meet.deaf = 0;
     },
     close: async () => (wake(), server.stop(true)),
   };
@@ -69,6 +72,7 @@ export function fakeMeet() {
         return new Response(null, { status: 202 });
       }
       if (at.pathname === "/leave") {
+        if (meet.deaf-- > 0) return new Response("later", { status: 503 });
         const { id } = (await req.json()) as { id: string }; // as: what the module under test sends
         meet.left.push(id);
         if (meet.on === id) meet.happens({ type: "state", call: id, state: "idle", reason: "left" });
