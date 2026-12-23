@@ -299,8 +299,18 @@ export const CORE_DECLS = {
   },
   task_recurring: {
     access: "write", fenced: false, granted: true,
-    text: "On the owner's request: make a task recurring (`set`, with a five-field `cron` and an IANA `tz`), or run its recurring work now (`run_now`). Each run follows the task's body as its instructions; an owner's task runs as yours. A change to a recurring task's time, a pause or a resume is change_settings on its schedule (task_get shows the schedule and its revisions). Refused unless the run has owner authority.",
-    schema: z.object({ task: Num, action: z.enum(["set", "run_now"]), cron: z.string().min(9).max(100).optional(), tz: z.string().min(1).max(64).optional() }),
+    text: "Work that repeats, on the owner's own request. `create` makes a task that repeats from the message they just sent: `title`, `body` (what each run reads and what it reports, complete on its own), `agent` (the key of the agent whose work it is; you when left out) and `cron` (five fields in digits, `0 9 * * 1-5` for weekdays at 9). It runs once at once, and every result lands in the conversation they asked in. `needs`: the connections it reads (fleet_catalog names them). `writes`: the tools (`<connection>.<tool>`) their words ask it to change something with; without it the task reads and reports. Two things at the same time for one agent are one task: put both in its `body`. The answer is what to tell them. `stop` ends one (`task`: the number of the task that repeats), `run_now` runs it now, and `set` makes an existing task of theirs, or your own work, repeat (`task`, `cron`; an owner's task runs as yours). Its time, a pause and a resume are change_settings on its schedule (task_get shows the schedule and its revisions). `tz`: an IANA zone, only when they name another than theirs. Refused unless the run has owner authority.",
+    schema: z.object({
+      action: z.enum(["create", "set", "run_now", "stop"]),
+      task: Num.optional(),
+      title: z.string().trim().min(1).max(200).optional(),
+      body: z.string().trim().min(1).max(20_000).optional(),
+      agent: AgentKey.optional(),
+      cron: z.string().min(6).max(100).optional(),
+      tz: z.string().min(1).max(64).optional(),
+      needs: z.array(z.string().min(1).max(100)).max(10).optional(),
+      writes: z.array(z.string().min(3).max(200)).max(20).optional(),
+    }),
   },
   task_merge: {
     access: "write", fenced: false, granted: true,

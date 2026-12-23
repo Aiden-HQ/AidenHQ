@@ -1172,8 +1172,10 @@ test("a file a run attached belongs to that run's reply; one the owner uploaded 
     await x.tx((t) => attach(t, a.task, { name: "chart.png", mime: "image/png", bytes: Buffer.from("png"), by: { kind: "agent", agent: a.agent, attempt: a.attempt } }));
     await a.comment("reply", "Here is the chart.");
     // A progress notice after it is not the reply.
-    await x.tx((t) => comment(t, a.task, { body: "Filing it.", by: { kind: "agent", agent: a.agent, attempt: a.attempt } }));
-    await x.q("update core.comments set kind = 'notice' where body = 'Filing it.'");
+    await x.tx(async (t) => {
+      await comment(t, a.task, { body: "Filing it.", by: { kind: "agent", agent: a.agent, attempt: a.attempt } });
+      await t.tx.query("update core.comments set kind = 'notice' where body = 'Filing it.'");
+    });
     return {};
   });
   const task = await x.task(maker, { title: "Chart the tickets" });

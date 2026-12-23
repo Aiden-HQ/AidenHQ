@@ -4,7 +4,7 @@ import { Actor, AgentId, maskOwnerText, ownerSaid, refuse, TaskId, type Refusal,
 import { cutTitle } from "../text/index.ts";
 import { leadAgent } from "./lead.ts";
 import { fleetWork } from "./owner-call.ts";
-import { authorityFor, comment, createTask, emit, quietChatTask, type W } from "./tasks.ts";
+import { authorityFor, comment, createTask, emit, quietChatTask, Report, type W } from "./tasks.ts";
 
 // The owner's chats: a chat is a task that names the agent it is with (`chat_agent`), and an agent has as many as the owner
 // starts. `agents.chat_task` is only the one chat a channel's messages land in (`chatTask`). Settling is the Board's own
@@ -35,18 +35,22 @@ export async function chatOf(w: Pick<W, "tx" | "ws">, task: TaskId): Promise<Cha
 
 const NOTICE_MAX = 4_000;
 
+/** The words as one notice holds them: cut, with a pointer to the whole on task `number`. */
+function noticeText(w: Pick<W, "taskLink">, number: number, text: string): string {
+  if (text.length <= NOTICE_MAX) return text;
+  const more = `\n\n… the rest is on ${w.taskLink ? w.taskLink(number) : "the Board"}`;
+  const cut = text.slice(0, NOTICE_MAX - more.length);
+  // Never half a surrogate pair: the event's JSON would refuse it.
+  return `${/[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut}${more}`;
+}
+
 /**
  * A chat's reply notice: the words, cut with a pointer to the Board, to the channel the chat answers on. Only a chat its
  * own agent still holds answers there; `replyToChannel` (a chat run's finish) and the operator-ask route share this path.
  */
 export async function recordChatReply(w: Pick<W, "tx" | "ws" | "taskLink">, o: { chat: ChatState; agent: AgentId; key: string; actor: Actor; text: string; via: string }): Promise<void> {
   if (o.chat.assignee_agent_id !== o.agent || o.chat.chat_agent !== o.agent) return;
-  const where = w.taskLink ? w.taskLink(o.chat.number) : "the Board";
-  const more = `\n\n… the rest is on ${where}`;
-  let cut = o.text.slice(0, NOTICE_MAX - more.length);
-  // Never half a surrogate pair: the event's JSON would refuse it.
-  if (/[\uD800-\uDBFF]$/.test(cut)) cut = cut.slice(0, -1);
-  const text = o.text.length > NOTICE_MAX ? `${cut}${more}` : o.text;
+  const text = noticeText(w, o.chat.number, o.text);
   const entry = (o.chat.conversation?.split("|")[4] ?? "") || undefined;
   await recordNotice(w.tx, w.ws, {
     source: "core",
@@ -55,6 +59,33 @@ export async function recordChatReply(w: Pick<W, "tx" | "ws" | "taskLink">, o: {
     task: o.chat.id,
     notice: { kind: "reply", text, dedupe_key: o.key, via: o.via, ...(o.chat.channel && o.chat.thread ? { channel: o.chat.channel, thread: o.chat.thread, ...(entry ? { entry } : {}) } : {}) },
   });
+}
+
+const Reporting = z.object({ report: Report, title: z.string(), number: z.coerce.number() });
+/** Where the results of `task` go, when it is a run of a repeat made on the owner's word; undefined for any other task, and once the repeat is stopped. */
+export async function reportOf(w: Pick<W, "tx" | "ws">, task: TaskId): Promise<z.infer<typeof Reporting> | undefined> {
+  const { rows } = await w.tx.query(
+    `select s.task_template->'report' as report, t.title, t.number from core.tasks t join core.schedules s on s.workspace_id = t.workspace_id and s.id::text = t.created_by->>'schedule'
+      where t.workspace_id = $1 and t.id = $2 and s.task_template ? 'report'`,
+    [w.ws, task],
+  );
+  return Reporting.optional().parse(rows[0]);
+}
+
+const NOTHING = "Nothing to report this time. When a later run finds nothing, it stays quiet.";
+/**
+ * One run's result, posted once where the repeat was asked for: a line in that conversation, which wakes no one, and the owner's
+ * channel when they wrote from one. A repeat made with no conversation (their MCP) reports on their channels. With no words
+ * there was nothing to report. The caller holds the conversation's lock.
+ */
+export async function postResult(w: W, to: z.infer<typeof Reporting>, o: { task: TaskId; actor: Actor; effect: { key: string; item: string }; words: string | undefined }): Promise<void> {
+  const text = `**${to.title}**\n\n${o.words ?? NOTHING}`;
+  const { chat, via } = to.report;
+  if (!chat) return void (await recordNotice(w.tx, w.ws, { source: "core", key: o.effect.key, actor: o.actor, task: o.task, notice: { kind: "report", text: noticeText(w, to.number, text), dedupe_key: o.effect.key } }));
+  await comment(w, chat, { body: text, by: o.actor, effect: o.effect, attach: true });
+  await w.tx.query("update core.tasks set settled_at = null where workspace_id = $1 and id = $2 and settled_at is not null", [w.ws, chat]);
+  const on = via ? await chatOf(w, chat) : undefined;
+  if (via && on?.chat_agent) await recordChatReply(w, { chat: on, agent: on.chat_agent, key: o.effect.key, actor: o.actor, text, via });
 }
 
 // The operator channel is the lead agent's chat: tick, unnamed ask and chat_post share the same sole enabled,

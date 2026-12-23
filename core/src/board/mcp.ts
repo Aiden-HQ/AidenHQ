@@ -9,7 +9,7 @@ import { CONNECTION_LABELS } from "./connections.ts";
 import { AgentState, Bucket, DecisionState, Lane, Priority, SettingsSave, UPLOAD_MAX, WriteState } from "./contract.ts";
 import { type Actor, errText, RECORD_DAYS, type Refusal, refuse, type UserId, type WorkspaceId, log } from "../kinds/index.ts";
 import { FENCE_CLOSE, FENCE_OPEN } from "@aidenhq/core-sdk/fence";
-import { scheduleProblem, Subject, type Settings } from "../settings/index.ts";
+import { Subject, type Settings } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
 import { isRefusal, ownerCaller, rawRoute, refusalBody, type AnyRoute, type OwnerCall, type RawRoute } from "./route.ts";
 
@@ -435,43 +435,39 @@ function boardTools(): OwnerTool[] {
     }),
     ownerTool({
       name: "create_task",
-      description: "A new task: the owner's (in `bucket`, optionally planned on `date`), or with `agent` that agent's, with the description as its instructions. `recurring` repeats an agent's task on a cron line in a timezone.",
+      description: "A new task: the owner's (in `bucket`, optionally planned on `date`), or with `agent` that agent's, with the description as its instructions. `recurring` makes an agent's task repeat on a cron line, in the owner's timezone unless `tz` names another: it runs once now, then on its times, and each result reaches the owner. Such a task reads and reports; name in `writes` the tools it may change something with, and in `needs` the connections it reads.",
       input: z.object({
         title: z.string().trim().min(1).max(200),
         description: z.string().max(20_000).optional(),
-        bucket: Bucket.default("triage"),
+        bucket: Bucket.optional().describe("The owner's own task's; `triage` when left out"),
         agent: z.string().max(200).optional().describe("Agent key, id or name to work on it"),
         date: Day.optional(),
         labels: z.array(z.string().max(60)).max(20).optional(),
         priority: Priority.optional(),
-        recurring: Recurring.optional(),
+        recurring: Recurring.partial({ tz: true }).optional(),
+        needs: z.array(z.string().max(100)).max(10).optional().describe("With `recurring`: the connections it reads, so no run starts until each is connected"),
+        writes: z.array(z.string().max(200)).max(20).optional().describe("With `recurring`: the tools (`<connection>.<tool>`) it may change something with; none, it only reads and reports"),
+        request: z.uuid().optional().describe("Your own id for this task, sent again on a retry: the task is made once"),
       }),
       access: "write",
       async run(c, a) {
-        // Checked before the task exists, so a retry never files a second one.
         const agent = a.agent ? await agentOf(c, a.agent) : undefined;
         if (fail(agent)) return agent;
-        if (a.recurring) {
-          if (!agent) return refuse("owner_task", "only a task an agent holds can repeat: name the agent");
-          const bad = scheduleProblem("cron", a.recurring.cron) ?? scheduleProblem("tz", a.recurring.tz);
-          if (bad) return refuse("invalid", bad);
-        }
+        if ((a.needs || a.writes) && !a.recurring) return refuse("invalid", "`needs` and `writes` go with `recurring`");
         const t = await c.call("POST /api/tasks", {
           input: {
             title: a.title,
             assignee: agent ? agent.id : "me",
             ...(a.description ? { body: a.description } : {}),
-            ...(agent ? {} : { bucket: a.bucket }),
+            ...(a.bucket || !agent ? { bucket: a.bucket ?? "triage" } : {}),
+            ...(a.request ? { request: a.request } : {}),
             ...(a.date ? { planOn: a.date } : {}),
             ...(a.labels ? { labels: a.labels } : {}),
             ...(a.priority ? { priority: a.priority } : {}),
+            ...(a.recurring ? { repeats: { ...a.recurring, ...(a.needs ? { needs: a.needs } : {}), ...(a.writes ? { writes: a.writes } : {}) } } : {}),
           },
         });
         if (fail(t)) return t;
-        if (a.recurring) {
-          const rec = await c.call("POST /api/tasks/:id/recurring", { params: { id: t.id }, input: a.recurring });
-          if (fail(rec)) return refuse(rec.code, `${t.identifier} was created, but its repeat was refused (${rec.why}): change that task with update_task instead of creating another`);
-        }
         return { text: `Created ${t.identifier}.`, data: t };
       },
     }),

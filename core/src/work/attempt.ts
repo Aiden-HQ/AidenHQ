@@ -9,7 +9,7 @@ import type { Recovery } from "./decide.ts";
 import type { ToolAttempt, ToolResult, ToolStep } from "../writes/index.ts";
 import type { RunEndCode } from "../kinds/index.ts";
 import { questionTarget, requesterOf, type AskRoute } from "./requester.ts";
-import { chatOf, recordChatReply } from "./chats.ts";
+import { chatOf, postResult, recordChatReply, reportOf } from "./chats.ts";
 import { annotateClosedTasks } from "./stale-refs.ts";
 import { lockHead, recordNotice } from "../events/index.ts";
 import { pageSpendLimit, spendLimitNotice } from "./owner-call.ts";
@@ -184,6 +184,13 @@ const numberOf = async (w: W, task: TaskId): Promise<number> => Number((await w.
 // Every transaction that touches an attempt locks its task first, the order assign and close use, so they never deadlock.
 const lockTask = (tx: Tx, ref: { ws: string; task: string }) => tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [ref.ws, ref.task]);
 
+/** Where a repeat's run reports (`reportOf`). That conversation is locked before the run's own task: stopping the repeat from there takes it, then its runs. */
+async function lockReport(w: W, task: TaskId) {
+  const report = await reportOf(w, task);
+  if (report?.report.chat) await lockTask(w.tx, { ws: w.ws, task: report.report.chat });
+  return report;
+}
+
 // AUTH(run) in a local step, after the task's lock.
 async function auth(tx: Tx, ref: AttemptRef): Promise<void> {
   await lockTask(tx, ref);
@@ -204,11 +211,14 @@ const toldWhy = (why: string, code?: RunEndCode) => (code === "text_as_call" ? "
 /**
  * A run that did not finish gives its item back: it parks (or, `resume`, runs again by itself), and a parked one is reported once
  * (`reportEpisode`; input already owed runs it again at once, and that run reports if it parks). Without `item` nothing is reported.
+ * A repeat's run says so where its result would have landed (`report`); one held at the spend limit is paged, and runs again by itself.
  */
-async function parkItem(w: W, ref: AttemptRef, o: { item: string | null | undefined; kind: "parked" | "refused"; why: string; code?: RunEndCode; by: Actor; recovery: Recovery; reply?: string }): Promise<{ parked: boolean; module: boolean }> {
+async function parkItem(w: W, ref: AttemptRef, o: { item: string | null | undefined; kind: "parked" | "refused"; why: string; code?: RunEndCode; by: Actor; recovery: Recovery; reply?: string; report: Awaited<ReturnType<typeof reportOf>> }): Promise<{ parked: boolean; module: boolean }> {
   const after = await applyPending(w, { agent: ref.agent, task: ref.task }, { kind: "failed", run: ref.attempt, now: w.now(), recovery: o.recovery });
   const parked = after.failedRev !== null;
   if (!parked || !o.item) return { parked, module: false };
+  if (o.report && o.kind === "parked" && o.code !== "spend_limit")
+    await postResult(w, o.report, { task: ref.task, actor: { kind: "agent", agent: ref.agent, attempt: ref.attempt }, effect: { key: effectKey(o.item, `result:${ref.attempt}`), item: o.item }, words: `I couldn't finish this run. [See why](#/t/${ref.task})` });
   const module = await reportEpisode(w, { task: ref.task, agent: ref.agent, item: o.item, kind: o.kind, from: "run", by: o.by, reason: toldWhy(o.why, o.code), ...(o.code ? { code: o.code } : {}), ran: ref.authority, ...(o.reply ? { reply: o.reply } : {}) });
   return { parked, module };
 }
@@ -217,6 +227,7 @@ async function parkItem(w: W, ref: AttemptRef, o: { item: string | null | undefi
 // reported once; a refusal tells nobody but a filing module, except an install limit the owner must raise.
 export async function end(w: W, ref: AttemptRef, o: { state: "refused" | "failed"; why: string; actor: Actor; recovery?: Recovery; code?: RunEndCode }): Promise<Outcome> {
   const { state, why, actor } = o;
+  const report = await lockReport(w, ref.task);
   await lockTask(w.tx, ref);
   // The numbering lock before anything takes the event head: a report may file the settler's task (createTask's order). A
   // refusal files nothing but the owner's own limit.
@@ -234,7 +245,7 @@ export async function end(w: W, ref: AttemptRef, o: { state: "refused" | "failed
   // Only the task's live run reports: one a newer run replaced is that run's to tell.
   const live = (await w.tx.query("select live_run from core.pending where workspace_id = $1 and agent_id = $2 and task_id = $3", [w.ws, ref.agent, ref.task])).rows[0]?.live_run === ref.attempt;
   const item = z.string().parse(done.rows[0]?.work_item);
-  const { parked, module } = await parkItem(w, ref, { item: live ? item : undefined, kind: state === "failed" ? "parked" : "refused", why, by: actor, recovery });
+  const { parked, module } = await parkItem(w, ref, { item: live ? item : undefined, kind: state === "failed" ? "parked" : "refused", why, by: actor, recovery, report });
   await emitEnd(w, ref, actor, outcome);
   if (!live) return outcome;
   // An install limit is the owner's own to raise: page them once per episode, and tell an agent that asked (the filing
@@ -265,13 +276,14 @@ async function sayFailed(w: W, ref: Pick<AttemptRef, "agent" | "task" | "attempt
 const lostWhy = async (w: W, ref: AttemptRef) => ((await w.tx.query("select enabled from core.agents where workspace_id = $1 and id = $2", [w.ws, ref.agent])).rows[0]?.enabled === false ? "agent_off" : "stale_authority");
 /** A run that died before its attempt row existed (the scheduler's orphan pass): its item parks, and is reported once, as any parked item. */
 export async function parkUnclaimed(w: W, o: { agent: AgentId; task: TaskId; run: string; why: string }): Promise<void> {
+  const report = await lockReport(w, o.task);
   await lockTask(w.tx, { ws: w.ws, task: o.task });
   await lockNumbering(w.tx, w.ws);
   const held = await w.tx.query("select item from core.pending where workspace_id = $1 and agent_id = $2 and task_id = $3 and live_run = $4", [w.ws, o.agent, o.task, o.run]);
   // It never ran, so it held nothing.
   const ref: AttemptRef = { ws: w.ws, agent: o.agent, task: o.task, attempt: AttemptId.parse(o.run), fence: 0, authority: "external" };
   const item = z.string().nullable().optional().parse(held.rows[0]?.item);
-  const { parked } = await parkItem(w, ref, { item, kind: "parked", why: o.why, by: { kind: "system" }, recovery: { kind: "park" } });
+  const { parked } = await parkItem(w, ref, { item, kind: "parked", why: o.why, by: { kind: "system" }, recovery: { kind: "park" }, report });
   const reply = item && parked && w.failedReply ? await w.failedReply(w.tx, ref) : undefined;
   if (item && reply) await sayFailed(w, ref, item, reply);
 }
@@ -387,6 +399,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
         // A5 then P3, in one transaction; zero rows means the outcome is refused and nothing else changes.
         return await ctx.step("finish", () =>
           tx(async (w): Promise<Outcome> => {
+            const report = await lockReport(w, i.task);
             await lockTask(w.tx, ref);
             if (out.close) await lockQuestions(w, i.task);
             // A report or a settlement may file a task (the settler's, an incident): the numbering lock goes before the event head, as every filing takes them.
@@ -431,7 +444,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
             if (out.note) await notice(w, i.task, { body: out.note, by: actor, effectKey: own("finish:note").key, item: i.item });
             const answer = reply || out.note;
             if (unfinished && recovery) {
-              await parkItem(w, ref, { item: i.item, kind: "parked", why: unfinished.why, code: unfinished.code, by: actor, recovery, ...(answer ? { reply: answer } : {}) });
+              await parkItem(w, ref, { item: i.item, kind: "parked", why: unfinished.why, code: unfinished.code, by: actor, recovery, report, ...(answer ? { reply: answer } : {}) });
               if (unfinished.code === "spend_limit") await pageSpendLimit(w.tx, w.ws, { task: i.task, agent: i.agent, attempt: ref.attempt });
             } else {
               const next = await applyPending(w, { agent: i.agent, task: i.task }, { kind: "finished", run: ref.attempt, now: w.now() });
@@ -446,12 +459,19 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
                 !heldByModule && !out.close && !out.unfinished && next.revision <= next.acked &&
                 Boolean((await w.tx.query(`select 1 from core.tasks t where t.workspace_id = $1 and t.id = $2 and $3 = any(t.labels) and ${ONE_RUN_IDLE}`, [w.ws, i.task, ONE_RUN])).rowCount);
               const closeAs = out.close ?? (oneRun ? "done" : undefined);
-              if (closeAs && next.revision <= next.acked) {
+              const closes = closeAs !== undefined && next.revision <= next.acked;
+              if (closes) {
                 // A module's wait can end between this close and its wake's comment (that end is in the module's transaction);
                 // the marker lets that system comment reopen the task rather than lose the news the run waited on.
                 const told = { ...(answer ? { reply: answer } : {}), earlier: out.close ? earlier : said };
                 if (oneRun) await closeOneRun(w, i.task, actor, told);
                 else await close(w, i.task, closeAs, actor, undefined, told);
+              }
+              // The result is what the run says as it closes. One the owner just asked for (a repeat's first, Run now) always answers: with
+              // what it said before, if anything. A slot's with nothing to say is quiet.
+              if (report && closes) {
+                const asked = (await w.tx.query("select (select c.body from core.comments c where c.workspace_id = n.workspace_id and c.task_id = n.task_id and c.kind = 'comment' and c.author->>'kind' = 'agent' order by c.at desc, c.id desc limit 1) as said from core.inputs n where n.workspace_id = $1 and n.task_id = $2 and (n.body->>'kind' = 'run_now' or n.body->>'run' = 'first') limit 1", [w.ws, i.task])).rows[0];
+                if (out.reply || asked) await postResult(w, report, { task: i.task, actor, effect: own("result"), words: out.reply ?? z.string().nullish().parse(asked?.said) ?? undefined });
               }
               // A run that ends with nothing armed on a task it still holds is looked at right after commit (`work/unarmed.ts`).
               await requestUnarmed(w, [i.task]);
