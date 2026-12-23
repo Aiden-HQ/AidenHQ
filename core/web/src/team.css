@@ -1,16 +1,29 @@
 /* Team (Team.tsx), Add (Add.tsx) and the agent page's Chat tab (AgentChat.tsx): layout only; the kit draws the parts. */
 .team-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 20rem), 1fr)); gap: 12px; }
 .team-grid > .enter { display: grid; min-width: 0; }
-.team-bar { min-height: 1.25rem; }
 .mate-tile { position: relative; gap: 10px; box-shadow: none; }
 .mate-tile .ui-tile-title { white-space: normal; display: grid; }
 .mate-tile .job { font-size: var(--text-sm); font-weight: 400; color: var(--muted); }
 .mate-tile .ui-menu { position: relative; z-index: 2; }
 .mate-tile .ui-menu > .btn { border-color: transparent; background: transparent; box-shadow: none; }
-.tile-state { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; font-size: var(--text-base); color: var(--muted); min-width: 0; }
-.tile-state > span:last-child { overflow-wrap: anywhere; }
-.mate-problem { position: relative; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: auto; padding-top: 4px; font-size: var(--text-sm); color: var(--text); }
+/* Team's own tiles (.team-mates; Browse shares the rules above): two lines beside the face, who (name and job), then what they
+ * are doing, what is wrong and the press that sorts it. */
+.team-mates { grid-template-columns: repeat(auto-fill, minmax(min(100%, 29rem), 1fr)); gap: 8px; }
+.team-mates .mate-tile { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-content: center; gap: 0 12px; padding: 8px 10px 8px 12px; }
+.team-mates .ui-tile-head { display: contents; }
+.team-mates .ui-tile-head > :first-child { grid-row: 1 / span 2; align-self: center; }
+.team-mates .ui-tile-title { display: flex; flex-wrap: wrap; align-items: baseline; align-self: center; gap: 0 8px; overflow-wrap: anywhere; }
+.mate-line { grid-column: 2 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 0 10px; min-width: 0; min-height: 28px; font-size: var(--text-sm); color: var(--muted); }
+.mate-line > span { min-width: 0; overflow-wrap: anywhere; }
+.mate-line .ui-status { font-size: var(--text-sm); }
+/* The problem's words and its press, the press at the tile's right edge; a long one takes its own line. */
+.mate-problem { flex: 1 1 auto; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 2px 10px; min-width: 0; color: var(--text); }
 .mate-problem > span { min-width: 0; overflow-wrap: anywhere; }
+.mate-problem a, .mate-problem .btn { position: relative; z-index: 1; }
+.mate-problem > .btn { margin-left: auto; white-space: normal; }
+/* The save receipt beside the header's buttons can be a long error. */
+.ui-page.team .ui-head-actions { flex-shrink: 1; min-width: 0; }
+@media (min-width: 641px) { .ui-page.team .ui-head-actions { justify-content: flex-end; } }
 .behind-box { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
 .behind-box > summary { cursor: pointer; padding: 12px 16px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; font-weight: 650; font-size: var(--text-lg); }
 .behind-box > summary > span:not(.ui-status) { font-weight: 400; font-size: var(--text-sm); color: var(--muted); }
