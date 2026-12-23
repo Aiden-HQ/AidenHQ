@@ -83,6 +83,8 @@ async function spend(read: () => Promise<unknown[]>, s: Spend) {
 }
 
 const credits = { error: { code: 402, message: "Insufficient credits" } };
+// OpenRouter's 402 for an output bound the key's remaining credit can't buy.
+const cannotAfford = (tokens: number): Reply => ({ status: 402, body: JSON.stringify({ error: { code: 402, message: `This request requires more credits, or fewer max_tokens. You requested up to 64000 tokens, but can only afford ${tokens}.` } }) });
 const zdrRefusal = { error: { code: 404, message: "No endpoints found matching your data policy (Zero data retention). Configure: https://openrouter.ai/settings/privacy" } };
 const deferralRefusal = { error: { code: 400, message: "No endpoint supports deferred tools for this model." } };
 
@@ -305,6 +307,28 @@ const rows: Row[] = [
     world: { agent: {}, provider: "chatgpt", chatgpt: () => new Response(`data: ${JSON.stringify({ type: "response.failed", response: { id: "resp_f", error: { code: "usage_limit_reached", message: "limit" } } })}\n\n`, { headers: { "content-type": "text/event-stream" } }) },
     asks: [{ has: "response.failed" }],
     runState: { paused: { kind: "quota" } },
+  },
+  {
+    title: "a call refused for its output bound alone is asked again at what the credit buys, and nothing pauses",
+    world: { agent: {} },
+    replies: [cannotAfford(2000)],
+    asks: [{ status: 200 }],
+    then: async (w) => {
+      expect(w.or.requests.map((r) => r.body["max_output_tokens"])).toEqual([expect.any(Number), 2000]);
+      expect((await runState(w))?.paused).toBeUndefined();
+    },
+  },
+  {
+    title: "a harness's own output bound is never lowered: the call is the request's refusal",
+    world: { agent: {} },
+    replies: [cannotAfford(2000)],
+    asks: [{ body: { model: MODEL, input: "a", stream: true, max_output_tokens: 3000 }, status: 400, error: { type: "request" } }],
+    then: async (w) => expect(w.or.requests).toHaveLength(1),
+  },
+  {
+    title: "credit that buys less than the least output bound is out of credit: the run pauses, and calls go through again after a top-up",
+    world: { agent: {} },
+    asks: [{ reply: cannotAfford(300), status: 400, error: { type: "provider_paused" } }, async (w) => expect((await runState(w))?.paused).toMatchObject({ kind: "quota" }), { status: 200 }],
   },
   {
     title: "a box that goes away while an upstream answers with a deferral refusal gets no corrected second call",

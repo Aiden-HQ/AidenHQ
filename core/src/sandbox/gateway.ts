@@ -451,7 +451,8 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
   if (gone) return await refuse("model_unavailable", gone);
   const prepared = prepare(route, raw, parsed, listed, call.web === true, provider, !memory.get(scope("deferral"), "*") && !memory.get(scope("deferral"), model));
   if (prepared instanceof Response) return prepared;
-  const { body, usd, output: outputBudget } = prepared;
+  const { body, output: outputBudget } = prepared;
+  let { usd } = prepared;
   body["model"] = model;
   const sse = body["stream"] === true;
   const key = provider === "openrouter" ? d.openrouterKey() : undefined;
@@ -603,7 +604,9 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
       const pausing = call.paused !== undefined && !res.ok && !quiet && (r.kind === "quota" || r.kind === "auth");
       const deferralRefused = !pausing && res.status === 403 && body["deferred_tools"] !== undefined && DEFERRAL_REFUSED.test(text);
       const modelRefusesDeferral = !pausing && res.status === 400 && body["deferred_tools"] !== undefined && MODEL_REFUSES_DEFERRAL.test(text);
-      const record = deferralRefused || modelRefusesDeferral ? undefined : rec(kind, status);
+      // Only a bound the gateway wrote itself is lowered to what the credit buys; each time it is smaller, so this ends.
+      const lower = !quiet && kind === "request" && outputBudget && r.affordable !== undefined && r.affordable < (child.output ?? outputBudget.max) ? r.affordable : undefined;
+      const record = deferralRefused || modelRefusesDeferral || lower !== undefined ? undefined : rec(kind, status);
       // Only a whole error answer naming no generation, or a whole refusal (a 4xx other than a timeout) whatever it named,
       // proves nothing ran; any other is over but unpriced, left for the reconciler.
       if (whole && status >= 400 && ranNothing(status, generation !== undefined)) await d.store.tx((tx) => releaseUnstarted(tx, c, record));
@@ -618,6 +621,11 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
       if (modelRefusesDeferral) {
         memory.set(scope("deferral"), model, "no endpoint takes deferred tools for this model");
         delete body["deferred_tools"];
+        return { reask: true };
+      }
+      if (outputBudget && lower !== undefined) {
+        body[OUTPUT_FIELD[route]] = outputBudget.max = lower;
+        usd = outputBudget.fixedUsd + lower * outputBudget.perTokenUsd;
         return { reask: true };
       }
       if (kind === "transient") return { retry: { afterMs: retryAfterMs(res.headers.get("retry-after")) } };

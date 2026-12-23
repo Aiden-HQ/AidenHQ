@@ -103,6 +103,8 @@ export type Classified = {
   kind: Exclude<ModelErrorKind, "ambiguous">;
   message: string;
   resetAt?: string;
+  /** A request refused for its output bound alone: the output tokens the key's credit still buys. */
+  affordable?: number;
   /** Read from a stream's failure event: the vendor refused the call it never ran (no output, no usage), so it cost nothing. */
   refused?: boolean;
 };

@@ -250,6 +250,7 @@ const FAILS: [string, Reply, string, string[]][] = [
   ["a 401", apiError(401, "No auth credentials found"), "auth", ["release"]],
   ["a 503 with no generation", apiError(503, "upstream overloaded"), "transient", ["release"]],
   ["a 402 asking for fewer max_tokens", apiError(402, "This request requires more credits, or fewer max_tokens"), "request", ["release"]],
+  ["a 402 whose credit buys less than the least output bound", apiError(402, "This request requires more credits, or fewer max_tokens. You requested up to 64000 tokens, but can only afford 300"), "quota", ["release"]],
   ["a 503 naming a generation: it may have run", apiError(503, "after it began", { "x-generation-id": "gen-9" }), "ambiguous", ["stamp:gen-9"]],
   ["a 429 naming a generation", apiError(429, "temporarily rate-limited upstream", { "x-generation-id": "gen-10" }), "transient", ["stamp:gen-10", "release"]],
   ["an error body naming its generation", { status: 500, body: JSON.stringify({ response: { id: "gen-e1" }, error: { message: "upstream failed", code: 500 } }) }, "ambiguous", ["stamp:gen-e1"]],
