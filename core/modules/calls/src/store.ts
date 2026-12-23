@@ -20,7 +20,6 @@ export type Call = {
   phase: string | null;
   outcome: string | null;
   queued_at: Date | null;
-  asked_at: Date | null;
   missing_since: Date | null;
   ended_at: Date | null;
 };
@@ -46,7 +45,6 @@ const callOf = (r: Record<string, unknown>): Call => ({
   phase: text(r.phase),
   outcome: text(r.outcome),
   queued_at: date(r.queued_at),
-  asked_at: date(r.asked_at),
   missing_since: date(r.missing_since),
   ended_at: date(r.ended_at),
 });
@@ -57,16 +55,21 @@ export async function calls(q: Query, where: string, params: unknown[] = []): Pr
 
 export const live = async (q: Query): Promise<Call | undefined> => (await calls(q, "state = 'live'"))[0];
 
+/** The owner's word on an event, or on a series: on every occurrence, so it replaces what was said about single ones. */
+export async function decide(q: Query, key: string, join: boolean): Promise<void> {
+  await q("delete from wanted where key in (select id from upcoming where series_id = $1)", [key]);
+  await q("insert into wanted (key, answer) values ($1, $2) on conflict (key) do update set answer = excluded.answer, at = now()", [key, join]);
+}
+export const joinCard = (key: string) => `join|${key}`.slice(0, 200);
+
 /** Refusals in a row after which Aiden stops joining by itself until the owner says so. */
 const REFUSALS = 2;
 export const REFUSED = new Set(["refused", "not_admitted", "bot_check"]);
 
 /** Ends a call Aiden was asked into, once: it is never joined again. A refusal counts towards the pause. */
-export async function finish(q: Query, id: string, outcome: string): Promise<boolean> {
+export async function finish(q: Query, id: string, outcome: string): Promise<void> {
   const { rowCount } = await q("update calls set state = 'done', outcome = $2, phase = null where id::text = $1 and state <> 'done'", [id, outcome]);
-  if (!rowCount) return false;
-  if (REFUSED.has(outcome)) await q("update control set refusals = refusals + 1, paused = paused or refusals + 1 >= $1", [REFUSALS]);
-  return true;
+  if (rowCount && REFUSED.has(outcome)) await q("update control set refusals = refusals + 1, paused = paused or refusals + 1 >= $1", [REFUSALS]);
 }
 
 export type Control = { paused: boolean; boot: string | null; after: number; address: string | null; calendar: boolean | null; signedOutTold: boolean };

@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { describeTool, readSetting, Refused, z, type HostApi } from "@aidenhq/core-sdk";
 import { address, guestChange, reread, type Change, type Meet } from "./calendar.ts";
+import { Say, say, Tell, tell } from "./say.ts";
 import * as service from "./service.ts";
-import { calls, control, finish, live } from "./store.ts";
+import { calls, control, decide, finish, joinCard, live } from "./store.ts";
 import { answerFor, ask, assistant, isComing } from "./work.ts";
 
 // What the owner does from the Calls page, and asks their assistant for in chat: one scheduling action for both.
@@ -23,8 +24,8 @@ const tool = <S extends z.ZodType>(description: string, input: S, run: (a: z.out
   handler: (raw: unknown, ctx: HostApi) => {
     const a = input.safeParse(raw);
     if (!a.success) throw new Refused(a.error.issues.map((i) => `${i.path.join(".") || "arguments"}: ${i.message}`).join("; "));
-    // Where Aiden goes is the owner's: their page, or a run that carries their own authority (they asked in chat).
-    if (ctx.call.ref && ctx.call.ref.authority !== "owner") throw new Refused("only the owner decides which calls Aiden is in");
+    // Aiden's calls are the owner's: their page, or a run that carries their own authority (they asked in chat).
+    if (ctx.call.ref && ctx.call.ref.authority !== "owner") throw new Refused("only the owner has a say in Aiden's calls");
     return run(a.data, ctx);
   },
 });
@@ -39,7 +40,8 @@ async function state(ctx: HostApi): Promise<unknown> {
   const [asked] = current ? [] : await calls(q, "state = 'due' and manual");
   const past = await calls(q, "state = 'done' order by coalesce(ended_at, starts_at) desc, starts_at desc limit $1", [PAST]);
   const next = [];
-  for (const r of (await q("select * from upcoming where ends_at > now() order by starts_at limit $1", [NEXT])).rows) {
+  // One Aiden has left is a past call, though it may still be going on.
+  for (const r of (await q("select * from upcoming u where ends_at > now() and not exists (select 1 from calls c where c.event_id = u.id and c.starts_at = u.starts_at and c.state = 'done') order by starts_at limit $1", [NEXT])).rows) {
     const series = typeof r.series_id === "string" ? r.series_id : null;
     const e = { guest: r.guest === true, mine: r.mine === true };
     const answer = await answerFor(q, String(r.id), series);
@@ -51,6 +53,7 @@ async function state(ctx: HostApi): Promise<unknown> {
       start: iso(r.starts_at),
       organizer: typeof r.organizer === "string" && !e.mine ? r.organizer : null,
       coming,
+      now: current?.event_id === r.id,
       asks: !coming && e.guest && !e.mine && answer !== false,
       by_link: coming && !e.guest && r.can_add !== true,
     });
@@ -63,6 +66,8 @@ async function state(ctx: HostApi): Promise<unknown> {
     calendar: at.calendar,
     service: status ? { state: status.state, signed_in: status.signed_in } : null,
     paused: at.paused,
+    // A call with only the owner and Aiden in it is a try.
+    used: ((await q("select 1 from calls where state = 'done' and joined_at is not null and (event is null or jsonb_array_length(event->'attendees') > 2) limit 1")).rowCount ?? 0) > 0,
     current: current
       ? { title: current.title, url: current.url, phase: current.phase ?? "joining", since: current.joined_at?.toISOString() ?? null, by_link: current.by_link }
       : asked
@@ -82,11 +87,10 @@ async function named(ctx: HostApi, a: z.output<typeof Event>): Promise<{ self: s
   return { self, e, key: a.every && e.series ? e.series : e.id };
 }
 
-/** `series`: set when the owner's word is for every occurrence. */
-async function answer(ctx: HostApi, key: string, series: string | null, join: boolean): Promise<void> {
-  // A word about the whole series replaces what was said about single occurrences of it.
-  if (series) await ctx.db.query("delete from wanted where key in (select id from upcoming where series_id = $1)", [series]);
-  await ctx.db.query("insert into wanted (key, answer) values ($1, $2) on conflict (key) do update set answer = excluded.answer, at = now()", [key, join]);
+async function answer(ctx: HostApi, key: string, join: boolean): Promise<void> {
+  await decide(ctx.db.query, key, join);
+  // The same question in the owner's chat needs no answer any more.
+  await ctx.host("owner.withdraw", { key: joinCard(key) });
 }
 
 async function joinEvent(ctx: HostApi, a: z.output<typeof Event>): Promise<unknown> {
@@ -94,7 +98,7 @@ async function joinEvent(ctx: HostApi, a: z.output<typeof Event>): Promise<unkno
   const running = e.start.getTime() <= Date.now() && e.end.getTime() > Date.now();
   const current = running ? await live(ctx.db.query) : undefined;
   if (current && current.event_id !== e.id) throw new Refused(`${await assistant(ctx)} is in another call: ask it to leave first`);
-  await answer(ctx, key, a.every ? e.series : null, true);
+  await answer(ctx, key, true);
   const change = !e.guest && e.canAdd && self !== undefined ? guestChange(key, self, true) : undefined;
   const added = e.guest || change !== undefined;
   // A call already running is joined now; a later one when it starts.
@@ -124,7 +128,7 @@ async function leaveCall(ctx: HostApi, id: string): Promise<void> {
 
 async function skip(a: z.output<typeof Event>, ctx: HostApi): Promise<unknown> {
   const { self, e, key } = await named(ctx, a);
-  await answer(ctx, key, a.every ? e.series : null, false);
+  await answer(ctx, key, false);
   const q = ctx.db.query;
   const of = a.every && e.series ? "series_id = $1" : "event_id = $1";
   await q(`delete from calls where state = 'due' and ${of}`, [key]);
@@ -150,11 +154,35 @@ async function tryCall(ctx: HostApi): Promise<unknown> {
   return { making: true };
 }
 
+const Heard = z.strictObject({ before: z.number().int().positive().optional().describe("an earlier answer's `earlier`, for what was said before it") });
+const HEARD_CHARS = 7_000;
+const HEARD_LINES = 500;
+
+async function heard(a: z.output<typeof Heard>, ctx: HostApi): Promise<unknown> {
+  const call = await live(ctx.db.query);
+  if (!call) return { call: null };
+  const { rows } = await ctx.db.query("select seq, person, chat, text from lines where call_id = $1 and seq < coalesce($2, seq + 1) order by seq desc limit $3", [call.id, a.before ?? null, HEARD_LINES]);
+  const lines: string[] = [];
+  let room = HEARD_CHARS;
+  let earlier: number | undefined;
+  for (const r of rows) {
+    const line = `${String(r.person)}${r.chat === true ? " (in chat)" : ""}: ${String(r.text)}`;
+    room -= line.length;
+    if (room < 0 && lines.length) break;
+    lines.unshift(line);
+    earlier = Number(r.seq);
+  }
+  return { call: call.title, since: call.joined_at?.toISOString() ?? null, lines, ...(lines.length < rows.length || rows.length === HEARD_LINES ? { earlier } : {}) };
+}
+
 const TOOLS = {
   calls_state: tool("Aiden's calls: whether it is in one, the next week's calls with a Meet link (and whether it is coming), and the last ones with their recaps.", none, (_a, ctx) => state(ctx)),
   calls_join: tool("Send Aiden to a video call, when the owner asks: an event from their calendar (event_id, with every for a whole repeating series), or a pasted Google Meet link (url), which it joins now.", Join, join),
   calls_skip: tool("Keep Aiden out of a call, when the owner says so (or answers not to join one it was added to).", Event, skip),
   calls_leave: tool("Aiden leaves the call it is in.", none, (_a, ctx) => leave(ctx)),
+  calls_heard: tool("What was said and typed so far in the call Aiden is in now, newest last: for the owner's questions about it in this chat.", Heard, heard),
+  calls_tell: tool("Say something in the call Aiden is in now, aloud or typed. Only when the owner's message in this chat asks for it (\"tell them I'm five minutes late\"); everything else you answer stays here, with them alone.", Tell, tell),
+  calls_say: tool("Says or types words in the call: the add-on's own work alone.", Say, say),
   calls_resume: tool("Aiden joins calls by itself again after being stopped.", none, async (_a, ctx) => {
     await ctx.db.query("update control set paused = false, refusals = 0");
     await wake(ctx);

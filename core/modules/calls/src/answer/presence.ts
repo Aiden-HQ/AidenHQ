@@ -4,9 +4,7 @@ import { plainWords } from "./address.ts";
 // the latest list says it. A name alone proves nothing, and a list that can't be read is empty here: not there.
 
 export type Person = { ref?: string | undefined; name: string };
-/** `partial`: Meet draws only some of the people it counts, so somebody missing may still be there. */
-export type Seen = { people: Person[]; partial: boolean };
-/** `unsure`: the owner may be there, and nothing yet says so for certain. */
+/** `unsure`: someone has the owner's name, and nothing yet says it is them. */
 export type Presence = "there" | "unsure" | "away";
 
 export const idOf = (p: Person): string => p.ref ?? p.name;
@@ -23,7 +21,5 @@ export function named(people: Person[], owner: string): Person[] {
   return exact.length ? exact : like((w) => w.length > 0 && own.length > 0 && (w.every((x) => own.includes(x)) || own.every((x) => w.includes(x))));
 }
 
-export function presence(seen: Seen, owner: string, ref: string | undefined): Presence {
-  if (ref !== undefined && seen.people.some((p) => p.ref === ref)) return "there";
-  return seen.partial || named(seen.people, owner).length ? "unsure" : "away";
-}
+export const presence = (people: Person[], owner: string, ref: string | undefined): Presence =>
+  ref !== undefined && people.some((p) => p.ref === ref) ? "there" : named(people, owner).length ? "unsure" : "away";

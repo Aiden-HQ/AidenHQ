@@ -23,8 +23,9 @@ agents:
     connections:
       # The owner's ignore list, when the owner asks (the tool refuses a run without the owner's own authority).
       intake?: [intake_rules, intake_rule_add, intake_rule_undo]
-      # Which calls Aiden is in, when the owner asks ("join my 3 pm"; the tools refuse a run without the owner's own authority).
-      calls?: [calls_state, calls_join, calls_skip, calls_leave]
+      # Which calls Aiden is in, and the owner's private line to the one it is in now ("tell them I'm late"); the tools refuse a run
+      # without the owner's own authority.
+      calls?: [calls_state, calls_join, calls_skip, calls_leave, calls_heard, calls_tell]
       google_workspace?:
         - calendar_list_events
         - calendar_get_event
@@ -183,6 +184,8 @@ agents:
         - web_view
         - app_view
       meetings?:
+        - meeting_notes_search
+        - meeting_note_read
         - meeting_note_correct
       glean?: read
       lightdash?: read

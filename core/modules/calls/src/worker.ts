@@ -1,5 +1,6 @@
 import { defineModule, pushedSource, sourceOps } from "@aidenhq/core-sdk";
 import { listen } from "./listen.ts";
+import { onLooked } from "./look-up.ts";
 import { onNote } from "./note.ts";
 import { declared, handlers } from "./tools.ts";
 import { onDue } from "./work.ts";
@@ -15,6 +16,7 @@ export default defineModule({
     subscriber: (rest, input, ctx) => {
       if (rest === "calls.on_due") return onDue(input, ctx);
       if (rest === "calls.on_note") return onNote(input, ctx);
+      if (rest === "calls.on_looked") return onLooked(input, ctx);
       throw new Error(`calls has no subscriber ${rest}`);
     },
   },

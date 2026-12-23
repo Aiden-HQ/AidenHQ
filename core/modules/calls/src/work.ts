@@ -1,7 +1,10 @@
 import { readSetting, z, type Effect, type HostApi } from "@aidenhq/core-sdk";
+import { shown } from "./answer/words.ts";
 import { address, Change, meets, meetUrl, reread, type Meet } from "./calendar.ts";
+import { Act, tapped, waiting } from "./live.ts";
+import { lookUp } from "./look-up.ts";
 import * as service from "./service.ts";
-import { calls, control, finish, live, REFUSED, type Call, type Query } from "./store.ts";
+import { calls, control, decide, finish, joinCard, live, REFUSED, type Call, type Query } from "./store.ts";
 
 // The work pass, each minute and when something changed: brings the owed calls in line with the calendar, joins the one that
 // is due, makes room for the next, then reports what ended. Its clock is the waking event's time.
@@ -14,6 +17,7 @@ const GRACE_MS = 5 * 60_000;
 const MISSING_MS = 2 * 60_000;
 /** A pasted link with no event on the calendar. */
 const PASTED_MS = 60 * 60_000;
+const JOIN = "Join";
 
 /** The call Aiden was asked into, against what the service says it is in. */
 async function reconcile(ctx: HostApi, now: Date, status: service.Status): Promise<void> {
@@ -22,7 +26,7 @@ async function reconcile(ctx: HostApi, now: Date, status: service.Status): Promi
   // Asked to leave while the service could not be told: asked again until it has left.
   if (on && (await calls(q, "id::text = $1 and state = 'done'", [on])).length) await service.leave(ctx, on).catch(() => undefined);
   // A join whose answer was lost: the service took it, so it is the call Aiden is in.
-  if (on && !(await live(q))) await q("update calls set state = 'live', phase = 'joining', asked_at = $2 where id::text = $1 and state = 'due'", [on, now]);
+  if (on && !(await live(q))) await q("update calls set state = 'live', phase = 'joining' where id::text = $1 and state = 'due'", [on]);
   const call = await live(q);
   if (!call) return;
   if (on === call.id) await q("update calls set missing_since = null where id = $1", [call.id]);
@@ -31,7 +35,7 @@ async function reconcile(ctx: HostApi, now: Date, status: service.Status): Promi
   else if (now.getTime() - call.missing_since.getTime() >= MISSING_MS) await finish(q, call.id, "broke");
 }
 
-/** The owner's word for this occurrence, else for its series; null while asked and unanswered, undefined while neither. */
+/** The owner's word for this occurrence, else for its series; null while asked and not answered, undefined while neither. */
 export async function answerFor(q: Query, id: string, series: string | null): Promise<boolean | null | undefined> {
   const { rows } = await q("select key, answer from wanted where key = any($1::text[])", [[id, ...(series ? [series] : [])]]);
   const row = rows.find((r) => r.key === id) ?? rows[0];
@@ -66,14 +70,45 @@ async function adopt(ctx: HostApi, pasted: Call, now: Date, found: Meet[]): Prom
   });
 }
 
+/** How long before its start a call somebody else added Aiden to is asked about, so the question is still open when it starts. */
+const ASK_MS = 86_400_000;
+/** The kernel keeps five of a module's questions open: these leave room for the ones a call itself needs. */
+const ASKS = 2;
+
+/** "Should I join?", in the owner's own chat: once for a series, however many of its occurrences are listed. */
+async function askToJoin(ctx: HostApi, now: Date, found: Meet[]): Promise<void> {
+  const q = ctx.db.query;
+  const set = await readSetting(ctx, "timezone");
+  const timeZone = typeof set === "string" && set ? set : "UTC";
+  let open = Number((await q("select count(*) as n from wanted where answer is null and until > $1", [now])).rows[0]?.n);
+  for (const e of found) {
+    const key = e.series ?? e.id;
+    if (!e.guest || e.mine || e.start.getTime() - now.getTime() > ASK_MS || (await answerFor(q, e.id, e.series)) !== undefined) continue;
+    if (open >= ASKS) return;
+    const until = new Date(e.start.getTime() + GRACE_MS);
+    const seconds = Math.min(Math.floor((until.getTime() - now.getTime()) / 1_000), ASK_MS / 1_000);
+    if (seconds < 10) continue;
+    const when = new Intl.DateTimeFormat("en-GB", { timeZone, weekday: "short", hour: "2-digit", minute: "2-digit" }).format(e.start);
+    await ctx.host("owner.question", {
+      key: joinCard(key),
+      text: e.series ? "I've been added to this repeating call. Should I join it every time?" : "I've been added to this call. Should I join?",
+      quote: shown(`${e.title}, ${when}${e.organizer ? `, from ${e.organizer}` : ""}`, 500),
+      options: [JOIN, "Don't join"],
+      seconds,
+    });
+    await q("insert into wanted (key, until) values ($1, $2) on conflict (key) do nothing", [key, until]);
+    open++;
+  }
+}
+
 /** How far ahead the calendar is read: what the Calls page lists, and where Aiden can be added. */
 const AHEAD_MS = 7 * 86_400_000;
 
 /**
  * Brings the page's list and the owed calls in line with the calendar: a moved, cancelled or uninvited call is dropped, a new one
- * owed, and a call Aiden was added to by someone else is asked about, once for its series.
+ * owed, and a call Aiden was added to by someone else is asked about.
  */
-async function sync(ctx: HostApi, now: Date, self: string | undefined, position: string): Promise<Effect[]> {
+async function sync(ctx: HostApi, now: Date, self: string | undefined): Promise<void> {
   const q = ctx.db.query;
   let found: Meet[];
   try {
@@ -81,27 +116,12 @@ async function sync(ctx: HostApi, now: Date, self: string | undefined, position:
   } catch (err) {
     console.error(`calls: the calendar could not be read: ${err instanceof Error ? err.message : String(err)}`);
     await q("update control set calendar = false");
-    return [];
+    return;
   }
   for (const pasted of await calls(q, "state = 'due' and event_id is null")) await adopt(ctx, pasted, now, found);
   const owed: string[] = [];
-  const out: Effect[] = [];
-  const asking = new Set<string>();
-  const set = await readSetting(ctx, "timezone");
-  const timeZone = typeof set === "string" && set ? set : "UTC";
   for (const e of found) {
-    const answer = await answerFor(q, e.id, e.series);
-    // One question a series, however many of its occurrences are listed.
-    if (e.guest && !e.mine && (answer === undefined || answer === null) && !asking.has(e.series ?? e.id)) {
-      asking.add(e.series ?? e.id);
-      const asked = await q("insert into wanted (key, asked) values ($1, $2) on conflict (key) do update set asked = wanted.asked where wanted.asked = $2 returning key", [e.series ?? e.id, position]);
-      if (asked.rowCount) {
-        const when = new Intl.DateTimeFormat("en-GB", { timeZone, weekday: "short", hour: "2-digit", minute: "2-digit" }).format(e.start);
-        const whose = e.organizer ? `${e.organizer}'s` : "someone's";
-        out.push({ position, kind: "notify", notice: { kind: "decision", text: `I've been added to ${whose} "${e.title}" call (${when}). Should I join? Answer on the Calls page, or tell me.`, dedupe_key: `calls:ask:${e.series ?? e.id}`.slice(0, 200) } });
-      }
-    }
-    if (!isComing(e, answer)) continue;
+    if (!isComing(e, await answerFor(q, e.id, e.series))) continue;
     owed.push(`${e.id}|${e.start.getTime()}`);
     if (e.start.getTime() - now.getTime() <= LEAD_MS) await owe(ctx, now, e);
   }
@@ -115,13 +135,13 @@ async function sync(ctx: HostApi, now: Date, self: string | undefined, position:
     // A word about a call still on the calendar is kept; retention drops the others.
     await query("update wanted set at = now() where key = any($1::text[])", [found.flatMap((e) => [e.id, ...(e.series ? [e.series] : [])])]);
   });
-  return out;
+  await askToJoin(ctx, now, found).catch((err: unknown) => console.error(`calls: the owner could not be asked about a call: ${err instanceof Error ? err.message : String(err)}`));
 }
 
-/** What the owner calls their assistant. */
+/** What the owner calls their assistant, as short as the meeting service takes it. */
 export async function assistant(ctx: HostApi): Promise<string> {
   const agents = z.array(z.object({ key: z.string(), name: z.string() })).parse(await ctx.host("agents.directory", {}));
-  return agents.find((a) => a.key === "chief-of-staff")?.name ?? "Aiden";
+  return agents.find((a) => a.key === "chief-of-staff")?.name.slice(0, 60) ?? "Aiden";
 }
 
 /** What the assistant writes in the chat as it joins. */
@@ -129,7 +149,7 @@ async function introduction(ctx: HostApi): Promise<{ name: string; notice: strin
   const name = await assistant(ctx);
   const owner = await readSetting(ctx, "owner_name");
   const whose = typeof owner === "string" && owner ? `${owner}'s AI assistant` : "an AI assistant";
-  return { name, notice: `Hi, I'm ${name}, ${whose}. I'm taking notes. Type "${name}, leave" and I'll go.` };
+  return { name, notice: `Hi, I'm ${name}, ${whose}. I'm taking notes. Say "${name}, …" to ask me something, or "${name}, leave" and I'll go.` };
 }
 
 /** Joins the first call that is due, or makes room for it once the current one is past its end. */
@@ -184,8 +204,8 @@ async function join(ctx: HostApi, now: Date, self: string | undefined, status: s
     }
     const { name, notice } = await introduction(ctx);
     // Recorded before asking, so a lost answer can never lead to asking twice.
-    await q("update calls set state = 'live', phase = 'joining', asked_at = $2, missing_since = null, name = $3, muted = false, people = null where id = $1 and state = 'due'", [call.id, now, name]);
-    if (!(await service.join(ctx, { id: call.id, url, notice, name: name.slice(0, 60) }))) await q("update calls set state = 'due', phase = null, asked_at = null where id = $1 and state = 'live'", [call.id]);
+    await q("update calls set state = 'live', phase = 'joining', missing_since = null, name = $2, muted = false, people = null where id = $1 and state = 'due'", [call.id, name]);
+    if (!(await service.join(ctx, { id: call.id, url, notice, name }))) await q("update calls set state = 'due', phase = null where id = $1 and state = 'live'", [call.id]);
     return out;
   }
   return out;
@@ -228,6 +248,11 @@ async function report(ctx: HostApi, position: string, now: Date): Promise<Effect
     const key = c.outcome === "signed_out" ? "calls:signed-out" : `calls:${c.id}:${c.outcome}`;
     out.push({ position, kind: "notify", notice: { kind: "alert", text: `${said(c.title)}${next}`, dedupe_key: key } });
   }
+  // The questions a call left open in the owner's chat close with it.
+  for (const r of (await q("select id, cards from calls where state = 'done' and cards <> '{}'")).rows) {
+    for (const key of Array.isArray(r.cards) ? r.cards : []) await ctx.host("owner.withdraw", { key: String(key) });
+    await q("update calls set cards = '{}' where id = $1", [r.id]);
+  }
   const over = await calls(q, "state = 'done' and (handed is null or handed = $1) and exists (select 1 from lines l where l.call_id = calls.id)", [position]);
   for (const c of over) {
     await q("update calls set handed = $2 where id = $1", [c.id, position]);
@@ -241,43 +266,70 @@ async function report(ctx: HostApi, position: string, now: Date): Promise<Effect
   return out;
 }
 
-const Due = z.object({ events: z.array(z.object({ position: z.string(), at: z.string(), kind: z.string(), body: z.object({ change: Change.optional(), ref: z.string().optional(), outcome: z.string().optional() }).loose().catch({}) })) });
+/** A nudge may carry one thing to do; `ref`, `key` and the rest come with how something ended. */
+const Body = z.object({ change: Change.optional(), act: Act.optional(), ref: z.string().optional(), key: z.string().optional(), outcome: z.string().optional(), option: z.string().optional(), why: z.string().optional() }).loose().catch({});
+const Due = z.object({ events: z.array(z.object({ position: z.string(), at: z.string(), kind: z.string(), body: Body })) });
 
-/** A calendar change that did not happen is said once; Aiden still goes where the owner said, by the link. */
-const NOT_CHANGED: Record<string, string> = {
+/** What the owner asked for and did not happen is said once; Aiden still goes where the owner said, by the link. */
+const NOT_DONE: Record<string, string> = {
   add: "I couldn't add myself to that event as a guest, so I'll join by the link: let me in when I ask.",
   remove: "I couldn't take myself off that event's guest list. I still won't join it.",
+  tell: "I couldn't say that in the call.",
   try: "I couldn't put a test call on your calendar. Paste a Meet link on the Calls page instead.",
 };
 
+type Ev = z.output<typeof Due>["events"][number];
+
+/** What one event asks of this pass: a change to the calendar, words for the call, or a look-up for it. */
+function wanted(e: Ev): Effect | undefined {
+  const { change, act } = e.body;
+  if (change) {
+    const what = change.tool === "calendar_create_call" ? "try" : change.args.present ? "add" : "remove";
+    return { position: e.position, kind: "call", connection: "google_workspace", ...change, ref: `${what}:${e.position}` };
+  }
+  if (act?.kind === "say") return { position: e.position, kind: "call", connection: "calls", tool: "calls_say", args: { text: act.text, typed: act.typed, call: act.call }, ref: act.ref };
+  return act && lookUp(e.position, act);
+}
+
+/** How something this module asked for ended. */
+async function ended(ctx: HostApi, e: Ev): Promise<Effect[]> {
+  const { key = "", option, ref = "", outcome } = e.body;
+  if (e.kind === "question.outcome") {
+    if (!key.startsWith(joinCard(""))) tapped(key, option);
+    else if (option) await decide(ctx.db.query, key.slice(joinCard("").length), option === JOIN);
+    return [];
+  }
+  const waiter = waiting(ref);
+  if (outcome === "delivered") waiter?.done();
+  else waiter?.failed(e.body.why ?? "it did not get there");
+  const text = outcome === "delivered" ? undefined : NOT_DONE[ref.split(":")[0] ?? ""];
+  return text ? [{ position: e.position, kind: "notify", notice: { kind: "alert", text, dedupe_key: `calls:not-done:${ref}` } }] : [];
+}
+
 export async function onDue(input: unknown, ctx: HostApi): Promise<Effect[]> {
   const { events } = Due.parse(input);
-  const last = events.at(-1);
-  if (!last) return [];
   // A nudge from the page or the listener is an event delivery, kept to the database: it only asks for the pass.
-  const nudges = events.filter((e) => e.kind === "calls.asked");
-  if (nudges.length === events.length) return nudges.map((e) => ({ position: e.position, kind: "emit" as const, event: "calls.due", body: e.body }));
-  const changes = events.flatMap((e): Effect[] => {
-    const change = e.kind === "calls.due" ? e.body.change : undefined;
-    if (!change) return [];
-    const what = change.tool === "calendar_create_call" ? "try" : change.args.present ? "add" : "remove";
-    return [{ position: e.position, kind: "call", connection: "google_workspace", ...change, ref: `${what}:${e.position}` }];
-  });
-  // How those calls ended comes back as their own events.
-  const failed = events.flatMap((e): Effect[] => {
-    const text = e.kind === "call.outcome" && e.body.outcome !== "delivered" ? NOT_CHANGED[e.body.ref?.split(":")[0] ?? ""] : undefined;
-    return text ? [{ position: e.position, kind: "notify", notice: { kind: "alert", text, dedupe_key: `calls:change:${e.body.ref}` } }] : [];
-  });
-  if (events.every((e) => e.kind === "call.outcome")) return failed;
-  const now = new Date(last.at);
+  if (events.every((e) => e.kind === "calls.asked")) return events.map((e) => ({ position: e.position, kind: "emit" as const, event: "calls.due", body: e.body }));
+  const out: Effect[] = [];
+  for (const e of events) {
+    if (e.kind === "call.outcome" || e.kind === "question.outcome") out.push(...(await ended(ctx, e)));
+    else out.push(...[wanted(e)].filter((x) => x !== undefined));
+  }
+  // Someone in the call is waiting for these, so they don't wait for the calendar.
+  const last = events.findLast((e) => !e.body.act && e.kind !== "call.outcome" && !(e.kind === "question.outcome" && !e.body.key?.startsWith(joinCard(""))));
+  return last ? [...out, ...(await pass(ctx, last))] : out;
+}
+
+async function pass(ctx: HostApi, { at, position }: Ev): Promise<Effect[]> {
+  const now = new Date(at);
   const status = await service.status(ctx);
   if (status?.address) await ctx.db.query("update control set address = $1", [status.address]);
   const self = await address(ctx);
   await ctx.db.query("update calls set starts_at = $1, ends_at = $2, queued_at = $1 where manual and state = 'due' and queued_at is null", [now, new Date(now.getTime() + PASTED_MS)]);
   if (status) await reconcile(ctx, now, status);
-  const asks = await sync(ctx, now, self, last.position);
-  const joins = await join(ctx, now, self, status, last.position);
-  return [...nudges.map((e): Effect => ({ position: e.position, kind: "emit", event: "calls.due", body: e.body })), ...changes, ...failed, ...asks, ...joins, ...(await report(ctx, last.position, now))];
+  await sync(ctx, now, self);
+  const joins = await join(ctx, now, self, status, position);
+  return [...joins, ...(await report(ctx, position, now))];
 }
 
 /** A pasted link, asked for by hand: the next pass stamps it with its own clock and joins it. */

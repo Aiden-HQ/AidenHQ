@@ -1,6 +1,6 @@
 import { called, followsUp, sentences } from "./address.ts";
 import { MODEL_MS, type Asked, type Reading } from "./model.ts";
-import { idOf, named, presence, type Person, type Presence, type Seen } from "./presence.ts";
+import { idOf, named, presence, type Person, type Presence } from "./presence.ts";
 import { commandOf, fromQuestion, SAY, type Who } from "./words.ts";
 
 // One question from hearing it to its answer, as plain state: `step` takes what happened and when, and says what to do. It holds no
@@ -11,8 +11,7 @@ export type Event =
   | { kind: "line"; key: string; person: Person; text: string; typed: boolean }
   /** A caption that is still being revised: that person is still speaking. */
   | { kind: "talking"; person: Person }
-  /** `people`: null when who is there can't be read. `complete`: nobody is missing from it. */
-  | { kind: "people"; people: Person[] | null; complete: boolean }
+  | { kind: "people"; people: Person[] | null }
   /** The owner's taps, from their own chat, each with the id of what was asked. */
   | { kind: "here"; id: string }
   | { kind: "share"; id: string; yes: boolean }
@@ -52,10 +51,10 @@ type Stage =
   | { at: "asking" | "looking"; ends: number }
   | { at: "sharing"; ends: number; words: string };
 type Question = { id: string; person: Person; typed: boolean; text: string; before: Asked["before"]; owner: Presence; stage: Stage; found?: string; answer?: string; about?: string; checked?: true; between?: true };
-/** `owner`: the participant the owner said they are. `asked`: the one they were last asked about, "" for one Meet doesn't draw. */
-export type State = { seen: Seen; owner?: string; asked?: { id: string; ref: string; at: number }; drafts: Draft[]; questions: Question[]; last?: { person: string; typed: boolean; question: string; answer: string; at: number }; used: string[] };
+/** `owner`: the participant the owner said they are. `asked`: the one they were last asked about. */
+export type State = { people: Person[]; owner?: string; asked?: { id: string; ref: string; at: number }; drafts: Draft[]; questions: Question[]; last?: { person: string; typed: boolean; question: string; answer: string; at: number }; used: string[] };
 
-export const start = (): State => ({ seen: { people: [], partial: false }, drafts: [], questions: [], used: [] });
+export const start = (): State => ({ people: [], drafts: [], questions: [], used: [] });
 
 /** How long the owner's taps are waited for. */
 const TAP_MS = 2 * 60_000;
@@ -68,7 +67,7 @@ const USED_MAX = 200;
 
 export function step(s: State, e: Event, now: number, who: Who): Action[] {
   const out: Action[] = [];
-  const ownerNow = () => presence(s.seen, who.owner, s.owner);
+  const ownerNow = () => presence(s.people, who.owner, s.owner);
   const reply = (q: Pick<Question, "id" | "typed">, text: string, final: boolean) => out.push({ kind: "reply", id: q.id, text, typed: q.typed, final });
   const drop = (q: Question) => {
     if (q.stage.at === "sharing") out.push({ kind: "withdraw_share", id: q.id });
@@ -101,9 +100,8 @@ export function step(s: State, e: Event, now: number, who: Who): Action[] {
   const miss = (q: Question) => leaveToOwner(q, SAY.missed(who));
 
   /**
-   * It needs the owner there, and they may be, so they are asked: once for a participant the page can tell apart, and for this
-   * question alone when it can't (two of that name, or no `ref`). In a large call where nobody drawn has their name, a tap covers the
-   * questions waiting for it, and no tap means they aren't asked again.
+   * It needs the owner there. Someone with their name was, so they are asked: once for a participant the page can tell apart, and
+   * for this question alone when it can't (two of that name, or no `ref`).
    */
   const needsOwner = (q: Question) => {
     const seen = ownerNow();
@@ -113,8 +111,8 @@ export function step(s: State, e: Event, now: number, who: Who): Action[] {
       q.stage = { at: "heard" };
       return;
     }
-    const [one, ...more] = named(s.seen.people, who.owner);
-    const ref = !one ? "" : more.length ? undefined : one.ref;
+    const [one, ...more] = named(s.people, who.owner);
+    const ref = more.length ? undefined : one?.ref;
     const before = ref !== undefined && s.asked?.ref === ref ? s.asked : undefined;
     if (!before) {
       out.push({ kind: "ask_here", id: q.id, lasts: ref !== undefined });
@@ -166,7 +164,7 @@ export function step(s: State, e: Event, now: number, who: Who): Action[] {
 
   const hear = (l: Extract<Event, { kind: "line" }>) => {
     const from = idOf(l.person);
-    const names = s.seen.people.filter((p) => idOf(p) !== from).map((p) => p.name);
+    const names = s.people.filter((p) => idOf(p) !== from).map((p) => p.name);
     const c = called(l.text, who.assistant, names);
     const again = s.drafts.flatMap((d) => d.parts).find((p) => p.key === l.key);
     if (again) Object.assign(again, { text: c?.text ?? l.text, rest: c?.rest ?? l.text });
@@ -231,21 +229,17 @@ export function step(s: State, e: Event, now: number, who: Who): Action[] {
       for (const d of s.drafts) if (!d.typed && idOf(d.person) === idOf(e.person)) d.ends = Math.max(d.ends, now + PAUSE_MS);
       break;
     case "people":
-      s.seen = { people: e.people ?? [], partial: e.people !== null && !e.complete };
+      s.people = e.people ?? [];
       if (ownerNow() === "away") for (const x of s.questions) if (x.stage.at === "asking") decline(x);
       break;
     case "here":
-      if (s.asked?.id === e.id && s.asked.ref) {
+      if (s.asked?.id === e.id) {
         s.owner = s.asked.ref;
         if (ownerNow() === "there") for (const x of s.questions) if (x.stage.at === "asking") needsOwner(x);
-        break;
+      } else if (q?.stage.at === "asking") {
+        q.owner = "there";
+        q.stage = { at: "heard" };
       }
-      for (const x of s.asked?.id === e.id ? s.questions : q ? [q] : []) {
-        if (x.stage.at !== "asking") continue;
-        x.owner = "there";
-        x.stage = { at: "heard" };
-      }
-      if (s.asked?.id === e.id) delete s.asked;
       break;
     case "share":
       if (q?.stage.at === "sharing") e.yes ? (q.stage = { at: "ready", words: q.stage.words, approved: true }) : drop(q);

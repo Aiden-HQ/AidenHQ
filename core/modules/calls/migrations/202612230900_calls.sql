@@ -18,6 +18,8 @@ create table calls (
   people jsonb,
   -- Questions asked in the call that wait for the owner, told first in the after-call message.
   questions jsonb not null default '[]',
+  -- The questions put to the owner in their own chat about this call: closed when it ends.
+  cards text[] not null default '{}',
   joined_at timestamptz,
   -- The recap of what was said, once Meeting notes wrote it up; the owner is told once.
   recap text,
@@ -26,7 +28,6 @@ create table calls (
   outcome text,
   -- When a due call was last held back by the one Aiden is in (or asked for by hand): only such a call is joined late.
   queued_at timestamptz,
-  asked_at timestamptz,
   missing_since timestamptz,
   ended_at timestamptz,
   -- The event position whose pass reported this call to the owner, and handed its transcript over: a replay says the same.
@@ -52,22 +53,20 @@ create table upcoming (
   organizer text
 );
 
--- The owner's word on an event or a whole series: join, don't, or (null) asked and not yet answered.
+-- The owner's word on an event or a whole series: join, don't, or (null) asked, with the question open `until` then.
 create table wanted (
   key text primary key,
   answer boolean,
-  asked text,
+  until timestamptz,
   at timestamptz not null default now()
 );
 
--- What was said and typed: final caption lines and chat messages, as untrusted text.
+-- What was said and typed, the assistant's own words included: final caption lines and chat messages, as untrusted text.
 create table lines (
   call_id uuid not null references calls (id) on delete cascade,
   key text not null,
   seq bigint generated always as identity,
   person text not null,
-  -- The service's stable id for the speaker's device in this call, when the page ties one to the line.
-  ref text,
   chat boolean not null default false,
   text text not null,
   at timestamptz not null default now(),

@@ -1,6 +1,12 @@
-// The meeting service's contract (HTTP + JSON behind a bearer credential), faked: the tests say what happens in the call.
+// The meeting service's contract (src/contract.ts, behind a bearer credential), faked: the tests say what happens in the call.
+import { randomUUID } from "node:crypto";
+import type { z } from "zod";
+import { ChatRequest, JoinRequest, SayQuery, type SayReply } from "../src/contract.ts";
 
 type Body = Record<string, unknown>;
+type Said = z.output<typeof SayReply>;
+/** The page gives each person one id for as long as they stay: here their name says it. */
+const person = (name: string) => ({ ref: `device-${name}`, name });
 
 export function fakeMeet() {
   const credential = "meet-credential-0123456789-0123456789";
@@ -13,10 +19,14 @@ export function fakeMeet() {
   const meet = {
     credential,
     url: "",
-    boot: "start-1",
+    boot: randomUUID() as string, // as: the fake's own state
     signedIn: true as boolean | null, // as: the fake's own state
     address: "aiden@example.test",
-    chats: [] as { id: string; key: string; text: string }[], // as: the fake's own state
+    /** What Aiden typed and said, in order. */
+    told: [] as string[], // as: the fake's own state
+    /** How the next spoken sentence ends: a value, or a promise a test settles when it has seen enough. */
+    speaks: undefined as (() => Said | Promise<Said>) | undefined, // as: the fake's own state
+    chatOff: false,
     on: undefined as string | undefined, // as: the fake's own state
     joins: [] as { id: string; url: string; notice: string; name: string }[], // as: the fake's own state
     left: [] as string[], // as: the fake's own state
@@ -25,13 +35,16 @@ export function fakeMeet() {
     events: [] as Body[], // as: the fake's own state
     /** Something that happens in the call Aiden is in. */
     happens(e: Body) {
-      meet.events.push({ call: meet.joins.at(-1)?.id, ...e });
+      meet.events.push({ n: meet.events.length + 1, call: meet.joins.at(-1)?.id, ...e });
       wake();
       if (e.type === "state" && e.reason !== undefined) meet.on = undefined;
     },
-    say: (line: number, who: string, text: string, final = true) => meet.happens({ type: "caption", line, person: { name: who }, text, final }),
+    say: (line: number, who: string, text: string, final = true) => meet.happens({ type: "caption", line: String(line), person: person(who), text, final }),
+    types: (message: string, who: string, text: string) => meet.happens({ type: "chat", message, person: person(who), text }),
+    /** Who is in the call besides Aiden. */
+    people: (...who: string[]) => meet.happens({ type: "people", people: who.map(person), complete: true }),
     restart() {
-      meet.boot = `start-${Number(meet.boot.slice(6)) + 1}`;
+      meet.boot = randomUUID();
       meet.events.length = 0;
       meet.on = undefined;
       wake();
@@ -40,7 +53,9 @@ export function fakeMeet() {
       meet.restart();
       meet.joins.length = 0;
       meet.left.length = 0;
-      meet.chats.length = 0;
+      meet.told.length = 0;
+      meet.speaks = undefined;
+      meet.chatOff = false;
       meet.signedIn = true;
       meet.deaf = 0;
     },
@@ -53,7 +68,7 @@ export function fakeMeet() {
     async fetch(req) {
       if (req.headers.get("authorization") !== `Bearer ${credential}`) return new Response("no", { status: 401 });
       const at = new URL(req.url);
-      if (at.pathname === "/status") return Response.json({ state: meet.on ? "in_call" : "idle", signed_in: meet.signedIn, address: meet.address, ...(meet.on ? { call: { id: meet.on } } : {}) });
+      if (at.pathname === "/status") return Response.json({ state: meet.on ? "in_call" : "idle", signed_in: meet.signedIn, address: meet.address, ...(meet.on ? { call: { id: meet.on, since: new Date().toISOString(), captions: true, chat: true } } : {}) });
       if (at.pathname === "/events") {
         const after = Number(at.searchParams.get("after"));
         // A number past the end is from an earlier start: answered at once, with the new boot id.
@@ -66,7 +81,7 @@ export function fakeMeet() {
       }
       if (at.pathname === "/join") {
         if (meet.on) return new Response("busy", { status: 409 });
-        const body = (await req.json()) as (typeof meet.joins)[number]; // as: what the module under test sends
+        const body = JoinRequest.parse(await req.json());
         meet.joins.push(body);
         meet.on = body.id;
         return new Response(null, { status: 202 });
@@ -79,8 +94,18 @@ export function fakeMeet() {
         return new Response(null, { status: 200 });
       }
       if (at.pathname === "/chat") {
-        meet.chats.push((await req.json()) as (typeof meet.chats)[number]); // as: what the module under test sends
+        const { text } = ChatRequest.parse(await req.json());
+        if (meet.chatOff) return Response.json({ result: "not_sent", reason: "chat_off" });
+        meet.told.push(`typed: ${text}`);
         return Response.json({ result: "sent" });
+      }
+      if (at.pathname === "/say") {
+        const q = SayQuery.parse(Object.fromEntries(at.searchParams));
+        // The stub voice is a WAV whose samples are the words.
+        const words = Buffer.from(await req.arrayBuffer()).subarray(44).toString("utf8").trim();
+        const ends = (await meet.speaks?.()) ?? { result: "spoken" };
+        if (ends.result !== "not_started") meet.told.push(`${q.on ? "and" : "said"}: ${words}${ends.result === "interrupted" ? " (stopped)" : ""}`);
+        return Response.json(ends);
       }
       return new Response("unknown", { status: 404 });
     },
