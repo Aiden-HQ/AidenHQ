@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^3.24.0
+core: ^3.27.0
 name: slack
 title: Slack
 description: Agents read Slack as you (search, read, drafts, reviewed sends) in every workspace you connect. With your own Slack app they can also reply in Slack, message you there and take tasks from channels.
@@ -429,6 +429,7 @@ connections:
       read: []
       write:
         - send_notice
+        - settle_question
         # The summons' 👀 (`sources.slack.summon.react`): a reversible acknowledgement, sent by the kernel as a receipt.
         - add_reaction
       # Every agent post is read by the AI reviewer before it goes: `slack_live.post`'s first leg.
@@ -495,9 +496,18 @@ connections:
             /unfurl_media: false
           routes:
             - POST /api/chat\.postMessage
+      settle_question:
+        none: how a question ended, on the message in the owner's own command channel that asked it
+        verify:
+          format: json
+          routes:
+            - POST /api/chat\.update
+          only:
+            body: [channel, ts, text, blocks]
     channel:
       send: send_notice
       order: 10
+      settle: settle_question
       # A thread that came in through an agent's own app is answered by that app's bot: the instance bot is not in that DM.
       by_entry:
         "slack:app:*": slack_app.send_notice
