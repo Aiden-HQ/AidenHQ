@@ -72,7 +72,10 @@ export function appsPort(o: { request?: AppPort["request"] } = {}) {
     },
     async stop(name, gen, opts) {
       stops.push({ name, gen, remove: opts?.remove === true });
-      if (opts?.remove) now.delete(name);
+      if (opts?.remove) return void now.delete(name);
+      // As the launcher: a stopped generation reads as exited, so a second look finds nothing running to stop.
+      const s = now.get(name);
+      if (s?.gen === gen) now.set(name, { ...s, state: "exited", healthy: false, ...(s.services ? { services: s.services.map((x) => ({ ...x, state: "exited" as const })) } : {}) });
     },
     async status(name) {
       if (down.on) throw new Error("Cannot connect to the Docker daemon at unix:///var/run/docker.sock");

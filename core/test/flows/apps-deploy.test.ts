@@ -350,6 +350,8 @@ test("turning a module off stops a degraded app's services that still run, and l
     await until("the stopped app leaves the gate", unrouted, 10_000);
     expect(a.fake.stops).toEqual([]);
     await save(true);
+    // Switched off again before the host converged on this "on", the module would never count as changed.
+    await until("the module runs again", async () => a.host.registry.modules.has("dash"));
     // A failed sidecar makes the generation read as exited while its web and worker still run: they are stopped.
     as([svc("web", "running"), svc("cache", "exited"), svc("writer", "running")]);
     await save(false);
