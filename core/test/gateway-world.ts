@@ -123,7 +123,7 @@ export async function world(o: WorldOpts = {}) {
       limits: () => limits,
       resolve: (m) => (m === "role:checker" ? MODEL : m),
       // The ChatGPT plan lists its own models: the test's one under a plan price.
-      price: (m, provider = "openrouter") => (provider === "claude" ? (m === MODEL ? { ...PRICE, in: 2 } : "unlisted") : provider === "chatgpt" ? (m === MODEL ? { ...PRICE, in: 3 } : "unlisted") : m === MODEL ? PRICE : (o.price?.(m) ?? "unlisted")),
+      price: (m, provider = "openrouter") => (provider === "claude" ? (m === MODEL ? { ...PRICE, in: 2 } : "unlisted") : provider === "chatgpt" ? (m === MODEL ? { ...PRICE, in: 3 } : "unlisted") : o.price ? o.price(m) : m === MODEL ? PRICE : "unlisted"),
       memory,
       ...o.gw,
       openrouterKey: () => "or-key",
