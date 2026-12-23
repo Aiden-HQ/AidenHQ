@@ -134,8 +134,8 @@ describe("Add: browse", () => {
       return undefined;
     });
     const el = await mount(createElement(AddView, {}));
-    expect(el.textContent).toContain("Cleo · Closes deals");
-    expect(el.textContent).toContain("needs Hubspot");
+    expect(el.textContent).toContain("Cleo Closes deals");
+    expect(el.textContent).toContain("Needs Hubspot");
     // A card says what the teammate does; a sample is never shown as something that happened.
     expect(el.textContent).toContain("Finds people worth writing to.");
     expect(el.textContent).toContain("Example: I follow up on every open deal.");

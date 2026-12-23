@@ -84,11 +84,11 @@ export function AddBrowse({ entry, setup }: { entry?: string | undefined; setup?
     const teammateModules = new Set((mates ?? []).map((r) => r.module));
     for (const m of modules ?? []) {
       if (m.on || teammateModules.has(m.name)) continue;
-      out.push({ key: `m:${m.name}`, kind: "addons", source: sourceOf(m), rank: 1, text: `${m.name} ${m.title} ${m.description}`, node: (i) => <AddonCard key={m.name} i={i} name={m.title} desc={m.description} foot={`Add-on${m.tier === "official" ? "" : ` · ${publisher(m)}`}`} onOpen={() => (location.hash = `#/agents/modules/${m.name}`)} action={<Button size="sm" onClick={() => add(m)}>Add</Button>} /> });
+      out.push({ key: `m:${m.name}`, kind: "addons", source: sourceOf(m), rank: 1, text: `${m.name} ${m.title} ${m.description}`, node: (i) => <AddonCard key={m.name} i={i} name={m.title} desc={m.description} facts={m.tier === "official" ? [] : [publisher(m)]} onOpen={() => (location.hash = `#/agents/modules/${m.name}`)} action={<Button size="sm" onClick={() => add(m)}>Add</Button>} /> });
     }
     for (const l of listings) {
-      const need = l.consent.needs.length ? `needs ${products(l.consent.needs).join(", ")}` : "";
-      out.push({ key: `l:${l.marketplace}/${l.name}`, kind: l.consent.recipe ? "recipes" : "addons", source: l.marketplace, rank: 1, text: `${l.name} ${l.title} ${l.description}`, node: (i) => <AddonCard key={`${l.marketplace}/${l.name}`} i={i} name={l.title || titleOf(l.name)} desc={l.description} foot={[l.consent.recipe ? "Recipe" : "Add-on", marketName(l.marketplace), need].filter(Boolean).join(" · ")} onOpen={() => setOpen(`${l.name}@${l.marketplace}`)} action={<Button size="sm" onClick={() => setOpen(`${l.name}@${l.marketplace}`)}>Install</Button>} /> });
+      const facts = [l.consent.recipe ? "Recipe" : "", marketName(l.marketplace), needsLine(products(l.consent.needs))];
+      out.push({ key: `l:${l.marketplace}/${l.name}`, kind: l.consent.recipe ? "recipes" : "addons", source: l.marketplace, rank: 1, text: `${l.name} ${l.title} ${l.description}`, node: (i) => <AddonCard key={`${l.marketplace}/${l.name}`} i={i} name={l.title || titleOf(l.name)} desc={l.description} facts={facts} onOpen={() => setOpen(`${l.name}@${l.marketplace}`)} action={<Button size="sm" onClick={() => setOpen(`${l.name}@${l.marketplace}`)}>Install</Button>} /> });
     }
     return out.sort((a, b) => a.rank - b.rank);
   }, [mates, q.data, conns.data, roster.data, setup]);
@@ -130,7 +130,7 @@ export function AddBrowse({ entry, setup }: { entry?: string | undefined; setup?
       )}
       <DescribeBar />
       <div className="tools-row one">
-        <Input type="search" placeholder="Search by job, name or app" aria-label="Search what you can add" value={search} onChange={(e) => setSearch(e.target.value)} />
+        <Input type="search" placeholder="Search jobs or apps" aria-label="Search what you can add" value={search} onChange={(e) => setSearch(e.target.value)} />
         <Segmented label="Kind" value={kind} onChange={setKind} options={[["all", "Everything"], ["teammates", "Teammates"], ["addons", "Add-ons"], ["recipes", "Recipes"]]} />
         <span className="src">
           <Select aria-label="Source" value={source} onChange={setSource} options={[["all", "All sources"], ["aidenhq", "AidenHQ"], ...((modules ?? []).some((m) => m.tier === "local") ? [["yours", "Your add-ons"] as const] : []), ...markets.map((m) => [m, marketName(m)] as const)]} />
@@ -158,16 +158,23 @@ export function AddBrowse({ entry, setup }: { entry?: string | undefined; setup?
   );
 }
 
+const needsLine = (names: string[]) => (names.length ? `Needs ${andList(names)}` : "");
+/** What a card says under its name: what it does, then what a reader should know before adding it (its source, what it needs). */
+function Says({ text, facts }: { text: string; facts: string[] }) {
+  const more = facts.filter(Boolean).join(" · ");
+  return text || more ? <p className="ui-tile-desc">{text} {more && <span className="add-facts">{more}</span>}</p> : null;
+}
+
 /** A card of an add-on or a recipe: its name opens its details, one press adds it. */
-function AddonCard({ i, name, desc, foot, action, onOpen }: { i: number; name: string; desc: string; foot: string; action: React.ReactNode; onOpen: () => void }) {
+function AddonCard({ i, name, desc, facts, action, onOpen }: { i: number; name: string; desc: string; facts: string[]; action: React.ReactNode; onOpen: () => void }) {
   return (
     <article className={`ui-tile mate-tile add-tile enter ${hueClass(name)}`} style={cssVars({ "--i": Math.min(i, 12) })}>
       <div className="ui-tile-head">
-        <Monogram name={name} />
+        <Monogram name={name} size={36} />
         <h3 className="ui-tile-title"><button type="button" onClick={onOpen}>{name}</button></h3>
+        <span className="ui-tile-action">{action}</span>
       </div>
-      <p className="ui-tile-desc">{desc}</p>
-      <div className="add-foot"><span>{foot}</span>{action}</div>
+      <Says text={desc} facts={facts} />
     </article>
   );
 }
@@ -197,19 +204,13 @@ function TeammateCard({ row, i, marked, mod, products, roster, onAdd, onOpen }: 
   };
   const needs = row.onTeam && row.connections.length > 0;
   const paused = row.onTeam && roster.some((a) => (a.key === row.key || row.staff.includes(a.key)) && a.schedules.some((s) => s.paused));
-  const foot = !row.onTeam ? `Teammate${row.connections.length ? ` · needs ${products(row.connections).join(", ")}` : ""}` : needs ? `On your team · needs ${products(row.connections).join(", ")}` : paused ? "On your team · routines paused" : "On your team";
+  const facts = [needsLine(products(row.connections)), paused && !needs ? "Routines paused" : ""];
   return (
     <article className={`ui-tile mate-tile add-tile enter ${hueClass(row.key)}${marked ? " ui-tile-needs" : ""}`} style={cssVars({ "--i": Math.min(i, 12) })} data-ref={row.ref}>
       <div className="ui-tile-head">
-        <Face seed={row.key} {...faceProps(row.face)} size={40} label={row.name} />
-        <h3 className="ui-tile-title"><button type="button" onClick={onOpen}>{row.name} · {row.job}</button></h3>
-      </div>
-      {(row.does || row.sample) && <p className="ui-tile-desc">{aboutTeammate(row)}</p>}
-      {note && <p className="add-note" role="status">{note}</p>}
-      {started && <FirstLook row={row} />}
-      <div className="add-foot">
-        <span>{foot}</span>
-        <span className="describe-row">
+        <Face seed={row.key} {...faceProps(row.face)} size={36} label={row.name} />
+        <h3 className="ui-tile-title"><button type="button" onClick={onOpen}>{row.name} <span className="job">{row.job}</span></button></h3>
+        <span className="ui-tile-action">
           {!row.onTeam ? (
             mod ? <Button size="sm" onClick={() => onAdd(mod)}>Add</Button> : <LinkButton size="sm" href={`#/agents/add?entry=${encodeURIComponent(row.module)}`}>Add</LinkButton>
           ) : needs ? (
@@ -222,6 +223,9 @@ function TeammateCard({ row, i, marked, mod, products, roster, onAdd, onOpen }: 
           )}
         </span>
       </div>
+      <Says text={aboutTeammate(row)} facts={facts} />
+      {note && <p className="add-note" role="status">{note}</p>}
+      {started && <FirstLook row={row} />}
     </article>
   );
 }
@@ -245,7 +249,7 @@ function DescribeBar() {
   const claude = useBuildInClaude("teammate");
   const job = text.trim();
   const ask = async () => {
-    if (!job || busy) return;
+    if (!job || busy || !ready) return;
     setBusy(true);
     setError("");
     const words = `New agent: ${job}`;
@@ -262,20 +266,25 @@ function DescribeBar() {
   };
   return (
     <form className="describe ui-card" onSubmit={(e) => (e.preventDefault(), void ask())}>
-      <label htmlFor="hire-describe">Describe who you need</label>
+      <div className="describe-head">
+        <label htmlFor="hire-describe">Describe who you need</label>
+        {ready === false ? (
+          <p>{name} makes new agents, and is off. <a href={front ? `#/agents/all/${FRONT}` : "#/agents/add?view=installed"}>Turn {name} on</a>.</p>
+        ) : (
+          <p>An agent that reads and reports is ready in about a minute. For more than that, you design it together first.</p>
+        )}
+      </div>
       <div className="describe-row">
-        <Input id="hire-describe" placeholder="One sentence, like: tell me every morning which tickets nobody picked up" value={text} disabled={ready === false} onChange={(e) => setText(e.target.value)} />
+        <textarea
+          id="hire-describe" className="ui-input" rows={1} placeholder="Tell me every morning which tickets nobody picked up" value={text} disabled={ready === false}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void ask(); } }}
+        />
         <Button type="submit" variant="primary" disabled={!job || busy || !ready}>{busy ? "Asking…" : `Ask ${name}`}</Button>
         <Button type="button" variant="quiet" title="Copies a prompt for your own Claude Code or Codex session; the agent lands here when it is done" onClick={() => void claude.start(job)}>Build it in Claude Code instead</Button>
       </div>
       {claude.panel}
-      {ready === false ? (
-        <p>{name} makes new agents, and is off. <a href={front ? `#/agents/all/${FRONT}` : "#/agents/add?view=installed"}>Turn {name} on</a>.</p>
-      ) : error ? (
-        <p className="hire-bar-error" role="alert">{error}</p>
-      ) : (
-        <p>An agent that reads and reports is ready in about a minute. For more than that, you design it together first.</p>
-      )}
+      {error && <p className="hire-bar-error" role="alert">{error}</p>}
     </form>
   );
 }

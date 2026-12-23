@@ -10,7 +10,7 @@ import "./team.css";
 export function AddView({ view, show, entry, setup }: { view?: "installed" | undefined; show?: "features" | undefined; entry?: string | undefined; setup?: string | undefined }) {
   return (
     <Page className="add mods" label="Add to your team">
-      <PageHeader title="Add to your team" sub="New teammates and add-ons." />
+      <PageHeader title="Add to your team" />
       <Tabs label="Add to your team" value={view ?? "browse"} tabs={[["browse", "Browse"], ["installed", "Installed"]]} href={(t) => (t === "installed" ? "#/agents/add?view=installed" : "#/agents/add")} />
       {view === "installed" ? <AddInstalled features={show === "features"} /> : <AddBrowse entry={entry} setup={setup} />}
     </Page>
