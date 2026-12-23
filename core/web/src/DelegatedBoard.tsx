@@ -64,7 +64,8 @@ export function BoardCard({ c, board, active, onOpen, onAssign, assigning, onRet
       <div className="aw-foot">
         {who && assignable(c) ? <AssignTrigger who={who} open={assigning === c.id} label={`Reassign ${c.title}, now ${shortName(who)}`} onOpen={(a) => onAssign(c, a)} /> : who && <><Monogram name={who.name} size={18} /><span className="aw-who">{shortName(who)}</span></>}
         <span className="aw-sp" />
-        <span className="aw-age" title={c.lane === "working" ? "Running for" : done ? "Closed" : "Last activity"}>{ago(c.working?.since ?? c.closedAt ?? c.activityAt)}</span>
+        {/* A working card's status already says for how long. */}
+        {!(c.lane === "working" && c.working?.since && !c.failed) && <span className="aw-age" title={done ? "Closed" : "Last activity"}>{ago(c.closedAt ?? c.activityAt)}</span>}
       </div>
       {(at?.approval || at?.run || at?.blocker || parent) && (
         <div className="aw-links">

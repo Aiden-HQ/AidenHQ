@@ -66,6 +66,7 @@ a.tl-task:hover { text-decoration: underline; }
   .agp-hb { grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); grid-template-rows: auto auto 1fr; column-gap: 32px; max-width: none; }
   .agp-hb > * { grid-column: 1; }
   .agp-hb > :nth-child(2) { grid-column: 2; grid-row: 1 / span 3; }
+  .agp-hb > :nth-child(2) textarea { height: 60vh; }
 }
 .agp-settings { display: grid; gap: 22px; grid-template-columns: minmax(0, 1fr); align-items: start; max-width: 1280px; }
 @media (min-width: 1100px) { .agp-settings { grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); } }

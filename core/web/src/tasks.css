@@ -57,19 +57,16 @@
   .tk-card .ui-digest-actions { display: none; }
 }
 
-/* The page's filters and the keys beside them (in the page's tool row). */
+/* The page's filters (in the page's tool row). */
 .tk-sel { position: relative; display: inline-flex; align-items: center; }
 .tk-sel select { appearance: none; height: 28px; max-width: 12rem; padding: 0 26px 0 10px; border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--surface); color: var(--text); font: inherit; font-size: var(--text-md); font-weight: 600; cursor: pointer; }
 .tk-sel select:focus-visible { outline: none; box-shadow: var(--ring); }
 .tk-sel select.on { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); background: var(--accent-soft); color: var(--accent); }
 .tk-sel svg { position: absolute; right: 8px; pointer-events: none; color: var(--muted); }
-.tk-keys { display: none; flex: 1 1 0; flex-wrap: wrap; align-content: flex-start; justify-content: flex-end; gap: 6px 10px; min-width: 0; height: 22px; overflow: hidden; color: var(--faint); font-size: var(--text-sm); white-space: nowrap; }
-.tk-keys .ui-kbd { margin-left: 4px; }
 @media (max-width: 600px) {
   .tk-sel { flex: 1 1 0; min-width: 0; }
   .tk-sel select { width: 100%; max-width: none; padding-left: 8px; padding-right: 22px; }
 }
-@media (min-width: 1600px) and (hover: hover) { .tk-keys { display: flex; } .tt-tools .tk-keys + .spacer { display: none; } }
 @media (min-width: 861px) and (max-width: 1250px) { .tk-sel select { width: 6.75rem; } }
 
 /* The drawer (ui/RowDrawer.tsx): a head, the title, the actions, five facts, then the source and subtasks beside the activity. */
@@ -174,6 +171,12 @@
 .aw-top { order: 2; }
 .aw-foot { order: 3; flex: 1 1 auto; }
 .aw-card.mine .aw-foot { flex-basis: 11rem; }
+/* A full line keeps the face alone: the name wraps out of sight, and the button's title says it. */
+.aw-card:not(.mine) .aw-foot { flex-basis: 4.5rem; }
+.aw-card:not(.mine) .ap-trigger { flex-wrap: wrap; align-content: flex-start; overflow: hidden; }
+.aw-card:not(.mine) .ap-trigger > * { height: 24px; }
+.aw-card:not(.mine) .ap-trigger > .ui-mono { height: 18px; margin-block: 3px; }
+.aw-card:not(.mine) .ap-name { flex: none; line-height: 24px; }
 .aw-links { order: 4; }
 .aw-card.p-high { --p: var(--high); } .aw-card.p-urgent { --p: var(--urgent); }
 .aw-top { display: flex; align-items: center; gap: 6px; font-size: var(--text-xs); color: var(--muted); min-width: 0; }
@@ -226,7 +229,7 @@
 @media (min-width: 861px) and (max-width: 1250px) { .tt-newlabel { display: none; } }
 @media (max-width: 1399px) and (min-width: 861px) { .tt-tools .tt-asof { display: none; } }
 
-/* The page's tools (Tasks.tsx): the tabs (Scheduled's too), the layout switch, search and New task, then the filters and key hint. */
+/* The page's tools (Tasks.tsx): the tabs (Scheduled's too), the layout switch, search and New task, then the filters. */
 .page-tools.tt-tools, .tt-tools { flex-direction: column; align-items: stretch; gap: 10px; }
 .tt-row { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .tt-tools:not(.phone) .tt-row { flex-wrap: wrap; }
@@ -244,7 +247,6 @@
 .tt-tools.phone .tt-tab, .tt-tools.phone .btn { min-height: 36px; }
 .tt-tools.phone .search { flex: 1 1 100%; }
 .tt-tools.phone .search input { width: 100%; }
-.tk-keys > span { display: inline-flex; align-items: center; gap: 3px; height: 22px; }
 .search { position: relative; }
 .search.busy input { padding-right: 30px; }
 .search-busy { position: absolute; right: 9px; top: 50%; width: 12px; height: 12px; margin-top: -6px; border-radius: 50%; border: 1.5px solid var(--border-strong); border-top-color: var(--accent); animation: spin 0.7s linear infinite; pointer-events: none; }

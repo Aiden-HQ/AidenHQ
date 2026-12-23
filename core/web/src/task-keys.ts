@@ -103,16 +103,3 @@ export function useTaskKeys(v: TaskKeysView, on = true) {
     on,
   );
 }
-
-/** The key hint beside the filters: the shared keys (Later only where the rows are the owner's), then this view's columns as number keys. */
-const RANK_HINT: [string, string] = ["⇧J ⇧K", "rank"];
-const LATER_HINT: [string, string] = ["L", "later"];
-export const hintOf = (columns: readonly string[], later = true, ranks = false): [string, string][] => [
-  ["J K", "move"],
-  ...(ranks ? [RANK_HINT] : []),
-  ["E", "done"],
-  ["X", "dismiss"],
-  ["A", "assign"],
-  ...(later ? [LATER_HINT] : []),
-  ...columns.map((c, i): [string, string] => [String(i + 1), c]),
-];
