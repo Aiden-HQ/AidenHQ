@@ -118,14 +118,14 @@ const factOf = (m: Line): Fact => ({ date: m.day, src: m.src, fact: m.fact, ends
 type Page = { facts: Fact[]; size: number; digest: string; next?: number };
 /**
  * The agent's memory, oldest first, with its size and digest. From line `from`, as many whole lines as keep the serialized reply
- * within `page` characters; a later page names the digest the first one gave, and a memory that changed in between is refused,
- * so no page skips or repeats a line.
+ * within `page` characters. A continuation names the digest the first page gave, and a memory that changed in between is refused,
+ * so no page skips or repeats a line; without a digest the current memory is read from `from`.
  */
 export async function read(tx: Tx, ws: WorkspaceId, agent: AgentId, now: Date, o: { from?: number; digest?: string; page?: number } = {}): Promise<Page | Refusal> {
   const lines = await live(tx, ws, agent, now);
   const digest = digestOf(lines);
   const from = o.from ?? 0;
-  if (from > 0 && o.digest !== digest) return refuse("memory_changed", "memory changed since your first page: memory_read again from the start");
+  if (from > 0 && o.digest !== undefined && o.digest !== digest) return refuse("memory_changed", "memory changed since your first page: memory_read again from the start");
   const page: Page = { facts: [], size: sizeOf(lines), digest };
   for (const m of lines.slice(from)) {
     const more = { ...page, facts: [...page.facts, factOf(m)], next: lines.length };

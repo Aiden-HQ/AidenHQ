@@ -276,6 +276,12 @@ test("memory has no storage ceiling: every note is kept and read, and the contex
     from = p.next;
   }
   expect(pages).toEqual(all.map((f) => f.trim()));
+  // An offset with no digest is a fresh read of the current memory, not a stale continuation.
+  const freshPage = await w.tx((x) => read(x.tx, ws, agent, now, { from: 1, page: 2_000 }));
+  if ("kind" in freshPage) throw new Error(freshPage.why);
+  expect(freshPage.facts[0]?.fact).toBe(all[1]?.trim());
+  expect(freshPage.digest).toBe(m.digest);
+  // A supplied digest that does not match the current memory is still refused.
   expect(await w.tx((x) => read(x.tx, ws, agent, now, { from: 1, digest: "other", page: 2_000 }))).toMatchObject({ code: "memory_changed" });
   // The context's view: newest first, whole lines within PROMPT_MEMORY, then one line counting the rest.
   const block = await w.tx((x) => view(x.tx, ws, agent, now));

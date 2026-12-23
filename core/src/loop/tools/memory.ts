@@ -35,7 +35,7 @@ export const MEMORY_HANDLERS = {
   memory_read: async ({ e, a, ws, read }, p) => {
     const m = await read(async (tx) => {
       if (!(await holds(tx, refOf(a)))) throw stale();
-      return memoryRead(tx, ws, a.agent, e.now(), { from: p.from ?? 0, ...(p.digest ? { digest: p.digest } : {}), page: MEMORY_PAGE });
+      return memoryRead(tx, ws, a.agent, e.now(), { from: p.from ?? 0, ...(p.digest !== undefined ? { digest: p.digest } : {}), page: MEMORY_PAGE });
     });
     return "kind" in m ? error(m.code, m.why) : ok(JSON.stringify(m));
   },
