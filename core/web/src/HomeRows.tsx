@@ -5,9 +5,10 @@ import type { Acts, Receipt } from "./HomeDrawer";
 import { MateFace } from "./HomeTeam";
 import type { NeedRow } from "./kernel-home";
 import { LaterMenu } from "./LaterMenu";
-import { needDom, needKey, oneTap } from "./needs";
+import { needDom, needKey, oneTap, type OneRow } from "./needs";
 import { usePast } from "./QuestionCard";
-import { Button, Input, Monogram, safeHref } from "./ui";
+import { stoppedFix } from "./run-fix";
+import { Button, Input, LinkButton, Monogram, safeHref } from "./ui";
 import { ago, closestTo, SOURCE_NAMES } from "./util";
 
 const CONTROLS = "button, a, input, textarea, select, label, form";
@@ -15,7 +16,10 @@ const CONTROLS = "button, a, input, textarea, select, label, form";
 const short = (text: string) => text.length <= 600 && text.split("\n").length <= 10;
 const readHere = (c: (NeedRow & { kind: "approval" })["card"]) => c.complete && short(c.body ?? "");
 
-type RowProps<R extends NeedRow = NeedRow> = {
+/** Options no longer than this together fit beside the question. */
+const FLAT_OPTIONS = 48;
+
+type RowProps<R extends NeedRow = OneRow> = {
   row: R;
   /** The first ask: its button is the page's one filled button. */
   lead: boolean;
@@ -29,6 +33,8 @@ type RowProps<R extends NeedRow = NeedRow> = {
   acts: Acts;
   onPick: () => void;
 };
+
+const DISMISS = "Close it: it stays in history";
 
 const Source = ({ row, label }: { row: NeedRow; label: string }) =>
   row.link && safeHref(row.link.url) !== "#" ? <a className="hl-src" href={safeHref(row.link.url)} target="_blank" rel="noopener noreferrer">{label} <span aria-hidden>↗</span></a> : null;
@@ -83,6 +89,9 @@ export function AskRow({ row, lead, active, receipt, leaving, onGone, linkLabel,
   const main = (label: string, act: () => void) => <Button size="sm" variant={lead ? "primary" : "default"} className="press" disabled={busy} onClick={act}>{label}</Button>;
   const quiet = (label: string, act: () => void) => <Button size="sm" variant="quiet" className="press" disabled={busy} onClick={act}>{label}</Button>;
   const comment = quiet("Comment", () => setWriting(true));
+  const dismiss = row.closes && <Button size="sm" variant="quiet" className="press" disabled={busy} title={DISMISS} onClick={run(() => acts.dismiss(row))}>Dismiss</Button>;
+  // Nothing to read before acting: the buttons sit on the row's own line where it is wide enough.
+  const flat = !writing && !receipt && !(context && whole) && (row.kind === "failed" || row.kind === "open" || row.kind === "delivery" || (row.kind === "answer" && row.options.slice(0, 3).join("").length <= FLAT_OPTIONS));
   const buttons = () => {
     switch (row.kind) {
       case "approval":
@@ -94,20 +103,21 @@ export function AskRow({ row, lead, active, receipt, leaving, onGone, linkLabel,
               <Button key={o} size="sm" variant={lead && i === 0 ? "primary" : "default"} className="press hl-option" title={o} disabled={busy} onClick={run(() => acts.answer(row, o))}>{o}</Button>
             ))}
             {quiet("Other…", onOpen)}
+            {dismiss}
           </>
-        ) : main("Answer", onOpen);
+        ) : <>{main("Answer", onOpen)}{dismiss}</>;
       case "question":
         return row.question.options.map((o, i) => <Button key={o} size="sm" variant={lead && i === 0 ? "primary" : "default"} className="press hl-option" disabled={busy || past} onClick={run(() => acts.tapped(row, i))}>{o}</Button>);
       case "failed":
-        return <>{main("Try again", run(() => acts.retry(row)))}{comment}</>;
+        return <>{main("Try again", run(() => acts.retry(row)))}{comment}{dismiss}</>;
       case "delivery":
         return <>{main("It arrived", run(() => acts.resolve(row, "delivered")))}<Button size="sm" className="press" disabled={busy} onClick={run(() => acts.resolve(row, "failed"))}>It didn't arrive</Button></>;
       case "open":
-        return <>{stopped && main("Carry on", run(() => acts.reply(row, "Carry on", "Told to carry on")))}{comment}{quiet("Done", run(() => acts.done(row)))}</>;
+        return <>{stopped && main("Carry on", run(() => acts.reply(row, "Carry on", "Told to carry on")))}{comment}{!stopped && quiet("Done", run(() => acts.done(row)))}{dismiss}</>;
     }
   };
   return (
-    <div id={needDom(row)} role="option" aria-selected={active} className={`hl-ask${question ? " live wide" : ""}${writing ? " wide" : ""}${leaving ? " need-out" : ""}`} onAnimationEnd={leaving ? (e) => e.target === e.currentTarget && onGone() : undefined} onClick={(e) => (onPick(), !receipt && !closestTo(e.target, CONTROLS) && onOpen())}>
+    <div id={needDom(row)} role="option" aria-selected={active} className={`hl-ask${question ? " live wide" : ""}${writing ? " wide" : ""}${flat ? " flat" : ""}${leaving ? " need-out" : ""}`} onAnimationEnd={leaving ? (e) => e.target === e.currentTarget && onGone() : undefined} onClick={(e) => (onPick(), !receipt && !closestTo(e.target, CONTROLS) && onOpen())}>
       {pick ? <input type="checkbox" className="home-pick" checked={pick.on} onChange={pick.toggle} aria-label={`Select: ${who ?? "An agent"}, ${row.title}`} /> : <span className="hl-face">{row.agent ? <MateFace agent={row.agent} size={28} state="needs" /> : <Monogram name={row.task?.title ?? "Task"} size={28} />}</span>}
       <button type="button" className="hl-title" onClick={onOpen}>{row.title}</button>
       <span className={`hl-age${question ? " soon" : ""}`}>{question ? left : ago(row.since)}</span>
@@ -137,6 +147,36 @@ export function AskRow({ row, lead, active, receipt, leaving, onGone, linkLabel,
   );
 }
 
+/** A stopped row's tasks shown before "Show all". */
+const SHOWN = 5;
+
+/** Work stopped for one cause: its fix, and the tasks it holds. It leaves when they run again, so it takes no receipt and no Later. */
+export function StoppedRow({ row, lead, active, onPick, onRetry }: { row: NeedRow & { kind: "stopped" }; lead: boolean; active: boolean; onPick: () => void; onRetry: (task: string) => Promise<void> }) {
+  const { busy, run } = useRun();
+  const [all, setAll] = useState(false);
+  const fix = stoppedFix(row);
+  // With no fix to make, the first Try again is the row's filled button.
+  const first = fix ? undefined : row.tasks.find((t) => t.retry);
+  return (
+    <div id={needDom(row)} role="option" aria-selected={active} className="hl-ask hl-stopped wide flat" onClick={onPick}>
+      <span className="hl-face hl-mark" aria-hidden>!</span>
+      <span className="hl-title">{row.title}</span>
+      <span className="hl-age">{ago(row.since)}</span>
+      <div className="hl-why">{row.why}</div>
+      <ul className="hl-tasks">
+        {(all ? row.tasks : row.tasks.slice(0, SHOWN)).map((t) => (
+          <li key={t.id}>
+            <a href={`#/t/${t.identifier}`}>{t.title}</a>
+            {t.retry && <Button size="sm" variant={lead && t === first ? "primary" : "quiet"} className="press" disabled={busy} aria-label={`Try again: ${t.title}`} onClick={run(() => onRetry(t.id))}>Try again</Button>}
+          </li>
+        ))}
+        {!all && row.tasks.length > SHOWN && <li><button type="button" className="link-btn small" onClick={() => setAll(true)}>Show all {row.tasks.length}</button></li>}
+      </ul>
+      {fix && <div className="hl-acts"><LinkButton size="sm" variant={lead ? "primary" : undefined} href={fix.href}>{fix.label}</LinkButton></div>}
+    </div>
+  );
+}
+
 export function TodoRow({ row, active, receipt, leaving, onGone, linkLabel, timezone, acts, onPick, onOpen }: Omit<RowProps<NeedRow & { kind: "open" }>, "lead"> & { onOpen: () => void }) {
   const { busy, run } = useRun();
   return (
@@ -149,10 +189,10 @@ export function TodoRow({ row, active, receipt, leaving, onGone, linkLabel, time
           {row.carried ? <span className="home-day-when">Carried {row.carried}d</span> : null}
           <span className="hl-hover">
             <LaterMenu timezone={timezone} className="btn quiet sm press" disabled={busy} onPick={(d) => run(() => acts.later(row, d))()} />
-            <Button size="sm" variant="quiet" className="press" disabled={busy} title="Close it as cancelled: it stays in history" onClick={run(() => acts.dismiss(row))}>Dismiss</Button>
           </span>
           <Source row={row} label={linkLabel} />
-          {/* A touch screen has no hover: its drawer holds Later and Dismiss. */}
+          {row.closes && <button type="button" className="hl-x" aria-label={`Dismiss: ${row.title}`} title={DISMISS} disabled={busy} onClick={run(() => acts.dismiss(row))}>×</button>}
+          {/* A touch screen has no hover: its drawer holds Later. */}
           <button type="button" className="hl-touch" aria-label={`More: ${row.title}`} onClick={onOpen}>⋯</button>
         </>
       )}

@@ -18,7 +18,7 @@ import type { Store } from "../store/index.ts";
 
 const ReadDecl = z.object({ id: z.string(), connection: z.string(), tool: z.string() });
 // A zone Intl knows (a calendar may answer a fixed offset): anything else hides the card instead of breaking Home's render.
-const Answer = z.object({ timezone: z.string().refine(validZone, "a time zone"), events: z.array(z.object({ id: z.string(), start: z.string().refine((v) => !Number.isNaN(Date.parse(v)), "an instant or a date"), title: z.string(), all_day: z.boolean(), url: z.string().optional() })) });
+const Answer = z.object({ timezone: z.string().refine(validZone, "a time zone"), events: z.array(z.object({ id: z.string(), start: z.string().refine((v) => !Number.isNaN(Date.parse(v)), "an instant or a date"), end: z.string().optional(), title: z.string(), all_day: z.boolean(), url: z.string().optional() })) });
 /** An instant written as local time in `zone` with its offset (`2026-12-09T09:30:00+04:00`); a date (an all-day event) stays as it is. Sources
  * answer in the offset of the calendar each event came from, so every start is rendered in the one zone the card names. */
 export function inZone(start: string, zone: string): string {

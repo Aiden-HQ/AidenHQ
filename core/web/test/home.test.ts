@@ -15,8 +15,8 @@ import { mountNode, settle, toastAction, toastTexts, typeInto, unmount } from ".
 const task = (n: number, title: string) => ({ id: `t${n}`, identifier: `WOR-${n}`, title });
 const agent = { key: "iris", name: "Iris" };
 const decisionRow = { id: "w1", decision: { id: "d1", state: "pending" as const, digest: "sha256:9f2c", expiresAt: "2026-12-09T00:00:00Z", stale: false }, task: task(818, "Invoices"), agent, connection: "github", tool: "merge_pull_request", state: "awaiting_decision" as const, decidedBy: null, via: null, reason: null, outcome: null, createdAt: "2026-12-07T06:00:00Z" };
-const ask = { group: "ask" as const, link: null };
-const todo = { kind: "open" as const, group: "todo" as const, link: null, why: "yours to do", agent: null };
+const ask = { closes: false, group: "ask" as const, link: null };
+const todo = { closes: true, kind: "open" as const, group: "todo" as const, link: null, why: "yours to do", agent: null };
 const mergeCard = { layout: "action" as const, title: "Merge pull request?", action: "Merge pull request", waits: "waiting for your approval", check: "Did it go through?", fields: [{ label: "Repo", value: "acme/app" }], body: null, more: 0, complete: true };
 const approvalRow = { ...ask, kind: "approval" as const, title: "Merge pull request?", why: "waiting for your approval", id: "d1", since: "2026-12-07T06:00:00Z", task: decisionRow.task, agent, decision: decisionRow, card: { ...mergeCard, action: "Approve", complete: false }, note: null };
 const base: Home = {
@@ -146,6 +146,47 @@ describe("Home", () => {
     expect(post(sent, "/api/writes/w9/resolve")[0]?.body).toEqual({ outcome: "failed" });
   });
 
+  it("dismisses failed work, a question and a to-do, each closing its task with Undo; a row whose task can't close has no Dismiss", async () => {
+    const failed = { ...ask, closes: true, kind: "failed" as const, id: "t7", since: "2026-12-07T07:00:00Z", task: task(7, "Digest"), agent, title: "Digest failed", why: "try again", detail: null };
+    const question = { ...ask, closes: true, kind: "answer" as const, title: "Which week?", why: "asked you a question", id: "t2", wait: "w", since: "2026-12-07T07:00:00Z", task: task(2, "Plan"), agent, question: { text: "Which week?", untrusted: true as const }, options: [], questions: [{ question: "Which week?", options: [] }] };
+    const mine = { ...todo, title: "Reply to Sam", id: "t1", since: "2026-12-07T07:30:00Z", task: task(1, "Reply to Sam") };
+    const { el, sent } = await mount(undefined, only(failed, question, approvalRow, mine));
+    expect(byText(el.querySelector("#need-approval-d1")!, "Dismiss")).toBeUndefined();
+    await act(async () => byText(el.querySelector("#need-failed-t7")!, "Dismiss").click());
+    await act(async () => byText(el.querySelector("#need-answer-t2")!, "Dismiss").click());
+    expect(toastAction()!.label).toBe("Reopen");
+    await act(async () => el.querySelector<HTMLButtonElement>("[aria-label='Dismiss: Reply to Sam']")!.click());
+    await settle();
+    for (const t of ["t7", "t2", "t1"]) expect(post(sent, `/api/tasks/${t}/close`)[0]?.body).toEqual({ as: "cancelled" });
+    expect(toastTexts().at(-1)).toBe("Reply to Sam · dismissed");
+    await act(async () => toastAction()!.run());
+    await settle();
+    expect(post(sent, "/api/tasks/t1/reopen")).toHaveLength(1);
+  });
+
+  it("folds finished meetings away, one tap from view", async () => {
+    const at = (min: number) => new Date(Date.now() + min * 60_000).toISOString();
+    const events = [{ id: "e1", start: at(-90), end: at(-60), title: "Standup", all_day: false }, { id: "e2", start: at(-20), end: at(10), title: "Design review", all_day: false }, { id: "e3", start: at(60), title: "Budget", all_day: false }];
+    const { el } = await mount(undefined, () => ({ ...base, today: { timezone: "UTC", events } }));
+    expect(el.textContent).not.toContain("Standup");
+    expect(el.textContent).toContain("Design review");
+    await act(async () => byText(el, "Show 1 earlier").click());
+    expect(el.textContent).toContain("Standup");
+  });
+
+  it("shows work stopped for one cause as one row, with its fix, a link to each task and Try again only where it is needed", async () => {
+    const tasks = [{ ...task(7, "Digest"), agent: "iris", retry: false }, { ...task(8, "Brief"), agent: "iris", retry: true }];
+    const row = { kind: "stopped" as const, closes: false, group: "ask" as const, id: "credit:openrouter", since: "2026-12-07T07:00:00Z", task: null, agent: null, link: null, title: "Your OpenRouter account is out of credit", why: "2 tasks are waiting. Those without Try again continue by themselves once fixed.", fix: "credit" as const, connection: null, tasks };
+    const { el, sent } = await mount(undefined, only(row));
+    const shown = el.querySelector("[id='need-stopped-credit:openrouter']")!;
+    expect([...shown.querySelectorAll("a")].map((a) => a.textContent)).toEqual(["Digest", "Brief", "Add credit"]);
+    expect(shown.querySelector("a")?.getAttribute("href")).toBe("#/t/WOR-7");
+    expect([...shown.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"))).toEqual(["Try again: Brief"]);
+    await act(async () => byText(shown, "Try again").click());
+    await settle();
+    expect(post(sent, "/api/tasks/t8/retry")).toHaveLength(1);
+  });
+
   it("approves a card on its row only when the row shows all of it; otherwise it is read first", async () => {
     const { el, sent } = await mount(undefined, only({ ...approvalRow, card: mergeCard, note: { note: "Touches billing.", concern: true } }));
     const row = el.querySelector("#need-approval-d1")!;
@@ -235,7 +276,7 @@ describe("Home", () => {
         }
         return undefined;
       },
-      () => ({ ...base, needs: { ...base.needs, rows: base.needs.rows.filter((r) => !hidden.has(laterRef(r))) } }),
+      () => ({ ...base, needs: { ...base.needs, rows: base.needs.rows.filter((r) => r.kind === "stopped" || !hidden.has(laterRef(r))) } }),
     );
     await key("j");
     await key("s");
