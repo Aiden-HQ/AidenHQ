@@ -514,6 +514,8 @@ export async function startCore(
   const incidents = incidentPort((fn) => store.tx(fn), () => fleetWork);
   if (host) bindIncidents(host, { store, ws: host.registry.ws, run: incidents });
   if (host) registerSourceOps(host);
+  // The speech vendor is the Board's: a core with no Board has no voice.
+  if (host) bindSpeechSay(host, { store, ws: host.registry.ws, billing, vendor: deps.board?.speech, setting: async (ws) => (await settings.read(ws, [{ kind: "setting", key: "speech" }]))[0]?.value });
   // The apps gate's view of the install (its route table, who a visitor is): the deployed apps' keys and addresses come from it too.
   const gateDeps: GateDeps | undefined = host && deps.modules
     ? { store, ws: host.registry.ws, vault: deps.modules.vault, passes: appPasses(), url: deps.appsGate?.url ?? PASS_DOOR, ...(appSessions ? { boxSession: appSessions.check } : {}), signin: () => deps.board?.origin ?? http?.url ?? "", ...(deps.appsGate?.appOrigin ? { appOrigin: deps.appsGate.appOrigin } : {}), ...(deps.appsGate?.doorOrigin ? { doorOrigin: deps.appsGate.doorOrigin } : {}), setting: (k) => view.get(host.registry.ws, k), session: (c) => identity.session(c) }
@@ -744,8 +746,6 @@ export async function startCore(
   // Admission is real: outsiders' claims filed before it existed close, their running work stopped (idempotent).
   await cutoverUnboundClaims(store, async (tx, ws, task) => (await stop({ ...work, tx, ws }, task, { kind: "system" }, "admission replaced unbound outsider requests"), await close({ ...work, tx, ws }, task, "cancelled", { kind: "system" })));
   if (host) bindFactWaits(host, { store, ws: host.registry.ws, work, ...(origin ? { board: origin } : {}) });
-  // The speech vendor is the Board's: a core with no Board has no voice.
-  if (host) bindSpeechSay(host, { store, ws: host.registry.ws, billing, vendor: deps.board?.speech, setting: async (ws) => (await settings.read(ws, [{ kind: "setting", key: "speech" }]))[0]?.value });
   const w = writes;
   if (sd && host && runSources) await connectBuiltinSources(host, sd, runSources.ws);
   // A slow module's proof holds up no other reconciling and never overlaps itself.

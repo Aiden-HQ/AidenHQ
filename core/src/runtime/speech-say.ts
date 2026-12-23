@@ -24,6 +24,8 @@ export function bindSpeechSay(host: ModuleHost, d: SpeechDeps & { ws: WorkspaceI
       const out = await Promise.race([work, late]);
       if (out === "late" || ("kind" in out && signal.aborted)) return { refused: "timeout", why: "the speech service gave no audio in time" };
       if ("kind" in out) return refused(out);
+      // An answer that is not whole 16-bit samples is no audio.
+      if (!out.value.length || out.value.length % 2) return { refused: "failed", why: "the speech service sent no usable audio. Try again." };
       return { audio_base64: wav(out.value).toString("base64"), mime: "audio/wav" };
     },
     (m) => m.manifest.powers?.includes("speech") === true,
