@@ -368,6 +368,17 @@ test("a model gets 15 seconds and a look-up 90, then the question is noted for t
   found("Yes, at noon.");
   await c.later(0);
   expect(c.said()).toEqual([]);
+  // It runs out while another answer has the turn, and a subject that says more than the question did is not used.
+  let answered: (r: Raw) => void = () => {};
+  const d = await withOwner({ model: (a) => (/email/.test(a.text) ? { outcome: "look_up", about: "the Brightleaf email", text: "it" } : new Promise((done) => (answered = done))) });
+  await d.hears(TOM, "Aiden, did the email arrive?");
+  await d.later(80);
+  await d.hears(ANN, "Aiden, when is the launch?");
+  await d.later(10);
+  d.said();
+  answered({ outcome: "answer", sensitive: false, text: "Friday." });
+  await d.later(0);
+  expect(d.said()).toEqual(["say: Friday.", `say: Back to Tom Hill's question: ${MISSED}`]);
 });
 
 test("notes, leaving and what it can do are handled without the model", async () => {

@@ -1,7 +1,7 @@
 import { called, followsUp, sentences } from "./address.ts";
 import { MODEL_MS, type Asked, type Reading } from "./model.ts";
 import { idOf, presence, stayed, type Person, type Presence, type Stay } from "./presence.ts";
-import { commandOf, SAY, type Who } from "./words.ts";
+import { commandOf, fromQuestion, SAY, type Who } from "./words.ts";
 
 // One question from hearing it to its answer, as plain state: `step` takes what happened and when, and says what to do. It holds no
 // clock and calls nothing. A lost state is safe: nothing held is shared, and the owner is asked again whether they are there.
@@ -39,7 +39,7 @@ type Draft = { id: string; person: Person; typed: boolean; parts: { key: string;
 type Stage =
   /** Its turn to think is due (`heard`) or its words are ready to be given. */
   | { at: "heard" }
-  | { at: "ready"; words: string }
+  | { at: "ready"; words: string; approved?: true }
   /** It has the turn: one question at a time. */
   | { at: "thinking"; ends: number }
   | { at: "replying" }
@@ -67,16 +67,16 @@ export function step(s: State, e: Event, now: number, who: Who): Action[] {
     if (q.stage.at === "sharing") out.push({ kind: "withdraw_share", id: q.id });
     s.questions = s.questions.filter((x) => x !== q);
   };
-  const give = (q: Question, words: string) => {
+  const give = (q: Question, text: string, approved?: true) => {
+    const words = q.between && !approved ? `${SAY.about(q.about, q.person.name)}${text}` : text;
     q.answer = words;
     q.stage = { at: "replying" };
     reply(q, words, true);
   };
   /** Given at once by the question that has the turn, and at the next free turn by one that had stepped aside. */
   const answer = (q: Question, text: string) => {
-    const words = q.between ? `${SAY.about(q.about, q.person.name)}${text}` : text;
-    if (q.stage.at === "thinking") give(q, words);
-    else q.stage = { at: "ready", words };
+    if (q.stage.at === "thinking") give(q, text);
+    else q.stage = { at: "ready", words: text };
   };
   const think = (q: Question) => {
     q.stage = { at: "thinking", ends: now + MODEL_MS };
@@ -113,7 +113,8 @@ export function step(s: State, e: Event, now: number, who: Who): Action[] {
 
   const read = (q: Question, r: Reading) => {
     const there = q.owner === "there";
-    if (r.about) q.about ??= r.about;
+    // With the memory in reach, a subject may only repeat the question: it can be said without the owner's tap.
+    if (r.about && (!there || fromQuestion(r.about, q.text))) q.about ??= r.about;
     switch (r.outcome) {
       case "none":
         return q.checked ? miss(q) : drop(q);
@@ -134,7 +135,7 @@ export function step(s: State, e: Event, now: number, who: Who): Action[] {
         if (!r.sensitive) return answer(q, r.text);
         if (!there) return needsOwner(q);
         // The owner sees the exact words, so these name the subject whatever is said meanwhile.
-        const words = `${SAY.about(q.about, q.person.name)}${r.text}`;
+        const words = `${SAY.about(q.about ?? (r.about || undefined), q.person.name)}${r.text}`;
         q.stage = { at: "sharing", ends: now + TAP_MS, words };
         out.push({ kind: "ask_share", id: q.id, person: q.person.name, question: q.text, words });
         reply(q, SAY.asked(who), false);
@@ -202,7 +203,7 @@ export function step(s: State, e: Event, now: number, who: Who): Action[] {
     }
     if (s.questions.some((q) => q.stage.at === "thinking" || q.stage.at === "replying")) return;
     const next = s.questions.find((q) => q.stage.at === "heard" || q.stage.at === "ready");
-    if (next?.stage.at === "ready") give(next, next.stage.words);
+    if (next?.stage.at === "ready") give(next, next.stage.words, next.stage.approved);
     else if (next) think(next);
   };
 
@@ -226,7 +227,7 @@ export function step(s: State, e: Event, now: number, who: Who): Action[] {
       for (const x of s.questions) if (x.stage.at === "asking") needsOwner(x);
       break;
     case "share":
-      if (q?.stage.at === "sharing") e.yes ? (q.stage = { at: "ready", words: q.stage.words }) : drop(q);
+      if (q?.stage.at === "sharing") e.yes ? (q.stage = { at: "ready", words: q.stage.words, approved: true }) : drop(q);
       break;
     case "read":
       if (q?.stage.at === "thinking") read(q, e.reading);

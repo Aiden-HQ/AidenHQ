@@ -34,7 +34,7 @@ function instructions(w: Who, a: Asked): string {
     "- secret: it asks for a password, key or access code.",
     "- none: it was said to or about someone else, or needs no reply.",
     `"sensitive" is true when the answer reveals pay, health, legal matters, how someone performs, private life or an unannounced deal, and it was not already said in this call. If unsure, true.`,
-    '"about" names the subject of the question in two to five words, from the question alone.',
+    '"about" names the subject of the question in two to five words taken from it.',
     `If you don't know, say so${mayLookUp ? " or choose look_up" : ""}. Leave "text" empty for the other outcomes.`,
   ].join("\n");
 }

@@ -24,6 +24,13 @@ export const SAY = {
       : `I take notes and tasks, answer questions and look things up for ${owner(w)}. You can also say "${w.assistant}, pause notes" or "${w.assistant}, leave".`,
 };
 
+const SMALL = new Set(["the", "a", "an", "of", "for", "with", "on", "in", "to", "and"]);
+/** A subject made only of the question's own words gives nothing away. */
+export const fromQuestion = (subject: string, question: string): boolean => {
+  const asked = new Set(plainWords(question));
+  return plainWords(subject).every((w) => SMALL.has(w) || asked.has(w));
+};
+
 export type Command = "leave" | "pause" | "resume" | "can";
 const COMMANDS: [Command, RegExp][] = [
   ["leave", /^(please |can you |you can )?leave( (now|please|us|this|the|call|meeting))*$/],
