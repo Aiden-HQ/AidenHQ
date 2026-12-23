@@ -28,7 +28,7 @@ export function Repeats({ issue, board, busy, run }: { issue: IssueView; board: 
         <h3>Repeats</h3>
         <p>{cronText(r.cron)} · {r.tz}{r.paused ? " · paused" : r.nextRunAt ? ` · next ${inZone(r.nextRunAt, r.tz)}` : ""}</p>
         <div className="tk-acts">
-          <Button disabled={busy || r.paused || !row} onClick={() => void run("run", () => opsApi.runNow(r.schedule), "Started. The result arrives as a message.")}>Run now</Button>
+          <Button disabled={busy || r.paused || !row || row.waiting.length > 0} onClick={() => void run("run", () => opsApi.runNow(r.schedule), "Started. The result arrives as a message.")}>Run now</Button>
           <Button disabled={busy || !row} onClick={() => row && void run("pause", () => settingsApi.save([scheduleChange(row.id, "paused", !r.paused, row.revs.paused)]), r.paused ? "Resumed" : "Paused")}>{r.paused ? "Resume" : "Pause"}</Button>
           {r.definition && <Button disabled={busy} onClick={() => void run("stop", async () => { if (!(await tasksApi.stopRecurring(issue.id)).stopped) throw new Error("it already stopped repeating"); }, `${issue.identifier} no longer repeats`)}>Stop repeating</Button>}
           <a className="btn" href="#/tasks/scheduled">Change time</a>

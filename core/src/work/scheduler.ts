@@ -1,7 +1,7 @@
 import { OnlyIf } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { append } from "../events/index.ts";
-import { AgentId, AttemptId, Authority, onceEvery, TaskId, WorkspaceId, type Actor, ARMED, ELIGIBLE_SQL, OPEN_TASK, SLOTS, log } from "../kinds/index.ts";
+import { AgentId, AttemptId, Authority, onceEvery, type Provenance, refuse, type Refusal, TaskId, WorkspaceId, type Actor, ARMED, ELIGIBLE_SQL, OPEN_TASK, SLOTS, log } from "../kinds/index.ts";
 import type { SkipCode } from "../kinds/telemetry.ts";
 import { lowest } from "../policy/index.ts";
 import { lockDeclarations, tryLockRoutine, type Store, type Tx } from "../store/index.ts";
@@ -14,7 +14,7 @@ import { closeRetiredRoutineTasks, handOverRoutine } from "./subscribe/routines.
 import { plan } from "./board.ts";
 import { blocksAgentWork } from "./blocking.ts";
 import { rebalance } from "./rebalance.ts";
-import { applyPending, authorityFor, awaitsModel, createTask, emit, fireWake, Report, type W, type WorkDeps } from "./tasks.ts";
+import { applyPending, authorityFor, awaitsModel, childOf, createTask, emit, fireWake, Report, scopeOfActor, type W, type WorkDeps } from "./tasks.ts";
 import { routineModel } from "./routine-model.ts";
 import { renderRoutineBody } from "./routine-body.ts";
 import { stalledIncidents } from "./incidents.ts";
@@ -43,37 +43,37 @@ const Template = z.object({ title: z.string(), body: z.string().default(""), too
 const Schedule = z.object({ workspace_id: WorkspaceId, id: z.uuid(), agent_id: AgentId, task_template: Template, cron: z.string().nullable(), tz: z.string().nullable(), next_at: z.date(), last_slot: z.date().nullable(), needs: z.array(z.string()), paused: z.boolean(), module: z.string().nullable(), key: z.string().nullable() });
 const OneOff = z.object({ id: z.uuid(), agent_id: AgentId, key: z.string(), task_template: Template, tz: z.string().nullable() });
 
-// The tools a run is held to: the template's own list, and with `reads` every read its agent holds now, so a connection made
-// since the repeat was is read too. None listed, the agent's own.
-async function runTools(w: W, agent: AgentId, t: z.infer<typeof Template>): Promise<string[] | undefined> {
-  if (!t.reads) return t.tools;
-  const { rows } = await w.tx.query(
-    `select t.connection || '.' || t.tool as name from core.grants g join core.tools t on t.workspace_id = g.workspace_id and t.connection = g.connection and t.tool = g.tool
-     where g.workspace_id = $1 and g.agent_id = $2 and t.access = 'read' and t.drift is null`,
-    [w.ws, agent],
-  );
-  return [...new Set([...(t.tools ?? []), ...rows.map((r) => String(r.name))])].sort();
-}
+// What the one who pressed Run now may do holds the run too: their authority, and an agent's own tools and request policy.
+type Pressed = { authority: Authority; scope: string[] | null; provenance: Provenance };
 
 // One run of a schedule: a task for its agent, carrying the routine's tools (a recipe's `recipe.uses`), so the run is held to them.
 // Every run is the schedule's own, whoever asked for it. A slot's task points at its schedule, so the Board shows it as recurring
 // and the stale pass leaves it alone; one the owner `pressed` is a one-off with no `schedule_id`, filed once under its key.
-async function fileRun(w: W, s: { id: string; agent_id: AgentId; task_template: z.infer<typeof Template>; tz: string | null }, input: { key: string; body: unknown }, o: { markers?: string[]; slot?: Date; pressed?: Authority } = {}) {
-  const tools = await runTools(w, s.agent_id, s.task_template);
-  const own = s.task_template.authority ?? "owner";
+async function fileRun(w: W, s: { id: string; agent_id: AgentId; task_template: z.infer<typeof Template>; tz: string | null }, input: { key: string; body: unknown }, o: { markers?: string[]; slot?: Date; pressed?: Pressed } = {}) {
+  const { authority: own = "owner", reads, tools: listed } = s.task_template;
+  const scope = o.pressed?.scope ?? null;
+  const tools = (scope && listed?.filter((t) => scope.includes(t))) ?? listed ?? scope;
   const id = await createTask(w, {
     route: true,
     title: s.task_template.title,
     body: await renderRoutineBody(w, s.task_template, w.now(), s.tz, o.slot),
     assignee: { agent: s.agent_id },
     by: { kind: "schedule", schedule: s.id },
-    authority: o.pressed ? lowest([own, o.pressed]) : own,
+    authority: o.pressed ? lowest([own, o.pressed.authority]) : own,
     labels: [ONE_RUN],
     ...(tools ? { tools } : {}),
     input,
     ...(o.markers ? { markers: o.markers } : {}),
-    ...(o.pressed ? { effect: { key: input.key, item: input.key } } : {}),
+    ...(o.pressed ? { effect: { key: input.key, item: input.key }, provenance: o.pressed.provenance } : {}),
   });
+  // Every read held by whoever got it (a team's address hands it to a member), so a connection made since the repeat was is read too.
+  if (reads)
+    await w.tx.query(
+      `update core.tasks x set tools = array(select unnest(x.tools) union select t.connection || '.' || t.tool from core.grants g join core.tools t on t.workspace_id = g.workspace_id and t.connection = g.connection and t.tool = g.tool
+          where g.workspace_id = x.workspace_id and g.agent_id = x.assignee_agent_id and t.access = 'read' and t.drift is null and ($3::text[] is null or t.connection || '.' || t.tool = any($3)) order by 1)
+        where x.workspace_id = $1 and x.id = $2`,
+      [w.ws, id, scope],
+    );
   if (!o.pressed) await w.tx.query("update core.tasks set schedule_id = $3 where workspace_id = $1 and id = $2 and schedule_id is null", [w.ws, id, s.id]);
   await routineModel(w, id, s.id);
   return id;
@@ -117,13 +117,18 @@ async function hasOpenWork(w: W, agent: AgentId): Promise<boolean> {
 
 /**
  * The owner's Run now: one run of the schedule, rendered and scoped as the scheduler files it, under the click's own
- * request id (a resent click returns the recorded task).
+ * request id (a resent click returns the recorded task). Like a slot, it waits for the connections the schedule needs.
  */
-export async function runNow(w: W, schedule: string, b: { request: string; by: Actor }): Promise<TaskId | undefined> {
-  const { rows } = await w.tx.query("select agent_id, task_template, tz from core.schedules where workspace_id = $1 and id = $2", [w.ws, schedule]);
-  const s = z.object({ agent_id: AgentId, task_template: Template, tz: z.string().nullable() }).safeParse(rows[0]);
+export async function runNow(w: W, schedule: string, b: { request: string; by: Actor }): Promise<TaskId | Refusal | undefined> {
+  const { rows } = await w.tx.query(
+    `select agent_id, task_template, tz, array(select n from unnest(needs) n where not exists (select 1 from core.connections c where c.workspace_id = s.workspace_id and c.name = n and c.status = 'connected')) as waits
+       from core.schedules s where workspace_id = $1 and id = $2`,
+    [w.ws, schedule],
+  );
+  const s = z.object({ agent_id: AgentId, task_template: Template, tz: z.string().nullable(), waits: z.array(z.string()) }).safeParse(rows[0]);
   if (!s.success) return undefined;
-  return fileRun(w, { id: schedule, ...s.data }, { key: `run:${schedule}:${b.request}`, body: { kind: "run_now", by: b.by } }, { pressed: await authorityFor(w, b.by) });
+  if (s.data.waits.length) return refuse("not_connected", `it needs ${s.data.waits.join(" and ")} connected first`);
+  return fileRun(w, { id: schedule, ...s.data }, { key: `run:${schedule}:${b.request}`, body: { kind: "run_now", by: b.by } }, { pressed: { authority: await authorityFor(w, b.by), scope: await scopeOfActor(w, b.by), provenance: await childOf(w, b.by) } });
 }
 
 // A schedule's one-off runs (a repeat's first, a routine's after its connection first connects, after Get started, the teammate's trial) are owed on

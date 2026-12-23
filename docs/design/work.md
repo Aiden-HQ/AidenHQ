@@ -41,11 +41,12 @@ holds the words and never runs itself. From a chat:
 - **Where its result goes:** the template's `report` names the conversation. As a run closes, its final words are posted there once as that
   agent's comment, and through the connection the owner wrote from (`postResult`, `src/work/chats.ts`). It wakes nobody. Over MCP there is no
   conversation, so the result is an owner notice. The first run, and one started with Run now, always reports; any other with nothing to say is quiet.
-- **First run:** the schedule owes `first` until its `needs` are connected and a model works (the same `owed` a missed slot uses).
+- **First run:** the schedule owes `first` until its `needs` are connected and a model works (the same `owed` a routine's one-off runs use). Run now refuses until then.
+- **What the owner adds:** a comment on the definition starts nothing; its next runs read it there.
 - **Change and end:** the time, a pause and a resume are the schedule's settings; `stop` (or Stop repeating on the task) ends it. A routine that
   comes with an agent has no definition task, so it is paused or moved, never stopped here.
 
-Every run is the schedule's own (`created_by`), Run now included; who pressed it is on its input.
+Every run is the schedule's own (`created_by`), Run now included; who pressed it is on its input, and an agent that did lends the run its own tool scope and request policy.
 
 ## A task that can only read
 

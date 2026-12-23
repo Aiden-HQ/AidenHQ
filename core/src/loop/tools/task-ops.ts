@@ -236,7 +236,7 @@ export const TASK_OPS = {
           });
           if (isRefusal(made)) return made;
           const label = (n: string) => e.connects?.offers().find((o) => o.connection === n)?.label ?? n;
-          const words = repeatWords(ask, made, { now: w.now(), timezone, timeFormat, label });
+          const words = repeatWords(made, { now: w.now(), timezone, timeFormat, label });
           const t = await infoById(w.tx, ws, made.task);
           return {
             text: [
@@ -261,6 +261,7 @@ export const TASK_OPS = {
           if (!t.schedule_id) return refused("not_recurring", `task #${t.number} doesn't repeat`);
           const run = await runNow(w, t.schedule_id, { request: by.effect.key, by: by.actor });
           if (!run) return refused("not_recurring", "its schedule is gone");
+          if (isRefusal(run)) return run;
           return { text: `task #${t.number}'s run started` };
         }
         if (!t.owner_held && t.assignee_agent_id !== a.agent && t.parent_id !== a.task) return refused("not_yours", "you make only one of the owner's tasks or your own work repeat");

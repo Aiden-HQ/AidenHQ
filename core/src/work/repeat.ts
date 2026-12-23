@@ -20,7 +20,7 @@ type RepeatAsk = {
 };
 /** The core's own tools (`core.<tool>`) every repeat may read with, and those one may be given to write with. */
 type RepeatCore = { reads: string[]; writes: string[] };
-export type Repeat = { task: TaskId; schedule: string; next: Date; started: boolean; waits: string[]; agent: string; already: boolean };
+export type Repeat = { task: TaskId; schedule: string; next: Date; started: boolean; waits: string[]; agent: string; already: boolean; cron: string; tz: string; paused: boolean };
 
 const Named = z.object({ name: z.string(), unheld: z.array(z.string()), writes: z.array(z.string()) });
 const Conn = z.object({ name: z.string(), connected: z.boolean(), held: z.boolean() });
@@ -64,19 +64,20 @@ export async function createRepeat(w: W, p: RepeatAsk & { by: Actor; authority: 
   const tools = [...new Set([...p.core.reads, "core.report", ...p.writes])];
   const note = [
     ...(p.writes.length ? [`The owner asked for the changes this makes with ${p.writes.join(", ")}.`] : []),
-    "Your final message is the result and goes to the owner as you write it: give only what they asked for. With nothing to report, end with exactly NO_REPLY. This task closes by itself.",
+    "The owner's later comments on that task change what to do: read them first (task_get). Your final message is the result and goes to the owner as you write it: give only what they asked for. With nothing to report, end with exactly NO_REPLY. This task closes by itself.",
   ].join(" ");
   const schedule = await recur(w, task, { cron: p.cron, tz: p.tz, by: p.by, repeat: { tools, reads: true, report: p.report, needs: p.needs, note } });
   if (typeof schedule !== "string") return schedule;
   const started = made && (await runFirst(w, schedule));
-  const next = z.date().parse((await w.tx.query("select next_at from core.schedules where workspace_id = $1 and id = $2", [w.ws, schedule])).rows[0]?.next_at);
-  return { task, schedule, next, started, waits: conns.filter((c) => !c.connected).map((c) => c.name), agent: a.name, already: !made };
+  // Read back, so a second delivery says what it is now, changed or paused since.
+  const now = z.object({ next: z.date(), cron: z.string(), tz: z.string(), paused: z.boolean() }).parse((await w.tx.query("select next_at as next, cron, tz, paused from core.schedules where workspace_id = $1 and id = $2", [w.ws, schedule])).rows[0]);
+  return { task, schedule, ...now, started, waits: conns.filter((c) => !c.connected).map((c) => c.name), agent: a.name, already: !made };
 }
 
 /** What the owner is told of a new repeat: every fact from the schedule as stored. `label`: a connection's name as they know it. */
-export function repeatWords(p: Pick<RepeatAsk, "cron" | "tz">, r: Repeat, o: { now: Date; timezone: string; timeFormat: ClockFormat; label?: (connection: string) => string }): string {
+export function repeatWords(r: Repeat, o: { now: Date; timezone: string; timeFormat: ClockFormat; label?: (connection: string) => string }): string {
   const waits = r.waits.map(o.label ?? ((c) => c)).join(" and ");
-  const next = `Next run: ${slotWords(r.next, p.tz, o.now, o.timeFormat)}.`;
-  const then = waits ? `It needs ${waits} first, and starts with one run as soon as that is connected.` : r.already ? next : r.started ? `${next} Running it once now.` : `${next} It also runs once as soon as a model works.`;
-  return `Repeats ${describeCron(p.cron, o.timeFormat, true)}${p.tz === o.timezone ? "" : ` (${p.tz} time)`}. ${r.agent} does it. ${then}`;
+  const next = `Next run: ${slotWords(r.next, r.tz, o.now, o.timeFormat)}.`;
+  const then = r.paused ? "It is paused." : waits ? `It needs ${waits} first, and starts with one run as soon as that is connected.` : r.already ? next : r.started ? `${next} Running it once now.` : `${next} It also runs once as soon as a model works.`;
+  return `Repeats ${describeCron(r.cron, o.timeFormat, true)}${r.tz === o.timezone ? "" : ` (${r.tz} time)`}. ${r.agent} does it. ${then}`;
 }

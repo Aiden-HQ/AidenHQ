@@ -224,6 +224,7 @@ export const FLEET_HANDLERS = {
         if (!(await claimOnce(w, `fleet_control:${quoted}:${schedule}`, by.effect.item, "fleet_control"))) return refused("already", "that message already ran this routine");
         const run = await runNow(w, schedule, { request: by.effect.key, by: by.actor });
         if (!run) return refused("unknown_routine", "that routine is gone");
+        if (isRefusal(run)) return run;
         const n = await infoById(w.tx, ws, run);
         return { text: `${String(found[0]?.title)} runs now as task #${n?.number ?? "?"}` };
       }),

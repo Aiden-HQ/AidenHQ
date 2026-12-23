@@ -238,7 +238,7 @@ export async function mismatched(w: W, task: TaskId, policy: string): Promise<st
 }
 // The policy a task an actor creates carries: an agent's bound attempt makes its child under a derived policy (depth + 1, same
 // root, no reply); any other attempt's task carries its policy as it is, answering no ask.
-async function childOf(w: W, by: Actor): Promise<Provenance> {
+export async function childOf(w: W, by: Actor): Promise<Provenance> {
   const own = await policyOfActor(w, by);
   const p = await policyFor(w.tx, { ws: w.ws, policy: own.policy });
   if (!isBound(p)) return { policy: own.policy, ask: null };
@@ -1034,7 +1034,13 @@ export async function comment(w: W, task: TaskId, b: { body: string; by: Actor; 
   const ownerPrincipal = isOwnerPrincipal(b.by, { userRole: () => role, attests: w.attests });
   // The task lock comes before the event head's, the order every attempt transaction takes; it comes before the part's too,
   // the order a parent's close takes them (the parent, then the children waiting on it).
-  await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [w.ws, task]);
+  const row = await w.tx.query(
+    `select t.created_by->>'kind' <> 'schedule' and exists (select 1 from core.schedules s where s.workspace_id = t.workspace_id and s.id = t.schedule_id and s.task_template ? 'reads') as repeats
+       from core.tasks t where t.workspace_id = $1 and t.id = $2 for no key update of t`,
+    [w.ws, task],
+  );
+  // What is said on a repeat (`createRepeat`) is for its next runs, which read it there: the task itself never runs.
+  if (row.rows[0]?.repeats === true) b = { ...b, attach: true };
   // The owner's answer may make a filer's part. createTask takes the task-number lock and then the event head, so take
   // both before this comment's head (in the part-join order: the part lock, then the number), or a concurrent creation
   // holding the number would wait on the head this transaction holds. `created_by`'s kind and agent never change (only a

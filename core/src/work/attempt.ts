@@ -371,11 +371,11 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
         // A5 then P3, in one transaction; zero rows means the outcome is refused and nothing else changes.
         return await ctx.step("finish", () =>
           tx(async (w): Promise<Outcome> => {
-            await lockTask(w.tx, ref);
-            if (out.close) await lockQuestions(w, i.task);
-            // The conversation a repeat's result lands in is locked with the tasks, before the event head.
+            // The conversation a repeat's result lands in is locked first: stopping the repeat from there takes it, then its runs.
             const report = out.unfinished ? undefined : await reportOf(w, i.task);
             if (report?.report.chat) await lockTask(w.tx, { ws: w.ws, task: report.report.chat });
+            await lockTask(w.tx, ref);
+            if (out.close) await lockQuestions(w, i.task);
             // A report or a settlement may file a task (the settler's, an incident): the numbering lock goes before the event head, as every filing takes them.
             if (out.unfinished || out.settle) await lockNumbering(w.tx, w.ws);
             // A requested close wins over not finishing only while no input arrived that this run did not read.

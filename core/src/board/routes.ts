@@ -141,7 +141,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
             const planned = await plan(x, made.task, { ...(i.labels ? { labels: i.labels } : {}), ...(i.priority ? { priority: i.priority } : {}) }, o.by);
             if ("kind" in planned) throw new Rollback(planned);
           }
-          return { id: made.task, identifier: await identifierOf(tx, ctx.ws, made.task), said: repeatWords(ask, made, { now: clock.now, timezone: zoneOr(clock.tz), timeFormat: clock.timeFormat }) };
+          return { id: made.task, identifier: await identifierOf(tx, ctx.ws, made.task), said: repeatWords(made, { now: clock.now, timezone: zoneOr(clock.tz), timeFormat: clock.timeFormat }) };
         }
         const parent = i.parent === undefined ? undefined : await taskIn(tx, ctx.ws, i.parent);
         if (i.parent !== undefined && !parent) return notFound("parent task");
@@ -370,7 +370,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
     asOwner(ctx, async (tx, o) => {
       const sid = uuid(ctx.params.id);
       const task = sid ? await runNow(w(tx, ctx.ws), sid, { request: ctx.input.request, by: o.by }) : undefined;
-      return task ? { task } : notFound("schedule");
+      return !task ? notFound("schedule") : typeof task === "string" ? { task } : task;
     })),
   ];
 

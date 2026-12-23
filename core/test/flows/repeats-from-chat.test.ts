@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { z } from "zod";
 import { type Actor, type AgentId, type TaskId } from "../../src/kinds/index.ts";
-import { chatTask, comment, runNow, startChat, stopRecurring } from "../../src/work/index.ts";
+import { chatTask, comment, createTask, runNow, startChat, stopRecurring } from "../../src/work/index.ts";
 import { external } from "../fixture.ts";
 import { answer, calls, loopWorld, type LoopWorld } from "../loop-world.ts";
 import { sharedWorld } from "../shared-world.ts";
@@ -192,6 +192,12 @@ test("a missing connection: it waits, then runs once it is connected, with that 
   expect(out[0]).toContain("It needs github first, and starts with one run as soon as that is connected.");
   expect(out[0]).toContain("connect_request with `connection`: github");
   await l.core.pass();
+  // Run now waits like the rest, and what the owner adds on the task is for its runs: the task itself never runs.
+  const [waiting] = await schedules(l);
+  expect(await l.tx((w) => runNow(w, String(waiting?.id), { request: "early", by: l.owner }))).toMatchObject({ code: "not_connected" });
+  await l.tx((w) => comment(w, waiting?.task as TaskId, { body: "Only the open ones", by: l.owner }));
+  await l.core.pass();
+  expect(await l.attempts(waiting?.task as TaskId)).toEqual([]);
   expect(await runs(l)).toEqual([]);
   await l.tool(rhea, "github", "list_pulls");
   await connection(l, "github", "connected");
@@ -222,6 +228,12 @@ test("change its time, pause it and stop it from the chat; a routine that comes 
   await until("both changes", async () => (await l.q("select 1 from core.schedules where cron = '0 8 * * 1-5' and paused")).length === 1);
   await nextSlot(l);
   expect(await runs(l)).toHaveLength(1);
+  // Started by an agent held to some tools, a run is held to them too.
+  l.replyAs(aiden, { events: calls(call("rn", "core__task_recurring", { action: "run_now", task })) }, words("Started."));
+  l.replyAs(rhea, words("NO_REPLY"));
+  await l.settled(await l.tx((w) => createTask(w, { title: "Run it", assignee: { agent: aiden }, by: l.owner, authority: "owner", tools: ["core.task_recurring", "core.task_get"] })));
+  await done(l, 2);
+  expect(await l.q("select tools from core.tasks where created_by->>'kind' = 'schedule' order by number desc limit 1")).toEqual([{ tools: ["core.task_get"] }]);
   expect((await ask(l, aiden, [{ action: "stop", task }], { chat, text: "Stop it" })).out[0]).toContain("no longer repeats");
   expect(await schedules(l)).toEqual([]);
 

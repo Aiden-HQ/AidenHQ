@@ -121,7 +121,7 @@ function ScheduleRow({ r, waiting, zone, stale, reload }: { r: ScheduledRow; wai
         ) : null}
       </div>
       <div className="sched-actions">
-        <button className="btn sm" disabled={busy || r.paused || stale} onClick={() => void run()}>Run now</button>
+        <button className="btn sm" disabled={busy || r.paused || stale || r.waiting.length > 0} onClick={() => void run()}>Run now</button>
         <button className="btn sm" disabled={busy} aria-expanded={editing} aria-label={`Change when ${r.title} runs`} onClick={() => (setText(r.cron), setBase(r.revs.cron), setEditing(!editing))}>Change</button>
       </div>
       {editing && (
