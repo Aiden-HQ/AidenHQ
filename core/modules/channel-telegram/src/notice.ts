@@ -69,7 +69,10 @@ export async function settleQuestion(input: unknown, ctx: HostApi): Promise<Plan
   const sent = isMap(a.sent) && isMap(a.sent.result) ? a.sent.result : {};
   if (typeof a.text !== "string" || typeof a.ended !== "string" || !isMap(a.question) || typeof sent.message_id !== "number") throw new Error("a question's end names the message that asked it");
   const asked = questionBody(a.question, a.text);
-  return post("editMessageText", { chat_id: await ownerChat(ctx), message_id: sent.message_id, ...asked, text: `${a.text}\n\n${a.ended}`, disable_web_page_preview: true });
+  const chat = await ownerChat(ctx);
+  // Paired anew since: a message id means another message in another chat.
+  if (!isMap(sent.chat) || String(sent.chat.id) !== chat) throw new Error("the question was asked in a chat that is no longer the owner's");
+  return post("editMessageText", { chat_id: chat, message_id: sent.message_id, ...asked, text: `${a.text}\n\n${a.ended}`, disable_web_page_preview: true });
 }
 
 const ENTITY: Record<string, string> = { textEntityTypeBold: "bold", textEntityTypeItalic: "italic", textEntityTypeCode: "code", textEntityTypePre: "pre", textEntityTypeBlockQuote: "blockquote", textEntityTypeTextUrl: "text_link" };

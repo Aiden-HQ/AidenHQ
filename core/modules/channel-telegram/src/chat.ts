@@ -13,7 +13,7 @@ type Effect =
   | { kind: "stop"; position: string; agent: string }
   | { kind: "say"; position: string; text: string }
   | { kind: "decide"; position: string; answer: "approve" | "reject"; decision?: string; digest?: string; shown?: string; all?: true; before?: number }
-  | { kind: "answer"; position: string; question: string; option: number; shown: string };
+  | { kind: "answer"; position: string; question: string; option: number; label: string; shown: string };
 
 const AIDEN = "chief-of-staff";
 const ECHO_MAX = 3_900;
@@ -47,7 +47,7 @@ function press(e: Delivered, body: Record<string, unknown>): Effect[] {
   const all = DECIDE_ALL.exec(cb);
   if (all) return [{ kind: "decide", position: e.position, answer: all[1] === "a" ? "approve" : "reject", all: true, before: Number(all[2]), decision: String(all[3]) }];
   const asked = QUESTION.exec(cb);
-  if (asked) return [{ kind: "answer", position: e.position, question: String(asked[1]), option: Number(asked[2]), shown: typeof data.shown === "string" ? data.shown : "" }];
+  if (asked) return [{ kind: "answer", position: e.position, question: String(asked[1]), option: Number(asked[2]), label: typeof data.label === "string" ? data.label : "", shown: typeof data.shown === "string" ? data.shown : "" }];
   const thread = isMap(data.reply_to) && typeof data.reply_to.task === "string" ? data.reply_to : undefined;
   if (OPTION.test(cb) && thread && typeof data.label === "string" && LABEL.test(data.label)) return [{ kind: "reply", position: e.position, task: String(thread.task), ...(typeof thread.wait === "string" ? { wait: thread.wait } : {}), body: data.label, ...(typeof thread.wait === "string" ? { exact: true as const } : {}) }];
   return [];

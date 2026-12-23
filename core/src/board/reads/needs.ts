@@ -46,7 +46,7 @@ const needsBody = (agent: string) => `with n as (
     where d.workspace_id = $1 and d.state = 'pending' and d.expires_at > $3 and ${awake("'decision:' || d.id")}
     union all
     select 'question', q.id::text, q.created_at, t.id, t.number, t.title, g.key, g.name, null, null, null
-    from core.owner_questions q join core.tasks t on t.workspace_id = q.workspace_id and t.id = q.task_id left join core.agents g on g.workspace_id = t.workspace_id and g.id = t.assignee_agent_id
+    from core.owner_questions q join core.tasks t on t.workspace_id = q.workspace_id and t.id = q.task_id left join core.agents g on g.workspace_id = t.workspace_id and g.id = t.chat_agent
     where q.workspace_id = $1 and q.state = 'open' and q.expires_at > clock_timestamp() and ${awake("'question:' || q.id")}
     union all
     select 'open', t.id::text, t.updated_at, t.id, t.number, t.title, null, null, null, null, null

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { HostFns } from "@aidenhq/core-sdk";
 import { fence } from "@aidenhq/core-sdk/fence";
-import { AgentId, inputValidator, type WorkspaceId } from "../kinds/index.ts";
+import { AgentId, schemaValidator, type WorkspaceId } from "../kinds/index.ts";
 import { view } from "../memory/index.ts";
 import { keyedTurn, ModelError, unfenced, type Models, type TurnRequest } from "../models/index.ts";
 import { HostRefused, type ModuleHost } from "../modhost/index.ts";
@@ -25,7 +25,7 @@ export function bindModelAnswer(host: ModuleHost, d: { store: Store; ws: Workspa
     async (call, args) => {
       const a = Args.parse(args);
       if (call.ref) throw new HostRefused("an agent's own run thinks for itself: model.answer is for module code outside one");
-      const schema = inputValidator(a.schema);
+      const schema = schemaValidator(a.schema);
       if ("unreadable" in schema) throw new HostRefused(schema.unreadable);
       const timeoutMs = Math.max(1, Math.min(a.timeout_ms, call.deadline - Date.now()));
       const ended = new AbortController();
@@ -48,9 +48,8 @@ export function bindModelAnswer(host: ModuleHost, d: { store: Store; ws: Workspa
         const request: TurnRequest = { model: pick.model, effort: pick.effort, instructions: `${a.instructions}\n\n${RULES}\n${JSON.stringify(a.schema)}`, input, tools: [], affinity: `answer:${call.module.name}`, maxOutput: MAX_OUTPUT, private: true };
         out = await keyedTurn(d, d.ws, { key: `answer:${call.module.name}:${randomUUID()}`, component: "module-answer", request, roomUsd: ROOM_USD, timeoutMs, signal });
       } catch (e) {
-        // No price list has loaded yet, or the list no longer has the model: nothing was sent.
-        if (e instanceof ModelError) return failed(e);
-        throw e;
+        // Nothing was sent: no price list has loaded yet, the list no longer has the model, or the time ran out first.
+        return failed(e);
       }
       if ("kind" in out) return { refused: "limit", why: out.why };
       if ("failed" in out) return failed(out.failed);

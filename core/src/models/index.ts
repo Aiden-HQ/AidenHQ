@@ -136,7 +136,11 @@ export async function keyedTurn(
   o: { key: string; component: string; request: TurnRequest; roomUsd: number; timeoutMs: number; signal?: AbortSignal; land?: (tx: Tx, r: { turn: Turn; receipt: Receipt }) => Promise<unknown> },
 ): Promise<Refusal | { held: KeyedStatus } | { failed: unknown } | { turn: Turn; receipt: Receipt }> {
   const est = d.models.estimateUsd(o.request, o.roomUsd);
-  const held = await d.store.tx((tx) => d.billing.reserveKeyed(tx, ws, { key: o.key, component: o.component, estimateUsd: est.usd }));
+  const held = await d.store.tx(async (tx) => {
+    // The caller's time may have run out waiting for the database: then no spend is held.
+    o.signal?.throwIfAborted();
+    return d.billing.reserveKeyed(tx, ws, { key: o.key, component: o.component, estimateUsd: est.usd });
+  });
   if ("kind" in held) return held;
   if (!held.fresh) return { held: held.status };
   const row = { ws, id: held.id };

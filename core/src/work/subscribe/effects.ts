@@ -24,7 +24,7 @@ export type Delivered = { position: string; source: string; sourceId: string; co
 type ChannelTap = { answer: "approve" | "reject"; decision?: string | undefined; digest?: string | undefined; shown?: string | undefined; all?: boolean | undefined; before?: number | undefined; quoted?: { at: string; id: string } | undefined };
 // Decides a channel button press as the owner, like a phone's tap; the words come back for the owner.
 /** Answers a module's question as the owner, from its button on their channel; words come back only when it did not count. */
-export type Answer = (tx: Tx, ws: WorkspaceId, connection: string, a: { question: string; option: number; shown: string }) => Promise<string | undefined>;
+export type Answer = (tx: Tx, ws: WorkspaceId, connection: string, a: { question: string; option: number; label: string; shown: string }) => Promise<string | undefined>;
 export type Tap = (tx: Tx, ws: WorkspaceId, connection: string, t: ChannelTap) => Promise<string>;
 
 // What a module subscriber may return (the SDK's union), its task ids branded as the kernel parses them.

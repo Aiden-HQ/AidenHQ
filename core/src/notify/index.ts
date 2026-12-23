@@ -538,6 +538,13 @@ async function stillWaiting(tx: Tx, ws: WorkspaceId, at: Date): Promise<string |
     }
     // A notice whose round has not started and that waited past STALE_MS is re-checked first, once per round start.
     if (n.at === 0 && n.channel === null && now().getTime() - n.created_at.getTime() > STALE_MS && (await stale(n))) return;
+    // A question that is no longer open (or whose row is gone) is never asked: its notice ends here, whatever channels there are.
+    const asks = n.source.startsWith(QUESTION);
+    const live = async () => {
+      const q = await loadQuestion(d.store.pool, d.ws, n.source.slice(QUESTION.length));
+      return q?.state === "open" && q.expires_at > now() ? q : undefined;
+    };
+    if (asks && !n.channels.length && !(await live())) return void (await setNotice(n.id, { state: "duplicate" }));
     for (let i = n.at; i < n.channels.length; i++) {
       const module = n.channels[i] ?? "";
       const run = `notice:${n.id}:${module}:${n.attempts}`;
@@ -545,9 +552,8 @@ async function stillWaiting(tx: Tx, ws: WorkspaceId, at: Date): Promise<string |
       const claim = `notice:${n.id}`;
       let r = await d.systemResume(d.ws, { run, name: "send", claim });
       if (!r) {
-        // A question that ended before this try is not asked.
-        const question = n.source.startsWith(QUESTION) ? await loadQuestion(d.store.pool, d.ws, n.source.slice(QUESTION.length)) : undefined;
-        if (question && (question.state !== "open" || question.expires_at <= now())) return void (await setNotice(n.id, { state: "duplicate" }));
+        const question = asks ? await live() : undefined;
+        if (asks && !question) return void (await setNotice(n.id, { state: "duplicate" }));
         const c = by.get(module);
         // A channel that is off or not connected now is passed over on this round.
         if (!c?.up) continue;

@@ -53,7 +53,7 @@ const DecisionDecide = z.object({ digest: z.string(), decision: z.enum(["approve
 const DeviceDecision = DecisionDecide.extend({ shown: z.string().max(8_000).optional() });
 // A module's question (`owner.question`): `option` is the button's place. A paired device names the notification text it was tapped under.
 const QuestionAnswer = z.object({ option: z.number().int().min(0).max(2) });
-const DeviceAnswer = QuestionAnswer.extend({ shown: z.string().max(8_000).optional() });
+const DeviceAnswer = QuestionAnswer.extend({ shown: z.string().max(8_000).optional(), label: z.string().max(100).optional() });
 const Answered = z.object({ answer: z.string() });
 export const Decided = z.object({ id: z.string(), state: z.enum(["approved", "rejected"]) });
 // The consent page's client: the name the app registered under (the app's own claim), null when it registered none.

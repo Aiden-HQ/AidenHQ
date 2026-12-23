@@ -56,7 +56,7 @@ export function consumerPorts(o: { host?: ModuleHost; writes: () => Writes | und
   const answer: ConsumerPorts["answer"] = async (tx, ws, connection, a) => {
     const d = o.tapDeps?.(ws);
     if (!d || !(await d.covers(tx, { connection: "questions", tool: "question" }))) return "Your Phone approvals setting keeps answers on the Board: answer it there.";
-    const r = await answerQuestion(tx, ws, { id: a.question, option: a.option, by: { channel: connection }, shown: { text: a.shown } });
+    const r = await answerQuestion(tx, ws, { id: a.question, option: a.option, by: { channel: connection }, shown: { text: a.shown, label: a.label } });
     return "answer" in r ? undefined : `Not counted. ${r.why}.`;
   };
   if (!host) return { readsOf, moduleCall, ownerOf, tap, answer };
