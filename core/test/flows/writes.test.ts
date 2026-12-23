@@ -857,6 +857,21 @@ test("the owner is alerted once when the owner asked and the delegated write fai
   expect(await failedInputs(d.parent, d.ptask)).toEqual([]);
 });
 
+// Work nobody asked for (a routine's, a schedule's), where the requester falls back to the owner: the writer holds the result.
+test.each([
+  ["the settler's own", true],
+  ["a task with no settler", false],
+])("a failed write on %s scheduled task goes back to its agent and pages nobody", async (_, settler) => {
+  const d = await delegated({ execute: async () => ({ outcome: "failed", error: "not_live: the account is not live or was disconnected" }) });
+  if (settler) await w.q("update core.agents set settler = true where id = $1", [d.child]);
+  const own = await w.tx((x) => createTask(x, { title: "check", assignee: { agent: d.child }, by: { kind: "system" }, authority: "owner" }));
+  await w.settled(own);
+  await until("the failed write", async () => (await writes(own)).find((r) => r.state === "failed"));
+  expect(d.results).toEqual([{ kind: "failed", error: "not_live: the account is not live or was disconnected" }]);
+  await w.core.pass();
+  expect(await ownerAlerts()).toEqual([]);
+});
+
 test("two failed writes in one delegated attempt tell the agent that asked once", async () => {
   const d = await delegated({ execute: async () => ({ outcome: "failed", error: "not_in_channel" }), writes: 2 });
   const kid = await d.byParent();

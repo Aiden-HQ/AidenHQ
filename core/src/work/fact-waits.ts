@@ -133,7 +133,7 @@ export function taskWaits(deps: WorkDeps): TaskWaits {
       const reason = detail.slice(0, 500);
       const why = `${tool} did not happen (nothing was sent) for ${agent.slice(0, 80)}: ${reason}`;
       const text = `Task #${r.number}: ${agent.slice(0, 80)}'s ${tool} did not happen (nothing was sent): ${reason}`;
-      await tellRequester(w, r.task, "failure", {
+      await tellRequester(w, r.task, "action", {
         key,
         item: r.work_item ?? `write:${write}`,
         title: `A delegated action failed: ${tool}`,

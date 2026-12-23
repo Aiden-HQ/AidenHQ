@@ -10,10 +10,10 @@ export type Route = { kind: "agent"; agent: AgentId; task: TaskId } | { kind: "s
 
 /**
  * Why the requester is told: `answer`, a child's result or failure; `idle`, a child with nothing to move it, which never pages
- * the owner; `failure`, one the owner hears whenever it is theirs; `notice`, a word for whoever asked; a `question`, with its
- * route (questionRoute), none for one already asked.
+ * the owner; `failure`, one the owner hears whenever it is theirs; `action`, a write that failed, whose writer already has the
+ * result; `notice`, a word for whoever asked; a `question`, with its route (questionRoute), none for one already asked.
  */
-export type Purpose = "answer" | "idle" | "failure" | "notice" | { question: AskRoute | undefined };
+export type Purpose = "answer" | "idle" | "failure" | "action" | "notice" | { question: AskRoute | undefined };
 
 const Facts = z.object({
   created_by: Actor,
@@ -55,13 +55,16 @@ async function factsOf(w: { tx: Tx; ws: WorkspaceId }, task: TaskId): Promise<Fa
 // failure is the settler's to settle) and fleet work's question that is no owner call: that one is the settler's to decide,
 // unless the Steward marked the task as the owner's decision. That manager's told words
 // (everything but a child's answer) go to the owner. The owner is noticed of a failure, and of the rest only as the last
-// resort, never of an idle child.
+// resort, never of an idle child. A failed write notices the owner only on work they asked for: elsewhere there is nothing
+// of theirs to hear, and the writer acts on the result.
 function routeOf(f: Facts, purpose: Purpose): Route {
   const told = purpose !== "answer" && purpose !== "idle";
   const question = typeof purpose === "object";
   const q = typeof purpose === "object" ? purpose.question : undefined;
-  const owner = (lastResort: boolean, fleet = false): Route => ({ kind: "owner", notice: purpose === "failure" || (lastResort && purpose !== "idle"), ...(fleet ? { fleet: true } : {}) });
-  if (f.chat || f.created_by.kind === "user" || f.created_by.kind === "connector") return owner(false);
+  const theirs = f.chat || f.created_by.kind === "user" || f.created_by.kind === "connector";
+  const notices = (lastResort: boolean) => (purpose === "action" ? theirs : purpose === "failure" || (lastResort && purpose !== "idle"));
+  const owner = (lastResort: boolean, fleet = false): Route => ({ kind: "owner", notice: notices(lastResort), ...(fleet ? { fleet: true } : {}) });
+  if (theirs) return owner(false);
   if (q?.ownerCall === true) return owner(true);
   const manager = f.assignee !== null && f.settler_reports_to === f.assignee;
   const settles = q?.ownerCall === false && f.fleet && !(q.ownerDecision === true && f.owner_decision);
