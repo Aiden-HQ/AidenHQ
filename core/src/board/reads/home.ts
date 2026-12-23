@@ -62,12 +62,12 @@ async function brief(tx: Tx, ws: WorkspaceId): Promise<Home["brief"]> {
 
 type HomeIn = { ws: WorkspaceId; user: UserId; now: Date; status?: StatusFacts | undefined; today?: Today | undefined; todayRead?: TodayRead | undefined; order?: string[] | undefined; staff?: ReadonlyMap<string, string[]> | undefined; reg?: Registry | undefined };
 export async function homeRead(tx: Tx, i: HomeIn): Promise<Home> {
-  const n = await needs(tx, i.ws, i.user, i.now);
+  const n = await needs(tx, i.ws, i.user, i.now, { offset: 0, limit: PER_CARD, everyAsk: true });
   const b = await brief(tx, i.ws);
   const team = await teamStrip(tx, i.ws, i.reg);
   return {
     asOf: iso(i.now),
-    greeting: { needs: n.total },
+    greeting: { needs: n.asks },
     needs: n,
     ...(b ? { brief: b } : {}),
     waiting: await waiting(tx, i.ws, i.user, i.now),

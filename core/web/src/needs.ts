@@ -59,7 +59,7 @@ export function useNeedsKeys(rows: NeedRow[], opts: Opts, on = true): { at: stri
     // A focused button or link keeps its own Enter.
     if (e.key === "Enter" && closestTo(e.target, CONTROL)) return;
     if (e.key === "Enter") return e.preventDefault(), opts.open(row);
-    if (k === "e") return e.preventDefault(), opts.done(row);
+    if (k === "e") return e.preventDefault(), e.repeat ? undefined : opts.done(row);
     if (k === "x" && dismissable(row)) return e.preventDefault(), opts.dismiss(row);
     if (k === "s") return e.preventDefault(), opts.later(row);
   });

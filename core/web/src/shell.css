@@ -21,7 +21,7 @@
 .tn-item:hover { background: var(--hover); color: var(--text); }
 .tn-item:active { background: var(--pressed); }
 .tn-item.on { color: var(--text); font-weight: 600; background: var(--surface); box-shadow: var(--shadow), 0 0 0 1px var(--border); }
-.tn-item:focus-visible, .tn-search:focus-visible, .tn-spend:focus-visible, .sn-item:focus-visible, .tn-brand:focus-visible { outline: none; box-shadow: var(--ring); border-radius: var(--radius-md); }
+.tn-item:focus-visible, .tn-search:focus-visible, .sn-item:focus-visible, .tn-brand:focus-visible { outline: none; box-shadow: var(--ring); border-radius: var(--radius-md); }
 
 /* Counts: a needs-you number that pops when it changes, and a working pulse with how many. */
 .tn-badge { flex: none; display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 5px; border-radius: var(--radius-sm); font-size: var(--text-2xs); font-weight: 650; font-variant-numeric: tabular-nums; background: var(--warn); color: var(--on-warn); animation: tn-pop var(--medium) var(--ease-spring); }
@@ -41,15 +41,11 @@
 }
 .tn-search:hover { border-color: var(--border-strong); color: var(--muted); }
 .tn-search > span { flex: 1; text-align: left; }
-.tn-search kbd { font-size: var(--text-3xs); }
 
-.tn-spend { display: grid; gap: 4px; padding: 4px 8px; border-radius: var(--radius-md); text-decoration: none; color: var(--muted); font-size: var(--text-xs); white-space: nowrap; }
-.tn-spend:hover { background: var(--hover); }
-.tn-spend.over, .tn-spend.over b { color: var(--bad-text); }
 
 
 @media (max-width: 1180px) {
-  .tn-brand span, .tn-search > span, .tn-search kbd { display: none; }
+  .tn-brand span, .tn-search > span { display: none; }
   .tn-search { width: 32px; padding: 0; justify-content: center; }
   .tn-item { padding: 0 9px; }
 }
@@ -64,12 +60,9 @@
 .tn-ask:hover { background: color-mix(in srgb, var(--accent) 16%, var(--accent-soft)); }
 .tn-ask:active { transform: scale(0.98); }
 .tn-ask:focus-visible { outline: none; box-shadow: var(--ring); }
-.tn-ask .ui-kbd { border-color: color-mix(in srgb, var(--accent) 30%, transparent); background: transparent; box-shadow: none; color: inherit; }
 .tn-ask.on { background: var(--accent); color: var(--accent-text); }
-.tn-item .tn-spend { margin-left: 2px; font-size: var(--text-xs); color: var(--faint); font-variant-numeric: tabular-nums; }
-.tn-item .tn-spend.over { color: var(--bad-text); }
 .tn-item .tn-live { margin-left: 2px; }
-@media (max-width: 1180px) { .tn-ask > span:not(.ui-face), .tn-ask .ui-kbd { display: none; } .tn-ask { padding: 0 7px; } }
+@media (max-width: 1180px) { .tn-ask > span:not(.ui-face) { display: none; } .tn-ask { padding: 0 7px; } }
 
 /* Ask Aiden's panel: over the page at the right edge, the page still usable beside it; a full-screen sheet on a phone. */
 /* Ask Aiden sits beside the page in the row (the page narrows, never covered); a full-screen sheet on a small screen. */
