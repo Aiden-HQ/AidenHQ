@@ -6,7 +6,9 @@
 // `context-overflow` (the turn fails with Codex's context-window refusal), `context-overflow-info` (the structured
 // `codexErrorInfo` alone names it), `context-overflow-rpc` (turn/start rejects with maximum-context wording),
 // `context-overflow-exit` (the error notification ends the process), `context-overflow-retryable` (a retryable overflow
-// notification ends the process), `request-failure` (an unrelated request refusal), `interrupted` (the turn ends interrupted
+// notification ends the process), `max-output-tokens` (the turn ends failed with Codex's incomplete-response output-limit
+// error), `pre-sampling-compact` (Codex writes a pre-sampling compaction failure to stderr and the process exits),
+// `request-failure` (an unrelated request refusal), `interrupted` (the turn ends interrupted
 // with error null, as Codex's instant interrupt does), `interrupted-error` (interrupted carrying an error message),
 // `interrupted-retryable` (a retryable error notification, then interrupted with no error), `interrupted-terminal` (a
 // terminal error notification, then interrupted with no error).
@@ -78,6 +80,16 @@ for await (const line of createInterface({ input: process.stdin })) {
         const error = { message: "the provider rejected the request: context deadline exceeded", codexErrorInfo: "badRequest" };
         send({ method: "error", params: { error, threadId: "thr-1", turnId: "turn-1", willRetry: false } });
         send({ method: "turn/completed", params: { turn: { id: "turn-1", status: "failed", error } } });
+        break;
+      }
+      if (mode === "max-output-tokens") {
+        const error = { message: "Incomplete response returned, reason: max_output_tokens" };
+        send({ method: "turn/completed", params: { turn: { id: "turn-1", status: "failed", error } } });
+        break;
+      }
+      if (mode === "pre-sampling-compact") {
+        process.stderr.write("ERROR codex_core::session::turn: Failed to run pre-sampling compact\n");
+        setTimeout(() => process.exit(1), 50);
         break;
       }
       if (mode === "interrupted" || mode === "interrupted-error" || mode === "interrupted-retryable" || mode === "interrupted-terminal") {

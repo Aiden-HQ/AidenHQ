@@ -30,8 +30,10 @@ export type Inbox = { poll(signal: AbortSignal): Promise<{ id: string; text: str
 // `resetAt`: when the plan limit a failed Claude Code turn met resets.
 // `contextOverflow`: the harness classified a failed turn as terminal context-window exhaustion (never a retryable notification):
 // the agent may start a fresh thread, and a failure that keeps the session despite overflow wording does not set it.
+// `nonResumable`: the harness classified the failed turn's thread as unusable (the model's output-token limit ended it): the
+// agent forgets the saved session and reruns the turn once on a fresh thread.
 // `interrupted`: the turn ended interrupted with no error (Codex cancelled it when steered): the thread is saved for resume.
-export type HarnessResult = { exit: "done" | "timeout" | "failed"; final: string; session: string | null; costUsd?: number; error?: string; steps?: number; commands?: { cmd: string; at: string; ms: number; exit: number | null }[]; resetAt?: string; contextOverflow?: true; interrupted?: true };
+export type HarnessResult = { exit: "done" | "timeout" | "failed"; final: string; session: string | null; costUsd?: number; error?: string; steps?: number; commands?: { cmd: string; at: string; ms: number; exit: number | null }[]; resetAt?: string; contextOverflow?: true; nonResumable?: true; interrupted?: true };
 export type Harness = { name: "codex" | "claude"; run(spec: SessionSpec, o: HarnessOpts): Promise<HarnessResult> };
 
 // A model refusing a thread because it no longer fits its context window: Codex's `contextWindowExceeded`, the provider code

@@ -10,6 +10,7 @@ import { basename, dirname, join } from "node:path";
 import { type AgentSessionSpec, type ProgressFact, type SessionResult, TRIM_MARKER } from "../../launcher/protocol.ts";
 import { forgetSession, installSkills, loadSession, runHarness, type Harness, type HarnessResult, type Inbox } from "./harness.ts";
 import { BundleUnavailable, syncRepo } from "./clone.ts";
+import { clip } from "./steps.ts";
 
 /** What no run leaves for a later one. */
 const RESET = ["AGENTS.md", "AGENTS.override.md", "skills", "config.toml", "auth.json", "hooks.json", "rules", "plugins", ".agents"];
@@ -21,8 +22,20 @@ const RESET = ["AGENTS.md", "AGENTS.override.md", "skills", "config.toml", "auth
 const STALE_SESSION = /no rollout found for thread id|No conversation found with session ID|failed to record rollout items: thread[^\n]*not found|write_stdin failed: Unknown process id/;
 /** The log's diagnostic lines: Codex's stdout is its JSON stream, so a phrase there is text the run read, never Codex refusing a thread. */
 const diagnostics = (log: string) => log.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#") && !l.startsWith("{"));
+/** Codex could not compact the thread before sampling the model: a resumed turn cannot recover on it. */
+const PRE_SAMPLING_COMPACT = /Failed to run pre-sampling compact/i;
 const LOG_TAIL = 64 * 1024;
 const exhausted = (r: HarnessResult) => r.contextOverflow === true;
+/** The failed turn's thread cannot be resumed: the turn reruns once on a fresh thread. */
+const unusable = (r: HarnessResult) => exhausted(r) || r.nonResumable === true;
+/** The stderr diagnostic naming a pre-sampling compaction failure, clipped for the run's failure text. */
+const compactionDiagnostic = (log: string): string | undefined => {
+  const line = diagnostics(log).find((l) => PRE_SAMPLING_COMPACT.test(l));
+  return line === undefined ? undefined : clip(line, 300);
+};
+const GENERIC_FAILURE = /^(?:the turn ended \S+|codex app-server exited \((?:\d+|null)\))$/;
+/** A rerun's own error when it is specific, otherwise the compaction diagnostic that sent the turn to a fresh thread. */
+const withCompaction = (final: string, compaction: string): string => (final && !GENERIC_FAILURE.test(final) ? `${compaction}: ${final}` : compaction);
 
 export type AgentRunOpts = {
   ws: string;
@@ -247,25 +260,40 @@ export async function runAgent(spec: AgentSessionSpec, o: AgentRunOpts): Promise
     rmSync(trimmed, { force: true });
     if (harness.exit === "failed" && !o.abort.aborted) {
       const overflow = exhausted(harness);
+      const nonResumable = harness.nonResumable === true;
       const stale = resume && !harness.interrupted ? STALE_SESSION.test(harness.final) || diagnostics(tail).some((l) => STALE_SESSION.test(l)) : false;
-      if (resume && (stale || overflow) && !(overflow && spec.plan)) {
+      const compacted = resume && !harness.interrupted ? compactionDiagnostic(tail) : undefined;
+      const fresh = overflow || nonResumable || compacted !== undefined;
+      if (resume && (stale || fresh) && !(fresh && spec.plan)) {
         const replay = [...new Set(readInAttempt)].map((id) => seen.get(id)).filter((text): text is string => text !== undefined);
-        o.progress(stale ? "thread not found: the turn runs again on a fresh thread" : "thread ran out of room: the turn runs again on a fresh thread");
+        o.progress(stale ? "thread not found: the turn runs again on a fresh thread"
+          : overflow ? "thread ran out of room: the turn runs again on a fresh thread"
+          : compacted !== undefined ? "thread could not compact: the turn runs again on a fresh thread"
+          : "the response hit its output limit: the turn runs again on a fresh thread");
         forgetSession(home);
         await raw?.rotated();
         const prior = harness;
         harness = await attempt(null, replay.length ? `${full}\n\n(Comments this turn read before it stopped:\n${replay.join("\n\n")})` : full);
-        if (harness.exit === "failed" && exhausted(harness)) {
+        if (harness.exit === "failed" && unusable(harness)) {
           forgetSession(home);
           harness = { ...harness, session: null };
+        }
+        const rerunCompacted = compactionDiagnostic(tail);
+        const compaction = rerunCompacted ?? compacted;
+        if (harness.exit === "failed" && compaction !== undefined) {
+          harness = { ...harness, final: withCompaction(harness.final, compaction) };
+          if (rerunCompacted !== undefined) {
+            forgetSession(home);
+            harness = { ...harness, session: null };
+          }
         }
         harness = {
           ...harness,
           ...(prior.steps === undefined && harness.steps === undefined ? {} : { steps: (prior.steps ?? 0) + (harness.steps ?? 0) }),
           ...(prior.commands?.length || harness.commands?.length ? { commands: [...(prior.commands ?? []), ...(harness.commands ?? [])].sort((a, b) => b.ms - a.ms).slice(0, 20) } : {}),
         };
-      } else if (overflow) {
-        // A fresh thread that ran out of room, or a plan run (which would get its whole budget again in the same run), starts fresh next time.
+      } else if (fresh) {
+        // A fresh thread that ran out of room or ended incomplete, or a plan run (which would get its whole budget again in the same run), starts fresh next time.
         forgetSession(home);
         harness = { ...harness, session: null };
       }
