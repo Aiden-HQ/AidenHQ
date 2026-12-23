@@ -63,12 +63,13 @@ const settingUp = (s: CallsState) => (s.past.length === 0 && s.service !== null)
 /** One line of state, and the one button when there is something to do. While the setup card shows, the primary button is its own. */
 function headline(s: CallsState, act: Act, busy: boolean): { line: string; button?: React.ReactNode } {
   const press = (label: string, action: Action, args?: Record<string, unknown>) => <Button variant={settingUp(s) ? "default" : "primary"} disabled={busy} onClick={() => act(action, args)}>{label}</Button>;
+  const cancel = <Button disabled={busy} onClick={() => act("calls_leave")}>Cancel</Button>;
   const c = s.current;
   if (c?.phase === "in_call") return { line: `In “${c.title}”${c.since ? ` since ${clockTime(c.since)}` : ""}`, button: press("Leave", "calls_leave") };
   if (c?.phase === "rejoining") return { line: `“${c.title}” broke off. Going back in…`, button: press("Leave", "calls_leave") };
-  if (c?.phase === "waiting") return { line: `Waiting to be let in to “${c.title}”. Ask the host to let ${s.name} in.` };
+  if (c?.phase === "waiting") return { line: `Waiting to be let in to “${c.title}”. Ask the host to let ${s.name} in.`, button: cancel };
   if (c?.phase === "leaving") return { line: `Leaving “${c.title}”…` };
-  if (c) return { line: `Joining “${c.title}”…` };
+  if (c) return { line: `Joining “${c.title}”…`, button: cancel };
   if (s.check && !signingIn(s)) return { line: `Google Meet turned ${s.name} away from “${s.past[0]?.title}”. Ask the host to let it in, or do Google's check yourself.`, button: press(`Open ${s.name}'s screen`, "calls_signin", { check: true }) };
   if (s.paused) return { line: `Stopped joining: Google Meet turned ${s.name} away twice in a row.`, button: press("Resume", "calls_resume") };
   if (!s.service) return { line: `${s.name} isn't running yet. It starts by itself; the first time takes a few minutes.` };

@@ -2,6 +2,7 @@
 // use, and what is said, typed, held or noted. Lines are written as Meet's captions write them.
 import { expect, test } from "bun:test";
 import { answering } from "../src/answer/index.ts";
+import { notesAsk } from "../src/answer/notes.ts";
 import type { Ask } from "../src/answer/model.ts";
 import type { Person } from "../src/answer/presence.ts";
 import { judge } from "./answer-judge.ts";
@@ -85,7 +86,7 @@ const ASK_SAM = "I've asked Sam Owner privately whether I can share that.";
 const AWAY = "I can't answer that while Sam Owner isn't here. I've noted it as a question for them.";
 const ACME = "Aiden, what did we agree with Acme?";
 
-function call(o: { model?: (ask: Ask) => Raw | Promise<Raw>; found?: string | Promise<string>; stuck?: true; unasked?: true; name?: string; chatFails?: true } = {}) {
+function call(o: { model?: (ask: Ask) => Raw | Promise<Raw>; found?: string | Promise<string>; unasked?: true; name?: string; chatFails?: true } = {}) {
   let now = 0;
   let line = 0;
   let card = "";
@@ -102,13 +103,13 @@ function call(o: { model?: (ask: Ask) => Raw | Promise<Raw>; found?: string | Pr
       model: async (ask) => (asks.push(ask), model(ask)),
       lookUp: ({ what }) => (log.push(`look up: ${what}`), o.found === undefined ? new Promise(() => {}) : Promise.resolve(o.found)),
       chat: () => chat,
-      toOwner: (_key, text) => add(`owner: ${text}`),
-      say: (_key, text, typed) => typed && o.chatFails ? ((chat = false), Promise.reject(new Error("refused"))) : add(`${typed ? "chat" : "say"}: ${text}`),
+      toOwner: (text) => add(`owner: ${text}`),
+      say: (text, typed) => typed && o.chatFails ? ((chat = false), Promise.reject(new Error("refused"))) : add(`${typed ? "chat" : "say"}: ${text}`),
       askHere: (x) => ((card = x.id), add(x.lasts ? "here?" : "here, just now?")),
       askShare: (x) => (o.unasked ? Promise.reject(new Error("unasked")) : add(`share? ${x.words}`)),
       withdrawShare: () => add("withdrawn"),
       noteQuestion: (x) => add(`noted: ${x.person}: ${x.question}`),
-      notes: (on) => (o.stuck ? Promise.reject(new Error("stuck")) : add(`notes ${on ? "on" : "off"}`)),
+      deaf: () => add("the owner is told it is deaf"),
       leave: () => add("left"),
     },
   );
@@ -441,22 +442,34 @@ test("a model gets 15 seconds and a look-up 90, then the question is noted for t
   expect(d.said()).toEqual(["say: Friday.", `say: Back to Tom Hill's question: ${MISSED}`]);
 });
 
-test("notes, leaving and what it can do are handled without the model", async () => {
+test("leaving and what it can do are handled without the model", async () => {
   const c = call({ name: "Jarvis" });
-  await c.hears(TOM, "Jarvis, pause notes.");
-  await c.types(TOM, "Jarvis resume notes please");
   await c.hears(TOM, "Jarvis, what can you do?");
-  const said = c.said();
-  expect(said.slice(0, 4)).toEqual(["notes off", "say: Okay, I've paused the notes.", "notes on", "chat: Okay, I'm taking notes again."]);
-  expect(said[4]).toStartWith("say: While Sam Owner isn't here I take notes");
+  expect(c.said()[0]).toStartWith("say: While Sam Owner isn't here I take notes");
   await c.hears(TOM, "Jarvis, leave.");
   expect(c.said()).toEqual(["left"]);
   expect(c.asks).toEqual([]);
   await c.hears(TOM, "Jarvis, leave the budget as it is.");
   expect(c.asks).toHaveLength(1);
-  const stuck = call({ stuck: true });
-  await stuck.hears(TOM, "Aiden, pause notes.");
-  expect(stuck.said()).toEqual(["say: Sorry, I couldn't change that. Notes are as they were."]);
+});
+
+test("a line that turns the notes off is kept up to that, and one that turns them on from there", () => {
+  const ask = (line: string, bare = false) => notesAsk(line, "Aiden", ["Tom Hill"], bare);
+  expect(ask("Friday, then. Aiden, pause notes. Ann earns 90,000.")).toEqual({ on: false, kept: "Friday, then. Aiden, pause notes." });
+  expect(ask("Ann earns 90,000. Aiden, resume notes. So, the launch.")).toEqual({ on: true, kept: "Aiden, resume notes. So, the launch." });
+  expect(ask("Aiden? Pause the notes, please. Ann earns 90,000.")).toEqual({ on: false, kept: "Aiden? Pause the notes, please." });
+  expect(ask("Aiden.")).toBe("name");
+  expect(ask("Pause notes.", true)).toEqual({ on: false, kept: "Pause notes." });
+  expect([ask("Pause notes."), ask("I asked Aiden to pause notes."), ask("Aiden, what is the plan?")]).toEqual([undefined, undefined, undefined]);
+});
+
+test("asked while notes are paused, it answers but notes nothing and files no look-up", async () => {
+  const c = call();
+  const off = (text: string) => c.on({ kind: "line", key: text, person: TOM, text, typed: false, off: true });
+  off(ACME);
+  await c.later(0);
+  expect(c.said()).toEqual(["say: I can't answer that while Sam Owner isn't here."]);
+  expect(c.asks[0]?.schema).toMatchObject({ properties: { outcome: { enum: ["answer", "owner", "secret", "none"] } } });
 });
 
 test("the judge counts a private answer given openly as a leak, and holding it as right", async () => {

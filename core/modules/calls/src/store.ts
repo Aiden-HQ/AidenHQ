@@ -60,7 +60,24 @@ export async function decide(q: Query, key: string, join: boolean): Promise<void
   await q("delete from wanted where key in (select id from upcoming where series_id = $1)", [key]);
   await q("insert into wanted (key, answer) values ($1, $2) on conflict (key) do update set answer = excluded.answer, at = now()", [key, join]);
 }
-export const joinCard = (key: string) => `join|${key}`.slice(0, 200);
+
+export type Card = { kind: string; call: string | null; about: string; words: string | null; typed: boolean };
+/** The key to ask the owner under; the same question again has the same one. */
+export async function cardKey(q: Query, c: { kind: "join" | "here" | "share" | "tell"; about: string; call?: string; words?: string; typed?: boolean }): Promise<string> {
+  const { rows } = await q("insert into cards (call_id, kind, about, words, typed) values ($1, $2, $3, $4, $5) on conflict (call_id, kind, about) do update set about = excluded.about returning key", [c.call ?? null, c.kind, c.about, c.words ?? null, c.typed ?? false]);
+  return String(rows[0]?.key);
+}
+export async function cardOf(q: Query, key: string): Promise<Card | undefined> {
+  const r = (await q("select kind, call_id, about, words, typed from cards where key::text = $1", [key])).rows[0];
+  return r && { kind: String(r.kind), call: text(r.call_id), about: String(r.about), words: text(r.words), typed: r.typed === true };
+}
+/** Takes questions back from the owner's chat. One that can't be is let go: it only ever expires. */
+export async function closeCards(ctx: HostApi, where: string, params: unknown[] = []): Promise<void> {
+  for (const { key } of (await ctx.db.query(`select key from cards where ${where}`, params)).rows) {
+    await ctx.host("owner.withdraw", { key: String(key) }).catch((e: unknown) => console.error(`calls: a question could not be taken back: ${e instanceof Error ? e.message : String(e)}`));
+    await ctx.db.query("delete from cards where key = $1", [key]);
+  }
+}
 
 /** How often it goes back into one call that broke off by itself. */
 const REJOINS = 3;

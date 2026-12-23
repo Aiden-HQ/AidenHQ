@@ -189,6 +189,18 @@ test("stopped by a check, the owner opens its browser on that call, does it, and
   expect(meet.joins[1]?.id).toBe(meet.joins[0]!.id);
 });
 
+test("two links pasted at once make one call, and an address nobody knows any more is forgotten", async () => {
+  await tick();
+  expect((await sql("select address from mod_calls.control"))[0]?.address).toBe("aiden@example.test");
+  meet.address = undefined;
+  await Promise.all(["abc-defg-hij", "xyz-abcd-efg"].map((code) => press("calls_join", { url: `https://meet.google.com/${code}` })));
+  await settle();
+  await tick();
+  expect(meet.joins.length).toBe(1);
+  expect((await rows()).filter((r) => r.state !== "done").length).toBe(1);
+  expect((await sql("select address from mod_calls.control"))[0]?.address).toBeNull();
+});
+
 test("signed out, Aiden does not try; a pasted link is joined and filed under the calendar's event with that link", async () => {
   meet.signedIn = false;
   await calendar(event("evt-pasted", 40, 60));
@@ -249,7 +261,7 @@ test("a finished call becomes the meeting's source, matched by the event it join
 });
 
 test("on somebody else's event Aiden asks once for the series, in the owner's chat, and joins only on their word", async () => {
-  const theirs = (id: string, at: number): Event => ({ ...event(id, at, at + 30), series_id: "series-tom", organizer: { name: "Tom", email: "tom@example.test" } });
+  const theirs = (id: string, at: number): Event => ({ ...event(id, at, at + 30), series_id: `series-${"t".repeat(300)}`, organizer: { name: "Tom", email: "tom@example.test" } });
   await calendar(theirs("evt-tom-1", 0));
   await calendar(theirs("evt-tom-2", 60 * 24 - 10));
   await tick();

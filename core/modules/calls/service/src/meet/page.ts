@@ -1,6 +1,6 @@
 // The one object the service talks to in the page (tab.ts), in a JavaScript world of its own that the page's code cannot reach.
 import { account } from "./account.ts";
-import { leave, look, muted, nameBefore, press, setUp, view } from "./call.ts";
+import { heard, leave, look, nameBefore, press, setUp, view } from "./call.ts";
 import { captions, captionsOn } from "./captions.ts";
 import { beginChat, chatOpen, newMessages, send } from "./chat.ts";
 import { iAm, people } from "./people.ts";
@@ -8,7 +8,7 @@ import { iAm, people } from "./people.ts";
 let begun = false;
 
 const meet = {
-  account, look, leave, muted, press, send, setUp, view,
+  account, heard, look, leave, press, send, setUp, view,
   /** Once Aiden has said what it is; `me` is its account's name, where that is known. */
   begin(notice: string, me: string): void {
     iAm(nameBefore(), me);

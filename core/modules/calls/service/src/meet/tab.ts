@@ -64,7 +64,8 @@ export async function openTab(url: string) {
     look: async () => Look.parse(await run(call("look"))),
     read: async () => Read.parse(await run(call("read"))),
     setUp: () => run(call("setUp")),
-    muted: async () => z.boolean().parse(await run(call("muted"))),
+    /** Whether the call can hear Aiden speak, as far as the page shows it. */
+    heard: async () => z.enum(["yes", "no", "unknown"]).parse(await run(call("heard")).catch(() => "unknown")),
     /** Once asked of the page, an answer that never came leaves it unknown. */
     async send(text: string): Promise<z.infer<typeof ChatReply>> {
       try {

@@ -4,7 +4,7 @@ import { answering, type Ports } from "./answer/index.ts";
 import type { Event } from "./answer/question.ts";
 import { Person } from "./contract.ts";
 import * as service from "./service.ts";
-import { finish } from "./store.ts";
+import { cardKey, closeCards, finish, live, type Card } from "./store.ts";
 
 // The call the assistant is in now, and its part in it (answer/): what is heard goes in, and what it decides goes out through the
 // kernel. Held in memory by the worker that listens, so a restart forgets what was being answered and shares nothing it held.
@@ -15,13 +15,13 @@ const TICK_MS = 500;
 /** The newest lines an answer may need; the model call cuts them to what fits. */
 const LINES = 600;
 const HERE = "I'm here";
-const SHARE = "Share in call";
-const TAP_S = 120;
+export const SHARE = "Share in call";
+export const TAP_S = 120;
 const DAY_S = 86_400;
 
 /** What the work pass does for the call, since a module's writes and tasks are that pass's effects. `ref` names who waits for it. */
 export const Act = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("say"), ref: z.string(), call: z.string(), text: z.string(), typed: z.boolean() }),
+  z.object({ kind: z.literal("say"), ref: z.string(), call: z.string(), text: z.string(), typed: z.boolean(), /** Only once the owner has seen the words and says so. */ confirm: z.boolean().optional() }),
   z.object({ kind: z.literal("owner"), ref: z.string(), text: z.string() }),
   z.object({ kind: z.literal("look_up"), ref: z.string(), question: z.string(), what: z.string() }),
 ]);
@@ -47,8 +47,7 @@ export async function inCall(ctx: HostApi, call: string): Promise<Live | undefin
     for (const w of waiting.values()) w.failed("the call is over");
     current = undefined;
   };
-  const live: Live = { call, hear, waiting, stop, chat: true };
-  return (current = live);
+  return (current = { call, hear, waiting, stop, chat: true });
 }
 
 /** The call is over, or (with no `call`) nobody listens to it any more. */
@@ -63,12 +62,10 @@ export function chatGone(call: string): void {
 export const chatWorks = (call: string): boolean => current?.call !== call || current.chat;
 
 /** The owner's tap on a question about this call, or its deadline (no `option`). */
-export function tapped(key: string, option: string | undefined): void {
-  const [kind, call, id = ""] = key.split("|");
-  const now = current;
-  if (!now || now.call !== call) return;
-  if (kind === "share") now.hear({ kind: "share", id, yes: option === SHARE });
-  else if (option === HERE) now.hear({ kind: "here", id });
+export function tapped({ call, kind, about: id }: Card, option: string | undefined): void {
+  if (current?.call !== call) return;
+  if (kind === "share") current.hear({ kind: "share", id, yes: option === SHARE });
+  else if (kind === "here" && option === HERE) current.hear({ kind: "here", id });
 }
 
 /** Who waits for `ref`; with none given, whether anybody waits at all. */
@@ -78,21 +75,20 @@ export const anyWaiting = (): boolean => (current?.waiting.size ?? 0) > 0;
 function ports(ctx: HostApi, call: string, waiting: Live["waiting"]): Ports {
   const q = ctx.db.query;
   /** Has the work pass do it, and waits for how it ended. */
-  async function done(act: Act): Promise<string | undefined> {
+  async function done(a: Act): Promise<string | undefined> {
     const end = Promise.withResolvers<string | undefined>();
-    waiting.set(act.ref, { done: end.resolve, failed: (why) => end.reject(new Error(why)) });
+    waiting.set(a.ref, { done: end.resolve, failed: (why) => end.reject(new Error(why)) });
     try {
-      await ctx.events.append({ kind: "calls.asked", sourceId: `act:${randomUUID()}`, body: { act } });
+      await act(a);
       return await end.promise;
     } finally {
-      waiting.delete(act.ref);
+      waiting.delete(a.ref);
     }
   }
-  /** Asks in the owner's own chat. Its key is kept with the call, so the question closes when the call ends. */
-  async function ask(key: string, o: { text: string; quote?: string; options: string[]; seconds: number }): Promise<void> {
-    await q("update calls set cards = array_append(cards, $2) where id::text = $1", [call, key]);
-    await ctx.host("owner.question", { key, ...o });
-  }
+  const act = (a: Act) => ctx.events.append({ kind: "calls.asked", sourceId: `act:${randomUUID()}`, body: { act: a } });
+  /** Asks in the owner's own chat; the question closes when the call ends. */
+  const ask = async (kind: "here" | "share", about: string, o: { text: string; quote?: string; options: string[]; seconds: number }) =>
+    void (await ctx.host("owner.question", { key: await cardKey(q, { call, kind, about }), ...o }));
   return {
     now: () => Date.now(),
     lines: async () =>
@@ -102,21 +98,18 @@ function ports(ctx: HostApi, call: string, waiting: Live["waiting"]): Ports {
       if ("refused" in r) throw new Error(`the model gave no answer (${String(r.refused)}): ${String(r.why)}`);
       return r.answer;
     },
-    lookUp: ({ id, question, what }) => done({ kind: "look_up", ref: `look|${call}|${id}`, question, what }),
+    lookUp: ({ question, what }) => done({ kind: "look_up", ref: `look:${randomUUID()}`, question, what }),
     chat: () => chatWorks(call),
-    toOwner: async (key, text) => void (await ctx.events.append({ kind: "calls.asked", sourceId: `act:${randomUUID()}`, body: { act: { kind: "owner", ref: `own|${call}|${key}`, text } satisfies Act } })),
-    say: async (key, text, typed) => void (await done({ kind: "say", ref: `say|${call}|${key}`, call, text, typed })),
-    askHere: ({ id, lasts }) => ask(`here|${call}|${id}`, { text: "Are you on this call?", options: [HERE], seconds: lasts ? DAY_S : TAP_S }),
-    askShare: ({ id, words }) => ask(`share|${call}|${id}`, { text: "Share this in the call?", quote: words, options: [SHARE, "Don't share"], seconds: TAP_S }),
-    withdrawShare: async (id) => void (await ctx.host("owner.withdraw", { key: `share|${call}|${id}` })),
-    noteQuestion: async ({ person, question }) => void (await q("update calls set questions = questions || jsonb_build_array($2::text) where id::text = $1", [call, `${person}: ${question}`])),
-    notes: async (on, key) => {
-      await ctx.db.tx(async ({ query }) => {
-        // Waits for lines being kept now (they share-lock the call); then those that came after the request go.
-        await query("update calls set muted = $2 where id::text = $1", [call, !on]);
-        if (!on) await query("delete from lines where call_id::text = $1 and seq > (select seq from lines where call_id::text = $1 and key = $2)", [call, key]);
-      });
+    toOwner: async (text) => void (await act({ kind: "owner", ref: `own:${randomUUID()}`, text })),
+    // One that left because of it says so itself.
+    deaf: async () => {
+      if ((await live(q))?.id === call) await act({ kind: "owner", ref: `deaf:${call}`, text: "I can't hear the call, because its captions aren't on, and I couldn't say so there." });
     },
+    say: async (text, typed) => void (await done({ kind: "say", ref: `say:${randomUUID()}`, call, text, typed })),
+    askHere: ({ id, lasts }) => ask("here", id, { text: "Are you on this call?", options: [HERE], seconds: lasts ? DAY_S : TAP_S }),
+    askShare: ({ id, words }) => ask("share", id, { text: "Share this in the call?", quote: words, options: [SHARE, "Don't share"], seconds: TAP_S }),
+    withdrawShare: (id) => closeCards(ctx, "call_id::text = $1 and kind = 'share' and about = $2", [call, id]),
+    noteQuestion: async ({ person, question }) => void (await q("update calls set questions = questions || jsonb_build_array($2::text) where id::text = $1", [call, `${person}: ${question}`])),
     leave: async () => {
       await finish(q, call, "asked_to_leave");
       await service.leave(ctx, call);

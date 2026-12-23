@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readSetting, Refused, z, type HostApi } from "@aidenhq/core-sdk";
 import { sentences } from "./answer/address.ts";
+import { shown } from "./answer/words.ts";
 import { chatGone, chatWorks, type Act } from "./live.ts";
 import * as service from "./service.ts";
 import { finish, live } from "./store.ts";
@@ -58,8 +59,8 @@ async function aloud(ctx: HostApi, call: string, key: string, text: string): Pro
       voice = reason !== "muted";
       break;
     }
-    stopped = result === "interrupted";
-    said++;
+    if (result === "interrupted") stopped = true;
+    else said++;
   }
   if (said) await keep(ctx, call, `${key}:said`, all.slice(0, said).join(" "), false);
   if (stopped) return { said: "aloud", stopped };
@@ -121,16 +122,23 @@ async function inIt(ctx: HostApi): Promise<string | undefined> {
   return call?.phase === "in_call" ? call.id : undefined;
 }
 
+/** So the question about them fits one phone notification whole. */
+const CARD_BYTES = 1_900;
 export const Tell = z.strictObject({ ...Words, message: z.uuid().describe("the id of the owner's own message in this chat that asks for it") });
 
-/** From the owner's own chat into the call: only when a message of theirs there, from just now, asks for it. The work pass says it. */
-export async function tell(a: z.output<typeof Tell>, ctx: HostApi): Promise<{ saying: true }> {
+/** From the owner's own chat into the call: only when a message of theirs there, from just now, asks for it. The work pass says it, and in
+ * a chat where the call has been read, whose words may steer this, only once the owner has seen the exact words. */
+export async function tell(a: z.output<typeof Tell>, ctx: HostApi): Promise<{ saying: true } | { asked: true; note: string }> {
   const words = z.looseObject({ kind: z.string().optional(), why: z.string().optional() }).parse(await ctx.host("owner.words", { comment: a.message }));
   if (words.kind) throw new Refused(words.why ?? "that is not the owner's own message");
   const call = await inIt(ctx);
   if (!call) throw new Refused("the assistant isn't in a call now");
   if (a.typed && !chatWorks(call)) throw new Refused("that call's chat takes no messages from the assistant: leave out `typed` and it says it aloud");
-  const act: Act = { kind: "say", ref: `tell:${a.message}`, call, text: a.text, typed: a.typed === true };
+  const text = shown(a.text, Infinity);
+  if (!text) throw new Refused("there are no words to say");
+  const confirm = (await ctx.db.query("select 1 from calls where id = $1 and $2 = any(read_in)", [call, ctx.call.ref?.task ?? ""])).rowCount > 0;
+  if (confirm && shown(text, CARD_BYTES) !== text) throw new Refused("too long for the owner to see whole before it is said: shorten it");
+  const act: Act = { kind: "say", ref: `tell:${a.message}`, call, text, typed: a.typed === true, confirm };
   await ctx.events.append({ kind: "calls.asked", sourceId: `act:${randomUUID()}`, body: { act } });
-  return { saying: true };
+  return confirm ? { asked: true, note: "the owner is asked to confirm these exact words; they are said once they do" } : { saying: true };
 }

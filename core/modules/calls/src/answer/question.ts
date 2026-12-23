@@ -8,7 +8,9 @@ import { commandOf, fromQuestion, SAY, type Who } from "./words.ts";
 
 export type Event =
   /** A final caption line, or a chat message. */
-  | { kind: "line"; key: string; person: Person; text: string; typed: boolean }
+  | { kind: "line"; key: string; person: Person; text: string; typed: boolean; /** Said while notes were paused. */ off?: true; /** It turned the notes on or off. */ notes?: boolean }
+  /** Nothing said can be heard. */
+  | { kind: "deaf" }
   /** A caption that is still being revised: that person is still speaking. */
   | { kind: "talking"; person: Person }
   | { kind: "people"; people: Person[] | null }
@@ -34,12 +36,12 @@ export type Action =
   | { kind: "ask_share"; id: string; typed: boolean; words: string }
   | { kind: "withdraw_share"; id: string }
   | { kind: "note_question"; id: string; person: string; question: string }
-  /** Said to be done only once it is. */
+  | { kind: "deaf" }
   | { kind: "notes"; id: string; typed: boolean; on: boolean }
   | { kind: "leave" };
 
 /** Words being gathered: a question may go on over several lines. */
-type Draft = { id: string; person: Person; typed: boolean; parts: { key: string; text: string; rest: string }[]; ends: number; owner: Presence; before?: Asked["before"]; unsure?: true };
+type Draft = { id: string; person: Person; typed: boolean; parts: { key: string; text: string; rest: string }[]; ends: number; owner: Presence; before?: Asked["before"]; unsure?: true; off?: true };
 type Stage =
   /** Its turn to think is due (`heard`) or its words are ready to be given. */
   | { at: "heard" }
@@ -50,7 +52,7 @@ type Stage =
   /** It steps aside for the owner's "I'm here", the look-up, or Share in call. */
   | { at: "asking" | "looking"; ends: number }
   | { at: "sharing"; ends: number; words: string };
-type Question = { id: string; person: Person; typed: boolean; text: string; before: Asked["before"]; unsure: true | undefined; owner: Presence; stage: Stage; found?: string; answer?: string; about?: string; checked?: true; between?: true };
+type Question = { id: string; person: Person; typed: boolean; text: string; before: Asked["before"]; unsure: true | undefined; off: true | undefined; owner: Presence; stage: Stage; found?: string; answer?: string; about?: string; checked?: true; between?: true };
 /** `owner`: the participant the owner said they are. `asked`: the one they were last asked about. */
 export type State = { people: Person[]; owner?: string; asked?: { id: string; ref: string; at: number }; drafts: Draft[]; questions: Question[]; last?: { person: string; typed: boolean; question: string; answer: string; at: number }; used: string[] };
 
@@ -86,18 +88,18 @@ export function step(s: State, e: Event, now: number, who: Who): Action[] {
   };
   const think = (q: Question) => {
     q.stage = { at: "thinking", ends: now + MODEL_MS };
-    out.push({ kind: "think", id: q.id, asked: { person: q.person.name, text: q.text, there: q.owner === "there", before: q.before, unsure: q.unsure, found: q.found } });
+    out.push({ kind: "think", id: q.id, asked: { person: q.person.name, text: q.text, there: q.owner === "there", before: q.before, unsure: q.unsure, off: q.off, found: q.found } });
   };
   const check = (q: Question) => {
     if (!q.checked) reply(q, SAY.check, false);
     q.checked = true;
   };
   const leaveToOwner = (q: Question, text: string) => {
-    out.push({ kind: "note_question", id: q.id, person: q.person.name, question: q.text });
+    if (!q.off) out.push({ kind: "note_question", id: q.id, person: q.person.name, question: q.text });
     answer(q, text);
   };
-  const decline = (q: Question) => leaveToOwner(q, SAY.away(who));
-  const miss = (q: Question) => leaveToOwner(q, SAY.missed(who));
+  const decline = (q: Question) => leaveToOwner(q, SAY.away(who, !q.off));
+  const miss = (q: Question) => leaveToOwner(q, SAY.missed(who, !q.off));
 
   /**
    * It needs the owner there. Someone with their name was, so they are asked: once for a participant the page can tell apart, and
@@ -139,7 +141,7 @@ export function step(s: State, e: Event, now: number, who: Who): Action[] {
         return there ? answer(q, SAY.theirs(who)) : needsOwner(q);
       case "look_up":
         if (!there) return needsOwner(q);
-        if (q.found !== undefined) return miss(q);
+        if (q.found !== undefined || q.off) return miss(q);
         check(q);
         q.stage = { at: "looking", ends: now + LOOK_UP_MS };
         out.push({ kind: "look_up", id: q.id, question: q.text, what: r.text });
@@ -171,6 +173,12 @@ export function step(s: State, e: Event, now: number, who: Who): Action[] {
     if (again || s.used.includes(l.key)) return;
     talked();
     let draft = s.drafts.find((d) => idOf(d.person) === from && d.typed === l.typed);
+    if (l.notes !== undefined) {
+      s.drafts = s.drafts.filter((d) => d !== draft);
+      s.used = [...s.used.slice(1 - USED_MAX), l.key];
+      out.push({ kind: "notes", id: l.key, typed: l.typed, on: l.notes });
+      return;
+    }
     const last = s.last && s.last.person === from && s.last.typed === l.typed && now - s.last.at <= FOLLOW_MS ? s.last : undefined;
     if ((c && !(c.unsure && draft)) || (!draft && last && followsUp(l.text, names))) {
       s.drafts = s.drafts.filter((d) => d !== draft);
@@ -181,6 +189,7 @@ export function step(s: State, e: Event, now: number, who: Who): Action[] {
     s.used = [...s.used.slice(1 - USED_MAX), l.key];
     draft.parts.push({ key: l.key, text: c?.text ?? l.text, rest: c?.rest ?? l.text });
     draft.owner = ownerNow();
+    if (l.off) draft.off = true;
     const said = draft.parts.some((p) => p.rest);
     draft.ends = now + (!said ? NAME_ONLY_MS : l.typed || /[.?!。？！؟]["')]*$/.test(l.text.trim()) ? 0 : PAUSE_MS);
   };
@@ -195,10 +204,9 @@ export function step(s: State, e: Event, now: number, who: Who): Action[] {
       s.drafts = [];
       out.push({ kind: "leave" });
     } else if (command === "can") reply(d, SAY.can(who, d.owner === "away"), false);
-    else if (command) out.push({ kind: "notes", id: d.id, typed: d.typed, on: command === "resume" });
     else {
       for (const q of s.questions) if (idOf(q.person) === idOf(d.person) && q.stage.at !== "replying") drop(q);
-      s.questions.push({ id: d.id, person: d.person, typed: d.typed, text: d.parts.map((p) => p.text).join(" "), before: d.before, unsure: d.unsure, owner: d.owner, stage: { at: "heard" } });
+      s.questions.push({ id: d.id, person: d.person, typed: d.typed, text: d.parts.map((p) => p.text).join(" "), before: d.before, unsure: d.unsure, off: d.off, owner: d.owner, stage: { at: "heard" } });
     }
   };
 
@@ -264,6 +272,9 @@ export function step(s: State, e: Event, now: number, who: Who): Action[] {
       if (e.reached) s.last = { person: idOf(q.person), typed: q.typed, question: q.text, answer: q.answer ?? "", at: now };
       drop(q);
       talked();
+      break;
+    case "deaf":
+      out.push({ kind: "deaf" });
       break;
     case "tick":
       break;

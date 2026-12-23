@@ -18,8 +18,8 @@ create table calls (
   people jsonb,
   -- Questions asked in the call that wait for the owner, told first in the after-call message.
   questions jsonb not null default '[]',
-  -- The questions put to the owner in their own chat about this call: closed when it ends.
-  cards text[] not null default '{}',
+  -- The chats with the owner whose agent has read this call: what one says there needs their tap.
+  read_in text[] not null default '{}',
   joined_at timestamptz,
   -- Times it went back in by itself after the connection or the browser failed.
   rejoins integer not null default 0,
@@ -39,6 +39,7 @@ create table calls (
 );
 create unique index calls_occurrence on calls (event_id, starts_at);
 create unique index calls_one_live on calls (state) where state = 'live';
+create unique index calls_one_asked on calls (state) where state = 'due' and manual;
 
 -- The next week's calls with a Meet link, as the last look at the calendar found them.
 create table upcoming (
@@ -61,6 +62,19 @@ create table wanted (
   answer boolean,
   until timestamptz,
   at timestamptz not null default now()
+);
+
+-- The questions put to the owner in their own chat, by the key the kernel knows them under. `about`: the calendar's id for "join", else
+-- what in the call it is for. `words`: what goes out, as shown, once they say so ("tell").
+create table cards (
+  key uuid primary key default gen_random_uuid(),
+  call_id uuid references calls (id) on delete cascade,
+  kind text not null check (kind in ('join', 'here', 'share', 'tell')),
+  about text not null,
+  words text,
+  typed boolean not null default false,
+  at timestamptz not null default now(),
+  unique nulls not distinct (call_id, kind, about)
 );
 
 -- What was said and typed, the assistant's own words included: final caption lines and chat messages, as untrusted text.

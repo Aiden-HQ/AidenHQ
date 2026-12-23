@@ -1,5 +1,5 @@
 // Pretend Google inside the test's container: meet, accounts and myaccount.google.com over HTTPS, and a plain port the test drives.
-const setup = { lang: "en", mode: "straight", chat: "on" };
+const setup = { lang: "en", mode: "straight", chat: "on", captions: "on", mic: "shown" };
 let seen: unknown[] = [];
 /** Sign-in pages opened, and accounts let in. */
 let visits = 0;
@@ -50,7 +50,7 @@ Bun.serve({
   async fetch(req) {
     const path = new URL(req.url).pathname;
     if (path === "/setup") {
-      Object.assign(setup, { lang: "en", mode: "straight", chat: "on" }, await req.json());
+      Object.assign(setup, { lang: "en", mode: "straight", chat: "on", captions: "on", mic: "shown" }, await req.json());
       seen = [];
     } else if (path === "/act") {
       const act = await req.text();

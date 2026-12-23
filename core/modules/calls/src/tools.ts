@@ -3,7 +3,7 @@ import { describeTool, readSetting, Refused, z, type HostApi } from "@aidenhq/co
 import { address, guestChange, reread, type Change, type Meet } from "./calendar.ts";
 import { Say, say, Tell, tell } from "./say.ts";
 import * as service from "./service.ts";
-import { calls, control, decide, finish, joinCard, live, REFUSED, type Call } from "./store.ts";
+import { calls, control, closeCards, decide, finish, live, REFUSED, type Call } from "./store.ts";
 import { answerFor, ask, assistant, isComing } from "./work.ts";
 
 // What the owner does from the Calls page, and asks their assistant for in chat: one scheduling action for both.
@@ -93,7 +93,7 @@ async function named(ctx: HostApi, a: z.output<typeof Event>): Promise<{ self: s
 async function answer(ctx: HostApi, key: string, join: boolean): Promise<void> {
   await decide(ctx.db.query, key, join);
   // The same question in the owner's chat needs no answer any more.
-  await ctx.host("owner.withdraw", { key: joinCard(key) });
+  await closeCards(ctx, "kind = 'join' and about = $1", [key]);
 }
 
 async function joinEvent(ctx: HostApi, a: z.output<typeof Event>): Promise<unknown> {
@@ -164,6 +164,7 @@ const HEARD_LINES = 500;
 async function heard(a: z.output<typeof Heard>, ctx: HostApi): Promise<unknown> {
   const call = await live(ctx.db.query);
   if (!call) return { call: null };
+  if (ctx.call.ref) await ctx.db.query("update calls set read_in = array_append(read_in, $2) where id = $1 and not $2 = any(read_in)", [call.id, ctx.call.ref.task]);
   const { rows } = await ctx.db.query("select seq, person, chat, text from lines where call_id = $1 and seq < coalesce($2, seq + 1) order by seq desc limit $3", [call.id, a.before ?? null, HEARD_LINES]);
   const lines: string[] = [];
   let room = HEARD_CHARS;

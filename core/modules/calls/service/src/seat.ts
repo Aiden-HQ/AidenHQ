@@ -38,8 +38,9 @@ const UNKNOWN_MS = 5_000;
 const REPORTS = 5;
 /** How long the words that say what it is may wait for a quiet moment. */
 const INTRODUCE_MS = 2 * 60_000;
-/** Captions that never come leave Aiden deaf. */
-const DEAF_MS = 30_000;
+/** Without captions Aiden is deaf, and without its own tile it knows nobody. */
+const DEAF_MS = 20_000;
+const MIC_MS = 5_000;
 /** A page that has not answered for this long no longer says who is there. */
 const UNSURE_MS = 1_500;
 /** Everyone else has gone, or never came. */
@@ -141,7 +142,7 @@ export function seat() {
       if (waiting === undefined ? now - began > OPEN_MS : now - waiting > KNOCK_MS) return waiting === undefined ? "page_changed" : "not_admitted";
     }
     // Meet can let somebody in muted. Whoever mutes Aiden later is not overruled.
-    await tab.setUp();
+    for (const end = performance.now() + MIC_MS; (await tab.heard()) !== "yes" && performance.now() < end; await Bun.sleep(READ_MS)) await tab.setUp();
     let typed = false;
     if (!c.again) {
       const notice = await tab.send(c.notice);
@@ -179,6 +180,7 @@ export function seat() {
 
   async function rounds(c: Call, tab: Tab, present: (now: Read["present"]["people"]) => void): Promise<Why> {
     const began = performance.now();
+    let captioned = began;
     let deaf = false;
     let lone = false;
     let company = began;
@@ -202,9 +204,11 @@ export function seat() {
           lone = true;
           console.error("its own tile was not found, so nobody counts as there");
         }
-        if (!r.captions && !deaf && now - began > DEAF_MS) {
+        if (r.captions) [captioned, deaf] = [now, false];
+        else if (!deaf && now - captioned > DEAF_MS) {
           deaf = true;
-          console.error("captions did not come on, so nothing said is heard", await tab.view());
+          log.push({ type: "deaf", call: c.id });
+          console.error("captions are not on, so nothing said is heard; the page's buttons:", (await tab.view()).buttons);
         }
         for (const l of r.lines) log.push({ type: "caption", call: c.id, ...l });
         for (const m of r.messages) log.push({ type: "chat", call: c.id, ...m });
@@ -336,9 +340,12 @@ export function seat() {
         if (!c?.sound || !c.tab) return { result: "not_started", reason: "not_in_call" };
         const sound = wav(body);
         if (!sound) return { result: "not_started", reason: "bad_audio" };
-        // Muted by the host, say: Aiden stays muted.
-        if (await c.tab.muted().catch(() => false)) return { result: "not_started", reason: "muted" };
+        // Muted by the host, say: Aiden stays muted. What says who it is counts only when the page shows it was heard.
+        const muted = async () => ["no", ...(state === "introducing" ? ["unknown"] : [])].includes((await c.tab?.heard()) ?? "unknown");
+        if (await muted()) return { result: "not_started", reason: "muted" };
         const said = await c.sound.say(sound, on !== undefined);
+        if (state !== "introducing") return said;
+        if (await muted()) return { result: "not_started", reason: "muted" };
         if (said.result === "spoken") c.introduced = true;
         return said;
       })),

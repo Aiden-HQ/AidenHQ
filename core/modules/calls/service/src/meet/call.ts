@@ -34,10 +34,10 @@ const leaveButton = () => byIcon(["call_end"]) ?? byLabel(/^leave (call|meeting)
 const mic = () => byIcon(["mic", "mic_off", "mic_none"]) ?? byLabel(/^turn (on|off) microphone/i);
 const camera = () => byIcon(["videocam", "videocam_off"]) ?? byLabel(/^turn (on|off) camera/i);
 const off = (b: HTMLElement) => (b.getAttribute("data-is-muted") ?? String(/^turn on /i.test(label(b)))) === "true";
-/** Whether the call cannot hear Aiden: someone muted it, and it does not unmute itself. */
-export const muted = () => {
+/** Whether the call can hear Aiden: someone may have muted it, and it does not unmute itself. */
+export const heard = (): "yes" | "no" | "unknown" => {
   const b = mic();
-  return b !== undefined && off(b);
+  return b === undefined ? "unknown" : off(b) ? "no" : "yes";
 };
 
 /** Microphone on, so that speech needs no click, and camera off. Answers whether it had to change one. */

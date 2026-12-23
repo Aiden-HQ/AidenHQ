@@ -21,7 +21,7 @@ export function fakeMeet() {
     url: "",
     boot: randomUUID() as string, // as: the fake's own state
     signedIn: true as boolean | null, // as: the fake's own state
-    address: "aiden@example.test",
+    address: "aiden@example.test" as string | undefined, // as: the fake's own state
     /** What Aiden typed and said, in order. */
     told: [] as string[], // as: the fake's own state
     /** How the next spoken sentence ends: a value, or a promise a test settles when it has seen enough. */
@@ -63,6 +63,7 @@ export function fakeMeet() {
       meet.pressed.length = 0;
       meet.opened = undefined;
       meet.signedIn = true;
+      meet.address = "aiden@example.test";
       meet.deaf = 0;
     },
     close: async () => (wake(), server.stop(true)),

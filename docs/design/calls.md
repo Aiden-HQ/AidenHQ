@@ -21,7 +21,9 @@ with no review. An agent calling them itself is reviewed. Where the owner may no
 
 The `calls` source holds a long poll on the service's events: final caption and chat lines are kept in `lines` (30 days,
 never audio), with the service's line or message id and the speaker's `ref`; `calls.people` is who is there now, null when
-unknown. "<name>, pause notes" and "resume notes" stop and restart what is kept.
+unknown. "<name>, pause notes" and "resume notes" take effect in the order things were said, in the same
+transaction as the lines and the listener's place in the events. Nothing said in between is kept: no line, no question for the owner, and no
+look-up, which would put it in a task. Of what the assistant says, only sentences that finished playing are kept.
 
 **Breaking off.** When the connection, the browser or the service fails in mid-call, the work pass asks the service back in, up to three times a
 call, in the same row and transcript, with nothing new said. Never after "<name>, leave", a removal, or Remove or Leave on the page.
@@ -50,9 +52,11 @@ what was being answered and shares nothing.
 - **The write path:** everything said or typed is a recorded write (`calls_say`, which only the module's own work pass calls). That adds
   about 50 ms.
 - **The owner's own chat is a private line:** the lead agent reads the call so far (`calls_heard`) and has something said there
-  (`calls_tell`) only on the owner's own message (`owner.words`).
+  (`calls_tell`) only on the owner's own message (`owner.words`). In a chat where the call has been read (`calls.read_in`), whose words
+  could steer what is said, the owner sees the exact words first and taps Share in call.
+- **When it can't hear** (the service reports captions off for 20 seconds) it says so in the call, or tells the owner once where it can't.
 
-Questions still open in the owner's chat close when the call ends.
+Questions to the owner are rows in `cards`, asked under the row's own key. Those still open close when the call ends.
 
 ## After the call
 

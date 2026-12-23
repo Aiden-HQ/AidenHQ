@@ -9,15 +9,16 @@ export const SAY = {
   check: "Let me check.",
   inChat: "I've put that in the chat.",
   toOwner: (w: Who) => `I can't use the chat here, so I've sent that to ${owner(w)}.`,
-  notDone: "Sorry, I couldn't change that. Notes are as they were.",
   never: "I never share passwords or keys.",
   paused: "Okay, I've paused the notes.",
   resumed: "Okay, I'm taking notes again.",
-  missed: (w: Who) => `Sorry, I couldn't get that. I've noted it as a question for ${owner(w)}.`,
+  deaf: "I can't hear right now, please type to me.",
+  /** `noted`: not while notes are paused. */
+  missed: (w: Who, noted: boolean) => `Sorry, I couldn't get that.${noted ? ` I've noted it as a question for ${owner(w)}.` : ""}`,
   /** Opens an answer that comes after other talk. */
   about: (subject: string | undefined, person: string) => (subject ? `On ${subject}: ` : `Back to ${person}'s question: `),
   asked: (w: Who) => `I've asked ${owner(w)} privately whether I can share that.`,
-  away: (w: Who) => `I can't answer that while ${owner(w)} isn't here. I've noted it as a question for them.`,
+  away: (w: Who, noted: boolean) => `I can't answer that while ${owner(w)} isn't here.${noted ? " I've noted it as a question for them." : ""}`,
   theirs: (w: Who) => `That's one for ${owner(w)} to answer.`,
   can: (w: Who, away: boolean) =>
     away
@@ -42,18 +43,25 @@ export const fromQuestion = (subject: string, question: string): boolean => {
   return plainWords(subject).every((w) => SMALL.has(w) || asked.has(w));
 };
 
-export type Command = "leave" | "pause" | "resume" | "can";
+export type Command = "leave" | "can";
 const COMMANDS: [Command, RegExp][] = [
   ["leave", /^(please |can you |you can )?leave( (now|please|us|this|the|call|meeting))*$/],
-  ["pause", /^(please |can you |could you )?(pause|stop) (the |taking |your )?notes?( taking)?( (now|please|for a (while|moment|minute)))*$/],
-  ["resume", /^(please |can you |could you )?(resume|restart|start) (the |taking |your )?notes?( taking)?( (now|again|please))*$/],
   ["can", /^(so )?(what can you do|what do you do|how can you help|what are you able to do)( (here|for us|for me|in this call|exactly))*$/],
 ];
 
+const PAUSE = /^(please |can you |could you )?(pause|stop) (the |taking |your )?notes?( taking)?( (now|please|for a (while|moment|minute)))*$/;
+const RESUME = /^(please |can you |could you )?(resume|restart|start) (the |taking |your )?notes?( taking)?( (now|again|please))*$/;
+
+const firstSaid = (rest: string) => plainWords(sentences(rest)[0] ?? "").join(" ");
 /** The request without the name. "leave the budget as it is" is no command. */
 export function commandOf(rest: string): Command | undefined {
-  const said = plainWords(sentences(rest)[0] ?? "").join(" ");
+  const said = firstSaid(rest);
   return COMMANDS.find(([, is]) => is.test(said))?.[0];
+}
+/** Whether it asks for notes on (true) or off, if either. */
+export function notesOf(rest: string): boolean | undefined {
+  const said = firstSaid(rest);
+  return PAUSE.test(said) ? false : RESUME.test(said) ? true : undefined;
 }
 
 /** About 20 seconds of speech. */

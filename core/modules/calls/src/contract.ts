@@ -70,6 +70,8 @@ export const CallEvent = z.discriminatedUnion("type", [
   z.strictObject({ ...at, type: z.literal("chat"), message: z.string(), person: Person, text: z.string() }),
   /** On the way in, a page the service does not know has stood for 5 s: its words, and the buttons POST /press may be asked for. */
   z.strictObject({ ...at, type: z.literal("stuck"), text: z.string(), buttons: z.array(z.string()) }),
+  /** Captions have not been on for 20 s, so nothing said is heard. Once each time. */
+  z.strictObject({ ...at, type: z.literal("deaf") }),
   /**
    * Everyone else the page shows, each with their own `ref`, within about 2 s of a change. Not Aiden, and not shared screens. In a
    * large call Meet shows only some. null: who is there cannot be read at all now, so nothing may rest on an older list.

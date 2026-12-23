@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
-import type { HostApi } from "@aidenhq/core-sdk";
+import { z, type HostApi } from "@aidenhq/core-sdk";
+import { notesAsk } from "./answer/notes.ts";
+import { idOf } from "./answer/presence.ts";
 import type { Event } from "./answer/question.ts";
+import { Person } from "./contract.ts";
 import { callOver, chatGone, inCall } from "./live.ts";
 import { introduce } from "./say.ts";
 import * as service from "./service.ts";
@@ -18,22 +21,39 @@ const RETRY_MS = 2_000;
 
 type Line = Extract<service.Event, { type: "caption" | "chat" }>;
 type State = Extract<service.Event, { type: "state" }>;
-type Heard = Exclude<service.Event, { type: "state" | "stuck" }>;
 const keyOf = (e: Line) => (e.type === "caption" ? `caption:${e.line}` : `chat:${e.message}`);
 
-const heard = (e: Heard): Event => {
-  if (e.type === "people") return { kind: "people", people: e.people };
-  if (e.type === "caption" && !e.final) return { kind: "talking", person: e.person };
-  return { kind: "line", key: keyOf(e), person: e.person, text: e.text, typed: e.type === "chat" };
-};
-
-/** One finished line said or typed in a call, kept unless notes are paused. */
-const keep = (q: Query, e: Line) =>
+/** One finished line said or typed in a call, on the record unless notes are paused. */
+const keep = (q: Query, e: Line, text: string) =>
   q(
-    `insert into lines (call_id, key, person, chat, text) select id, $2, $3, $4, $5 from calls where id::text = $1 and not muted for share
+    `insert into lines (call_id, key, person, chat, text) select id, $2, $3, $4, $5 from calls where id::text = $1 and not muted
      on conflict (call_id, key) do update set person = excluded.person, text = excluded.text`,
-    [e.call, keyOf(e), e.person.name, e.type === "chat", e.text.slice(0, LINE_MAX)],
+    [e.call, keyOf(e), e.person.name, e.type === "chat", text.slice(0, LINE_MAX)],
   );
+
+/** Who has just said the assistant's name alone: their next line may be what they want of it. */
+let bare: { who: string; at: number } | undefined;
+const BARE_MS = 8_000;
+
+/** Keeps a finished line, in the order said, with a pause or resume of the notes taking effect right there. Answers it as it is heard. */
+async function finished(q: Query, e: Line): Promise<Event | undefined> {
+  const row = (await q("select name, muted, people from calls where id::text = $1 and state = 'live' for update", [e.call])).rows[0];
+  if (!row) return undefined;
+  const who = `${e.type}|${idOf(e.person)}`;
+  const others = (z.array(Person).nullable().catch(null).parse(row.people) ?? []).filter((p) => idOf(p) !== idOf(e.person)).map((p) => p.name);
+  const ask = notesAsk(e.text, String(row.name), others, bare?.who === who && Date.now() - bare.at < BARE_MS);
+  bare = ask === "name" ? { who, at: Date.now() } : undefined;
+  const line = { kind: "line" as const, key: keyOf(e), person: e.person, text: e.text, typed: e.type === "chat" };
+  const mute = (muted: boolean) => q("update calls set muted = $2 where id::text = $1", [e.call, muted]);
+  if (ask === undefined || ask === "name") {
+    await keep(q, e, e.text);
+    return { ...line, ...(row.muted === true ? { off: true as const } : {}) };
+  }
+  if (ask.on) await mute(false);
+  await keep(q, e, ask.kept);
+  if (!ask.on) await mute(true);
+  return { ...line, notes: ask.on };
+}
 
 const ends = (e: State): boolean => e.reason !== undefined || e.state === "idle";
 
@@ -60,20 +80,30 @@ async function poll(ctx: HostApi): Promise<void> {
   // The new start numbers its events from the beginning. A call it names, or says it is in, was asked of it since; any other was lost.
   if (restarted) got = await service.events(ctx, 0, 0);
   const still = new Set(restarted ? [(await service.status(ctx))?.call?.id, ...got.events.map((e) => e.call)] : []);
+  const heard: { call: string; event: Event }[] = [];
   const over = await ctx.db.tx(async ({ query: q }) => {
+    heard.length = 0;
     const current = restarted ? await live(q) : undefined;
     const lost = current && !still.has(current.id) ? current.id : undefined;
     if (lost && !(await goBack(q, lost))) await finish(q, lost, "broke");
     for (const e of got.events) {
       if (!e.call) continue;
       if (e.type === "state") await moved(q, e.call, e);
-      else if (e.type === "people") await q("update calls set people = $2 where id::text = $1 and state = 'live'", [e.call, e.people === null ? null : JSON.stringify(e.people)]);
-      else if (e.type === "chat" || (e.type === "caption" && e.final)) await keep(q, e);
+      else if (e.type === "people") {
+        await q("update calls set people = $2 where id::text = $1 and state = 'live'", [e.call, e.people === null ? null : JSON.stringify(e.people)]);
+        heard.push({ call: e.call, event: { kind: "people", people: e.people } });
+      } else if (e.type === "deaf") heard.push({ call: e.call, event: { kind: "deaf" } });
+      else if (e.type === "caption" && !e.final) heard.push({ call: e.call, event: { kind: "talking", person: e.person } });
+      else if (e.type !== "stuck") {
+        const event = await finished(q, e);
+        if (event) heard.push({ call: e.call, event });
+      }
     }
     await q("update control set boot = $1, after = $2", [got.boot, got.next]);
     return [lost, ...got.events.map((e) => (e.type === "state" && ends(e) ? e.call : undefined))].filter((id) => id !== undefined);
   });
-  for (const e of got.events) if (e.call) await hear(ctx, e.call, e);
+  for (const e of got.events) if (e.call) await onTheWay(ctx, e.call, e);
+  for (const { call, event } of heard) (await inCall(ctx, call))?.hear(event);
   for (const call of over) {
     // One it goes back to keeps what it was asked; until then nobody is known to be there.
     if ((await live(ctx.db.query))?.id === call) (await inCall(ctx, call))?.hear({ kind: "people", people: null });
@@ -84,10 +114,10 @@ async function poll(ctx: HostApi): Promise<void> {
 
 const failed = (what: string) => (err: unknown) => console.error(`calls: ${what}: ${err instanceof Error ? err.message : String(err)}`);
 
-async function hear(ctx: HostApi, call: string, e: service.Event): Promise<void> {
+/** What the service needs on the way into a call. */
+async function onTheWay(ctx: HostApi, call: string, e: service.Event): Promise<void> {
   if (e.type === "stuck") void unstick(ctx, call, e).catch(failed("no way past an unknown page"));
-  else if (e.type !== "state") (await inCall(ctx, call))?.hear(heard(e));
-  else if (e.state === "introducing") {
+  else if (e.type === "state" && e.state === "introducing") {
     await inCall(ctx, call);
     chatGone(call);
     void introduce(ctx, call).catch(failed("the introduction was not said"));

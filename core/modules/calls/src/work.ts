@@ -1,14 +1,14 @@
 import { readSetting, z, type Effect, type HostApi } from "@aidenhq/core-sdk";
 import { shown } from "./answer/words.ts";
 import { address, Change, meets, meetUrl, reread, type Meet } from "./calendar.ts";
-import { Act, tapped, waiting } from "./live.ts";
+import { Act, SHARE, TAP_S, tapped, waiting } from "./live.ts";
 import { lookUp } from "./look-up.ts";
 import { introduction } from "./say.ts";
 import * as service from "./service.ts";
-import { calls, control, decide, finish, joinCard, live, REFUSED, type Call, type Query } from "./store.ts";
+import { calls, cardKey, cardOf, closeCards, control, decide, finish, live, REFUSED, type Call, type Query } from "./store.ts";
 
 // The work pass, each minute and when something changed: brings the owed calls in line with the calendar, joins the one that
-// is due, makes room for the next, then reports what ended. Its clock is the waking event's time.
+// is due, makes room for the next, then reports what ended. Its clock is now: a late event never brings a late join.
 
 /** Joined this long before the start. */
 const LEAD_MS = 60_000;
@@ -92,7 +92,7 @@ async function askToJoin(ctx: HostApi, now: Date, found: Meet[]): Promise<void> 
     if (seconds < 10) continue;
     const when = new Intl.DateTimeFormat("en-GB", { timeZone, weekday: "short", hour: "2-digit", minute: "2-digit" }).format(e.start);
     await ctx.host("owner.question", {
-      key: joinCard(key),
+      key: await cardKey(q, { kind: "join", about: key }),
       text: e.series ? "I've been added to this repeating call. Should I join it every time?" : "I've been added to this call. Should I join?",
       quote: shown(`${e.title}, ${when}${e.organizer ? `, from ${e.organizer}` : ""}`, 500),
       options: [JOIN, "Don't join"],
@@ -263,10 +263,7 @@ async function report(ctx: HostApi, position: string, now: Date): Promise<Effect
     out.push({ position, kind: "notify", notice: { kind: "alert", text: `${said(c)}${next}`, dedupe_key: key } });
   }
   // The questions a call left open in the owner's chat close with it.
-  for (const r of (await q("select id, cards from calls where state = 'done' and cards <> '{}'")).rows) {
-    for (const key of Array.isArray(r.cards) ? r.cards : []) await ctx.host("owner.withdraw", { key: String(key) });
-    await q("update calls set cards = '{}' where id = $1", [r.id]);
-  }
+  await closeCards(ctx, "call_id in (select id from calls where state = 'done')");
   const over = await calls(q, "state = 'done' and (handed is null or handed = $1) and exists (select 1 from lines l where l.call_id = calls.id)", [position]);
   for (const c of over) {
     await q("update calls set handed = $2 where id = $1", [c.id, position]);
@@ -282,7 +279,7 @@ async function report(ctx: HostApi, position: string, now: Date): Promise<Effect
 
 /** A nudge may carry one thing to do; `ref`, `key` and the rest come with how something ended. */
 const Body = z.object({ change: Change.optional(), act: Act.optional(), ref: z.string().optional(), key: z.string().optional(), outcome: z.string().optional(), option: z.string().optional(), why: z.string().optional() }).loose().catch({});
-const Due = z.object({ events: z.array(z.object({ position: z.string(), at: z.string(), kind: z.string(), body: Body })) });
+const Due = z.object({ events: z.array(z.object({ position: z.string(), kind: z.string(), body: Body })) });
 
 /** What the owner asked for and did not happen is said once; Aiden still goes where the owner said, by the link. */
 const NOT_DONE: Record<string, string> = {
@@ -294,51 +291,80 @@ const NOT_DONE: Record<string, string> = {
 
 type Ev = z.output<typeof Due>["events"][number];
 
+const notDone = (e: Ev, ref: string): Effect | undefined => {
+  const text = NOT_DONE[ref.split(":")[0] ?? ""];
+  return text === undefined ? undefined : { position: e.position, kind: "notify", notice: { kind: "alert", text, dedupe_key: `calls:not-done:${ref}` } };
+};
+const sayIt = (e: Ev, a: { text: string; typed: boolean; call: string; ref: string }): Effect =>
+  ({ position: e.position, kind: "call", connection: "calls", tool: "calls_say", args: { text: a.text, typed: a.typed, call: a.call }, ref: a.ref });
+
 /** What one event asks of this pass: a change to the calendar, words for the call, or a look-up for it. */
-function wanted(e: Ev): Effect | undefined {
+async function wanted(ctx: HostApi, e: Ev): Promise<Effect | undefined> {
   const { change, act } = e.body;
   if (change) {
     const what = change.tool === "calendar_create_call" ? "try" : change.args.present ? "add" : "remove";
     return { position: e.position, kind: "call", connection: "google_workspace", ...change, ref: `${what}:${e.position}` };
   }
-  if (act?.kind === "say") return { position: e.position, kind: "call", connection: "calls", tool: "calls_say", args: { text: act.text, typed: act.typed, call: act.call }, ref: act.ref };
+  if (act?.kind === "say") {
+    if (!act.confirm) return sayIt(e, act);
+    try {
+      const key = await cardKey(ctx.db.query, { kind: "tell", call: act.call, about: act.ref, words: act.text, typed: act.typed });
+      await ctx.host("owner.question", { key, text: "Say this in the call?", quote: act.text, options: [SHARE, "Don't share"], seconds: TAP_S });
+      return undefined;
+    } catch (err) {
+      console.error(`calls: the owner could not be asked: ${err instanceof Error ? err.message : String(err)}`);
+      return notDone(e, act.ref);
+    }
+  }
   if (act?.kind === "owner") return { position: e.position, kind: "notify", notice: { kind: "report", text: `From the call you're in:\n\n${act.text}`, dedupe_key: `calls:${act.ref}` } };
   return act && lookUp(e.position, act);
 }
 
-/** How something this module asked for ended. */
-async function ended(ctx: HostApi, e: Ev): Promise<Effect[]> {
-  const { key = "", option, ref = "", outcome } = e.body;
-  if (e.kind === "question.outcome") {
-    if (!key.startsWith(joinCard(""))) tapped(key, option);
-    else if (option) await decide(ctx.db.query, key.slice(joinCard("").length), option === JOIN);
-    return [];
-  }
-  const waiter = waiting(ref);
-  if (outcome === "delivered") waiter?.done();
-  else waiter?.failed(e.body.why ?? "it did not get there");
-  const text = outcome === "delivered" ? undefined : NOT_DONE[ref.split(":")[0] ?? ""];
-  return text ? [{ position: e.position, kind: "notify", notice: { kind: "alert", text, dedupe_key: `calls:not-done:${ref}` } }] : [];
+/** How a call this module asked for ended. */
+function ended(e: Ev): Effect | undefined {
+  const { ref = "", outcome, why } = e.body;
+  if (outcome === "delivered") return void waiting(ref)?.done();
+  waiting(ref)?.failed(why ?? "it did not get there");
+  return notDone(e, ref);
+}
+
+/** The owner's answer to a question, or its deadline. `join`: it says which calls to join. */
+async function answered(ctx: HostApi, e: Ev): Promise<{ join: boolean; effect?: Effect }> {
+  const { key = "", option } = e.body;
+  const card = await cardOf(ctx.db.query, key);
+  if (card?.kind === "join" && option) await decide(ctx.db.query, card.about, option === JOIN);
+  else if (card?.kind === "tell" && card.call && card.words && option === SHARE) return { join: false, effect: sayIt(e, { text: card.words, typed: card.typed, call: card.call, ref: card.about }) };
+  else if (card) tapped(card, option);
+  return { join: card?.kind === "join" };
 }
 
 export async function onDue(input: unknown, ctx: HostApi): Promise<Effect[]> {
   const { events } = Due.parse(input);
   // A nudge from the page or the listener is an event delivery, kept to the database: it only asks for the pass.
   if (events.every((e) => e.kind === "calls.asked")) return events.map((e) => ({ position: e.position, kind: "emit" as const, event: "calls.due", body: e.body }));
-  const out: Effect[] = [];
+  const out: (Effect | undefined)[] = [];
+  // What someone in the call is waiting for doesn't wait for the calendar.
+  let last: Ev | undefined;
   for (const e of events) {
-    if (e.kind === "call.outcome" || e.kind === "question.outcome") out.push(...(await ended(ctx, e)));
-    else out.push(...[wanted(e)].filter((x) => x !== undefined));
+    if (e.kind === "call.outcome") out.push(ended(e));
+    else if (e.kind === "question.outcome") {
+      const { join, effect } = await answered(ctx, e);
+      out.push(effect);
+      if (join) last = e;
+    } else {
+      out.push(await wanted(ctx, e));
+      if (!e.body.act) last = e;
+    }
   }
-  // Someone in the call is waiting for these, so they don't wait for the calendar.
-  const last = events.findLast((e) => !e.body.act && e.kind !== "call.outcome" && !(e.kind === "question.outcome" && !e.body.key?.startsWith(joinCard(""))));
-  return last ? [...out, ...(await pass(ctx, last))] : out;
+  const effects = out.filter((x) => x !== undefined);
+  return last ? [...effects, ...(await pass(ctx, last))] : effects;
 }
 
-async function pass(ctx: HostApi, { at, position }: Ev): Promise<Effect[]> {
-  const now = new Date(at);
+async function pass(ctx: HostApi, { position }: Ev): Promise<Effect[]> {
+  const now = new Date();
   const status = await service.status(ctx);
-  if (status?.address) await ctx.db.query("update control set address = $1", [status.address]);
+  // Another account may have signed in, whose address Google did not name.
+  if (status) await ctx.db.query("update control set address = $1", [status.address ?? null]);
   const self = await address(ctx);
   await ctx.db.query("update calls set starts_at = $1, ends_at = $2, queued_at = $1 where manual and state = 'due' and queued_at is null", [now, new Date(now.getTime() + PASTED_MS)]);
   if (status) {
@@ -354,8 +380,13 @@ async function pass(ctx: HostApi, { at, position }: Ev): Promise<Effect[]> {
 export async function ask(ctx: HostApi, link: string): Promise<"asked" | "busy" | "not_meet"> {
   const url = meetUrl(link);
   if (!url) return "not_meet";
-  if (await live(ctx.db.query)) return "busy";
-  await ctx.db.query("delete from calls where state = 'due' and event_id is null");
-  await ctx.db.query("insert into calls (url, title, starts_at, ends_at, manual) values ($1, $2, now(), now(), true)", [url, `Meet call ${url.slice(url.lastIndexOf("/") + 1)}`]);
-  return "asked";
+  return ctx.db.tx(async ({ query: q }) => {
+    // One request at a time: the newest replaces the one still waiting.
+    await q("select 1 from control for update");
+    if (await live(q)) return "busy";
+    await q("delete from calls where state = 'due' and event_id is null");
+    await q("update calls set state = 'done', outcome = 'left' where state = 'due' and manual");
+    await q("insert into calls (url, title, starts_at, ends_at, manual) values ($1, $2, now(), now(), true)", [url, `Meet call ${url.slice(url.lastIndexOf("/") + 1)}`]);
+    return "asked";
+  });
 }

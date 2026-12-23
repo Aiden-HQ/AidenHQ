@@ -12,19 +12,19 @@ export type Ports = {
   model(ask: Ask): Promise<unknown>;
   /** What a task that can only read found, or undefined. It may take longer than anyone waits. */
   lookUp(x: { id: string; question: string; what: string }): Promise<string | undefined>;
-  /** Typed in the chat, or said aloud (typed after all where it can't speak). `key` never sends twice. Rejects when it did not get there. */
-  say(key: string, text: string, typed: boolean): Promise<void>;
+  /** Typed in the chat, or said aloud (typed after all where it can't speak). Rejects when it did not get there. */
+  say(text: string, typed: boolean): Promise<void>;
   /** Whether the call's chat takes messages, as far as is known: it shows only when one is refused. */
   chat(): boolean;
   /** Told to the owner alone, in their own chat. */
-  toOwner(key: string, text: string): Promise<void>;
+  toOwner(text: string): Promise<void>;
   /** The owner's own chat: "Are you on this call?" (the tap comes back with this id), and the exact words with Share in call and Don't share. */
   askHere(x: { id: string; lasts: boolean }): Promise<void>;
   askShare(x: { id: string; words: string }): Promise<void>;
   withdrawShare(id: string): Promise<void>;
   noteQuestion(x: { id: string; person: string; question: string }): Promise<void>;
-  /** `key`: the line that asked. Nothing said after it is kept while notes are paused. */
-  notes(on: boolean, key: string): Promise<void>;
+  /** Nothing said is heard, and the call could not be told. */
+  deaf(): Promise<void>;
   leave(): Promise<void>;
 };
 
@@ -32,21 +32,20 @@ export function answering(who: Who, ports: Ports) {
   const state = start();
   // One thing is said at a time, in order.
   let speaking: Promise<unknown> = Promise.resolve();
-  let sent = 0;
 
-  type Reply = { id: string; text: string; typed: boolean };
+  type Reply = { text: string; typed: boolean };
   async function give(a: Reply): Promise<void> {
     const { chat, owner, say } = delivery(who, a.text, a.typed, ports.chat());
-    if (owner !== undefined) await ports.toOwner(`${a.id}:${++sent}`, owner);
+    if (owner !== undefined) await ports.toOwner(owner);
     if (chat !== undefined) {
       try {
-        await ports.say(`${a.id}:${++sent}`, chat, true);
+        await ports.say(chat, true);
       } catch (e) {
         if (ports.chat()) throw e;
         return give(a);
       }
     }
-    if (say !== undefined) await ports.say(`${a.id}:${++sent}`, say, false);
+    if (say !== undefined) await ports.say(say, false);
   }
 
   /** Whether it reached the call. */
@@ -73,18 +72,19 @@ export function answering(who: Who, ports: Ports) {
       case "ask_share": {
         const asked = await ports.askShare({ id: a.id, words: a.words }).then(() => true, (e: unknown) => (failed(e), false));
         if (!asked) return on({ kind: "unasked", id: a.id });
-        await speak({ id: a.id, typed: a.typed, text: SAY.asked(who) });
+        await speak({ typed: a.typed, text: SAY.asked(who) });
         return;
       }
       case "withdraw_share":
         return ports.withdrawShare(a.id);
       case "note_question":
         return ports.noteQuestion({ id: a.id, person: a.person, question: a.question });
-      case "notes": {
-        const done = await ports.notes(a.on, a.id).then(() => true, (e: unknown) => (failed(e), false));
-        await speak({ id: a.id, typed: a.typed, text: !done ? SAY.notDone : a.on ? SAY.resumed : SAY.paused });
+      case "notes":
+        await speak({ typed: a.typed, text: a.on ? SAY.resumed : SAY.paused });
         return;
-      }
+      case "deaf":
+        if (!(await speak({ typed: true, text: SAY.deaf }))) await ports.deaf();
+        return;
       case "leave":
         return ports.leave();
       default:

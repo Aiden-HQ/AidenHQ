@@ -8,7 +8,7 @@
 <script>
 // A stand-in for Google Meet's page: the parts the service looks for (attributes, icons, structure), in English or German, driven by
 // the test through server.ts. Every word a person says or types here comes from the test.
-const { lang, mode, chat, signedIn } = {{setup}};
+const { lang, mode, chat, captions: hearing, mic: micShown, signedIn } = {{setup}};
 const T = lang === "de"
   ? { join: "Teilnahme anfragen", wait: "Bitte warten", leave: "Anruf verlassen", chat: "Mit allen chatten", say: "Nachricht senden", cc: "Untertitel", region: "Live-Text", people: "Personen", account: "Konto wechseln", camOff: "Kamera ist aus", mic: "Mikrofon", cam: "Kamera" }
   : { join: mode === "knock" ? "Ask to join" : "Join now", wait: "Asking to be let in...", leave: "Leave call", chat: "Chat with everyone", say: "Send a message", cc: "Turn on captions", region: "Captions", people: "People", account: "Switch account", camOff: "Camera is off", mic: "Turn on microphone", cam: "Turn off camera" };
@@ -98,6 +98,10 @@ function enter() {
     <div id=panel hidden>${chat === "off" ? "<p>The host turned off chat</p>" : ""}<div id=list aria-live=polite></div>
       ${chat === "off" ? "" : `<div><textarea aria-label="${T.say}" maxlength=500></textarea><button id=send aria-label="${T.say}"><i>send</i></button></div>`}</div>`);
   // As seen in a real call: nothing marks Aiden's own tile but its account's name.
+  act.captions = ({ on }) => ((working = on), on || ($("#captions").innerHTML = ""));
+  // The microphone button drawn so that nobody can tell what it is.
+  if (micShown === "hidden") $("[data-is-muted]").outerHTML = `<span id=oddmic></span>`;
+  act.showMic = () => ($("#oddmic").outerHTML = `<button data-is-muted=false aria-label="${T.mic}"><i>mic</i></button>`);
   act.tile({ id: "me", name: ME, photo: "me" });
   message("Ann", "a word before the notice");
   $("#chat").onclick = (e) => {
@@ -112,7 +116,9 @@ function enter() {
     if (!text.includes("swallowed")) message("", text);
     if (chat === "refused") setTimeout(() => $("#list").lastElementChild.append(make(`<div>In-call messages are available in Google Chat to invited users who are in the host's organization. Your message wasn't delivered <button>Resend</button><button>Delete</button></div>`)), 300);
   };
+  let working = hearing === "on";
   const captions = () => {
+    if (!working) return;
     $("#captions").innerHTML = `<div role=region aria-label="${T.region}"></div>`;
     tell({ captions: true });
   };

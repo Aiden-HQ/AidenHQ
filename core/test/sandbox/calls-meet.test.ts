@@ -327,6 +327,33 @@ test("where the chat delivers nothing it reads and hears nothing until it has sa
   }
 }, 300_000);
 
+test("what it says of itself counts only with its microphone seen as on", async () => {
+  const id = await startCall({ chat: "refused", mic: "hidden" });
+  await heard("the way in", isState(id, "introducing"));
+  await sawPage("the voice line", (s) => s.listening === true);
+  expect(await say(id, "unseen", 700)).toEqual({ result: "not_started", reason: "muted" });
+  expect(await status()).toMatchObject({ state: "introducing" });
+  await act("showMic");
+  expect(await say(id, "seen", 700)).toEqual({ result: "spoken" });
+  await entered(id);
+  await leave(id);
+}, 300_000);
+
+test("captions that don't come on, or go away and stay away, are reported once each time", async () => {
+  const id = await startCall({ captions: "off" });
+  await heard("the call", isState(id, "in_call"));
+  const deaf = () => log.filter((e) => e.type === "deaf" && e.call === id).length;
+  await heard("that it can't hear", (e) => e.type === "deaf" && e.call === id);
+  await act("captions", { on: true });
+  await sawPage("captions on", (s) => s.captions === true);
+  await act("caption", { key: 1, who: "Ann", photo: "ann", text: "Can you hear us?" });
+  await heard("a caption", caption("Can you hear us?"));
+  expect(deaf()).toBe(1);
+  await act("captions", { on: false });
+  await heard("that it can't hear again", () => deaf() === 2);
+  await leave(id);
+}, 300_000);
+
 test("a page it does not know is reported with its buttons, and only one of those is pressed", async () => {
   const id = await startCall({ mode: "strange" });
   const stuck = await heard("the unknown page", (e) => e.type === "stuck" && e.call === id);
