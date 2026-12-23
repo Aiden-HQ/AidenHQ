@@ -254,6 +254,7 @@ test("who is in the call comes at once, whole, and as unknown when the page does
   await people("a page that hangs", null, false);
   await people("the page back", [device("b", "Mudit")], true, 10_000);
   for (const id of ["b", "s", "me"]) await act("untile", { id });
+  await count(1);
   await people("no tiles at all", null, false);
   await leave(id);
 }, 300_000);

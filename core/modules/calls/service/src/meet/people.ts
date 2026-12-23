@@ -56,9 +56,11 @@ let agreed = 0;
  */
 export function people(): Present {
   me = selfId() ?? me;
-  const others = [...tiles()].filter(([id, t]) => id !== me && !isScreen(t));
+  const drawn = [...tiles()];
+  const others = drawn.filter(([id, t]) => id !== me && !isScreen(t));
   const named = others.filter(([, t]) => nameOf(t));
-  const complete = me !== undefined && named.length === others.length && others.length + 1 === headcount();
+  const readable = me !== undefined && drawn.length > 0;
+  const complete = readable && named.length === others.length && others.length + 1 === headcount();
   if (complete) agreed = performance.now();
   else if (performance.now() - agreed < AGREE_WITHIN_MS) return last;
   const seen = named.map(([ref, t]) => {
@@ -67,7 +69,7 @@ export function people(): Present {
     return { ref: ref.slice(0, 300), name, ...(guest ? { guest: true as const } : {}) };
   });
   // Without its own tile Aiden could take itself for somebody else.
-  return (last = { people: me === undefined || !tiles().size ? null : seen, complete });
+  return (last = { people: readable ? seen : null, complete });
 }
 
 /** Whether a caption or message headed `name` is Aiden's own. */
