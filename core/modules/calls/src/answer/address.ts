@@ -2,7 +2,7 @@
 // commas. Being talked about is not being spoken to. A doubtful line is let through, since the model may still answer "none".
 
 const set = (words: string) => new Set(words.split(" "));
-const OPENERS = set("hey hi hello hola oye bonjour salut hallo ciao ok okay so um uh and but well yeah yes no right all alright sorry now then oh actually please good morning afternoon evening");
+const OPENERS = set("like hey hi hello hola oye bonjour salut hallo ciao ok okay so um uh and but well yeah yes no right all alright sorry now then oh actually please good morning afternoon evening");
 const GREETINGS = set("hey hi hello hola oye");
 const CLOSERS = set("thanks thank you very much a lot so great perfect cool nice good job well done bye goodbye ok okay that all fine got it gracias merci danke");
 const QUESTIONS = set("what who whom whose when where why how which");

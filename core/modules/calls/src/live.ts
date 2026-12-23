@@ -31,7 +31,7 @@ export const Act = z.discriminatedUnion("kind", [
 export type Act = z.output<typeof Act>;
 
 type Waiting = { done(text?: string): void; failed(why: string): void };
-type Live = { call: string; hear(e: Event): void; waiting: Map<string, Waiting>; stop(): void; /** Whether the call's chat takes its messages, as far as it knows. */ chat: boolean };
+type Live = { call: string; hear(e: Event): void; waiting: Map<string, Waiting>; stop(): void; /** Whether the call's chat takes its messages, as far as it knows. */ chat: boolean; /** How many others are there. */ others: number };
 let current: Live | undefined;
 
 /** Its part in the call, begun with the first thing heard there; undefined once the call is over. */
@@ -50,7 +50,7 @@ export async function inCall(ctx: HostApi, call: string): Promise<Live | undefin
     for (const w of waiting.values()) w.failed("the call is over");
     current = undefined;
   };
-  return (current = { call, hear, waiting, stop, chat: true });
+  return (current = { call, hear, waiting, stop, chat: true, others: 0 });
 }
 
 /** The call is over, or (with no `call`) nobody listens to it any more. */
@@ -58,7 +58,14 @@ export function callOver(call?: string): void {
   if (call === undefined || current?.call === call) current?.stop();
 }
 
-/** The call's chat turned a message of its down: from now on it speaks instead. */
+/** Somebody came in: a chat that took nothing before may take messages now. */
+export function company(call: string, others: number): void {
+  if (current?.call !== call) return;
+  if (others > current.others) current.chat = true;
+  current.others = others;
+}
+
+/** The call's chat turned a message of its down: until somebody else comes in it speaks instead. */
 export function chatGone(call: string): void {
   if (current?.call === call) current.chat = false;
 }

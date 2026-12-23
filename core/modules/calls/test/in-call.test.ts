@@ -190,6 +190,19 @@ test("with no voice it types instead, and what it could not finish saying is fin
   await told("said: First we test.", "typed: Then we ship. Then we rest.");
 });
 
+test("a chat that takes nothing is tried again once somebody else comes in", async () => {
+  await join("Tom Hill");
+  meet.chat = "refused";
+  meet.types("m1", "Tom Hill", "Aiden, when is the launch?");
+  await told("said: On Friday.");
+  meet.chat = undefined;
+  meet.types("m2", "Tom Hill", "Aiden, when is the launch?");
+  await told("said: On Friday.");
+  meet.people("Tom Hill", "Ann Lee");
+  meet.types("m3", "Tom Hill", "Aiden, when is the launch?");
+  await told("typed: On Friday.");
+});
+
 test("the same private question before the owner joins, once they say they are there, and after they leave", async () => {
   await join("Tom Hill");
   caption("Tom Hill", CONTRACT);

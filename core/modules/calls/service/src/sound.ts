@@ -16,7 +16,8 @@ const LOUD = 32_768 * 10 ** (-45 / 20);
 /** Somebody is talking when this many of the last frames are loud: a click or a knock is shorter. */
 const TALKING = { loud: 5, of: 7 };
 const QUIET_MS = 600;
-const QUIET_WITHIN_MS = 8_000;
+/** A lively talk can leave no gap for a while. */
+const QUIET_WITHIN_MS = 20_000;
 /** Handed to the sound server ahead of time: little enough that a stop is heard at once. */
 const AHEAD_MS = 60;
 

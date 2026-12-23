@@ -58,7 +58,7 @@ what was being answered and shares nothing.
   within 20 seconds of being asked and before anybody else speaks. Only the participant known to be the owner is heeded.
 - **Typed is answered typed, aloud is answered aloud,** a sentence at a time, each one's speech made while the last is heard; somebody
   talking stops it. The service plays it at `calls_speed` (1.25 by default) at the same pitch, whatever the voice. Links and long answers go to the chat. Where the chat takes nothing, all is spoken, and links and long answers go to the
-  owner's own chat. With neither chat nor voice it leaves.
+  owner's own chat; the chat is tried again once somebody else comes in. With neither chat nor voice it leaves.
 - **The write path:** everything said or typed is a recorded write (`calls_say`, which only the module's own work pass calls). That adds
   about 50 ms.
 - **The owner's own chat is a private line:** the lead agent reads the call so far (`calls_heard`) and has something said there
