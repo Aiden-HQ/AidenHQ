@@ -113,6 +113,21 @@ test("a worker restarted before it answered the start is asked again, and its mo
   expect(await probe(h, [])).toEqual({ ok: true, value: [] });
 }, 60_000);
 
+// The start tries a module that failed once more: what stands is how the last try ended, so a passing fault never fails the start.
+test("a module whose first publish fails at a start and whose second succeeds is live, and the start stands", async () => {
+  h = await hostWorld({ dirs: { official: probeDir() } });
+  const w = h;
+  // A sequence keeps its count when the failed publish rolls back, so the trigger refuses the first write only.
+  await w.db.owner.pool.query(`create sequence public.publish_faults;
+    create function public.fail_once() returns trigger language plpgsql security definer as $$ begin
+      if new.name = 'probe' and nextval('public.publish_faults') = 1 then raise exception 'a passing fault'; end if; return new; end $$;
+    create trigger fail_once before insert or update on core.modules for each row execute function public.fail_once()`);
+  const again = await w.restart();
+  extra.push(again);
+  expect((await w.db.owner.pool.query("select last_value::int as n from public.publish_faults")).rows[0]?.n).toBeGreaterThan(1);
+  expect(again.modules?.registry.modules.has("probe")).toBe(true);
+}, 60_000);
+
 // A module that declares a board page: when its code is staged (at start, turned on, or a new revision), the module host
 // refuses it unless it serves `page:<id>`, so a page can't go live that 502s in its frame.
 test("a module declaring a page nothing serves is refused when its code is staged, at start as live; one that serves it stages", async () => {
