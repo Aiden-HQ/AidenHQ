@@ -22,7 +22,7 @@ function errorText(e: Error, depth: number): string {
 
 // A copy of a logged value with strings masked as a log line is, Errors as text, and credential-named fields left out, to DEPTH levels.
 function masked(v: unknown, depth = DEPTH): unknown {
-  if (typeof v === "string") return maskLog(v);
+  if (typeof v === "string") return cut(maskLog(v));
   if (v instanceof Error) return errorText(v, 3);
   if (depth <= 0) return typeof v === "object" && v !== null ? "[deep]" : v;
   if (Array.isArray(v)) return v.map((x) => masked(x, depth - 1));

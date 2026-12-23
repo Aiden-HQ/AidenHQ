@@ -45,10 +45,13 @@ test("a logged error's message is cut, however long", () => {
   console.error = (...a: unknown[]) => void seen.push(a);
   try {
     log("error", "sources", "the pass failed", new Error("a page of a vendor's answer ".repeat(1000)));
+    // A thrown value that is no Error is cut too.
+    log("error", "sources", "the pass failed", "a page of a vendor's answer ".repeat(1000));
   } finally {
     console.error = was;
   }
   // The message is cut; the stack still says where.
   assert.ok(String(seen[0]?.[1]).length <= 4000);
   assert.match(String(seen[0]?.[1]), /\n {4}at /);
+  assert.equal(String(seen[1]?.[1]).length, 2000);
 });

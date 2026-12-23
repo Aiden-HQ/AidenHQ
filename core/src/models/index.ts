@@ -318,7 +318,7 @@ export function createModels(o: ModelsOptions): Models {
         // Only a refused connection proves nothing reached the vendor; any other transport failure keeps the hold.
         if (!signal.aborted && unconnected(e)) {
           await x.release(rec("transient"));
-          throw new ModelError("transient", `the model could not be reached: ${errText(e).slice(0, 200)}`, { unsent: true });
+          throw new ModelError("transient", `the model could not be reached: ${errText(e).slice(0, 200)}`, { unsent: true, cause: e });
         }
         throw e;
       }
@@ -423,7 +423,7 @@ export function createModels(o: ModelsOptions): Models {
       }
       // A failure after the request left: the vendor may have it, so the hold stays and the call is never replayed.
       await x.note?.(rec("ambiguous"));
-      throw new ModelError("ambiguous", `the model call failed after it was sent: ${errText(e).slice(0, 300)}`);
+      throw new ModelError("ambiguous", `the model call failed after it was sent: ${errText(e).slice(0, 300)}`, { cause: e });
     } finally {
       limit.clear();
     }
@@ -461,7 +461,7 @@ export function createModels(o: ModelsOptions): Models {
         } catch (e) {
           // As for a turn: only a refused connection proves nothing reached the vendor.
           const unsent = !signal.aborted && unconnected(e);
-          throw new ModelError(unsent ? "transient" : "ambiguous", `the embedding call failed: ${errText(e).slice(0, 300)}`, { unsent });
+          throw new ModelError(unsent ? "transient" : "ambiguous", `the embedding call failed: ${errText(e).slice(0, 300)}`, { unsent, cause: e });
         }
         if (!res.ok) {
           const text = await res.text().catch(() => "");
@@ -478,7 +478,7 @@ export function createModels(o: ModelsOptions): Models {
         return { vectors, receipt: { model: body.model ?? EMBEDDING_MODEL, tokens: { input: tokens ?? 0, cached: 0, output: 0 }, ...(costUsd === undefined ? {} : { costUsd }), ...(body.id ? { generationId: body.id } : {}), call } };
       } catch (e) {
         if (e instanceof ModelError) throw e;
-        throw new ModelError("ambiguous", `the embedding call failed: ${errText(e).slice(0, 300)}`);
+        throw new ModelError("ambiguous", `the embedding call failed: ${errText(e).slice(0, 300)}`, { cause: e });
       }
     },
     generation,
