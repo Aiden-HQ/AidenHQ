@@ -9,7 +9,7 @@ import { taskTitle } from "../text/index.ts";
 import { lockChat, lockNumbering, lockPart, type Tx } from "../store/index.ts";
 import { cancelForRun, type TaskWaits } from "../writes/index.ts";
 import { routeTo } from "./teams.ts";
-import { pendingStep, taskStep, type Assignee, type Filer, type PendingEvent, type PendingState, type Requester, type TaskEffect, type TaskEvent, type TaskState, type WaitOn } from "./decide.ts";
+import { FAULTS, pendingStep, taskStep, type Assignee, type Filer, type PendingEvent, type PendingState, type Requester, type TaskEffect, type TaskEvent, type TaskState, type WaitOn } from "./decide.ts";
 import { requesterOf, type Purpose, type Route } from "./requester.ts";
 import { linkTasks } from "./stale-refs.ts";
 import { type OnlyIf } from "@aidenhq/core-sdk";
@@ -141,9 +141,12 @@ async function loadPending(w: W, agent: AgentId, task: TaskId, at: Date): Promis
     ).rows[0],
   );
   const dueRev = item && item.toRev > due.due_rev ? item.toRev : due.due_rev;
+  // An item waiting to run again after a fault (never one that is live or parked).
+  const faulted = r.item !== null && r.live_run === null && r.failed_rev === null
+    && FAULTS.has((await w.tx.query("select outcome->>'code' as code from core.attempts where workspace_id = $1 and task_id = $2 and work_item = $3 order by started_at desc, id desc limit 1", [w.ws, task, r.item])).rows[0]?.code);
   // No model yet is no slot: the row stays owed, and the scheduler's due pass starts it once one works.
   const noSlot = r.at_cap || (await awaitsModel(w));
-  return { agent, task, revision: r.revision, acked: r.acked, dueRev, afterDue: due.after_due, dueAt: r.due_at, liveRun: r.live_run, item, seq: r.seq, fails: r.fails, failedRev: r.failed_rev, atCap: noSlot, agentOff: r.agent_off, targetGone: r.target_gone };
+  return { agent, task, revision: r.revision, acked: r.acked, dueRev, afterDue: due.after_due, dueAt: r.due_at, liveRun: r.live_run, item, seq: r.seq, fails: r.fails, failedRev: r.failed_rev, atCap: noSlot, agentOff: r.agent_off, targetGone: r.target_gone, faulted };
 }
 
 // Applies one pending-work row (P1-P6) under the row lock; a spawn joins this transaction.

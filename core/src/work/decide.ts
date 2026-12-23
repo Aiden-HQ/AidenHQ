@@ -1,4 +1,4 @@
-import type { Actor, AgentId, AnswerVerdict, Authority, Input, TaskId, UserId, WriteId } from "../kinds/index.ts";
+import type { Actor, AgentId, AnswerVerdict, Authority, Input, RunEndCode, TaskId, UserId, WriteId } from "../kinds/index.ts";
 import { backoff } from "../../sdk/src/backoff.ts";
 
 // The task and pending-work rows of the transition table, as pure reducers. The shells in index.ts load a row under
@@ -187,9 +187,14 @@ export type PendingState = {
   agentOff?: boolean;
   // The task is closed or no longer this agent's: nothing spawns for it (its input is retired with the close or move).
   targetGone?: boolean;
+  // The item's last run ended on a fault: while it waits for its retry, newer due input starts it at once, as it would a parked item.
+  faulted?: boolean;
 };
 /** How an execution that did not finish ends: machinery that lost it, or an agent asking to retry later, resumes by itself; anything else parks until new input or Retry. */
-export type Recovery = { kind: "resume"; at?: Date } | { kind: "park" };
+// `fault`: the one retry after the run's own fault (`FAULTS`): it waits out the backoff, but newer due input never waits for it.
+export type Recovery = { kind: "resume"; at?: Date; fault?: true } | { kind: "park" };
+/** The ends another run of the same work may get past, retried once by itself (`claimFaultRetry`). */
+export const FAULTS: ReadonlySet<RunEndCode> = new Set(["timeout", "tool_loop", "tools_failing", "no_reply", "no_computer"]);
 export type PendingEvent =
   // `hold`: record the input without spawning; the caller sends `due` once its whole batch is in.
   | { kind: "enqueue"; due: Date; now: Date; hold?: boolean }
@@ -253,8 +258,8 @@ export function pendingStep(p: PendingState, e: PendingEvent): { state: PendingS
       const revision = p.revision + 1n;
       // Every unacked input joins the contiguous due prefix only when every earlier unacked input and it are due.
       const dueRev = p.dueRev === p.revision && e.due <= e.now ? revision : p.dueRev;
-      // Awaiting retry keeps its retry deadline; otherwise owed input keeps the earlier deadline; else the new input's.
-      const next = { ...p, revision, dueRev, dueAt: awaiting ? p.dueAt : owed && p.dueAt < e.due ? p.dueAt : e.due };
+      // Awaiting retry keeps its retry deadline, unless a fault's and this input can run now; otherwise owed input keeps the earlier deadline; else the new input's.
+      const next = { ...p, revision, dueRev, dueAt: awaiting && !(p.faulted === true && dueRev === revision) ? p.dueAt : owed && p.dueAt < e.due ? p.dueAt : e.due };
       return e.hold ? { state: next, effects } : spawnIfDue(next, e.now, effects);
     }
     case "due":
@@ -271,7 +276,10 @@ export function pendingStep(p: PendingState, e: PendingEvent): { state: PendingS
       const next = { ...p, liveRun: null, fails: p.fails + 1 };
       // A run cut short because its agent went off did not fail the work: it runs when the agent is back.
       if (p.agentOff === true) return { state: { ...next, fails: p.fails }, effects };
-      if (e.recovery.kind === "resume") return spawnIfDue({ ...next, dueAt: e.recovery.at ?? new Date(e.now.getTime() + backoffMs(next.fails)) }, e.now, effects);
+      if (e.recovery.kind === "resume") {
+        const at = e.recovery.fault && p.dueRev > p.item.toRev ? e.now : e.recovery.at;
+        return spawnIfDue({ ...next, dueAt: at ?? new Date(e.now.getTime() + backoffMs(next.fails)) }, e.now, effects);
+      }
       // Parked at what this execution saw: input that arrived while it ran is new, and runs it again at once (or at its slot).
       const dueAt = p.revision > p.item.toRev && p.afterDue ? p.afterDue : p.dueAt;
       return spawnIfDue({ ...next, failedRev: p.item.toRev, dueAt }, e.now, effects);
