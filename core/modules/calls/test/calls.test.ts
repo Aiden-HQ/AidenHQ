@@ -247,17 +247,18 @@ test("a finished call becomes the meeting's source, matched by the event it join
   };
   task.resolve(await h.task(nora));
   expect(await until("Nora's match", async () => out, 30_000)).toEqual(["matched", "evt-notes"]);
-  const told = await until("the after-call message", async () => {
+  const recap = await until("the recap", async () => {
     h.clock.offsetMs += 120_000;
     await h.core.sources?.due();
     await drainModule(h, "meetings");
     await drainModule(h, "calls");
-    const got = (await alerts(since)).filter((a) => a.includes("Notes from"));
-    return got.length > 0 && got;
+    return (await sql("select recap from mod_calls.calls"))[0]?.recap;
   }, 30_000);
-  expect(told.length).toBe(1);
-  expect(told[0]).toContain("Send the budget to finance");
-  expect(String((await sql("select recap from mod_calls.calls"))[0]?.recap)).toContain("Ship the beta on Monday");
+  expect(String(recap)).toContain("Send the budget to finance");
+  expect(String(recap)).toContain("Ship the beta on Monday");
+  // Nobody left a question for the owner, so they are not written to.
+  await settle();
+  expect((await alerts(since)).filter((a) => a.includes("Launch review"))).toEqual([]);
 });
 
 test("on somebody else's event Aiden asks once for the series, in the owner's chat, and joins only on their word", async () => {

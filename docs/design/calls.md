@@ -72,7 +72,8 @@ Questions to the owner are rows in `cards`, asked under the row's own key. Those
 
 A call with lines becomes `calls.ended`; `meetings` (if on) keeps it as a source matched to the calendar event by id, so
 notes and tasks are filed once, and Google's own transcript lands on the same meeting. When the meeting is published,
-`meetings.call_noted` gives this module the recap (only from what was said) and the owner's one message, which starts with the questions left for them.
+`meetings.call_noted` gives this module the recap (only from what was said) for the Calls page. The owner gets a message only when questions asked in the call
+wait for them, with those questions and nothing else.
 
 Limits: only the calendar of the default Google account is read (the listing tool is not swept across accounts). A guest
 change that fails is said once and Aiden joins by the link instead.

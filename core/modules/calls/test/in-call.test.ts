@@ -472,7 +472,7 @@ test("removed, it stays out", async () => {
   expect(meet.joins).toHaveLength(1);
 });
 
-test("the one message after the call starts with the questions for the owner, and comes once", async () => {
+test("after the call the owner gets one message with the questions left for them, and none when there are none", async () => {
   await join("Tom Hill");
   caption("Tom Hill", CONTRACT);
   await told(...AWAY);
@@ -480,9 +480,9 @@ test("the one message after the call starts with the questions for the owner, an
   const id = (await sql("select id from mod_calls.calls"))[0]?.id;
   const noted = () => from("meetings", "meetings.call_noted", { call: id, title: "Launch review", summary: "Short.", decisions: [{ text: "Ship it" }], actions: [] });
   await noted();
-  const messages = "select body->>'text' as text from events.log where kind = 'notice.owner' and body->>'text' like 'Notes from%'";
+  const messages = "select body->>'text' as text from events.log where kind = 'notice.owner' and body->>'text' like 'Not answered in%'";
   await row("the message", messages);
   await noted();
   await h.core.pass();
-  expect((await sql(messages)).map((r) => r.text)).toEqual([`Notes from "Launch review".\n\nQuestions for you\n- Tom Hill: ${CONTRACT}\n\nDecided\n- Ship it\n\nThe recap is on the Calls page.`]);
+  expect((await sql(messages)).map((r) => r.text)).toEqual([`Not answered in "Launch review":\n- Tom Hill: ${CONTRACT}`]);
 });
