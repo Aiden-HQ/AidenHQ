@@ -659,9 +659,10 @@ function docsFns(g: Google, ctx: HostApi, { now }: Deps) {
         const seen = iso(now().getTime());
         if (mode === "history") {
           if (!("since" in from)) throw new Error("a history read names a window");
-          const savedDrives = HistoryDrivesState.safeParse(state.historyDrives);
-          const cachedDrives = savedDrives.success && savedDrives.data.complete ? savedDrives.data.ids : undefined;
-          const scan = savedDrives.success && !savedDrives.data.complete
+          // A checkpoint belongs to the listing that wrote it: without a page cursor the walk is a new or restarted window.
+          const savedDrives = from.page === undefined ? undefined : HistoryDrivesState.safeParse(state.historyDrives);
+          const cachedDrives = savedDrives?.success && savedDrives.data.complete ? savedDrives.data.ids : undefined;
+          const scan = savedDrives?.success && !savedDrives.data.complete
             ? { ids: savedDrives.data.ids, ...(savedDrives.data.page === undefined ? {} : { page: savedDrives.data.page }), ...(savedDrives.data.listed === true ? { listed: true } : {}) }
             : undefined;
           // The window's frozen end is when the walk began: a row no listing has shown since then, once every corpus has been read, is asked of Drive.
@@ -688,6 +689,7 @@ function docsFns(g: Google, ctx: HostApi, { now }: Deps) {
             return { items: r.items, done: !r.more, ...(r.more ? { next: { kind: "token", token: "history", page: `${SWEEP}${r.last}` }, ...(r.yielded ? { yieldMs: DRIVE_YIELD_MS } : {}) } : {}), ...stateOf(patch, del) };
           }
           if (!driveRoom()) return { items: [], done: false, next: { kind: "token", token: "history", ...(from.page === undefined ? {} : { page: from.page }) }, unread: true, yieldMs: DRIVE_YIELD_MS, ...stateOf(patch, del) };
+          if (from.page === undefined && state.historyDrives !== undefined) del.add("historyDrives");
           const r = await listFiles(account, email, from.since, from.page, seen, cachedDrives, scan);
           const resume = { kind: "token" as const, token: "history", ...(from.page === undefined ? {} : { page: from.page }) };
           if (r.scan) {
