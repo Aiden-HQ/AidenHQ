@@ -237,14 +237,51 @@ test("a pending relist abandons its exclusion set instead of growing past the ch
   const seen = Array.from({ length: 10_001 }, (_, i) => `old-${i}`);
   const sc = script({ list: { shared: { files: [], nextPageToken: "p2" } }, changes: [{ fileId: "overflow", file: file("overflow") }] });
   await world(sc, async (s) => {
+    const since = new Date(s.now().getTime() - 2 * 3_600_000).toISOString();
     const state = {
       email: MAIL,
       relistedAt: new Date(s.now().getTime() - 16 * 60_000).toISOString(),
-      relist: { since: new Date(s.now().getTime() - 2 * 3_600_000).toISOString(), page: "shared|", seen },
+      relist: { since, page: "shared|", seen },
     };
     const page = await s.impl.fetch({ account: "acct", scope: "drive" }, { token: "10" }, "live", state, s.ctx);
     expect(page.state?.del).toContain("relist");
     expect(page.state?.set?.relistSkippedAt).toBe(s.now().toISOString());
+    expect(page.state?.set?.relistRecoverSince).toBe(since);
+    expect(page.state?.set?.relist).toBeUndefined();
+  });
+}, 60_000);
+
+test("a relist abandoned past the checkpoint recovers its original window start", async () => {
+  const sc = script({ list: { user: { files: [], pages: { "": { files: [], nextPageToken: "p2" } } } } });
+  await world(sc, async (s) => {
+    const abandonedSince = new Date(s.now().getTime() - 3 * 3_600_000).toISOString();
+    const state = {
+      email: MAIL,
+      relistedAt: new Date(s.now().getTime() - 40 * 60_000).toISOString(),
+      relistSkippedAt: new Date(s.now().getTime() - 20 * 60_000).toISOString(),
+      relistRecoverSince: abandonedSince,
+    };
+    const page = await s.impl.fetch({ account: "acct", scope: "drive" }, { token: "10" }, "live", state, s.ctx);
+    expect(page.state?.set?.relist).toMatchObject({ since: abandonedSince, page: "user|p2" });
+    expect(page.state?.del).toContain("relistRecoverSince");
+    expect(page.state?.set?.relistRecoverSince).toBeUndefined();
+  });
+}, 60_000);
+
+test("a sweep overflow keeps the abandoned relist window for recovery", async () => {
+  const seen = Array.from({ length: 10_000 }, (_, i) => `old-${i}`);
+  const sc = script({ list: { user: { files: [file("lost")] } } });
+  await world(sc, async (s) => {
+    await s.connect();
+    await s.settle();
+    expect(await ids(s)).toEqual(["lost"]);
+    await s.w.q("update src_docs.doc set listed_at = $1", [new Date(s.now().getTime() - 60_000).toISOString()]);
+    const since = new Date(s.now().getTime() - 2 * 3_600_000).toISOString();
+    const state = { email: MAIL, relist: { since, page: "shared|", seen } };
+    const page = await s.impl.fetch({ account: "acct", scope: "drive" }, { since, until: AT.toISOString(), page: "sweep|" }, "history", state, s.ctx);
+    expect(page.state?.del).toContain("relist");
+    expect(page.state?.set?.relistSkippedAt).toBe(s.now().toISOString());
+    expect(page.state?.set?.relistRecoverSince).toBe(since);
     expect(page.state?.set?.relist).toBeUndefined();
   });
 }, 60_000);
@@ -303,14 +340,32 @@ test("shared-drive enumeration checkpoints its page and collected ids across cal
     };
     const state = { email: MAIL };
     const first = await s.impl.fetch({ account: "acct", scope: "drive" }, { since: AT.toISOString(), until: AT.toISOString(), page: "shared|" }, "history", state, ctx);
-    expect(first).toMatchObject({ done: false, next: { page: "shared|" }, state: { set: { historyDrives: { ids: ["d1"], page: "next", complete: false } } } });
+    expect(first).toMatchObject({ done: false, next: { page: "shared|" }, state: { set: { historyDrives: { ids: ["d1"], page: "next", complete: false, listed: true } } } });
     expect(sc.driveLists).toBe(1);
+    expect(sc.listed).toEqual(["shared"]);
 
     deadline = Date.now() + 300_000;
     const continued = { ...state, ...(first.state?.set ?? {}) };
     const second = await s.impl.fetch({ account: "acct", scope: "drive" }, { since: AT.toISOString(), until: AT.toISOString(), page: "shared|" }, "history", continued, ctx);
     expect(second).toMatchObject({ done: false, next: { page: "d1|" }, state: { set: { historyDrives: { ids: ["d1", "d2"], complete: true } } } });
     expect(sc.driveLists).toBe(2);
+    expect(sc.listed).toEqual(["shared"]);
+  });
+}, 60_000);
+
+test("a pending relist resumes shared-drive enumeration without relisting the shared files page", async () => {
+  const sc = script({ drives: ["d1"], drivePages: { next: { drives: ["d2"] } }, list: { shared: { files: [] } } });
+  await world(sc, async (s) => {
+    const since = new Date(s.now().getTime() - 2 * 3_600_000).toISOString();
+    const state = {
+      email: MAIL,
+      relistedAt: new Date(s.now().getTime() - 16 * 60_000).toISOString(),
+      relist: { since, page: "shared|", scan: { ids: ["d1"], page: "next", listed: true } },
+    };
+    const page = await s.impl.fetch({ account: "acct", scope: "drive" }, { token: "10" }, "live", state, s.ctx);
+    expect(sc.listed).toEqual([]);
+    expect(sc.driveLists).toBe(1);
+    expect(page).toMatchObject({ done: false, state: { set: { relist: { since, page: "d1|", drives: ["d1", "d2"] } } } });
   });
 }, 60_000);
 
