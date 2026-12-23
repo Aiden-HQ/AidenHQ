@@ -3,16 +3,23 @@ import { SandboxId } from "../kinds/index.ts";
 import { ModelErrorKind, type ProviderId } from "../models/index.ts";
 import { sandboxIdOf, type AgentRunEnd } from "../sandbox/index.ts";
 import type { Store } from "../store/index.ts";
-import { ProofSpec, settleProof, type AttemptCtx, type ProofVerdict, type W } from "../work/index.ts";
+import { ProofSpec, settleProof, type AttemptCtx, type ProofSkip, type ProofVerdict, type W } from "../work/index.ts";
 import { RunState } from "./codex-tools.ts";
 
 // A release proof's turn (runtime/box-proof.ts files it): the ordinary launch, wait and collect of an agent run, then a verdict
 // read from what the kernel recorded, never from the model's words. No pause, nudge, reply or alert: whatever happens, the proof
 // closes (done when it passed, cancelled otherwise) and a later occasion files a fresh one. A capable model now and then answers
-// without the call it was asked for, so a skipped call alone goes again once on a fresh thread; the verdict records the retry.
+// without the call it was asked for, so a skipped call alone goes again on a fresh thread up to a bounded number of turns; the
+// verdict records how many turns ran and what the skipped ones showed.
 
 const STEP = "proof";
 const RETRY = "proof:retry";
+const PROOF_TURNS = 3;
+const turnName = (i: number): string => (i === 1 ? STEP : i === 2 ? RETRY : `${RETRY}:${i}`);
+const skipSummary = (skips: ProofSkip[]): string =>
+  skips
+    .map((s) => `turn ${s.turn} (${s.sandbox}): exit ${s.exit}, stop ${s.stopReason ?? "none"}, ${s.catalog ? "catalog served" : "catalog missing"}, calls ${s.calls}`)
+    .join("; ");
 type ProofOutcome = { close: "done" | "cancelled"; note: string; settle: (w: W) => Promise<void> };
 type Refusal = { kind: "refused"; code: string; why: string };
 const Box = z.object({ gen: z.number().int(), stop_reason: z.string().nullable(), catalog_gen: z.number().int().nullable(), run_state: z.unknown(), envelope: z.string().nullable(), open: z.boolean() });
@@ -53,16 +60,38 @@ export async function runProof(a: AttemptCtx, d: { store: Pick<Store, "pool">; p
   if (r.unavailable) v = { verdict: "failed", detail: "unavailable", why: r.unavailable };
   else if (r.provider !== d.provider) v = { verdict: "inconclusive", detail: "provider_changed" };
   else {
-    const turn = async (name: string) => proofTurn(a, d.store, spec, { name, end: await run(name) });
-    v = await turn(STEP);
-    if (v.detail === "model_skipped_call") v = { ...(await turn(RETRY)), retried: true };
+    const skips: ProofSkip[] = [];
+    let turns = 0;
+    const attempt = async (i: number) => {
+      const name = turnName(i);
+      const { verdict, skip, ran } = await proofTurn(a, d.store, spec, { name, end: await run(name) });
+      if (ran) turns += 1;
+      if (skip) skips.push(skip);
+      return verdict;
+    };
+    v = await attempt(1);
+    while (v.detail === "model_skipped_call" && turns < PROOF_TURNS) {
+      v = await attempt(turns + 1);
+    }
+    if (skips.length) {
+      const diagnostics = skipSummary(skips);
+      const why =
+        v.verdict === "pass"
+          ? `recovered after ${skips.length} skipped turn${skips.length === 1 ? "" : "s"}: ${diagnostics}`
+          : v.detail === "model_skipped_call"
+            ? `all ${turns} turns skipped its call: ${diagnostics}`
+            : `${v.why ? `${v.why}; ` : ""}${skips.length} earlier turn${skips.length === 1 ? "" : "s"} skipped its call: ${diagnostics}`;
+      v = { ...v, ...(turns > 1 ? { retried: true } : {}), ...(turns > 0 ? { turns } : {}), skipped: skips.length, skips, why: why.slice(0, 1_000) };
+    } else if (turns > 0) {
+      v = { ...v, turns };
+    }
   }
   return proofEnd(a, spec, v);
 }
 
 /** One proof turn's verdict: how its run (named for its box and steps) ended, read with the box's record. */
-async function proofTurn(a: AttemptCtx, store: Pick<Store, "pool">, spec: ProofSpec, { name, end }: { name: string; end: Awaited<ReturnType<ProofRun>> }): Promise<ProofVerdict> {
-  if ("kind" in end) return refusalVerdict(end);
+async function proofTurn(a: AttemptCtx, store: Pick<Store, "pool">, spec: ProofSpec, { name, end }: { name: string; end: Awaited<ReturnType<ProofRun>> }): Promise<{ verdict: ProofVerdict; skip?: ProofSkip; ran: boolean }> {
+  if ("kind" in end) return { verdict: refusalVerdict(end), ran: false };
   const id = SandboxId.parse(sandboxIdOf(a.item, name));
   const read = z.object({ box: Box, outcomes: Outcomes }).parse(
     await a.step(`${name}:record`, async () => {
@@ -79,12 +108,19 @@ async function proofTurn(a: AttemptCtx, store: Pick<Store, "pool">, spec: ProofS
       return { box, outcomes: calls.rows.map((c) => String(c.outcome)).filter((k) => ModelErrorKind.safeParse(k).success) };
     }),
   );
-  return proofVerdict(spec, end, read.box, read.outcomes);
+  const verdict = proofVerdict(spec, end, read.box, read.outcomes);
+  if (verdict.detail !== "model_skipped_call") return { verdict, ran: true };
+  return {
+    verdict,
+    ran: true,
+    skip: { turn: name, sandbox: id, exit: end.exit, stopReason: end.stopReason ?? null, catalog: read.box.catalog_gen === read.box.gen, calls: RunState.parse(end.runState ?? {}).calls },
+  };
 }
 
 /** How a proof ends: closed (done only on a pass) with its verdict, which its finish records with the route's incident. */
 function proofEnd(a: Pick<AttemptCtx, "task">, spec: ProofSpec, v: ProofVerdict): ProofOutcome {
-  const note = `Release proof of ${spec.release} on ${spec.route.model} (${spec.route.provider}): ${v.verdict}, ${v.detail}${v.why ? `: ${v.why}` : ""}${v.retried ? " (on its retry: the first turn skipped its call)" : ""}.`;
+  const skipNote = v.retried ? ` (${v.turns} turns ran, ${v.skipped} skipped its call${v.verdict === "pass" ? "; the last called" : ""})` : "";
+  const note = `Release proof of ${spec.release} on ${spec.route.model} (${spec.route.provider}): ${v.verdict}, ${v.detail}${v.why ? `: ${v.why}` : ""}${skipNote}.`;
   return { close: v.verdict === "pass" ? "done" : "cancelled", note, settle: (w) => settleProof(w, a.task, spec, v) };
 }
 

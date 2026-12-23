@@ -20,12 +20,23 @@ const ProofRoute = z.object({
 });
 export const ProofSpec = z.object({ release: z.string().min(1), cause: z.string().min(1), route: ProofRoute, number: z.number().int().positive() });
 export type ProofSpec = z.infer<typeof ProofSpec>;
-export const ProofEvidence = z.object({ episode: z.string().optional(), verdict: z.enum(["pass", "failed", "inconclusive"]).optional(), detail: z.string().optional(), retried: z.boolean().optional() });
+const ProofSkip = z.object({ turn: z.string(), sandbox: z.string(), exit: z.string(), stopReason: z.string().nullable(), catalog: z.boolean(), calls: z.number().int() });
+export type ProofSkip = z.infer<typeof ProofSkip>;
+export const ProofEvidence = z.object({
+  episode: z.string().optional(),
+  verdict: z.enum(["pass", "failed", "inconclusive"]).optional(),
+  detail: z.string().optional(),
+  retried: z.boolean().optional(),
+  turns: z.number().int().optional(),
+  skipped: z.number().int().optional(),
+  skips: z.array(ProofSkip).optional(),
+});
 /**
  * `detail`: the verdict's one-word reason (`fault`, `auth`, `model_skipped_call`, `deadline`…); `why`: what the kernel saw, for the
- * incident; `retried`: the verdict is the second turn's, as the first skipped its call (loop/proof.ts).
+ * incident; `retried`: a later fresh-thread turn ran after an earlier one skipped its call; `turns`/`skipped`/`skips`: how many
+ * turns ran and what each skipped one showed (loop/proof.ts).
  */
-export type ProofVerdict = { verdict: "pass" | "failed" | "inconclusive"; detail: string; why?: string; retried?: true };
+export type ProofVerdict = { verdict: "pass" | "failed" | "inconclusive"; detail: string; why?: string; retried?: true; turns?: number; skipped?: number; skips?: ProofSkip[] };
 
 // A model id goes into the cause as an incident key allows it (`~` and other marks become `_`).
 export const proofCause = (r: Pick<z.infer<typeof ProofRoute>, "harness" | "provider" | "model">) => `box:${r.harness}:${r.provider}:${r.model.replace(/[^A-Za-z0-9_.:/@-]/g, "_").slice(0, 120)}`;
@@ -40,7 +51,20 @@ export async function settleProof(w: W, task: TaskId, spec: ProofSpec, v: ProofV
   const row = rows[0];
   if (!row) throw new Error(`release proof ${task} has no filing`);
   const e = ProofEvidence.parse(row.evidence ?? {});
-  await w.tx.query("update core.task_markers set evidence = $4 where workspace_id = $1 and task_id = $2 and marker = $3", [w.ws, task, row.marker, JSON.stringify({ ...e, verdict: v.verdict, detail: v.detail, retried: v.retried === true })]);
+  await w.tx.query("update core.task_markers set evidence = $4 where workspace_id = $1 and task_id = $2 and marker = $3", [
+    w.ws,
+    task,
+    row.marker,
+    JSON.stringify({
+      ...e,
+      verdict: v.verdict,
+      detail: v.detail,
+      retried: v.retried === true,
+      ...(v.turns !== undefined ? { turns: v.turns } : {}),
+      ...(v.skipped !== undefined ? { skipped: v.skipped } : {}),
+      ...(v.skips?.length ? { skips: v.skips } : {}),
+    }),
+  ]);
   const r = spec.route;
   // Only the route's newest proof speaks for it: an older one finishing last never resolves (or raises over) what a newer one found.
   const newer = await w.tx.query(
@@ -57,10 +81,11 @@ export async function settleProof(w: W, task: TaskId, spec: ProofSpec, v: ProofV
       cause: spec.cause,
       episode: open?.episode ?? String(w.now().getTime()),
       title: `Agents on ${r.model} can't work after the update to ${spec.release}`.slice(0, 200),
-      body: `The release proof of ${spec.release} ran an agent on ${r.model} through ${r.provider} (${r.harness === "claude" ? "Claude Code" : "Codex"}), and it failed: ${v.detail}${v.why ? ` (${v.why})` : ""}${v.retried ? ", on a second try after the first skipped its call" : ""}. Agents set to this model fail the same way until it is fixed: choose another model in Settings, or get the fix released. The kernel proves it again every hour.`.slice(0, 4_000),
+      body: `The release proof of ${spec.release} ran an agent on ${r.model} through ${r.provider} (${r.harness === "claude" ? "Claude Code" : "Codex"}), and it failed: ${v.detail}${v.why ? ` (${v.why})` : ""}${v.retried ? `, after ${v.skipped ?? 1} of ${v.turns ?? 2} fresh-thread turns skipped its call` : ""}. Agents set to this model fail the same way until it is fixed: choose another model in Settings, or get the fix released. The kernel proves it again every hour.`.slice(0, 4_000),
       facts: { harness: r.harness, provider: r.provider, model: r.model.slice(0, 500), detail: v.detail.slice(0, 500) },
     });
   } else if (v.verdict === "pass" && e.episode) {
-    await resolveIncident(w, CANARY, { cause: spec.cause, episode: e.episode, evidence: `the release proof of ${spec.release} ran an agent on ${r.model} that called its tools.`.slice(0, 500) });
+    const after = v.retried ? ` after ${v.skipped ?? 1} of ${v.turns ?? 2} turns skipped its call` : "";
+    await resolveIncident(w, CANARY, { cause: spec.cause, episode: e.episode, evidence: `the release proof of ${spec.release} ran an agent on ${r.model} that called its tools${after}.`.slice(0, 500) });
   }
 }
