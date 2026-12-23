@@ -255,7 +255,7 @@ export function RoutineTime({ s, live, done }: { s: ScheduledRow; live: ReturnTy
     ...(cron.trim() !== s.cron ? [{ subject: { kind: "schedule" as const, schedule: s.id, field: "cron" as const }, value: cron.trim(), base: s.revs.cron }] : []),
     ...(tz.trim() !== s.tz ? [{ subject: { kind: "schedule" as const, schedule: s.id, field: "tz" as const }, value: tz.trim(), base: s.revs.tz }] : []),
   ];
-  const bad = !validZone(tz.trim()) ? "Not a time zone (for example Asia/Dubai)." : !cron.trim() ? "A schedule needs a cron line." : "";
+  const bad = !validZone(tz.trim()) ? "Not a time zone (for example Asia/Dubai)." : !cron.trim() ? "Pick when it runs." : "";
   return (
     <div className="agp-routine-time">
       <Disclosure summary="Change when it runs">

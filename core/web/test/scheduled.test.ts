@@ -43,6 +43,11 @@ async function mount(post: (path: string, body: unknown) => ReturnType<typeof re
   return { el, posts };
 }
 const button = (el: HTMLElement, name: string) => [...el.querySelectorAll("button")].find((b) => b.textContent === name)!;
+const choose = async (select: HTMLSelectElement, value: string) => {
+  Object.getOwnPropertyDescriptor(Object.getPrototypeOf(select), "value")!.set!.call(select, value);
+  await act(async () => select.dispatchEvent(new Event("change", { bubbles: true })));
+};
+const often = (el: HTMLElement) => el.querySelector<HTMLSelectElement>(".sched-pick > select")!;
 const requestOf = (b: unknown) => (typeof b === "object" && b !== null && "request" in b ? b.request : undefined);
 
 describe("Repeats", () => {
@@ -90,7 +95,8 @@ describe("Repeats", () => {
     const tasked = { ...row, task: "22222222-2222-4222-8222-222222222222", revs: { ...row.revs, cron: 7 } };
     const { el, posts } = await mount(() => reply(200, { revision: "r2", rev: { [`schedule:${row.id}:cron`]: 8 } }), [tasked]);
     await act(async () => el.querySelector<HTMLButtonElement>("[aria-label^='Change time']")!.click());
-    const box = el.querySelector<HTMLInputElement>(".sched-change input, .sched-change textarea")!;
+    await choose(often(el), "custom");
+    const box = el.querySelector<HTMLInputElement>(".sched-change input")!;
     Object.getOwnPropertyDescriptor(Object.getPrototypeOf(box), "value")!.set!.call(box, "0 9 * * *");
     await act(async () => box.dispatchEvent(new Event("input", { bubbles: true })));
     await act(async () => button(el, "Save").click());
@@ -104,6 +110,7 @@ describe("Repeats", () => {
     const gate = new Promise<void>((r) => (release = r));
     const { el } = await mount(() => gate.then(() => reply(200, { revision: "r2", rev: {} })) as never);
     await act(async () => el.querySelector<HTMLButtonElement>("[aria-label^='Change time']")!.click());
+    await choose(often(el), "custom");
     const box = () => el.querySelector<HTMLInputElement>(".sched-change input")!;
     await typeInto(box(), "every day at 9am");
     await act(async () => button(el, "Save").click());
@@ -112,9 +119,23 @@ describe("Repeats", () => {
     expect(el.querySelector(".sched-change")).toBeNull();
   });
 
+  it("picks how often, the day and the time, and saves the cron line they stand for", async () => {
+    const { el, posts } = await mount(() => reply(200, { revision: "r2", rev: {} }));
+    await act(async () => el.querySelector<HTMLButtonElement>("[aria-label^='Change time']")!.click());
+    await choose(often(el), "week");
+    await act(async () => button(el, "Fri").click());
+    await act(async () => button(el, "Mon").click());
+    await choose(el.querySelector<HTMLSelectElement>("select[aria-label='Time']")!, String(16 * 60));
+    expect(el.querySelector(".sched-preview")?.textContent).toContain("next:");
+    await act(async () => button(el, "Save").click());
+    await settle();
+    expect(posts.map((p) => (p.body as { changes: { value: string }[] }).changes[0]!.value)).toEqual(["0 16 * * 5"]);
+  });
+
   it("reads plain English into the one cron line it saves, and refuses what it can't read with examples that work", async () => {
     const { el, posts } = await mount(() => reply(400, { code: "invalid", why: "not a cron expression" }));
     await act(async () => el.querySelector<HTMLButtonElement>("[aria-label^='Change time']")!.click());
+    await choose(often(el), "custom");
     const box = el.querySelector<HTMLInputElement>(".sched-change input")!;
     expect(box.value).toBe(row.cron);
     await typeInto(box, "blorp o'clock");
