@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { Journeys } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { indexTask } from "../../src/search/index.ts";
-import { append, prune, recordNotice } from "../../src/events/index.ts";
+import { append, prune } from "../../src/events/index.ts";
 import { AgentId, AttemptId, TaskId, WriteId } from "../../src/kinds/index.ts";
 import { attach, close, comment, createTask, ONE_RUN, startScheduler, type AttemptCtx } from "../../src/work/index.ts";
 import type { Models } from "../../src/models/index.ts";
@@ -283,38 +283,16 @@ test("Home asks the open question, an FYI says its notice, and module labels rea
   await until("the ask", async () => (await x.q("select status from core.tasks where id = $1", [task]))[0]?.status === "waiting_owner");
   // Another agent speaks on the task after the ask: the question is still the ask's.
   await x.tx((t) => comment(t, task, { body: "unrelated note", by: { kind: "agent", agent: other, attempt: AttemptId.parse(randomUUID()) } }));
-  await x.tx((t) => recordNotice(t.tx, t.ws, { source: "core", key: "n1", actor: { kind: "agent", agent: other, attempt: AttemptId.parse(randomUUID()) }, task, notice: { kind: "info", text: "Disk is nearly full" } }));
   // A reply wait that never carried a question (an imported chat's placeholder) is no ask: it neither shows nor counts.
   await x.tx((t) => createTask(t, { title: "Chat", assignee: { agent: other }, by: x.owner, authority: "owner", waiting: { kind: "reply", wait: "import:chat", requester: { kind: "owner" } } }));
-  const home = z.object({ needs: z.object({ total: z.number(), rows: z.array(z.object({ kind: z.string(), question: z.object({ text: z.string() }).optional() })) }), since: z.object({ items: z.array(z.object({ kind: z.string(), text: z.object({ text: z.string(), untrusted: z.boolean() }) })) }) }).parse((await x.call("GET", "/api/home")).body);
+  const home = z.object({ needs: z.object({ total: z.number(), rows: z.array(z.object({ kind: z.string(), question: z.object({ text: z.string() }).optional() })) }) }).parse((await x.call("GET", "/api/home")).body);
   expect(home.needs.rows.filter((r) => r.kind === "answer").map((r) => r.question?.text)).toEqual(["Which vendor?"]);
   expect(home.needs.total).toBe(home.needs.rows.length);
-  expect(home.since.items.find((r) => r.kind === "fyi")?.text).toEqual({ text: "Disk is nearly full", untrusted: true });
 
   await x.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'probe', 'official', 'd', 'loaded') on conflict do nothing", [x.ws]);
   await x.q("insert into core.module_labels (workspace_id, name, module, color) values ($1, 'release', 'probe', 'green')", [x.ws]);
   const labels = z.object({ labels: z.array(z.object({ name: z.string(), color: z.string() })) }).parse((await x.call("GET", "/api/board")).body).labels;
   expect(labels).toContainEqual({ name: "release", color: "green" });
-});
-
-test("since clamps to retention", async () => {
-  const x = await open();
-  const agent = await x.agent("scout");
-  const t = await x.task(agent);
-  await x.tx((c) => close(c, t, "done", x.owner));
-  const fresh = await x.call("GET", "/api/home");
-  expect(fresh.body).toMatchObject({ since: { clamped: false, total: 1, items: [{ kind: "done" }] } });
-  // The user has seen everything: nothing new, still not clamped.
-  const head = (await x.q("select position from events.heads where workspace_id = $1", [x.ws]))[0].position;
-  await x.q("insert into core.user_seen (workspace_id, user_id, position) values ($1, $2, $3)", [x.ws, x.ownerId, head]);
-  expect((await x.call("GET", "/api/home")).body).toMatchObject({ since: { clamped: false, total: 0, items: [] } });
-  // Every event in the window is pruned: a seen position below the watermark is clamped and claims no count of zero.
-  await x.q("delete from core.user_seen");
-  expect(await prune(x.core.store, x.ws, new Date(Date.now() + 60_000))).toBeGreaterThan(0);
-  const pruned = (await x.q("select pruned_through from events.heads where workspace_id = $1", [x.ws]))[0].pruned_through;
-  expect(BigInt(pruned)).toBeGreaterThanOrEqual(BigInt(head));
-  const clamped = await x.call("GET", "/api/home");
-  expect(clamped.body).toMatchObject({ since: { clamped: true, total: null, items: [], from: String(pruned) } });
 });
 
 test("delegated lanes, one fixture per lane", async () => {
@@ -980,7 +958,7 @@ test("plan, merge, read, snooze, seen and search from the Board", async () => {
   expect((await x.call("GET", "/api/tasks/:id", { params: { id: b } })).body).toMatchObject({ comments: expect.arrayContaining([expect.objectContaining({ body: "Venue shortlist attached" })]) });
   expect((await x.call("POST", "/api/tasks/:id/merge", { params: { id: b }, input: { into: b } })).body).toMatchObject({ code: "self_merge" });
 
-  // Read, snooze and seen are the owner's own rows.
+  // Read and snooze are the owner's own rows.
   expect((await x.call("POST", "/api/tasks/:id/read", { params: { id: b } })).status).toBe(200);
   expect(await x.q("select task_id from core.task_reads where user_id = $1", [x.ownerId])).toEqual([{ task_id: b }]);
   const until = new Date(Date.now() + 86_400_000).toISOString();
@@ -989,9 +967,6 @@ test("plan, merge, read, snooze, seen and search from the Board", async () => {
   expect((await x.call("POST", "/api/home/snooze", { input: { ref: `task:${b}`, until: null } })).status).toBe(200);
   expect(await x.q("select ref from core.snoozes")).toEqual([]);
   expect((await x.call("POST", "/api/home/snooze", { input: { ref: "nonsense", until } })).body).toMatchObject({ code: "bad_ref" });
-  expect((await x.call("POST", "/api/home/seen", { input: { position: "42" } })).status).toBe(200);
-  expect((await x.call("POST", "/api/home/seen", { input: { position: "7" } })).status).toBe(200);
-  expect(await x.q("select position::int as p from core.user_seen")).toEqual([{ p: 42 }]);
 
   // Without an embedder, search answers by keyword and says so.
   await x.core.store.tx((tx) => indexTask(tx, x.ws, TaskId.parse(b)));
@@ -1008,7 +983,7 @@ test("plan, merge, read, snooze, seen and search from the Board", async () => {
   expect([first.rows[0]?.id, second.rows[0]?.id].sort()).toEqual([b, c].sort());
 
   // Only the owner.
-  expect((await x.call("POST", "/api/home/seen", { input: { position: "1" }, signedOut: true })).body).toMatchObject({ code: "signed_out" });
+  expect((await x.call("POST", "/api/home/snooze", { input: { ref: `task:${b}`, until: null }, signedOut: true })).body).toMatchObject({ code: "signed_out" });
 });
 
 test("a merge locks both tasks in one order, never the source first", async () => {
@@ -1079,7 +1054,7 @@ test("a module's internal identity is not a Board assignee and takes no task", a
   expect((await x.call("POST", "/api/tasks", { input: { title: "work again", assignee: worker.toUpperCase() } })).status).toBe(200);
 });
 
-test("an internal identity's tasks (the kernel's release proofs) are nobody's delegated work, nor on Home's digest or team strip", async () => {
+test("an internal identity's tasks (the kernel's release proofs) are nobody's delegated work, nor on Home's team", async () => {
   const x = await open();
   const helper = await x.agent("helper");
   const prover = await x.agent("core-box-proof");
@@ -1092,9 +1067,7 @@ test("an internal identity's tasks (the kernel's release proofs) are nobody's de
   const board = JSON.stringify((await x.call("GET", "/api/board")).body);
   expect(board).toContain(work);
   expect(board).not.toContain(proof);
-  const home = z.object({ since: z.object({ items: z.array(z.object({ task: z.object({ id: z.string() }).nullable() })) }), team: z.array(z.object({ agent: z.object({ key: z.string() }) })) }).parse((await x.call("GET", "/api/home")).body);
-  expect(home.since.items.map((i) => i.task?.id)).toContain(work);
-  expect(home.since.items.map((i) => i.task?.id)).not.toContain(proof);
+  const home = z.object({ team: z.array(z.object({ agent: z.object({ key: z.string() }) })) }).parse((await x.call("GET", "/api/home")).body);
   // No module declares a teammate here, so nobody is on the team (hidden staff never are).
   expect(home.team).toEqual([]);
 });

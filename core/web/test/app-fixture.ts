@@ -17,7 +17,7 @@ export const board: Of<typeof C.Board> = {
 };
 export const home: Of<typeof C.Home> = {
   asOf: "2026-11-26T08:00:00.000Z", greeting: { needs: 0 }, needs: { total: 0, rows: [] }, waiting: { total: 0, rows: [] },
-  since: { position: "0", from: "0", clamped: false, total: 0, items: [] }, team: [],
+  team: [],
 };
 const roster: Of<typeof C.RosterAgent>[] = [
   { id: "a1", key: "chief-of-staff", name: "Aiden", model: "m", reportsTo: null, internal: false, state: "idle", running: 0, queued: 0, workingSince: null, maxParallel: 1, schedules: [], lastRunAt: null, lastRunStatus: null, hasChat: true, module: null, own: true, title: "", description: "", now: [], lastTask: null, teammate: null, revs: { enabled: 1, max_parallel: 1, models: 1 } },

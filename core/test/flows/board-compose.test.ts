@@ -43,7 +43,7 @@ test("startCore with the board serves sign-in, the session, Home, Settings and t
   expect(await session.json()).toMatchObject({ role: "owner", ready: true, login: "password" });
   const home = await at("/api/home", { headers: { cookie } });
   expect(home.status).toBe(200);
-  expect(await home.json()).toMatchObject({ since: { clamped: false }, needs: { total: 0 } });
+  expect(await home.json()).toMatchObject({ needs: { total: 0 } });
   expect((await at("/api/settings", { headers: { cookie } })).status).toBe(200);
   // Get started finishes once, through the work module's after_setup runner.
   const finish = () => at("/api/get-started", { method: "POST", headers: { cookie, origin: http.url, "content-type": "application/json" }, body: "{}" });

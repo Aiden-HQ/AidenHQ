@@ -257,7 +257,7 @@ function boardTools(): OwnerTool[] {
   return [
     ownerTool({
       name: "status",
-      description: "What needs the owner now: tasks waiting on them, pending decisions, failed work, who they wait on, what changed since they last looked, Get started's state and the team, and `connections`: each connection that is down or still to set up, the ones that stopped working first, each with the one board link that fixes it. The place to start.",
+      description: "What needs the owner now: tasks waiting on them, pending decisions, failed work, who they wait on, Get started's state and the team, and `connections`: each connection that is down or still to set up, the ones that stopped working first, each with the one board link that fixes it. The place to start.",
       input: z.object({ needs_from: z.number().int().min(0).max(100_000).optional().describe("Read the needs-you rows from this offset on (Home lists the newest ten; each answer's next_offset reads on)") }),
       access: "read",
       async run(c, a) {

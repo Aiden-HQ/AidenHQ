@@ -11,6 +11,7 @@ import { pairLink, pairStalled } from "./pair.ts";
 import { answerReactionSearch } from "./reactions.ts";
 import { conversationAudience, userIdentity } from "./identity.ts";
 import { channelReadPublic } from "./public-read.ts";
+import { questionBlocks, questionButtons, questionWords } from "./question.ts";
 
 // The Slack bot's code on the new core: `slack_post` and `send_notice` are plans the kernel checks and sends over the
 // `slack_bot` connection (the pasted xoxb token), the owner's app is created by an owner write on `slack_config` (the
@@ -214,6 +215,12 @@ async function sendNotice(input: unknown, ctx: HostApi): Promise<PlanResult> {
   if (!channel) throw new Refused(thread === undefined ? "no owner is paired with the Slack bot yet" : "a threaded notice names no channel");
   if (!POST_CHANNEL.test(channel)) throw new Refused("the notice's channel is not a Slack channel id");
   if (thread !== undefined && !TS.test(thread)) throw new Refused("the notice's thread is not a Slack message timestamp");
+  // A module's question, with its own buttons; the answer to a press is `owner.ts`'s.
+  if (isMap(a.question)) {
+    const text = str(a, "text") ?? "";
+    const blocks = [...questionBlocks(text, a.question), ...questionButtons(a.question)];
+    return { requests: [{ method: "POST", path: "/chat.postMessage", headers: { "content-type": "application/json; charset=utf-8" }, body: { channel, text: escaped(questionWords(text, a.question)), blocks, unfurl_links: false, unfurl_media: false } }] };
+  }
   const taps = tapBlock(questions, a.task, a.wait);
   const options = unpaged(questions.map((q, i) => `${i + 1}. ${q}`).join("\n"));
   const blocks = [
@@ -223,6 +230,23 @@ async function sendNotice(input: unknown, ctx: HostApi): Promise<PlanResult> {
     ...(taps ? [taps] : []),
   ];
   return { requests: [{ method: "POST", path: "/chat.postMessage", headers: { "content-type": "application/json; charset=utf-8" }, body: { channel, text: preview(options ? `${words}\n${options}` : words), blocks, unfurl_links: false, unfurl_media: false, ...(thread === undefined ? {} : { thread_ts: thread }) } }] };
+}
+
+// The fallback words of a message Slack reads for mentions and links: escaped, so they form neither.
+const escaped = (t: string) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+// How a question ended, on the message that asked it: the edit takes its buttons off.
+async function settleQuestion(input: unknown, ctx: HostApi): Promise<PlanResult> {
+  const a = argsOf(input);
+  const sent = isMap(a.sent) ? a.sent : {};
+  const [text, ended] = [str(a, "text"), str(a, "ended")];
+  const channel = str(sent, "channel");
+  const ts = str(sent, "ts");
+  if (!text || !ended || !isMap(a.question) || !channel || !ts) throw new Refused("a question's end names the message that asked it");
+  // Paired anew since: that message is in a DM that is no longer the owner's.
+  if ((await ownerOf(ctx)).channel !== channel) throw new Refused("the question was asked in a chat that is no longer the owner's");
+  const blocks = [...questionBlocks(text, a.question), { type: "context", elements: [{ type: "plain_text", text: ended, emoji: false }] }];
+  return { requests: [{ method: "POST", path: "/chat.update", headers: { "content-type": "application/json; charset=utf-8" }, body: { channel, ts, text: escaped(`${questionWords(text, a.question)}\n\n${ended}`), blocks } }] };
 }
 
 // The owner's Slack user id (the account paired with the bot, else the one signed in to the bot's workspace; null until either) and each
@@ -243,7 +267,8 @@ async function slackOwner(_input: unknown, ctx: HostApi) {
 }
 
 const CHANNEL_ID = { type: "string", pattern: "^[CG][A-Z0-9]{6,}$", description: "a channel id, e.g. C0123ABCD" };
-const NOTICE = { type: "object", required: ["kind", "text"], properties: { kind: { type: "string" }, text: { type: "string" }, task: { type: "string" }, questions: { type: "array", items: { type: "string" } }, channel: { type: "string", description: "the channel a threaded reply goes to" }, thread: { type: "string", description: "the thread to reply in: a message timestamp" } } };
+const NOTICE = { type: "object", required: ["kind", "text"], properties: { kind: { type: "string" }, text: { type: "string" }, task: { type: "string" }, questions: { type: "array", items: { type: "string" } }, channel: { type: "string", description: "the channel a threaded reply goes to" }, thread: { type: "string", description: "the thread to reply in: a message timestamp" }, question: { type: "object" } } };
+const SETTLE = { type: "object", required: ["text", "ended", "sent", "question"], properties: { text: { type: "string" }, ended: { type: "string" }, page: { type: "string" }, sent: { type: "object" }, question: { type: "object" } } };
 // Each tool's description and input schema, as the agents see them.
 const APP_INPUT = {
   type: "object" as const,
@@ -305,6 +330,7 @@ const TOOLS = {
       input_schema: POST_INPUT,
     },
     send_notice: { description: "A notice to the owner's own Slack DM with the bot, or into a thread the owner asked in (the kernel's notice queue sends these).", input_schema: NOTICE },
+    settle_question: { description: "Says on a question's own message how it ended and takes its buttons off (the kernel's notice queue sends these).", input_schema: SETTLE },
     summon_reply: {
       description: "The kernel's own: a summoned agent's answer in the Slack conversation it was summoned in, threaded under the summoning message. Agents never call it; their final message on a summoned task is the reply.",
       input_schema: SUMMON_REPLY_INPUT,
@@ -411,7 +437,7 @@ export default defineModule({
     source: (rest, input, ctx) => (rest.slice(rest.indexOf(".") + 1) === "listen" ? listen(z.object({ account: z.string().min(1), position: z.string().nullable().default(null) }).parse(input), ctx) : sourceOp(rest, input, ctx)),
   },
   plans: {
-    slack_bot: { slack_post: botPost, send_notice: sendNotice, add_reaction: addReaction, summon_reply: botSummonReply },
+    slack_bot: { slack_post: botPost, send_notice: sendNotice, settle_question: settleQuestion, add_reaction: addReaction, summon_reply: botSummonReply },
     slack_user: { add_reaction: addReaction, summon_reply: ownerSummonReply, post: (i: unknown) => slackPost(i) },
     slack_app: { post: (i: unknown) => slackPost(i), send_notice: sendNotice, add_reaction: addReaction, summon_reply: (i: unknown) => summonReply(i) },
     slack_config: { create_app: createApp, create_agent_app: createAgentApp, update_app: updateApp },

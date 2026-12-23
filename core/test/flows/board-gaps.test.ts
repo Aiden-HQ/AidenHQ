@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { BoardOpts } from "../../src/board/index.ts";
-import { AgentId, AttemptId } from "../../src/kinds/index.ts";
+import { AgentId } from "../../src/kinds/index.ts";
 import { close, comment, createTask, type AttemptCtx } from "../../src/work/index.ts";
 import { boardModulesWorld, boardWorld, workerModule, type BoardWorld } from "../board-world.ts";
 import { until } from "../until.ts";
@@ -110,25 +110,8 @@ test("Home's needs page past the first ten, and a page past the end still counts
   expect(Rows.parse((await x.call("GET", "/api/home/needs", { input: { offset: "40" } })).body)).toEqual({ total: 12, rows: [] });
 });
 
-test("since offers reopen on an owner task an agent closed, and Home names today's brief", async () => {
+test("Home names today's brief until it is read", async () => {
   const x = await open();
-  const triage = await x.agent("triage");
-  const by = { kind: "agent" as const, agent: triage, attempt: AttemptId.parse(randomUUID()) };
-  const auto = await x.tx((t) => createTask(t, { title: "Old newsletter", assignee: { user: x.ownerId }, by, authority: "owner" }));
-  const mine = await x.tx((t) => createTask(t, { title: "Mine", assignee: { user: x.ownerId }, by: x.owner, authority: "owner" }));
-  await x.tx((t) => close(t, auto, "done", by));
-  await x.tx((t) => close(t, mine, "done", x.owner));
-  const Since = z.object({ since: z.object({ items: z.array(z.object({ task: z.object({ id: z.string() }).nullable(), reopen: z.literal(true).optional() })) }) });
-  const items = Since.parse((await x.call("GET", "/api/home")).body).since.items;
-  expect(items.find((i) => i.task?.id === auto)?.reopen).toBe(true);
-  expect(items.find((i) => i.task?.id === mine)?.reopen).toBeUndefined();
-  // Reopened, it no longer offers it.
-  expect((await x.call("POST", "/api/tasks/:id/reopen", { params: { id: auto } })).status).toBe(200);
-  expect(Since.parse((await x.call("GET", "/api/home")).body).since.items.find((i) => i.task?.id === auto)?.reopen).toBeUndefined();
-  // Closed again by the owner, the agent's old closure offers nothing.
-  await x.call("POST", "/api/tasks/:id/close", { params: { id: auto }, input: {} });
-  expect(Since.parse((await x.call("GET", "/api/home")).body).since.items.filter((i) => i.task?.id === auto).map((i) => i.reopen)).toEqual([undefined, undefined]);
-
   expect("brief" in z.object({}).loose().parse((await x.call("GET", "/api/home")).body)).toBe(false);
   await x.call("POST", "/api/tasks", { input: { title: "Brief, Monday", assignee: "me", labels: ["daily-brief"] } });
   const made = z.object({ id: z.string(), identifier: z.string() }).parse((await x.call("POST", "/api/tasks", { input: { title: "Brief, Tuesday", assignee: "me", labels: ["daily-brief"] } })).body);

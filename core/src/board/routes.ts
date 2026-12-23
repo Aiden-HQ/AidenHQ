@@ -5,7 +5,7 @@ import type { Tx } from "../store/index.ts";
 import { scheduleProblem } from "../settings/index.ts";
 import { facts } from "../memory/index.ts";
 import { answerQuestion } from "../notify/index.ts";
-import { assign, attach, authorityFor, chatTask, close, comment, correct, createTask, edit, leadAgent, markRead, merge, order, plan, recur, reopen, retry, runNow, retryTrial, runTrial, seen, settleChat, sideChat, skipStep, snooze, startChat, tips, stop, stopRecurring, type Plan, type W } from "../work/index.ts";
+import { assign, attach, authorityFor, chatTask, close, comment, correct, createTask, edit, leadAgent, markRead, merge, order, plan, recur, reopen, retry, runNow, retryTrial, runTrial, settleChat, sideChat, skipStep, snooze, startChat, tips, stop, stopRecurring, type Plan, type W } from "../work/index.ts";
 import { Board, Bucket, CostsWindow, Home, Priority, Teammates, type SettingRow } from "./contract.ts";
 import type { BoardDeps, BoxProofRow } from "./ports.ts";
 import { agentPageRest, attention, chatsOf, connectionAccess, roster, scorecard, teammateOrder, teammateStaff, teammates, trialOf } from "./reads/agents.ts";
@@ -531,7 +531,6 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
     // Home shows the newest ten; "View all" pages through the rest.
     on("GET /api/home/needs", (ctx) => reading(ctx, (tx, i) => needs(tx, ctx.ws, i.user, i.now, { offset: ctx.input.offset, limit: ctx.input.limit }))),
     on("POST /api/home/snooze", (ctx) => asOwner(ctx, (tx, o) => snooze(w(tx, ctx.ws), o.user, ctx.input.ref, ctx.input.until === null ? null : new Date(ctx.input.until)))),
-    on("POST /api/home/seen", (ctx) => asOwner(ctx, (tx, o) => seen(w(tx, ctx.ws), o.user, BigInt(ctx.input.position)))),
     // The workspace row's lock (no key update, so it never blocks a task insert's key check) orders concurrent finishes: the first enqueues the after_setup runs, the rest find it done.
     // Without the runner nothing is marked, so a later finish with it still runs them.
     on("POST /api/get-started", (ctx) =>
