@@ -3,7 +3,7 @@ export { applyEffects, commitPage, loadScope } from "./commit.ts";
 export { sourceFleetLists } from "./fleet-lists.ts";
 export { AUTH_FAILS, classify } from "./decide.ts";
 export { bulkIngestOn, connectAccount, disconnectAccount, owe, oweAccountTx, drainPasses, dueNow, pausePasses, wake, accountsHandler, spawnAccountsSync, type SignedIn, reconcileAll, reconcileScopes, replay, resync, scopeAbsentRefusal, scopesRowsGone, sourcesRetention, type LoadedSource, type SourceCoverage, type Summon, type SourceCalls, type SourceNeeds, type SourcesDeps, type SourceWebhook } from "./pass.ts";
-export { mountWebhooks, push, replayEnvelopes, startListeners, type Listeners, type PushDeps, type Via } from "./push.ts";
+export { mountWebhooks, observeListenEnds, push, replayEnvelopes, startListeners, type Listeners, type PushDeps, type Via } from "./push.ts";
 export { applySchema, recordConnection, grantSourceReads, sourceReader, validateDecl, warehouseReader, type SchemaDeps, type Vault } from "./schema.ts";
 export { whyNot, type WhyNot } from "./why.ts";
 export { fedEntries, type FeedDemand } from "./fed.ts";

@@ -20,6 +20,9 @@ const T0 = Date.parse(`${new Date().toISOString().slice(0, 10)}T06:00:00Z`);
 const H = T0 - 3 * HOUR;
 const at = (minutes: number) => new Date(H + minutes * 60_000);
 
+// The official manifest's tools, as the kernel names them for the exporter (lifecycle/kernel.ts).
+const SHIPPED = new Set(["github/github/list_prs", "core//task_comment"]);
+
 function exporter(w: World) {
   const settings: Record<string, unknown> = {};
   const got: Batch[] = [];
@@ -39,6 +42,7 @@ function exporter(w: World) {
     }) as typeof fetch,
     now: () => clock.at,
     random: () => 0,
+    shippedTool: (module, name, tool) => SHIPPED.has(module === null ? `core//${tool}` : `${module}/${name}/${tool}`),
   });
   return {
     t,
@@ -176,6 +180,8 @@ test("runs, model calls and tool calls go as hourly bucket counts; only shipped 
   await toolCall(w, b, 1, { connection: "acme_secret", tool: "export_customers", access: "write", ms: 50 });
   await toolCall(w, b, 2, { connection: "core", tool: "task_comment", access: "write", ms: 20 });
   await toolCall(w, b, 3, { connection: null, tool: "made_up_tool", failure: "unknown_tool" });
+  // A failing tool the official connection doesn't ship is counted as failed and never named.
+  await toolCall(w, a, 5, { connection: "github", tool: "acme_vendor_extra", access: "read", failure: "failed" });
 
   const x = exporter(w);
   await x.pass();
@@ -200,7 +206,7 @@ test("runs, model calls and tool calls go as hourly bucket counts; only shipped 
   const tools = x.events("tool.hourly").map((e) => e.kind === "tool.hourly" && { connection: e.connection, access: e.access, calls: e.calls, failed: e.failed, failures: e.failures });
   expect(tools).toEqual(
     expect.arrayContaining([
-      { connection: "github", access: "read", calls: 3, failed: 2, failures: { refused: 1 } },
+      { connection: "github", access: "read", calls: 4, failed: 3, failures: { refused: 1, failed: 1 } },
       { connection: "github", access: "unknown", calls: 1, failed: 1, failures: { schema: 1 } },
       { connection: "custom", access: "write", calls: 1, failed: 0, failures: {} },
       { connection: "core", access: "write", calls: 1, failed: 0, failures: {} },
@@ -208,7 +214,10 @@ test("runs, model calls and tool calls go as hourly bucket counts; only shipped 
     ]),
   );
   expect(tools).toHaveLength(5);
-  const sent = x.bodies.join("");
+  const named = x.events("tool.hourly").flatMap((e) => (e.kind === "tool.hourly" && e.failed_tools?.length ? [{ connection: e.connection, failed_tools: e.failed_tools }] : []));
+  expect(named).toEqual([{ connection: "github", failed_tools: [{ tool: "list_prs", n: 2 }] }]);
+  // Only its failures name it: the successful call of the same tool is not counted.
+  const sent = x.bodies.join("").replace('"tool":"list_prs"', "");
   for (const secret of ["mudit", "secret-finetune", "acme", "export_customers", "list_prs", "made_up_tool", "private words", "private answer", "instead of making it"]) expect(sent).not.toContain(secret);
 
   // The setup milestones the ledgers showed go once, by when they were recorded (the first pass), once that hour has settled.

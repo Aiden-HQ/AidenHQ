@@ -28,13 +28,14 @@ export function telemetryExamples(day: string): Record<Producer, TelemetryEvent[
       { kind: "error.fingerprint", id: id(104), at, hour, origin: "server", component: "update loop", name: "Error", code: null, status: 500, frames: ["core/src/lifecycle/kernel.ts:300"], fingerprint: "a1b2c3d4e5f60718", count: 1 },
       { kind: "error.fingerprint", id: id(10), at, hour, origin: "board", component: "board", name: "TypeError", code: null, frames: ["assets/index-Bx9_k2.js:1:48211"], fingerprint: "fedcba9876543210", count: 2 },
       { kind: "board.health", id: id(13), at: hour, actions: [{ action: "home.load", outcomes: { ok: 40, failed: 1 }, ms: [30, 6, 3, 1, 1, 0, 0, 0] }, { action: "other", outcomes: { refused: 2 }, ms: [2, 0, 0, 0, 0, 0, 0, 0] }], live: { visible_s: 3_000, polling_s: 60, resets: 0, drops: 1 } },
-      { kind: "kernel.liveness", id: id(11), at, hour, uptime_s: 86_000, wake_wait_s: 2, steps: { count: 21_000, overran: 1, max_ms: 5_200, buckets: buckets(20_996) }, loop_lag: { max_ms: 900, buckets: buckets(7_196) }, dead_events: { poison: 1 }, feeds: [{ source: "slack", scopes: 4, poll_age_s: 300, finished: 40, failed: { rate_limited: 2 }, gaps: 0 }, { source: "custom", scopes: 1, poll_age_s: null, finished: 3, failed: {}, gaps: 0 }], db_bytes: 4_200_000_000, largest_tables: [{ table: "events.log", bytes: 1_100_000_000 }, { table: "src", bytes: 900_000_000 }] },
+      { kind: "kernel.liveness", id: id(11), at, hour, uptime_s: 86_000, wake_wait_s: 2, steps: { count: 21_000, overran: 1, max_ms: 5_200, buckets: buckets(20_996) }, loop_lag: { max_ms: 900, buckets: buckets(7_196) }, dead_events: { poison: 1 }, feeds: [{ source: "slack", scopes: 4, poll_age_s: 300, finished: 40, failed: { rate_limited: 2 }, gaps: 0 }, { source: "custom", scopes: 1, poll_age_s: null, finished: 3, failed: {}, gaps: 0 }], db_bytes: 4_200_000_000, largest_tables: [{ table: "events.log", bytes: 1_100_000_000 }, { table: "src", bytes: 900_000_000 }], listen_ends: [{ source: "slack", reason: "worker_restarted", n: 2 }, { source: "custom", reason: "lease", n: 1 }], update_blocked: { to: "core-2026.12.12", reason: "review_refused" } },
       {
         kind: "owner.daily", id: id(101), at, day,
         asks: { opened: 4, unanswered_15m: 1, answered: 3, wait_s: [1, 1, 0, 1, 0, 0, 0, 0, 0], via: { board: 2, slack: 1 } },
         approvals: { opened: 11, unanswered_15m: 2, approved: 8, rejected: 1, stale: 1, expired: 0, cancelled: 1, wait_s: [3, 4, 1, 1, 0, 0, 0, 0, 0], via: { board: 6, channel: 3 } },
         notices: { decision: { delivered: 10, unknown: 1 }, reply: { delivered: 5 } },
         replies: { slack: { messages: 3, replied: 2, unanswered_15m: 1, reply_s: [1, 0, 1, 0, 0, 0, 0, 0, 0], delivered: 2, delivery_unknown: 0 } },
+        summons: { acknowledged: 6, unconfirmed_24h: 1 }, pages: { provider: 2, task_failed: 1 }, queued_over_24h: 0,
       },
       {
         kind: "work.daily", id: id(102), at, day,
@@ -47,7 +48,7 @@ export function telemetryExamples(day: string): Record<Producer, TelemetryEvent[
       { kind: "run.hourly", id: id(105), at, hour: `${day}T11:00:00.000Z`, agent: "chief-of-staff", harness: "codex", provider: "openrouter", model: "deepseek/deepseek-v4-flash", end: "provider", cause: "model_auth", runs: 2, dur_s: [2, 0, 0, 0, 0, 0, 0, 0, 0, 0], steps: [2, 0, 0, 0, 0, 0, 0, 0] },
       { kind: "run.hourly", id: id(20), at, hour: `${day}T11:00:00.000Z`, agent: "chief-of-staff", harness: "codex", provider: "openrouter", model: "deepseek/deepseek-v4-flash", end: "done", runs: 9, dur_s: [1, 2, 3, 1, 1, 1, 0, 0, 0, 0], steps: [0, 1, 2, 3, 2, 1, 0, 0] },
       { kind: "model.hourly", id: id(21), at, hour: `${day}T11:00:00.000Z`, agent: "kernel", provider: "openrouter", model: "deepseek/deepseek-v4-flash", outcome: "transient", http_status: 502, calls: 3, latency_ms: [0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0], first_token_ms: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], tokens_in: 1200, tokens_cached: 800, tokens_out: 40, cost_usd: 0.002 },
-      { kind: "tool.hourly", id: id(22), at, hour: `${day}T11:00:00.000Z`, connection: "github", access: "read", calls: 40, failed: 2, failures: { refused: 1, schema: 1 }, ms: [5, 10, 12, 8, 3, 1, 0, 0, 0, 0, 0] },
+      { kind: "tool.hourly", id: id(22), at, hour: `${day}T11:00:00.000Z`, connection: "github", access: "read", calls: 40, failed: 2, failures: { refused: 1, schema: 1 }, failed_tools: [{ tool: "list_issues", n: 2 }], ms: [5, 10, 12, 8, 3, 1, 0, 0, 0, 0, 0] },
       { kind: "setup.milestone", id: id(23), at, milestone: "first_model", after_s: 540 },
     ],
     updater: [
