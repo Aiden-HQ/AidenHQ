@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { isBound, type RequestPolicy, type WorkspaceId } from "../kinds/index.ts";
-import { lockBoundStart, lockOutsideAdmit, lockOutsideSpend, type Tx } from "../store/index.ts";
+import { lockBoundStart, lockOutsideAdmit, type Tx } from "../store/index.ts";
 
 // Automatic outsider limits, counted durably (`core.request_usage`, `core.spend.policy_id`) before any model runs. Every
 // number is a default; each bound is pinned by `test/flows/request-limits.test.ts`.
@@ -23,8 +23,11 @@ export { BOUND_CALLS } from "./decide-bound.ts";
 export const SPEND_DEFAULTS = { dayUsd: 50, monthUsd: 1000 } as const;
 /** How long a usage row is kept: past every rolling window it is counted in. */
 export const USAGE_DAYS = 2;
-// A keyed reservation untouched this long has no live caller (the ledger's rule, `spend.ts`).
-const KEYED_ABANDONED = "15 minutes";
+/**
+ * What a spend row (alias `s`) counts as spent, the one definition behind every limit and reading (`core.ledger` states it
+ * too): what its call settled at. An open row is not priced yet, and an `estimated` one never was.
+ */
+export const SPENT = "case when s.status in ('settled', 'interrupted') then s.cost_usd else 0 end";
 
 /** Drops usage past every window it is counted in (the retention pass's). */
 export async function pruneUsage(q: { query(sql: string, params?: unknown[]): Promise<unknown> }, ws: WorkspaceId, now: Date): Promise<void> {
@@ -86,36 +89,25 @@ async function installLimits(tx: Tx): Promise<z.infer<typeof Limits>> {
   return Limits.parse(rows[0]);
 }
 
-// What attributed spend counts as since `$2`: what settled, and a reservation only while its call is really running (`COUNTED` in
-// `spend.ts`, which this cannot import: an envelope holds only what its children have not used).
 /** The spend component of a call made for someone else before their policy exists (admission's routing step): counted in the outsider share. */
 export const OUTSIDE_ROUTE = "admission.route";
-const OUTSIDE_SPEND = `select coalesce(sum(case when s.status = 'estimated' then 0 when s.status <> 'reserved' then s.cost_usd
-    when a.state = 'running' or (s.attempt_id is null and s.at >= now() - interval '${KEYED_ABANDONED}')
-      or exists (select 1 from core.sandboxes x where x.workspace_id = s.workspace_id and x.envelope = coalesce(s.parent_id, s.id) and x.state not in ('exited', 'collected'))
-      then (case when s.parent_id is not null then s.reserved_usd
-                 else greatest(0, s.reserved_usd - coalesce((select sum(coalesce(c.cost_usd, c.reserved_usd)) from core.spend c where c.workspace_id = s.workspace_id and c.parent_id = s.id), 0)) end)
-    else 0 end), 0)::float8 as n
-  from core.spend s left join core.attempts a on a.workspace_id = s.workspace_id and a.id = s.attempt_id
+const OUTSIDE_SPEND = `select coalesce(sum(${SPENT}), 0)::float8 as n from core.spend s
   where (s.policy_id is not null or s.component = '${OUTSIDE_ROUTE}') and s.at >= $2::timestamptz`;
 
 /** Triage of an outsider's own item (a background policy that is not a task's: no filing, no derived child) is counted, never refused. */
 export const outsideBudgetExempt = (p: Pick<RequestPolicy, "kind" | "provenance">) => p.kind === "background" && p.provenance !== "filing" && p.provenance !== "derived";
 
 /**
- * The shared outsider spend share, under `lockOutsideSpend`, for what a reservation attributed to `policy` adds to each window: work attributed to
- * outsiders together stays within `OUTSIDE_SHARE` of the day and month limits. Summed from `core.spend.policy_id`, never the meter.
+ * The shared outsider spend share: work attributed to outsiders together stays within `OUTSIDE_SHARE` of the day and month
+ * limits. Summed from `core.spend.policy_id`, never the meter.
  */
-export async function outsideBudget(tx: Tx, _ws: WorkspaceId, policy: RequestPolicy, delta: { day: number; month: number }): Promise<LimitVerdict> {
-  // Taken first by triage too, so a refused reservation never misses the triage spend still being recorded.
-  await lockOutsideSpend(tx);
+export async function outsideBudget(tx: Tx, policy: RequestPolicy): Promise<LimitVerdict> {
   if (outsideBudgetExempt(policy)) return OK;
-  return outsideShare(tx, delta);
+  return outsideShare(tx);
 }
 
-/** Whether work for other people still fits its share of the day and month spend limits with `delta` more, under `lockOutsideSpend`. */
-export async function outsideShare(tx: Tx, delta: { day: number; month: number }): Promise<LimitVerdict> {
-  await lockOutsideSpend(tx);
+/** Whether work for other people has not yet spent its share of the day and month spend limits. */
+export async function outsideShare(tx: Tx): Promise<LimitVerdict> {
   const l = await installLimits(tx);
   const { rows } = await tx.query(
     `with w as (select date_trunc('day', now() at time zone $1) at time zone $1 as day, date_trunc('month', now() at time zone $1) at time zone $1 as month)
@@ -124,8 +116,8 @@ export async function outsideShare(tx: Tx, delta: { day: number; month: number }
   );
   const used = z.object({ day: z.coerce.number(), month: z.coerce.number() }).parse(rows[0]);
   const eps = 1e-9;
-  if (used.day + delta.day > l.day * OUTSIDE_SHARE + eps) return over(`work for other people has used its share of today's spend limit`);
-  if (used.month + delta.month > l.month * OUTSIDE_SHARE + eps) return over(`work for other people has used its share of this month's spend limit`);
+  if (used.day >= l.day * OUTSIDE_SHARE - eps) return over(`work for other people has used its share of today's spend limit`);
+  if (used.month >= l.month * OUTSIDE_SHARE - eps) return over(`work for other people has used its share of this month's spend limit`);
   return OK;
 }
 

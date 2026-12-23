@@ -341,7 +341,7 @@ describe("agent page: memory, the week, Pause and stop now", () => {
 const metrics = (usd: number) => ({ usd, calls: 10, input: 100, cached: 50, output: 20 });
 const ledger = {
   from: "2026-11-30T00:00:00Z", to: "2026-12-07T00:00:00Z", bucket: "day" as const, zone: "UTC", span: { from: "2026-12-01", to: "2026-12-06" },
-  overview: { today: { usd: 1.5, calls: 3, prev: 3 }, week: { usd: 12, calls: 40, prev: 6 }, month: { usd: 50, calls: 200, prev: null }, limits: { day: { spent: 1.5, billed: 1.5, cap: 100 }, month: { spent: 50, cap: 100 } }, todayByAgent: [] },
+  overview: { today: { usd: 1.5, calls: 3, prev: 3 }, week: { usd: 12, calls: 40, prev: 6 }, month: { usd: 50, calls: 200, prev: null }, limits: { day: { spent: 1.5, cap: 100 }, month: { spent: 50, cap: 100 } }, todayByAgent: [] },
   totals: metrics(12), models: [{ ...metrics(12), model: "openai/gpt-luna-latest" }],
   agents: [{ ...metrics(12), agentId: "id-iris", name: "Iris", model: "openai/gpt-luna-latest", today: 1.5 }],
   features: [{ feature: "agents", usd: 9, calls: 40, input: 1000, cached: 500, output: 200 }], tasks: [{ task: { id: "t-9", identifier: "WOR-9", title: "Rebuild the digest" }, usd: 7.25, calls: 31 }], series: [{ t: "2026-12-05", model: "openai/gpt-luna-latest", usd: 5, calls: 4 }, { t: "2026-12-06", model: "openai/gpt-luna-latest", usd: 7, calls: 6 }],

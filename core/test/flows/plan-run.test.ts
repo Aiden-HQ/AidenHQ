@@ -109,7 +109,7 @@ test("a plan run's reported cost is billed, and a login Claude Code refused need
   const { x, results, provider, launch } = await setup();
   await provider("claude");
   const row = await launch("eng");
-  expect(row).toMatchObject({ provider: "claude", spec: { harness: "claude", plan: { budgetUsd: 5 } } });
+  expect(row).toMatchObject({ provider: "claude", spec: { harness: "claude", plan: { budgetUsd: 20 } } });
   results.set(row.id, failed("Failed to authenticate. API Error: 401 OAuth token has been revoked. Please run /login", 0.42));
   await until("the run to exit", async () => (await x.q("select state from core.sandboxes where id = $1", [row.id]))[0]?.state !== "launching" || undefined, 30_000);
   await until("the claude connection to need a reconnect", async () => (await x.q("select status from core.connections where workspace_id = $1 and name = 'claude'", [x.ws]))[0]?.status === "needs_connect" || undefined, 10_000);
@@ -153,7 +153,7 @@ test("a box can't bill a plan run past its budget", async () => {
   const row = await launch("eng");
   results.set(row.id, failed("You've hit your session limit", 900));
   await until("the run billed", async () => (await x.q("select cost_usd::float8 as cost from core.spend where parent_id = $1", [row.envelope]))[0], 30_000);
-  expect((await x.q("select cost_usd::float8 as cost from core.spend where parent_id = $1", [row.envelope])).map((s) => s.cost)).toEqual([5]);
+  expect((await x.q("select cost_usd::float8 as cost from core.spend where parent_id = $1", [row.envelope])).map((s) => s.cost)).toEqual([20]);
   // The kernel reads the plan's limit as the pause the run waits out.
   expect((await x.q("select run_state->'paused' as paused from core.sandboxes where id = $1", [row.id]))[0]?.paused).toMatchObject({ kind: "quota", message: "You've hit your session limit" });
 });
