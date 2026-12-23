@@ -1,0 +1,59 @@
+import { plainWords, sentences } from "./address.ts";
+
+// The fixed things the assistant says in a call, and the few requests code handles by itself.
+
+export type Who = { assistant: string; owner: string };
+
+const owner = (w: Who) => w.owner || "my owner";
+export const SAY = {
+  check: "Let me check.",
+  inChat: "I've put that in the chat.",
+  notDone: "Sorry, I couldn't change that. Notes are as they were.",
+  secret: "I never share passwords or keys.",
+  paused: "Okay, I've paused the notes.",
+  resumed: "Okay, I'm taking notes again.",
+  missed: (w: Who) => `Sorry, I couldn't get that. I've noted it as a question for ${owner(w)}.`,
+  /** Opens an answer that comes after other talk. */
+  about: (subject: string | undefined, person: string) => (subject ? `On ${subject}: ` : `Back to ${person}'s question: `),
+  asked: (w: Who) => `I've asked ${owner(w)} privately whether I can share that.`,
+  away: (w: Who) => `I can't answer that while ${owner(w)} isn't here. I've noted it as a question for them.`,
+  theirs: (w: Who) => `That's one for ${owner(w)} to answer.`,
+  can: (w: Who, away: boolean) =>
+    away
+      ? `While ${owner(w)} isn't here I take notes, tasks and questions for them, and answer from this call and general knowledge. I can't use their private information or agree to anything for them.`
+      : `I take notes and tasks, answer questions and look things up for ${owner(w)}. You can also say "${w.assistant}, pause notes" or "${w.assistant}, leave".`,
+};
+
+const SMALL = new Set(["the", "a", "an", "of", "for", "with", "on", "in", "to", "and"]);
+/** A subject made only of the question's own words gives nothing away. */
+export const fromQuestion = (subject: string, question: string): boolean => {
+  const asked = new Set(plainWords(question));
+  return plainWords(subject).every((w) => SMALL.has(w) || asked.has(w));
+};
+
+export type Command = "leave" | "pause" | "resume" | "can";
+const COMMANDS: [Command, RegExp][] = [
+  ["leave", /^(please |can you |you can )?leave( (now|please|us|this|the|call|meeting))*$/],
+  ["pause", /^(please |can you |could you )?(pause|stop) (the |taking |your )?notes?( taking)?( (now|please|for a (while|moment|minute)))*$/],
+  ["resume", /^(please |can you |could you )?(resume|restart|start) (the |taking |your )?notes?( taking)?( (now|again|please))*$/],
+  ["can", /^(so )?(what can you do|what do you do|how can you help|what are you able to do)( (here|for us|for me|in this call|exactly))*$/],
+];
+
+/** The request without the name. "leave the budget as it is" is no command. */
+export function commandOf(rest: string): Command | undefined {
+  const said = plainWords(sentences(rest)[0] ?? "").join(" ");
+  return COMMANDS.find(([, is]) => is.test(said))?.[0];
+}
+
+/** About 20 seconds of speech. */
+const SPOKEN_MAX = 300;
+/** Typed is answered typed. Asked aloud is answered aloud, with links and long answers in the chat. */
+export function delivery(text: string, typed: boolean): { chat?: string; say?: string } {
+  if (typed) return { chat: text };
+  return text.length > SPOKEN_MAX || /https?:\/\/|\bwww\./i.test(text) ? { chat: text, say: SAY.inChat } : { say: text };
+}
+
+const KEYS = /-----BEGIN [A-Z ]*PRIVATE KEY|\b(sk-[\w-]{16,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|glpat-[\w-]{16,}|xox[abeprs]-[\w-]{10,}|(AKIA|ASIA)[0-9A-Z]{16}|AIza[\w-]{30,}|ahq[a-z]?_[\w.-]{16,}|eyJ[\w-]{10,}\.[\w-]{10,})/;
+const PASSWORD = /\b(password|passcode|passphrase|pin|api key|secret key|access token)( code)?( for [^.]{1,40}?)?( is|:|=) ?(?=\S*\d)\S{4,}/i;
+/** The net under the model's own "secret": a password or key never leaves, whoever says yes. */
+export const holdsSecret = (text: string): boolean => KEYS.test(text) || PASSWORD.test(text);
