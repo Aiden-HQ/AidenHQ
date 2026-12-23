@@ -116,9 +116,9 @@ export function TopNav({ view, needs, working, onNav, spend, onPalette }: {
               {/* A count of zero keeps its space, so the door is the width it will be once Home answers. */}
               {first === "home" && <span className="tn-badge" key={needs} hidden={needs === 0} aria-hidden={needs === 0 || undefined} title={`${needs} thing${needs === 1 ? " needs" : "s need"} you`}>{needs || 0}</span>}
               {sec.name === AGENTS && working > 0 && <span className="tn-live" title={`${working} agent${working === 1 ? "" : "s"} working now`}><i /></span>}
-              {sec.name === AGENTS && spend && spend.day.billed > 0 && (
-                <span className={`tn-spend${over ? " over" : ""}`} title={`Spent today: ${usd(spend.day.billed)} of ${usd(spend.day.cap)}`}>
-                  <Ticker value={spend.day.billed} format={usd} />
+              {sec.name === AGENTS && spend && spend.day.spent > 0 && (
+                <span className={`tn-spend${over ? " over" : ""}`} title={`Spent today: ${usd(spend.day.spent)} of ${usd(spend.day.cap)}`}>
+                  <Ticker value={spend.day.spent} format={usd} />
                 </span>
               )}
             </a>

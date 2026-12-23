@@ -7,7 +7,7 @@ import { CheckResult } from "../../launcher/protocol.ts";
 import { isRepo, Repo, SandboxId, type WorkspaceId } from "../kinds/index.ts";
 import { CHECK_SPEC_KINDS, type CheckSpecKind } from "@aidenhq/core-sdk";
 import { append } from "../events/index.ts";
-import { envelopeUsd, reserveEnvelope, type LimitsOf } from "../policy/index.ts";
+import { reserveEnvelope, type LimitsOf } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { queuedExpiryMs } from "./decide.ts";
 import { SHA } from "./git.ts";
@@ -127,7 +127,7 @@ export async function runCheck(store: Store, b: CheckRequest, o: { now?: Date; l
     if (!added.rows.length) return;
     if (spec.recipe.model) {
       if (!o.limits) throw new Error("a model check needs the install's spend limits");
-      const env = await reserveEnvelope(tx, { ws: b.ws, check: id }, `check:${spec.run}`, envelopeUsd, await o.limits(tx, b.ws));
+      const env = await reserveEnvelope(tx, { ws: b.ws, check: id }, `check:${spec.run}`, await o.limits(tx, b.ws));
       if ("kind" in env) throw new Error(`the check can't start: ${env.why}`);
       await tx.query("update core.sandboxes set envelope = $3 where workspace_id = $1 and id = $2", [b.ws, id, env.id]);
     }

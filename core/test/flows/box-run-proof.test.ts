@@ -162,10 +162,11 @@ test("when all three turns skip, the proof fails once as model_skipped_call with
 
 test("a retry launch refused at the spend limit does not count as a turn run or a retry", async () => {
   const { l } = await world({ manualBoxes: true });
+  await l.q("insert into core.spend (workspace_id, effect_key, step, status, cost_usd) values ($1, 'spent', 'spent', 'settled', 1)", [l.ws]);
   const p = await proveOne(l);
   const sbx = await until("the proof's box waits", async () => (await l.q("select s.id, s.wait from core.sandboxes s join core.attempts a on a.task_id = s.task_id and a.waiting->>'name' = s.wait where s.task_id = $1 and s.state <> 'exited'", [p.task]))[0]);
   // The install is at its spend limit before the skipped turn ends, so the retry's launch is refused.
-  await l.q("insert into core.settings (workspace_id, key, value) values ($1, 'spend_day_usd', '0.000001'::jsonb)", [l.ws]);
+  await l.q("insert into core.settings (workspace_id, key, value) values ($1, 'spend_day_usd', '0.5'::jsonb)", [l.ws]);
   await l.tx(async (t) => {
     const ended = await t.tx.query(
       "update core.sandboxes set state = 'exited', result = $2, run_state = $3, stop_reason = null, gen = 1, spec = spec || $4::jsonb, ended_at = now() where id = $1 returning envelope::text as envelope",

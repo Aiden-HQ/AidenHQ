@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import {
   lockAgentsRead, lockAppRole, lockAppSchema, lockFiling, lockAppsReconcile, lockAppRoute, lockAppThread, lockAutonomy, lockBlockers, lockChat, lockDeclarations, lockHostRevisions, lockIncident, lockKeyWraps, lockMemory, lockNotice, lockNotifyBrake,
-  lockCredentials, lockNumbering, lockPart, lockProof, lockRevisions, lockSetupLink, lockSigninPage, lockSpendPage, lockSpendKey, lockOutsideAdmit, lockOutsideSpend, lockBoundStart, lockSummon, lockTeam, lockVolume, tryLockRoutine, tryLockVolume,
+  lockCredentials, lockNumbering, lockPart, lockProof, lockRevisions, lockSetupLink, lockSigninPage, lockSpendPage, lockSpendKey, lockOutsideAdmit, lockBoundStart, lockSummon, lockTeam, lockVolume, tryLockRoutine, tryLockVolume,
 } from "../../src/store/index.ts";
 import { AgentId, TaskId, WorkspaceId } from "../../src/kinds/index.ts";
 import { withDb } from "../harness.ts";
@@ -38,7 +38,6 @@ const cases: [string, (tx: Q) => Promise<unknown>, string, unknown[]][] = [
   ["lockNotifyBrake", (tx) => lockNotifyBrake(tx, W, T), "hashtextextended($1, 0)", [`core.notify_brake:${W}:${T}`]],
   ["lockSpendKey", (tx) => lockSpendKey(tx, W, "task:1"), "hashtextextended('core.spend.key:' || $1 || ':' || $2, 0)", [W, "task:1"]],
   ["lockOutsideAdmit", (tx) => lockOutsideAdmit(tx, W), "hashtext('core.outside.admit:' || $1)", [W]],
-  ["lockOutsideSpend", (tx) => lockOutsideSpend(tx), "hashtext('core.outside.spend')", []],
   ["lockBoundStart", (tx) => lockBoundStart(tx), "hashtext('core.outside.start')", []],
   ["lockMemory", (tx) => lockMemory(tx, W, A), "hashtextextended('memory:' || $1 || ':' || $2, 0)", [W, A]],
   ["lockAgentsRead", (tx) => lockAgentsRead(tx), "hashtext('core.agents-read')", []],

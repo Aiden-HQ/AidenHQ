@@ -45,7 +45,6 @@ const CHAT_BODY = {
   stream: true,
 };
 const PATH: Record<ModelRoute, string> = { responses: "/v1/responses", "chat/completions": "/v1/chat/completions", messages: "/v1/messages" };
-const ENVELOPE_USD = 0.5;
 // How long a probe's upstream may stay silent before the gateway cuts it; a probe still open after twice that is given up on.
 const PROBE_IDLE_MS = 60_000;
 const MESSAGE_MAX = 300;
@@ -119,7 +118,7 @@ export async function runCanary(d: CanaryDeps, targets: CanaryTarget[]): Promise
   const distinct = [...new Map(targets.map((t) => [`${t.provider}:${t.route ?? "responses"}:${t.model}`, t])).values()];
   if (!distinct.length) return { release: d.release, problems: [], ok: [], checked: 0, costUsd: 0 };
   const check = `canary:${d.release}:${crypto.randomUUID()}`;
-  const env = await d.store.tx(async (tx) => reserveEnvelope(tx, { ws: d.ws, check }, "canary", ENVELOPE_USD, await d.gateway.limits(tx, d.ws)));
+  const env = await d.store.tx(async (tx) => reserveEnvelope(tx, { ws: d.ws, check }, "canary", await d.gateway.limits(tx, d.ws)));
   if ("kind" in env) {
     d.log("model canary: skipped, no room under the spend limits", { why: env.why });
     return { release: d.release, problems: [], ok: [], checked: 0, costUsd: 0 };

@@ -739,7 +739,7 @@ const on = (model: string, provider: "openrouter" | "chatgpt" = "openrouter") =>
 const messages = (model: string) => ({ model, provider: "openrouter" as const, engine: "claude-code", route: "messages" as const });
 
 // The day's limit is the install's: a case that fits a probe to it takes a database of its own.
-async function canaryWorld(o: { dayUsd?: number; priceIn?: number; classify?: GatewayDeps["classify"]; ownDb?: boolean } = {}) {
+async function canaryWorld(o: { dayUsd?: number; fullAfterEnvelope?: true; priceIn?: number; classify?: GatewayDeps["classify"]; ownDb?: boolean } = {}) {
   const d = o.ownDb ? await withDb() : db;
   if (o.ownDb) stop.push(() => d.drop());
   const ws = WorkspaceId.parse(crypto.randomUUID());
@@ -764,9 +764,10 @@ async function canaryWorld(o: { dayUsd?: number; priceIn?: number; classify?: Ga
     },
   });
   stop.push(() => or.stop());
+  let asked = 0;
   const gateway: GatewayDeps = {
     store: d.store,
-    limits: () => ({ ...canaryLimits, ...(o.dayUsd === undefined ? {} : { dayUsd: o.dayUsd }) }),
+    limits: () => ({ ...canaryLimits, ...(o.dayUsd === undefined ? {} : { dayUsd: o.dayUsd }), ...(o.fullAfterEnvelope && asked++ > 0 ? { dayUsd: 0 } : {}) }),
     price: (m) => (m === "vendor/cold" ? "cold" : m.startsWith("vendor/") ? { ...PRICE(m), ...(o.priceIn === undefined ? {} : { in: o.priceIn, out: o.priceIn }) } : "unlisted"),
     openrouterKey: () => "or-key",
     upstream: or.url,
@@ -871,8 +872,8 @@ for (const [name, world, targets, want] of [
   ["a canary that no model refuses raises nothing, and a healthy probe is not retried", {}, [on(GOOD)], { checked: 1, requests: 1 }],
   ["one over the spend limit is skipped, not unhealthy", { dayUsd: 0 }, [on(BROKEN)], { checked: 0, requests: 0 }],
   ["a model whose price list never loaded is skipped: no request reached a provider", {}, [on("vendor/cold")], { checked: 0, requests: 0 }],
-  // A model priced so its call cannot fit under the day limit: the gateway answers 402 without contacting the vendor.
-  ["the gateway's own spend refusal is never the model's, even for a provider that reads a 402 as a refusal", { ownDb: true, dayUsd: 0.05, priceIn: 1e6, classify: (_p: unknown, _s: unknown, text: string) => ({ kind: "request" as const, message: text }) }, [on(GOOD)], { checked: 0, requests: 0 }],
+  // The day limit is reached between the probe's envelope and its call: the gateway answers 402 without contacting the vendor.
+  ["the gateway's own spend refusal is never the model's, even for a provider that reads a 402 as a refusal", { ownDb: true, fullAfterEnvelope: true, classify: (_p: unknown, _s: unknown, text: string) => ({ kind: "request" as const, message: text }) }, [on(GOOD)], { checked: 0, requests: 0 }],
 ] as const) {
   test(name, async () => {
     const w = await canaryWorld(world as Parameters<typeof canaryWorld>[0]);

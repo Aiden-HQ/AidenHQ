@@ -20,7 +20,6 @@ import {
   settle,
   settleEstimates,
   spendMeter,
-  spent,
   stampGeneration,
   type GenerationLookup,
   type Limits,
@@ -35,6 +34,11 @@ import { world, type World } from "../fixture.ts";
 import { sharedWorld } from "../shared-world.ts";
 import { until } from "../until.ts";
 
+// The day and month totals as a limit check reads them: the meter's when the limits carry one.
+const spent = async (tx: Parameters<typeof readTotals>[0], l: Limits) => {
+  const t = await (l.meter ? l.meter.totals(tx, l) : readTotals(tx, l));
+  return { spentDay: t.day, spentMonth: t.month };
+};
 // A sandbox harness call's row, written as the gateway writes it.
 const settleChild = (store: Store, c: SpendRef, r: { costUsd?: number; tokens: object }) => store.tx((tx) => settle(tx, { ...c, child: true }, r));
 const releaseChild = (store: Store, c: SpendRef) => store.tx((tx) => releaseUnstarted(tx, { ...c, child: true }));
@@ -64,98 +68,66 @@ const row = (x: X, key: string, status: string, o: { cost?: number; reserved?: n
 
 // ---- envelopes and their children
 
-test("envelope children never double-count", async () => {
+const day = async (x: X, l: Limits) => (await x.db.store.tx((tx) => spent(tx, l))).spentDay;
+const check = (x: X, id: string, l: Limits) => x.db.store.tx((tx) => reserveEnvelope(tx, { ws: x.ws, check: id }, "check", l));
+
+test("open runs and calls hold nothing: many at once with little spent are never refused", async () => {
   const x = await fresh();
-  const limits = { dayUsd: 10, monthUsd: 1000, taskUsd: 100 };
-  const env = await x.envelope(5, limits);
-  await settleChild(x.db.store, await x.child(env, 3, limits), { costUsd: 3, tokens: {} });
-  await x.child(env, 1, limits);
-  // $3 settled, $1 reserved child, $1 of the envelope unused.
-  expect(await x.held()).toBe(5);
-  const other = (check: string, usd: number) => x.db.store.tx((tx) => reserveEnvelope(tx, { ws: x.ws, check }, "check", usd, limits));
-  // An envelope larger than what is left holds what is left: the day's $5.
-  expect(await other("chk-1", 5.01)).toMatchObject({ id: expect.any(String) });
-  expect(await x.held()).toBe(10);
-  // Only $3 of the day is spent: what holds the rest is open reservations, which free as they settle (worth trying again).
-  expect(await other("chk-2", 1)).toMatchObject({ kind: "refused", code: "spend_held" });
-  // Spend that happened is the limit itself.
-  await x.db.owner.pool.query("update core.spend set status = 'settled', cost_usd = reserved_usd where workspace_id = $1 and status = 'reserved' and parent_id is null", [x.ws]);
-  expect(await other("chk-3", 1)).toMatchObject({ kind: "refused", code: "spend_limit" });
+  const limits = { dayUsd: 10, monthUsd: 1000, taskUsd: 10 };
+  const env = await x.envelope(limits);
+  for (let i = 0; i < 30; i++) {
+    expect(await check(x, `chk-${i}`, limits)).toMatchObject({ id: expect.any(String) });
+    await x.child(env, 5, limits);
+  }
+  expect(await x.held()).toBe(0);
+  expect(await day(x, limits)).toBe(0);
   // Idempotent per owner and step: a retry of the same item finds the same envelope.
-  expect(await x.envelope(5, limits)).toEqual(env);
+  expect(await x.envelope(limits)).toEqual(env);
 });
 
-test("a refused launch holds nothing, and a stale caller reserves nothing", async () => {
+// A limit refuses once what is spent has reached it: the calls already in flight settle past it, and nothing new starts.
+for (const [name, limits, code] of [
+  ["the task's cap", { dayUsd: 100, monthUsd: 1000, taskUsd: 12 }, "task_limit"],
+  ["the day's limit", { dayUsd: 12, monthUsd: 1000, taskUsd: 100 }, "spend_limit"],
+  ["the month's limit", { dayUsd: 100, monthUsd: 12, taskUsd: 100 }, "spend_limit"],
+] as const) {
+  test(`spend that reaches ${name} refuses the next call and run`, async () => {
+    const x = await fresh();
+    const env = await x.envelope(limits);
+    const [a, b] = [await x.child(env, 1, limits), await x.child(env, 1, limits)];
+    await settleChild(x.db.store, a, { costUsd: 11.99, tokens: {} });
+    // A cent left: any call starts, whatever its estimate.
+    const c = await x.child(env, 50, limits);
+    await settleChild(x.db.store, b, { costUsd: 4, tokens: {} });
+    expect(await chargeChild(x.db.store, env, 0.01, "m", limits)).toMatchObject({ kind: "refused", code });
+    expect(await x.db.store.tx((tx) => reserveEnvelope(tx, x.owner, "code:b", limits))).toMatchObject({ kind: "refused", code });
+    await settleChild(x.db.store, c, { costUsd: 1, tokens: {} });
+    expect(await x.held()).toBeCloseTo(16.99, 9);
+  });
+}
+
+test("a refused launch leaves no row, and a stale caller opens nothing", async () => {
   const x = await fresh();
   const limits = { dayUsd: 10, monthUsd: 1000 };
   await expect(
     x.db.store.tx(async (tx) => {
-      expect(await reserveEnvelope(tx, x.owner, "code:a", 5, limits)).toMatchObject({ id: expect.any(String) });
+      expect(await reserveEnvelope(tx, x.owner, "code:a", limits)).toMatchObject({ id: expect.any(String) });
       throw new Error("a later check in the launch transaction refused");
     }),
   ).rejects.toThrow("refused");
   expect(await x.q("select * from core.spend")).toEqual([]);
-  expect(await x.held()).toBe(0);
   await x.db.owner.pool.query("update core.attempts set fence = 2");
-  expect(await x.db.store.tx((tx) => reserveEnvelope(tx, x.owner, "code:a", 5, limits))).toMatchObject({ code: "stale_authority" });
+  expect(await x.db.store.tx((tx) => reserveEnvelope(tx, x.owner, "code:a", limits))).toMatchObject({ code: "stale_authority" });
   expect(await x.q("select * from core.spend")).toEqual([]);
 });
-
-// An envelope that is used up extends by a step until a limit refuses; each limit names itself.
-for (const [name, limits, code] of [
-  ["the task's cap", { dayUsd: 100, monthUsd: 1000, taskUsd: 12 }, "task_limit"],
-  ["the day's limit", { dayUsd: 12, monthUsd: 1000, taskUsd: 100 }, "spend_limit"],
-] as const) {
-  test(`an envelope extends until ${name} refuses`, async () => {
-    const x = await fresh();
-    const env = await x.envelope(5, limits);
-    await settleChild(x.db.store, await x.child(env, 4, limits), { costUsd: 4, tokens: {} });
-    // Past the envelope: raised by a step, still inside the limit.
-    await x.child(env, 3, limits);
-    expect(await reserved(x, env.id)).toBe(10);
-    // A full step would pass the limit, but the call itself fits: only the shortfall is reserved.
-    expect(await chargeChild(x.db.store, env, 4, "m", limits)).toMatchObject({ id: expect.any(String) });
-    expect(await reserved(x, env.id)).toBe(11);
-    expect(await chargeChild(x.db.store, env, 2, "m", limits)).toMatchObject({ kind: "refused", code });
-  });
-}
-
-test("a shortfall is reserved exactly to the cent", async () => {
-  const x = await fresh();
-  const limits = { dayUsd: 100, monthUsd: 1000, taskUsd: 5.2 };
-  const env = await x.envelope(5, limits);
-  await settleChild(x.db.store, await x.child(env, 4.9, limits), { costUsd: 4.9, tokens: {} });
-  expect(await chargeChild(x.db.store, env, 0.3, "m", limits)).toMatchObject({ id: expect.any(String) });
-  expect(await reserved(x, env.id)).toBe(5.2);
-});
-
-// What a task's cap leaves for a run's envelope: its size is what is left, and none left refuses.
-for (const [name, taskUsd, earlier, size] of [
-  ["under the envelope's size", 2, 0, 2],
-  ["near it", 20, 16, 4],
-  ["at it", 20, 20, "task_limit"],
-] as const) {
-  test(`a task cap ${name} sizes the envelope to what is left`, async () => {
-    const x = await fresh();
-    const limits = { dayUsd: 100, monthUsd: 1000, taskUsd };
-    if (earlier) await settledRow(x, "earlier", earlier);
-    const r = await x.db.store.tx((tx) => reserveEnvelope(tx, x.owner, "code:a", 5, limits));
-    if (typeof size === "string") return void expect(r).toMatchObject({ kind: "refused", code: size });
-    if (!("id" in r)) throw new Error(r.why);
-    expect(await reserved(x, r.id)).toBe(size);
-    // Each call is still held to the cap as it is charged.
-    await x.child({ ws: x.ws, id: r.id }, size - 0.5, limits);
-    expect(await chargeChild(x.db.store, { ws: x.ws, id: r.id }, 1, "m", limits)).toMatchObject({ kind: "refused", code: "task_limit" });
-  });
-}
 
 // The settle, release and stamp bodies are shared by every row kind: a write names its row's kind, and the kind decides
 // which rows it may touch. Neither kind ever closes an envelope, and a child's write never lands on a call's own row.
 test("a by-id spend write never closes an envelope or a row of the other kind", async () => {
   const x = await fresh();
   const limits = { dayUsd: 100, monthUsd: 1000 };
-  const env = await x.envelope(5, limits);
-  const check = await x.db.store.tx((tx) => reserveEnvelope(tx, { ws: x.ws, check: "chk-1" }, "check", 2, limits));
+  const env = await x.envelope(limits);
+  const check = await x.db.store.tx((tx) => reserveEnvelope(tx, { ws: x.ws, check: "chk-1" }, "check", limits));
   if (!("id" in check)) throw new Error(check.why);
   const kid = await x.child(env, 1, limits);
   await row(x, "call#1", "reserved", { reserved: 1 });
@@ -188,7 +160,7 @@ test("a by-id spend write never closes an envelope or a row of the other kind", 
 test("closing an envelope settles open children; a cost lookup that fails settles at the estimate and never blocks the close", async () => {
   const x = await fresh();
   const limits = { dayUsd: 100, monthUsd: 1000 };
-  const env = await x.envelope(5, limits);
+  const env = await x.envelope(limits);
   const stamped = await x.child(env, 1, limits);
   await stampChild(x.db.store, stamped, "gen-fake-1");
   const unstamped = await x.child(env, 1, limits);
@@ -211,7 +183,7 @@ test("closing an envelope settles open children; a cost lookup that fails settle
 test("only the sandbox reconciler settles a live box's spend", async () => {
   const x = await fresh();
   const limits = { dayUsd: 100, monthUsd: 1000 };
-  const env = await x.envelope(5, limits);
+  const env = await x.envelope(limits);
   const call = await x.child(env, 1, limits);
   await x.db.owner.tx(async (tx) => {
     await tx.query("update core.attempts set state = 'superseded'");
@@ -230,37 +202,7 @@ test("only the sandbox reconciler settles a live box's spend", async () => {
   expect(await x.held()).toBe(0);
 });
 
-// ---- what a call is checked against
-
-// A child counts in the day it is charged; its envelope in the day it was reserved. So a charge within an envelope from an
-// earlier day adds its whole cost to today, while one within today's envelope adds only its raise.
-for (const metered of [false, true]) {
-  test(`a call is checked against today's ledger, wherever its envelope was reserved${metered ? " (with the meter)" : ""}`, async () => {
-    const x = await fresh();
-    const base = { dayUsd: 10, monthUsd: 1000, taskUsd: 100, timezone: "UTC" };
-    const limits: Limits = metered ? { ...base, meter: spendMeter(x.db.store, readTotals) } : base;
-    const env = await x.envelope(5, limits);
-    // The envelope was reserved yesterday; today $9.50 is already spent elsewhere.
-    await x.db.owner.tx(async (tx) => {
-      await tx.query("update core.spend set at = now() - interval '1 day', day = current_date - 1 where id = $1", [env.id]);
-      await tx.query("insert into core.spend (workspace_id, effect_key, step, status, cost_usd) values ($1, 'other', 'other', 'settled', 9.5)", [x.ws]);
-    });
-    if (limits.meter) await limits.meter.reconcile(limits);
-    expect(await chargeChild(x.db.store, env, 0.5, "m", limits)).toMatchObject({ id: expect.any(String) });
-    // The day is used up: a call still inside yesterday's envelope is refused.
-    expect(await chargeChild(x.db.store, env, 0.5, "m", limits)).toMatchObject({ code: "spend_limit" });
-    expect((await x.q("select 1 from core.spend where parent_id is not null")).length).toBe(1);
-  });
-}
-
-test("a call within today's envelope adds nothing to the day: the envelope already holds it", async () => {
-  const x = await fresh();
-  const limits = { dayUsd: 10, monthUsd: 1000, taskUsd: 100, timezone: "UTC" };
-  const env = await x.envelope(5, limits);
-  await x.db.owner.pool.query("insert into core.spend (workspace_id, effect_key, step, status, cost_usd) values ($1, 'other', 'other', 'settled', 5)", [x.ws]);
-  for (let i = 0; i < 5; i++) expect(await chargeChild(x.db.store, env, 1, "m", limits)).toMatchObject({ id: expect.any(String) });
-  expect(await chargeChild(x.db.store, env, 1, "m", limits)).toMatchObject({ code: "spend_limit" });
-});
+// ---- a standing run's window
 
 test("a standing run's envelope and calls count from its window, not the task's whole life", async () => {
   const x = await fresh();
@@ -269,73 +211,56 @@ test("a standing run's envelope and calls count from its window, not the task's 
   await settledRow(x, "earlier", 10, { at: new Date(Date.now() - 2 * 86_400_000).toISOString() });
   const since = new Date(Date.now() - 3600_000);
   // The task's whole-life cap refuses a run with no window; the owner-day window admits it.
-  expect(await x.db.store.tx((tx) => reserveEnvelope(tx, x.owner, "whole-life", 5, limits))).toMatchObject({ kind: "refused", code: "task_limit" });
-  const env = await x.db.store.tx((tx) => reserveEnvelope(tx, { ...x.owner, since }, "standing", 5, limits));
+  expect(await x.db.store.tx((tx) => reserveEnvelope(tx, x.owner, "whole-life", limits))).toMatchObject({ kind: "refused", code: "task_limit" });
+  const env = await x.db.store.tx((tx) => reserveEnvelope(tx, { ...x.owner, since }, "standing", limits));
   if (!("id" in env)) throw new Error(env.why);
   const ref = { ws: x.ws, id: env.id };
-  // Its calls are checked on the same window, and the day's own spend still caps it.
-  await x.child(ref, 4, limits);
-  await x.child(ref, 4, limits);
+  // Its calls are checked on the same window.
+  await settleChild(x.db.store, await x.child(ref, 4, limits), { costUsd: 10, tokens: {} });
   expect(await chargeChild(x.db.store, ref, 4, "m", limits)).toMatchObject({ kind: "refused", code: "task_limit" });
 });
 
 test("a standing run that runs past midnight is charged against the new day's spend", async () => {
   const x = await fresh();
   const limits = { dayUsd: 100, monthUsd: 1000, taskUsd: 10, timezone: "UTC" };
-  const env = await x.db.store.tx((tx) => reserveEnvelope(tx, { ...x.owner, since: new Date(Date.now() - 3600_000) }, "standing", 5, limits));
+  const env = await x.db.store.tx((tx) => reserveEnvelope(tx, { ...x.owner, since: new Date(Date.now() - 3600_000) }, "standing", limits));
   if (!("id" in env)) throw new Error(env.why);
   const ref = { ws: x.ws, id: env.id };
-  // It was reserved on an earlier day, which spent $9.50 of the $10 cap; the day it is charged on has spent none.
+  // It was opened on an earlier day, which spent the whole cap; the day it is charged on has spent none.
   await x.db.owner.pool.query("update core.spend set since = now() - interval '3 days', at = now() - interval '3 days' where id = $1", [env.id]);
-  await settledRow(x, "earlier", 9.5, { at: new Date(Date.now() - 2 * 86_400_000).toISOString() });
-  await x.child(ref, 4, limits);
-  await x.child(ref, 4, limits);
+  await settledRow(x, "earlier", 10, { at: new Date(Date.now() - 2 * 86_400_000).toISOString() });
+  await settleChild(x.db.store, await x.child(ref, 4, limits), { costUsd: 10, tokens: {} });
   expect(await chargeChild(x.db.store, ref, 4, "m", limits)).toMatchObject({ kind: "refused", code: "task_limit" });
 });
 
 // ---- what counts as spend
 
-test("a reservation is held in the ledger while its attempt runs and counts nothing once the attempt failed; a call closed at its estimate counts nothing", async () => {
+test("the ledger, the limits and a task's cap count money spent only: never an open call or an unpriced estimate", async () => {
   const x = await fresh();
-  await row(x, "s0", "estimated", { cost: 0.9 });
-  await row(x, "s1", "reserved", { reserved: 0.75 });
-  expect(await x.held()).toBe(0.75);
-  await x.q("update core.attempts set state = 'failed' where workspace_id = $1 and id = 'run-1'", [x.ws]);
-  expect(await x.held()).toBe(0);
-});
-
-test("a task's cap counts settled spend and running calls, never a stale reservation or an unpriced estimate", async () => {
-  const x = await fresh();
-  const limits: Limits = { dayUsd: 1000, monthUsd: 10000, taskUsd: 20 };
-  const taskSpent = async () => Number((await x.db.store.tx((tx) => openTaskSpend(tx, x.ws, { now: new Date(), timezone: "UTC", limit: 5 })))[0]?.spent ?? 0);
+  const limits: Limits = { dayUsd: 50, monthUsd: 500, taskUsd: 20 };
+  const task = async () => Number((await x.db.store.tx((tx) => openTaskSpend(tx, x.ws, { now: new Date(), timezone: "UTC", limit: 5 })))[0]?.spent ?? 0);
   await row(x, "real", "settled", { cost: 3 });
   await row(x, "trued-up", "interrupted", { cost: 1 });
   await row(x, "unpriced", "estimated", { cost: 19 });
-  await row(x, "running", "reserved", { reserved: 2 });
-  expect(await taskSpent()).toBe(6);
-  // The attempt ended: its open reservation holds nothing for the task.
-  await x.db.owner.pool.query("update core.attempts set state = 'failed'");
-  expect(await taskSpent()).toBe(4);
-  // So a later run on the task is not held at its cap by a dead run's reservations, however large.
-  await row(x, "stale", "reserved", { reserved: 30 });
-  await x.db.owner.pool.query("insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, fence) values ($1, 'run-2', $2, $3, 's2', 'w1', 'owner', 1)", [x.ws, x.agent, x.task]);
-  const attempt = { ws: x.ws, agent: x.agent, task: x.task, attempt: AttemptId.parse("run-2"), fence: 1, authority: "owner" as const };
-  expect(await x.db.store.tx((tx) => reserveEnvelope(tx, { workItem: "w1", attempt }, "code:a", 5, limits))).toHaveProperty("id");
+  await row(x, "running", "reserved", { reserved: 30 });
+  await row(x, "keyed-running", "reserved", { reserved: 100, attempt: false });
+  expect([await x.held(), await day(x, limits), await task()]).toEqual([4, 4, 4]);
+  expect(await x.db.store.tx((tx) => reserveEnvelope(tx, x.owner, "code:a", limits))).toHaveProperty("id");
 });
 
-test("the install's day and the board's spend count what a task's cap counts", async () => {
-  const x = await fresh();
-  const limits: Limits = { dayUsd: 50, monthUsd: 500 };
-  const day = async () => (await x.db.store.tx((tx) => spent(tx, limits))).spentDay;
-  await row(x, "real", "settled", { cost: 0.06 });
-  await row(x, "unpriced", "estimated", { cost: 5 });
-  await row(x, "keyed-running", "reserved", { reserved: 1, attempt: false });
-  await row(x, "keyed-abandoned", "reserved", { reserved: 4, attempt: false, age: "1 hour" });
-  await row(x, "running", "reserved", { reserved: 5 });
-  expect(await day()).toBeCloseTo(6.06, 5);
-  // The attempt ended: its open reservation holds nothing, in the day as in the task.
-  await x.db.owner.pool.query("update core.attempts set state = 'failed'");
-  expect(await day()).toBeCloseTo(1.06, 5);
+test("the Spend page and the costs tool show the same money, with runs open and calls in flight", async () => {
+  const b = await boardWorld();
+  try {
+    const sql = (q: string) => b.db.owner.pool.query(q, [b.ws]);
+    await sql("insert into core.spend (workspace_id, effect_key, step, status, cost_usd) values ($1, 'done', 'done', 'settled', 2.7)");
+    await sql("insert into core.spend (workspace_id, effect_key, step, try, status, reserved_usd, component) select $1, 'envelope:w' || n, 'code', 1, 'reserved', 5, 'sandbox' from generate_series(1, 9) n");
+    await sql("insert into core.spend (workspace_id, effect_key, step, try, status, reserved_usd) values ($1, 'flying', 'flying', 1, 'reserved', 3)");
+    const res = await b.call("GET", "/api/costs", { input: { days: "7" } });
+    const shown = z.object({ overview: z.object({ today: z.object({ usd: z.number() }), limits: z.object({ day: z.object({ spent: z.number() }), month: z.object({ spent: z.number() }) }) }) }).parse(res.body).overview;
+    expect([shown.today.usd, shown.limits.day.spent, shown.limits.month.spent]).toEqual([2.7, 2.7, 2.7]);
+  } finally {
+    await b.close();
+  }
 });
 
 // The open tasks' ranking cuts a standing task's window at the owner's local midnight, hand-written for days whose
@@ -489,7 +414,6 @@ test("a task refused at its cap runs again by itself once what the cap counts fa
   w = await world({ limits });
   const a = await w.agent("a");
   const task = await w.task(a);
-  // The task has spent $8 of its $10 and the attempt it asks for needs more than is left.
   w.bodies.set(a, async () => {
     throw new Error("boom");
   });
@@ -499,14 +423,11 @@ test("a task refused at its cap runs again by itself once what the cap counts fa
   await w.q("insert into core.spend (workspace_id, attempt_id, effect_key, step, try, status, reserved_usd, cost_usd) values ($1, $2, 'earlier', 'earlier', 1, 'settled', 8, 8)", [w.ws, run?.id]);
   const deps = { engine: w.core.engine, now: () => new Date(), attests: () => false };
   const l = async () => limits;
-  // Counted $8 of $10: not enough room for another step, so it stays.
+  // At its cap it stays.
+  await w.q("update core.spend set cost_usd = 10 where effect_key = 'earlier'");
   expect(await resumeCapped(w.core.store, deps, l)).toBe(0);
   expect((await w.pending(a, task)).failed_rev).not.toBeNull();
-  // The refused call said what it needed: $1 spent leaves $9, which a $9.50 call still cannot use.
-  await w.q("update core.spend set cost_usd = 1 where effect_key = 'earlier'");
-  await w.q("update core.attempts set why = 'Task spend cap reached: test and its next call needs $9.50, so'");
-  expect(await resumeCapped(w.core.store, deps, l)).toBe(0);
-  await w.q("update core.attempts set why = 'Task spend cap reached: test and its next call needs $2.50, so'");
+  await w.q("update core.spend set cost_usd = 9.99 where effect_key = 'earlier'");
   expect(await w.core.store.tx((tx) => cappedTasks(tx, w!.ws, { now: new Date(), timezone: "UTC", cap: 10 }))).toEqual([{ agent: a, task }]);
   expect(await resumeCapped(w.core.store, deps, l)).toBe(1);
   expect((await w.pending(a, task)).failed_rev).toBeNull();
@@ -612,16 +533,14 @@ test("a retried task refused again at the install limit backs off instead of spi
     // background reconcile can never retry ahead of the sweep this test calls.
     const sweep: Limits = { ...limits };
     const l = async () => sweep;
-    // A cent of headroom passes the sweep's step check, but the $0.02 call is still refused at the cap.
-    sweep.dayUsd = 0.01;
+    // The sweep finds room, but the run's own limit still refuses the call.
+    sweep.dayUsd = 100;
     expect(await resumeInstallLimit(x.core.store, deps, l)).toBe(1);
-    limits.dayUsd = 0.01;
     release.resolve();
     await x.settled(task, 2);
     expect((await x.pending(a, task)).failed_rev).not.toBeNull();
     // It waits out a backoff instead of retrying every pass, even with room.
     expect(await resumeInstallLimit(x.core.store, deps, l)).toBe(0);
-    sweep.dayUsd = 100;
     limits.dayUsd = 100;
     expect(await resumeInstallLimit(x.core.store, deps, l)).toBe(0);
     const ended = new Date(String((await x.q("select ended_at from core.attempts where task_id = $1 order by started_at desc limit 1", [task]))[0]?.ended_at));
@@ -774,20 +693,13 @@ test("an install spend-limit page serialises on its episode lock", async () => {
 
 // ---- the meter
 
-// The day and month limits compare against the kernel's running total (`spendMeter`): the database's total as of its last
-// reconcile, plus what it admitted since. These hold the reconcile's reading to the one every row of core.spend gave,
-// and the meter to its window: it refreshes, fails open, counts calls in flight and refuses once over.
+// The day and month limits compare against the kernel's total (`spendMeter`): the money spent as of its last read. These
+// hold that read to what every row of core.spend settled at, and the meter to its window: it refreshes and fails open.
 
-// The reading before the bins, kept verbatim as the oracle.
-const ORACLE = `select coalesce(sum(s.held) filter (where s.at::date = current_date), 0)::text as day, coalesce(sum(s.held), 0)::text as month
-  from (select s.at, case when s.status = 'estimated' then 0
-    when s.status <> 'reserved' then s.cost_usd
-    when a.state = 'running' or (s.attempt_id is null and s.at >= now() - interval '15 minutes')
-      or exists (select 1 from core.sandboxes x where x.workspace_id = s.workspace_id and x.envelope = coalesce(s.parent_id, s.id) and x.state not in ('exited', 'collected')) then
-        case when s.status <> 'reserved' then s.cost_usd when s.parent_id is not null then s.reserved_usd
-        else greatest(0, s.reserved_usd - coalesce((select sum(coalesce(c.cost_usd, c.reserved_usd)) from core.spend c where c.workspace_id = s.workspace_id and c.parent_id = s.id), 0)) end
-    else 0 end as held from core.spend s left join core.attempts a on a.workspace_id = s.workspace_id and a.id = s.attempt_id
-    union all select i.day::timestamptz, i.usd from core.spend_days i) s where s.at >= date_trunc('month', now())`;
+// The money every row settled at, summed plainly.
+const ORACLE = `select coalesce(sum(s.usd) filter (where s.at::date = current_date), 0)::text as day, coalesce(sum(s.usd), 0)::text as month
+  from (select at, case when status in ('settled', 'interrupted') then cost_usd else 0 end as usd from core.spend
+    union all select day::timestamptz, usd from core.spend_days) s where s.at >= date_trunc('month', now())`;
 
 // The meter's clock starts at the database's real time and moves at most 32 minutes on: a zone whose midnight is hours
 // away keeps both on one owner-day.
@@ -815,7 +727,7 @@ test("the reconcile reads what every row summed, through each way a row moves", 
   await x.db.store.tx((tx) => settle(tx, { ws: x.ws, id: k1.id }, { model: "m", costUsd: 0.37, tokens: {} }));
   await sql(x, "update core.spend set status = 'estimated', cost_usd = reserved_usd where effect_key = 'k3'");
   // A sandbox envelope with a live box: children settled, released, left unpriced and still open.
-  const env = await x.db.store.tx((tx) => reserveEnvelope(tx, x.owner, "code:a", 5, l));
+  const env = await x.db.store.tx((tx) => reserveEnvelope(tx, x.owner, "code:a", l));
   if (!("id" in env)) throw new Error(env.why);
   await sql(x, "insert into core.sandboxes (workspace_id, id, kind, work_item, spec, envelope, state) values ($1, 'box-1', 'session', 'w1', '{}', $2, 'running')", [x.ws, env.id]);
   const ref = { ws: x.ws, id: env.id };
@@ -884,54 +796,25 @@ test("a warm meter under budget checks a call without a query", async () => {
   expect(n).toBe(0);
 });
 
-test("the meter admits on its running total, counts calls in flight and refuses once over", async () => {
-  const x = await fresh();
-  let clock = Date.now();
-  const meter = spendMeter(x.db.store, readTotals, { now: () => clock });
-  const l: Limits = { dayUsd: 1, monthUsd: 100, timezone: sameDayZone(), meter };
-  await sql(x, "insert into core.spend (workspace_id, effect_key, step, status, cost_usd) values ($1, 'old', 's', 'settled', 0.5)", [x.ws]);
-  // A reservation in flight counts at once, with no database read.
-  expect(await keyed(x, "a", 0.3, l)).toMatchObject({ fresh: true });
-  expect((await x.db.store.tx((tx) => meter.totals(tx, l))).day).toBeCloseTo(0.8, 6);
-  expect(await keyed(x, "b", 0.3, l)).toMatchObject({ code: "spend_limit" });
-  expect(await keyed(x, "c", 0.2, l)).toMatchObject({ fresh: true });
-  // At the limit, a cent more is refused.
-  expect(await keyed(x, "d", 0.01, l)).toMatchObject({ code: "spend_limit" });
-  // Spend the meter has not seen (another kernel's, a settle below the estimate) waits for the next reconcile.
-  await sql(x, "update core.spend set status = 'settled', cost_usd = 0.05 where workspace_id = $1 and effect_key in ('a', 'c')", [x.ws]);
-  clock += 60_000;
-  await x.db.store.tx((tx) => meter.totals(tx, l));
-  await meter.reconcile(l);
-  expect((await x.db.store.tx((tx) => meter.totals(tx, l))).day).toBeCloseTo(0.6, 6);
-  expect(await keyed(x, "e", 0.3, l)).toMatchObject({ fresh: true });
-});
-
-test("the total refreshes within 15 minutes, every minute near a limit", async () => {
+test("the meter reads the money spent again after a minute; a call in flight never counts", async () => {
   const x = await fresh();
   let clock = Date.now();
   let reads = 0;
   const meter = spendMeter(x.db.store, async (tx, lim) => ((reads += 1), readTotals(tx, lim)), { now: () => clock });
-  const l: Limits = { dayUsd: 10, monthUsd: 100, timezone: sameDayZone(), meter };
-  const day = async () => (await x.db.store.tx((tx) => meter.totals(tx, l))).day;
-  expect(await day()).toBe(0);
-  await sql(x, "insert into core.spend (workspace_id, effect_key, step, status, cost_usd) values ($1, 'x', 's', 'settled', 2)", [x.ws]);
-  clock += 14 * 60_000;
-  expect(await day()).toBe(0);
-  clock += 60_000;
-  await day();
+  const l: Limits = { dayUsd: 1, monthUsd: 100, timezone: sameDayZone(), meter };
+  const total = async () => (await x.db.store.tx((tx) => meter.totals(tx, l))).day;
+  expect(await keyed(x, "a", 5, l)).toMatchObject({ fresh: true });
+  expect(await keyed(x, "b", 5, l)).toMatchObject({ fresh: true });
+  expect(await total()).toBe(0);
+  await sql(x, "update core.spend set status = 'settled', cost_usd = 0.6 where workspace_id = $1 and effect_key in ('a', 'b')", [x.ws]);
+  clock += 59_000;
+  expect(await total()).toBe(0);
+  clock += 1_000;
+  await total();
   await meter.reconcile(l);
-  expect(await day()).toBe(2);
-  // Past 80% of a limit it reads again after a minute.
-  await sql(x, "insert into core.spend (workspace_id, effect_key, step, status, cost_usd) values ($1, 'y', 's', 'settled', 6.5)", [x.ws]);
-  clock += 15 * 60_000;
-  await day();
-  await meter.reconcile(l);
-  expect(await day()).toBe(8.5);
-  const before = reads;
-  clock += 61_000;
-  await day();
-  await meter.reconcile(l);
-  expect(reads).toBe(before + 1);
+  expect(await total()).toBeCloseTo(1.2, 6);
+  expect(await keyed(x, "c", 0.01, l)).toMatchObject({ code: "spend_limit" });
+  expect(reads).toBe(2);
 });
 
 test("a failed reconcile keeps admitting on the last total and says so", async () => {
@@ -950,14 +833,11 @@ test("a failed reconcile keeps admitting on the last total and says so", async (
   const l: Limits = { dayUsd: 1, monthUsd: 100, timezone: sameDayZone(), meter };
   expect(await keyed(x, "a", 0.4, l)).toMatchObject({ fresh: true });
   down = true;
-  clock += 16 * 60_000;
+  clock += 60_000;
   await x.db.store.tx((tx) => meter.totals(tx, l));
   await meter.reconcile(l);
   expect(logged[0]).toContain("reconciling the spend total failed");
-  // The last total and what was admitted since still decide: open below the limit, closed at it (the read a refusal tries
-  // first fails too, and says so).
   expect(await keyed(x, "b", 0.4, l)).toMatchObject({ fresh: true });
-  expect(await keyed(x, "c", 0.4, l)).toMatchObject({ code: "spend_limit" });
 });
 
 // ---- the model step's ledger
@@ -1018,12 +898,13 @@ test("the limit is exact to the cent, and an invalid output still pays", async (
   const model = modelStep(x.db.store, a, { limits: () => ({ dayUsd: 0.3, monthUsd: 100 }) });
   await expect(model("model#1", { schema: z.object({ say: z.string().min(1) }), estimateUsd: 0.2, call: said("", 0.2) })).rejects.toThrow();
   expect((await ledger(x.db.store, a.ref.ws)).filter((r) => r.status === "settled").map((r) => r.usd)).toEqual([0.1, 0.2]);
+  await expect(model("model#2", { schema: Out, estimateUsd: 0.01, call: said("hi") })).rejects.toMatchObject({ code: "spend_limit" });
 });
 
 test("a spend limit refuses before the call", async () => {
   const x = await fresh();
   const a = journaled(await modelAttempt(x.db.store));
-  await x.db.store.tx((tx) => tx.query("insert into core.spend (workspace_id, effect_key, step, status, cost_usd) values ($1, 'old', 'old', 'settled', 0.95)", [a.ref.ws]));
+  await x.db.store.tx((tx) => tx.query("insert into core.spend (workspace_id, effect_key, step, status, cost_usd) values ($1, 'old', 'old', 'settled', 1)", [a.ref.ws]));
   let calls = 0;
   const call = async () => (calls++, said("hi")());
   await expect(modelStep(x.db.store, a, { limits: () => limits })("model#1", { schema: Out, estimateUsd: 0.1, call })).rejects.toBeInstanceOf(PolicyRefused);
@@ -1031,10 +912,10 @@ test("a spend limit refuses before the call", async () => {
   // The same limit refuses a tool call.
   await x.db.store.tx((tx) => tx.query("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'chat', 'send', 'write')", [a.ref.ws]));
   await x.db.store.tx((tx) => tx.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'chat', 'send')", [a.ref.ws, a.ref.agent]));
-  expect(await x.db.store.tx((tx) => authorize(tx, a.ref, { connection: "chat", tool: "send" }, { dayUsd: 0.95, monthUsd: 100 }))).toMatchObject({ code: "spend_limit" });
+  expect(await x.db.store.tx((tx) => authorize(tx, a.ref, { connection: "chat", tool: "send" }, { dayUsd: 1, monthUsd: 100 }))).toMatchObject({ code: "spend_limit" });
 });
 
-test("two reservations racing for the last spend overshoot by at most one call (ADR 0032)", async () => {
+test("calls in flight when the limit is reached settle past it, and the next is refused (ADR 0032)", async () => {
   const x = await fresh();
   const a = openStore(x.db.url);
   const b = openStore(x.db.url);
@@ -1055,17 +936,16 @@ test("two reservations racing for the last spend overshoot by at most one call (
     const both = Promise.allSettled([race(a, "model#a"), race(b, "model#b")]);
     open();
     const out = await both;
-    // No lock orders them: one or both pass, and a refused one is refused by the limit.
-    expect(calls).toBeGreaterThanOrEqual(1);
-    for (const o of out) if (o.status === "rejected") expect(o.reason).toBeInstanceOf(PolicyRefused);
+    expect([calls, out.map((o) => o.status)]).toEqual([2, ["fulfilled", "fulfilled"]]);
     const total = (await ledger(x.db.store, attempt.ref.ws)).reduce((s, r) => s + z.number().parse(r.usd), 0);
-    expect(total).toBeLessThanOrEqual(1 + 0.2 + 1e-9);
+    expect(total).toBeCloseTo(1.1, 9);
+    await expect(race(a, "model#c")).rejects.toBeInstanceOf(PolicyRefused);
   } finally {
     await Promise.all([a.close(), b.close()]);
   }
 });
 
-test("an outsider's envelope raise falls back to the exact shortfall when a full step passes the share", async () => {
+test("an outsider's calls are refused once their share is spent", async () => {
   const x = await fresh();
   const limits: Limits = { dayUsd: 100, monthUsd: 1000 };
   const principal = { subject: { issuer: "slack:T1", id: "U1" }, represents: null, org: null, email: null, team: false, verifiedAt: null, delegation: null };
@@ -1073,15 +953,11 @@ test("an outsider's envelope raise falls back to the exact shortfall when a full
     recordPolicy(tx, x.ws, { kind: "background", provenance: "filing", principal, agent: x.agent, offer: null, uses: [], gate: "none", context: "conversation", conversation: null, budget: { sender: "slack:T1:U1", conversation: null } }),
   );
   await x.q("update core.attempts set policy_id = $2 where workspace_id = $1", [x.ws, p.id]);
-  // The share is 20% of the default $50 day: $10. $8.90 is spent and a $0.10 envelope held, so $1.00 is left.
+  // The share is 20% of the default $50 day: $10, of which $8.90 is spent.
   await x.q("insert into core.spend (workspace_id, effect_key, step, try, status, reserved_usd, cost_usd, policy_id) values ($1, 'o', 'o', 1, 'settled', 8.9, 8.9, $2)", [x.ws, p.id]);
-  const env = await x.envelope(0.1, limits);
-  // A $0.20 call needs a $0.10 raise: a full $5 step would pass the share, so the raise is the shortfall and the call is allowed.
-  const r = await chargeChild(x.db.store, env, 0.2, "m", limits);
-  expect("id" in r).toBe(true);
-  // A call needing more than the $1.00 left is refused.
-  const no = await chargeChild(x.db.store, env, 1.5, "m", limits);
-  expect(no).toMatchObject({ kind: "refused", code: "request_limit" });
+  const env = await x.envelope(limits);
+  await settleChild(x.db.store, await x.child(env, 5, limits), { costUsd: 1.1, tokens: {} });
+  expect(await chargeChild(x.db.store, env, 0.1, "m", limits)).toMatchObject({ kind: "refused", code: "request_limit" });
 });
 
 test("a call for someone else before their policy exists (admission's routing step) is refused once the outsider share is used", async () => {
@@ -1094,10 +970,11 @@ test("a call for someone else before their policy exists (admission's routing st
   // The share is 20% of the default $50 day: $10, of which $9.95 is spent.
   await x.q("insert into core.spend (workspace_id, effect_key, step, try, status, reserved_usd, cost_usd, policy_id) values ($1, 'o', 'o', 1, 'settled', 9.95, 9.95, $2)", [x.ws, p.id]);
   const route = (key: string, usd: number) => x.db.store.tx((tx) => reserveKeyed(tx, x.ws, { key, component: OUTSIDE_ROUTE, estimateUsd: usd, outside: true }, limits));
-  expect(await route("route:a", 0.1)).toMatchObject({ kind: "refused", code: "request_limit" });
-  expect("id" in (await route("route:b", 0.04))).toBe(true);
-  // Held with no policy, it still counts toward the share: the next one no longer fits.
-  expect(await route("route:c", 0.04)).toMatchObject({ kind: "refused", code: "request_limit" });
+  const first = await route("route:a", 0.1);
+  if (!("id" in first)) throw new Error(first.why);
+  // Spent with no policy, it still counts toward the share: the next one is refused.
+  await x.db.store.tx((tx) => settle(tx, { ws: x.ws, id: first.id }, { model: "m", costUsd: 0.1, tokens: {} }));
+  expect(await route("route:b", 0.04)).toMatchObject({ kind: "refused", code: "request_limit" });
   // The owner's own keyed calls are not held to the share.
   expect("id" in (await keyed(x, "search:a", 0.1, limits))).toBe(true);
 });

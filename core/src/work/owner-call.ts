@@ -168,8 +168,7 @@ async function retryBlockedTasks(tx: Tx, ws: WorkspaceId, tasks: readonly string
  * Re-checks an install spend-limit alert against live spend. When the day or month limit is still reached, one newest
  * queued alert stands for the series and older unstarted queued copies, current-subject or legacy, settle as duplicates.
  * When the install has room again, an alert stands only while its task is still parked at the install limit (its latest
- * attempt refused there): with less than a call's cost left, calls are still refused even though a minimum call would
- * fit. Other alerts return undefined.
+ * attempt refused there). Other alerts return undefined.
  */
 export function spendLimitReview(store: Store, ws: WorkspaceId, limits: LimitsOf): SpendReview {
   return async (n, context) => {
@@ -219,7 +218,6 @@ export function spendLimitReview(store: Store, ws: WorkspaceId, limits: LimitsOf
 export const OWNER_CALL_DOC =
   "`owner`: only when the owner alone can act, checked against live state: `{class: access, connection, need?, write?}` (a sign-in, credential, single sign-on or permission: the connection is not connected, reports `need`, the `need` is a module-declared owner-only action, or the failing `write` id is still its latest word), `{class: limit, setting: task_usd, task}` (a task at its cap; the day and month limits page the owner from the core), `{class: grant, connection, tool}` (\"no agent can\": answered with who holds the tool, how to get it, or the owner when the module declares an owner-only action on it), or on an alert with no answers `{class: product_bug}` (a product-bug link the fleet cannot file: the sender holds `github_issue_link` and not `github_product_issue`, and GitHub is not connected or no enabled agent holds `github_product_issue`) or `{class: security, signal: secret_exposed|outside_grants}`. Without it the Fleet Steward decides. An optional connection is accepted only when its module reports a live `reconnect`/`reinstall` owner action; an outage, an unused extra, or a failed write stays with the fleet.";
 
-const HEADROOM_USD = 1;
 const DAY_MS = 86_400_000;
 export const OwnerAction = z.enum(["reconnect", "reinstall"]);
 export type OwnerAction = z.infer<typeof OwnerAction>;
@@ -312,8 +310,8 @@ async function check(tx: Tx, ws: WorkspaceId, call: OwnerCall, agent?: AgentId):
     const capRow = (await tx.query("select (value #>> '{}')::float8 as cap from core.settings where workspace_id = $1 and key = 'task_usd'", [ws])).rows[0];
     const cap = capRow ? z.number().parse(capRow.cap) : TASK_USD;
     const spent = await taskSpentUsd(tx, ws, z.string().parse(t.id));
-    // Well under the cap (a dollar of room for the next call's reservation), the cap is not what holds the task.
-    return spent <= cap - HEADROOM_USD ? notOwners(`task #${call.task} has spent $${spent.toFixed(2)} of its $${cap.toFixed(2)} cap: it is not at the cap, so raising task_usd changes nothing`) : undefined;
+    // Under the cap, the cap is not what holds the task.
+    return spent < cap ? notOwners(`task #${call.task} has spent $${spent.toFixed(2)} of its $${cap.toFixed(2)} cap: it is not at the cap, so raising task_usd changes nothing`) : undefined;
   }
   // A connection borrowing a sibling's sign-in is held to the scopes that sign-in granted: read the lender's groups.
   const row = (await tx.query(

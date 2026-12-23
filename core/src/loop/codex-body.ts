@@ -24,7 +24,6 @@ import { runProof } from "./proof.ts";
 import { searchesWeb } from "./web.ts";
 import { sideCall } from "./tools/side.ts";
 import type { StreamBus } from "./stream.ts";
-import { backoff } from "@aidenhq/core-sdk";
 
 // An input that is a message on the task (not an assignment, an unblock or a part's result).
 const OwnerComment = z.object({ kind: z.literal("comment") });
@@ -58,8 +57,6 @@ const AUTH_STOPPED = "I couldn't think just now: the model provider didn't accep
 const AUTH_ALERT = "Model calls are stopped: the model provider didn't accept its key or sign-in. Reconnect it in Settings > Model and provider.";
 const MARKUP_STOPPED = "**Stopped:** the agent wrote a tool call as text instead of making it, so it did not run.";
 const DecisionMade = z.object({ kind: z.literal("decision.made"), write: WriteId, decision: z.literal("approve") });
-// How long a launch whose room open reservations hold waits before it tries again, doubling to the cap.
-const HELD = { base: 30_000, max: 5 * 60_000 };
 // Well inside the engine's lease (runtime LEASE_SECONDS, 120 s).
 const BEAT_MS = 20_000;
 
@@ -417,7 +414,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
   }
 
   // Launch, the durable wait on the box (and on its late stop past the deadline), then how it ended: each a step.
-  // `once`: a launch the spend limits hold or refuse comes back as that refusal (a release proof's verdict), never waited out or thrown.
+  // `once`: a launch the spend limits refuse comes back as that refusal (a release proof's verdict), never thrown.
   async function run(a: AttemptCtx, name: string, ask: Omit<AgentRunAsk, "provider" | "tools" | "catalog" | "web"> & { provider: ProviderId }, o: { once?: true } = {}): Promise<z.infer<typeof End>> {
     // What the box would serve now, read when the launch happens: a connection's status can change while the attempt waits (a
     // pause, a held launch), and the thread resumes only under the catalog the box's tools/list serves, never the snapshot
@@ -430,24 +427,16 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
     const launchedAsk: AgentRunAsk = { ...ask, tools: threadTools(served), catalog: { all: catalogTools(served, false), core: catalogTools(served, true) }, web };
     // A computer's model calls go to the provider its model was picked on: one no agent runs on refuses the launch. Inside the
     // step, so a run already launched is collected whatever the provider is now.
-    let launched: z.infer<typeof Launched>;
-    for (let held = 0; ; held++) {
-      launched = Launched.parse(
-        await a.step(held ? `${name}:launch:${held}` : `${name}:launch`, () =>
-          !agentProvider(ask.provider)
-            ? Promise.resolve(refuse("provider", `agent computers can't run an agent on ${ask.provider}`))
-            : // The Claude plan's login is mounted into the computer: never for a run answering someone other than the owner.
-              isBound(own) && ask.provider === "claude"
-              ? Promise.resolve(refuse("provider", "a run answering someone other than the owner never runs on the owner's Claude plan login"))
-              : d.runs.launch(a, launchedAsk, name),
-        ),
-      );
-      if (!("kind" in launched) || launched.code !== "spend_held" || o.once) break;
-      // Open reservations hold the rest of the limit (a burst of launches): the launch waits for them to settle and tries
-      // again on a later tick.
-      const at = z.number().parse(await a.step(`${name}:held:${held}`, async () => d.now().getTime() + backoff(held, { firstMs: d.pauseMs ?? HELD.base, maxMs: HELD.max })));
-      await a.sleepUntil(`${name}:held:${held}`, new Date(at));
-    }
+    const launched = Launched.parse(
+      await a.step(`${name}:launch`, () =>
+        !agentProvider(ask.provider)
+          ? Promise.resolve(refuse("provider", `agent computers can't run an agent on ${ask.provider}`))
+          : // The Claude plan's login is mounted into the computer: never for a run answering someone other than the owner.
+            isBound(own) && ask.provider === "claude"
+            ? Promise.resolve(refuse("provider", "a run answering someone other than the owner never runs on the owner's Claude plan login"))
+            : d.runs.launch(a, launchedAsk, name),
+      ),
+    );
     // The install's limit itself ends the attempt: refused, its work item left to retry. The task's own cap fails it the same
     // way as a model call's does, so the item is retried by itself once the counted spend is back under the cap.
     if ("kind" in launched && !o.once && (launched.code === "spend_limit" || launched.code === "task_limit")) throw new PolicyRefused(launched.code, launched.why);

@@ -1,6 +1,6 @@
 # ADR 0032: The spend limits read an in-process running total
 
-Status: accepted (2026-12-10)
+Status: accepted (2026-12-10); amended 2026-12-23: nothing is reserved in advance, so a limit counts money spent only
 
 ## Context
 
@@ -13,39 +13,31 @@ timer.
 
 ## Decision
 
-- **One running total per kernel, for the whole install.** `spendMeter` (`core/src/policy/meter.ts`) holds `base`, the
-  database's day and month totals as of its last reconcile, and `local`, what this kernel admitted since: each reservation's estimate, an
-  envelope's size or raise, and a settled call's change from its estimate.
-- **Admission.** A model call, a keyed reservation, an envelope and a sandbox charge compare `base + local` plus their
-  own amount against the limit. It is a memory read, with no lock and no query. The first check after a start (or a
-  timezone change) reads the database in the caller's transaction.
-- **A refusal reads first.** Before refusing, the check reads the database's total once more in its own transaction, so
-  a stale or over-counted total never refuses on its own. Only refusals read, and they are rare: a refused attempt stops.
-- **Amounts count once committed.** A reservation made inside a caller's transaction (a keyed call, an envelope) joins
-  the total when that transaction commits (`afterCommit`), never when it rolls back.
-- **Reconcile.** One indexed read of the month (settled rows from `spend_at` alone; only open reservations join their
-  attempt) sets `base` and drops what it now covers from `local`. It runs in the background, single-flight, never
-  holding up a call: every 15 minutes, and every minute once either limit is 80% used. A new owner-day or month starts
-  its total empty and reads again within a minute.
-- **Fail open.** A failed reconcile keeps the last `base` and `local` and logs it.
-- **Unchanged.**
-  - The per-task cap still reads the task's own rows, by index.
-  - Reservations still write their `core.spend` rows, which back receipts and the costs page.
-  - Idempotency keys (a keyed call's, an envelope's) take a lock on that key alone.
+- **A limit counts money spent, nothing else.** Spent is a `core.spend` row settled at its cost, or interrupted at the
+  provider's figure, plus imported days (`SPENT`, `src/policy/limits.ts`). An open call, a box's envelope and a row left
+  unpriced count as nothing. The day, month, per-task and outsider-share limits, the Spend page, `core.ledger` and the
+  agents' cost tools read that one definition (owner, 2026-12-23; holding a $5 envelope per running box had reported
+  many times the real spend and stopped the install).
+- **Nothing is reserved in advance.** A call, a keyed call, a box and a box's call are refused only when what is already
+  spent has reached the limit. The open row a call writes is the record that gets priced (attribution, the true-up by
+  generation id, crash recovery). The session's envelope only groups a box's calls.
+- **One total per kernel, for the whole install.** `spendMeter` (`core/src/policy/meter.ts`) holds the database's day and
+  month totals as of its last read. A check is a memory read, with no lock and no query. The first check after a start
+  (or a timezone change) reads the database in the caller's transaction.
+- **Read again every minute.** A total a minute old is read again in the background, single-flight, never holding up a
+  call. A new owner-day or month starts empty.
+- **Fail open.** A failed read keeps the last total and logs it.
+- **Unchanged.** The per-task cap reads the task's own rows, by index. Idempotency keys (a keyed call's, an envelope's)
+  take a lock on that key alone.
 
 ## Consequences
 
-- **Overshoot bound.** One kernel can pass a limit by about its concurrent calls times the largest call's estimate,
-  plus whatever another process spends before the next reconcile. The per-task cap takes no lock either: two calls of
-  one task at the same moment can both pass it (a sandbox's own calls stay ordered by their envelope's row).
-- **Settled costs.** A direct model call's receipt replaces its estimate at once. A keyed or sandbox call's cost reaches
-  the total at the next reconcile.
-- **Holds count until the next read.** An envelope's hold stays in the running total after its sandbox ends, until the
-  next reconcile. That errs toward refusing, and the read before a refusal clears it.
-- **Reads are up to 15 minutes old.** The Board's spend line and the policy gate read the same total.
-- **Board reads.** The board's spend line reads the meter; its open-task ranking (`openTaskSpend`) sums settled rows apart from
-  reservations (only those evaluate the running-call test) and the costs page reads its window in one grouped pass, with the
-  owner-day bounds cut once, so every row test is a range on `at`. Both read the same rows as before.
+- **Overshoot bound.** A limit can be passed by what the calls in flight when it is reached go on to cost, plus calls
+  started before the total is read again (about a minute). The per-task cap reads the rows each time, so it is passed
+  only by the task's calls in flight.
+- **Plan runs.** A Claude plan run is held by its own harness to what is left under the limits at its launch, so plan
+  runs launched together can each spend that much.
+- **The policy gate and the Board's spend line** read the same total.
 - **Follow-up.** Batching the per-call spend row inserts (LiteLLM's batch writes) is a separate trade-off against losing
   rows in a crash.
 

@@ -1,7 +1,7 @@
 import { lastFailure } from "./failure.ts";
 import { z } from "zod";
 import { askForm, type UserId, type WorkspaceId, CLOSED_TASK, FAILED, OPEN_TASK } from "../../kinds/index.ts";
-import { isEnvelope, openTaskSpend, spent, TASK_USD, type Limits } from "../../policy/index.ts";
+import { isEnvelope, openTaskSpend, readTotals, SPENT, TASK_USD, type Limits } from "../../policy/index.ts";
 import { taskBucket } from "../../work/index.ts";
 import type { Tx } from "../../store/index.ts";
 import type { Registry } from "../../modhost/index.ts";
@@ -140,20 +140,14 @@ async function labelColors(tx: Tx, ws: WorkspaceId): Promise<Label[]> {
 
 /** The install's spend against its two limits, and the open tasks nearest the per-task cap, as policy counts them. */
 export async function spendNow(tx: Tx, ws: WorkspaceId, limits: Limits, now: Date): Promise<SpendNow> {
-  const s = await spent(tx, limits);
+  const s = await readTotals(tx, limits);
   const top = await openTaskSpend(tx, ws, { now, timezone: limits.timezone ?? "UTC", limit: 5 });
   const refs = new Map((await tx.query("select id, number, title from core.tasks where workspace_id = $1 and id = any($2::uuid[])", [ws, top.map((t) => t.task)])).rows.map((r) => [z.string().parse(r.id), taskRefOf(r)]));
   const tasks = top.flatMap((t) => {
     const task = refs.get(t.task);
     return task ? [{ task, spent: t.spent }] : [];
   });
-  // What has been charged today, as the ledger counts it: never a hold the limit counts, nor a call left at its estimate.
-  const billed = await tx.query(
-    `select coalesce(sum(case when s.status = 'estimated' then 0 else s.cost_usd end), 0)::float8 as usd from core.spend s
-       where s.workspace_id = $1 and s.status <> 'reserved' and not ${isEnvelope("s")} and s.at >= date_trunc('day', $2::timestamptz at time zone $3) at time zone $3`,
-    [ws, now, limits.timezone ?? "UTC"],
-  );
-  return { day: { spent: s.spentDay, billed: z.number().parse(billed.rows[0]?.usd), cap: s.limitDay }, month: { spent: s.spentMonth, cap: s.limitMonth }, task: { cap: limits.taskUsd ?? TASK_USD, tasks } };
+  return { day: { spent: s.day, cap: limits.dayUsd }, month: { spent: s.month, cap: limits.monthUsd }, task: { cap: limits.taskUsd ?? TASK_USD, tasks } };
 }
 
 // A schedule's settings revisions, the base a save of each field sends.
@@ -306,7 +300,7 @@ export async function lineageOf(tx: Tx, i: BoardIn, root: string, c: Ctx): Promi
   const spend = new Map(
     (
       await tx.query(
-        `select a.task_id, count(distinct a.id) as runs, coalesce(sum(case when s.status = 'estimated' then 0 else s.cost_usd end), 0) as usd,
+        `select a.task_id, count(distinct a.id) as runs, coalesce(sum(${SPENT}), 0) as usd,
            coalesce(sum(coalesce((s.tokens->>'input')::numeric, 0) + coalesce((s.tokens->>'cached')::numeric, 0) + coalesce((s.tokens->>'output')::numeric, 0)), 0) as tokens,
            min(a.started_at) as first_at, (array_agg(s.model order by s.at desc) filter (where s.model is not null))[1] as model, max(coalesce(a.ended_at, a.started_at)) as last_at
          from core.attempts a left join core.spend s on s.workspace_id = a.workspace_id and s.attempt_id = a.id and s.status <> 'reserved' and not ${isEnvelope("s")}
