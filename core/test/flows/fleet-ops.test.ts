@@ -637,16 +637,16 @@ test("an owner call reaches the owner only while live state backs it", async () 
     { text: "agglayer needs SSO authorized.", subject: "connection:github:sso:agglayer" },
   ]);
 
-  // Once an optional extra has worked and stopped, it is the `lost_connections` condition: the owner is paged once to
-  // re-save a credential only they supply, under the connection's subject.
-  await l.q("update core.connections set last_ok_at = now() - interval '1 hour' where workspace_id = $1 and name = 'extra'", [l.ws]);
+  // Once its module reports that an optional extra's credential was lost, the owner is paged once to re-save it.
+  await l.q("insert into core.module_health (workspace_id, module, detail) values ($1, 'conn', 'an app stopped connecting')", [l.ws]);
+  await l.tx((t) => raiseIncident(t, "conn", { cause: "health", episode: "1", title: "conn keeps failing", body: "An app stopped connecting.", facts: { connection: "extra", owner_action: "reconnect" } }));
   const beforePage = texts(l, steward).length;
   l.replyAs(
     steward,
     {
       events: calls(
-        alert("n22", "Extra lost its credential: re-save it on its module page.", { class: "access", connection: "extra" }),
-        alert("n23", "Extra still needs re-saving.", { class: "access", connection: "extra" }),
+        alert("n22", "Extra lost its credential: re-save it on its module page.", { class: "access", connection: "extra", need: "reconnect" }),
+        alert("n23", "Extra still needs re-saving.", { class: "access", connection: "extra", need: "reconnect" }),
       ),
     },
     { events: answer("Done.") },
@@ -656,7 +656,15 @@ test("an owner call reaches the owner only while live state backs it", async () 
   expect(afterPage).toHaveLength(2);
   expect(afterPage[0]).toContain("queued for the owner");
   expect(afterPage[1]).toContain("already_told");
-  expect((await l.events("notice.owner")).at(-1)?.body).toMatchObject({ kind: "alert", text: "Extra lost its credential: re-save it on its module page.", subject: "connection:extra" });
+  expect((await l.events("notice.owner")).at(-1)?.body).toMatchObject({ kind: "alert", text: "Extra lost its credential: re-save it on its module page.", subject: "connection:extra:reconnect" });
+  // Repaired and lost again the same day: a new incident is told again.
+  const again = () => l!.tx((t) => checkOwnerCall(t.tx, t.ws, { class: "access", connection: "extra", need: "reconnect" }));
+  // Another entry of the map working meanwhile is not this one repaired.
+  await l.q("update core.connections set last_ok_at = now() where workspace_id = $1 and name = 'extra'", [l.ws]);
+  expect(await again()).toMatchObject({ code: "already_told" });
+  await l.q("update core.tasks set status = 'done' where workspace_id = $1 and id in (select task_id from core.task_markers where marker = 'incident:conn|health')", [l.ws]);
+  await l.tx((t) => raiseIncident(t, "conn", { cause: "health", episode: "2", title: "conn keeps failing", body: "Another app stopped connecting.", facts: { connection: "extra", owner_action: "reconnect" } }));
+  expect(await again()).toBeUndefined();
 }, 30_000);
 
 test("an optional connection pages the owner only for a verified secret-map reconnect or reinstall", async () => {
@@ -691,9 +699,9 @@ test("an optional connection pages the owner only for a verified secret-map reco
     [l!.ws, fact, value],
   );
 
-  expect(await route("lost")).toBeUndefined();
-  expect(await route("lost", { need: "reconnect" })).toBeUndefined();
-  expect(await route("lost", { need: "reinstall" })).toMatchObject({ code: "not_owner_only" });
+  // A row that reads as worked and stopped proves nothing by itself: a map nobody filled in can read so too.
+  expect(await route("lost")).toMatchObject({ code: "not_owner_only" });
+  expect(await route("lost", { need: "reconnect" })).toMatchObject({ code: "not_owner_only" });
   expect(await route("outage")).toMatchObject({ code: "not_owner_only" });
   expect(await route("outage", { need: "reconnect" })).toMatchObject({ code: "not_owner_only" });
   expect(await route("connected")).toBeUndefined();
@@ -711,8 +719,14 @@ test("an optional connection pages the owner only for a verified secret-map reco
   expect(await route("connected")).toMatchObject({ code: "not_owner_only" });
   await l.q("update core.modules set enabled = true where workspace_id = $1 and name = 'conn'", [l.ws]);
 
+  // The module's own proof reaches the owner whatever the row's status and times say: its last entry is gone.
   await setHealthFact("connection", "lost");
+  await setHealthFact("owner_action", "reconnect");
+  await l.q("update core.connections set last_ok_at = null where workspace_id = $1 and name = 'lost'", [l.ws]);
+  expect(await route("lost", { need: "reconnect" })).toBeUndefined();
   expect(await route("connected")).toMatchObject({ code: "not_owner_only" });
+  await l.q("update core.connections set status = 'disabled' where workspace_id = $1 and name = 'lost'", [l.ws]);
+  expect(await route("lost")).toMatchObject({ code: "not_owner_only" });
   await setHealthFact("connection", "connected");
   await l.q("update core.tasks set status = 'done' where workspace_id = $1 and id = $2", [l.ws, incidentTask]);
   expect(await route("connected")).toMatchObject({ code: "not_owner_only" });
@@ -1723,19 +1737,25 @@ test("fleet_status lists an optional extra that worked and stopped while an agen
   const eng = await w.agent("engineer");
   await w.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'slack', 'official', 'd', 'loaded') on conflict do nothing", [w.ws]);
   const conn = (n: string, status: string, optional: boolean, lastOk: string | null) => w!.q("insert into core.connections (workspace_id, name, module, transport, status, optional, last_ok_at) values ($1, $2, 'slack', '{\"kind\":\"http\"}', $3, $4, $5)", [w!.ws, n, status, optional, lastOk]);
+  await conn("slack_extra", "needs_connect", true, "2026-12-09T10:00:00Z");
+  // A secret map with no entry may never have been set up: its module reports one that was lost. Its outage is still listed.
   await conn("slack_app", "needs_connect", true, "2026-12-09T10:00:00Z");
+  await w.q("update core.connections set transport = $2 where workspace_id = $1 and name = 'slack_app'", [w.ws, JSON.stringify({ kind: "http", auth: { kind: "secret_map" } })]);
   // The short-lived setup token lapsing is expected: no agent holds a tool of it. A required one pages the owner instead, and an extra never connected asks nothing.
   await conn("slack_config", "needs_connect", true, "2026-12-09T09:00:00Z");
   await conn("slack_user", "needs_connect", false, "2026-12-09T09:00:00Z");
   await conn("slack_never", "needs_connect", true, null);
   // A grant left for a tool the connection no longer serves holds nothing either.
   await conn("slack_stale", "needs_connect", true, "2026-12-09T08:00:00Z");
-  for (const n of ["slack_app", "slack_user", "slack_never", "slack_stale"]) await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, 'post')", [w.ws, eng, n]);
-  for (const n of ["slack_app", "slack_user", "slack_never"]) await w.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, $2, 'post', 'destructive')", [w.ws, n]);
+  for (const n of ["slack_extra", "slack_app", "slack_user", "slack_never", "slack_stale"]) await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, 'post')", [w.ws, eng, n]);
+  for (const n of ["slack_extra", "slack_app", "slack_user", "slack_never"]) await w.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, $2, 'post', 'destructive')", [w.ws, n]);
   const lost = async () => (await w!.tx((x) => fleetStatus(x.tx, x.ws, new Date()))).lost_connections.items;
-  expect(await lost()).toEqual([{ connection: "slack_app", module: "slack", status: "needs_connect", since: new Date("2026-12-09T10:00:00Z"), problem: null, agents: ["engineer"] }]);
+  expect(await lost()).toEqual([{ connection: "slack_extra", module: "slack", status: "needs_connect", since: new Date("2026-12-09T10:00:00Z"), problem: null, agents: ["engineer"] }]);
+  await w.q("update core.connections set status = 'problem', problem = 'Slack did not answer' where workspace_id = $1 and name = 'slack_app'", [w.ws]);
+  expect((await lost()).map((r) => r.connection)).toEqual(["slack_app", "slack_extra"]);
+  await w.q("update core.connections set status = 'needs_connect', problem = null where workspace_id = $1 and name = 'slack_app'", [w.ws]);
   // It leaves the list once it reads connected again.
-  await w.q("update core.connections set status = 'connected' where workspace_id = $1 and name = 'slack_app'", [w.ws]);
+  await w.q("update core.connections set status = 'connected' where workspace_id = $1 and name = 'slack_extra'", [w.ws]);
   expect(await lost()).toEqual([]);
 }, 60_000);
 

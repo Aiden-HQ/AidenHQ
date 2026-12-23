@@ -217,7 +217,7 @@ export function spendLimitReview(store: Store, ws: WorkspaceId, limits: LimitsOf
 
 /** One line for a tool's text: the field and its classes. */
 export const OWNER_CALL_DOC =
-  "`owner`: only when the owner alone can act, checked against live state: `{class: access, connection, need?, write?}` (a sign-in, credential, single sign-on or permission: the connection is not connected, reports `need`, the `need` is a module-declared owner-only action, or the failing `write` id is still its latest word), `{class: limit, setting: task_usd, task}` (a task at its cap; the day and month limits page the owner from the core), `{class: grant, connection, tool}` (\"no agent can\": answered with who holds the tool, how to get it, or the owner when the module declares an owner-only action on it), or on an alert with no answers `{class: product_bug}` (a product-bug link the fleet cannot file: the sender holds `github_issue_link` and not `github_product_issue`, and GitHub is not connected or no enabled agent holds `github_product_issue`) or `{class: security, signal: secret_exposed|outside_grants}`. Without it the Fleet Steward decides. An optional connection is accepted only when its owner-supplied secret map worked and is `needs_connect`, or when its module reports a live `reconnect`/`reinstall` owner action; an outage, an unused extra, or a failed write stays with the fleet.";
+  "`owner`: only when the owner alone can act, checked against live state: `{class: access, connection, need?, write?}` (a sign-in, credential, single sign-on or permission: the connection is not connected, reports `need`, the `need` is a module-declared owner-only action, or the failing `write` id is still its latest word), `{class: limit, setting: task_usd, task}` (a task at its cap; the day and month limits page the owner from the core), `{class: grant, connection, tool}` (\"no agent can\": answered with who holds the tool, how to get it, or the owner when the module declares an owner-only action on it), or on an alert with no answers `{class: product_bug}` (a product-bug link the fleet cannot file: the sender holds `github_issue_link` and not `github_product_issue`, and GitHub is not connected or no enabled agent holds `github_product_issue`) or `{class: security, signal: secret_exposed|outside_grants}`. Without it the Fleet Steward decides. An optional connection is accepted only when its module reports a live `reconnect`/`reinstall` owner action; an outage, an unused extra, or a failed write stays with the fleet.";
 
 const HEADROOM_USD = 1;
 const DAY_MS = 86_400_000;
@@ -237,13 +237,14 @@ const Conn = z.object({
 });
 const Failed = z.object({ tool: z.string(), repo: z.string().nullable(), at: z.date() });
 
-/** The owner-only action live for a worked-and-stopped optional secret-map connection, or undefined when the failure is not theirs. */
-async function optionalOwnerAction(tx: Tx, ws: WorkspaceId, c: z.infer<typeof Conn>, connection: string): Promise<OwnerAction | undefined> {
-  if (!c.optional || c.last_ok_at === null || !c.module_live || c.auth_kind !== "secret_map" || !c.in_use) return undefined;
-  if (c.status === "needs_connect") return "reconnect";
-  if (c.status !== "connected") return undefined;
+/**
+ * The owner-only action an optional secret-map connection's module reports now and since when, or undefined when the failure is not theirs. Only the
+ * module knows a credential worked and was lost: the row's own status and times can't tell that from one never entered.
+ */
+async function optionalOwnerAction(tx: Tx, ws: WorkspaceId, c: z.infer<typeof Conn>, connection: string): Promise<{ action: OwnerAction; since: Date } | undefined> {
+  if (!c.optional || c.status === "disabled" || !c.module_live || c.auth_kind !== "secret_map" || !c.in_use) return undefined;
   const { rows } = await tx.query(
-    `select fx.result->'facts'->>'owner_action' as action
+    `select fx.result->'facts'->>'owner_action' as action, t.created_at as since
        from core.module_health h
        join core.task_markers m on m.workspace_id = h.workspace_id and m.marker = 'incident:' || h.module || '|health'
        join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id and ${OPEN_TASK("t")}
@@ -255,7 +256,7 @@ async function optionalOwnerAction(tx: Tx, ws: WorkspaceId, c: z.infer<typeof Co
       order by t.created_at desc limit 1`,
     [ws, c.module, connection],
   );
-  return OwnerAction.safeParse(rows[0]?.action).data;
+  return rows[0] && z.object({ action: OwnerAction, since: z.date() }).parse(rows[0]);
 }
 
 /** The refusal for a word to the owner that is not theirs alone: `why` says so, and the rest says what to do instead. */
@@ -333,10 +334,11 @@ async function check(tx: Tx, ws: WorkspaceId, call: OwnerCall, agent?: AgentId):
   )).rows[0];
   if (!row) return refuse("unknown_connection", `no connection ${call.connection}`);
   const c = Conn.parse(row);
-  // An optional extra is the owner's only when it is an in-use secret map that worked and has lost its owner-supplied
-  // credential, or when its module has an open health incident whose structured action names the owner's next step.
+  // An optional extra is the owner's only when it is an in-use secret map whose module has an open health incident whose
+  // structured action names the owner's next step.
   // Outages, never-connected extras, and failed writes remain the fleet's.
-  const optionalAction = c.optional ? await optionalOwnerAction(tx, ws, c, call.connection) : undefined;
+  const optional = c.optional ? await optionalOwnerAction(tx, ws, c, call.connection) : undefined;
+  const optionalAction = optional?.action;
   if (c.optional && !optionalAction) {
     return notOwners(`${call.connection} is an optional extra with no owner-only action backed by live state; an outage, an unused extra, or a failed write stays with the fleet`);
   }
@@ -373,8 +375,9 @@ async function check(tx: Tx, ws: WorkspaceId, call: OwnerCall, agent?: AgentId):
   // same sign-in already waits on the owner. The lock makes the check and this call's record one step, serialised with the
   // upgrade check (which takes the same key): two producers never both find nothing and then both page.
   await lockSigninPage(tx, signinPageKey(ws, c.signin));
-  const since = new Date(Math.max(c.last_ok_at?.getTime() ?? 0, Date.now() - DAY_MS));
-  const paged = await pagedSince(tx, ws, await signinSubjects(tx, ws, c.signin), since);
+  // A module's incident is its own outage: the row's last success may be another entry's.
+  const since = new Date(Math.max((optional?.since ?? c.last_ok_at)?.getTime() ?? 0, Date.now() - DAY_MS));
+  const paged = await pagedSince(tx, ws, [...(await signinSubjects(tx, ws, c.signin)), needSubject(call.connection, optionalAction)], since);
   return paged ? refuse("already_told", `the owner was paged at ${paged.toISOString()} that ${call.connection} needs them; it waits on them, so send nothing more about it`) : undefined;
 }
 

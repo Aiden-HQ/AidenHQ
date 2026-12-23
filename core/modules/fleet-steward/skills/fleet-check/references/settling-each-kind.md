@@ -67,7 +67,8 @@
   by GitHub" quotes GitHub: a missing App permission or a branch rule is the owner's setting (name it exactly); Ship asks again
   on a backoff (at most hourly, sooner when the default branch moves) and the row leaves once each merges. An agent's own Slack app that stopped connecting is reported here with
   the app's own problem: a missing or rejected token (`owner_action: reconnect`) means the owner re-saves it on the Slack page; a missing scope such as `users:read`
-  (`owner_action: reinstall`) means the owner presses Update my app and reinstalls it; Slack unavailable or an app with no recorded problem stays with the module's
+  (`owner_action: reinstall`) means the owner presses Update my app and reinstalls it; page the owner once for either with
+  `owner: { class: "access", connection: "<connection>", need: "<owner_action>" }`, and tell the affected agents' owner-facing lead what is lost; Slack unavailable or an app with no recorded problem stays with the module's
   retries. No agent can write `slack_agent_apps`.
 - `feed_lag` (a module subscription falling behind: `reader` is `module:<module>:<handler>`, with its `connection`,
   `position`, `waiting`, `state` and `subscription` id; `since` is when the router made the oldest waiting event
@@ -88,11 +89,7 @@
   It is a list only (no kernel incident): when it persists, file a product bug naming the router, `position`, `ahead` and
   `oldest`; it recovers when the router reaches the head.
 - `lost_connections` (an optional extra that worked and stopped while agents hold its tools; `agents` names who is affected):
-  one incident, key `connection:<name>`. A never-used optional extra and a vendor `problem` remain the fleet's. One that
-  worked and stopped whose credential only the owner supplies (a secret-map entry such as an agent's own Slack app,
-  `slack_app`) and reads `needs_connect`, or whose `degraded_modules` item carries `owner_action: reconnect` or `reinstall`,
-  is the owner's: page them once with `owner: { class: "access", connection: "<name>" }` (add `need` when the degraded item names
-  it) and tell the affected agents' owner-facing lead what is lost. It recovers when the connection reads connected again (the row leaves the list).
+  one incident, key `connection:<name>`, and the fleet's to settle. It recovers when the connection reads connected again (the row leaves the list).
 - An incident task (an alert, a stopped service, a model the canary found refusing, CI runners down): name the rule and container, never the label text. Read the series with `prometheus_query` or
   `alerts` when you hold them; route the repair to the code agent (host or module code), an app's owner, or a product bug.
   A disk alert: `fleet_status`'s `deploy.disk_used_by` breaks down the data disk (/var/lib/aidenhq) only; another mount's cause is read on that mount (its `mountpoint`, `du -x`), never on timings.
