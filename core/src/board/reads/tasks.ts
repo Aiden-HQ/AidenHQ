@@ -229,7 +229,7 @@ export async function boardRead(tx: Tx, i: BoardIn): Promise<Board> {
     `select s.id, s.module, s.key as routine, s.task_template->>'title' as title, s.cron, s.tz, s.next_at, s.last_slot, s.paused, s.model, g.key, g.name,
             (select r.seeded #>> '{}' from core.subject_revs r where r.workspace_id = s.workspace_id and r.subject_key = 'schedule:' || s.id || ':model') as model_default,
             (select t.id from core.tasks t where t.workspace_id = s.workspace_id and t.schedule_id = s.id order by ${DEFINES} desc, t.number limit 1) as task,
-            (select t.id from core.tasks t where t.workspace_id = s.workspace_id and t.schedule_id = s.id and ${DEFINES}) as definition,
+            (select t.id from core.tasks t where t.workspace_id = s.workspace_id and t.schedule_id = s.id and ${DEFINES} order by t.number limit 1) as definition,
             (select to_jsonb(x) from (select a.id as run, a.state, a.why from core.attempts a join core.tasks t on t.workspace_id = a.workspace_id and t.id = a.task_id
                where a.workspace_id = s.workspace_id and t.schedule_id = s.id and a.state <> 'running' and a.state <> 'superseded' order by a.started_at desc limit 1) x) as last,
             ${waitingSql("s")} as waiting,
