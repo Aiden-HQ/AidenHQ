@@ -543,6 +543,20 @@ test("the owner says yes or no in the call: soon after it asked, or by its name"
   expect(c.said()).toEqual([]);
 });
 
+test("a reminder whose turn comes once the look-up is over is not said", async () => {
+  let found: (text: string) => void = () => {};
+  let spoken: () => void = () => {};
+  const c = await withOwner({ found: new Promise((done) => (found = done)), says: (text) => (LOOKING.endsWith(text) ? new Promise((done) => (spoken = done)) : undefined) });
+  await c.hears(TOM, "Aiden, did the email arrive?");
+  await c.later(16);
+  await c.later(16);
+  found("It came at noon.");
+  await c.later(0);
+  spoken();
+  await c.later(0);
+  expect(c.said()).toEqual(["look up: Aiden, did the email arrive?", "say: It came at noon."]);
+});
+
 test("a yes said before the call heard the question is no answer to it", async () => {
   let heard: () => void = () => {};
   const c = await withOwner({ found: "Ann's salary is 90,000.", says: (text) => (text === ASK_SAM ? new Promise((done) => (heard = done)) : undefined) });

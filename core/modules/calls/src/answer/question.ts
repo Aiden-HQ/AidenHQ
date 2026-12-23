@@ -26,6 +26,8 @@ export type Event =
   | { kind: "found"; id: string; text: string | undefined }
   /** The answer was given aloud or in the chat, or (`reached` false) could not be. */
   | { kind: "given"; id: string; reached: boolean }
+  /** A `still` had its turn. */
+  | { kind: "waited"; id: string }
   | { kind: "tick" };
 
 export type Action =
@@ -33,6 +35,8 @@ export type Action =
   | { kind: "look_up"; id: string; question: string; what: string; status: boolean }
   /** `final`: the answer itself, whose `given` is awaited. */
   | { kind: "reply"; id: string; text: string; typed: boolean; final: boolean }
+  /** Says that the look-up goes on, if it still does by then. */
+  | { kind: "still"; id: string }
   /** `lasts`: a tap still counts later in the call, not only for this question. */
   | { kind: "ask_here"; id: string; typed: boolean; lasts: boolean }
   /** Said in the call to be asked only once it is. */
@@ -289,7 +293,8 @@ export function step(s: State, e: Event, now: number, who: Who): Action[] {
       const due = waits.find((x) => now >= x.stage.still);
       if (!due) return;
       for (const x of waits) x.stage.still = now + STILL_MS;
-      reply(due.q, SAY.still, false);
+      due.stage.still = Infinity;
+      out.push({ kind: "still", id: due.q.id });
     }
   };
 
@@ -350,6 +355,9 @@ export function step(s: State, e: Event, now: number, who: Who): Action[] {
       if (e.reached) s.last = { person: idOf(q.person), typed: q.typed, question: q.text, answer: q.answer ?? "", at: now };
       drop(q);
       talked();
+      break;
+    case "waited":
+      if (q?.stage.at === "looking") q.stage.still = now + STILL_MS;
       break;
     case "deaf":
       out.push({ kind: "deaf" });

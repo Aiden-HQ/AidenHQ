@@ -12,6 +12,7 @@ import { channelChat } from "../../../test/chat-fixture.ts";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { moduleWorld, saveSetting } from "../../../test/module-world.ts";
 import { until } from "../../../test/until.ts";
+import { SAY } from "../src/answer/words.ts";
 import { calendar, event, GOOGLE } from "./kit.ts";
 import { fakeMeet } from "./meet.ts";
 
@@ -295,6 +296,16 @@ test("what needs looking up is a task that can only read; others are answered me
   arrive("It came at noon.");
   await told("said: On the email: It came at noon.");
   await row("the look-up to close", "select 1 from core.tasks where filed_by = 'calls' and status = 'done'");
+});
+
+test("without a voice, that it is still looking is not left in the chat", async () => {
+  await join("Tom Hill");
+  voice = false;
+  const [call] = await sql("select id from mod_calls.calls");
+  const act = (ref: string, text: string) => from("calls", "calls.asked", { act: { kind: "say", ref, call: call?.id, text, typed: false } });
+  await act("say:still", SAY.still);
+  await act("say:answer", "On Friday.");
+  await told("typed: On Friday.");
 });
 
 test("the owner's own chat is a private line: it reads the call, and has something said there only on their own message", async () => {

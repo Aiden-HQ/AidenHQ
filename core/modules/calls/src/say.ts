@@ -69,6 +69,8 @@ async function type(ctx: HostApi, call: string, key: string, text: string): Prom
 const AGAIN = 2;
 async function aloud(ctx: HostApi, call: string, key: string, text: string): Promise<Said> {
   const all = parts(text);
+  // Worth saying only now: not started over, and not left in the chat.
+  const passing = text === SAY.still;
   let said = 0;
   const fast = await speed(ctx);
   let ready = speech(ctx, all[0] ?? "");
@@ -91,7 +93,7 @@ async function aloud(ctx: HostApi, call: string, key: string, text: string): Pro
     }
     // Cut off in its first sentence, it starts over once they are done, and is typed when they never are.
     if (result === "interrupted" && !said) {
-      if (tries++ < AGAIN) continue;
+      if (!passing && tries++ < AGAIN) continue;
       break;
     }
     if (result === "interrupted") stopped = true;
@@ -103,6 +105,7 @@ async function aloud(ctx: HostApi, call: string, key: string, text: string): Pro
   }
   if (said) await keep(ctx, call, `${key}:said`, all.slice(0, said).join(" "), false);
   if (stopped) return { said: "aloud", stopped };
+  if (said < all.length && passing) throw new Refused("nobody waited in silence any more, or it can't speak");
   if (said < all.length) {
     try {
       const typed = await type(ctx, call, `${key}:typed`, all.slice(said).join(" "));
