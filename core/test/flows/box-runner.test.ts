@@ -364,7 +364,7 @@ test("a fresh turn that ends at the output limit makes one call and leaves no se
   expect(loadSession(home)).toBeNull();
 });
 
-test("a resumed turn whose log shows a failed pre-sampling compact reruns once fresh and reports the compaction line", async () => {
+test("a resumed turn whose stderr shows a failed pre-sampling compact reruns once fresh and reports the compaction line", async () => {
   const b = box();
   const home = join(b.ws, ".aidenhq", "codex");
   mkdirSync(home, { recursive: true });
@@ -404,7 +404,7 @@ test("a fresh retry after a failed pre-sampling compact sees the comments the tu
       if (calls.length === 1) {
         const got = (await o.inbox?.poll(new AbortController().signal)) ?? [];
         await o.inbox?.read(got.map((c) => c.id));
-        o.log("ERROR codex_core::session::turn: Failed to run pre-sampling compact\n");
+        o.stderr?.("ERROR codex_core::session::turn: Failed to run pre-sampling compact\n");
         return { exit: "failed", final: "the turn ended failed", session: o.resume };
       }
       saveSession(o.stateDir, "thread-fresh");
@@ -424,7 +424,8 @@ test("a fresh thread that fails pre-sampling compact makes one call, clears its 
   const home = join(b.ws, ".aidenhq", "codex");
   const { harness, calls } = fakeHarness([(o) => {
     saveSession(o.stateDir, "thread-fresh");
-    o.log("ERROR codex_core::session::turn: Failed to run pre-sampling compact\n");
+    o.stderr?.("ERROR codex_core::session::turn: Failed to run pre-");
+    o.stderr?.("sampling compact\n");
     return { exit: "failed", final: "codex app-server exited (1)", session: "thread-fresh" };
   }]);
   const result = await agentRun(agentSpec(), b, harness);
@@ -434,13 +435,30 @@ test("a fresh thread that fails pre-sampling compact makes one call, clears its 
   expect(loadSession(home)).toBeNull();
 });
 
-test("a compaction phrase in Codex's JSON stream does not trigger a fresh rerun", async () => {
+test("a compaction phrase on stdout does not trigger a fresh rerun, even when the stdout tail is clipped mid-message", async () => {
   const b = box();
   await agentRun(agentSpec(), b, fakeHarness().harness);
-  const { harness, calls } = fakeHarness([(o) => (o.log('{"method":"item/completed","params":{"text":"ERROR codex_core::session::turn: Failed to run pre-sampling compact"}}\n'), { exit: "failed", final: "the turn ended failed", session: o.resume })]);
+  const huge = `{"method":"item/completed","params":{"text":"${"x".repeat(70_000)} Failed to run pre-sampling compact"}}`;
+  const { harness, calls } = fakeHarness([(o) => (o.log(`${huge}\n`), { exit: "failed", final: "the turn ended failed", session: o.resume })]);
   const failed = await agentRun(agentSpec(), b, harness);
   expect(calls).toHaveLength(1);
   expect(failed).toMatchObject({ exit: "harness_failed", why: "the turn ended failed" });
+});
+
+test("a connection-class failure that also failed pre-sampling compact reruns fresh without retrying the thread", async () => {
+  const b = box();
+  const home = join(b.ws, ".aidenhq", "codex");
+  const first = await agentRun(agentSpec(), b, fakeHarness().harness);
+  const { harness, calls } = fakeHarness([(o) => {
+    o.stderr?.("ERROR codex_core::session::turn: Failed to run pre-sampling compact\n");
+    return { exit: "failed", final: "error sending request for url", session: o.resume };
+  }]);
+  const result = await agentRun(agentSpec(), b, harness);
+  expect(calls.map((c) => c.resume)).toEqual([first.harnessSession, null]);
+  expect(calls[1]?.prompt).toContain("FULL");
+  expect(result).toMatchObject({ exit: "done", final: "said" });
+  expect(result.why).toBeUndefined();
+  expect(loadSession(home)).toBe(result.harnessSession);
 });
 
 test("a resumed spec whose volume has no session tells the kernel it rotated before the fresh thread starts", async () => {

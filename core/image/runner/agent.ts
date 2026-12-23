@@ -8,9 +8,8 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, renameSync, r
 import { createConnection } from "node:net";
 import { basename, dirname, join } from "node:path";
 import { type AgentSessionSpec, type ProgressFact, type SessionResult, TRIM_MARKER } from "../../launcher/protocol.ts";
-import { forgetSession, installSkills, loadSession, runHarness, type Harness, type HarnessResult, type Inbox } from "./harness.ts";
+import { forgetSession, installSkills, loadSession, PRE_SAMPLING_COMPACT, runHarness, type Harness, type HarnessResult, type Inbox } from "./harness.ts";
 import { BundleUnavailable, syncRepo } from "./clone.ts";
-import { clip } from "./steps.ts";
 
 /** What no run leaves for a later one. */
 const RESET = ["AGENTS.md", "AGENTS.override.md", "skills", "config.toml", "auth.json", "hooks.json", "rules", "plugins", ".agents"];
@@ -22,17 +21,10 @@ const RESET = ["AGENTS.md", "AGENTS.override.md", "skills", "config.toml", "auth
 const STALE_SESSION = /no rollout found for thread id|No conversation found with session ID|failed to record rollout items: thread[^\n]*not found|write_stdin failed: Unknown process id/;
 /** The log's diagnostic lines: Codex's stdout is its JSON stream, so a phrase there is text the run read, never Codex refusing a thread. */
 const diagnostics = (log: string) => log.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#") && !l.startsWith("{"));
-/** Codex could not compact the thread before sampling the model: a resumed turn cannot recover on it. */
-const PRE_SAMPLING_COMPACT = /Failed to run pre-sampling compact/i;
 const LOG_TAIL = 64 * 1024;
 const exhausted = (r: HarnessResult) => r.contextOverflow === true;
 /** The failed turn's thread cannot be resumed: the turn reruns once on a fresh thread. */
 const unusable = (r: HarnessResult) => exhausted(r) || r.nonResumable === true;
-/** The stderr diagnostic naming a pre-sampling compaction failure, clipped for the run's failure text. */
-const compactionDiagnostic = (log: string): string | undefined => {
-  const line = diagnostics(log).find((l) => PRE_SAMPLING_COMPACT.test(l));
-  return line === undefined ? undefined : clip(line, 300);
-};
 const GENERIC_FAILURE = /^(?:the turn ended \S+|codex app-server exited \((?:\d+|null)\))$/;
 /** A failure already naming the compaction stands; otherwise a specific rerun error keeps its own words before the diagnostic. */
 const withCompaction = (final: string, compaction: string): string =>
@@ -263,7 +255,7 @@ export async function runAgent(spec: AgentSessionSpec, o: AgentRunOpts): Promise
       const overflow = exhausted(harness);
       const nonResumable = harness.nonResumable === true;
       const stale = resume && !harness.interrupted ? STALE_SESSION.test(harness.final) || diagnostics(tail).some((l) => STALE_SESSION.test(l)) : false;
-      const compacted = !harness.interrupted ? compactionDiagnostic(tail) : undefined;
+      const compacted = harness.preSamplingCompact;
       const fresh = overflow || nonResumable || compacted !== undefined;
       if (resume && (stale || fresh) && !(fresh && spec.plan)) {
         const replay = [...new Set(readInAttempt)].map((id) => seen.get(id)).filter((text): text is string => text !== undefined);
@@ -279,7 +271,7 @@ export async function runAgent(spec: AgentSessionSpec, o: AgentRunOpts): Promise
           forgetSession(home);
           harness = { ...harness, session: null };
         }
-        const rerunCompacted = compactionDiagnostic(tail);
+        const rerunCompacted = harness.preSamplingCompact;
         const compaction = rerunCompacted ?? compacted;
         if (harness.exit === "failed" && compaction !== undefined) {
           harness = { ...harness, final: withCompaction(harness.final, compaction) };
