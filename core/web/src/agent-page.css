@@ -4,6 +4,13 @@
 a.agp-ctx:hover { color: var(--text); text-decoration: underline; }
 .agp-note { margin: 0; font-size: var(--text-base); color: var(--muted); }
 
+.agp:not(.first-chat) .ui-head-text { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; }
+.agp:not(.first-chat) .ui-head-sub { font-size: var(--text-md); }
+@media (min-width: 641px) {
+  .agp-main .ui-row { grid-template-columns: 6.5rem minmax(0, 1fr) auto 3.25rem; }
+  .agp-main .ui-row-lean { grid-template-columns: 6.5rem minmax(0, 1fr) 3.25rem; }
+}
+
 /* Overview: the work on the left, the week in a rail on the right; one column on narrow screens. */
 .agp-grid { display: grid; grid-template-columns: minmax(0, 1fr) clamp(300px, 24vw, 520px); gap: clamp(20px, 2.4vw, 44px); align-items: start; }
 .agp-main { display: grid; gap: 26px; min-width: 0; }
@@ -33,14 +40,15 @@ a.agp-ctx:hover { color: var(--text); text-decoration: underline; }
 .tl-list::before { content: ""; position: absolute; left: 6px; top: 10px; bottom: 10px; width: 2px; background: var(--border); border-radius: 1px; }
 .tl-item { position: relative; display: grid; grid-template-columns: 14px minmax(0, 1fr); gap: var(--sp-3); align-items: start; animation: tl-in var(--medium) var(--ease-out) both; }
 .tl-node { position: relative; z-index: 1; width: 14px; height: 14px; margin-top: 12px; border-radius: 50%; background: var(--surface); border: 3px solid var(--low); box-sizing: border-box; }
-.tl-card { min-width: 0; display: grid; gap: var(--sp-2); padding: var(--sp-3) var(--sp-4); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); transition: border-color var(--fast) var(--ease-out), box-shadow var(--fast) var(--ease-out); }
+.tl-card { min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1) var(--sp-4); padding: var(--sp-3) var(--sp-4); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); transition: border-color var(--fast) var(--ease-out), box-shadow var(--fast) var(--ease-out); }
 .tl-card:hover { border-color: var(--border-strong); box-shadow: var(--shadow-hover); }
-.tl-head { display: flex; align-items: center; gap: var(--sp-3); min-width: 0; font-size: var(--text-row); }
+.tl-head { flex: 1 1 24rem; display: flex; align-items: center; gap: var(--sp-3); min-width: 0; font-size: var(--text-row); }
 .tl-time { flex: none; min-width: 4.6em; white-space: nowrap; color: var(--muted); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
 .tl-task { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-weight: 550; text-decoration: none; }
 a.tl-task:hover { text-decoration: underline; }
 .tl-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1) var(--sp-3); margin: 0; font-size: var(--text-sm); color: var(--muted); font-variant-numeric: tabular-nums; }
-.tl-meta a { margin-left: auto; }
+.tl-meta { margin-left: auto; }
+.tl-why, .tl-writes { flex: 0 0 100%; }
 .tl-why { margin: 0; font-size: var(--text-sm); color: var(--muted); overflow-wrap: anywhere; white-space: pre-wrap; }
 .tl-why.bad { color: var(--bad-text); }
 .tl-writes { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; font-size: var(--text-sm); }
@@ -52,12 +60,22 @@ a.tl-task:hover { text-decoration: underline; }
 @keyframes tl-in { from { opacity: 0; transform: translateY(6px); } }
 
 /* Settings and Handbook tabs: one field per row, text boxes full width, the receipt under the header. */
-.agp-hb { display: grid; gap: 22px; max-width: 760px; }
+.agp-hb { display: grid; gap: 22px; max-width: 760px; align-content: start; }
+/* Wide: your rules, memory and history on the left, the long handbook beside them. */
+@media (min-width: 1200px) {
+  .agp-hb { grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); grid-template-rows: auto auto 1fr; column-gap: 32px; max-width: none; }
+  .agp-hb > * { grid-column: 1; }
+  .agp-hb > :nth-child(2) { grid-column: 2; grid-row: 1 / span 3; }
+}
 .agp-settings { display: grid; gap: 22px; grid-template-columns: minmax(0, 1fr); align-items: start; max-width: 1280px; }
 @media (min-width: 1100px) { .agp-settings { grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); } }
 .agp-col { display: grid; gap: 22px; min-width: 0; align-content: start; }
 .agp-jobs { display: grid; gap: 6px; margin-top: 14px; }
 .access .li-text { min-width: 0; }
+@media (min-width: 641px) {
+  .agp-settings .access > li { padding-block: 6px; }
+  .agp-settings .access .li-text { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 12px; }
+}
 .access-drawer .drawer-scroll { display: grid; gap: 16px; align-content: start; }
 .access-group { border: 0; margin: 0; padding: 0; min-width: 0; display: grid; gap: 8px; justify-items: start; }
 .access-group legend { font-weight: 650; font-size: var(--text-md); padding: 0; margin-bottom: 6px; }

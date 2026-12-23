@@ -537,6 +537,8 @@ export function TasksPage({ t, view, show, create, onCreate }: TasksPageProps) {
         <div className="tt-row">
           {!mobile && <h1>Tasks</h1>}
           <TasksTabs tab={tab} counts={counts} />
+          {!mobile && <FilterChips filters={filters} onChange={onFilters} board={board} cards={filterable} states={tab === "delegated"} />}
+          {!mobile && <TaskKeys columns={columns} later={tab !== "delegated"} ranks={tab !== "delegated"} />}
           <span className="spacer" />
           {tab === "delegated" && <span className={`tt-asof${t.stale ? " stale" : ""}`} title="Every lane is one snapshot of the board">As of {clockTime(board.asOf)}</span>}
           {(tab === "mine" || tab === "delegated") && <LayoutSwitch mode={mode} onChange={tab === "mine" ? setMineMode : setDelegatedMode} />}
@@ -548,12 +550,12 @@ export function TasksPage({ t, view, show, create, onCreate }: TasksPageProps) {
             <Icon name="plus" size={14} /> {!mobile && <span className="tt-newlabel">New task</span>}
           </button>
         </div>
-        <div className="tt-row">
-          {mobile && search}
-          {mobile ? <FilterSheet filters={filters} onChange={onFilters} board={board} cards={filterable} states={tab === "delegated"} /> : <FilterChips filters={filters} onChange={onFilters} board={board} cards={filterable} states={tab === "delegated"} />}
-          <span className="spacer" />
-          {!mobile && <TaskKeys columns={columns} later={tab !== "delegated"} ranks={tab !== "delegated"} />}
-        </div>
+        {mobile && (
+          <div className="tt-row">
+            {search}
+            <FilterSheet filters={filters} onChange={onFilters} board={board} cards={filterable} states={tab === "delegated"} />
+          </div>
+        )}
         {found.note && <p className="search-note">{NOTE_TEXT[found.note]}</p>}
       </header>
       <main className={`tk${mode === "board" ? " tk-board" : ""}`} aria-label={tab === "mine" ? "Mine" : tab === "delegated" ? "Delegated" : tab === "planning" ? "Planning" : "All"}>

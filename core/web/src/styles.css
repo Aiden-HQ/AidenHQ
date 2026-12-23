@@ -811,8 +811,7 @@ kbd {
 
 /* Overview: the three periods, then the limits. The figure is the hero; the delta reads as a sentence. */
 /* The three stat tiles stack in one column and share the height of the Limits card beside them; below 1100px they sit in a row above it. */
-.cost-overview { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2.2fr); grid-template-rows: repeat(3, 1fr); gap: 12px; align-items: stretch; }
-.cost-limits { grid-column: 2; grid-row: 1 / span 3; }
+.cost-overview { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(0, 2fr); gap: 12px; align-items: stretch; }
 .cost-tile { display: grid; align-content: start; gap: 4px; padding: 14px 16px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow); min-width: 0; }
 .cost-tile-label { font-size: var(--text-sm); color: var(--muted); font-weight: 550; }
 .cost-tile-value { font-size: var(--text-3xl); line-height: 1.1; font-weight: 650; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
@@ -906,7 +905,7 @@ a.cost-top-name:focus-visible { outline: 2px solid var(--accent); outline-offset
 
 @media (max-width: 1100px) {
   .cost-overview { grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: auto; }
-  .cost-limits { grid-column: 1 / -1; grid-row: auto; }
+  .cost-limits { grid-column: 1 / -1; }
   .cost-drill-grid { grid-template-columns: minmax(0, 1fr); }
   .ct-models .ct-wide { display: none; }
   .ct-models .ct-row { grid-template-columns: minmax(120px, 2fr) 76px 52px 60px 70px; }
