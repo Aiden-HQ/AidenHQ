@@ -1,6 +1,6 @@
 import { HostFns } from "@aidenhq/core-sdk";
 import type { Refusal, WorkspaceId } from "../kinds/index.ts";
-import type { ModuleHost } from "../modhost/index.ts";
+import { HostRefused, type ModuleHost } from "../modhost/index.ts";
 import { createSpeech, type SpeechDeps } from "../speech/index.ts";
 
 // `speech.say`: a short text in the voice and engine of the Board's Listen, as a WAV a module can play. The same spend
@@ -16,11 +16,13 @@ export function bindSpeechSay(host: ModuleHost, d: SpeechDeps & { ws: WorkspaceI
     Args,
     async (call, args) => {
       const a = Args.parse(args);
+      // A run's spend counts toward its task's cap, which this keyed call can't: it is for module code outside one.
+      if (call.ref) throw new HostRefused("speech.say is for module code outside an agent's run");
       const ended = new AbortController();
       call.cleanup.push(() => ended.abort(new Error("the call ended")));
       const signal = AbortSignal.any([ended.signal, AbortSignal.timeout(Math.max(1, Math.min(a.timeout_ms, call.deadline - Date.now())))]);
       const late = new Promise<"late">((resolve) => signal.addEventListener("abort", () => resolve("late"), { once: true }));
-      const work = speech.inTurn(`module:${call.module.name}`, async () => (signal.aborted ? "late" : speech.say(d.ws, { text: a.text, format: "pcm", signal })));
+      const work = speech.inTurn(`module:${call.module.name}`, () => speech.say(d.ws, { text: a.text, format: "pcm", signal }), signal);
       const out = await Promise.race([work, late]);
       if (out === "late" || ("kind" in out && signal.aborted)) return { refused: "timeout", why: "the speech service gave no audio in time" };
       if ("kind" in out) return refused(out);
