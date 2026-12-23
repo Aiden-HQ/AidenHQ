@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { authNeedOf, sourceOps, type HttpRequest, type HttpResponse } from "@aidenhq/core-sdk";
+import { authNeedOf, sourceOps, type HttpRequest, type HttpResponse, type Json, type Page } from "@aidenhq/core-sdk";
 import { sourceWorld, type SourceWorld } from "../../../test/fixtures/source-world.ts";
 import { until } from "../../../test/until.ts";
 import { docsSource } from "../src/source.ts";
@@ -15,6 +15,7 @@ const file = (id: string, extra: Record<string, unknown> = {}) => ({ id, name: `
 type Script = {
   drives: string[];
   drivePages?: Record<string, { drives: string[]; nextPageToken?: string }>;
+  driveTokens: string[];
   list: Record<string, ListPage & { pages?: Record<string, ListPage> }>;
   changes: unknown[];
   left?: string[];
@@ -44,6 +45,7 @@ function drive(script: Script) {
     if (p === "/drives") {
       script.driveLists = (script.driveLists ?? 0) + 1;
       const token = u.searchParams.get("pageToken") ?? "";
+      script.driveTokens.push(token);
       const page = script.drivePages ? script.drivePages[token] : { drives: script.drives };
       return j(200, { drives: (page?.drives ?? []).map((id) => ({ id })), ...(page?.nextPageToken === undefined ? {} : { nextPageToken: page.nextPageToken }) });
     }
@@ -74,7 +76,7 @@ function drive(script: Script) {
     return j(404, { error: { code: 404, message: `unscripted ${p}` } });
   };
 }
-const script = (o: Partial<Script> = {}): Script => ({ drives: [], list: {}, changes: [], get: {}, listed: [], queries: [], ...o });
+const script = (o: Partial<Script> = {}): Script => ({ drives: [], list: {}, changes: [], get: {}, listed: [], queries: [], driveTokens: [], ...o });
 
 async function world(s: Script, fn: (s: SourceWorld) => Promise<void>) {
   const w = await sourceWorld({ module: "google", connection: "google_workspace", impl: (now) => docsSource({ now }), http: drive(s), at: AT, pin: true, features: ["meetings"], bulk: true });
@@ -350,6 +352,58 @@ test("shared-drive enumeration checkpoints its page and collected ids across cal
     expect(second).toMatchObject({ done: false, next: { page: "d1|" }, state: { set: { historyDrives: { ids: ["d1", "d2"], complete: true } } } });
     expect(sc.driveLists).toBe(2);
     expect(sc.listed).toEqual(["shared"]);
+  });
+}, 60_000);
+
+const applyState = (state: Record<string, Json>, page: Page): Record<string, Json> => {
+  const merged = { ...state, ...(page.state?.set ?? {}) };
+  for (const key of page.state?.del ?? []) delete merged[key];
+  return merged;
+};
+
+test("a new history window ignores a stale listed shared-drive checkpoint", async () => {
+  const sc = script({
+    drivePages: { "": { drives: ["d1"] }, old: { drives: ["stale"] } },
+    list: { user: { files: [file("u1")] }, shared: { files: [file("s1")] }, d1: { files: [file("a1")] } },
+  });
+  await world(sc, async (s) => {
+    const window = { since: AT.toISOString(), until: AT.toISOString() };
+    const stale: Record<string, Json> = { email: MAIL, historyDrives: { ids: ["stale"], page: "old", complete: false, listed: true } };
+    const tight = { ...s.ctx, call: { ...s.ctx.call, deadline: () => Date.now() + 10_000 } };
+    const yielded = await s.impl.fetch({ account: "acct", scope: "drive" }, window, "history", stale, tight);
+    expect(yielded).toMatchObject({ unread: true, done: false, yieldMs: 60_000 });
+    expect(yielded.state).toBeUndefined();
+    expect(sc.listed).toEqual([]);
+
+    const first = await s.impl.fetch({ account: "acct", scope: "drive" }, window, "history", stale, s.ctx);
+    expect(first.next).toMatchObject({ page: "shared|" });
+    expect(first.state?.del).toContain("historyDrives");
+    expect(sc.listed).toEqual(["user"]);
+    expect(sc.driveTokens).toEqual([]);
+
+    const second = await s.impl.fetch({ account: "acct", scope: "drive" }, { ...window, page: "shared|" }, "history", applyState(stale, first), s.ctx);
+    expect(second).toMatchObject({ done: false, next: { page: "d1|" }, state: { set: { historyDrives: { ids: ["d1"], complete: true } } } });
+    expect(sc.listed).toEqual(["user", "shared"]);
+    expect(sc.driveTokens).toEqual([""]);
+  });
+}, 60_000);
+
+test("a new history window re-enumerates shared drives instead of reusing a complete checkpoint", async () => {
+  const sc = script({
+    drivePages: { "": { drives: ["d1"] }, old: { drives: ["stale"] } },
+    list: { user: { files: [] }, shared: { files: [] }, d1: { files: [file("a1")] } },
+  });
+  await world(sc, async (s) => {
+    const window = { since: AT.toISOString(), until: AT.toISOString() };
+    const stale: Record<string, Json> = { email: MAIL, historyDrives: { ids: ["stale"], complete: true } };
+    const first = await s.impl.fetch({ account: "acct", scope: "drive" }, window, "history", stale, s.ctx);
+    expect(first.next).toMatchObject({ page: "shared|" });
+    expect(first.state?.del).toContain("historyDrives");
+
+    const second = await s.impl.fetch({ account: "acct", scope: "drive" }, { ...window, page: "shared|" }, "history", applyState(stale, first), s.ctx);
+    expect(second).toMatchObject({ done: false, next: { page: "d1|" }, state: { set: { historyDrives: { ids: ["d1"], complete: true } } } });
+    expect(sc.listed).toEqual(["user", "shared"]);
+    expect(sc.driveTokens).toEqual([""]);
   });
 }, 60_000);
 
