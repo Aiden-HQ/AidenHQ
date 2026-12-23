@@ -138,7 +138,7 @@ function anyones(sentence: string, words: Word[], others: Set<string>): Hit | un
   return (greeted || (hit.exact && pause)) && asks(after) ? hit : undefined;
 }
 
-/** What was asked: `text` as it was said, with the name as it is where it was misheard, `rest` without the name ("" when only the name was said). */
+/** What was asked: `text` as it was said, `rest` without the name ("" when only the name was said). */
 export type Called = { text: string; rest: string; unsure?: true };
 
 export function called(line: string, name: string, others: string[]): Called | undefined {
@@ -153,11 +153,26 @@ export function called(line: string, name: string, others: string[]): Called | u
     const rest = [after || before, ...all.slice(i + 1)].join(" ").trim();
     const said = plainWords(rest);
     if (said.length && said.every((w) => CLOSERS.has(stem(w)))) return undefined;
-    // "Hayden, when is it?" would read as asked of a Hayden.
-    const named = hit.exact ? sentence : `${sentence.slice(0, words[hit.from]?.from)}${name}${sentence.slice(words[hit.to - 1]?.to)}`;
-    return { text: [named, ...all.slice(i + 1)].join(" "), rest: said.length ? rest : "" };
+    return { text: all.slice(i).join(" "), rest: said.length ? rest : "" };
   }
   return undefined;
+}
+
+/** The line with the assistant's own name where it was spoken to by a misheard one: "Hayden, when is it?" reads as asked of a Hayden. */
+export function spelled(line: string, name: string, others: string[]): string {
+  const theirs = new Set(others.flatMap(plainWords));
+  let at = 0;
+  for (const sentence of sentences(line)) {
+    at = line.indexOf(sentence, at);
+    const words = wordsOf(sentence);
+    const hit = hits(words, name, theirs).find((h) => spokenTo(sentence, words, h));
+    if (!hit) continue;
+    if (hit.exact) return line;
+    // "Hey Ayden" can be heard as one name.
+    const from = words.findIndex((w, n) => n >= hit.from && (n === hit.to - 1 || !OPENERS.has(w.text)));
+    return `${line.slice(0, at + (words[from]?.from ?? 0))}${name}${line.slice(at + (words[hit.to - 1]?.to ?? 0))}`;
+  }
+  return line;
 }
 
 /** A plain question right after a pause, and before the pause a word that may be the name misheard: only the model can tell. */

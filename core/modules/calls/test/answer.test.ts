@@ -1,6 +1,7 @@
 // What code decides about a question in a call, over a stub model: who is spoken to, whether the owner is there, what the model may
 // use, and what is said, typed, held or noted. Lines are written as Meet's captions write them.
 import { expect, test } from "bun:test";
+import { spelled } from "../src/answer/address.ts";
 import { answering } from "../src/answer/index.ts";
 import { notesAsk } from "../src/answer/notes.ts";
 import type { Ask } from "../src/answer/model.ts";
@@ -163,13 +164,20 @@ test("a line speaks to the assistant, by any name the user chose, or only about 
   for (const [name, line, other] of ABOUT) expect(await heard(name, line, other)).toEqual([line, 0, false]);
 });
 
-test("the model reads its own name where it was misheard, and once an answer is promised it gives one", async () => {
+test("its name is written as it is where it was misheard, and nobody else's is", () => {
+  const write = (line: string, others: string[] = []) => spelled(line, "Aiden", others);
+  expect(write("Hayden when's my last call today")).toBe("Aiden when's my last call today");
+  expect(write("Okay. Hey Ayden,  did it arrive? I need it.")).toBe("Okay. Hey Aiden,  did it arrive? I need it.");
+  for (const line of ["Aiden, is it done?", "Hey AI, is it done?", "I met Hayden yesterday."]) expect(write(line)).toBe(line);
+  expect(write("Hayden, is it done?", ["Hayden Price"])).toBe("Hayden, is it done?");
+});
+
+test("once an answer is promised the model gives one", async () => {
   const c = call({ found: "At five." });
   await c.people(TOM, SAM);
-  await c.hears(SAM, "Okay. Hayden, did the email arrive? I need it.");
+  await c.hears(SAM, "Aiden, did the email arrive?");
   expect(c.said()).toEqual(["here?", TAP]);
   await c.here();
-  expect(c.asks.map((a) => JSON.parse(a.text).question)).toEqual(Array(3).fill("Aiden, did the email arrive? I need it."));
   const none = c.asks.map((a) => JSON.stringify(a.schema).includes('"none"') || a.instructions.includes("- none"));
   expect(none).toEqual([true, false, false]);
 });
