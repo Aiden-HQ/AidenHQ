@@ -181,7 +181,7 @@ const scripts: Record<string, AttemptBody> = {
     if (!r) throw new Error("no sandbox wired");
     const { rows } = await pool.query("select c.name, c.prompt, c.repos from core.tasks t join public.test_boxes c on c.name = split_part(t.title, ' ', 2) where t.id = $1", [a.task]);
     const { name, prompt, repos } = z.object({ name: z.string(), prompt: z.string(), repos: z.array(z.string()) }).parse(rows[0]);
-    const ask = { prompt, fullPrompt: prompt, handbook: "# Gate\n", model: env.SANDBOX_MODEL, effort: "high", skills: [], repos, notes: [], tools: [], catalog: { all: [], core: [] }, web: false, agentName: "Gate", provider: "openrouter" as const };
+    const ask = { prompt, fullPrompt: prompt, handbook: "# Gate\n", prefixRev: "test", model: env.SANDBOX_MODEL, effort: "high", skills: [], repos, notes: [], tools: [], catalog: { all: [], core: [] }, web: false, agentName: "Gate", provider: "openrouter" as const };
     const keep = (result: unknown) => pool.query("insert into public.test_results (task, name, result) values ($1, $2, $3) on conflict (task, name) do update set result = $3", [a.task, name, JSON.stringify(result)]);
     const launched = Launched.parse(await a.step("box:launch", () => r.launch(a, ask, "box")));
     if ("kind" in launched) return (await keep(launched), {});

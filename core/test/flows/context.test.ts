@@ -938,6 +938,93 @@ test("a refreshed context starts a fresh thread even when the box's served catal
   expect((await w.q("select spec->>'fresh' as fresh from core.sandboxes where id = $1", [second.id]))[0]).toEqual({ fresh: "true" });
 });
 
+test("a refreshed context still starts a fresh thread after a refused launch", async () => {
+  await start({ manualBoxes: true });
+  const agent = await worker("fresh-owed");
+  await tool("slack", "read");
+  await grant(agent, "slack", "read");
+  const task = await w.task(agent);
+  const first = await nthBox(w, task, 1);
+  const item = async (sql: string) => (await w.q(sql, [w.ws, first.item]))[0];
+  const prefix = async () => String((await item("select prefix_rev from core.contexts where workspace_id = $1 and work_item = $2"))?.prefix_rev);
+  const freshThread = async () => (await item("select fresh_thread from core.contexts where workspace_id = $1 and work_item = $2"))?.fresh_thread;
+  const before = await prefix();
+  // The first box leaves a session the next run could resume when the served catalog is unchanged.
+  await w.tx(async (t) => {
+    await t.tx.query("update core.sandboxes set state = 'exited', result = $2, run_state = '{}', ended_at = now() where id = $1", [first.id, JSON.stringify({ exit: "harness_failed", final: "", why: "boom", harnessSession: "thread-1" })]);
+    await resumeWait(t, first.wait, { exited: true });
+  });
+  await until("the first run fails", async () => (await w.attempts(task))[0]?.state === "failed" || undefined);
+  // A new grant on a needs_connect connection changes the offered set but not the box's served catalog.
+  await w.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'gh', 'official', 'd', 'loaded')", [w.ws]);
+  await w.q("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'gh', 'gh', '{\"kind\":\"http\"}', 'needs_connect')", [w.ws]);
+  await tool("gh", "pr_read");
+  await grant(agent, "gh", "pr_read");
+  // The task's cap refuses the launch after the context has already refreshed.
+  await w.q("insert into core.settings (workspace_id, key, value) values ($1, 'task_usd', '0.01'::jsonb)", [w.ws]);
+  await w.q("insert into core.spend (workspace_id, attempt_id, effect_key, step, status, cost_usd) values ($1, $2, 'spent', 'spent', 'settled', 1)", [w.ws, (await w.attempts(task))[0]?.id]);
+  await w.tx((x) => retry(x, agent, task, w.owner));
+  w.clock.offsetMs += 61_000;
+  await w.core.pass();
+  await until("the launch is refused at the task cap", async () => (await w.attempts(task)).some((a) => a.state === "failed" && a.why?.startsWith("Task spend cap reached")) || undefined);
+  expect(await prefix()).not.toBe(before);
+  expect(await freshThread()).toBe(true);
+  // Room again: the retry starts a fresh thread under the refreshed handbook and consumes the need.
+  await w.q("delete from core.spend where workspace_id = $1 and effect_key = 'spent'", [w.ws]);
+  await w.tx((x) => retry(x, agent, task, w.owner));
+  w.clock.offsetMs += 61_000;
+  await w.core.pass();
+  const second = await nthBox(w, task, 2);
+  expect(second.handbook).toContain("## More tools");
+  expect(second.handbook).toContain("pr_read");
+  expect((await w.q("select spec->>'fresh' as fresh from core.sandboxes where id = $1", [second.id]))[0]).toEqual({ fresh: "true" });
+  expect(await freshThread()).toBe(false);
+});
+
+test("a contract successor keeps the context while a stopping box is still live", async () => {
+  await start({ manualBoxes: true });
+  const agent = await worker("stopper");
+  await tool("slack", "read");
+  await grant(agent, "slack", "read");
+  const task = await w.task(agent);
+  const first = await nthBox(w, task, 1);
+  const [pending] = await w.q("select live_run from core.pending where workspace_id = $1 and agent_id = $2 and task_id = $3", [w.ws, agent, task]);
+  const firstRun = String(pending?.live_run);
+  const [wi] = await w.q("select origin_key from core.work_items where workspace_id = $1 and id = $2", [w.ws, first.item]);
+  const stored = async () => {
+    const [row] = await w.q("select c.prefix_rev, p.tools from core.contexts c join core.context_prefixes p on p.workspace_id = c.workspace_id and p.rev = c.prefix_rev where c.workspace_id = $1 and c.work_item = $2", [w.ws, first.item]);
+    return { prefixRev: String(row?.prefix_rev), tools: (Array.isArray(row?.tools) ? row.tools : []).map((t: { connection: string; tool: string }) => `${t.connection}.${t.tool}`) };
+  };
+  const before = await stored();
+  // The box has been asked to stop but has not exited yet; a contract successor can still adopt it.
+  await w.q("update core.sandboxes set state = 'running', stop_reason = 'deadline' where id = $1", [first.id]);
+  await w.q("update core.tools set drift = $2 where workspace_id = $1 and connection = 'slack' and tool = 'read'", [w.ws, "its module did not answer its tool list"]);
+  await w.tx(async (x) => {
+    const successor = await x.engine.spawn(x.tx, { kind: "attempt", key: "successor:1", input: { ws: w.ws, agent, task, item: first.item }, contract: 1, origKey: String(wi?.origin_key) });
+    await x.tx.query("update core.pending set live_run = $2 where workspace_id = $1 and agent_id = $3 and task_id = $4 and live_run = $5", [w.ws, successor, agent, task, firstRun]);
+    await x.tx.query("update core.attempts set state = 'superseded', waiting = null, ended_at = now(), why = 'contract replaced' where id = $1 and state = 'running'", [firstRun]);
+  });
+  await until("the successor waits on the adopted box", async () =>
+    (await w.q("select 1 from core.attempts where workspace_id = $1 and task_id = $2 and id <> $3 and state = 'running' and waiting->>'name' is not null", [w.ws, task, firstRun])).length > 0 || undefined,
+  );
+  expect(await stored()).toEqual(before);
+});
+
+test("a context step journaled before the refreshed flag resumes", async () => {
+  await start({ manualBoxes: true });
+  const agent = await worker("legacy-step");
+  await tool("slack", "read");
+  await grant(agent, "slack", "read");
+  const task = await w.task(agent);
+  const first = await nthBox(w, task, 1);
+  const [attempt] = await w.attempts(task);
+  // As a completed step from before `refreshed` existed: only `{ prefixRev, at }` in the checkpoint.
+  const stripped = await w.q("update absurd.c_runs set state = state - 'refreshed' where task_id = $1 and checkpoint_name = 'context' and state ? 'refreshed' returning 1", [attempt?.id]);
+  expect(stripped).toHaveLength(1);
+  await failBox(w, first);
+  await until("the run resumes and collects its box", async () => (await w.q("select state from core.sandboxes where id = $1", [first.id]))[0]?.state === "collected" || undefined);
+});
+
 test("agent comments are never owner turns", async () => {
   await start();
   const agent = await worker("listener");

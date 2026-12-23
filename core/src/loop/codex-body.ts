@@ -191,7 +191,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
     // A recipe scope keeps even an Engineer's run from any bundle or read token.
     const bounded = bound !== null || required.scope !== null;
     const named = bounded ? { repos: [], notes: [] } : Named.parse(await a.step("codex:repos", () => d.runs.named(a, engineer ? "clone" : "listed")));
-    const ask: Omit<AgentRunAsk, "prompt" | "fullPrompt" | "provider" | "tools" | "catalog" | "web"> & { provider: ProviderId } = { handbook: ctx.instructions, model: pick.model, effort: pick.effort, skills: bound ? [] : env.agentSkills, ...named, agentName: p.name, provider, ...(taskSince ? { since: taskSince } : {}) };
+    const ask: Omit<AgentRunAsk, "prompt" | "fullPrompt" | "provider" | "tools" | "catalog" | "web"> & { provider: ProviderId } = { handbook: ctx.instructions, prefixRev: ctx.prefixRev, model: pick.model, effort: pick.effort, skills: bound ? [] : env.agentSkills, ...named, agentName: p.name, provider, ...(taskSince ? { since: taskSince } : {}) };
     // A release proof's turns, on the route it was filed for: fresh turns start a fresh thread and a corrective continuation
     // resumes the same one (loop/proof.ts): no reply, pause or nudge.
     const proof = row.executor?.proof;
