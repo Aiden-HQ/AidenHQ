@@ -605,7 +605,7 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
       const deferralRefused = !pausing && res.status === 403 && body["deferred_tools"] !== undefined && DEFERRAL_REFUSED.test(text);
       const modelRefusesDeferral = !pausing && res.status === 400 && body["deferred_tools"] !== undefined && MODEL_REFUSES_DEFERRAL.test(text);
       // Only a bound the gateway wrote itself is lowered to what the credit buys; each time it is smaller, so this ends.
-      const lower = !quiet && kind === "request" && outputBudget && r.affordable !== undefined && r.affordable < (child.output ?? outputBudget.max) ? r.affordable : undefined;
+      const lower = !quiet && kind === "request" && ranNothing(status, generation !== undefined) && outputBudget && r.affordable !== undefined && r.affordable < (child.output ?? outputBudget.max) ? r.affordable : undefined;
       const record = deferralRefused || modelRefusesDeferral || lower !== undefined ? undefined : rec(kind, status);
       // Only a whole error answer naming no generation, or a whole refusal (a 4xx other than a timeout) whatever it named,
       // proves nothing ran; any other is over but unpriced, left for the reconciler.
