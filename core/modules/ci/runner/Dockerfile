@@ -13,7 +13,7 @@
 FROM node:24.24.0-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS node
 RUN npm install -g npm@11.21.3
 
-FROM ghcr.io/actions/actions-runner:2.339.1@sha256:c42d2486c3e48af611257202bf1616cceaa916d5b56d5a1c84a5a138d206e84f
+FROM ghcr.io/actions/actions-runner:2.339.0@sha256:10b27a808cadac719f97ba54e0aad3f97de2809fae33a9d7c0e7173147952359
 ARG TARGETARCH
 USER root
 # iproute2: the product's kernel runs `ip`, which its unit tests reach (the base image has none). The distro's security upgrade runs first, at build time (no per-package pins or floors).
