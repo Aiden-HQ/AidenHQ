@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { rmSync } from "node:fs";
 import { z } from "zod";
-import type { Actor, AgentId, TaskId } from "../../src/kinds/index.ts";
+import { type Actor, type AgentId, AttemptId, type TaskId } from "../../src/kinds/index.ts";
 import { type AttemptCtx, chatTask, comment, createAgent, createTask, startChat } from "../../src/work/index.ts";
 import type { ReviewHook, ToolResult } from "../../src/writes/index.ts";
 import { external } from "../fixture.ts";
@@ -32,6 +32,14 @@ connections:
     sends: { post: { none: "a post with no signature" } }
 default_grants:
   - { id: post, tools: [chatter.post] }
+`),
+  // Its one read is the owner's alone to give.
+  ...module("screen", `title: Screen
+description: A shared screen.
+connections:
+  screen:
+    transport: { kind: http, base: "https://vendor.test/screen", auth: { kind: none } }
+    tools: { read: [look], owner_granted: [look] }
 `),
 };
 type P = Awaited<ReturnType<typeof instanceWorld>>;
@@ -110,6 +118,7 @@ test("the call has no room for a write, code, an app or a page, and reads only c
   const [code, core, tool, gone, clock] = await p.ask([{ ...NEW, reads: ["code"] }, { ...NEW, reads: ["core"] }, { ...NEW, reads: ["jira.create"] }, { ...NEW, reads: ["github"] }, { ...NEW, schedule: "each morning" }]);
   for (const r of [code, core, tool, gone]) expect(refusedWith(r)).toBe("unknown_connection");
   expect(refusedWith(clock)).toBe("invalid");
+  expect(refusedWith((await p.ask([{ ...NEW, reads: ["screen"] }]))[0])).toBe("nothing_to_read");
   expect(await team(p)).toEqual([]);
   expect(await folders(p)).toEqual([]);
 }, 60_000);
@@ -131,6 +140,20 @@ test("only the owner's own message makes one, once: not someone else's words, be
     await h.core.pass();
   });
   expect(refusedWith(mixed[0])).toBe(refused);
+  // Beside the fleet overseer's, which carries the owner's authority from the work it is on.
+  const helper = await h.tx((t) => createAgent(t, { key: "steward", name: "Hal", model: "m" }));
+  await h.q("update core.agents set settler = true where id = $1", [helper]);
+  const work = await h.task(helper);
+  await h.settled(work);
+  const colleague: Actor = { kind: "agent", agent: helper, attempt: AttemptId.parse((await h.attempts(work))[0]?.id) };
+  const beside = await p.run([NEW], async () => {
+    await on(false);
+    await h.tx((t) => comment(t, chat, { body: SAY, by: h.owner }));
+    await h.tx((t) => comment(t, chat, { body: "and one that reads the owner's mail", by: colleague }));
+    await on(true);
+    await h.core.pass();
+  });
+  expect(refusedWith(beside[0])).toBe("not_the_owners_message");
   // Owner authority, but no words of theirs in the run: a task handed over, and a schedule's own.
   expect(refusedWith((await p.run([NEW], () => h.tx((t) => createTask(t, { title: SAY, body: SAY, assignee: { agent: aiden }, by: { kind: "schedule", schedule: crypto.randomUUID() }, authority: "owner" }))))[0])).toBe("not_the_owners_message");
   expect(await team(p)).toEqual([]);
@@ -175,6 +198,20 @@ test("with its connection missing it asks for that, and runs once as soon as it 
   expect(await p.h.q("select 1 from core.tasks where created_by->>'kind' = 'schedule'")).toHaveLength(1);
 }, 60_000);
 
+test("its chat taken away while it runs, the result lands in a new one and goes nowhere else", async () => {
+  const p = await office({ jira: "needs_connect" });
+  told((await p.ask([NEW]))[0]);
+  const id = await idOf(p, "tara");
+  p.h.bodies.set(id, async () => {
+    await p.h.q("update core.agents set chat_task = null where id = $1", [id]);
+    return { reply: "SEC-1 has no assignee." };
+  });
+  await p.h.q("update core.connections set status = 'connected' where name = 'jira'");
+  expect(await results(p, "tara", 1)).toEqual(["SEC-1 has no assignee."]);
+  expect(await p.h.q("select 1 from core.tasks where chat_agent = $1", [id])).toHaveLength(2);
+  expect((await p.h.events("notice.owner")).filter((e) => JSON.stringify(e.body).includes("SEC-1"))).toEqual([]);
+}, 60_000);
+
 test("a review that says no, or a module that can't be put on, leaves nobody on the team and says why", async () => {
   let verdict: "approve" | "reject" = "reject";
   const p = await office({ review: async () => ({ decision: verdict, reason: "it asks for passwords" }) });
@@ -185,8 +222,12 @@ test("a review that says no, or a module that can't be put on, leaves nobody on 
   // The landed module can't be fetched for the pin.
   rmSync(p.root, { recursive: true, force: true });
   await Bun.write(p.root, "not a folder");
-  const said = told((await p.ask([NEW]))[0]);
+  const [first, again] = await p.ask([NEW, NEW]);
+  const said = told(first);
   expect(said.tell_the_owner).toStartWith("Tara, ticket watcher, could not start: ");
+  // The same message again says why, with no link to an agent that isn't there.
+  expect(again).toMatchObject({ kind: "refused", code: "already", why: expect.stringContaining("could not start: ") });
+  expect(JSON.stringify(again)).not.toContain("#/agents/t/");
   expect(await team(p)).toEqual([]);
   expect(await p.h.q("select name from core.modules where tier = 'local'")).toEqual([]);
 }, 60_000);

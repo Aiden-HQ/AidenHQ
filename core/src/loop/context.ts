@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { Actor, Input, isBound, isMap, type RequestPolicy, modelToolName, ownerDecisionsBlock, PromptApplies, selectPrompts, TOOL_NAME, toolUnavailable, withoutGoalArg, type AttemptRef, type UserId } from "../kinds/index.ts";
 import { view as memoryView } from "../memory/index.ts";
-import { isOwnerPrincipal, policyFor, scopeOf } from "../policy/index.ts";
+import { grantCounts, isOwnerPrincipal, policyFor, scopeOf } from "../policy/index.ts";
 import { grantOnly } from "../sandbox/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { AttemptCtx } from "../work/index.ts";
@@ -47,6 +47,7 @@ const AgentRow = z.object({
   effort: z.string().nullable(),
   enabled: z.boolean(),
   settler: z.boolean(),
+  read_only: z.boolean(),
   max_parallel: z.number(),
   module: z.string().nullable(),
   handbook: z.string(),
@@ -139,7 +140,7 @@ const agentOf = async (tx: Tx, ref: Ref) =>
   AgentRow.parse(
     (
       await tx.query(
-        "select key, name, model, effort, enabled, settler, max_parallel, module, handbook, rules, skills from core.agents where workspace_id = $1 and id = $2",
+        "select key, name, model, effort, enabled, settler, read_only, max_parallel, module, handbook, rules, skills from core.agents where workspace_id = $1 and id = $2",
         [ref.ws, ref.agent],
       )
     ).rows[0],
@@ -175,6 +176,7 @@ async function offeredTools(tx: Tx, ref: Ref, d: ContextDeps, o: { item: z.infer
     const t = ToolRow.parse(r);
     // The catalog marks such a tool unavailable at its refresh; one loaded before that refresh is left out here.
     if (toolUnavailable(t.connection, t.tool, t.input_schema)) return [];
+    if (!grantCounts(agent.read_only, t.connection, t.access)) return [];
     if (own.read_only && (t.access !== "read" || t.egress)) return [];
     if (t.needs_owner) ownersAsk.add(`${t.connection}.${t.tool}`);
     return [toolView(t.connection, t.tool, { description: t.description, parameters: withoutGoalArg(t.input_schema), access: t.access, fenced: t.fenced })];

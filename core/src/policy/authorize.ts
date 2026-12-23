@@ -7,7 +7,7 @@ import { currentPrincipal } from "./principal.ts";
 import { held } from "./held.ts";
 import { reserveCall } from "./limits.ts";
 import { policyFor, policyOfPositions } from "./request.ts";
-import { readOnlyWhy, scopeOf } from "./scope.ts";
+import { grantCounts, readOnlyWhy, scopeOf } from "./scope.ts";
 import { spent, type Limits } from "./spend.ts";
 
 type Refused = Extract<Verdict, { kind: "refused" }>;
@@ -34,8 +34,7 @@ const off: Refused = { kind: "refused", code: "not_granted", why: "the owner dis
  * What `check` decides a tool call on besides the run, read fresh and share-locked: the owner's off switch on the connection (it holds
  * for every grant on it; the row is locked whatever its status, so a disable that races a claim waits for it or is seen), the agent's
  * grant and the tool's row. A tool that only the owner grants (`tools.owner_granted`) counts a grant the owner saved directly, never
- * another; the owner's own page action (`tools.owner_only`) counts none. A `read_only` agent's grant counts for a declared read alone,
- * whoever gave it (AidenHQ's own `core` tools stay).
+ * another; the owner's own page action (`tools.owner_only`) counts none. A `read_only` agent's counts as `grantCounts` says, whoever gave it.
  */
 async function toolFacts(tx: Tx, ws: WorkspaceId, agent: AgentId, call: { connection: string; tool: string }): Promise<Refused | { grant: boolean; tool: z.infer<typeof Tool> | undefined }> {
   if ((await tx.query("select status from core.connections where workspace_id = $1 and name = $2 for share", [ws, call.connection])).rows[0]?.status === "disabled") return off;
@@ -43,8 +42,7 @@ async function toolFacts(tx: Tx, ws: WorkspaceId, agent: AgentId, call: { connec
   const row = await tx.query("select access, signs, needs_owner, review, sends, drift, visibility, egress, outside, grants from core.tools where workspace_id = $1 and connection = $2 and tool = $3 for share", [ws, call.connection, call.tool]);
   const tool = row.rows[0] ? Tool.parse(row.rows[0]) : undefined;
   const counts = tool === undefined || tool.grants === "any" ? Boolean(grant.rowCount) : tool.grants === "owner" && grant.rows[0]?.by_owner === true;
-  const reads = grant.rows[0]?.read_only !== true || call.connection === "core" || tool?.access === "read";
-  return { grant: counts && reads, tool };
+  return { grant: counts && grantCounts(grant.rows[0]?.read_only === true, call.connection, tool?.access), tool };
 }
 
 // The only caller of `check`: everything it decides on is read fresh and share-locked in the caller's transaction, so a

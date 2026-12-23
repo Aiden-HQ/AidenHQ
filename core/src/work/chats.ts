@@ -61,11 +61,11 @@ export async function recordChatReply(w: Pick<W, "tx" | "ws" | "taskLink">, o: {
   });
 }
 
-const Reporting = z.object({ report: Report, title: z.string(), number: z.coerce.number() });
+const Reporting = z.object({ report: Report, title: z.string(), number: z.coerce.number(), agent: AgentId });
 /** Where the results of `task` go, when it is a run of a schedule that reports in a chat (a repeat made on the owner's word, a routine with `report: chat`); undefined for any other task, and once that schedule is gone. */
 export async function reportOf(w: Pick<W, "tx" | "ws">, task: TaskId): Promise<z.infer<typeof Reporting> | undefined> {
   const { rows } = await w.tx.query(
-    `select s.task_template->'report' || jsonb_strip_nulls(jsonb_build_object('chat', case when s.task_template->'report' ? 'own' then a.chat_task end)) as report, t.title, t.number
+    `select s.task_template->'report' || jsonb_strip_nulls(jsonb_build_object('chat', case when s.task_template->'report' ? 'own' then a.chat_task end)) as report, t.title, t.number, s.agent_id as agent
        from core.tasks t join core.schedules s on s.workspace_id = t.workspace_id and s.id::text = t.created_by->>'schedule' join core.agents a on a.workspace_id = s.workspace_id and a.id = s.agent_id
       where t.workspace_id = $1 and t.id = $2 and s.task_template ? 'report'`,
     [w.ws, task],
@@ -76,12 +76,13 @@ export async function reportOf(w: Pick<W, "tx" | "ws">, task: TaskId): Promise<z
 const NOTHING = "Nothing to report this time. When a later run finds nothing, it stays quiet.";
 /**
  * One run's result, posted once where the repeat was asked for: a line in that conversation, which wakes no one, and the owner's
- * channel when they wrote from one. A repeat made with no conversation (their MCP) reports on their channels. With no words
+ * channel when they wrote from one. A repeat made with no conversation (their MCP) reports on their channels; one for its agent's own chat goes nowhere else. With no words
  * there was nothing to report. The caller holds the conversation's lock.
  */
 export async function postResult(w: W, to: z.infer<typeof Reporting>, o: { task: TaskId; actor: Actor; effect: { key: string; item: string }; words: string | undefined }): Promise<void> {
   const { chat, via, own } = to.report;
   const text = `${own ? "" : `**${to.title}**\n\n`}${o.words ?? NOTHING}`;
+  if (own && !chat) return;
   if (!chat) return void (await recordNotice(w.tx, w.ws, { source: "core", key: o.effect.key, actor: o.actor, task: o.task, notice: { kind: "report", text: noticeText(w, to.number, text), dedupe_key: o.effect.key } }));
   await comment(w, chat, { body: text, by: o.actor, effect: o.effect, attach: true });
   await w.tx.query("update core.tasks set settled_at = null where workspace_id = $1 and id = $2 and settled_at is not null", [w.ws, chat]);

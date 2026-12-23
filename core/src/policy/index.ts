@@ -2,7 +2,7 @@ export { admit, authorityOf, isOwnerPrincipal, lowest, type Verdict } from "./de
 export { authorize, authorizeAgent, type Authorized } from "./authorize.ts";
 export { boxHolds, holds, holdsUnderTaskLock } from "./held.ts";
 export { readTotals, hasSpendRoom, billedCall, cappedTasks, installLimitTasks, CAP_REFUSAL, chargeChild, closeEnvelope, interruptChildren, isEnvelope, leaveUnpriced, noteCall, modelStep, openTaskSpend, PolicyRefused, reconcileSpend, recordPlanCost, settleEstimates, releaseUnstarted, reserveEnvelope, roomUsd, reserveKeyed, settle, spent, taskSpentUsd, stampGeneration, TASK_USD, type BilledOpts, type CallRecord, type GenerationLookup, type KeyedBilling, type SpendRef, type SpendRow, type KeyedStatus, type Limits, type LimitsOf, type ModelAttempt, type ModelStep, type TrueUp } from "./spend.ts";
-export { requiredToolGaps, scopeOf } from "./scope.ts";
+export { grantCounts, requiredToolGaps, scopeOf } from "./scope.ts";
 export { spendMeter } from "./meter.ts";
 export { openAskThread, outsideOf, policyFor, principalNow, policyOfActor, policyOfFiling, policyOfPositions, provenanceOfWrite, requestStep, revokePolicies } from "./request.ts";
 export { boundStart, outsideBudgetExempt, OUTSIDE_ROUTE, pruneUsage, SPENT } from "./limits.ts";

@@ -35,8 +35,8 @@ export const AGENT_NEW_SCHEMA = {
   additionalProperties: false,
 };
 
-/** What `agent_new` needs of the install beyond the code host. `label`: a connection's name as the owner knows it. */
-export type NewAgents = Pick<WorkDeps, "now" | "attests"> & { label(connection: string): string; timeFormat(ws: WorkspaceId): Promise<ClockFormat> };
+/** What `agent_new` needs of the install beyond the code host. `label`: a connection's name as the owner knows it; `reads`: what a manifest's `read` of it grants (undefined: no tools loaded yet). */
+export type NewAgents = Pick<WorkDeps, "now" | "attests"> & { label(connection: string): string; reads(tx: Tx, ws: WorkspaceId, connection: string): Promise<string[] | undefined>; timeFormat(ws: WorkspaceId): Promise<ClockFormat> };
 
 // A name is picked by the job's first letter (Tara, ticket watcher), then the rest in order, the first that is free. None is a shipped agent's.
 const NAMES = "Ada Ben Cleo Dana Eli Finn Gwen Hugo Ida Jude Kira Leo Mona Nico Olga Pia Quinn Remy Suki Tara Uma Vera Wes Xena Yara Zane Amos Bea Cole Demi Ezra Faye Gus Hana Ivo Juno Kit Lena Milo Nell Otis Petra Rafa Saul Toby Vince Wren Yuri Zoe".split(" ");
@@ -52,6 +52,10 @@ const keyOf = (name: string) => {
 const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 const list = (xs: string[]) => (xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs.at(-1)}`);
 
+const Made = z.object({ name: z.string(), args: z.unknown(), mine: z.boolean(), landed: z.boolean(), failed: z.string().nullable(), live: z.boolean() });
+const standing = (m: z.infer<typeof Made>) =>
+  m.live ? `that message already made an agent, [open it](#/agents/t/${m.name})` : !m.landed ? "the agent that message asked for is still being made" : (m.failed ?? "the agent that message made is off now");
+
 /** The owner's message this run answers, the request this very call (`effect`) already recorded, or why no agent is made. */
 export async function askOf(tx: Tx, ref: AttemptRef, effect: string | undefined, d: NewAgents): Promise<{ asked: string } | { args: unknown } | Refusal> {
   const run = z.object({ item: z.string(), scheduled: z.boolean() }).optional().parse(
@@ -60,15 +64,18 @@ export async function askOf(tx: Tx, ref: AttemptRef, effect: string | undefined,
   const asked = run && !run.scheduled ? await askedInRun({ tx, ws: ref.ws, ...d }, { item: run.item, task: ref.task }) : undefined;
   if (ref.authority !== "owner" || !asked) return refuse("not_the_owners_message", "nothing was made: a new agent comes only from the owner's own message, and this run has none, or has someone else's words beside it. Tell them so plainly; sending it again as a message of its own works");
   // One message makes one agent, however often it is delivered (`writes_agent_new` holds two calls at once to it).
-  const made = z.object({ name: z.string(), args: z.unknown(), mine: z.boolean() }).optional().parse(
-    (await tx.query("select args->>'name' as name, args, effect_key is not distinct from $3 as mine from core.writes where workspace_id = $1 and connection = 'code' and tool = 'agent_new' and args->>'asked' = $2 and state not in ('failed', 'refused', 'cancelled') limit 1", [ref.ws, asked.id, effect ?? null])).rows[0],
+  const made = Made.optional().parse(
+    (await tx.query(
+      `select w.args->>'name' as name, w.args, w.effect_key is not distinct from $3 as mine, w.state = 'delivered' as landed, w.outcome->>'tell_the_owner' as failed,
+              exists (select 1 from core.agents a where a.workspace_id = w.workspace_id and a.key = w.args->>'name' and a.module = a.key and a.enabled) as live
+         from core.writes w where w.workspace_id = $1 and w.connection = 'code' and w.tool = 'agent_new' and w.args->>'asked' = $2 and w.state not in ('failed', 'refused', 'cancelled') limit 1`,
+      [ref.ws, asked.id, effect ?? null],
+    )).rows[0],
   );
   if (made?.mine) return { args: made.args };
-  if (made) return refuse("already", `that message already made an agent, and nothing new was made: [open it](#/agents/t/${made.name}). For another one, the owner asks in a message of its own`);
+  if (made) return refuse("already", `nothing new was made: ${standing(made)}. For another one, the owner asks in a message of its own`);
   return { asked: asked.id };
 }
-
-const Conn = z.object({ name: z.string(), known: z.boolean(), reads: z.boolean() });
 
 /** The files of the module that is this agent, as the Architect would write them, under a name nothing here has; or what is wrong with the ask. `landed`: the instance repository's module folders. */
 export async function renderAgent(tx: Tx, ws: WorkspaceId, a: AgentNewArgs, d: NewAgents, landed: ReadonlySet<string>): Promise<{ name: string; files: Record<string, string>; plan: string } | Refusal> {
@@ -76,10 +83,11 @@ export async function renderAgent(tx: Tx, ws: WorkspaceId, a: AgentNewArgs, d: N
   if (bad) return refuse("invalid", bad);
   if (a.timezone !== undefined && !validZone(a.timezone)) return refuse("invalid", `${a.timezone} is not a time zone; use an IANA name such as Asia/Dubai`);
   const reads = [...new Set(a.reads)];
-  const conns = (await tx.query("select c.name, exists (select 1 from core.tools t where t.workspace_id = c.workspace_id and t.connection = c.name) as known, exists (select 1 from core.tools t where t.workspace_id = c.workspace_id and t.connection = c.name and t.access = 'read' and t.drift is null) as reads from core.connections c where c.workspace_id = $1 and c.name = any($2)", [ws, reads])).rows.map((r) => Conn.parse(r));
-  const unknown = reads.filter((n) => !conns.some((c) => c.name === n));
+  const here = new Set((await tx.query("select name from core.connections where workspace_id = $1 and name = any($2)", [ws, reads])).rows.map((r) => String(r.name)));
+  const unknown = reads.filter((n) => !here.has(n));
   if (unknown.length) return refuse("unknown_connection", `there is no connection ${unknown.join(", ")} to read; fleet_catalog lists them (the web and the owner's tasks need none)`);
-  const mute = conns.filter((c) => c.known && !c.reads).map((c) => c.name);
+  const mute: string[] = [];
+  for (const c of reads) if ((await d.reads(tx, ws, c))?.length === 0) mute.push(c);
   if (mute.length) return refuse("nothing_to_read", `${mute.join(", ")} has nothing an agent can read`);
 
   const taken = new Set((await tx.query("select lower(name) as x from core.agents where workspace_id = $1 union select key from core.agents where workspace_id = $1 union select name from core.modules where workspace_id = $1", [ws])).rows.map((r) => String(r.x)));

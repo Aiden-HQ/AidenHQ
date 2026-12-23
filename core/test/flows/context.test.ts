@@ -89,6 +89,19 @@ test("ungranted tools are absent", async () => {
   expect(JSON.stringify(spec)).not.toContain("slack_delete_everything");
 });
 
+test("a read_only agent is offered only the reads among its grants, a saved write included", async () => {
+  await start();
+  const agent = await worker("reader");
+  await tool("slack", "read");
+  await tool("slack", "post", { access: "write" });
+  await grant(agent, "slack", "read");
+  await grant(agent, "slack", "post");
+  await w.q("update core.agents set read_only = true where id = $1", [agent]);
+  runs(agent, 1);
+  await w.settled(await w.task(agent));
+  expect(own(w.served(agent)[0] ?? [])).toEqual(["slack__read"]);
+}, 30_000);
+
 test("module prompts and skills reach the agent from any tier", async () => {
   const root = mkdtempSync(join(tmpdir(), "kit-"));
   try {

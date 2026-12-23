@@ -70,7 +70,7 @@ export { netPolicy, type NetPolicy } from "./netpolicy.ts";
 export { createMcp } from "./mcp.ts"; // test seam: a write's 401, a caller's end and a deadline at the MCP client itself
 export { KIT_KINDS, kitFiles } from "./kits.ts";
 export { ownerAction } from "./setup.ts";
-export { syncTeams } from "./declarations.ts";
+export { readsOf, syncTeams } from "./declarations.ts";
 export { checkLocalModules } from "./check-local.ts";
 export { type LoadedModule, type Registry, type SettingsView } from "./registry.ts";
 export { TIER } from "./module.ts";

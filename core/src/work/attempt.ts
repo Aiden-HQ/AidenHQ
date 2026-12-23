@@ -16,7 +16,7 @@ import { pageSpendLimit, spendLimitNotice } from "./owner-call.ts";
 import { episodeKey } from "./unarmed-sql.ts";
 import { claimFaultRetry } from "./retries.ts";
 import { reportEpisode } from "./unarmed.ts";
-import {applyPending, applyTask, ATTEMPT_CONTRACT, AttemptInput, assign, cancelRun, close, closeOneRun, comment, createTask, filingKey, priorFiling, emit, enqueue, lockQuestions, remind, wake, notice, ONE_RUN, ONE_RUN_IDLE, RequesterRow, saidOn, startsWork, tellRequester, requestUnarmed, waitOn, type NewTask, type W, type WorkDeps} from "./tasks.ts";
+import {applyPending, applyTask, ATTEMPT_CONTRACT, AttemptInput, assign, cancelRun, close, closeOneRun, comment, createTask, filingKey, priorFiling, emit, enqueue, lockQuestions, remind, wake, notice, ONE_RUN, ONE_RUN_IDLE, quietChatTask, RequesterRow, saidOn, startsWork, tellRequester, requestUnarmed, waitOn, type NewTask, type W, type WorkDeps} from "./tasks.ts";
 export { ONE_RUN } from "./tasks.ts";
 import { claimEffect, recordEffect } from "../engine/index.ts";
 
@@ -184,11 +184,17 @@ const numberOf = async (w: W, task: TaskId): Promise<number> => Number((await w.
 // Every transaction that touches an attempt locks its task first, the order assign and close use, so they never deadlock.
 const lockTask = (tx: Tx, ref: { ws: string; task: string }) => tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [ref.ws, ref.task]);
 
-/** Where a repeat's run reports (`reportOf`). That conversation is locked before the run's own task: stopping the repeat from there takes it, then its runs. */
-async function lockReport(w: W, task: TaskId) {
-  const report = await reportOf(w, task);
-  if (report?.report.chat) await lockTask(w.tx, { ws: w.ws, task: report.report.chat });
-  return report;
+/**
+ * Locks a run's task, and says where the run reports (`reportOf`). That conversation is locked first: stopping the repeat from there
+ * takes it, then its runs. An agent's own chat that is gone by now is made again, as when the run was filed.
+ */
+async function lockRun(w: W, task: TaskId) {
+  const to = await reportOf(w, task);
+  if (to?.report.chat) await lockTask(w.tx, { ws: w.ws, task: to.report.chat });
+  await lockTask(w.tx, { ws: w.ws, task });
+  if (!to?.report.own || to.report.chat) return to;
+  const chat = await quietChatTask(w, to.agent, { kind: "system" });
+  return chat ? { ...to, report: { ...to.report, chat } } : to;
 }
 
 // AUTH(run) in a local step, after the task's lock.
@@ -227,8 +233,7 @@ async function parkItem(w: W, ref: AttemptRef, o: { item: string | null | undefi
 // reported once; a refusal tells nobody but a filing module, except an install limit the owner must raise.
 export async function end(w: W, ref: AttemptRef, o: { state: "refused" | "failed"; why: string; actor: Actor; recovery?: Recovery; code?: RunEndCode }): Promise<Outcome> {
   const { state, why, actor } = o;
-  const report = await lockReport(w, ref.task);
-  await lockTask(w.tx, ref);
+  const report = await lockRun(w, ref.task);
   // The numbering lock before anything takes the event head: a report may file the settler's task (createTask's order). A
   // refusal files nothing but the owner's own limit.
   // A run that lost its box's generation while still holding the task is the machinery's to resume; anything else parks.
@@ -276,8 +281,7 @@ async function sayFailed(w: W, ref: Pick<AttemptRef, "agent" | "task" | "attempt
 const lostWhy = async (w: W, ref: AttemptRef) => ((await w.tx.query("select enabled from core.agents where workspace_id = $1 and id = $2", [w.ws, ref.agent])).rows[0]?.enabled === false ? "agent_off" : "stale_authority");
 /** A run that died before its attempt row existed (the scheduler's orphan pass): its item parks, and is reported once, as any parked item. */
 export async function parkUnclaimed(w: W, o: { agent: AgentId; task: TaskId; run: string; why: string }): Promise<void> {
-  const report = await lockReport(w, o.task);
-  await lockTask(w.tx, { ws: w.ws, task: o.task });
+  const report = await lockRun(w, o.task);
   await lockNumbering(w.tx, w.ws);
   const held = await w.tx.query("select item from core.pending where workspace_id = $1 and agent_id = $2 and task_id = $3 and live_run = $4", [w.ws, o.agent, o.task, o.run]);
   // It never ran, so it held nothing.
@@ -399,8 +403,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
         // A5 then P3, in one transaction; zero rows means the outcome is refused and nothing else changes.
         return await ctx.step("finish", () =>
           tx(async (w): Promise<Outcome> => {
-            const report = await lockReport(w, i.task);
-            await lockTask(w.tx, ref);
+            const report = await lockRun(w, i.task);
             if (out.close) await lockQuestions(w, i.task);
             // A report or a settlement may file a task (the settler's, an incident): the numbering lock goes before the event head, as every filing takes them.
             if (out.unfinished || out.settle) await lockNumbering(w.tx, w.ws);

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { localToolRows, OFFER_ONLY, webToolRows } from "../tool-rows/index.ts";
-import { introduced, markIntroduced, offerStates, pinFor, pinOffer, revokeOffer, revokePolicies, wider, type Declared } from "../policy/index.ts";
+import { grantCounts, introduced, markIntroduced, offerStates, pinFor, pinOffer, revokeOffer, revokePolicies, wider, type Declared } from "../policy/index.ts";
 import { recordNotice } from "../events/index.ts";
 import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
@@ -713,7 +713,7 @@ type ToolRow = { tool: string; access: "read" | "write" | "destructive"; named: 
 // core's own tools, and a connection no loaded module declares); undefined when it has none. `dropping`: not the rows of a
 // module of the load that no longer declares the connection (dropUndeclared removes them once it runs), for checks of what
 // the load itself declares; until then the running revision still serves them to everyone else.
-async function toolsOn({ tx, ws, all }: Load, connection: string, dropping = false): Promise<ToolRow[] | undefined> {
+async function toolsOn({ tx, ws, all }: Pick<Load, "tx" | "ws" | "all">, connection: string, dropping = false): Promise<ToolRow[] | undefined> {
   // The manifest is the revision being loaded: its tools are visible before their owner publishes, and a tool it drops
   // is not granted mid-load from the previous revision's rows.
   for (const m of all.values()) {
@@ -765,9 +765,15 @@ function expand(connection: string, g: "read" | "write" | string[], tools: ToolR
   return tools.filter((t) => !t.named && t.grants === "any" && (t.access === "read" || (g === "write" && t.access === "write"))).map((t) => t.tool);
 }
 
+/** The tools `<connection>: read` in a manifest grants now; undefined while the connection has none loaded. */
+export async function readsOf(l: Pick<Load, "tx" | "ws" | "all">, connection: string): Promise<string[] | undefined> {
+  const tools = await toolsOn(l, connection);
+  return tools && expand(connection, "read", tools);
+}
+
 // What a `read_only` agent never holds on a connection: every tool not declared a read. AidenHQ's own tools (`core`) stay.
 const changing = (connection: string, held: string[], tools: ToolRow[]): string[] =>
-  connection === "core" ? [] : held.filter((t) => tools.find((x) => x.tool === t)?.access !== "read");
+  held.filter((t) => !grantCounts(true, connection, tools.find((x) => x.tool === t)?.access));
 
 const AgentRow = z.object({ id: AgentId, key: z.string(), name: z.string(), module: z.string(), model: z.string(), effort: z.string().nullable(), enabled: z.boolean(), settler: z.boolean(), max_parallel: z.number(), template: z.string().nullable() });
 

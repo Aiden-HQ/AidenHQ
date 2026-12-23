@@ -167,6 +167,27 @@ describe("Add: browse", () => {
     expect(location.hash).toBe("#/agents/add");
   });
 
+  it("leaves the page the owner moved on to alone: the chat is made, and the panel stays closed", async () => {
+    const sent = stubKernel((p, m) => {
+      if (p === "/api/modules") return { modules: [], library: [], problems: [] };
+      if (p === "/api/teammates") return { rows: [], first: null };
+      if (p === "/api/agents") return { roster: [agent("chief-of-staff", "Aiden")], attention: none };
+      if (p === "/api/chats" && m === "POST") return (location.hash = "#/tasks"), { identifier: "WOR-77", task: "t-77" };
+      return undefined;
+    });
+    location.hash = "#/agents/add";
+    let opened = 0;
+    const heard = () => void opened++;
+    window.addEventListener("aidenhq:ask", heard);
+    const el = await mount(createElement(AddView, {}));
+    await typeInto(el.querySelector<HTMLInputElement>("#hire-describe")!, "Chase open deals");
+    await act(async () => button(el, "Ask Aiden").click());
+    await settle();
+    window.removeEventListener("aidenhq:ask", heard);
+    expect(posts(sent, "/api/chats")).toHaveLength(1);
+    expect(opened).toBe(0);
+  });
+
   it("?install=<module> opens that module's teammate pane, with its connection to set up and the owner's one action", async () => {
     stubKernel((p) => {
       if (p === "/api/modules") return { modules: [{ name: "sales", title: "Sales", description: "d", tier: "official", on: false, running: false, why: null, source: null, rev: 1, requires: ["crm"], turnOn: { also: [{ name: "crm", title: "CRM", access: [], rev: 0 }], connect: [] }, neededBy: [], advisories: [], newer: null }], library: [], problems: [] };

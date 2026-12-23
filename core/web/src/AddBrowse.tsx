@@ -257,7 +257,8 @@ function DescribeBar() {
       const { task } = await chatApi.start(FRONT, words, requests.current.idFor(words));
       requests.current.landed();
       setText("");
-      openAsk({ chat: task });
+      // The owner may have moved on while it was sent: the panel opens only over the page that asked.
+      if (location.hash.startsWith("#/agents/add")) openAsk({ chat: task });
     } catch (e) {
       setError(`Couldn't ask ${name}: ${errText(e)}`);
     } finally {
