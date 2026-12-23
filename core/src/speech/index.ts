@@ -29,21 +29,38 @@ const failed = refuse("speech_failed", "The speech service did not answer. Try a
 export function createSpeech(d: SpeechDeps) {
   const engine = async (ws: WorkspaceId) => ((await d.setting(ws)) === "server" ? ("server" as const) : ("openrouter" as const));
 
-  // One request at a time per caller: the next one waits its turn, and a pile-up is refused.
+  // One request at a time per caller: the next one waits its turn, and a pile-up is refused. A waiter whose `signal` aborts
+  // leaves the queue at once.
   const turns = new Map<string, { tail: Promise<unknown>; size: number }>();
-  async function inTurn<T>(caller: string, fn: () => Promise<T>): Promise<T | Refusal> {
+  async function inTurn<T>(caller: string, fn: () => Promise<T>, signal?: AbortSignal): Promise<T | Refusal> {
     const q = turns.get(caller) ?? { tail: Promise.resolve(), size: 0 };
     const busy = refuse("speech_busy", "Still working on your last one. Try again in a moment.");
     if (q.size >= WAITING) return busy;
     turns.set(caller, q);
     q.size++;
+    let held = true;
+    const leave = () => {
+      if (!held) return;
+      held = false;
+      if (--q.size === 0) turns.delete(caller);
+    };
+    let started = false;
+    const gaveUp = () => {
+      if (!started) leave();
+    };
+    signal?.addEventListener("abort", gaveUp, { once: true });
     const asked = Date.now();
-    const run = q.tail.then(async (): Promise<T | Refusal> => (Date.now() - asked > WAIT_MS ? busy : fn()));
+    // An abandoned waiter stays in the chain, so whoever queues behind it still runs after the one in flight.
+    const run = q.tail.then(async (): Promise<T | Refusal> => {
+      started = true;
+      return signal?.aborted || Date.now() - asked > WAIT_MS ? busy : fn();
+    });
     q.tail = run.catch(() => undefined);
     try {
       return await run;
     } finally {
-      if (--q.size === 0) turns.delete(caller);
+      signal?.removeEventListener("abort", gaveUp);
+      leave();
     }
   }
 
@@ -63,7 +80,9 @@ export function createSpeech(d: SpeechDeps) {
     if (!vendor?.hasKey()) return noKey;
     let route: PrivateRoute | undefined;
     try {
-      route = await vendor.route(model);
+      // The list's read has its own, longer limit: a caller that gives up doesn't wait it out.
+      const gaveUp = new Promise<never>((_, reject) => signal?.addEventListener("abort", () => reject(signal.reason), { once: true }));
+      route = await Promise.race([vendor.route(model), gaveUp]);
     } catch (e) {
       log("error", "board", "speech: the zero data retention list could not be read", errText(e).slice(0, 200));
       return noRoute;

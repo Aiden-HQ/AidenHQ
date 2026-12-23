@@ -198,7 +198,14 @@ describe("speech for a module", () => {
     vendor.list = listed();
     const w = await boardModulesWorld(mods, { speech: speech() });
     vendor.hang = true;
+    const sent = vendor.calls.length;
+    const first = say(w, { text: SAID, timeout_ms: 4_000 });
+    await until("the first call to reach the speech service", async () => vendor.calls.length > sent);
+    // One that gave up while waiting leaves its place: the next is not told the module is busy.
     expect(await say(w, { text: SAID, timeout_ms: 1_000 })).toMatchObject({ refused: "timeout" });
+    expect(await say(w, { text: SAID, timeout_ms: 1_000 })).toMatchObject({ refused: "timeout" });
+    expect(await first).toMatchObject({ refused: "timeout" });
+    expect(vendor.calls.length).toBe(sent + 1);
     await until("the call to the speech service to be dropped", async () => vendor.dropped === 1);
     vendor.hang = false;
     // Sent, with its end unknown: it stays held.
