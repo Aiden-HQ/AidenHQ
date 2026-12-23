@@ -47,6 +47,20 @@ export function wav(b: Uint8Array): Wav | null {
   return null;
 }
 
+/** The same words in less time, at the same pitch. As it was made when that fails: slower is better than silent. */
+export async function faster(w: Wav, speed: number): Promise<Wav> {
+  if (speed === 1) return w;
+  const raw = ["-t", "raw", "-r", String(w.rate), "-e", "signed", "-b", "16", "-c", String(w.channels), "-"];
+  try {
+    const p = spawn(["sox", "-V1", ...raw, ...raw, "tempo", "-s", String(speed)], { stdin: w.pcm, stdout: "pipe", stderr: "inherit" });
+    const pcm = new Uint8Array(await new Response(p.stdout).arrayBuffer());
+    if ((await p.exited) === 0 && pcm.length) return { ...w, pcm };
+  } catch (e) {
+    console.error("the voice could not be sped up", e);
+  }
+  return w;
+}
+
 export type Sound = Awaited<ReturnType<typeof startSound>>;
 
 export async function startSound(onExit: () => void, heard: (frames: Uint8Array) => void) {

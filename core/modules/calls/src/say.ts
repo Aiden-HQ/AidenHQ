@@ -44,6 +44,12 @@ async function speech(ctx: HostApi, text: string): Promise<string | undefined> {
   return undefined;
 }
 
+const SPEED = 1.25;
+async function speed(ctx: HostApi): Promise<number> {
+  const set = Number(await readSetting(ctx, "calls_speed"));
+  return set >= 1 && set <= 2 ? set : SPEED;
+}
+
 /** Neither the chat nor its voice reaches the call: it doesn't stay where it can't say what it is or answer. */
 async function unheard(ctx: HostApi, call: string): Promise<void> {
   await finish(ctx.db.query, call, "unheard");
@@ -62,6 +68,7 @@ async function type(ctx: HostApi, call: string, key: string, text: string): Prom
 async function aloud(ctx: HostApi, call: string, key: string, text: string): Promise<Said> {
   const all = parts(text);
   let said = 0;
+  const fast = await speed(ctx);
   let ready = speech(ctx, all[0] ?? "");
   let stopped = false;
   let voice = true;
@@ -73,7 +80,7 @@ async function aloud(ctx: HostApi, call: string, key: string, text: string): Pro
     }
     const next = all[said + 1];
     if (next) (ready = speech(ctx, next)).catch(() => undefined);
-    const { result, reason } = await service.say(ctx, call, `${key}:${said}`, wav, said > 0);
+    const { result, reason } = await service.say(ctx, call, `${key}:${said}`, wav, said > 0, fast);
     if (result === "not_started") {
       voice = reason !== "muted";
       break;
@@ -118,8 +125,9 @@ export async function introduce(ctx: HostApi, call: string): Promise<void> {
   if (!rows[0]) return;
   const wav = await speech(ctx, await introduction(ctx, String(rows[0].name)));
   if (!wav) return unheard(ctx, call);
+  const fast = await speed(ctx);
   for (let n = 0; !ctx.call.signal.aborted; n++) {
-    const { result, reason } = await service.say(ctx, call, `intro:${call}:${n}`, wav, false);
+    const { result, reason } = await service.say(ctx, call, `intro:${call}:${n}`, wav, false, fast);
     if (result === "spoken" || reason === "not_in_call" || reason === "call_over") return;
     await new Promise((done) => setTimeout(done, AGAIN_MS));
   }

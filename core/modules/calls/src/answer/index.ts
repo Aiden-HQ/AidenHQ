@@ -11,7 +11,7 @@ export type Ports = {
   /** One answer in the ask's schema within its `timeout_ms`, or undefined when there is none. */
   model(ask: Ask): Promise<unknown>;
   /** What a task that can only read found, or undefined. It may take longer than anyone waits. */
-  lookUp(x: { id: string; question: string; what: string }): Promise<string | undefined>;
+  lookUp(x: { id: string; question: string; what: string; /** About the server, the agents or their tasks. */ status: boolean }): Promise<string | undefined>;
   /** Typed in the chat, or said aloud (typed after all where it can't speak). Rejects when it did not get there. */
   say(text: string, typed: boolean): Promise<void>;
   /** Whether the call's chat takes messages, as far as is known: it shows only when one is refused. */
@@ -22,14 +22,17 @@ export type Ports = {
   askHere(x: { id: string; lasts: boolean }): Promise<void>;
   askShare(x: { id: string; words: string }): Promise<void>;
   withdrawShare(id: string): Promise<void>;
+  /** The owner's account picture, to know them by in later calls. */
+  remember(photo: string): Promise<void>;
   noteQuestion(x: { id: string; person: string; question: string }): Promise<void>;
   /** Nothing said is heard, and the call could not be told. */
   deaf(): Promise<void>;
   leave(): Promise<void>;
 };
 
-export function answering(who: Who, ports: Ports) {
-  const state = start();
+/** `photo`: the owner's account picture, where an earlier call showed it. */
+export function answering(who: Who, ports: Ports, photo?: string) {
+  const state = start(photo);
   // One thing is said at a time, in order.
   let speaking: Promise<unknown> = Promise.resolve();
 
@@ -62,7 +65,7 @@ export function answering(who: Who, ports: Ports) {
         return on({ kind: "read", id: a.id, reading: reading(raw) });
       }
       case "look_up":
-        return on({ kind: "found", id: a.id, text: await ports.lookUp({ id: a.id, question: a.question, what: a.what }).catch(failed) });
+        return on({ kind: "found", id: a.id, text: await ports.lookUp({ id: a.id, question: a.question, what: a.what, status: a.status }).catch(failed) });
       case "reply": {
         const said = await speak(a);
         return a.final ? on({ kind: "given", id: a.id, reached: said }) : undefined;
@@ -73,11 +76,13 @@ export function answering(who: Who, ports: Ports) {
         return;
       case "ask_share": {
         if (!(await reached(ports.askShare({ id: a.id, words: a.words })))) return on({ kind: "unasked", id: a.id });
-        await speak({ typed: a.typed, text: SAY.asked(who) });
+        if (await speak({ typed: a.typed, text: SAY.asked(who) })) on({ kind: "asked", id: a.id });
         return;
       }
       case "withdraw_share":
         return ports.withdrawShare(a.id);
+      case "remember":
+        return ports.remember(a.photo);
       case "note_question":
         return ports.noteQuestion({ id: a.id, person: a.person, question: a.question });
       case "notes":

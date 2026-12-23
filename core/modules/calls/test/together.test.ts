@@ -5,21 +5,23 @@ import { together } from "../service/src/hear/together.ts";
 const TOM = { ref: "p/1", name: "Tom" };
 const ANA = { ref: "p/2", name: "Ana" };
 
-function call(people = [TOM, ANA]) {
+function call(people = [TOM, ANA], pair = false) {
   let t = 100_000;
   const state = { up: true, busy: false };
   const lines = new Map<string, string>();
   const order: string[] = [];
+  const refs: (string | undefined)[] = [];
   const x = together({
-    name: "Aiden", people: () => people, hearing: { up: () => state.up, busy: () => state.busy }, now: () => t, drop: () => {},
+    name: "Aiden", people: () => people, pair: () => pair, hearing: { up: () => state.up, busy: () => state.busy }, now: () => t, drop: () => {},
     tell: (l) => {
       if (!l.final) return;
       if (!lines.has(l.line)) order.push(l.line);
+      refs.push(l.person.ref);
       lines.set(l.line, `${l.person.name}: ${l.text}`);
     },
   });
   return {
-    state, said: () => order.map((l) => lines.get(l)),
+    state, refs, said: () => order.map((l) => lines.get(l)),
     wait: (ms: number) => { for (const end = t + ms; t < end; x.captions([])) t += 250; },
     caption: (line: string, person: { ref?: string; name: string }, text: string, final = false) => x.captions([{ line, person, text, final }]),
     /** Said over the last `ms`, half a second ago. */
@@ -94,10 +96,26 @@ test("two people at once are told apart by their words, and an unshown speaker i
 });
 
 test("alone with one person, it is them without waiting for a caption", () => {
-  const c = call([TOM]);
+  const c = call([TOM], true);
   c.words("Aiden, leave.", 800);
   c.caption("a", { name: "Tom" }, "Aiden leave", true);
   expect(c.said()).toEqual(["Tom: Aiden, leave."]);
+  // One tile shown is not one person there.
+  const d = call([TOM]);
+  d.words("Yes, share it.", 800);
+  d.wait(3_000);
+  expect(d.said()).toEqual(["Someone: Yes, share it."]);
+});
+
+test("words carry a person's id only when most of what their caption shows is in them", () => {
+  const c = call();
+  c.caption("a", TOM, "yes I think we should wait for the numbers");
+  c.words("Yes, share it.", 800);
+  expect([c.said(), c.refs]).toEqual([["Tom: Yes, share it."], [undefined]]);
+  c.wait(10_000);
+  c.caption("b", ANA, "yes share");
+  c.words("Yes, share it.", 800);
+  expect(c.refs[1]).toBe(ANA.ref);
 });
 
 test("the same short words from two people are both kept, and those of an unshown speaker are kept, each as its own person", () => {

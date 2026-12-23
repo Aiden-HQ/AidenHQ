@@ -17,6 +17,8 @@ const WHO_MS = 2_200;
 const HOLD_MS = 4_000;
 /** The part of a caption's words we must have heard ourselves for it to say nothing new. */
 const SAME = 0.7;
+/** The part of a caption's words that must be in ours for them to be that person's for certain, and carry their id. */
+const SURE = 0.5;
 const KEPT_MS = 60_000;
 /** Whoever no caption shows. */
 const NOBODY = "Someone";
@@ -35,8 +37,9 @@ function share(a: string[], b: string[]): number {
 type Ports = {
   /** What the assistant is called. */
   name: string;
-  /** Everyone else in the call, as far as is known. */
+  /** Everyone else in the call, as far as is known, and whether that is one person and no more. */
   people(): Person[];
+  pair(): boolean;
   hearing: { up(): boolean; busy(): boolean };
   tell(l: Line): void;
   /** A line told before, which goes on in another. */
@@ -44,7 +47,7 @@ type Ports = {
   now(): number;
 };
 
-export function together({ name, people, hearing, tell, drop, now }: Ports) {
+export function together({ name, people, pair, hearing, tell, drop, now }: Ports) {
   let rows: Row[] = [];
   let said: Said[] = [];
   let unknown: Speech[] = [];
@@ -70,10 +73,11 @@ export function together({ name, people, hearing, tell, drop, now }: Ports) {
     const mine = wordsOf(s.text);
     const near = rows.filter((r) => r.last >= s.from && r.first <= s.to + LAG_MS).map((row) => ({ row, share: share(wordsOf(beyond(row.text, row.used)), mine) }));
     const top = near.sort((a, b) => b.share - a.share || b.row.last - a.row.last)[0];
-    const all = people();
-    if (top && (top.share > 0 || all.length === 1)) return { row: top.row, person: top.row.person, sure: true };
-    if (all.length === 1) return { person: all[0]!, sure: true };
-    return { ...(top ? { row: top.row, person: top.row.person } : {}), sure: false };
+    const [only] = pair() ? people() : [];
+    if (only) return { ...(top ? { row: top.row } : {}), person: only, sure: true };
+    if (top && top.share > 0) return { row: top.row, person: top.share >= SURE ? top.row.person : { name: top.row.person.name }, sure: true };
+    // A caption with other words is somebody else talking at the time: a yes must never pass for another person's.
+    return { sure: false };
   }
 
   function place(s: Speech): boolean {

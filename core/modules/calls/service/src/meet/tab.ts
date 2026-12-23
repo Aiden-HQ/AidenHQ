@@ -13,7 +13,7 @@ const Read = z.object({
   captions: z.boolean(), chat: z.boolean(),
   lines: z.array(z.object({ line: z.string(), person: Person, text: z.string(), final: z.boolean() })),
   messages: z.array(z.object({ message: z.string(), person: Person, text: z.string() })),
-  present: z.object({ people: z.array(Person).nullable(), alone: z.boolean() }),
+  present: z.object({ people: z.array(Person).nullable(), alone: z.boolean(), pair: z.boolean() }),
 });
 export type Read = z.infer<typeof Read>;
 const Evaluated = z.object({ result: z.object({ value: z.unknown().optional() }), exceptionDetails: z.unknown().optional() });

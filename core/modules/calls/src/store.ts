@@ -83,7 +83,7 @@ export async function closeCards(ctx: HostApi, where: string, params: unknown[] 
 const REJOINS = 3;
 /** Whether it goes back into a call that broke off: one it was in, and was not told to leave. The work pass asks for it. */
 export async function goBack(q: Query, id: string): Promise<boolean> {
-  const { rowCount } = await q("update calls set phase = 'rejoining', rejoins = rejoins + 1, people = null, missing_since = null where id::text = $1 and state = 'live' and joined_at is not null and rejoins < $2", [id, REJOINS]);
+  const { rowCount } = await q("update calls set phase = 'rejoining', rejoins = rejoins + 1, people = null, pair = false, missing_since = null where id::text = $1 and state = 'live' and joined_at is not null and rejoins < $2", [id, REJOINS]);
   return (rowCount ?? 0) > 0;
 }
 
@@ -97,8 +97,8 @@ export async function finish(q: Query, id: string, outcome: string): Promise<voi
   if (rowCount && REFUSED.has(outcome)) await q("update control set refusals = refusals + 1, paused = paused or refusals + 1 >= $1", [REFUSALS]);
 }
 
-export type Control = { paused: boolean; boot: string | null; after: number; address: string | null; calendar: boolean | null; signedOutTold: boolean };
+export type Control = { paused: boolean; boot: string | null; after: number; address: string | null; calendar: boolean | null; signedOutTold: boolean; ownerPhoto: string | null };
 export async function control(q: Query): Promise<Control> {
   const r = (await q("select * from control")).rows[0] ?? {};
-  return { paused: r.paused === true, boot: text(r.boot), after: Number(r.after ?? 0), address: text(r.address), calendar: typeof r.calendar === "boolean" ? r.calendar : null, signedOutTold: r.signed_out_told === true };
+  return { paused: r.paused === true, boot: text(r.boot), after: Number(r.after ?? 0), address: text(r.address), calendar: typeof r.calendar === "boolean" ? r.calendar : null, signedOutTold: r.signed_out_told === true, ownerPhoto: text(r.owner_photo) };
 }

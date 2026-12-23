@@ -50,6 +50,12 @@ settings:
     type: string
     writers: [owner]
     pattern: "^([^@\\s]+@[^@\\s]+\\.[^@\\s]+)?$"
+  calls_speed:
+    title: Speaking speed
+    doc: "How fast Aiden speaks in a call: 1 is the voice's own speed."
+    default: "1.25"
+    values: ["1", "1.25", "1.5", "1.75"]
+    writers: [owner]
 # What the work pass does by itself: reads the calendar, adds Aiden to a call, and speaks or types in the call it is in.
 calls:
   as: calls-reader

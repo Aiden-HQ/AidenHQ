@@ -9,6 +9,9 @@ const TILE = "[data-participant-id]";
 /** Pictures of one account differ only in the size asked for, after the "=". */
 const photo = (el: Element) => el.querySelector("img")?.src.split("=")[0];
 
+/** The picture as proof of the account: Google gives each account its own address, and those without one a shared one. */
+const proof = (el: Element): string | undefined => /^https:\/\/lh3\.googleusercontent\.com\/a-?\/(?!default)[\w-]{30,400}$/.exec(photo(el) ?? "")?.[0];
+
 const idOf = (tile: Element) => tile.getAttribute("data-participant-id") ?? "";
 const nameOf = (tile: HTMLElement) => words(tile.querySelector<HTMLElement>("span.notranslate")?.innerText).slice(0, 200) || (lines(tile)[0] ?? "").slice(0, 200);
 
@@ -48,9 +51,9 @@ function headcount(): number | undefined {
 
 /** Meet draws a tile and changes the number a moment apart. */
 const AGREE_WITHIN_MS = 1_000;
-/** `alone`: nobody else is drawn, and Meet counts nobody else. */
-export type Present = { people: Who[] | null; alone: boolean };
-let last: Present = { people: null, alone: false };
+/** `alone`: nobody else is drawn, and Meet counts nobody else. `pair`: one other person is, and Meet counts no more. */
+export type Present = { people: Who[] | null; alone: boolean; pair: boolean };
+let last: Present = { people: null, alone: false, pair: false };
 let agreed = 0;
 
 /** Everyone else whose tile Meet draws now: in a large call it does not draw everybody. null when there is nothing to go by. */
@@ -63,8 +66,8 @@ export function people(): Present {
   const count = headcount();
   if (readable && named.length === others.length && others.length + 1 === count) agreed = performance.now();
   else if (performance.now() - agreed < AGREE_WITHIN_MS) return last;
-  const seen = named.map(([ref, t]) => ({ ref: ref.slice(0, 300), name: nameOf(t) }));
-  return (last = { people: readable ? seen : null, alone: readable && !others.length && (count ?? 1) <= 1 });
+  const seen = named.map(([ref, t]) => ({ ref: ref.slice(0, 300), name: nameOf(t), ...(proof(t) ? { photo: proof(t) } : {}) }));
+  return (last = { people: readable ? seen : null, alone: readable && !others.length && (count ?? 1) <= 1, pair: readable && others.length === 1 && named.length === 1 && count === 2 });
 }
 
 /** The tiles that show the same account picture as this. */

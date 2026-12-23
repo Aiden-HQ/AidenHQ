@@ -95,12 +95,12 @@ const SAM = { ref: "d2", name: "Sam Owner" };
 const ANN = { ref: "d3", name: "Ann Lee" };
 const FAKE = { ref: "d9", name: "Sam Owner" };
 const MISSED = "Sorry, I couldn't get that. I've noted it as a question for Sam Owner.";
-const ASK_SAM = "I've asked Sam Owner privately whether I can share that.";
+const ASK_SAM = "Sam Owner, can I share that? Say yes or no, or tap in the message I sent you.";
 const AWAY = "I can't answer that while Sam Owner isn't here. I've noted it as a question for them.";
 const TAP = `say: Sam Owner, tap Yes in the message I sent you, and I'll answer.`;
 const ACME = "Aiden, what did we agree with Acme?";
 
-function call(o: { model?: (ask: Ask) => Raw | Promise<Raw>; found?: string | Promise<string>; unasked?: true; name?: string; chatFails?: true } = {}) {
+function call(o: { model?: (ask: Ask) => Raw | Promise<Raw>; found?: string | Promise<string>; unasked?: true; name?: string; chatFails?: true; photo?: string; /** How long saying it takes. */ says?: (text: string) => Promise<void> | undefined } = {}) {
   let now = 0;
   let line = 0;
   let card = "";
@@ -115,17 +115,19 @@ function call(o: { model?: (ask: Ask) => Raw | Promise<Raw>; found?: string | Pr
       now: () => now,
       lines: async () => [{ person: "Tom Hill", text: "The launch is on Friday." }],
       model: async (ask) => (asks.push(ask), model(ask)),
-      lookUp: ({ what }) => (log.push(`look up: ${what}`), o.found === undefined ? new Promise(() => {}) : Promise.resolve(o.found)),
+      lookUp: ({ what, status }) => (log.push(`look up${status ? " here" : ""}: ${what}`), o.found === undefined ? new Promise(() => {}) : Promise.resolve(o.found)),
       chat: () => chat,
       toOwner: (text) => add(`owner: ${text}`),
-      say: (text, typed) => typed && o.chatFails ? ((chat = false), Promise.reject(new Error("refused"))) : add(`${typed ? "chat" : "say"}: ${text}`),
+      say: (text, typed) => typed && o.chatFails ? ((chat = false), Promise.reject(new Error("refused"))) : o.says?.(text) ?? add(`${typed ? "chat" : "say"}: ${text}`),
       askHere: (x) => ((card = x.id), add(x.lasts ? "here?" : "here, just now?")),
       askShare: (x) => (o.unasked ? Promise.reject(new Error("unasked")) : add(`share? ${x.words}`)),
       withdrawShare: () => add("withdrawn"),
+      remember: (photo) => add(`remembered: ${photo}`),
       noteQuestion: (x) => add(`noted: ${x.person}: ${x.question}`),
       deaf: () => add("the owner is told it is deaf"),
       leave: () => add("left"),
     },
+    o.photo,
   );
   /** Everything the last event led to: the ports are stubs, so it is over once the promise jobs are. */
   const idle = () => new Promise<void>((done) => setImmediate(done));
@@ -136,6 +138,7 @@ function call(o: { model?: (ask: Ask) => Raw | Promise<Raw>; found?: string | Pr
     asks,
     said: () => log.splice(0),
     people: (...people: Person[]) => send({ kind: "people", people }),
+    pair: (person: Person) => send({ kind: "people", people: [person], pair: true }),
     unread: () => send({ kind: "people", people: null }),
     hears: (person: Person, text: string, key = `c${++line}`) => send({ kind: "line", key, person, text, typed: false }),
     types: (person: Person, text: string) => send({ kind: "line", key: `m${++line}`, person, text, typed: true }),
@@ -215,7 +218,7 @@ test("one question over several lines, revised or with others talking, gets one 
 test("its name alone gets a yes, then the question, and nothing more when none comes", async () => {
   const c = call();
   await c.hears(SAM, "Aiden?");
-  await c.later(0.5);
+  await c.later(1.5);
   expect(c.said()).toEqual([]);
   await c.later(0.5);
   expect(c.said()).toEqual(["say: Yes?"]);
@@ -235,14 +238,96 @@ test("a follow-up needs no name right after the answer, from the same person, an
   await c.hears(TOM, "Aiden, when is the launch?");
   await c.hears(TOM, "Sam, does that work for you?");
   await c.hears(TOM, "Good, that works.");
-  await c.hears(SAM, "And the review?");
   expect(c.said()).toEqual(["say: Friday."]);
   await c.hears(TOM, "And the review?");
   expect(c.said()).toEqual(["say: Friday."]);
   expect(JSON.parse(c.asks[1]?.text ?? "").before).toEqual({ question: "Aiden, when is the launch?", answer: "Friday." });
+  // Only the model can tell whom it was meant for, and it is told so.
+  expect(c.asks[1]?.instructions).toContain("Anything that could be meant for one of them is none.");
+  c.use(() => undefined);
+  await c.hears(TOM, "What do you think?");
+  expect(c.said()).toEqual([]);
+  c.use(good);
+  await c.hears(TOM, "Aiden, when is the launch?");
+  c.said();
+  // Once somebody else spoke, the next question is for them.
+  await c.hears(SAM, "I can take that one.");
+  await c.hears(TOM, "And the review?");
+  expect(c.said()).toEqual([]);
+  await c.hears(TOM, "Aiden, when is the launch?");
+  c.said();
   await c.later(30);
   await c.hears(TOM, "And the one after?");
   expect(c.said()).toEqual([]);
+});
+
+test("the only other person there needs no name, until somebody joins", async () => {
+  const c = call();
+  await c.pair(TOM);
+  await c.hears(TOM, "When is the launch?");
+  await c.later(20);
+  await c.hears(TOM, "Okay, great, thanks.");
+  await c.hears(TOM, "I wonder who is coming.");
+  await c.later(1);
+  expect([c.asks.length, c.said()]).toEqual([2, ["say: Friday.", "say: Friday."]]);
+  expect(c.asks[0]?.instructions).toContain("nobody else is in the call");
+  // Nothing to answer, or nothing it could answer, is let go.
+  for (const raw of [undefined, { outcome: "none", sensitive: false, text: "" }]) {
+    c.use(() => raw);
+    await c.later(20);
+    await c.hears(TOM, "Let me find that file.");
+    expect(c.said()).toEqual([]);
+  }
+  c.use(good);
+  await c.people(TOM, ANN);
+  await c.later(20);
+  await c.hears(TOM, "When is the launch?");
+  await c.later(3);
+  expect(c.said()).toEqual([]);
+  // One person shown is no proof that nobody else is there.
+  await c.people(TOM);
+  await c.hears(TOM, "When is the launch?");
+  await c.later(3);
+  expect(c.said()).toEqual([]);
+  await c.pair(TOM);
+  await c.hears(TOM, "You can leave now.");
+  expect(c.said()).toEqual(["left"]);
+});
+
+test("what the owner asks for is said without asking them, and how things are here is looked up here", async () => {
+  const c = await withOwner({ found: "Ann's salary is 90,000." });
+  await c.hears(SAM, "Aiden, what is Ann's salary?");
+  expect(c.said()).toEqual(["look up: Aiden, what is Ann's salary?", "say: Let me check.", "say: Ann's salary is 90,000."]);
+  expect(c.asks[0]?.instructions).toContain('"asked_by" is Sam Owner');
+  expect(c.asks[0]?.schema).toMatchObject({ properties: { outcome: { enum: ["answer", "look_up", "status", "secret", "none"] } } });
+  // The name alone never makes it theirs.
+  await c.hears({ name: "Sam Owner" }, "Aiden, what is Ann's salary?");
+  expect(c.said().at(-1)).toBe(`say: ${ASK_SAM}`);
+  await c.people(TOM, SAM, FAKE);
+  await c.hears(FAKE, "Aiden, what is Ann's salary?");
+  expect(c.said().at(-1)).toBe(`say: ${ASK_SAM}`);
+  const d = await withOwner({ found: "All is well.", model: (a) => (JSON.parse(a.text).found ? good(a) : { outcome: "status", sensitive: false, text: "the server" }) });
+  await d.hears(SAM, "Aiden, how is the server doing?");
+  expect(d.said()).toEqual(["look up here: the server", "say: Let me check.", "say: All is well."]);
+});
+
+test("the owner is known by their account picture in later calls, on each of their devices, and only under their name", async () => {
+  const photo = "https://lh3.googleusercontent.com/a/sam";
+  const first = call();
+  await first.people(TOM, { ...SAM, photo });
+  await first.hears(TOM, ACME);
+  await first.here();
+  expect(first.said()).toEqual(["here?", TAP, `remembered: ${photo}`, "say: Two years, from May."]);
+  const c = call({ photo });
+  await c.people(TOM, { ...SAM, photo }, { ref: "d8", name: "Sam Owner", photo });
+  await c.hears(TOM, ACME);
+  expect(c.said()).toEqual(["say: Two years, from May."]);
+  for (const other of [FAKE, { ...FAKE, photo: "https://lh3.googleusercontent.com/a/fake" }, { ...ANN, photo }]) {
+    const d = call({ photo });
+    await d.people(TOM, other);
+    await d.hears(other, ACME);
+    expect(d.said()).not.toContain("say: Two years, from May.");
+  }
 });
 
 test("a No keeps the owner's matters shut and is not asked again; a new question leaves one that waits for the tap or a look-up", async () => {
@@ -376,7 +461,9 @@ test("a sensitive answer waits for the owner's tap, whoever says yes, and is giv
   const c = await withOwner({ found: "Ann's salary is 90,000." });
   await c.hears(TOM, "Aiden, what is Ann's salary?", "pay");
   expect(c.said()).toEqual(["look up: Aiden, what is Ann's salary?", "say: Let me check.", "share? On Ann's pay: Ann's salary is 90,000.", `say: ${ASK_SAM}`]);
-  await c.hears(SAM, "Yes, go ahead and share it.");
+  // Nobody else's yes counts.
+  await c.hears(TOM, "Yes, go ahead and share it.");
+  await c.hears({ name: "Someone", ref: "unshown-1" }, "Yes.");
   expect(c.said()).toEqual([]);
   await c.share("pay", true);
   await c.share("pay", true);
@@ -390,6 +477,52 @@ test("a sensitive answer waits for the owner's tap, whoever says yes, and is giv
     await c.share(id, true);
     expect(c.said()).toEqual([]);
   }
+});
+
+test("the owner says yes or no in the call: soon after it asked, or by its name", async () => {
+  const c = await withOwner({ found: "Ann's salary is 90,000." });
+  const ask = async () => {
+    await c.hears(TOM, "Aiden, what is Ann's salary?");
+    expect(c.said().at(-1)).toBe(`say: ${ASK_SAM}`);
+  };
+  const yes = ["withdrawn", "say: On Ann's pay: Ann's salary is 90,000."];
+  const no = ["withdrawn", "say: Okay, I'll keep that private."];
+  for (const [line, then] of [["Yes, go ahead and share it.", yes], ["Sure.", yes], ["Yes, Aiden.", yes], ["Okay, share it.", yes], ["No, not now.", no], ["Aiden, don't share that.", no]] as const) { // as: pairs of a line and what follows
+    await ask();
+    await c.hears(SAM, line);
+    expect([line, c.said()]).toEqual([line, [...then]]);
+  }
+  // Ordinary talk is no answer, and later on neither is a yes without the name.
+  await ask();
+  for (const line of ["Okay.", "Yes, I think the launch went well.", "No problem."]) await c.hears(SAM, line);
+  await c.later(30);
+  await c.hears(SAM, "Yes.");
+  expect(c.said()).toEqual([]);
+  await c.hears(SAM, "Aiden, yes, share it.");
+  expect(c.said()).toEqual(yes);
+  await ask();
+  await c.hears({ name: "Sam Owner" }, "Yes, share it.");
+  expect(c.said()).toEqual([]);
+  await c.later(121);
+  c.said();
+  // With two answers waiting nobody could tell which one a yes is for: they take the tap.
+  await ask();
+  await c.hears(ANN, "Aiden, what is Ann's salary?");
+  c.said();
+  await c.hears(SAM, "Yes, share it.");
+  expect(c.said()).toEqual([]);
+});
+
+test("a yes said before the call heard the question is no answer to it", async () => {
+  let heard: () => void = () => {};
+  const c = await withOwner({ found: "Ann's salary is 90,000.", says: (text) => (text === ASK_SAM ? new Promise((done) => (heard = done)) : undefined) });
+  await c.hears(TOM, "Aiden, what is Ann's salary?");
+  await c.hears(SAM, "Yes, share it.");
+  expect(c.said()).not.toContain("withdrawn");
+  heard();
+  await c.later(0);
+  await c.hears(SAM, "Yes, share it.");
+  expect(c.said()).toEqual(["withdrawn", "say: On Ann's pay: Ann's salary is 90,000."]);
 });
 
 test("an answer the owner could not be asked about is noted for them, never said to be asked", async () => {

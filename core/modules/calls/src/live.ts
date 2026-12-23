@@ -5,7 +5,7 @@ import { shown } from "./answer/words.ts";
 import type { Event } from "./answer/question.ts";
 import { Person } from "./contract.ts";
 import * as service from "./service.ts";
-import { cardKey, closeCards, finish, live, type Card } from "./store.ts";
+import { cardKey, closeCards, control, finish, live, type Card } from "./store.ts";
 
 // The call the assistant is in now, and its part in it (answer/): what is heard goes in, and what it decides goes out through the
 // kernel. Held in memory by the worker that listens, so a restart forgets what was being answered and shares nothing it held.
@@ -26,7 +26,7 @@ const TITLE_BYTES = 200;
 export const Act = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("say"), ref: z.string(), call: z.string(), text: z.string(), typed: z.boolean(), /** Only once the owner has seen the words and says so. */ confirm: z.boolean().optional() }),
   z.object({ kind: z.literal("owner"), ref: z.string(), text: z.string() }),
-  z.object({ kind: z.literal("look_up"), ref: z.string(), question: z.string(), what: z.string() }),
+  z.object({ kind: z.literal("look_up"), ref: z.string(), question: z.string(), what: z.string(), status: z.boolean().default(false) }),
 ]);
 export type Act = z.output<typeof Act>;
 
@@ -38,12 +38,12 @@ let current: Live | undefined;
 export async function inCall(ctx: HostApi, call: string): Promise<Live | undefined> {
   if (current?.call === call) return current;
   current?.stop();
-  const row = (await ctx.db.query("select name, people, title, url from calls where id::text = $1 and state = 'live'", [call])).rows[0];
+  const row = (await ctx.db.query("select name, people, pair, title, url from calls where id::text = $1 and state = 'live'", [call])).rows[0];
   if (!row) return undefined;
   const owner = await readSetting(ctx, "owner_name");
   const waiting: Live["waiting"] = new Map();
-  const hear = answering({ assistant: String(row.name), owner: typeof owner === "string" ? owner : "" }, ports(ctx, { id: call, title: String(row.title), url: String(row.url) }, waiting));
-  hear({ kind: "people", people: z.array(Person).nullable().catch(null).parse(row.people) });
+  const hear = answering({ assistant: String(row.name), owner: typeof owner === "string" ? owner : "" }, ports(ctx, { id: call, title: String(row.title), url: String(row.url) }, waiting), (await control(ctx.db.query)).ownerPhoto ?? undefined);
+  hear({ kind: "people", people: z.array(Person).nullable().catch(null).parse(row.people), pair: row.pair === true });
   const timer = setInterval(() => hear({ kind: "tick" }), TICK_MS);
   const stop = () => {
     clearInterval(timer);
@@ -101,7 +101,8 @@ function ports(ctx: HostApi, { id: call, title, url }: { id: string; title: stri
       if ("refused" in r) throw new Error(`the model gave no answer (${String(r.refused)}): ${String(r.why)}`);
       return r.answer;
     },
-    lookUp: ({ question, what }) => done({ kind: "look_up", ref: `look:${randomUUID()}`, question, what }),
+    lookUp: ({ question, what, status }) => done({ kind: "look_up", ref: `look:${randomUUID()}`, question, what, status }),
+    remember: async (photo) => void (await q("update control set owner_photo = $1", [photo])),
     chat: () => chatWorks(call),
     toOwner: async (text) => void (await act({ kind: "owner", ref: `own:${randomUUID()}`, text })),
     // One that left because of it says so itself.

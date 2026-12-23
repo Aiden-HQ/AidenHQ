@@ -41,17 +41,23 @@ what was being answered and shares nothing.
 - **Spoken to:** code decides whether a line calls the name, by its sound, since transcripts mishear it. "Hey AI" and "AI, what's …?" work
   too, unless somebody in the call has AI in their name. A plain question right after an ordinary word that is
   close to the name ("either" for "Aiden") goes to the model too, told that it may be for someone else.
+- **Without its name:** with one other person in the call, by Meet's own count, everything they say may be for it; the model lets thinking
+  aloud go. With more people, only a question within 15 seconds of its answer, from the person it answered and with nobody else speaking in
+  between, goes to the model, told to leave alone whatever could be meant for somebody else.
 - **A short pause** doesn't end a question: what the same person says in the next 4 seconds, before anything was said back, is added to it.
 - **Its name alone** gets "Yes?", and that person's next line within 15 seconds is what they want. The few things it says in every call are
   made into speech as the call begins, so they are heard at once.
 - **The owner there or not** is checked for each question. Only their own "Yes, that's me" tap in their own chat proves which participant
-  they are; "No" settles that this one is somebody else. It says in the call that it waits for the tap. While they are away the model gets neither memory nor a look-up, and what needs them is noted. A large call may not
+  they are. Their Google account picture is kept with it (`control.owner_photo`), so in later calls that picture under their name is enough; "No" settles that this one is somebody else. It says in the call that it waits for the tap. While they are away the model gets neither memory nor a look-up, and what needs them is noted. A large call may not
   draw their tile, which counts as away.
 - **The model call** is one `model.answer`; the memory of the lead agent is lent only while the owner is there.
-- **Look-ups** are a task for the Researcher that can only read (`create_task` with `reads`); others are answered meanwhile.
-- **Sensitive answers** go to the owner first, in the exact words (`owner.question`: Share in call, Don't share, two minutes).
+- **Look-ups** are a task that can only read (`create_task` with `reads`): for the Researcher, or for the lead when it is about the server,
+  the agents or their tasks. Others are answered meanwhile.
+- **Sensitive answers** the owner asked for are given at once. When somebody else asks, the owner decides: in their own chat, which shows the
+  exact words (`owner.question`: Share in call, Don't share, two minutes), or by saying yes or no in the call, within 20 seconds of being asked
+  or with the assistant's name. Only the participant known to be the owner is heeded.
 - **Typed is answered typed, aloud is answered aloud,** a sentence at a time, each one's speech made while the last is heard; somebody
-  talking stops it. Links and long answers go to the chat. Where the chat takes nothing, all is spoken, and links and long answers go to the
+  talking stops it. The service plays it at `calls_speed` (1.25 by default) at the same pitch, whatever the voice. Links and long answers go to the chat. Where the chat takes nothing, all is spoken, and links and long answers go to the
   owner's own chat. With neither chat nor voice it leaves.
 - **The write path:** everything said or typed is a recorded write (`calls_say`, which only the module's own work pass calls). That adds
   about 50 ms.

@@ -152,6 +152,13 @@ async function leave(ctx: HostApi): Promise<unknown> {
 async function tryCall(ctx: HostApi): Promise<unknown> {
   const self = await address(ctx);
   if (!self) throw new Refused("sign the assistant in first, so it can be invited");
+  if (await live(ctx.db.query)) throw new Refused(`${await assistant(ctx)} is in a call now: open it from this page`);
+  // Pressed again while the first is on its way: that one is meant.
+  const { rowCount } = await ctx.db.query(
+    `update control set try_at = now() where try_at is null or try_at < now() - interval '10 minutes'
+       or exists (select 1 from calls where created_at > try_at and state <> 'due')`,
+  );
+  if (!rowCount) return { making: true };
   // The next pass makes the event and the one after joins it: the page shows the call, and its link, once Aiden is asked in.
   await wake(ctx, { tool: "calendar_create_call", args: { minutes: 10, guest: self, request_key: `calls-try-${randomUUID()}` } });
   return { making: true };
