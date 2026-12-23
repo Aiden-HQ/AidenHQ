@@ -26,6 +26,12 @@ const BriefRow = z.object({ brief: z.string(), version: z.number() });
 const LineRow = z.object({ id: z.string(), principal: Principal.nullable(), position: z.coerce.bigint() });
 const Said = z.looseObject({ text: z.string().optional(), author_name: z.string().optional(), author: z.string().optional() });
 
+/** The tools a bound run may call: the offer's capabilities the audience permits and its kernel tools, without re-reading the offer. */
+export async function outsiderToolNames(tx: Tx, ws: WorkspaceId, policy: RequestPolicy): Promise<string[]> {
+  const audience = await audienceFacts(tx, ws, policy);
+  return [...allowedCapabilities(policy, audience), ...kernelTools(policy)];
+}
+
 /**
  * The clean start of a bound run: nothing of the owner's (no handbook, memory, decisions, profile, task body or parent), only
  * what its offer allows from its own policy's conversation (`context: conversation`: the asks admitted under it and the lines its
@@ -40,8 +46,7 @@ export async function loadOutsiderContext(tx: Tx, ws: WorkspaceId, policy: Reque
   if (b.version !== offer.version) throw new Error(`offer ${offer.name} is at version ${b.version}, but policy ${policy.id} was admitted under version ${offer.version}`);
 
   // Before retrieval: a capability above the conversation's floor, or a personal projection outside a verified one-to-one, is not offered.
-  const audience = await audienceFacts(tx, ws, policy);
-  const caps = allowedCapabilities(policy, audience);
+  const tools = await outsiderToolNames(tx, ws, policy);
 
   // The policy root's own lines up to the ask it answers (or now): its admitted asks, and with `conversation` the other lines its
   // claim holds. Another policy's lines, even in the same conversation, are never here.
@@ -79,7 +84,7 @@ export async function loadOutsiderContext(tx: Tx, ws: WorkspaceId, policy: Reque
     const who = l.principal ? `${l.principal.subject.issuer}:${l.principal.subject.id}` : (said?.author ?? "someone");
     out.push({ id: l.id, text: fence(cap(`${said?.author_name ?? who} (${who}) wrote:\n${text}`, LINE_MAX), "MESSAGE"), at: e.at.toISOString() });
   }
-  return { brief: b.brief, now: o.now.toISOString(), tools: [...caps, ...kernelTools(policy)], lines: out };
+  return { brief: b.brief, now: o.now.toISOString(), tools, lines: out };
 }
 
 /**

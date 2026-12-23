@@ -351,7 +351,7 @@ export function controlServer(cfg: Config, rt: Runtime) {
       const scan = await docker([
         "run", "--rm", "--name", name, "--network", "none", "--runtime=runc", "--user", ctx().user, "--memory", "6144m", "--cpus", "2", "--pids-limit", "1024",
         "-e", "SYFT_CHECK_FOR_APP_UPDATE=false", "-e", "TMPDIR=/work", "-e", "XDG_CACHE_HOME=/work", "-v", `${work}:/work`, "-v", "/:/host:ro", SYFT_IMAGE,
-        "scan", "dir:/host", ...skip, "--exclude", "**/node_modules/**", "--source-name", "host", "-q", "-o", "syft-json=/work/sbom.json",
+        "scan", "dir:/host", ...skip, "--exclude", "**/node_modules/**", "--select-catalogers=-linux-kernel-cataloger", "--source-name", "host", "-q", "-o", "syft-json=/work/sbom.json",
       ], { timeoutMs: 30 * 60_000 });
       console.error(`launcher: host scan for ${id} ended after ${Math.round((Date.now() - started) / 1000)}s (exit ${scan.exitCode ?? "none"}${scan.timedOut ? ", timed out" : ""})`);
       if (scan.timedOut) await docker(["rm", "-f", name]);
