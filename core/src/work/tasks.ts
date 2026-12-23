@@ -1492,8 +1492,9 @@ export async function attach(w: Pick<W, "tx" | "ws">, task: TaskId, b: { name: s
   return id;
 }
 
-/** Where a repeat's results go: the conversation it was asked in and the connection the owner wrote from there; with neither, their channels. */
-export const Report = z.object({ chat: TaskId.optional(), via: z.string().optional() });
+/** Where a schedule's results go: the conversation a repeat was asked in and the connection the owner wrote from there, or (`own`, a routine's
+ * `report: chat`) its agent's own chat; with none of them, the owner's channels. */
+export const Report = z.object({ chat: TaskId.optional(), via: z.string().optional(), own: z.literal(true).optional() });
 export type Report = z.infer<typeof Report>;
 /** `tools` and `reads`: what its runs may use (`runTools`, scheduler.ts); `note`: what every run is told after its instructions. */
 type RepeatOf = { tools: string[]; reads: true; report: Report; needs: string[]; note: string };

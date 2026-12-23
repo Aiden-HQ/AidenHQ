@@ -330,7 +330,7 @@ async function recipeNeeds({ admitted }: Load, man: Manifest): Promise<string[]>
 // Only a routine's required needs hold it: a `name?` need never does.
 const routineNeeds = (listed: readonly string[] | undefined): string[] => (listed ?? []).filter((raw) => !optional(raw));
 
-const Template = z.object({ title: z.string(), body: z.string(), tools: z.array(z.string()).optional(), settings: z.record(z.string(), z.unknown()).optional(), concurrency: z.enum(["skip_if_active", "coalesce_if_active", "always_enqueue"]).optional(), catch_up: z.enum(["latest", "each", "none"]).optional(), only_if: OnlyIf.optional() });
+const Template = z.object({ title: z.string(), body: z.string(), tools: z.array(z.string()).optional(), settings: z.record(z.string(), z.unknown()).optional(), concurrency: z.enum(["skip_if_active", "coalesce_if_active", "always_enqueue"]).optional(), catch_up: z.enum(["latest", "each", "none"]).optional(), only_if: OnlyIf.optional(), report: z.object({ own: z.literal(true) }).optional() });
 // Each of the module's own settings a routine's description names, with its declared default (the scheduler reads the
 // saved value). A key the module does not declare is never filled in: a routine reads only its own module's settings.
 function settingDefaults(man: Manifest, body: string): Record<string, unknown> | undefined {
@@ -535,7 +535,7 @@ async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
     const agentId = Row.parse(agent.rows[0]).id;
     const tools = await recipeTools(c, man, agentId, r);
     const settings = settingDefaults(man, r.description);
-    const template = Template.parse({ title: r.title, body: r.description, ...(tools ? { tools } : {}), ...(settings ? { settings } : {}), ...(r.concurrency ? { concurrency: r.concurrency } : {}), ...(r.catch_up ? { catch_up: r.catch_up } : {}), ...(r.only_if ? { only_if: r.only_if } : {}) });
+    const template = Template.parse({ title: r.title, body: r.description, ...(tools ? { tools } : {}), ...(settings ? { settings } : {}), ...(r.concurrency ? { concurrency: r.concurrency } : {}), ...(r.catch_up ? { catch_up: r.catch_up } : {}), ...(r.only_if ? { only_if: r.only_if } : {}), ...(r.report ? { report: { own: true } } : {}) });
     // A routine runs in the install's timezone or a named one, never both: a timezone change moves all its lines or none.
     const inherited = (r.schedules ?? []).map((s) => s.timezone === undefined || s.timezone === "${settings.timezone}");
     if (inherited.includes(true) && inherited.includes(false)) refuse(`${at}: its schedules mix the install's timezone with a named one; give a routine one zone`);
@@ -765,6 +765,10 @@ function expand(connection: string, g: "read" | "write" | string[], tools: ToolR
   return tools.filter((t) => !t.named && t.grants === "any" && (t.access === "read" || (g === "write" && t.access === "write"))).map((t) => t.tool);
 }
 
+// What a `read_only` agent never holds on a connection: every tool not declared a read. AidenHQ's own tools (`core`) stay.
+const changing = (connection: string, held: string[], tools: ToolRow[]): string[] =>
+  connection === "core" ? [] : held.filter((t) => tools.find((x) => x.tool === t)?.access !== "read");
+
 const AgentRow = z.object({ id: AgentId, key: z.string(), name: z.string(), module: z.string(), model: z.string(), effort: z.string().nullable(), enabled: z.boolean(), settler: z.boolean(), max_parallel: z.number(), template: z.string().nullable() });
 
 /**
@@ -850,6 +854,8 @@ export async function seedGrants(l: Load, seed: Seed, publishing?: LoadedModule)
         list = expand(c, g, have);
         // The grant editor's own limit, so Reset and Undo can always restore the seeded list.
         if (list.length > 500) throw new Refused(`${c} grants ${list.length} tools; a grant holds at most 500`);
+        const writes = decl.read_only ? changing(c, list, have) : [];
+        if (writes.length) throw new Refused(`it is read_only, and ${c}.${writes.join(`, ${c}.`)} can change something: drop read_only or grant only reads`);
       } catch (err) {
         if (mine) throw new Refused(`agent ${a.key}: ${errText(err)}`);
         continue;
@@ -878,7 +884,8 @@ export async function seedGrants(l: Load, seed: Seed, publishing?: LoadedModule)
       }
     }
     for (const [c, ts] of held) {
-      const list = [...ts].sort();
+      const drop = decl.read_only ? new Set(changing(c, [...ts], (await tools(c)) ?? [])) : undefined;
+      const list = [...ts].filter((t) => !drop?.has(t)).sort();
       if (list.length) desired.set(`${a.id}\0${c}`, list);
     }
   }

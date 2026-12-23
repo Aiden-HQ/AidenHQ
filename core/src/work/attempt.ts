@@ -467,10 +467,10 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
                 if (oneRun) await closeOneRun(w, i.task, actor, told);
                 else await close(w, i.task, closeAs, actor, undefined, told);
               }
-              // The result is what the run says as it closes. One the owner just asked for (a repeat's first, Run now) always answers: with
+              // The result is what the run says as it closes. One the owner just asked for (a repeat's or a new agent's first, Run now) always answers: with
               // what it said before, if anything. A slot's with nothing to say is quiet.
               if (report && closes) {
-                const asked = (await w.tx.query("select (select c.body from core.comments c where c.workspace_id = n.workspace_id and c.task_id = n.task_id and c.kind = 'comment' and c.author->>'kind' = 'agent' order by c.at desc, c.id desc limit 1) as said from core.inputs n where n.workspace_id = $1 and n.task_id = $2 and (n.body->>'kind' = 'run_now' or n.body->>'run' = 'first') limit 1", [w.ws, i.task])).rows[0];
+                const asked = (await w.tx.query("select (select c.body from core.comments c where c.workspace_id = n.workspace_id and c.task_id = n.task_id and c.kind = 'comment' and c.author->>'kind' = 'agent' order by c.at desc, c.id desc limit 1) as said from core.inputs n where n.workspace_id = $1 and n.task_id = $2 and (n.body->>'kind' = 'run_now' or n.body->>'run' in ('first', 'after_connect')) limit 1", [w.ws, i.task])).rows[0];
                 if (out.reply || asked) await postResult(w, report, { task: i.task, actor, effect: own("result"), words: out.reply ?? z.string().nullish().parse(asked?.said) ?? undefined });
               }
               // A run that ends with nothing armed on a task it still holds is looked at right after commit (`work/unarmed.ts`).

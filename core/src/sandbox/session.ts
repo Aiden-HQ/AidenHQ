@@ -5,6 +5,7 @@ import { effectKey } from "../engine/index.ts";
 import { CODE, SandboxId, refuse, type Actor, type Refusal, type TaskId, type WorkspaceId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
 import { isOwner } from "../identity/index.ts";
+import { AGENT_NEW_SCHEMA } from "./simple-agent.ts";
 
 // The `code` connection's tool table, an agent box's provenance and stop, and the names a box's id and branch may take.
 
@@ -126,6 +127,16 @@ const CODE_TOOLS = [
       "Change your own skills and routines: `changes` is a list of skill / skills / routine_def changes, `why` the evidence. An existing bare library routine you own is edited in place; a new routine is saved as `<your key>-<key>`; a routine your own module already declares is edited in that module. It becomes a commit on the instance's local module that the AI reviewer reads first (with everything else the module would run that its running pin lacks), and the module is pinned at it once it lands (a change that did not take effect says so).",
     schema: LIBRARY_SCHEMA,
   },
+  {
+    tool: "agent_new",
+    access: "destructive",
+    // Only on the owner's own request; it answers in the kernel's words, so it is not fenced.
+    needsOwner: true,
+    fenced: false,
+    description:
+      "Make the owner a new agent from the sentence they just wrote: one that reads and reports, on a schedule or when asked, and changes nothing. It joins the team in under a minute, runs once at once and reports in its own chat. The answer is what to tell them. One message makes one agent. For an agent that writes somewhere, or needs code, an app or a page, use the Agent Architect.",
+    schema: AGENT_NEW_SCHEMA,
+  },
   // An agent's own run (ADR 0024) publishes a branch its computer uploaded: `aidenhq publish` in the computer uploads it and calls these.
   {
     tool: "publish",
@@ -169,12 +180,12 @@ export async function installCodeTools(tx: Tx, ws: WorkspaceId): Promise<void> {
   await tx.query("delete from core.tools where workspace_id = $1 and connection = $2 and not (tool = any($3))", [ws, CODE, tools]);
   const sends = JSON.stringify({ none: "a git push or commit; no message" });
   await tx.query(
-    `insert into core.tools (workspace_id, connection, tool, access, description, input_schema, fenced, review, sends)
-     select $1, $2, t.tool, t.access, t.description, t.input_schema::jsonb, t.fenced, 'ai', case when t.access = 'read' then null else $8::jsonb end
-       from unnest($3::text[], $4::text[], $5::text[], $6::text[], $7::boolean[]) as t(tool, access, description, input_schema, fenced)
-     on conflict (workspace_id, connection, tool) do update set access = excluded.access, description = excluded.description, input_schema = excluded.input_schema,
+    `insert into core.tools (workspace_id, connection, tool, access, needs_owner, description, input_schema, fenced, review, sends)
+     select $1, $2, t.tool, t.access, t.needs_owner, t.description, t.input_schema::jsonb, t.fenced, 'ai', case when t.access = 'read' then null else $8::jsonb end
+       from unnest($3::text[], $4::text[], $5::text[], $6::text[], $7::boolean[], $9::boolean[]) as t(tool, access, description, input_schema, fenced, needs_owner)
+     on conflict (workspace_id, connection, tool) do update set access = excluded.access, needs_owner = excluded.needs_owner, description = excluded.description, input_schema = excluded.input_schema,
        fenced = excluded.fenced, review = 'ai', sends = excluded.sends`,
-    [ws, CODE, CODE_TOOLS.map((t) => t.tool), CODE_TOOLS.map((t) => t.access), CODE_TOOLS.map((t) => t.description), CODE_TOOLS.map((t) => JSON.stringify(t.schema)), CODE_TOOLS.map((t) => t.fenced), sends],
+    [ws, CODE, CODE_TOOLS.map((t) => t.tool), CODE_TOOLS.map((t) => t.access), CODE_TOOLS.map((t) => t.description), CODE_TOOLS.map((t) => JSON.stringify(t.schema)), CODE_TOOLS.map((t) => t.fenced), sends, CODE_TOOLS.map((t) => "needsOwner" in t)],
   );
 }
 

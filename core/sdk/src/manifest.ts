@@ -48,7 +48,7 @@ const moduleName = z.string().regex(MODULE_NAME, "a module name is lowercase let
  * The module API this SDK provides (SemVer, `core/sdk/package.json`'s version): the manifest schema, `HostApi`, the
  * helpers and the zod major the SDK re-exports. A manifest's `core:` range must cover it.
  */
-export const MODULE_API = "3.29.0";
+export const MODULE_API = "3.30.0";
 /** The header a manifest the kernel writes for a new module starts with: `core` stays at the base API a new module uses, so any kernel of this major can load it. */
 export const MANIFEST_HEADER = { protocol: 2, version: "1.0.0", core: "^3.0.0" } as const;
 // semver.org's grammar.
@@ -811,6 +811,9 @@ const Agent = z.strictObject({
   reports_to: name.optional(),
   skills: z.array(z.string().regex(/^[a-z0-9][a-z0-9_-]*\.[a-z0-9][a-z0-9-]*\??$/, "a skill id is <module>.<skill>, or <module>.<skill>? to hold it only while that skill is loaded")).optional(),
   connections: Grants.optional(),
+  // It only reads: of every connection it holds the read tools alone, whatever a default grant would add (AidenHQ's own tools, for its
+  // chat, memory and tasks, stay). Naming a tool that writes under `connections` refuses the module.
+  read_only: z.literal(true).optional(),
   max_parallel: z.number().int().min(1).max(2_147_483_647).optional(),
   // What the agent does for people outside its team, by offer name.
   offers: z.record(name, Offer).optional(),
@@ -900,6 +903,8 @@ export const Routine = z.strictObject({
   // The tools its runs are held to, as a recipe's `recipe.uses` (resolved against its agent's grants): what a run of this routine
   // may call, whatever else its agent holds.
   uses: Grants.optional(),
+  // Each run's final message is posted in its agent's own chat with the owner, instead of staying on the run's task.
+  report: z.literal("chat").optional(),
 });
 export type RoutineDecl = z.infer<typeof Routine>;
 // A tick: the scheduler posts `<module>.tick` (body `{ name, slot }`) at each slot, with no agent and no task, for the

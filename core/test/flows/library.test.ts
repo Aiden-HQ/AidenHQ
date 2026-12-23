@@ -13,6 +13,7 @@ import { comment, createAgent, type AttemptCtx, type IncidentPort } from "../../
 import type { ReviewHook, ToolResult } from "../../src/writes/index.ts";
 import { world, type World } from "../fixture.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
+import { instanceWorld } from "../instance-world.ts";
 import { until } from "../until.ts";
 
 
@@ -523,68 +524,12 @@ connections:
     tools: { read: [one, two] }
 `;
 
-/** A world with a bare instance repo on the local code host, a pin store and a build sandbox, for local module pins driven through `code.pin_module`. */
-async function pinWorld(seedFiles: Record<string, string>, review?: ReviewHook) {
-  const dir = mkdtempSync(join(tmpdir(), "pin-load-"));
-  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
-  const writeTree = async (root: string, files: Record<string, string>) => {
-    for (const [path, text] of Object.entries(files)) {
-      mkdirSync(dirname(join(root, path)), { recursive: true });
-      await Bun.write(join(root, path), text);
-    }
-  };
-  const remotes = join(dir, "codehost-local");
-  mkdirSync(remotes);
-  const seed = join(dir, "seed");
-  await git(dir, "init", "-q", "-b", "main", seed);
-  await writeTree(seed, seedFiles);
-  await git(seed, "add", "-A");
-  await git(seed, "commit", "-q", "-m", "A");
-  const base = await git(seed, "rev-parse", "HEAD");
-  const inst = join(remotes, "instance.git");
-  await git(dir, "clone", "-q", "--bare", seed, inst);
-  const work = join(dir, "work");
-  await git(dir, "clone", "-q", inst, work);
-  const server = Bun.serve({ port: 0, fetch: (req) => (new URL(req.url).pathname === "/runs" ? Response.json([]) : new Response("{}", { status: 503 })) });
-  cleanup.push(() => void server.stop(true));
-  const official = join(dir, "official");
-  mkdirSync(official);
-  const root = join(dir, "pins");
-  const codeHost = codeHostFor({ local: localCodeHost(remotes) });
-  const h = await hostWorld({
-    dirs: { official },
-    sandbox: devSandbox(),
-    pins: { root, fetch: { cacheDir: join(dir, "pin-cache") }, instance: (repo) => (repo === "local/instance" ? { url: inst } : undefined) },
-    parts: { code: codePart },
-    code: {
-      launcher: { url: `http://127.0.0.1:${server.port}`, key: () => "k", boxUrl: "http://10.231.10.1:8200" },
-      codeHost,
-      dataDir: dir,
-      scope: { listed: (repo) => repo.startsWith("local/"), agentsOrgs: () => [] },
-      publish: { instanceRepo: () => "local/instance", productRepo: () => undefined, platform: () => false, securityPrs: () => undefined, holderTools: () => [] },
-      price: () => "unlisted",
-      openrouterKey: () => undefined,
-      image: () => "img",
-      backstopMs: 60_000,
-    },
-    review: review ?? (async () => ({ decision: "approve", reason: "test" })),
-  });
-  w = h;
-  const commit = async (files: Record<string, string>, message: string) => {
-    await writeTree(work, files);
-    await git(work, "add", "-A");
-    await git(work, "commit", "-q", "-m", message);
-    await git(work, "push", "-q", "origin", "HEAD:main");
-    return await git(work, "rev-parse", "HEAD");
-  };
-  const remove = async (paths: string[], message: string) => {
-    for (const path of paths) rmSync(join(work, path), { recursive: true, force: true });
-    await git(work, "add", "-A");
-    await git(work, "commit", "-q", "-m", message);
-    await git(work, "push", "-q", "origin", "HEAD:main");
-    return await git(work, "rev-parse", "HEAD");
-  };
-  return { h, inst, root, base, commit, remove };
+/** An instance world this file ends after its test. */
+async function pinWorld(files: Record<string, string>, review?: ReviewHook) {
+  const p = await instanceWorld(files, review ? { review } : {});
+  cleanup.push(p.close);
+  w = p.h;
+  return p;
 }
 
 /** The row a pin leaves. */
