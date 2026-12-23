@@ -1,7 +1,7 @@
 // Parked work as Home says it: the owner's own, and the settler's settle tasks, which nobody else hears of. Work stopped for one
 // cause the owner can fix is one row, as is settle work with no such cause; the rest is a row per task.
 import { z } from "zod";
-import { FAILED, OWNER_AUTHOR_SQL, type UserId, type WorkspaceId } from "../../kinds/index.ts";
+import { OWNER_AUTHOR_SQL, PARKED, type UserId, type WorkspaceId } from "../../kinds/index.ts";
 import { PROVIDER_IDS, PROVIDER_LABEL } from "../../models/index.ts";
 import type { Tx } from "../../store/index.ts";
 import { OWNER_FILED_SQL, SETTLE_NOTICE, waitingForProvider } from "../../work/index.ts";
@@ -23,7 +23,7 @@ const PARKED_WORK = `select distinct on (t.id) t.id, t.number, t.title, g.key as
     left join lateral (select a.id, coalesce(a.ended_at, a.started_at) as at, a.why, ${failureFacts("a")} as fact from core.attempts a
       where a.workspace_id = p.workspace_id and a.task_id = p.task_id and a.work_item = p.item and a.state in ('failed', 'refused') order by a.started_at desc limit 1) f on true
     left join lateral (select x.provider from core.sandboxes x where x.workspace_id = p.workspace_id and x.launched_by = f.id order by x.created_at desc limit 1) s on true
-  where p.workspace_id = $1 and ${FAILED("p")} and t.status = 'open' and t.merged_into is null and ${awake("'task:' || t.id")}
+  where p.workspace_id = $1 and ${PARKED("p")} and t.status = 'open' and t.merged_into is null and ${awake("'task:' || t.id")}
     and ($4::text is null or g.key = $4) and (${THEIRS} or ${SETTLE})
   order by t.id, since desc`;
 
