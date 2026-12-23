@@ -288,7 +288,7 @@ test("what needs looking up is a task that can only read; others are answered me
   let arrive: (text: string) => void = () => {};
   found = new Promise((done) => (arrive = done));
   caption("Tom Hill", "Aiden, did the email arrive?");
-  await told("said: Let me check.");
+  await told("said: I'm looking that up, I'll have an answer for you soon.");
   expect(await row("the look-up", "select title, read_only from core.tasks where filed_by = 'calls'")).toEqual({ title: "Look something up for a call", read_only: true });
   caption("Sam Owner", "Aiden, when is the launch?");
   await told("said: On Friday.");

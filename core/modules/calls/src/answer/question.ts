@@ -54,17 +54,22 @@ type Stage =
   | { at: "thinking"; ends: number }
   | { at: "replying" }
   /** It steps aside for the owner's tap, the look-up, or Share in call. */
-  | { at: "asking" | "looking"; ends: number }
+  | { at: "asking"; ends: number }
+  /** `still`: when it next says that it is still looking. */
+  | { at: "looking"; ends: number; still: number }
   | { at: "sharing"; ends: number; words: string; /** Set once they were asked in the call: until then a yes or no of theirs needs no name. */ heeds?: number };
 type Question = { id: string; person: Person; typed: boolean; text: string; before: Asked["before"]; doubt: Doubt | undefined; off: true | undefined; owner: Presence; stage: Stage; found?: string; answer?: string; about?: string; /** What it said while they wait: from then on it owes them an answer. */ checked?: string; /** The question to the owner it waits on. */ card?: string; between?: true; parts: Draft["parts"]; /** When the last of its words came. */ heard: number };
 /** `owner`: the participant the owner said they are, and `photo` the picture they had. `asked`: the one they were last asked about. `others`: those the owner said are somebody else. */
-export type State = { people: Person[]; pair?: boolean | undefined; owner?: string; photo?: string | undefined; others: string[]; asked?: { id: string; ref: string; at: number }; drafts: Draft[]; questions: Question[]; last?: { person: string; typed: boolean; question: string; answer: string; at: number }; used: string[] };
+export type State = { people: Person[]; pair?: boolean | undefined; owner?: string; photo?: string | undefined; others: string[]; asked?: { id: string; ref: string; at: number }; drafts: Draft[]; questions: Question[]; last?: { person: string; typed: boolean; question: string; answer: string; at: number }; used: string[]; /** When somebody last spoke. */ spoke?: number };
 
 export const start = (photo?: string): State => ({ people: [], photo, others: [], drafts: [], questions: [], used: [] });
 
 /** How long the owner's taps are waited for. */
 const TAP_MS = 2 * 60_000;
 const LOOK_UP_MS = 90_000;
+/** People waiting for a look-up in silence hear this often that it goes on; while they talk, nothing is said. */
+const STILL_MS = 15_000;
+const SILENCE_MS = 5_000;
 /** After a finished line with no full stop, the name alone among them: captions already waited for the words to settle. */
 const PAUSE_MS = 1_000;
 /** After the name alone, whose request often follows a breath later. */
@@ -165,7 +170,7 @@ export function step(s: State, e: Event, now: number, who: Who): Action[] {
         if (!there) return needsOwner(q);
         if (q.found !== undefined || q.off) return miss(q);
         check(q, SAY.check);
-        q.stage = { at: "looking", ends: now + LOOK_UP_MS };
+        q.stage = { at: "looking", ends: now + LOOK_UP_MS, still: now + STILL_MS };
         out.push({ kind: "look_up", id: q.id, question: q.text, what: r.text, status: r.outcome === "status" });
         return;
       case "answer": {
@@ -279,8 +284,16 @@ export function step(s: State, e: Event, now: number, who: Who): Action[] {
     const next = s.questions.find((q) => q.stage.at === "heard" || q.stage.at === "ready");
     if (next?.stage.at === "ready") give(next, next.stage.words, next.stage.approved);
     else if (next) think(next);
+    else if (now - (s.spoke ?? 0) >= SILENCE_MS) {
+      const waits = s.questions.flatMap((q) => (q.stage.at === "looking" && !q.typed ? [{ q, stage: q.stage }] : []));
+      const due = waits.find((x) => now >= x.stage.still);
+      if (!due) return;
+      for (const x of waits) x.stage.still = now + STILL_MS;
+      reply(due.q, SAY.still, false);
+    }
   };
 
+  if ((e.kind === "line" && !e.typed) || e.kind === "talking") s.spoke = now;
   pass();
   const q = "id" in e ? s.questions.find((x) => x.id === e.id) : undefined;
   switch (e.kind) {

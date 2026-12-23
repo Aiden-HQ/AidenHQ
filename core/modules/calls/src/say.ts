@@ -29,7 +29,7 @@ const made = new Map<string, string>();
 export async function prepare(ctx: HostApi): Promise<void> {
   made.clear();
   const owner = await ownerName(ctx);
-  for (const part of [SAY.yes, SAY.check, SAY.tap({ assistant: "", owner })].flatMap(parts)) {
+  for (const part of [SAY.yes, SAY.check, SAY.still, SAY.tap({ assistant: "", owner })].flatMap(parts)) {
     const wav = await speech(ctx, part);
     if (wav) made.set(part, wav);
   }
