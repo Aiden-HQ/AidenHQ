@@ -24,7 +24,8 @@ async function rig(name: string, calls: { step: string; epoch: string; text: str
   await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'chat', 'send')", [w.ws, agent]);
   const results: ToolResult[] = [];
   w.bodies.set(agent, async (a) => {
-    for (const c of calls) results.push(await a.tool(c.step, { connection: "chat", tool: "send", args: { text: c.text }, detachDecision: true, epoch: c.epoch }));
+    // Once: the turn it gets next about a write whose result is unknown makes no new ones.
+    for (const c of calls.splice(0)) results.push(await a.tool(c.step, { connection: "chat", tool: "send", args: { text: c.text }, detachDecision: true, epoch: c.epoch }));
     return {};
   });
   const task = await w.task(agent);
