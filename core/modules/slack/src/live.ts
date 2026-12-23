@@ -14,7 +14,7 @@ const BOT_VAULT_NAME = "slack_live_bot_token";
 export const APP_VAULT_NAME = "slack_live_app_token";
 const HOME_TTL_MS = 10 * 60_000;
 const IDENTITY_TTL_MS = 60 * 60_000;
-// How long a Socket Mode holder stays the holder without a beat (its listen renews it every half minute).
+// How old a Socket Mode holder's beat gets before another sign-in may take its claim.
 export const HOLD_SECONDS = 90;
 const NO_BOT = /^(invalid_auth|not_authed|account_inactive|token_revoked|token_expired|no_permission)$/;
 
