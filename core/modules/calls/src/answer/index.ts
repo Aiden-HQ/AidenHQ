@@ -16,8 +16,8 @@ export type Ports = {
   /** `key` never sends twice. Rejects when the message did not get there. */
   chat(key: string, text: string): Promise<void>;
   say(key: string, text: string): Promise<"spoken" | "interrupted" | "not_started">;
-  /** The owner's own chat: "Are you on this call?" (the tap comes back with this `stay`), and the exact words with Share in call and Don't share. */
-  askHere(stay: number): Promise<void>;
+  /** The owner's own chat: "Are you on this call?" (the tap comes back with this id), and the exact words with Share in call and Don't share. */
+  askHere(id: string): Promise<void>;
   askShare(x: { id: string; person: string; question: string; words: string }): Promise<void>;
   withdrawShare(id: string): Promise<void>;
   noteQuestion(x: { id: string; person: string; question: string }): Promise<void>;
@@ -61,7 +61,7 @@ export function answering(who: Who, ports: Ports) {
         return a.final ? on({ kind: "given", id: a.id, reached }) : undefined;
       }
       case "ask_here":
-        return ports.askHere(a.stay);
+        return ports.askHere(a.id);
       case "ask_share":
         return ports.askShare({ id: a.id, person: a.person, question: a.question, words: a.words });
       case "withdraw_share":
@@ -87,8 +87,8 @@ export function answering(who: Who, ports: Ports) {
   return {
     /** Takes what happened, at once. A `tick` about twice a second lets time pass. */
     on,
-    /** After an "I'm here" tap: `there`, or `away` when nobody in the call has the owner's name. */
-    owner: (): Presence => presence(state.stay),
+    /** Whether the owner is known to be in the call now, for the answer to an "I'm here" tap. */
+    owner: (): Presence => presence(state.people, who.owner, state.owner),
     /** Whether a Share tap would still release this answer. */
     sharing: (id: string): boolean => state.questions.some((q) => q.id === id && q.stage.at === "sharing" && ports.now() < q.stage.ends),
   };

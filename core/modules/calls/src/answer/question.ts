@@ -1,6 +1,6 @@
 import { called, followsUp, sentences } from "./address.ts";
 import { MODEL_MS, type Asked, type Reading } from "./model.ts";
-import { idOf, presence, stayed, type Person, type Presence, type Stay } from "./presence.ts";
+import { idOf, named, presence, type Person, type Presence } from "./presence.ts";
 import { commandOf, fromQuestion, SAY, type Who } from "./words.ts";
 
 // One question from hearing it to its answer, as plain state: `step` takes what happened and when, and says what to do. It holds no
@@ -12,8 +12,8 @@ export type Event =
   /** A caption that is still being revised: that person is still speaking. */
   | { kind: "talking"; person: Person }
   | { kind: "people"; people: Person[] | null }
-  /** The owner's taps, from their own chat. */
-  | { kind: "here"; stay: number }
+  /** The owner's taps, from their own chat, each with the id of what was asked. */
+  | { kind: "here"; id: string }
   | { kind: "share"; id: string; yes: boolean }
   | { kind: "read"; id: string; reading: Reading }
   | { kind: "found"; id: string; text: string | undefined }
@@ -26,7 +26,7 @@ export type Action =
   | { kind: "look_up"; id: string; question: string; what: string }
   /** `final`: the answer itself, whose `given` is awaited. */
   | { kind: "reply"; id: string; text: string; typed: boolean; final: boolean }
-  | { kind: "ask_here"; stay: number }
+  | { kind: "ask_here"; id: string }
   | { kind: "ask_share"; id: string; person: string; question: string; words: string }
   | { kind: "withdraw_share"; id: string }
   | { kind: "note_question"; id: string; person: string; question: string }
@@ -47,9 +47,10 @@ type Stage =
   | { at: "asking" | "looking"; ends: number }
   | { at: "sharing"; ends: number; words: string };
 type Question = { id: string; person: Person; typed: boolean; text: string; before: Asked["before"]; owner: Presence; stage: Stage; found?: string; answer?: string; about?: string; checked?: true; between?: true };
-export type State = { people: Person[]; stay: Stay; drafts: Draft[]; questions: Question[]; last?: { person: string; typed: boolean; question: string; answer: string; at: number }; used: string[] };
+/** `owner`: the participant the owner said they are. `asked`: the one they were last asked about. */
+export type State = { people: Person[]; owner?: string; asked?: { id: string; ref: string; at: number }; drafts: Draft[]; questions: Question[]; last?: { person: string; typed: boolean; question: string; answer: string; at: number }; used: string[] };
 
-export const start = (): State => ({ people: [], stay: { id: 0, named: [], here: false }, drafts: [], questions: [], used: [] });
+export const start = (): State => ({ people: [], drafts: [], questions: [], used: [] });
 
 /** How long the owner's taps are waited for. */
 const TAP_MS = 2 * 60_000;
@@ -62,6 +63,7 @@ const USED_MAX = 200;
 
 export function step(s: State, e: Event, now: number, who: Who): Action[] {
   const out: Action[] = [];
+  const ownerNow = () => presence(s.people, who.owner, s.owner);
   const reply = (q: Pick<Question, "id" | "typed">, text: string, final: boolean) => out.push({ kind: "reply", id: q.id, text, typed: q.typed, final });
   const drop = (q: Question) => {
     if (q.stage.at === "sharing") out.push({ kind: "withdraw_share", id: q.id });
@@ -93,19 +95,26 @@ export function step(s: State, e: Event, now: number, who: Who): Action[] {
   const decline = (q: Question) => leaveToOwner(q, SAY.away(who));
   const miss = (q: Question) => leaveToOwner(q, SAY.missed(who));
 
-  /** It needs the owner there. Their name was in the call when it was asked, so they are asked once per stay whether that is them. */
+  /**
+   * It needs the owner there. Someone with their name was, so they are asked: once for a participant the page can tell apart, and
+   * for this question alone when it can't (two of that name, or no `ref`).
+   */
   const needsOwner = (q: Question) => {
-    if (q.owner === "away" || presence(s.stay) === "away") return decline(q);
-    if (s.stay.here) {
+    const seen = ownerNow();
+    if (q.owner === "away" || seen === "away") return decline(q);
+    if (seen === "there") {
       q.owner = "there";
       q.stage = { at: "heard" };
       return;
     }
-    if (s.stay.asked === undefined) {
-      s.stay.asked = now;
-      out.push({ kind: "ask_here", stay: s.stay.id });
+    const [one, ...more] = named(s.people, who.owner);
+    const ref = more.length ? undefined : one?.ref;
+    const before = ref !== undefined && s.asked?.ref === ref ? s.asked : undefined;
+    if (!before) {
+      out.push({ kind: "ask_here", id: q.id });
+      if (ref !== undefined) s.asked = { id: q.id, ref, at: now };
     }
-    const ends = s.stay.asked + TAP_MS;
+    const ends = (before?.at ?? now) + TAP_MS;
     if (now >= ends) return decline(q);
     check(q);
     q.stage = { at: "asking", ends };
@@ -168,7 +177,7 @@ export function step(s: State, e: Event, now: number, who: Who): Action[] {
     if (!draft) return;
     s.used = [...s.used.slice(1 - USED_MAX), l.key];
     draft.parts.push({ key: l.key, text: c?.text ?? l.text, rest: c?.rest ?? l.text });
-    draft.owner = presence(s.stay);
+    draft.owner = ownerNow();
     const said = draft.parts.some((p) => p.rest);
     draft.ends = now + (!said ? NAME_ONLY_MS : l.typed || /[.?!。？！؟]["')]*$/.test(l.text.trim()) ? 0 : PAUSE_MS);
   };
@@ -218,13 +227,16 @@ export function step(s: State, e: Event, now: number, who: Who): Action[] {
       break;
     case "people":
       s.people = e.people ?? [];
-      s.stay = stayed(s.stay, e.people, who.owner);
-      if (presence(s.stay) === "away") for (const x of s.questions) if (x.stage.at === "asking") decline(x);
+      if (ownerNow() === "away") for (const x of s.questions) if (x.stage.at === "asking") decline(x);
       break;
     case "here":
-      if (e.stay !== s.stay.id || !s.stay.named.length) break;
-      s.stay.here = true;
-      for (const x of s.questions) if (x.stage.at === "asking") needsOwner(x);
+      if (s.asked?.id === e.id) {
+        s.owner = s.asked.ref;
+        if (ownerNow() === "there") for (const x of s.questions) if (x.stage.at === "asking") needsOwner(x);
+      } else if (q?.stage.at === "asking") {
+        q.owner = "there";
+        q.stage = { at: "heard" };
+      }
       break;
     case "share":
       if (q?.stage.at === "sharing") e.yes ? (q.stage = { at: "ready", words: q.stage.words, approved: true }) : drop(q);
