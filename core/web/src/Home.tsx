@@ -1,21 +1,22 @@
-// Home (#/): the board's front page. What needs the owner, answered in place (J/K, E, S); his world (who he waits on, his day,
-// today's calendar); the teammates. One read (GET /api/home), and a block with no source or
+// Home (#/): the board's front page. One list: what the agents ask, answered in place (J/K, E, S), then the owner's to-dos;
+// his world (who he waits on, today's calendar); the teammates. One read (GET /api/home), and a block with no source or
 // no data is left out, never shown empty. #/approvals/<id> opens that card in the detail drawer.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { HttpStatusError, SignInRequired } from "./kernel";
-import { homeApi, type FaceRef, type Home, type HomePainted, type NeedRow, type Waiting } from "./kernel-home";
+import { homeApi, type Home, type HomePainted, type NeedRow, type Waiting } from "./kernel-home";
 import { answerTask, StaleAnswer, tasksApi } from "./kernel-tasks";
 import { BatchReview, type CardRow } from "./BatchReview";
 import { CardAlone, RowDetail, WaitingDetail, type Acts, type Receipt } from "./HomeDrawer";
 import { LaterMenu, localInstant } from "./LaterMenu";
-import { doneAction, needDom, needKey, needText, laterRef, oneTap, useNeedsKeys } from "./needs";
+import { doneAction, needDom, needKey, laterRef, useNeedsKeys } from "./needs";
 import { useHome } from "./queries";
 import { clearDelivered, hereId, pushSupported } from "./phone";
 import { GetStartedCard, HomeAsk, ModelPauseCard, setupHeadline, Tips } from "./GettingStarted";
-import { MateFace, Roster, TeamTiles } from "./HomeTeam";
+import { Roster, TeamTiles } from "./HomeTeam";
+import { AskRow, TodoRow } from "./HomeRows";
 import { Bone } from "./Skeleton";
-import { Banner, Button, Input, LinkButton, DigestList, DigestRow, Kbd, Monogram, Page, SectionCard, type FaceState } from "./ui";
-import { addDays, ago, clockOpts, todayIn, untilLabel, useMobile, errText, cssVars } from "./util";
+import { Banner, Button, Input, LinkButton, DigestList, Monogram, Page, SectionCard } from "./ui";
+import { addDays, ago, clockOpts, todayIn, untilLabel, errText, cssVars } from "./util";
 import "./home.css";
 import { toast } from "./toast";
 import { useQuery } from "./cache";
@@ -26,18 +27,18 @@ import { andList, productNames } from "./shared/library-title";
 const NOTIFY_KEY = "aidenhq.notify-ask";
 const RECEIPT_MS = 1800;
 /** What the detail drawer shows: a Needs row (by its key), a You're waiting on row (by its task's id), or a card that isn't in Needs (#/approvals/<id>). */
-const askingOf = (rows: { agent: { key: string } | null }[]) => new Set(rows.flatMap((r) => r.agent?.key ?? []));
+const askingOf = (rows: NeedRow[]) => new Set(rows.flatMap((r) => (r.group === "ask" ? (r.agent?.key ?? []) : [])));
 type Pane = { kind: "row"; key: string } | { kind: "waiting"; id: string } | { kind: "card"; id: string } | null;
 
 /** What Later's toast says: "Hidden until tomorrow", else "Hidden until Fri". */
 const hiddenUntil = (today: string, date: string) => (date === addDays(today, 1) ? "Hidden until tomorrow" : `Hidden until ${untilLabel(today, date)}`);
 const hourIn = (tz: string | undefined, d = new Date()) => Number(new Intl.DateTimeFormat("en-GB", { hour: "numeric", hourCycle: "h23", timeZone: tz }).format(d));
 const timeIn = (tz: string | undefined, d: Date) => new Intl.DateTimeFormat(undefined, { ...clockOpts(), timeZone: tz }).format(d);
-const face = (t: FaceRef, size: number, state: FaceState = "idle") => <MateFace agent={t} state={state} size={size} />;
-/** The owner's own tasks as Tasks counts them: today's, and the sizes of New and Upcoming. */
-export type Day = { today: { id: string; identifier: string; title: string; chip?: string; carried?: number }[]; triage: number; week: number; /** Opens Tasks on Mine (the list these counts come from). */ open: () => void };
+/** The sizes of New and Upcoming, as Tasks counts them, and the way there. */
+export type Day = { triage: number; week: number; /** Opens Tasks on Mine (the list these counts come from). */ open: () => void };
 
-/** The full Needs you list ("View all N"): pages of 100 read from the top, refreshed whenever Home is, until `want` rows are in. */
+/** The full list ("Show N more"): pages of 100 read from the top, refreshed whenever Home is, until `want` rows are in. */
+const TODO_ROWS = 10;
 const NEEDS_PAGE = 100;
 const NO_ROWS: NeedRow[] = [];
 function useAllNeeds(open: boolean, asOf: string | undefined) {
@@ -64,10 +65,9 @@ function useAllNeeds(open: boolean, asOf: string | undefined) {
   return { rows: open ? rows : NO_ROWS, total, error, more: open && rows.length < total, showMore: () => setWant((w) => w + NEEDS_PAGE) };
 }
 
-/** `front`: Home is the page in front, no overlay (a task, a run) over it: only then do its keys work. `day`: the owner's tasks
- * (Your day); `onDone` checks one off, as Tasks does. */
-export function HomeView({ card, name, timezone, front, day, onDone }: { card?: string; name?: string; timezone: string; front: boolean; day?: Day; onDone?: (id: string) => void }) {
-  const mobile = useMobile();
+/** `front`: Home is the page in front, no overlay (a task, a run) over it: only then do its keys work. `day`: the sizes of the
+ * owner's New and Upcoming. */
+export function HomeView({ card, name, timezone, front, day }: { card?: string; name?: string; timezone: string; front: boolean; day?: Day }) {
   const q = useHome();
   const data = q.data;
   const reload = q.reload;
@@ -106,10 +106,12 @@ export function HomeView({ card, name, timezone, front, day, onDone }: { card?: 
   // The live refresh is App's (one settled read of this same query serves its badge and this page).
   // Answered and decided rows keep their receipt for this visit, even when a refetch still lists them: it is what marks the row
   // handled. The row shows the receipt briefly, then slides away (`leaving`); it is `gone` once the slide has ended.
-  const [receipts, setReceipts] = useState<Map<string, Receipt>>(() => new Map());
+  // `at`: the place the row held, so one a refetch leaves out keeps it while its receipt shows.
+  const [receipts, setReceipts] = useState<Map<string, Receipt & { at: number }>>(() => new Map());
+  const places = useRef<string[]>([]);
   // A row's first outcome stands for the visit: Later (its own request in flight) can't replace a decision that just landed,
   // and its Undo can't claim to reverse one. Clearing a receipt (Undo) is still allowed.
-  const receipt = useCallback((row: NeedRow, r: Omit<Receipt, "row"> | null) => setReceipts((m) => { const k = needKey(row); if (r && m.has(k)) return m; const n = new Map(m); if (r) n.set(k, { ...r, row }); else n.delete(k); return n; }), []);
+  const receipt = useCallback((row: NeedRow, r: Omit<Receipt, "row"> | null) => setReceipts((m) => { const k = needKey(row); if (r && m.has(k)) return m; const n = new Map(m); if (r) n.set(k, { ...r, row, at: places.current.indexOf(k) }); else n.delete(k); return n; }), []);
   const [leaving, setLeaving] = useState<ReadonlySet<string>>(() => new Set());
   const [gone, setGone] = useState<ReadonlySet<string>>(() => new Set());
   const timers = useRef(new Map<string, number>());
@@ -128,14 +130,21 @@ export function HomeView({ card, name, timezone, front, day, onDone }: { card?: 
     });
   }, [listedNeeds]);
   // A row with a receipt stays for the visit after a refetch leaves it out (answered, decided), with its receipt (so its open
-  // drawer keeps it); one row per kind and id, newest first.
+  // drawer keeps it), in its own place.
   const rows = useMemo(() => {
-    const kept = new Map<string, NeedRow>();
-    for (const { row } of receipts.values()) if (!listedNeeds.some((n) => needKey(n) === needKey(row))) kept.set(needKey(row), row);
-    return [...listedNeeds, ...kept.values()].sort((a, b) => b.since.localeCompare(a.since));
+    const all = [...listedNeeds];
+    const kept = [...receipts.values()].filter(({ row }) => !listedNeeds.some((n) => needKey(n) === needKey(row)));
+    for (const { row, at } of kept.sort((a, b) => a.at - b.at)) all.splice(at < 0 ? all.length : at, 0, row);
+    return all;
   }, [listedNeeds, receipts]);
+  places.current = rows.map(needKey);
   const shown = rows.filter((r) => !receipts.has(needKey(r)) || !gone.has(needKey(r)));
-  const live = shown.filter((r) => !receipts.has(needKey(r)));
+  const asks = shown.filter((r) => r.group === "ask");
+  const allTodos = shown.filter((r): r is NeedRow & { kind: "open" } => r.group === "todo" && r.kind === "open");
+  const todos = viewAll ? allTodos : allTodos.slice(0, TODO_ROWS);
+  const live = [...asks, ...todos].filter((r) => !receipts.has(needKey(r)));
+  const conns = useQuery(QUERIES.connections).data;
+  const linkLabel = (r: NeedRow) => (r.link?.connection ? `Open in ${productNames([r.link.connection], conns ? [...conns.tiles, ...conns.added] : [])[0]}` : "Open source");
   // Select: tick several cards, then review and approve them together or reject them. Only cards with a pending decision can be ticked.
   const [selecting, setSelecting] = useState(false);
   // Reject n asks for one reason first (optional): every agent is told it.
@@ -199,10 +208,15 @@ export function HomeView({ card, name, timezone, front, day, onDone }: { card?: 
       if (receipts.has(needKey(row))) return;
       const act = doneAction(row);
       if (!act) return setPane({ kind: "row", key: needKey(row) });
-      if (act === "done" && row.kind === "open") await attempt("do that", () => tasksApi.close(row.task.id, "done")).then(() => receipt(row, { text: "Marked done" }));
+      if (act === "done" && row.kind === "open") {
+        await attempt("do that", () => tasksApi.close(row.task.id, "done"));
+        receipt(row, { text: "Marked done" });
+        // A to-do ticked off can be taken back, as on Tasks.
+        if (row.group === "todo") toast(`${row.title} · done`, { label: "Undo", run: () => void tasksApi.reopen(row.task.id).then(() => (receipt(row, null), reload()), (e) => fail(e, "undo")) });
+      }
       else if (act === "retry") await acts.retry(row);
     },
-    reply: (row, text) => attempt("send that", () => tasksApi.comment(row.task.id, text)).then(() => receipt(row, { text: "Reply sent" })),
+    reply: (row, text, said = "Comment sent") => attempt("send that", () => tasksApi.comment(row.task.id, text)).then(() => receipt(row, { text: said })),
     dismiss: async (row) => {
       if (receipts.has(needKey(row)) || row.kind !== "open") return;
       await attempt("dismiss", () => tasksApi.close(row.task.id, "cancelled")).then(() => receipt(row, { text: "Dismissed" }));
@@ -233,7 +247,9 @@ export function HomeView({ card, name, timezone, front, day, onDone }: { card?: 
   };
   // ignore: a failed key action was already said by fail()
   const quiet = (f: () => Promise<void>) => void f().catch(() => {});
-  const keys = useNeedsKeys(live, { open: (r) => setPane({ kind: "row", key: needKey(r) }), done: (r) => quiet(() => acts.done(r)), dismiss: (r) => quiet(() => acts.dismiss(r)), later: (r) => quiet(() => acts.later(r, addDays(todayIn(timezone), 1))) }, front);
+  // A to-do's title opens its task; an ask opens in Home's drawer.
+  const openRow = (r: NeedRow) => (keys.setAt(needKey(r)), r.group === "todo" && r.task ? void (location.hash = `#/t/${r.task.identifier}`) : setPane({ kind: "row", key: needKey(r) }));
+  const keys = useNeedsKeys(live, { open: openRow, done: (r) => quiet(() => acts.done(r)), dismiss: (r) => quiet(() => acts.dismiss(r)), later: (r) => quiet(() => acts.later(r, addDays(todayIn(timezone), 1))) }, front);
 
   // #/approvals/<id>: that row's pane, or the card read alone when it isn't in Needs you (decided, or not listed).
   const inNeeds = card ? rows.find((r) => r.kind === "approval" && (r.id === card || r.decision.id === card)) : undefined;
@@ -268,9 +284,16 @@ export function HomeView({ card, name, timezone, front, day, onDone }: { card?: 
   const unreached = !setup && gs?.reach.set === false;
   const todayV = todayView(data.today, data.todayRead);
   const todayCard = todayV && !setup ? <TodayCard view={todayV} /> : null;
-  // Your day waits for the end of setup, and shows only with something in it.
-  const showDay = !setup && !!day && !!onDone && !!(day.today.length || day.triage || day.week);
-  const more = data.needs.total > data.needs.rows.length;
+  const links = !setup && !!day && !!(day.triage || day.week);
+  const showList = asks.length > 0 || todos.length > 0 || links;
+  const moreTodos = data.needs.total - data.needs.rows.length + allTodos.length - todos.length;
+  // Side by side while the two are about as long; stacked when one would leave the other's card mostly blank.
+  const side = !!waitingOn.card && !!todayCard && Math.abs(waitingOn.rows.length - (todayV && "events" in todayV ? todayV.events.length : 1)) <= 2;
+  const rowProps = (r: NeedRow) => {
+    const k = needKey(r);
+    return { active: keys.at === k || (pane?.kind === "row" && pane.key === k), receipt: receipts.get(k) ?? null, leaving: leaving.has(k), onGone: () => setGone((g) => new Set(g).add(k)), linkLabel: linkLabel(r), timezone, acts, onPick: () => keys.setAt(k) };
+  };
+  const picking = selecting || cards.length > 1;
   // A row opens in a right drawer over the page (a full-screen sheet on a phone): Home underneath keeps its layout.
   const detail =
     pane?.kind === "row" && paneRow ? (
@@ -302,59 +325,68 @@ export function HomeView({ card, name, timezone, front, day, onDone }: { card?: 
       {/* A pause stays on Home through setup and after it, until the cause is fixed, not only a notice that goes once seen. */}
       {gs && <ModelPauseCard model={gs.model} />}
       {setup && gs?.model.ready && <HomeAsk secondary />}
-      {(shown.length > 0 || waitingOn.card || showDay || todayCard) && (
-        <div className="home-cols">
-          {shown.length > 0 && (
-            <div className="home-needs enter" style={cssVars({ "--i": 3 })}>
-              <SectionCard
-                title="Needs you"
-                flush
-                action={
-                  <>
-                    {!mobile && live.length > 0 && (
-                      <span className="home-keys" aria-hidden>
-                        <Kbd>J</Kbd><Kbd>K</Kbd> move <Kbd>E</Kbd> done <Kbd>S</Kbd> later
-                      </span>
-                    )}
-                    {cards.length > 0 && <button type="button" className="link-btn home-all" aria-pressed={selecting} onClick={() => (selecting ? stopSelecting() : setSelecting(true))}>{selecting ? "Cancel" : "Select"}</button>}
-                    {(more || viewAll) && <button type="button" className="link-btn home-all" aria-expanded={viewAll} onClick={() => setViewAll(!viewAll)}>{viewAll ? "Show fewer" : "Show all"}</button>}
-                  </>
-                }
-              >
-                <div className="ui-digest" role="listbox" aria-label="Needs you" aria-activedescendant={keys.at ? needDom(live.find((r) => needKey(r) === keys.at)!) : undefined} tabIndex={-1}>
-                  {shown.map((r, i) => {
-                    const k = needKey(r);
-                    return (
-                      <div key={k} id={needDom(r)} className={leaving.has(k) ? "need-out" : undefined} onAnimationEnd={leaving.has(k) ? () => setGone((g) => new Set(g).add(k)) : undefined} role="option" aria-selected={keys.at === k} onClick={() => keys.setAt(k)}>
-                        <NeedLine row={r} i={i} lead={i === 0} active={keys.at === k || (pane?.kind === "row" && pane.key === k)} pick={selecting && cards.some((c) => c === r) ? { on: ticked.has(k), toggle: () => tick(k) } : undefined} receipt={receipts.get(k) ?? null} onOpen={() => (keys.setAt(k), setPane({ kind: "row", key: k }))} timezone={timezone} acts={acts} />
-                      </div>
-                    );
-                  })}
+      {showList && (
+        <section className="home-list enter" style={cssVars({ "--i": 3 })} aria-label="Your list">
+          {asks.length > 0 && (
+            <>
+              <header className="hl-head">
+                <h2 className="home-h2">Your agents are asking</h2>
+                {data.needs.asks > 0 && <span className="ui-badge">{data.needs.asks}</span>}
+                {picking && <span className="hl-links"><button type="button" className="link-btn home-all" aria-pressed={selecting} onClick={() => (selecting ? stopSelecting() : setSelecting(true))}>{selecting ? "Cancel" : "Select"}</button></span>}
+              </header>
+              <div className="hl-asks" role="listbox" aria-label="Your agents are asking">
+                {asks.map((r, i) => {
+                  const k = needKey(r);
+                  return <AskRow key={k} row={r} lead={i === 0 && !selecting} {...rowProps(r)} onOpen={() => openRow(r)} onExpired={() => (receipt(r, { text: "Expired: not answered in time" }), void reload())} pick={selecting && cards.some((c) => c === r) ? { on: ticked.has(k), toggle: () => tick(k) } : undefined} />;
+                })}
+              </div>
+              {selecting && (
+                <div className="home-batch-bar" role="group" aria-label="Selected requests">
+                  <span>{picked.length ? `${picked.length} selected` : "Tick the requests to decide together"}</span>
+                  {rejectAsk ? (
+                    <form className="home-batch-reject" onSubmit={(e) => (e.preventDefault(), void rejectPicked())}>
+                      <Input value={reason} onChange={(e) => setReason(e.target.value)} maxLength={500} placeholder="Why not? (optional, each agent is told)" aria-label="Reason for rejecting" autoFocus />
+                      <Button type="submit" size="sm" variant="danger" disabled={!picked.length || rejecting}>{rejecting ? "Rejecting…" : `Reject ${picked.length}`}</Button>
+                      <Button size="sm" variant="quiet" disabled={rejecting} onClick={() => (setRejectAsk(false), setReason(""))}>Cancel</Button>
+                    </form>
+                  ) : (
+                    <>
+                      <Button size="sm" variant="primary" disabled={!picked.length || rejecting} onClick={() => setReviewing(true)}>{picked.length ? `Review ${picked.length}` : "Review"}</Button>
+                      <Button size="sm" disabled={!picked.length || rejecting} onClick={() => setRejectAsk(true)}>{picked.length ? `Reject ${picked.length}…` : "Reject…"}</Button>
+                    </>
+                  )}
                 </div>
-                {viewAll && allNeeds.error && <p className="home-sub" role="alert">Couldn't load the rest: {allNeeds.error}</p>}
-                {allNeeds.more && <button type="button" className="link-btn home-all home-more-needs" onClick={allNeeds.showMore}>Show more ({allNeeds.total - allNeeds.rows.length} left)</button>}
-                {selecting && (
-                  <div className="home-batch-bar" role="group" aria-label="Selected requests">
-                    <span>{picked.length ? `${picked.length} selected` : "Tick the requests to decide together"}</span>
-                    {rejectAsk ? (
-                      <form className="home-batch-reject" onSubmit={(e) => (e.preventDefault(), void rejectPicked())}>
-                        <Input value={reason} onChange={(e) => setReason(e.target.value)} maxLength={500} placeholder="Why not? (optional, each agent is told)" aria-label="Reason for rejecting" autoFocus />
-                        <Button type="submit" size="sm" variant="danger" disabled={!picked.length || rejecting}>{rejecting ? "Rejecting…" : `Reject ${picked.length}`}</Button>
-                        <Button size="sm" variant="quiet" disabled={rejecting} onClick={() => (setRejectAsk(false), setReason(""))}>Cancel</Button>
-                      </form>
-                    ) : (
-                      <>
-                        <Button size="sm" variant="primary" disabled={!picked.length || rejecting} onClick={() => setReviewing(true)}>{picked.length ? `Review ${picked.length}` : "Review"}</Button>
-                        <Button size="sm" disabled={!picked.length || rejecting} onClick={() => setRejectAsk(true)}>{picked.length ? `Reject ${picked.length}…` : "Reject…"}</Button>
-                      </>
-                    )}
-                  </div>
-                )}
-              </SectionCard>
-            </div>
+              )}
+            </>
           )}
+          {(todos.length > 0 || links) && (
+            <>
+              <header className="hl-head">
+                <h2 className="home-h2">Your to-dos</h2>
+                {!setup && day && (
+                  <span className="hl-links">
+                    {day.triage > 0 && <a href="#/tasks" onClick={day.open}>{day.triage} new</a>}
+                    {day.week > 0 && <a href="#/tasks" onClick={day.open}>{day.week} upcoming</a>}
+                    <a href="#/tasks" onClick={day.open}>Open Tasks</a>
+                  </span>
+                )}
+              </header>
+              {todos.length > 0 && (
+                <div className="hl-todos" role="listbox" aria-label="Your to-dos">
+                  {todos.map((r) => <TodoRow key={needKey(r)} row={r} {...rowProps(r)} />)}
+                </div>
+              )}
+              {viewAll && allNeeds.error && <p className="home-note home-note-warn" role="alert">Couldn't load the rest: {allNeeds.error}</p>}
+              {!viewAll && moreTodos > 0 && <button type="button" className="hl-more" onClick={() => setViewAll(true)}>Show {moreTodos} more</button>}
+              {viewAll && allNeeds.more && <button type="button" className="hl-more" onClick={allNeeds.showMore}>Show more ({allNeeds.total - allNeeds.rows.length} left)</button>}
+              {viewAll && !allNeeds.more && <button type="button" className="hl-more" onClick={() => setViewAll(false)}>Show fewer</button>}
+            </>
+          )}
+        </section>
+      )}
+      {(waitingOn.card || todayCard) && (
+        <div className={`hl-pair${side ? " side" : ""}`}>
           {waitingOn.card && <div className="home-waiting enter" style={cssVars({ "--i": 4 })}>{waitingOn.card}</div>}
-          {showDay && <YourDay day={day!} onDone={onDone!} />}
           {todayCard && <div className="home-today enter" style={cssVars({ "--i": 5 })}>{todayCard}</div>}
         </div>
       )}
@@ -362,105 +394,6 @@ export function HomeView({ card, name, timezone, front, day, onDone }: { card?: 
       {detail}
       {reviewing && picked.length > 0 && <BatchReview rows={picked} onClose={() => setReviewing(false)} onDecided={(r, as) => acts.decided(r, as)} />}
     </Page>
-  );
-}
-
-/** One Needs you row: who asks and what, its age, and its buttons (shown on hover or focus). */
-function NeedLine({ row, i, lead, active, pick, receipt, onOpen, timezone, acts }: { row: NeedRow; i: number; /** The first row: its button is the page's primary one, and a question shows its options. */ lead: boolean; active: boolean; pick?: { on: boolean; toggle: () => void }; receipt: Receipt | null; onOpen: () => void; timezone: string; acts: Acts }) {
-  const who = row.agent?.name ?? "An agent";
-  const text = needText(row);
-  // Who asks, then why in the kernel's words. A task of the owner's own has no one asking.
-  const why = [row.agent?.name, row.why].filter(Boolean).join(" · ");
-  const mark = row.agent ? face(row.agent, 24, "needs") : <Monogram name={who} size={24} />;
-  return (
-    <DigestRow
-      d={{
-        id: needKey(row),
-        i,
-        ...(pick ? { lead: <input type="checkbox" className="home-pick" checked={pick.on} onChange={pick.toggle} aria-label={`Select: ${who}, ${text}`} /> } : {}),
-        face: mark,
-        text: <span className="home-line"><b>{text}</b><span>{why}</span></span>,
-        title: `${text} · ${why}`,
-        meta: row.kind === "open" ? `Waiting ${ago(row.since)}` : ago(row.since),
-        active,
-        onOpen,
-        receipt: receipt ? { text: receipt.text, ...(receipt.onUndo ? { onUndo: receipt.onUndo } : {}) } : null,
-        actions: <RowActions row={row} lead={lead} timezone={timezone} acts={acts} onOpen={onOpen} />,
-      }}
-    />
-  );
-}
-
-/**
- * A row's one button: Review for a card (decided in its drawer), Try again for failed work, Reply for a person waiting, else
- * Answer or Check. Later (and Dismiss) show on hover or focus and in the drawer. The first row's question, when it has one
- * single choice, shows its first three options (the first is the agent's recommendation).
- */
-function RowActions({ row, lead, timezone, acts, onOpen }: { row: NeedRow; lead: boolean; timezone: string; acts: Acts; onOpen: () => void }) {
-  const [busy, setBusy] = useState(false);
-  // A failed action was already said (a toast); the buttons come back for another try.
-  // ignore: a failed action was already said (a toast)
-  const run = (f: () => Promise<void>) => async () => (setBusy(true), await f().catch(() => {}), setBusy(false));
-  const later = <LaterMenu timezone={timezone} className="btn quiet sm press" disabled={busy} onPick={(d) => run(() => acts.later(row, d))()} />;
-  const main = (label: string, act: () => void) => <Button size="sm" variant={lead ? "primary" : "default"} className="press" disabled={busy} onClick={act}>{label}</Button>;
-  if (lead && row.kind === "answer" && oneTap(row))
-    return (
-      <span className="home-options">
-        {row.options.slice(0, 3).map((o, i) => (
-          <Button key={o} size="sm" variant={i === 0 ? "primary" : "default"} className="press" title={o} disabled={busy} onClick={run(() => acts.answer(row, o))}>{o}</Button>
-        ))}
-        <Button size="sm" variant="quiet" className="press" disabled={busy} onClick={onOpen}>Other…</Button>
-        {later}
-      </span>
-    );
-  return (
-    <>
-      <span className="home-more-acts">
-        {later}
-        {row.kind === "open" && <Button size="sm" variant="quiet" className="press" disabled={busy} onClick={run(() => acts.dismiss(row))}>Dismiss</Button>}
-      </span>
-      {row.kind === "approval" ? main("Review", onOpen) : row.kind === "open" ? main("Reply", onOpen) : row.kind === "failed" ? main("Try again", run(() => acts.retry(row))) : main(row.kind === "answer" || row.kind === "question" ? "Answer" : "Check", onOpen)}
-    </>
-  );
-}
-
-/** Today's tasks, checked off in place; what is new and what is upcoming are links beside Open Tasks. */
-const DAY_ROWS = 6;
-function YourDay({ day, onDone }: { day: Day; onDone: (id: string) => void }) {
-  return (
-    <section className="home-day enter" style={cssVars({ "--i": 3 })} aria-label="Your day">
-      <div className="home-day-tasks">
-        <header className="home-day-head">
-          <h2 className="home-h2">Your day</h2>
-          <span className="home-day-open">
-            {day.triage > 0 && <a href="#/tasks" onClick={day.open}>{day.triage} new</a>}
-            {day.week > 0 && <a href="#/tasks" onClick={day.open}>{day.week} upcoming</a>}
-            <a href="#/tasks" onClick={day.open}>Open Tasks</a>
-          </span>
-        </header>
-        {day.today.slice(0, DAY_ROWS).map((t) => <DayRow key={t.id} task={t} onDone={onDone} />)}
-        {!day.today.length && <p className="home-clear">Nothing planned for today.</p>}
-        {day.today.length > DAY_ROWS && <a className="home-day-more" href="#/tasks" onClick={day.open}>{day.today.length - DAY_ROWS} more in Tasks →</a>}
-      </div>
-    </section>
-  );
-}
-
-/** Checking a task off in place: the row strikes through for a beat, then `onDone` runs (and the row leaves). */
-function DayRow({ task, onDone }: { task: Day["today"][number]; onDone: (id: string) => void }) {
-  const [done, setDone] = useState(false);
-  // The update runs even if the row has unmounted by then (a tab switch): only the strike-through is the row's.
-  const check = () => {
-    setDone(true);
-    setTimeout(() => onDone(task.id), 320);
-  };
-  return (
-    <div className={`home-day-row${done ? " done" : ""}`}>
-      <button type="button" role="checkbox" aria-checked={done} aria-label={`Mark done: ${task.title}`} className="home-chk" onClick={check} />
-      <a className="home-day-ttl" href={`#/t/${task.identifier}`} title={task.title}>{task.title}</a>
-      {task.chip && <span className="home-day-chip">{task.chip}</span>}
-      {task.carried ? <span className="home-day-when">Carried {task.carried}d</span> : null}
-    </div>
   );
 }
 
@@ -475,7 +408,7 @@ function useWaitingOn(waiting: Waiting[] | null, timezone: string, reload: () =>
     setClosed((s) => new Set(s).add(w.id));
     tasksApi.close(w.task.id, as).then(() => reload().then(() => forget(w.id)), (e) => refused(e, `close ${w.task.title}`, w.id));
   };
-  // Later: off Home until 08:00 on the day picked, as Needs you's is; its task keeps its date and bucket.
+  // Later: off Home until 08:00 on the day picked, as the list's is; its task keeps its date and bucket.
   const later = (w: Waiting, date: string) => {
     setClosed((s) => new Set(s).add(w.id));
     const ref = `task:${w.task.id}`;
@@ -581,9 +514,8 @@ function HomeSkeleton({ error, retry, painted, name }: { error: string; retry: (
         </Banner>
       )}
       {painted && !error && <Banner>Showing what this device last saw, from {timeIn(undefined, new Date(painted.asOf))}. Updating…</Banner>}
-      <div className="home-cols" aria-busy="true" aria-label="Loading">
-        <Bone h={340} className="home-bone" />
-        <Bone h={340} className="home-bone" />
+      <div className="hl-pair side" aria-busy="true" aria-label="Loading">
+        <Bone h={340} className="home-bone hl-bone-list" />
         <Bone h={190} className="home-bone" />
         {painted?.today && painted.today.events.length > 0 ? <TodayCard view={{ events: painted.today.events, note: null, warn: false }} /> : <Bone h={190} className="home-bone" />}
       </div>

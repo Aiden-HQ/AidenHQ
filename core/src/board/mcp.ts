@@ -289,7 +289,7 @@ function boardTools(): OwnerTool[] {
         const stopped = connections.filter((d) => d.state !== "not_set_up");
         // Counts only: a module's own titles stay in the fenced data.
         const words = [stopped.length ? ` ${stopped.length} connection${stopped.length === 1 ? "" : "s"} stopped working: see the links in \`connections\`.` : "", connections.length > stopped.length ? ` ${connections.length - stopped.length} still to set up.` : ""].join("");
-        return { text: `${home.needs.total} need you, ${home.waiting.total} waiting on others.${words}`, data: { ...home, connections } };
+        return { text: `${home.needs.asks} need you, ${home.needs.total - home.needs.asks} to-dos, ${home.waiting.total} waiting on others.${words}`, data: { ...home, connections } };
       },
     }),
     ownerTool({

@@ -8,8 +8,7 @@ import { channelName } from "./channel-names";
 import { chatApi, sendRequests } from "./kernel-chat";
 import { agentsApi } from "./kernel-agents";
 import { homeApi, type GetStarted } from "./kernel-home";
-import { Button, Kbd, LinkButton } from "./ui";
-import { askKey, paletteKey } from "./Shell";
+import { Button, LinkButton } from "./ui";
 import "./get-started.css";
 import { errText, cssVars } from "./util.js";
 
@@ -296,13 +295,12 @@ function tipsFor(gs: GetStarted): Tip[] {
   const chosen = gs.reach.set ? gs.reach.transports[0] : undefined;
   const where = chosen ? channelName(chosen) : "";
   return [
-    { id: "talk", title: "Talk to Aiden", text: <>Ask Aiden from the button on every page{where ? `, or message them on ${where}` : ""}, or press <Kbd>{askKey}</Kbd>. A browser extension can take {askKey} before the page does.</>, action: <Button size="sm" onClick={() => openAsk()}>Try it</Button> },
+    { id: "talk", title: "Talk to Aiden", text: <>Ask Aiden from the button on every page{where ? `, or message them on ${where}` : ""}.</>, action: <Button size="sm" onClick={() => openAsk()}>Try it</Button> },
     { id: "cc", title: "cc an agent", text: <>Write “cc {gs.teammate?.name ?? "a teammate's name"}” in any Slack, Telegram or email thread of yours and they pick it up.</> },
     { id: "others", title: "Others can reach your agents too", text: "Teammates can DM or @mention your Slack bot, or email an agent's address." },
     ...(gs.represent ? [] : [{ id: "represent", title: "Let Aiden answer for you", text: "When a colleague tags or messages you, Aiden can reply when it has a confident, useful answer. It is off until you turn it on.", action: <LinkButton size="sm" href="#/settings/autonomy">Turn on</LinkButton> }]),
     { id: "hire", title: "Add a teammate", text: "Describe the job in one sentence.", action: <LinkButton size="sm" href="#/agents/add">Open Add</LinkButton> },
     { id: "phone", title: "Decide from your phone", text: `Cards that need you arrive ${where ? `in ${where}` : "in your chosen channel"}. Tapping one opens the decision.` },
-    { id: "search", title: "Search everything", text: <>Press <Kbd>{paletteKey}</Kbd> from anywhere.</> },
   ];
 }
 

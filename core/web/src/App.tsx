@@ -147,7 +147,7 @@ function Frame({ route, view, page, closeOverlay }: { route: Route; view: View; 
   // Tasks' board and writes: the Tasks page, the task page and Home's "Your day" read the one copy.
   const tasks = useTasks();
   // One board read for the whole frame (tasks-state.ts refreshes it on task and fleet events): Tasks, Home's day, the Agents door's
-  // live dot and spend.
+  // live dot.
   const board = tasks.board;
   setTimeFormat(board?.timeFormat);
   setAppHosts(board?.appHosts ?? {});
@@ -224,7 +224,6 @@ function Frame({ route, view, page, closeOverlay }: { route: Route; view: View; 
           needs={needsCount}
           working={board?.agentsActive ?? 0}
           onNav={nav}
-          spend={board?.spend}
           onPalette={() => setPalette(true)}
         />
       )}
@@ -277,7 +276,7 @@ function Frame({ route, view, page, closeOverlay }: { route: Route; view: View; 
           { id: "t-mine", kind: "Go to", label: "My tasks", icon: "tasks", run: () => go("#/tasks?view=mine") },
           { id: "t-work", kind: "Go to", label: "Delegated", icon: "tasks", run: () => go("#/tasks?view=delegated") },
           { id: "t-all", kind: "Go to", label: "All tasks", icon: "tasks", run: () => go("#/tasks?view=all") },
-          ...(homeQ.data?.brief ? [{ id: "brief", kind: "Go to", label: "Today's brief", hint: "b", icon: "brief" as const, run: () => go("#/brief") }] : []),
+          ...(homeQ.data?.brief ? [{ id: "brief", kind: "Go to", label: "Today's brief", icon: "brief" as const, run: () => go("#/brief") }] : []),
         ]}
       />
       <div className="toasts" aria-live="polite">
@@ -320,7 +319,8 @@ function Help({ onClose }: { onClose: () => void }) {
     ["1 – 5", "Move the task to that column of the view, left to right"],
     ["c", "New task"],
     ["/", "Search tasks"],
-    ["J / K, E, S", "On Home: move through Needs you, done, later"],
+    ["J / K", "On Home: move through the list; Enter opens, E is done or tries again, X dismisses, S is later"],
+    ["?", "This list"],
     ["⌘↵", "Send"],
     ["Esc", "Close"],
   ];

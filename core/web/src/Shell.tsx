@@ -13,16 +13,14 @@ import type { C, Of } from "./kernel";
 import { isTeammate, takesChat, type RosterAgent } from "./kernel-agents";
 import type { ModuleRow } from "./kernel-modules";
 import { appsApi } from "./modules/apps-platform/apps-api";
-import { Face, Kbd, faceProps } from "./ui";
+import { Face, faceProps } from "./ui";
 import { Icon, isIcon, type IconName } from "./ui/icons";
 import { THEMES, setTheme, useTheme } from "./ui/theme";
-import { Ticker } from "./ui/Ticker";
 import { useGlobalKey } from "./ui/keys";
 import { usd } from "./format";
 import { go } from "./route";
 
 type PageRow = Of<typeof C.PageRow>;
-type SpendNow = Of<typeof C.SpendNow>;
 
 const hrefOf = (v: NavView) => navOf(v).href;
 
@@ -68,10 +66,6 @@ export function sidebarOf(view: string, pages: PageRow[], page?: string): { labe
   return [...groups, ...(features.length ? [{ label: "Features", links: features }] : []), { links: [{ key: "more-features", name: "More features", href: MORE_FEATURES, icon: "plus" as const, on: false, quiet: true }] }];
 }
 
-const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
-export const paletteKey = isMac ? "⌘K" : "Ctrl K";
-export const askKey = isMac ? "⌘J" : "Ctrl J";
-
 /** The chief of staff's face, for Ask Aiden (the roster's front agent; seeded when it isn't loaded yet). */
 function AidenFace({ size }: { size: number }) {
   const roster = peek<{ roster: RosterAgent[] }>(QUERIES.roster.key)?.data.roster ?? [];
@@ -79,19 +73,16 @@ function AidenFace({ size }: { size: number }) {
   return <Face seed="chief-of-staff" {...faceProps(a?.teammate?.face)} size={size} label={a?.name ?? "Aiden"} />;
 }
 
-export function TopNav({ view, needs, working, onNav, spend, onPalette }: {
+export function TopNav({ view, needs, working, onNav, onPalette }: {
   view: string;
   /** Home's badge: the things that need the owner. */
   needs: number;
   /** Agents working now: the Agents door's live dot. */
   working: number;
   onNav: (v: NavView) => void;
-  /** Today's model spend against the day limit, on the Agents door. */
-  spend: SpendNow | null | undefined;
   onPalette: () => void;
 }) {
   const askOpen = useAskOpen();
-  const over = !!spend && spend.day.spent >= spend.day.cap;
   return (
     <header className="topnav">
       <a className="tn-brand" href="#/" onClick={(e) => (e.preventDefault(), onNav("home"))} title="AidenHQ">
@@ -116,25 +107,18 @@ export function TopNav({ view, needs, working, onNav, spend, onPalette }: {
               {/* A count of zero keeps its space, so the door is the width it will be once Home answers. */}
               {first === "home" && <span className="tn-badge" key={needs} hidden={needs === 0} aria-hidden={needs === 0 || undefined} title={`${needs} thing${needs === 1 ? " needs" : "s need"} you`}>{needs || 0}</span>}
               {sec.name === AGENTS && working > 0 && <span className="tn-live" title={`${working} agent${working === 1 ? "" : "s"} working now`}><i /></span>}
-              {sec.name === AGENTS && spend && spend.day.billed > 0 && (
-                <span className={`tn-spend${over ? " over" : ""}`} title={`Spent today: ${usd(spend.day.billed)} of ${usd(spend.day.cap)}`}>
-                  <Ticker value={spend.day.billed} format={usd} />
-                </span>
-              )}
             </a>
           );
         })}
       </nav>
       <span className="spacer" />
-      <button type="button" className="tn-search" onClick={onPalette} title={`Search and jump (${paletteKey})`}>
+      <button type="button" className="tn-search" onClick={onPalette} title="Search and jump">
         <Icon name="search" />
         <span>Search</span>
-        <Kbd>{paletteKey}</Kbd>
       </button>
-      <button type="button" className={`tn-ask${askOpen ? " on" : ""}`} aria-expanded={askOpen} aria-controls="ask-aiden" onClick={() => openAsk({ toggle: true })} title={`Ask Aiden (${askKey})`}>
+      <button type="button" className={`tn-ask${askOpen ? " on" : ""}`} aria-expanded={askOpen} aria-controls="ask-aiden" onClick={() => openAsk({ toggle: true })} title="Ask Aiden">
         <AidenFace size={20} />
         <span>Ask Aiden</span>
-        <Kbd>{askKey}</Kbd>
       </button>
     </header>
   );
@@ -306,7 +290,7 @@ function PaletteBody({ onClose, roster, onNewTask, tasks = [] }: PaletteProps) {
     const modules = peek<{ modules: ModuleRow[] }>(QUERIES.modules.key)?.data.modules ?? [];
     const pages = peek<{ pages: PageRow[] }>(QUERIES.pages.key)?.data.pages ?? [];
     return [
-      { id: "ask", kind: "Action", label: "Ask Aiden", hint: askKey, icon: "chat", run: () => (onClose(), openAsk()) },
+      { id: "ask", kind: "Action", label: "Ask Aiden", icon: "chat", run: () => (onClose(), openAsk()) },
       { id: "new-task", kind: "Action", label: "New task", icon: "plus", run: () => (onClose(), onNewTask()) },
       ...THEMES.filter(([t]) => t !== theme).map(([t, name]) => ({ id: `theme-${t}`, kind: "Action", label: t === "system" ? "Use system theme" : `Switch to ${name.toLowerCase()} theme`, icon: "palette" as const, run: () => (onClose(), setTheme(t)) })),
       ...tasks.map((t) => ({ ...t, run: () => (onClose(), t.run()) })),
@@ -358,7 +342,6 @@ function PaletteBody({ onClose, roster, onNewTask, tasks = [] }: PaletteProps) {
             aria-controls="palette-list"
             aria-activedescendant={shown[at] ? `pal-${shown[at].id}` : undefined}
           />
-          <kbd>Esc</kbd>
         </div>
         <ul className="palette-list" id="palette-list" role="listbox" ref={list}>
           {shown.map((e, i) => (

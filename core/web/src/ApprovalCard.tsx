@@ -67,12 +67,19 @@ export function CardContent({ card, connection, tool }: { card: WriteCard; /** W
   );
 }
 
+/** A card's two buttons named by their outcome: "Send" and "Don't send"; a card with no verb of its own is approved or rejected. */
+const outcomes = (action: string) => {
+  const yes = action.replace(/^Approve and (\w)/, (_, c: string) => c.toUpperCase());
+  const verb = yes.split(" ")[0]!.toLowerCase();
+  return verb === "approve" ? { yes, no: "Reject…", refuse: "Reject" } : { yes, no: `Don't ${verb}`, refuse: `Don't ${verb}` };
+};
+
 /**
  * A pending card's Approve and Reject (a reason is optional with a reject: the agent is told). Approve is one tap when the card
  * shows every argument (`card.complete`), and otherwise waits until the full request has been opened (`shown`, from ExplainPanel). The kernel decides against that digest, so a card that
  * changed meanwhile fails alone and says so. A decision sent stays sent: the buttons come back only if it failed.
  */
-export function Decide({ d, card, shown, onShowFull, hold, size, onDecided, onRefused, onBusy }: { /** Opens the full request where it is shown: the one thing to do while Approve is blocked. */ onShowFull: () => void; d: DecisionRow; /** The write as its card shows it, once read: its button says the action. */ card?: WriteCard | null; /** The digest of the request shown whole beside it (on the card or opened in full). */ shown: string | null; hold?: boolean; size?: "sm"; /** Called once the decision is in (Home collapses the row to a receipt). */ onDecided?: (as: "approve" | "reject") => void; /** Called when the kernel refused because the card changed or already ended: the view reads its current state. */ onRefused?: () => void; /** A decision is in flight (Home holds its other buttons meanwhile). */ onBusy?: (on: boolean) => void }) {
+export function Decide({ d, card, shown, onShowFull, hold, size, onDecided, onRefused, onBusy, named, row }: { /** Home names the buttons by their outcome. */ named?: boolean; /** On a Home row: its own button sizes, and what it can't show whole is read in the drawer before it is approved. */ row?: { primary: boolean }; /** Opens the full request where it is shown: the one thing to do while Approve is blocked. */ onShowFull: () => void; d: DecisionRow; /** The write as its card shows it, once read: its button says the action. */ card?: WriteCard | null; /** The digest of the request shown whole beside it (on the card or opened in full). */ shown: string | null; hold?: boolean; size?: "sm"; /** Called once the decision is in (Home collapses the row to a receipt). */ onDecided?: (as: "approve" | "reject") => void; /** Called when the kernel refused because the card changed or already ended: the view reads its current state. */ onRefused?: () => void; /** A decision is in flight (Home holds its other buttons meanwhile). */ onBusy?: (on: boolean) => void }) {
   const [busy, setBusy] = useState<"approve" | "reject" | null>(null);
   const [rejecting, setRejecting] = useState(false);
   const [reason, setReason] = useState("");
@@ -97,19 +104,28 @@ export function Decide({ d, card, shown, onShowFull, hold, size, onDecided, onRe
   const off = busy !== null || Boolean(hold);
   const whole = shown === pending.digest;
   const blocked = card && !card.complete && !whole ? (card.more > 0 ? "Part of the text is hidden above." : "Not everything is shown above.") : "";
+  const words = named && card ? outcomes(card.action) : { yes: card?.action ?? "Approve", no: "Reject…", refuse: "Reject" };
+  const small = row ? "sm" : size;
+  const main = row && !row.primary ? "default" : "primary";
   return (
     <div className="approval-decide" title={hold ? "Refreshing this card: it can be decided once the fresh copy lands" : undefined}>
       {rejecting ? (
         <form className="approval-actions" onSubmit={(e) => (e.preventDefault(), void decide("reject"))}>
-          <Input className="decide-reason" value={reason} onChange={(e) => setReason(e.target.value)} maxLength={500} placeholder="Why not? (optional, the agent is told)" aria-label="Reason for rejecting" autoFocus />
-          <Button type="submit" variant="danger" disabled={off}>{busy === "reject" ? "Rejecting…" : "Reject"}</Button>
-          <Button variant="quiet" onClick={() => setRejecting(false)} disabled={busy !== null}>Cancel</Button>
+          <Input className="decide-reason" value={reason} onChange={(e) => setReason(e.target.value)} maxLength={500} placeholder={`Why not? (optional, ${row ? (d.agent?.name ?? "the agent") : "the agent"} is told)`} aria-label="Reason for rejecting" autoFocus />
+          <Button type="submit" size={row ? "sm" : undefined} variant={row ? "default" : "danger"} disabled={off}>{busy === "reject" ? "Rejecting…" : words.refuse}</Button>
+          <Button size={row ? "sm" : undefined} variant="quiet" onClick={() => setRejecting(false)} disabled={busy !== null}>Cancel</Button>
         </form>
       ) : (
         <div className="approval-actions">
-          {blocked && <p className="approval-blocked">{blocked} Open the full request to approve.</p>}
-          {blocked ? <Button size={size} variant="primary" onClick={onShowFull}>Show full request</Button> : <Button size={size} variant="primary" className="approve" onClick={() => void decide("approve")} disabled={off || !whole}>{busy === "approve" ? "Approving…" : (card?.action ?? "Approve")}</Button>}
-          <Button size={size} onClick={() => setRejecting(true)} disabled={off}>Reject…</Button>
+          {blocked && !row && <p className="approval-blocked">{blocked} Open the full request to approve.</p>}
+          {row && !whole ? (
+            <Button size={small} variant={main} onClick={onShowFull}>Read and {words.yes.toLowerCase()}</Button>
+          ) : blocked ? (
+            <Button size={small} variant={main} onClick={onShowFull}>Show full request</Button>
+          ) : (
+            <Button size={small} variant={main} className="approve" onClick={() => void decide("approve")} disabled={off || !whole}>{busy === "approve" ? "Approving…" : words.yes}</Button>
+          )}
+          <Button size={small} onClick={() => setRejecting(true)} disabled={off}>{words.no}</Button>
         </div>
       )}
       {error && <p className="decide-error" role="alert" title={error}>{error}</p>}
