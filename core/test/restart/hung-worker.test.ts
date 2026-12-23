@@ -101,11 +101,10 @@ test("a kernel that was blocked itself does not kill a worker that kept answerin
   h = await hostWorld({ livenessMs: 500 });
   expect(await probe(h, [])).toEqual({ ok: true, value: [] });
   const pid = h.host.workers.pid("official");
-  for (let i = 0; i < 3; i++) {
-    await Bun.sleep(400);
+  for (let i = 0; i < 5; i++) {
     Bun.sleepSync(1_500);
+    // Answered over several turns of the freed loop, so the watchdog has looked by the time the answer is in.
     expect(await probe(h, [])).toEqual({ ok: true, value: [] });
+    expect(h.host.workers.pid("official")).toBe(pid);
   }
-  await Bun.sleep(300);
-  expect(h.host.workers.pid("official")).toBe(pid);
 }, 30_000);
