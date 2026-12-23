@@ -53,10 +53,11 @@ export const CallEvent = z.discriminatedUnion("type", [
   z.strictObject({ ...at, type: z.literal("caption"), line: z.string(), person: Person, text: z.string(), final: z.boolean() }),
   z.strictObject({ ...at, type: z.literal("chat"), message: z.string(), person: Person, text: z.string() }),
   /**
-   * Everyone else in the call, each with their own `ref`, within about 2 s of a change. Not Aiden, and not shared screens. null: who is
-   * there is not known now (the page cannot be read, or Meet shows fewer people than it counts), so nothing may rest on an older list.
+   * Everyone else the page shows, each with their own `ref`, within about 2 s of a change. Not Aiden, and not shared screens. `complete`:
+   * they are all, by Meet's own count; otherwise somebody missing here may still be in the call. null: who is there cannot be read
+   * at all now, so nothing may rest on an older list.
    */
-  z.strictObject({ ...at, type: z.literal("people"), people: z.array(Person).nullable() }),
+  z.strictObject({ ...at, type: z.literal("people"), people: z.array(Person).nullable(), complete: z.boolean() }),
 ]);
 
 const WAIT_MAX_S = 25;

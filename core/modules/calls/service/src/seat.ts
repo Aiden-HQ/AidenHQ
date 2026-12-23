@@ -124,13 +124,13 @@ export function seat() {
   async function follow(c: Call, tab: Tab): Promise<Why> {
     let known: string | undefined;
     let sure = performance.now();
-    const present = (people: Read["people"]) => {
+    const present = (now: Read["present"]) => {
       sure = performance.now();
-      if (JSON.stringify(people) !== known) log.push({ type: "people", call: c.id, people });
-      known = JSON.stringify(people);
+      if (JSON.stringify(now) !== known) log.push({ type: "people", call: c.id, ...now });
+      known = JSON.stringify(now);
     };
     // Beside the loop, which a page that hangs would hold up.
-    const doubt = setInterval(() => void (performance.now() - sure > UNSURE_MS && present(null)), READ_MS);
+    const doubt = setInterval(() => void (performance.now() - sure > UNSURE_MS && present({ people: null, complete: false })), READ_MS);
     try {
       return await rounds(c, tab, present);
     } finally {
@@ -138,7 +138,7 @@ export function seat() {
     }
   }
 
-  async function rounds(c: Call, tab: Tab, present: (people: Read["people"]) => void): Promise<Why> {
+  async function rounds(c: Call, tab: Tab, present: (now: Read["present"]) => void): Promise<Why> {
     let company = performance.now();
     let lost: number | undefined;
     for (;; await Bun.sleep(READ_MS)) {
@@ -155,11 +155,11 @@ export function seat() {
         const r = await tab.read();
         lost = undefined;
         Object.assign(c, { captions: r.captions, chat: r.chat });
-        present(r.people);
+        present(r.present);
         for (const l of r.lines) log.push({ type: "caption", call: c.id, ...l });
         for (const m of r.messages) log.push({ type: "chat", call: c.id, ...m });
         if (r.messages.some((m) => asksToLeave(m.text, c.name))) return "asked_to_leave";
-        if (r.people === null || r.people.length || r.lines.length || r.messages.length) company = now;
+        if (!r.present.complete || r.present.people?.length || r.lines.length || r.messages.length) company = now;
         else if (now - company > ALONE_MS) return "ended";
       } catch (e) {
         lost ??= now;

@@ -19,7 +19,7 @@ const meet = {
   read() {
     // A page that Meet loaded again has forgotten what was written before the notice.
     if (!begun) throw new Error("nothing is read before the notice shows");
-    return { captions: captionsOn(), chat: chatOpen(), lines: captions(), messages: newMessages(), people: people() };
+    return { captions: captionsOn(), chat: chatOpen(), lines: captions(), messages: newMessages(), present: people() };
   },
 };
 export type Meet = typeof meet;

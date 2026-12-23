@@ -42,7 +42,8 @@ async function listen() {
     // Chromium plays a remote track into WebAudio only while an element has it too.
     Object.assign(new Audio(), { srcObject: stream, muted: true }).play();
     const context = new AudioContext();
-    const meter = context.createAnalyser();
+    // A short window: the usual one still holds 40 ms of voice after it has stopped.
+    const meter = Object.assign(context.createAnalyser(), { fftSize: 256 });
     context.createMediaStreamSource(stream).connect(meter);
     const wave = new Float32Array(meter.fftSize);
     let loud = false, last = 0;
