@@ -11,6 +11,10 @@
 .st-usage-tasks li { display: grid; gap: 2px; }
 .st-usage-tasks a { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .st-pad { padding: 14px 16px; display: grid; gap: 10px; }
+.st-card.st-pad:has(> .st-hint + .st-inline) { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; }
+.st-card.st-pad:has(> .st-hint + .st-inline) > * + * { border-top: 0; }
+.st-pad:has(> .st-inline + .st-inline) { display: flex; flex-wrap: wrap; align-items: center; }
+.st-pad:has(> .st-inline + .st-inline) > :is(.st-hint, .st-inline:has(input)) { flex: 0 0 100%; }
 .st-inline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .st-inline .ui-input { flex: 1 1 220px; min-width: 0; }
 .st-codes { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px; }

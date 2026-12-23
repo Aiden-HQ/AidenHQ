@@ -27,6 +27,7 @@ function docker(...args: string[]): string {
 /** A page that counts what reaches it in its title, sends a form, keeps a cookie, and has one address that never answers. */
 const SITE = `
 let sent = 0;
+const drawn = (title) => 'new PerformanceObserver(()=>setTimeout(()=>requestAnimationFrame(()=>document.title=' + title + '),500)).observe({type:"paint",buffered:true})';
 const html = (title, body) => new Response('<!doctype html><title>' + title + '</title>' + body, { headers: { "content-type": "text/html" } });
 Bun.serve({ port: 8000, hostname: "127.0.0.1", idleTimeout: 0, async fetch(req) {
   const url = new URL(req.url);
@@ -34,8 +35,8 @@ Bun.serve({ port: 8000, hostname: "127.0.0.1", idleTimeout: 0, async fetch(req) 
   if (url.pathname === "/login") return new Response("<title>in</title>", { headers: { "content-type": "text/html", "set-cookie": "session=kept; Max-Age=3600; Path=/" } });
   if (url.pathname === "/who") return html("who " + (req.headers.get("cookie") ?? "nobody"), "");
   if (url.pathname === "/send") return html("sent " + ++sent, "<p>" + url.searchParams.get("q") + "</p>");
-  if (url.pathname === "/count") return html("drawing", '<body style="margin:0;height:100vh">here<script>let n=0;onclick=()=>document.title="clicks "+(++n);new PerformanceObserver(()=>setTimeout(()=>requestAnimationFrame(()=>document.title="clicks "+n),500)).observe({type:"paint",buffered:true})</script>');
-  return html("form", '<form action="/send"><input name=q aria-label=words><button>Send</button></form>');
+  if (url.pathname === "/count") return html("drawing", '<body style="margin:0;height:100vh">here<script>let n=0;onclick=()=>document.title="clicks "+(++n);' + drawn('"clicks "+n') + '</script>');
+  return html("drawing", '<form action="/send"><input name=q aria-label=words><button>Send</button></form><script>' + drawn('"form"') + '</script>');
 } });`;
 
 let base = "";
@@ -94,6 +95,8 @@ test("only the kernel's bearer is answered, and nobody drives until given contro
 test("the agent reads and acts on a real page, and a repeated command id never runs twice", async () => {
   expect(await control("agent")).toMatchObject({ ok: true, mode: "agent", interrupted: false });
   const page = snapshotOf(await command({ op: "open", url: "http://127.0.0.1:8000/" }));
+  // A browser drops input on a page it has not drawn yet.
+  await until("the form to be drawn", async () => (await state()).page?.title === "form");
   const words = refOf(page.snapshot!, /textbox "words"/);
   const effect = id();
   const typed: z.infer<typeof Op> = { op: "type", ref: words, text: "--help is not a flag", submit: true };
@@ -124,7 +127,6 @@ test("a viewer speaking an older RFB version is cut off before it can slip input
 
 test("only the controller's clicks reach the page, and a reconnect replaces the older socket", async () => {
   snapshotOf(await command({ op: "open", url: "http://127.0.0.1:8000/count" }));
-  // A browser drops input on a page it has not drawn yet.
   await until("the page to be drawn", async () => (await state()).page?.title === "clicks 0");
   expect(await control("owner", "viewer-one")).toMatchObject({ ok: true, mode: "owner" });
   expect(await command({ op: "snapshot" })).toMatchObject({ ok: false, code: "wrong_mode" });

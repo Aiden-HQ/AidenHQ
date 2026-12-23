@@ -30,12 +30,12 @@
 .conn-fail-acts { display: inline-flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 
 /* A row per service: mark, name and one line, then its actions. */
-.svc-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: var(--sp-2); margin: 0; padding: 0; list-style: none; }
+.svc-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); gap: var(--sp-2); margin: 0; padding: 0; list-style: none; }
 .svc-card > ul { margin: 0; padding: 0; list-style: none; }
 .svc { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) 12px; min-width: 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
 .svc > .ui-mono { flex: none; }
 .svc-logo { display: inline-grid; flex: none; place-items: center; width: 32px; height: 32px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--logo-bg); color: var(--logo-ink); }
-.svc-text { display: grid; flex: 1 1 8rem; min-width: 0; }
+.svc-text { display: grid; flex: 1 1 12rem; min-width: 0; }
 .svc-text > b { font-weight: 600; }
 .svc-sub { font-size: var(--text-sm); color: var(--muted); overflow-wrap: anywhere; }
 .svc > .svc-text > .svc-sub { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }

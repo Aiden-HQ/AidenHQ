@@ -59,6 +59,11 @@ export function DecisionsView() {
           <p className="page-sub">Every write your agents asked for, and who decided it. What waits for you is on <a href="#/">Home</a>.</p>
         </div>
         <span className="spacer" />
+        {quickCount > 0 && (
+          <button className={`tag toggle${showQuick ? " on" : ""}`} aria-pressed={showQuick} onClick={() => setShowQuick(!showQuick)} title="Reversible actions that needed no decision, mostly task bookkeeping">
+            {showQuick ? "Hide" : "Show"} {quickCount} quick action{quickCount === 1 ? "" : "s"} that ran at once
+          </button>
+        )}
         <div className="seg-tabs" role="tablist" aria-label="Show">
           {FILTERS.map(([k, name]) => (
             <button key={k} role="tab" aria-selected={f === k} className={f === k ? "on" : ""} onClick={() => setFilter(k)}>
@@ -72,17 +77,7 @@ export function DecisionsView() {
       {!rows ? (
         !error && <CardListSkeleton />
       ) : (
-        <section>
-          <header className="section-head">
-            <h2>{FILTERS.find(([k]) => k === f)![1]}</h2>
-            <span className="count">{visible.length}</span>
-            <span className="spacer" />
-            {quickCount > 0 && (
-              <button className={`tag toggle${showQuick ? " on" : ""}`} aria-pressed={showQuick} onClick={() => setShowQuick(!showQuick)} title="Reversible actions that needed no decision, mostly task bookkeeping">
-                {showQuick ? "Hide" : "Show"} {quickCount} quick action{quickCount === 1 ? "" : "s"} that ran at once
-              </button>
-            )}
-          </header>
+        <section aria-label={FILTERS.find(([k]) => k === f)![1]}>
           {all.length >= DECISIONS_LIMIT && <p className="small muted">Showing the newest {DECISIONS_LIMIT} writes. Older ones aren't listed here.</p>}
           {visible.length ? (
             <ul className="history">{visible.map((r) => <Row key={r.id} r={r} />)}</ul>

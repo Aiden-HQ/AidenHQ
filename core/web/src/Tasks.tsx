@@ -23,7 +23,7 @@ import { DELEGATED, NEW_ROWS, SECTIONS, assignable, cardsOf, delegatedCount, del
 import { NOTE_TEXT, searchKey, useTaskSearch } from "./search";
 import { FilterChips, FilterSheet } from "./TaskFilterBar";
 import { chipCount, matches, withChip, type Filters } from "./task-filters";
-import { hintOf as keysHint, useTaskKeys, type TaskAction } from "./task-keys";
+import { useTaskKeys, type TaskAction } from "./task-keys";
 import type { TasksState } from "./tasks-state";
 import { Button, Dialog, DigestRow, Kbd, Monogram, RowDrawer } from "./ui";
 import type { DigestItem } from "./ui/DigestList";
@@ -72,12 +72,6 @@ const keeps = (f: Filters, hits: ReadonlySet<string> | undefined, board: Board) 
 
 /** A column's second line on All: today's date, and when Tomorrow rolls into Today. */
 const hintOf = (column: string, today: string) => (column === "today" ? new Date(`${today}T12:00:00`).toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric" }) : column === "tomorrow" ? "Rolls into Today" : "");
-
-const TaskKeys = ({ columns, later, ranks }: { columns: readonly string[]; later: boolean; ranks: boolean }) => (
-  <span className="tk-keys" aria-label="Keys">
-    {keysHint(columns, later, ranks).map(([k, what]) => <span key={k}>{k.split(" ").map((x) => <Kbd key={x}>{x}</Kbd>)} {what}</span>)}
-  </span>
-);
 
 type Glyph = Section | "working" | "needs_you" | "blocked" | "queued" | "done_today" | Bucket;
 const EDGE: Record<string, string> = { new: "var(--triage)", triage: "var(--triage)", today: "var(--today)", upcoming: "var(--tomorrow)", tomorrow: "var(--tomorrow)", later: "var(--later)", backlog: "var(--later)", working: "var(--working)", needs_you: "var(--warn)", blocked: "var(--urgent)", queued: "var(--later)", done_today: "var(--working)" };
@@ -508,6 +502,7 @@ export function TasksPage({ t, view, show, create, onCreate }: TasksPageProps) {
         <div className="tt-row">
           {!mobile && <h1>Tasks</h1>}
           <TasksTabs tab={tab} counts={counts} />
+          {!mobile && <FilterChips filters={filters} onChange={onFilters} board={board} cards={filterable} states={tab === "delegated"} />}
           <span className="spacer" />
           {tab === "delegated" && <span className={`tt-asof${t.stale ? " stale" : ""}`} title="Every lane is one snapshot of the board">As of {clockTime(board.asOf)}</span>}
           {(tab === "mine" || tab === "delegated") && <LayoutSwitch mode={mode} onChange={tab === "mine" ? setMineMode : setDelegatedMode} />}
@@ -519,12 +514,12 @@ export function TasksPage({ t, view, show, create, onCreate }: TasksPageProps) {
             <Icon name="plus" size={14} /> {!mobile && <span className="tt-newlabel">New task</span>}
           </button>
         </div>
-        <div className="tt-row">
-          {mobile && search}
-          {mobile ? <FilterSheet filters={filters} onChange={onFilters} board={board} cards={filterable} states={tab === "delegated"} /> : <FilterChips filters={filters} onChange={onFilters} board={board} cards={filterable} states={tab === "delegated"} />}
-          <span className="spacer" />
-          {!mobile && <TaskKeys columns={columns} later={tab !== "delegated"} ranks={tab !== "delegated"} />}
-        </div>
+        {mobile && (
+          <div className="tt-row">
+            {search}
+            <FilterSheet filters={filters} onChange={onFilters} board={board} cards={filterable} states={tab === "delegated"} />
+          </div>
+        )}
         {found.note && <p className="search-note">{NOTE_TEXT[found.note]}</p>}
       </header>
       <main className={`tk${mode === "board" ? " tk-board" : ""}`} aria-label={tab === "mine" ? "Mine" : tab === "delegated" ? "Delegated" : tab === "planning" ? "Planning" : "All"}>

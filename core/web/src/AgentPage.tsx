@@ -141,7 +141,7 @@ export function AgentPage({ agentKey, tab, chat, text, onSearch }: { agentKey: s
     <main className={`page wide agp ${hueClass(p.name)}`}>
       <PageHeader
         crumb={<><a href="#/agents">Your team</a> / {p.name}</>}
-        face={<Face seed={p.key} {...faceProps(teammateOf(p)?.face)} state={faceStateOf(p)} size={56} label={p.name} />}
+        face={<Face seed={p.key} {...faceProps(teammateOf(p)?.face)} state={faceStateOf(p)} size={44} label={p.name} />}
         title={p.name}
         sub={teammateOf(p)?.job}
         status={status}
