@@ -267,6 +267,11 @@ async function report(ctx: HostApi, position: string, now: Date): Promise<Effect
   const over = await calls(q, "state = 'done' and (handed is null or handed = $1) and exists (select 1 from lines l where l.call_id = calls.id)", [position]);
   for (const c of over) {
     await q("update calls set handed = $2 where id = $1", [c.id, position]);
+    // The one message after a call, when something is left for the owner: the notes are on the Calls page.
+    if (c.questions.length) {
+      const text = `Not answered in "${c.title}":\n${c.questions.map((x) => `- ${x}`).join("\n")}`.slice(0, 4_000);
+      out.push({ position, kind: "notify", notice: { kind: "report", text, dedupe_key: `calls:questions:${c.id}:${position}` } });
+    }
     out.push({
       position,
       kind: "emit",

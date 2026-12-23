@@ -36,7 +36,7 @@ const recognizer = new sherpa.OfflineRecognizer({
   featConfig: { sampleRate: RATE, featureDim: 80 },
   modelConfig: {
     transducer: { encoder: at("encoder.int8.onnx"), decoder: at("decoder.int8.onnx"), joiner: at("joiner.int8.onnx") },
-    tokens: at("tokens.txt"), numThreads: 4, provider: "cpu", modelType: "nemo_transducer", modelingUnit: "",
+    tokens: at("tokens.txt"), numThreads: 2, provider: "cpu", modelType: "nemo_transducer", modelingUnit: "",
   },
   ...(hint ? { decodingMethod: "modified_beam_search", maxActivePaths: 4, hotwordsFile: hints, hotwordsScore: 3 } : {}),
 });
