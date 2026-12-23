@@ -10,7 +10,7 @@ export const SAY = {
   /** To its name alone. */
   yes: "Yes?",
   /** The owner's tap is needed before anything of theirs is used. */
-  tap: (w: Who) => `${owner(w)}, tap Yes in the message I just sent you, and I'll answer.`,
+  tap: (w: Who) => `${owner(w)}, tap Yes in the message I sent you, and I'll answer.`,
   inChat: "I've put that in the chat.",
   toOwner: (w: Who) => `That's better read, so I've sent it to ${owner(w)}'s chat with me.`,
   never: "I never share passwords or keys.",

@@ -118,7 +118,8 @@ async function poll(ctx: HostApi): Promise<void> {
     await q("update control set boot = $1, after = $2", [got.boot, got.next]);
     return [lost, ...got.events.map((e) => (e.type === "state" && ends(e) ? e.call : undefined))].filter((id) => id !== undefined);
   });
-  if (got.events.some((e) => e.type === "state" && e.state === "in_call")) void prepare(ctx).catch(failed("its usual words were not made ahead"));
+  // While it is still at the door, when nothing else waits for its voice.
+  if (got.events.some((e) => e.type === "state" && e.state === "joining")) void prepare(ctx).catch(failed("its usual words were not made ahead"));
   for (const e of got.events) if (e.call && e.type === "stuck") void unstick(ctx, e.call, e).catch(failed("no way past an unknown page"));
   for (const { call, event } of heard) (await inCall(ctx, call))?.hear(event);
   for (const call of over) {

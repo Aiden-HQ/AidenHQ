@@ -84,7 +84,7 @@ const FAKE = { ref: "d9", name: "Sam Owner" };
 const MISSED = "Sorry, I couldn't get that. I've noted it as a question for Sam Owner.";
 const ASK_SAM = "I've asked Sam Owner privately whether I can share that.";
 const AWAY = "I can't answer that while Sam Owner isn't here. I've noted it as a question for them.";
-const TAP = `say: Sam Owner, tap Yes in the message I just sent you, and I'll answer.`;
+const TAP = `say: Sam Owner, tap Yes in the message I sent you, and I'll answer.`;
 const ACME = "Aiden, what did we agree with Acme?";
 
 function call(o: { model?: (ask: Ask) => Raw | Promise<Raw>; found?: string | Promise<string>; unasked?: true; name?: string; chatFails?: true } = {}) {

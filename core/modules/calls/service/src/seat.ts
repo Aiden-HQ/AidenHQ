@@ -218,7 +218,7 @@ export function seat() {
         }
         heard.read(r.lines, r.messages);
         if (r.messages.some((m) => asksToLeave(m.text, c.name))) return "asked_to_leave";
-        if (!r.present.alone || r.lines.length || r.messages.length) [company, met] = [now, met || !!r.present.people?.length];
+        if (!r.present.alone || r.lines.length || r.messages.length) [company, met] = [now, met || !!(r.present.people?.length || r.lines.length || r.messages.length)];
         else if (now - company > (met ? LEFT_MS : ALONE_MS)) return "ended";
       } catch (e) {
         lost ??= now;
