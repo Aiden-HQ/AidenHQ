@@ -1,6 +1,7 @@
 -- A short question an official module asks the owner, with up to three buttons and a deadline (`owner.question`). It is answered
 -- once, by the owner, while it is open; its end is the module's `question.outcome` event. `task_id`: the lead agent's chat, where
--- the Board shows it. `settled_at`: when the message that asked it, on a phone or in Telegram, was made to say how it ended.
+-- the Board shows it. `settled_at`: when the message that asked it, on a phone or in Telegram, was made to say how it ended;
+-- `settle_after`: when to try that again after a send that failed.
 create table core.owner_questions (
   workspace_id uuid not null references core.workspaces(id) on delete cascade,
   id uuid not null,
@@ -17,6 +18,7 @@ create table core.owner_questions (
   expires_at timestamptz not null,
   ended_at timestamptz check ((ended_at is null) = (state = 'open')),
   settled_at timestamptz,
+  settle_after timestamptz,
   primary key (workspace_id, id),
   unique (workspace_id, module, key),
   foreign key (workspace_id, task_id) references core.tasks(workspace_id, id) on delete cascade

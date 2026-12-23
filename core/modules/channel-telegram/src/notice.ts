@@ -53,16 +53,15 @@ function optionButtons(questions: string[]): Button[][] | undefined {
   return questions.map((q, i) => [{ text: q.trim(), callback_data: `o:${i}` }]);
 }
 
-// A module's question (`owner.question`): its buttons name the question and the option's place, and what it quotes is shown as
+// A module's question (`owner.question`): its buttons, if it has any here, name the question and the option's place, and what it quotes is shown as
 // fixed-width text, where Telegram makes no link of an address in it.
 function questionBody(q: Record<string, unknown>, text: string): Record<string, unknown> {
-  const at = typeof q.quote_at === "number" && q.quote_at > 0 && q.quote_at < text.length ? q.quote_at : undefined;
-  return { text, ...(at === undefined ? {} : { entities: [{ type: "pre", offset: at, length: text.length - at }] }) };
+  return { text, ...(isMap(q.quote) ? { entities: [{ type: "pre", offset: q.quote.offset, length: q.quote.length }] } : {}) };
 }
-function questionButtons(q: Record<string, unknown>): Button[][] {
+function questionButtons(q: Record<string, unknown>): { reply_markup?: { inline_keyboard: Button[][] } } {
   const options = Array.isArray(q.options) ? q.options.filter((o): o is string => typeof o === "string") : [];
-  if (typeof q.id !== "string" || !UUID.test(q.id) || !options.length || options.length > MAX_OPTIONS || options.some((o) => !LABEL.test(o))) throw new Error("a question names its id and buttons");
-  return options.map((o, i) => [{ text: o, callback_data: `q:${String(q.id)}:${i}` }]);
+  if (typeof q.id !== "string" || !UUID.test(q.id) || options.length > MAX_OPTIONS || options.some((o) => !LABEL.test(o))) throw new Error("a question names its id and buttons");
+  return options.length ? { reply_markup: { inline_keyboard: options.map((o, i) => [{ text: o, callback_data: `q:${String(q.id)}:${i}` }]) } } : {};
 }
 // How a question ended, on the message that asked it: the buttons go with the edit.
 export async function settleQuestion(input: unknown, ctx: HostApi): Promise<PlanResult> {
@@ -88,7 +87,7 @@ function formatted(markdown: string): { text: string; entities?: Record<string, 
 export async function sendNotice(input: unknown, ctx: HostApi): Promise<PlanResult> {
   if (!isMap(input) || typeof input.text !== "string" || !input.text.trim()) throw new Error("a notice carries its text");
   const chat = await ownerChat(ctx);
-  if (isMap(input.question)) return post("sendMessage", { chat_id: chat, ...questionBody(input.question, input.text), disable_web_page_preview: true, reply_markup: { inline_keyboard: questionButtons(input.question) } });
+  if (isMap(input.question)) return post("sendMessage", { chat_id: chat, ...questionBody(input.question, input.text), disable_web_page_preview: true, ...questionButtons(input.question) });
   const questions = Array.isArray(input.questions) ? input.questions.filter((q): q is string => typeof q === "string") : [];
   const lines = [input.kind === "alert" ? `\u{1F6A8} Needs you now\n${input.text}` : input.text, ...questions.map((q, i) => `${i + 1}. ${q}`)];
   const text = fit(lines.join("\n"));

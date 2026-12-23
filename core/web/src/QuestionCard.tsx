@@ -2,10 +2,11 @@
 // the chat with the lead agent and in Needs you. Every word is plain text: no link or formatting in it is drawn as one.
 import { useEffect, useState } from "react";
 import type { OwnerQuestion } from "./kernel-home";
+import { clockOpts } from "./time-format";
 import { Button } from "./ui";
 import { errText } from "./util";
 
-const clock = (at: string) => new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+const clock = (at: string) => new Date(at).toLocaleTimeString(undefined, clockOpts());
 
 /** Whether its deadline has passed, told as it passes. */
 function usePast(at: string): boolean {

@@ -140,6 +140,26 @@ test("Telegram: the exact words with their buttons, answered once by the owner's
   expect(b.posted("/editMessageText")).toEqual([{ chat_id: "4242", message_id: expect.any(Number), text: `${text}\n\nAnswered: Don't share`, entities: [{ type: "pre", offset: 25, length: text.length - 25 }], disable_web_page_preview: true }]);
   expect(await b.heard("t1")).toHaveLength(1);
   expect(await b.h.q("select 1 from core.attempts")).toEqual([]);
+
+  // With Phone approvals off the quoted words still link to nothing; only the Board's own address does.
+  await b.h.q("insert into core.settings (workspace_id, key, value) values ($1, 'push_decide', '\"none\"')", [b.h.ws]);
+  await b.ask("t2", { text: "Share this in the call?", quote, options: ["Share in call"] });
+  await b.pass();
+  const off = b.posted("/sendMessage").at(-1);
+  expect(off).toEqual({ chat_id: "4242", text: expect.stringContaining(`${text}\n\nAnswer on the Board: https://board.example/#/agents/t/aiden/c/`), entities: [{ type: "pre", offset: 25, length: text.length - 25 }], disable_web_page_preview: true });
+  // Telegram refuses the edit that says it ended: tried again later, not on every pass.
+  const answer = b.vendor.state.answer;
+  b.vendor.state.answer = (r, n) => (r.path.endsWith("/editMessageText") ? { status: 400, body: { ok: false, description: "no" } } : answer(r, n));
+  const edits = () => b.posted("/editMessageText").filter((m) => String(m["text"]).endsWith("No longer needed")).length;
+  await b.host("line", "owner.withdraw", { key: "t2" });
+  await b.pass();
+  await b.pass();
+  b.vendor.state.answer = answer;
+  expect(edits()).toBe(1);
+  await b.h.q("update core.owner_questions set settle_after = now() where key = 't2' and settle_after > now() + interval '50 seconds'");
+  await b.pass();
+  expect(edits()).toBe(2);
+  expect(await b.h.q("select 1 from core.owner_questions where key = 't2' and settled_at is not null")).toHaveLength(1);
 }, 60_000);
 
 test("phone: buttons on the notification, held to its own words; with Phone approvals off it still arrives and points to the Board", async () => {
@@ -152,12 +172,16 @@ test("phone: buttons on the notification, held to its own words; with Phone appr
   const ok = await b.tap(id, 0, "Are you on this call?");
   expect([ok.status, await ok.json()]).toEqual([200, { answer: "I'm here" }]);
   expect(await codeOf(await b.tap(id, 0, "Are you on this call?"))).toEqual([422, "not_pending"]);
+  // The owner's other devices showed it too: each is told.
+  await b.pass();
+  expect(await b.pushed("settle_question")).toMatchObject({ title: "Answered: I'm here", tag: `question:${id}`, silent: true });
 
   await b.h.q("insert into core.settings (workspace_id, key, value) values ($1, 'push_decide', '\"none\"')", [b.h.ws]);
   const off = await b.ask("p2");
   await b.pass();
   const p = await b.pushed("send_notice");
   expect(p).not.toHaveProperty("question");
+  expect(p?.["tag"]).toBe(`question:${off}`);
   expect(p?.["body"]).toContain("Are you on this call?\n\nAnswer on the Board: https://board.example/#/agents/t/aiden/c/");
   expect(await codeOf(await b.tap(off, 0, "Are you on this call?"))).toEqual([403, "forbidden"]);
 }, 60_000);
@@ -176,6 +200,12 @@ test("the Board shows it in the lead's chat and Needs you; a deadline or its mod
   expect(await b.host("line", "owner.withdraw", { key: "b3" })).toEqual({ state: "withdrawn" });
   expect(await codeOf(await b.send("POST", `/api/questions/${withdrawn}/answer`, { option: 0 }))).toEqual([422, "not_pending"]);
   expect(await b.host("line", "owner.withdraw", { key: "b1" })).toEqual({ state: "answered" });
+  // Taken back after its deadline, it has expired: the module still hears that.
+  const late = await b.ask("b4");
+  await b.h.q("update core.owner_questions set expires_at = now() - interval '1 second' where id = $1", [late]);
+  expect(await b.host("line", "owner.withdraw", { key: "b4" })).toEqual({ state: "expired" });
+  await until("the module hears the deadline", async () => (await b.heard("b4")).length);
+  await b.h.q("delete from core.owner_questions where id = $1", [late]);
 
   expect(await b.needs()).toEqual([]);
   expect((await b.chat()).map((q) => [q.state, q.answer])).toEqual([["answered", "I'm here"], ["expired", null], ["withdrawn", null]]);

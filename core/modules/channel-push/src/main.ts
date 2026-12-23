@@ -23,9 +23,9 @@ export default defineModule({
         const buttons = d && str(d.id) && str(d.digest) && text.length <= 2400
           ? { decision: { id: d.id, digest: d.digest } }
           : undefined;
-        // A module's question names itself and its buttons, which the Board's worker draws; how it ended replaces it by its tag.
+        // A module's question names itself and its buttons (none where only the Board answers), which the Board's worker draws; how it ended replaces it by its tag.
         const q = isMap(a.question) && str(a.question.id) && Array.isArray(a.question.options) ? { id: a.question.id, options: a.question.options.filter(str) } : undefined;
-        const asks = q ? { title: "Needs your answer", tag: `question:${q.id}`, question: q } : {};
+        const asks = q ? { title: "Needs your answer", tag: `question:${q.id}`, ...(q.options.length ? { question: q } : {}) } : {};
         const page = pageOf(a.page);
         // Without a card, a tap opens the task the notice is about.
         const task = str(a.task) ? { task: a.task, url: `/#/t/${a.task}` } : {};

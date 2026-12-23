@@ -75,11 +75,11 @@ async function end(tx: Tx, ws: WorkspaceId, id: string, to: { state: "answered";
   return q;
 }
 
-/** The module takes its question back (the call ended). Answers how it stands: an answer or a deadline that came first keeps its event. */
+/** The module takes its question back (the call ended). Answers how it stands: an answer or a deadline that came first stands, with its event. */
 export async function withdrawQuestion(tx: Tx, ws: WorkspaceId, by: { module: string; key: string }): Promise<{ state: OwnerQuestionRow["state"] } | null> {
   const q = await load(tx, ws, by);
   if (!q) return null;
-  return { state: (await end(tx, ws, q.id, { state: "withdrawn" }))?.state ?? (await load(tx, ws, by))?.state ?? q.state };
+  return { state: ((await end(tx, ws, q.id, { state: "expired" })) ?? (await end(tx, ws, q.id, { state: "withdrawn" })))?.state ?? (await load(tx, ws, by))?.state ?? q.state };
 }
 
 /** `option`: the button's place. `shown`: the words the button sat under, which a phone or a channel must name: only the kernel's own message of this question answers it. */
@@ -103,10 +103,11 @@ export async function expireQuestions(store: Store, ws: WorkspaceId): Promise<vo
 
 export const loadQuestion = (tx: Pick<Tx, "query">, ws: WorkspaceId, id: string) => load(tx, ws, { id });
 
-/** A chat's questions as the Board shows them: the open ones, and the latest that ended within the hour, oldest first. */
+/** A chat's questions as the Board shows them, oldest first: every open one, and the last ten that ended within the hour. */
 export async function questionsOf(tx: Tx, ws: WorkspaceId, task: string): Promise<OwnerQuestionRow[]> {
   const { rows } = await tx.query(
-    `select * from (select ${COLS} from core.owner_questions where workspace_id = $1 and task_id = $2 and (state = 'open' or ended_at > now() - interval '1 hour') order by created_at desc limit 10) q order by created_at`,
+    `select ${COLS} from core.owner_questions where workspace_id = $1 and task_id = $2 and (state = 'open' or id in
+       (select id from core.owner_questions where workspace_id = $1 and task_id = $2 and ended_at > now() - interval '1 hour' order by ended_at desc limit 10)) order by created_at`,
     [ws, task],
   );
   return rows.map((r) => Row.parse(r));

@@ -71,7 +71,7 @@ connection's vendor, so a module names only reads whose vendor may see the asker
 - `text` is the module's own words and `quote` is anyone else's. Both are shown as plain text, never as links or formatting; control, direction and invisible characters are refused, and every quoted line is marked in a message.
 - Only the owner's tap counts, checked like an approval's (`deciderOf` in `src/writes/record.ts`), and a tap on a phone or in a channel must name the words it sat under. The row ends once: `answered`, `expired` at its deadline, or `withdrawn` by `owner.withdraw`. Every place that showed it then says which: the Board at once, a channel through its `channel.settle` tool, called for every message that carried it. A tap after the end is refused with the same words.
 - The asking module alone gets `question.outcome` with `{ key, outcome: answered | expired, option? }`. A question it withdrew gives no event.
-- Phone approvals set to `none` still lets a question reach the phone and Telegram at once, without its buttons and with a link to the chat on the Board; a tap from a device or a channel is refused. A channel with no `channel.settle` (Slack, WhatsApp) also gets the words and the link, never buttons that could go stale. iOS shows no buttons on a web notification, so a tap there opens the chat.
+- Phone approvals set to `none` still lets a question reach the phone and Telegram at once, without its buttons and with a link to the chat on the Board; a tap from a device or a channel is refused. A channel with no `channel.settle` (Slack, WhatsApp) draws Markdown and can't take buttons back, so it gets the module's own words and the link, not the quote. iOS shows no buttons on a web notification, so a tap there opens the chat.
 
 ## Agent teams
 
