@@ -4,6 +4,7 @@
 // only switches the module on (`foreign_enabled`) and sends the values of the settings the entries name (`foreign_settings`).
 // Each module gets its own network, which the kernel joins: there a service answers to its short name (Prometheus scrapes
 // `node-exporter:9100`) and to `serviceName(module, service)`, the address the kernel's `services.call` derives.
+import { availableParallelism } from "node:os";
 import { z } from "zod";
 import { ModuleServiceSpec, placement, serviceName, serviceTokenFile } from "../kinds/index.ts";
 import type { CoreManifest } from "./decide.ts";
@@ -12,6 +13,8 @@ type Paths = { secrets: string; data: string };
 // The vault's files belong to the user the release's images run as (compose's UID).
 const VAULT_GID = 10001;
 type Service = Record<string, unknown>;
+/** Docker refuses to start a container that may use more processors than the host has. */
+const cpusOf = (limit: number) => Math.min(limit, availableParallelism());
 
 const NAME = /^[a-z][a-z0-9-]{0,40}$/;
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -57,6 +60,8 @@ const Svc = z.strictObject({
   healthcheck: z.strictObject({ test: z.array(z.string()).min(1), interval: z.string().optional(), timeout: z.string().optional(), retries: z.number().int().positive().optional() }).optional(),
   depends_on: z.array(z.string().regex(NAME)).optional(),
   limits: z.strictObject({ memory: z.string().regex(/^[1-9][0-9]{0,5}[mg]$/), cpus: z.number().positive().max(64), pids: z.number().int().min(16).max(32768).optional() }),
+  // Its weight when processors are short, against 1024 for every other container: a live call can't wait, a background job can.
+  cpu_shares: z.number().int().min(2).max(262_144).optional(),
 });
 const ModuleServices = z.strictObject({
   services: z.record(z.string().regex(NAME), Svc).refine((s) => Object.keys(s).length > 0, "a module with services names at least one"),
@@ -231,7 +236,8 @@ export function renderModuleServices(m: CoreManifest, module: string, settings: 
       // gVisor releases since 20261130 apply Docker's profile inside the sandbox, refusing a program's own sandbox (Chromium's).
       security_opt: ["no-new-privileges:true", ...(isolated ? ["seccomp=unconfined"] : [])],
       mem_limit: s.limits.memory,
-      cpus: s.limits.cpus,
+      cpus: cpusOf(s.limits.cpus),
+      ...(s.cpu_shares ? { cpu_shares: s.cpu_shares } : {}),
       pids_limit: s.limits.pids ?? 512,
       restart: isolated ? "no" : "unless-stopped",
       networks: { [net]: { ...aliases, ...(isolated ? { ipv4_address: isolated.address } : {}) } },
@@ -310,7 +316,7 @@ export function placeModuleServices(raw: unknown[], o: { paths: { data: string }
       cap_drop: ["ALL"],
       security_opt: ["no-new-privileges:true"],
       mem_limit: `${spec.limits.memoryMb}m`,
-      cpus: spec.limits.cpus,
+      cpus: cpusOf(spec.limits.cpus),
       pids_limit: spec.limits.pids,
       restart: "unless-stopped",
       // The kernel reaches it at its derived name (the compose service's own); no alias a module chose, which could shadow a core name

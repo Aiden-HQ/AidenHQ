@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { createHash, createPrivateKey, createPublicKey } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { availableParallelism, tmpdir } from "node:os";
 import { join } from "node:path";
 import { whenHolds, type ServiceWhen } from "@aidenhq/core-sdk";
 import { serviceName } from "../../src/kinds/index.ts";
@@ -126,6 +126,12 @@ test("provision writes every vault file the compose file mounts, for every modul
   } finally {
     await w.db.drop();
   }
+});
+
+test("a service gets no more processors than the host has, which Docker would refuse, and a live call goes before the rest", () => {
+  const services = doc(renderCompose(release, local, { launcher: true, foreignEnabled: ["browser", "calls"] }, Paths)).services;
+  expect(services["calls-meet"]).toMatchObject({ cpus: Math.min(64, availableParallelism()), cpu_shares: 8192 });
+  expect(services["browser-bridge"]).not.toHaveProperty("cpu_shares");
 });
 
 test("a release may not widen a module's services: no writable host path, no socket, no other module's secret, no public port", () => {

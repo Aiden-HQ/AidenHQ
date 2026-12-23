@@ -39,10 +39,12 @@ function tiles(): Map<string, HTMLElement> {
 /** A shared screen is a tile of its own, headed "Ann (Presenting)". */
 const isScreen = (t: HTMLElement) => /\((presenting|presentation)\)$/i.test(nameOf(t)) || byIcon(["present_to_all", "screen_share", "computer_arrow_up"], [t]) !== undefined;
 
-/** How many Meet says are in the call: the number on, or beside, the button for its list of people (side panel 1). */
+/** How many Meet says are in the call: the number on, or beside, the button for its list of people. */
 function headcount(): number | undefined {
   const every = all("button, [role=button]");
-  const button = every.find((b) => b.getAttribute("data-panel-id") === "1") ?? byIcon(["people", "people_alt", "group"], every);
+  // Now a chip that names itself by another element; the page is always asked for in English.
+  const chip = (b: Element) => /^people$/i.test(words(document.getElementById(b.getAttribute("aria-labelledby") ?? "")?.textContent));
+  const button = every.find((b) => b.getAttribute("data-panel-id") === "1") ?? every.find(chip) ?? byIcon(["people", "people_alt", "group"], every);
   if (!button) return undefined;
   const beside = button.parentElement && button.parentElement.querySelectorAll("button, [role=button]").length === 1 ? lines(button.parentElement) : [];
   const number = [...lines(button), ...beside].find((l) => /^\d+$/.test(l)) ?? /\d+/.exec(label(button))?.[0];

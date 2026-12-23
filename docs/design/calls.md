@@ -38,7 +38,7 @@ listed (`src/unstick.ts`).
 state with no clock and no I/O. `src/live.ts` holds it for the current call, in the memory of the worker that listens: a restart forgets
 what was being answered and shares nothing.
 
-- **Spoken to:** code decides whether a line calls the name, by its sound, since transcripts mishear it. "Hey AI" and "AI, what's …?" work
+- **Spoken to:** code decides whether a line calls the name, by its sound, since transcripts mishear it; the line is kept with the name as it is. "Hey AI" and "AI, what's …?" work
   too, unless somebody in the call has AI in their name. A plain question right after an ordinary word that is
   close to the name ("either" for "Aiden") goes to the model too, told that it may be for someone else.
 - **Without its name:** with one other person in the call, by Meet's own count, everything they say may be for it; the model lets thinking

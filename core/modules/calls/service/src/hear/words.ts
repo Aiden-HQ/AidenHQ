@@ -2,14 +2,14 @@
 // each stretch of speech goes out as one JSON line. Nothing is kept: a stretch is let go once it is words.
 import { writeFileSync } from "node:fs";
 import sherpa from "sherpa-onnx-node";
-import type { Heard } from "./index.ts";
+import { LATE_MS, type Heard } from "./index.ts";
 
 const RATE = 16_000;
 const WINDOW = 512;
 /** Quiet this long ends a stretch. */
 const PAUSE_S = 0.5;
 /** Talk without a pause is written down in stretches of about this. */
-const LONGEST_S = 15;
+const LONGEST_S = 10;
 /** Sound given to the model before and after a stretch, so its first word is whole. */
 const EDGE = RATE * 0.3;
 
@@ -36,7 +36,7 @@ const recognizer = new sherpa.OfflineRecognizer({
   featConfig: { sampleRate: RATE, featureDim: 80 },
   modelConfig: {
     transducer: { encoder: at("encoder.int8.onnx"), decoder: at("decoder.int8.onnx"), joiner: at("joiner.int8.onnx") },
-    tokens: at("tokens.txt"), numThreads: 2, provider: "cpu", modelType: "nemo_transducer", modelingUnit: "",
+    tokens: at("tokens.txt"), numThreads: 4, provider: "cpu", modelType: "nemo_transducer", modelingUnit: "",
   },
   ...(hint ? { decodingMethod: "modified_beam_search", maxActivePaths: 4, hotwordsFile: hints, hotwordsScore: 3 } : {}),
 });
@@ -79,7 +79,8 @@ function hear(window: Float32Array): void {
     tell({ from, to });
     last = last.then(async () => {
       const began = performance.now();
-      const text = await words(sound).catch((e: unknown) => (console.error("a stretch of speech was not written down", e), ""));
+      // One already too late is let go, so it catches up instead of falling further behind.
+      const text = Date.now() - to > LATE_MS ? "" : await words(sound).catch((e: unknown) => (console.error("a stretch of speech was not written down", e), ""));
       tell({ from, to, text, took: Math.round(performance.now() - began) });
     });
   }

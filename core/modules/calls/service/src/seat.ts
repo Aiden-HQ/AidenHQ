@@ -254,9 +254,9 @@ export function seat() {
   async function attend(c: Call): Promise<void> {
     let why: Why = "crashed";
     try {
-      const ear = (c.hearing = hearing(c.name, (s) => c.words?.(s), () => {}));
+      const ear = (c.hearing = hearing(c.name, (s) => c.words?.(s)));
       // Nothing is listened to before it has said what it is.
-      c.sound = await startSound(() => void (c.end ??= "crashed"), (frames) => c.words && ear.sound(frames));
+      c.sound = await startSound(() => void (c.end ??= "crashed"), (frames) => c.words && ear.sound(frames), () => (c.words ? ear.talking() : undefined));
       await browser.start();
       // A profile this Chromium cannot open holds no sign-in it can use.
       if (browser.profile() === "held" || browser.profile() === "damaged") why = "signed_out";

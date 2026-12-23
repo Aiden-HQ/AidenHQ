@@ -296,7 +296,7 @@ const notDone = (e: Ev, ref: string): Effect | undefined => {
   return text === undefined ? undefined : { position: e.position, kind: "notify", notice: { kind: "alert", text, dedupe_key: `calls:not-done:${ref}` } };
 };
 const sayIt = (e: Ev, a: { text: string; typed: boolean; call: string; ref: string }): Effect =>
-  ({ position: e.position, kind: "call", connection: "calls", tool: "calls_say", args: { text: a.text, typed: a.typed, call: a.call }, ref: a.ref });
+  ({ position: e.position, kind: "call", connection: "calls", tool: "calls_say", args: { text: a.text, typed: a.typed, call: a.call, ref: a.ref }, ref: a.ref });
 
 /** What one event asks of this pass: a change to the calendar, words for the call, or a look-up for it. */
 async function wanted(ctx: HostApi, e: Ev): Promise<Effect | undefined> {
