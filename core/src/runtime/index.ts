@@ -431,7 +431,7 @@ export async function startCore(
   const named = sb && namedFacts ? { clone: { ...namedFacts, listed: sb.scope.clone ?? sb.scope.listed }, listed: { ...namedFacts, listed: sb.scope.listed } } : undefined;
   // A run log is masked against the install's own secrets, as well as the token shapes maskLog knows.
   const runSecrets = sb?.secrets ?? (deps.modules ? () => deps.modules!.vault.list().flatMap((name) => secretValues(deps.modules!.vault.get(name) ?? "")) : undefined);
-  const runs = sb && launcher ? sb.kit.agentRuns({ store, limits, launcher, boxUrl: sb.launcher.boxUrl, now, ...(sb.account ? { account: sb.account } : {}), ...(runSecrets ? { secrets: runSecrets } : {}), ...(named ? { named } : {}), ...(host ? { reviewModels: sb.kit.reviewModelsFrom(host, ...(sb.resolve ? [sb.resolve] : [])) } : {}), log: (msg, f) => log("error", "runtime", msg, f ?? {}), ...(deps.trueUp ? { trueUp: deps.trueUp } : {}) }) : undefined;
+  const runs = sb && launcher ? sb.kit.agentRuns({ store, limits, launcher, boxUrl: sb.launcher.boxUrl, now, ...(runSecrets ? { secrets: runSecrets } : {}), ...(named ? { named } : {}), ...(host ? { reviewModels: sb.kit.reviewModelsFrom(host, ...(sb.resolve ? [sb.resolve] : [])) } : {}), log: (msg, f) => log("error", "runtime", msg, f ?? {}), ...(deps.trueUp ? { trueUp: deps.trueUp } : {}) }) : undefined;
   // The same module-wait checker serves the unarmed sweep and the settler's fleet read.
   const waits = host ? moduleWaits(host, (msg, f) => log("error", "runtime", msg, f ?? {})) : undefined;
   // The write record is built with the engine below; an agent's settle reaches it once it exists.
@@ -870,7 +870,7 @@ export async function startCore(
         await resumeCapped(store, work, limits).catch((err: unknown) => log("error", "spend", "resuming tasks held at their cap failed", err));
         // A task refused at the install's spend limit runs again on the same item once there is room under it.
         await resumeInstallLimit(store, work, limits).catch((err: unknown) => log("error", "spend", "resuming tasks held at the install's spend limit failed", err));
-        // Work parked on its model provider's credit or sign-in runs again, once, after a run on the same account succeeds.
+        // Work parked on its model provider's credit or sign-in runs again, once, after a run on the same provider succeeds.
         await resumeRecovered(store, work).catch((err: unknown) => log("error", "work", "resuming work after its model provider recovered failed", err));
         void estimates.run().catch((err: unknown) => log("error", "spend", "settling estimated calls failed", err));
         await modulesLive?.kick();

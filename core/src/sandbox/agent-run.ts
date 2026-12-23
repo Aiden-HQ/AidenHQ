@@ -212,7 +212,7 @@ const RUN_LOG_EDGE = 4_096;
 const Row = z.object({ state: z.string(), result: z.unknown().nullable(), stop_reason: z.string().nullable(), run_state: z.unknown().nullable(), envelope: z.string().nullable() });
 const refOf = (a: AttemptCtx): AttemptRef => ({ ws: a.ws, agent: a.agent, task: a.task, attempt: a.attempt, fence: a.fence, authority: a.authority });
 
-export function agentRuns(d: { store: Store; limits: LimitsOf; launcher: LauncherClient; boxUrl: string; now(): Date; /** The provider's account its calls go to now, never a key; '' when it is not known. */ account?(provider: ProviderId): string; secrets?(): Iterable<string>; trueUp?: TrueUp; named?: { clone: NamedDeps; listed: NamedDeps }; reviewModels?(): Promise<string[]>; log?(msg: string, f?: Record<string, unknown>): void }): AgentRuns {
+export function agentRuns(d: { store: Store; limits: LimitsOf; launcher: LauncherClient; boxUrl: string; now(): Date; secrets?(): Iterable<string>; trueUp?: TrueUp; named?: { clone: NamedDeps; listed: NamedDeps }; reviewModels?(): Promise<string[]>; log?(msg: string, f?: Record<string, unknown>): void }): AgentRuns {
   const { store } = d;
   const load = async (tx: Tx, ws: WorkspaceId, id: string, lock = false) => {
     const { rows } = await tx.query(`select state, result, stop_reason, run_state, envelope::text as envelope from core.sandboxes where workspace_id = $1 and id = $2${lock ? " for update" : ""}`, [ws, id]);
@@ -375,10 +375,10 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; launcher: Launche
         const { handbook, prompt, fullPrompt, ...row } = spec;
         const texts = { handbook, prompt, ...(fullPrompt !== undefined && fullPrompt !== prompt ? { fullPrompt } : {}) };
         await tx.query(
-          `insert into core.sandboxes (workspace_id, id, kind, work_item, launched_by, agent_id, task_id, wait, spec, texts, envelope, untrusted, deadline_at, provider, volume, provider_account)
+          `insert into core.sandboxes (workspace_id, id, kind, work_item, launched_by, agent_id, task_id, wait, spec, texts, envelope, untrusted, deadline_at, provider, volume)
            values ($1, $2, 'session', $3, $4, $5, $6, $7, $8, $14, $9,
-                   $13, $10, $11, $12, $15)`,
-          [a.ws, id, a.item, a.attempt, a.agent, a.task, `${a.origKey}:sandbox:${id}`, JSON.stringify(row), env.id, deadline, ask.provider, volume, untrusted, JSON.stringify(texts), d.account?.(ask.provider) || null],
+                   $13, $10, $11, $12)`,
+          [a.ws, id, a.item, a.attempt, a.agent, a.task, `${a.origKey}:sandbox:${id}`, JSON.stringify(row), env.id, deadline, ask.provider, volume, untrusted, JSON.stringify(texts)],
         );
         await append(tx, a.ws, { source: "core", sourceId: `sandbox.requested:${id}`, kind: "sandbox.requested", actor: { kind: "agent", agent: a.agent, attempt: a.attempt }, taskId: a.task, body: { sandbox: id, mode: "agent" } });
         await tx.query("select pg_notify('sandbox', $1)", [id]);

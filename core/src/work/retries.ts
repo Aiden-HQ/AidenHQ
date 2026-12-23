@@ -2,14 +2,11 @@ import { z } from "zod";
 import { AgentId, OPEN_TASK, PARKED, TaskId, type RunEndCode, type WorkspaceId } from "../kinds/index.ts";
 import { claimOnce } from "../engine/index.ts";
 import { workspaces, type Store, type Tx } from "../store/index.ts";
-import { NO_EFFECT } from "./decide.ts";
+import { FAULTS, NO_EFFECT } from "./decide.ts";
 import { retry, type W, type WorkDeps } from "./tasks.ts";
 
 // The automatic retries of a run that failed, each once per work item (its claim is an effect of the item, never the pending
 // row's `fails`, which paces the backoff): one after a fault of the run, and one when the model provider that parked it works again.
-
-/** Ends another run of the same work may get past. */
-const FAULTS: ReadonlySet<RunEndCode> = new Set(["timeout", "tool_loop", "tools_failing", "no_reply", "no_computer"]);
 
 /**
  * Whether a write of the item (`item`, on `task`) reached anyone, or may have: one its runs made or reused, or one it was handed
@@ -35,9 +32,9 @@ const recoveryKey = (item: string) => `retry:provider:${item}`;
 const Parked = z.object({ agent: AgentId, task: TaskId, item: z.string() });
 
 /**
- * Work parked on its provider's credit or sign-in, never retried for it, whose provider account answered since: a computer
- * launched on the same account after the failed one ended, in a run that finished. A chat is left out: its person was told, and
- * asks again. Any other refusal (a bad request, a model gone) says nothing about the account.
+ * Work parked on its provider's credit or sign-in, never retried for it, whose provider answered since: a computer launched on
+ * the same provider after the failed one ended, in a run that finished (the key or sign-in may be a new one: replacing it is the repair). A chat is left out: its person was told, and
+ * asks again. Any other refusal (a bad request, a model gone) says nothing about that.
  */
 async function recovered(tx: Tx, ws: WorkspaceId, item: string | null = null): Promise<z.infer<typeof Parked>[]> {
   const { rows } = await tx.query(
@@ -45,13 +42,13 @@ async function recovered(tx: Tx, ws: WorkspaceId, item: string | null = null): P
      join core.tasks t on t.workspace_id = p.workspace_id and t.id = p.task_id and ${OPEN_TASK("t")} and t.merged_into is null and t.chat_agent is null
      join lateral (select a.id, a.outcome->>'code' as code from core.attempts a where a.workspace_id = p.workspace_id and a.task_id = p.task_id
        order by a.started_at desc, a.id desc limit 1) a on a.code in ('provider', 'signed_out')
-     join lateral (select s.provider, s.provider_account, s.ended_at, coalesce(s.run_state->'paused'->>'kind', s.run_state->'provider'->>'kind') as kind
+     join lateral (select s.provider, s.ended_at, coalesce(s.run_state->'paused'->>'kind', s.run_state->'provider'->>'kind') as kind
        from core.sandboxes s where s.workspace_id = p.workspace_id and s.launched_by = a.id order by s.created_at desc limit 1) s on a.code = 'signed_out' or s.kind in ('quota', 'auth')
      where p.workspace_id = $1 and ($2::text is null or p.item = $2) and p.item is not null and ${PARKED("p")}
        and not exists (select 1 from core.effects e where e.workspace_id = p.workspace_id and e.effect_key = '${recoveryKey("")}' || p.item)
        and not ${MAY_HAVE_SENT("p.workspace_id", "p.task_id", "p.item")}
        and exists (select 1 from core.sandboxes g join core.attempts d on d.workspace_id = g.workspace_id and d.id = g.launched_by and d.state = 'done'
-         where g.workspace_id = p.workspace_id and g.provider = s.provider and g.provider_account = s.provider_account and g.created_at > s.ended_at and g.result->>'exit' = 'done')`,
+         where g.workspace_id = p.workspace_id and g.provider = s.provider and g.created_at > s.ended_at and g.result->>'exit' = 'done')`,
     [ws, item],
   );
   return rows.map((r) => Parked.parse(r));

@@ -1,5 +1,4 @@
 // Claude's plan sign-in: the unmodified `claude` binary logs in inside the box; only the account's address is kept here.
-import { createHash } from "node:crypto";
 import { z } from "zod";
 import { type ClaudeRun, LOGIN_CODE } from "../../../launcher/protocol.ts";
 import { refuse, type Refusal, type WorkspaceId } from "../../kinds/index.ts";
@@ -7,11 +6,6 @@ import { probe, reportCheck, type Connected, type ConnectStart, type ProviderSig
 import { createClaude, type BoxProcess } from "./claude.ts";
 
 const CLAUDE_ACCOUNT = "claude_account";
-/** The Claude account signed in on this server, as a digest of the address its sign-in was checked with; '' when none is known. */
-export const claudeAccount = (vault: { get(name: string): string | undefined }): string => {
-  const who = vault.get(CLAUDE_ACCOUNT);
-  return who ? createHash("sha256").update(who).digest("hex").slice(0, 12) : "";
-};
 const PENDING_MS = 600_000;
 const SEAT = "This Claude account's seat doesn't include Claude Code. On a Team or Enterprise plan, ask your admin for a seat with Claude Code, or choose another provider.";
 const plain = (s: string) => s.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "").replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");

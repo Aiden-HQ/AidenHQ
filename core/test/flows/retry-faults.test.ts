@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { AttemptId, TaskId, WorkspaceId, type AgentId } from "../../src/kinds/index.ts";
 import { chargeChild, releaseUnstarted } from "../../src/policy/index.ts";
 import { comment, createTask, enqueue, resumeRecovered, resumeWait, type AttemptBody } from "../../src/work/index.ts";
+import type { ProviderId } from "../../src/models/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
 import { channelChat } from "../chat-fixture.ts";
 import { world, type World, type WorldOpts } from "../fixture.ts";
@@ -9,7 +10,7 @@ import { loopWorld, type LoopWorld } from "../loop-world.ts";
 import { until } from "../until.ts";
 
 // A run that failed is retried once by itself before anyone hears of it, and work its model provider parked runs again once the
-// same account works (work/retries.ts). A write that went out, or may have, stops both.
+// same provider works (work/retries.ts). A write that went out, or may have, stops both.
 
 const worlds: World[] = [];
 afterEach(async () => {
@@ -168,6 +169,60 @@ for (const via of ["slack", "telegram_bot", "whatsapp"]) {
   });
 }
 
+for (const again of ["answers", "fails the same way"] as const) {
+  test(`a person's message during the backoff starts the run at once, as its one retry: it ${again}`, async () => {
+    const w = await start();
+    const agent = await w.agent("a");
+    const seen: unknown[][] = [];
+    w.bodies.set(agent, async (a) => (seen.push(a.inputs.map((n) => n.body)), seen.length === 1 || again !== "answers" ? timedOut : { reply: "Done." }));
+    const task = await w.task(agent);
+    await w.settled(task);
+    // The clock never moves: only the message starts it.
+    await w.core.pass();
+    expect(await w.attempts(task)).toHaveLength(1);
+    await w.tx((x) => comment(x, task, { body: "Use the staging copy.", by: w.owner }));
+    await w.settled(task, 2);
+    expect(seen[1]).toContainEqual(expect.objectContaining({ kind: "comment", body: "Use the staging copy." }));
+    expect(await said(w, task)).toEqual([again === "answers" ? "Done." : "**Timed out.**"]);
+    await later(w);
+    await later(w);
+    expect(await w.attempts(task)).toHaveLength(2);
+    expect(await parked(w, agent, task)).toBe(again !== "answers");
+  });
+}
+
+test("a message that came while the run was failing starts its retry at once; a reminder due later does not", async () => {
+  const w = await start();
+  const agent = await w.agent("a");
+  let on: TaskId | undefined;
+  let write: (task: TaskId) => Promise<unknown> = async () => undefined;
+  let runs = 0;
+  w.bodies.set(agent, async (a) => {
+    if (a.task !== on) return {};
+    if (runs++) return { reply: "Done." };
+    await write(a.task);
+    return timedOut;
+  });
+  const go = async (fn: typeof write) => {
+    runs = 0;
+    write = fn;
+    const task = await w.task(agent);
+    on = task;
+    // The task's own run may have begun before it was named here: the owner's word starts the one that counts.
+    await w.settled(task);
+    if (!runs) await w.tx((x) => comment(x, task, { body: "Go.", by: w.owner }));
+    await until("the failed run", async () => (await w.attempts(task)).some((r) => r.state === "failed"));
+    return task;
+  };
+  const said1 = await go((task) => w.tx((x) => comment(x, task, { body: "One more thing.", by: w.owner })));
+  await until("the answer", async () => (await said(w, said1)).includes("Done."));
+  const held = await go((task) => w.tx((x) => enqueue(x, { agent, task, due: new Date(Date.now() + 3 * 3_600_000), key: "later", input: { sender: { kind: "system" }, authority: "external", body: { kind: "reminder" } } })));
+  await w.core.pass();
+  expect((await w.attempts(held)).at(-1)?.state).toBe("failed");
+  await later(w);
+  await until("the retry", async () => (await said(w, held)).includes("Done."));
+});
+
 test("a kernel restart between the failure and its retry neither loses nor doubles it", async () => {
   const w = await start();
   const agent = await w.agent("a");
@@ -186,11 +241,11 @@ test("a kernel restart between the failure and its retry neither loses nor doubl
   expect(await parked(again, agent, task)).toBe(true);
 });
 
-// ---- The model provider: boxes ended by hand, each on the account in use when it was launched.
+// ---- The model provider: boxes ended by hand, each on the provider in use when it was launched.
 
 async function providerWorld() {
-  const at = { account: "acct-1" };
-  const l = await loopWorld({ manualBoxes: true, sandbox: { account: () => at.account } });
+  const at: { provider: ProviderId } = { provider: "openrouter" };
+  const l = await loopWorld({ manualBoxes: true, provider: () => at.provider });
   worlds.push(l);
   return { l, at };
 }
@@ -218,27 +273,35 @@ const goodRun = async (l: LoopWorld, agent: AgentId) => {
 };
 const recover = (l: LoopWorld) => resumeRecovered(l.core.store, { engine: l.core.engine, now: () => new Date(), attests: () => false });
 
-test("work out of provider credit resumes once a run on the same account succeeds, and not again if it fails again", async () => {
-  const { l, at } = await providerWorld();
-  const [agent, other] = [await l.agent("a"), await l.agent("b")];
-  const task = await l.task(agent);
-  await failsOn(l, task, 1, "quota");
-  expect(await parked(l, agent, task)).toBe(true);
-  expect(await recover(l)).toBe(0);
-  // Another account working says nothing about this one, and neither does one nobody can name.
-  for (const account of ["acct-2", ""]) {
-    at.account = account;
+for (const [title, state] of [
+  ["out of credit", { calls: 1, provider: { kind: "quota", message: "no credit" } }],
+  // The owner replaces the key: the same provider answers again, on another key.
+  ["with a refused key", { calls: 1, paused: { kind: "auth", message: "invalid key" } }],
+] as const) {
+  test(`work parked ${title} resumes once a run on the same provider succeeds, and not again if it fails again`, async () => {
+    const { l, at } = await providerWorld();
+    const [agent, other] = [await l.agent("a"), await l.agent("b")];
+    const task = await l.task(agent);
+    const fails = async (n: number) => {
+      await ends(l, await box(l, task, n), { exit: "harness_failed", final: "", harnessSession: null }, state);
+      await l.settled(task, n);
+      expect(await parked(l, agent, task)).toBe(true);
+    };
+    await fails(1);
+    expect(await recover(l)).toBe(0);
+    // Another provider working says nothing about this one.
+    at.provider = "chatgpt";
     await goodRun(l, other);
     expect(await recover(l)).toBe(0);
-  }
-  at.account = "acct-1";
-  await goodRun(l, other);
-  expect(await recover(l)).toBe(1);
-  await failsOn(l, task, 2, "quota");
-  await goodRun(l, other);
-  expect(await recover(l)).toBe(0);
-  expect(await parked(l, agent, task)).toBe(true);
-}, 40_000);
+    at.provider = "openrouter";
+    await goodRun(l, other);
+    expect(await recover(l)).toBe(1);
+    await fails(2);
+    await goodRun(l, other);
+    expect(await recover(l)).toBe(0);
+    expect(await parked(l, agent, task)).toBe(true);
+  }, 40_000);
+}
 
 test("a bad request is not the provider being down, and a chat is not retried for it", async () => {
   const { l } = await providerWorld();
