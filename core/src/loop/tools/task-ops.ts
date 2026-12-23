@@ -3,7 +3,7 @@ import { CODE, CODING_TOOLS } from "../../sandbox/index.ts";
 import { AgentId, TaskId, Actor, type Authority, type Refusal, ownerSaid, CLOSED_TASK, OPEN_TASK, refuse } from "../../kinds/index.ts";
 
 
-import { askAndWait, asked, askedInRun, assign, comment, ownerGate, questionBrake, questionRoute, questionTarget, subjectOf, block, chatTask, claimOnce, createRepeat, createTask, claimEffect, edit, merge, plan, recordEffect, recur, repeatWords, runNow, snooze, stopRecurring, tellRequester, askNotice, waitOn, type AskRoute, type W, myChat, ownerWords } from "../../work/index.ts";
+import { askAndWait, asked, askedInRun, assign, comment, ownerGate, questionBrake, questionRoute, questionTarget, subjectOf, block, chatTask, claimOnce, createRepeat, createTask, claimEffect, edit, merge, plan, recordEffect, recur, repeatWords, runNow, snooze, stopRecurring, tellRequester, askNotice, waitOn, type AskRoute, type W, myChat, ownerWords, passedOn } from "../../work/index.ts";
 import { cap } from "../fence.ts";
 import { error, formMarker, ok, infoByNumber, type Handlers, choicesText, infoById, type Info, task, answer, isRefusal, refused, LIST_MAX } from "../core-kit.ts";
 import { ownerId } from "../../identity/index.ts";
@@ -24,7 +24,7 @@ const filedBy = (t: Info, agent: AgentId) => t.created_by.kind === "agent" && t.
 async function deliver(w: W, words: { id: string; author: Actor; body: string; operator: boolean }, d: { to: TaskId; note: string; item: string }): Promise<Refusal | undefined> {
   if (!(await claimOnce(w, `owner-words:${words.id}:${d.to}`, d.item, "owner_words"))) return refused("already", "that comment was already passed on there");
   // Passed on as it came: their operator's post stays the operator's.
-  await comment(w, d.to, { body: `${words.body}\n\n_${d.note}_\n<!-- aidenhq-passed:${words.id} -->`, by: words.author, operator: words.operator });
+  await comment(w, d.to, { body: passedOn(words, d.note), by: words.author, operator: words.operator });
   return undefined;
 }
 

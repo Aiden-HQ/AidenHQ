@@ -34,7 +34,19 @@ export async function ownerWords(w: Pick<W, "tx" | "ws" | "now" | "attests">, id
 
 // Inputs the kernel makes that carry nobody's words.
 const WORDLESS = ["assigned", "reopened", "unblocked", "wait_expired", "decision.made"];
-/** The newest message the run holding `item` answers, on its task, when every one it answers is the owner's own; undefined when none started it or anyone else's words came with theirs. */
+/** The owner's words as they are posted where they are passed on; `passedFrom` finds the comment they wrote from it. */
+export const passedOn = (words: { id: string; body: string }, note: string) => `${words.body}\n\n_${note}_\n<!-- aidenhq-passed:${words.id} -->`;
+/** The comment the owner wrote, where `id` is a copy of it passed on to `on`; undefined for any other comment. */
+const passedFrom = async (w: Pick<W, "tx" | "ws">, id: string, on: TaskId) =>
+  z.object({ id: z.string(), task: TaskId }).optional().parse(
+    (await w.tx.query(
+      `select o.id, o.task_id as task from core.comments c join core.comments o on o.workspace_id = c.workspace_id and o.author = c.author and o.id::text = substring(c.body from '<!-- aidenhq-passed:([0-9a-f-]{36}) -->$')
+        where c.workspace_id = $1 and c.id = $2 and c.task_id = $3 and c.kind = 'comment' and c.authority = 'owner'`,
+      [w.ws, id, on],
+    )).rows[0],
+  );
+/** The newest message the run holding `item` answers, on its task, when every one it answers is the owner's own; undefined when none started it or anyone else's words came with theirs.
+ *  One passed on to this task is the message they wrote, while that is fresh: it does once what it asks, wherever it is read. */
 export async function askedInRun(w: Pick<W, "tx" | "ws" | "now" | "attests">, run: { item: string; task: TaskId }): Promise<{ id: string; author: Actor } | undefined> {
   const { rows } = await w.tx.query(
     `select n.comment_id as id, n.body->>'kind' = any($3) or (n.authority = 'owner' and n.sender->>'kind' in ('user', 'connector')) as fine from core.work_items wi join core.inputs n on n.workspace_id = wi.workspace_id and n.agent_id = wi.agent_id and n.task_id = wi.task_id and n.revision > wi.from_rev and n.revision <= wi.to_rev
@@ -46,7 +58,8 @@ export async function askedInRun(w: Pick<W, "tx" | "ws" | "now" | "attests">, ru
     // Another run's result, a reminder's note, an event: words the owner didn't write here.
     if (r.id === null && r.fine !== true) return undefined;
     if (r.id === null) continue;
-    const words = await ownerWords(w, String(r.id), [run.task], false);
+    const from = await passedFrom(w, String(r.id), run.task);
+    const words = from ? await ownerWords(w, from.id, [from.task], true) : await ownerWords(w, String(r.id), [run.task], false);
     if ("code" in words) return undefined;
     newest ??= words;
   }
