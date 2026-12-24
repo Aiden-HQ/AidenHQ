@@ -1086,13 +1086,14 @@ test("the kernel heartbeat writes a suspend mark for a host sleep and a boot mar
   const dateNow = spyOn(Date, "now").mockReturnValue(base);
   let uptimeS = 100;
   const uptime = spyOn(process, "uptime").mockImplementation(() => uptimeS);
-  const sched = startScheduler(w.core.store, { engine: w.core.engine, now: () => at, attests: () => false });
+  const clock = dueClock(w.core.store.pool, { tickMs: 3_600_000 });
+  const sched = startScheduler(w.core.store, { engine: w.core.engine, now: () => at, attests: () => false }, { clock });
   const pass = async (ms: number) => {
     at = new Date(ms);
     dateNow.mockReturnValue(ms);
     await sched.pass();
   };
-  const beatRow = async () => (await w.q("select at, boot, writers_at, uptime_ms, events from core.kernel_heartbeat where workspace_id = $1", [w.ws]))[0];
+  const beatRow = async () => (await w.q("select at, boot, writers_at, uptime_ms, events, scheduler_at from core.kernel_heartbeat where workspace_id = $1", [w.ws]))[0];
   const marks = async () => ((await beatRow()).events as { kind: string }[]).map((e) => e.kind);
   const count = async (kind: string) => (await marks()).filter((k) => k === kind).length;
   // Boot marks written after a given instant (the row's first write already carries one for this process's start).
@@ -1138,11 +1139,30 @@ test("the kernel heartbeat writes a suspend mark for a host sleep and a boot mar
   uptimeS = 10;
   at = new Date(restarted);
   dateNow.mockReturnValue(restarted);
-  const sched2 = startScheduler(w.core.store, { engine: w.core.engine, now: () => at, attests: () => false });
+  const sched2 = startScheduler(w.core.store, { engine: w.core.engine, now: () => at, attests: () => false }, { clock });
   await sched2.pass();
   expect(await bootsAfter(new Date(first.at))).toBeGreaterThanOrEqual(2);
   const quick = ((await beatRow()).events as { kind: string; at: string; ms?: number }[]).filter((e) => e.kind === "boot" && new Date(e.at) > new Date(first.at)).at(-1);
   expect(quick?.ms).toBe(60_000);
+  expect(await count("suspend")).toBe(1);
+  // A heartbeat delivery health writes refreshes `at` but leaves the scheduler's own beat (`scheduler_at`) alone.
+  const healthAt = restarted + 70_000;
+  at = new Date(healthAt);
+  dateNow.mockReturnValue(healthAt);
+  uptimeS = 80;
+  await sched2.heartbeat();
+  const health = await beatRow();
+  expect(new Date(health.at).getTime()).toBe(healthAt);
+  expect(new Date(health.scheduler_at).getTime()).toBe(restarted);
+  // A scheduler beat right after still advances scheduler_at, even inside the heartbeat's one-minute write spacing.
+  const beatAt = healthAt + 50_000;
+  at = new Date(beatAt);
+  dateNow.mockReturnValue(beatAt);
+  uptimeS = 130;
+  await sched2.pass();
+  const beat = await beatRow();
+  expect(new Date(beat.at).getTime()).toBe(beatAt);
+  expect(new Date(beat.scheduler_at).getTime()).toBe(beatAt);
   expect(await count("suspend")).toBe(1);
   await sched2.close();
   uptime.mockRestore();

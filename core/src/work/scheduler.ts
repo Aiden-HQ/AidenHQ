@@ -267,14 +267,17 @@ function kernelStart(now: Date): Date {
  * Writes the kernel's heartbeat row: one per workspace at most a minute apart (`unconditional` writes at kernel start
  * regardless), with `boot` and `uptime_ms` for suspend/restart evidence, `writers_at` for the delivery uptime clock's
  * start, and a day of `events` (suspends and the unobserved gap before a boot) for gaps and waits read late.
+ * `scheduler` marks a beat the scheduler itself made: it updates `scheduler_at` (and is never held back by the one-minute
+ * spacing), so a heartbeat delivery health writes cannot hide a wedged scheduler from stall detection.
  */
-async function writeKernelHeartbeat(store: Store, now: Date, boot: Date, writersAt: Date, o: { unconditional?: boolean } = {}): Promise<void> {
+async function writeKernelHeartbeat(store: Store, now: Date, boot: Date, writersAt: Date, o: { unconditional?: boolean; scheduler?: boolean } = {}): Promise<void> {
   const uptime = Math.round(process.uptime() * 1000);
   await store.pool.query(
-    `insert into core.kernel_heartbeat (workspace_id, at, boot, uptime_ms, events, writers_at)
-     select w.id, $1::timestamptz, $2::timestamptz, $3::bigint, jsonb_build_array(jsonb_build_object('at', $1::timestamptz, 'kind', 'boot')), $4::timestamptz
+    `insert into core.kernel_heartbeat (workspace_id, at, boot, uptime_ms, events, writers_at, scheduler_at)
+     select w.id, $1::timestamptz, $2::timestamptz, $3::bigint, jsonb_build_array(jsonb_build_object('at', $1::timestamptz, 'kind', 'boot')), $4::timestamptz, $5::timestamptz
      from core.workspaces w
      on conflict (workspace_id) do update set at = excluded.at, boot = excluded.boot, uptime_ms = excluded.uptime_ms, writers_at = excluded.writers_at,
+       scheduler_at = coalesce(excluded.scheduler_at, core.kernel_heartbeat.scheduler_at),
        events = (
          with kept as (select e from jsonb_array_elements(core.kernel_heartbeat.events) e where (e->>'at')::timestamptz > excluded.at - make_interval(secs => ${HEARTBEAT_KEEP_MS / 1000})),
               added as (select jsonb_build_object('at', excluded.at, 'kind', 'boot',
@@ -300,8 +303,8 @@ async function writeKernelHeartbeat(store: Store, now: Date, boot: Date, writers
                                or (excluded.at - core.kernel_heartbeat.at) - make_interval(secs => ((excluded.uptime_ms - core.kernel_heartbeat.uptime_ms) / 1000.0)::double precision) > make_interval(secs => ${SUSPEND_GRACE_MS / 1000})))
          select coalesce(jsonb_agg(e order by e->>'at'), '[]'::jsonb) from (select e from kept union all select e from added) u
        )
-     ${o.unconditional ? "" : "where core.kernel_heartbeat.at < excluded.at - interval '1 minute'"}`,
-    [now, boot, uptime, writersAt],
+     ${o.unconditional || o.scheduler ? "" : "where core.kernel_heartbeat.at < excluded.at - interval '1 minute'"}`,
+    [now, boot, uptime, writersAt, o.scheduler ? now : null],
   );
 }
 
@@ -331,6 +334,7 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
   const opened = deps.now();
   const boot = kernelStart(opened);
   const heartbeat = (now = deps.now()) => writeKernelHeartbeat(store, now, boot, opened);
+  const tick = (now = deps.now()) => writeKernelHeartbeat(store, now, boot, opened, { scheduler: true });
   // Resolves once this process's boot is recorded (unconditionally on the first pass): delivery health's first look waits on
   // it, so a backlog queued while the kernel was down is not read against uptime the kernel never had.
   let booted: (recorded: boolean) => void = () => undefined;
@@ -524,13 +528,13 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
       when: () => !bootRecorded,
       everyMs: 0,
       run: async () => {
-        await writeKernelHeartbeat(store, deps.now(), boot, opened, { unconditional: true });
+        await writeKernelHeartbeat(store, deps.now(), boot, opened, { unconditional: true, scheduler: true });
         bootRecorded = true;
         booted(true);
       },
     },
     // The heartbeat runs first so a wake from a host sleep records its suspend evidence before the rest of the pass.
-    { name: "beat", everyMs: MINUTE, run: () => heartbeat() },
+    { name: "beat", everyMs: MINUTE, run: () => tick() },
     // Timed wakes due now become input on their tasks, before the due step starts runs.
     { name: "wakes", due: (bind) => `select workspace_id, key from core.wakes where due_at <= ${bind(deps.now())} order by due_at limit 500`, run: wakes },
     { name: "due", due: pendingDue, run: pending },
