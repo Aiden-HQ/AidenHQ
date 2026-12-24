@@ -701,19 +701,29 @@ async function channelPage(env: Env, me: Me, channel: string, from: From, state:
     // What was read is kept; the same history page is read again when the next Slack slot is free.
     return { items, done: false as const, cursor: from.page, yieldMs: Math.max(1, err.waitMs), state: { set: { type: [type], reader: [reader] } } };
   }
-  // A first reply to a parent older than the window never names a thread in the history: the threads the warehouse knows the owner is
-  // in are read too, wherever they began. A thread active in the last week is read on every poll, an older one on the weekly pass; a
-  // recovery walk and the weekly sweep read them all, over their own range.
+  // A first reply to a parent older than the page's window never names a thread in the history: the warehouse's threads the owner
+  // is in are read too. A live poll reads a thread active in the last week every time, and the rest (a DM's possible roots
+  // included) on the weekly pass, which is where a first reply to a stored root that had none yet is found. A history walk and
+  // the weekly sweep read only stored threads whose root is older than their window: a page already returns in-window roots, and
+  // a top-level message in a DM is not a thread. They read the whole eligible set, most recently active first, across bounded
+  // `threads` pages so the walk converges without dropping a thread.
   const coldAt = Number(strings(state.cold)[0] ?? 0);
-  const coldDue = week || walk === "history" || now - coldAt >= WEEK_DAYS * DAY;
+  const coldDue = now - coldAt >= WEEK_DAYS * DAY;
   if (first) {
     const cold = coldAt ? tsAt(coldAt - OVERLAP_MS) : tsAt(now - WEEK_DAYS * DAY);
-    // A thread that has replies and moved this week is read every poll; one with none yet (every message of a DM is a possible root) or
-    // gone quiet, on the weekly pass: the live feed and a history root's own reply count find a first reply sooner.
-    for (const [ts, { last, replied }] of await known()) {
-      if (named.has(ts)) continue;
-      if (replied && Number(last) * 1000 > now - WEEK_DAYS * DAY) named.set(ts, oldest);
-      else if (coldDue) named.set(ts, walk === "history" ? oldest : cold);
+    const stored = await known();
+    if (walk === "history" || week) {
+      const older = [...stored].filter(([ts, t]) => t.replied && Number(ts) < Number(historyOldest) && !named.has(ts));
+      older.sort((a, b) => Number(b[1].last) - Number(a[1].last));
+      for (const [ts] of older) named.set(ts, oldest);
+    } else {
+      // A thread that has replies and moved this week is read every poll; one with none yet or gone quiet, on the weekly pass: the
+      // live feed and a history root's own reply count find a first reply sooner.
+      for (const [ts, { last, replied }] of stored) {
+        if (named.has(ts)) continue;
+        if (replied && Number(last) * 1000 > now - WEEK_DAYS * DAY) named.set(ts, oldest);
+        else if (coldDue) named.set(ts, cold);
+      }
     }
   }
   const more = str(isObj(r.response_metadata) ? r.response_metadata.next_cursor : undefined);
@@ -728,11 +738,14 @@ async function channelPage(env: Env, me: Me, channel: string, from: From, state:
   const priorReply: ThreadProgress | undefined = isObj(reply) && typeof reply.ts === "string" && typeof reply.fromTs === "string" && (replyPhase === "scan" || replyPhase === "emit")
     ? { ts: reply.ts, fromTs: reply.fromTs, phase: replyPhase, cursor: str(reply.cursor) ?? "", mine: reply.mine === true, ownerFirst: typeof reply.ownerFirst === "number" ? reply.ownerFirst : null, offset: typeof reply.offset === "number" ? reply.offset : 0 }
     : undefined;
+  let checked = 0;
   for (let i = 0; i < todo.length; i++) {
     const [ts, fromTs] = todo[i] ?? ["", oldest];
     const stop = await readThread(ts, fromTs, priorReply?.ts === ts && priorReply.fromTs === fromTs ? priorReply : undefined);
+    checked++;
     if (!stop) {
-      if (items.length >= READ_ITEMS && i + 1 < todo.length) {
+      // A thread checked costs the page as much as one it emitted: even a page of zero-row checks yields the rest.
+      if (items.length + checked >= READ_ITEMS && i + 1 < todo.length) {
         return { items, done: false as const, cursor: THREADS, state: { set: { ...out, ...progress(), [key("pending")]: todo.slice(i + 1).map(([t, f]) => `${t}@${f}`), [key("after")]: [more ?? ""] } }, newest };
       }
       continue;
