@@ -272,6 +272,48 @@ test("a product bug scrubs owner data out of the report, refuses what the rewrit
       ? { status: 200, body: { items: [{ number: 41, html_url: "u41", state: "open", body: text }, { number: 42, html_url: "u42", state: "open", body: "See this:\n\nproduct-bug:boot-loop\n\nIt happens daily." }] } }
       : { status: 200, body: [] };
   expect(await g.call("github_product_issue_status", { fingerprints: ["product-bug:boot-loop"] })).toMatchObject({ kind: "ok", result: { issues: [{ number: 41 }] } });
+  // With `upstream`, the status read targets the repository the release came from (live_deploy), not github_product_repo;
+  // before a release settles there is no repository to ask.
+  expect(await g.call("github_product_issue_status", { fingerprints: ["product-bug:boot-loop"], upstream: true })).toMatchObject({ kind: "failed", error: expect.stringContaining("no release has settled") });
+  await g.db.owner.pool.query('insert into "mod_github".live_deploy (repo, release, product) values ($1, $2, $3)', ["upstream-org/product", "core-2026.12.24.1", SHA]);
+  const asked: string[] = [];
+  g.vendor.state.answer = (r) => {
+    if (path(r) === "/search/issues") {
+      asked.push(decodeURIComponent(r.path));
+      return { status: 200, body: { items: [] } };
+    }
+    return { status: 200, body: [] };
+  };
+  expect(await g.call("github_product_issue_status", { fingerprints: ["product-bug:boot-loop"], upstream: true })).toMatchObject({ kind: "ok", result: { issues: [] } });
+  expect(asked.at(-1)).toContain("repo:upstream-org/product");
+  expect(asked.at(-1)).not.toContain("acme/product");
+  expect(await g.call("github_product_issue_status", { fingerprints: ["product-bug:boot-loop"] })).toMatchObject({ kind: "ok", result: { issues: [] } });
+  expect(asked.at(-1)).toContain("repo:acme/product");
+  expect(asked.at(-1)).not.toContain("upstream-org/product");
+  // A long fingerprint is normalized before searching; the result still names the request it answered.
+  const long = `product-bug:upgrade-runs-${"a".repeat(40)}-${"b".repeat(40)}`;
+  const normalized = normaliseFingerprint(long);
+  expect(normalized).not.toBe(long);
+  g.vendor.state.answer = (r) =>
+    path(r) === "/search/issues"
+      ? { status: 200, body: { total_count: 1, items: [{ number: 51, html_url: "u51", state: "open", body: `Earlier.\n\n${normalized}` }] } }
+      : { status: 200, body: [] };
+  expect(await g.call("github_product_issue_status", { fingerprints: [long] })).toMatchObject({ kind: "ok", result: { issues: [{ fingerprint: normalized, requested: long, number: 51 }] } });
+  // A search GitHub could not complete, or whose results were cut off, is unresolved rather than absent.
+  g.vendor.state.answer = (r) => (path(r) === "/search/issues" ? { status: 200, body: { incomplete_results: true, total_count: 1, items: [] } } : { status: 200, body: [] });
+  expect(await g.call("github_product_issue_status", { fingerprints: ["product-bug:boot-loop"] })).toMatchObject({ kind: "ok", result: { issues: [], unresolved: [{ fingerprint: "product-bug:boot-loop", why: expect.stringContaining("incomplete") }] } });
+  g.vendor.state.answer = (r) => (path(r) === "/search/issues" ? { status: 200, body: { incomplete_results: false, total_count: 25, items: [] } } : { status: 200, body: [] });
+  expect(await g.call("github_product_issue_status", { fingerprints: ["product-bug:boot-loop"] })).toMatchObject({ kind: "ok", result: { issues: [], unresolved: [{ fingerprint: "product-bug:boot-loop", why: expect.stringContaining("25") }] } });
+  // A closed issue whose event read fails still answers with its number and state, without fixed_in.
+  g.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/search/issues") return { status: 200, body: { total_count: 1, items: [{ number: 52, html_url: "u52", state: "closed", state_reason: "completed", body: "Earlier.\n\nproduct-bug:boot-loop" }] } };
+    if (p === "/repos/acme/product/issues/52/events") return { status: 500, body: {} };
+    return { status: 200, body: [] };
+  };
+  const closed = await g.call("github_product_issue_status", { fingerprints: ["product-bug:boot-loop"] });
+  expect(closed).toMatchObject({ kind: "ok", result: { issues: [{ number: 52, state: "closed", state_reason: "completed" }] } });
+  expect(JSON.stringify(closed)).not.toContain("fixed_in");
 }, 60_000);
 
 test("a product report whose reopen GitHub definitely refused recovers the reopen once", async () => {

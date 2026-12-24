@@ -45,10 +45,19 @@ The release image, the updater, how module services are placed, and what the ker
   already filed the fingerprint; it fails rather than skipping when the migrating role cannot update the module table, since
   the same `DATABASE_URL` owner login provisions the module schema (`create schema ... authorization` needs superuser), so a
   denied update is a misconfigured install and must not be recorded as applied. A problem whose latest outcome is
-  terminal or absent after 5 minutes reaches the owner once, as an info notice holding a prefilled new-issue link on the
-  repository the release came from and the actual cause from that outcome or the missing GitHub/module/repository precondition.
-  Retry-pending problems stay out of that fallback and out of a held notice's rebuild while the GitHub module can still
-  retry them within its seven-day window. A connection connected before and
+  terminal or absent after 5 minutes is confirmed with GitHub before the owner is offered anything: the check reads the
+  product repo's issues (`github_product_issue_status` with `upstream`, so the repository the release came from as
+  `live_deploy` records it, never `github_product_repo`) for every fingerprint it would link. An issue already carrying the
+  fingerprint (open or closed) suppresses the link, marks the problem reported upstream, and logs the original filing
+  failure with that issue's number and state; a confirmed absence reaches the owner once, as an info notice holding a
+  prefilled new-issue link and the actual cause from that outcome or the missing GitHub/module/repository precondition.
+  When that cause is a documented precondition (no product repo, the GitHub module off, or the GitHub connection not
+  connected: missing, with a problem or disabled) the lookup is skipped and the link stands. An unconfirmed lookup (refused, failed, timed
+  out, no settled release, or only part of a batch resolved) never counts as absent: no link is offered, an error is
+  logged on the upgrade check component, and the problem is left for a later pass. A held notice's rebuild at the digest
+  runs the same check under its 10-second probe deadline, dropping an existing issue and offering no link for an
+  unconfirmed one (dropping the notice when nothing else stands). Retry-pending problems stay out of that fallback and
+  out of a held notice's rebuild while the GitHub module can still retry them within its seven-day window. A connection connected before and
   `needs_connect` after is also the owner's alone to fix: they are paged once per sign-in (a borrower is told as its lender), an
   alert on the `connection:<name>` subject an agent's `access` page uses, unless a page on it is already queued or delivered.
 

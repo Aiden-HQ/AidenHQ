@@ -1,12 +1,22 @@
 import { expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
-import { carriesFingerprint, filedReport, EVIDENCE as evidenceSchema, normaliseFingerprint, productWrites, proveProductIssue } from "../src/product.ts";
+import { carriesFingerprint, filedReport, EVIDENCE as evidenceSchema, normaliseFingerprint, productReads, productWrites, proveProductIssue } from "../src/product.ts";
 import type { Ctx } from "../src/tool.ts";
 
 // The product-issue report's own rules, without a host: the fingerprint as it is filed and the text the reviewer sees
 // (fingerprint normalised, this instance's names and hosts rewritten out, the privacy check run on the scrubbed result).
 
 const issue = productWrites.github_product_issue!;
+const status = productReads.github_product_issue_status!;
+
+function statusCtx(deadline: number) {
+  const settings = { github_product_repo: { value: "upstream-org/product" }, github_owner_terms: { value: [] } };
+  const ctx = {
+    call: { id: "c1", signal: new AbortController().signal, deadline: () => deadline },
+    host: async (fn: string) => (fn === "settings.read" ? settings : {}),
+  };
+  return ctx as never;
+}
 
 function ctxOf(o: { repo?: string; terms?: string[]; name?: string; email?: string; ref?: boolean; effect?: string } = {}): Ctx {
   const settings: Record<string, { value: unknown }> = {
@@ -248,4 +258,42 @@ test("the privacy check still refuses, after scrubbing, content the rewrite cann
   // A plain credential is rewritten, not refused, and a name or host with it.
   const out = await issue.args!({ fingerprint: "product-bug:boot-loop", title: "Boot loop", body: `key ${"gh" + "p_" + "x".repeat(36)} on acme-internal.example`, evidence: EVIDENCE }, ctxOf({ terms: ["acme-internal.example"] }), false);
   expect(out.body).toContain("key [redacted] on [redacted]");
+});
+
+test("a known closed issue still answers when its events read never resolves", async () => {
+  const fingerprint = "product-bug:boot-loop";
+  const issues = [52, 53].map((number) => ({ number, html_url: `https://github.com/upstream-org/product/issues/${number}`, state: "closed", state_reason: "completed", body: `Earlier.\n\n${fingerprint}` }));
+  const gh = {
+    get: (path: string) => (path === "/search/issues" ? Promise.resolve({ total_count: issues.length, items: issues }) : new Promise(() => {})),
+  };
+  const deadline = Date.now() + 1000;
+  const got = await status.run({ fingerprints: [fingerprint] }, { gh: gh as never, ctx: statusCtx(deadline) });
+  expect(got).toEqual({
+    issues: issues.map((i) => ({ fingerprint, number: i.number, url: i.html_url, state: "closed", state_reason: "completed" })),
+  });
+  expect(Date.now()).toBeLessThan(deadline);
+});
+
+test("fingerprints queued behind slow searches still get searched", async () => {
+  const slow = [1, 2, 3, 4].map((n) => `product-bug:slow-${n}`);
+  const queued = "product-bug:queued-one";
+  const issue = { number: 60, html_url: "https://github.com/upstream-org/product/issues/60", state: "open", state_reason: null, body: `Earlier.\n\n${queued}` };
+  const searched: string[] = [];
+  const gh = {
+    get: (path: string, query?: Record<string, string | number>) => {
+      if (path !== "/search/issues") return Promise.resolve([]);
+      const q = String(query?.["q"] ?? "");
+      const asked = [...slow, queued].find((f) => q.includes(f)) ?? "";
+      searched.push(asked);
+      return asked === queued ? Promise.resolve({ total_count: 1, items: [issue] }) : new Promise(() => {});
+    },
+  };
+  const deadline = Date.now() + 1000;
+  const got = await status.run({ fingerprints: [...slow, queued] }, { gh: gh as never, ctx: statusCtx(deadline) });
+  expect(got).toEqual({
+    issues: [{ fingerprint: queued, number: 60, url: issue.html_url, state: "open", state_reason: null }],
+    unresolved: slow.map((fingerprint) => ({ fingerprint, why: "GitHub did not answer before the lookup's deadline" })),
+  });
+  expect(searched).toContain(queued);
+  expect(Date.now()).toBeLessThan(deadline);
 });

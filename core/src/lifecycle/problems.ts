@@ -8,6 +8,7 @@ import { singleFlight } from "../proc/index.ts";
 import type { Store } from "../store/index.ts";
 import { needSubject, signinPageKey, signinSubjects } from "../work/index.ts";
 import { RECHECK_MS, reservedNameClaim, type Signin } from "../modhost/index.ts";
+import type { ToolResult } from "../writes/index.ts";
 import type { OwnerNotice } from "./review.ts";
 
 // The kernel's own check after an update (owner, 2026-12-09: "if they face these issues, their Aiden creates issues on our
@@ -17,9 +18,10 @@ import type { OwnerNotice } from "./review.ts";
 // names of official modules, connections, settings and routines, and an official module's own load error. An enabled official
 // module refused at load is filed; a local or third-party one (or one using an official name) is the install's own code, the
 // fleet's incident or the owner's news (module-compat.ts), never filed. A local or third-party agent or routine is counted,
-// never named. A problem whose latest filing outcome is terminal (or that never got one) reaches the owner once, with a
-// prefilled new-issue link and the outcome or missing precondition that explains why; retryable spend-limit and unknown
-// outcomes stay out of that fallback while the github module retries.
+// never named. A problem whose latest filing outcome is terminal (or that never got one) is confirmed with GitHub before
+// the owner is offered a link: an existing issue suppresses the link and marks the problem reported, a confirmed absence
+// offers the prefilled new-issue link once with the cause, and an unconfirmed lookup logs an error and leaves the problem
+// for a later pass; retryable spend-limit and unknown outcomes stay out of that fallback while the github module retries.
 // A connection problem waits for two passes in a row before it is recorded: one pass can catch a transient status blip.
 // A sign-in that was connected under the release before and needs connecting now is also the owner's alone to fix, whatever
 // broke it: they are paged once per sign-in, on the subject an agent's access page uses, unless one already reached them.
@@ -36,6 +38,8 @@ const FILE_WAIT_MS = 5 * 60_000;
 const SETTLE_MS = 30 * 60_000;
 /** The digest revalidates held notices under its cursor and notice locks, so its probes get a shorter deadline. */
 const REVALIDATE_PROBE_MS = 10_000;
+/** The github module's `github_product_issue_status` accepts at most this many fingerprints per read. */
+const ISSUE_BATCH = 20;
 /** Failed or refused runs of one kind, in one module, since the release opened, that make a problem. */
 const RUN_FAILURES = 5;
 const LINES = 20;
@@ -90,6 +94,22 @@ const CallOutcome = z.object({
 }).loose();
 type CallOutcome = z.infer<typeof CallOutcome>;
 type NoticeProblem = { body: NoticeBody; cause: string };
+/** The product repo's issues carrying each fingerprint (open or closed), as the github module's status read returns them. */
+const IssueHits = z.object({
+  issues: z.array(z.object({
+    fingerprint: z.string(),
+    requested: z.string().optional(),
+    number: z.number().int().positive(),
+    url: z.string().optional(),
+    state: z.string(),
+    state_reason: z.string().nullable().optional(),
+  })),
+  unresolved: z.array(z.object({ fingerprint: z.string(), why: z.string() })).optional(),
+});
+type IssueHit = z.infer<typeof IssueHits>["issues"][number];
+/** What the product repo says about one fingerprint: a marker-verified issue, confirmed absent, unconfirmed, or not asked (a documented precondition). */
+type IssueStatus = { kind: "found"; issue: IssueHit } | { kind: "absent" } | { kind: "unknown" } | { kind: "skip" };
+type IssueStatusLookup = (fingerprints: string[], o?: { timeoutMs?: number }) => Promise<ToolResult>;
 const parsedOutcome = (raw: unknown): CallOutcome | undefined => {
   const parsed = CallOutcome.safeParse(raw);
   return parsed.success ? parsed.data : undefined;
@@ -331,6 +351,8 @@ type ProblemDeps = {
   declErrors?(): DeclError[];
   /** A live check of a connection before recording it or paging about its sign-in; absent without a module host, where the stored row stands. */
   signinCheck?: Signin["check"] | undefined;
+  /** A live read of the product repo's issues for the fingerprints (the github module's `github_product_issue_status` with `upstream`); absent, every lookup is `unknown`. */
+  issueStatus?: IssueStatusLookup | undefined;
 };
 
 /** The connection fingerprints (and connection names) the previous pass saw broken, kept on core.upgrade_baseline. */
@@ -534,8 +556,8 @@ export function upgradeProblems(d: ProblemDeps) {
     return problems.reduce((text, problem) => `${text}\n\n- ${causes.length > 1 ? `${problem.cause}: ` : ""}${issueLink(d.repo(), problem.body)}`, head);
   }
 
-  /** Why no filing outcome has arrived: name the live precondition that is actually missing. */
-  async function missingCause(): Promise<string> {
+  /** A documented live precondition that keeps GitHub from filing at all, or undefined when it could file now. */
+  async function missingPrecondition(): Promise<string | undefined> {
     if (!d.repo().trim()) return "no product repo is configured";
     const row = (await q(
       `select m.enabled, m.state, c.status
@@ -548,7 +570,81 @@ export function upgradeProblems(d: ProblemDeps) {
     if (row?.status === "problem") return "the GitHub connection has a problem";
     if (row?.status === "disabled") return "the GitHub connection is disabled";
     if (row?.status !== "connected") return "GitHub isn't connected here";
-    return "the filing hasn't reported an outcome yet";
+    return undefined;
+  }
+  /**
+   * Whether GitHub already carries an issue for each fingerprint, on the repository the filing targets: `found` (the
+   * open issue, else the latest closed one), `absent` when the read answered and none did, `unknown` when any part of
+   * the batch could not be confirmed, `skip` when a documented precondition kept the lookup from running. An unknown is
+   * never read as absent.
+   */
+  async function issueStatuses(fingerprints: string[], timeoutMs: number, skip: boolean): Promise<Map<string, IssueStatus>> {
+    const out = new Map<string, IssueStatus>(fingerprints.map((fingerprint) => [fingerprint, { kind: "unknown" }]));
+    if (!fingerprints.length) return out;
+    if (skip) {
+      for (const fingerprint of fingerprints) out.set(fingerprint, { kind: "skip" });
+      return out;
+    }
+    const lookup = d.issueStatus;
+    if (!lookup) {
+      log("error", "upgrade check", `checking the product repo's issues for ${fingerprints.join(", ")} failed: no issue status read is wired`);
+      return out;
+    }
+    const batches: string[][] = [];
+    for (let i = 0; i < fingerprints.length; i += ISSUE_BATCH) batches.push(fingerprints.slice(i, i + ISSUE_BATCH));
+    const answers = await Promise.all(batches.map(async (batch) => {
+      try {
+        return { batch, answer: await lookup(batch, { timeoutMs }) };
+      } catch (err) {
+        return { batch, err };
+      }
+    }));
+    for (const got of answers) {
+      const { batch } = got;
+      const who = batch.join(", ");
+      if ("err" in got) {
+        log("error", "upgrade check", `checking the product repo's issues for ${who} failed`, got.err);
+        continue;
+      }
+      const answer = got.answer;
+      if (answer.kind !== "ok") {
+        log("error", "upgrade check", `checking the product repo's issues for ${who} failed`, answer);
+        continue;
+      }
+      const parsed = IssueHits.safeParse(answer.result);
+      if (!parsed.success) {
+        log("error", "upgrade check", `checking the product repo's issues for ${who} returned an unreadable answer`, parsed.error);
+        continue;
+      }
+      const unresolved = new Map((parsed.data.unresolved ?? []).map((row) => [row.fingerprint, row.why]));
+      for (const fingerprint of batch) {
+        const why = unresolved.get(fingerprint);
+        if (why !== undefined) {
+          log("error", "upgrade check", `checking the product repo's issues for ${fingerprint} failed: ${why}`);
+          continue;
+        }
+        const hits = parsed.data.issues.filter((issue) => (issue.requested ?? issue.fingerprint) === fingerprint);
+        if (!hits.length) {
+          out.set(fingerprint, { kind: "absent" });
+          continue;
+        }
+        const issue = hits.find((hit) => hit.state === "open") ?? [...hits].sort((a, b) => b.number - a.number)[0];
+        if (issue) out.set(fingerprint, { kind: "found", issue });
+      }
+    }
+    return out;
+  }
+  /** A problem already carried by an issue upstream is reported there: no link is offered again, and the filing failure is logged with the issue. */
+  async function markReported(scope: string, found: { fingerprint: string; issue: IssueHit; cause: string }[]): Promise<void> {
+    if (!found.length) return;
+    await d.store.pool.query(
+      "update core.upgrade_problems set filed = true, told = true where workspace_id = $1 and scope = $2 and fingerprint = any($3::text[])",
+      [d.ws, scope, found.map((row) => row.fingerprint)],
+    );
+    for (const row of found) {
+      const state = row.issue.state_reason ? `${row.issue.state} (${row.issue.state_reason})` : row.issue.state;
+      log("error", "upgrade check", `the product repo already has an issue for ${row.fingerprint} (#${row.issue.number}, ${state}); the filing failed: ${row.cause}`);
+    }
   }
   async function githubRunning(): Promise<boolean> {
     return (await q("select 1 from core.modules where workspace_id = $1 and name = 'github' and enabled and state = 'loaded' limit 1", [d.ws])).length === 1;
@@ -671,9 +767,25 @@ export function upgradeProblems(d: ProblemDeps) {
     const { evaluated, pending, active } = await observe(rows, now);
     const dropped = evaluated.filter((row) => row.retry && row.fresh && active).map((row) => String(row.fingerprint));
     if (dropped.length) await d.store.pool.query("update core.upgrade_problems set told = false, notice_revision = notice_revision + 1 where workspace_id = $1 and scope = $2 and fingerprint = any($3::text[])", [d.ws, release, dropped]);
-    const first = pending[0];
-    if (!first) return undefined;
-    const loaded = await context(release, Body.parse(first.body).product);
+    if (!pending.length) return undefined;
+    const needsMissing = pending.some((row) => outcomeCause(row.outcome) === undefined || (row.retry && row.fresh && !active));
+    const precondition = await missingPrecondition();
+    const missing = needsMissing ? (precondition ?? "the filing hasn't reported an outcome yet") : undefined;
+    const statuses = await issueStatuses(pending.map((row) => String(row.fingerprint)), REVALIDATE_PROBE_MS, precondition !== undefined);
+    const found = pending.flatMap((row) => {
+      const status = statuses.get(String(row.fingerprint));
+      return status?.kind === "found" ? [{ fingerprint: String(row.fingerprint), issue: status.issue, cause: causeOf(row, active, missing) }] : [];
+    });
+    await markReported(release, found);
+    const unknown = pending.filter((row) => statuses.get(String(row.fingerprint))?.kind === "unknown").map((row) => String(row.fingerprint));
+    if (unknown.length) await d.store.pool.query("update core.upgrade_problems set told = false, notice_revision = notice_revision + 1 where workspace_id = $1 and scope = $2 and fingerprint = any($3::text[])", [d.ws, release, unknown]);
+    const linked = pending.filter((row) => {
+      const kind = statuses.get(String(row.fingerprint))?.kind;
+      return kind === "absent" || kind === "skip";
+    });
+    const head = linked[0];
+    if (!head) return undefined;
+    const loaded = await context(release, Body.parse(head.body).product);
     // The report keeps the environment the release was recorded with (its product commit and module versions), while its lines
     // describe the problem now: a module added or upgraded before the digest must not be attributed to the original release.
     const environment = (stored: z.infer<typeof Body>) => ({
@@ -685,8 +797,7 @@ export function upgradeProblems(d: ProblemDeps) {
       baseline: stored.baseline ?? [],
     });
     // The link describes the problem as it is now, not the lines it had when it was recorded.
-    const missing = pending.some((row) => outcomeCause(row.outcome) === undefined || (row.retry && row.fresh && !active)) ? await missingCause() : undefined;
-    return noticeText(release, pending.map((r) => {
+    return noticeText(release, linked.map((r) => {
       const problem = live.get(String(r.fingerprint));
       const stored = Body.parse(r.body);
       return {
@@ -729,8 +840,21 @@ export function upgradeProblems(d: ProblemDeps) {
     if (retired.length) await d.store.pool.query("update core.upgrade_problems set told = true where workspace_id = $1 and scope = $2 and fingerprint = any($3::text[])", [d.ws, scope, retired]);
     const visible = live ? pending.filter((row) => !(row.retry_seen === true || row.retry) || live.has(String(row.fingerprint))) : pending;
     if (!visible.length) return;
-    const missing = visible.some((row) => outcomeCause(row.outcome) === undefined || (row.retry && row.fresh && !active)) ? await missingCause() : undefined;
-    const items = visible.map((row) => ({
+    const needsMissing = visible.some((row) => outcomeCause(row.outcome) === undefined || (row.retry && row.fresh && !active));
+    const precondition = await missingPrecondition();
+    const missing = needsMissing ? (precondition ?? "the filing hasn't reported an outcome yet") : undefined;
+    const statuses = await issueStatuses(visible.map((row) => String(row.fingerprint)), RECHECK_MS, precondition !== undefined);
+    const found = visible.flatMap((row) => {
+      const status = statuses.get(String(row.fingerprint));
+      return status?.kind === "found" ? [{ fingerprint: String(row.fingerprint), issue: status.issue, cause: causeOf(row, active, missing) }] : [];
+    });
+    await markReported(scope, found);
+    const linked = visible.filter((row) => {
+      const kind = statuses.get(String(row.fingerprint))?.kind;
+      return kind === "absent" || kind === "skip";
+    });
+    if (!linked.length) return;
+    const items = linked.map((row) => ({
       scope: String(row.scope),
       fingerprint: String(row.fingerprint),
       body: Body.parse(row.body),
