@@ -160,20 +160,21 @@ async function changedPaths(gh: GitHub, at: { owner: string; name: string; numbe
   }
 }
 
-const absent = (err: unknown): undefined => {
-  if (err instanceof HttpError && err.status === 404) return undefined;
+/** A read GitHub refuses leaves the text unread, so a person can still approve; an outage or a rate limit is asked again. */
+const unread = (err: unknown): undefined => {
+  if (err instanceof HttpError && err.status < 500) return undefined;
   throw err;
 };
 
 /** The exceptions file's text at `ref`; undefined where GitHub sends none. */
 async function exceptionsAt(gh: GitHub, at: { owner: string; name: string }, ref: string): Promise<string | undefined> {
-  const file = z.looseObject({ content: z.string(), encoding: z.literal("base64") }).safeParse(await gh.get(`/repos/${at.owner}/${at.name}/contents/${EXCEPTIONS}`, { ref }).catch(absent));
+  const file = z.looseObject({ content: z.string(), encoding: z.literal("base64") }).safeParse(await gh.get(`/repos/${at.owner}/${at.name}/contents/${EXCEPTIONS}`, { ref }).catch(unread));
   return file.success ? Buffer.from(file.data.content, "base64").toString("utf8") : undefined;
 }
 
 /** The exceptions file at the PR's merge base, never the base branch's tip: an entry the base changed since is not this PR's. */
 async function exceptionsBefore(gh: GitHub, at: { owner: string; name: string }, pr: NonNullable<NonNullable<MergeState["repository"]>["pullRequest"]>): Promise<string | undefined> {
-  const since = z.looseObject({ merge_base_commit: z.looseObject({ sha: z.string() }) }).safeParse(await gh.get(`/repos/${at.owner}/${at.name}/compare/${encodeURIComponent(pr.baseRefName)}...${pr.headRefOid}`, { per_page: 1 }).catch(absent));
+  const since = z.looseObject({ merge_base_commit: z.looseObject({ sha: z.string() }) }).safeParse(await gh.get(`/repos/${at.owner}/${at.name}/compare/${encodeURIComponent(pr.baseRefName)}...${pr.headRefOid}`, { per_page: 1 }).catch(unread));
   return since.success ? exceptionsAt(gh, at, since.data.merge_base_commit.sha) : undefined;
 }
 

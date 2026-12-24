@@ -426,7 +426,7 @@ async function finish(q: Query, e: Ev, n: number, r: Row, f: Facts, s: Settings,
   // Once a head, whichever approval wait it is; not while GitHub's merge state is still unknown (`settling`), which clears by itself.
   if (decided.kind === "wait" && TELL_OWNER.has(decided.code) && f.state === "open" && !f.settling && (r.task !== null || f.published || !member(r)) && r.owner_told !== f.head) {
     await q("update adoptions set owner_told = $3 where repo = $1 and number = $2", [repo, n, f.head]);
-    out.push({ position: e.position, kind: "notify", notice: { kind: "decision", text: `${e.repo}#${n} waits for your review on GitHub: ${decided.why}. ${url(e.repo, n)}`, dedupe_key: `ship:approval:${repo}#${n}@${f.head}` } });
+    out.push({ position: e.position, kind: "notify", notice: { kind: "decision", text: `${e.repo}#${n} waits for your review on GitHub: ${decided.why.slice(0, 1_000)}. ${url(e.repo, n)}` } });
   }
   return [...out, ...(await note(q, e, n, r, late ?? decided, s.stop_label))];
 }
