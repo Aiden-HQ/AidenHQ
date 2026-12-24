@@ -10,18 +10,18 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       libdrm2 libxkbcommon0 libatspi2.0-0t64 libcups2t64 libxshmfence1 libgbm1 \
  && rm -rf /var/lib/apt/lists/*
 RUN case "$(dpkg --print-architecture)" in \
-      amd64) sum=a59bff59fb9652db1047e4574d0cdfb8be907fbc46921edea60555b3a43abcf8 ;; \
-      arm64) sum=082b4873a77da76115128a6e5ee1682bfdf18514068ab9023fd45cd1452e839a ;; \
+      amd64) sum=76a64c047e63e296c7dc193ec56918dd852b6da8f1dbeeab5e60eb1faed01b7f ;; \
+      arm64) sum=dc79baf37de1cd59e48ea51176ab2e2f86822da14fc1f7aec7a9c5f6792843ac ;; \
     esac \
- && curl -fsSLo /tmp/gh.deb "https://github.com/cli/cli/releases/download/v2.106.1/gh_2.106.1_linux_$(dpkg --print-architecture).deb" \
+ && curl -fsSLo /tmp/gh.deb "https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_linux_$(dpkg --print-architecture).deb" \
  && echo "$sum  /tmp/gh.deb" | sha256sum -c - \
  && apt-get install -y --no-install-recommends /tmp/gh.deb && rm -f /tmp/gh.deb && rm -rf /var/lib/apt/lists/* \
- && /usr/bin/gh --version | grep -q 2.106.1
+ && /usr/bin/gh --version | grep -q 2.108.0
 RUN case "$(dpkg --print-architecture)" in \
-      amd64) cft=linux64 sum=6cd5523dce2a8fe69e1578f36602afcee2ddda3d89ca8030abe25d60929353f7 ;; \
-      arm64) cft=linux-arm64 sum=18368baabebfa6cef247752a0c2778f431ed03c3940f64befea8b8fe2cee6d10 ;; \
+      amd64) cft=linux64 sum=90a50ae501264dcba9ebacf3986475a8ca4fc42c455d06e431da85bea4cca423 ;; \
+      arm64) cft=linux-arm64 sum=fe56e982b4c76a71884a0ebc624ad8c0e47a8b64675bca90e588036adfac3fe9 ;; \
     esac \
- && curl -fsSLo /tmp/chrome.zip "https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.107/$cft/chrome-$cft.zip" \
+ && curl -fsSLo /tmp/chrome.zip "https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.59/$cft/chrome-$cft.zip" \
  && echo "$sum  /tmp/chrome.zip" | sha256sum -c - \
  && unzip -q /tmp/chrome.zip -d /tmp && mv "/tmp/chrome-$cft" /opt/chrome && rm /tmp/chrome.zip \
  && chmod -R a+rX /opt/chrome && /opt/chrome/chrome --version
