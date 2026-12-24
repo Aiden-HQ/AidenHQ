@@ -84,7 +84,8 @@ export interface Runtime {
   // Every running app's CPU and memory, its services together, by app name.
   stats(): Promise<Record<string, AppStats>>;
   resolveDigest(ref: string): Promise<string>;
-  ended(signal?: AbortSignal): AsyncIterable<Ended>;
+  // `changed`: something may want a sweep (a server's launcher sweeps on it; a hosted one sweeps on a timer).
+  ended(signal?: AbortSignal, changed?: () => void): AsyncIterable<Ended>;
   disk(): Promise<{ free: number; total: number }>;
   images(): Promise<string[]>;
   // The image is here to start from, pulled if missing (a runtime that pulls at start leaves this out).

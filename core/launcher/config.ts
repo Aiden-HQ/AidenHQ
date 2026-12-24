@@ -45,7 +45,8 @@ const Env = z.object({
   LAUNCHER_SBOM_MIN_FREE_GB: z.coerce.number().int().nonnegative().default(30),
   // Seconds a box gets to end on SIGTERM before Docker kills it (the stop of a computer that is done, over its limit or stopped by the owner).
   LAUNCHER_STOP_GRACE_S: z.coerce.number().int().positive().max(600).default(10),
-  // Milliseconds between the launcher's sweeps (a check or job past its limit killed, an app network's members rejoined).
+  // Milliseconds before a failed sweep (a check or job past its limit killed, an app network's members rejoined) runs again;
+  // a hosted launcher also sweeps this often (a server's sweeps on Docker events).
   LAUNCHER_SWEEP_MS: z.coerce.number().int().positive().max(3_600_000).default(5000),
   // Milliseconds between a box's call being tried again while the kernel refuses connections (it is restarting).
   LAUNCHER_FORWARD_RETRY_MS: z.coerce.number().int().positive().max(60_000).default(1000),

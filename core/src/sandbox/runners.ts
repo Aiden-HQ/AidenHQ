@@ -53,6 +53,8 @@ const QUICK_MS = 10_000;
 const LOCK = "select pg_try_advisory_lock(hashtext('runner-reconciler')) as ok";
 const UNLOCK = "select pg_advisory_unlock(hashtext('runner-reconciler'))";
 const GEN = 1;
+// With no runner asked for and none left, how often the launcher is still asked: one a slow start made late is found then.
+const NONE_LIST_MS = 60_000;
 
 export type Desired = { id: string; org: string; spec: Omit<RunnerSpec, "token"> };
 
@@ -151,6 +153,8 @@ export function startRunners(d: RunnerDeps, o: { backstopMs: number } = { backst
   // When this kernel last started each slot's runner: one gone again within QUICK_MS never took a job (GitHub refused its registration).
   const started = new Map<string, number>();
   let seeded = false;
+  // When the launcher last showed no runner while none was asked for.
+  let noneAt = -Infinity;
   async function tick() {
     if (!seeded) {
       for (const org of await d.raisedOrgs()) raised.set(org.toLowerCase(), "");
@@ -170,7 +174,10 @@ export function startRunners(d: RunnerDeps, o: { backstopMs: number } = { backst
     const { want, refused } = desiredRunners(plan, orgs);
     for (const r of refused) await raise(r.org, { label: `CI runners for ${r.org}`, value: `None run: ${r.org} ${r.why}.` });
     const byId = new Map(want.map((w) => [w.id, w]));
-    const live = (await d.launcher.runs()).filter((v) => v.id.startsWith(RUNNER_PREFIX));
+    if (want.length) noneAt = -Infinity;
+    const none = d.now() - noneAt < NONE_LIST_MS;
+    const live = none ? [] : (await d.launcher.runs()).filter((v) => v.id.startsWith(RUNNER_PREFIX));
+    if (!none && !want.length && !live.length) noneAt = d.now();
     const running = new Map<string, RunView>();
     // The slots running the plan's own config: an old-config runner kept for its job is no evidence the plan's runner registers.
     const current = new Set<string>();
