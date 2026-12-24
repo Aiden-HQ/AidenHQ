@@ -177,6 +177,8 @@ test("their message passed on to another agent's chat still makes one there, onc
   const { h, aiden } = p;
   const elsewhere = await h.tx((t) => chatTask(t, aiden, h.owner));
   if (!elsewhere) throw new Error("no chat");
+  // A new chat has a run of its own: once it is over, each run below is the one its message started.
+  await until("the chat's own first run", async () => (await h.q("select 1 from core.attempts where task_id = $1 and state = 'done'", [elsewhere])).length > 0);
   const other = await h.task(await h.tx((t) => createAgent(t, { key: "rhea", name: "Rhea", model: "m" })));
   const wrote = async (by: Actor, body = SAY) => ({ id: await h.tx((t) => comment(t, other, { body, by })), body });
   const pass = (words: { id: string; body: string }) =>

@@ -326,6 +326,8 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
   const sub = store.listen("core_settings", { notify: () => void kick(), reconnected: () => void kick() });
   const timer = setInterval(() => void kick(), o.pollMs ?? 60_000);
   void kick();
+  // A save made after that pass and before the listener was up notified nobody.
+  void sub.then(kick, () => undefined);
   return {
     kick,
     async close() {
