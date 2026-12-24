@@ -64,10 +64,11 @@ export function github(api: Api, rates: Rates = shared): ModuleDef {
       [LINK]: Object.fromEntries(Object.entries(linkReads).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.run(canonicalArgs(input), ctxOf(ctx)))])),
       [CHECKER]: Object.fromEntries(Object.entries(checkerReads).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.run(canonicalArgs(input), ctxOf(ctx)))])),
     },
+    // A plan's `Refused` stays a refusal, so the kernel can tell the tool's own answer from a transient fault.
     plans: {
-      [CONNECTION]: Object.fromEntries(Object.entries(writes).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.plan(canonicalArgs(input), ctxOf(ctx)))])),
-      [CHECKER]: Object.fromEntries(Object.entries(checkerWrites).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.plan(canonicalArgs(input), ctxOf(ctx)))])),
-      [APPROVE]: Object.fromEntries(Object.entries(approveWrites).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.plan(canonicalArgs(input), ctxOf(ctx)))])),
+      [CONNECTION]: Object.fromEntries(Object.entries(writes).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => t.plan(canonicalArgs(input), ctxOf(ctx))])),
+      [CHECKER]: Object.fromEntries(Object.entries(checkerWrites).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => t.plan(canonicalArgs(input), ctxOf(ctx))])),
+      [APPROVE]: Object.fromEntries(Object.entries(approveWrites).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => t.plan(canonicalArgs(input), ctxOf(ctx))])),
     },
     // `setup:app.*`: the install's GitHub App from the board (app-setup.ts).
     setup: { app: appSetup },

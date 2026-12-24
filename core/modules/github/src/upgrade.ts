@@ -77,7 +77,7 @@ export async function onProblemOutcome(q: (sql: string, params?: unknown[]) => P
   const code = textOf(o.data.code);
   const retryable = o.data.outcome === "unknown" ||
     (o.data.outcome === "refused" &&
-      (code === "spend_limit" || (code === undefined && textOf(o.data.why) === SPEND_LIMIT_WHY)));
+      (code === "spend_limit" || code === "plan_unavailable" || (code === undefined && textOf(o.data.why) === SPEND_LIMIT_WHY)));
   if (!retryable) return;
   // Only the problem this pass recorded: a late outcome never clears a later pass's claim.
   await q(
