@@ -190,16 +190,18 @@ export async function runHarness(h: Harness, spec: SessionSpec, o: HarnessOpts):
     const compaction = compactionDiagnostic(stderr);
     return compaction === undefined ? r : { ...r, preSamplingCompact: compaction };
   };
-  let r = await once(o);
+  let current = o;
+  let r = await once(current);
   // A plan session calls Anthropic, not the listener, and a new CLI process would get its whole budget again: no retry.
-  // A failure before turn/start never handed the prompt to the model, so its retry sends the same prompt on the same thread.
+  // A failure before turn/start never handed the prompt to the model, so its retry repeats the most recent attempt's prompt on its thread.
   for (let tries = 0; tries < 3 && !spec.plan && r.exit === "failed" && !r.interrupted && CONNECTION.test(r.final) && !r.preSamplingCompact && !o.abort.aborted && (r.preTurn === true || r.session !== null); tries++) {
     o.progress("waiting for the model listener");
     if ((await listenerAnswers(spec.kernelUrl, o)) !== "up") break;
     const before = r.commands ?? [];
-    const next = r.preTurn === true ? o : r.session !== null ? { ...o, resume: r.session, prompt: CONTINUE } : null;
+    const next = r.preTurn === true ? current : r.session !== null ? { ...current, resume: r.session, prompt: CONTINUE } : null;
     if (next === null) break;
-    r = await once(next);
+    current = next;
+    r = await once(current);
     // Each invocation times its own commands; the run's result keeps the slowest of them all.
     if (before.length) r = { ...r, commands: [...before, ...(r.commands ?? [])].sort((a, b) => b.ms - a.ms).slice(0, 20) };
   }

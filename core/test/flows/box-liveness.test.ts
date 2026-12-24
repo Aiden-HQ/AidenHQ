@@ -110,6 +110,30 @@ test("a connection failure before turn/start retries with the original prompt on
   }
 });
 
+test("a pre-turn failure after a started turn's connection retry keeps the continuation", async () => {
+  const kernel = Bun.serve({ port: 0, fetch: () => new Response("{}", { headers: { "x-aidenhq-kernel": "1" } }) });
+  try {
+    const seen: { resume: string | null; prompt: string }[] = [];
+    const harness: Harness = {
+      name: "codex",
+      async run(_spec, o) {
+        seen.push({ resume: o.resume, prompt: o.prompt });
+        if (seen.length === 1) return { exit: "failed", final: "error sending request for url: connection refused", session: "s1" };
+        if (seen.length === 2) return { exit: "failed", final: "error sending request for url: connection refused", session: o.resume, preTurn: true };
+        return { exit: "done", final: "done", session: o.resume };
+      },
+    };
+    const r = await runHarness(harness, specAt(`http://127.0.0.1:${kernel.port}`), runOpts());
+    expect(r.exit).toBe("done");
+    expect(seen[0]).toEqual({ resume: null, prompt: "go" });
+    expect(seen[1]?.resume).toBe("s1");
+    expect(seen[1]?.prompt).not.toBe("go");
+    expect(seen[2]).toEqual(seen[1]);
+  } finally {
+    void kernel.stop(true);
+  }
+});
+
 test("a compaction failure on a connection retry stops further resumes and reports that attempt's diagnostic", async () => {
   let asked = 0;
   const kernel = Bun.serve({ port: 0, fetch: () => (asked++, new Response("{}", { headers: { "x-aidenhq-kernel": "1" } })) });
