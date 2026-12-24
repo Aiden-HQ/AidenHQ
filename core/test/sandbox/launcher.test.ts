@@ -167,7 +167,7 @@ const tarOf = (dir: string) => {
 
 beforeAll(async () => {
   mkdirSync(shim);
-  writeFileSync(join(shim, "docker"), `#!/bin/sh\nif [ "$1" = save ] && [ -e "${HOLD}" ]; then : > "${HOLD}.held"; while [ -e "${HOLD}" ]; do sleep 0.1; done; fi\nexec ${sh("which", ["docker"]).trim()} "$@"\n`, { mode: 0o755 });
+  writeFileSync(join(shim, "docker"), `#!/bin/sh\nif [ "$1" = save ] && [ -e "${HOLD}" ]; then : > "${HOLD}.held"; while [ -e "${HOLD}" ]; do sleep 0.1; done; fi\nif [ "$1 $2" = "network ls" ] && [ -e "${HOLD}-net" ]; then : > "${HOLD}-net.held"; while [ -e "${HOLD}-net" ]; do sleep 0.1; done; fi\nexec ${sh("which", ["docker"]).trim()} "$@"\n`, { mode: 0o755 });
   [kernelPort, controlPort, boxPort] = [await freePort(), await freePort(), await freePort()];
   writeFileSync(join(state, "key"), KEY);
   net.up();
@@ -486,8 +486,15 @@ test("a check past its time limit is killed, and a context with a link is refuse
   mkdirSync(join(snap, "ws"));
   expect((await api(`/runs/${id}/context`, { method: "PUT", body: tarOf(snap) })).status).toBe(200);
   rmSync(snap, { recursive: true, force: true });
-  await put(id, check(["sleep", "600"], { readOnly: true, timeoutMs: 1000 }));
-  await exited(id);
+  // The deadline is kept while the rest of a sweep hangs.
+  writeFileSync(`${HOLD}-net`, "");
+  try {
+    await put(id, check(["sleep", "600"], { readOnly: true, timeoutMs: 5000 }));
+    await until("a sweep to hang", async () => existsSync(`${HOLD}-net.held`));
+    await exited(id);
+  } finally {
+    rmSync(`${HOLD}-net`, { force: true });
+  }
   expect((await resultOf(id)).result).toMatchObject({ timedOut: true, exitCode: null });
   const ctx = mkdtempSync(join(tmpdir(), "ahq-ctx-"));
   symlinkSync("/etc", join(ctx, "link"));

@@ -5,7 +5,7 @@ import { controlServer, sweepJobs } from "./api.ts";
 import { JOB_KEEP_MS } from "./kinds.ts";
 import { loadConfig, type Config } from "./config.ts";
 import { daemonGone, docker, dockerRuntime, RUN_MS } from "./docker.ts";
-import type { Runtime } from "./runtime.ts";
+import type { Box, Runtime } from "./runtime.ts";
 import { scrubPreparing } from "./preparing.ts";
 import { boxServer } from "./forward.ts";
 import { joinCanary, joinMembers } from "./appnet.ts";
@@ -59,33 +59,59 @@ async function followExits(cfg: Config, rt: Runtime, signal: AbortSignal, change
   }
 }
 
-// A check or job past its time limit is killed (timedOut is read back from when it finished), and a job long past it removed.
-// Every app network's members and every canary network's gate rejoin after an apply recreates them.
-// Answers when the next sweep is due for a box (a running one at its deadline, or in `sweepMs` for one a kill left running;
-// a job at its removal), at the latest BACKSTOP_MS on.
-const sweep = async (cfg: Config, rt: Runtime): Promise<number> => {
+// A check or job past its time limit is killed (timedOut is read back from when it finished). Answers the boxes, and when
+// one is next due (a running one at its deadline, or in `sweepMs` for one a kill left running; a job at its removal), at the
+// latest BACKSTOP_MS on.
+const expire = async (cfg: Config, rt: Runtime): Promise<{ list: Box[]; next: number }> => {
   const list = await rt.list();
   const now = Date.now();
   for (const b of list) if (b.state === "running" && b.deadline !== null && b.deadline < now) await docker(["kill", b.name]);
-  await sweepJobs(rt, cfg.state, list, now);
-  await retireOldRunners(list, cfg.ciRunnerImage);
-  await joinMembers(cfg.apps.members);
-  await joinCanary(cfg.apps.members);
   let next = now + BACKSTOP_MS;
   for (const b of list) {
     if (b.deadline === null) continue;
     if (b.state === "running") next = Math.min(next, b.deadline >= now ? b.deadline + 1 : now + cfg.sweepMs);
     else if (b.kind === "job") next = Math.min(next, Math.max(b.deadline + JOB_KEEP_MS, now + cfg.sweepMs));
   }
-  return next;
+  return { list, next };
 };
 
-// One sweep at a time: when `kick`ed (a change during a sweep runs one more), when a box is next due, and `sweepMs` after a
-// failed one. Docker unreachable for GONE_SWEEPS of those (a restart's blip is shorter): exit, so the restart rebinds the socket.
+// A job long past its deadline is removed, an old release's idle runner too, and every app network's members and every
+// canary network's gate rejoin after an apply recreates them.
+const tidy = async (cfg: Config, rt: Runtime, list: Box[]) => {
+  await sweepJobs(rt, cfg.state, list, Date.now());
+  await retireOldRunners(list, cfg.ciRunnerImage);
+  await joinMembers(cfg.apps.members);
+  await joinCanary(cfg.apps.members);
+};
+
+// Sweeps when `kick`ed (a change during a sweep runs one more), when a box is next due, and `sweepMs` after a failed one.
+// The tidying runs in a line of its own, so no deadline waits on it. Docker unreachable for GONE_SWEEPS sweeps (a restart's
+// blip is shorter): exit, so the restart rebinds the socket.
 function sweeper(cfg: Config, rt: Runtime) {
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let retry: ReturnType<typeof setTimeout> | undefined;
   let running = false, again = false, stopped = false;
   let goneSince: number | undefined;
+  let untidied: Box[] | undefined;
+  let tidying = false;
+  const failed = (e: unknown) => console.error("launcher: sweep:", e);
+  const tidyUp = async (list: Box[]) => {
+    untidied = list;
+    if (tidying) return;
+    tidying = true;
+    while (untidied && !stopped) {
+      const next = untidied;
+      untidied = undefined;
+      try {
+        await tidy(cfg, rt, next);
+      } catch (e) {
+        failed(e);
+        clearTimeout(retry);
+        retry = setTimeout(() => void kick(), cfg.sweepMs);
+      }
+    }
+    tidying = false;
+  };
   const kick = async () => {
     again = true;
     if (running || stopped) return;
@@ -95,10 +121,12 @@ function sweeper(cfg: Config, rt: Runtime) {
     while (again && !stopped) {
       again = false;
       try {
-        next = await sweep(cfg, rt);
+        const swept = await expire(cfg, rt);
+        next = swept.next;
         goneSince = undefined;
+        void tidyUp(swept.list);
       } catch (e) {
-        console.error("launcher: sweep:", e);
+        failed(e);
         next = Date.now() + cfg.sweepMs;
         goneSince = daemonGone(e) ? (goneSince ?? Date.now()) : undefined;
         if (goneSince !== undefined && Date.now() - goneSince >= (GONE_SWEEPS - 1) * cfg.sweepMs) process.exit(1);
@@ -112,6 +140,7 @@ function sweeper(cfg: Config, rt: Runtime) {
     stop() {
       stopped = true;
       clearTimeout(timer);
+      clearTimeout(retry);
     },
   };
 }
