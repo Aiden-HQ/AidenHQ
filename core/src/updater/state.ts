@@ -4,7 +4,6 @@ import { dlopen, FFIType } from "bun:ffi";
 import { closeSync, fsyncSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
-import { CutoverState } from "./decide-cutover.ts";
 import { Chain, Retries, UpdaterState, retryAfter } from "./decide.ts";
 
 export const STATE_DIR = "/var/lib/aidenhq/updater";
@@ -82,26 +81,12 @@ export function openEpisodes(list: Alert[]): Map<string, string> {
 }
 const Alerts = z.array(Alert);
 
-/** The cutover's own record, `cutover.json` beside state.json, written the same way. */
-interface CutoverStore {
-  read(): Promise<CutoverState | null>;
-  write(s: CutoverState): Promise<void>;
-}
-
 function readParsed<T>(fs: Fs, schema: z.ZodType<T>, path: string): T | null {
   const text = fs.read(path);
   if (text === null) return null;
   const p = schema.safeParse(JSON.parse(text));
   if (!p.success) throw new Error(`${path} is not a valid updater file: ${p.error.issues[0]?.message ?? "unknown shape"}`);
   return p.data;
-}
-
-export function cutoverStore(dir: string, fs: Fs = nodeFs): CutoverStore {
-  const path = join(dir, "cutover.json");
-  return {
-    read: async () => readParsed(fs, CutoverState, path),
-    write: async (s) => writeAtomic(fs, path, `${JSON.stringify(s, null, 2)}\n`),
-  };
 }
 
 export type ChainStore = { read(): Promise<Chain | null>; write(c: Chain | null): Promise<void> };

@@ -80,7 +80,7 @@ export { channelReceipts, KERNEL_DIGEST, notReadOnly, reservedNameClaim, seedKer
 export type { Access } from "./access.ts";
 export { About } from "./about.ts";
 export { bringsOf, consentOf } from "./consent.ts";
-export { AGENT_KEY, browse, NOT_LOADED_YET, settleUnsplitCaches, fetchListed, fetchPinned, listedAt, placeLocal, marketplacesOf, resolveRef, sameRepo, savedMarketplaces, type FetchOpts, type Marketplace } from "./fetch.ts";
+export { AGENT_KEY, browse, NOT_LOADED_YET, fetchListed, fetchPinned, listedAt, placeLocal, marketplacesOf, resolveRef, sameRepo, savedMarketplaces, type FetchOpts, type Marketplace } from "./fetch.ts";
 export { READ_MAX } from "./share.ts";
 export { bwrapSandbox, detectSandbox, isolatedRunner } from "./sandbox.ts";
 export { devSandbox } from "./sandbox.ts"; // test seam: a flow test builds a local module worker without bwrap

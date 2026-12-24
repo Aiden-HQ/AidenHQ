@@ -49,13 +49,8 @@ export type CredentialStore = Credentials & {
   signsIn(connection: string): boolean;
   // The destination a token for this connection is bound to; `put` stamps it on every token.
   binding(connection: string): Binding;
-  // The folded binding an older sign-in saved (the borrower fingerprint hashed into the tenant), or undefined when the
-  // connection borrows nothing.
-  folded(connection: string): Binding | undefined;
-  // Whether a binding saved with a sign-in still names this connection's destination: the current shape, or the folded one.
+  // Whether a binding saved with a sign-in still names this connection's destination.
   bindingMatches(connection: string, saved: string): boolean;
-  /** The checkpoint's settle (K96): every saved token of a loaded connection still in the folded shape is stored in today's. */
-  restampAll(): Promise<number>;
   /** The connection's own destination, without what the connections borrowing its sign-in add to the binding. */
   destination(connection: string): Binding;
   setStatus(connection: string, status: "connected" | "needs_connect", tx?: Tx, o?: { observedAt?: number; forget?: true; selfOnly?: true; keepOutages?: true; reason?: Reason }): Promise<void>;
@@ -154,50 +149,17 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
     const b = binding(connection);
     return { ...t, endpoint: b.endpoint, resource: b.resource, tenant: b.tenant, auth: b.auth, borrowers: b.borrowers };
   };
-  // A saved token with the borrower fingerprint folded into the lender's tenant fits only while that hash still matches.
-  const folded = (connection: string): Binding | undefined => {
-    const own = destination(connection);
-    const where = borrowerTuples(connection);
-    if (!where || !own.endpoint) return undefined;
-    return { ...own, tenant: createHash("sha256").update(JSON.stringify([own.tenant ?? "", where])).digest("hex") };
-  };
   // A token saved for another destination or auth kind reads as signed out: it never reaches an endpoint it wasn't
   // issued for. So does a pasted key saved before keys had a floor: it could not be redacted from vendors' answers.
-  const bindingState = (connection: string, t: StoredToken): "bound" | "legacy" | "miss" => {
+  const bound = (connection: string, t: StoredToken): boolean => {
     const own = destination(connection);
     const auth = authOf(connection);
-    if (auth.kind !== "none" && auth.kind !== "pairing" && auth.kind !== "oauth" && tooShort(t.access_token)) return "miss";
-    if (t.endpoint !== own.endpoint || t.resource !== own.resource || t.auth !== own.auth || appChanged(connection, t)) return "miss";
-    const want = borrowerFingerprint(connection);
-    if (want === undefined) return t.tenant === own.tenant && t.borrowers === undefined ? "bound" : "miss";
-    if (t.borrowers !== undefined) return t.tenant === own.tenant && t.borrowers === want ? "bound" : "miss";
-    // A folded tenant names the same destination when its hash still matches; the read restamps it in the current shape.
-    const was = folded(connection);
-    if (was && t.tenant === was.tenant) return "legacy";
+    if (auth.kind !== "none" && auth.kind !== "pairing" && auth.kind !== "oauth" && tooShort(t.access_token)) return false;
+    if (t.endpoint !== own.endpoint || t.resource !== own.resource || t.auth !== own.auth || appChanged(connection, t)) return false;
     // A mismatch cannot prove only hosts moved: a borrower's address or tenant may have, so the grant is not reused.
-    return "miss";
+    return t.tenant === own.tenant && t.borrowers === borrowerFingerprint(connection);
   };
-  const restamp = async (connection: string, account: string, t: StoredToken): Promise<StoredToken> => {
-    const restamped = stamp(connection, t);
-    // Awaited: the restamped token is handed out only once its row is stored, so a refused write never leaves a grant in memory.
-    await d.vault.put(tokenPath(connection, account), JSON.stringify(restamped));
-    return restamped;
-  };
-  const bindingMatches = (connection: string, saved: string): boolean => {
-    if (saved === JSON.stringify(binding(connection))) return true;
-    const was = folded(connection);
-    return was !== undefined && saved === JSON.stringify(was);
-  };
-  // A token whose borrower fingerprint moved is restamped under the account lock, so a sign-in that landed meanwhile wins.
-  const restampLocked = (connection: string, account: string): Promise<StoredToken | undefined> =>
-    d.store.tx(async (tx) => {
-      await lockCredentials(tx, d.ws, connection, account);
-      const t = read(connection, account);
-      if (!t) return undefined;
-      const state = bindingState(connection, t);
-      if (state === "miss") return undefined;
-      return state === "bound" ? t : await restamp(connection, account, t);
-    });
+  const bindingMatches = (connection: string, saved: string): boolean => saved === JSON.stringify(binding(connection));
   // A `client_bound` grant made with a client id other than the one configured now. No configured id, or a grant that records none, compares nothing.
   const appChanged = (connection: string, t: StoredToken) => {
     const auth = authOf(connection);
@@ -304,13 +266,10 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
       .tx(async (tx): Promise<Flight> => {
         await lockCredentials(tx, d.ws, connection, account);
         await d.vault.reread?.(tokenPath(connection, account), tx);
-        const found = read(connection, account);
-        if (!found) return "missing";
-        const state = bindingState(connection, found);
-        if (state === "miss") return "missing";
-        if (force && found.access_token !== force.rejected) return found;
+        const t = read(connection, account);
+        if (!t || !bound(connection, t)) return "missing";
+        if (force && t.access_token !== force.rejected) return t;
         if (force && d.held?.()) return "missing";
-        const t = state === "legacy" ? await restamp(connection, account, found) : found;
         if (!force && (!t.expires_at || t.expires_at - REFRESH_AHEAD_MS > Date.now())) return t;
         // No refresh token: the access token serves until it runs out (or the vendor refuses it), then the owner connects again.
         if (!t.refresh_token) {
@@ -391,13 +350,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
     if (!name) return undefined;
     let t = read(connection, name);
     if (!t) return undefined;
-    const state = bindingState(connection, t);
-    if (state === "miss") return undefined;
-    // A folded token waits for the release to open before restamping, so a rollback still reads the shape it wrote.
-    if (state === "legacy" && !d.held?.()) {
-      t = await restampLocked(connection, name);
-      if (!t) return undefined;
-    }
+    if (!bound(connection, t)) return undefined;
     if (auth.kind === "oauth" && t.expires_at && t.expires_at - REFRESH_AHEAD_MS <= Date.now()) {
       // Held: the token serves until it runs out, and nothing refreshes it until the kernel opens.
       if (d.held?.()) {
@@ -426,19 +379,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
   return {
     get,
     binding,
-    folded,
     bindingMatches,
-    async restampAll() {
-      const { rows } = await d.store.pool.query("select connection, account from core.connection_accounts where workspace_id = $1", [d.ws]);
-      let n = 0;
-      for (const r of rows) {
-        const connection = z.string().parse(r.connection);
-        const account = z.string().parse(r.account);
-        const t = connOf(connection) ? read(connection, account) : undefined;
-        if (t && bindingState(connection, t) === "legacy" && (await restampLocked(connection, account))) n++;
-      }
-      return n;
-    },
     destination,
     setStatus,
     async headers(b) {
@@ -510,7 +451,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
       if (c.auth.kind === "none" || c.auth.kind === "pairing" || c.auth.kind === "secret_map") return false;
       const account = await resolve(connection, which);
       const t = account ? read(connection, account) : undefined;
-      if (!t || bindingState(connection, t) === "miss") return true;
+      if (!t || !bound(connection, t)) return true;
       if (which === undefined) return false;
       return (await d.store.pool.query("select 1 from core.connection_accounts where workspace_id = $1 and connection = $2 and account = $3 and expired_at is not null", [d.ws, connection, account])).rows.length > 0;
     },
@@ -526,7 +467,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
         const { rows: defaults } = await tx.query("select account from core.connection_accounts where workspace_id = $1 and connection = $2 and is_default", [d.ws, connection]);
         const account = defaults[0] ? z.string().parse(defaults[0].account) : undefined;
         const checked = account ? read(connection, account) : undefined;
-        if (!checked || bindingState(connection, checked) === "miss") return false;
+        if (!checked || !bound(connection, checked)) return false;
         let changed = false;
         for (const r of rows) {
           const row = ResumedRow.parse(r);

@@ -698,17 +698,6 @@ export function controlServer(cfg: Config, rt: Runtime) {
     }
     // Every running app's CPU and memory in one `docker stats` read (the apps platform's health look), by app name.
     if (m === "GET" && p === "/apps/stats") return json(res, 200, await appStats());
-    // A retired repo image (coding sessions' prebuilt images), removed once by the kernel's retention. One a container still uses is
-    // refused by Docker itself: 409, kept for another pass. A pinned one (a hosted install's) is the platform registry's: nothing here.
-    const img = /^\/images\/(.+)$/.exec(p);
-    if (m === "DELETE" && img) {
-      const ref = decodeURIComponent(img[1] ?? "");
-      if (PinnedImage.safeParse(ref).success) return json(res, 200, { removed: ref });
-      if (!/^[a-z0-9][a-z0-9._/-]*:[A-Za-z0-9_.-]+$/.test(ref)) throw new Problem(400, "bad_ref", "an image tag");
-      const r = await docker(["rmi", ref]);
-      if (r.exitCode === 0 || /No such image/i.test(r.stderr)) return json(res, 200, { removed: ref });
-      throw new Problem(409, "in_use", r.stderr.trim().slice(0, 300));
-    }
     // An agent's workspace volume (`ws-<12 hex>`), reclaimed by the kernel when its task is done or idle. Docker refuses a
     // volume a container (even a stopped one) still mounts: 409, kept for another pass; one already gone counts as removed.
     const wv = /^\/volumes\/(.+)$/.exec(p);
