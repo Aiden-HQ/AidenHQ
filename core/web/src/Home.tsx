@@ -119,7 +119,7 @@ export function HomeView({ card, name, timezone, front, day }: { card?: string; 
   const timers = useRef(new Map<string, number>());
   useEffect(() => {
     const t = timers.current;
-    for (const k of receipts.keys()) if (!t.has(k)) t.set(k, window.setTimeout(() => setLeaving((s) => new Set(s).add(k)), RECEIPT_MS));
+    for (const [k, r] of receipts) if (!t.has(k)) t.set(k, window.setTimeout(() => setLeaving((s) => new Set(s).add(k)), r.now ? 0 : RECEIPT_MS));
     for (const [k, id] of t) if (!receipts.has(k)) (clearTimeout(id), t.delete(k), setLeaving((s) => new Set([...s].filter((x) => x !== k))), setGone((s) => new Set([...s].filter((x) => x !== k))));
   }, [receipts]);
   useEffect(() => () => timers.current.forEach(clearTimeout), []);
@@ -190,6 +190,12 @@ export function HomeView({ card, name, timezone, front, day }: { card?: string; 
       throw e;
     }
   };
+  /** Closes a row's task: the row leaves at the click, and comes back with the error if the close is refused. */
+  const closeNow = async (row: NeedRow, task: string, as: "done" | "cancelled", text: string, what: string) => {
+    receipt(row, { text, now: true });
+    await attempt(what, () => tasksApi.close(task, as)).catch((e) => { receipt(row, null); throw e; });
+    undoClose(row, task, as === "done" ? "done" : "dismissed");
+  };
   // An agent's task comes back open, its question or failure gone: that is said as what it is.
   const undoClose = (row: NeedRow, task: string, how: string) => toast(`${row.title} · ${how}`, { label: row.group === "todo" ? "Undo" : "Reopen", run: () => void tasksApi.reopen(task).then(() => (receipt(row, null), reload()), (e) => fail(e, "undo")) });
   const acts: Acts = {
@@ -212,10 +218,10 @@ export function HomeView({ card, name, timezone, front, day }: { card?: string; 
       const act = doneAction(row);
       if (!act) return setPane({ kind: "row", key: needKey(row) });
       if (act === "done" && row.kind === "open") {
+        // A to-do ticked off can be taken back, as on Tasks.
+        if (row.group === "todo") return closeNow(row, row.task.id, "done", "Marked done", "do that");
         await attempt("do that", () => tasksApi.close(row.task.id, "done"));
         receipt(row, { text: "Marked done" });
-        // A to-do ticked off can be taken back, as on Tasks.
-        if (row.group === "todo") undoClose(row, row.task.id, "done");
       }
       else if (act === "retry") await acts.retry(row);
     },
@@ -225,9 +231,7 @@ export function HomeView({ card, name, timezone, front, day }: { card?: string; 
     dismiss: async (row) => {
       const task = row.closes ? row.task : null;
       if (receipts.has(needKey(row)) || !task) return;
-      await attempt("dismiss", () => tasksApi.close(task.id, "cancelled"));
-      receipt(row, { text: "Dismissed" });
-      undoClose(row, task.id, "dismissed");
+      await closeNow(row, task.id, "cancelled", "Dismissed", "dismiss");
     },
     retry: async (row) => {
       if (row.kind !== "failed") return;

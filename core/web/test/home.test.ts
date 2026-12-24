@@ -164,6 +164,20 @@ describe("Home", () => {
     expect(post(sent, "/api/tasks/t1/reopen")).toHaveLength(1);
   });
 
+  it("a dismissed row leaves before the kernel answers, and comes back when it refuses", async () => {
+    const mine = { ...todo, title: "Reply to Sam", id: "t1", since: "2026-12-07T07:30:00Z", task: task(1, "Reply to Sam") };
+    let refuse = (): void => {};
+    const { el } = await mount((path) => (path === "/api/tasks/t1/close" ? new Promise((r) => (refuse = () => r(answer({ code: "conflict", why: "it changed" }, 409)))) : undefined), only(mine));
+    await act(async () => el.querySelector<HTMLButtonElement>("[aria-label='Dismiss: Reply to Sam']")!.click());
+    await settle();
+    await act(async () => void el.querySelector("#need-open-t1.need-out")!.dispatchEvent(new Event("animationend", { bubbles: true })));
+    expect(el.querySelector("#need-open-t1")).toBeNull();
+    await act(async () => refuse());
+    await settle();
+    expect(el.querySelector("#need-open-t1:not(.need-out) [aria-label='Dismiss: Reply to Sam']")).not.toBeNull();
+    expect(toastTexts().at(-1)).toBe("Already handled, or it changed");
+  });
+
   it("folds finished meetings away, one tap from view", async () => {
     const at = (min: number) => new Date(Date.now() + min * 60_000).toISOString();
     const events = [{ id: "e1", start: at(-90), end: at(-60), title: "Standup", all_day: false }, { id: "e2", start: at(-20), end: at(10), title: "Design review", all_day: false }, { id: "e3", start: at(60), title: "Budget", all_day: false }];
