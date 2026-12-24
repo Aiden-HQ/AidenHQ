@@ -83,7 +83,13 @@ test("a failed pre-sampling compaction is not retried on the same thread even wh
 
 test("a connection failure before turn/start retries with the original prompt on the same thread", async () => {
   let asked = 0;
-  const kernel = Bun.serve({ port: 0, fetch: () => (asked++, new Response("{}", { headers: { "x-aidenhq-kernel": "1" } })) });
+  const kernel = Bun.serve({
+    port: 0,
+    fetch: (req) => {
+      if (new URL(req.url).pathname === "/api/v1/models") asked++;
+      return new Response("{}", { headers: { "x-aidenhq-kernel": "1" } });
+    },
+  });
   try {
     const seen: { resume: string | null; prompt: string }[] = [];
     const harness: Harness = {
@@ -105,6 +111,89 @@ test("a connection failure before turn/start retries with the original prompt on
     expect(resumed.exit).toBe("done");
     expect(seen).toEqual([{ resume: "s1", prompt: "the item" }, { resume: "s1", prompt: "the item" }]);
     expect(asked).toBe(2);
+  } finally {
+    void kernel.stop(true);
+  }
+});
+
+test("an MCP startup timeout is retried as a connection failure", async () => {
+  const kernel = Bun.serve({ port: 0, fetch: () => new Response("{}", { headers: { "x-aidenhq-kernel": "1" } }) });
+  try {
+    let runs = 0;
+    const harness: Harness = {
+      name: "codex",
+      async run(_spec, o) {
+        runs++;
+        return runs === 1
+          ? { exit: "failed", final: "MCP client for `aidenhq` timed out after 20 seconds", session: o.resume, preTurn: true }
+          : { exit: "done", final: "done", session: "s1" };
+      },
+    };
+    const r = await runHarness(harness, specAt(`http://127.0.0.1:${kernel.port}`), runOpts());
+    expect(r.exit).toBe("done");
+    expect(runs).toBe(2);
+  } finally {
+    void kernel.stop(true);
+  }
+});
+
+test("a pre-turn MCP failure waits for the tools endpoint before retrying", async () => {
+  const events: string[] = [];
+  let mcp = 0;
+  const kernel = Bun.serve({
+    port: 0,
+    fetch: (req) => {
+      const path = new URL(req.url).pathname;
+      if (path === "/api/v1/models") {
+        events.push("models");
+        return new Response("{}", { headers: { "x-aidenhq-kernel": "1" } });
+      }
+      if (path === "/mcp") {
+        mcp++;
+        events.push(`mcp:${mcp === 1 ? 503 : 200}`);
+        return new Response(mcp === 1 ? "retry" : "{}", { status: mcp === 1 ? 503 : 200 });
+      }
+      return new Response("no", { status: 404 });
+    },
+  });
+  try {
+    let runs = 0;
+    const harness: Harness = {
+      name: "codex",
+      async run() {
+        events.push(`run:${++runs}`);
+        return runs === 1
+          ? { exit: "failed", final: "the aidenhq MCP server failed: connection refused", session: null, preTurn: true }
+          : { exit: "done", final: "done", session: "s1" };
+      },
+    };
+    const r = await runHarness(harness, specAt(`http://127.0.0.1:${kernel.port}`), runOpts());
+    expect(r.exit).toBe("done");
+    expect(events).toEqual(["run:1", "models", "mcp:503", "mcp:200", "run:2"]);
+  } finally {
+    void kernel.stop(true);
+  }
+});
+
+test("a pre-turn retry stops cleanly when the tools endpoint refuses it", async () => {
+  const kernel = Bun.serve({
+    port: 0,
+    fetch: (req) => new URL(req.url).pathname === "/mcp"
+      ? new Response("no", { status: 403 })
+      : new Response("{}", { headers: { "x-aidenhq-kernel": "1" } }),
+  });
+  try {
+    let runs = 0;
+    const harness: Harness = {
+      name: "codex",
+      async run() {
+        runs++;
+        return { exit: "failed", final: "the aidenhq MCP server failed: connection refused", session: null, preTurn: true };
+      },
+    };
+    const r = await runHarness(harness, specAt(`http://127.0.0.1:${kernel.port}`), runOpts());
+    expect(r).toMatchObject({ exit: "failed", final: "the aidenhq MCP server failed: connection refused" });
+    expect(runs).toBe(1);
   } finally {
     void kernel.stop(true);
   }

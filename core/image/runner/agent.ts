@@ -8,8 +8,9 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, renameSync, r
 import { createConnection } from "node:net";
 import { basename, dirname, join } from "node:path";
 import { type AgentSessionSpec, type ProgressFact, type SessionResult, TRIM_MARKER } from "../../launcher/protocol.ts";
-import { forgetSession, installSkills, loadSession, PRE_SAMPLING_COMPACT, runHarness, type Harness, type HarnessResult, type Inbox } from "./harness.ts";
+import { forgetSession, installSkills, loadSession, mcpReady, PRE_SAMPLING_COMPACT, runHarness, type Harness, type HarnessResult, type Inbox } from "./harness.ts";
 import { BundleUnavailable, syncRepo } from "./clone.ts";
+export { mcpReady };
 
 /** What no run leaves for a later one. */
 const RESET = ["AGENTS.md", "AGENTS.override.md", "skills", "config.toml", "auth.json", "hooks.json", "rules", "plugins", ".agents"];
@@ -157,29 +158,6 @@ export async function listenerReachable(url: string, o: { deadline: Date; abort:
     if (ok) return;
     if (Date.now() >= window) throw new ListenerUnreachable(`this run's computer could not connect to AidenHQ's listener at ${url}`);
     await new Promise((ok) => setTimeout(ok, Math.max(0, Math.min(1000, window - Date.now(), deadline - Date.now()))));
-  }
-}
-
-/**
- * Waits until the kernel serves this box's tools. It answers 503 until the run's attempt waits on the box (a box can boot
- * first), and Codex never retries its MCP start, so a turn started earlier would run without its tools.
- */
-export async function mcpReady(url: string, token: string, o: { deadline: Date; abort: AbortSignal; progress(line: string): void }): Promise<void> {
-  const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "aidenhq-runner", version: "1" } } });
-  for (let said = false; ; said = true) {
-    if (o.abort.aborted) throw new Error("the run was stopped before its tools were served");
-    const left = o.deadline.getTime() - Date.now();
-    if (left <= 0) throw new Error("the kernel never served this run's tools");
-    // Each ask is bounded by the run's deadline and its stop, so one that never answers cannot outlive either.
-    const signal = AbortSignal.any([o.abort, AbortSignal.timeout(Math.min(left, 30_000))]);
-    const r = await fetch(`${url}/mcp`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json, text/event-stream" }, body, signal }).catch(() => undefined);
-    await r?.body?.cancel();
-    if (r && r.status !== 503) {
-      if (!r.ok) throw new Error(`the kernel refused this run's tools (${r.status})`);
-      return;
-    }
-    if (!said) o.progress("waiting for the run's tools");
-    await new Promise((ok) => setTimeout(ok, 1000));
   }
 }
 

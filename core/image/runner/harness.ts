@@ -162,7 +162,7 @@ export function installSkills(stateDir: string, from: string, names: string[]) {
   }
 }
 
-const CONNECTION = /ECONN|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|socket|connection|fetch failed|network|503|stream disconnected|error sending request/i;
+const CONNECTION = /ECONN|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|MCP client .* timed out|socket|connection|fetch failed|network|503|stream disconnected|error sending request/i;
 const CONTINUE = "You were interrupted by a restart. Your working tree is as you left it. Continue the task where you left off.";
 /** Codex could not compact the thread before sampling the model: a resumed turn cannot recover on it. */
 export const PRE_SAMPLING_COMPACT = /Failed to run pre-sampling compact/i;
@@ -197,6 +197,13 @@ export async function runHarness(h: Harness, spec: SessionSpec, o: HarnessOpts):
   for (let tries = 0; tries < 3 && !spec.plan && r.exit === "failed" && !r.interrupted && CONNECTION.test(r.final) && !r.preSamplingCompact && !o.abort.aborted && (r.preTurn === true || r.session !== null); tries++) {
     o.progress("waiting for the model listener");
     if ((await listenerAnswers(spec.kernelUrl, o)) !== "up") break;
+    if (r.preTurn === true) {
+      try {
+        await mcpReady(spec.kernelUrl, o.token, o);
+      } catch {
+        break;
+      }
+    }
     const before = r.commands ?? [];
     const next = r.preTurn === true ? current : r.session !== null ? { ...current, resume: r.session, prompt: CONTINUE } : null;
     if (next === null) break;
@@ -225,4 +232,27 @@ async function listenerAnswers(kernelUrl: string, o: HarnessOpts): Promise<"up" 
     await new Promise((r) => setTimeout(r, 5_000));
   }
   return "gone";
+}
+
+/**
+ * Waits until the kernel serves this box's tools. It answers 503 until the run's attempt waits on the box (a box can boot
+ * first), and Codex never retries its MCP start, so a turn started earlier would run without its tools.
+ */
+export async function mcpReady(url: string, token: string, o: { deadline: Date; abort: AbortSignal; progress(line: string): void }): Promise<void> {
+  const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "aidenhq-runner", version: "1" } } });
+  for (let said = false; ; said = true) {
+    if (o.abort.aborted) throw new Error("the run was stopped before its tools were served");
+    const left = o.deadline.getTime() - Date.now();
+    if (left <= 0) throw new Error("the kernel never served this run's tools");
+    // Each ask is bounded by the run's deadline and its stop, so one that never answers cannot outlive either.
+    const signal = AbortSignal.any([o.abort, AbortSignal.timeout(Math.min(left, 30_000))]);
+    const r = await fetch(`${url}/mcp`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json, text/event-stream" }, body, signal }).catch(() => undefined);
+    await r?.body?.cancel().catch(() => undefined);
+    if (r && r.status !== 503) {
+      if (!r.ok) throw new Error(`the kernel refused this run's tools (${r.status})`);
+      return;
+    }
+    if (!said) o.progress("waiting for the run's tools");
+    await new Promise((ok) => setTimeout(ok, 1000));
+  }
 }
