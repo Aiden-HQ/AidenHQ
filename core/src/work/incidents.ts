@@ -217,16 +217,16 @@ function REACHABLE(via: string, dep: string): string {
 
 const Stalled = z.object({ workspace_id: WorkspaceId, id: TaskId, agent: AgentId, progress: z.date() });
 /** Open incident tasks an agent holds with nothing to wait for, with when they last moved: created, an attempt, a person's or agent's comment, or an escalation. */
-const stalledRows = async (q: Pick<Tx, "query">, before: Date, task?: TaskId) =>
+const stalledRows = async (q: Pick<Tx, "query">, before: Date, one?: z.infer<typeof Stalled>) =>
   (
     await q.query(
       // The effects are read once: matched per task, under this collation the key patterns scan the whole table each time.
       `with incident as materialized (
          select workspace_id, substr(effect_key, 15)::uuid as task from core.effects
-         where effect_key like 'incident-task:%' and ($2::uuid is null or effect_key = 'incident-task:' || $2::uuid::text)),
+         where ($3::uuid is null or workspace_id = $3) and effect_key like 'incident-task:%' and ($2::uuid is null or effect_key = 'incident-task:' || $2::uuid::text)),
        stall as materialized (
          select workspace_id, split_part(effect_key, ':', 2) as task, max((result->>'at')::timestamptz) as at
-         from core.effects where effect_key like 'incident-stall:' || coalesce($2::uuid::text, '%') || ':%' group by 1, 2)
+         from core.effects where ($3::uuid is null or workspace_id = $3) and effect_key like 'incident-stall:' || coalesce($2::uuid::text, '%') || ':%' group by 1, 2)
        select * from (
          select t.workspace_id, t.id, t.assignee_agent_id as agent,
            greatest(t.created_at,
@@ -237,7 +237,7 @@ const stalledRows = async (q: Pick<Tx, "query">, before: Date, task?: TaskId) =>
            left join stall s on s.workspace_id = t.workspace_id and s.task = t.id::text
          where t.assignee_agent_id is not null and ($2::uuid is null or t.id = $2) and ${NOT_WAITING}) s
        where progress < $1 order by progress limit 200`,
-      [before, task ?? null],
+      [before, one?.id ?? null, one?.workspace_id ?? null],
     )
   ).rows.map((x) => Stalled.parse(x));
 
@@ -261,7 +261,7 @@ export async function stalledIncidents(store: Store, deps: WorkDeps): Promise<nu
       await tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [c.workspace_id, c.id]);
       // Rechecked under the lock: it may have moved, been reassigned or closed since the scan.
       const now2 = deps.now();
-      const [cur] = await stalledRows(tx, new Date(now2.getTime() - STALL_MS), c.id);
+      const [cur] = await stalledRows(tx, new Date(now2.getTime() - STALL_MS), c);
       if (!cur) return;
       if (!gaps.has(c.workspace_id)) {
         const hb = await kernelHeartbeat(tx, c.workspace_id, now2);
