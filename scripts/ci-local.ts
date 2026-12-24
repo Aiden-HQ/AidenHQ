@@ -173,8 +173,10 @@ async function main() {
       done(code === 0);
     });
   });
-  // The end-to-end flows are timing-sensitive (CI gives them their own hosts): they run alone, after everything else.
-  const results = [...(await Promise.all(jobs.filter((j) => !j.name.endsWith("#flows")).map(run))), ...(await Promise.all(jobs.filter((j) => j.name.endsWith("#flows")).map(run)))];
+  // One job at a time: suites typecheck, and two `tsc` runs at once (about 3 GB each) outgrow an agent box. The end-to-end flows
+  // are timing-sensitive (CI gives them their own hosts), so they go last.
+  const results: boolean[] = [];
+  for (const j of [...jobs.filter((j) => !j.name.endsWith("#flows")), ...jobs.filter((j) => j.name.endsWith("#flows"))]) results.push(await run(j));
   const bad = results.filter((r) => !r).length;
   console.log(bad ? `${bad} suite(s) failed` : "All selected suites passed");
   process.exitCode = bad ? 1 : 0;
