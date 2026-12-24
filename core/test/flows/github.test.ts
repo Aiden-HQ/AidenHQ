@@ -272,6 +272,24 @@ test("a product bug scrubs owner data out of the report, refuses what the rewrit
       ? { status: 200, body: { items: [{ number: 41, html_url: "u41", state: "open", body: text }, { number: 42, html_url: "u42", state: "open", body: "See this:\n\nproduct-bug:boot-loop\n\nIt happens daily." }] } }
       : { status: 200, body: [] };
   expect(await g.call("github_product_issue_status", { fingerprints: ["product-bug:boot-loop"] })).toMatchObject({ kind: "ok", result: { issues: [{ number: 41 }] } });
+  // With `upstream`, the status read targets the repository the release came from (live_deploy), not github_product_repo;
+  // before a release settles there is no repository to ask.
+  expect(await g.call("github_product_issue_status", { fingerprints: ["product-bug:boot-loop"], upstream: true })).toMatchObject({ kind: "failed", error: expect.stringContaining("no release has settled") });
+  await g.db.owner.pool.query('insert into "mod_github".live_deploy (repo, release, product) values ($1, $2, $3)', ["upstream-org/product", "core-2026.12.24.1", SHA]);
+  const asked: string[] = [];
+  g.vendor.state.answer = (r) => {
+    if (path(r) === "/search/issues") {
+      asked.push(decodeURIComponent(r.path));
+      return { status: 200, body: { items: [] } };
+    }
+    return { status: 200, body: [] };
+  };
+  expect(await g.call("github_product_issue_status", { fingerprints: ["product-bug:boot-loop"], upstream: true })).toMatchObject({ kind: "ok", result: { issues: [] } });
+  expect(asked.at(-1)).toContain("repo:upstream-org/product");
+  expect(asked.at(-1)).not.toContain("acme/product");
+  expect(await g.call("github_product_issue_status", { fingerprints: ["product-bug:boot-loop"] })).toMatchObject({ kind: "ok", result: { issues: [] } });
+  expect(asked.at(-1)).toContain("repo:acme/product");
+  expect(asked.at(-1)).not.toContain("upstream-org/product");
 }, 60_000);
 
 test("a product report whose reopen GitHub definitely refused recovers the reopen once", async () => {

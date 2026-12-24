@@ -448,10 +448,10 @@ export const linkReads: Record<string, Read> = {
 
 export const productReads: Record<string, Read> = {
   github_product_issue_status: read(
-    "The product repo's (the github_product_repo setting) issues carrying each `product-bug:<slug>` fingerprint: number, url, state, state_reason, and for a closed one `fixed_in`, the commit that closed it. Issue text is not returned.",
-    z.object({ fingerprints: z.array(FINGERPRINT).min(1).max(20) }),
+    "The product repo's issues carrying each `product-bug:<slug>` fingerprint: number, url, state, state_reason, and for a closed one `fixed_in`, the commit that closed it (open or closed: every issue the filer would dedupe to). The product repo is the github_product_repo setting; with `upstream`, the repository this install's release came from (the product's own), exactly as `github_product_issue` resolves it. Issue text is not returned.",
+    z.object({ fingerprints: z.array(FINGERPRINT).min(1).max(20), upstream: UPSTREAM.optional() }),
     async (a, { gh, ctx }) => {
-      const [owner, name] = (await product(ctx)).repo;
+      const [owner, name] = (await product(ctx, a.upstream === true)).repo;
       const out = [];
       for (const raw of a.fingerprints) {
         const fingerprint = normaliseFingerprint(raw);

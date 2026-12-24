@@ -333,7 +333,8 @@ export async function runKernel(env: Env): Promise<void> {
   let health: ReturnType<typeof startHealthTelemetry> | undefined;
   let boardHealth: ReturnType<typeof startBoardHealth> | undefined;
   let reports: ReturnType<typeof reportProblems> | undefined;
-  const ownerUpdatesNow = () => ownerUpdates({ store: lcStore, ws, incidents: startedCore!.incidents, models, billing: startedCore!.billing, view: startedCore!.view, client: updater! });
+  const ownerUpdatesNow = () =>
+    ownerUpdates({ store: lcStore, ws, incidents: startedCore!.incidents, models, billing: startedCore!.billing, view: startedCore!.view, client: updater!, ...(problems ? { problems } : {}) });
   const ownerUpdateEntry = updater
     ? {
         updateNow: () => ownerUpdatesNow().updateNow(),
@@ -370,6 +371,14 @@ export async function runKernel(env: Env): Promise<void> {
         get signinCheck() {
           const signin = startedCore?.modules?.signin;
           return signin ? (connection: string, o?: Parameters<Signin["check"]>[1]) => signin.check(connection, o) : undefined;
+        },
+        // The product repo's issues are read live before the owner is offered a link; read when a pass runs, after startCore returns.
+        get issueStatus() {
+          const modules = startedCore?.modules;
+          return modules
+            ? (fingerprints: string[], o?: { timeoutMs?: number }) =>
+                modules.readOwner({ connection: "github", tool: "github_product_issue_status", args: { fingerprints, upstream: true } }, o)
+            : undefined;
         },
       });
       return problems.revalidateNotice;

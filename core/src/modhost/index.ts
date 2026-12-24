@@ -214,7 +214,8 @@ export type ModuleHost = {
   // A read as one module's agent outside any attempt, through its grants (a module's `calls.as`, an app's owner).
   readAs(by: CallBy, c: { connection: string; tool: string; args: unknown }, authority: Authority): Promise<ToolResult | Refusal>;
   // The owner's own read outside any attempt (a module page's read tool), through the tool host's read path.
-  readOwner(c: { connection: string; tool: string; args: unknown }): Promise<ToolResult>;
+  // `o.timeoutMs` bounds the read, cutting it off at the deadline.
+  readOwner(c: { connection: string; tool: string; args: unknown }, o?: { timeoutMs?: number }): Promise<ToolResult>;
   stop(): Promise<void>;
 };
 
@@ -1084,9 +1085,9 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     apps,
     readAs: (by, c, authority) => readAs(by, c, authority),
     // The owner's own page read: the module it asks acts for the owner (`OWNER_CALL`), never for an agent.
-    readOwner(c) {
+    readOwner(c, o) {
       const m = registry.connection(c.connection)?.module;
-      return toolHost.readFor(undefined, c, undefined, m ? { module: m.name, agent: OWNER_CALL } : undefined);
+      return toolHost.readFor(undefined, c, undefined, m ? { module: m.name, agent: OWNER_CALL } : undefined, o);
     },
     registerOpNamespace(prefix, rest) {
       if (ops.has(prefix)) throw new Error(`op namespace ${prefix} is already registered`);
