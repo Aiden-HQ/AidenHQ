@@ -520,11 +520,12 @@ test("a resync that restores bulk takes the event head before the scope row", ()
       await tx.query("insert into events.heads (workspace_id) values ($1) on conflict do nothing", [ws]);
       await tx.query("select 1 from events.heads where workspace_id = $1 for update", [ws]);
       resyncing = s.api.resync(ws, "test", "acct", "c1");
-      // Whoever waits on the head has locked no scope row. Its own locks are read, not the row's: a due pass may hold that a moment.
+      // The resync is the waiter that has locked the connection's row. Its own locks are read, not the scope row's: a due pass may hold that a moment.
       waiting = await until("the resync waits on the event head", async () => {
+        const locked = (table: string) => `exists (select 1 from pg_locks l where l.pid = a.pid and l.relation = '${table}'::regclass and l.mode in ('RowShareLock', 'RowExclusiveLock'))`;
         const { rows } = await s.w.db.owner.pool.query(
-          `select exists (select 1 from pg_locks l where l.pid = a.pid and l.relation = 'core.source_scopes'::regclass and l.mode in ('RowShareLock', 'RowExclusiveLock')) as scope
-           from pg_stat_activity a where a.datname = current_database() and a.wait_event_type = 'Lock' and a.query like '%events.heads%' limit 1`,
+          `select ${locked("core.source_scopes")} as scope from pg_stat_activity a
+           where a.datname = current_database() and a.wait_event_type = 'Lock' and a.query like '%events.heads%' and ${locked("core.connections")} limit 1`,
         );
         return rows[0] ? { scope: rows[0].scope === true } : undefined;
       });
