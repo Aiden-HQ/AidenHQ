@@ -241,7 +241,9 @@ function leaveScope(connection: string, ctx: Pick<Ctx, "rules">): { all: boolean
 function ownerScope(match: Match, connection: string, ctx: Pick<Ctx, "sources" | "rules">): KindScope {
   const left = leaveScope(connection, ctx);
   if (match.kind) return { all: false, kinds: new Set(match.kind), left: new Set() };
-  if (left.all) return { all: false, kinds: new Set(), left: new Set() };
+  // A leave-all rule puts every event out of an unscoped rule's reach; the scope still spans the key's kinds so a newer
+  // owner rule replaces the older ones instead of leaving them to win by order.
+  if (left.all) return { all: true, kinds: new Set(), left: left.kinds };
   const decls = ctx.sources.filter((s) => s.connection === connection);
   if (!decls.length || decls.some((s) => !s.kind)) return { all: true, kinds: new Set(), left: left.kinds };
   const kinds = new Set<string>();
@@ -278,8 +280,10 @@ function unscopedRemainder(existing: Match, a: KindScope, b: KindScope): OwnerRe
  * leaves, unless that is the event's own kind), or none for a source that declares no kinds.
  */
 export function learnedKinds(connection: string, eventKind: string, ctx: Pick<Ctx, "sources" | "rules">): string[] | undefined {
-  const source = ctx.sources.filter((s) => s.connection === connection).find((s) => s.kind?.includes(eventKind));
-  if (!source?.kind) return undefined;
+  const forConnection = ctx.sources.filter((s) => s.connection === connection);
+  const source = forConnection.find((s) => s.kind?.includes(eventKind)) ?? forConnection.find((s) => !s.kind);
+  if (!source) return [eventKind];
+  if (!source.kind) return undefined;
   const left = leaveScope(connection, ctx);
   if (left.all) return [eventKind];
   return source.kind.filter((k) => k === eventKind || !left.kinds.has(k));

@@ -188,6 +188,7 @@ test("learned rules cover the source's kinds, keeping multi-kind sources whole a
   const c = { sources, rules };
   expect(learnedKinds("google_workspace", "message", c)).toEqual(["message", "label_added", "label_removed"]);
   expect(learnedKinds("google_workspace", "drive_file", c)).toEqual(["drive_file"]);
+  expect(learnedKinds("google_workspace", "other", c)).toEqual(["other"]);
   expect(learnedKinds("linear", "issue_assigned", c)).toBeUndefined();
   // A source that names several kinds keeps them together.
   const named: Rule[] = [];
@@ -213,6 +214,10 @@ test("ownerRemainder keeps the kinds a newer rule does not replace, ignoring con
   expect(ownerRemainder(explicit, next, "google_workspace", c)).toEqual({ narrowed: true, match: { ...old, kind: ["label_added"] } });
   expect(ownerRemainder({ ...old, kind: ["message"] }, next, "google_workspace", c)).toBeNull();
   expect(ownerRemainder({ ...old, kind: ["drive_file"] }, next, "google_workspace", c)).toEqual({ narrowed: false, match: { ...old, kind: ["drive_file"] } });
+  // A module leave-all does not let an older kind-scoped rule outlive a newer unscoped owner rule.
+  const leaveAll: Rule[] = [{ origin: "module", match: { connection: "google_workspace" }, action: "leave", source: "module:x:leave-all" }];
+  const page = { connection: "google_workspace", author: ["dana@acme.com"] };
+  expect(ownerRemainder({ ...page, kind: ["message"] }, page, "google_workspace", { sources, rules: leaveAll })).toBeNull();
 });
 
 test("a kind-scoped owner rule wins over an older unscoped rule for the same key", () => {
