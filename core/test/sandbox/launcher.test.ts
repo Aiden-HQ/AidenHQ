@@ -84,7 +84,7 @@ const env = () => ({
   KERNEL_URL: `http://127.0.0.1:${kernelPort}`,
   LAUNCHER_LISTEN: `127.0.0.1:${controlPort}`,
   ...net.env,
-  // The sweep (a check past its limit killed, a recreated gate rejoined) every second, not every five.
+  // A failed sweep (a check past its limit killed, a recreated gate rejoined) again after a second, not five.
   LAUNCHER_SWEEP_MS: "1000",
   // A staging job saves images whatever this disk has free.
   LAUNCHER_SBOM_MIN_FREE_GB: "0",
@@ -167,7 +167,7 @@ const tarOf = (dir: string) => {
 
 beforeAll(async () => {
   mkdirSync(shim);
-  writeFileSync(join(shim, "docker"), `#!/bin/sh\nif [ "$1" = save ] && [ -e "${HOLD}" ]; then : > "${HOLD}.held"; while [ -e "${HOLD}" ]; do sleep 0.1; done; fi\nexec ${sh("which", ["docker"]).trim()} "$@"\n`, { mode: 0o755 });
+  writeFileSync(join(shim, "docker"), `#!/bin/sh\nif [ "$1" = save ] && [ -e "${HOLD}" ]; then : > "${HOLD}.held"; while [ -e "${HOLD}" ]; do sleep 0.1; done; fi\nif [ "$1 $2" = "network ls" ] && [ -e "${HOLD}-net" ]; then : > "${HOLD}-net.held"; while [ -e "${HOLD}-net" ]; do sleep 0.1; done; fi\nexec ${sh("which", ["docker"]).trim()} "$@"\n`, { mode: 0o755 });
   [kernelPort, controlPort, boxPort] = [await freePort(), await freePort(), await freePort()];
   writeFileSync(join(state, "key"), KEY);
   net.up();
@@ -486,8 +486,15 @@ test("a check past its time limit is killed, and a context with a link is refuse
   mkdirSync(join(snap, "ws"));
   expect((await api(`/runs/${id}/context`, { method: "PUT", body: tarOf(snap) })).status).toBe(200);
   rmSync(snap, { recursive: true, force: true });
-  await put(id, check(["sleep", "600"], { readOnly: true, timeoutMs: 1000 }));
-  await exited(id);
+  // The deadline is kept while the rest of a sweep hangs.
+  writeFileSync(`${HOLD}-net`, "");
+  try {
+    await put(id, check(["sleep", "600"], { readOnly: true, timeoutMs: 5000 }));
+    await until("a sweep to hang", async () => existsSync(`${HOLD}-net.held`));
+    await exited(id);
+  } finally {
+    rmSync(`${HOLD}-net`, { force: true });
+  }
   expect((await resultOf(id)).result).toMatchObject({ timedOut: true, exitCode: null });
   const ctx = mkdtempSync(join(tmpdir(), "ahq-ctx-"));
   symlinkSync("/etc", join(ctx, "link"));
@@ -574,11 +581,19 @@ test("an app reaches its gate and Postgres by name and nothing else, and the gat
   const address = (await until("an address", async () => (await port.status(name))?.address ?? undefined)) ?? "";
   const fromGate = () => sh("docker", ["exec", GATE, "bun", "-e", `console.log((await fetch("http://${address}/health")).status)`]).trim();
   expect(fromGate()).toBe("200");
-  // A gate recreated by an apply loses its networks; the launcher's sweep joins it again at the same address.
   const net = `aidenhq-app-${name}`, gateIp = () => spawnSync("docker", ["inspect", "-f", `{{with index .NetworkSettings.Networks "${net}"}}{{.IPAddress}}{{end}}`, GATE], { encoding: "utf8" }).stdout.trim();
   const before = gateIp();
+  // A lost event stream is followed again, with one sweep for what it may have missed: a disconnect alone is no event.
   sh("docker", ["network", "disconnect", "-f", net, GATE]);
-  expect(await until("the gate to rejoin", async () => gateIp() || undefined, 30_000)).toBe(before);
+  expect(gateIp()).toBe("");
+  const events = sh("pgrep", ["-P", String(proc?.pid), "-f", " events "]).split("\n").filter(Boolean);
+  expect(events).toHaveLength(1);
+  process.kill(Number(events[0]), "SIGKILL");
+  expect(await until("the gate to rejoin after the reconnect", async () => gateIp() || undefined, 30_000)).toBe(before);
+  // A gate recreated by an apply loses its networks; the sweep its start brings joins it again at the same address.
+  sh("docker", ["network", "disconnect", "-f", net, GATE]);
+  sh("docker", ["restart", "-t", "0", GATE]);
+  expect(await until("the gate to rejoin after its start", async () => gateIp() || undefined, 30_000)).toBe(before);
   expect(fromGate()).toBe("200");
   await port.stop(name, 1, { remove: true });
   await port.stop(other, 1, { remove: true });

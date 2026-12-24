@@ -17,7 +17,7 @@ import { rebalance } from "./rebalance.ts";
 import { applyPending, authorityFor, awaitsModel, childOf, createTask, emit, fireWake, modelWorkedSql, quietChatTask, Report, scopeOfActor, type W, type WorkDeps } from "./tasks.ts";
 import { routineModel } from "./routine-model.ts";
 import { renderRoutineBody } from "./routine-body.ts";
-import { stalledIncidents } from "./incidents.ts";
+import { closeOffModuleIncidents, stalledIncidents } from "./incidents.ts";
 import { drainUnarmed, sweepUnarmed } from "./unarmed.ts";
 import { HEARTBEAT_KEEP_MS, SUSPEND_GRACE_MS } from "./heartbeat.ts";
 
@@ -543,6 +543,8 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
     { name: "ticks", when: () => o.ticks !== false, due: ticksDue, run: ticks },
     { name: "stale", everyMs: HOUR, run: () => stale() },
     { name: "retired routines", everyMs: MINUTE, run: () => closeRetiredRoutineTasks(store, deps) },
+    // First, so nothing nags about what a switched-off module left open.
+    { name: "off modules' incidents", everyMs: MINUTE, run: () => closeOffModuleIncidents(store, deps) },
     { name: "stalled incidents", everyMs: MINUTE, run: () => stalledIncidents(store, deps) },
     ...(o.due ?? []),
     { name: "reconcile", when: () => !!o.reconcile && !reconciling.busy, everyMs: MINUTE, run: async () => background("reconcile", reconciling.run()) },

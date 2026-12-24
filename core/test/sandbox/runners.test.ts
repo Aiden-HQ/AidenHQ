@@ -20,12 +20,14 @@ function fakeLauncher(now: () => number = () => 0) {
   const runs = new Map<string, RunView & { busy?: boolean }>();
   const puts: { id: string; body: PutRun }[] = [];
   const removed: string[] = [];
+  const listed = { times: 0 };
   return {
+    listed,
     runs,
     puts,
     removed,
     api: {
-      runs: async () => [...runs.values()].map(({ busy: _b, ...v }) => v),
+      runs: async () => (listed.times++, [...runs.values()].map(({ busy: _b, ...v }) => v)),
       put: async (id: string, body: PutRun) => {
         puts.push({ id, body });
         const v: RunView = { id, gen: body.gen, state: "running", exitCode: null, oom: false, hasResult: false, startedAt: new Date(now()).toISOString(), finishedAt: null, config: body.spec.kind === "runner" ? body.spec.config : null };
@@ -138,6 +140,31 @@ test("a plan change replaces idle runners and leaves a busy one its job; a remov
   if (busy) busy.busy = false;
   await w.r.pass();
   expect(w.l.runs.size).toBe(0);
+  await w.r.close();
+});
+
+test("with no runner asked for, the launcher is read until none is left, then once a minute", async () => {
+  let slots = 1;
+  const w = world({ plan: async () => ({ runners: [{ org: "aidenhq-alpha", slots }], group: "", repos: [] }) });
+  await w.r.pass();
+  slots = 0;
+  await w.r.pass();
+  expect(w.l.runs.size).toBe(0);
+  await w.r.pass();
+  const settled = w.l.listed.times;
+  await w.r.pass();
+  w.advance(59_000);
+  await w.r.pass();
+  expect(w.l.listed.times).toBe(settled);
+  // A runner a slow start made late is found by the minute's read.
+  w.l.runs.set("ci-aidenhq-alpha-1", { id: "ci-aidenhq-alpha-1", gen: 1, state: "running", exitCode: null, oom: false, hasResult: false, startedAt: null, finishedAt: null, config: "old" });
+  w.advance(1_000);
+  await w.r.pass();
+  expect(w.l.runs.size).toBe(0);
+  // Asked for again: read at once.
+  slots = 1;
+  await w.r.pass();
+  expect(w.l.runs.size).toBe(1);
   await w.r.close();
 });
 

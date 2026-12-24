@@ -686,7 +686,8 @@ export function wire(o: { telemetry?: TelemetryOpts; paths?: Paths; source?: Rel
 
   // The host metrics monitoring's rules join on (host-metrics.ts): one round, run every 30 s by `serve`.
   const containerExits: ContainerExits = new Map();
-  const hostMetrics = () => writeHostMetrics({ run: exec, dir: textfileDir(exec), write: writeTextfile, containerExits });
+  const textfiles = textfileDir(exec);
+  const hostMetrics = () => writeHostMetrics({ run: exec, dir: async () => (cfg.read().foreign_enabled.includes("monitoring") ? textfiles() : null), write: writeTextfile, containerExits });
 
   // Grafana's Viewer token, whole under the updater's lock and only while no update is unfinished: it writes the vault through the kernel
   // image, a database writer an update's quiesce does not see. A busy lock skips the round.
