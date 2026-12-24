@@ -289,6 +289,8 @@ export function DeviceSignIn({ c, label, phone, onClose }: { c: Connectable; lab
   const [every, setEvery] = useState(2);
   const [copied, setCopied] = useState(false);
   const lastOk = useRef(Date.now());
+  // Closed: an answer still on its way starts nothing.
+  const gone = useRef(false);
   const say = (e: unknown) => setProblem(errText(e));
 
   const start = () => {
@@ -301,6 +303,7 @@ export function DeviceSignIn({ c, label, phone, onClose }: { c: Connectable; lab
     setBootFailed(false);
     connectionsApi.connect(c.id).then(
       (r) => {
+        if (gone.current) return void connectionsApi.pairCancel(c.id).catch(() => {});
         lastOk.current = Date.now();
         if ("starting" in r) return setBooting(true);
         if (!("pair" in r)) return setProblem("This connection doesn't pair: reload the page.");
@@ -319,11 +322,12 @@ export function DeviceSignIn({ c, label, phone, onClose }: { c: Connectable; lab
     const t = setInterval(() => {
       void connectionsApi.pairState(c.id).then(
         (p) => {
+          if (gone.current) return;
           lastOk.current = Date.now();
           if (p.state === "starting") return;
           if (p.state === "linked") return onClose();
           setBooting(false);
-          if (p.state === "start_failed") return (setBootFailed(true), setProblem(`${label} couldn't start. ${p.why ?? ""}`));
+          if (p.state === "start_failed") return (setBootFailed(true), setProblem(p.why ?? "It didn't start."));
           // It answers now: the pairing step follows.
           start();
         },
@@ -372,6 +376,7 @@ export function DeviceSignIn({ c, label, phone, onClose }: { c: Connectable; lab
   }, [started, c.id, every]);
 
   const close = () => {
+    gone.current = true;
     // best effort: an unfinished pairing ends by itself
     if (started || booting) void connectionsApi.pairCancel(c.id).catch(() => {});
     onClose();
@@ -414,7 +419,7 @@ export function DeviceSignIn({ c, label, phone, onClose }: { c: Connectable; lab
       {problem && <Banner tone="danger">{problem}</Banner>}
       {booting && (
         <div className="devsign" role="status">
-          <p className="devsign-lead">Starting {label}. This takes a few seconds the first time.</p>
+          <p className="devsign-lead">Starting up. This takes a few seconds the first time.</p>
           <p className="devsign-wait"><span className="devsign-pulse" aria-hidden /> The code appears here by itself</p>
         </div>
       )}

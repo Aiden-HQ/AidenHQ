@@ -210,6 +210,20 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
     else await failed(r, res.detail ?? "the updater could not apply it");
   }
 
+  // Setups asked for and not linked yet, as `<connection> <when>`: read before a body, so the body holds each one.
+  const onDemandConnections = (ws: WorkspaceId) => ports.modules(ws).flatMap((m) => (m.onDemand ?? []).flatMap((s) => ("connection" in s.needs ? [s.needs.connection] : [])));
+  const PENDING_SETUP = "workspace_id = $1 and name = any($2) and setup_started_at is not null and last_ok_at is null and status <> 'connected'";
+  const placed = new Set<string>();
+  const attempts = async (ws: WorkspaceId): Promise<string[]> =>
+    (await store.pool.query(`select name || ' ' || setup_started_at as attempt from core.connections where ${PENDING_SETUP}`, [ws, onDemandConnections(ws)])).rows.map((r) => String(r.attempt));
+  // A push failed: the setups it held that the host never ran are withdrawn and told on their own Connect dialog, so the rest goes through.
+  async function withdraw(ws: WorkspaceId, tried: string[], detail: string): Promise<boolean> {
+    const fresh = tried.filter((a) => !placed.has(a));
+    if (!fresh.length) return false;
+    const r = await store.pool.query(`update core.connections set setup_started_at = null, setup_problem = $4 where ${PENDING_SETUP} and name || ' ' || setup_started_at = any($3)`, [ws, onDemandConnections(ws), fresh, detail]);
+    return (r.rowCount ?? 0) > 0;
+  }
+
   async function pass(): Promise<void> {
     if (!updater) return;
     const lock = await store.pool.connect();
@@ -231,28 +245,24 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
     if (!updater || (startup ? o.startup === false : lastSent === null)) return;
     const row = (await store.pool.query("select w.id as workspace_id, coalesce((select max(seq) from core.revisions v where v.workspace_id = w.id), 0) as seq from core.workspaces w order by w.created_at limit 1")).rows[0];
     if (!row) return;
+    const ws = WorkspaceId.parse(row.workspace_id);
+    const tried = await attempts(ws);
     const b = await store.tx((tx) => body(tx, Pending.parse({ workspace_id: row.workspace_id, id: startup ? "startup" : `hosts:${Date.now()}`, seq: row.seq, by: { kind: "system" }, authority: "owner", via: "updater", undoes: null })));
     if (!startup && signature(b) === lastSent) return;
     const res = HostResult.safeParse(await updater.config(b));
     if (res.success && res.data.state === "applied") {
       started = true;
       lastSent = signature(b);
+      for (const a of tried) placed.add(a);
     } else log("error", "settings", `the updater did not take the ${startup ? "startup" : "host"} state${startup || !res.success ? "" : ` (${res.data.detail ?? "failed"})`}; it is pushed again at the next pass`);
     if (!res.success || res.data.state !== "failed") return;
     const detail = (res.data.detail ?? "it gave no reason").slice(0, 500);
-    // A setup the owner just started is withdrawn and told on its own Connect dialog, so the rest of the host state goes through.
-    const starting = ports.modules(WorkspaceId.parse(row.workspace_id)).flatMap((m) => (m.onDemand ?? []).flatMap((s) => ("connection" in s.needs ? [s.needs.connection] : [])));
-    const withdrawn = await store.pool.query(
-      `update core.connections set setup_started_at = null, setup_problem = $3
-        where workspace_id = $1 and name = any($2) and setup_started_at is not null and last_ok_at is null and status <> 'connected'`,
-      [row.workspace_id, starting, detail],
-    );
-    if (withdrawn.rowCount) return;
+    if (await withdraw(ws, tried, detail)) return;
     // No revision settles for this state (a module just turned on, whose service can't start), so the owner hears it here: once a
     // day for one state, whichever kernel tries it.
     const text = `The server could not start what your apps and connections need: ${detail}. It is tried again every minute.`;
     const key = `host-failed:${createHash("sha256").update(signature(b)).digest("hex").slice(0, 16)}:${now().toISOString().slice(0, 10)}`;
-    await store.tx((tx) => recordNotice(tx, WorkspaceId.parse(row.workspace_id), { source: "core", key, actor: { kind: "system" }, notice: { kind: "alert", text } }));
+    await store.tx((tx) => recordNotice(tx, ws, { source: "core", key, actor: { kind: "system" }, notice: { kind: "alert", text } }));
   }
 
   async function drain(): Promise<void> {
@@ -285,6 +295,7 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
         return true;
       });
       if (superseded) continue;
+      const tried = await attempts(r.workspace_id);
       const b = await store.tx((tx) => body(tx, r));
       // Only an answer for this revision settles it; anything else leaves it pending for the next pass's status check.
       const res = HostResult.safeParse(await updater.config(b));
@@ -292,8 +303,13 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
         log("error", "settings", `the updater answered ${res.success ? `for revision ${res.data.revision}` : "malformed"} while applying ${r.id}; it stays pending`);
         return;
       }
+      // A setup the owner just started is withdrawn first and the revision pushed again without it: its failure never undoes their settings.
+      if (res.data.state === "failed" && (await withdraw(r.workspace_id, tried, (res.data.detail ?? "it gave no reason").slice(0, 500)))) continue;
       await settle(r, res.data);
-      if (res.data.state === "applied") lastSent = signature(b);
+      if (res.data.state === "applied") {
+        lastSent = signature(b);
+        for (const a of tried) placed.add(a);
+      }
     }
   }
 

@@ -41,10 +41,12 @@ function modules(): string {
 
 const pushes: HostConfig[] = [];
 let failing: string | undefined;
+let busy = false;
 let linked = new Set<string>();
 const serviceOf: Record<string, string> = { telegram_account: "telegram", whatsapp_account: "whatsapp" };
 const updater: UpdaterClient = {
   async config(b) {
+    if (busy) throw new Error("the updater is busy");
     if (failing && failing in render(b)) return { revision: b.revision, state: "failed", detail: "its image could not be pulled" };
     pushes.push(b);
     return { revision: b.revision, state: "applied" };
@@ -133,6 +135,23 @@ test("a start that fails says why, leaves the rest of the host as it was, and ca
   await pushed("Telegram's adapter placed", ["telegram"]);
   await signin().cancel("telegram_account");
   await pushed("the adapter stopped", []);
+}, 60_000);
+
+test("a failed start never undoes a settings change waiting in the same push", async () => {
+  busy = true;
+  const subject = { kind: "setting" as const, key: "timezone" };
+  const [cur] = await w.core.settings.read(w.ws, [subject]);
+  const saved = await w.core.settings.ownerSave(w.ws, w.ownerId, [{ subject, value: "Europe/Paris", base: cur?.rev ?? 0 }], "board");
+  if ("kind" in saved) throw new Error(saved.why);
+  await press();
+  failing = "telegram";
+  busy = false;
+  await w.q("select pg_notify('core_settings', $1)", [w.ws]);
+  await until("the change applied without the adapter", async () => (await w.q("select host_state from core.revisions order by seq desc limit 1"))[0]?.host_state === "applied");
+  expect((await w.core.settings.read(w.ws, [subject]))[0]?.value).toBe("Europe/Paris");
+  expect(await signin().pairStatus("telegram_account")).toEqual({ state: "start_failed", why: "It didn't start: its image could not be pulled" });
+  failing = undefined;
+  await signin().cancel("telegram_account");
 }, 60_000);
 
 test("Server manager's SSH service runs while a server is listed", async () => {

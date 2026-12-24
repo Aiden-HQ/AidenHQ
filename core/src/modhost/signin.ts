@@ -573,7 +573,8 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
         // A link finished after the Board stopped asking (a closed tab) is recorded now, not refused as "already signed in".
         const now = await pairStatus(connection);
         if ("state" in now && now.state === "linked") return refuse("already_linked", `${connection} is linked already${now.account ? ` as ${now.account}` : ""}`);
-        if ("state" in now && now.state === "starting") return { starting: true };
+        // The Board's polling follows a start, and tells one that failed.
+        if ("state" in now && (now.state === "starting" || now.state === "start_failed")) return { starting: true };
         const r = await a.pair.start(connection, o.phone ? { phone: o.phone } : {});
         return r.kind === "refused" ? r : { pair: r };
       }

@@ -88,11 +88,11 @@ describe("pairing", () => {
       [`GET ${C}/pair`]: () => [200, up ? step("qr") : failed ? { state: "start_failed", why: "It didn't start: its image could not be pulled" } : { state: "starting" }],
     });
     const button = (label: string) => [...d.el.querySelectorAll("button")].find((b) => b.textContent === label);
-    expect(d.el.textContent).toContain("Telegram couldn't start. It didn't start: its image could not be pulled");
+    expect(d.el.textContent).toContain("It didn't start: its image could not be pulled");
     failed = false;
     await act(async () => button("Try again")!.click());
     await flush();
-    expect(d.el.textContent).toContain("Starting Telegram.");
+    expect(d.el.textContent).toContain("Starting up.");
     up = true;
     await flush();
     expect(d.el.querySelector("svg.devsign-qr")).not.toBeNull();

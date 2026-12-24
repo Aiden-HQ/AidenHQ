@@ -117,7 +117,7 @@ export async function reportStatus(tx: Tx, ws: WorkspaceId, connection: string, 
   const connectedAt = s.forget ? null : s.status === "connected" ? (s.connectedAt !== undefined ? s.connectedAt : s.keepSuccess ? was.connected_at : was.status === "connected" && was.connected_at ? was.connected_at : at) : was.connected_at;
   // A connected report never moves the newest success backwards, and a line-only one does not move it at all.
   const lastOk = s.forget ? null : s.status === "connected" ? (s.lastOkAt !== undefined ? s.lastOkAt : s.keepSuccess ? was.last_ok_at : was.last_ok_at && at < was.last_ok_at ? was.last_ok_at : at) : was.last_ok_at;
-  if (!changed && same(lastOk, was.last_ok_at)) return { changed: false };
+  if (!s.forget && !changed && same(lastOk, was.last_ok_at)) return { changed: false };
   // A fresh hang mark starts with no observations from an earlier episode; the readings survive a restore until its transaction commits.
   if (!(was.status === "problem" && was.problem === HANGING_PROBLEM) && next.status === "problem" && next.problem === HANGING_PROBLEM) afterCommit(tx, () => hangReadings.delete(`${ws}/${connection}`));
   await tx.query(
