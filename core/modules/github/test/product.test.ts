@@ -171,11 +171,14 @@ test("a stored reopen plan resumes only when its body can be sent by the actor n
     ],
     report: { deduplicated: true, number: 41, state: "open", reopened: true, url: issue.html_url },
   });
-  // An actor who can choose a status: a pre-fix status-less plan would replay the 422, so it is not offered for resume.
+  // An actor who can choose a status resumes only a status-only Backlog plan: the old combined body and a pre-fix
+  // status-less plan would replay the 422, so neither is offered for resume.
+  expect(await proveProductIssue(args, plan({ status: "Backlog" }), c(true))).toEqual({ state: "resume", from: 1 });
   expect(await proveProductIssue(args, plan({ state: "open", state_reason: "reopened" }), c(true))).toBeUndefined();
-  expect(await proveProductIssue(args, plan({ state: "open", state_reason: "reopened", status: "Backlog" }), c(true))).toEqual({ state: "resume", from: 1 });
-  // An issue author without triage reopens without choosing a status; a status plan would be refused.
+  expect(await proveProductIssue(args, plan({ state: "open", state_reason: "reopened", status: "Backlog" }), c(true))).toBeUndefined();
+  // An issue author without triage reopens only with a status-less body; a status plan is refused.
   expect(await proveProductIssue(args, plan({ state: "open", state_reason: "reopened" }), c(false))).toEqual({ state: "resume", from: 1 });
+  expect(await proveProductIssue(args, plan({ status: "Backlog" }), c(false))).toBeUndefined();
   expect(await proveProductIssue(args, plan({ state: "open", state_reason: "reopened", status: "Backlog" }), c(false))).toBeUndefined();
 });
 
@@ -207,7 +210,7 @@ test("the answer says where the report went: a new issue, or an existing one it 
     ["POST", "/repos/upstream-org/product/issues/41/comments"],
     ["PATCH", "/repos/upstream-org/product/issues/41"],
   ]);
-  expect(completed.requests[1]?.body).toEqual({ state: "open", state_reason: "reopened", status: "Backlog" });
+  expect(completed.requests[1]?.body).toEqual({ status: "Backlog" });
   expect(completed.report).toEqual({ deduplicated: true, number: 41, state: "open", reopened: true, url: closed.html_url });
   // An issue's author without triage reopens without choosing a status.
   const author = await planned(reopened(false));

@@ -24,12 +24,13 @@ export const branchArg = z.string().min(1).max(255).regex(/^(?!-|\/)(?!.*\.\.)[^
 export const encodeRef = (b: string) => b.split("/").map(encodeURIComponent).join("/");
 /** The author associations GitHub gives a repository's own people. */
 export const MEMBERS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
-/** GitHub's issue reopen body: `state: "open"` with `state_reason: "reopened"`. A closed issue whose status is
- *  Done/Not planned/Duplicate needs an open-category status chosen in the same PATCH (`REOPEN_STATUS`); an issue's author
- *  without triage can still reopen it without choosing a status, and GitHub sets the default open status. Repositories
- *  without issue statuses ignore `status` and reopen from `state`/`state_reason`. */
+/** GitHub's issue reopen body: `state: "open"` with `state_reason: "reopened"`. Used where no closed-category status needs
+ *  replacing, or an issue's author without triage reopens without choosing one (GitHub sets the default open status);
+ *  repositories without issue statuses ignore `status` and use it too. A closed-category status is replaced by choosing
+ *  `status` in the same PATCH (`REOPEN_STATUS`): GitHub sets state/state_reason from `status` itself, and a `state_reason`
+ *  beside it must match the status (Backlog's is null, so `reopened` conflicts and the PATCH is a 422). */
 export const REOPEN = { state: "open", state_reason: "reopened" } as const;
-const REOPEN_STATUS = { ...REOPEN, status: "Backlog" } as const;
+const REOPEN_STATUS = { status: "Backlog" } as const;
 
 /** An issue's status as GitHub's issue answer carries it: `category` is stable (completed, not_planned, duplicate,
  *  backlog, planned, started); null where the repository has no issue statuses or the issue has none. */
@@ -59,9 +60,21 @@ async function canChooseStatus(gh: GitHub, ctx: HostApi, at: ReopenAt): Promise<
   return d.repository?.issue?.viewerCanSetStatus === true;
 }
 
-/** What a reopen PATCH may carry: `ignore` when no closed-category status needs replacing, `backlog` when the actor can
- *  choose a status and must replace it, `absent` when the actor cannot choose one (an issue's author without triage
- *  reopens without a status; GitHub sets the default open status). */
+/** Whether an object is exactly the body `wanted` carries, with no other fields. */
+function exactBody(stored: unknown, wanted: Record<string, string>): boolean {
+  if (!isMap(stored)) return false;
+  const keys = Object.keys(stored);
+  return keys.length === Object.keys(wanted).length && keys.every((k) => stored[k] === wanted[k]);
+}
+
+/** Whether a reopen PATCH body is one this module sends: the status-only Backlog body or the state-only reopen body. */
+export function isReopenBody(stored: unknown): boolean {
+  return exactBody(stored, REOPEN_STATUS) || exactBody(stored, REOPEN);
+}
+
+/** What a reopen PATCH may carry: `ignore` when no closed-category status needs replacing (a state-only reopen), `backlog`
+ *  when the actor can choose a status and must replace it with the status-only Backlog body, `absent` when the actor cannot
+ *  choose one (an issue's author without triage reopens without a status; GitHub sets the default open status). */
 export type Reopen = { body: typeof REOPEN | typeof REOPEN_STATUS; rule: "ignore" | "absent" | "backlog" };
 
 /** The reopen body for an issue. */
@@ -71,14 +84,20 @@ export async function reopenFor(gh: GitHub, ctx: HostApi, at: ReopenAt): Promise
   return (await canChooseStatus(gh, ctx, at)) ? { body: REOPEN_STATUS, rule: "backlog" } : { body: REOPEN, rule: "absent" };
 }
 
-/** Whether a stored reopen body can be sent now: a status only where the actor may choose one, and it is required where
- *  a closed-category status must be replaced (a pre-fix status-less plan would replay the 422). */
+/** Whether a stored reopen body can be sent now: the status-only Backlog body exactly where the actor may choose a status,
+ *  else the state-only reopen body (a pre-fix combined or status-less body would replay the 422). */
 export function reopenMatches(stored: unknown, now: Reopen): boolean {
-  if (!isMap(stored) || stored.state !== REOPEN.state || stored.state_reason !== REOPEN.state_reason) return false;
-  if (stored.status !== undefined && stored.status !== REOPEN_STATUS.status) return false;
-  if (now.rule === "backlog") return stored.status === REOPEN_STATUS.status;
-  if (now.rule === "absent") return stored.status === undefined;
-  return true;
+  switch (now.rule) {
+    case "backlog":
+      return exactBody(stored, REOPEN_STATUS);
+    case "absent":
+    case "ignore":
+      return exactBody(stored, REOPEN);
+    default: {
+      const never: never = now.rule;
+      return never;
+    }
+  }
 }
 
 export type Ref = { owner: string; repo: string; number: number };

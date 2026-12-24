@@ -106,7 +106,7 @@ test("reopening a closed issue replaces its Done status when the actor can choos
   const selected = fieldNamed(fieldNamed(op.selectionSet, "repository"), "issue").selections.map((s) => (s.kind === Kind.FIELD ? s.name.value : s.kind));
   expect(selected).toEqual(["viewerCanSetStatus"]);
   const patch = writes(g).find((r) => r.method === "PATCH" && path(r) === "/repos/acme/api/issues/7");
-  expect(JSON.parse(String(patch?.body))).toEqual({ state: "open", state_reason: "reopened", status: "Backlog" });
+  expect(JSON.parse(String(patch?.body))).toEqual({ status: "Backlog" });
 });
 
 test("an issue author without triage reopens without choosing a status", async () => {
@@ -134,7 +134,7 @@ test("a write the App covers replaces the status without asking the sign-in", as
   expect(await g.call("github_issue_state", { repo: "acme/api", number: 7, state: "open" })).toMatchObject({ kind: "ok" });
   expect(writes(g).some((r) => path(r) === "/graphql")).toBe(false);
   const patch = writes(g).find((r) => r.method === "PATCH" && path(r) === "/repos/acme/api/issues/7");
-  expect(JSON.parse(String(patch?.body))).toEqual({ state: "open", state_reason: "reopened", status: "Backlog" });
+  expect(JSON.parse(String(patch?.body))).toEqual({ status: "Backlog" });
   expect(patch?.headers.authorization).toBe("Bearer app-token");
 });
 
