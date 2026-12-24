@@ -7,8 +7,8 @@
 // before the checkpoint) returns exactly the effects it returned before, which the kernel keys by position and order.
 import { createHash } from "node:crypto";
 import { deliverOnce, EVENT_BUDGET_MS, isPassCut, passRead, passRoom, RetryAt, type HostApi } from "@aidenhq/core-sdk";
-import { conv, eventFiles, fromOwner, itemId, keysOf, lowValue, matchOf, objectOf, pinnedThread, settle, sourceOf, taskText, type Ctx, type Ev, type Marker, type OmittedFile, type Settled, type SourceDecl } from "./rules.ts";
-import { asEv, base, findByConvs, findByKeys, find, isOpen, markerOf, markers, ownFilings, sourceDecls, type Base, type Found } from "./store.ts";
+import { conv, eventFiles, fromOwner, itemId, keysOf, lowValue, matchOf, objectOf, ownerOverlaps, pinnedThread, settle, sourceOf, taskText, type Ctx, type Ev, type Marker, type OmittedFile, type Settled, type SourceDecl } from "./rules.ts";
+import { asEv, asMatch, base, findByConvs, findByKeys, find, isOpen, markerOf, markers, ownFilings, sourceDecls, type Base, type Found } from "./store.ts";
 import { isMap } from "@aidenhq/core-sdk";
 
 type Query = HostApi["db"]["query"];
@@ -134,15 +134,15 @@ export function evidenceOf(ev: Ev, c: Pick<Ctx, "sources">, cv: string): Record<
   // Where it came from, as the vendor gives each part (never Intake's conversation key, which is lossy): a consumer reads
   // these fields and parses nothing.
   // A source with no channels is a mailbox: its resource is the account.
-  const account = ev.account ?? (sourceOf(c, ev.connection).channels ? undefined : ev.resource);
-  const origin = { connection: ev.connection, ...(account ? { account } : {}), resource: ev.resource, ...(ev.thread ? { thread: ev.thread } : {}), message: ev.id, ...(ev.url ? { url: ev.url } : {}), ...(ev.at ? { at: ev.at } : {}) };
+  const account = ev.account ?? (sourceOf(c, ev.connection, ev.kind).channels ? undefined : ev.resource);
+  const origin = { connection: ev.connection, ...(account ? { account } : {}), resource: ev.resource, kind: ev.kind, ...(ev.thread ? { thread: ev.thread } : {}), message: ev.id, ...(ev.url ? { url: ev.url } : {}), ...(ev.at ? { at: ev.at } : {}) };
   return {
     origin,
     conv: cv,
     ...(k ? { key: k.key, ...(k.name ? { name: k.name } : {}) } : {}),
     ...(!pin && ev.author ? { author: ev.author } : {}),
     ...(!pin && ev.parties?.length ? { parties: ev.parties.slice(0, 20) } : {}),
-    ...(sourceOf(c, ev.connection).channels ? {} : { account: ev.resource }),
+    ...(sourceOf(c, ev.connection, ev.kind).channels ? {} : { account: ev.resource }),
   };
 }
 
@@ -152,7 +152,7 @@ export function evidenceOf(ev: Ev, c: Pick<Ctx, "sources">, cv: string): Record<
  */
 function chatMarker(ev: Ev, c: Pick<Ctx, "sources">): string | undefined {
   const threaded = ev.thread ?? (typeof ev.data?.thread === "string" ? ev.data.thread : undefined);
-  if (threaded || !sourceOf(c, ev.connection).channels || ev.kind.startsWith("reaction_")) return undefined;
+  if (threaded || !sourceOf(c, ev.connection, ev.kind).channels || ev.kind.startsWith("reaction_")) return undefined;
   return `chat:${ev.connection}:${ev.resource}`;
 }
 
@@ -180,7 +180,7 @@ export function findingMarkers(ev: Ev, convs: string[], c: Pick<Ctx, "sources">)
 
 /** The channel marker of a threaded chat message (an unthreaded one has its chat marker): how a task is found from another thread of the channel. */
 // A source that declares no channels (mail) has no channel to share between its threads.
-const channelOk = (ev: Ev, c: Pick<Ctx, "sources">) => sourceOf(c, ev.connection).channels && !ev.kind.startsWith("reaction_");
+const channelOk = (ev: Ev, c: Pick<Ctx, "sources">) => sourceOf(c, ev.connection, ev.kind).channels && !ev.kind.startsWith("reaction_");
 function channelMarker(ev: Ev, c: Pick<Ctx, "sources">): string | undefined {
   const threaded = ev.thread ?? (typeof ev.data?.thread === "string" ? ev.data.thread : undefined);
   return threaded && channelOk(ev, c) ? `channel:${ev.connection}:${ev.resource}` : undefined;
@@ -279,10 +279,14 @@ async function dropCloses(q: Query, keys: string[]): Promise<void> {
   );
 }
 
-/** A rule from the owner's word, the latest on its key: earlier owner rules on it go. */
-async function ownerRule(q: Query, r: { key: string; action: string; name: unknown; source: string }): Promise<void> {
-  await q("delete from rules where key = $1 and source <> $2", [r.key, r.source]);
-  await q("insert into rules (origin, match, action, key, name, source) values ('owner', $1, $2, $3, $4, $5) on conflict (source) do nothing", [JSON.stringify(matchOf(r.key)), r.action, r.key, typeof r.name === "string" ? r.name : null, r.source]);
+/** A rule from the owner's word: earlier owner rules on the same key and overlapping event kinds go. */
+async function ownerRule(q: Query, b: Base, r: { key: string; kind?: string; action: string; name: unknown; source: string }): Promise<void> {
+  const match = matchOf(r.key, r.kind);
+  const connection = r.key.split("|")[0] ?? "";
+  const existing = (await q("select id, match, source from rules where key = $1 and source <> $2", [r.key, r.source])).rows;
+  const gone = existing.filter((row) => ownerOverlaps(asMatch(row.match), match, connection, b)).map((row) => Number(row.id));
+  if (gone.length) await q("delete from rules where id = any($1::int[])", [gone]);
+  await q("insert into rules (origin, match, action, key, name, source) values ('owner', $1, $2, $3, $4, $5) on conflict (source) do nothing", [JSON.stringify(match), r.action, r.key, typeof r.name === "string" ? r.name : null, r.source]);
 }
 
 const evidenceOn = (t: Found | undefined) => (t ? ownFilings(t).flatMap((f) => (f.evidence ? [f.evidence] : [])) : []);
@@ -389,10 +393,11 @@ async function settleTaskChunk(ctx: HostApi, o: { b: Base; wake: string; chunk: 
           const keyed = evidenceOn((await taskOf(e.taskId))[0]).find((f) => typeof f.key === "string");
           if (!keyed || typeof keyed.key !== "string") break row;
           const key = keyed.key;
+          const kind = isMap(keyed.origin) && typeof keyed.origin.kind === "string" ? keyed.origin.kind : undefined;
           const reason = b.refuse(to, key.split("|")[0] ?? "");
           const source = `assign:${e.taskId}:${e.position}`;
           if (reason) rejections.push({ source, key, target: to, reason });
-          else await ownerRule(q, { key, action: `route:${to}`, name: keyed.name, source });
+          else await ownerRule(q, b, { key, ...(kind ? { kind } : {}), action: `route:${to}`, name: keyed.name, source });
           break row;
         }
         if (e.kind !== "task.done" && e.kind !== "task.cancelled") break row;

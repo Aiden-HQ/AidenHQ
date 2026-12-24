@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { z } from "zod";
-import { BUILTIN, conv, hit, matches, messageAt, settle, type Ctx, type Ev, type Marker, type Rule, type SourceDecl } from "../src/rules.ts";
+import { BUILTIN, conv, hit, keysOf, matchOf, matches, messageAt, settle, sourceOf, taskText, type Ctx, type Ev, type Marker, type Rule, type SourceDecl } from "../src/rules.ts";
 
 const SOURCES: SourceDecl[] = [
   { connection: "google_workspace", prefix: "gmail", label: "Email", channels: false, conv: "{thread}" },
@@ -32,8 +32,11 @@ test("rules settle in order: owner, signals, module, builtin, judgment", () => {
   expect(settle(mail(), ctx()).action).toBe("judge");
   // A conversation whose task closed gets no second task from code: re-labelling it is judged.
   expect(settle(label("t8", "label_added"), ctx({ markers: [{ conv: "gmail:t8", task: "8", number: 8, key: null, author: null, open: false, keys: [] }] })).action).toBe("judge");
-  // The owner's rule on a sender comes before the module's rule.
-  expect(settle(mail({ kind: "calendar_reply" }), ctx({ rules: [owner("google_workspace|author|dana@acme.com", "drop")] }))).toMatchObject({ action: "drop", rule: "page:google_workspace|author|dana@acme.com" });
+  // An owner sender rule with no kind targets messages, so another kind's module leave still settles it.
+  expect(settle(mail({ kind: "calendar_reply" }), ctx({ rules: [owner("google_workspace|author|dana@acme.com", "drop")] }))).toMatchObject({ action: "leave", rule: "module:aria:leave" });
+  // An owner rule scoped to the event's kind comes before the module's rule.
+  const scoped: Rule = { ...owner("google_workspace|author|dana@acme.com", "drop"), match: { connection: "google_workspace", kind: ["calendar_reply"], author: ["dana@acme.com"] } };
+  expect(settle(mail({ kind: "calendar_reply" }), ctx({ rules: [scoped] }))).toMatchObject({ action: "drop", rule: "page:google_workspace|author|dana@acme.com" });
   // A route to an agent happens in code only when the agent can take it; otherwise the item is judged.
   const sl: Ev = { connection: "slack", resource: "C1", id: "C1:1.1", kind: "message", author: "U1", text: "the build broke" };
   const route = owner("slack|resource|C1", "route:engineer");
@@ -95,19 +98,81 @@ test("the selector matches as the legacy one does", () => {
 const declared = (module: string) => {
   const y = z.object({ contributes: z.object({ "intake.sources?": z.array(z.looseObject({})).default([]), "intake.rules?": z.array(z.looseObject({ match: z.looseObject({}), action: z.string(), id: z.string() })).default([]) }).partial() }).parse(Bun.YAML.parse(readFileSync(new URL(`../../${module}/manifest.yaml`, import.meta.url), "utf8")));
   const rules: Rule[] = (y.contributes["intake.rules?"] ?? []).map((r) => ({ origin: "module", match: r.match, action: r.action, source: `module:${module}:${r.id}` }));
-  const sources: SourceDecl[] = z.array(z.object({ connection: z.string(), prefix: z.string(), label: z.string(), channels: z.boolean().optional() })).parse(y.contributes["intake.sources?"] ?? []).map(({ channels, ...rest }) => (channels === undefined ? rest : { ...rest, channels }));
+  const sources: SourceDecl[] = z.array(z.object({ connection: z.string(), prefix: z.string(), label: z.string(), channels: z.boolean().optional(), conv: z.string().optional(), kind: z.array(z.string()).optional() })).parse(y.contributes["intake.sources?"] ?? []).map(({ channels, conv, kind, ...rest }) => ({ ...rest, ...(channels === undefined ? {} : { channels }), ...(conv === undefined ? {} : { conv }), ...(kind === undefined ? {} : { kind }) }));
   return { rules, sources };
 };
 
 test("microsoft declares its mail source and leaves OneDrive file changes, so a file is never judged as mail", () => {
   const { rules, sources } = declared("microsoft");
-  expect(sources).toEqual([{ connection: "microsoft_365", prefix: "outlook", label: "Email", channels: false }]);
+  expect(sources).toEqual([
+    { connection: "microsoft_365", prefix: "outlook", label: "Email", channels: false, kind: ["message"] },
+    { connection: "microsoft_365", prefix: "drive", label: "Drive", channels: false, conv: "{thread}", kind: ["drive_file"] },
+  ]);
   const c: Ctx = { rules: [...rules, ...BUILTIN], marker: () => undefined, refuse: () => "it is not on the team", sources, labels: ["aiden"] };
   const file: Ev = { connection: "microsoft_365", resource: "owner@example.com", id: "owner@example.com:f1", kind: "drive_file", text: "Budget.xlsx" };
   expect(settle(file, c)).toMatchObject({ action: "leave", rule: "module:microsoft:microsoft-drive-files" });
   const mailEv: Ev = { connection: "microsoft_365", resource: "owner@example.com", id: "owner@example.com:m1", kind: "message", thread: "AAQk1", author: "dana@acme.com", text: "Renewal\nSign off?" };
   expect(settle(mailEv, c).action).toBe("judge");
   expect(conv(mailEv, { sources })).toBe("outlook:owner_example.com:AAQk1");
+});
+
+test("an owner sender rule does not match a Drive file on the same connection; a message from that sender still routes", () => {
+  for (const [module, connection, fileRule] of [
+    ["google", "google_workspace", "module:google:google-drive-files"],
+    ["microsoft", "microsoft_365", "module:microsoft:microsoft-drive-files"],
+  ] as const) {
+    const { rules, sources } = declared(module);
+    const senderRule = owner(`${connection}|author|dana@acme.com`, "route:chief-of-staff");
+    const c: Ctx = { rules: [senderRule, ...rules, ...BUILTIN], marker: () => undefined, refuse: () => undefined, sources, labels: ["aiden"] };
+    const file: Ev = { connection, resource: "owner@example.com", id: "owner@example.com:doc1", kind: "drive_file", thread: "doc1", author: "dana@acme.com", author_name: "Dana", at: "2026-12-24T19:52:11.484Z", data: { modified_time: "2026-02-12T10:00:00Z" } };
+    expect(settle(file, c)).toMatchObject({ action: "leave", rule: fileRule });
+    // The connection's Drive source names Drive files: a Drive file is never an Email/gmail item.
+    expect(conv(file, { sources })).toBe("drive:doc1");
+    expect(taskText(file, settle(file, c), { sources }).title).toBe("Drive from Dana");
+    const message: Ev = { connection, resource: "owner@example.com", id: "owner@example.com:m1", kind: "message", thread: "t1", author: "dana@acme.com", author_name: "Dana", text: "Can you sign off?" };
+    expect(settle(message, c)).toMatchObject({ action: "route", target: "chief-of-staff", rule: senderRule.source });
+    // A rule explicitly scoped to the event kind still runs before the module's leave.
+    const explicit: Rule = { ...senderRule, match: { ...senderRule.match, kind: ["drive_file"] } };
+    expect(settle(file, { ...c, rules: [explicit, ...rules, ...BUILTIN] })).toMatchObject({ action: "route", target: "chief-of-staff", rule: explicit.source });
+  }
+});
+
+test("owner sender/channel rules and learned keys carry the event kind", () => {
+  expect(matchOf("google_workspace|author|dana@acme.com")).toEqual({ connection: "google_workspace", author: ["dana@acme.com"] });
+  expect(matchOf("google_workspace|resource|C1")).toEqual({ connection: "google_workspace", resource: ["C1"] });
+  expect(matchOf("google_workspace|author|dana@acme.com", "drive_file")).toEqual({ connection: "google_workspace", kind: ["drive_file"], author: ["dana@acme.com"] });
+  const file: Ev = { connection: "google_workspace", resource: "owner@example.com", id: "owner@example.com:doc1", kind: "drive_file", thread: "doc1", author: "dana@acme.com" };
+  expect(keysOf(file, { sources: SOURCES })[0]).toEqual({ key: "google_workspace|author|dana@acme.com", match: { connection: "google_workspace", kind: ["drive_file"], author: ["dana@acme.com"] } });
+});
+
+test("source identity picks a declaration by event kind, prefers an exact one, and falls back for an undeclared kind", () => {
+  const sources: SourceDecl[] = [
+    { connection: "google_workspace", prefix: "gmail", label: "Email", channels: false, conv: "{thread}", kind: ["message", "label_added"] },
+    { connection: "google_workspace", prefix: "drive", label: "Drive", kind: ["drive_file"] },
+  ];
+  const ev = (kind: string): Ev => ({ connection: "google_workspace", resource: "owner@example.com", id: "x", kind, thread: "t1" });
+  expect(conv(ev("message"), { sources })).toBe("gmail:t1");
+  expect(conv(ev("drive_file"), { sources })).toBe("drive:owner_example.com:t1");
+  expect(conv(ev("other"), { sources })).toBe("google_workspace:owner_example.com:t1");
+  // An unqualified declaration names the kinds no exact declaration names, never overriding an exact one.
+  const mixed = [...sources, { connection: "google_workspace", prefix: "misc", label: "Misc" }];
+  expect(conv(ev("message"), { sources: mixed })).toBe("gmail:t1");
+  expect(conv(ev("other"), { sources: mixed })).toBe("misc:owner_example.com:t1");
+  expect(sourceOf({ sources }, "google_workspace", "other")).toMatchObject({ prefix: "google_workspace", type: "google_workspace" });
+});
+
+test("an owner rule covers an unqualified source's events but not a kind a module leaves", () => {
+  const sources: SourceDecl[] = [
+    { connection: "google_workspace", prefix: "gmail", label: "Email", channels: false, kind: ["message"] },
+    { connection: "google_workspace", prefix: "misc", label: "Misc", channels: false },
+  ];
+  const left: Rule = { origin: "module", match: { connection: "google_workspace", kind: ["drive_file"] }, action: "leave", source: "module:x:leave-drive" };
+  const senderRule = owner("google_workspace|author|dana@acme.com", "route:chief-of-staff");
+  const c: Ctx = { rules: [senderRule, left, ...BUILTIN], marker: () => undefined, refuse: () => undefined, sources, labels: [] };
+  const ev = (kind: string): Ev => ({ connection: "google_workspace", resource: "owner@example.com", id: "x", kind, author: "dana@acme.com", thread: "t1" });
+  expect(settle(ev("message"), c)).toMatchObject({ action: "route", target: "chief-of-staff" });
+  expect(settle(ev("other"), c)).toMatchObject({ action: "route", target: "chief-of-staff" });
+  expect(settle(ev("drive_file"), c)).toMatchObject({ action: "leave", rule: "module:x:leave-drive" });
 });
 
 test("Outlook items are ordered by their own sent time", () => {

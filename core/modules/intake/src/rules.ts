@@ -101,9 +101,9 @@ export type Settled = { action: "drop" | "leave" | "route" | "close" | "judge"; 
 export type Ctx = { rules: Rule[]; marker: (conv: string) => Marker | undefined; refuse: (agent: string, connection: string) => string | undefined; sources: SourceDecl[]; labels: string[] };
 // How a source module names its items (`intake.sources` contributions): a source with none gets its connection name and channels.
 // `conv`: the conversation key after the prefix, `{resource}:{thread}` unless it names the thread alone (a mailbox's thread ids are the
-// vendor's own, so the account is not part of them). `clear`: the call that takes what asked for the agents off a conversation whose task
-// closed (`{thread}` and `{account}` filled in).
-export type SourceDecl = { connection: string; prefix: string; label: string; channels?: boolean; conv?: string; clear?: { tool: string; args: Record<string, unknown> } };
+// vendor's own, so the account is not part of them). `kind`: the event kinds the source names (default: every kind). `clear`: the call
+// that takes what asked for the agents off a conversation whose task closed (`{thread}` and `{account}` filled in).
+export type SourceDecl = { connection: string; prefix: string; label: string; channels?: boolean; conv?: string; kind?: string[]; clear?: { tool: string; args: Record<string, unknown> } };
 
 // ---- The event selector, a copy of core's matcher ----
 
@@ -131,8 +131,10 @@ export function matches(s: Selector, e: Pick<Ev, "connection" | "resource" | "ki
 const lastPart = (id: string) => id.slice(id.lastIndexOf(":") + 1);
 /** A marker as the task store accepts it. */
 export const safe = (s: string) => s.replace(/[^\w.:/@#-]/g, "-").slice(0, 200);
-export const sourceOf = (ctx: Pick<Ctx, "sources">, connection: string) => {
-  const s = ctx.sources.find((x) => x.connection === connection);
+/** The source declaration that names an event: an exact match on the connection and kind, else an unqualified one for the connection. */
+export const sourceOf = (ctx: Pick<Ctx, "sources">, connection: string, kind?: string) => {
+  const forConnection = ctx.sources.filter((x) => x.connection === connection);
+  const s = (kind === undefined ? undefined : forConnection.find((x) => x.kind?.includes(kind))) ?? forConnection.find((x) => !x.kind) ?? (kind === undefined ? forConnection[0] : undefined);
   return s ? { prefix: s.prefix, type: s.label, channels: s.channels !== false, conv: s.conv } : { prefix: connection, type: connection, channels: true, conv: undefined };
 };
 const isReaction = (ev: Pick<Ev, "kind">) => ev.kind.startsWith("reaction_");
@@ -143,7 +145,7 @@ const threadOf = (ev: Ev): string => ev.thread ?? str(ev.data?.thread) ?? lastPa
 
 /** The conversation `ev` names `thread` in, as task markers write it (a source's `conv` template says whether the resource is part of it). */
 function convIn(ev: Ev, ctx: Pick<Ctx, "sources">, thread: string, pin = false): string {
-  const src = sourceOf(ctx, ev.connection);
+  const src = sourceOf(ctx, ev.connection, ev.kind);
   const resource = ev.resource.replace(/@/g, "_");
   const tail = src.conv ? src.conv.replace("{resource}", resource).replace("{thread}", thread) : `${resource}:${thread}`;
   return safe(`${src.prefix}:${pin ? "pin:" : ""}${tail}`);
@@ -164,22 +166,23 @@ export const pinnedThread = (ev: Ev, ctx: Pick<Ctx, "sources">): string => convI
  */
 export function alertScope(ev: Ev, ctx: Pick<Ctx, "sources">): string {
   const threaded = !isReaction(ev) && (ev.thread ?? str(ev.data?.thread));
-  return !threaded && sourceOf(ctx, ev.connection).channels ? safe(`chat:${ev.connection}:${ev.resource}`) : conv(ev, ctx);
+  return !threaded && sourceOf(ctx, ev.connection, ev.kind).channels ? safe(`chat:${ev.connection}:${ev.resource}`) : conv(ev, ctx);
 }
 
 /** The narrow keys of an item: its sender (a task marker's key; an owner rule's), and its channel when the source has channels. */
 export function keysOf(ev: Ev, ctx: Pick<Ctx, "sources">): { key: string; match: Match; name?: string }[] {
   const out: { key: string; match: Match; name?: string }[] = [];
   const rn = str(ev.data?.resource_name);
-  if (ev.author) out.push({ key: `${ev.connection}|author|${ev.author}`, match: { connection: ev.connection, author: [ev.author] }, ...(ev.author_name ? { name: ev.author_name } : {}) });
-  if (sourceOf(ctx, ev.connection).channels) out.push({ key: `${ev.connection}|resource|${ev.resource}`, match: { connection: ev.connection, resource: [ev.resource] }, ...(rn ? { name: rn } : {}) });
+  if (ev.author) out.push({ key: `${ev.connection}|author|${ev.author}`, match: { connection: ev.connection, kind: [ev.kind], author: [ev.author] }, ...(ev.author_name ? { name: ev.author_name } : {}) });
+  if (sourceOf(ctx, ev.connection, ev.kind).channels) out.push({ key: `${ev.connection}|resource|${ev.resource}`, match: { connection: ev.connection, kind: [ev.kind], resource: [ev.resource] }, ...(rn ? { name: rn } : {}) });
   return out;
 }
 
-export function matchOf(key: string): Match {
+/** An owner sender/channel rule's match: a learned rule names the event kind it came from; an unscoped one leaves it out. */
+export function matchOf(key: string, kind?: string): Match {
   const [connection = "", field, ...rest] = key.split("|");
   const v = rest.join("|");
-  return field === "author" ? { connection, author: [v] } : { connection, resource: [v] };
+  return field === "author" ? { connection, ...(kind ? { kind: [kind] } : {}), author: [v] } : { connection, ...(kind ? { kind: [kind] } : {}), resource: [v] };
 }
 
 /** Low-value items (Cc only, a muted chat, a categorised mail, a group message not to the owner). */
@@ -194,6 +197,51 @@ export function hit(m: Match, ev: Ev): boolean {
   if (m.present && !m.present.every((k) => Boolean(ev.data?.[k]))) return false;
   const { held: _held, present: _present, ...sel } = m;
   return matches({ ...sel, connection: sel.connection ?? "*", resource: sel.resource ?? "*" }, ev);
+}
+
+/**
+ * An owner sender/channel rule that names a kind matches only it. One that names none targets the source's declared kinds,
+ * and never a kind a module leaves: a mail rule cannot act on a Drive file or a calendar reply, while a sender rule for a
+ * source with no declared kinds (a chat, an issue tracker) still applies to its items.
+ */
+function ownerHit(r: Rule, ev: Ev, ctx: Pick<Ctx, "sources">, left: boolean): boolean {
+  if (!hit(r.match, ev)) return false;
+  if (r.match.kind !== undefined) return true;
+  if (left) return false;
+  const decls = ctx.sources.filter((s) => s.connection === ev.connection);
+  return !decls.length || decls.some((s) => !s.kind || s.kind.includes(ev.kind));
+}
+
+type OwnerScope = { all: boolean; kinds: Set<string>; left: Set<string> };
+
+function leaveKinds(connection: string, ctx: Pick<Ctx, "rules">): Set<string> {
+  const left = new Set<string>();
+  for (const r of ctx.rules) {
+    if (r.origin !== "module" || r.action !== "leave") continue;
+    if (r.match.connection && r.match.connection !== connection) continue;
+    for (const k of r.match.kind ?? []) left.add(k);
+  }
+  return left;
+}
+
+function ownerScope(match: Match, connection: string, ctx: Pick<Ctx, "sources" | "rules">): OwnerScope {
+  const left = leaveKinds(connection, ctx);
+  if (match.kind) return { all: false, kinds: new Set(match.kind), left };
+  const decls = ctx.sources.filter((s) => s.connection === connection);
+  if (!decls.length || decls.some((s) => !s.kind)) return { all: true, kinds: new Set(), left };
+  const kinds = new Set<string>();
+  for (const d of decls) for (const k of d.kind ?? []) if (!left.has(k)) kinds.add(k);
+  return { all: false, kinds, left };
+}
+
+/** Whether two owner rules for one key can match the same item: their kinds intersect on this connection. */
+export function ownerOverlaps(a: Match, b: Match, connection: string, ctx: Pick<Ctx, "sources" | "rules">): boolean {
+  const sa = ownerScope(a, connection, ctx), sb = ownerScope(b, connection, ctx);
+  const has = (s: OwnerScope, k: string) => (s.all ? !s.left.has(k) : s.kinds.has(k));
+  if (sa.all && sb.all) return true;
+  if (sa.all) return [...sb.kinds].some((k) => has(sa, k));
+  if (sb.all) return [...sa.kinds].some((k) => has(sb, k));
+  return [...sa.kinds].some((k) => sb.kinds.has(k));
 }
 
 export const BUILTIN: Rule[] = [
@@ -236,13 +284,14 @@ function decide(ev: Ev, ctx: Ctx): Settled {
   const c = conv(ev, ctx);
   if (ev.held) return { action: "leave", why: "a summoned teammate handles it" };
   const byOrigin = (o: Origin) => ctx.rules.filter((r) => r.origin === o);
+  const left = byOrigin("module").some((r) => r.action === "leave" && hit(r.match, ev));
   for (const r of byOrigin("owner")) {
-    if (!hit(r.match, ev)) continue;
+    if (!ownerHit(r, ev, ctx, left)) continue;
     const s = act(r, ev, ctx, c);
     if (s) return s;
   }
   if (isLabel(ev) || isReaction(ev)) {
-    const src = sourceOf(ctx, ev.connection);
+    const src = sourceOf(ctx, ev.connection, ev.kind);
     const label = str(ev.data?.label);
     if (isLabel(ev)) {
       // A label another consumer asked a source to report is that consumer's.
@@ -280,7 +329,7 @@ function decide(ev: Ev, ctx: Ctx): Settled {
  * password or reset link in it would land in the task; the agent adds a one-line summary in its own words.
  */
 export function taskText(ev: Ev, s: Settled, ctx: Pick<Ctx, "sources">): { title: string; body: string } {
-  const src = sourceOf(ctx, ev.connection);
+  const src = sourceOf(ctx, ev.connection, ev.kind);
   const who = ev.author_name ?? ev.author ?? "someone";
   const pinned = isReaction(ev);
   const title = `${src.type}${pinned ? " you pinned" : ` from ${who}`}`.slice(0, 200);

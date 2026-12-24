@@ -76,14 +76,19 @@ agents:
   retired-bot:
     name: Retired
     enabled: false
-    connections: { slack: read }`,
+    connections: { slack: read }
+  google-reader:
+    name: Google reader
+    description: Reads mail and Drive.
+    connections: { google_workspace: read }`,
   },
   calendar: {
     manifest: `contributes:
   intake.rules?:
     - { id: leave-replies, match: { connection: google_workspace, kind: [calendar_reply] }, action: leave }
+    - { id: leave-drive-files, match: { connection: google_workspace, kind: [drive_file] }, action: leave }
   intake.sources?:
-    - { id: gmail, connection: google_workspace, prefix: gmail, label: Email, channels: false, conv: "{thread}", clear: { tool: gmail_label, args: { thread_id: "{thread}", remove: [Aiden], account: "{account}" } } }
+    - { id: gmail, connection: google_workspace, prefix: gmail, label: Email, channels: false, conv: "{thread}", kind: [message, calendar_reply, label_added, label_removed], clear: { tool: gmail_label, args: { thread_id: "{thread}", remove: [Aiden], account: "{account}" } } }
     - { id: slack, connection: slack, prefix: slack, label: Slack }`,
   },
   "chief-of-staff": CHIEF_OF_STAFF,

@@ -10,7 +10,7 @@ export type Row = Record<string, unknown>;
 const s = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
 const strs = (v: unknown): string[] | undefined => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : undefined);
 
-function asMatch(v: unknown): Match {
+export function asMatch(v: unknown): Match {
   if (!isMap(v)) return {};
   const m: Match = {};
   const conn = s(v.connection);
@@ -80,8 +80,9 @@ export async function sourceDecls(host: HostApi["host"]): Promise<SourceDecl[]> 
     const connection = s(e.entry.connection), prefix = s(e.entry.prefix), label = s(e.entry.label);
     if (!connection || !prefix || !label) return [];
     const conv = s(e.entry.conv);
+    const kind = strs(e.entry.kind);
     const clear = isMap(e.entry.clear) && s(e.entry.clear.tool) && isMap(e.entry.clear.args) ? { tool: String(e.entry.clear.tool), args: { ...e.entry.clear.args } } : undefined;
-    return [{ connection, prefix, label, ...(e.entry.channels === false ? { channels: false } : {}), ...(conv ? { conv } : {}), ...(clear ? { clear } : {}) }];
+    return [{ connection, prefix, label, ...(e.entry.channels === false ? { channels: false } : {}), ...(conv ? { conv } : {}), ...(kind?.length ? { kind } : {}), ...(clear ? { clear } : {}) }];
   });
 }
 
