@@ -1782,6 +1782,65 @@ test("fleet_status lists an enabled vendor-MCP connection no agent holds, and co
   expect(await w.tx((x) => connectionGrants(x.tx, x.ws, "nope"))).toEqual({ unknown: ["clickhouse", "grafana", "intake"] });
 }, 60_000);
 
+test("connectionGrants pages a large inventory by agent and tool without omission, and ends only after every row was served", async () => {
+  w = await world();
+  await w.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'clickhouse', 'official', 'd', 'loaded') on conflict do nothing", [w.ws]);
+  await w.q("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'clickhouse', 'clickhouse', '{\"kind\":\"mcp\"}', 'connected')", [w.ws]);
+  // One agent holds more tools than one page fits, so its tools must continue on the next page.
+  const holder = (await w.q("insert into core.agents (workspace_id, key, name, model) values ($1, 'holder', 'Holder', 'test') returning id", [w.ws]))[0]?.id;
+  const many = Array.from({ length: 400 }, (_, i) => `tool_${String(i).padStart(3, "0")}_${"x".repeat(40)}`);
+  await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) select $1, $2, 'clickhouse', unnest($3::text[])", [w.ws, holder, many]);
+  // Many agents with two tools each: the inventory spans several pages of agents too.
+  const keys = Array.from({ length: 80 }, (_, i) => `agent-${String(i).padStart(3, "0")}`);
+  await w.q("insert into core.agents (workspace_id, key, name, model) select $1, k, 'Agent', 'test' from unnest($2::text[]) k", [w.ws, keys]);
+  await w.q(
+    `insert into core.grants (workspace_id, agent_id, connection, tool)
+     select $1, a.id, 'clickhouse', t.tool
+       from core.agents a
+       cross join lateral (values ('read_' || a.key || '_' || repeat('a', 40)), ('write_' || a.key || '_' || repeat('b', 40))) t(tool)
+      where a.workspace_id = $1 and a.key = any($2::text[])`,
+    [w.ws, keys],
+  );
+  const got = new Map<string, string[]>();
+  const firstTools = new Map<string, Set<string>>();
+  let after: string | undefined;
+  let pages = 0;
+  for (;;) {
+    const r = await w.tx((x) => connectionGrants(x.tx, x.ws, "clickhouse", after === undefined ? {} : { after }));
+    if ("unknown" in r) throw new Error("known connection reported unknown");
+    pages++;
+    expect(JSON.stringify(r).length).toBeLessThanOrEqual(14_000);
+    for (const a of r.agents) {
+      const seen = firstTools.get(a.key) ?? new Set<string>();
+      seen.add(a.tools[0] ?? "");
+      firstTools.set(a.key, seen);
+      got.set(a.key, [...(got.get(a.key) ?? []), ...a.tools]);
+    }
+    if (!r.next) break;
+    expect(r.next).not.toBe(after);
+    after = r.next;
+    expect(pages).toBeLessThan(10);
+  }
+  expect(pages).toBeGreaterThan(2);
+  expect([...got.keys()].sort()).toEqual([...keys, "holder"].sort());
+  for (const key of keys) expect(got.get(key)).toEqual([`read_${key}_${"a".repeat(40)}`, `write_${key}_${"b".repeat(40)}`]);
+  expect(got.get("holder")).toEqual(many);
+  expect((firstTools.get("holder")?.size ?? 0)).toBeGreaterThan(1);
+  // A cursor whose later rows were withdrawn answers empty, not the first page again.
+  const p1 = await w.tx((x) => connectionGrants(x.tx, x.ws, "clickhouse"));
+  if ("unknown" in p1 || !p1.next) throw new Error("expected a first page with more rows");
+  const next = p1.next;
+  await w.q("delete from core.grants where workspace_id = $1 and connection = 'clickhouse'", [w.ws]);
+  expect(await w.tx((x) => connectionGrants(x.tx, x.ws, "clickhouse", { after: next }))).toEqual({
+    connection: "clickhouse",
+    module: "clickhouse",
+    status: "connected",
+    agents: [],
+    note: "no more grants past that cursor",
+  });
+  await expect(w.tx((x) => connectionGrants(x.tx, x.ws, "clickhouse", { after: "not-a-cursor!" }))).rejects.toThrow("bad grants cursor");
+}, 60_000);
+
 test("a product-bug link alert from the Steward passes the owner gate only when the fleet cannot file the bug", async () => {
   l = await loopWorld();
   const steward = await l.agent("steward", true);

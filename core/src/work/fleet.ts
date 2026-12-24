@@ -317,21 +317,74 @@ export async function fleetStatus(
   };
 }
 
-/** Who can use connection `connection`, read from the grant table: each agent holding any of its tools, with the tools. */
-export async function connectionGrants(tx: Tx, ws: string, connection: string) {
+/** The grants answer stays inside one tool reply (the loop caps one at 16,000 characters): whole agent/tool rows are paged. */
+const GRANTS_REPLY_MAX = 14_000;
+const GRANTS_CURSOR = /^[A-Za-z0-9_-]{1,1024}$/;
+const GrantsCursor = z.object({ key: z.string(), tool: z.string() });
+type GrantsCursor = z.infer<typeof GrantsCursor>;
+const encodeGrantsCursor = (c: GrantsCursor) => Buffer.from(JSON.stringify(c)).toString("base64url");
+const decodeGrantsCursor = (cursor: string): GrantsCursor | undefined => {
+  if (!GRANTS_CURSOR.test(cursor)) return undefined;
+  return GrantsCursor.safeParse(parseJson(Buffer.from(cursor, "base64url").toString("utf8"))).data;
+};
+export const isGrantsCursor = (cursor: string) => decodeGrantsCursor(cursor) !== undefined;
+
+const GrantConnection = z.object({ name: z.string(), module: z.string(), status: z.string() });
+const GrantRow = z.object({ key: z.string(), name: z.string(), enabled: z.boolean(), tool: z.string() });
+
+/** Who can use connection `connection`, read from the grant table: each agent holding any of its tools, with the tools.
+ *  A page holds whole grant rows until the answer fits `GRANTS_REPLY_MAX`; `next` is the cursor of the first row left. */
+export async function connectionGrants(tx: Tx, ws: string, connection: string, o: { after?: string } = {}) {
   const c = (await tx.query("select name, module, status from core.connections where workspace_id = $1 and name = $2", [ws, connection])).rows[0];
   if (!c) {
     const names = (await tx.query("select name from core.connections where workspace_id = $1 order by name", [ws])).rows.map((r) => String(r.name));
     return { unknown: names };
   }
+  const after = o.after === undefined ? undefined : decodeGrantsCursor(o.after);
+  if (o.after !== undefined && !after) throw new Error("bad grants cursor");
+  const params: unknown[] = [ws, connection];
+  let where = "g.workspace_id = $1 and g.connection = $2";
+  if (after) {
+    params.push(after.key, after.tool);
+    where += " and (a.key, g.tool) >= ($3, $4)";
+  }
   const { rows } = await tx.query(
-    `select a.key, a.name, a.enabled, array_agg(g.tool order by g.tool) as tools from core.grants g join core.agents a on a.workspace_id = g.workspace_id and a.id = g.agent_id
-     where g.workspace_id = $1 and g.connection = $2 group by a.key, a.name, a.enabled order by a.key`,
-    [ws, connection],
+    `select a.key, a.name, a.enabled, g.tool from core.grants g join core.agents a on a.workspace_id = g.workspace_id and a.id = g.agent_id
+     where ${where} order by a.key, g.tool`,
+    params,
   );
-  const agents = rows.map((r) => z.object({ key: z.string(), name: z.string(), enabled: z.boolean(), tools: z.array(z.string()) }).parse(r));
-  const conn = z.object({ name: z.string(), module: z.string(), status: z.string() }).parse(c);
-  return { connection: conn.name, module: conn.module, status: conn.status, agents, ...(agents.length ? {} : { note: "no agent holds any tool of this connection" }) };
+  const conn = GrantConnection.parse(c);
+  const all = z.array(GrantRow).parse(rows);
+  const page = (upto: number) => {
+    const grouped = new Map<string, { key: string; name: string; enabled: boolean; tools: string[] }>();
+    for (const r of all.slice(0, upto)) {
+      const held = grouped.get(r.key) ?? { key: r.key, name: r.name, enabled: r.enabled, tools: [] };
+      held.tools.push(r.tool);
+      grouped.set(r.key, held);
+    }
+    const more = upto < all.length ? all[upto] : undefined;
+    return {
+      connection: conn.name,
+      module: conn.module,
+      status: conn.status,
+      agents: [...grouped.values()],
+      ...(more ? { next: encodeGrantsCursor({ key: more.key, tool: more.tool }) } : {}),
+      ...(upto === 0 && !after ? { note: "no agent holds any tool of this connection" } : {}),
+      ...(upto === 0 && after ? { note: "no more grants past that cursor" } : {}),
+    };
+  };
+  if (!all.length) return page(0);
+  let low = 1;
+  let high = all.length;
+  let best = 1;
+  while (low <= high) {
+    const mid = Math.floor((low + high) / 2);
+    if (JSON.stringify(page(mid)).length <= GRANTS_REPLY_MAX) {
+      best = mid;
+      low = mid + 1;
+    } else high = mid - 1;
+  }
+  return page(best);
 }
 
 const Profile = z.object({ id: z.string(), key: z.string(), name: z.string(), enabled: z.boolean(), enabled_by: z.string(), handbook: z.string(), rules: z.string().nullable(), skills: z.array(z.string()), description: z.string() });
