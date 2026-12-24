@@ -69,7 +69,7 @@ collaborator comments, or adds `agent-build` to build it as written). With both 
    - **A bug, high impact, high cost** (the fix adds lasting weight or a trade-off): `real` with your recommended fix, and the
      alternatives you ruled out in the text.
    - **Not a bug or a request** (a question, a usage problem, a claim the code disproves, behaviour the code or docs state on
-     purpose): `invalid`.
+     purpose): `invalid`. An issue a maintainer said to keep open gets `note`.
    - **Low impact, or a defect that belongs to an upstream project or another owner:** `note` saying why (or where it
      belongs); it stays open for the owner and for new evidence.
    - **Missing details, or an empty body or untouched template:** `ask`, once, for exactly what is missing (version, steps,
