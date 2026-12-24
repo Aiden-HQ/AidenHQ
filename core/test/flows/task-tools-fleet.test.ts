@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { boardPart } from "../../src/board/index.ts";
 import { AttemptId, TaskId, type Actor } from "../../src/kinds/index.ts";
-import { BUCKETS, close, comment, createTask } from "../../src/work/index.ts";
+import { BUCKETS, close, comment, connectionGrants, createTask } from "../../src/work/index.ts";
 import { external } from "../fixture.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
 import { answer, loopWorld, type LoopWorld } from "../loop-world.ts";
@@ -170,6 +170,33 @@ test("fleet_catalog searches row values, not shared field names", async () => {
   const r = await run(l, aiden, () => agentTask(l, aiden, { title: "catalog" }), ["fleet_catalog", { section: "agents", query: "internal" }]);
   expect(r.out[0]).not.toContain('"key":"chief-of-staff"');
   expect(r.out[0]).toContain('"agents":[]');
+}, 30_000);
+
+test("fleet_catalog grants pages a long inventory through `after` and refuses a cursor from elsewhere", async () => {
+  const l = (w = await fresh());
+  const aiden = await l.agent("chief-of-staff");
+  await grantCore(l, aiden, "fleet_catalog");
+  await l.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'clickhouse', 'official', 'd', 'loaded') on conflict do nothing", [l.ws]);
+  await l.q("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'clickhouse', 'clickhouse', '{}', 'connected')", [l.ws]);
+  await l.q("insert into core.agents (workspace_id, key, name, model) values ($1, 'reader', 'Reader', 'test')", [l.ws]);
+  await l.q(
+    "insert into core.grants (workspace_id, agent_id, connection, tool) select $1, a.id, 'clickhouse', 'tool_' || n || '_' || repeat('x', 50) from core.agents a cross join generate_series(1, 350) n where a.workspace_id = $1 and a.key = 'reader'",
+    [l.ws],
+  );
+  const first = await l.tx((x) => connectionGrants(x.tx, x.ws, "clickhouse"));
+  if ("unknown" in first || !first.next) throw new Error("expected a first page with more rows");
+  const r = await run(
+    l,
+    aiden,
+    () => agentTask(l, aiden, { title: "catalog grant pages" }),
+    ["fleet_catalog", { section: "grants", query: "clickhouse", after: first.next }],
+    ["fleet_catalog", { section: "grants", query: "clickhouse", after: "not-a-grants-cursor" }],
+    ["fleet_catalog", { section: "agents", after: first.next }],
+  );
+  expect(r.out[0]).toContain('"tool_99_');
+  expect(r.out[0]).not.toContain('"next"');
+  expect(r.out[1]).toContain("bad_cursor");
+  expect(r.out[2]).toContain("bad_args");
 }, 30_000);
 
 test("fleet_catalog names the agent that takes code work, and follows the setting", async () => {

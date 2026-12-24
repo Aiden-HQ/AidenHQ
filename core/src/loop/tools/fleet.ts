@@ -4,7 +4,7 @@ import { view as memoryView } from "../../memory/index.ts";
 import { holds } from "../../policy/index.ts";
 import { within } from "../../proc/index.ts";
 import { LIMIT, type Tx } from "../../store/index.ts";
-import { agentReview, askConnect, fleetStatus, isAgentReviewCursor, unarmedTaskIds, type AttemptCtx, claimOnce, codeAgentIn, fleetCatalog, connectionGrants, fleetCosts, runNow, FRESH_MS, myChat, ownerWords, coachDue, linkedAsks, linkedSaid, readLinked, unstampRecheck, ownerCards, ownerRecheck, recheckRows, RecheckSlice, recordReview, reviewHistory } from "../../work/index.ts";
+import { agentReview, askConnect, fleetStatus, isAgentReviewCursor, isGrantsCursor, unarmedTaskIds, type AttemptCtx, claimOnce, codeAgentIn, fleetCatalog, connectionGrants, fleetCosts, runNow, FRESH_MS, myChat, ownerWords, coachDue, linkedAsks, linkedSaid, readLinked, unstampRecheck, ownerCards, ownerRecheck, recheckRows, RecheckSlice, recordReview, reviewHistory } from "../../work/index.ts";
 import { error, ok, refOf, stale, type Handlers, infoById, infoByNumber, type SetupGuide, task, answer, isRefusal, refused } from "../core-kit.ts";
 
 // The fleet's tools: its status, cost, catalog and control, and the settler's own tools
@@ -164,6 +164,7 @@ export const FLEET_HANDLERS = {
     return ok(JSON.stringify(rows));
   }),
   fleet_catalog: task(async ({ e, a, ws, name, read }, p) => {
+    if (p.after !== undefined && p.section !== "grants") return error("bad_args", "after pages one connection's grants: pass section \"grants\" and its query");
     if (p.section === "setup") {
       const [module = "", way] = (p.query ?? "").trim().split("/");
       if (!module) return error("need_module", "name the module in `query`: \"google\", or \"google/create\" for one way's steps");
@@ -175,7 +176,8 @@ export const FLEET_HANDLERS = {
     if (p.section === "grants") {
       const connection = (p.query ?? "").trim();
       if (!connection) return error("need_connection", "name the connection in `query` (a name from section \"connections\"): the answer lists the agents holding its tools");
-      const who = await read((tx) => connectionGrants(tx, ws, connection));
+      if (p.after !== undefined && !isGrantsCursor(p.after)) return error("bad_cursor", "after is not one from a grants answer's `next`: pass it back unchanged");
+      const who = await read((tx) => connectionGrants(tx, ws, connection, p.after === undefined ? {} : { after: p.after }));
       return "unknown" in who ? error("unknown_connection", `no connection ${connection.slice(0, 60)}; the connections are ${who.unknown.join(", ")}`) : ok(JSON.stringify(who));
     }
     const all = await read((tx) => fleetCatalog(tx, ws));
