@@ -574,19 +574,20 @@ test("an app reaches its gate and Postgres by name and nothing else, and the gat
   const address = (await until("an address", async () => (await port.status(name))?.address ?? undefined)) ?? "";
   const fromGate = () => sh("docker", ["exec", GATE, "bun", "-e", `console.log((await fetch("http://${address}/health")).status)`]).trim();
   expect(fromGate()).toBe("200");
-  // A gate recreated by an apply loses its networks; the sweep its start brings joins it again at the same address.
   const net = `aidenhq-app-${name}`, gateIp = () => spawnSync("docker", ["inspect", "-f", `{{with index .NetworkSettings.Networks "${net}"}}{{.IPAddress}}{{end}}`, GATE], { encoding: "utf8" }).stdout.trim();
   const before = gateIp();
-  sh("docker", ["network", "disconnect", "-f", net, GATE]);
-  sh("docker", ["restart", "-t", "0", GATE]);
-  expect(await until("the gate to rejoin", async () => gateIp() || undefined, 30_000)).toBe(before);
-  expect(fromGate()).toBe("200");
   // A lost event stream is followed again, with one sweep for what it may have missed: a disconnect alone is no event.
   sh("docker", ["network", "disconnect", "-f", net, GATE]);
+  expect(gateIp()).toBe("");
   const events = sh("pgrep", ["-P", String(proc?.pid), "-f", " events "]).split("\n").filter(Boolean);
   expect(events).toHaveLength(1);
   process.kill(Number(events[0]), "SIGKILL");
   expect(await until("the gate to rejoin after the reconnect", async () => gateIp() || undefined, 30_000)).toBe(before);
+  // A gate recreated by an apply loses its networks; the sweep its start brings joins it again at the same address.
+  sh("docker", ["network", "disconnect", "-f", net, GATE]);
+  sh("docker", ["restart", "-t", "0", GATE]);
+  expect(await until("the gate to rejoin after its start", async () => gateIp() || undefined, 30_000)).toBe(before);
+  expect(fromGate()).toBe("200");
   await port.stop(name, 1, { remove: true });
   await port.stop(other, 1, { remove: true });
 }, 180_000);

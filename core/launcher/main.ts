@@ -119,7 +119,7 @@ function sweeper(cfg: Config, rt: Runtime) {
 async function main() {
   const cfg = loadConfig(process.env);
   const runtime = await runtimeOf(cfg);
-  const rt = dockerRuntime({ runtimeClass: runtime, state: cfg.state, startMs: RUN_MS });
+  const rt = dockerRuntime({ runtimeClass: runtime, state: cfg.state, startMs: RUN_MS, members: cfg.apps.members.map((m) => m.container) });
   await checkNetwork(cfg);
   // Docker's embedded DNS fails under gVisor, so boxes resolve through public resolvers.
   mkdirSync(cfg.state, { recursive: true });

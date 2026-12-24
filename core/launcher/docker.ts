@@ -173,8 +173,9 @@ const parsed = (line: string): unknown => {
 const refusedBy = (r: Result) => r.exitCode !== 0 && !r.stderr.includes("No such container");
 const DockerEvent = z.object({ Action: z.string(), Actor: z.object({ Attributes: z.record(z.string(), z.string()) }) });
 
-/** Today's runtime: the Docker CLI on the launcher's socket. `state` is the folder whose disk `disk()` reports. */
-export function dockerRuntime(o: { runtimeClass: string; state: string; startMs: number }): Runtime {
+/** Today's runtime: the Docker CLI on the launcher's socket. `state` is the folder whose disk `disk()` reports; `members`,
+ *  the containers besides the sandbox's own whose starts and ends a sweep answers. */
+export function dockerRuntime(o: { runtimeClass: string; state: string; startMs: number; members?: string[] }): Runtime {
   return {
     runtimeClass: o.runtimeClass,
     async start(i) {
@@ -237,8 +238,8 @@ export function dockerRuntime(o: { runtimeClass: string; state: string; startMs:
       if (!pinned) throw new RuntimeFailed(`${ref} has no registry digest to pin`);
       return pinned;
     },
-    // Docker's container starts and ends, followed again a second after the stream ends. `changed` hears each one, and each
-    // (re)connection; only a sandbox box's `die` is yielded.
+    // Docker's container starts and ends, followed again a second after the stream ends. `changed` hears each (re)connection,
+    // and a sandbox box's or a member's start or end; only a box's `die` is yielded.
     async *ended(signal, changed) {
       // `--since`: nothing is missed between the spawn and the subscription.
       let since = Math.floor(Date.now() / 1000);
@@ -249,10 +250,11 @@ export function dockerRuntime(o: { runtimeClass: string; state: string; startMs:
         changed?.();
         try {
           for await (const line of createInterface({ input: p.stdout })) {
-            changed?.();
             const e = DockerEvent.safeParse(parsed(line)).data;
-            if (e?.Action !== "die") continue;
+            if (!e) continue;
             const a = e.Actor.Attributes;
+            if (a[LABEL.sandbox] !== undefined || o.members?.includes(a.name ?? "")) changed?.();
+            if (e.Action !== "die") continue;
             const hint = Hint.safeParse({ id: a[LABEL.sandbox], gen: Number(a[LABEL.gen]), exitCode: a.exitCode === undefined ? null : Number(a.exitCode) });
             if (hint.success) yield { name: a.name ?? "", kind: a[LABEL.kind] ?? "", ...hint.data } satisfies Ended;
           }
