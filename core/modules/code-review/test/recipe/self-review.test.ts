@@ -81,7 +81,7 @@ test("findings are validated against the reviewed commit's tree, not the work tr
 
 const lineZero = (path: string, body: string) => ({ findings: [{ title: "[P1] at line zero", body, confidence_score: 0.9, priority: 1, code_location: { absolute_file_path: path, line_range: { start: 0, end: 0 } } }], overall_correctness: "patch is incorrect", overall_explanation: "x", overall_confidence_score: 0.9 });
 
-test("line 0: self-review does not print clean for an incorrect verdict whose only finding is dropped", { timeout: 240_000 }, async (t) => {
+test("line 0: self-review lists the no-line important finding and exits 1, not clean or incomplete", { timeout: 240_000 }, async (t) => {
   const { repo, base } = repoWith({ "s.txt": (v) => `s${v}\n` });
   sh(repo, "update-ref", "refs/remotes/origin/main", base);
   const model = await endpoint([], undefined, lineZero("s.txt", "no scenario given"));
@@ -89,8 +89,12 @@ test("line 0: self-review does not print clean for an incorrect verdict whose on
     const branch = sh(repo, "rev-parse", "--abbrev-ref", "HEAD");
     const out = await selfReview(repo, ["main", branch], model);
     if (!out) return t.skip(`codex ${PIN} is not installed and could not be fetched`);
-    assert.equal(out.status, 2, out.stdout);
-    assert.match(out.stdout, /: incomplete$/m);
+    assert.equal(out.status, 1, out.stdout);
+    assert.match(out.stdout, /^self-review: .*: 1 important finding \(.*\)$/m);
+    assert.match(out.stdout, /"title":"at line zero"/);
+    assert.match(out.stdout, /"why":"no scenario given"/);
+    assert.match(out.stdout, /"path":"s\.txt","line":0/);
+    assert.doesNotMatch(out.stdout, /: incomplete$/m);
     assert.doesNotMatch(out.stdout, /: clean/);
   } finally { model.close(); }
 });
@@ -169,7 +173,7 @@ test("what the caller typed never reaches an evidence line: a newline and a fake
   }
 });
 
-test("a finding on a file the change deletes, or makes a link, is kept file-level; a path outside the change is dropped", () => {
+test("a finding on a file the change deletes, or makes a link, is kept file-level; a missing path outside the change becomes no-line", () => {
   const { repo, base } = repoWith({ "gone.txt": (v) => (v ? "x\n" : "one\ntwo\nthree\n"), "l": (v) => (v ? "y\n" : "target\n") });
   sh(repo, "rm", "-q", "gone.txt"); rmSync(join(repo, "l")); symlinkSync("gone.txt", join(repo, "l")); sh(repo, "add", "."); sh(repo, "commit", "-qm", "delete and link");
   const head = sh(repo, "rev-parse", "HEAD");
@@ -183,6 +187,8 @@ test("a finding on a file the change deletes, or makes a link, is kept file-leve
     assert.match(kept[0]!.why, /^\[on a file this change deletes or makes a link\] /);
     assert.equal(kept[0]!.severity, "important");
   }
-  assert.equal(place([{ ...f, path: "other.txt" }], repo, reviewed, undefined, undefined, head).placed.length, 0, "a path outside the change is dropped");
-  assert.equal(place([{ ...f, path: "other.txt" }], repo, new Set(["gone.txt"]), undefined, undefined, undefined).placed.length, 0, "also at the work tree");
+  const outside = place([{ ...f, path: "other.txt" }], repo, reviewed, undefined, undefined, head).placed;
+  assert.deepEqual(outside.map((x) => [x.path, x.line, x.severity]), [["other.txt", 0, "important"]], "a missing path outside the change keeps its path as no-line context");
+  const outsideWork = place([{ ...f, path: "other.txt" }], repo, new Set(["gone.txt"]), undefined, undefined, undefined).placed;
+  assert.deepEqual(outsideWork.map((x) => [x.path, x.line, x.severity]), [["other.txt", 0, "important"]], "also at the work tree");
 });

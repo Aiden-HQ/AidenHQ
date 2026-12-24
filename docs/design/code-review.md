@@ -21,7 +21,7 @@ the head and the result's bytes, then records the review and returns one `github
 in code, important ones as line comments on changed lines, the rest in the body; no agent run and no AI review). The kernel
 answers with a `call.outcome` receipt (the effect's `ref` is the run), and only that receipt settles the run `posted` or
 `refused` with why. A review that left part of the change unread passes the head as "code review passed, with partial
-coverage".
+coverage"; an important finding whose file or line cannot be trusted is kept as a no-line important finding, not a coverage gap.
 
 ## Components
 
@@ -76,10 +76,11 @@ then placed, deduped and capped by `review.ts`:
 
 No engine gets a brief, guidance files, a checklist, the PR's text or earlier findings: each reads the change its own way, so which
 parts it read isn't tracked (`coverage_note`, never partial coverage); a failed or cut-off run is. A run with no usable answer fails
-and is tried again. Code alone keeps what is posted honest: a finding must name a real line of a file the scope keeps (the repo's
-ignore globs, lockfiles, binaries and generated files are left out), an important one in a file the PR doesn't change is a nit, a
-lost important finding (no usable place) is a gap, and a repeat of an earlier open finding (its id, or its title-based id) or one at
-an answered finding's anchor is not posted again (the earlier findings travel as the check's `previous` input, for code alone).
+and is tried again. Code alone keeps what is posted honest: findings in a file the scope keeps (the repo's ignore globs, lockfiles,
+binaries and generated files are left out) are kept; an important finding without a usable file and line is kept as a no-line
+important finding (`line: 0`, with a safe relative path shown as context) that gates like any other, while a located important one
+in a file the PR doesn't change is a nit. A repeat of an earlier open finding (its id, or its title-based id) or one at an answered
+finding's anchor is not posted again (the earlier findings travel as the check's `previous` input, for code alone).
 
 **Threat model** (owner, 2026-11-23: "we trust our agents, so malicious PRs from our agents are not an attack vector, and we don't
 run it by default on external PRs"). The review computer is the only boundary: the computer image under gVisor, with no credential
@@ -209,15 +210,17 @@ Asking Aiden "review <PR URL> with Claude Code and Codex" (the Reviewer Manager'
 
 ## The review run
 
-`recipe/review.ts`, one check job per PR head and combo: the combo's engine reviews the range once, then code keeps findings at real
-places, dedupes, ranks, withholds nits past `max_nits` and caps the list at 100. It returns findings JSON (severity `important`,
+`recipe/review.ts`, one check job per PR head and combo: the combo's engine reviews the range once, then code keeps findings (at a
+real place when they have one; an important finding without a usable place as a no-line finding, `line: 0` and a safe path or
+`""`), dedupes, ranks, withholds nits past `max_nits` and caps the list at 100. It returns findings JSON (severity `important`,
 `nit` or `pre_existing`; path, line, title, why), a `coverage` block (files in scope and excluded, `incomplete` reason) and the
 run's cost, bound into the kernel's signed receipt. Incremental runs review from the last reviewed head (only the PR's own files:
 main merged in is not the change); a force-push or rebase that drops it from the head's ancestry makes the run full.
 
-**What "important" means** is each vendor's own judgement, mapped as the engine table says. Code then makes one in a file the PR
-doesn't change a nit (GitHub gives it no thread to fix or answer on), and a docs-only change's important findings design notes
-(at most 3, never gating). Nits never gate.
+**What "important" means** is each vendor's own judgement, mapped as the engine table says. Code then makes a located one in a file
+the PR doesn't change a nit (GitHub gives it no thread to fix or answer on), keeps an important one with no usable line as a
+no-line important finding (gating and answerable from the review body), and makes a docs-only change's important findings design
+notes (at most 3, never gating). Nits never gate.
 
 ## Posting
 
@@ -238,11 +241,13 @@ changed; the acknowledgement is left to the newer head), while a run whose PR mo
   on one is retried while another's success is kept, and the entry waits for a copy a pending review may still post). The review body is
   created first, without comments, then each line comment is its own request: a path or line GitHub refuses (422) drops that
   finding from the inline set, and the body carries it instead, so one bad anchor never refuses the review. Only a finding in no
-  changed file has no thread; it is a collapsed block in the summary instead. A finding an earlier review already opened a
-  thread for isn't posted again. Each comment has a severity marker, a collapsed "why flagged" and "Copy as fix brief".
+  changed file has no thread; it is a collapsed block in the summary instead. A no-line important finding (no usable line, `line: 0`)
+  never becomes a line or file comment and has no diff link: it appears in the summary table and as a collapsed block with its id,
+  and gates like any other important finding. A finding an earlier review already opened a thread for isn't posted again. Each
+  comment has a severity marker, a collapsed "why flagged" and "Copy as fix brief".
 - **The summary scans at a glance**: the title `Aiden review · Haiku 5.5 (medium)` (the model's short name and effort), one line
   of counts (on a gated repo's mandatory review, whether it blocks the merge), the important findings as a table (severity,
-  title linking to its thread, `file:line`), the smaller-notes line, the Commands block (a collapsed line) on a PR's first review only,
+  title linking to its thread, `file:line` or `(no line)`/`no line` for a no-line finding), the smaller-notes line, the Commands block (a collapsed line) on a PR's first review only,
   and one muted line with the commit and the scope (whole PR or changes since a commit); the engine and cost are on the board. The
   risk tier and the rule's one-line why sit under the title. A clean review is one line. A run that did not finish never
   reads as clean (`Incomplete review`). Each finding appears once. Partial coverage says so (`coverage_note`, an engine's

@@ -1,9 +1,9 @@
 // The changed files of a change and the scope's decision on each: one definition for review.ts and self-review.ts.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
+import { closeSync, existsSync, openSync, readSync } from "node:fs";
 import { join, posix } from "node:path";
-import type { Cleaned, Excluded, Placed } from "./findings.ts";
+import { hasLocation, identityText, type Cleaned, type Excluded, type Placed } from "./findings.ts";
 import { plain, readSmall } from "./proc.ts";
 import { GENERATED, LOCKS } from "./tiers.ts";
 
@@ -86,12 +86,47 @@ function linesOf(root: string, path: string, reviewed: Set<string>, head?: strin
 
 const sha = (t: string) => createHash("sha256").update(t).digest("hex").slice(0, 16);
 
-/** Findings at a real place (an existing file, a line in range). `anchor`: the place an answer is matched by (path and the line's trimmed text, so an edit elsewhere in the file never moves it); `id`: stable from the anchor and how many earlier lines of the file read the same; `alt`: the older id, hash(path, title, anchor line text), for when `id` collides. Any line of a changed file counts, old code as much as new; a finding in an unchanged file (outside `own`, the PR's files the scope keeps) is a nit since GitHub gives it no thread; one in a file the scope leaves out (`left`) is dropped. `lost`: the important ones with no such place, a file that isn't there or a line past the end of one of the PR's files (past the end of an unchanged file it would be a nit). `head`: read files from that commit, not the work tree. */
+/** Whether `path` is a regular file git would treat as binary (a NUL byte in its first 8000 bytes), read from `head` when given
+ * (the reviewed commit, not a work tree the engine may have touched) or from the work tree otherwise. */
+export function binaryAt(root: string, path: string, head?: string | undefined): boolean {
+  if (path.split("/").includes(".git")) return false;
+  if (head) {
+    if (!/^100(644|755) /.test(entryAt(root, head, path))) return false;
+    try {
+      const buf = execFileSync("git", ["show", `${head}:${path}`], { cwd: root, maxBuffer: 8 << 20, stdio: ["ignore", "pipe", "ignore"] });
+      return buf.subarray(0, 8000).includes(0);
+    } catch { return false; }
+  }
+  if (!plain(root, path)) return false;
+  let fd: number;
+  try { fd = openSync(join(root, path), "r"); } catch { return false; }
+  try {
+    const buf = Buffer.alloc(8000);
+    return buf.subarray(0, readSync(fd, buf, 0, buf.length, 0)).includes(0);
+  } catch { return false; } finally { closeSync(fd); }
+}
+
+/** Findings at a real place (an existing file, a line in range) or, for an important one without a usable place, a no-line finding
+ * (`line: 0`, with a safe relative path kept as context). `anchor`: the place an answer is matched by (path and the line's trimmed
+ * text, so an edit elsewhere in the file never moves it); `id`: stable from the anchor and how many earlier lines of the file read
+ * the same; `alt`: the older id, hash(path, title, anchor line text), for when `id` collides. A no-line finding's anchor and ids come
+ * from its available path and normalized title (its explanation may be reworded), with identical no-line findings told apart by a count. Any line of a changed file
+ * counts, old code as much as new; a finding in an unchanged file (outside `own`, the PR's files the scope keeps) is a nit since
+ * GitHub gives it no thread; one in a file the scope leaves out (`left`) is dropped. The result keeps `lost: 0` for callers; no
+ * important finding without a place is lost now. `head`: read files from that commit, not the work tree. */
 export function place(findings: Cleaned[], root: string, reviewed: Set<string>, own: Set<string> = reviewed, left = new Set<string>(), head?: string | undefined) {
   const out: Placed[] = [];
-  let lost = 0;
+  const noLine = new Map<string, number>();
+  const addNoLine = (f: Cleaned) => {
+    const key = `${f.path}\n(no line)\n${identityText(f.title)}`;
+    const k = noLine.get(key) ?? 0;
+    noLine.set(key, k + 1);
+    const { end_line: _e, ...rest } = f;
+    out.push({ ...rest, line: 0, id: sha(`${key}\n${k}\nid`), anchor: sha(key), alt: sha(`${key}\nalt`) });
+  };
   for (const f of findings) {
     if (left.has(f.path)) continue; // a file the scope leaves out (ignored, generated, a lockfile): no findings asked for
+    if (!hasLocation(f)) { if (f.severity === "important") addNoLine(f); continue; }
     const lines = linesOf(root, f.path, reviewed, head);
     // (A regular file at the commit that merely couldn't be read, too large say, is neither deleted nor a link: it is dropped below.)
     if (!lines && reviewed.has(f.path) && !(head && /^100(644|755) /.test(entryAt(root, head, f.path)))) {
@@ -102,14 +137,14 @@ export function place(findings: Cleaned[], root: string, reviewed: Set<string>, 
       out.push({ id, anchor: sha(`${f.path}\n(file)`), alt: id, ...rest, line: 1, why: `[on a file this change deletes or makes a link] ${f.why}`, severity });
       continue;
     }
-    if (!lines || f.line > lines.length) { if (f.severity === "important" && (!lines || own.has(f.path))) lost++; continue; }
+    if (!lines || f.line > lines.length) { if (f.severity === "important") addNoLine(f); continue; }
     const severity = f.severity === "important" && !own.has(f.path) ? "nit" : f.severity;
     const text = lines[f.line - 1]!.trim();
     const k = lines.slice(0, f.line - 1).filter((l) => l.trim() === text).length;
     const alt = sha(`${f.path}\n${f.title.toLowerCase().replace(/\W+/g, " ").trim()}\n${text}`);
     out.push({ id: sha(`${f.path}\n${text}\n${k}\nid`), anchor: sha(`${f.path}\n${text}`), alt, ...f, severity, ...(f.end_line && f.end_line > lines.length ? { end_line: lines.length } : {}) });
   }
-  return { placed: out, lost };
+  return { placed: out, lost: 0 };
 }
 
 
@@ -165,5 +200,5 @@ export function placeAll<T extends { path: string; line: number }>(git: Git, bas
     }
     return got;
   };
-  return findings.map((f) => (!from.has(f.path) ? f : { ...f, place: linesOf(f.path).has(f.line) ? ("line" as const) : ("file" as const) }));
+  return findings.map((f) => (!hasLocation(f) || !from.has(f.path) ? f : { ...f, place: linesOf(f.path).has(f.line) ? ("line" as const) : ("file" as const) }));
 }

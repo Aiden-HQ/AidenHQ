@@ -112,7 +112,12 @@ export function readSmall(file: string, max = 20_000) {
 /** Whether `rel` under `root` resolves without a link at any step (a tree may hold one pointing out of it). */
 export const plain = (root: string, rel: string) => {
   let at = root;
-  for (const part of rel.split("/")) { at = join(at, part); const st = lstatSync(at, { throwIfNoEntry: false }); if (!st || st.isSymbolicLink()) return false; }
+  for (const part of rel.split("/")) {
+    at = join(at, part);
+    // ignore: a path through a non-directory (ENOTDIR) or any other failed probe is not a plain path
+    let st; try { st = lstatSync(at, { throwIfNoEntry: false }); } catch { return false; }
+    if (!st || st.isSymbolicLink()) return false;
+  }
   return true;
 };
 
