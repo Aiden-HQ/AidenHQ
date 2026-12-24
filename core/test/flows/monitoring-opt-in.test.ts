@@ -87,6 +87,8 @@ test("the upgrade turns it off where it ran only by the old default, and closes 
     expect(running(pushes.at(-1)!)).toEqual([]);
     await until("its incident closed", async () => (await w.q("select status from core.tasks where title = 'Memory is low'"))[0]?.status === "cancelled");
     await turn(w, true);
+    // Still short of memory once back on: the same episode is told again.
+    expect(await w.tx((x) => raiseIncident(x, "monitoring", { cause: "alert:memory", episode: "1", title: "Memory is low", body: "The server is short of memory." }))).toEqual({ state: "opened" });
     w = await upgraded(w);
     expect(running(pushes.at(-1)!)).toEqual(FIVE);
   } finally {
