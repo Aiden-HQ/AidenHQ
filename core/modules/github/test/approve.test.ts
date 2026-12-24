@@ -77,6 +77,10 @@ test("a review lookup that failed keeps the record and stops the write, and wher
   expect((await approve(w, {})).kind).not.toBe("ok");
   expect(sent(w)).toHaveLength(0);
   expect(await rows(w)).toEqual([["55", OLD], ["56", OLD]]);
+  // A deleted or inaccessible PR is refused, not retried as a transient hook failure.
+  w.vendor.state.answer = (r) => (path(r) === "/repos/acme/api/pulls/7" ? { status: 404, body: { message: "Not Found" } } : { status: 200, body: {} });
+  expect(await approve(w, {})).toMatchObject({ kind: "refused", code: "hook_refused", why: expect.stringContaining("404") });
+  expect(sent(w)).toHaveLength(0);
   // The App isn't installed on the repo: the write is refused (no sign-in is ever used), never filed as the owner.
   g = await pool("w9aa1d2", { publish: {}, app: mint(false), stubs: { "code-review": REVIEW("pass") } });
   const v = g;

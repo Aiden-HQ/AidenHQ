@@ -46,7 +46,7 @@ const RETRYABLE_CALLS = new Set(["github:github.github_product_issue"]);
 
 export type Keyed = { effect: Effect; n: number; result?: ToolResult };
 export type KeyOf = (position: string, n: number) => string;
-export const refusedResult = (r: Refusal): ToolResult => ({ kind: "refused", code: r.code, why: r.why });
+export const refusedResult = (r: Refusal): ToolResult => ({ kind: "refused", code: r.code, why: r.why, ...(r.retryAt === undefined ? {} : { retryAt: r.retryAt }) });
 
 
 export type ApplyCtx = {

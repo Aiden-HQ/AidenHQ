@@ -1021,20 +1021,23 @@ subscribes:
   );
   writeFileSync(
     join(dir, "outage", "migrations", "0001_plan_state.sql"),
-    `create table plan_state (id int primary key, fail boolean not null, calls int not null default 0);
+    `create table plan_state (id int primary key, fail boolean not null, calls int not null default 0, retry_at bigint);
 insert into plan_state (id, fail) values (1, true);
 `,
   );
   writeFileSync(
     join(dir, "outage", "src", "main.ts"),
-    `import { defineModule } from "@aidenhq/core-sdk";
+    `import { defineModule, RetryAt } from "@aidenhq/core-sdk";
 
 export default defineModule({
   plans: {
     vendor: {
       post: async (args, ctx) => {
-        const { rows } = await ctx.db.query("update plan_state set calls = calls + 1 where id = 1 returning fail");
-        if (rows[0]?.fail !== false) throw new Error("getaddrinfo EAI_AGAIN github.com");
+        const { rows } = await ctx.db.query("update plan_state set calls = calls + 1 where id = 1 returning fail, retry_at");
+        if (rows[0]?.fail !== false) {
+          if (rows[0]?.retry_at != null) throw new RetryAt("getaddrinfo EAI_AGAIN github.com", Number(rows[0].retry_at));
+          throw new Error("getaddrinfo EAI_AGAIN github.com");
+        }
         return { requests: [{ method: "POST", path: "/post", body: args }] };
       },
     },
@@ -1110,6 +1113,25 @@ export default defineModule({
     expect(await planCalls()).toBe(3);
     expect(sent).toHaveLength(1);
     expect(await outcomes()).toEqual(["delivered"]);
+
+    // A module-supplied retry time holds the batch past the 60 s backoff cap.
+    const retryAt = Date.now() + 120_000;
+    await h.db.owner.pool.query('update "mod_outage".plan_state set fail = true, retry_at = $1 where id = 1', [retryAt]);
+    const next = await h.tx((w) => append(w.tx, w.ws, { source: "outage", sourceId: "sub:outage:p2", kind: "outage.due", actor: { kind: "system" }, body: {} }));
+    if ("duplicate" in next) throw new Error("the second event was not recorded");
+    await h.core.pass();
+    expect(await planCalls()).toBe(4);
+    expect(BigInt((await row()).position)).toBeLessThan(next.position);
+    monotonic += 61_000;
+    await h.core.pass();
+    expect(await planCalls()).toBe(4);
+    await h.db.owner.pool.query('update "mod_outage".plan_state set fail = false where id = 1');
+    monotonic += 60_000;
+    await h.core.pass();
+    expect(await planCalls()).toBe(5);
+    expect(BigInt((await row()).position)).toBeGreaterThanOrEqual(next.position);
+    expect(sent).toHaveLength(2);
+    expect(await outcomes()).toEqual(["delivered", "delivered"]);
   } finally {
     clock.mockRestore();
     await h.close();

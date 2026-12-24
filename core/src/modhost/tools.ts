@@ -211,7 +211,7 @@ export function createToolHost(d: Deps): ToolHost {
   const kernelWords = async <T,>(ref: AttemptRef | undefined, c: { connection: string; tool: string }, out: T | Refusal): Promise<T | Refusal> => {
     if (!isMap(out) || out.kind !== "refused" || !(await boundRun(ref))) return out;
     const code = String(out.code);
-    if (code === "plan_unavailable") return refuse(code, `${c.connection}.${c.tool} could not be planned right now`);
+    if (code === "plan_unavailable") return refuse(code, `${c.connection}.${c.tool} could not be planned right now`, typeof out.retryAt === "number" ? out.retryAt : undefined);
     return KERNEL_WORDS.has(code) ? out : refuse("capability_refused", `${c.connection}.${c.tool} refused the call`);
   };
   // A bound run's capability call: its host-derived `outside` facts, or none (unbound, or no capability).
@@ -322,7 +322,7 @@ export function createToolHost(d: Deps): ToolHost {
           if ("outage" in h) return refuse("unavailable", h.outage);
           if ("missing" in h) return refuse("unknown_account", `${c.connection} has no account ${account}`);
         }
-      } else if (r.error !== "no_handler") return refuse(r.error === "refused" ? "hook_failed" : "plan_unavailable", `${c.connection}'s hook:args: ${r.why}`);
+      } else if (r.error !== "no_handler") return refuse(r.error === "refused" ? "hook_failed" : "plan_unavailable", `${c.connection}'s hook:args: ${r.why}`, r.retryAt);
     }
     // Its account is the hook's to name: with none, nothing is sent (an entry that happens to be called `default` is not the default).
     if (mapped && account === undefined) return refuse("no_account", `${c.connection}'s account is named by its module from who is asking, and it named none`);
@@ -507,7 +507,10 @@ export function createToolHost(d: Deps): ToolHost {
     } else {
       const outside = await outsideFor(ref, c);
       const r = await d.workers.invoke(o.m.name, `plan:${c.connection}.${c.tool}`, c.args, timeoutOf(c.connection), { ...(ref ? { ref } : {}), bound: { connection: c.connection, account: c.account ?? "default" }, ...(outside ? { outside } : {}) });
-      if (!("ok" in r)) return refuse(r.error === "no_handler" ? "no_plan" : r.error === "refused" ? "plan_failed" : "plan_unavailable", `${c.connection}.${c.tool} has no plan that renders its request: ${r.why}`);
+      if (!("ok" in r)) {
+        const code = r.error === "no_handler" ? "no_plan" : r.error === "refused" ? "plan_failed" : "plan_unavailable";
+        return refuse(code, `${c.connection}.${c.tool} has no plan that renders its request: ${r.why}`, r.retryAt);
+      }
       planned = r.value;
     }
     const plan = Plan.safeParse(planned);

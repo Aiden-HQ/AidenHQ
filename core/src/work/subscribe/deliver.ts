@@ -728,7 +728,14 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { clock?: DueCloc
     // try counted, and runs again on a later pass, when the write has settled (delivered, failed, or found by its claim's sweep).
     if (done.effects.some((k) => k.result?.kind === "refused" && k.result.code === "plan_unavailable")) {
       const delayMs = planUnavailableParked.get(s.id)?.delayMs ?? PLAN_UNAVAILABLE_BACKOFF_MS;
-      planUnavailableParked.set(s.id, { delayMs: Math.min(delayMs * 2, PLAN_UNAVAILABLE_BACKOFF_MAX_MS), resumeAt: performance.now() + delayMs });
+      const now = deps.now().getTime();
+      const retryAt = Math.max(
+        0,
+        ...done.effects.flatMap((k) =>
+          k.result?.kind === "refused" && k.result.code === "plan_unavailable" && k.result.retryAt !== undefined ? [k.result.retryAt - now] : [],
+        ),
+      );
+      planUnavailableParked.set(s.id, { delayMs: Math.min(delayMs * 2, PLAN_UNAVAILABLE_BACKOFF_MAX_MS), resumeAt: performance.now() + Math.max(delayMs, retryAt) });
       return false;
     }
     if (done.effects.some((k) => k.result?.kind === "refused" && k.result.code === "in_flight")) return false;

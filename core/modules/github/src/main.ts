@@ -2,7 +2,7 @@ import { defineModule, isMap, z, type HostApi, type ModuleDef } from "@aidenhq/c
 import { flowReads } from "./churn-pass.ts";
 import { approveWrites } from "./approve.ts";
 import { checkerReads, checkerWrites } from "./checker.ts";
-import { canonicalArgs, client, GITHUB, Refused, type Api } from "./client.ts";
+import { canonicalArgs, client, GITHUB, HttpError, Refused, type Api } from "./client.ts";
 import { codehostReads, codehostWrites, proveWrite, publishFacts, recordDelivered, recordPublication } from "./codehost.ts";
 import { maintainerReads, maintainerWrites, securityPrRepos, validateRepos } from "./maintainer.ts";
 import { repoOf, unknownRepoHint } from "./known.ts";
@@ -149,6 +149,8 @@ export function github(api: Api, rates: Rates = shared): ModuleDef {
           return { args: await fill(args, ctxOf(ctx), c.data.recheck === true) };
         } catch (err) {
           if (err instanceof Refused) return { refuse: err.message };
+          // A permanent client answer is a refusal; 408 and 429 stay transient faults.
+          if (err instanceof HttpError && err.status >= 400 && err.status < 500 && err.status !== 408 && err.status !== 429) return { refuse: err.message };
           throw err;
         }
       },
