@@ -2588,6 +2588,9 @@
         "paused_by": {
           "type": "string"
         },
+        "migrate_from": {
+          "type": "string"
+        },
         "tools": {
           "type": "object",
           "propertyNames": {
@@ -4649,5 +4652,5 @@
     "description"
   ],
   "additionalProperties": false,
-  "title": "AidenHQ module manifest (module API 3.30.0)"
+  "title": "AidenHQ module manifest (module API 3.31.0)"
 }

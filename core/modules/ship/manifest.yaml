@@ -82,6 +82,9 @@ pages:
 # no agent and no review (src/repair.ts for the repair).
 calls:
   as: ship-engine
+  # Ship's calls ran as the teammate before the engine got its own identity: carry the owner's saved enablement and
+  # grant restrictions to ship-engine once, and revoke the engine's tools from Sam.
+  migrate_from: ship
   paused_by: ship_paused
   tools:
     github: [pr_state, pr_changes, pr_head_moved, repo_permission, workflow_run, pr_merge, pr_repair_plan, pr_apply_repair, pr_retarget, pr_update_branch, pr_rerun, pr_update, pr_note, pr_assign, pr_request_review, pr_close, branch_sweep, branch_delete, pr_resolve_thread]

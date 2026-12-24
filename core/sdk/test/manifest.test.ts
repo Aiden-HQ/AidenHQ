@@ -467,8 +467,9 @@ describe("oauth scope groups", () => {
     expect(errorsOf(step({ kind: "wait", pairs: "demo", confirm: "Done" })).join()).toContain("link and confirm belong to a wait step that does not pair");
   });
 
-  test("calls holds as, paused_by and the tools per connection, nothing else", () => {
-    expect(errorsOf(base({ settings: { off: { title: "Off", default: false } }, calls: { as: "bot", paused_by: "off", tools: { demo: ["list"] } } }))).toEqual([]);
+  test("calls holds as, paused_by, migrate_from and the tools per connection, nothing else", () => {
+    expect(errorsOf(base({ settings: { off: { title: "Off", default: false } }, calls: { as: "bot", paused_by: "off", migrate_from: "old-bot", tools: { demo: ["list"] } } }))).toEqual([]);
+    expect(errorsOf(base({ calls: { migrate_from: "old-bot" } })).join()).toContain("set calls.as to a different agent key");
     expect(errorsOf(base({ calls: { as: "bot", demo: ["list"] } })).length).toBeGreaterThan(0);
   });
 
@@ -612,8 +613,8 @@ describe("request-policy contracts (module API 3.6)", () => {
     expect(r.manifest.connections?.demo?.tools.egress).toBeUndefined();
     expect(r.manifest.connections?.demo?.sends.post).toEqual({ signs: "text" });
   });
-  test("MODULE_API is 3.30.0 and a ^3.0.0 module loads", () => {
-    expect(MODULE_API).toBe("3.30.0");
+  test("MODULE_API is 3.31.0 and a ^3.0.0 module loads", () => {
+    expect(MODULE_API).toBe("3.31.0");
     expect(errorsOf(base({ core: "^3.0.0" }))).toEqual([]);
     expect(errorsOf(base({ core: "^3.7.0" }))).toEqual([]);
     expect(errorsOf(base({ core: "^3.9.0" }))).toEqual([]);
@@ -635,7 +636,8 @@ describe("request-policy contracts (module API 3.6)", () => {
     expect(errorsOf(base({ core: "^3.28.0" }))).toEqual([]);
     expect(errorsOf(base({ core: "^3.29.0" }))).toEqual([]);
     expect(errorsOf(base({ core: "^3.30.0" }))).toEqual([]);
-    expect(errorsOf(base({ core: "^3.31.0" })).join()).toContain("core:");
+    expect(errorsOf(base({ core: "^3.31.0" }))).toEqual([]);
+    expect(errorsOf(base({ core: "^3.32.0" })).join()).toContain("core:");
     expect(errorsOf(base({ sources: { demo: { connection: "demo", summon: { vocative: false } } } }))).toEqual([]);
   });
 });

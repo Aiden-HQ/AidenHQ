@@ -424,7 +424,7 @@ test("ship's manifest loads and calls the code host's tools as its own, and reac
   const r = parseManifest(Bun.YAML.parse(readFileSync(new URL("../manifest.yaml", import.meta.url), "utf8")), "official");
   if (!r.ok) throw new Error(JSON.stringify(r));
   const m = r.manifest;
-  expect(m.calls).toMatchObject({ as: "ship-engine" });
+  expect(m.calls).toMatchObject({ as: "ship-engine", migrate_from: "ship" });
   expect(m.calls?.tools?.code_review).toEqual(["code_review_run", "code_review_runs"]);
   expect(Object.keys(m.settings ?? {}).sort()).toEqual(["ship", "ship_fleet", "ship_paused"]);
   expect(m.agents?.["ship-engine"]).toMatchObject({ internal: true });
