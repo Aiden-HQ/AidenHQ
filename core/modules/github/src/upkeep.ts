@@ -42,7 +42,7 @@ async function ownNote(gh: GitHub, { owner, name, n, marker, hint, starts }: { o
   for (let page = 1; page <= NOTE_PAGES; page++) {
     const path = `/repos/${owner}/${name}/issues/${n}/comments`;
     const got = await gh.raw(path, { per_page: 100, page });
-    if (got.status >= 300) throw new HttpError(got.status, `GitHub ${got.status} for GET ${path}: ${errorDetail(parse(got.body))}`);
+    if (got.status >= 300) throw new HttpError(got.status, `GitHub ${got.status} for GET ${path}: ${errorDetail(parse(got.body))}`, got.app !== undefined);
     const rows = z.array(NoteRow).parse(parse(got.body));
     for (const c of rows) if ((c.body ?? "").startsWith(mark) && (await writtenBy(gh, c, cache))) found = c.id;
     if (rows.length < 100) break;
@@ -88,7 +88,7 @@ async function runsAt(gh: GitHub, owner: string, name: string, at: string): Prom
     const body = parse(got.body);
     // As the App where its installation claims the permission but the token lacks it: the identity that must be granted it is named.
     if (got.status === 403 && /Resource not accessible by integration/.test(got.body)) throw new Refused(`GitHub refused ${owner}/${name}'s Actions runs as the ${got.app ? "install's App" : "GitHub sign-in"} (403: that token lacks the Actions permission): ${got.app ? "grant the App's installation the Actions permission in GitHub" : "reconnect GitHub with the workflow scope"}; nothing was re-run`);
-    if (got.status >= 300) throw new HttpError(got.status, `GitHub ${got.status} for GET ${path}${got.status === 404 ? " (not found, or the account has no access)" : ""}: ${errorDetail(body)}`);
+    if (got.status >= 300) throw new HttpError(got.status, `GitHub ${got.status} for GET ${path}${got.status === 404 ? " (not found, or the account has no access)" : ""}: ${errorDetail(body)}`, got.app !== undefined);
     const rows = z.object({ workflow_runs: z.array(Run) }).parse(body).workflow_runs;
     out.push(...rows.filter((r) => r.head_sha === at));
     if (rows.length < 100) return out;

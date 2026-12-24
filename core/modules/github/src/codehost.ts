@@ -50,7 +50,7 @@ async function stillApproved(gh: GitHub, owner: string, name: string, number: nu
   for (const r of rows) {
     const got = await gh.raw(`/repos/${owner}/${name}/pulls/${number}/reviews/${r.id}`);
     // A lookup that failed any other way is no answer: the state read fails rather than say the approval is gone.
-    if (got.status >= 300 && got.status !== 404) throw new HttpError(got.status, `GitHub ${got.status} for GET review ${r.id} of ${owner}/${name}#${number}: ${errorDetail(parse(got.body))}`);
+    if (got.status >= 300 && got.status !== 404) throw new HttpError(got.status, `GitHub ${got.status} for GET review ${r.id} of ${owner}/${name}#${number}: ${errorDetail(parse(got.body))}`, got.app !== undefined);
     if (got.status < 300 && z.looseObject({ state: z.string() }).safeParse(parse(got.body)).data?.state === "APPROVED") held = true;
     else await ctx.db.query("delete from app_approvals where repo = $1 and number = $2 and review_id = $3", [`${owner}/${name}`.toLowerCase(), number, r.id]);
   }
@@ -350,7 +350,7 @@ async function remindedBetween(gh: GitHub, owner: string, name: string, n: numbe
   for (let page = 1; page <= NOTE_PAGES; page++) {
     const path = `/repos/${owner}/${name}/issues/${n}/comments`;
     const got = await gh.raw(path, { since: r.since, per_page: 100, page });
-    if (got.status >= 300) throw new HttpError(got.status, `GitHub ${got.status} for GET ${path}: ${errorDetail(parse(got.body))}`);
+    if (got.status >= 300) throw new HttpError(got.status, `GitHub ${got.status} for GET ${path}: ${errorDetail(parse(got.body))}`, got.app !== undefined);
     const rows = z.array(NoteRow).parse(parse(got.body));
     for (const c of rows.filter((x) => (x.body ?? "").startsWith(mark) && Date.parse(x.created_at) >= from && Date.parse(x.created_at) <= to)) {
       if (await writtenBy(gh, c, cache)) return true;
