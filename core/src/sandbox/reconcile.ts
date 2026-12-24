@@ -18,7 +18,7 @@ import type { Pause } from "./gateway.ts";
 import { checkVerdict, desiredRun, queuedExpiryMs, sandboxStep, type Completion, type ItemOwner, type SandboxEffect, type SandboxState, type StopReason } from "./decide.ts";
 import { SHA, type GitCache } from "./git.ts";
 import { BOUND_POLICY_SQL } from "./bound.ts";
-import { capPackageCache, CAP_EVERY_MS, reclaimVolumes, sandboxRetention, sweepStaged, trimClosedVolumes } from "./retention.ts";
+import { capPackageCache, CAP_EVERY_MS, reclaimVolumes, retireRepoImages, sandboxRetention, sweepStaged, trimClosedVolumes } from "./retention.ts";
 import { stallJudge, WINDOW_MS } from "./stall.ts";
 import { resultHash, signReceipt, type Receipt } from "./receipts.ts";
 
@@ -534,6 +534,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
   let sweeping: Promise<void> | undefined;
   let trimming: Promise<void> | undefined;
   let reclaiming: Promise<void> | undefined;
+  let retiring: Promise<void> | undefined;
   let reclaimAgain = false;
   let draining: Promise<void> | undefined;
   let cappedAt = 0;
@@ -597,6 +598,12 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
         .catch((e: unknown) => log("error", "sandbox", "volumes could not be trimmed", e))
         .finally(() => (trimming = undefined));
     }
+    // Apart from the launcher lock too: an image removal may be slow, and launches and stops must not wait on it. One at a time.
+    if (!retiring) {
+      retiring = retireRepoImages(store, d.launcher)
+        .catch((e: unknown) => log("error", "sandbox", "retired repo images could not be removed", e))
+        .finally(() => (retiring = undefined));
+    }
     // Apart from the pass and the launcher lock: a repo's git queue may be slow, and nothing waits on it. One sweep at a time.
     if (!sweeping) {
       sweeping = sweepStaged(store, d.git)
@@ -605,7 +612,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     }
   }
 
-  const idle = async () => void (await Promise.all([sweeping, reclaiming, trimming, draining]));
+  const idle = async () => void (await Promise.all([sweeping, reclaiming, trimming, retiring, draining]));
 
   const loop = serialPass("sandbox", pass, o.backstopMs);
   const listening = store.listen("sandbox", { notify: () => loop.kick(), reconnected: () => loop.kick() });

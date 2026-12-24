@@ -20,6 +20,8 @@ export type LauncherClient = {
   file(id: string, path: string, max: number): Promise<Uint8Array | undefined>;
   // At most `max` bytes from `from` of a file, with the file's whole size: a bounded read, never buffered whole.
   read(id: string, path: string, from: number, max: number): Promise<{ data: Uint8Array; size: number } | undefined>;
+  // Removes a tagged image; false when Docker keeps it because a container still uses it.
+  removeImage(ref: string): Promise<boolean>;
   // Removes an agent's workspace volume; false when Docker keeps it because a container still mounts it.
   removeVolume(name: string): Promise<boolean>;
   // Drops a closed task's regenerable files (dependencies, caches, build output) from its volume, run on `image`.
@@ -122,6 +124,12 @@ export function launcherClient(o: { url: string; key(): string; fetchImpl?: type
     async workspaceRemove(id, gen, name) {
       const res = await call("DELETE", `${path(id)}/workspace?gen=${gen}&name=${encodeURIComponent(name)}`);
       if (!res.ok && res.status !== 404) await fail(`DELETE /runs/${id}/workspace`, res);
+    },
+    async removeImage(ref) {
+      const res = await call("DELETE", `/images/${encodeURIComponent(ref)}`);
+      if (res.ok) return true;
+      if (res.status === 409) return false;
+      return fail(`DELETE /images/${ref}`, res);
     },
     async removeVolume(name) {
       const res = await call("DELETE", `/volumes/${encodeURIComponent(name)}`);

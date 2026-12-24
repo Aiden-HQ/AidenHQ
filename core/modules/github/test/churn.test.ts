@@ -212,12 +212,12 @@ test("Flow's churn section is what the module's flow_churn_stats read answers, f
 }, 120_000);
 
 
-test("the kernel's churn history moves into the module before core.flow_churn goes, a recounted row winning", async () => {
+test("the kernel's churn history moves into the module before core.flow_churn goes, except for a PR the module counted", async () => {
   g = await pool("bare");
   const sql = readFileSync(new URL("../../../migrations/202612241311_drop_post_checkpoint.sql", import.meta.url), "utf8");
   const q = (text: string) => g!.h.db.owner.pool.query(text);
   await q("create table core.flow_churn (workspace_id uuid, key text, kind text, pr text, by_pr text, lines integer, days integer, merged_at timestamptz)");
-  await q(`insert into core.flow_churn (key, kind, pr, lines, merged_at) values ('added:o/r#1', 'added', 'o/r#1', 7, now()), ('added:o/r#2', 'added', 'o/r#2', 9, now())`);
+  await q(`insert into core.flow_churn (key, kind, pr, lines, merged_at) values ('added:o/r#1', 'added', 'o/r#1', 7, now()), ('added:o/r#2', 'added', 'o/r#2', 9, now()), ('rewritten:o/r#2:o/r#3', 'rewritten', 'o/r#2', 4, now())`);
   await q(`insert into mod_github.churn_counts (key, kind, pr, lines, merged_at) values ('added:o/r#2', 'added', 'o/r#2', 3, now())`);
   await q(sql.slice(sql.indexOf("do $$")));
   expect((await q("select key, lines from mod_github.churn_counts order by key")).rows).toEqual([{ key: "added:o/r#1", lines: 7 }, { key: "added:o/r#2", lines: 3 }]);
