@@ -48,13 +48,12 @@ async function moveOne(w: W, task: TaskId): Promise<void> {
   if (!rows[0]) return;
   const t = Task.parse(rows[0]);
   const ranked = await rank(w.tx, w.ws, t.template_id, { title: t.title, body: t.body, parent: t.parent_id, task });
-  if (!ranked) return;
   // Only a member with a free slot is somewhere the task can start now.
   const free = new Set((await w.tx.query(`select o.id from core.agents o where o.workspace_id = $1 and o.template = (select template from core.agents where workspace_id = $1 and id = $2) and o.enabled and ${SLOTS("o")} < o.max_parallel`, [w.ws, t.member])).rows.map((x) => String(x.id)));
-  const pick = ranked.scored.find((s) => s.id !== t.member && free.has(s.id));
-  const here = ranked.scored.find((s) => s.id === t.member);
-  // Work for an outsider's service stays with the agent that service belongs to.
-  if (!pick || !here || pick.score <= here.score || (await boundElsewhere(w, task, pick.id))) {
+  const pick = ranked?.scored.find((s) => s.id !== t.member && free.has(s.id));
+  const here = ranked?.scored.find((s) => s.id === t.member);
+  // Work for an outsider's service stays with the agent that service belongs to. A task whose team is gone is looked at again later too.
+  if (!ranked || !pick || !here || pick.score <= here.score || (await boundElsewhere(w, task, pick.id))) {
     await w.tx.query("update core.team_routes set checked = now() where workspace_id = $1 and task_id = $2", [w.ws, task]);
     return;
   }
