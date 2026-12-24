@@ -117,6 +117,8 @@ type Hit = { number: number; html_url: string; state: string; state_reason?: str
 const SEARCH_PAGE = 100;
 const SEARCH_MAX = 200;
 const STATUS_CONCURRENCY = 4;
+const EVENTS_LOOKUP_MS = 2_000;
+const EVENTS_MARGIN_MS = 50;
 
 async function searchByFingerprint(gh: GitHub, owner: string, repo: string, fingerprint: string): Promise<Hit[]> {
   const items: Hit[] = [];
@@ -489,18 +491,27 @@ export const productReads: Record<string, Read> = {
       const now = Date.now();
       const left = ctx.call.deadline() - now;
       const hard = now + left - Math.min(500, Math.floor(Math.max(0, left) / 4));
+      // One slice per wave: a slow fingerprint cannot spend the time the fingerprints queued behind it need.
+      const waves = Math.max(1, Math.ceil(requested.length / STATUS_CONCURRENCY));
+      const slice = Math.max(0, Math.floor((hard - now) / waves));
       const checked: ({ raw: string; rows: StatusIssue[] } | { raw: string; why: string })[] = Array.from({ length: requested.length });
-      const checkOne = async (raw: string, fingerprint: string) => {
+      const checkOne = async (raw: string, fingerprint: string, endsAt: number) => {
         try {
           const rows: StatusIssue[] = [];
-          for (const i of await byFingerprint(gh, owner, name, fingerprint)) {
+          const hits = await within(byFingerprint(gh, owner, name, fingerprint), endsAt - Date.now());
+          if (hits === undefined) return { raw, why: "GitHub did not answer before the lookup's deadline" };
+          for (const i of hits) {
             let fixed_in: string | undefined;
             if (i.state === "closed") {
-              try {
-                const ev = await gh.get<{ event: string; commit_id?: string | null }[]>(`/repos/${owner}/${name}/issues/${i.number}/events`, { per_page: 100 });
-                fixed_in = ev.filter((e) => e.event === "closed").at(-1)?.commit_id ?? undefined;
-              } catch {
-                // ignore: fixed_in is extra; the issue's number and state still answer the lookup
+              // fixed_in is optional: bound it inside the item's own time so a slow event read never drops a known issue
+              const eventsBudget = Math.min(EVENTS_LOOKUP_MS, endsAt - Date.now() - EVENTS_MARGIN_MS);
+              if (eventsBudget > 0) {
+                try {
+                  const ev = await within(gh.get<{ event: string; commit_id?: string | null }[]>(`/repos/${owner}/${name}/issues/${i.number}/events`, { per_page: 100 }), eventsBudget);
+                  fixed_in = ev?.filter((e) => e.event === "closed").at(-1)?.commit_id ?? undefined;
+                } catch {
+                  // the issue's number and state still answer the lookup without fixed_in
+                }
               }
             }
             rows.push({ fingerprint, ...(fingerprint !== raw ? { requested: raw } : {}), number: i.number, url: i.html_url, state: i.state, state_reason: i.state_reason ?? null, ...(fixed_in ? { fixed_in } : {}) });
@@ -516,8 +527,8 @@ export const productReads: Record<string, Read> = {
           const at = next++;
           const item = requested[at];
           if (!item) continue;
-          const budget = hard - Date.now();
-          const value = budget <= 0 ? undefined : await within(checkOne(item.raw, item.fingerprint), budget);
+          const budget = Math.min(slice, Math.max(0, hard - Date.now()));
+          const value = budget <= 0 ? undefined : await checkOne(item.raw, item.fingerprint, Date.now() + budget);
           checked[at] = value ?? { raw: item.raw, why: "GitHub did not answer before the lookup's deadline" };
         }
       };
