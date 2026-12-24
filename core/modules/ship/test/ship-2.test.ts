@@ -424,9 +424,21 @@ test("ship's manifest loads and calls the code host's tools as its own, and reac
   const r = parseManifest(Bun.YAML.parse(readFileSync(new URL("../manifest.yaml", import.meta.url), "utf8")), "official");
   if (!r.ok) throw new Error(JSON.stringify(r));
   const m = r.manifest;
-  expect(m.calls).toMatchObject({ as: "ship" });
+  expect(m.calls).toMatchObject({ as: "ship-engine" });
   expect(m.calls?.tools?.code_review).toEqual(["code_review_run", "code_review_runs"]);
   expect(Object.keys(m.settings ?? {}).sort()).toEqual(["ship", "ship_fleet", "ship_paused"]);
+  expect(m.agents?.["ship-engine"]).toMatchObject({ internal: true });
+  const engine = m.agents?.["ship-engine"]?.connections ?? {};
+  for (const [c, tools] of Object.entries(m.calls?.tools ?? {})) {
+    const held = engine[c] ?? engine[`${c}?`];
+    expect(Array.isArray(held) ? tools.filter((t) => !held.includes(t)) : tools).toEqual([]);
+  }
+  // The github source's designated read, so the kernel hands the module the feed's events.
+  expect(Array.isArray(engine.github) ? engine.github : []).toContain("github_issue_read");
+  expect(m.agents?.ship?.connections).toEqual({
+    ship: ["ship_config", "ship_status", "ship_configure"],
+    github: ["github_issue_read", "pr_state", "pr_changes"],
+  });
 });
 
 test("the push gate asks codehost:facts: an adopted branch answers as Ship's adoption, a stopped one holds, others are not Ship's", async () => {

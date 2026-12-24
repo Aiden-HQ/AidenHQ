@@ -81,7 +81,7 @@ pages:
 # (`tools.gated`): each is bound to the head Ship names and checked at intent and again right before sending, so they go with
 # no agent and no review (src/repair.ts for the repair).
 calls:
-  as: ship
+  as: ship-engine
   paused_by: ship_paused
   tools:
     github: [pr_state, pr_changes, pr_head_moved, repo_permission, workflow_run, pr_merge, pr_repair_plan, pr_apply_repair, pr_retarget, pr_update_branch, pr_rerun, pr_update, pr_note, pr_assign, pr_request_review, pr_close, branch_sweep, branch_delete, pr_resolve_thread]
@@ -100,18 +100,26 @@ agents:
     skills: []
     connections:
       ship: [ship_config, ship_status, ship_configure]
-      github: [github_issue_read, pr_close, pr_state, pr_changes, pr_head_moved, repo_permission, workflow_run, pr_merge, pr_repair_plan, pr_apply_repair, pr_retarget, pr_update_branch, pr_rerun, pr_update, pr_note, pr_assign, pr_request_review, branch_sweep, branch_delete, pr_resolve_thread]
-      # Ship's own approving review (its `calls`, made as this agent): gated by its own recheck.
-      github_approve: [pr_approve]
-      approval_carry?: [approval_carry_dismiss, approval_carry_verify, approval_carry_status]
-      code_review: [code_review_run, code_review_runs]
-      apps?: [app_view, web_view]
+      # Read-only PR evidence for the teammate: the PR itself, its merge-relevant state, and its net change.
+      github: [github_issue_read, pr_state, pr_changes]
     teammate:
       job: Release manager
       does: Watches pull requests and releases, and says what is held.
       sample: Invoices export v2 merged at 06:10.
       face: { hair: short, accessory: cap, body: none, skin: 4, hair_color: 4, palette: 4 }
     effort: high
+  ship-engine:
+    name: Ship engine
+    title: Holds Ship's own grants on merging, repairing and approving pull requests; no task is ever filed for it.
+    description: The identity Ship's own code acts as to read pull requests, merge, repair conflicts, approve, re-run checks, update and sweep branches, ask code review for a fork and run the approval check. It runs no loop and no model reads what it fetches.
+    reports_to: chief-of-staff
+    internal: true
+    connections:
+      # The github source's designated read: the kernel hands this module the feed's events only while its agent holds it.
+      github: [github_issue_read, pr_state, pr_changes, pr_head_moved, repo_permission, workflow_run, pr_merge, pr_repair_plan, pr_apply_repair, pr_retarget, pr_update_branch, pr_rerun, pr_update, pr_note, pr_assign, pr_request_review, pr_close, branch_sweep, branch_delete, pr_resolve_thread]
+      github_approve: [pr_approve]
+      approval_carry?: [approval_carry_dismiss, approval_carry_verify, approval_carry_status]
+      code_review: [code_review_run, code_review_runs]
 # Ship's clock, with no agent and no review: the PRs waiting on time (a merge to ask again, a re-run past its grace, a
 # wedged run) and, once a day, the quiet-PR nudges and closes and the branch sweep (src/duties.ts).
 ticks:
