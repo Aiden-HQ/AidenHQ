@@ -52,9 +52,11 @@ const FRESH = new Date().toISOString();
 /** What a scan check kept for one target, packed as the recipe packs it. */
 const kept = (targets: unknown[], over: Row = {}) => packResult({ finishedAt: FRESH, imagesComplete: true, targets, zerowire: [], ...over } as never);
 
-type Script = { started: { check: string; repo: string; spec: Row }[]; events: unknown[]; failing: Set<string>; hold?: boolean; appendFails?: number; health?: Row[]; images?: string[]; clean?: string[] };
+type Script = { started: { check: string; repo: string; spec: Row; key?: string }[]; events: unknown[]; failing: Set<string>; noReceipt?: Record<string, number>; gone?: Record<string, number>; hold?: boolean; appendFails?: number; health?: Row[]; images?: string[]; clean?: string[] };
 function hostFor(x: { db: HostApi["db"] }, script: Script, over: { apps?: Row[] } = {}): HostApi {
-  const checks = new Map<string, { target: string; check: string }>();
+  const checks = new Map<string, { target: string; check: string; attempt: number }>();
+  const byKey = new Map<string, string>();
+  const attempts = new Map<string, number>();
   const seen = new Set<string>();
   const partOf = (t: { target: string; check: string }) => {
     const clean = (target: string): boolean => script.clean?.includes(target) === true;
@@ -76,23 +78,30 @@ function hostFor(x: { db: HostApi["db"] }, script: Script, over: { apps?: Row[] 
     if (fn === "checks.app_repos") return over.apps ?? [{ app: "notes", repo: "fleet/notes" }];
     if (fn === "checks.heads") return (a.repos as { repo: string }[]).map((r) => ({ repo: r.repo, sha: createHash("sha1").update(r.repo).digest("hex") }));
     if (fn === "checks.run") {
-      script.started.push({ check: String(a.check), repo: String(a.repo), spec: a.spec as Row });
+      const target = String((a.spec as Row).target);
+      const key = typeof a.key === "string" ? a.key : undefined;
+      const existing = key ? byKey.get(key) : undefined;
+      if (existing) return { id: existing, hash: `hash-${a.check}` };
+      script.started.push({ check: String(a.check), repo: String(a.repo), spec: a.spec as Row, ...(key ? { key } : {}) });
+      const attempt = (attempts.get(target) ?? 0) + 1;
+      attempts.set(target, attempt);
       const id = `check-${script.started.length}`;
-      checks.set(id, { target: String((a.spec as Row).target), check: String(a.check) });
+      checks.set(id, { target, check: String(a.check), attempt });
+      if (key) byKey.set(key, id);
       return { id, hash: `hash-${a.check}` };
     }
-    const c = checks.get(String(a.id ?? (a.binding as Row | undefined)?.hash ?? ""));
     if (fn === "checks.result") {
       if (script.hold) return { state: "running" };
       const t = checks.get(String(a.id));
       if (!t) throw new Error("no check");
+      if ((script.gone?.[t.target] ?? 0) >= t.attempt) throw new Error("no check");
+      if ((script.noReceipt?.[t.target] ?? 0) >= t.attempt) return { state: "exited", receipt: null };
       const part = partOf(t);
       return { state: "exited", result: { result: JSON.stringify(part.result) }, receipt: { verdict: script.failing.has(t.target) ? "fail" : "pass", summary: "scripted" }, _kept: part.keep };
     }
     if (fn === "checks.verify") return { ok: true };
     if (fn === "checks.kept") {
       const t = checks.get(String(a.id));
-      void c;
       if (!t) throw new Error("no check");
       const part = partOf(t);
       return { kept: part.keep };
@@ -304,6 +313,128 @@ for (const c of FAILED_CHECKS) {
     s.release();
   });
 }
+
+test("a check that ends with no receipt is retried with a fresh key and the round still records in the same pass", async () => {
+  h = await fresh();
+  const s = await store(h);
+  const script: Script = { started: [], events: [], failing: new Set(), noReceipt: { "repo:product": 1, "repo:instance": 1, "app:notes": 1 } };
+  const ctx = hostFor(s, script);
+  expect(await advance(ctx, "110")).toMatchObject([{ args: { round: 1 } }]);
+  for (const target of ["repo:product", "repo:instance", "app:notes"]) {
+    const runs = script.started.filter((c) => String(c.spec.target) === target);
+    expect(runs.map((c) => c.key)).toEqual([expect.stringMatching(/^scan:\d+$/), expect.stringMatching(/^scan:\d+:2$/)]);
+  }
+  expect(await recordRound(ctx, 1)).toMatchObject({ round: 1, written: 4, failure: null });
+  expect((await s.query("select target, status, attempts from scans order by id")).rows).toEqual([
+    { target: "repo:product", status: "done", attempts: 2 },
+    { target: "repo:instance", status: "done", attempts: 2 },
+    { target: "app:notes", status: "done", attempts: 2 },
+  ]);
+  expect((await s.query("select failure from passes")).rows).toEqual([{ failure: null }]);
+  s.release();
+});
+
+test("a check with no receipt stops at the attempt bound and fails its target with the attempt count", async () => {
+  h = await fresh();
+  const s = await store(h);
+  const script: Script = { started: [], events: [], failing: new Set(), noReceipt: { "repo:instance": 99 }, gone: { "app:notes": 99 } };
+  const ctx = hostFor(s, script);
+  expect(await advance(ctx, "120")).toMatchObject([{ args: { round: 1 } }]);
+  expect(script.started.filter((c) => String(c.spec.target) === "repo:instance").map((c) => c.key)).toEqual([expect.stringMatching(/^scan:\d+$/), expect.stringMatching(/^scan:\d+:2$/), expect.stringMatching(/^scan:\d+:3$/)]);
+  expect(script.started.filter((c) => String(c.spec.target) === "app:notes")).toHaveLength(3);
+  expect(script.started.filter((c) => String(c.spec.target) === "repo:product")).toHaveLength(1);
+  expect((await s.query("select target, status, attempts, why from scans order by id")).rows).toEqual([
+    { target: "repo:product", status: "done", attempts: 1, why: null },
+    { target: "repo:instance", status: "failed", attempts: 3, why: "the check ended with no receipt after 3 attempts" },
+    { target: "app:notes", status: "failed", attempts: 3, why: "the check ended with no receipt after 3 attempts (the kernel no longer holds it)" },
+  ]);
+  expect(await recordRound(ctx, 1)).toMatchObject({ round: 1, written: 2, failure: null, notes: 2 });
+  const pass = (await s.query("select failure, notes from passes")).rows[0];
+  expect(pass?.failure).toBeNull();
+  const notes = Array.isArray(pass?.notes) ? pass.notes.map(String) : [];
+  expect(notes).toContainEqual(expect.stringContaining("repo:instance: the check ended with no receipt after 3 attempts"));
+  expect(notes).toContainEqual(expect.stringContaining("app:notes: the check ended with no receipt after 3 attempts (the kernel no longer holds it)"));
+  s.release();
+});
+
+test("a check that ends with a fail receipt fails its target on the first attempt without retrying", async () => {
+  h = await fresh();
+  const s = await store(h);
+  const script: Script = { started: [], events: [], failing: new Set(["repo:instance"]) };
+  const ctx = hostFor(s, script);
+  expect(await advance(ctx, "130")).toMatchObject([{ args: { round: 1 } }]);
+  expect(script.started).toHaveLength(3);
+  expect(script.started.filter((c) => String(c.spec.target) === "repo:instance").map((c) => c.key)).toEqual([expect.stringMatching(/^scan:\d+$/)]);
+  expect((await s.query("select target, status, attempts, why from scans where target = 'repo:instance'")).rows).toEqual([
+    { target: "repo:instance", status: "failed", attempts: 1, why: "the check failed: scripted" },
+  ]);
+  expect(await recordRound(ctx, 1)).toMatchObject({ round: 1, written: 3, failure: null, notes: 1 });
+  s.release();
+});
+
+test("the attempts migration counts a check already started before the upgrade", async () => {
+  h = await fresh();
+  const s = await store(h);
+  await s.query("alter table scans drop column attempts");
+  await s.query("insert into rounds (id) values (801)");
+  await s.query("insert into scans (round, target, repo, sha, status, check_id) values (801, 'repo:product', 'a/b', 'c', 'running', 'check-old'), (801, 'repo:instance', 'a/b', 'c', 'queued', null)");
+  await s.query(readFileSync(new URL("../migrations/0016_scan_attempts.sql", import.meta.url), "utf8"));
+  expect((await s.query("select target, attempts from scans where round = 801 order by target")).rows).toEqual([
+    { target: "repo:instance", attempts: 0 },
+    { target: "repo:product", attempts: 1 },
+  ]);
+  s.release();
+});
+
+test("two passes that read one no-receipt result start only one retry", async () => {
+  h = await fresh();
+  const s = await store(h);
+  const script: Script = { started: [], events: [], failing: new Set(), hold: true };
+  const base = hostFor(s, script);
+  expect(await advance(base, "140")).toEqual([]);
+  script.hold = false;
+  script.noReceipt = { "repo:product": 1 };
+
+  // Both passes read the same no-receipt result before either moves the scan on; one pass's stale requeue waits until the
+  // other has linked the retry's check, so only a guarded transition leaves that retry in place.
+  let readers = 0;
+  let releaseReaders!: () => void;
+  const bothRead = new Promise<void>((resolve) => (releaseReaders = resolve));
+  let retryLinked!: () => void;
+  const linked = new Promise<void>((resolve) => (retryLinked = resolve));
+  const withHost = (ctx: HostApi): HostApi => ({
+    ...ctx,
+    host: async (fn: string, args: unknown) => {
+      const id = isMap(args) && typeof args.id === "string" ? args.id : "";
+      if (fn === "checks.result" && id === "check-1" && readers < 2) {
+        readers += 1;
+        if (readers === 2) releaseReaders();
+        await bothRead;
+      }
+      return ctx.host(fn, args);
+    },
+  });
+  const ctxA = withHost({
+    ...base,
+    db: {
+      ...base.db,
+      query: (sql: string, params?: unknown[]) => {
+        const out = base.db.query(sql, params);
+        if (/set check_id = \$2/.test(sql)) void out.then(() => retryLinked());
+        return out;
+      },
+    },
+  });
+  const ctxB = withHost({
+    ...base,
+    db: { ...base.db, query: (sql: string, params?: unknown[]) => (/status = 'queued', check_id = null/.test(sql) ? linked.then(() => base.db.query(sql, params)) : base.db.query(sql, params)) },
+  });
+  await Promise.all([advance(ctxA, "141"), advance(ctxB, "142")]);
+  expect(script.started.filter((c) => String(c.spec.target) === "repo:product").map((c) => c.key)).toEqual([expect.stringMatching(/^scan:\d+$/), expect.stringMatching(/^scan:\d+:2$/)]);
+  expect((await s.query("select status, attempts from scans where target = 'repo:product'")).rows).toEqual([{ status: "done", attempts: 2 }]);
+  expect(await recordRound(base, 1)).toMatchObject({ round: 1, written: 4, failure: null });
+  s.release();
+});
 
 test("an anchor check failure fails the pass and names the anchor for host and image, and a later clean pass clears it", async () => {
   h = await fresh();

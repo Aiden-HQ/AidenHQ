@@ -2,8 +2,10 @@
 // first app) is the anchor, whose check also inventories the host and every running image; each other repo and each app is a
 // check of its own, run one after another. A round is recorded once, as one pass, when every check has ended, so `scan_done`
 // (and the triage run it wakes) comes once per round, and `settle` sees the whole inventory. Checks start from the hourly tick
-// (`ticks:`), and a finished check of the open round asks (`security.due`, from the DB-only `check.finished` handler) for it to move on at once. A check's result is read back from the kernel's record of it and
-// its receipt verified before it counts (as code review's runs are): nothing a worker says becomes a scan.
+// (`ticks:`), and a finished check of the open round asks (`security.due`, from the DB-only `check.finished` handler) for it to move on at once. A check that ends with no receipt (a host restart mid-run, or one
+// the kernel no longer holds) is retried with a fresh check key, up to `MAX_ATTEMPTS` attempts in total; a fail receipt fails its
+// target at once. A check's result is read back from the kernel's record of it and its receipt verified before it counts (as
+// code review's runs are): nothing a worker says becomes a scan.
 import { createHash } from "node:crypto";
 import { gunzipSync } from "node:zlib";
 import { isMap, isPassCut, passRead, passRoom, text, z, type HostApi } from "@aidenhq/core-sdk";
@@ -18,6 +20,7 @@ const EVERY_HOURS = 20;
 // A check's own deadline is the manifest's `timeout_min`; one still running well past it is stopped and its target left unverified.
 const RUNNING_HOURS = 4;
 const STRANDED = "15 minutes";
+const MAX_ATTEMPTS = 3;
 // A settle that is refused or cannot complete must not hold the scanner open: after this long the round fails and the next starts.
 const SETTLE_WAIT = "90 minutes";
 
@@ -85,8 +88,8 @@ async function maybeStart(ctx: HostApi): Promise<void> {
   });
 }
 
-type Scan = { id: number; round: number; target: string; also: string[]; repo: string; sha: string; anchor: boolean; check_id: string | null; check_hash: string | null };
-const scanOf = (r: Record<string, unknown>): Scan => ({ id: Number(r.id), round: Number(r.round), target: text(r.target), also: Array.isArray(r.also) ? r.also.map(text) : [], repo: text(r.repo), sha: text(r.sha), anchor: r.anchor === true, check_id: typeof r.check_id === "string" ? r.check_id : null, check_hash: typeof r.check_hash === "string" ? r.check_hash : null });
+type Scan = { id: number; round: number; target: string; also: string[]; repo: string; sha: string; anchor: boolean; attempts: number; check_id: string | null; check_hash: string | null };
+const scanOf = (r: Record<string, unknown>): Scan => ({ id: Number(r.id), round: Number(r.round), target: text(r.target), also: Array.isArray(r.also) ? r.also.map(text) : [], repo: text(r.repo), sha: text(r.sha), anchor: r.anchor === true, attempts: Number(r.attempts ?? 0), check_id: typeof r.check_id === "string" ? r.check_id : null, check_hash: typeof r.check_hash === "string" ? r.check_hash : null });
 const sha256 = (s: string): string => createHash("sha256").update(s).digest("hex");
 
 /** Moves the open round on: running checks that ended are settled, one queued check starts when none runs, and a round with every check ended is owed its record. */
@@ -105,7 +108,7 @@ async function step(ctx: HostApi, round: number, position: string): Promise<Call
     });
     const running = state.running.find((s) => s.check_id);
     if (running) {
-      // A check the kernel no longer holds (pruned while this module was off or behind) is a failed target; any other read error is tried again next tick.
+      // A check the kernel no longer holds (pruned while this module was off or behind) reads as exited with no receipt and is retried like one; any other read error is tried again next tick.
       const view = await ctx.host("checks.result", { id: running.check_id }).catch((e: unknown) => {
         if (!/no check/.test(e instanceof Error ? e.message : String(e))) throw e;
         return { state: "exited", gone: true };
@@ -115,17 +118,30 @@ async function step(ctx: HostApi, round: number, position: string): Promise<Call
       if (!ended && late) await ctx.host("checks.stop", { id: running.check_id });
       if (!ended && !late) return [];
       const receipt = isMap(view) && isMap(view.receipt) ? view.receipt : undefined;
+      // A fail receipt is terminal; only a missing receipt is retryable.
+      if (ended && !receipt) {
+        if (running.attempts < MAX_ATTEMPTS) {
+          await ctx.db.query("update scans set status = 'queued', check_id = null, check_hash = null, started_at = null, why = null where id = $1 and status = 'running' and check_id = $2", [running.id, running.check_id]);
+        } else {
+          const why = `the check ended with no receipt after ${running.attempts} attempts${isMap(view) && view.gone ? " (the kernel no longer holds it)" : ""}`;
+          await ctx.db.query("update scans set status = 'failed', why = $2 where id = $1 and status = 'running' and check_id = $3", [running.id, why, running.check_id]);
+        }
+        continue;
+      }
       const ok = ended && receipt?.verdict === "pass";
-      await ctx.db.query("update scans set status = $2, why = $3 where id = $1", [running.id, ok ? "done" : "failed", ok ? null : ended ? `the check failed: ${text(receipt?.summary || (isMap(view) && view.gone ? "the kernel no longer holds it" : "it ended with no receipt")).slice(0, 300)}` : `the check ran past ${RUNNING_HOURS} hours and was stopped`]);
+      await ctx.db.query("update scans set status = $2, why = $3 where id = $1 and status = 'running' and check_id = $4", [running.id, ok ? "done" : "failed", ok ? null : ended ? `the check failed: ${text(receipt?.summary || "it ended without a summary").slice(0, 300)}` : `the check ran past ${RUNNING_HOURS} hours and was stopped`, running.check_id]);
       continue;
     }
     if (state.running.length) return [];
     if (!state.next) break;
     const s = state.next;
     try {
-      const started = await ctx.host("checks.run", { check: s.anchor ? ANCHOR : OTHER, repo: s.repo, sha: s.sha, spec: { target: s.target }, key: `scan:${s.id}` });
+      const attempt = s.attempts + 1;
+      // Attempt 1 keeps the original key so a claim stranded across an upgrade still finds the check it started; retries use the attempt number.
+      const key = attempt === 1 ? `scan:${s.id}` : `scan:${s.id}:${attempt}`;
+      const started = await ctx.host("checks.run", { check: s.anchor ? ANCHOR : OTHER, repo: s.repo, sha: s.sha, spec: { target: s.target }, key });
       if (!isMap(started) || typeof started.id !== "string" || typeof started.hash !== "string") throw new Error("the kernel did not start the check");
-      await ctx.db.query("update scans set check_id = $2, check_hash = $3 where id = $1", [s.id, started.id, started.hash]);
+      await ctx.db.query("update scans set check_id = $2, check_hash = $3, attempts = $4 where id = $1", [s.id, started.id, started.hash, attempt]);
     } catch (e) {
       await ctx.db.query("update scans set status = 'failed', why = $2 where id = $1", [s.id, `the check could not start: ${e instanceof Error ? e.message : String(e)}`.slice(0, 500)]);
     }
