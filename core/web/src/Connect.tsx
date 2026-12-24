@@ -269,9 +269,12 @@ const minutes = (ms: number) => (ms < 60_000 ? "under a minute" : `${Math.ceil(m
  * An adapter's pairing (`POST /api/connections/:id/connect` answers a `pair` step; `GET .../pair` follows it): a QR code that
  * refreshes while it waits, the two-step password the adapter asks for (`.../pair/submit`, passed on and never kept), or, for
  * the owner's number, a code typed in the vendor's app. A failed or expired link says why and offers a new code. Closing cancels.
+ * A connection whose service starts on demand answers `starting` first: the code follows once it is up.
  */
 export function DeviceSignIn({ c, label, phone, onClose }: { c: Connectable; label: string; phone?: boolean; onClose: () => void }) {
   const [started, setStarted] = useState(false);
+  const [booting, setBooting] = useState(false);
+  const [bootFailed, setBootFailed] = useState(false);
   const [link, setLink] = useState("");
   const [secret, setSecret] = useState<PairStep | null>(null);
   const [value, setValue] = useState("");
@@ -295,9 +298,13 @@ export function DeviceSignIn({ c, label, phone, onClose }: { c: Connectable; lab
     setWrong("");
     setTyped(null);
     setByPhone(false);
-    connectionsApi.pair(c.id).then(
+    setBootFailed(false);
+    connectionsApi.connect(c.id).then(
       (r) => {
         lastOk.current = Date.now();
+        if ("starting" in r) return setBooting(true);
+        if (!("pair" in r)) return setProblem("This connection doesn't pair: reload the page.");
+        setBooting(false);
         setLink(r.pair.kind === "qr" ? (r.pair.value ?? "") : "");
         setEvery(r.pair.interval ?? 2);
         setStarted(true);
@@ -306,6 +313,30 @@ export function DeviceSignIn({ c, label, phone, onClose }: { c: Connectable; lab
     ).finally(() => setBusy(false));
   };
   useEffect(start, [c.id]);
+
+  useEffect(() => {
+    if (!booting) return;
+    const t = setInterval(() => {
+      void connectionsApi.pairState(c.id).then(
+        (p) => {
+          lastOk.current = Date.now();
+          if (p.state === "starting") return;
+          if (p.state === "linked") return onClose();
+          setBooting(false);
+          if (p.state === "start_failed") return (setBootFailed(true), setProblem(`${label} couldn't start. ${p.why ?? ""}`));
+          // It answers now: the pairing step follows.
+          start();
+        },
+        (e) => {
+          if (Date.now() - lastOk.current < 60_000) return;
+          setBooting(false);
+          setBootFailed(true);
+          say(e);
+        },
+      );
+    }, 2000);
+    return () => clearInterval(t);
+  }, [booting, c.id]);
 
   useEffect(() => {
     if (!started) return;
@@ -342,7 +373,7 @@ export function DeviceSignIn({ c, label, phone, onClose }: { c: Connectable; lab
 
   const close = () => {
     // best effort: an unfinished pairing ends by itself
-    if (started) void connectionsApi.pairCancel(c.id).catch(() => {});
+    if (started || booting) void connectionsApi.pairCancel(c.id).catch(() => {});
     onClose();
   };
   const submit = () => {
@@ -374,13 +405,19 @@ export function DeviceSignIn({ c, label, phone, onClose }: { c: Connectable; lab
           <Button onClick={close}>Cancel</Button>
           {secret ? (
             <Button variant="primary" disabled={busy || !value} onClick={submit}>{busy ? "Checking…" : "Submit"}</Button>
-          ) : !started ? (
-            <Button variant="primary" disabled={busy} onClick={start}>{busy ? "Getting a code…" : "Get a new code"}</Button>
+          ) : !started && !booting ? (
+            <Button variant="primary" disabled={busy} onClick={start}>{bootFailed ? "Try again" : busy ? "Getting a code…" : "Get a new code"}</Button>
           ) : null}
         </>
       }
     >
       {problem && <Banner tone="danger">{problem}</Banner>}
+      {booting && (
+        <div className="devsign" role="status">
+          <p className="devsign-lead">Starting {label}. This takes a few seconds the first time.</p>
+          <p className="devsign-wait"><span className="devsign-pulse" aria-hidden /> The code appears here by itself</p>
+        </div>
+      )}
       {started && secret && (
         <form className="devsign" onSubmit={(e) => (e.preventDefault(), submit())}>
           <label className="ui-field">

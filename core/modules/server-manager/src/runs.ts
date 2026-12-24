@@ -3,7 +3,7 @@
 import { isMap } from "@aidenhq/core-sdk";
 import type { HostApi } from "@aidenhq/core-sdk";
 import type { Machine } from "../service/src/config.ts";
-import { ok, svc } from "./service.ts";
+import { ok, svc, noServers } from "./service.ts";
 import * as db from "./store.ts";
 import { type Row } from "./store.ts";
 
@@ -50,7 +50,9 @@ export async function settle(ctx: HostApi, run: db.RunRow, outcome: Row): Promis
 
 /** Asks the service about every run still marked running and records the ones that finished. */
 export async function syncRuns(ctx: HostApi): Promise<void> {
-  for (const run of await db.runningRuns(ctx.db.query)) {
+  const running = await db.runningRuns(ctx.db.query);
+  if (!running.length || (await noServers(ctx))) return;
+  for (const run of running) {
     // A run still being submitted is the service's to answer after the POST returns: only a submitted run it does not know was cut off, and one never submitted is given ten minutes.
     if (!run.submitted && run.age_s < 600) continue;
     const r = await svc(ctx, "GET", `/runs/${run.id}`);

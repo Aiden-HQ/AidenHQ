@@ -9,7 +9,7 @@ import { DEFAULTS, MACHINE_FIELDS, readMachines, type Machine } from "../service
 import { proposeMachines } from "./draft.ts";
 import { due } from "./due.ts";
 import { bounded, checkOne, settle, str, syncRuns } from "./runs.ts";
-import { fleet, ok, svc } from "./service.ts";
+import { fleet, ok, savedList, svc } from "./service.ts";
 import * as db from "./store.ts";
 import { type Row } from "./store.ts";
 
@@ -44,12 +44,6 @@ function shown(m: Machine, r: Row): Row {
     ...base, services: readout.services, fingerprint: r.fingerprint ?? null, first_pinned: r.first_pinned === true, security_note: readout.security_note,
     unattended_upgrades: readout.unattended_upgrades, holds: readout.holds, plan: r.plan, reboot: r.reboot,
   };
-}
-
-/** The saved servers list (the revision the Board's save is based on), never the running service's copy, which lags a save. */
-export async function savedList(ctx: HostApi): Promise<unknown> {
-  const got = z.record(z.string(), z.object({ value: z.unknown() }).optional()).parse(await ctx.host("settings.read", { keys: ["servers_machines"] }));
-  return got.servers_machines?.value ?? [];
 }
 
 const config = async (input: unknown, ctx: HostApi): Promise<Row> => {

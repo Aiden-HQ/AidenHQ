@@ -36,14 +36,16 @@ type Shared = { read_only: boolean; desktop: boolean } | undefined;
 type Target = { m: LoadedModule; decl: Decl; oauth: OAuthDecl; mcpUrl?: string; headers?: Record<string, string> };
 
 type DeviceState = { state: "pending" | "ok" | "ended"; code?: string; verifyUrl?: string; why?: string; endedAt?: number };
-type StartResult = { url: string; route: Route } | { device: { code: string; verifyUrl: string } } | { pair: PairStarted };
+type StartResult = { url: string; route: Route } | { device: { code: string; verifyUrl: string } } | { pair: PairStarted } | { starting: true };
+/** An adapter's pairing, or how its on-demand service's start is going: it is not answering yet, or never did. */
+type PairState = PairStatus | { state: "starting" | "start_failed"; step?: undefined; account?: undefined; why?: string };
 /** A live sign-in check: `waiting` means a carried session is reconnecting or the service is still starting, so retry it. */
 type SigninCheck = { ok: true } | { ok: false; problem: string; fix: string; outage?: true; waiting?: true };
 export type Signin = {
   // `phone`, for an adapter that links by a code typed in the vendor's app: the number to link.
   start(connection: string, o: { host: string; account?: string; returnTo?: string; paste?: boolean; groups?: string[]; phone?: string }): Promise<StartResult | Refusal>;
   // An adapter's pairing in progress: where it stands (recording the account once it is linked), the two-step password, and abandoning it.
-  pairStatus(connection: string): Promise<PairStatus | Refusal>;
+  pairStatus(connection: string): Promise<PairState | Refusal>;
   submit(connection: string, value: string): Promise<{ ok: true } | Refusal>;
   cancel(connection: string): Promise<{ ok: true } | Refusal>;
   // `connection`, when given (the paste way), must be the sign-in's own: a state for another is left unspent.
@@ -398,11 +400,34 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
     return { ok: true, connection: row.connection, account: row.account, ...(row.return_to ? { returnTo: row.return_to } : {}) };
   };
 
+  const onDemand = (connection: string) => {
+    const t = d.registry.connection(connection)?.decl.transport;
+    return t?.kind === "adapter" && t.on_demand === true;
+  };
+  // The owner's press: an on-demand service for this connection is placed from here on (host apply).
+  const askSetup = (connection: string) =>
+    d.store.tx(async (tx) => {
+      await tx.query("update core.connections set setup_started_at = now(), setup_problem = null where workspace_id = $1 and name = $2", [d.ws, connection]);
+      await tx.query("select pg_notify('core_settings', $1)", [d.ws]);
+    });
+  // What an adapter that is not answering means after a press: still starting, or the start failed. Undefined with no press to answer.
+  const startState = async (connection: string): Promise<PairState | undefined> => {
+    const { rows } = await d.store.pool.query(
+      `select setup_problem as problem, coalesce(setup_started_at > now() - interval '2 minutes', false) as fresh
+         from core.connections where workspace_id = $1 and name = $2 and (setup_started_at is not null or setup_problem is not null)`,
+      [d.ws, connection],
+    );
+    if (!rows[0]) return undefined;
+    const { problem, fresh } = z.object({ problem: z.string().nullable(), fresh: z.boolean() }).parse(rows[0]);
+    return fresh ? { state: "starting" } : { state: "start_failed", why: problem ? `It didn't start: ${problem}` : "It didn't start within 2 minutes." };
+  };
+
   const pairStatus: Signin["pairStatus"] = async (connection) => {
     const a = adapterPair(connection);
     if ("kind" in a) return a;
     const observedAt = Date.now();
     const r = await a.pair.status(connection);
+    if ("kind" in r && r.code === "adapter_unreachable" && onDemand(connection)) return (await startState(connection)) ?? r;
     // The account the adapter signs writes for is the one the connection records: a writes' account binding reads the same name.
     if ("state" in r && r.state === "linked" && r.account) {
       const account = r.account;
@@ -544,14 +569,17 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
         if ("kind" in a) return a;
         if (o.account !== undefined && o.account !== "default") return refuse("one_account", `${connection} holds one account`);
         if (o.phone && !a.decl.phone) return refuse("no_phone", `${connection} links by QR code only`);
+        if (onDemand(connection)) await askSetup(connection);
         // A link finished after the Board stopped asking (a closed tab) is recorded now, not refused as "already signed in".
         const now = await pairStatus(connection);
         if ("state" in now && now.state === "linked") return refuse("already_linked", `${connection} is linked already${now.account ? ` as ${now.account}` : ""}`);
+        if ("state" in now && now.state === "starting") return { starting: true };
         const r = await a.pair.start(connection, o.phone ? { phone: o.phone } : {});
         return r.kind === "refused" ? r : { pair: r };
       }
       const t = target(connection);
       if ("kind" in t) return t;
+      await askSetup(connection);
       const account = await accountFor(connection, o.account);
       if (typeof account !== "string") return account;
       if (o.returnTo !== undefined && !RETURN_TO.test(o.returnTo)) return refuse("bad_return", "return_to is a path on this board");
@@ -653,7 +681,16 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
         return { ok: true };
       }
       const a = adapterPair(connection);
-      return "kind" in a ? a : a.pair.cancel(connection);
+      if ("kind" in a) return a;
+      const r = await a.pair.cancel(connection);
+      if (!onDemand(connection)) return r;
+      // An abandoned first link leaves nothing to run the service for; one that had just landed is recorded, and kept.
+      await pairStatus(connection);
+      await d.store.tx(async (tx) => {
+        await tx.query("update core.connections set setup_started_at = null, setup_problem = null where workspace_id = $1 and name = $2 and last_ok_at is null", [d.ws, connection]);
+        await tx.query("select pg_notify('core_settings', $1)", [d.ws]);
+      });
+      return "kind" in r && r.code === "adapter_unreachable" ? { ok: true } : r;
     },
 
     check: (connection, o) => (o?.timeoutMs !== undefined ? boundedCheck(connection, o.timeoutMs, o) : checkConnection(connection, o?.selfOnly ? { selfOnly: true } : {})),

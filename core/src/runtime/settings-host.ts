@@ -1,7 +1,7 @@
 import { HostFns, opParts } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
-import { HostRefused, pasteableSecrets, serviceSettings, type LoadedModule, type ModuleHost } from "../modhost/index.ts";
+import { HostRefused, onDemandServices, pasteableSecrets, serviceSettings, type LoadedModule, type ModuleHost } from "../modhost/index.ts";
 import { manifestFacts, reposAt, type ModuleFacts, type Settings, type SettingsPorts } from "../settings/index.ts";
 
 // The settings service bound to the module registry: its catalog reads each loaded manifest (`registrySettingsPorts`),
@@ -25,6 +25,7 @@ function factsOf(m: LoadedModule): ModuleFacts {
     // An adapter's connection runs in the release's own container for the module (`foreign` in the release manifest), as a service of its own does.
     foreign: m.manifest.services !== undefined || Object.values(m.manifest.connections ?? {}).some((c) => c.transport.kind === "adapter"),
     serviceSettings: serviceSettings(m.manifest.services),
+    onDemand: onDemandServices(m.manifest),
     ...(m.manifest.adapter_env ? { adapterEnv: m.manifest.adapter_env } : {}),
     validates: m.bundle !== undefined,
     // Every secret the owner may paste: shapes come from the host-bound declarations.

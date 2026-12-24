@@ -79,4 +79,22 @@ describe("pairing", () => {
     expect(d.el.querySelector("output")?.textContent).toBe("ABCD-EFGH");
     expect(d.sent.find((s) => s.body && (s.body as { phone?: string }).phone)?.body).toMatchObject({ phone: "+447700900123" });
   });
+
+  it("says the service is starting, follows with the code by itself, and offers Try again when the start fails", async () => {
+    let up = false;
+    let failed = true;
+    const d = await open({
+      [`POST ${C}/connect`]: () => [200, up ? { pair: { kind: "qr", value: "tg://login?token=1", interval: 2 } } : { starting: true }],
+      [`GET ${C}/pair`]: () => [200, up ? step("qr") : failed ? { state: "start_failed", why: "It didn't start: its image could not be pulled" } : { state: "starting" }],
+    });
+    const button = (label: string) => [...d.el.querySelectorAll("button")].find((b) => b.textContent === label);
+    expect(d.el.textContent).toContain("Telegram couldn't start. It didn't start: its image could not be pulled");
+    failed = false;
+    await act(async () => button("Try again")!.click());
+    await flush();
+    expect(d.el.textContent).toContain("Starting Telegram.");
+    up = true;
+    await flush();
+    expect(d.el.querySelector("svg.devsign-qr")).not.toBeNull();
+  });
 });

@@ -5,7 +5,7 @@
 // Each module gets its own network, which the kernel joins: there a service answers to its short name (Prometheus scrapes
 // `node-exporter:9100`) and to `serviceName(module, service)`, the address the kernel's `services.call` derives.
 import { z } from "zod";
-import { ModuleServiceSpec, placement, serviceName, serviceTokenFile } from "../kinds/index.ts";
+import { idleServices, ModuleServiceSpec, placement, serviceName, serviceTokenFile } from "../kinds/index.ts";
 import type { CoreManifest } from "./decide.ts";
 
 type Paths = { secrets: string; data: string };
@@ -123,7 +123,7 @@ function isolatedOf(module: string, service: string, spec: { bridge: string; sub
 export function isolatedServices(m: CoreManifest, enabled: string[], settings: Record<string, Record<string, string>> = {}): Isolated[] {
   return enabled
     .filter((n) => isModuleServices(m.foreign[n]))
-    .flatMap((module) => Object.entries(moduleServicesOf(m, module).services).flatMap(([service, s]) => (s.isolated && runs(s, settings[module] ?? {}) ? [isolatedOf(module, service, s.isolated)] : [])))
+    .flatMap((module) => Object.entries(moduleServicesOf(m, module).services).flatMap(([service, s]) => (s.isolated && !idleServices(settings[module]).has(service) && runs(s, settings[module] ?? {}) ? [isolatedOf(module, service, s.isolated)] : [])))
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
@@ -173,7 +173,8 @@ export function renderModuleServices(m: CoreManifest, module: string, settings: 
   const services: Record<string, Service> = {};
   const volumes = new Set<string>();
   const networks: Record<string, Record<string, string | boolean>> = {};
-  const running = names.filter((n) => runs(spec.services[n] ?? {}, settings) && !blocked.includes(`${module}-${n}`));
+  const idle = idleServices(settings);
+  const running = names.filter((n) => !idle.has(n) && runs(spec.services[n] ?? {}, settings) && !blocked.includes(`${module}-${n}`));
   for (const name of running) {
     const s = spec.services[name];
     if (!s) continue;

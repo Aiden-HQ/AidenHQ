@@ -2,8 +2,8 @@ import { createHash } from "node:crypto";
 import { Service, whenKeys } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { append, recordNotice } from "../events/index.ts";
-import { Actor, Authority, HostConfig, HostResult, WorkspaceId, log } from "../kinds/index.ts";
-import { asEnv, connectedValue, doorService, KERNEL_DIGEST, moduleServices, SERVICE_CORE_SETTINGS } from "../modhost/index.ts";
+import { Actor, Authority, HostConfig, HostResult, IDLE_SERVICES, WorkspaceId, log } from "../kinds/index.ts";
+import { asEnv, connectedValue, doorService, inUse, KERNEL_DIGEST, moduleServices, SERVICE_CORE_SETTINGS } from "../modhost/index.ts";
 import { serialLane } from "../proc/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { SettingsPorts } from "./kinds.ts";
@@ -132,6 +132,12 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
       }
       foreignEnv[m.name] = values;
     }
+    // An official module's on-demand services nobody has set up are named, so the updater leaves them out.
+    for (const m of ports.modules(ws).filter((x) => x.tier === "official" && foreign.includes(x.name) && x.onDemand?.length)) {
+      const idle: string[] = [];
+      for (const s of m.onDemand ?? []) if (!(await inUse(tx, ws, s.needs, asOf))) idle.push(s.service);
+      if (idle.length) foreignEnv[m.name] = { ...foreignEnv[m.name], [IDLE_SERVICES]: idle.join(",") };
+    }
     // A module's own service reads the settings the catalog gives that module and the owner's name and email, as of r.
     const services = await moduleServices(tx, ws, own, async (module, key) => (ctx.catalog.decl(key)?.module === module ? asOf(key) : undefined), asOf);
     // The module door exists while an enabled official module serves a `share` service (the gate's own predicate, on these values): 8447 follows it.
@@ -232,10 +238,19 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
       started = true;
       lastSent = signature(b);
     } else log("error", "settings", `the updater did not take the ${startup ? "startup" : "host"} state${startup || !res.success ? "" : ` (${res.data.detail ?? "failed"})`}; it is pushed again at the next pass`);
+    if (!res.success || res.data.state !== "failed") return;
+    const detail = (res.data.detail ?? "it gave no reason").slice(0, 500);
+    // A setup the owner just started is withdrawn and told on its own Connect dialog, so the rest of the host state goes through.
+    const starting = ports.modules(WorkspaceId.parse(row.workspace_id)).flatMap((m) => (m.onDemand ?? []).flatMap((s) => ("connection" in s.needs ? [s.needs.connection] : [])));
+    const withdrawn = await store.pool.query(
+      `update core.connections set setup_started_at = null, setup_problem = $3
+        where workspace_id = $1 and name = any($2) and setup_started_at is not null and last_ok_at is null and status <> 'connected'`,
+      [row.workspace_id, starting, detail],
+    );
+    if (withdrawn.rowCount) return;
     // No revision settles for this state (a module just turned on, whose service can't start), so the owner hears it here: once a
     // day for one state, whichever kernel tries it.
-    if (!res.success || res.data.state !== "failed") return;
-    const text = `The server could not start what your apps and connections need: ${(res.data.detail ?? "it gave no reason").slice(0, 500)}. It is tried again every minute.`;
+    const text = `The server could not start what your apps and connections need: ${detail}. It is tried again every minute.`;
     const key = `host-failed:${createHash("sha256").update(signature(b)).digest("hex").slice(0, 16)}:${now().toISOString().slice(0, 10)}`;
     await store.tx((tx) => recordNotice(tx, WorkspaceId.parse(row.workspace_id), { source: "core", key, actor: { kind: "system" }, notice: { kind: "alert", text } }));
   }

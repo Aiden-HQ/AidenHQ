@@ -48,7 +48,7 @@ const moduleName = z.string().regex(MODULE_NAME, "a module name is lowercase let
  * The module API this SDK provides (SemVer, `core/sdk/package.json`'s version): the manifest schema, `HostApi`, the
  * helpers and the zod major the SDK re-exports. A manifest's `core:` range must cover it.
  */
-export const MODULE_API = "3.31.0";
+export const MODULE_API = "3.32.0";
 /** The header a manifest the kernel writes for a new module starts with: `core` stays at the base API a new module uses, so any kernel of this major can load it. */
 export const MANIFEST_HEADER = { protocol: 2, version: "1.0.0", core: "^3.0.0" } as const;
 // semver.org's grammar.
@@ -204,7 +204,8 @@ const Transport = z.discriminatedUnion("kind", [
       .refine((h) => new Set(Object.keys(h).map((k) => k.toLowerCase())).size === Object.keys(h).length, "header names must differ in more than case")
       .optional() }),
   z.strictObject({ kind: z.literal("http"), base: text, auth: Auth }),
-  z.strictObject({ kind: z.literal("adapter"), service: text }),
+  // `on_demand`: the release's adapter runs only once the owner starts linking this connection, and while it stays linked.
+  z.strictObject({ kind: z.literal("adapter"), service: text, on_demand: z.literal(true).optional() }),
   z.strictObject({ kind: z.literal("worker") }),
 ]);
 type Transport = z.infer<typeof Transport>;
@@ -978,6 +979,9 @@ export const Service = z.strictObject({
       }
     })
     .optional(),
+  // Runs only once the owner starts setting it up (module API 3.32): while `connection` is linked or being connected from the Board, or
+  // while `setting` holds something. Until then the service is not placed.
+  on_demand: z.union([z.strictObject({ connection: text }), z.strictObject({ setting: text })]).optional(),
   // The settings that must hold for the service to run (`primer_mode: self-host`), or a list of clauses any of which places it; otherwise it is not placed.
   when: z.union([z.record(z.string(), z.string()), z.array(z.record(z.string(), z.string())).min(1)]).optional(),
   volume: z.boolean().optional(),
@@ -1386,6 +1390,8 @@ export const Manifest = z.strictObject({
         if (!m.settings || !Object.hasOwn(m.settings, key)) fail(["services", svc, "env", k], `\${settings.${key}} names no setting of this module: declare it under settings, or write the value`);
       }
     }
+    if (def.on_demand && "setting" in def.on_demand && !Object.hasOwn(m.settings ?? {}, def.on_demand.setting)) fail(["services", svc, "on_demand", "setting"], `${def.on_demand.setting} names no setting of this module`);
+    if (def.on_demand && "connection" in def.on_demand && !Object.hasOwn(m.connections ?? {}, def.on_demand.connection)) fail(["services", svc, "on_demand", "connection"], `${def.on_demand.connection} is not one of this module's connections`);
     for (const key of whenKeys(def.when)) if (!CONNECTED_KEY.test(key) && !SERVICE_OWNER_SETTINGS.includes(key) && (!m.settings || !Object.hasOwn(m.settings, key))) fail(["services", svc, "when", key], `${key} names no setting of this module`);
   }
   // A module's settings join the install's one catalog: each key is a plain setting key, written only by the owner or the module's own write tools.
