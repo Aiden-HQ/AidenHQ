@@ -36,7 +36,7 @@ COPY --from=node --chown=runner:runner /usr/local/bin/node /opt/hostedtoolcache/
 COPY --from=node --chown=runner:runner /usr/local/lib/node_modules /opt/hostedtoolcache/node/24.24.0/stage/lib/node_modules
 COPY --from=node --chown=runner:runner /usr/local/include/node /opt/hostedtoolcache/node/24.24.0/stage/include/node
 # grype for the image-scan check (scans directories and base images without building: no Docker here): the security module's pin, a static binary.
-COPY --from=anchore/grype:v0.122.1@sha256:661583704a253c0448ed63998b5ea2cd9d5a76ee71eedc4aed439b8ce3e93a1c /grype /usr/local/bin/grype
+COPY --from=anchore/grype:v0.124.0@sha256:4a04a5aa499cf7b31034a7a64adc098d642ab35b76535db878503dfacf8e9a77 /grype /usr/local/bin/grype
 # /opt/aidenhq/node: the tool cache's node whatever the platform, the one the job-started hook runs.
 RUN case "$TARGETARCH" in amd64) arch=x64 ;; arm64) arch=arm64 ;; *) echo "unsupported TARGETARCH '$TARGETARCH'" >&2; exit 1 ;; esac \
  && cd /opt/hostedtoolcache/node/24.24.0 \

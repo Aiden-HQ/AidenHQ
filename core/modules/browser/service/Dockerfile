@@ -21,13 +21,22 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get -y upgrade && DEBIA
     ca-certificates curl chromium chromium-sandbox tigervnc-standalone-server openbox pulseaudio pulseaudio-utils sox \
     fonts-liberation fonts-noto-core fonts-noto-color-emoji fonts-wqy-microhei \
  && rm -rf /var/lib/apt/lists/*
+# apt-source: debian trixie-backports
+# apt-expires: 2027-02-28
+# apt-pins: curl libcurl4t64 libnghttp3-9 libngtcp2-16 libngtcp2-crypto-ossl0
+RUN printf 'deb http://deb.debian.org/debian trixie-backports main\n' > /etc/apt/sources.list.d/trixie-backports.list \
+ && apt-get update --error-on=any && apt-get install -y --no-install-recommends \
+      curl=8.23.0-2~bpo13+1 libcurl4t64=8.23.0-2~bpo13+1 \
+      libnghttp3-9=1.15.0-1~bpo13+1 libngtcp2-16=1.22.1-1~bpo13+1 libngtcp2-crypto-ossl0=1.22.1-1~bpo13+1 \
+ && rm -f /etc/apt/sources.list.d/trixie-backports.list \
+ && rm -rf /var/lib/apt/lists/*
 # The driver, at the version the box image pins: its native binary, checked against the digest.
 ARG TARGETARCH
 RUN set -e; case "$TARGETARCH" in \
-      arm64) arch=arm64 sum=ae36beee3d602231fcb910f66989e4b7c27fe1a5f8455bd2191929fc47606f13 ;; \
-      amd64) arch=x64 sum=6f94b49e3393e41d4c7355dca461d0d650addbf3adcc1ddca8a9af335ebe04f6 ;; \
+      arm64) arch=arm64 sum=1d3443581d2c1e6d8e25841235c8c32c22e4a6beb14be83df0400f4148e100a0 ;; \
+      amd64) arch=x64 sum=1ef2edd9df1c5522ccc9b2d68ce3469e17815205025ca41929aee6291a74f7a6 ;; \
       *) echo "no agent-browser for $TARGETARCH" >&2; exit 1 ;; esac; \
-    curl -fsSL -o /tmp/ab.tgz "https://registry.npmjs.org/@agent-browser/cli-linux-$arch-gnu/-/cli-linux-$arch-gnu-0.45.0.tgz"; \
+    curl -fsSL -o /tmp/ab.tgz "https://registry.npmjs.org/@agent-browser/cli-linux-$arch-gnu/-/cli-linux-$arch-gnu-0.45.1.tgz"; \
     echo "$sum  /tmp/ab.tgz" | sha256sum -c -; \
     tar -xzf /tmp/ab.tgz -C /usr/local/bin --strip-components=2 package/bin/agent-browser; rm /tmp/ab.tgz; chmod 755 /usr/local/bin/agent-browser
 COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun

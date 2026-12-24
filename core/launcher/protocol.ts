@@ -475,7 +475,7 @@ export type AppBuildView = z.infer<typeof AppBuildView>;
 export const appImageTag = (app: string, id: string) => `${APP_IMAGE}${ImageApp.parse(app)}:${BuildId.parse(id)}`;
 
 // The pinned syft the launcher inventories a check's images with: the box sees SBOMs, never layers.
-export const SYFT_IMAGE = "anchore/syft:v1.57.2@sha256:e97e20b6e6d1699c60296b66ab337941724f9bd06ac279d893eda89601fc4b2a";
+export const SYFT_IMAGE = "anchore/syft:v1.58.0@sha256:1be4f32a53fdf0e20751603b88a26853044648089a017cc5cad7f5778a9fda03";
 
 // What the host scan leaves out, relative to /: other projects' trees (homes), runtime and scratch trees, Docker's own storage,
 // and cached .deb archives (installed once, not now: syft would catalogue them as packages).

@@ -1,6 +1,6 @@
 # Grafana's MCP server. The published tag is bookworm, which lags its fixes, so only its prebuilt binary (CGO_ENABLED=0,
 # statically linked) and its CA trust store are copied in, onto a digest-pinned Debian sid base that takes the security upgrade.
-FROM grafana/mcp-grafana:2.8.0@sha256:5af02929876fa1d448de12fe222c43205acb5e3bb026fc08942a6225214a283a AS upstream
+FROM grafana/mcp-grafana:2.10.0@sha256:9386f8f1779b6bdbe25e50b54754348bbea39f1e37894f4e1601c18e2cef983d AS upstream
 
 FROM debian:sid-slim@sha256:221cb1673dc474811ff69c5d40750ad1c7043b45df553072709a58328b6a156e
 ARG SECURITY_REFRESH=unset

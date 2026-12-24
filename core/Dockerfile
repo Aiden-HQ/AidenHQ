@@ -24,7 +24,7 @@ RUN bun install --frozen-lockfile --ignore-scripts --production
 
 # docker:29-cli's buildx v0.39.1 pins github.com/moby/go-archive v0.2.0 (GHSA-hfg8-hc9c-6c3h) and no newer buildx
 # release exists: build the plugin from the v0.39.1 tag with go-archive raised to v0.3.0 (core/buildx/go.mod, go.sum).
-FROM golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34 AS buildx
+FROM golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS buildx
 WORKDIR /src
 COPY core/buildx/go.mod core/buildx/go.sum ./
 RUN go mod download
@@ -52,8 +52,8 @@ RUN printf 'deb http://deb.debian.org/debian trixie-backports main\n' > /etc/apt
  && rm -f /etc/apt/sources.list.d/trixie-backports.list \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /opt/aidenhq/core
-# The launcher runs `docker` against the mounted socket: the client only, pinned by digest (Docker 29.10).
-COPY --from=docker:29-cli@sha256:4e60c31615e83523afbb59773b25d055c0da9edcd5f80a4c6a6eebad49de1a25 /usr/local/bin/docker /usr/local/bin/docker
+# The launcher runs `docker` against the mounted socket: the client only, pinned by digest (Docker 29.10.2).
+COPY --from=docker:29.10.2-cli@sha256:cc8dfc3346c62e18fef4a763004e6a4a09edbe23c2796b5a531bc416fea27439 /usr/local/bin/docker /usr/local/bin/docker
 # Its buildx plugin, built above: app images build on the host daemon's BuildKit (core/launcher/appbuild.ts).
 COPY --from=buildx /out/docker-buildx /usr/local/libexec/docker/cli-plugins/docker-buildx
 COPY --from=deps /opt/aidenhq/core/node_modules node_modules
