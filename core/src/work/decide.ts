@@ -29,7 +29,8 @@ export type TaskEvent =
   // `attach`: context only, recorded on the task and waking nothing.
   // `oneRunClosed`: the task was closed by the one-run rule and this system comment is a module's wait ending on it, so it reopens
   // rather than losing the news the run waited on (a module wait ends in the module's transaction, before the kernel applies its comment).
-  | { kind: "comment"; id?: string; from: Actor; fromTask?: TaskId; fromRoutine?: boolean; authority: Authority; ownerPrincipal: boolean; body: string; operator?: boolean; starts?: boolean; attach?: boolean; oneRunClosed?: boolean }
+  // `requeue`: the assignee's own comment is new input (a put-back in work, or a retry of its parked item), never ordinary output.
+  | { kind: "comment"; id?: string; from: Actor; fromTask?: TaskId; fromRoutine?: boolean; authority: Authority; ownerPrincipal: boolean; body: string; operator?: boolean; starts?: boolean; attach?: boolean; oneRunClosed?: boolean; requeue?: boolean }
   // `quiet`: no `assigned` input (a rebalance's move). `parked`: the task sits on a team address no member can take, so nothing
   // carries over and nobody wakes.
   | { kind: "assign"; to: Assignee; by: Actor; authority: Authority; quiet?: boolean; parked?: boolean }
@@ -77,7 +78,7 @@ export function taskStep(t: TaskState, e: TaskEvent): { state: TaskState; effect
       if (e.attach) return { state: t, effects: [] };
       const input: Input = { sender: e.from, authority: e.authority, body: { kind: "comment", body: e.body, ...(e.operator ? { operator: true } : {}) } };
       // The assignee's own words are its output, never new input for it, except a check-in's (a routine's run) on another task.
-      const own = e.from.kind === "agent" && e.from.agent === agent && e.fromRoutine !== true;
+      const own = e.from.kind === "agent" && e.from.agent === agent && e.fromRoutine !== true && e.requeue !== true;
       if (t.waiting?.kind === "reply" && repliesTo(t.waiting.requester, e)) {
         if (t.waiting.run === undefined) return { state: { ...t, status: "open", waiting: null }, effects: [...enqueue(input, e.id, t.waiting.asker?.tools), { kind: "event", event: "task.replied" }] };
         // Who answered, so the run's final reply goes back where the owner answered.

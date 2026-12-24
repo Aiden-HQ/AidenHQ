@@ -5,8 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { append } from "../../src/events/index.ts";
-import { AttemptId, TaskId, UserId, type AgentId } from "../../src/kinds/index.ts";
-import { agentReview, checkOwnerCall, close, comment, connectionGrants, createTask, enqueue, fleetStatus, raiseIncident, startScheduler, syncModuleSubscriptions } from "../../src/work/index.ts";
+import { AttemptId, SandboxId, TaskId, UserId, WorkspaceId, type AgentId } from "../../src/kinds/index.ts";
+import { agentReview, checkOwnerCall, close, comment, connectionGrants, createTask, enqueue, fleetStatus, itemOwner, raiseIncident, resumeWait, startScheduler, syncModuleSubscriptions } from "../../src/work/index.ts";
 import { coreTools } from "../../src/loop/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
 import { boardHost, external, world, type Delivered, type World } from "../fixture.ts";
@@ -1730,6 +1730,82 @@ test("the settler hands an owner-held task to an agent with its comment; to and 
   const first = await l.tx((x) => fleetStatus(x.tx, x.ws, new Date()));
   expect(first.owner_stale.items.map((t) => t.number)).toEqual([no]);
   expect(nh).toBeLessThan(no);
+}, 60_000);
+
+// The settler holds the parked task itself: a put-back in work with a comment, or a comment on it, starts one new run
+// carrying the comment as input, and replaying the same call starts none (task_assign, task_comment).
+test("the settler restarts a parked task it holds once, with its own comment as input, through task_assign and task_comment", async () => {
+  l = await loopWorld({ manualBoxes: true });
+  const steward = await l.agent("steward", true);
+  await l.q("update core.agents set max_parallel = 3 where id = $1", [steward]);
+  const box = async (task: TaskId, n: number) => {
+    await until(`box ${n} of task ${task}`, async () => {
+      const waiting = await l!.q(
+        "select s.id from core.sandboxes s join core.attempts a on a.task_id = s.task_id and a.waiting->>'name' = s.wait where s.task_id = $1 and s.spec->>'mode' = 'agent'",
+        [task],
+      );
+      return waiting.length >= 1 && (await l!.q("select count(*)::int as n from core.sandboxes where task_id = $1", [task]))[0]?.n === n;
+    });
+    const r = (await l!.q("select id, wait, gen, work_item, spec || coalesce(texts, '{}'::jsonb) as spec from core.sandboxes where task_id = $1 order by created_at desc limit 1", [task]))[0];
+    const item = String(r?.work_item);
+    const calls = l!.core.agentCalls;
+    const owner = await l!.core.store.tx((tx) => itemOwner(tx, WorkspaceId.parse(l!.ws), item));
+    if (!calls || !owner.ref) throw new Error("no agent calls");
+    const caller = { ws: WorkspaceId.parse(l!.ws), sandbox: SandboxId.parse(String(r?.id)), gen: Number(r?.gen), kind: "session" as const, ref: owner.ref, item, untrusted: false, envelope: null };
+    const served = (await calls.tools(caller))?.map((t) => t.name) ?? [];
+    await calls.listed(caller, served);
+    return { id: String(r?.id), wait: String(r?.wait), spec: r?.spec as Record<string, unknown>, call: (name: string, args: Record<string, unknown>, id: string) => calls.call(caller, name, args, id) };
+  };
+  const fail = async (b: { id: string; wait: string }) => {
+    await l!.tx(async (t) => {
+      await t.tx.query("update core.sandboxes set state = 'exited', result = $2, run_state = '{}', ended_at = now() where id = $1", [b.id, JSON.stringify({ exit: "harness_failed", final: "", why: "boom" })]);
+      await resumeWait(t, b.wait, { exited: true });
+    });
+  };
+  const comments = async (task: TaskId) => (await l!.q("select body from core.comments where task_id = $1 and kind = 'comment' order by at, id", [task])).map((r) => String(r.body));
+
+  // A task the steward holds whose run failed is parked.
+  const target = await l.task(steward, { title: "the parked task" });
+  const n = await numberOf(l, target);
+  const parked = async () => {
+    const p = await l!.pending(steward, target);
+    return p && p.failed_rev !== null && p.live_run === null;
+  };
+  await fail(await box(target, 1));
+  await l.settled(target, 1);
+  await until("the target is parked", parked);
+
+  // The steward's run on another task puts the parked task back in work with a comment.
+  const callerTask = await l.task(steward, { title: "the steward's run" });
+  const caller = await box(callerTask, 1);
+  const assigned = await caller.call("core__task_assign", { task: n, comment: "Retry with the signed totals." }, "assign-1");
+  expect(assigned.isError).toBe(false);
+  expect(assigned.text).toBe(`task #${n} back in work with steward`);
+  const second = await box(target, 2);
+  expect(await l.attempts(target)).toMatchObject([{ state: "failed" }, { state: "running" }]);
+  expect(JSON.stringify(second.spec)).toContain("Retry with the signed totals.");
+  expect(await comments(target)).toEqual(["Retry with the signed totals."]);
+  // Replaying the same call leaves it at one new attempt and one comment.
+  const replayed = await caller.call("core__task_assign", { task: n, comment: "Retry with the signed totals." }, "assign-1");
+  expect(replayed).toMatchObject({ isError: false, text: assigned.text });
+  expect((await l.attempts(target)).length).toBe(2);
+  expect(await comments(target)).toEqual(["Retry with the signed totals."]);
+
+  // The new run fails too and parks it again; a plain comment by the steward starts one more run with it.
+  await fail(second);
+  await l.settled(target, 2);
+  await until("the target is parked again", parked);
+  const commented = await caller.call("core__task_comment", { task: n, body: "Try the totals again." }, "comment-1");
+  expect(commented.isError).toBe(false);
+  const third = await box(target, 3);
+  expect((await l.attempts(target)).length).toBe(3);
+  expect(JSON.stringify(third.spec)).toContain("Try the totals again.");
+  expect(await comments(target)).toEqual(["Retry with the signed totals.", "Try the totals again."]);
+  // Replaying the same comment starts no second run either.
+  const again = await caller.call("core__task_comment", { task: n, body: "Try the totals again." }, "comment-1");
+  expect(again).toMatchObject({ isError: false, text: commented.text });
+  expect((await l.attempts(target)).length).toBe(3);
+  expect(await comments(target)).toEqual(["Retry with the signed totals.", "Try the totals again."]);
 }, 60_000);
 
 test("fleet_status lists an optional extra that worked and stopped while an agent holds a tool of it, never one nobody holds or one that never worked", async () => {

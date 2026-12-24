@@ -139,11 +139,16 @@ export const TASK_HANDLERS = {
     // One keyed action, the status read under the task's lock, so a retry replays its first answer. `reopen`: a closed task the caller asked for opens again, the comment its new request; only the owner's word
     // reopens a task otherwise.
     const said = await a.act(name, async (w, by) => {
-      const { rows } = await w.tx.query("select status from core.tasks where workspace_id = $1 and id = $2 for no key update", [ws, t.id]);
-      const shut = z.string().parse(rows[0]?.status);
+      const { rows } = await w.tx.query("select status, assignee_agent_id from core.tasks where workspace_id = $1 and id = $2 for no key update", [ws, t.id]);
+      const now = z.object({ status: z.string(), assignee_agent_id: AgentId.nullable() }).parse(rows[0]);
+      const shut = now.status;
       const closed = shut === "done" || shut === "cancelled";
       // Whoever's comment starts work there may take it up, the comment then the assignee's request; its own assignee asks nothing of itself.
       const starts = await startsWork(w, t.id, a.agent);
+      // The assignee's own comment on another task that is parked: it is new input, so the parked item runs once with it.
+      const requeue =
+        !p.note && t.id !== a.task && now.assignee_agent_id === a.agent &&
+        ((await w.tx.query("select 1 from core.pending where workspace_id = $1 and agent_id = $2 and task_id = $3 and failed_rev is not null and live_run is null", [ws, a.agent, t.id])).rowCount ?? 0) > 0;
       if (closed && p.reopen) {
         // A check-in (a scheduled task's run) comments on its agent's other tasks as new input, as the comment itself does.
         const own = await w.tx.query(
@@ -155,7 +160,7 @@ export const TASK_HANDLERS = {
         // Opened first, so the comment that follows is the assignee's new request, as any delegator's comment is.
         await reopen(w, t.id, { by: by.actor, authority: by.authority });
       }
-      await comment(w, t.id, { body: p.body, by: by.actor, effect: by.effect, ...(p.note ? { attach: true } : {}) });
+      await comment(w, t.id, { body: p.body, by: by.actor, effect: by.effect, ...(p.note ? { attach: true } : {}), ...(requeue ? { requeue: true } : {}) });
       if (p.note) return { ok: "noted: it wakes no one" };
       if (closed && p.reopen) return { ok: `commented, and task #${t.number} is open again: its agent is woken with your comment` };
       // The status after the comment: the owner's word reopens a closed task, an agent's does not.
@@ -223,7 +228,7 @@ export const TASK_HANDLERS = {
         if ("kind" in moved) return { code: moved.code, error: moved.why };
       }
       const freed = p.unblock ? await unblock(w, t.id) : 0;
-      if (p.comment) await comment(w, t.id, { body: p.comment, by: by.actor, effect: by.effect });
+      if (p.comment) await comment(w, t.id, { body: p.comment, by: by.actor, effect: by.effect, ...(t.id !== a.task ? { requeue: true } : {}) });
       const key = z.string().parse((await w.tx.query("select key from core.agents where workspace_id = $1 and id = $2", [ws, agent])).rows[0]?.key);
       return { ok: `task #${t.number} ${to ? "reassigned to" : "back in work with"} ${key}${p.unblock ? `, ${freed} blocker${freed === 1 ? "" : "s"} dropped` : ""}` };
     });
