@@ -103,10 +103,10 @@ export const OWNER_AUTHOR_SQL = (col: string): string => `(${col}->>'kind' = 'us
 export const Input = z.object({ sender: Actor, authority: Authority, body: z.unknown() });
 export type Input = z.infer<typeof Input>;
 
-export type Refusal = { kind: "refused"; code: string; why: string };
+export type Refusal = { kind: "refused"; code: string; why: string; retryAt?: number };
 /** The most text of one tool result a model is handed (the loop cuts beyond it); a merged sweep budgets within it. */
 export const TOOL_RESULT_MAX = 16_000;
-export const refuse = (code: string, why: string): Refusal => ({ kind: "refused", code, why });
+export const refuse = (code: string, why: string, retryAt?: number): Refusal => ({ kind: "refused", code, why, ...(retryAt === undefined ? {} : { retryAt }) });
 
 
 /** A plain JSON object (not null, not an array). */

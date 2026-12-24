@@ -133,7 +133,7 @@ async function searchByFingerprint(gh: GitHub, owner: string, repo: string, fing
     items.push(...got);
     if (r.total_count === undefined || items.length >= r.total_count) return items;
     if (!got.length) throw new Error(`GitHub's search for ${fingerprint} returned ${items.length} of ${r.total_count} results; cannot tell whether an issue carries it`);
-    if (items.length >= SEARCH_MAX) throw new Error(`GitHub's search for ${fingerprint} matched more than ${SEARCH_MAX} issues; cannot tell whether one carries it`);
+    if (items.length >= SEARCH_MAX) throw new Refused(`GitHub's search for ${fingerprint} matched more than ${SEARCH_MAX} issues; cannot tell whether one carries it`);
   }
 }
 
@@ -173,7 +173,7 @@ async function byFingerprint(gh: GitHub, owner: string, repo: string, fingerprin
       continue;
     }
     const found = await commentsMatch(gh, owner, repo, i.number, carries);
-    if (found === undefined) throw new Error(`#${i.number}: more than 2000 comments to check; cannot tell whether it carries ${fingerprint}`);
+    if (found === undefined) throw new Refused(`#${i.number}: more than 2000 comments to check; cannot tell whether it carries ${fingerprint}`);
     if (found.matched) out.push(i);
   }
   return out;

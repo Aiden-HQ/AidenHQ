@@ -39,7 +39,7 @@ export const approveWrites: Record<string, Write> = {
       if (ctx.call.ref?.task || !a.ask) throw new Refused("an approval is Ship's own filing (it names its ask), never an agent run's: label the PR `ship` instead");
       await publishable(ctx, repo);
       const got = await gh.raw(`/repos/${owner}/${name}/pulls/${a.number}`);
-      if (got.status >= 300) throw new HttpError(got.status, `GitHub ${got.status} for GET /repos/${repo}/pulls/${a.number}: ${errorDetail(parse(got.body))}`);
+      if (got.status >= 300) throw new HttpError(got.status, `GitHub ${got.status} for GET /repos/${repo}/pulls/${a.number}: ${errorDetail(parse(got.body))}`, got.app !== undefined);
       const pr = Pull.parse(parse(got.body));
       if (pr.state !== "open") throw new Refused(`${repo}#${a.number} is ${pr.state}: nothing was sent`);
       if (pr.head.sha !== a.head) throw new Refused(`${repo}#${a.number} moved to \`${pr.head.sha.slice(0, 12)}\` since \`${a.head.slice(0, 12)}\`: nothing was sent`);
@@ -61,7 +61,7 @@ export const approveWrites: Record<string, Write> = {
         const id = Number(r.id);
         const review = await gh.raw(`/repos/${owner}/${name}/pulls/${a.number}/reviews/${id}`);
         if (review.status === 404) await forget(ctx, repo, a.number, id);
-        else if (review.status >= 300) throw new HttpError(review.status, `GitHub ${review.status} for GET review ${id} of ${repo}#${a.number}: ${errorDetail(parse(review.body))}`);
+        else if (review.status >= 300) throw new HttpError(review.status, `GitHub ${review.status} for GET review ${id} of ${repo}#${a.number}: ${errorDetail(parse(review.body))}`, review.app !== undefined);
         else if (Review.parse(parse(review.body)).state === "APPROVED") dismiss.push(id);
         else await forget(ctx, repo, a.number, id);
       }

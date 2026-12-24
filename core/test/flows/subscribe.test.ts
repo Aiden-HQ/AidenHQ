@@ -1,6 +1,7 @@
 import { expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { readdirSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { dueClock } from "../../src/proc/index.ts";
@@ -16,6 +17,7 @@ import { assign, close, createTask, dropParked, enqueue, conversationChat, parkS
 import type { Executor, ReviewHook, ToolResult } from "../../src/writes/index.ts";
 import { matches, parseManifest } from "@aidenhq/core-sdk";
 import { world, type Delivered } from "../fixture.ts";
+import { hostWorld } from "../modhost-world.ts";
 import { routed, until } from "../until.ts";
 import { fakeVendor } from "../fixtures/fake-source.ts";
 import { memVault, message, post, testDecl, type Message } from "../fixtures/source-world.ts";
@@ -976,6 +978,165 @@ test("a worker restart keeps the event owed with no try or poison, and the repla
     clock.mockRestore();
   }
 });
+
+test("a transient plan failure parks a work pass with no try or disposition, then applies the batch once", async () => {
+  const realNow = performance.now;
+  let monotonic = 0;
+  const clock = spyOn(performance, "now").mockImplementation(() => realNow() + monotonic);
+  const dir = mkdtempSync(join(tmpdir(), "ahq-plan-outage-"));
+  mkdirSync(join(dir, "outage", "src"), { recursive: true });
+  mkdirSync(join(dir, "outage", "migrations"), { recursive: true });
+  writeFileSync(
+    join(dir, "outage", "manifest.yaml"),
+    `protocol: 2
+version: 1.0.0
+core: ^3.0.0
+name: outage
+title: Outage
+description: A test module whose plan can fail temporarily.
+migrations: true
+worker: { entry: src/main.ts }
+calls:
+  as: outage-bot
+  tools:
+    vendor: [post]
+connections:
+  vendor:
+    transport: { kind: http, base: "https://vendor.test/api", auth: { kind: none } }
+    tools: { write: [post] }
+    sends:
+      post:
+        none: a test post
+        verify:
+          format: json
+          routes:
+            - POST /api/post
+          only: { body: [text] }
+subscribes:
+  outage:
+    handler: on_due
+    filter:
+      kind: [outage.due]
+`,
+  );
+  writeFileSync(
+    join(dir, "outage", "migrations", "0001_plan_state.sql"),
+    `create table plan_state (id int primary key, fail boolean not null, calls int not null default 0, retry_at bigint);
+insert into plan_state (id, fail) values (1, true);
+`,
+  );
+  writeFileSync(
+    join(dir, "outage", "src", "main.ts"),
+    `import { defineModule, RetryAt } from "@aidenhq/core-sdk";
+
+export default defineModule({
+  plans: {
+    vendor: {
+      post: async (args, ctx) => {
+        const { rows } = await ctx.db.query("update plan_state set calls = calls + 1 where id = 1 returning fail, retry_at");
+        if (rows[0]?.fail !== false) {
+          if (rows[0]?.retry_at != null) throw new RetryAt("getaddrinfo EAI_AGAIN github.com", Number(rows[0].retry_at));
+          throw new Error("getaddrinfo EAI_AGAIN github.com");
+        }
+        return { requests: [{ method: "POST", path: "/post", body: args }] };
+      },
+    },
+  },
+  ops: {
+    subscriber: async (_rest, input) => {
+      const events = input.events;
+      return events.map((e) => ({ kind: "call", position: e.position, connection: "vendor", tool: "post", args: { text: "hello" }, ref: "run-1" }));
+    },
+  },
+});
+`,
+  );
+  const sent: unknown[] = [];
+  const h = await hostWorld({
+    dirs: { official: dir },
+    livenessMs: 10_000,
+    executor: {
+      execute: async (w) => {
+        sent.push(w);
+        return { outcome: "delivered", result: { ok: true } };
+      },
+    },
+  });
+  try {
+    const bot = await h.agent("outage-bot", false, "outage");
+    await h.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'vendor', 'post')", [h.ws, bot]);
+    const sub = z.string().parse((await h.q("select id from core.subscriptions where module = 'outage' and handler = 'on_due'"))[0]?.id);
+    const added = await h.tx((w) => append(w.tx, w.ws, { source: "outage", sourceId: "sub:outage:p1", kind: "outage.due", actor: { kind: "system" }, body: {} }));
+    if ("duplicate" in added) throw new Error("the event was not recorded");
+    const at = added.position;
+    const row = async () => (await h.q("select position, tries from core.subscriptions where id = $1", [sub]))[0];
+    const planCalls = async () => Number((await h.db.owner.pool.query('select calls from "mod_outage".plan_state where id = 1')).rows[0]?.calls);
+    const dispositions = () => h.q("select outcome from core.dispositions where outcome in ('refused', 'poison')");
+    const outcomes = async () => (await h.q("select body->>'outcome' as outcome from events.log where kind = 'call.outcome'")).map((r) => r.outcome);
+
+    await h.core.pass();
+    expect(await planCalls()).toBe(1);
+    expect(Number((await row()).tries)).toBe(0);
+    expect(BigInt((await row()).position)).toBeLessThan(at);
+    expect(await dispositions()).toEqual([]);
+    expect(sent).toEqual([]);
+    expect(await outcomes()).toEqual([]);
+
+    // A pass inside the 1 s backoff leaves the same events owed without re-running the plan.
+    await h.core.pass();
+    expect(await planCalls()).toBe(1);
+
+    monotonic += 1_100;
+    await h.core.pass();
+    expect(await planCalls()).toBe(2);
+    expect(Number((await row()).tries)).toBe(0);
+    expect(BigInt((await row()).position)).toBeLessThan(at);
+    expect(await dispositions()).toEqual([]);
+
+    // The second failure doubles the backoff: a pass one second later still waits.
+    monotonic += 1_000;
+    await h.core.pass();
+    expect(await planCalls()).toBe(2);
+
+    await h.db.owner.pool.query('update "mod_outage".plan_state set fail = false where id = 1');
+    monotonic += 2_000;
+    await h.core.pass();
+    expect(await planCalls()).toBe(3);
+    expect(Number((await row()).tries)).toBe(0);
+    expect(BigInt((await row()).position)).toBeGreaterThanOrEqual(at);
+    expect(await dispositions()).toEqual([]);
+    expect(sent).toHaveLength(1);
+    expect(await outcomes()).toEqual(["delivered"]);
+    expect(await h.q("select state from core.writes where connection = 'vendor' and tool = 'post'")).toEqual([{ state: "delivered" }]);
+
+    await h.core.pass();
+    expect(await planCalls()).toBe(3);
+    expect(sent).toHaveLength(1);
+    expect(await outcomes()).toEqual(["delivered"]);
+
+    // A module-supplied retry time holds the batch past the 60 s backoff cap.
+    const retryAt = Date.now() + 120_000;
+    await h.db.owner.pool.query('update "mod_outage".plan_state set fail = true, retry_at = $1 where id = 1', [retryAt]);
+    const next = await h.tx((w) => append(w.tx, w.ws, { source: "outage", sourceId: "sub:outage:p2", kind: "outage.due", actor: { kind: "system" }, body: {} }));
+    if ("duplicate" in next) throw new Error("the second event was not recorded");
+    await h.core.pass();
+    expect(await planCalls()).toBe(4);
+    expect(BigInt((await row()).position)).toBeLessThan(next.position);
+    monotonic += 61_000;
+    await h.core.pass();
+    expect(await planCalls()).toBe(4);
+    await h.db.owner.pool.query('update "mod_outage".plan_state set fail = false where id = 1');
+    monotonic += 60_000;
+    await h.core.pass();
+    expect(await planCalls()).toBe(5);
+    expect(BigInt((await row()).position)).toBeGreaterThanOrEqual(next.position);
+    expect(sent).toHaveLength(2);
+    expect(await outcomes()).toEqual(["delivered", "delivered"]);
+  } finally {
+    clock.mockRestore();
+    await h.close();
+  }
+}, 60_000);
 
 test("a work pass's failure that names a reset parks the subscription until then: no retry before it, no try counted, nothing poisoned", () =>
   run(async (s) => {

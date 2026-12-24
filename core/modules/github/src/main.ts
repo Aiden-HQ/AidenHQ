@@ -1,8 +1,9 @@
-import { defineModule, isMap, z, type HostApi, type ModuleDef } from "@aidenhq/core-sdk";
+import { authNeedOf, defineModule, isMap, isRefused, z, type HostApi, type ModuleDef } from "@aidenhq/core-sdk";
+import { permanentHttpStatus } from "@aidenhq/core-sdk/official";
 import { flowReads } from "./churn-pass.ts";
 import { approveWrites } from "./approve.ts";
 import { checkerReads, checkerWrites } from "./checker.ts";
-import { canonicalArgs, client, GITHUB, Refused, type Api } from "./client.ts";
+import { canonicalArgs, client, GITHUB, HttpError, Refused, type Api } from "./client.ts";
 import { codehostReads, codehostWrites, proveWrite, publishFacts, recordDelivered, recordPublication } from "./codehost.ts";
 import { maintainerReads, maintainerWrites, securityPrRepos, validateRepos } from "./maintainer.ts";
 import { repoOf, unknownRepoHint } from "./known.ts";
@@ -37,6 +38,21 @@ export function github(api: Api, rates: Rates = shared): ModuleDef {
   const reads: Record<string, Read> = { ...coreReads, ...productReads, ...maintainerReads, ...codehostReads, ...upkeepReads, ...repairReads, ...waitReads, ...flowReads, ...shareReads };
   const writes: Record<string, Write> = { ...coreWrites, ...productWrites, ...maintainerWrites, ...statusWrites, ...codehostWrites, ...upkeepWrites, ...repairWrites, ...shareWrites };
   const ctxOf = (ctx: HostApi): Ctx => ({ gh: client(ctx, api, rates), ctx });
+  // A write's hook or plan reads GitHub before the kernel checks and sends it: a permanent client answer (or a lapsed
+  // sign-in) is the module's own refusal, so a subscription records it instead of retrying the same batch forever.
+  const refusalOf = (err: unknown): Refused | undefined => {
+    if (isRefused(err)) return err;
+    if (err instanceof HttpError && permanentHttpStatus(err.status) && !(err.status === 401 && err.app)) return new Refused(err.message);
+    const need = authNeedOf(err);
+    return need ? new Refused(need.message) : undefined;
+  };
+  const planned = async (t: Write, input: unknown, ctx: HostApi) => {
+    try {
+      return await t.plan(canonicalArgs(input), ctxOf(ctx));
+    } catch (err) {
+      throw refusalOf(err) ?? err;
+    }
+  };
   // A refusal is the agent's to read; GitHub's own errors pass through with their status in the words.
   const words = async <T>(f: () => Promise<T>): Promise<T> => {
     try {
@@ -64,10 +80,11 @@ export function github(api: Api, rates: Rates = shared): ModuleDef {
       [LINK]: Object.fromEntries(Object.entries(linkReads).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.run(canonicalArgs(input), ctxOf(ctx)))])),
       [CHECKER]: Object.fromEntries(Object.entries(checkerReads).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.run(canonicalArgs(input), ctxOf(ctx)))])),
     },
+    // A plan's `Refused` stays a refusal, so the kernel can tell the tool's own answer from a transient fault.
     plans: {
-      [CONNECTION]: Object.fromEntries(Object.entries(writes).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.plan(canonicalArgs(input), ctxOf(ctx)))])),
-      [CHECKER]: Object.fromEntries(Object.entries(checkerWrites).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.plan(canonicalArgs(input), ctxOf(ctx)))])),
-      [APPROVE]: Object.fromEntries(Object.entries(approveWrites).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.plan(canonicalArgs(input), ctxOf(ctx)))])),
+      [CONNECTION]: Object.fromEntries(Object.entries(writes).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => planned(t, input, ctx)])),
+      [CHECKER]: Object.fromEntries(Object.entries(checkerWrites).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => planned(t, input, ctx)])),
+      [APPROVE]: Object.fromEntries(Object.entries(approveWrites).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => planned(t, input, ctx)])),
     },
     // `setup:app.*`: the install's GitHub App from the board (app-setup.ts).
     setup: { app: appSetup },
@@ -147,7 +164,8 @@ export function github(api: Api, rates: Rates = shared): ModuleDef {
           if (!fill) return args === c.data.args ? {} : { args };
           return { args: await fill(args, ctxOf(ctx), c.data.recheck === true) };
         } catch (err) {
-          if (err instanceof Refused) return { refuse: err.message };
+          const refused = refusalOf(err);
+          if (refused) return { refuse: refused.message };
           throw err;
         }
       },

@@ -52,6 +52,15 @@ function reasonOf(body: string): string[] {
   }
 }
 
+// Google reports some rate limits as a 403 naming one (`rateLimitExceeded`, `userRateLimitExceeded`, `quotaExceeded`),
+// and a Retry-After asks for a wait whatever the status says.
+const RATE_LIMIT_REASON = /rateLimitExceeded|quotaExceeded/i;
+
+/** Whether Google refused the call for a rate or quota limit: a 429, or a 403 naming one or asking for a wait. */
+export const rateLimited = (err: unknown): boolean =>
+  err instanceof GoogleApiError &&
+  (err.status === 429 || (err.status === 403 && (err.retryAfterMs !== undefined || RATE_LIMIT_REASON.test(err.message) || err.reasons.some((r) => RATE_LIMIT_REASON.test(r)))));
+
 function problem(status: number, body: string, headers: Record<string, string> = {}): GoogleApiError {
   // Google's own words for the most common account problems, so the agent can say what the owner should change.
   const hint = status === 401 ? " The Google sign-in lapsed: reconnect the account on the Connections page." : status === 403 ? " Google refused: the account may lack the scope, or the API is off in its Cloud project." : "";

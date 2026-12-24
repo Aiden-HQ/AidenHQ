@@ -17,7 +17,7 @@ const Problem = z.object({
   at: z.string(),
   body: z.object({ fingerprint: z.string(), module: z.string(), title: z.string(), text: z.string(), reproduction: z.string(), log: z.string(), product: z.string() }).loose(),
 });
-type Call = { position: string; kind: "call"; connection: "github"; tool: "github_product_issue"; args: unknown; ref: string };
+type Call = { position: string; kind: "call"; connection: "github"; tool: "github_product_issue"; args: unknown; ref: string; key: string };
 export type Wake = { position: string; kind: "emit"; event: string; body: Record<string, never> };
 export const DUE = "github.due";
 type Query = (sql: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[]; rowCount: number }>;
@@ -77,7 +77,7 @@ export async function onProblemOutcome(q: (sql: string, params?: unknown[]) => P
   const code = textOf(o.data.code);
   const retryable = o.data.outcome === "unknown" ||
     (o.data.outcome === "refused" &&
-      (code === "spend_limit" || (code === undefined && textOf(o.data.why) === SPEND_LIMIT_WHY)));
+      (code === "spend_limit" || code === "plan_unavailable" || (code === undefined && textOf(o.data.why) === SPEND_LIMIT_WHY)));
   if (!retryable) return;
   // Only the problem this pass recorded: a late outcome never clears a later pass's claim.
   await q(

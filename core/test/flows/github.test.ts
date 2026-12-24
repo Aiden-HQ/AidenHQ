@@ -316,6 +316,25 @@ test("a product bug scrubs owner data out of the report, refuses what the rewrit
   expect(JSON.stringify(closed)).not.toContain("fixed_in");
 }, 60_000);
 
+test("a plan whose read GitHub permanently refuses fails as plan_failed, while a transient vendor fault stays plan_unavailable", async () => {
+  g = await pool("bare");
+  await g.setting("github_product_repo", "acme/product");
+  const evidence = { module: "kernel", version: "abc1234", reproduction: "1. run it", log: "boom" };
+  const report = { fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "Still restarts.", evidence, comments_on: "#6" };
+  // A deleted or inaccessible issue is a permanent client refusal: the subscription records it instead of retrying forever.
+  g.vendor.state.answer = (r) => (path(r) === "/repos/acme/product/issues/6" ? { status: 404, body: { message: "Not Found" } } : { status: 200, body: {} });
+  expect(await g.call("github_product_issue", report)).toMatchObject({ kind: "refused", code: "plan_failed", why: expect.stringContaining("404") });
+  // A rate limit or server fault stays transient, so the batch is retried rather than disposed.
+  for (const status of [429, 503]) {
+    g.vendor.state.answer = (r) => (path(r) === "/repos/acme/product/issues/6" ? { status, body: { message: "try later" } } : { status: 200, body: {} });
+    expect(await g.call("github_product_issue", report)).toMatchObject({ kind: "refused", code: "plan_unavailable" });
+  }
+  // A sign-in GitHub refused and would not renew is permanent too (and marks the connection needing reconnection).
+  g.vendor.state.answer = (r) => (path(r) === "/repos/acme/product/issues/6" ? { status: 401, body: { message: "Bad credentials" } } : { status: 200, body: {} });
+  expect(await g.call("github_product_issue", report)).toMatchObject({ kind: "refused", code: "plan_failed", why: expect.stringContaining("401") });
+  expect(writes(g)).toHaveLength(0);
+}, 60_000);
+
 test("a product report whose reopen GitHub definitely refused recovers the reopen once", async () => {
   g = await pool("bare");
   await g.setting("github_product_repo", "acme/product");

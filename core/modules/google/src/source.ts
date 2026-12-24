@@ -1,6 +1,6 @@
 import { CursorInvalid, NeedsAuthorization, RateLimited, readOwn, sourceGap, z, type FetchFrom, type HostApi, type Item, type Json, type Row, type ScopeDecl, type SourceDecl, type Page, type SourceEvent, type StartResult } from "@aidenhq/core-sdk";
 import { createHash } from "node:crypto";
-import { client, GoogleApiError, GOOGLE, GOOGLE_REQUEST_TIMEOUT_MS, gmailRoot, Profile, unlessGone, type Api, type Google } from "./client.ts";
+import { client, GoogleApiError, GOOGLE, GOOGLE_REQUEST_TIMEOUT_MS, gmailRoot, Profile, rateLimited as limited, unlessGone, type Api, type Google } from "./client.ts";
 import { drivePage, mailPage, touchedSince, wasSeeded } from "./cursor-compat.ts";
 import { parseItip } from "./itip.ts";
 import { b64url, GmailMessage, header } from "./mail.ts";
@@ -91,7 +91,6 @@ const gmailPage = async <T>(token: string | undefined, read: () => Promise<T>): 
     throw err;
   }
 };
-const limited = (err: unknown) => err instanceof GoogleApiError && (err.status === 429 || (err.status === 403 && /rateLimitExceeded|quotaExceeded/i.test(err.message)));
 
 // A vendor answer the kernel acts on: a rate limit (with the wait Google named), or a refusal only the owner can clear. A 401 is
 // the client's own (`NeedsAuthorization` expired); a 403 that names the account's scopes or an API that is off is `forbidden`.

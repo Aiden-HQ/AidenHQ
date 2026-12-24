@@ -42,7 +42,7 @@ const OPEN_STATUS = new Set(["backlog", "planned", "started"]);
 /** A REST read's parsed body and the App that sent it, with GitHub's refusal thrown as `get` does. */
 export async function rawOf(gh: GitHub, path: string, query?: Record<string, string | number>): Promise<{ body: unknown; app?: string }> {
   const r = await gh.raw(path, query);
-  if (r.status >= 300) throw new HttpError(r.status, `GitHub ${r.status} for GET ${path}${r.status === 404 ? " (not found, or the account has no access)" : ""}: ${errorDetail(parse(r.body))}`);
+  if (r.status >= 300) throw new HttpError(r.status, `GitHub ${r.status} for GET ${path}${r.status === 404 ? " (not found, or the account has no access)" : ""}: ${errorDetail(parse(r.body))}`, r.app !== undefined);
   return { body: parse(r.body), ...(r.app !== undefined ? { app: r.app } : {}) };
 }
 
@@ -157,9 +157,12 @@ export function errorDetail(body: unknown): string {
 
 export class HttpError extends Error {
   readonly status: number;
-  constructor(status: number, message: string) {
+  /** The read went as the install's App, whose refused token the host forgets for the next read to mint again. */
+  readonly app: boolean;
+  constructor(status: number, message: string, app = false) {
     super(message);
     this.status = status;
+    this.app = app;
   }
 }
 
@@ -180,6 +183,8 @@ export type GitHub = {
 const AppIdentity = z.object({ id: z.string().min(1), login: z.string().min(1) });
 
 const GraphqlAnswer = z.object({ data: z.unknown().optional(), errors: z.array(z.object({ message: z.string().optional(), type: z.string().optional() }).loose()).optional() }).loose();
+// GitHub's GraphQL error types that no retry can clear (a missing or forbidden resource, a refused or invalid query).
+const PERMANENT_GRAPHQL = new Set(["NOT_FOUND", "FORBIDDEN", "INSUFFICIENT_SCOPES", "UNAUTHORIZED", "UNPROCESSABLE", "VALIDATION", "MAX_NODE_LIMIT_EXCEEDED", "PARSING"]);
 
 // Every read is bound to the call's deadline (`ctx.call.deadline()`, a module's own nested call inherits its caller's): none
 // is sent at or past it, and a budget GitHub said is used up refuses the read at once as `rate_limited` with its reset,
@@ -215,7 +220,7 @@ export function client(ctx: HostApi, api: Api, rates: Rates): GitHub {
     async get(path, query) {
       const r = await raw(path, query);
       // GitHub answers 404 for private repositories the account can't see.
-      if (r.status >= 300) throw new HttpError(r.status, `GitHub ${r.status} for GET ${path}${r.status === 404 ? " (not found, or the account has no access)" : ""}: ${errorDetail(r.body)}`);
+      if (r.status >= 300) throw new HttpError(r.status, `GitHub ${r.status} for GET ${path}${r.status === 404 ? " (not found, or the account has no access)" : ""}: ${errorDetail(r.body)}`, r.response.app !== undefined);
       // as: GitHub's documented REST answer; each caller reads only the fields GitHub documents for that route.
       return r.body as never;
     },
@@ -228,7 +233,10 @@ export function client(ctx: HostApi, api: Api, rates: Rates): GitHub {
       const errors = body.success ? (body.data.errors ?? []) : [];
       // A pull request, issue or repository GitHub says isn't there (deleted, or never was) is a permanent answer, never retried.
       if (r.status < 300 && errors.length && errors.every((e) => e.type === "NOT_FOUND")) throw new Refused(`not found on GitHub: ${errors.map((e) => e.message).join("; ").slice(0, 200)}`);
-      if (r.status >= 300 || !data || errors.length) throw new Error(`GitHub GraphQL (${document}): ${r.status >= 300 ? `${r.status} ` : ""}${errors.map((e) => e.message).join("; ").slice(0, 300) || "no data"}`);
+      const said = errors.map((e) => e.message).join("; ").slice(0, 300) || "no data";
+      if (r.status < 300 && errors.length && errors.every((e) => PERMANENT_GRAPHQL.has(e.type ?? ""))) throw new Refused(`GitHub refused the read: ${said}`);
+      if (r.status >= 300) throw new HttpError(r.status, `GitHub GraphQL (${document}): ${r.status} ${said}`);
+      if (!data || errors.length) throw new Error(`GitHub GraphQL (${document}): ${said}`);
       // as: the answer to the module's own fixed query document, whose selection is the caller's type.
       return data as never;
     },

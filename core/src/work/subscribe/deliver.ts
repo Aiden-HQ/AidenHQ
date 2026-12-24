@@ -89,6 +89,9 @@ const POISON_TRIES = 3;
 // A kernel-caused worker restart is not the handler's failure: the subscription waits out a backoff and retries on the replacement.
 const RESTART_BACKOFF_MS = 1_000;
 const RESTART_BACKOFF_MAX_MS = 30_000;
+// A call whose plan could not be rendered because of a transient fault keeps its batch parked until a retry succeeds.
+const PLAN_UNAVAILABLE_BACKOFF_MS = 1_000;
+const PLAN_UNAVAILABLE_BACKOFF_MAX_MS = 60_000;
 /** The producer of the incidents the consumer raises about a module's delivery; one cause per module. */
 export const DELIVERY = "core:consumer";
 const deliveryCause = (module: string) => `module:${module}`;
@@ -574,6 +577,8 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { clock?: DueCloc
   const parked = new Map<string, number>();
   // Each subscription whose worker restarted: its backoff and the monotonic time it may retry, reset once a delivery commits.
   const restartParked = new Map<string, { delayMs: number; resumeAt: number }>();
+  // Each subscription whose work pass met a transient plan fault: its backoff and the monotonic time it may retry.
+  const planUnavailableParked = new Map<string, { delayMs: number; resumeAt: number }>();
   // After a failed batch, its rows are read one at a time until the cursor is past them: a batch that fails only as a whole (too
   // slow together) is worked through event by event, and one event failing alone is poisoned, instead of a full batch failing again
   // each time a single event succeeds. In memory: a restart meets the failure once more first.
@@ -637,6 +642,8 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { clock?: DueCloc
     parked.delete(s.id);
     const restart = restartParked.get(s.id);
     if (restart && restart.resumeAt > performance.now()) return false;
+    const planUnavailable = planUnavailableParked.get(s.id);
+    if (planUnavailable && planUnavailable.resumeAt > performance.now()) return false;
     const single = s.tries > 0 || (shrunk.get(s.id) ?? -1n) > s.position;
     if (!single) shrunk.delete(s.id);
     const batch = await store.tx(async (tx) => {
@@ -719,6 +726,18 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { clock?: DueCloc
     }
     // A call another process is still sending (a claim not yet abandoned) has no outcome yet: the batch is held as it is, with no
     // try counted, and runs again on a later pass, when the write has settled (delivered, failed, or found by its claim's sweep).
+    if (done.effects.some((k) => k.result?.kind === "refused" && k.result.code === "plan_unavailable")) {
+      const delayMs = planUnavailableParked.get(s.id)?.delayMs ?? PLAN_UNAVAILABLE_BACKOFF_MS;
+      const now = deps.now().getTime();
+      const retryAt = Math.max(
+        0,
+        ...done.effects.flatMap((k) =>
+          k.result?.kind === "refused" && k.result.code === "plan_unavailable" && k.result.retryAt !== undefined ? [k.result.retryAt - now] : [],
+        ),
+      );
+      planUnavailableParked.set(s.id, { delayMs: Math.min(delayMs * 2, PLAN_UNAVAILABLE_BACKOFF_MAX_MS), resumeAt: performance.now() + Math.max(delayMs, retryAt) });
+      return false;
+    }
     if (done.effects.some((k) => k.result?.kind === "refused" && k.result.code === "in_flight")) return false;
     try {
       const moved = await oneAtATime(() => store.tx(async (tx) => {
@@ -728,6 +747,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { clock?: DueCloc
         return true;
       }));
       restartParked.delete(s.id);
+      planUnavailableParked.delete(s.id);
       return moved && batch.full;
     } catch (err) {
       // A routine a slot is filing runs the batch again on a later pass, with no try counted.
@@ -829,6 +849,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { clock?: DueCloc
     const waiting = [
       ...[...parked].flatMap(([id, at]) => (at > deps.now().getTime() ? [id] : [])),
       ...[...restartParked].flatMap(([id, r]) => (r.resumeAt > performance.now() ? [id] : [])),
+      ...[...planUnavailableParked].flatMap(([id, r]) => (r.resumeAt > performance.now() ? [id] : [])),
     ];
     return `select distinct s.module from core.subscriptions s join core.subscriptions r on r.workspace_id = s.workspace_id and r.owner_kind = 'router'
       where s.owner_kind = 'module' and s.state = 'active' and s.workspace_id = ${bind(ports.workspace)} and s.position < r.position and not (s.id = any(${bind(waiting)}))`;
@@ -984,6 +1005,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { clock?: DueCloc
         if (await store.tx((tx) => replaySettled(tx, ws, sub, at))) return refuse("settled", "the set-aside event was already replayed");
         const done = await runHandler(s, events, calls, delivery, keyOf, still);
         if ("error" in done) return done.refused ?? refuse("handler_failed", done.error);
+        if (done.effects.some((k) => k.result?.kind === "refused" && k.result.code === "plan_unavailable")) return refuse("unavailable", "a call could not be planned for a transient fault; replay it again");
         try {
           // Recheck in the transaction that commits the effects: authority revoked while the handler ran is refused there.
           const atClaim = await oneAtATime(() =>
@@ -1006,6 +1028,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { clock?: DueCloc
           return refuse("effects_failed", err instanceof Error ? err.message.slice(0, 500) : code.data.code);
         }
         restartParked.delete(s.id);
+        planUnavailableParked.delete(s.id);
         return undefined;
       });
     },
