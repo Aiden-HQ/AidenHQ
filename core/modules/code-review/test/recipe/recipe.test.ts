@@ -190,6 +190,9 @@ test("place preserves no-line important findings, drops excluded and malformed o
   const [uniA, uniB] = place([cleaned({ path: "", line: 0, title: "错误一", why: "解析失败" }), cleaned({ path: "", line: 0, title: "错误一", why: "解析错误" })], root, new Set(["src/a.ts"])).placed as [Placed, Placed]; // as: the two findings returned above
   assert.notEqual([uniA.alt, uniA.anchor].join(), [uniB.alt, uniB.anchor].join(), "non-ASCII findings keep distinct identities");
   assert.equal(dedupe([uniA, uniB]).length, 2, "non-ASCII findings are not collapsed to the same key");
+  const [opA, opB] = place([cleaned({ path: "", line: 0, title: "Comparison bug", why: "offset x < 0 breaks" }), cleaned({ path: "", line: 0, title: "Comparison bug", why: "offset x > 0 breaks" })], root, new Set(["src/a.ts"])).placed as [Placed, Placed]; // as: the two findings returned above
+  assert.notEqual([opA.alt, opA.anchor].join(), [opB.alt, opB.anchor].join(), "comparison operators keep distinct identities");
+  assert.equal(dedupe([opA, opB]).length, 2);
   const [same1, same2] = place([first, first], root, new Set(["src/a.ts"])).placed as [Placed, Placed]; // as: the two identical findings returned above
   assert.notEqual(same1.id, same2.id, "identical no-line findings get collision-handled ids");
   assert.equal(same1.anchor, same2.anchor);
@@ -227,9 +230,9 @@ test("a no-line important finding keeps its id and anchor across reruns and its 
 });
 
 test("a no-line finding naming an unchanged excluded file stays excluded", async () => {
-  const base = { "a.js": "1\n", "docs/notes.md": "notes\n", "dist/out.js": "built\n" };
+  const base = { "a.js": "1\n", "docs/notes.md": "notes\n", "dist/out.js": "built\n", "img.bin": "\u0000\u0001\n" };
   const head = { ...base, "a.js": "1\n2\n" };
-  const r = await review({ spec: spec(), ...box({ head, base }), run: found([F({ path: "docs/notes.md", line: 0, title: "Ignored line-less" }), F({ path: "dist/out.js", line: 0, title: "Generated line-less" }), F({ path: "a.js", line: 2, title: "Real finding" })]) });
+  const r = await review({ spec: spec(), ...box({ head, base }), run: found([F({ path: "docs/notes.md", line: 0, title: "Ignored line-less" }), F({ path: "dist/out.js", line: 0, title: "Generated line-less" }), F({ path: "img.bin", line: 0, title: "Binary line-less" }), F({ path: "a.js", line: 2, title: "Real finding" })]) });
   assert.deepEqual(r.findings.map((f) => f.title), ["Real finding"]);
   assert.equal(r.coverage.incomplete, null);
 });

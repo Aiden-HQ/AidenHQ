@@ -23,7 +23,7 @@ import { clean, scrub } from "./findings.ts";
 import { gitListed, runEngine } from "./engines.ts";
 import { comboProblem, type Combo } from "./engine-types.ts";
 import { combosOf } from "./combos.ts";
-import { changed, generatedRules, place, scope } from "./scope.ts";
+import { binaryAt, changed, generatedRules, place, scope } from "./scope.ts";
 import { errText } from "./proc.ts";
 
 const MINUTES = 20, REVIEWS = 2;
@@ -160,7 +160,7 @@ async function main(): Promise<{ out: string[]; code: number }> {
         const { kept, dropped } = clean(r.findings, root);
         // What the PR check counts: findings at a real place in the files its scope keeps (a finding in a file the scope leaves out is dropped,
         // one in a file the change doesn't touch is a nit); an important finding without a usable place stays a no-line finding.
-        const named = scope([...new Set(kept.map((f) => f.path).filter((p) => p !== ""))].map((path) => ({ path, added: 0, removed: 0, binary: false })), gate.ignore, prChanged, declared, added);
+        const named = scope([...new Set(kept.map((f) => f.path).filter((p) => p !== ""))].map((path) => ({ path, added: 0, removed: 0, binary: binaryAt(root, path) })), gate.ignore, prChanged, declared, added);
         const { placed } = place(kept, root, new Set(reviewed), new Set(mine.reviewed), new Set([...left, ...named.excluded.map((e) => e.path)]), head);
         const gap = dropped ? `${dropped} important finding${dropped === 1 ? "" : "s"} had no readable title` : undefined;
         return { incomplete: [r.incomplete, gap].filter(Boolean).join("; ") || undefined, findings: placed };

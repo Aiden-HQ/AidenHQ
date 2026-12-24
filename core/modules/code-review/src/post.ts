@@ -15,7 +15,6 @@ import { hasLocation, whereOf } from "../recipe/findings.ts";
 const ICON = { important: "\u{1F534}", nit: "\u{1F7E1}", pre_existing: "\u{1F7E3}" } as const;
 // The github tool takes at most 50 line comments.
 const COMMENTS_MAX = 50;
-const LISTED_MAX = 4;
 // The tool refuses a body over 60,000 characters.
 const BODY_MAX = 59_000;
 
@@ -82,7 +81,7 @@ export function render(r: Review, findings: Stored[]): PostArgs {
     return `| ${ICON.important} | ${ids.has(f.id) ? `[${t}](${diffLink(r.repo, r.number, f)})` : t} | ${code(whereOf(f, true))} |`;
   };
   const risk = r.tier ? `Risk: ${TIER[r.tier][0]} **${TIER[r.tier][1]}**${r.tierWhy ? ` · ${plain(r.tierWhy.replace(/[`\r\n]/g, " "), 300).replace(/[\\*_~]/g, "\\$&")}` : ""}` : "";
-  const body = [
+  const top = [
     `<!-- aidenhq-review: ${JSON.stringify(counts)} -->`,
     `<!-- aidenhq-review-run: ${r.run} -->`,
     `### Aiden review${r.model ? ` · ${modelName(r.model)}${r.effort ? ` (${plain(r.effort, 20)})` : ""}` : ""}`,
@@ -92,12 +91,20 @@ export function render(r: Review, findings: Stored[]): PostArgs {
     ...(smaller ? ["", `${smaller} smaller ${smaller === 1 ? "note" : "notes"} on the board's Reviews page, not posted here.`] : []),
     ...(r.partial ? ["", `> **Partial review:** ${plain(r.partial, 300)}. Comment \`aiden review\` to review it again.`] : []),
     ...(important.length ? ["", ["| | Finding | Where |", "|---|---|---|", ...important.map(row)].join("\n")] : []),
-    ...loose.slice(0, LISTED_MAX).flatMap((f) => ["", block(f)]),
-    ...(loose.length > LISTED_MAX ? ["", `${loose.length - LISTED_MAX} more: ${loose.slice(LISTED_MAX, LISTED_MAX + 20).map((f) => `${plain(f.title, 100)} ${code(whereOf(f))} ${code(f.id)}`).join(" · ")}${loose.length > LISTED_MAX + 20 ? `, and ${loose.length - LISTED_MAX - 20} more on the board's Reviews page` : ""}`] : []),
+  ];
+  const bottom = [
     ...(r.first ? ["", `<details><summary>Commands</summary>\n\n${COMMANDS}\n\n</details>`] : []),
     "",
     `<sub>${code(r.head.slice(0, 7))} · ${r.since ? `changes since ${code(r.since.slice(0, 7))}` : "whole PR"}</sub>`,
-  ].join("\n").slice(0, BODY_MAX);
+  ];
+  let used = [...top, ...bottom].join("\n").length + 1;
+  const details: string[] = [], compact: Stored[] = [];
+  for (const f of loose) {
+    const part = ["", block(f)], n = part.join("\n").length + 1;
+    if (used + n <= BODY_MAX) { details.push(...part); used += n; } else compact.push(f);
+  }
+  const overflow = compact.length ? ["", `${compact.length} more: ${compact.map((f) => `${plain(f.title, 100)} ${code(whereOf(f))} ${code(f.id)}`).join(" · ")}`] : [];
+  const body = [...top, ...details, ...overflow, ...bottom].join("\n").slice(0, BODY_MAX);
   return { repo: r.repo, number: r.number, commit_id: r.head, event: "comment", body, ...(placed.length ? { comments: placed.map((f) => ({ finding: f.id, path: f.path, ...(f.place === "line" ? { line: f.line } : {}), body: comment(f, r.run) })) } : {}) };
 }
 

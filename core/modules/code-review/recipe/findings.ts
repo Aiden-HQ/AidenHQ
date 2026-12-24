@@ -17,6 +17,8 @@ export const cap = (s: unknown, n: number) => String(s ?? "").replace(/\u0000/g,
 export const hasLocation = (f: { path: string; line: number }) => typeof f.path === "string" && f.path !== "" && Number.isInteger(f.line) && f.line >= 1;
 /** The normalized finding text used for a no-location finding's stable ids and anchors. */
 export const normText = (t: string) => t.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, " ").trim();
+/** Like `normText`, but keeps operators that distinguish one code failure from another (`x < 0` vs `x > 0`). */
+export const identityText = (t: string) => t.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{M}\p{N}<>!=+\-*/%&|^~]+/gu, " ").replace(/\s*([<>!=+\-*/%&|^~]+)\s*/g, "$1").replace(/\s+/g, " ").trim();
 /** A finding's place as a reader sees it: `path:line`, path-only context with its explicit missing line, or just `no line`. */
 export const whereOf = (f: { path: string; line: number }, short = false) => {
   const path = short ? (f.path.split("/").pop() ?? f.path) : f.path;

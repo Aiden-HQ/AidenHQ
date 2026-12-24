@@ -74,3 +74,15 @@ test("a no-line important finding stays in the table and body, names its id, and
   expect(comments).toHaveLength(1);
   expect(comments![0]!.finding).toBe("f1");
 });
+
+test("every no-line finding keeps its explanation and answer id in the review body", () => {
+  const findings = Array.from({ length: 6 }, (_, i) => ({ ...imp(`n${i}`, "", 0), title: `No-line finding ${i}`, why: `Failure scenario: case ${i} breaks.` }));
+  const { body, comments } = render(base, findings);
+  expect(comments).toBeUndefined();
+  expect(body).toContain("🔴 6 important");
+  for (let i = 0; i < findings.length; i++) {
+    expect(body).toContain(`<summary>🔴 No-line finding ${i} \`no line\``);
+    expect(body).toContain(`Failure scenario: case ${i} breaks.`);
+    expect(body).toContain(`fixed: n${i} what changed`);
+  }
+});

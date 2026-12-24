@@ -1,9 +1,9 @@
 // The changed files of a change and the scope's decision on each: one definition for review.ts and self-review.ts.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
+import { closeSync, existsSync, openSync, readSync } from "node:fs";
 import { join, posix } from "node:path";
-import { hasLocation, normText, type Cleaned, type Excluded, type Placed } from "./findings.ts";
+import { hasLocation, identityText, type Cleaned, type Excluded, type Placed } from "./findings.ts";
 import { plain, readSmall } from "./proc.ts";
 import { GENERATED, LOCKS } from "./tiers.ts";
 
@@ -86,6 +86,17 @@ function linesOf(root: string, path: string, reviewed: Set<string>, head?: strin
 
 const sha = (t: string) => createHash("sha256").update(t).digest("hex").slice(0, 16);
 
+/** Whether `path` under `root` is a regular file git would treat as binary (a NUL byte in its first 8000 bytes). */
+export function binaryAt(root: string, path: string): boolean {
+  if (path.split("/").includes(".git") || !plain(root, path)) return false;
+  let fd: number;
+  try { fd = openSync(join(root, path), "r"); } catch { return false; }
+  try {
+    const buf = Buffer.alloc(8000);
+    return buf.subarray(0, readSync(fd, buf, 0, buf.length, 0)).includes(0);
+  } catch { return false; } finally { closeSync(fd); }
+}
+
 /** Findings at a real place (an existing file, a line in range) or, for an important one without a usable place, a no-line finding
  * (`line: 0`, with a safe relative path kept as context). `anchor`: the place an answer is matched by (path and the line's trimmed
  * text, so an edit elsewhere in the file never moves it); `id`: stable from the anchor and how many earlier lines of the file read
@@ -98,7 +109,7 @@ export function place(findings: Cleaned[], root: string, reviewed: Set<string>, 
   const out: Placed[] = [];
   const noLine = new Map<string, number>();
   const addNoLine = (f: Cleaned) => {
-    const key = `${f.path}\n(no line)\n${normText(`${f.title}\n${f.why}`)}`;
+    const key = `${f.path}\n(no line)\n${identityText(`${f.title}\n${f.why}`)}`;
     const k = noLine.get(key) ?? 0;
     noLine.set(key, k + 1);
     const { end_line: _e, ...rest } = f;
