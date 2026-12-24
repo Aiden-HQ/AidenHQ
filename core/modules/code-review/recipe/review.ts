@@ -189,7 +189,9 @@ export async function review({ spec, ws, out, run: engine = runEngine }: { spec:
   if (r.incomplete) gaps.push(r.incomplete);
   const root = ws.replace(/\/$/, "");
   const { kept: cleaned, dropped } = clean(r.findings, root);
-  const { placed } = place(cleaned, ws, reviewedSet, own, left, h.head);
+  // A no-line finding may name a file the PR does not change: apply the same scope exclusions to its path.
+  const named = scope([...new Set(cleaned.map((f) => f.path).filter((p) => p !== ""))].map((path) => ({ path, added: 0, removed: 0, binary: false })), combo.ignore ?? [], prChanged, declared, added);
+  const { placed } = place(cleaned, ws, reviewedSet, own, new Set([...left, ...named.excluded.map((e) => e.path)]), h.head);
   if (dropped) gaps.push(`${dropped} important finding${dropped === 1 ? "" : "s"} had no readable title`);
   // A candidate is the same problem as an open finding only on the same file at no higher severity (a new important one of a mandatory
   // review only a gating one), when its id or title-based id (`alt`) is that finding's. An answered finding's anchor stays answered for findings no more severe than it.

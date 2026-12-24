@@ -98,12 +98,11 @@ export function place(findings: Cleaned[], root: string, reviewed: Set<string>, 
   const out: Placed[] = [];
   const noLine = new Map<string, number>();
   const addNoLine = (f: Cleaned) => {
-    const key = `${f.path}\n(no line)\n${normText(f.why.trim() ? f.why : f.title)}`;
-    const body = normText(f.title);
-    const k = noLine.get(`${key}\n${body}`) ?? 0;
-    noLine.set(`${key}\n${body}`, k + 1);
+    const key = `${f.path}\n(no line)\n${normText(`${f.title}\n${f.why}`)}`;
+    const k = noLine.get(key) ?? 0;
+    noLine.set(key, k + 1);
     const { end_line: _e, ...rest } = f;
-    out.push({ ...rest, line: 0, id: sha(`${key}\n${body}\n${k}\nid`), anchor: sha(key), alt: sha(`${key}\n${body}`) });
+    out.push({ ...rest, line: 0, id: sha(`${key}\n${k}\nid`), anchor: sha(key), alt: sha(`${key}\nalt`) });
   };
   for (const f of findings) {
     if (left.has(f.path)) continue; // a file the scope leaves out (ignored, generated, a lockfile): no findings asked for

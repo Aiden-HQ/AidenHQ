@@ -185,6 +185,11 @@ test("place preserves no-line important findings, drops excluded and malformed o
   assert.match(a.anchor, /^[0-9a-f]{16}$/);
   assert.notEqual(a.id, b.id);
   assert.notEqual(a.anchor, b.anchor);
+  const [sameWhyA, sameWhyB] = place([cleaned({ path: "", line: 0, title: "First title", why: "same explanation" }), cleaned({ path: "", line: 0, title: "Second title", why: "same explanation" })], root, new Set(["src/a.ts"])).placed as [Placed, Placed]; // as: the two findings returned above
+  assert.notEqual(sameWhyA.anchor, sameWhyB.anchor, "findings sharing an explanation but not a title keep separate answer anchors");
+  const [uniA, uniB] = place([cleaned({ path: "", line: 0, title: "错误一", why: "解析失败" }), cleaned({ path: "", line: 0, title: "错误一", why: "解析错误" })], root, new Set(["src/a.ts"])).placed as [Placed, Placed]; // as: the two findings returned above
+  assert.notEqual([uniA.alt, uniA.anchor].join(), [uniB.alt, uniB.anchor].join(), "non-ASCII findings keep distinct identities");
+  assert.equal(dedupe([uniA, uniB]).length, 2, "non-ASCII findings are not collapsed to the same key");
   const [same1, same2] = place([first, first], root, new Set(["src/a.ts"])).placed as [Placed, Placed]; // as: the two identical findings returned above
   assert.notEqual(same1.id, same2.id, "identical no-line findings get collision-handled ids");
   assert.equal(same1.anchor, same2.anchor);
@@ -213,11 +218,20 @@ test("a no-line important finding keeps its id and anchor across reruns and its 
   assert.deepEqual([second.findings[0]!.id, second.findings[0]!.anchor], [f.id, f.anchor], "the same finding rerun keeps its id and anchor");
   const previous = (o: object) => JSON.stringify({ findings: [{ id: f.id, severity: "important", path: f.path, line: f.line, title: f.title, gating: true, anchor: f.anchor, ...o }] });
   assert.deepEqual((await review({ spec: spec({ previous: "sha" }), ...box({ head, base, previous: previous({}) }), run: found(raw) })).findings, [], "an open no-line finding is not reported again");
+  assert.deepEqual((await review({ spec: spec({ previous: "sha" }), ...box({ head, base, previous: previous({ answered: "disputed" }) }), run: found(raw) })).findings, [], "the same no-line finding at its answered anchor is not reported again");
   const reworded = [F({ path: "", line: 0, title: "Reworded entirely", why: "Failure scenario: something breaks" })];
-  assert.deepEqual((await review({ spec: spec({ previous: "sha" }), ...box({ head, base, previous: previous({ answered: "disputed" }) }), run: found(reworded) })).findings, [], "a reworded rerun at an answered no-line anchor is not reported again");
+  assert.equal((await review({ spec: spec({ previous: "sha" }), ...box({ head, base, previous: previous({ answered: "disputed" }) }), run: found(reworded) })).findings.length, 1, "a different title with the same explanation is not suppressed by an answered anchor");
   const distinct = await review({ spec: spec(), ...box({ head, base }), run: found([F({ path: "", line: 0, title: "One", why: "first" }), F({ path: "", line: 0, title: "Two", why: "second" })]) });
   assert.equal(distinct.findings.length, 2);
   assert.notEqual(distinct.findings[0]!.id, distinct.findings[1]!.id);
+});
+
+test("a no-line finding naming an unchanged excluded file stays excluded", async () => {
+  const base = { "a.js": "1\n", "docs/notes.md": "notes\n", "dist/out.js": "built\n" };
+  const head = { ...base, "a.js": "1\n2\n" };
+  const r = await review({ spec: spec(), ...box({ head, base }), run: found([F({ path: "docs/notes.md", line: 0, title: "Ignored line-less" }), F({ path: "dist/out.js", line: 0, title: "Generated line-less" }), F({ path: "a.js", line: 2, title: "Real finding" })]) });
+  assert.deepEqual(r.findings.map((f) => f.title), ["Real finding"]);
+  assert.equal(r.coverage.incomplete, null);
 });
 
 test("two findings at one place keep apart: the id collision falls back to each one's alt", async () => {
