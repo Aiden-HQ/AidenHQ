@@ -1,6 +1,6 @@
 import { authNeedOf, callNow, defineModule, describeTool, isRefused, sourceOps, type HostApi, type ModuleDef } from "@aidenhq/core-sdk";
 import { permanentHttpStatus } from "@aidenhq/core-sdk/official";
-import { client, GRAPH, GraphError, Refused, type Api } from "./graph.ts";
+import { client, GRAPH, GraphError, Refused, throttled, type Api } from "./graph.ts";
 import { reads } from "./reads.ts";
 import { microsoftSource } from "./source.ts";
 import { writes } from "./writes.ts";
@@ -16,7 +16,7 @@ export function microsoft(api: Api): ModuleDef {
   // module's own refusal, so a subscription records it instead of retrying the same batch forever.
   const refusalOf = (err: unknown): Refused | undefined => {
     if (isRefused(err)) return err;
-    if (err instanceof GraphError && permanentHttpStatus(err.status)) return new Refused(err.message);
+    if (err instanceof GraphError && permanentHttpStatus(err.status) && !throttled(err)) return new Refused(err.message);
     const need = authNeedOf(err);
     return need ? new Refused(need.message) : undefined;
   };

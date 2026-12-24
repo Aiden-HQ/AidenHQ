@@ -1,7 +1,7 @@
 import { authNeedOf, callNow, defineModule, describeTool, isRefused, readSetting, sourceOps, z, type HostApi, type ModuleDef } from "@aidenhq/core-sdk";
 import { permanentHttpStatus } from "@aidenhq/core-sdk/official";
 import { calendarReads } from "./calendar.ts";
-import { client, gmailRoot, GoogleApiError, Profile, Refused, type Api } from "./client.ts";
+import { client, gmailRoot, GoogleApiError, Profile, rateLimited, Refused, type Api } from "./client.ts";
 import type { Ctx, Read, Write } from "./tool.ts";
 import { docsReads } from "./docs.ts";
 import { calendarWrites } from "./calendar-writes.ts";
@@ -43,7 +43,7 @@ export function google(api: Api): ModuleDef {
   // sign-in) is the module's own refusal, so a subscription records it instead of retrying the same batch forever.
   const refusalOf = (err: unknown): Refused | undefined => {
     if (isRefused(err)) return err;
-    if (err instanceof GoogleApiError && permanentHttpStatus(err.status)) return new Refused(err.message);
+    if (err instanceof GoogleApiError && permanentHttpStatus(err.status) && !rateLimited(err)) return new Refused(err.message);
     const need = authNeedOf(err);
     return need ? new Refused(need.message) : undefined;
   };
