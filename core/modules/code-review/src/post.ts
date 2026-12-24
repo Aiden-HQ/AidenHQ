@@ -97,7 +97,8 @@ export function render(r: Review, findings: Stored[]): PostArgs {
     "",
     `<sub>${code(r.head.slice(0, 7))} · ${r.since ? `changes since ${code(r.since.slice(0, 7))}` : "whole PR"}</sub>`,
   ];
-  const overflowOf = (items: Stored[]) => (items.length ? ["", `${items.length} more: ${items.map((f) => `${plain(f.title, 100)} ${code(whereOf(f))} ${code(f.id)}`).join(" · ")}`] : []);
+  const compactOf = (items: Stored[], titleMax: number) => `${items.length} more: ${items.map((f) => titleMax < 0 ? code(f.id) : `${plain(f.title, titleMax)} ${code(whereOf(f))} ${code(f.id)}`).join(" · ")}`;
+  const overflowOf = (items: Stored[]) => (items.length ? ["", compactOf(items, 100)] : []);
   const details: string[] = [], compact: Stored[] = [];
   for (let i = 0; i < loose.length; i++) {
     const part = ["", block(loose[i]!)];
@@ -105,7 +106,16 @@ export function render(r: Review, findings: Stored[]): PostArgs {
     const withDetail = [...top, ...details, ...part, ...overflowOf([...compact, ...loose.slice(i + 1)]), ...bottom].join("\n");
     if (withDetail.length <= BODY_MAX) details.push(...part); else compact.push(loose[i]!);
   }
-  const body = [...top, ...details, ...overflowOf(compact), ...bottom].join("\n").slice(0, BODY_MAX);
+  let body = [...top, ...details, ...overflowOf(compact), ...bottom].join("\n");
+  if (body.length > BODY_MAX && compact.length) {
+    const head = [...top, ...details].join("\n"), foot = bottom.join("\n");
+    // Compact entries keep every answer id; only their titles and paths give way to the footer and the body limit.
+    for (const titleMax of [40, 0, -1]) {
+      body = [head, "", compactOf(compact, titleMax), foot].join("\n");
+      if (body.length <= BODY_MAX) break;
+    }
+  }
+  body = body.slice(0, BODY_MAX);
   return { repo: r.repo, number: r.number, commit_id: r.head, event: "comment", body, ...(placed.length ? { comments: placed.map((f) => ({ finding: f.id, path: f.path, ...(f.place === "line" ? { line: f.line } : {}), body: comment(f, r.run) })) } : {}) };
 }
 

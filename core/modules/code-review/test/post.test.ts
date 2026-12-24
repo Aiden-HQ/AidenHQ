@@ -95,3 +95,13 @@ test("long detail blocks leave room for every overflow answer id and the footer"
   expect(body).toContain("<sub>`aaaaaaa` · whole PR</sub>");
   for (const f of findings) expect(body).toContain(f.id);
 });
+
+test("an all-overflow body keeps the footer and every answer id", () => {
+  const longPath = `src/${"deep/".repeat(180)}file.ts`;
+  const findings = Array.from({ length: 80 }, (_, i) => ({ ...imp(`id-${i}-end`, `${longPath}${i}`, 0), title: `No-line finding ${i}`, why: "Failure scenario: breaks." }));
+  const { body } = render(base, findings);
+  expect(body.length).toBeLessThanOrEqual(59_000);
+  expect(body).toContain("more:");
+  expect(body).toContain("<sub>`aaaaaaa` · whole PR</sub>");
+  for (const f of findings) expect(body).toContain(f.id);
+});
