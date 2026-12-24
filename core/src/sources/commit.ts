@@ -26,8 +26,8 @@ export type CommitInput = Pick<Page, "next" | "done" | "state" | "lost" | "measu
 // What the page transaction needs beyond the rows: the source's declaration (from its load), whether its connection
 // attests, which tables bulk-off keeps writing, and the injected clock.
 // `writes(table, requiredBy)`: an item's own `requiredBy` replaces its table's. `seqFrom`: when the live page sequence this page
-// ends began (coverage moves to it once the sequence is done).
-type CommitCtx = { decl: ParsedSourceDecl; attests: boolean; writes(table: string, requiredBy?: readonly string[]): boolean; now: Date; startedAt?: Date; fetchedAt?: Date; seqFrom?: Date };
+// ends began (coverage moves to it once the sequence is done); `wakes`: the doorbell count the live read began at.
+type CommitCtx = { decl: ParsedSourceDecl; attests: boolean; writes(table: string, requiredBy?: readonly string[]): boolean; now: Date; startedAt?: Date; fetchedAt?: Date; seqFrom?: Date; wakes?: number };
 
 // `%` and `/` escaped, so the three parts of a key never run into each other.
 const esc = (s: string) => s.replace(/%/g, "%25").replace(/\//g, "%2F");
@@ -51,6 +51,9 @@ const ScopeRow = z.object({
   high_committed: z.date().nullable(),
   covered_to: z.date().nullable(),
   live_seq_from: z.date().nullable(),
+  live_at: z.date().nullable(),
+  live_wakes: z.coerce.number(),
+  history_retry_at: z.date().nullable(),
   owed_from: z.date().nullable(),
   history_days: z.number(),
   page_restarts: z.array(WalkRow).default([]),
@@ -83,7 +86,7 @@ export async function loadScope(tx: Tx, ws: WorkspaceId, k: Scoped, o: { lock: b
   if (!rows[0]) return undefined;
   const r = ScopeRow.parse(rows[0]);
   const s: ScopeState = {
-    state: r.state, retire: r.retire, liveSince: r.live_since, live: r.live, history: r.history, highCommitted: r.high_committed, coveredTo: r.covered_to, seqFrom: r.live_seq_from,
+    state: r.state, retire: r.retire, liveSince: r.live_since, live: r.live, history: r.history, highCommitted: r.high_committed, coveredTo: r.covered_to, seqFrom: r.live_seq_from, liveAt: r.live_at, liveWakes: r.live_wakes, historyRetryAt: r.history_retry_at,
     owedFrom: r.owed_from, historyDays: r.history_days, pageRestarts: r.page_restarts, baselineFrom: r.baseline_from, baselineCursor: r.baseline_cursor, everyMs: r.every_ms, resync: r.resync, nextAt: r.next_at, liveRun: r.live_run,
     fails: r.fails, lastError: r.last_error, auth: r.auth, retiredAt: r.retired_at, wakes: r.wakes,
   };
@@ -93,8 +96,8 @@ export async function loadScope(tx: Tx, ws: WorkspaceId, k: Scoped, o: { lock: b
 const j = (v: unknown) => (v == null ? null : JSON.stringify(v));
 
 async function saveScope(tx: Tx, ws: WorkspaceId, k: Pick<SourceKey, "source" | "account" | "scope">, s: ScopeState, o: { insert?: boolean; moduleState?: Record<string, unknown> } = {}) {
-  const vals = [ws, k.source, k.account, k.scope, s.state, s.retire, s.liveSince, j(s.live), j(s.history), s.highCommitted, s.coveredTo, s.seqFrom, s.owedFrom, s.historyDays, s.baselineFrom, j(s.baselineCursor), s.everyMs, j(s.resync), s.nextAt, s.liveRun, s.fails, s.lastError, j(s.auth), s.retiredAt, s.pageRestarts];
-  const cols = "state, retire, live_since, live, history, high_committed, covered_to, live_seq_from, owed_from, history_days, baseline_from, baseline_cursor, every_ms, resync, next_at, live_run, fails, last_error, auth, retired_at, page_restarts";
+  const vals = [ws, k.source, k.account, k.scope, s.state, s.retire, s.liveSince, j(s.live), j(s.history), s.highCommitted, s.coveredTo, s.seqFrom, s.owedFrom, s.historyDays, s.baselineFrom, j(s.baselineCursor), s.everyMs, j(s.resync), s.nextAt, s.liveRun, s.fails, s.lastError, j(s.auth), s.retiredAt, s.pageRestarts, j(s.liveAt), s.liveWakes, j(s.historyRetryAt)];
+  const cols = "state, retire, live_since, live, history, high_committed, covered_to, live_seq_from, owed_from, history_days, baseline_from, baseline_cursor, every_ms, resync, next_at, live_run, fails, last_error, auth, retired_at, page_restarts, live_at, live_wakes, history_retry_at";
   // A released claim (no `live_run`) takes its expiry with it, in the same statement.
   const names = cols.split(", ");
   const sets = [...names.map((c, i) => `${c} = $${i + 5}`), `live_until = case when $${names.indexOf("live_run") + 5}::text is null then null else core.source_scopes.live_until end`].join(", ");
@@ -343,7 +346,7 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
   }
 
   if (guard.kind === "pass" && scope) {
-    const r = await transition(tx, ws, key, scope, { kind: "committed", run: guard.run, walk: guard.walk, next: page.next, done: page.done, high: guard.walk === "live" ? high : null, fetchedAt: ctx.fetchedAt ?? ctx.now, ...(ctx.seqFrom ? { seqFrom: ctx.seqFrom } : {}), ...(page.lost?.length ? { lost: page.lost } : {}), ...(page.unread ? { unread: true as const } : {}) }, { ...ctx, ...(moduleState ? { moduleState } : {}), ...(head ? { head } : {}) });
+    const r = await transition(tx, ws, key, scope, { kind: "committed", run: guard.run, walk: guard.walk, next: page.next, done: page.done, high: guard.walk === "live" ? high : null, fetchedAt: ctx.fetchedAt ?? ctx.now, ...(ctx.seqFrom ? { seqFrom: ctx.seqFrom } : {}), ...(ctx.wakes === undefined ? {} : { wakes: ctx.wakes }), ...(page.lost?.length ? { lost: page.lost } : {}), ...(page.unread ? { unread: true as const } : {}) }, { ...ctx, ...(moduleState ? { moduleState } : {}), ...(head ? { head } : {}) });
     // The guard held under the row lock, so a refusal here is a bug: throw, so the rows roll back with it.
     if ("kind" in r) throw new Error(`the page committed but its scope refused the move: ${r.why}`);
   } else {

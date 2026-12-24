@@ -876,13 +876,133 @@ test("a first reply to an old root the owner is in is found by the warehouse's k
   expect(asked).toHaveLength(1);
 });
 
-test("a thread with replies that moved in the last week is read on every poll (one with none yet, weekly), and a recovery walk reads every known thread over its own range", async () => {
+test("a thread with replies that moved in the last week is read on every poll (one with none yet, weekly), and a recovery walk reads only stored threads with old roots", async () => {
   const { env, asked } = oldRoot({ cold: tsAt(NOW - 3600_000), replied: true });
   await fetchScope(env, "D1", from("D1"), { type: ["im"], cold: [String(NOW - 1000)] });
   expect(asked).toHaveLength(1);
-  const old = oldRoot();
+  // A stored top-level message with no replies is not a thread: a recovery walk does not probe it.
+  const top = oldRoot();
+  await fetchScope(top.env, "D1", { ...from("D1"), until: ISO(NOW - 1000) }, { type: ["im"], cold: [String(NOW - 1000)] });
+  expect(top.asked).toEqual([]);
+  // A stored thread whose root is older than the walk's week window is still read over the walk's own range.
+  const old = oldRoot({ replied: true });
   await fetchScope(old.env, "D1", { ...from("D1"), until: ISO(NOW - 1000) }, { type: ["im"], cold: [String(NOW - 1000)] });
   expect(old.asked).toEqual([tsAt(Date.parse(from("D1").since))]);
+});
+
+test("a DM recovery walk reads only stored threads with old roots, bounded, and still finds a gap reply under a parent within the week", async () => {
+  const [since, until] = [NOW - 12 * 60_000, NOW];
+  const at = (msAgo: number) => tsAt(NOW - msAgo);
+  const parent = { ts: at(3 * 86_400_000), thread_ts: at(3 * 86_400_000), user: "UY", text: "old question", reply_count: 1, latest_reply: at(5 * 60_000), reply_users: ["UOWNER"], reply_users_count: 1 };
+  const oldRoot = at(10 * 86_400_000);
+  const generated = Array.from({ length: 300 }, (_, i) => ({ ts: at(10 * 86_400_000 + (i + 1) * 60_000), last: at(2 * 60_000 + i * 1_000) }));
+  const inWindow = at(2 * 86_400_000);
+  const falseOld = at(20 * 86_400_000);
+  const falseInWindow = at(4 * 86_400_000);
+  const rows = [
+    { thread_ts: oldRoot, last_ts: at(60_000), replied: true },
+    { thread_ts: inWindow, last_ts: at(90_000), replied: true },
+    { thread_ts: falseOld, last_ts: at(30_000), replied: false },
+    { thread_ts: falseInWindow, last_ts: at(45_000), replied: false },
+    ...generated.map((g) => ({ thread_ts: g.ts, last_ts: g.last, replied: true })),
+    ...Array.from({ length: 300 }, (_, i) => ({ thread_ts: at(15 * 86_400_000 + i * 60_000), last_ts: at(10 * 60_000 + i * 1_000), replied: false })),
+  ];
+  const base = homeEnv(tapeEnv({ stored: (name) => (name === "known_threads" ? rows : []) }));
+  const asked: { ts: string; oldest: string | undefined }[] = [];
+  const env: Env = {
+    ...base,
+    async api(method, params = {}) {
+      if (method === "conversations.history") return { ok: true, messages: [parent], response_metadata: { next_cursor: "" } };
+      if (method === "conversations.replies") {
+        asked.push({ ts: String(params.ts), oldest: params.oldest });
+        if (params.ts === parent.ts) return { ok: true, messages: [parent, { ts: at(5 * 60_000), thread_ts: parent.ts, user: "UY", text: "can you check <@UOWNER>?" }], response_metadata: { next_cursor: "" } };
+        if (params.ts === oldRoot) return { ok: true, messages: [{ ts: oldRoot, thread_ts: oldRoot, user: "UY", text: "old root" }, { ts: at(2 * 60_000), thread_ts: oldRoot, user: "UX", text: "still here" }], response_metadata: { next_cursor: "" } };
+        return { ok: true, messages: [{ ts: String(params.ts), thread_ts: String(params.ts), user: "UY", text: "root" }], response_metadata: { next_cursor: "" } };
+      }
+      return base.api(method, params);
+    },
+  };
+  const state: Record<string, unknown> = {};
+  const items: Item[] = [];
+  let page: string | undefined;
+  let firstDone: boolean | undefined;
+  let firstPage: string | undefined;
+  let done = false;
+  for (let calls = 1; ; calls++) {
+    const r = await fetchScope(env, "D1", { since: ISO(since), until: ISO(until), ...(page ? { page } : {}) }, state);
+    if (!("page" in r)) throw new Error("no page");
+    if (calls === 1) {
+      firstDone = r.page.done;
+      firstPage = r.page.next?.page;
+    }
+    items.push(...r.page.items);
+    Object.assign(state, r.page.state?.set ?? {});
+    for (const k of r.page.state?.del ?? []) delete state[k];
+    if (r.page.done) {
+      done = true;
+      break;
+    }
+    page = r.page.next?.page;
+    if (calls > 10) throw new Error("the recovery walk did not converge");
+  }
+  expect(done).toBe(true);
+  // The page's work bound counts each thread checked, not only items emitted: the first fetch yields the rest.
+  expect({ done: firstDone, page: firstPage }).toEqual({ done: false, page: "threads" });
+  // Only stored threads with old roots were read, over the walk's own range; no top-level message or in-window root was probed.
+  expect(asked.every((a) => a.oldest === tsAt(since))).toBe(true);
+  expect(asked.some((a) => a.ts === inWindow)).toBe(false);
+  expect(asked.some((a) => a.ts === falseOld || a.ts === falseInWindow)).toBe(false);
+  expect(asked.filter((a) => a.ts === parent.ts)).toHaveLength(1);
+  expect(asked.some((a) => a.ts === oldRoot)).toBe(true);
+  // The most recently active old threads are read; the rest are left out so a walk converges.
+  expect(asked.some((a) => a.ts === generated[0]?.ts)).toBe(true);
+  expect(asked.some((a) => a.ts === generated.at(-1)?.ts)).toBe(false);
+  expect(asked.length).toBeLessThan(rows.length);
+  // A gap reply under a parent within the week, and one under an old stored thread, are both kept as Intake's.
+  const kept = read(items).map((i) => [String(i.row?.ts), i.requiredBy?.join()]);
+  expect(kept).toContainEqual([at(5 * 60_000), "intake"]);
+  expect(kept).toContainEqual([at(2 * 60_000), "intake"]);
+});
+
+test("the weekly scope reads only stored threads with roots older than its week, and does not probe top-level rows", async () => {
+  const oldRoot = tsAt(NOW - 10 * 86_400_000);
+  const falseRoot = tsAt(NOW - 20 * 86_400_000);
+  const inWindow = tsAt(NOW - 2 * 86_400_000);
+  const rows = [
+    { thread_ts: oldRoot, last_ts: oldRoot, replied: true },
+    { thread_ts: falseRoot, last_ts: falseRoot, replied: false },
+    { thread_ts: inWindow, last_ts: inWindow, replied: true },
+  ];
+  const week = [
+    { ts: "1701000299.000100", thread_ts: null },
+    { ts: tsAt(NOW - 9 * 86_400_000), thread_ts: oldRoot },
+    { ts: tsAt(NOW - 19 * 86_400_000), thread_ts: falseRoot },
+  ];
+  const base = tapeEnv({ stored: (name) => (name === "known_threads" ? rows : name === "week_messages" ? week : []) });
+  const asked: string[] = [];
+  const env: Env = {
+    ...base,
+    async api(method, params = {}) {
+      if (method === "conversations.replies") {
+        asked.push(String(params.ts));
+        if (params.ts === oldRoot) return { ok: true, messages: [{ ts: oldRoot, thread_ts: oldRoot, user: "UY", text: "old root" }], response_metadata: { next_cursor: "" } };
+        if (params.ts !== "1701000300.000100") return { ok: true, messages: [{ ts: String(params.ts), thread_ts: String(params.ts), user: "UY", text: "root" }], response_metadata: { next_cursor: "" } };
+      }
+      return base.api(method, params);
+    },
+  };
+  const walked = await walk(env, "week:D1");
+  if (!("page" in walked.last)) throw new Error("no page");
+  expect(walked.last.page.done).toBe(true);
+  // Only the old stored thread and the thread its own page named were read; top-level and in-window rows were not.
+  expect(asked.sort()).toEqual([oldRoot, "1701000300.000100"].sort());
+  expect(asked).not.toContain(falseRoot);
+  expect(asked).not.toContain(inWindow);
+  // Deletion evidence includes the missing reply in the old thread read, and not the one under an unprobed top-level row.
+  const tombstones = walked.items.filter((i) => i.tombstone).map((i) => String(i.row?.ts));
+  expect(tombstones).toContain("1701000299.000100");
+  expect(tombstones).toContain(tsAt(NOW - 9 * 86_400_000));
+  expect(tombstones).not.toContain(tsAt(NOW - 19 * 86_400_000));
 });
 
 test("a recovery walk finds a first mention in a thread the owner is not in, its parent older than the walked range but within a week", async () => {
