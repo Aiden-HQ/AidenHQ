@@ -6,13 +6,13 @@ import { read, type Logged } from "../../events/index.ts";
 import { Actor, AgentId, Authority, refuse, TaskId, WorkspaceId, type Refusal, log } from "../../kinds/index.ts";
 import type { Store, Tx } from "../../store/index.ts";
 import type { ToolResult } from "../../writes/index.ts";
-import { serialLane, serialPass } from "../../proc/index.ts";
+import { dueClock, serialLane, type DueClock, type DueRows, type DueStep } from "../../proc/index.ts";
 import { openIncidents, raiseIncident } from "../incidents.ts";
 import { matches, Selector, type SelectedEvent } from "@aidenhq/core-sdk";
-import { applyPending, authorityFor, enqueue, type W, type WorkDeps, awaitsModel } from "../tasks.ts";
+import { applyPending, authorityFor, enqueue, type W, type WorkDeps, awaitsModel, modelWorkedSql } from "../tasks.ts";
 import { policyOfPositions } from "../../policy/index.ts";
 import { type Answer, applyEffects, CALL_RECEIPT, COMMENT_RECEIPT, effectAuthority, Effect, EffectDeferred, eventFileKeys, QUESTION_RECEIPT, RECEIPT, refusedResult, STOP_RECEIPT, type ApplyCtx, type Delivered, type Tap, type Keyed, type KeyOf } from "./effects.ts";
-import { AGENT_COLS, AgentSub, behind, routineInput, routineTask, RoutineBusy, subscriptionDisposition, tryLockRoutineFor, tryLockRoutineText, withinWindow } from "./routines.ts";
+import { AGENT_COLS, AgentSub, behind, KEEPS_CHECKPOINT, routineInput, routineTask, RoutineBusy, subscriptionDisposition, tryLockRoutineFor, tryLockRoutineText, withinWindow } from "./routines.ts";
 
 // The ports runtime binds: module subscriber code in workers, a module's own write as its `calls.as` agent, the module's
 // `calls` list, and each source connection's designated read tools (absent: not a source connection).
@@ -348,7 +348,7 @@ function readGate(tx: Tx, ws: WorkspaceId, gate: ModuleGate, who: Reader, named:
  * routine's work never holds up delivery to the rest.
  */
 async function lockedAgentSub(w: W, id: string, lock: "skip" | "wait"): Promise<z.infer<typeof AgentSub> | "gone" | "off" | "busy"> {
-  const read = `select ${AGENT_COLS} from core.subscriptions s where s.workspace_id = $1 and s.id = $2`;
+  const read = `select ${AGENT_COLS(modelWorkedSql(w, "s.workspace_id"))} from core.subscriptions s where s.workspace_id = $1 and s.id = $2`;
   // An unlocked look first, so the standing task can be locked before the subscription row.
   const pre = await w.tx.query("select s.schedule_id, s.routine, s.task_id from core.subscriptions s where s.workspace_id = $1 and s.id = $2", [w.ws, id]);
   if (!pre.rowCount) return "gone";
@@ -386,7 +386,7 @@ const replaySettled = async (tx: Tx, ws: WorkspaceId, sub: string, at: bigint): 
 };
 
 // `replayRoute`: the router's replay of an event it withheld (the router's own subscription's Replay).
-export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: number; ports?: ConsumerPorts; route?: () => Promise<void>; replayRoute?: (ws: WorkspaceId, at: bigint, by: Actor, still?: (tx?: Tx) => Promise<void | Refusal>) => Promise<void | Refusal> } = {}) {
+export function startConsumer(store: Store, deps: WorkDeps, o: { clock?: DueClock; ports?: ConsumerPorts; route?: { pass(): Promise<void>; due: DueRows }; replayRoute?: (ws: WorkspaceId, at: bigint, by: Actor, still?: (tx?: Tx) => Promise<void | Refusal>) => Promise<void | Refusal> } = {}) {
   const ports = o.ports ?? {};
 
   const agentPass = async (listed: { workspace_id: WorkspaceId; id: string }) => {
@@ -405,8 +405,8 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       // passed and recorded.
       // Before a model has worked, every routine is held as a paused one is: nothing piles up for later.
       // A task's own subscription still owes its events to that task.
+      if (s.keeps) return;
       const noModel = s.routine !== null && (await awaitsModel(w));
-      if ((s.held || noModel) && s.history && s.task_id === null) return;
       if ((s.held && s.paused) || noModel) return void (await advance(through));
       const sources = s.sources.length ? [...s.sources, ...s.sources.map((x) => `${RELEASE}${x}`)] : undefined;
       const narrow = { ...(s.kinds.length ? { kinds: s.kinds } : {}), ...(sources ? { sources } : {}) };
@@ -815,42 +815,46 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
     return ports.moduleCall(s.workspace_id, { module: s.module, agent: as, connection: e.connection, tool: e.tool, args: e.args, authority, key: e.key ?? key, ...(e.of ? { of: e.of } : {}) });
   };
 
-  const pass = async () => {
+  // A step slow enough to hold up the rest of the pass names itself.
+  const timedStep = async (what: string, fn: () => Promise<void>) => {
     const t0 = performance.now();
-    // Module lanes read only to the router's checkpoint, so they may run before its catch-up too: a long route then
-    // never holds work that is already routed, and the second kick picks up what the route just routed.
-    const kickLanes = async () => {
-      if (!ports.workspace) return;
-      // Only modules with a subscription behind the router's checkpoint: a caught-up lane has nothing to read (a parked or
-      // shrunk one is still behind, so it is still kicked).
-      const listed = await store.pool.query(
-        `select distinct module from (
-           select s.module from core.subscriptions s join core.subscriptions r on r.workspace_id = s.workspace_id and r.owner_kind = 'router'
-           where s.owner_kind = 'module' and s.state = 'active' and s.workspace_id = $1 and s.position < r.position
-         ) behind`,
-        [ports.workspace],
-      );
-      for (const r of listed.rows.map((x) => z.object({ module: z.string() }).parse(x))) if (!closed) laneOf(ports.workspace, r.module).kick();
-    };
-    await kickLanes();
-    // A routing failure never stops delivery of what is already routed.
-    if (o.route) await o.route().catch((err: unknown) => log("error", "consumer", "the router's pass failed", err));
-    const t1 = performance.now();
-    // Only subscriptions behind the router's checkpoint: every branch of an agent pass needs something routed past its cursor.
-    const agents = await store.pool.query(
-      `select s.workspace_id, s.id from core.subscriptions s join core.subscriptions r on r.workspace_id = s.workspace_id and r.owner_kind = 'router'
-       where (s.task_id is not null or s.routine is not null) and s.owner_kind = 'agent' and s.state = 'active' and s.position < r.position`,
-    );
-    // One subscription's failure is logged and the rest go on.
-    const each = async <T extends { id: string }>(list: T[], fn: (s: T) => Promise<void>) => {
-      for (const s of list) await fn(s).catch((err: unknown) => log("error", "consumer", `subscription ${s.id} failed`, err));
-    };
-    await each(agents.rows.map((r) => z.object({ workspace_id: WorkspaceId, id: z.string() }).parse(r)), agentPass);
-    const t2 = performance.now();
-    if (t2 - t0 >= SLOW_PASS_MS) log("warn", "consumer", `pass took ${Math.round(t2 - t0)} ms (route ${Math.round(t1 - t0)}, agents ${Math.round(t2 - t1)})`);
-    // Each module's lanes run on their own: the pass kicks them and never waits for a handler.
-    await kickLanes();
+    await fn();
+    const ms = Math.round(performance.now() - t0);
+    if (ms >= SLOW_PASS_MS) log("warn", "consumer", `${what} took ${ms} ms`);
   };
+  // Only modules with a subscription behind the router's checkpoint: a caught-up lane has nothing to read, and one waiting out a
+  // reset or a restart backoff is read when that ends.
+  const modulesBehind: DueRows = (bind) => {
+    if (!ports.workspace || !ports.subscribers) return undefined;
+    const waiting = [
+      ...[...parked].flatMap(([id, at]) => (at > deps.now().getTime() ? [id] : [])),
+      ...[...restartParked].flatMap(([id, r]) => (r.resumeAt > performance.now() ? [id] : [])),
+    ];
+    return `select distinct s.module from core.subscriptions s join core.subscriptions r on r.workspace_id = s.workspace_id and r.owner_kind = 'router'
+      where s.owner_kind = 'module' and s.state = 'active' and s.workspace_id = ${bind(ports.workspace)} and s.position < r.position and not (s.id = any(${bind(waiting)}))`;
+  };
+  // Each module's lanes run on their own: the pass kicks them and never waits for a handler.
+  const kickLanes = async (rows: Record<string, unknown>[]) => {
+    const ws = ports.workspace;
+    if (ws && !closed) for (const r of rows) laneOf(ws, z.string().parse(r.module)).kick();
+  };
+  // Only subscriptions behind the router's checkpoint that would move or deliver: every branch of an agent pass needs something routed past its cursor.
+  const agentsBehind: DueRows = () => `select s.workspace_id, s.id from core.subscriptions s join core.subscriptions r on r.workspace_id = s.workspace_id and r.owner_kind = 'router'
+    where (s.task_id is not null or s.routine is not null) and s.owner_kind = 'agent' and s.state = 'active' and s.position < r.position and not ${KEEPS_CHECKPOINT(modelWorkedSql(deps, "s.workspace_id"))}`;
+  const agentPasses = async (rows: Record<string, unknown>[]) => {
+    // One subscription's failure is logged and the rest go on.
+    for (const s of rows.map((r) => z.object({ workspace_id: WorkspaceId, id: z.string() }).parse(r))) await agentPass(s).catch((err: unknown) => log("error", "consumer", `subscription ${s.id} failed`, err));
+  };
+  const route = o.route;
+  // Module lanes read only to the router's checkpoint, so they may run before its catch-up too: a long route then
+  // never holds work that is already routed, and the second kick picks up what the route just routed.
+  const steps: DueStep[] = [
+    { name: "routed modules", due: modulesBehind, run: kickLanes },
+    // A routing failure never stops delivery of what is already routed.
+    ...(route ? [{ name: "route", due: route.due, run: () => timedStep("routing", route.pass) }] : []),
+    { name: "agents", due: agentsBehind, run: (rows) => timedStep("agent delivery", () => agentPasses(rows)) },
+    { name: "modules", due: modulesBehind, run: kickLanes },
+  ];
   // One lane a module: its subscriptions in turn, one invocation at a time, as module code expects (a work pass never runs beside
   // the handler that records its work); the lanes of different modules run side by side.
   const lanes = new Map<string, ReturnType<typeof serialLane>>();
@@ -877,7 +881,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
     lanes.set(module, lane);
     return lane;
   };
-  const loop = serialPass("consumer", pass, o.backstopMs ?? 1000);
+  const loop = (o.clock ?? dueClock(store.pool)).lane("consumer", steps);
   const listening = store.listen("events", { notify: loop.kick, reconnected: loop.kick });
   return {
     // A drain: one consumer pass, then every lane until it has caught up.

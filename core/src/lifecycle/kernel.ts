@@ -463,7 +463,7 @@ export async function runKernel(env: Env): Promise<void> {
     void gate.whenOpen().then(async () => {
       // A key the install was given (seeded, or imported into the vault) that nothing has checked yet: checked here, so
       // the team starts on it without anyone pressing Test.
-      const worked = () => core.store.tx((tx) => modelHasWorked(tx, ws));
+      const worked = async () => (await core.store.pool.query(`select ${modelHasWorked("$1::uuid")} as worked`, [ws])).rows[0]?.worked === true;
       // A check that fails (the provider not answering) is made again until a model works.
       const checkKey = async () => {
         if (await worked()) return clearInterval(keyRecheck);

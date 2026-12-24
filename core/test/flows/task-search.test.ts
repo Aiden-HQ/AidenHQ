@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import { dueClock } from "../../src/proc/index.ts";
 import { EMBEDDING_MODEL, createModels, createOpenRouter, type Models } from "../../src/models/index.ts";
 import { indexTask, search, searchTasks, startSearchIndexer, type SearchPorts } from "../../src/search/index.ts";
 import { block, close, comment, createAgent, createTask, reopen } from "../../src/work/index.ts";
 import { AttemptId, log, onErrorReport, type ErrorReport } from "../../src/kinds/index.ts";
 import { errorRow } from "../../src/lifecycle/index.ts";
 import { world, type World } from "../fixture.ts";
+import { until } from "../until.ts";
 
 let w: World;
 const closers: (() => void | Promise<void>)[] = [];
@@ -48,14 +50,14 @@ function fakeEmbeddings() {
   return { url: `http://127.0.0.1:${server.port}`, requests, state };
 }
 
-async function setup(o: { limits?: { dayUsd: number; monthUsd: number }; embeddings?: boolean; summaries?: SearchPorts["summaries"]; ready?: SearchPorts["ready"] } = {}) {
+async function setup(o: { limits?: { dayUsd: number; monthUsd: number }; embeddings?: boolean; summaries?: SearchPorts["summaries"]; ready?: SearchPorts["ready"]; clock?: Parameters<typeof dueClock>[1] } = {}) {
   const fake = fakeEmbeddings();
   w = await world(o.limits ? { limits: o.limits } : {});
   const models = createModels({ providers: [createOpenRouter({ secret: { secret: () => "sk-test" }, upstream: fake.url })], // The gateway's lines are wired as the kernel wires them: as errors.
     active: () => undefined, log: (m, f) => log("error", "lifecycle", m, f ?? "") });
   closers.push(() => models.close());
   const ports: SearchPorts = { model: EMBEDDING_MODEL, billing: w.core.billing, ...(o.embeddings === false ? {} : { embed: (texts, x) => models.embed(texts, x) }), ...(o.summaries ? { summaries: o.summaries } : {}), ...(o.ready ? { ready: o.ready } : {}) };
-  const indexer = startSearchIndexer(w.core.store, ports, { backstopMs: 3_600_000 });
+  const indexer = startSearchIndexer(w.core.store, ports, { clock: dueClock(w.core.store.pool, o.clock ?? { tickMs: 3_600_000 }) });
   closers.push(() => indexer.close());
   const task = (title: string, body = "") => w.tx((x) => createTask(x, { title, body, assignee: { user: w.ownerId }, by: w.owner, authority: "owner" }));
   const find = async (q: string, requestId: string = crypto.randomUUID()) => {
@@ -126,7 +128,7 @@ test("a write's searchable paths and links find its task, whatever the code host
   });
   const t = await w.task(agent, { title: "speed up the queue" });
   await w.settled(t);
-  const indexer = startSearchIndexer(w.core.store, { model: EMBEDDING_MODEL, billing: w.core.billing }, { backstopMs: 3_600_000 });
+  const indexer = startSearchIndexer(w.core.store, { model: EMBEDDING_MODEL, billing: w.core.billing }, { clock: dueClock(w.core.store.pool, { tickMs: 3_600_000 }) });
   closers.push(() => indexer.close());
   await indexer.pass();
   const find = (q: string) => w.core.store.tx((tx) => search(tx, w.ws, q, { limit: 10, model: EMBEDDING_MODEL }));
@@ -262,10 +264,10 @@ test("a second indexer never erases the vector the first one stored", async () =
     },
   };
   // Each indexer starts a pass at once: the slow one has picked the stale row and waits to reserve it.
-  const behind = startSearchIndexer(w.core.store, slow, { backstopMs: 3_600_000 });
+  const behind = startSearchIndexer(w.core.store, slow, { clock: dueClock(w.core.store.pool, { tickMs: 3_600_000 }) });
   closers.push(() => behind.close());
   await entered.promise;
-  const first = startSearchIndexer(w.core.store, ports, { backstopMs: 3_600_000 });
+  const first = startSearchIndexer(w.core.store, ports, { clock: dueClock(w.core.store.pool, { tickMs: 3_600_000 }) });
   closers.push(() => first.close());
   await first.pass();
   expect((await w.q("select embedding is not null as has from core.task_search"))[0]).toEqual({ has: true });
@@ -299,7 +301,7 @@ test("a change of embedding model re-embeds each row once, under the new model's
   const next = async (model: string, embedded: string[]) => {
     const embed = s.ports.embed;
     if (!embed) throw new Error("the setup embeds");
-    const idx = startSearchIndexer(w.core.store, { ...s.ports, model, embed: (texts, x) => (embedded.push(...texts), embed(texts, x)) }, { backstopMs: 3_600_000 });
+    const idx = startSearchIndexer(w.core.store, { ...s.ports, model, embed: (texts, x) => (embedded.push(...texts), embed(texts, x)) }, { clock: dueClock(w.core.store.pool, { tickMs: 3_600_000 }) });
     closers.push(() => idx.close());
     return idx;
   };
@@ -342,7 +344,7 @@ test("a database made before the upgrade is rehashed by its migration: unchanged
   if (!embed) throw new Error("the setup embeds");
   const calls: string[] = [];
   const run = async (model: string) => {
-    const idx = startSearchIndexer(w.core.store, { ...s.ports, model, embed: (texts, x) => (calls.push(model), embed(texts, x)) }, { backstopMs: 3_600_000 });
+    const idx = startSearchIndexer(w.core.store, { ...s.ports, model, embed: (texts, x) => (calls.push(model), embed(texts, x)) }, { clock: dueClock(w.core.store.pool, { tickMs: 3_600_000 }) });
     closers.push(() => idx.close());
     await idx.pass();
   };
@@ -361,7 +363,7 @@ test("a backoff from before the upgrade holds the current model, and a row embed
   s.fake.state.fail = false;
   // The backoff as an upgraded database holds it: no model recorded.
   await w.q("update core.task_search set embed_model = null");
-  const idx = startSearchIndexer(w.core.store, s.ports, { backstopMs: 3_600_000 });
+  const idx = startSearchIndexer(w.core.store, s.ports, { clock: dueClock(w.core.store.pool, { tickMs: 3_600_000 }) });
   closers.push(() => idx.close());
   const before = s.fake.requests.length;
   await idx.pass();
@@ -493,7 +495,7 @@ test("a task no event named is indexed, and hidden text never reaches the index 
   // Tasks no event names are looked for once per process, when the indexer first reads the workspace.
   await s.indexer.pass();
   expect((await s.find("suppliers")).rows).toEqual([]);
-  const restarted = startSearchIndexer(w.core.store, s.ports, { backstopMs: 3_600_000 });
+  const restarted = startSearchIndexer(w.core.store, s.ports, { clock: dueClock(w.core.store.pool, { tickMs: 3_600_000 }) });
   closers.push(() => restarted.close());
   await restarted.pass();
   expect((await s.find("suppliers")).rows.map((x) => x.id)).toEqual([t]);
@@ -551,6 +553,18 @@ test("the summary pass moves past rows that fell behind their task, and covers o
   const summarised = (await w.q("select task_id from core.task_search where summary is not null")).map((r) => r.task_id).sort();
   expect(summarised).toEqual([...stale, recent].sort());
   expect(m.asked.join()).toContain("second words");
+});
+
+test("the due check alone tries an embedding and a summary again once their backoff ends", async () => {
+  const state = { on: true, fail: true };
+  const s = await setup({ summaries: summarizer(state).summaries, clock: { tickMs: 20, backstopMs: 3_600_000 } });
+  s.fake.state.fail = true;
+  const t = await s.task("Invoice reconciliation");
+  const row = async () => (await w.q("select embed_tries, summary_tries, embedding is not null as embedded, summary from core.task_search where task_id = $1", [t]))[0];
+  await until("both back off", async () => ((r) => Number(r?.embed_tries) > 0 && Number(r?.summary_tries) > 0)(await row()));
+  s.fake.state.fail = state.fail = false;
+  await w.q("update core.task_search set embed_after = now(), summary_after = now() where task_id = $1", [t]);
+  await until("both land", async () => ((r) => r?.embedded === true && r.summary !== null)(await row()));
 });
 
 test("a rebuild drops a summary written for older words, even when the task is outside the summary window", async () => {
@@ -611,7 +625,7 @@ test("a task blocked before the keyword existed gets it when the indexer starts"
   await s.indexer.pass();
   await w.q("update core.task_search set tsv = to_tsvector('simple', 'quarterly planning') where task_id = $1", [waiting]);
   expect((await s.find("blocked")).rows).toEqual([]);
-  const later = startSearchIndexer(w.core.store, s.ports, { backstopMs: 3_600_000 });
+  const later = startSearchIndexer(w.core.store, s.ports, { clock: dueClock(w.core.store.pool, { tickMs: 3_600_000 }) });
   closers.push(() => later.close());
   await later.pass();
   expect((await s.find("blocked")).rows.map((r) => r.id)).toEqual([waiting]);

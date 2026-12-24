@@ -12,7 +12,7 @@ import { decisionText } from "./text.ts";
 import { endedText, expireQuestions, loadQuestion, QUESTION, questionText, type OwnerQuestionRow } from "./question.ts";
 export { answerQuestion, askQuestion, loadQuestion, questionsOf, withdrawQuestion, type OwnerQuestionRow } from "./question.ts";
 export { decisionText };
-import { serialPass } from "../proc/index.ts";
+import { dueClock, type DueClock, type DueRows, type DueStep } from "../proc/index.ts";
 import { boardLinks, clipMarkdown } from "../text/index.ts";
 import { blocksAgentWork } from "../work/index.ts";
 import type { ToolCall, ToolResult } from "../writes/index.ts";
@@ -32,18 +32,15 @@ import type { ToolCall, ToolResult } from "../writes/index.ts";
  * where its setup pairs them, and a device has push turned on where it sends to devices.
  */
 export async function liveChannels<C extends Channel>(db: Pick<Tx, "query">, ws: WorkspaceId, channels: C[]): Promise<(C & { up: boolean; reaches: boolean })[]> {
-  const { rows } = await db.query(
-    `select array(select name from core.connections where workspace_id = $1 and status <> 'connected') as down,
-            array(select connection from core.connection_owners where workspace_id = $1) as paired,
-            exists (select 1 from core.push_subscriptions where workspace_id = $1) as devices`,
-    [ws],
-  );
-  const s = z.object({ down: z.array(z.string()), paired: z.array(z.string()), devices: z.boolean() }).parse(rows[0]);
-  return channels.map((c) => {
-    const up = !s.down.includes(c.connection);
-    return { ...c, up, reaches: up && (c.pairs === undefined || s.paired.includes(c.pairs)) && (!c.devices || s.devices) };
-  });
+  const { rows } = await db.query(`select ${UP} as up, ${REACHES} as reaches from ${CHANNELS("$1", "$2")} order by c.n`, [ws, JSON.stringify(channels)]);
+  return channels.map((c, i) => ({ ...c, ...z.object({ up: z.boolean(), reaches: z.boolean() }).parse(rows[i]) }));
 }
+// The declared channels (`c`, a bound JSON list) as SQL conditions, one definition for `liveChannels` and the digest's due select.
+const CHANNELS = (ws: string, list: string) => `(select ${ws}::uuid as ws, x.n, x.v->>'connection' as connection, x.v->>'pairs' as pairs, coalesce((x.v->>'devices')::boolean, false) as devices
+  from jsonb_array_elements(${list}::jsonb) with ordinality x(v, n)) c`;
+const UP = "not exists (select 1 from core.connections k where k.workspace_id = c.ws and k.name = c.connection and k.status <> 'connected')";
+const REACHES = `(${UP} and (c.pairs is null or exists (select 1 from core.connection_owners o where o.workspace_id = c.ws and o.connection = c.pairs))
+  and (not c.devices or exists (select 1 from core.push_subscriptions p where p.workspace_id = c.ws)))`;
 
 type NoticeKind = (typeof NOTICE_KINDS)[number];
 type Notice = OwnerNotice & { source: string; task?: TaskId; at: Date };
@@ -60,8 +57,8 @@ type SystemResume = (ws: WorkspaceId, w: { run: string; name: string; claim?: st
 type Deps = {
   store: Store;
   ws: WorkspaceId;
-  // Every declared channel, as it stands now (`liveChannels`).
-  channels(): Promise<Live[]>;
+  // Every declared channel.
+  channels(): Channel[];
   // The module that owns a connection (the owner's words name the connection they came in on).
   moduleOf(connection: string): string | undefined;
   // A core setting's live value (`channels`, `notify_fyi`, `timezone`).
@@ -73,7 +70,7 @@ type Deps = {
   // The Board's address, which a notice's links to Board pages carry in a channel.
   board?: string;
   now?: () => Date;
-  backstopMs?: number;
+  clock?: DueClock;
   // Re-checks a held notice before the digest sends it (`upgradeProblems`); absent, each held row goes as recorded.
   review?: HeldReview;
 };
@@ -188,6 +185,7 @@ export async function recordBoardPage(tx: Tx, ws: WorkspaceId, o: { source: stri
 
 export function createNotices(d: Deps) {
   const now = d.now ?? (() => new Date());
+  const channelsNow = () => liveChannels(d.store.pool, d.ws, d.channels());
 
   // One notice's columns, set by id (the column names are this module's own).
   const setNotice = (id: string, cols: Record<string, unknown>) => {
@@ -292,10 +290,6 @@ export function createNotices(d: Deps) {
   // Follows the log from its own cursor, in the cursor's transaction: each `notice.owner` event becomes a notice, and
   // each message from the owner (attested by its connection) marks the channel module they last wrote from.
   async function intake(): Promise<boolean> {
-    // The cursor is at the log's head: one plain read, no transaction (what it reads is only a hint; a pass that goes on
-    // takes the cursor's lock and reads again).
-    const idle = await d.store.pool.query("select 1 from core.notice_cursor c join events.heads h on h.workspace_id = c.workspace_id where c.workspace_id = $1 and c.position >= h.position", [d.ws]);
-    if (idle.rowCount) return false;
     const found: Chore[] = [];
     const more = await d.store.tx(async (tx) => {
       await tx.query("insert into core.notice_cursor (workspace_id) values ($1) on conflict do nothing", [d.ws]);
@@ -304,7 +298,7 @@ export function createNotices(d: Deps) {
       let last: string | null = typeof locked.rows[0]?.last_channel === "string" ? locked.rows[0].last_channel : null;
       const { rows, gap, prunedThrough } = await read(tx, d.ws, Cursor.parse(locked.rows[0]?.position), { limit: BATCH });
       // Every channel is kept in the notice's order, connected now or not: one that comes back later still gets it.
-      const all = await d.channels();
+      const all = await channelsNow();
       found.push(...choresOf(rows, all));
       if (gap) log("error", "notify", `events up to ${prunedThrough} were pruned before the notice intake read them`);
       for (const e of rows) {
@@ -334,17 +328,19 @@ export function createNotices(d: Deps) {
 
   // Once a day at 9:00 owner-local, the routine notices held since the last digest go as one or more digest notices
   // through the ordinary queue; the held rows become `digested` in the same transaction, so each is in one digest.
-  async function digest(): Promise<void> {
-    const zone = d.setting("timezone");
-    const local = ownerClock(zoneOr(zone), now());
-    if (local.hour < DIGEST_HOUR) return;
-    // Today's digest already went: one plain read, no transaction.
-    const was = await d.store.pool.query("select 1 from core.notice_cursor where workspace_id = $1 and digest_date = $2", [d.ws, local.date]);
-    if (was.rowCount) return;
+  const today = () => ownerClock(zoneOr(d.setting("timezone")), now());
+  const digestDue: DueRows = (bind) => {
+    const local = today();
+    if (local.hour < DIGEST_HOUR) return undefined;
     // While no channel can reach the owner the held rows wait, and are re-checked when one can: one catch-up, not one a day.
-    const all = await d.channels();
-    const tried = channelOrder(d.setting("channels"), all, "report");
-    if (all.length && !tried.some((c) => c.reaches)) return;
+    const all = d.channels();
+    const reached = all.length ? ` and exists (select 1 from ${CHANNELS(bind(d.ws), bind(JSON.stringify(channelOrder(d.setting("channels"), all, "report"))))} where ${REACHES})` : "";
+    return `select 1 from core.notice_cursor where workspace_id = ${bind(d.ws)} and digest_date is distinct from ${bind(local.date)}${reached}`;
+  };
+  async function digest(): Promise<void> {
+    const local = today();
+    // Midnight passed since the check: the new day's digest waits for its hour.
+    if (local.hour < DIGEST_HOUR) return;
     await d.store.tx(async (tx) => {
       const c = await tx.query("select digest_date, last_channel from core.notice_cursor where workspace_id = $1 for update", [d.ws]);
       if (!c.rowCount || c.rows[0]?.digest_date === local.date) return;
@@ -401,7 +397,7 @@ export function createNotices(d: Deps) {
         else batches.push([l]);
       }
       const last = typeof c.rows[0]?.last_channel === "string" ? c.rows[0].last_channel : null;
-      const order = channelOrder(d.setting("channels"), await d.channels(), "report", last).map((ch) => ch.module);
+      const order = channelOrder(d.setting("channels"), await channelsNow(), "report", last).map((ch) => ch.module);
       for (const [i, b] of batches.entries()) {
         const head = `Digest${batches.length > 1 ? ` (${i + 1}/${batches.length})` : ""}: ${b.length} update${b.length > 1 ? "s" : ""}`;
         await tx.query(
@@ -486,16 +482,12 @@ async function stillWaiting(tx: Tx, ws: WorkspaceId, at: Date): Promise<string |
 
   // The message that asked a question says how it ended, where its channel can (`settle`): its buttons go with it. A send that
   // fails is tried again after as long as it has been since the end, for a day; a tap on the old buttons is refused either way.
-  async function settleQuestions(): Promise<void> {
-    const { rows } = await d.store.pool.query(
-      `select q.id, extract(epoch from coalesce(q.settle_after, q.ended_at)) as due, n.channel, w.outcome from core.owner_questions q
-         join core.notices n on n.workspace_id = q.workspace_id and n.source = $2 || q.id::text left join core.writes w on w.workspace_id = n.workspace_id and w.id = n.write_id
-        where q.workspace_id = $1 and q.state <> 'open' and q.settled_at is null and n.state = 'delivered'
-          and q.ended_at > now() - interval '1 day' and coalesce(q.settle_after, q.ended_at) <= now()`,
-      [d.ws, QUESTION],
-    );
-    if (!rows.length) return;
-    const by = new Map((await d.channels()).map((c) => [c.module, c]));
+  const questionsEnded: DueRows = (bind) => `select q.id, extract(epoch from coalesce(q.settle_after, q.ended_at)) as due, n.channel, w.outcome from core.owner_questions q
+         join core.notices n on n.workspace_id = q.workspace_id and n.source = ${bind(QUESTION)} || q.id::text left join core.writes w on w.workspace_id = n.workspace_id and w.id = n.write_id
+        where q.workspace_id = ${bind(d.ws)} and q.state <> 'open' and q.settled_at is null and n.state = 'delivered'
+          and q.ended_at > now() - interval '1 day' and coalesce(q.settle_after, q.ended_at) <= now()`;
+  async function settleQuestions(rows: Record<string, unknown>[]): Promise<void> {
+    const by = new Map((await channelsNow()).map((c) => [c.module, c]));
     for (const r of rows) {
       const q = await loadQuestion(d.store.pool, d.ws, String(r.id));
       const c = by.get(String(r.channel));
@@ -552,7 +544,7 @@ async function stillWaiting(tx: Tx, ws: WorkspaceId, at: Date): Promise<string |
   // One notice: from its current channel on. A try already filed (a pass that died) is settled as it stands first,
   // before anything about the channel is looked at again, so it is never rendered or sent a second time.
   async function attempt(row: z.infer<typeof Row>): Promise<void> {
-    const by = new Map((await d.channels()).map((c) => [c.module, c]));
+    const by = new Map((await channelsNow()).map((c) => [c.module, c]));
     // A round no try has started in takes the channels as they are now (one installed or reordered since counts);
     // once a try is filed the round keeps its order, so that try is settled before any other channel is tried.
     let n = row;
@@ -618,9 +610,6 @@ async function stillWaiting(tx: Tx, ws: WorkspaceId, at: Date): Promise<string |
   // Claims due notices one at a time under a lease, so a pass that died is picked up again once its lease runs out.
   async function deliver(): Promise<void> {
     for (;;) {
-      // Nothing due: one plain read, no transaction (the claim below is the one that decides).
-      const due = await d.store.pool.query("select 1 from core.notices where workspace_id = $1 and state = 'queued' and next_at <= $2 limit 1", [d.ws, now()]);
-      if (!due.rowCount) return;
       const claimed = await d.store.tx(async (tx) => {
         const { rows } = await tx.query(
           `select id, source, kind, prefer, text, task_id, questions, channels, channel, to_channel, to_thread, to_entry, at, attempts, decision_id, subject, created_at from core.notices where workspace_id = $1 and state = 'queued' and next_at <= $2 order by next_at limit 1 for update skip locked`,
@@ -635,14 +624,20 @@ async function stillWaiting(tx: Tx, ws: WorkspaceId, at: Date): Promise<string |
     }
   }
 
-  const pass = async () => {
-    await expireQuestions(d.store, d.ws);
-    while (await intake());
-    await digest();
-    await deliver();
-    await settleQuestions();
-  };
-  let loop: ReturnType<typeof serialPass> | undefined;
+  const steps: DueStep[] = [
+    expireQuestions(d.store, d.ws),
+    {
+      name: "intake",
+      due: (bind) => `select 1 from events.heads h left join core.notice_cursor c on c.workspace_id = h.workspace_id where h.workspace_id = ${bind(d.ws)} and (c.position is null or c.position < h.position)`,
+      run: async () => {
+        while (await intake());
+      },
+    },
+    { name: "digest", due: digestDue, run: digest },
+    { name: "delivery", due: (bind) => `select 1 from core.notices where workspace_id = ${bind(d.ws)} and state = 'queued' and next_at <= ${bind(now())} limit 1`, run: deliver },
+    { name: "ended questions", due: questionsEnded, run: settleQuestions },
+  ];
+  let loop: ReturnType<DueClock["lane"]> | undefined;
   let listening: Promise<{ close(): Promise<void> }> | undefined;
   return {
     /**
@@ -650,7 +645,7 @@ async function stillWaiting(tx: Tx, ws: WorkspaceId, at: Date): Promise<string |
      * is not recorded, queued or retried), so the owner sees at once whether that channel works.
      */
     async test(module: string): Promise<{ sent: boolean; off?: true; reason?: string }> {
-      const c = (await d.channels()).find((x) => x.module === module);
+      const c = (await channelsNow()).find((x) => x.module === module);
       if (!c) return { sent: false, off: true, reason: "that channel isn't installed" };
       if (!c.up) return { sent: false, off: true, reason: "it isn't connected yet" };
       const r = await d.systemWrite(d.ws, { connection: c.connection, tool: c.tool, args: { kind: "info", text: "A test from AidenHQ: this channel reaches you." }, run: `notice-test:${randomUUID()}`, name: "send" });
@@ -660,13 +655,13 @@ async function stillWaiting(tx: Tx, ws: WorkspaceId, at: Date): Promise<string |
     },
     /** Every installed notice transport and whether it can reach the owner now: the Board's set-up dot. */
     async ready(): Promise<{ module: string; up: boolean }[]> {
-      return (await d.channels()).map((c) => ({ module: c.module, up: c.reaches }));
+      return (await channelsNow()).map((c) => ({ module: c.module, up: c.reaches }));
     },
     /** Takes in every new notice and delivers every due one; resolves when the pass is done. */
-    pass: () => (loop ? loop.run() : pass()),
+    pass: async () => loop?.run(),
     start() {
       if (loop) return;
-      const l = serialPass("notify", pass, d.backstopMs ?? 5000);
+      const l = (d.clock ?? dueClock(d.store.pool)).lane("notify", steps);
       loop = l;
       listening = d.store.listen("events", { notify: l.kick, reconnected: l.kick });
     },

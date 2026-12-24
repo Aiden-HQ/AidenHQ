@@ -1,5 +1,6 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { z } from "zod";
+import { dueClock } from "../../src/proc/index.ts";
 import { engineUpkeep, handler, isEngineControl, startEngine, waitName, type Handler } from "../../src/engine/index.ts";
 import { migrate, openStore, type Store } from "../../src/store/index.ts";
 import { emptyDb, migrationsDir, withDb } from "../harness.ts";
@@ -22,8 +23,9 @@ const marks = async (s: Store, name: string) =>
   (await s.tx((tx) => tx.query("select n from public.marks where name = $1", [name]))).rows[0]?.n ?? 0;
 const taskState = async (s: Store, id: string) =>
   (await s.tx((tx) => tx.query("select state from absurd.t_runs where task_id = $1", [id]))).rows[0]?.state;
-async function engineOn(s: Store, handlers: Record<string, Handler>, o: { backstopMs?: number; leaseSeconds?: number } = {}) {
-  const e = await startEngine(s, () => handlers, { leaseSeconds: 30, retry: { attempts: 3, baseSeconds: 0 }, ...o });
+async function engineOn(s: Store, handlers: Record<string, Handler>, o: { tickMs?: number; leaseSeconds?: number } = {}) {
+  const { tickMs, ...rest } = o;
+  const e = await startEngine(s, () => handlers, { leaseSeconds: 30, retry: { attempts: 3, baseSeconds: 0 }, ...(tickMs ? { clock: dueClock(s.pool, { tickMs, backstopMs: 3_600_000 }) } : {}), ...rest });
   cleanups.push(() => e.close());
   return e.engine;
 }
@@ -96,7 +98,7 @@ test("signal commits with the decision row, and completed steps return their sto
 
 test("wake survives a lost connection", async () => {
   const d = await db();
-  const engine = await engineOn(d.store, { count: handler({ contract: 1, input: z.object({ n: z.string() }), run: async (i) => mark(d.store, i.n) }) }, { backstopMs: 3_600_000 });
+  const engine = await engineOn(d.store, { count: handler({ contract: 1, input: z.object({ n: z.string() }), run: async (i) => mark(d.store, i.n) }) }, { tickMs: 3_600_000 });
   await d.owner.tx((tx) => tx.query("select pg_terminate_backend(pid) from pg_stat_activity where query ilike 'listen%' and datname = current_database()"));
   await d.store.tx((tx) => engine.spawn(tx, spec("count", "k:1", { n: "while-down" })));
   await until("rescan after reconnect", async () => (await marks(d.store, "while-down")) === 1, 5_000);
@@ -104,13 +106,13 @@ test("wake survives a lost connection", async () => {
   await until("hints drain every run", async () => (await Promise.all(["a", "b", "c"].map((n) => marks(d.store, n)))).every((n) => n === 1));
 });
 
-test("a missed hint still runs on the backstop", async () => {
+test("a missed hint still runs on the due check", async () => {
   const d = await db();
-  await engineOn(d.store, { count: handler({ contract: 1, input: z.object({}), run: async () => mark(d.store, "polled") }) }, { backstopMs: 200 });
+  await engineOn(d.store, { count: handler({ contract: 1, input: z.object({}), run: async () => mark(d.store, "polled") }) }, { tickMs: 200 });
   await d.store.tx((tx) =>
     tx.query("select absurd.spawn_task('runs', 'count', $1::jsonb, '{}'::jsonb)", [JSON.stringify(spec("count", "silent"))]),
   );
-  await until("backstop poll", async () => (await marks(d.store, "polled")) === 1, 3_000);
+  await until("the due check's claim", async () => (await marks(d.store, "polled")) === 1, 3_000);
 });
 
 test("incompatible contract is resolved, never dropped", async () => {

@@ -281,8 +281,8 @@ test("fleet_status reports a queued notice backlog once it passes the threshold"
   const since = new Date("2026-12-10T04:00:00Z");
   const source = `backlog:${++n}`;
   await x.q(
-    `insert into core.notices (workspace_id, source, kind, text, dedupe_key, state, channels, attempts, created_at)
-     values ($1, $2, 'alert', 'Stuck.', $2, 'queued', '{}', 1, $3)`,
+    `insert into core.notices (workspace_id, source, kind, text, dedupe_key, state, channels, attempts, created_at, next_at)
+     values ($1, $2, 'alert', 'Stuck.', $2, 'queued', '{}', 1, $3, now() + interval '1 hour')`,
     [x.ws, source, since],
   );
   const at = (minutes: number) => new Date(since.getTime() + minutes * 60_000);
@@ -290,8 +290,8 @@ test("fleet_status reports a queued notice backlog once it passes the threshold"
   expect((await x.tx((t) => fleetStatus(t.tx, t.ws, at(16)))).queued_notices).toEqual({ items: [{ count: 1, since }], more: false });
   // A younger retrying notice joins the count but leaves the oldest's `since`.
   await x.q(
-    `insert into core.notices (workspace_id, source, kind, text, dedupe_key, state, channels, attempts, created_at)
-     values ($1, $2, 'alert', 'Also stuck.', $2, 'queued', '{}', 1, $3)`,
+    `insert into core.notices (workspace_id, source, kind, text, dedupe_key, state, channels, attempts, created_at, next_at)
+     values ($1, $2, 'alert', 'Also stuck.', $2, 'queued', '{}', 1, $3, now() + interval '1 hour')`,
     [x.ws, `${source}:younger`, at(10)],
   );
   expect((await x.tx((t) => fleetStatus(t.tx, t.ws, at(16)))).queued_notices.items).toEqual([{ count: 2, since }]);

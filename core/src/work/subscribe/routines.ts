@@ -34,13 +34,17 @@ export const AgentSub = RoutineRow.extend({
   tools: z.array(z.string()).nullable(),
   // Held because the owner paused it (else its agent is off or a connection it requires is not connected).
   paused: z.boolean(),
+  keeps: z.boolean(),
 });
 
+// How far back a subscription that could not run is replayed once it can: older events are let go, as retention does at two weeks.
+const REPLAY_DAYS = 7;
 // An event routine runs only while its schedule row allows: not paused, its agent enabled, every connection it requires
 // connected (`schedules.needs` holds only required ones). Its events batch to the earliest cron slot of its lines (none: as they arrive). `s` is the subscription.
 const ROUTINE_HELD = `exists (select 1 from core.schedules sc join core.agents a on a.workspace_id = sc.workspace_id and a.id = sc.agent_id
   where sc.workspace_id = s.workspace_id and sc.id = s.schedule_id and (sc.paused or not a.enabled
     or exists (select 1 from unnest(sc.needs) n where not exists (select 1 from core.connections c where c.workspace_id = sc.workspace_id and c.name = n and c.status = 'connected'))))`;
+const HANDS_OVER = `s.owner_kind = 'agent' and s.routine is not null and s.handoff_from is not null and not ${ROUTINE_HELD}`;
 const ROUTINE_DUE = `(select min(x.next_at) from core.schedules sc join core.schedules x on x.workspace_id = sc.workspace_id and (x.key = sc.key or starts_with(x.key, sc.key || '#'))
   where sc.workspace_id = s.workspace_id and sc.id = s.schedule_id and x.cron is not null and not x.paused)`;
 /** An input an event routine batches to one of its slots: marked so the run it starts is one a schedule started (`loop/scheduled`). */
@@ -50,7 +54,20 @@ const ROUTINE_PAUSED = `exists (select 1 from core.schedules sc where sc.workspa
 const ROUTINE_TOOLS = `(select case when sc.task_template ? 'tools' then array(select jsonb_array_elements_text(sc.task_template->'tools')) end
   from core.schedules sc where sc.workspace_id = s.workspace_id and sc.id = s.schedule_id)`;
 export const ROUTINE_COLS = `s.id, s.agent_id, s.task_id, s.routine, s.schedule_id, ${ROUTINE_HELD} as held, ${ROUTINE_DUE} as due_at`;
-export const AGENT_COLS = `${ROUTINE_COLS}, s.workspace_id, s.history, s.kinds, s.sources, s.position, s.filter, s.state, ${ROUTINE_TOOLS} as tools, ${ROUTINE_PAUSED} as paused`;
+/**
+ * An agent subscription (`s`) that leaves its checkpoint where it is, so a pass has nothing to do for it: a routine that may not
+ * run and keeps the backlog until it first runs, one held whose next event the replay window still covers, and a task's own
+ * subscription whose task another agent holds now. `worked`: the condition that a model has worked.
+ */
+export const KEEPS_CHECKPOINT = (worked: string) => `(case
+  when s.routine is null then not exists (select 1 from core.tasks k where k.workspace_id = s.workspace_id and k.id = s.task_id and k.assignee_agent_id = s.agent_id)
+  when s.history and s.task_id is null then ${ROUTINE_HELD} or not ${worked}
+  else ${ROUTINE_HELD} and not ${ROUTINE_PAUSED} and ${worked}
+    and not exists (select 1 from events.heads h where h.workspace_id = s.workspace_id and h.pruned_through > s.position)
+    and (not exists (select 1 from events.log e where e.workspace_id = s.workspace_id and e.position = s.position + 1 and e.at < now() - make_interval(days => ${REPLAY_DAYS}))
+      or exists (select 1 from events.log e where e.workspace_id = s.workspace_id and e.position <= s.position and e.at >= now() - make_interval(days => ${REPLAY_DAYS}))) end)`;
+export const AGENT_COLS = (worked: string) =>
+  `${ROUTINE_COLS}, s.workspace_id, s.history, s.kinds, s.sources, s.position, s.filter, s.state, ${ROUTINE_TOOLS} as tools, ${ROUTINE_PAUSED} as paused, ${KEEPS_CHECKPOINT(worked)} as keeps`;
 
 /** The routine lock a subscription's bound schedule row names, without waiting: false when a slot, delivery or batch holds it. */
 export async function tryLockRoutineFor(tx: Tx, ws: WorkspaceId, scheduleId: string | null): Promise<boolean> {
@@ -282,6 +299,8 @@ async function handOver(w: W, former: TaskId, to: { agent: AgentId; task: TaskId
   return rows.length;
 }
 
+/** The routines whose former standing task still has to be handed over. */
+export const HANDOFFS = `select s.workspace_id, s.id from core.subscriptions s where ${HANDS_OVER} limit 500`;
 /**
  * A routine whose agent changed (`handoff_from`) and that may run: the standing task left behind is handed over at once. With
  * nothing owed it just closes; the new standing task is made by the next delivery, as any routine's first. One routine per
@@ -290,7 +309,7 @@ async function handOver(w: W, former: TaskId, to: { agent: AgentId; task: TaskId
 export async function handOverRoutine(w: W, sub: string): Promise<void> {
   const { rows } = await w.tx.query(
     `select ${ROUTINE_COLS}, s.handoff_from from core.subscriptions s
-     where s.workspace_id = $1 and s.id = $2 and s.owner_kind = 'agent' and s.routine is not null and s.handoff_from is not null and not ${ROUTINE_HELD}
+     where s.workspace_id = $1 and s.id = $2 and ${HANDS_OVER}
      for update of s skip locked`,
     [w.ws, sub],
   );
@@ -324,9 +343,7 @@ export async function subscriptionDisposition(tx: Tx, ws: WorkspaceId, sub: stri
   ]);
 }
 
-// How far back a subscription that could not run is replayed once it can: older events are let go, as retention does at
-// two weeks. The checkpoint is never moved past the log's head, and never back.
-const REPLAY_DAYS = 7;
+// Where the replay window (REPLAY_DAYS) starts. The checkpoint is never moved past the log's head, and never back.
 async function replayFloor(tx: Tx, ws: WorkspaceId): Promise<bigint> {
   const { rows } = await tx.query(
     `select greatest(h.pruned_through, coalesce((select min(position) - 1 from events.log where workspace_id = $1 and at >= now() - make_interval(days => $2)), h.position)) as p

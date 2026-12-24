@@ -1,26 +1,28 @@
 import { OnlyIf } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { append } from "../events/index.ts";
-import { AgentId, AttemptId, Authority, onceEvery, type Provenance, refuse, type Refusal, TaskId, WorkspaceId, type Actor, ARMED, ELIGIBLE_SQL, OPEN_TASK, SLOTS, log } from "../kinds/index.ts";
+import { AgentId, AttemptId, Authority, type Provenance, refuse, type Refusal, TaskId, WorkspaceId, type Actor, ARMED, ELIGIBLE_SQL, OPEN_TASK, SLOTS, log } from "../kinds/index.ts";
 import type { SkipCode } from "../kinds/telemetry.ts";
 import { lowest } from "../policy/index.ts";
 import { lockDeclarations, tryLockRoutine, type Store, type Tx } from "../store/index.ts";
 import { lastSlot, nextSlot } from "../schedule/index.ts";
 import { end, ONE_RUN, parkUnclaimed } from "./attempt.ts";
-import { serialPass, singleFlight, steps, within } from "../proc/index.ts";
+import { dueClock, dueRows, singleFlight, steps, within, type DueClock, type DueRows, type DueStep } from "../proc/index.ts";
 import { retain, type InWs } from "./retention.ts";
 import { TICK } from "./subscribe/deliver.ts";
-import { closeRetiredRoutineTasks, handOverRoutine } from "./subscribe/routines.ts";
+import { closeRetiredRoutineTasks, HANDOFFS, handOverRoutine } from "./subscribe/routines.ts";
 import { plan } from "./board.ts";
 import { blocksAgentWork } from "./blocking.ts";
 import { rebalance } from "./rebalance.ts";
-import { applyPending, authorityFor, awaitsModel, childOf, createTask, emit, fireWake, quietChatTask, Report, scopeOfActor, type W, type WorkDeps } from "./tasks.ts";
+import { applyPending, authorityFor, awaitsModel, childOf, createTask, emit, fireWake, modelWorkedSql, quietChatTask, Report, scopeOfActor, type W, type WorkDeps } from "./tasks.ts";
 import { routineModel } from "./routine-model.ts";
 import { renderRoutineBody } from "./routine-body.ts";
 import { closeOffModuleIncidents, stalledIncidents } from "./incidents.ts";
 import { drainUnarmed, sweepUnarmed } from "./unarmed.ts";
 import { HEARTBEAT_KEEP_MS, SUSPEND_GRACE_MS } from "./heartbeat.ts";
 
+const MINUTE = 60_000;
+const HOUR = 3_600_000;
 const DAY = 86_400_000;
 const STALE_DAYS = 14;
 /** How long a routine's pre-check may take before its slot runs without an answer. */
@@ -35,6 +37,7 @@ const LOCK_MS = 15_000;
 const Key = z.object({ workspace_id: WorkspaceId, agent_id: AgentId, task_id: TaskId });
 const Orphan = Key.extend({ live_run: AttemptId });
 const StaleKey = z.object({ workspace_id: WorkspaceId, id: TaskId });
+type Rows = Record<string, unknown>[];
 const RunRow = z.object({ fence: z.number(), authority: Authority });
 // `settings`: each setting the body names (`${settings.<key>}`) with its declared default, so a run reads the saved value.
 // `authority`: a task made recurring keeps the authority it was made with; a routine's runs are the owner's.
@@ -150,22 +153,27 @@ const filedSql = (why: Why) =>
   `exists (select 1 from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id
      where m.workspace_id = s.workspace_id and m.marker = 'run:${why}:' || s.key and t.created_by->>'kind' = 'schedule')`;
 
-// Taken before any schedule row is read or locked, by owing and filing alike.
-
+const notOwed = (why: Why) => `not ('${why}' = any(s.owed)) and not ${filedSql(why)}`;
+// The declarations lock is taken before any schedule row is read or locked, by owing and filing alike.
 async function owe(w: W, why: Why, where: string, params: unknown[]) {
   await lockDeclarations(w.tx, w.ws);
-  await w.tx.query(`update core.schedules s set owed = array_append(owed, '${why}') where workspace_id = $1 and ${where} and not ('${why}' = any(owed)) and not ${filedSql(why)}`, [w.ws, ...params]);
+  await w.tx.query(`update core.schedules s set owed = array_append(owed, '${why}') where workspace_id = $1 and ${where} and ${notOwed(why)}`, [w.ws, ...params]);
 }
+
+// What the core serves itself (its own tools, the web) has no connection row: it is always there.
+const AFTER_CONNECT = "(s.after_connect in ('core', 'web') or exists (select 1 from core.connections c where c.workspace_id = s.workspace_id and c.name = s.after_connect and c.status = 'connected'))";
+// A schedule whose owed runs may be filed now.
+const FILES_OWED = `cardinality(s.owed) > 0 and not s.paused
+       and exists (select 1 from core.agents a where a.workspace_id = s.workspace_id and a.id = s.agent_id and a.enabled)
+       and not exists (select 1 from unnest(s.needs) n where not exists (select 1 from core.connections c where c.workspace_id = s.workspace_id and c.name = n and c.status = 'connected'))
+       and (not 'first' = any(s.owed) or not exists (select 1 from unnest(s.needs) n where not exists (select 1 from core.grants g where g.workspace_id = s.workspace_id and g.agent_id = s.agent_id and g.connection = n)))`;
 
 async function fileOwed(w: W, made?: string): Promise<number> {
   // One this transaction just made is nobody else's to lock.
   if (!made) await lockDeclarations(w.tx, w.ws);
   if (await awaitsModel(w)) return 0;
   const { rows } = await w.tx.query(
-    `select id, agent_id, coalesce(key, id::text) as key, task_template, tz, owed from core.schedules s where workspace_id = $1 and cardinality(owed) > 0 and not paused and ($2::uuid is null or id = $2)
-       and exists (select 1 from core.agents a where a.workspace_id = s.workspace_id and a.id = s.agent_id and a.enabled)
-       and not exists (select 1 from unnest(s.needs) n where not exists (select 1 from core.connections c where c.workspace_id = s.workspace_id and c.name = n and c.status = 'connected'))
-       and (not 'first' = any(s.owed) or not exists (select 1 from unnest(s.needs) n where not exists (select 1 from core.grants g where g.workspace_id = s.workspace_id and g.agent_id = s.agent_id and g.connection = n)))
+    `select id, agent_id, coalesce(key, id::text) as key, task_template, tz, owed from core.schedules s where workspace_id = $1 and ($2::uuid is null or id = $2) and ${FILES_OWED}
      order by id for update`,
     [w.ws, made ?? null],
   );
@@ -297,19 +305,14 @@ async function writeKernelHeartbeat(store: Store, now: Date, boot: Date, writers
   );
 }
 
-// `due` adds another module's due pass to this one loop (the source runner's spawns), and `retain` its hourly retention.
-export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolean; backstopMs?: number; owner?: Store; reconcile?: () => Promise<void>; due?: () => Promise<void>; retain?: () => Promise<void> } = {}) {
+// `due` adds another module's timed work to this one loop (the source runner's passes), and `retain` its hourly retention.
+export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolean; clock?: DueClock; owner?: Store; reconcile?: () => Promise<void>; due?: DueStep[]; retain?: () => Promise<void> } = {}) {
   const inWs: InWs = (ws, fn) =>
     store.tx(async (tx) => {
       await tx.query(`set local statement_timeout = '${STATEMENT_MS} ms'`);
       await tx.query(`set local lock_timeout = '${LOCK_MS} ms'`);
       return fn({ ...deps, tx, ws });
     });
-  // The schedule lane must never wait for an earlier step.
-  const step = steps("scheduler");
-  // The gates keep the wall clock: a test world moves `deps.now` freely, and the hourly sweeps must not follow it mid-test.
-  const hourly = { retention: onceEvery(3_600_000), stale: onceEvery(3_600_000), net: onceEvery(3_600_000) };
-  const minutely = { reconcile: onceEvery(60_000), retired: onceEvery(60_000), stalled: onceEvery(60_000), beat: onceEvery(60_000) };
   // A module's wait probe can take seconds: the unarmed checks run beside the pass, never overlapping themselves.
   const unarming = singleFlight(async (net: boolean) => {
     await drainUnarmed(store, deps);
@@ -317,8 +320,9 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
   });
   // Reconciliation waits on vendors, so it runs beside the pass: a slow vendor never holds up due work or routines.
   const reconciling = singleFlight(async () => o.reconcile?.());
+  const bounded = steps("scheduler");
   // Retention can take a minute, so it runs beside the pass too: timed wakes and due runs never wait for it.
-  const retaining = singleFlight(async () => step("retention", STEP_MS * 2, () => retention()));
+  const retaining = singleFlight(async () => bounded("retention", STEP_MS * 2, () => retention()));
   // The kernel's own liveness, one row per workspace at most a minute apart: `boot` and `uptime_ms` let a fleet read see a
   // suspend (wall time grew while monotonic time did not) or a restart past the gap it is explaining. The two hours of
   // `events` keep that evidence for a gap the Steward reads late, after a later restart moved `boot` on.
@@ -331,33 +335,24 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
   let booted: (recorded: boolean) => void = () => undefined;
   const ready = new Promise<boolean>((resolve) => (booted = resolve));
   let bootRecorded = false;
-  const beat = async () => {
-    if (!minutely.beat()) return;
-    await writeKernelHeartbeat(store, deps.now(), boot, opened);
-  };
 
-  const due = async () => {
+  // Input that waits on nothing but its agent's slot: agents already at max_parallel are left out so they never crowd the batch
+  // (the spawn rechecks under lock), and so is everything until a model has worked.
+  const pendingDue: DueRows = (bind) => `select p.workspace_id, p.agent_id, p.task_id from core.pending p
+     where ${ELIGIBLE_SQL("p", bind(deps.now()))}
+       and (select g.enabled and ${SLOTS("g")} < g.max_parallel from core.agents g where g.workspace_id = p.workspace_id and g.id = p.agent_id)
+       and ${modelWorkedSql(deps, "p.workspace_id")}
+     limit 500`;
+  const pending = async (rows: Rows) => {
     const now = deps.now();
-    const { rows } = await store.pool.query(
-      `select workspace_id, agent_id, task_id from core.pending
-       where ${ELIGIBLE_SQL(undefined, "$1")}
-         -- Agents already at max_parallel are skipped here so they never crowd the batch; the spawn rechecks under lock.
-         and (select g.enabled and ${SLOTS("g")} < g.max_parallel from core.agents g where g.workspace_id = core.pending.workspace_id and g.id = core.pending.agent_id)
-       limit 500`,
-      [now],
-    );
     for (const r of rows.map((x) => Key.parse(x))) await inWs(r.workspace_id, (w) => applyPending(w, { agent: r.agent_id, task: r.task_id }, { kind: "due", now }));
-    // A never-started task on a busy team member goes to a free one.
-    await rebalance(store, deps);
-    // A routine that moved to another agent hands its former standing task over.
-    const moved = await store.pool.query("select workspace_id, id from core.subscriptions where handoff_from is not null limit 500");
-    for (const r of moved.rows.map((x) => z.object({ workspace_id: WorkspaceId, id: z.string() }).parse(x))) await inWs(r.workspace_id, (w) => handOverRoutine(w, r.id));
-    // A run killed on its last engine try never reaches its handler's catch: settle it as failed (A6, P4) here.
-    const orphans = await store.pool.query(
-      `select p.workspace_id, p.agent_id, p.task_id, p.live_run from core.pending p
-       join core.engine_runs t on t.run = p.live_run where t.outcome = 'failed' limit 500`,
-    );
-    for (const r of orphans.rows.map((x) => Orphan.parse(x))) {
+  };
+  const handOffs = async (rows: Rows) => {
+    for (const r of rows.map((x) => z.object({ workspace_id: WorkspaceId, id: z.string() }).parse(x))) await inWs(r.workspace_id, (w) => handOverRoutine(w, r.id));
+  };
+  // A run killed on its last engine try never reaches its handler's catch: settle it as failed (A6, P4) here.
+  const orphans = async (rows: Rows) => {
+    for (const r of rows.map((x) => Orphan.parse(x))) {
       await inWs(r.workspace_id, async (w) => {
         const run = await w.tx.query("select fence, authority from core.attempts where workspace_id = $1 and id = $2 and state = 'running'", [w.ws, r.live_run]);
         const a = RunRow.safeParse(run.rows[0]);
@@ -396,14 +391,13 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
   // Every missed slot fires once: the schedule row is locked, each slot files one task, and the cursor moves with it.
   // A slot passes without a task while the schedule is paused, its agent is disabled, or any connection the routine
   // needs is not connected: catch-up covers downtime, never time the routine was turned off.
-  const schedules = async (signal?: AbortSignal) => {
+  const schedules = async (rows: Rows, signal: AbortSignal) => {
     const now = deps.now();
-    const { rows } = await store.pool.query("select workspace_id, id from core.schedules where next_at <= $1 order by next_at, id", [now]);
     // Pre-checks share one window per pass: once it is spent, the remaining slots file without one rather than starve behind
     // slow vendors (a check that cannot answer already says nothing, and its slot files).
     const checkBy = deps.now().getTime() + CHECK_MS;
     for (const r of rows.map((x) => Key.pick({ workspace_id: true }).extend({ id: z.uuid() }).parse(x))) {
-      if (signal?.aborted) return;
+      if (signal.aborted) return;
       // A tool pre-check (Drive, a vendor) runs once for the pass, before the row's lock is taken: it can take seconds.
       const left = checkBy - deps.now().getTime();
       const checked = left <= 0 ? undefined : await precheck(r.workspace_id, r.id, left);
@@ -452,15 +446,13 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
         await w.tx.query("update core.schedules set last_slot = $3, next_at = $4 where workspace_id = $1 and id = $2", [w.ws, s.id, last, slot]);
       });
     }
-    // A routine's run is owed the first time its after_connect connection is connected; owed runs file once eligible.
-    // What the core serves itself (its own tools, the web) has no connection row: it is always there.
-    const connectedSql = "(s.after_connect in ('core', 'web') or exists (select 1 from core.connections c where c.workspace_id = s.workspace_id and c.name = s.after_connect and c.status = 'connected'))";
-    const owing = await store.pool.query(
-      `select distinct workspace_id from core.schedules s where cardinality(owed) > 0 or (${connectedSql} and not ${filedSql("after_connect")})`,
-    );
-    for (const r of owing.rows.map((x) => z.object({ workspace_id: WorkspaceId }).parse(x))) {
+  };
+  // A routine's run is owed the first time its after_connect connection is connected; owed runs file once eligible.
+  const owedDue: DueRows = () => `select distinct s.workspace_id from core.schedules s where (${FILES_OWED} and ${modelWorkedSql(deps, "s.workspace_id")}) or (${AFTER_CONNECT} and ${notOwed("after_connect")})`;
+  const owed = async (rows: Rows) => {
+    for (const r of rows.map((x) => z.object({ workspace_id: WorkspaceId }).parse(x))) {
       await inWs(r.workspace_id, async (w) => {
-        await owe(w, "after_connect", connectedSql, []);
+        await owe(w, "after_connect", AFTER_CONNECT, []);
         await fileOwed(w);
       });
     }
@@ -498,13 +490,11 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
 
   // A loaded module's due ticks: one `<module>.tick` per tick, at its latest due slot (a tick says "now", so missed slots
   // are not caught up), keyed by tick and slot so a pass that runs twice posts it once.
-  const ticks = async () => {
+  const ticksDue: DueRows = (bind) =>
+    `select t.workspace_id, t.module, t.name from core.module_ticks t join core.modules m on m.workspace_id = t.workspace_id and m.name = t.module and m.state = 'loaded' where t.next_at <= ${bind(deps.now())} limit 500`;
+  const ticks = async (rows: Rows) => {
     const now = deps.now();
     const Due = z.object({ workspace_id: WorkspaceId, module: z.string(), name: z.string() });
-    const { rows } = await store.pool.query(
-      "select t.workspace_id, t.module, t.name from core.module_ticks t join core.modules m on m.workspace_id = t.workspace_id and m.name = t.module and m.state = 'loaded' where t.next_at <= $1 limit 500",
-      [now],
-    );
     for (const r of rows.map((x) => Due.parse(x))) {
       await inWs(r.workspace_id, async (w) => {
         const locked = await w.tx.query("select cron, tz, next_at from core.module_ticks where workspace_id = $1 and module = $2 and name = $3 and next_at <= $4 for update skip locked", [w.ws, r.module, r.name, now]);
@@ -519,57 +509,66 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
     }
   };
 
-  // Timed wakes due now become input on their tasks, before the due pass starts runs.
-  const wakes = async () => {
+  const wakes = async (rows: Rows) => {
     const now = deps.now();
-    const { rows } = await store.pool.query("select workspace_id, key from core.wakes where due_at <= $1 order by due_at limit 500", [now]);
     for (const r of rows.map((x) => z.object({ workspace_id: WorkspaceId, key: z.string() }).parse(x))) await inWs(r.workspace_id, (w) => fireWake(w, r.key, now));
   };
 
-  const loop = serialPass(
-    "scheduler",
-    async () => {
-      // The first write records this boot regardless of the minutely spacing; a bounded step keeps a slow write from
-      // holding the rest of the pass, and the next pass retries it until it lands.
-      if (
-        !bootRecorded &&
-        (await step("boot", STEP_MS, async () => {
-          await writeKernelHeartbeat(store, deps.now(), boot, opened, { unconditional: true });
-          return true;
-        }))
-      ) {
+  const background = (what: string, work: Promise<unknown>) => void work.catch((err: unknown) => log("error", "scheduler", `${what} failed`, err));
+  // The memory clocks (`everyMs`) keep the wall clock: a test world moves `deps.now` freely, and the hourly sweeps must not follow it mid-test.
+  const work: DueStep[] = [
+    // The first write records this boot regardless of the minutely spacing; the next pass retries it until it lands.
+    {
+      name: "boot",
+      when: () => !bootRecorded,
+      everyMs: 0,
+      run: async () => {
+        await writeKernelHeartbeat(store, deps.now(), boot, opened, { unconditional: true });
         bootRecorded = true;
         booted(true);
-      }
-      // The heartbeat runs first so a wake from a host sleep records its suspend evidence before the rest of the pass.
-      await step("beat", STEP_MS, () => beat());
-      await step("wakes", STEP_MS, () => wakes());
-      await step("due", STEP_MS, () => due());
-      if (!unarming.busy) void unarming.run(hourly.net()).catch((err: unknown) => log("error", "scheduler", "the unarmed checks failed", err));
-      if (o.ticks !== false) await step("ticks", STEP_MS, () => ticks());
-      if (hourly.stale()) await step("stale", STEP_MS, () => stale());
-      if (minutely.retired()) await step("retired routines", STEP_MS, () => closeRetiredRoutineTasks(store, deps));
-      if (minutely.stalled()) {
-        // First, so nothing nags about what a switched-off module left open.
-        await step("off modules' incidents", STEP_MS, () => closeOffModuleIncidents(store, deps));
-        await step("stalled incidents", STEP_MS, () => stalledIncidents(store, deps));
-      }
-      if (o.due) await step("module due", STEP_MS, o.due);
-      if (o.reconcile && !reconciling.busy && minutely.reconcile()) void reconciling.run().catch((err: unknown) => log("error", "scheduler", "reconcile failed", err));
-      if (!retaining.busy && hourly.retention()) void retaining.run().catch((err: unknown) => log("error", "scheduler", "retention failed", err));
+      },
     },
-    o.backstopMs ?? 1000,
-  );
+    // The heartbeat runs first so a wake from a host sleep records its suspend evidence before the rest of the pass.
+    { name: "beat", everyMs: MINUTE, run: () => writeKernelHeartbeat(store, deps.now(), boot, opened) },
+    // Timed wakes due now become input on their tasks, before the due step starts runs.
+    { name: "wakes", due: (bind) => `select workspace_id, key from core.wakes where due_at <= ${bind(deps.now())} order by due_at limit 500`, run: wakes },
+    { name: "due", due: pendingDue, run: pending },
+    // A never-started task on a busy team member goes to a free one.
+    rebalance(store, deps),
+    // A routine that moved to another agent hands its former standing task over.
+    { name: "handoffs", due: () => HANDOFFS, run: handOffs },
+    { name: "orphans", due: () => "select p.workspace_id, p.agent_id, p.task_id, p.live_run from core.pending p join core.engine_runs t on t.run = p.live_run where t.outcome = 'failed' limit 500", run: orphans },
+    { name: "unarmed sweep", when: () => !unarming.busy, everyMs: HOUR, run: async () => background("the unarmed checks", unarming.run(true)) },
+    { name: "unarmed", when: () => !unarming.busy, due: () => "select 1 from core.unarmed_checks limit 1", run: async () => background("the unarmed checks", unarming.run(false)) },
+    { name: "ticks", when: () => o.ticks !== false, due: ticksDue, run: ticks },
+    { name: "stale", everyMs: HOUR, run: () => stale() },
+    { name: "retired routines", everyMs: MINUTE, run: () => closeRetiredRoutineTasks(store, deps) },
+    // First, so nothing nags about what a switched-off module left open.
+    { name: "off modules' incidents", everyMs: MINUTE, run: () => closeOffModuleIncidents(store, deps) },
+    { name: "stalled incidents", everyMs: MINUTE, run: () => stalledIncidents(store, deps) },
+    ...(o.due ?? []),
+    { name: "reconcile", when: () => !!o.reconcile && !reconciling.busy, everyMs: MINUTE, run: async () => background("reconcile", reconciling.run()) },
+    { name: "retention", when: () => !retaining.busy, everyMs: HOUR, run: async () => background("retention", retaining.run()) },
+  ];
+  const clock = o.clock ?? dueClock(store.pool);
+  const loop = clock.lane("scheduler", work, { budgetMs: STEP_MS });
   // Routines file on their own single-flight lane: a step ahead of them that stalls (a lock a killed run left, a slow vendor)
   // can never hold a due slot, while `for update skip locked` and the slot's input key still make two schedulers file once.
-  const routines = serialPass("scheduler.schedules", () => step("schedules", STEP_MS + CHECK_MS, (signal) => schedules(signal)), o.backstopMs ?? 1000);
+  const routines = clock.lane(
+    "scheduler.schedules",
+    [
+      { name: "schedules", due: (bind) => `select workspace_id, id from core.schedules where next_at <= ${bind(deps.now())} order by next_at, id`, run: schedules },
+      { name: "owed", due: owedDue, run: owed },
+    ],
+    { budgetMs: STEP_MS + CHECK_MS, log: "scheduler" },
+  );
   return {
     pass: async () => {
       await Promise.all([loop.run(), routines.run()]);
       await reconciling.idle();
       await retaining.idle();
     },
-    ticks,
+    ticks: async () => ticks(await dueRows(store.pool, ticksDue)),
     retention,
     stale,
     booted: ready,

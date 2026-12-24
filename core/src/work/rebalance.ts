@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { AgentId, TaskId, WorkspaceId, SLOTS } from "../kinds/index.ts";
+import type { DueStep } from "../proc/index.ts";
 import type { Store } from "../store/index.ts";
 import { applyTask, boundElsewhere, notice, type W, type WorkDeps } from "./tasks.ts";
 import { rank, recordOf } from "./teams.ts";
@@ -27,20 +28,16 @@ const FROM = `from core.team_routes r
 const Row = z.object({ workspace_id: WorkspaceId, task_id: TaskId });
 const Task = z.object({ title: z.string(), body: z.string(), parent_id: TaskId.nullable(), member: AgentId, member_key: z.string(), template_id: AgentId });
 
-/** Moves each task that qualifies; returns how many moved. */
-export async function rebalance(store: Store, deps: WorkDeps): Promise<number> {
-  const { rows } = await store.pool.query(
-    `select r.workspace_id, r.task_id ${FROM} where (r.checked is null or r.checked < now() - interval '${RECHECK}') and ${MOVABLE} order by r.checked nulls first, r.at limit ${LIMIT}`,
-  );
-  let moved = 0;
-  for (const r of rows.map((x) => Row.parse(x))) {
-    const did = await store.tx((tx) => moveOne({ ...deps, tx, ws: r.workspace_id }, r.task_id));
-    if (did) moved++;
-  }
-  return moved;
-}
+/** The tasks that qualify, each moved in its turn. */
+export const rebalance = (store: Store, deps: WorkDeps): DueStep => ({
+  name: "rebalance",
+  due: () => `select r.workspace_id, r.task_id ${FROM} where (r.checked is null or r.checked < now() - interval '${RECHECK}') and ${MOVABLE} order by r.checked nulls first, r.at limit ${LIMIT}`,
+  run: async (rows) => {
+    for (const r of rows.map((x) => Row.parse(x))) await store.tx((tx) => moveOne({ ...deps, tx, ws: r.workspace_id }, r.task_id));
+  },
+});
 
-async function moveOne(w: W, task: TaskId): Promise<boolean> {
+async function moveOne(w: W, task: TaskId): Promise<void> {
   const { rows } = await w.tx.query(
     `select t.title, t.body, t.parent_id, r.member, m.key as member_key,
             (select id from core.agents g where g.workspace_id = m.workspace_id and g.key = m.template and g.module = m.module and g.template is null) as template_id
@@ -48,22 +45,20 @@ async function moveOne(w: W, task: TaskId): Promise<boolean> {
     [w.ws, task],
   );
   // The task and its route are locked before the routing locks, the order an assignment takes them in.
-  if (!rows[0]) return false;
+  if (!rows[0]) return;
   const t = Task.parse(rows[0]);
   const ranked = await rank(w.tx, w.ws, t.template_id, { title: t.title, body: t.body, parent: t.parent_id, task });
-  if (!ranked) return false;
   // Only a member with a free slot is somewhere the task can start now.
   const free = new Set((await w.tx.query(`select o.id from core.agents o where o.workspace_id = $1 and o.template = (select template from core.agents where workspace_id = $1 and id = $2) and o.enabled and ${SLOTS("o")} < o.max_parallel`, [w.ws, t.member])).rows.map((x) => String(x.id)));
-  const pick = ranked.scored.find((s) => s.id !== t.member && free.has(s.id));
-  const here = ranked.scored.find((s) => s.id === t.member);
-  // Work for an outsider's service stays with the agent that service belongs to.
-  if (!pick || !here || pick.score <= here.score || (await boundElsewhere(w, task, pick.id))) {
+  const pick = ranked?.scored.find((s) => s.id !== t.member && free.has(s.id));
+  const here = ranked?.scored.find((s) => s.id === t.member);
+  // Work for an outsider's service stays with the agent that service belongs to. A task whose team is gone is looked at again later too.
+  if (!ranked || !pick || !here || pick.score <= here.score || (await boundElsewhere(w, task, pick.id))) {
     await w.tx.query("update core.team_routes set checked = now() where workspace_id = $1 and task_id = $2", [w.ws, task]);
-    return false;
+    return;
   }
   // Its queued input moves with the assignment (the one hand-over path), each input due when it was.
   await applyTask(w, task, { kind: "assign", to: { agent: pick.id }, by: { kind: "system" }, authority: "external", quiet: true }, { kind: "system" });
   await w.tx.query("update core.team_routes set member = $3, at = now(), checked = null where workspace_id = $1 and task_id = $2", [w.ws, task, pick.id]);
   await notice(w, task, { body: recordOf(ranked, t.member_key, pick), by: { kind: "system" }, effectKey: `rerouted:${task}:${pick.id}` });
-  return true;
 }

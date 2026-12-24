@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
+import { dueClock } from "../../src/proc/index.ts";
 import { startRouter } from "../../src/conversation/index.ts";
 import { append, prune } from "../../src/events/index.ts";
 import { TaskId, WorkspaceId, type AgentId } from "../../src/kinds/index.ts";
@@ -2841,7 +2842,7 @@ test("the router advances over a no-op burst in bulk, and a module receives the 
     // Module delivery reads only to the router checkpoint: the core event is delivered once it has moved.
     const delivered: Delivered[][] = [];
     const consumer = startConsumer(h.w.core.store, h.w.core.work, {
-      backstopMs: 60_000,
+      clock: dueClock(h.w.core.store.pool, { tickMs: 60_000 }),
       ports: {
         workspace: h.w.ws,
         subscribers: { handle: async (_module, _handler, events) => (delivered.push(events), []) },
@@ -2908,10 +2909,13 @@ test("module lanes deliver already-routed events while the pass's route is still
     let release!: () => void;
     const blocked = new Promise<void>((r) => (release = r));
     const consumer = startConsumer(h.w.core.store, h.w.core.work, {
-      backstopMs: 60_000,
-      route: async () => {
-        routeStarted = true;
-        await blocked;
+      clock: dueClock(h.w.core.store.pool, { tickMs: 60_000 }),
+      route: {
+        due: () => "select 1",
+        pass: async () => {
+          routeStarted = true;
+          await blocked;
+        },
       },
       ports: {
         workspace: h.w.ws,
@@ -2941,14 +2945,14 @@ test("closing the consumer never starts a module lane's queued pass", () =>
       const sql = String(a[0]);
       if (sql.includes("and module = $2 order by handler")) lanePasses++;
       const r = await query(...a);
-      if (sql.includes("select distinct module")) listed++;
+      if (sql.startsWith("select distinct s.module")) listed++;
       return r;
     }) as never);
     let handling = false;
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
     const consumer = startConsumer(h.w.core.store, h.w.core.work, {
-      backstopMs: 60_000,
+      clock: dueClock(h.w.core.store.pool, { tickMs: 60_000 }),
       ports: {
         workspace: h.w.ws,
         subscribers: { handle: async () => ((handling = true), await gate, []) },
@@ -2982,14 +2986,17 @@ test("a closing consumer kicks no lane from its running pass and admits no repla
     let release!: () => void;
     const blocked = new Promise<void>((r) => (release = r));
     const consumer = startConsumer(h.w.core.store, h.w.core.work, {
-      backstopMs: 60_000,
-      route: async () => {
-        routeStarted = true;
-        await blocked;
-        // While the consumer closes, the route catches up to the head and a second module subscribes: neither gets a lane pass.
-        await h.w.q("update core.subscriptions set position = (select position from events.heads) where owner_kind = 'router'");
-        await h.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "late", [{ handler: "on_core", filter: { connection: "core", resource: "*" } }]));
-        await h.w.q("update core.subscriptions set position = $1 where module = 'late'", [start.toString()]);
+      clock: dueClock(h.w.core.store.pool, { tickMs: 60_000 }),
+      route: {
+        due: () => "select 1",
+        pass: async () => {
+          routeStarted = true;
+          await blocked;
+          // While the consumer closes, the route catches up to the head and a second module subscribes: neither gets a lane pass.
+          await h.w.q("update core.subscriptions set position = (select position from events.heads) where owner_kind = 'router'");
+          await h.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "late", [{ handler: "on_core", filter: { connection: "core", resource: "*" } }]));
+          await h.w.q("update core.subscriptions set position = $1 where module = 'late'", [start.toString()]);
+        },
       },
       ports: {
         workspace: h.w.ws,
@@ -3027,7 +3034,7 @@ async function quiet(h: Held, n: number) {
   return agent;
 }
 const quietConsumer = (h: Held, handle: Handle = async () => []) =>
-  startConsumer(h.w.core.store, h.w.core.work, { backstopMs: 60_000, ports: { workspace: h.w.ws, subscribers: { handle: async (_m, hd, events) => handle(events, hd) }, callsOf: () => ({ tools: {} }) } });
+  startConsumer(h.w.core.store, h.w.core.work, { clock: dueClock(h.w.core.store.pool, { tickMs: 60_000 }), ports: { workspace: h.w.ws, subscribers: { handle: async (_m, hd, events) => handle(events, hd) }, callsOf: () => ({ tools: {} }) } });
 
 for (const n of [3, 30])
   test(`an idle consumer pass issues three commands with ${n} caught-up agent subscriptions and module groups`, () =>
@@ -3052,14 +3059,14 @@ for (const n of [3, 30])
       }
     }));
 
-test("an event whose notification was missed is delivered on the backstop pass, and only the lagging subscription is locked", () =>
+test("an event whose notification was missed is delivered on the due check, and only the lagging subscription is locked", () =>
   held(async (h) => {
     const agent = await quiet(h, 5);
     const store = h.w.core.store;
-    // Nothing is ever notified: only the backstop pass runs.
+    // Nothing is ever notified: only the due check runs.
     const listen = spyOn(store, "listen").mockImplementation(async () => ({ close: async () => undefined }));
     const router = h.router();
-    const consumer = startConsumer(store, h.w.core.work, { backstopMs: 200, route: router.pass });
+    const consumer = startConsumer(store, h.w.core.work, { clock: dueClock(h.w.core.store.pool, { tickMs: 200 }), route: router });
     const locks: string[] = [];
     const tx = store.tx.bind(store);
     const txs = spyOn(store, "tx").mockImplementation((async (fn: (t: Tx) => Promise<unknown>) =>
@@ -3069,13 +3076,13 @@ test("an event whose notification was missed is delivered on the backstop pass, 
         return fn(t);
       })) as never);
     try {
-      // One subscription falls behind: a new message for it, which the router routes on the backstop pass.
+      // One subscription falls behind: a new message for it, which the router routes on the check.
       const lagging = z.string().parse((await h.w.q("select id from core.subscriptions where agent_id = $1 order by id limit 1", [agent]))[0]?.id);
       await h.w.q("update core.subscriptions set sources = $2 where id = $1", [lagging, [CONN]]);
       await h.w.tx((x) => append(x.tx, x.ws, message({ id: "missed", text: "hello", resource: "dm" })));
       // Every other reader has already passed it.
       await h.w.q("update core.subscriptions set position = (select position from events.heads) where owner_kind <> 'router' and id <> $1", [lagging]);
-      await until("the backstop pass delivers it", async () => (await h.w.q("select 1 from core.inputs where key like 'event:%'")).length === 1);
+      await until("the due check delivers it", async () => (await h.w.q("select 1 from core.inputs where key like 'event:%'")).length === 1);
       expect([...new Set(locks)]).toEqual([lagging]);
     } finally {
       txs.mockRestore();
