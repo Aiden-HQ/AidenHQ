@@ -255,7 +255,7 @@ export const HostFns = {
   "codehost.review_gate": fn(
     z.strictObject({ repo: z.string().min(3).max(201), number: z.number().int().positive(), head: z.string().regex(/^[0-9a-f]{40}$/) }),
     // `none`: no module gives a verdict (code review off), which the merge rule reads as no verdict.
-    z.union([z.looseObject({ none: z.literal(true) }), z.looseObject({ verdict: z.enum(["pass", "wait"]), reasons: z.array(z.looseObject({ code: z.string(), text: z.string() })), open_important: z.number().optional(), tier: z.string().optional() })]),
+    z.union([z.looseObject({ none: z.literal(true) }), z.looseObject({ verdict: z.enum(["pass", "wait"]), reasons: z.array(z.looseObject({ code: z.string(), text: z.string() })), open_important: z.number().optional(), tier: z.string().optional(), requires_review: z.boolean().optional() })]),
   ),
   "codehost.deploy_branches": fn(none, z.array(z.looseObject({ repo: z.string(), branch: z.string() }))),
   "codehost.repair_merge": fn(

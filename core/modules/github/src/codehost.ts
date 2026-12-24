@@ -152,7 +152,7 @@ async function changedPaths(gh: GitHub, at: { owner: string; name: string; numbe
     if (all.files.some((f) => f.status === "renamed" && !f.previous_filename)) throw new Error("a renamed file has no source path");
     files.previousPaths = all.files.flatMap((f) => (f.previous_filename ? [f.previous_filename] : []));
     if (cut) {
-      files.nodes = all.files.map((f) => ({ path: f.filename, changeType: f.status === "renamed" ? "RENAMED" : null }));
+      files.nodes = all.files.map((f) => ({ path: f.filename, changeType: f.status === "renamed" ? "RENAMED" : f.status === "removed" ? "DELETED" : f.status === "added" ? "ADDED" : null }));
       files.pageInfo = { hasNextPage: all.cut };
     }
   } catch {
@@ -160,24 +160,33 @@ async function changedPaths(gh: GitHub, at: { owner: string; name: string; numbe
   }
 }
 
-/** The exceptions file's text at `ref`: `missing` where the file is not there, undefined where GitHub sends no text for it. */
-async function exceptionsAt(gh: GitHub, at: { owner: string; name: string }, ref: string, missing: "" | undefined): Promise<string | undefined> {
-  try {
-    const file = z.looseObject({ content: z.string(), encoding: z.literal("base64") }).safeParse(await gh.get(`/repos/${at.owner}/${at.name}/contents/${EXCEPTIONS}`, { ref }));
-    return file.success ? Buffer.from(file.data.content, "base64").toString("utf8") : undefined;
-  } catch (err) {
-    if (err instanceof HttpError && err.status === 404) return missing;
-    throw err;
-  }
+const absent = (err: unknown): undefined => {
+  if (err instanceof HttpError && err.status === 404) return undefined;
+  throw err;
+};
+
+/** The exceptions file's text at `ref`; undefined where GitHub sends none. */
+async function exceptionsAt(gh: GitHub, at: { owner: string; name: string }, ref: string): Promise<string | undefined> {
+  const file = z.looseObject({ content: z.string(), encoding: z.literal("base64") }).safeParse(await gh.get(`/repos/${at.owner}/${at.name}/contents/${EXCEPTIONS}`, { ref }).catch(absent));
+  return file.success ? Buffer.from(file.data.content, "base64").toString("utf8") : undefined;
 }
 
-/** The base's and the head's exceptions file for a PR that changes it, for the merge rule to tell what it adds. */
-async function readExceptionsChange(gh: GitHub, at: { owner: string; name: string }, pr: PrState): Promise<void> {
+/** For a PR that changes the exceptions file: its text at the merge base and at the head, for the merge rule to tell what it adds. */
+async function readExceptionsChange(gh: GitHub, at: { owner: string; name: string }, pr: NonNullable<NonNullable<MergeState["repository"]>["pullRequest"]>): Promise<void> {
   const files = pr.files;
   const node = files?.nodes.find((f) => f.path === EXCEPTIONS);
   if (!files || pr.state !== "OPEN" || (!node && !files.previousPaths?.includes(EXCEPTIONS))) return;
-  // Deleted or renamed away, the head has no file and adds nothing; missing for any other change, it was not read.
-  const [base, head] = await Promise.all([exceptionsAt(gh, at, pr.baseRefName, ""), exceptionsAt(gh, at, pr.headRefOid, !node || node.changeType === "DELETED" ? "" : undefined)]);
+  // Deleted or renamed away, it adds nothing.
+  if (!node || node.changeType === "DELETED") {
+    files.exceptions = { base: "", head: "" };
+    return;
+  }
+  // The merge base, never the base branch's tip: an entry the base changed since is not this PR's.
+  const since = z.looseObject({ merge_base_commit: z.looseObject({ sha: z.string() }) }).safeParse(await gh.get(`/repos/${at.owner}/${at.name}/compare/${encodeURIComponent(pr.baseRefName)}...${pr.headRefOid}`, { per_page: 1 }).catch(absent));
+  if (!since.success) return;
+  const head = await exceptionsAt(gh, at, pr.headRefOid);
+  // A file the PR adds (or renames into place) is not at the merge base: every line of it is then new.
+  const base = node.changeType === "ADDED" || node.changeType === "RENAMED" ? "" : await exceptionsAt(gh, at, since.data.merge_base_commit.sha);
   if (base !== undefined && head !== undefined) files.exceptions = { base, head };
 }
 

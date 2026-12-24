@@ -114,7 +114,7 @@ export const MergeState = z.looseObject({
               pageInfo: z.looseObject({ hasNextPage: z.boolean() }).optional(),
               nodes: z.array(z.looseObject({ path: z.string(), changeType: z.string().nullish() })),
               previousPaths: z.array(z.string()).optional(),
-              // The exceptions file's text on the base branch and at the head, read when the PR changes it.
+              // The exceptions file's text at the merge base and at the head, read when the PR changes it.
               exceptions: z.object({ base: z.string(), head: z.string() }).optional(),
             })
             .nullish(),
