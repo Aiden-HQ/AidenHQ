@@ -13,7 +13,7 @@ const flush = async () => {
   for (let i = 0; i < 20; i++) await act(async () => void (await until(5)));
 };
 
-type Answer = [number, unknown];
+type Answer = [number, unknown] | Promise<[number, unknown]>;
 async function open(routes: Record<string, (body: unknown) => Answer>, phone = false) {
   const sent: { method: string; path: string; body: unknown }[] = [];
   stubGlobal("fetch", vi.fn(async (url: string, init?: { method?: string; body?: string }) => {
@@ -21,7 +21,7 @@ async function open(routes: Record<string, (body: unknown) => Answer>, phone = f
     const method = init?.method ?? "GET";
     const body = init?.body ? JSON.parse(init.body) : undefined;
     sent.push({ method, path, body });
-    const [status, json] = routes[`${method} ${path}`]?.(body) ?? [404, { code: "nope", why: "no such route" }];
+    const [status, json] = await (routes[`${method} ${path}`]?.(body) ?? [404, { code: "nope", why: "no such route" }]);
     return { ok: status < 400, status, text: async () => JSON.stringify(json) };
   }));
   // The dialog's 2 s polls run at once: the sequence is what is tested, not the clock.
@@ -111,5 +111,36 @@ describe("pairing", () => {
     vi.spyOn(Date, "now").mockImplementation(() => at + 61_000);
     await flush();
     expect(d.el.textContent).toContain("Couldn't check the sign-in.");
+  });
+
+  it("asks for the start one request at a time, so one late ready reply shows one code", async () => {
+    let up = false;
+    const held: (() => void)[] = [];
+    const d = await open({
+      [`POST ${C}/connect`]: () => [200, up ? { pair: { kind: "qr", value: "tg://login?token=1", interval: 2 } } : { starting: true }],
+      [`GET ${C}/pair`]: () => (up ? [200, step("qr")] : new Promise<[number, unknown]>((answer) => held.push(() => answer([200, step("qr")])))),
+    });
+    // Several intervals pass while the first request is slow.
+    await flush();
+    expect(held.length).toBe(1);
+    up = true;
+    await act(async () => held.forEach((answer) => answer()));
+    await flush();
+    expect(d.sent.filter((s) => s.path === `${C}/connect`)).toHaveLength(2);
+    expect(d.el.querySelector("svg.devsign-qr")).not.toBeNull();
+  });
+
+  it("asks again when a startup request never answers", async () => {
+    let asked = 0;
+    let up = false;
+    const d = await open({
+      [`POST ${C}/connect`]: () => [200, up ? { pair: { kind: "qr", value: "tg://login?token=1", interval: 2 } } : { starting: true }],
+      [`GET ${C}/pair`]: () => (++asked === 1 ? new Promise<[number, unknown]>(() => {}) : [200, step("qr")]),
+    });
+    up = true;
+    const at = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => at + 11_000);
+    await flush();
+    expect(d.el.querySelector("svg.devsign-qr")).not.toBeNull();
   });
 });

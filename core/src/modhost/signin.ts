@@ -15,6 +15,7 @@ import { connectionDir, type CredentialStore } from "./credentials.ts";
 import { pointerGet } from "./plan-check.ts";
 import type { AdapterPairing } from "./adapter-client.ts";
 import type { Vault } from "./moddb.ts";
+import { onDemandServices } from "./services.ts";
 import type { NetPolicy } from "./netpolicy.ts";
 import { authorize, deviceStart, devicePoll, discover, exchange, register, revoke, sameIssuer, SignInError, SignInUnavailable, type Client, type Pair, type StoredToken } from "./oauth.ts";
 import { CONNECTIONS_PAGE, hasSettingRef } from "./connection.ts";
@@ -400,9 +401,10 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
     return { ok: true, connection: row.connection, account: row.account, ...(row.return_to ? { returnTo: row.return_to } : {}) };
   };
 
+  // Whether any service waits on this connection: its own adapter, or one of the module's `services`.
   const onDemand = (connection: string) => {
-    const t = d.registry.connection(connection)?.decl.transport;
-    return t?.kind === "adapter" && t.on_demand === true;
+    const m = d.registry.connection(connection)?.module.manifest;
+    return m !== undefined && onDemandServices(m).some((s) => "connection" in s.needs && s.needs.connection === connection);
   };
   // The owner's press: an on-demand service for this connection is placed from here on (host apply).
   const askSetup = (connection: string) =>

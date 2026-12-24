@@ -269,13 +269,6 @@ test("run records and reboot guards: a submitted run is read as cut off only whe
     await rows(w, "update sm.runs set submitted = true");
     await call(w, agent, "server_manager_status", {});
     expect(await rows(w, "select state from sm.runs")).toEqual([{ state: "interrupted" }]);
-    // The last server removed, the service is stopped: a run still open is settled, not asked about.
-    await rows(w, "update sm.runs set state = 'running'");
-    const subject = { kind: "setting" as const, key: "servers_machines" };
-    const [cur] = await w.core.settings.read(w.ws, [subject]);
-    await w.core.settings.ownerSave(w.ws, w.ownerId, [{ subject, value: [], base: cur?.rev ?? 0 }], "board");
-    await call(w, agent, "server_manager_status", {});
-    expect(await rows(w, "select state from sm.runs")).toEqual([{ state: "interrupted" }]);
   });
 
   await step("a reboot deferred by a closed window keeps its pending id and host key and is offered again when a window opens", async () => {
@@ -369,3 +362,20 @@ test("the owner's private key reaches the service from the vault alone: no write
   await check();
   expect(x.seen.filter((c) => c.method === "PUT" && c.path === "/keys").length).toBeGreaterThan(1);
 });
+
+// Last in the file: it stops the fake service the tests above share.
+test("removing the last server: a run is still asked of the service while it answers, and interrupted only once it has stopped", async () => {
+  const { w, agent } = await setup();
+  const id = "abcdef0123456789abcdef0123456789";
+  const running = () => rows(w, "insert into sm.runs (id, machine, action, mode, state, submitted) values ($1, 'vm-one', 'patch', 'security', 'running', true) on conflict (id) do update set state = 'running'", [id]);
+  await running();
+  const subject = { kind: "setting" as const, key: "servers_machines" };
+  const [cur] = await w.core.settings.read(w.ws, [subject]);
+  await w.core.settings.ownerSave(w.ws, w.ownerId, [{ subject, value: [], base: cur?.rev ?? 0 }], "board");
+  await call(w, agent, "server_manager_status", {});
+  expect(x.seen.map((c) => c.path)).toContain(`/runs/${id}`);
+  await running();
+  x.stopService();
+  await call(w, agent, "server_manager_status", {});
+  expect(await rows(w, "select state from sm.runs")).toEqual([{ state: "interrupted" }]);
+}, 120_000);

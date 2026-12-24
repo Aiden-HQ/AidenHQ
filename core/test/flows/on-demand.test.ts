@@ -25,7 +25,7 @@ const render = (b: Pick<HostConfig, "foreign_enabled" | "foreign_env" | "module_
 const ON_DEMAND = ["whatsapp", "telegram", "server-manager-ssh"];
 const running = (b: HostConfig) => ON_DEMAND.filter((n) => n in render(b));
 
-function modules(): string {
+function modules(edit: Record<string, (manifest: string) => string> = {}): string {
   const dir = mkdtempSync(join(tmpdir(), "ahq-on-demand-"));
   for (const m of ["whatsapp", "telegram", "server-manager"]) cpSync(new URL(`../../modules/${m}/`, import.meta.url).pathname, join(dir, m), { recursive: true, filter: (p) => !/\/(test|adapter|service\/test)(\/|$)/.test(p) });
   for (const [name, extra] of [["board", ""], ["chief-of-staff", "agents:\n  chief-of-staff: { name: Aiden }\n"], ["tasks", ""]] as const) {
@@ -36,6 +36,10 @@ function modules(): string {
   writeFileSync(join(dir, "chief-of-staff/agents/chief-of-staff/AGENTS.md"), "A stand-in agent.\n");
   mkdirSync(join(dir, "tasks/skills/delegate-work"), { recursive: true });
   writeFileSync(join(dir, "tasks/skills/delegate-work/SKILL.md"), "---\nname: delegate-work\ndescription: A stand-in skill.\n---\nStand-in.\n");
+  for (const [m, change] of Object.entries(edit)) {
+    const file = join(dir, m, "manifest.yaml");
+    writeFileSync(file, change(readFileSync(file, "utf8")));
+  }
   return dir;
 }
 
@@ -175,4 +179,17 @@ test("an upgrade keeps every link and server: the same containers as before, wit
   const b = last() as HostConfig;
   const stored = { ...b, foreign_env: Object.fromEntries(Object.entries(b.foreign_env).map(([m, env]) => [m, Object.fromEntries(Object.entries(env).filter(([k]) => k !== "@idle"))])) };
   for (const n of ON_DEMAND) expect(render(stored)[n]).toEqual(render(b)[n]!);
+}, 60_000);
+
+test("Connect also starts a module's own service that waits on an adapter connection", async () => {
+  const companion = (m: string) => `${m.replace("      on_demand: true\n", "")}services:\n  helper:\n    image: ghcr.io/aiden-hq/helper@sha256:${"9".repeat(64)}\n    port: 8080\n    on_demand: { connection: telegram_account }\n    limits: { memory: 64m }\n`;
+  const official = modules({ telegram: companion });
+  const x = await world({ modules: { ...host(), dirs: { official } }, updater, hostStartup: true });
+  try {
+    await x.core.modules!.signin.start("telegram_account", { host: "board" });
+    expect(await x.q("select 1 from core.connections where name = 'telegram_account' and setup_started_at is not null")).toHaveLength(1);
+  } finally {
+    await x.close();
+    rmSync(official, { recursive: true, force: true });
+  }
 }, 60_000);

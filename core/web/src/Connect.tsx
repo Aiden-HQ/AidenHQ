@@ -319,12 +319,31 @@ export function DeviceSignIn({ c, label, phone, onClose }: { c: Connectable; lab
 
   useEffect(() => {
     if (!booting) return;
+    // One request at a time, and nothing once startup is over: a second "ready" would reset the code already shown.
+    // A request with no answer in 10 s no longer holds the next one back.
+    let asked = 0;
+    let over = false;
+    const fail = (e: unknown) => {
+      if (over || Date.now() - lastOk.current < 60_000) return;
+      over = true;
+      setBooting(false);
+      setBootFailed(true);
+      say(e);
+    };
     const t = setInterval(() => {
+      if (over) return;
+      if (asked) {
+        if (Date.now() - asked < 10_000) return;
+        fail(new Error("The server didn't answer."));
+      }
+      asked = Date.now();
       void connectionsApi.pairState(c.id).then(
         (p) => {
-          if (gone.current) return;
+          asked = 0;
+          if (over || gone.current) return;
           lastOk.current = Date.now();
           if (p.state === "starting") return;
+          over = true;
           if (p.state === "linked") return onClose();
           setBooting(false);
           if (p.state === "start_failed") return (setBootFailed(true), setProblem(p.why ?? "It didn't start."));
@@ -332,14 +351,15 @@ export function DeviceSignIn({ c, label, phone, onClose }: { c: Connectable; lab
           start();
         },
         (e) => {
-          if (Date.now() - lastOk.current < 60_000) return;
-          setBooting(false);
-          setBootFailed(true);
-          say(e);
+          asked = 0;
+          fail(e);
         },
       );
     }, 2000);
-    return () => clearInterval(t);
+    return () => {
+      over = true;
+      clearInterval(t);
+    };
   }, [booting, c.id]);
 
   useEffect(() => {
