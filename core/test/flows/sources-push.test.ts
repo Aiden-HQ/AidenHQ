@@ -489,6 +489,8 @@ test("a route's body cap holds whether or not the length is declared", async () 
 
 test("one lease holder", async () => {
   const s = await setup();
+  // The first runtime holds the lease before there is another to take it: each keeper passes as its runtime starts.
+  await s.api.keep();
   const { core: second, api: api2, pusher: other, clock } = await secondRuntime(s);
   try {
     await s.api.keep();
