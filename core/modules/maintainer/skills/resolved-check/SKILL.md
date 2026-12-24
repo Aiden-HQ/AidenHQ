@@ -20,13 +20,15 @@ already-fixed comment of yours, and that are one problem or request (a tracking 
 For each, read the issue and its comments, then find the code that produced the reported behaviour as it was when the
 issue was opened and the merged change that altered it. The issue is fixed when you can explain from the current code why
 the reported behaviour, in the reporter's case, can no longer happen (for a feature request, the change delivers all that
-was asked). Maintainers saying it is intended or kept open for tracking, and anyone reporting it still happens, keep it open.
+was asked). A merged change that removed the defect's code, or retired the version it lived in, fixes it,
+released or not. Maintainers saying it is intended or kept open for tracking, and anyone reporting it still happens, keep it open.
 
 ## The verdict
 
 Each fixed issue gets one `github_issue_verdict` call, `fixed`, strongest evidence first, at most 10 a run: `pr` and
 `merge_sha` (the code writes the `Fixed by` line from them, and the repo's `fixed` action), and a `text` of one sentence naming
-the fixing PR as `owner/name#number` and `path:line` at the head, one or two sentences from the code on why this resolves it,
-and "If it still happens, comment with a version and a reproduction and a maintainer will reopen it."
+the fixing PR as `owner/name#number` and, where the code remains, `path:line` at the head, one or two sentences from the code
+on why this resolves it, and "Update to a release that includes this change; if it still happens there, comment with the version
+and a reproduction and a maintainer will reopen it."
 
 End the run with each issue examined: its verdict and the evidence in one line.
