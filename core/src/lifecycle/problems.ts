@@ -98,11 +98,13 @@ type NoticeProblem = { body: NoticeBody; cause: string };
 const IssueHits = z.object({
   issues: z.array(z.object({
     fingerprint: z.string(),
+    requested: z.string().optional(),
     number: z.number().int().positive(),
     url: z.string().optional(),
     state: z.string(),
     state_reason: z.string().nullable().optional(),
   })),
+  unresolved: z.array(z.object({ fingerprint: z.string(), why: z.string() })).optional(),
 });
 type IssueHit = z.infer<typeof IssueHits>["issues"][number];
 /** What the product repo says about one fingerprint: a marker-verified issue, confirmed absent, unconfirmed, or not asked (a documented precondition). */
@@ -573,7 +575,8 @@ export function upgradeProblems(d: ProblemDeps) {
   /**
    * Whether GitHub already carries an issue for each fingerprint, on the repository the filing targets: `found` (the
    * open issue, else the latest closed one), `absent` when the read answered and none did, `unknown` when any part of
-   * the batch could not be confirmed. An unknown is never read as absent.
+   * the batch could not be confirmed, `skip` when a documented precondition kept the lookup from running. An unknown is
+   * never read as absent.
    */
   async function issueStatuses(fingerprints: string[], timeoutMs: number, skip: boolean): Promise<Map<string, IssueStatus>> {
     const out = new Map<string, IssueStatus>(fingerprints.map((fingerprint) => [fingerprint, { kind: "unknown" }]));
@@ -587,16 +590,23 @@ export function upgradeProblems(d: ProblemDeps) {
       log("error", "upgrade check", `checking the product repo's issues for ${fingerprints.join(", ")} failed: no issue status read is wired`);
       return out;
     }
-    for (let i = 0; i < fingerprints.length; i += ISSUE_BATCH) {
-      const batch = fingerprints.slice(i, i + ISSUE_BATCH);
-      const who = batch.join(", ");
-      let answer: ToolResult;
+    const batches: string[][] = [];
+    for (let i = 0; i < fingerprints.length; i += ISSUE_BATCH) batches.push(fingerprints.slice(i, i + ISSUE_BATCH));
+    const answers = await Promise.all(batches.map(async (batch) => {
       try {
-        answer = await lookup(batch, { timeoutMs });
+        return { batch, answer: await lookup(batch, { timeoutMs }) };
       } catch (err) {
-        log("error", "upgrade check", `checking the product repo's issues for ${who} failed`, err);
+        return { batch, err };
+      }
+    }));
+    for (const got of answers) {
+      const { batch } = got;
+      const who = batch.join(", ");
+      if ("err" in got) {
+        log("error", "upgrade check", `checking the product repo's issues for ${who} failed`, got.err);
         continue;
       }
+      const answer = got.answer;
       if (answer.kind !== "ok") {
         log("error", "upgrade check", `checking the product repo's issues for ${who} failed`, answer);
         continue;
@@ -606,8 +616,14 @@ export function upgradeProblems(d: ProblemDeps) {
         log("error", "upgrade check", `checking the product repo's issues for ${who} returned an unreadable answer`, parsed.error);
         continue;
       }
+      const unresolved = new Map((parsed.data.unresolved ?? []).map((row) => [row.fingerprint, row.why]));
       for (const fingerprint of batch) {
-        const hits = parsed.data.issues.filter((issue) => issue.fingerprint === fingerprint);
+        const why = unresolved.get(fingerprint);
+        if (why !== undefined) {
+          log("error", "upgrade check", `checking the product repo's issues for ${fingerprint} failed: ${why}`);
+          continue;
+        }
+        const hits = parsed.data.issues.filter((issue) => (issue.requested ?? issue.fingerprint) === fingerprint);
         if (!hits.length) {
           out.set(fingerprint, { kind: "absent" });
           continue;

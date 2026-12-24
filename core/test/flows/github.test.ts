@@ -290,6 +290,20 @@ test("a product bug scrubs owner data out of the report, refuses what the rewrit
   expect(await g.call("github_product_issue_status", { fingerprints: ["product-bug:boot-loop"] })).toMatchObject({ kind: "ok", result: { issues: [] } });
   expect(asked.at(-1)).toContain("repo:acme/product");
   expect(asked.at(-1)).not.toContain("upstream-org/product");
+  // A long fingerprint is normalized before searching; the result still names the request it answered.
+  const long = `product-bug:upgrade-runs-${"a".repeat(40)}-${"b".repeat(40)}`;
+  const normalized = normaliseFingerprint(long);
+  expect(normalized).not.toBe(long);
+  g.vendor.state.answer = (r) =>
+    path(r) === "/search/issues"
+      ? { status: 200, body: { total_count: 1, items: [{ number: 51, html_url: "u51", state: "open", body: `Earlier.\n\n${normalized}` }] } }
+      : { status: 200, body: [] };
+  expect(await g.call("github_product_issue_status", { fingerprints: [long] })).toMatchObject({ kind: "ok", result: { issues: [{ fingerprint: normalized, requested: long, number: 51 }] } });
+  // A search GitHub could not complete, or whose results were cut off, is unresolved rather than absent.
+  g.vendor.state.answer = (r) => (path(r) === "/search/issues" ? { status: 200, body: { incomplete_results: true, total_count: 1, items: [] } } : { status: 200, body: [] });
+  expect(await g.call("github_product_issue_status", { fingerprints: ["product-bug:boot-loop"] })).toMatchObject({ kind: "ok", result: { issues: [], unresolved: [{ fingerprint: "product-bug:boot-loop", why: expect.stringContaining("incomplete") }] } });
+  g.vendor.state.answer = (r) => (path(r) === "/search/issues" ? { status: 200, body: { incomplete_results: false, total_count: 25, items: [] } } : { status: 200, body: [] });
+  expect(await g.call("github_product_issue_status", { fingerprints: ["product-bug:boot-loop"] })).toMatchObject({ kind: "ok", result: { issues: [], unresolved: [{ fingerprint: "product-bug:boot-loop", why: expect.stringContaining("25") }] } });
 }, 60_000);
 
 test("a product report whose reopen GitHub definitely refused recovers the reopen once", async () => {

@@ -27,7 +27,7 @@ afterEach(async () => {
 type Q = (sql: string, params?: unknown[]) => Promise<Record<string, unknown>[]>;
 const opened = (owner: Q) => owner("insert into core_meta.reopened (release, at) values ($1, now() - interval '1 hour')", [RELEASE]);
 
-type Issue = { fingerprint: string; number: number; url?: string; state: string; state_reason?: string | null };
+type Issue = { fingerprint: string; requested?: string; number: number; url?: string; state: string; state_reason?: string | null };
 /** An issue-status read that confirms no issue carries the requested fingerprints. */
 const noIssues = async (): Promise<ToolResult> => ({ kind: "ok", result: { issues: [] } });
 /** An issue-status read that answers with exactly the issues given for the fingerprints asked about. */
@@ -35,7 +35,7 @@ const issueLookup =
   (issues: Issue[]) =>
   async (fingerprints: string[]): Promise<ToolResult> => ({
     kind: "ok",
-    result: { issues: issues.filter((issue) => fingerprints.includes(issue.fingerprint)) },
+    result: { issues: issues.filter((issue) => fingerprints.includes(issue.requested ?? issue.fingerprint)) },
   });
 
 /** A failed attempt of `agent` on `task`, with its own work item so the attempts' foreign keys hold. */
@@ -732,7 +732,7 @@ test("the owner fallback confirms with GitHub: an existing open or closed issue 
   await owner("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'github', 'official', 'd', 'loaded')", [w.ws]);
   await owner("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'github', 'github', '{}', 'connected')", [w.ws]);
   await opened(owner);
-  for (const name of ["kit-open", "kit-closed", "kit-absent"]) {
+  for (const name of ["kit-open", "kit-closed", "kit-long", "kit-absent"]) {
     await owner("insert into core.modules (workspace_id, name, tier, digest, state, why) values ($1, $2, 'official', 'd', 'refused', 'agent kit lists skill other.thing, which no loaded module has')", [w.ws, name]);
   }
   let now = new Date();
@@ -749,6 +749,7 @@ test("the owner fallback confirms with GitHub: an existing open or closed issue 
       issueStatus: issueLookup([
         { fingerprint: "product-bug:upgrade-module-kit-open", number: 4924, state: "open" },
         { fingerprint: "product-bug:upgrade-module-kit-closed", number: 4671, state: "closed", state_reason: "completed" },
+        { fingerprint: "product-bug:upgrade-module-kit-long-capped", requested: "product-bug:upgrade-module-kit-long", number: 4925, state: "open" },
       ]),
     });
     await check.run(RELEASE, PRODUCT);
@@ -765,9 +766,11 @@ test("the owner fallback confirms with GitHub: an existing open or closed issue 
     expect(text).toContain("Fingerprint: product-bug:upgrade-module-kit-absent");
     expect(text).not.toContain("Fingerprint: product-bug:upgrade-module-kit-open");
     expect(text).not.toContain("Fingerprint: product-bug:upgrade-module-kit-closed");
+    expect(text).not.toContain("Fingerprint: product-bug:upgrade-module-kit-long");
     expect(await w.q("select fingerprint, told, filed from core.upgrade_problems where scope = $1 order by fingerprint", [RELEASE])).toEqual([
       { fingerprint: "product-bug:upgrade-module-kit-absent", told: true, filed: false },
       { fingerprint: "product-bug:upgrade-module-kit-closed", told: true, filed: true },
+      { fingerprint: "product-bug:upgrade-module-kit-long", told: true, filed: true },
       { fingerprint: "product-bug:upgrade-module-kit-open", told: true, filed: true },
     ]);
     const lines = logged.map((line) => JSON.stringify(line)).join("\n");
@@ -797,7 +800,7 @@ test("an unconfirmed issue lookup offers no link, logs an error, and is retried 
   await owner("insert into core.modules (workspace_id, name, tier, digest, state, why) values ($1, 'kit-unconfirmed', 'official', 'd', 'refused', 'agent kit lists skill other.thing, which no loaded module has')", [w.ws]);
   const fingerprint = "product-bug:upgrade-module-kit-unconfirmed";
   let now = new Date();
-  let failing = true;
+  let mode: "unresolved" | "throw" | "absent" = "unresolved";
   const logged: unknown[] = [];
   const wasError = console.error;
   console.error = (...a: unknown[]) => void logged.push(a);
@@ -809,7 +812,8 @@ test("an unconfirmed issue lookup offers no link, logs an error, and is retried 
       repo: () => "AidenHQ/AidenHQ",
       now: () => now,
       issueStatus: async () => {
-        if (failing) throw new Error("GitHub did not answer");
+        if (mode === "unresolved") return { kind: "ok", result: { issues: [], unresolved: [{ fingerprint, why: "GitHub's search was incomplete" }] } };
+        if (mode === "throw") throw new Error("GitHub did not answer");
         return { kind: "ok", result: { issues: [] } };
       },
     });
@@ -822,8 +826,16 @@ test("an unconfirmed issue lookup offers no link, logs an error, and is retried 
     const lines = logged.map((line) => JSON.stringify(line)).join("\n");
     expect(lines).toContain("checking the product repo's issues for");
     expect(lines).toContain(fingerprint);
+    expect(lines).toContain("GitHub's search was incomplete");
+    // A lookup that throws is unknown too.
+    mode = "throw";
+    now = new Date(now.getTime() + 11 * MIN);
+    await check.run(RELEASE, PRODUCT);
+    expect(await w.q("select 1 from events.log where kind = 'notice.owner' and body->>'kind' = 'info'")).toHaveLength(0);
+    expect((await w.q("select told, filed from core.upgrade_problems where scope = $1 and fingerprint = $2", [RELEASE, fingerprint]))[0]).toEqual({ told: false, filed: false });
+    expect(logged.map((line) => JSON.stringify(line)).join("\n")).toContain("GitHub did not answer");
     // Confirmed absent on a later pass: the link is offered once.
-    failing = false;
+    mode = "absent";
     now = new Date(now.getTime() + 11 * MIN);
     await check.run(RELEASE, PRODUCT);
     const notice = (await w.q("select body from events.log where kind = 'notice.owner' and body->>'kind' = 'info'"))[0];

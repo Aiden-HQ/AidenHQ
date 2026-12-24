@@ -114,9 +114,25 @@ export async function instanceOrigin(ctx: HostApi): Promise<string | undefined> 
 
 type Hit = { number: number; html_url: string; state: string; state_reason?: string | null; body?: string | null };
 
+const SEARCH_PAGE = 100;
+const SEARCH_MAX = 200;
+const STATUS_GROUP = 5;
+
 async function searchByFingerprint(gh: GitHub, owner: string, repo: string, fingerprint: string): Promise<Hit[]> {
-  const r = await gh.get<{ items?: Hit[] }>("/search/issues", { q: `repo:${owner}/${repo} is:issue in:body,comments "${fingerprint}"`, per_page: 20 });
-  return r.items ?? [];
+  const items: Hit[] = [];
+  for (let page = 1; ; page++) {
+    const r = await gh.get<{ total_count?: number; incomplete_results?: boolean; items?: Hit[] }>("/search/issues", {
+      q: `repo:${owner}/${repo} is:issue in:body,comments "${fingerprint}"`,
+      per_page: SEARCH_PAGE,
+      page,
+    });
+    if (r.incomplete_results === true) throw new Error(`GitHub's search for ${fingerprint} was incomplete; cannot tell whether an issue carries it`);
+    const got = r.items ?? [];
+    items.push(...got);
+    if (r.total_count === undefined || items.length >= r.total_count) return items;
+    if (!got.length) throw new Error(`GitHub's search for ${fingerprint} returned ${items.length} of ${r.total_count} results; cannot tell whether an issue carries it`);
+    if (items.length >= SEARCH_MAX) throw new Error(`GitHub's search for ${fingerprint} matched more than ${SEARCH_MAX} issues; cannot tell whether one carries it`);
+  }
 }
 
 type CommentHit = { matched: false } | { matched: true; created_at: string | null | undefined };
@@ -448,23 +464,39 @@ export const linkReads: Record<string, Read> = {
 
 export const productReads: Record<string, Read> = {
   github_product_issue_status: read(
-    "The product repo's issues carrying each `product-bug:<slug>` fingerprint: number, url, state, state_reason, and for a closed one `fixed_in`, the commit that closed it (open or closed: every issue the filer would dedupe to). The product repo is the github_product_repo setting; with `upstream`, the repository this install's release came from (the product's own), exactly as `github_product_issue` resolves it. Issue text is not returned.",
+    "The product repo's issues carrying each `product-bug:<slug>` fingerprint: number, url, state, state_reason, and for a closed one `fixed_in`, the commit that closed it (open or closed: every issue the filer would dedupe to). The product repo is the github_product_repo setting; with `upstream`, the repository this install's release came from (the product's own), exactly as `github_product_issue` resolves it. Each issue names the requested fingerprint when normalizing it changed the marker. `unresolved` lists fingerprints whose search failed or was incomplete: their state is unknown, never absent. Issue text is not returned.",
     z.object({ fingerprints: z.array(FINGERPRINT).min(1).max(20), upstream: UPSTREAM.optional() }),
     async (a, { gh, ctx }) => {
       const [owner, name] = (await product(ctx, a.upstream === true)).repo;
-      const out = [];
-      for (const raw of a.fingerprints) {
-        const fingerprint = normaliseFingerprint(raw);
-        for (const i of await byFingerprint(gh, owner, name, fingerprint)) {
-          let fixed_in: string | undefined;
-          if (i.state === "closed") {
-            const ev = await gh.get<{ event: string; commit_id?: string | null }[]>(`/repos/${owner}/${name}/issues/${i.number}/events`, { per_page: 100 });
-            fixed_in = ev.filter((e) => e.event === "closed").at(-1)?.commit_id ?? undefined;
+      const out: { fingerprint: string; requested?: string; number: number; url: string; state: string; state_reason: string | null; fixed_in?: string }[] = [];
+      const unresolved: { fingerprint: string; why: string }[] = [];
+      for (let at = 0; at < a.fingerprints.length; at += STATUS_GROUP) {
+        const group = a.fingerprints.slice(at, at + STATUS_GROUP);
+        // Each fingerprint is searched on its own so one slow or failing search never decides the others in the batch.
+        const checked = await Promise.all(group.map(async (raw) => {
+          const fingerprint = normaliseFingerprint(raw);
+          try {
+            return { raw, fingerprint, issues: await byFingerprint(gh, owner, name, fingerprint) };
+          } catch (err) {
+            return { raw, why: err instanceof Error ? err.message : String(err) };
           }
-          out.push({ fingerprint, number: i.number, url: i.html_url, state: i.state, state_reason: i.state_reason ?? null, ...(fixed_in ? { fixed_in } : {}) });
+        }));
+        for (const got of checked) {
+          if ("why" in got) {
+            unresolved.push({ fingerprint: got.raw, why: got.why });
+            continue;
+          }
+          for (const i of got.issues) {
+            let fixed_in: string | undefined;
+            if (i.state === "closed") {
+              const ev = await gh.get<{ event: string; commit_id?: string | null }[]>(`/repos/${owner}/${name}/issues/${i.number}/events`, { per_page: 100 });
+              fixed_in = ev.filter((e) => e.event === "closed").at(-1)?.commit_id ?? undefined;
+            }
+            out.push({ fingerprint: got.fingerprint, ...(got.fingerprint !== got.raw ? { requested: got.raw } : {}), number: i.number, url: i.html_url, state: i.state, state_reason: i.state_reason ?? null, ...(fixed_in ? { fixed_in } : {}) });
+          }
         }
       }
-      return { issues: out };
+      return { issues: out, ...(unresolved.length ? { unresolved } : {}) };
     },
   ),
 };
