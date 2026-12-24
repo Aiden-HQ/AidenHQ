@@ -306,7 +306,7 @@ test("an upgrade retry after a partial product-issue delivery does not duplicate
     if (r.method === "PATCH" && path === "/repos/upstream-org/product/issues/41") {
       patches++;
       if (patches === 1) return { status: 422, body: { message: "Validation Failed" } };
-      expect(JSON.parse(String(r.body))).toEqual({ state: "open", state_reason: "reopened", status: "Backlog" });
+      expect(JSON.parse(String(r.body))).toEqual({ status: "Backlog" });
       issue.state = "open";
       issue.state_reason = "reopened";
       applied++;

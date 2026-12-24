@@ -1,7 +1,7 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { isMap, numberedRef, z, type HostApi } from "@aidenhq/core-sdk";
 import { noInstanceDetails, withoutInstanceDetails } from "@aidenhq/core-sdk/official";
-import { ISSUE_STATUS, NAME, rawOf, Refused, REOPEN, reopenFor, reopenMatches, request, type GitHub, type IssueStatus, type Reopen } from "./client.ts";
+import { ISSUE_STATUS, isReopenBody, NAME, rawOf, Refused, REOPEN, reopenFor, reopenMatches, request, type GitHub, type IssueStatus, type Reopen } from "./client.ts";
 import { cutText, noSecrets, ownerTerms, productPublic, REPORT_MAX, scrubModule, scrubProblems, scrubText, withoutSecrets } from "./scrub.ts";
 import { read, write, type Ctx, type Read, type Write } from "./tool.ts";
 
@@ -207,7 +207,7 @@ function reopenFrom(plan: z.infer<typeof ProofPlan>, owner: string, name: string
   if (!commentPath || !reopenPath || !commentPath.startsWith(base) || !commentPath.endsWith("/comments")) return undefined;
   const issue = reopenPath.startsWith(base) ? reopenPath.slice(base.length) : "";
   if (!/^\d+$/.test(issue) || commentPath !== `${base}${issue}/comments`) return undefined;
-  if (!isMap(reopen.body) || reopen.body.state !== REOPEN.state || reopen.body.state_reason !== REOPEN.state_reason) return undefined;
+  if (!isReopenBody(reopen.body)) return undefined;
   return { number: Number(issue), body: reopen.body };
 }
 
