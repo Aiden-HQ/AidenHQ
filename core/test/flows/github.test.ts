@@ -304,6 +304,16 @@ test("a product bug scrubs owner data out of the report, refuses what the rewrit
   expect(await g.call("github_product_issue_status", { fingerprints: ["product-bug:boot-loop"] })).toMatchObject({ kind: "ok", result: { issues: [], unresolved: [{ fingerprint: "product-bug:boot-loop", why: expect.stringContaining("incomplete") }] } });
   g.vendor.state.answer = (r) => (path(r) === "/search/issues" ? { status: 200, body: { incomplete_results: false, total_count: 25, items: [] } } : { status: 200, body: [] });
   expect(await g.call("github_product_issue_status", { fingerprints: ["product-bug:boot-loop"] })).toMatchObject({ kind: "ok", result: { issues: [], unresolved: [{ fingerprint: "product-bug:boot-loop", why: expect.stringContaining("25") }] } });
+  // A closed issue whose event read fails still answers with its number and state, without fixed_in.
+  g.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/search/issues") return { status: 200, body: { total_count: 1, items: [{ number: 52, html_url: "u52", state: "closed", state_reason: "completed", body: "Earlier.\n\nproduct-bug:boot-loop" }] } };
+    if (p === "/repos/acme/product/issues/52/events") return { status: 500, body: {} };
+    return { status: 200, body: [] };
+  };
+  const closed = await g.call("github_product_issue_status", { fingerprints: ["product-bug:boot-loop"] });
+  expect(closed).toMatchObject({ kind: "ok", result: { issues: [{ number: 52, state: "closed", state_reason: "completed" }] } });
+  expect(JSON.stringify(closed)).not.toContain("fixed_in");
 }, 60_000);
 
 test("a product report whose reopen GitHub definitely refused recovers the reopen once", async () => {

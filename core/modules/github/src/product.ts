@@ -116,7 +116,7 @@ type Hit = { number: number; html_url: string; state: string; state_reason?: str
 
 const SEARCH_PAGE = 100;
 const SEARCH_MAX = 200;
-const STATUS_GROUP = 5;
+const STATUS_CONCURRENCY = 4;
 
 async function searchByFingerprint(gh: GitHub, owner: string, repo: string, fingerprint: string): Promise<Hit[]> {
   const items: Hit[] = [];
@@ -132,6 +132,19 @@ async function searchByFingerprint(gh: GitHub, owner: string, repo: string, fing
     if (r.total_count === undefined || items.length >= r.total_count) return items;
     if (!got.length) throw new Error(`GitHub's search for ${fingerprint} returned ${items.length} of ${r.total_count} results; cannot tell whether an issue carries it`);
     if (items.length >= SEARCH_MAX) throw new Error(`GitHub's search for ${fingerprint} matched more than ${SEARCH_MAX} issues; cannot tell whether one carries it`);
+  }
+}
+
+/** `work` within `ms`, or undefined when it outlives its own deadline. */
+async function within<T>(work: Promise<T>, ms: number): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([work, new Promise<undefined>((ok) => {
+      timer = setTimeout(() => ok(undefined), Math.max(1, ms));
+      timer.unref?.();
+    })]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
 }
 
@@ -468,33 +481,53 @@ export const productReads: Record<string, Read> = {
     z.object({ fingerprints: z.array(FINGERPRINT).min(1).max(20), upstream: UPSTREAM.optional() }),
     async (a, { gh, ctx }) => {
       const [owner, name] = (await product(ctx, a.upstream === true)).repo;
-      const out: { fingerprint: string; requested?: string; number: number; url: string; state: string; state_reason: string | null; fixed_in?: string }[] = [];
+      type StatusIssue = { fingerprint: string; requested?: string; number: number; url: string; state: string; state_reason: string | null; fixed_in?: string };
+      const out: StatusIssue[] = [];
       const unresolved: { fingerprint: string; why: string }[] = [];
-      for (let at = 0; at < a.fingerprints.length; at += STATUS_GROUP) {
-        const group = a.fingerprints.slice(at, at + STATUS_GROUP);
-        // Each fingerprint is searched on its own so one slow or failing search never decides the others in the batch.
-        const checked = await Promise.all(group.map(async (raw) => {
-          const fingerprint = normaliseFingerprint(raw);
-          try {
-            return { raw, fingerprint, issues: await byFingerprint(gh, owner, name, fingerprint) };
-          } catch (err) {
-            return { raw, why: err instanceof Error ? err.message : String(err) };
-          }
-        }));
-        for (const got of checked) {
-          if ("why" in got) {
-            unresolved.push({ fingerprint: got.raw, why: got.why });
-            continue;
-          }
-          for (const i of got.issues) {
+      const requested = a.fingerprints.map((raw) => ({ raw, fingerprint: normaliseFingerprint(raw) }));
+      // Each fingerprint is searched and bounded on its own: one slow or failing search never holds up or decides another.
+      const now = Date.now();
+      const left = ctx.call.deadline() - now;
+      const hard = now + left - Math.min(500, Math.floor(Math.max(0, left) / 4));
+      const checked: ({ raw: string; rows: StatusIssue[] } | { raw: string; why: string })[] = Array.from({ length: requested.length });
+      const checkOne = async (raw: string, fingerprint: string) => {
+        try {
+          const rows: StatusIssue[] = [];
+          for (const i of await byFingerprint(gh, owner, name, fingerprint)) {
             let fixed_in: string | undefined;
             if (i.state === "closed") {
-              const ev = await gh.get<{ event: string; commit_id?: string | null }[]>(`/repos/${owner}/${name}/issues/${i.number}/events`, { per_page: 100 });
-              fixed_in = ev.filter((e) => e.event === "closed").at(-1)?.commit_id ?? undefined;
+              try {
+                const ev = await gh.get<{ event: string; commit_id?: string | null }[]>(`/repos/${owner}/${name}/issues/${i.number}/events`, { per_page: 100 });
+                fixed_in = ev.filter((e) => e.event === "closed").at(-1)?.commit_id ?? undefined;
+              } catch {
+                // ignore: fixed_in is extra; the issue's number and state still answer the lookup
+              }
             }
-            out.push({ fingerprint: got.fingerprint, ...(got.fingerprint !== got.raw ? { requested: got.raw } : {}), number: i.number, url: i.html_url, state: i.state, state_reason: i.state_reason ?? null, ...(fixed_in ? { fixed_in } : {}) });
+            rows.push({ fingerprint, ...(fingerprint !== raw ? { requested: raw } : {}), number: i.number, url: i.html_url, state: i.state, state_reason: i.state_reason ?? null, ...(fixed_in ? { fixed_in } : {}) });
           }
+          return { raw, rows };
+        } catch (err) {
+          return { raw, why: err instanceof Error ? err.message : String(err) };
         }
+      };
+      let next = 0;
+      const worker = async () => {
+        while (next < requested.length) {
+          const at = next++;
+          const item = requested[at];
+          if (!item) continue;
+          const budget = hard - Date.now();
+          const value = budget <= 0 ? undefined : await within(checkOne(item.raw, item.fingerprint), budget);
+          checked[at] = value ?? { raw: item.raw, why: "GitHub did not answer before the lookup's deadline" };
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(STATUS_CONCURRENCY, requested.length) }, worker));
+      for (const got of checked) {
+        if ("why" in got) {
+          unresolved.push({ fingerprint: got.raw, why: got.why });
+          continue;
+        }
+        out.push(...got.rows);
       }
       return { issues: out, ...(unresolved.length ? { unresolved } : {}) };
     },
