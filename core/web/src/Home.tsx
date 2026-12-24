@@ -202,8 +202,13 @@ export function HomeView({ card, name, timezone, front, day }: { card?: string; 
   // An agent's task comes back open, its question or failure gone: that is said as what it is.
   const undoClose = (row: NeedRow, task: string, how: string) => toast(`${row.title} · ${how}`, { label: row.group === "todo" ? "Undo" : "Reopen", run: () => void tasksApi.reopen(task).then(() => (receipt(row, null), reload()), (e) => fail(e, "undo")) });
   const acts: Acts = {
-    answer: (row, text) => attempt("answer", () => answerTask(row.task.id, text, row.wait)).then(() => receipt(row, { text: `Sent: ${text}` })),
-    tapped: (row, option) => attempt("answer", () => homeApi.answer(row.id, option)).then(() => receipt(row, { text: `Answered: ${row.question.options[option] ?? ""}` })),
+    // A row being dismissed takes no answer.
+    answer: async (row, text) => {
+      if (!receipts.has(needKey(row))) await attempt("answer", () => answerTask(row.task.id, text, row.wait)).then(() => receipt(row, { text: `Sent: ${text}` }));
+    },
+    tapped: async (row, option) => {
+      if (!receipts.has(needKey(row))) await attempt("answer", () => homeApi.answer(row.id, option)).then(() => receipt(row, { text: `Answered: ${row.question.options[option] ?? ""}` }));
+    },
     decided: (row, as) => receipt(row, { text: as === "approve" ? "Approved" : "Rejected" }),
     later: async (row, date) => {
       const ref = laterRef(row);
