@@ -97,4 +97,19 @@ describe("pairing", () => {
     await flush();
     expect(d.el.querySelector("svg.devsign-qr")).not.toBeNull();
   });
+
+  it("offers a new code when the adapter stops answering mid-pairing and stays gone", async () => {
+    let gone = false;
+    const d = await open({
+      [`POST ${C}/connect`]: () => [200, { pair: { kind: "qr", value: "tg://login?token=1", interval: 2 } }],
+      [`GET ${C}/pair`]: () => [200, gone ? { state: "start_failed", why: "It didn't start within 2 minutes." } : step("qr")],
+    });
+    gone = true;
+    await flush();
+    expect(d.el.querySelector("svg.devsign-qr")).not.toBeNull();
+    const at = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => at + 61_000);
+    await flush();
+    expect(d.el.textContent).toContain("Couldn't check the sign-in.");
+  });
 });

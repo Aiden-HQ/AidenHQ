@@ -410,6 +410,12 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       await tx.query("update core.connections set setup_started_at = now(), setup_problem = null where workspace_id = $1 and name = $2", [d.ws, connection]);
       await tx.query("select pg_notify('core_settings', $1)", [d.ws]);
     });
+  // A setup abandoned before anything linked leaves nothing to run its service for.
+  const dropSetup = (connection: string) =>
+    d.store.tx(async (tx) => {
+      const r = await tx.query("update core.connections set setup_started_at = null, setup_problem = null where workspace_id = $1 and name = $2 and last_ok_at is null and (setup_started_at is not null or setup_problem is not null)", [d.ws, connection]);
+      if (r.rowCount) await tx.query("select pg_notify('core_settings', $1)", [d.ws]);
+    });
   // What an adapter that is not answering means after a press: still starting, or the start failed. Undefined with no press to answer.
   const startState = async (connection: string): Promise<PairState | undefined> => {
     const { rows } = await d.store.pool.query(
@@ -679,18 +685,16 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       // A browser sign-in's device code: stop waiting for it, so approving it later saves nothing.
       if (!isAdapter(connection)) {
         for (const [key, run] of devices) if (key.startsWith(`${connection}/`)) (run.cancel(), devices.delete(key));
+        await dropSetup(connection);
         return { ok: true };
       }
       const a = adapterPair(connection);
       if ("kind" in a) return a;
       const r = await a.pair.cancel(connection);
       if (!onDemand(connection)) return r;
-      // An abandoned first link leaves nothing to run the service for; one that had just landed is recorded, and kept.
+      // A link that had just landed is recorded first, and kept.
       await pairStatus(connection);
-      await d.store.tx(async (tx) => {
-        await tx.query("update core.connections set setup_started_at = null, setup_problem = null where workspace_id = $1 and name = $2 and last_ok_at is null", [d.ws, connection]);
-        await tx.query("select pg_notify('core_settings', $1)", [d.ws]);
-      });
+      await dropSetup(connection);
       return "kind" in r && r.code === "adapter_unreachable" ? { ok: true } : r;
     },
 

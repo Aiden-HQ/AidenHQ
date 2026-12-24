@@ -344,10 +344,19 @@ export function DeviceSignIn({ c, label, phone, onClose }: { c: Connectable; lab
 
   useEffect(() => {
     if (!started) return;
+    // A blip keeps polling while it answered lately (a QR code refreshes).
+    const lost = () => {
+      if (Date.now() - lastOk.current < 60_000) return;
+      setStarted(false);
+      setTyped(null);
+      setProblem("Couldn't check the sign-in. Get a new code to try again.");
+    };
     const t = setInterval(() => {
       setNow(Date.now());
       void connectionsApi.pairState(c.id).then(
         (p) => {
+          // An adapter that stopped answering mid-pairing reads as a start still under way: the same blip.
+          if (p.state === "starting" || p.state === "start_failed") return lost();
           lastOk.current = Date.now();
           if (p.state === "linked") return onClose();
           if (p.state === "failed") {
@@ -363,13 +372,7 @@ export function DeviceSignIn({ c, label, phone, onClose }: { c: Connectable; lab
             if (p.why) setWrong(p.why);
           } else setSecret(null);
         },
-        () => {
-          // A blip keeps polling while it answered lately (a QR code refreshes).
-          if (Date.now() - lastOk.current < 60_000) return;
-          setStarted(false);
-          setTyped(null);
-          setProblem("Couldn't check the sign-in. Get a new code to try again.");
-        },
+        lost,
       );
     }, Math.max(2, every) * 1000);
     return () => clearInterval(t);

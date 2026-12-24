@@ -51,7 +51,12 @@ export async function settle(ctx: HostApi, run: db.RunRow, outcome: Row): Promis
 /** Asks the service about every run still marked running and records the ones that finished. */
 export async function syncRuns(ctx: HostApi): Promise<void> {
   const running = await db.runningRuns(ctx.db.query);
-  if (!running.length || (await noServers(ctx))) return;
+  if (!running.length) return;
+  // The last server was removed and the service stopped with it: nothing is left to finish these.
+  if (await noServers(ctx)) {
+    for (const run of running) await db.finishRun(ctx.db.query, run.id, "interrupted", null);
+    return;
+  }
   for (const run of running) {
     // A run still being submitted is the service's to answer after the POST returns: only a submitted run it does not know was cut off, and one never submitted is given ten minutes.
     if (!run.submitted && run.age_s < 600) continue;
