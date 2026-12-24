@@ -21,7 +21,7 @@ For each, read the issue and its comments, then find the code that produced the 
 issue was opened and the merged change that altered it. The issue is fixed when you can explain from the current code why
 the reported behaviour, in the reporter's case, can no longer happen (for a feature request, the change delivers all that
 was asked). A merged change that removed the defect's code, or retired the version it lived in, fixes it,
-released or not, once the current code shows that whatever replaced it behaves as the reporter expects. Maintainers saying it is intended or kept open for tracking, and anyone reporting it still happens, keep it open.
+released or not, once the current code shows the reporter's case is handled, by the removal itself or by what replaced it. Maintainers saying it is intended or kept open for tracking, and anyone reporting it still happens, keep it open.
 
 ## The verdict
 

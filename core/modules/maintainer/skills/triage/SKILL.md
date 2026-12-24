@@ -62,14 +62,14 @@ collaborator comments, or adds `agent-build` to build it as written). With both 
    hold the request. A duplicate gets `duplicate` (`duplicate_of`). A defect merged work already fixed, of any age and impact,
    gets `fixed` as the skill `resolved-check` says. An open PR whose body says it fixes the issue is the fix in progress: a `note` naming it; its merge
    is followed in code.
-3. Give one verdict:
+3. Give one verdict (an issue a maintainer said to keep open takes `note` in place of `duplicate`, `invalid` or `fixed`):
    - **Owner authority at stake** (by "Fix it, or wait for the owner"): `decision`.
    - **A bug, high impact, low cost:** where `fixes` is on, `real` with the code path; the label it adds files the fix.
      Where `fixes` is off, `note` with the diagnosis and the fix.
    - **A bug, high impact, high cost** (the fix adds lasting weight or a trade-off): `real` with your recommended fix, and the
      alternatives you ruled out in the text.
    - **Not a bug or a request** (a question, a usage problem, a claim the code disproves, behaviour the code or docs state on
-     purpose): `invalid`. An issue a maintainer said to keep open gets `note`.
+     purpose): `invalid`.
    - **Low impact, or a defect that belongs to an upstream project or another owner:** `note` saying why (or where it
      belongs); it stays open for the owner and for new evidence.
    - **Missing details, or an empty body or untouched template:** `ask`, once, for exactly what is missing (version, steps,
