@@ -210,12 +210,12 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
     else await failed(r, res.detail ?? "the updater could not apply it");
   }
 
-  // Setups asked for and not linked yet, as `<connection> <when>`: read before a body, so the body holds each one.
+  // Setups asked for and not linked yet, as `<connection> <when>`: read after a body in its transaction, so none it holds is missed.
   const onDemandConnections = (ws: WorkspaceId) => ports.modules(ws).flatMap((m) => (m.onDemand ?? []).flatMap((s) => ("connection" in s.needs ? [s.needs.connection] : [])));
   const PENDING_SETUP = "workspace_id = $1 and name = any($2) and setup_started_at is not null and last_ok_at is null and status <> 'connected'";
   const placed = new Set<string>();
-  const attempts = async (ws: WorkspaceId): Promise<string[]> =>
-    (await store.pool.query(`select name || ' ' || setup_started_at as attempt from core.connections where ${PENDING_SETUP}`, [ws, onDemandConnections(ws)])).rows.map((r) => String(r.attempt));
+  const attempts = async (tx: Tx, ws: WorkspaceId): Promise<string[]> =>
+    (await tx.query(`select name || ' ' || setup_started_at as attempt from core.connections where ${PENDING_SETUP}`, [ws, onDemandConnections(ws)])).rows.map((r) => String(r.attempt));
   // A push failed: the setups it held that the host never ran are withdrawn and told on their own Connect dialog, so the rest goes through.
   async function withdraw(ws: WorkspaceId, tried: string[], detail: string): Promise<boolean> {
     const fresh = tried.filter((a) => !placed.has(a));
@@ -223,6 +223,8 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
     const r = await store.pool.query(`update core.connections set setup_started_at = null, setup_problem = $4 where ${PENDING_SETUP} and name || ' ' || setup_started_at = any($3)`, [ws, onDemandConnections(ws), fresh, detail]);
     return (r.rowCount ?? 0) > 0;
   }
+
+  const bodyAndSetups = (r: Pending) => store.tx(async (tx) => ({ b: await body(tx, r), tried: await attempts(tx, r.workspace_id) }));
 
   async function pass(): Promise<void> {
     if (!updater) return;
@@ -246,8 +248,7 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
     const row = (await store.pool.query("select w.id as workspace_id, coalesce((select max(seq) from core.revisions v where v.workspace_id = w.id), 0) as seq from core.workspaces w order by w.created_at limit 1")).rows[0];
     if (!row) return;
     const ws = WorkspaceId.parse(row.workspace_id);
-    const tried = await attempts(ws);
-    const b = await store.tx((tx) => body(tx, Pending.parse({ workspace_id: row.workspace_id, id: startup ? "startup" : `hosts:${Date.now()}`, seq: row.seq, by: { kind: "system" }, authority: "owner", via: "updater", undoes: null })));
+    const { b, tried } = await bodyAndSetups(Pending.parse({ workspace_id: row.workspace_id, id: startup ? "startup" : `hosts:${Date.now()}`, seq: row.seq, by: { kind: "system" }, authority: "owner", via: "updater", undoes: null }));
     if (!startup && signature(b) === lastSent) return;
     const res = HostResult.safeParse(await updater.config(b));
     if (res.success && res.data.state === "applied") {
@@ -274,7 +275,9 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
     const done = st.config ? HostResult.safeParse(st.config).data : undefined;
     if (done) {
       const r = (await pendingRows()).find((p) => p.id === done.revision);
-      if (r) await settle(r, done);
+      // A failure whose answer never arrived withdraws its setups too, and the revision is pushed again below.
+      const retry = r && done.state === "failed" && (await withdraw(r.workspace_id, await store.tx((tx) => attempts(tx, r.workspace_id)), (done.detail ?? "it gave no reason").slice(0, 500)));
+      if (r && !retry) await settle(r, done);
     }
     for (;;) {
       if (closed) return;
@@ -295,8 +298,7 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
         return true;
       });
       if (superseded) continue;
-      const tried = await attempts(r.workspace_id);
-      const b = await store.tx((tx) => body(tx, r));
+      const { b, tried } = await bodyAndSetups(r);
       // Only an answer for this revision settles it; anything else leaves it pending for the next pass's status check.
       const res = HostResult.safeParse(await updater.config(b));
       if (!res.success || res.data.revision !== r.id) {
