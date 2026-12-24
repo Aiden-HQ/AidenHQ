@@ -946,6 +946,7 @@ test("an aidenhq MCP startup failure fails the run without starting a turn, keep
     expect(r.result.exit).toBe("failed");
     expect(r.result.final).toContain(row.final);
     expect(r.result.session).toBe(row.resume);
+    expect(r.result.preTurn).toBe(true);
     if (row.resume === null) expect(loadSession(r.state)).toBeNull();
     expect(r.events.map((e) => e.name)).toEqual([row.resume ? "thread/resume" : "thread/start", "mcp-starting", row.tail]);
   }
@@ -955,6 +956,7 @@ test("Codex exiting while the aidenhq MCP server starts fails the run without a 
   const r = await turn({ FAKE_CODEX_MODE: "mcp-exit" }, scripted([]).inbox);
   expect(r.result.exit).toBe("failed");
   expect(r.result.final).toContain("codex app-server exited (7)");
+  expect(r.result.preTurn).toBe(true);
   expect(r.events.map((e) => e.name)).toEqual(["thread/start", "mcp-starting"]);
 });
 

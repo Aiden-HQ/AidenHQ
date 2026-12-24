@@ -81,6 +81,35 @@ test("a failed pre-sampling compaction is not retried on the same thread even wh
   }
 });
 
+test("a connection failure before turn/start retries with the original prompt on the same thread", async () => {
+  let asked = 0;
+  const kernel = Bun.serve({ port: 0, fetch: () => (asked++, new Response("{}", { headers: { "x-aidenhq-kernel": "1" } })) });
+  try {
+    const seen: { resume: string | null; prompt: string }[] = [];
+    const harness: Harness = {
+      name: "codex",
+      async run(_spec, o) {
+        seen.push({ resume: o.resume, prompt: o.prompt });
+        return seen.length === 1
+          ? { exit: "failed", final: "error sending request for url: connection refused", session: o.resume, preTurn: true }
+          : { exit: "done", final: "done", session: o.resume ?? "fresh" };
+      },
+    };
+    // A fresh thread has no session yet, but a pre-turn failure can still retry the original prompt.
+    const fresh = await runHarness(harness, specAt(`http://127.0.0.1:${kernel.port}`), runOpts());
+    expect(fresh.exit).toBe("done");
+    expect(seen).toEqual([{ resume: null, prompt: "go" }, { resume: null, prompt: "go" }]);
+    // A resumed thread keeps its thread and its prompt: no continue prompt for a turn that never started.
+    seen.length = 0;
+    const resumed = await runHarness(harness, specAt(`http://127.0.0.1:${kernel.port}`), { ...runOpts(), resume: "s1", prompt: "the item" });
+    expect(resumed.exit).toBe("done");
+    expect(seen).toEqual([{ resume: "s1", prompt: "the item" }, { resume: "s1", prompt: "the item" }]);
+    expect(asked).toBe(2);
+  } finally {
+    void kernel.stop(true);
+  }
+});
+
 test("a compaction failure on a connection retry stops further resumes and reports that attempt's diagnostic", async () => {
   let asked = 0;
   const kernel = Bun.serve({ port: 0, fetch: () => (asked++, new Response("{}", { headers: { "x-aidenhq-kernel": "1" } })) });

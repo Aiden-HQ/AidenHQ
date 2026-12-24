@@ -38,7 +38,8 @@ export type Inbox = { poll(signal: AbortSignal): Promise<{ id: string; text: str
 // `preSamplingCompact`: the failed turn's stderr diagnostic saying Codex could not compact the thread before sampling: the
 // thread cannot be resumed and the agent reruns the turn once on a fresh thread.
 // `interrupted`: the turn ended interrupted with no error (Codex cancelled it when steered): the thread is saved for resume.
-export type HarnessResult = { exit: "done" | "timeout" | "failed"; final: string; session: string | null; costUsd?: number; error?: string; steps?: number; commands?: { cmd: string; at: string; ms: number; exit: number | null }[]; resetAt?: string; contextOverflow?: true; nonResumable?: true; preSamplingCompact?: string; interrupted?: true };
+// `preTurn`: the run failed before `turn/start`, so the prompt never reached the model and a connection retry sends it again.
+export type HarnessResult = { exit: "done" | "timeout" | "failed"; final: string; session: string | null; costUsd?: number; error?: string; steps?: number; commands?: { cmd: string; at: string; ms: number; exit: number | null }[]; resetAt?: string; contextOverflow?: true; nonResumable?: true; preSamplingCompact?: string; interrupted?: true; preTurn?: true };
 export type Harness = { name: "codex" | "claude"; run(spec: SessionSpec, o: HarnessOpts): Promise<HarnessResult> };
 
 // A model refusing a thread because it no longer fits its context window: Codex's `contextWindowExceeded`, the provider code
@@ -191,11 +192,14 @@ export async function runHarness(h: Harness, spec: SessionSpec, o: HarnessOpts):
   };
   let r = await once(o);
   // A plan session calls Anthropic, not the listener, and a new CLI process would get its whole budget again: no retry.
-  for (let tries = 0; tries < 3 && !spec.plan && r.exit === "failed" && !r.interrupted && r.session && CONNECTION.test(r.final) && !r.preSamplingCompact && !o.abort.aborted; tries++) {
+  // A failure before turn/start never handed the prompt to the model, so its retry sends the same prompt on the same thread.
+  for (let tries = 0; tries < 3 && !spec.plan && r.exit === "failed" && !r.interrupted && CONNECTION.test(r.final) && !r.preSamplingCompact && !o.abort.aborted && (r.preTurn === true || r.session !== null); tries++) {
     o.progress("waiting for the model listener");
     if ((await listenerAnswers(spec.kernelUrl, o)) !== "up") break;
     const before = r.commands ?? [];
-    r = await once({ ...o, resume: r.session, prompt: CONTINUE });
+    const next = r.preTurn === true ? o : r.session !== null ? { ...o, resume: r.session, prompt: CONTINUE } : null;
+    if (next === null) break;
+    r = await once(next);
     // Each invocation times its own commands; the run's result keeps the slowest of them all.
     if (before.length) r = { ...r, commands: [...before, ...(r.commands ?? [])].sort((a, b) => b.ms - a.ms).slice(0, 20) };
   }

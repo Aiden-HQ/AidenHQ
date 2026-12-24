@@ -245,6 +245,7 @@ export const codex: Harness = {
     let mcpFailure: { threadId: string | null; message: string } | null = null;
     let mcpActive = true;
     let mcpWaiting = false;
+    let preTurn = true;
     const mcpFailed = (p: NonNullable<Message["params"]>) => {
       const detail = [errorMessage(p.error), p.failureReason].filter((x): x is string => typeof x === "string" && x.length > 0).join("; ");
       return `the ${REQUIRED_MCP} MCP server ${p.status === "cancelled" ? "was cancelled" : "failed"}${detail ? `: ${detail}` : ""}`;
@@ -375,6 +376,7 @@ export const codex: Harness = {
       await waitMcpReady(id);
       mcpWaiting = false;
       mcpActive = false;
+      preTurn = false;
       session = id;
       saveSession(o.stateDir, id);
       const begun = await call("turn/start", { threadId: id, input: [{ type: "text", text: o.prompt, text_elements: [] }] });
@@ -399,7 +401,8 @@ export const codex: Harness = {
       if (proc.timedOut()) return withTimes({ exit: "timeout", final: mcpWaiting ? `the ${REQUIRED_MCP} MCP server did not become ready before the deadline` : said, session });
       if (missing) return withTimes({ exit: "failed", final: missing, session: null });
       const why = e instanceof Error ? e.message : String(e);
-      return failed(why, contextOverflow(why), MAX_OUTPUT_TOKENS.test(why));
+      const result = failed(why, contextOverflow(why), MAX_OUTPUT_TOKENS.test(why));
+      return preTurn ? { ...result, preTurn: true as const } : result;
     } finally {
       polling.abort();
       // What the turn read before it ended is acknowledged first: the run's finish counts those comments as answered.
