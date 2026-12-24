@@ -305,7 +305,7 @@ test("waiting files the owner's obligation once per thing owed; the same promise
   expect(await filed(1)).toEqual([{ labels: ["waiting-on"], owner: true, party: "dana@acme.com" }]);
   expect(await filed(2)).toEqual([{ labels: ["waiting-on"], owner: true, party: "lee@acme.com" }]);
   // Its origin is filed as the vendor gives each part, so Open Loops reads it and parses no key.
-  expect(await x.q("select evidence->'origin' as origin from core.task_markers where marker = $1", [obKey(item("m4"), 1)])).toEqual([{ origin: { connection: "google_workspace", account: "owner@example.com", resource: "owner@example.com", thread: "m4", message: "owner@example.com:m4", at: expect.any(String) } }]);
+  expect(await x.q("select evidence->'origin' as origin from core.task_markers where marker = $1", [obKey(item("m4"), 1)])).toEqual([{ origin: { connection: "google_workspace", account: "owner@example.com", resource: "owner@example.com", kind: "message", thread: "m4", message: "owner@example.com:m4", at: expect.any(String) } }]);
   // Dana's later message about the same contract: the item lists the open obligation, and `same` adds it there.
   await dmail(x, "m5", { text: "Contract coming Friday as promised" });
   await settledOn(x, "the later one is claimed", async () => (await rows(x, "select 1 from intake.items where id = $1 and claim is not null", [item("m5")])).length === 1);

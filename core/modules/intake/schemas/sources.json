@@ -35,6 +35,17 @@
       "pattern": "^(\\{resource\\}:)?\\{thread\\}$",
       "description": "the conversation key after the prefix: {resource}:{thread} (default), or {thread} alone where the vendor's thread ids stand for themselves (a mailbox's)"
     },
+    "kind": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 20,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 200
+      },
+      "description": "the event kinds this source names (default: every kind); a source that shares a connection with another names only its own events"
+    },
     "clear": {
       "type": "object",
       "additionalProperties": false,

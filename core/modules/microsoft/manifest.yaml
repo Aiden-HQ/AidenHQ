@@ -148,7 +148,15 @@ contributes:
       prefix: outlook
       label: Email
       channels: false
+      kind: [message]
       id: microsoft_365
+    - connection: microsoft_365
+      prefix: drive
+      label: Drive
+      channels: false
+      conv: "{thread}"
+      kind: [drive_file]
+      id: microsoft_drive
   intake.rules?:
     - match:
         connection: microsoft_365

@@ -734,9 +734,17 @@ contributes:
       label: Email
       channels: false
       conv: "{thread}"
+      kind: [message, calendar_reply, label_added, label_removed]
       # A closed task's thread loses the `Aiden` label Intake asked it to track.
       clear: { tool: gmail_label, args: { thread_id: "{thread}", remove: [Aiden], account: "{account}" } }
       id: google_workspace
+    - connection: google_workspace
+      prefix: drive
+      label: Drive
+      channels: false
+      conv: "{thread}"
+      kind: [drive_file]
+      id: google_drive
   intake.rules?:
     - match:
         connection: google_workspace
