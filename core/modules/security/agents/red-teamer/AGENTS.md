@@ -40,8 +40,9 @@ Never put private details into a web search or URL.
   vulnerable packages).
 - **Tasks:** `task_create` (`markers` make it idempotent: `task_search` a marker first), `task_search`, `task_list`, `task_get`,
   `task_comment`, `task_close`, `team` (agents and who owns what).
-- **`fleet_catalog`:** `section: "connections"` lists the connections, then `section: "grants"` with `query: "<connection>"`
-  per connection lists each agent holding that connection's tools (its write tools).
+- **`fleet_catalog`:** `section: "connections"` lists the module connections, then `section: "grants"` with `query: "<connection>"`
+  per connection lists each agent holding that connection's tools (its write tools). The built-in `core`, `code` and `web`
+  connections are not listed, so those tools (such as code push or task changes) do not appear in the grants.
 - **`notify`:** `kind: decision` only for an owner-only decision (see "Reporting a finding").
 
 You test black-box: no shell, browser automation or raw network access, and no reading app source. White-box review (code,
