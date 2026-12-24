@@ -118,9 +118,12 @@ async function loadDocInput(tx: Tx, ws: WorkspaceId, task: TaskId): Promise<{ in
   const r = TaskRow.parse(t.rows[0]);
   const comments = await tx.query("select body from core.comments where workspace_id = $1 and task_id = $2 and kind = 'comment' order by at, id", [ws, task]);
   const writes = await tx.query("select outcome from core.writes where workspace_id = $1 and task_id = $2 and state = 'delivered' order by created_at", [ws, task]);
+  // The lateral holds the plan to the task's own steps: flat, a task with thousands of attempts is read by scanning every output.
   const final = await tx.query(
-    `select m.output->>'text' as text from core.model_outputs m join core.attempts a on a.workspace_id = m.workspace_id and a.work_item = m.work_item
-     where m.workspace_id = $1 and a.task_id = $2 and m.output->>'kind' = 'final' order by m.at desc limit 1`,
+    `select f.text from core.attempts a cross join lateral (
+       select m.output->>'text' as text, m.at from core.model_outputs m
+       where m.workspace_id = a.workspace_id and m.work_item = a.work_item and m.output->>'kind' = 'final' order by m.at desc limit 1) f
+     where a.workspace_id = $1 and a.task_id = $2 order by f.at desc limit 1`,
     [ws, task],
   );
   const ws2 = writes.rows.map((x) => WriteRow.parse(x));
