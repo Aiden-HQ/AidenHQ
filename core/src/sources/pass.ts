@@ -714,11 +714,12 @@ const claimsExpired = (deps: SourcesDeps): DueRows => (bind) => {
     ? `select s.workspace_id, s.source, s.account, s.scope, s.live_run from core.source_scopes s where s.live_run is not null and s.live_until < now() and s.source = any(${bind(loaded.map((l) => l.decl.name))}::text[]) limit 500`
     : undefined;
 };
-/** The scheduler's steps for the sources: each asks what `dueNow` works on. */
-export const sourceSteps = (deps: SourcesDeps): DueStep[] => [
-  { name: "sources", due: scopesDue(deps), run: () => dueNow(deps) },
-  { name: "source claims", due: claimsExpired(deps), run: () => dueNow(deps) },
-];
+/** The scheduler's step for the sources: due while `dueNow` has either to work on. */
+export const sourceStep = (deps: SourcesDeps): DueStep => ({
+  name: "sources",
+  due: (bind) => [scopesDue(deps), claimsExpired(deps)].flatMap((due) => ((q) => (q ? [`(select 1 from (${q}) q limit 1)`] : []))(due(bind))).join(" union all ") || undefined,
+  run: () => dueNow(deps),
+});
 
 // The due pass: one pass per due scope, claimed in the transaction that sets `live_run`, so a scope never has
 // two passes and there is no second poller loop. Passes that died without ending release their scope once their claim expires.

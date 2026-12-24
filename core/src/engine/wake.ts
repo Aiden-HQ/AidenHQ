@@ -11,9 +11,9 @@ export const claimScope = new AsyncLocalStorage<ClaimedTask>();
 
 // What `absurd.claim_task` would act on now: a run whose start, sleep, wait or retry time has come, and a claim that expired.
 // (Our spawns set no cancellation rules, the one other thing it acts on.)
-const CLAIMABLE = `select 1 from absurd.r_runs r join absurd.t_runs t on t.task_id = r.task_id
-    where r.state in ('pending', 'sleeping') and t.state in ('pending', 'sleeping', 'running') and r.available_at <= (select absurd.current_time())
-  union all select 1 from absurd.r_runs where state = 'running' and claim_expires_at <= (select absurd.current_time())`;
+const CLAIMABLE = `(select 1 from absurd.r_runs r join absurd.t_runs t on t.task_id = r.task_id
+    where r.state in ('pending', 'sleeping') and t.state in ('pending', 'sleeping', 'running') and r.available_at <= (select absurd.current_time()) limit 1)
+  union all (select 1 from absurd.r_runs where state = 'running' and claim_expires_at <= (select absurd.current_time()) limit 1)`;
 
 // startWorker has no wake hook, so this is our own claim loop: a NOTIFY hint (or a reconnect) drains claims at once, the due
 // check finds what no hint announces, and once a minute it claims whatever the check said.
@@ -63,7 +63,7 @@ export async function wakeLoop(
     }
   })();
   const lane = o.clock.lane("engine", [
-    { name: "claims", due: () => CLAIMABLE, run: async () => kick() },
+    { name: "claims", when: () => inflight.size < o.concurrency, due: () => CLAIMABLE, run: async () => kick() },
     { name: "claim backstop", everyMs: 60_000, run: async () => kick() },
   ]);
   // `pause` only stops claiming (a drain on SIGTERM); `stop` also waits for in-flight steps.

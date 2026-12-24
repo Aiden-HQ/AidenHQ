@@ -1,8 +1,9 @@
-import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, beforeAll, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import pg from "pg";
 import { z } from "zod";
 import type { AgentId, TaskId } from "../../src/kinds/index.ts";
 import { enqueue, syncModuleSubscriptions } from "../../src/work/index.ts";
@@ -151,7 +152,7 @@ const cases: Case[] = [
     },
   },
   {
-    kinds: ["scheduler/source claims"],
+    kinds: ["scheduler/sources"],
     due: async () => {
       await until("no pass runs", () => has("select 1 from core.source_scopes where scope = 'c1' and live_run is null"));
       await w.q("update core.source_scopes set live_run = 'dead', live_until = now() - interval '1 second' where scope = 'c1'");
@@ -245,26 +246,33 @@ test("every kind of timed work the kernel runs has its case here", () => {
 });
 
 test("an idle kernel stays under 30 database statements a second, with tasks waiting for a first model and a routine held", async () => {
+  // Every statement the kernel sends to this world's own database.
+  const sent = { calls: 0, checks: 0 };
+  let database = "";
+  const query = pg.Client.prototype.query;
+  const spy = spyOn(pg.Client.prototype, "query").mockImplementation(function (this: pg.Client, ...args: unknown[]) {
+    if (this.database === database) {
+      sent.calls++;
+      if (z.object({ name: z.string().startsWith("due_") }).safeParse(args[0]).success) sent.checks++;
+    }
+    return Reflect.apply(query, this, args);
+  });
   const idle = await hostWorld({ dirs: { official: empty() }, moduleTicks: true, search: {}, modelWorked: (ws) => `${ws} is null` });
   try {
+    database = new URL(idle.db.url).pathname.slice(1);
     const agent = await idle.agent("waiting");
     for (let i = 0; i < 10; i++) await idle.task(agent);
     await idle.q("insert into core.subscriptions (workspace_id, agent_id, routine, history) values ($1, $2, 't.history', true)", [idle.ws, agent]);
-    const pool = idle.db.owner.pool;
-    await pool.query("create extension if not exists pg_stat_statements");
-    const count = async () => {
-      const r = (await pool.query("select coalesce(sum(calls), 0)::int as calls, coalesce(sum(calls) filter (where query like 'select exists (%) as d0%'), 0)::int as checks from pg_stat_statements where dbid = (select oid from pg_database where datname = current_database()) and query not like '%pg_stat_statements%'")).rows[0];
-      return z.object({ calls: z.number(), checks: z.number() }).parse(r);
-    };
     // The start's own work is over once a check finds nothing to pass for: what one more check costs is what idling costs.
     const checksLater = async (n: number) => {
-      const from = await count();
-      return until(`${n} more checks`, async () => ((c) => (c.checks >= from.checks + n ? { calls: c.calls - from.calls, checks: c.checks - from.checks } : undefined))(await count()), 20_000);
+      const from = { ...sent };
+      return until(`${n} more checks`, async () => sent.checks >= from.checks + n && { calls: sent.calls - from.calls, checks: sent.checks - from.checks }, 20_000);
     };
     await until("the start is over", async () => ((c) => c.calls / c.checks < 30)(await checksLater(1)));
     const quiet = await checksLater(5);
     expect(quiet.calls / quiet.checks).toBeLessThan(30);
   } finally {
+    spy.mockRestore();
     await idle.close();
   }
 });

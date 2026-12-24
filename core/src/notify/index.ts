@@ -339,6 +339,8 @@ export function createNotices(d: Deps) {
   };
   async function digest(): Promise<void> {
     const local = today();
+    // Midnight passed since the check: the new day's digest waits for its hour.
+    if (local.hour < DIGEST_HOUR) return;
     await d.store.tx(async (tx) => {
       const c = await tx.query("select digest_date, last_channel from core.notice_cursor where workspace_id = $1 for update", [d.ws]);
       if (!c.rowCount || c.rows[0]?.digest_date === local.date) return;

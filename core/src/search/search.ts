@@ -196,7 +196,7 @@ export type SearchPorts = {
 const estimateUsd = (text: string) => (Math.ceil(text.length / 3) * EMBEDDING_USD_PER_M * 2) / 1e6;
 const refused = (r: unknown): r is Refusal => typeof r === "object" && r !== null && "kind" in r && r.kind === "refused";
 
-const Stale = z.object({ part: z.number(), workspace_id: WorkspaceId, task_id: TaskId, doc_hash: z.string(), doc: z.string(), embed_tries: z.number(), embed_model: z.string().nullable() });
+const Stale = z.object({ workspace_id: WorkspaceId, task_id: TaskId, doc_hash: z.string(), doc: z.string(), embed_tries: z.number(), embed_model: z.string().nullable() });
 const BACKOFF_MS = 60_000;
 const BACKOFF_CAP_MS = 3_600_000;
 
@@ -316,7 +316,7 @@ const embedDue = (model: string): DueRows => (bind) => {
 async function embedRows(store: Store, p: SearchPorts, found: Record<string, unknown>[]): Promise<"refused" | undefined> {
   const embed = p.embed;
   if (!embed) return;
-  const rows = found.map((r) => Stale.parse(r)).sort((a, b) => a.part - b.part).slice(0, EMBED_BATCH);
+  const rows = found.toSorted((a, b) => Number(a.part) - Number(b.part)).slice(0, EMBED_BATCH).map((r) => Stale.parse(r));
   for (const row of rows) {
     const ws = row.workspace_id;
     const tries = row.embed_model === null || row.embed_model === p.model ? row.embed_tries : 0;
@@ -449,8 +449,8 @@ export function startSearchIndexer(store: Store, p: SearchPorts, o: { clock?: Du
             everyMs: 0,
             run: async () => {
               const { rows } = await store.pool.query("select workspace_id, task_id from core.task_search where summary is not null limit $1", [BATCH]);
-              cleared = rows.length < BATCH;
               for (const r of rows) await store.tx((tx) => indexTask(tx, WorkspaceId.parse(r.workspace_id), TaskId.parse(r.task_id), false));
+              cleared = rows.length < BATCH;
               embeds.kick();
             },
           },
