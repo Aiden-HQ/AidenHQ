@@ -12,7 +12,8 @@ import { z } from "@aidenhq/core-sdk";
 /** Code review's commit status: a mirror for people, never a check here (the verdict comes from `review:gate`). */
 const REVIEW_STATUS = "aidenhq/review";
 /** Code review's verdict on the head; `unchecked` judges only GitHub's side (it never makes a merge). */
-export type Review = { verdict: "pass" } | { verdict: "wait"; reasons: string[] } | "unchecked";
+/** `reviewed`: a review covered the PR, rather than the gate passing one it never reviews (an unwatched repo, a skip tier). */
+export type Review = { verdict: "pass"; reviewed: boolean } | { verdict: "wait"; reasons: string[] } | "unchecked";
 /** What `decide` says of a PR that merges on GitHub's side when code review was not asked. */
 export const UNCHECKED = "code review's verdict was not asked";
 /** The checks approval-carry posts: the required one, and its observe twin. */
@@ -20,9 +21,34 @@ const APPROVAL_CHECK = "aidenhq/approval-holds";
 const APPROVAL_OBSERVE = "aidenhq/approval-holds (observe)";
 /** The label `pr_hold` puts on a PR to hold it from every automatic merge. */
 export const HOLD_LABEL = "ship:stop";
-/** The supply-chain exception files: a change to either is approved by a person reviewing the change itself. */
+/** The supply-chain exception files. A person approves any change to the source file; in the other, only an entry naming no
+ *  security advisory: one that names an advisory merges on green checks and code review, and a removal needs no one. */
 const SOURCE_EXCEPTIONS = ".github/supply-chain-source-exceptions.yaml";
-const EXCEPTIONS = ".github/supply-chain-exceptions.yaml";
+export const EXCEPTIONS = ".github/supply-chain-exceptions.yaml";
+const ADVISORY = /^(CVE-\d{4}-\d{4,}|GHSA(-[0-9a-z]{4}){3}|GO-\d{4}-\d{4,}|DSA-\d+-\d+)$/i;
+const ENTRY_KEYS = new Set(["ecosystem", "package", "version", "digest", "sha", "advisory", "reason"]);
+
+/** The lines the head adds to the exceptions file that could grant something (not blank, a comment or the list's key). */
+function addedLines({ base, head }: { base: string; head: string }): string[] {
+  const had = new Set(base.split("\n").map((l) => l.trim()));
+  return head.split("\n").map((l) => l.trim()).filter((l) => l !== "" && !l.startsWith("#") && !/^exceptions:( \[\])?$/.test(l) && !had.has(l));
+}
+
+/** Whether a line is a security-fix entry, split as CI's `readExceptions` splits it (ci template, best-version.ts). Anything
+ *  else is not: another shape, a key that grants more (`owner`, `source`), one given twice, or a quote the split cut open. */
+function namesAdvisory(line: string): boolean {
+  const body = /^-\s*\{(.*)\}$/.exec(line)?.[1];
+  if (body === undefined) return false;
+  const e = new Map<string, string>();
+  for (const kv of body.split(/,\s*(?=\w+:\s)/)) {
+    const i = kv.indexOf(":");
+    const key = kv.slice(0, i).trim();
+    const value = kv.slice(i + 1).trim().replace(/^(["'])(.*)\1$/, "$2");
+    if (i <= 0 || !ENTRY_KEYS.has(key) || e.has(key) || /^["']|["']$/.test(value)) return false;
+    e.set(key, value);
+  }
+  return !!e.get("package") && !!e.get("version") && ADVISORY.test(e.get("advisory") ?? "");
+}
 /** GitHub treats label names as one whatever their case: `Ship:Stop` is the hold. A calling module may name a stop label of its own (`extra`): it holds too, and never lifts the default. */
 export const isHold = (name: string, extra?: string): boolean => holdLabel(name, extra) !== undefined;
 /** The stop label `name` is, spelled as the rule names it. */
@@ -88,6 +114,8 @@ export const MergeState = z.looseObject({
               pageInfo: z.looseObject({ hasNextPage: z.boolean() }).optional(),
               nodes: z.array(z.looseObject({ path: z.string(), changeType: z.string().nullish() })),
               previousPaths: z.array(z.string()).optional(),
+              // The exceptions file's text on the base branch and at the head, read when the PR changes it.
+              exceptions: z.object({ base: z.string(), head: z.string() }).optional(),
             })
             .nullish(),
           // A writer's latest opinionated review: its head is the commit it judged, and a Bot is never the person who approves.
@@ -222,8 +250,8 @@ export function decide(s: MergeState, head: string, review: Review, path: Path =
   if (pr.labels?.pageInfo?.hasNextPage) return { do: "fail", why: "more than 100 labels on it, so a hold can't be ruled out" };
   const hold = (pr.labels?.nodes ?? []).map((l) => holdLabel(l.name, stopLabel)).find((l) => l !== undefined);
   if (hold) return { do: "wait", why: `it carries the \`${hold}\` label: merged once the label is removed` };
-  // A supply-chain exception file is approved by the owner reviewing the change: a person's approving review on its head, and
-  // the source file alone so no change can record its own approval. This runs before the queue decision so no queue skips it.
+  // The supply-chain exception files: where a person approves, it is a review on this head, and the source file goes alone so no
+  // change records its own approval. This runs before the queue decision so no queue skips it.
   const files = pr.files;
   if (!files) return { do: "fail", why: "its changed files could not be read, so a supply-chain exception change can't be ruled out" };
   if (files.pageInfo?.hasNextPage) return { do: "fail", why: "more than 100 files changed on it, so a supply-chain exception change can't be ruled out" };
@@ -231,15 +259,18 @@ export function decide(s: MergeState, head: string, review: Review, path: Path =
   if (files.nodes.some((f) => f.changeType === "RENAMED") && !files.previousPaths) return { do: "fail", why: "its renamed files could not be read, so a supply-chain exception change can't be ruled out" };
   const paths = [...files.nodes.map((f) => f.path), ...(files.previousPaths ?? [])];
   const source = paths.includes(SOURCE_EXCEPTIONS);
-  const exceptions = paths.includes(EXCEPTIONS);
-  if (source || exceptions) {
-    if (source) {
-      const others = paths.filter((p) => p !== SOURCE_EXCEPTIONS);
-      if (others.length) return { do: "fail", why: `a change to ${SOURCE_EXCEPTIONS} must go alone, and this also changes ${others.join(", ")}` };
-    }
-    const file = source ? SOURCE_EXCEPTIONS : EXCEPTIONS;
-    const approved = (pr.latestOpinionatedReviews?.nodes ?? []).some((r) => r.state === "APPROVED" && r.commit?.oid === pr.headRefOid && person(r));
-    if (!approved) return { do: "wait", why: `a change to ${file} needs a person's approving review on its head`, approval: true, appApprove: false };
+  if (source) {
+    const others = paths.filter((p) => p !== SOURCE_EXCEPTIONS);
+    if (others.length) return { do: "fail", why: `a change to ${SOURCE_EXCEPTIONS} must go alone, and this also changes ${others.join(", ")}` };
+  }
+  const approved = (pr.latestOpinionatedReviews?.nodes ?? []).some((r) => r.state === "APPROVED" && r.commit?.oid === pr.headRefOid && person(r));
+  const personFor = (what: string): Decision => ({ do: "wait", why: `${what} needs a person's approving review on its head`, approval: true, appApprove: false });
+  // The entries the PR adds or changes there; absent when the file is unchanged, undefined text when it could not be read.
+  const added = paths.includes(EXCEPTIONS) ? (files.exceptions ? addedLines(files.exceptions) : null) : [];
+  if (!approved) {
+    if (source) return personFor(`a change to ${SOURCE_EXCEPTIONS}`);
+    if (added === null) return personFor(`a change to ${EXCEPTIONS} that could not be read`);
+    if (!added.every(namesAdvisory)) return personFor(`a change to ${EXCEPTIONS} that adds an entry without a security advisory`);
   }
   const rollup = rollupOf(pr);
   if (rollup?.contexts.pageInfo?.hasNextPage) return { do: "fail", why: "more than 100 checks on its head, so not all of them can be read" };
@@ -254,6 +285,8 @@ export function decide(s: MergeState, head: string, review: Review, path: Path =
   // A pending approval check is GitHub's required-check rule's to hold and approval-carry's verdict's (Ship asks it): a module turned off mid-judge never finishes it.
   if (named.some((c) => c.pending && c.name !== APPROVAL_CHECK)) return { do: "wait", why: "checks are still running on its head" };
   if (review !== "unchecked" && review.verdict === "wait") return { do: "wait", why: `code review: ${review.reasons.join("; ").replace(/`/g, "'").slice(0, 400) || "its verdict on this head is not in yet"}` };
+  // An advisory entry rests on code review: where none covered the PR, a person looks instead.
+  if (!approved && added?.length && review !== "unchecked" && review.verdict === "pass" && !review.reviewed) return personFor(`a change to ${EXCEPTIONS} that code review did not review`);
   const method = mergeMethod(s);
   if (!method) return { do: "fail", why: "the repository allows no merge method" };
   const merge: Decision = review === "unchecked" ? { do: "wait", why: UNCHECKED } : { do: "merge", method, via: path.queue ? "queue" : "direct" };
@@ -277,7 +310,7 @@ export function decide(s: MergeState, head: string, review: Review, path: Path =
         // An UNKNOWN read has not confirmed the code-owner request is the branch rule, so it waits on a person but must not authorize
         // the App's approval (`appApprove: false`): a review posted on a head GitHub later calls DIRTY would still stand on it.
         if (codeOwnerReview && pr.mergeStateStatus === "UNKNOWN") {
-          return { do: "wait", why: "a code owner's approving review is requested on its head, and GitHub has not worked out its merge state yet", approval: true, appApprove: false };
+          return { do: "wait", why: "a code owner's approving review is requested on its head, and GitHub has not worked out its merge state yet", approval: true, appApprove: false, settling: true };
         }
         const codeOwnerOnly = codeOwnerReview && pr.reviewDecision !== "REVIEW_REQUIRED";
         return { do: "wait", why: codeOwnerOnly ? "its branch rules need a code owner's approving review on its head" : "its branch rules need an approving review on its head", approval: true };

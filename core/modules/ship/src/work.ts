@@ -370,6 +370,8 @@ async function upsertAsk(q: Query, repo: string, n: number, head: string, kind: 
 
 /** The waits where a person's approval is all that is left: Ship asks GitHub for a relevant reviewer's review there, once at a head. */
 const APPROVAL_WAITS = new Set<WaitCode>(["approval", "app_cannot_approve", "reapprove"]);
+/** The waits only a person's review ends: the owner is told of one on a fleet PR, since GitHub's own request reaches nobody. */
+const TELL_OWNER = new Set<WaitCode>([...APPROVAL_WAITS, "carry_person"]);
 
 /** A review request refusal that re-asking at the same head cannot change: no eligible reviewer, or an App that cannot send it. */
 const FINAL_REVIEW_REFUSAL = /nobody fits on |App is not installed on [^,]+, or has not accepted what this write needs|App is not set up, so nothing was filed/;
@@ -378,7 +380,7 @@ const FINAL_REVIEW_REFUSAL = /nobody fits on |App is not installed on [^,]+, or 
  * The end of every round: what the PR waits on and when it is next due, stored for the pass, the page and the Fleet Steward. The
  * people of a wait that holds it for a person are told once at a head (a fleet PR's own task hears it unless quiet: its agent's push
  * would cancel an approval; a member's PR gets its author assigned); where a person's approval is all that is left, a review is asked
- * on GitHub; the status note says what changed.
+ * on GitHub, and for a fleet PR the owner is told once at a head; the status note says what changed.
  */
 async function finish(q: Query, e: Ev, n: number, r: Row, f: Facts, s: Settings, d: Decision, book?: Book): Promise<Effect[]> {
   const repo = e.repo.toLowerCase();
@@ -420,6 +422,11 @@ async function finish(q: Query, e: Ev, n: number, r: Row, f: Facts, s: Settings,
     const resumes = w.cap ? "A person lifts it, or a new hand-off resumes it." : decided.code === "fork_handoff" ? "It needs a new hand-off." : decided.code === "intent_unverified" ? "A person checks the merge, or a new hand-off resumes it." : "Push a new commit to it to resume.";
     if (r.task && !w.quiet) out.push({ position: e.position, kind: "comment", task: r.task, body: `Ship holds ${url(e.repo, n)}: ${decided.why}. ${resumes}` });
     else if (!r.task && r.author && !/\[bot\]$/i.test(r.author)) out.push(call(e.position, ASSIGN, { repo: e.repo, number: n, login: r.author }));
+  }
+  // Once a head, whichever approval wait it is; not while GitHub's merge state is still unknown (`settling`), which clears by itself.
+  if (decided.kind === "wait" && TELL_OWNER.has(decided.code) && f.state === "open" && !f.settling && (r.task !== null || !member(r)) && r.owner_told !== f.head) {
+    await q("update adoptions set owner_told = $3 where repo = $1 and number = $2", [repo, n, f.head]);
+    out.push({ position: e.position, kind: "notify", notice: { kind: "decision", text: `${e.repo}#${n} waits for your review on GitHub: ${decided.why}. ${url(e.repo, n)}`, dedupe_key: `ship:approval:${repo}#${n}@${f.head}` } });
   }
   return [...out, ...(await note(q, e, n, r, late ?? decided, s.stop_label))];
 }

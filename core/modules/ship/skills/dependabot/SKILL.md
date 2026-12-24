@@ -23,8 +23,8 @@ them with `github_search_issues` (`is:pr is:open author:app/dependabot`, per rep
    versions on your own branch as in 4 (a fresh head runs the age check anew) and Dependabot closes its PR.
 4. **Other red checks** (an age failure is step 2 or 3): read the failed job's `github_job_log`; make the same version changes plus the smallest fix on
    `agent/<your task>/deps-<slug>` and `aidenhq publish <repo> <branch>`; Dependabot closes its PR once `main` has those versions. A red
-   supply-chain check on a security update needs its `.github/supply-chain-exceptions.yaml` entry first (own PR, the owner's
-   tap). Real migration work: list it with the reason.
+   supply-chain check on a security update needs its `.github/supply-chain-exceptions.yaml` entry first (own PR; one naming the
+   advisory merges on code review). Real migration work: list it with the reason.
 5. **Green, pins only** (lockfiles, Dockerfile `FROM`, compose image pins, action SHAs; every check green, supply-chain
    included): `pr_merge` (`repo`, `number`, `head`: its full head sha), saying in your reply that you read the diff and it is pins only (the
    AI reviewer reads the reply and judges that). Anything more (your commit on its branch, a `run:` line, a new dependency) is the owner's.

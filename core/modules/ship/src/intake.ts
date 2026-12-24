@@ -27,12 +27,14 @@ export type Effect =
   | { position: string; kind: "create_task"; agent: string; title: string; body: string; markers: string[] }
   | { position: string; kind: "call"; connection: string; tool: string; args: Record<string, unknown>; ref?: string | undefined; of?: string[] | undefined }
   | { position: string; kind: "comment"; task: string; body: string }
+  | { position: string; kind: "notify"; notice: { kind: "decision"; text: string; dedupe_key: string } }
   | { position: string; kind: "close_marked"; markers: string[]; body: string; unarmed_item?: string | undefined }
   | { position: string; kind: "emit"; event: string; body: Record<string, never> };
 const Stored = z.array(z.union([
   z.object({ position: z.string(), kind: z.literal("create_task"), agent: z.string(), title: z.string(), body: z.string(), markers: z.array(z.string()) }),
   z.object({ position: z.string(), kind: z.literal("call"), connection: z.string(), tool: z.string(), args: z.record(z.string(), z.unknown()), ref: z.string().optional(), of: z.array(z.string()).optional() }),
   z.object({ position: z.string(), kind: z.literal("comment"), task: z.string(), body: z.string() }),
+  z.object({ position: z.string(), kind: z.literal("notify"), notice: z.object({ kind: z.literal("decision"), text: z.string(), dedupe_key: z.string() }) }),
   z.object({ position: z.string(), kind: z.literal("close_marked"), markers: z.array(z.string()), body: z.string(), unarmed_item: z.string().optional() }),
   // A pass's ask for the next one (a full page), kept with the pass so a replay asks it too.
   z.object({ position: z.string(), kind: z.literal("emit"), event: z.string(), body: z.object({}).strict().transform((): Record<string, never> => ({})) }),
@@ -66,6 +68,7 @@ const RowSchema = z.object({
   handed_back: z.boolean(),
   needs_handoff: z.string().nullable(),
   told: z.string().nullable(),
+  owner_told: z.string().nullable(),
   head_age: z.number(),
   handed_at: z.string(),
   base: z.string().nullable(),
@@ -78,7 +81,7 @@ export type Row = z.infer<typeof RowSchema>;
 // A status note sent and not yet heard delivered holds back a repeat of itself this long; after it the next round sends it again.
 export const NOTE_WAIT = "10 minutes";
 export async function adoption(q: Query, repo: string, number: number): Promise<Row | undefined> {
-  const r = (await q(`select state, via, head, generation, wakes, rounds, merge_asked, (extract(epoch from now() - merge_asked_at) * 1000)::float8 as merge_ago, stack_head, merge_asks, fork, can_modify, task, author, said, case when saying_at > now() - interval '${NOTE_WAIT}' then saying end as saying, retargeted, carry_head, regen, refused, (extract(epoch from now() - refused_at) * 1000)::float8 as refused_ago, handed_back, needs_handoff, told, (extract(epoch from now() - head_at) * 1000)::float8 as head_age, to_json(at) #>> '{}' as handed_at, base, intent_broken, intent_head, intent, intent_unverified from adoptions where repo = $1 and number = $2`, [repo, number])).rows[0];
+  const r = (await q(`select state, via, head, generation, wakes, rounds, merge_asked, (extract(epoch from now() - merge_asked_at) * 1000)::float8 as merge_ago, stack_head, merge_asks, fork, can_modify, task, author, said, case when saying_at > now() - interval '${NOTE_WAIT}' then saying end as saying, retargeted, carry_head, regen, refused, (extract(epoch from now() - refused_at) * 1000)::float8 as refused_ago, handed_back, needs_handoff, told, owner_told, (extract(epoch from now() - head_at) * 1000)::float8 as head_age, to_json(at) #>> '{}' as handed_at, base, intent_broken, intent_head, intent, intent_unverified from adoptions where repo = $1 and number = $2`, [repo, number])).rows[0];
   return r ? RowSchema.parse(r) : undefined;
 }
 

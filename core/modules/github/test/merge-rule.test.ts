@@ -7,7 +7,13 @@ import { mergeState } from "./merge-state.ts";
 const HEAD = "a".repeat(40);
 const SOURCE = ".github/supply-chain-source-exceptions.yaml";
 const EXCEPTIONS = ".github/supply-chain-exceptions.yaml";
-const PASS: Review = { verdict: "pass" };
+const PASS: Review = { verdict: "pass", reviewed: true };
+const UNREVIEWED: Review = { verdict: "pass", reviewed: false };
+const OLD = `  - { ecosystem: npm, package: old, version: 1.0.0, owner: approved, expires: 2026-01-01, reason: "r" }`;
+const FIX = `  - { ecosystem: apt, package: libc6, version: 2.41-12+deb13u6, advisory: CVE-2026-84243, reason: "DSA-6693-1 (2026-12-08), under 7 days old" }`;
+/** A change to the exceptions file: what its `exceptions:` list holds on the base and at the head. */
+const excepts = (head: string[], base: string[] = [OLD], o: Opts = {}) => asked({ files: [EXCEPTIONS, "core/Dockerfile"], ...o }, { files: { pageInfo: { hasNextPage: false }, nodes: [{ path: EXCEPTIONS }, { path: "core/Dockerfile" }], exceptions: { base: ["exceptions:", ...base].join("\n"), head: ["# header", "exceptions:", ...head].join("\n") } } });
+const HELD = { do: "wait", approval: true, appApprove: false } as const;
 type Check = { name: string; conclusion: string | null; required?: boolean };
 type Opts = Parameters<typeof mergeState>[0];
 
@@ -73,7 +79,7 @@ const ROWS: Row[] = [
   { name: "a branch rule that needs a review says it needs an approval", state: asked({ merge: "BLOCKED" }, { reviewDecision: "REVIEW_REQUIRED" }), is: { do: "wait", approval: true }, why: "approving review", not: ["settling"] },
   { name: "a review rule is never guessed past while GitHub has not worked its state out", state: asked({ merge: "UNKNOWN" }, { reviewDecision: "REVIEW_REQUIRED" }), is: { do: "wait", approval: true } },
   { name: "a code-owner request with no review count says it needs an approval, never that GitHub is settling", state: asked({ merge: "BLOCKED" }, codeOwner), is: { do: "wait", approval: true }, why: "code owner's approving review", not: ["settling"] },
-  { name: "a code-owner request on a state GitHub has not worked out waits for a person and never authorizes the App's approval", state: asked({ merge: "UNKNOWN" }, codeOwner), is: { do: "wait", approval: true, appApprove: false }, why: "code owner's approving review", not: ["settling"] },
+  { name: "a code-owner request on a state GitHub has not worked out waits for a person and never authorizes the App's approval", state: asked({ merge: "UNKNOWN" }, codeOwner), is: { do: "wait", approval: true, appApprove: false, settling: true }, why: "code owner's approving review" },
   { name: "a merge-queue branch with a code-owner request still enters the queue, since its BLOCKED is the queue's", state: asked({ merge: "BLOCKED", queue: true }, codeOwner), path: { queue: true }, is: { do: "merge", via: "queue" } },
   { name: "BLOCKED with every required check green and a review missing is a review hold, not a missing check", state: asked({ merge: "BLOCKED", checks: [{ name: "ci-required", conclusion: "SUCCESS", required: true }] }, { reviewDecision: "REVIEW_REQUIRED" }), path: { queue: false, required: ["ci-required"] }, is: { do: "wait", approval: true }, why: "approving review", not: ["settling"] },
   { name: "BLOCKED on a merge-queue branch with every required check green is the queue's hold: it enters the queue", state: asked({ merge: "BLOCKED", queue: true, checks: [{ name: "ci-required", conclusion: "SUCCESS", required: true }] }), path: { queue: true, required: ["ci-required"] }, is: { do: "merge", via: "queue" } },
@@ -84,14 +90,26 @@ const ROWS: Row[] = [
   { name: "a Bot's approval does not count", state: asked({ files: [SOURCE], reviews: [{ state: "APPROVED", login: "aidenhq-alpha", bot: true }] }), is: { do: "wait", approval: true, appApprove: false } },
   { name: "a [bot] login's approval does not count", state: asked({ files: [SOURCE], reviews: [{ state: "APPROVED", login: "aidenhq-alpha[bot]" }] }), is: { do: "wait", approval: true, appApprove: false } },
   { name: "a source-exceptions change bundled with another path fails and names it", state: asked({ files: [SOURCE, "core/Dockerfile"] }), is: { do: "fail" }, why: "must go alone, and this also changes core/Dockerfile" },
-  { name: "the security-exceptions file may be bundled with the pin it covers, but still needs the head approval", state: asked({ files: [EXCEPTIONS, "core/Dockerfile"] }), is: { do: "wait", approval: true, appApprove: false }, why: "needs a person's approving review on its head" },
-  { name: "the security-exceptions file with a head approval merges bundled with its pin", state: asked({ files: [EXCEPTIONS, "core/Dockerfile"], reviews: [{ state: "APPROVED", login: "maya" }] }), is: { do: "merge" } },
+  { name: "an added entry naming an advisory merges on green checks and code review", state: excepts([OLD, FIX]), is: { do: "merge" } },
+  { name: "removing entries needs no one, reviewed or not", state: excepts([]), review: UNREVIEWED, is: { do: "merge" } },
+  { name: "an advisory entry code review never covered waits for a person", state: excepts([OLD, FIX]), review: UNREVIEWED, is: HELD, why: "code review did not review" },
+  { name: "an advisory entry still waits on code review's verdict", state: excepts([OLD, FIX]), review: { verdict: "wait", reasons: ["2 open findings"] }, is: { do: "wait" }, why: "code review: 2 open findings", not: ["approval"] },
+  { name: "an added owner-approved entry waits for a person, never the App's approval", state: excepts([OLD], []), is: HELD, why: "without a security advisory" },
+  { name: "a changed owner-approved entry waits for a person", state: excepts([OLD.replace("2026-01-01", "2027-01-01")]), is: HELD, why: "without a security advisory", not: ["settling"] },
+  ...[
+    ["an advisory that is no id", FIX.replace("CVE-2026-84243", "pending")],
+    ["an owner key beside an advisory", FIX.replace("reason:", "owner: approved, reason:")],
+    ["an advisory hidden in the reason", OLD.replace('owner: approved, expires: 2026-01-01, reason: "r"', 'reason: "r, advisory: CVE-2026-84243"')],
+    ["a new source", FIX.replace("reason:", "source: https://x.example/a.tgz, reason:")],
+    ["a shape CI does not read", "  - ecosystem: npm"],
+  ].map(([what, line]) => ({ name: `an entry with ${what} waits for a person`, state: excepts([OLD, line ?? ""]), is: HELD })),
+  { name: "a person's approval on the head merges any entry", state: excepts(["  - nonsense"], [], { reviews: [{ state: "APPROVED", login: "maya" }] }), is: { do: "merge" } },
+  { name: "an exceptions file that could not be read waits for a person", state: asked({ files: [EXCEPTIONS] }), is: HELD, why: "could not be read" },
   { name: "a cut file list fails closed", state: asked({ filesCut: true }), is: { do: "fail" }, why: "more than 100 files" },
   { name: "a cut review list fails closed", state: asked({ files: [SOURCE] }, { latestOpinionatedReviews: { pageInfo: { hasNextPage: true, endCursor: null }, nodes: [] } }), is: { do: "fail" }, why: "more than 100 reviews" },
   // A rename's destination is its `path`, so the source path comes from the REST read and is still a change to the protected file.
   { name: "a source-exceptions file renamed away and bundled with another path fails", state: asked({}, { files: { pageInfo: { hasNextPage: false }, nodes: [{ path: "docs/old.yaml", changeType: "RENAMED" }, { path: "core/Dockerfile", changeType: "MODIFIED" }], previousPaths: [SOURCE] } }), is: { do: "fail" }, why: "must go alone" },
   { name: "a rename whose source could not be read fails closed", state: asked({}, { files: { pageInfo: { hasNextPage: false }, nodes: [{ path: "docs/old.yaml", changeType: "RENAMED" }] } }), is: { do: "fail" }, why: "renamed files could not be read" },
-  { name: "a security-exceptions file renamed away still needs the head approval", state: asked({}, { files: { pageInfo: { hasNextPage: false }, nodes: [{ path: "docs/old.yaml", changeType: "RENAMED" }], previousPaths: [EXCEPTIONS] } }), is: { do: "wait", approval: true, appApprove: false }, why: "needs a person's approving review on its head" },
 ];
 
 test.each(ROWS)("the merge rule: $name", ({ state, review, path, stop, is, why, not }) => {

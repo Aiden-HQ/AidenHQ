@@ -3,7 +3,7 @@ import { RepoInput, z, type HostApi, REPO_NAME } from "@aidenhq/core-sdk";
 import { AUTHORITIES, closedIssues, DECISION_LABEL } from "@aidenhq/core-sdk/official";
 import { branchArg, errorDetail, HttpError, Refused, request, SHA, splitRepo, UNTRUSTED, writtenBy, type GitHub } from "./client.ts";
 import { parse } from "./json.ts";
-import { checkSummary, checksOf, decide, HOLD_LABEL, isHold, MergeState, UNCHECKED, type Path, type Review, type Rollup } from "./merge-rule.ts";
+import { checkSummary, checksOf, decide, EXCEPTIONS, HOLD_LABEL, isHold, MergeState, UNCHECKED, type Path, type Review, type Rollup } from "./merge-rule.ts";
 import { openMemberComments } from "./member-comments.ts";
 import { reviewCommentId, threads } from "./reads.ts";
 import { MUTATIONS } from "./writes.ts";
@@ -34,7 +34,7 @@ const number = z.number().int().min(1).max(9_999_999_999);
 
 const Ok = z.object({ ok: z.literal(true) });
 // What code review says beside its verdict: its important findings still open and the head's risk tier, when it knows them.
-const Facts = { open_important: z.number().int().min(0).optional(), tier: z.string().optional() };
+const Facts = { open_important: z.number().int().min(0).optional(), tier: z.string().optional(), requires_review: z.boolean().optional() };
 const Verdict = z.union([z.object({ none: z.literal(true) }), z.object({ verdict: z.literal("pass"), ...Facts }), z.object({ verdict: z.literal("wait"), reasons: z.array(z.object({ text: z.string() })), ...Facts })]);
 type ReviewView = { review: Review; findings: number | null; tier: string | null };
 
@@ -65,7 +65,7 @@ export async function reviewOf(ctx: HostApi, repo: string, number: number, head:
   // No code review module answers (turned off, or failed to load): no verdict, so nothing merges.
   if ("none" in v.data) return { review: { verdict: "wait", reasons: ["no code review module is on to give its verdict, and merging needs one"] }, findings: null, tier: null };
   const facts = { findings: v.data.open_important ?? null, tier: v.data.tier ?? null };
-  return v.data.verdict === "pass" ? { review: { verdict: "pass" }, ...facts } : { review: { verdict: "wait", reasons: v.data.reasons.map((r) => r.text) }, ...facts };
+  return v.data.verdict === "pass" ? { review: { verdict: "pass", reviewed: v.data.requires_review === true }, ...facts } : { review: { verdict: "wait", reasons: v.data.reasons.map((r) => r.text) }, ...facts };
 }
 const HostRefusal = z.object({ kind: z.literal("refused"), why: z.string() });
 
@@ -160,6 +160,27 @@ async function changedPaths(gh: GitHub, at: { owner: string; name: string; numbe
   }
 }
 
+/** The exceptions file's text at `ref`: `missing` where the file is not there, undefined where GitHub sends no text for it. */
+async function exceptionsAt(gh: GitHub, at: { owner: string; name: string }, ref: string, missing: "" | undefined): Promise<string | undefined> {
+  try {
+    const file = z.looseObject({ content: z.string(), encoding: z.literal("base64") }).safeParse(await gh.get(`/repos/${at.owner}/${at.name}/contents/${EXCEPTIONS}`, { ref }));
+    return file.success ? Buffer.from(file.data.content, "base64").toString("utf8") : undefined;
+  } catch (err) {
+    if (err instanceof HttpError && err.status === 404) return missing;
+    throw err;
+  }
+}
+
+/** The base's and the head's exceptions file for a PR that changes it, for the merge rule to tell what it adds. */
+async function readExceptionsChange(gh: GitHub, at: { owner: string; name: string }, pr: PrState): Promise<void> {
+  const files = pr.files;
+  const node = files?.nodes.find((f) => f.path === EXCEPTIONS);
+  if (!files || pr.state !== "OPEN" || (!node && !files.previousPaths?.includes(EXCEPTIONS))) return;
+  // Deleted or renamed away, the head has no file and adds nothing; missing for any other change, it was not read.
+  const [base, head] = await Promise.all([exceptionsAt(gh, at, pr.baseRefName, ""), exceptionsAt(gh, at, pr.headRefOid, !node || node.changeType === "DELETED" ? "" : undefined)]);
+  if (base !== undefined && head !== undefined) files.exceptions = { base, head };
+}
+
 /** The merge state, a writer's opinions, the head's checks and the changed files paged in full. `contexts: false` skips paging
  *  the check rollup and the file list for a reader that judges neither (a hold reads state alone). */
 async function mergeStateOf(gh: GitHub, at: { owner: string; name: string; number: number; contexts?: boolean }): Promise<MergeState> {
@@ -167,6 +188,7 @@ async function mergeStateOf(gh: GitHub, at: { owner: string; name: string; numbe
   const state = MergeState.parse(await gh.graphql("merge_state", { owner, name, number }));
   const pr = state.repository?.pullRequest;
   if (contexts && pr?.files) await changedPaths(gh, { owner, name, number }, pr.files);
+  if (contexts && pr) await readExceptionsChange(gh, { owner, name }, pr);
   // A writer's latest opinion past the first hundred: the same query, from its cursor (the rest of the state is read again, and unused).
   for (let page = 0; page < REVIEW_PAGES && pr?.latestOpinionatedReviews?.pageInfo?.hasNextPage; page++) {
     const more = MergeState.parse(await gh.graphql("merge_state", { owner, name, number, after: pr.latestOpinionatedReviews.pageInfo.endCursor })).repository?.pullRequest?.latestOpinionatedReviews;
