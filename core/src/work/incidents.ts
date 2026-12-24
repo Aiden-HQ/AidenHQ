@@ -222,10 +222,11 @@ const stalledRows = async (q: Pick<Tx, "query">, before: Date, task?: TaskId) =>
     await q.query(
       // The effects are read once: matched per task, under this collation the key patterns scan the whole table each time.
       `with incident as materialized (
-         select workspace_id, substr(effect_key, 15)::uuid as task from core.effects where effect_key like 'incident-task:%'),
+         select workspace_id, substr(effect_key, 15)::uuid as task from core.effects
+         where effect_key like 'incident-task:%' and ($2::uuid is null or effect_key = 'incident-task:' || $2::uuid::text)),
        stall as materialized (
          select workspace_id, split_part(effect_key, ':', 2) as task, max((result->>'at')::timestamptz) as at
-         from core.effects where effect_key like 'incident-stall:%:%' group by 1, 2)
+         from core.effects where effect_key like 'incident-stall:' || coalesce($2::uuid::text, '%') || ':%' group by 1, 2)
        select * from (
          select t.workspace_id, t.id, t.assignee_agent_id as agent,
            greatest(t.created_at,
