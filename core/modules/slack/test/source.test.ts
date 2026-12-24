@@ -890,7 +890,7 @@ test("a thread with replies that moved in the last week is read on every poll (o
   expect(old.asked).toEqual([tsAt(Date.parse(from("D1").since))]);
 });
 
-test("a DM recovery walk reads only stored threads with old roots, bounded, and still finds a gap reply under a parent within the week", async () => {
+test("a DM recovery walk reads the full eligible set of stored threads with old roots across bounded pages, and still finds a gap reply under a parent within the week", async () => {
   const [since, until] = [NOW - 12 * 60_000, NOW];
   const at = (msAgo: number) => tsAt(NOW - msAgo);
   const parent = { ts: at(3 * 86_400_000), thread_ts: at(3 * 86_400_000), user: "UY", text: "old question", reply_count: 1, latest_reply: at(5 * 60_000), reply_users: ["UOWNER"], reply_users_count: 1 };
@@ -928,9 +928,13 @@ test("a DM recovery walk reads only stored threads with old roots, bounded, and 
   let firstDone: boolean | undefined;
   let firstPage: string | undefined;
   let done = false;
+  const perCall: number[] = [];
+  let seenAsked = 0;
   for (let calls = 1; ; calls++) {
     const r = await fetchScope(env, "D1", { since: ISO(since), until: ISO(until), ...(page ? { page } : {}) }, state);
     if (!("page" in r)) throw new Error("no page");
+    perCall.push(asked.length - seenAsked);
+    seenAsked = asked.length;
     if (calls === 1) {
       firstDone = r.page.done;
       firstPage = r.page.next?.page;
@@ -954,14 +958,55 @@ test("a DM recovery walk reads only stored threads with old roots, bounded, and 
   expect(asked.some((a) => a.ts === falseOld || a.ts === falseInWindow)).toBe(false);
   expect(asked.filter((a) => a.ts === parent.ts)).toHaveLength(1);
   expect(asked.some((a) => a.ts === oldRoot)).toBe(true);
-  // The most recently active old threads are read; the rest are left out so a walk converges.
+  // The whole eligible set is read across bounded pages, most recently active first: no old thread is dropped, each is
+  // checked once, and no page exceeds the work bound.
   expect(asked.some((a) => a.ts === generated[0]?.ts)).toBe(true);
-  expect(asked.some((a) => a.ts === generated.at(-1)?.ts)).toBe(false);
+  expect(asked.some((a) => a.ts === generated.at(-1)?.ts)).toBe(true);
+  expect(new Set(asked.map((a) => a.ts)).size).toBe(asked.length);
+  expect(perCall.length).toBeGreaterThan(1);
+  expect(perCall.every((n) => n <= 200)).toBe(true);
   expect(asked.length).toBeLessThan(rows.length);
   // A gap reply under a parent within the week, and one under an old stored thread, are both kept as Intake's.
   const kept = read(items).map((i) => [String(i.row?.ts), i.requiredBy?.join()]);
   expect(kept).toContainEqual([at(5 * 60_000), "intake"]);
   expect(kept).toContainEqual([at(2 * 60_000), "intake"]);
+});
+
+test("a weekly cold pass over many stored roots continues across bounded pages, checks each once, and marks the sweep done", async () => {
+  const roots = Array.from({ length: 260 }, (_, i) => {
+    const ts = tsAt(NOW - 20 * 86_400_000 - i * 60_000);
+    return { thread_ts: ts, last_ts: ts, replied: false };
+  });
+  const asked: string[] = [];
+  const base = homeEnv(tapeEnv({ stored: (name) => (name === "known_threads" ? roots : []) }));
+  const env: Env = {
+    ...base,
+    async api(method, params = {}) {
+      if (method === "conversations.replies" && roots.some((r) => r.thread_ts === params.ts)) {
+        asked.push(String(params.ts));
+        return { ok: true, messages: [{ ts: String(params.ts), user: "UY", text: "root" }], response_metadata: { next_cursor: "" } };
+      }
+      return base.api(method, params);
+    },
+  };
+  const state: Record<string, unknown> = { type: ["im"] };
+  const pages: number[] = [];
+  let done = false;
+  for (let n = 0; n < 10 && !done; n++) {
+    const before = asked.length;
+    const r = await fetchScope(env, "D1", from("D1", n ? "threads" : undefined), state);
+    if (!("page" in r)) throw new Error("no page");
+    pages.push(asked.length - before);
+    Object.assign(state, r.page.state?.set ?? {});
+    for (const k of r.page.state?.del ?? []) delete state[k];
+    done = r.page.done;
+  }
+  expect(done).toBe(true);
+  expect(asked).toHaveLength(260);
+  expect(new Set(asked).size).toBe(260);
+  expect(pages.length).toBeGreaterThan(1);
+  expect(pages.every((n) => n <= 200)).toBe(true);
+  expect(state["cold"]).toEqual([String(NOW)]);
 });
 
 test("the weekly scope reads only stored threads with roots older than its week, and does not probe top-level rows", async () => {

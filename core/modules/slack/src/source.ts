@@ -15,8 +15,6 @@ const WEEK_DAYS = 7;
 const THREADS = "threads";
 // Reply pages yield after this many items, so one fetch's result stays bounded however many short threads a page names.
 const READ_ITEMS = 200;
-// The most recently active stored threads a history or weekly page reads beyond its own window.
-const KNOWN_THREADS = 250;
 // The file keys a scope remembers staging (the overlap re-reads recent messages): the most recent this many.
 const FILES_KEPT = 500;
 // Why a served conversation no reader of ours can see is recorded as one accessibility loss.
@@ -705,9 +703,10 @@ async function channelPage(env: Env, me: Me, channel: string, from: From, state:
   }
   // A first reply to a parent older than the page's window never names a thread in the history: the warehouse's threads the owner
   // is in are read too. A live poll reads a thread active in the last week every time, and the rest (a DM's possible roots
-  // included) on the weekly pass. A history walk and the weekly sweep read only stored threads whose root is older than their
-  // window: a page already returns in-window roots, and a top-level message in a DM is not a thread. The most recently active
-  // are read, bounded per walk so it always converges.
+  // included) on the weekly pass, which is where a first reply to a stored root that had none yet is found. A history walk and
+  // the weekly sweep read only stored threads whose root is older than their window: a page already returns in-window roots, and
+  // a top-level message in a DM is not a thread. They read the whole eligible set, most recently active first, across bounded
+  // `threads` pages so the walk converges without dropping a thread.
   const coldAt = Number(strings(state.cold)[0] ?? 0);
   const coldDue = now - coldAt >= WEEK_DAYS * DAY;
   if (first) {
@@ -716,7 +715,7 @@ async function channelPage(env: Env, me: Me, channel: string, from: From, state:
     if (walk === "history" || week) {
       const older = [...stored].filter(([ts, t]) => t.replied && Number(ts) < Number(historyOldest) && !named.has(ts));
       older.sort((a, b) => Number(b[1].last) - Number(a[1].last));
-      for (const [ts] of older.slice(0, KNOWN_THREADS)) named.set(ts, oldest);
+      for (const [ts] of older) named.set(ts, oldest);
     } else {
       // A thread that has replies and moved this week is read every poll; one with none yet or gone quiet, on the weekly pass: the
       // live feed and a history root's own reply count find a first reply sooner.
