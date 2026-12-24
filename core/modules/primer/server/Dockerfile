@@ -13,10 +13,10 @@ WORKDIR /src
 RUN corepack enable
 # Force the vulnerable transitive deps of the @primer/api deploy to their fixed releases. The upstream lockfile is
 # frozen, so the versions are pinned in the workspace before it resolves; minimumReleaseAgeExclude lifts the 14-day gate
-# for these security fixes (GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh, GHSA-w3gc-668g-rf8f, GHSA-hrxw-jjj6-2g2j, GHSA-wp8c-jm64-5g84).
+# for these security fixes (GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh, GHSA-w3gc-668g-rf8f, GHSA-hrxw-jjj6-2g2j, GHSA-wp8c-jm64-5g84, GHSA-42h4-gpjh-8xhf, GHSA-67qx-9g9r-35qr).
 RUN sed -i \
-      -e "s|^overrides:\$|overrides:\n  cross-spawn: '7.1.1'\n  dompurify: '3.5.0'\n  parse5: '8.1.1'|" \
-      -e "s|^minimumReleaseAgeExclude: \[\]\$|minimumReleaseAgeExclude:\n  - cross-spawn\n  - dompurify\n  - parse5|" \
+      -e "s|^overrides:\$|overrides:\n  cross-spawn: '7.1.1'\n  dompurify: '3.5.0'\n  domutils: '4.1.0'\n  parse5: '8.1.1'|" \
+      -e "s|^minimumReleaseAgeExclude: \[\]\$|minimumReleaseAgeExclude:\n  - cross-spawn\n  - dompurify\n  - domutils\n  - parse5|" \
       pnpm-workspace.yaml
 RUN pnpm install --lockfile-only --ignore-scripts
 RUN pnpm install --frozen-lockfile --ignore-scripts
