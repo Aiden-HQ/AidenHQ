@@ -259,7 +259,7 @@ export async function closeOffModuleIncidents(store: Store, deps: WorkDeps): Pro
       await notice(w, c.id, { body: `Closed: the ${c.name} module is off, so it no longer watches this.`, by: { kind: "system" }, effectKey: key, item: "incident" });
       await close(w, c.id, "cancelled", { kind: "system" }, { key: `${key}|close`, item: "incident" });
       await tx.query("delete from core.effects where workspace_id = $1 and effect_key = $2", [w.ws, receipt(c.name, c.result.cause, c.result.episode)]);
-    }).catch((e: unknown) => log("error", "incidents", `could not close ${c.name}'s incident ${c.id}`, e));
+    }).catch((e: unknown) => log("error", "scheduler", `could not close ${c.name}'s incident ${c.id}`, e));
   }
 }
 
