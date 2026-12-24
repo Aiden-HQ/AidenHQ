@@ -1,6 +1,7 @@
 import { Absurd, CancelledTask, FailedTask, SuspendTask, TimeoutError, type ClaimedTask, type JsonValue, type TaskContext } from "absurd-sdk";
 import { z } from "zod";
 import { log } from "../kinds/index.ts";
+import { dueClock, type DueClock } from "../proc/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { claimScope, WAKE, wakeLoop } from "./wake.ts";
 
@@ -66,7 +67,7 @@ type EngineOpts = {
   leaseSeconds: number;
   retry?: { attempts: number; baseSeconds: number };
   concurrency?: number;
-  backstopMs?: number;
+  clock?: DueClock;
   // The claim loop starts only when this resolves (the reopen gate); closing before then abandons it. Absent: it starts now.
   open?: Promise<void>;
 };
@@ -129,7 +130,7 @@ export async function startEngine(store: Store, handlersFor: (engine: Engine) =>
   let abandon!: () => void;
   const abandoning = new Promise<void>((resolve) => (abandon = resolve));
   const begin = async () => {
-    wake = await wakeLoop(store, absurd, { lease: o.leaseSeconds, concurrency: o.concurrency ?? 16, backstopMs: o.backstopMs ?? 1000 });
+    wake = await wakeLoop(store, absurd, { lease: o.leaseSeconds, concurrency: o.concurrency ?? 16, clock: o.clock ?? dueClock(store.pool) });
     if (abandoned) await wake.stop();
   };
   const started = o.open ? Promise.race([o.open, abandoning]).then(() => (abandoned ? undefined : begin())) : begin();

@@ -4,6 +4,15 @@ How module handlers receive events and how sources and search are fed. Paths are
 
 ## Source passes
 
+- Timed work (`src/proc/due.ts`, `dueClock`): the kernel polls the database with one statement a second, "is anything due?". Each
+  background loop (the scheduler and its routines, the engine's claims, event delivery, owner notices, the task search index) is a
+  lane of steps, and a step's `due` is the select of the rows it works on: the check asks `exists` of that same select, and the
+  lane passes, handing each step its rows, only on yes, on its own NOTIFY, or once a minute. A wait held in memory (a module's
+  backoff, a spend cooldown) leaves its rows out of the select until it ends; upkeep on a memory clock (`everyMs`) costs no query.
+  When the check fails or has not answered by the next tick, every lane passes as if it had said yes. A `due` select names only
+  what a pass would act on: a row it would leave as it is (input before a model has worked, a held routine's backlog) would
+  otherwise bring a pass every second. The embedding and summary lanes are asked every fifth tick.
+
 - Source passes (`src/sources/pass.ts`): the scheduler's due pass claims each due scope in its own transaction (`for update skip locked`), and every holder of several scope rows (the reconcile) locks them in scope order. A vendor's rate limit is the account's: one write to `core.source_accounts` (`paused_until`, the Retry-After or a backoff doubling from 30 s; `limits`; `max_passes`), never to its scopes. No pass of a paused account starts, a queued one gives its scope back unrecorded, and an account has at most 8 passes in flight (halved per limit, one more per good page), so a pause that ends never starts every due scope at once. The bound is the account's own, with none shared between accounts, so one source's backlog (a Slack history) never delays another's feed. `fleet_status` lists a scope due over an hour ago that never ran as `failing_sources` with `overdue_since`; a one-time scope that finished (`every_ms` 0, no next pass) is done, not stale.
 
 ## Module delivery

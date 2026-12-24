@@ -101,3 +101,6 @@ cite them) for any change under `core/` that touches them; the other areas are `
   items do, on that module's rules in `core/evals/modules.ts`), at 80% coverage or more; the report informs and does not
   block, and is re-run as new runs are captured. Reports hold counts only; no case text enters a repo, a log or CI. See ADR
   0020. Enforced by: `core/test/flows/evals.test.ts`, `core/test/flows/evals-intake.test.ts`.
+- **[R:core.one-due-check]** MUST: kernel work that comes due with time is a step of a lane on the kernel's one due clock
+  (`core/src/proc/due.ts`), its `due` select naming exactly the rows a pass would act on, never a loop that polls the database
+  on its own timer. Enforced by: `core/test/flows/due-check.test.ts` (each kind runs on the check alone; an idle kernel's statements a second).

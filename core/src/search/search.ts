@@ -5,8 +5,8 @@ import { z } from "zod";
 import { read } from "../events/index.ts";
 import { taskIdentifier, stripHidden, TaskId, WorkspaceId, type Refusal, OPEN_TASK, log } from "../kinds/index.ts";
 import { noteCall, type CallRecord, type KeyedBilling } from "../policy/index.ts";
-import { workspaces, type Store, type Tx } from "../store/index.ts";
-import { serialPass } from "../proc/index.ts";
+import type { Store, Tx } from "../store/index.ts";
+import { dueClock, type DueClock, type DueRows } from "../proc/index.ts";
 import { EMBEDDING_PROVIDER, EMBEDDING_USD_PER_M, keyedTurn, ModelError, unfenced, zeroReceipt, type ModelPick, type Models, type Receipt, type Turn, type TurnRequest } from "../models/index.ts";
 import { SearchableResult, type Searchable } from "@aidenhq/core-sdk";
 import { fence } from "@aidenhq/core-sdk/fence";
@@ -40,6 +40,8 @@ const RRF_K = 60;
 // A page ranks within one fixed pool, so a later page never reorders an earlier one; the pool is also how far paging reaches.
 const PER_SIDE = 250;
 const BATCH = 500;
+// The embed and summary lanes are asked about this seldom: no index finds a summary owed, and a call another process holds stays due.
+const SEARCH_TICKS = 5;
 const EMBED_BATCH = 20;
 const REFUSED_COOLDOWN_MS = 60_000;
 const QUERY_EMBED_MS = 2_500;
@@ -194,7 +196,7 @@ export type SearchPorts = {
 const estimateUsd = (text: string) => (Math.ceil(text.length / 3) * EMBEDDING_USD_PER_M * 2) / 1e6;
 const refused = (r: unknown): r is Refusal => typeof r === "object" && r !== null && "kind" in r && r.kind === "refused";
 
-const Stale = z.object({ task_id: TaskId, doc_hash: z.string(), doc: z.string(), embed_tries: z.number(), embed_model: z.string().nullable() });
+const Stale = z.object({ part: z.number(), workspace_id: WorkspaceId, task_id: TaskId, doc_hash: z.string(), doc: z.string(), embed_tries: z.number(), embed_model: z.string().nullable() });
 const BACKOFF_MS = 60_000;
 const BACKOFF_CAP_MS = 3_600_000;
 
@@ -247,29 +249,17 @@ function summaryOf(answer: string): { summary: string; tags: string[] } {
   return { summary: body.summary.slice(0, 600), tags: (body.tags ?? []).map((t) => t.trim().toLowerCase().slice(0, 40)).filter(Boolean).slice(0, 8) };
 }
 
-// Summarises eligible rows whose text changed, then rebuilds the row so the summary joins its document; a failed try backs off, and a row behind its task is rebuilt first so no row heads the queue for good.
-async function summaryPass(store: Store, s: NonNullable<SearchPorts["summaries"]>, p: SearchPorts, ws: WorkspaceId, cleaned: Set<WorkspaceId>): Promise<"refused" | undefined> {
-  if (!s.on()) {
-    if (cleaned.has(ws)) return;
-    // Turned off: every row still holding a summary is rebuilt without it; once none is left the pass asks nothing until it is on again.
-    const { rows } = await store.pool.query("select task_id from core.task_search where workspace_id = $1 and summary is not null limit $2", [ws, BATCH]);
-    for (const r of rows) await store.tx((tx) => indexTask(tx, ws, TaskId.parse(r.task_id), false));
-    if (rows.length < BATCH) cleaned.add(ws);
-    return;
-  }
-  cleaned.delete(ws);
-  if (p.ready?.("summary") === false) return;
-  const { rows } = await store.pool.query(
-    `select s.task_id, s.base_hash, s.summary_tries from core.task_search s join core.tasks t on t.workspace_id = s.workspace_id and t.id = s.task_id
-     where s.workspace_id = $1 and (s.base_hash is null or s.base_hash is distinct from s.summary_of) and (s.summary_after is null or s.summary_after <= now())
-       and (${OPEN_TASK("t")} or t.closed_at > now() - make_interval(days => $3))
-     order by s.updated_at limit $2`,
-    [ws, SUMMARY_BATCH, SUMMARY_DAYS],
-  );
+// The rows a summary is owed for: their text changed since the last one, and no backoff holds them.
+const summaryDue: DueRows = (bind) => `select s.workspace_id, s.task_id, s.base_hash, s.summary_tries from core.task_search s join core.tasks t on t.workspace_id = s.workspace_id and t.id = s.task_id
+     where (s.base_hash is null or s.base_hash is distinct from s.summary_of) and (s.summary_after is null or s.summary_after <= now())
+       and (${OPEN_TASK("t")} or t.closed_at > now() - make_interval(days => ${bind(SUMMARY_DAYS)}))
+     order by s.updated_at limit ${bind(SUMMARY_BATCH)}`;
+// Summarises them, then rebuilds each row so the summary joins its document; a failed try backs off, and a row behind its task is rebuilt first so no row heads the queue for good.
+async function summarise(store: Store, s: NonNullable<SearchPorts["summaries"]>, p: SearchPorts, rows: Record<string, unknown>[]): Promise<"refused" | undefined> {
   for (const r of rows) {
     // Turned off while this batch ran: nothing more is sent.
     if (!s.on()) return;
-    const [task, tries] = [TaskId.parse(r.task_id), z.number().parse(r.summary_tries)];
+    const [ws, task, tries] = [WorkspaceId.parse(r.workspace_id), TaskId.parse(r.task_id), z.number().parse(r.summary_tries)];
     const loaded = await store.tx((tx) => loadDocInput(tx, ws, task));
     if (!loaded) continue;
     const hash = baseHash(loaded.input);
@@ -314,19 +304,21 @@ async function summaryPass(store: Store, s: NonNullable<SearchPorts["summaries"]
 // and the vector lands with the settlement. A failed call leaves the row keyword-only and retries after a backoff (a minute,
 // doubling, to an hour), each retry under its own spend key; a backoff earned under another model does not hold this one
 // back. A spend refusal leaves the row stale, and the pass tries again after a cooldown.
-async function embedPass(store: Store, p: SearchPorts, ws: WorkspaceId): Promise<"refused" | undefined> {
-  const embed = p.embed;
-  if (!embed || p.ready?.("embed") === false) return;
+const embedDue = (model: string): DueRows => (bind) => {
   // Two reads, each on its own index: rows whose text moved (the partial index), then rows whose vector is another model's.
-  const due = (stale: string) =>
-    store.pool.query(
-      `select task_id, doc_hash, doc, embed_tries, embed_model from core.task_search
-       where workspace_id = $1 and ${stale} and (embed_after is null or embed_after <= now() or embed_model < $3 or embed_model > $3) order by updated_at limit $2`,
-      [ws, EMBED_BATCH, p.model],
-    );
-  const moved = (await due("embedded_hash is distinct from doc_hash")).rows;
-  const rows = moved.length < EMBED_BATCH ? [...moved, ...(await due("embedded_hash is not distinct from doc_hash and (model < $3 or model > $3)")).rows].slice(0, EMBED_BATCH) : moved;
-  for (const row of rows.map((r) => Stale.parse(r))) {
+  const due = (part: number, stale: (m: string) => string) => {
+    const m = bind(model);
+    return `(select ${part} as part, workspace_id, task_id, doc_hash, doc, embed_tries, embed_model from core.workspaces w join core.task_search on workspace_id = w.id
+       where ${stale(m)} and (embed_after is null or embed_after <= now() or embed_model < ${m} or embed_model > ${m}) order by updated_at limit ${bind(EMBED_BATCH)})`;
+  };
+  return `${due(0, () => "embedded_hash is distinct from doc_hash")} union all ${due(1, (m) => `embedded_hash is not distinct from doc_hash and (model < ${m} or model > ${m})`)}`;
+};
+async function embedRows(store: Store, p: SearchPorts, found: Record<string, unknown>[]): Promise<"refused" | undefined> {
+  const embed = p.embed;
+  if (!embed) return;
+  const rows = found.map((r) => Stale.parse(r)).sort((a, b) => a.part - b.part).slice(0, EMBED_BATCH);
+  for (const row of rows) {
+    const ws = row.workspace_id;
     const tries = row.embed_model === null || row.embed_model === p.model ? row.embed_tries : 0;
     // The model is in the key: a switch embeds each row once more, under its own charge.
     const key = `embed:${row.task_id}:${p.model}:${row.doc_hash}${tries ? `:${tries}` : ""}`;
@@ -373,10 +365,9 @@ const DOC_EVENT = /^(task\.|comment\.added$|write\.delivered$|attempt\.(done|fai
 // of an agent a `settings.changed` renamed, is rebuilt from its current state in the pass's transaction (a rebuild that
 // finds nothing changed writes nothing), then the embedder runs. Tasks no event names are found once per process, when
 // each workspace is first read; after a gap in the log every task is rebuilt.
-export function startSearchIndexer(store: Store, p: SearchPorts, o: { backstopMs?: number } = {}) {
+export function startSearchIndexer(store: Store, p: SearchPorts, o: { clock?: DueClock } = {}) {
   let coolUntil = 0;
   const booted = new Set<WorkspaceId>();
-  const summarised = new Set<WorkspaceId>();
   const indexWorkspace = async (ws: WorkspaceId) => {
     for (;;) {
       const first = !booted.has(ws);
@@ -416,41 +407,70 @@ export function startSearchIndexer(store: Store, p: SearchPorts, o: { backstopMs
       if (!more) return;
     }
   };
-  const pass = async () => {
-    const wss = await workspaces(store);
-    for (const ws of wss) {
-      await indexWorkspace(ws);
-    }
-    embeds.kick();
-    summaries.kick();
-  };
-  let summaryCool = 0;
+  const clock = o.clock ?? dueClock(store.pool);
   // Embedding waits on a vendor, so it runs beside the event reader: a slow provider never holds up keyword indexing.
-  const embed = async () => {
-    const wss = await workspaces(store);
-    for (const ws of wss) if (Date.now() >= coolUntil && (await embedPass(store, p, ws)) === "refused") coolUntil = Date.now() + REFUSED_COOLDOWN_MS;
-  };
+  const embeds = clock.lane(
+    "search-embed",
+    [
+      {
+        name: "embed",
+        when: () => p.embed !== undefined && p.ready?.("embed") !== false && Date.now() >= coolUntil,
+        due: embedDue(p.model),
+        run: async (rows) => {
+          if ((await embedRows(store, p, rows)) === "refused") coolUntil = Date.now() + REFUSED_COOLDOWN_MS;
+        },
+      },
+    ],
+    { everyTicks: SEARCH_TICKS },
+  );
   // Summaries are their own worker: a chat model that is slow or down never delays an embedding. A summarised row is
   // embedded again with its summary.
-  const summarizeAll = async () => {
-    const s = p.summaries;
-    if (!s) return;
-    const wss = await workspaces(store);
-    for (const ws of wss) {
-      if (Date.now() < summaryCool) continue;
-      try {
-        if ((await summaryPass(store, s, p, ws, summarised)) === "refused") summaryCool = Date.now() + REFUSED_COOLDOWN_MS;
-      } catch (e) {
-        log("error", "search", "summary pass failed", e);
-        summaryCool = Date.now() + REFUSED_COOLDOWN_MS;
-      }
-    }
-    embeds.kick();
-  };
-  const backstopMs = o.backstopMs ?? 5000;
-  const embeds = serialPass("search-embed", embed, backstopMs);
-  const summaries = serialPass("search-summary", summarizeAll, backstopMs);
-  const loop = serialPass("search", pass, backstopMs);
+  let summaryCool = 0;
+  let cleared = false;
+  const s = p.summaries;
+  const summaries = clock.lane(
+    "search-summary",
+    s
+      ? [
+          {
+            name: "summarise",
+            when: () => s.on() && p.ready?.("summary") !== false && Date.now() >= summaryCool,
+            due: summaryDue,
+            run: async (rows) => {
+              const refusedOne = await summarise(store, s, p, rows).catch((e: unknown) => (log("error", "search", "summary pass failed", e), "refused" as const));
+              if (refusedOne) summaryCool = Date.now() + REFUSED_COOLDOWN_MS;
+              embeds.kick();
+            },
+          },
+          {
+            // Turned off: every row still holding a summary is rebuilt without it; once none is left nothing is asked until it is on again.
+            name: "drop summaries",
+            when: () => (s.on() ? (cleared = false) : !cleared),
+            everyMs: 0,
+            run: async () => {
+              const { rows } = await store.pool.query("select workspace_id, task_id from core.task_search where summary is not null limit $1", [BATCH]);
+              cleared = rows.length < BATCH;
+              for (const r of rows) await store.tx((tx) => indexTask(tx, WorkspaceId.parse(r.workspace_id), TaskId.parse(r.task_id), false));
+              embeds.kick();
+            },
+          },
+        ]
+      : [],
+    { everyTicks: SEARCH_TICKS },
+  );
+  const loop = clock.lane("search", [
+    {
+      name: "index",
+      // Behind the log's head, or not yet scanned for tasks no event names since this process started.
+      due: (bind) => `select h.workspace_id from events.heads h left join core.task_search_cursor c on c.workspace_id = h.workspace_id
+        where c.position is null or c.position < h.position or not (h.workspace_id = any(${bind([...booted])}::uuid[]))`,
+      run: async (rows) => {
+        for (const r of rows) await indexWorkspace(WorkspaceId.parse(r.workspace_id));
+        embeds.kick();
+        summaries.kick();
+      },
+    },
+  ]);
   const listening = store.listen("events", { notify: loop.kick, reconnected: loop.kick });
   return {
     // Index every pending event, then summarise and embed what changed.

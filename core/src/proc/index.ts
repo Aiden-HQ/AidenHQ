@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 
+export { dueClock, dueRows, type DueClock, type DueRows, type DueStep } from "./due.ts";
 export { keyedSerial, observeSteps, serialLane, serialPass, singleFlight, steps, within } from "./pass.ts";
 
 export type Supervised = {

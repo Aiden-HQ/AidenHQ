@@ -1,6 +1,7 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
+import { dueClock } from "../../src/proc/index.ts";
 import { AttemptId, type Actor, type AgentId, type TaskId } from "../../src/kinds/index.ts";
 import { engineUpkeep } from "../../src/engine/index.ts";
 import { recordNotice } from "../../src/events/index.ts";
@@ -735,7 +736,7 @@ test("a wedged earlier step never holds a due routine: its lane files and starts
         return [];
       }
     });
-  const s = startScheduler(w.core.store, { engine: w.core.engine, now: () => at, attests: () => false }, { backstopMs: 100 });
+  const s = startScheduler(w.core.store, { engine: w.core.engine, now: () => at, attests: () => false }, { clock: dueClock(w.core.store.pool, { tickMs: 100 }) });
   try {
     const run = await until(
       "the due routine's run",

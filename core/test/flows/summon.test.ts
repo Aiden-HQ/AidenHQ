@@ -1,6 +1,7 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { z } from "zod";
+import { dueClock } from "../../src/proc/index.ts";
 import { startRouter } from "../../src/conversation/index.ts";
 import { append, prune } from "../../src/events/index.ts";
 import { TaskId, WorkspaceId, type AgentId } from "../../src/kinds/index.ts";
@@ -1410,8 +1411,8 @@ async function holdWorld() {
     // Starts the real consumer over this router (its replay is the Board's).
     consume() {
       h.consumer ??= startConsumer(w.core.store, w.core.work, {
-        backstopMs: 60_000,
-        route: router.pass,
+        clock: dueClock(w.core.store.pool, { tickMs: 60_000 }),
+        route: router,
         replayRoute: router.replay,
         ports: { workspace: w.ws, subscribers: { handle: async (_m, _h, events) => (seen.push(...events), []) }, callsOf: () => ({ tools: {} }) },
       });

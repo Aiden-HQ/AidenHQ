@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
+import { dueClock } from "../../src/proc/index.ts";
 import { effectKey } from "../../src/engine/index.ts";
 import { AgentId, AttemptId, TaskId, WorkspaceId, type AttemptRef } from "../../src/kinds/index.ts";
 import { billedCall, PolicyRefused, releaseUnstarted, reserveKeyed, settle, stampGeneration, type Limits } from "../../src/policy/index.ts";
@@ -718,7 +719,7 @@ test("the hourly retention runs beside the scheduler's passes, and a close waits
   const s = startScheduler(
     x.core.store,
     { engine: x.core.engine, now: () => new Date(), attests: () => false },
-    { ticks: false, backstopMs: 20, due: async () => void passes++, retain: async () => (started.resolve(), gate.promise) },
+    { ticks: false, clock: dueClock(x.core.store.pool, { tickMs: 20 }), due: [{ name: "passes", everyMs: 0, run: async () => void passes++ }], retain: async () => (started.resolve(), gate.promise) },
   );
   let closed = false;
   let closing: Promise<void> | undefined;

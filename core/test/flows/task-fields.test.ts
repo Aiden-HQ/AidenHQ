@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
+import { dueClock } from "../../src/proc/index.ts";
 import { TaskId } from "../../src/kinds/index.ts";
 import { assign, comment, createTask, markRead, merge, plan, snooze, startScheduler } from "../../src/work/index.ts";
 import { world, type World } from "../fixture.ts";
@@ -15,7 +16,7 @@ const row = async (id: TaskId) => (await w.q("select bucket, bucket_rank, bucket
 const DAY = 86_400_000;
 // A scheduler on the test clock; its first pass starts at once and runs the stale pass, so wait it out before setting rows up.
 const scheduler = async () => {
-  const s = startScheduler(w.core.store, { engine: w.core.engine, now: () => new Date(Date.now() + w.clock.offsetMs), attests: () => false }, { backstopMs: 3_600_000 });
+  const s = startScheduler(w.core.store, { engine: w.core.engine, now: () => new Date(Date.now() + w.clock.offsetMs), attests: () => false }, { clock: dueClock(w.core.store.pool, { tickMs: 3_600_000 }) });
   await s.pass();
   return s;
 };

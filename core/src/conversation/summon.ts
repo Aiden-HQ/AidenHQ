@@ -4,7 +4,7 @@ import { append, read, type Logged } from "../events/index.ts";
 import { Actor, AgentId, TaskId, WorkspaceId, errText, log, refuse, type Principal, type Provenance, type Refusal, OPEN_TASK } from "../kinds/index.ts";
 import { admitClaim, admitLine, askKeyOf, freshAsk, isOutsiderMessage, policyFor, recordAsk, type AdmitDecision, type ClaimRef } from "../policy/index.ts";
 import type { LoadedSource, SourceCalls, Summon } from "../sources/index.ts";
-import { workspaces, type Store, type Tx, lockSummon } from "../store/index.ts";
+import { type Store, type Tx, lockSummon } from "../store/index.ts";
 import { authorityFor, comment, conversationChat, conversationKey, createTask, eventConversation, leadAgent, originalsOf, type Conversation, type ReplyTarget, type W, type WorkDeps } from "../work/index.ts";
 import { echoSigned, type ToolResult } from "../writes/index.ts";
 import { matchSummons, ownerAddressed, route, type OpenClaim, type Route, type Teammate } from "./decide.ts";
@@ -769,7 +769,9 @@ const advanceRouter = (tx: Tx, ws: WorkspaceId, after: bigint, to: bigint, now: 
     [ws, to.toString(), after.toString(), now],
   );
 
-export function startRouter(d: RouterDeps, o: { backstopMs?: number; maxEvents?: number; budgetMs?: number } = {}) {
+const ROUTERS_BEHIND = `select h.workspace_id from events.heads h left join core.subscriptions s on s.workspace_id = h.workspace_id and s.owner_kind = 'router'
+  where s.position is null or s.position < h.position`;
+export function startRouter(d: RouterDeps, o: { maxEvents?: number; budgetMs?: number } = {}) {
   const maxEvents = o.maxEvents ?? ROUTE_PASS_EVENTS;
   const budgetMs = o.budgetMs ?? ROUTE_PASS_MS;
   // Counted failures per `ws:position`.
@@ -864,12 +866,10 @@ export function startRouter(d: RouterDeps, o: { backstopMs?: number; maxEvents?:
   };
   const pass = async () => {
     const deadline = performance.now() + budgetMs;
-    for (const ws of await workspaces(d.store)) {
+    // A workspace whose router is at the log's head is left out with no transaction (a hint only: a pass takes the router's lock and reads again).
+    for (const ws of (await d.store.pool.query(ROUTERS_BEHIND)).rows.map((r) => WorkspaceId.parse(r.workspace_id))) {
       // One workspace's failure is logged and the others are routed.
       try {
-        // The router is at the log's head: one plain read ends the workspace's pass, with no transaction (a hint only: a pass that
-        // goes on takes the router's lock and reads again).
-        if ((await d.store.pool.query("select 1 from core.subscriptions s join events.heads h on h.workspace_id = s.workspace_id where s.workspace_id = $1 and s.owner_kind = 'router' and s.position >= h.position", [ws])).rowCount) continue;
         await d.store.pool.query("insert into core.subscriptions (workspace_id, owner_kind) values ($1, 'router') on conflict (workspace_id) where owner_kind = 'router' do nothing", [ws]);
         let routed = 0;
         let skipped = 0;
@@ -913,7 +913,7 @@ export function startRouter(d: RouterDeps, o: { backstopMs?: number; maxEvents?:
       log("info", "consumer", `replay by ${by.kind} drains ${row.queue ?? `event ${original}`}`);
       return undefined;
     });
-  return { pass, replay };
+  return { pass, replay, due: () => ROUTERS_BEHIND };
 }
 
 const ClaimRow = z.object({
