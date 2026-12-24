@@ -79,7 +79,7 @@ const needsBody = (today: string, parked: string) => `with n as (
       left join core.agents g on g.workspace_id = x.workspace_id and g.id = x.agent_id
     where x.workspace_id = $1 and x.state = 'unknown' and x.origin->>'kind' is distinct from 'system' and x.closed_at is null
       and (x.owner_needed_at is not null or (x.proof_ended_at is not null and not (t.assignee_agent_id is not null and ${OPEN_TASK("t")})))
-      and not exists (select 1 from core.tools k where k.workspace_id = x.workspace_id and k.connection = x.connection and k.tool = x.tool and k.visibility = 'workspace')
+      and x.visibility is distinct from 'workspace'
       and ${awake("'write:' || x.id")}
   )`;
 // `$8` widens the page by the number of asks: the first read holds every ask, then `limit` to-dos.

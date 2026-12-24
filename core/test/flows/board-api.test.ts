@@ -816,6 +816,25 @@ test("a workspace write is never a delivery row, taskless or closed; an external
   expect(await delivery()).toEqual([]);
 });
 
+test("a delivery row follows the visibility a write was sent under, not a later tool revision", async () => {
+  const x = await open({ executor: { execute: async () => ({ outcome: "unknown", why: "the answer was lost" }) } });
+  await x.q("insert into core.tools (workspace_id, connection, tool, access, visibility) values ($1, 'notes', 'log', 'write', 'workspace'), ($1, 'chat', 'send', 'write', 'workspace')", [x.ws]);
+  const delivery = async () =>
+    (await z.object({ needs: z.object({ rows: z.array(z.looseObject({ kind: z.string(), id: z.string() })) }) }).parse((await x.call("GET", "/api/home")).body)).needs.rows.filter((r) => r.kind === "delivery");
+  // A workspace write whose tool is later reclassified external stays off the Board.
+  expect(await x.core.writes.ownerWrite(x.ws, { connection: "notes", tool: "log", args: { entries: [] }, user: x.ownerId, key: "ws-then-ext" })).toEqual({ kind: "unknown" });
+  await x.q("update core.tools set visibility = 'external' where connection = 'notes' and tool = 'log'");
+  await x.core.writes.proveUnknowns();
+  expect(await delivery()).toEqual([]);
+  // An external write whose tool is later reclassified workspace still reaches the Board.
+  await x.q("update core.tools set visibility = 'external' where connection = 'chat' and tool = 'send'");
+  expect(await x.core.writes.ownerWrite(x.ws, { connection: "chat", tool: "send", args: { text: "mine" }, user: x.ownerId, key: "ext-then-ws" })).toEqual({ kind: "unknown" });
+  const ext = WriteId.parse((await x.q("select id from core.writes where tool = 'send' and state = 'unknown'"))[0].id);
+  await x.q("update core.tools set visibility = 'workspace' where connection = 'chat' and tool = 'send'");
+  await x.core.writes.proveUnknowns();
+  expect((await delivery()).map((r) => r.id)).toEqual([ext]);
+});
+
 test("a write already unknown before the upgrade closes quietly; one that went unknown since still reaches the owner", async () => {
   // A vendor that would prove any write delivered: a closed write never asks it.
   let vendorAsked = 0;

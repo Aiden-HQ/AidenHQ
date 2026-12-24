@@ -31,7 +31,7 @@ cite them) for any change under `core/` that touches them; the other areas are `
   the owning module's proof (`hook:status`), by the owning agent (`delivered` only) citing a read-back its own run made after the
   write became unknown on the write's connection and account, one result record holding the write's own text, its target and a
   message time at or after the write, or by the owner. Checks follow the write's own backoff from `unknown_at` until proof,
-  `unsupported` or 7 days; background checks of an attempt's write only observe. A write whose tool declares `visibility: workspace`
+  `unsupported` or 7 days; background checks of an attempt's write only observe. A write sent under a tool declared `visibility: workspace` (its visibility recorded on the write, so a later module revision cannot reclassify it)
   is never escalated to the owner: checks ending or an agent's `unverifiable` leaves it `unknown`, unconfirmed, and out of the
   delivery cards. A write already `unknown` when its install took
   those checks is closed unverified at the upgrade (`closed_at`), asking no agent and no owner. The proof may resume only the approved suffix of the stored plan once it

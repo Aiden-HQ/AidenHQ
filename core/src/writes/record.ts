@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { effectKey, waitName, type Engine, type StepCtx } from "../engine/index.ts";
 import { append, recordNotice } from "../events/index.ts";
-import { Actor, AgentId, AttemptId, Authority, refuse, ToolOutside, TaskId, UserId, WorkspaceId, WriteId, type AttemptRef, type Input, type Refusal, errText, OPEN_TASK, log } from "../kinds/index.ts";
+import { Actor, AgentId, AttemptId, Authority, refuse, ToolOutside, TaskId, UserId, Visibility, WorkspaceId, WriteId, type AttemptRef, type Input, type Refusal, errText, OPEN_TASK, log } from "../kinds/index.ts";
 import { actionOf, holds, holdsUnderTaskLock, normalizedArgs, PolicyRefused, provenanceOfWrite, type Authorized, type Verdict } from "../policy/index.ts";
 import { lockNumbering, type Store, type Tx } from "../store/index.ts";
 import { signedFieldsIn, signedPaths, withField, fieldAt, SIGN_AS, signatureAs, type SignAs } from "@aidenhq/core-sdk";
@@ -98,6 +98,7 @@ const WriteRow = z.object({
   closed_at: z.date().nullable(),
   wait_task: TaskId.nullable(),
   rules: z.object({ access: z.string(), review: z.string(), rule: z.string().optional(), signs: z.string().nullable(), via: z.string().optional(), pin: z.string().optional(), boundReply: z.literal(true).optional(), gated: z.literal(true).optional(), destination: z.string().optional(), ownerGranted: z.literal(true).optional() }).nullable(),
+  visibility: Visibility.nullable(),
   unreached: z.boolean(),
   policy_id: z.uuid().nullable(),
   ask_id: z.uuid().nullable(),
@@ -208,7 +209,7 @@ async function approvalOf(tx: Tx, ws: WorkspaceId, w: { id: string; digest: stri
 
 async function loadWrite(tx: Tx, ws: WorkspaceId, id: string): Promise<WriteRow> {
   const { rows } = await tx.query(
-    "select id, task_id, agent_id, origin, attempt_id, claimed_by, connection, tool, account, args, rendered, digest, effect_key, authority, state, outcome, updated_at, created_at, unknown_at, sending_at, proof_ended_at, closed_at, wait_task, rules, unreached, policy_id, ask_id, capability_version from core.writes where workspace_id = $1 and id = $2",
+    "select id, task_id, agent_id, origin, attempt_id, claimed_by, connection, tool, account, args, rendered, digest, effect_key, authority, state, outcome, updated_at, created_at, unknown_at, sending_at, proof_ended_at, closed_at, wait_task, rules, visibility, unreached, policy_id, ask_id, capability_version from core.writes where workspace_id = $1 and id = $2",
     [ws, id],
   );
   return WriteRow.parse(rows[0]);
@@ -606,7 +607,12 @@ export function createWrites(d: WriteDeps) {
         // A caller that lost its fence leaves the shared intent for the run that now holds it.
         if (v?.code !== "stale_authority") await move(tx, ws, w, v ? { kind: "refuse" } : { kind: "claim" }, actor, v?.why);
         // The claimant, not the intent's author, owns the send: a successor that claims an older intent recovers its own claim.
-        if (!v) await tx.query("update core.writes set claimed_by = $3 where workspace_id = $1 and id = $2", [ws, w.id, claimant]);
+        // Its visibility is recorded at the send, so a later module revision cannot reclassify an unknown write.
+        if (!v)
+          await tx.query(
+            "update core.writes set claimed_by = $3, visibility = (select t.visibility from core.tools t where t.workspace_id = $1 and t.connection = $4 and t.tool = $5) where workspace_id = $1 and id = $2",
+            [ws, w.id, claimant, w.connection, w.tool],
+          );
         return v;
       });
       if (refused) return refused;
@@ -1335,7 +1341,7 @@ export function createWrites(d: WriteDeps) {
     const { rows } = await store.pool.query(
       `update core.writes w set owner_needed_at = now()
        where w.state = 'unknown' and w.proof_ended_at is not null and w.owner_needed_at is null and w.origin->>'kind' is distinct from 'system' and w.closed_at is null
-         and not exists (select 1 from core.tools t where t.workspace_id = w.workspace_id and t.connection = w.connection and t.tool = w.tool and t.visibility = 'workspace')
+         and w.visibility is distinct from 'workspace'
          and not exists (
            select 1 from core.tasks t
              join core.agents g on g.workspace_id = t.workspace_id and g.id = t.assignee_agent_id and g.enabled
@@ -1405,14 +1411,8 @@ export function createWrites(d: WriteDeps) {
       if (w.claimed_by?.startsWith("resume:") && Date.now() - w.updated_at.getTime() < ABANDONED_MS) return refuse("in_flight", "this write's missing request is being resumed");
       const actor: Actor = { kind: "agent", agent: ref.agent, attempt: ref.attempt };
       if (outcome === "unverifiable") {
-        const asked = await tx.query(
-          `update core.writes w set owner_needed_at = now()
-           where w.workspace_id = $1 and w.id = $2
-             and not exists (select 1 from core.tools t where t.workspace_id = w.workspace_id and t.connection = w.connection and t.tool = w.tool and t.visibility = 'workspace')
-           returning 1`,
-          [ref.ws, id],
-        );
-        if (!asked.rows[0]) return { outcome: "unconfirmed" as const };
+        if (w.visibility === "workspace") return { outcome: "unconfirmed" as const };
+        await tx.query("update core.writes set owner_needed_at = now() where workspace_id = $1 and id = $2 and owner_needed_at is null", [ref.ws, id]);
         await event(tx, ref.ws, "write.unresolved", `${id}:owner`, actor, w.task_id, { connection: w.connection, tool: w.tool, owner: true });
         return { outcome: "owner" as const };
       }

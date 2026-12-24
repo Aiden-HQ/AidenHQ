@@ -340,6 +340,44 @@ test("a workspace write never asks the owner: unverifiable, an ended run, a disa
   expect(await ownerTold(closed.write)).toHaveLength(0);
 });
 
+test("a write keeps the visibility it was sent under when its tool row is reclassified or removed", async () => {
+  const ownerTold = (id: WriteId) => w.q("select 1 from events.log where kind = 'write.unresolved' and source_id = $1", [`write.unresolved:${id}:owner`]);
+
+  // A workspace write whose tool row later says external still never asks the owner.
+  const reclassified = await settling({ visibility: "workspace" });
+  const reclassifiedRef = await until("the settling run", async () => reclassified.held[0]);
+  await w.q("update core.tools set visibility = 'external' where connection = 'chat' and tool = 'send'");
+  expect(await settle(reclassifiedRef, reclassified.write, "unverifiable")).toEqual({ outcome: "unconfirmed" });
+  expect((await stateOf(reclassified.write)).owner_needed_at).toBeNull();
+  reclassified.release();
+  await acked(reclassified.task);
+  await w.core.writes.proveUnknowns();
+  expect((await stateOf(reclassified.write)).owner_needed_at).toBeNull();
+  expect(await ownerTold(reclassified.write)).toHaveLength(0);
+  await w.close();
+
+  // A workspace write whose tool row is removed still never asks the owner.
+  const removed = await settling({ visibility: "workspace" });
+  await until("the settling run", async () => removed.held[0]);
+  await w.q("delete from core.tools where connection = 'chat' and tool = 'send'");
+  removed.release();
+  await acked(removed.task);
+  await w.core.writes.proveUnknowns();
+  expect((await stateOf(removed.write)).owner_needed_at).toBeNull();
+  expect(await ownerTold(removed.write)).toHaveLength(0);
+  await w.close();
+
+  // An external write whose tool row later says workspace still reaches the owner.
+  const external = await settling();
+  await until("the settling run", async () => external.held[0]);
+  await w.q("update core.tools set visibility = 'workspace' where connection = 'chat' and tool = 'send'");
+  external.release();
+  await acked(external.task);
+  await w.core.writes.proveUnknowns();
+  expect((await stateOf(external.write)).owner_needed_at).not.toBeNull();
+  expect(await ownerTold(external.write)).toHaveLength(1);
+});
+
 test("a settlement run that ended leaves the owner asked even while unrelated work runs on the task", async () => {
   const s = await settling();
   await until("the settling run", async () => s.held[0]);
