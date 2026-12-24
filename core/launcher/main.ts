@@ -2,6 +2,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { controlServer, sweepJobs } from "./api.ts";
+import { JOB_KEEP_MS } from "./kinds.ts";
 import { loadConfig, type Config } from "./config.ts";
 import { daemonGone, docker, dockerRuntime, RUN_MS } from "./docker.ts";
 import type { Runtime } from "./runtime.ts";
@@ -11,7 +12,10 @@ import { joinCanary, joinMembers } from "./appnet.ts";
 import { retireOldRunners, scrubStartFiles } from "./runner.ts";
 import { Hint, LABEL, LAUNCHER_HEADER } from "./protocol.ts";
 
+// Sweeps that find Docker unreachable, `sweepMs` apart, before the launcher exits.
 const GONE_SWEEPS = 6;
+// The longest the launcher goes without a sweep: what a missed event waits.
+const BACKSTOP_MS = 60_000;
 
 async function runtimeOf(cfg: Config) {
   if (cfg.runtime) return cfg.runtime;
@@ -41,8 +45,8 @@ async function checkNetwork(cfg: Config) {
 }
 
 // A dying box is a hint to the kernel to look now; a failed POST is dropped, the reconciler's backstop finds the exit.
-async function followExits(cfg: Config, rt: Runtime, signal: AbortSignal) {
-  for await (const e of rt.ended(signal)) {
+async function followExits(cfg: Config, rt: Runtime, signal: AbortSignal, changed: () => void) {
+  for await (const e of rt.ended(signal, changed)) {
     // An app's restart policy brings it back, a job's caller waits on it itself and the next claude run starts its box: the kernel keeps no record of these to wake.
     if (e.kind === "app" || e.kind === "job" || e.kind === "claude") continue;
     const hint: Hint = { id: e.id, gen: e.gen, exitCode: e.exitCode };
@@ -57,14 +61,60 @@ async function followExits(cfg: Config, rt: Runtime, signal: AbortSignal) {
 
 // A check or job past its time limit is killed (timedOut is read back from when it finished), and a job long past it removed.
 // Every app network's members and every canary network's gate rejoin after an apply recreates them.
-const sweep = async (cfg: Config, rt: Runtime) => {
+// Answers when the next sweep is due for a box (a running one at its deadline, or in `sweepMs` for one a kill left running;
+// a job at its removal), at the latest BACKSTOP_MS on.
+const sweep = async (cfg: Config, rt: Runtime): Promise<number> => {
   const list = await rt.list();
-  for (const b of list) if (b.state === "running" && b.deadline !== null && b.deadline < Date.now()) await docker(["kill", b.name]);
-  await sweepJobs(rt, cfg.state, list, Date.now());
+  const now = Date.now();
+  for (const b of list) if (b.state === "running" && b.deadline !== null && b.deadline < now) await docker(["kill", b.name]);
+  await sweepJobs(rt, cfg.state, list, now);
   await retireOldRunners(list, cfg.ciRunnerImage);
   await joinMembers(cfg.apps.members);
   await joinCanary(cfg.apps.members);
+  let next = now + BACKSTOP_MS;
+  for (const b of list) {
+    if (b.deadline === null) continue;
+    if (b.state === "running") next = Math.min(next, b.deadline >= now ? b.deadline + 1 : now + cfg.sweepMs);
+    else if (b.kind === "job") next = Math.min(next, Math.max(b.deadline + JOB_KEEP_MS, now + cfg.sweepMs));
+  }
+  return next;
 };
+
+// One sweep at a time: when `kick`ed (a change during a sweep runs one more), when a box is next due, and `sweepMs` after a
+// failed one. Docker unreachable for GONE_SWEEPS of those (a restart's blip is shorter): exit, so the restart rebinds the socket.
+function sweeper(cfg: Config, rt: Runtime) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let running = false, again = false, stopped = false;
+  let goneSince: number | undefined;
+  const kick = async () => {
+    again = true;
+    if (running || stopped) return;
+    running = true;
+    clearTimeout(timer);
+    let next = 0;
+    while (again && !stopped) {
+      again = false;
+      try {
+        next = await sweep(cfg, rt);
+        goneSince = undefined;
+      } catch (e) {
+        console.error("launcher: sweep:", e);
+        next = Date.now() + cfg.sweepMs;
+        goneSince = daemonGone(e) ? (goneSince ?? Date.now()) : undefined;
+        if (goneSince !== undefined && Date.now() - goneSince >= (GONE_SWEEPS - 1) * cfg.sweepMs) process.exit(1);
+      }
+    }
+    running = false;
+    if (!stopped) timer = setTimeout(() => void kick(), Math.max(0, next - Date.now()));
+  };
+  return {
+    kick: () => void kick(),
+    stop() {
+      stopped = true;
+      clearTimeout(timer);
+    },
+  };
+}
 
 async function main() {
   const cfg = loadConfig(process.env);
@@ -83,28 +133,16 @@ async function main() {
 
   const control = controlServer(cfg, rt), box = boxServer({ kernelUrl: cfg.kernelUrl, key: cfg.key, retryMs: cfg.forwardRetryMs });
   const ended = new AbortController();
-  void followExits(cfg, rt, ended.signal).catch((e: unknown) => console.error("launcher: exits:", e));
-  // Docker unreachable for GONE_SWEEPS sweeps in a row (a restart's blip is shorter): exit, so the restart rebinds the socket.
-  let gone = 0;
-  const timer = setInterval(
-    () =>
-      void sweep(cfg, rt).then(
-        () => (gone = 0),
-        (e: unknown) => {
-          console.error("launcher: sweep:", e);
-          gone = daemonGone(e) ? gone + 1 : 0;
-          if (gone >= GONE_SWEEPS) process.exit(1);
-        },
-      ),
-    cfg.sweepMs,
-  );
+  const sweeps = sweeper(cfg, rt);
+  // The stream's first connection runs the first sweep.
+  void followExits(cfg, rt, ended.signal, sweeps.kick).catch((e: unknown) => console.error("launcher: exits:", e));
   await Promise.all([
     new Promise<void>((r) => control.listen(cfg.control.port, cfg.control.host, r)),
     new Promise<void>((r) => box.listen(cfg.box.port, cfg.box.host, r)),
   ]);
   console.log(`launcher: ${found.length} boxes found, runtime ${runtime}, control ${cfg.control.host}:${cfg.control.port}, boxes ${cfg.box.host}:${cfg.box.port}`);
   const stop = () => {
-    clearInterval(timer);
+    sweeps.stop();
     ended.abort();
     control.closeClaude();
     control.close();

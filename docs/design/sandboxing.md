@@ -57,7 +57,10 @@ trusted) with `--memory`/`--memory-swap`, `--cpus` and `--pids-limit` set, `--sh
   reservations.
 - **Lifecycle.** `core.sandboxes` is the one record of a box and the launcher keeps no state ([ADR 0022](../adr/0022-sandbox-launcher-and-coding-tool.md)):
   one reconciler drives the launcher toward the row, a relaunch commits `gen + 1` before it spawns, and a box is found by its
-  id and generation. A kernel restart or deploy loses no session.
+  id and generation. A kernel restart or deploy loses no session. The launcher sweeps (a check or job past its limit killed,
+  an app network's members rejoined) on Docker's container starts and ends, at the next box's deadline and at least every
+  60 s; the kernel reads its containers only while a sandbox row is live, and for CI runners while some are asked for or left
+  (then once a minute).
 - **Recorded calls.** Every MCP call a session box makes is recorded with what the box was answered (`core.tool_calls`: the
   tool, its arguments, the answer's text and digest), in the transaction that counts the call on the box's run state and
   journals its answer. A box answered anything the record lacks (a refusal for a lost task, a result withheld after the call

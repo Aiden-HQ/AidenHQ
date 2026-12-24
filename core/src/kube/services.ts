@@ -38,7 +38,7 @@ export type Rendered = { deployments: Obj[]; services: Obj[]; secrets: Obj[]; di
 class Unplaceable extends Error {}
 
 /** The compose fields the Kubernetes rendering reads, as compose.ts writes them. */
-type View = { image?: string; entrypoint?: string[]; command?: string[]; environment?: Record<string, string>; env_file?: string[]; user?: string; volumes?: string[]; tmpfs?: string[]; shm_size?: string; read_only?: boolean; cap_drop?: string[]; security_opt?: string[]; group_add?: string[]; mem_limit?: string; cpus?: number; stop_grace_period?: string; healthcheck?: { test?: string[]; interval?: string; timeout?: string; retries?: number }; networks?: string[] | Record<string, { aliases?: string[] }>; labels?: Record<string, string> };
+type View = { image?: string; entrypoint?: string[]; command?: string[]; environment?: Record<string, string>; env_file?: string[]; user?: string; volumes?: string[]; tmpfs?: string[]; shm_size?: string; read_only?: boolean; cap_drop?: string[]; security_opt?: string[]; group_add?: string[]; mem_limit?: string; cpus?: number; stop_grace_period?: string; healthcheck?: { test?: string[]; interval?: string; start_interval?: string; timeout?: string; retries?: number }; networks?: string[] | Record<string, { aliases?: string[] }>; labels?: Record<string, string> };
 // as: the plan's own output (compose.ts planCompose), never outside input
 const view = (svc: Service): View => svc as View;
 
@@ -54,7 +54,10 @@ const probe = (hc: View["healthcheck"]) => {
   const [how, ...rest] = hc.test;
   // Compose doubles `$` in its file; the pod runs the command as written.
   const command = how === "CMD-SHELL" ? ["sh", "-c", (rest[0] ?? "").replaceAll("$$", "$")] : how === "CMD" ? rest : hc.test;
-  return { exec: { command }, periodSeconds: durationSeconds(hc.interval) ?? 10, timeoutSeconds: durationSeconds(hc.timeout) ?? 5, failureThreshold: hc.retries ?? 3 };
+  // A pod has no start cadence of its own: one with a `start_interval` is probed that often throughout, its retries spanning
+  // the same time.
+  const every = durationSeconds(hc.interval) ?? 10, period = durationSeconds(hc.start_interval) ?? every;
+  return { exec: { command }, periodSeconds: period, timeoutSeconds: durationSeconds(hc.timeout) ?? 5, failureThreshold: Math.ceil(((hc.retries ?? 3) * every) / period) };
 };
 const secretKey = (file: string) => file.replace(/[^A-Za-z0-9._-]/g, "_");
 

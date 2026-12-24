@@ -297,7 +297,9 @@ export function planCompose(m: CoreManifest, e: Exposure | Gateway, o: { launche
       stop_grace_period: "120s",
       env_file: [`${paths.opt}/postgres.env`],
       volumes: [`${paths.data}/postgres:/var/lib/postgresql`],
-      healthcheck: { test: ["CMD-SHELL", 'pg_isready -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"'], interval: "2s", timeout: "3s", retries: 30 },
+      // Each check is a new process in the container: every 2 s only while starting (start_period's failures count nothing), then
+      // every 30 s. A start still failing after 150 s (start_period, then retries) is unhealthy.
+      healthcheck: { test: ["CMD-SHELL", 'pg_isready -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"'], start_period: "60s", start_interval: "2s", interval: "30s", timeout: "3s", retries: 3 },
       networks: ["internal"],
       logging: log,
     },

@@ -15,7 +15,7 @@ The release image, the updater, how module services are placed, and what the ker
   `ServerSteps` what only a server's does: its own binary, packages, route check and the prune; the kernel's AppArmor and seccomp profiles are
   in `src/updater/profiles/`). `bun run test:image` builds the image and proves the worker boundary (Linux, AppArmor; CI job `core-image`).
   The updater also writes monitoring's host metrics (`src/updater/host-metrics.ts`): `units.prom` and
-  `containers.prom` into the monitoring textfile volume every 30 s, the series `modules/monitoring/prometheus/rules.yml` and the Containers dashboard join on
+  `containers.prom` into the monitoring textfile volume every 30 s while the monitoring module is on, the series `modules/monitoring/prometheus/rules.yml` and the Containers dashboard join on
   (`test/updater/host-metrics.test.ts` reads the rules and the dashboard for what must be written).
 
 ## Upgrade and deploy reporting, diagnosis, AppArmor
