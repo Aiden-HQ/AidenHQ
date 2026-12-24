@@ -117,17 +117,18 @@ export async function reportStatus(tx: Tx, ws: WorkspaceId, connection: string, 
   const connectedAt = s.forget ? null : s.status === "connected" ? (s.connectedAt !== undefined ? s.connectedAt : s.keepSuccess ? was.connected_at : was.status === "connected" && was.connected_at ? was.connected_at : at) : was.connected_at;
   // A connected report never moves the newest success backwards, and a line-only one does not move it at all.
   const lastOk = s.forget ? null : s.status === "connected" ? (s.lastOkAt !== undefined ? s.lastOkAt : s.keepSuccess ? was.last_ok_at : was.last_ok_at && at < was.last_ok_at ? was.last_ok_at : at) : was.last_ok_at;
-  if (!changed && same(lastOk, was.last_ok_at)) return { changed: false };
+  if (!s.forget && !changed && same(lastOk, was.last_ok_at)) return { changed: false };
   // A fresh hang mark starts with no observations from an earlier episode; the readings survive a restore until its transaction commits.
   if (!(was.status === "problem" && was.problem === HANGING_PROBLEM) && next.status === "problem" && next.problem === HANGING_PROBLEM) afterCommit(tx, () => hangReadings.delete(`${ws}/${connection}`));
   await tx.query(
-    "update core.connections set status = $3, problem = $4, account = $5, lines = $6, connected_at = $7, last_ok_at = $8, unbound = $9, outage_since = $10, app_refused = $11 where workspace_id = $1 and name = $2",
-    [ws, connection, next.status, next.problem, next.account, next.lines && JSON.stringify(next.lines), connectedAt, lastOk, s.unbound === true, outageSince, appRefused],
+    // A disconnect also ends the setup that was asked for, so an on-demand service stops.
+    "update core.connections set status = $3, problem = $4, account = $5, lines = $6, connected_at = $7, last_ok_at = $8, unbound = $9, outage_since = $10, app_refused = $11, setup_started_at = case when $12 then null else setup_started_at end, setup_problem = case when $12 then null else setup_problem end where workspace_id = $1 and name = $2",
+    [ws, connection, next.status, next.problem, next.account, next.lines && JSON.stringify(next.lines), connectedAt, lastOk, s.unbound === true, outageSince, appRefused, s.forget === true],
   );
   // A connection coming or going wakes the host apply: a service that serves it (Whisper for the Telegram bot) is placed or removed at once.
   // The same eligibility `connectedValue` (services.ts) reads: connected, or a problem of a connection that worked.
   const serves = (status: string, ok: unknown) => status === "connected" || (status === "problem" && ok != null);
-  if (serves(next.status, lastOk) !== serves(was.status, was.last_ok_at)) await tx.query("select pg_notify('core_settings', $1)", [ws]);
+  if (s.forget || serves(next.status, lastOk) !== serves(was.status, was.last_ok_at)) await tx.query("select pg_notify('core_settings', $1)", [ws]);
   // The owner's off switch ends every service using the connection, in this transaction.
   if (next.status === "disabled" && was.status !== "disabled") await revokePolicies(tx, ws, { connection });
   // `from`, `reason` and `scope` are product telemetry's (lifecycle/telemetry.ts): what moved, from what, and why as a literal.

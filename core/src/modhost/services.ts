@@ -1,4 +1,4 @@
-import { CONNECTED_KEY, HostFns, Service, SERVICE_OWNER_SETTINGS, whenHolds, whenKeys } from "@aidenhq/core-sdk";
+import { CONNECTED_KEY, HostFns, Service, SERVICE_OWNER_SETTINGS, whenHolds, whenKeys, type Manifest } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { errText, ModuleServiceSpec, serviceName, serviceTokenFile, type WorkspaceId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
@@ -17,12 +17,13 @@ const settingRefs = () => /\$\{settings\.([A-Za-z0-9_.-]+)\}/g;
 /** The core settings any module's service may read besides its own (Primer seeds its owner by email). */
 export const SERVICE_CORE_SETTINGS = SERVICE_OWNER_SETTINGS;
 
-/** The settings a module's declared services read (in their environment, and the keys of a `when`): a change to one is pushed to the updater. */
+/** The settings a module's declared services read (their environment, the keys of a `when`, an `on_demand` setting): a change to one is pushed to the updater. */
 export function serviceSettings(services: Record<string, Service> | undefined): string[] {
   const keys = new Set<string>();
   for (const s of Object.values(services ?? {})) {
     for (const v of Object.values(s.env ?? {})) for (const [, key = ""] of v.matchAll(settingRefs())) keys.add(key);
     for (const key of whenKeys(s.when)) keys.add(key);
+    if (s.on_demand && "setting" in s.on_demand) keys.add(s.on_demand.setting);
   }
   return [...keys].sort();
 }
@@ -38,6 +39,30 @@ export async function connectedValue(tx: Tx, ws: WorkspaceId, key: string): Prom
     [ws, connection],
   );
   return rowCount ? "true" : "false";
+}
+
+/** A service that runs only once the owner starts setting it up (`on_demand`), by the name the updater places it under. */
+export type OnDemand = { service: string; needs: { connection: string } | { setting: string } };
+
+/** Every on-demand service of a manifest: its own (`services:`) and its adapters' (`transport.on_demand`). */
+export const onDemandServices = (m: Pick<Manifest, "services" | "connections">): OnDemand[] => [
+  ...Object.entries(m.services ?? {}).flatMap(([service, s]) => (s.on_demand ? [{ service, needs: s.on_demand }] : [])),
+  ...Object.entries(m.connections ?? {}).flatMap(([connection, c]) => (c.transport.kind === "adapter" && c.transport.on_demand ? [{ service: c.transport.service, needs: { connection } }] : [])),
+];
+
+/** Whether an on-demand service is wanted: its connection is linked (now or once, until it is disconnected) or the owner pressed Connect
+ * within the last hour; or its setting holds something. */
+export async function inUse(tx: Tx, ws: WorkspaceId, needs: OnDemand["needs"], setting: (key: string) => Promise<unknown>): Promise<boolean> {
+  if ("setting" in needs) {
+    const v = await setting(needs.setting);
+    return Array.isArray(v) ? v.length > 0 : v !== undefined && v !== null && v !== "" && v !== false;
+  }
+  const { rowCount } = await tx.query(
+    `select 1 from core.connections where workspace_id = $1 and name = $2
+        and (status = 'connected' or last_ok_at is not null or connected_at is not null or account is not null or setup_started_at > now() - interval '1 hour')`,
+    [ws, needs.connection],
+  );
+  return rowCount === 1;
 }
 
 const megabytes = (memory: string) => Number(memory.slice(0, -1)) * (memory.endsWith("g") ? 1024 : 1);
@@ -66,6 +91,7 @@ export async function moduleServices(tx: Tx, ws: WorkspaceId, modules: string[],
       const tested = new Map<string, string>();
       for (const key of whenKeys(s.when)) tested.set(key, asEnv(await valueOf(r.name, key)));
       if (!whenHolds(s.when, (k) => tested.get(k))) continue;
+      if (s.on_demand && !(await inUse(tx, ws, s.on_demand, (key) => valueOf(r.name, key)))) continue;
       // Every referenced value first, then one substitution over the template: a value's text is never read as a pattern.
       const refs = settingRefs();
       const values = new Map<string, string>();

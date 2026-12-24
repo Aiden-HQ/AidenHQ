@@ -406,6 +406,7 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     // A loopback return may not load in this browser: the owner pastes the address it ended on into Test.
     if ("url" in r) return r.route.via === "loopback" ? { url: r.url, paste: "url" as const } : { url: r.url };
     if ("device" in r) return { device: r.device };
+    if ("starting" in r) return r;
     const { expires_in: seconds, interval, ...step } = r.pair;
     return { pair: { ...step, ...(seconds ? { expiresAt: Date.now() + seconds * 1000 } : {}), ...(interval ? { interval } : {}) } };
   });

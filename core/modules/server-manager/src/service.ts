@@ -1,6 +1,6 @@
 // The worker's one way to the SSH service: `ctx.services.call("ssh", ...)` on its fixed API. Answers are narrowed by hand (a worker bundle
 // carries no schema library), and an error answer is only ever the service's own words, which never hold a key.
-import { isMap } from "@aidenhq/core-sdk";
+import { isMap, z } from "@aidenhq/core-sdk";
 import type { HostApi } from "@aidenhq/core-sdk";
 import { withDefaults, type Machine, type Problem } from "../service/src/config.ts";
 import { type Row } from "./store.ts";
@@ -32,6 +32,20 @@ export interface Fleet {
   timeZone: string;
 }
 
+/** A saved setting (the revision the Board's save is based on), never the running service's copy, which lags a save. */
+async function saved(ctx: HostApi, key: string): Promise<unknown> {
+  const got = z.record(z.string(), z.object({ value: z.unknown() }).optional()).parse(await ctx.host("settings.read", { keys: [key] }));
+  return got[key]?.value;
+}
+
+export const savedList = async (ctx: HostApi): Promise<unknown> => (await saved(ctx, "servers_machines")) ?? [];
+
+/** With no server saved the SSH service is not running (manifest `on_demand`), so nothing asks it. */
+export async function noServers(ctx: HostApi): Promise<boolean> {
+  const list = await savedList(ctx);
+  return Array.isArray(list) && list.length === 0;
+}
+
 const synced = new WeakSet<HostApi["call"]>();
 
 /** The owner's keys, from the vault to the service: the kernel builds the body from the module's `servers_keys` secret, so the worker never reads one. Once per call. */
@@ -45,6 +59,10 @@ export async function syncKeys(ctx: HostApi): Promise<void> {
 }
 
 export async function fleet(ctx: HostApi): Promise<Fleet> {
+  if (await noServers(ctx)) {
+    const zone = await saved(ctx, "servers_timezone");
+    return { machines: [], problems: [], keys: [], timeZone: typeof zone === "string" && zone ? zone : "UTC" };
+  }
   await syncKeys(ctx);
   const b = ok(await svc(ctx, "GET", "/machines"), "reading the servers");
   const list = Array.isArray(b.machines) ? b.machines : [];

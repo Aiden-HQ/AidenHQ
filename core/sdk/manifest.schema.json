@@ -765,6 +765,10 @@
                   "service": {
                     "type": "string",
                     "minLength": 1
+                  },
+                  "on_demand": {
+                    "type": "boolean",
+                    "const": true
                   }
                 },
                 "required": [
@@ -3742,6 +3746,36 @@
               "type": "string"
             }
           },
+          "on_demand": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "connection": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "connection"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "setting": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "setting"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          },
           "when": {
             "anyOf": [
               {
@@ -4652,5 +4686,5 @@
     "description"
   ],
   "additionalProperties": false,
-  "title": "AidenHQ module manifest (module API 3.31.0)"
+  "title": "AidenHQ module manifest (module API 3.32.0)"
 }

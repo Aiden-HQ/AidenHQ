@@ -110,7 +110,8 @@ export async function serversWorld(o: { host?: Parameters<typeof fakeHost>[0]; m
     void server.stop(true);
   };
   const setMachines = (m: Record<string, unknown>[]) => { machines = m; };
-  return { h, host, seen, close, setMachines };
+  const stopService = () => void server.stop(true);
+  return { h, host, seen, close, setMachines, stopService };
 }
 export type ServersWorld = Awaited<ReturnType<typeof serversWorld>>;
 

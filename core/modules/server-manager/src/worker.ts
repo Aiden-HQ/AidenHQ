@@ -1,7 +1,8 @@
 import { defineModule, objectSchema, isMap, validZone } from "@aidenhq/core-sdk";
 import page from "../page/page.html" with { type: "text" };
 import { listProblems, readMachines, savedUsersOfKey } from "../service/src/config.ts";
-import { savedList, serverManagerTools } from "./tools.ts";
+import { savedList } from "./service.ts";
+import { serverManagerTools } from "./tools.ts";
 import { onDue, source } from "./upkeep.ts";
 
 const NAME = { type: "string", pattern: "^[a-z0-9][a-z0-9-]{0,31}$" };

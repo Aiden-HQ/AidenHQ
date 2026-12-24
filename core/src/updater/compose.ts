@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { CoreManifest } from "./decide.ts";
-import { reserveBytes, type ModuleServiceSpec } from "../kinds/index.ts";
+import { reserveBytes, type ModuleServiceSpec, idleServices } from "../kinds/index.ts";
 import { TRUSTED_WEB, trustedOf, type TrustedWeb } from "./trusted-web.ts";
 import { hasModuleNetwork, isModuleServices, moduleNetwork, placeModuleServices, renderModuleServices, vaultFiles } from "./module-services.ts";
 
@@ -406,6 +406,9 @@ export function planCompose(m: CoreManifest, e: Exposure | Gateway, o: { launche
       for (const v of r.volumes) named[v] = {};
       continue;
     }
+    // An adapter nobody has linked yet (on demand) is left out; its data volume stays on the host.
+    const adapter = Foreign.safeParse(m.foreign[name]).data?.adapter?.service;
+    if (adapter && idleServices(o.foreignEnv?.[name]).has(adapter)) continue;
     const f = foreignService(m, name, paths, o.workspace, o.foreignEnv?.[name]);
     services[name] = f.service;
     for (const v of f.volumes) named[v] = {};

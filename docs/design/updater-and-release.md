@@ -79,6 +79,14 @@ The release image, the updater, how module services are placed, and what the ker
   never attached to a placed network in compose (that would recreate it mid-push): `joinModuleNetworks` (`src/updater/host.ts`) runs
   `docker network connect --gw-priority -1` (a plain join moves the kernel's default route onto the module's bridge) after every `up` and on each health tick. An official module's services are the release's `foreign.<module>.services` in `release-pins.json`
   (`src/updater/module-services.ts`: images, vault files, read-only host mounts, loopback ports and volume owners); `test/updater/module-services.test.ts` keeps them in step with the manifests.
+- **Services run when used** (module API 3.32): a service declaring `on_demand: {connection}` or `{setting}`, and an adapter whose
+  transport says `on_demand: true` (WhatsApp, the Telegram account, Server manager's SSH service), runs only while in use: the setting
+  lists something, or the connection is connected, was ever connected (a lapsed link keeps its service) or had Connect pressed within
+  the hour. The kernel names what is not in use (`foreign_env.<module>["@idle"]`; a local or third-party service is left out of
+  `module_services`), so a config with no such list runs everything: an upgrade renders the previous kernel's push and stops
+  nothing. Its image is still pulled and its vault keys made while the module is on. Connect stamps `setup_started_at` and answers
+  `starting`; the Board follows with the pairing step, and a failed apply records `setup_problem` and offers Try again. Disconnect,
+  Cancel before a first link and an emptied setting stop the service; its volume stays.
 - A release service with `isolated: {bridge, subnet}` in `release-pins.json` (the browser) runs only under gVisor, on a named bridge of
   its own with a fixed address. `core/launcher/computer-net.sh` puts its nft rule in place (`PEER`): the Internet is open; the host, LAN,
   tailnet, metadata and every bridge member are not, and only a connection to the service itself is let in. Fixed addresses take the

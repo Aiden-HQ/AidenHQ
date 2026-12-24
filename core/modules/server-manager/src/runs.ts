@@ -3,7 +3,7 @@
 import { isMap } from "@aidenhq/core-sdk";
 import type { HostApi } from "@aidenhq/core-sdk";
 import type { Machine } from "../service/src/config.ts";
-import { ok, svc } from "./service.ts";
+import { ok, svc, noServers } from "./service.ts";
 import * as db from "./store.ts";
 import { type Row } from "./store.ts";
 
@@ -50,10 +50,19 @@ export async function settle(ctx: HostApi, run: db.RunRow, outcome: Row): Promis
 
 /** Asks the service about every run still marked running and records the ones that finished. */
 export async function syncRuns(ctx: HostApi): Promise<void> {
-  for (const run of await db.runningRuns(ctx.db.query)) {
+  const running = await db.runningRuns(ctx.db.query);
+  for (const run of running) {
     // A run still being submitted is the service's to answer after the POST returns: only a submitted run it does not know was cut off, and one never submitted is given ten minutes.
     if (!run.submitted && run.age_s < 600) continue;
-    const r = await svc(ctx, "GET", `/runs/${run.id}`);
+    // The service is asked while it answers: a removed server list is saved before the host has stopped it.
+    const r = await svc(ctx, "GET", `/runs/${run.id}`).catch(async (e: unknown) => {
+      if (!(await noServers(ctx))) throw e;
+    });
+    // Stopped with the last server: nothing is left to finish the run.
+    if (!r) {
+      await db.finishRun(ctx.db.query, run.id, "interrupted", null);
+      continue;
+    }
     if (r.body.state === "done" && isMap(r.body.outcome)) await settle(ctx, run, r.body.outcome);
     else if (r.body.state === "interrupted" || r.status === 404) await db.finishRun(ctx.db.query, run.id, "interrupted", null);
   }

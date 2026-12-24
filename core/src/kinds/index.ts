@@ -148,6 +148,11 @@ export type SandboxId = z.infer<typeof SandboxId>;
 // size and its bytes (left out when the folder is over the read's bound). Sandbox `gitCache.tree`, read by the share export.
 export type TreeEntry = { path: string; mode: string; size?: number; bytes?: Buffer };
 
+/** The key of a module's `foreign_env` that names, comma-separated, its services nobody has set up yet (on demand). The updater leaves
+ * them out; with no key every service runs, so an updater rendering a config pushed before the kernel knew of any keeps them all. */
+export const IDLE_SERVICES = "@idle";
+export const idleServices = (env: Record<string, string> | undefined): ReadonlySet<string> => new Set(env?.[IDLE_SERVICES]?.split(","));
+
 // A local or third-party module's foreign-runtime container, as the kernel hands it to the updater in the host-apply
 // body's `module_services` (phase 3b Task 10; official modules' containers stay the release's `foreign`). Closed on
 // purpose: it names no mount, socket, secret or network, so a renderer has nothing to widen. The updater derives the rest:

@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^3.24.0
+core: ^3.32.0
 name: telegram
 title: Your Telegram account
 description: "Connects your own Telegram account (set up at my.telegram.org): your chats are stored and triaged for what you owe or are asked, and agents can read, draft and (reviewed) send as you."
@@ -12,6 +12,7 @@ connections:
     transport:
       kind: adapter
       service: telegram-live
+      on_demand: true
     guide: "Your Telegram as you: chats, history, search, a message with its reply context; drafts; reviewed sends. Search src_telegram in the warehouse for older or cross-chat questions."
     health:
       tool: telegram_owner

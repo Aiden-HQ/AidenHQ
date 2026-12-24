@@ -1,5 +1,5 @@
 import type { Manifest } from "@aidenhq/core-sdk";
-import { declaresOwnerGranted } from "../modhost/index.ts";
+import { declaresOwnerGranted, type OnDemand } from "../modhost/index.ts";
 import type { SecretProbe, SecretShape } from "../../sdk/src/manifest.ts";
 import { CORE_SETTINGS } from "./core-settings.ts";
 import { SettingDecl, type Tier } from "./decide.ts";
@@ -38,6 +38,8 @@ export type ModuleFacts = {
   serviceSettings?: string[];
   // An official adapter's environment from the module's settings (`adapter_env`): saving one is pushed to the updater, which puts the value in the adapter's container.
   adapterEnv?: Record<string, string>;
+  // Its services that run only once the owner starts setting them up.
+  onDemand?: OnDemand[];
   // Declares `hook:validate`, the module's own check of its settings and secrets.
   validates: boolean;
   secrets: Record<string, { shape?: SecretShape; probe?: SecretProbe }>;
