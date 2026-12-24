@@ -14,36 +14,51 @@ const StoredEffect = z.discriminatedUnion("kind", [
 ]);
 const storedEffects = (v: unknown): Effect[] => z.array(StoredEffect).parse(v);
 
+// The pass keeps this long besides the call's own reserve for its stash readback and answer store.
+const ANSWER_RESERVE_MS = 2_000;
+
+/** The half-open range of a position's stash rows: `stashPrefix` ends in `|`, so the next byte bounds every prefixed
+ *  `position` for a primary-key range scan. */
+function stashRange(position: string): { prefix: string; upper: string } {
+  const prefix = stashPrefix(position);
+  const last = prefix.charCodeAt(prefix.length - 1);
+  return { prefix, upper: prefix.slice(0, -1) + String.fromCharCode(last + 1) };
+}
+
 async function runWorkPass(ctx: HostApi, e: { position: string; kind: string }): Promise<{ effects: Effect[]; more: boolean }> {
   const effects: Effect[] = [];
   let more = false;
   if (!passRoom(ctx)) return { effects, more: true };
-  const deadline = ctx.call.deadline() - PASS_RESERVE_MS;
+  const deadline = ctx.call.deadline() - PASS_RESERVE_MS - ANSWER_RESERVE_MS;
+  // Every phase below is bounded by `deadline`: passRead and passTx keep PASS_RESERVE_MS of the deadline they see, so
+  // the derived call puts their cut at `deadline` and leaves the answer its own room before the real reserve.
+  const work: HostApi = { ...ctx, call: { ...ctx.call, deadline: () => deadline + PASS_RESERVE_MS } };
+  if (!passRoom(work)) return { effects, more: true };
   // Upgrade problems: a `github.due` pass files them; the minute tick only asks for a due pass when one is owed.
   try {
-    if (e.kind === DUE) effects.push(...(await passTx(ctx, "claiming upgrade problems", (q) => problemCalls(q, e.position))));
-    else if (await passRead(ctx, "checking owed upgrade problems", () => problemsOwed(ctx.db.query))) more = true;
+    if (e.kind === DUE) effects.push(...(await passTx(work, "claiming upgrade problems", (q) => problemCalls(q, e.position))));
+    else if (await passRead(work, "checking owed upgrade problems", () => problemsOwed(work.db.query))) more = true;
   } catch (err) {
     if (isPassCut(err)) more = true;
     else throw err;
   }
   // The re-run queue gets half the room left; churn gets the rest, so a backlog in one leaves the other its turn.
-  if (!passRoom(ctx) || Date.now() >= deadline) {
+  if (!passRoom(work) || Date.now() >= deadline) {
     more = true;
   } else {
     const rerunBy = Date.now() + (deadline - Date.now()) / 2;
     try {
-      const rerun = await rerunWork(ctx, e.position, { by: rerunBy });
+      const rerun = await rerunWork(work, e.position, { by: rerunBy });
       if (rerun.more) more = true;
     } catch (err) {
       if (isPassCut(err)) more = true;
       else throw err;
     }
-    if (!passRoom(ctx) || Date.now() >= deadline) {
+    if (!passRoom(work) || Date.now() >= deadline) {
       more = true;
     } else {
       try {
-        const churn = await churnWork(ctx, { by: deadline });
+        const churn = await churnWork(work, { by: deadline });
         if (churn.more) more = true;
       } catch (err) {
         if (isPassCut(err)) more = true;
@@ -55,9 +70,16 @@ async function runWorkPass(ctx: HostApi, e: { position: string; kind: string }):
 }
 
 async function readStash(ctx: HostApi, position: string): Promise<Effect[]> {
-  const query = () => ctx.db.query("select effects from deliveries where starts_with(position, $1) order by position", [stashPrefix(position)]);
+  const { prefix, upper } = stashRange(position);
   try {
-    const rows = (await (passRoom(ctx) ? passRead(ctx, "reading github's pass effects", query) : query())).rows;
+    const rows = (
+      await passRead(ctx, "reading github's pass effects", () =>
+        ctx.db.query(
+          "select effects from deliveries where position collate \"C\" >= $1 and position collate \"C\" < $2 order by position collate \"C\"",
+          [prefix, upper],
+        ),
+      )
+    ).rows;
     return rows.flatMap((r) => storedEffects(r.effects));
   } catch (err) {
     if (isPassCut(err)) throw new RetryAt("github: the pass ran out of room reading its effects: it runs again shortly", Date.now() + 1_000);
@@ -75,7 +97,7 @@ export async function handleWork(ctx: HostApi, events: { position: string; kind:
     const readPrior = () => ctx.db.query("select effects from deliveries where position = $1", [key]);
     let prior: { rows: Record<string, unknown>[] };
     try {
-      prior = await (passRoom(ctx) ? passRead(ctx, "reading github's pass receipt", readPrior) : readPrior());
+      prior = await passRead(ctx, "reading github's pass receipt", readPrior);
     } catch (err) {
       if (isPassCut(err)) throw new RetryAt("github: the pass ran out of room reading its receipt: it runs again shortly", Date.now() + 1_000);
       throw err;
@@ -92,15 +114,15 @@ export async function handleWork(ctx: HostApi, events: { position: string; kind:
     const pass = await runWorkPass(ctx, e);
     const stashed = await readStash(ctx, e.position);
     const effects: Effect[] = [...pass.effects, ...stashed, ...(pass.more ? [{ position: e.position, kind: "emit" as const, event: DUE, body: {} }] : [])];
+    const { prefix, upper } = stashRange(e.position);
     try {
       await passTx(
         ctx,
         "storing github's pass answer",
         async (q) => {
           await q("insert into deliveries (position, effects) values ($1, $2) on conflict (position) do nothing", [key, JSON.stringify(effects)]);
-          await q("delete from deliveries where starts_with(position, $1)", [stashPrefix(e.position)]);
+          await q("delete from deliveries where position collate \"C\" >= $1 and position collate \"C\" < $2", [prefix, upper]);
         },
-        { reserve: 1_000 },
       );
     } catch (err) {
       if (isPassCut(err)) throw new RetryAt("github: the pass ran out of room storing its answer: it runs again shortly", Date.now() + 1_000);

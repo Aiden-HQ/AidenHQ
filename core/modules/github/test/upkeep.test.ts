@@ -592,7 +592,7 @@ test("a work pass without room leaves the rerun queue untouched and asks for the
   g = await pool("publish", { publish: {} });
   const w = g;
   await w.h.db.owner.pool.query('insert into "mod_github".rerun_queue (repo, number, head, run, attempt) values ($1, $2, $3, $4, $5)', ["acme/api", 7, HEAD, 71, 1]);
-  const r = await w.h.host.workers.invoke("github", "subscriber:github.on_wait", { events: [{ position: "n1", kind: "github.tick", body: {} }] }, 4_000, {});
+  const r = await w.h.host.workers.invoke("github", "subscriber:github.on_wait", { events: [{ position: "n1", kind: "github.tick", body: {} }] }, 7_000, {});
   if (!("ok" in r)) throw new Error(`on_wait: ${r.why}`);
   const effects = r.value as { kind: string; event?: string }[];
   expect(effects.filter((e) => e.kind === "emit" && e.event === "github.due")).toHaveLength(1);
@@ -610,17 +610,17 @@ test("a slow rerun read stops at its share, defers the row and leaves churn its 
   const run = { id: 500, workflow_id: 1, event: "pull_request", pull_requests: [{ number: 7 }], status: "completed", conclusion: "cancelled", run_attempt: 1, created_at: new Date(Date.now() - 10 * 60_000).toISOString(), head_sha: HEAD };
   w.vendor.state.answer = (r) => (path(r) === "/repos/acme/api/actions/runs/500" ? held.then(() => ({ status: 200, body: run })) : { status: 201, body: {} });
   await w.h.db.owner.pool.query('insert into "mod_github".rerun_queue (repo, number, head, run, attempt) values ($1, $2, $3, $4, $5)', ["acme/api", 7, HEAD, 500, 1]);
-  // A 6 s call keeps the 5 s pass reserve: the rerun share is about half a second, far less than a local 8 s read timeout would wait.
+  // A 10 s call keeps the 5 s pass reserve plus the 2 s answer reserve: the rerun share is about 1.5 s, far less than a local 8 s read timeout would wait.
   const started = Date.now();
   let r: Awaited<ReturnType<typeof w.h.host.workers.invoke>>;
   try {
-    r = await w.h.host.workers.invoke("github", "subscriber:github.on_wait", { events: [{ position: "s1", kind: "github.tick", body: {} }] }, 6_000, {});
+    r = await w.h.host.workers.invoke("github", "subscriber:github.on_wait", { events: [{ position: "s1", kind: "github.tick", body: {} }] }, 10_000, {});
   } finally {
     release();
   }
   if (!("ok" in r)) throw new Error(`on_wait: ${r.why}`);
   const effects = r.value as { kind: string; event?: string }[];
-  expect(Date.now() - started).toBeLessThan(6_000);
+  expect(Date.now() - started).toBeLessThan(10_000);
   expect(effects.filter((e) => e.kind === "emit" && e.event === "github.due")).toHaveLength(1);
   expect(effects.filter((e) => e.kind === "call")).toHaveLength(0);
   expect((await w.h.db.owner.pool.query('select tries, retry_at > now() + interval \'30 seconds\' as deferred from "mod_github".rerun_queue where repo = $1 and run = 500', ["acme/api"])).rows).toEqual([{ tries: 1, deferred: true }]);

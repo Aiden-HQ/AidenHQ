@@ -15,6 +15,9 @@ import { read, type Read } from "./tool.ts";
 const PAGES = 30;
 // A merge whose files make more than this are not kept (no churn for it, said once): no machinery for a megabyte-scale diff.
 const DIFF_MAX = 4_000_000;
+// Alongside the byte cap, bound one PR's diff lines and the tracked cells it touches across the files it changes.
+const DIFF_LINES_MAX = 100_000;
+const CELLS_MAX = 500_000;
 const PER_PASS = 5;
 const PRS_PER_PASS = 20;
 const STAGE_BATCH = 500;
@@ -58,6 +61,41 @@ const decodeCells = (value: unknown): ChurnCell[] => StoredCells.parse(value).ma
 
 const rowOf = (v: Record<string, unknown> | undefined) => (v ? { repo: String(v.repo), number: Number(v.number), tries: Number(v.tries ?? 0) } : undefined);
 
+/** Lines in a diff, headers included (newlines plus one), counted without splitting it into another large array. */
+function countDiffLines(diff: string): number {
+  let n = 1;
+  for (let i = 0; i < diff.length; i++) if (diff.charCodeAt(i) === 10) n++;
+  return n;
+}
+
+/** Which cap a diff is over, if it is over the byte or line limit. */
+function diffOverLimit(diff: string): string | null {
+  if (diff.length > DIFF_MAX) return `over ${DIFF_MAX} bytes`;
+  if (countDiffLines(diff) > DIFF_LINES_MAX) return `over ${DIFF_LINES_MAX} lines`;
+  return null;
+}
+
+/** Paths a diff names, scanned from its headers so an over-limit diff need not be parsed to discard its stale file state. */
+function diffPaths(diff: string): string[] {
+  const paths = new Set<string>();
+  const strip = (p: string) => p.replace(/^[ab]\//, "").replace(/\t.*$/, "");
+  let inHunks = false;
+  for (let at = 0; at <= diff.length; ) {
+    const end = diff.indexOf("\n", at);
+    const next = end === -1 ? diff.length : end;
+    const line = diff.slice(at, next);
+    if (line.startsWith("diff --git ")) inHunks = false;
+    else if (line.startsWith("@@ ")) inHunks = true;
+    else if (!inHunks && line.startsWith("--- ") && line !== "--- /dev/null") paths.add(strip(line.slice(4)));
+    else if (!inHunks && line.startsWith("+++ ") && line !== "+++ /dev/null") paths.add(strip(line.slice(4)));
+    else if (!inHunks && line.startsWith("rename from ")) paths.add(line.slice(12));
+    else if (!inHunks && line.startsWith("rename to ")) paths.add(line.slice(10));
+    if (end === -1) break;
+    at = next + 1;
+  }
+  return [...paths];
+}
+
 /** One pass's share of the churn queue: a row's merge is fetched once, then its recount advances one PR per transaction, committing
  *  the cursor and staged counts; a pass that stops early leaves the job and its queue row for the `github.due` continuation. */
 export async function churnWork(ctx: HostApi, o: { by: number }): Promise<{ more: boolean }> {
@@ -70,6 +108,7 @@ export async function churnWork(ctx: HostApi, o: { by: number }): Promise<{ more
       await q("delete from churn_stage s where not exists (select 1 from churn_recount r where r.repo = s.repo)");
       await q("delete from churn_recount_prs p where not exists (select 1 from churn_recount r where r.repo = p.repo)");
       await q("delete from churn_prs p where p.merged_at < now() - make_interval(days => $1) and not exists (select 1 from churn_recount_prs s where s.repo = p.repo and s.pr_number = p.number)", [KEEP_DAYS]);
+      await q("delete from churn_skipped s where s.merged_at < now() - make_interval(days => $1) and not exists (select 1 from churn_recount_prs p where p.repo = s.repo and p.pr_number = s.number)", [KEEP_DAYS]);
     });
   } catch (err) {
     if (isPassCut(err)) return { more: true };
@@ -143,8 +182,12 @@ export async function churnWork(ctx: HostApi, o: { by: number }): Promise<{ more
           if (!made.rowCount) return;
           await q(
             `insert into churn_recount_prs (repo, seq, pr_number, merged_at)
-             select $1, row_number() over (order by p.merged_at, p.number), p.number, p.merged_at
-               from churn_prs p where p.repo = $1 and p.merged_at >= now() - make_interval(days => $2)`,
+             select $1, row_number() over (order by w.merged_at, w.number), w.number, w.merged_at
+               from (
+                 select p.number, p.merged_at from churn_prs p where p.repo = $1 and p.merged_at >= now() - make_interval(days => $2)
+                 union
+                 select s.number, s.merged_at from churn_skipped s where s.repo = $1 and s.merged_at >= now() - make_interval(days => $2)
+               ) w`,
             [repo, KEEP_DAYS],
           );
         });
@@ -192,9 +235,11 @@ async function recountSteps(ctx: HostApi, repo: string, o: { by: number; steps: 
         ).rows[0];
         if (!next) {
           await q("delete from churn_counts c using churn_recount_prs s where s.repo = $1 and c.pr = s.repo || '#' || s.pr_number", [repo]);
+          // A skipped PR's snapshot row is gone already: clear its old counts here with the rest of the publish.
+          await q("delete from churn_counts c using churn_stage k where k.repo = $1 and starts_with(k.key, 'skipped:') and (c.pr = k.pr or c.by_pr = k.pr)", [repo]);
           await q(
             `insert into churn_counts (key, kind, pr, by_pr, lines, days, merged_at)
-             select key, kind, pr, by_pr, lines, days, merged_at from churn_stage where repo = $1
+             select key, kind, pr, by_pr, lines, days, merged_at from churn_stage where repo = $1 and not starts_with(key, 'skipped:')
              on conflict (key) do update set lines = excluded.lines, days = excluded.days, merged_at = excluded.merged_at`,
             [repo],
           );
@@ -207,17 +252,48 @@ async function recountSteps(ctx: HostApi, repo: string, o: { by: number; steps: 
           return { done: true };
         }
         const seq = Number(next.seq);
-        if (next.diff === null || next.diff === undefined) {
-          await q("delete from churn_recount_prs where repo = $1 and seq = $2", [repo, seq]);
-          await q("update churn_recount set cursor_seq = $2 where repo = $1", [repo, seq]);
-          return { done: false };
-        }
         const prNumber = Number(next.pr_number);
         const prId = `${repo}#${prNumber}`;
+        const skip = async (why?: string, paths: string[] = []) => {
+          if (why) console.error(`github: ${repo}#${prNumber}'s ${why}: its churn is not counted`);
+          await q("delete from churn_recount_prs where repo = $1 and seq = $2", [repo, seq]);
+          // The final publish transaction clears this PR's old counts, as the PR and as a rewriter, along with the rest.
+          await q(
+            `insert into churn_stage (repo, key, kind, pr, by_pr, lines, days, merged_at)
+             values ($1, $2, 'added', $3, null, 0, null, now()) on conflict (repo, key) do nothing`,
+            [repo, `skipped:${prId}`, prId],
+          );
+          if (paths.length) await q("delete from churn_files where repo = $1 and path = any($2::text[])", [repo, paths]);
+          await q("update churn_recount set cursor_seq = $2 where repo = $1", [repo, seq]);
+          return { done: false };
+        };
         const mergedAt = next.merged_at instanceof Date ? next.merged_at.toISOString() : new Date(String(next.merged_at)).toISOString();
+        if (next.diff === null || next.diff === undefined) {
+          const held = (await q("select paths from churn_skipped where repo = $1 and number = $2", [repo, prNumber])).rows[0];
+          return skip(undefined, z.array(z.string()).safeParse(held?.paths).data ?? []);
+        }
         const diff = String(next.diff);
+        const over = diffOverLimit(diff);
+        if (over) {
+          const paths = diffPaths(diff);
+          await q(
+            `insert into churn_skipped (repo, number, merged_at, paths) values ($1, $2, $3, $4)
+             on conflict (repo, number) do update set merged_at = excluded.merged_at, paths = excluded.paths`,
+            [repo, prNumber, mergedAt, paths],
+          );
+          await q("delete from churn_prs where repo = $1 and number = $2", [repo, prNumber]);
+          return skip(`stored diff is ${over}`, paths);
+        }
         const parsed = parseDiff(diff);
         const touched = [...new Set(parsed.flatMap((d) => [d.from, d.to].filter((p): p is string => p !== null)))];
+        if (touched.length) {
+          const held = Number(
+            (
+              await q("select coalesce(sum(jsonb_array_length(cells)), 0)::bigint as n from churn_files where repo = $1 and path = any($2::text[])", [repo, touched])
+            ).rows[0]?.n ?? 0,
+          );
+          if (held > CELLS_MAX) return skip(`touched files hold ${held} tracked cells, over ${CELLS_MAX}`, touched);
+        }
         const cells = new Map<string, ChurnCell[]>();
         for (let i = 0; i < touched.length; i += PATH_BATCH) {
           const batch = touched.slice(i, i + PATH_BATCH);
@@ -341,7 +417,10 @@ async function churnMerge(repo: string, number: number, ctx: HostApi, gh: GitHub
   const pr = Pull.parse(await gh.get(`/repos/${repo}/pulls/${number}`));
   // Only what landed on the default branch: a PR stacked on another branch's churn arrives with that branch's merge.
   if (!pr.merged_at || !pr.merge_commit_sha || pr.base.ref !== pr.base.repo?.default_branch) return false;
-  const have = await ctx.db.query("select 1 from churn_prs where repo = $1 and number = $2", [repo, number]);
+  const have = await ctx.db.query(
+    "select 1 from churn_prs where repo = $1 and number = $2 union all select 1 from churn_skipped where repo = $1 and number = $2 limit 1",
+    [repo, number],
+  );
   if (have.rowCount) return true;
   // A squash or merge commit holds the whole PR; the last commit of a rebase merge (one parent, and the PR's commits kept apart, its number
   // not in the message) holds only its own part, so that merge reads the PR's files against its merge base instead.
@@ -354,8 +433,15 @@ async function churnMerge(repo: string, number: number, ctx: HostApi, gh: GitHub
     if (got.length < 100) break;
   }
   const diff = diffOf(files);
-  if (diff.length > DIFF_MAX) {
-    console.error(`github: ${repo}#${number}'s diff is over ${DIFF_MAX} bytes: its churn is not counted`);
+  const over = diffOverLimit(diff);
+  if (over) {
+    const paths = [...new Set(files.flatMap((f) => [f.filename, f.previous_filename].filter((p): p is string => typeof p === "string" && p.length > 0)))];
+    await ctx.db.query(
+      `insert into churn_skipped (repo, number, merged_at, paths) values ($1, $2, $3, $4)
+       on conflict (repo, number) do update set merged_at = excluded.merged_at, paths = excluded.paths`,
+      [repo, number, new Date(pr.merged_at), paths],
+    );
+    console.error(`github: ${repo}#${number}'s diff is ${over}: its churn is not counted`);
     return false;
   }
   await ctx.db.query("insert into churn_prs (repo, number, merged_at, diff) values ($1, $2, $3, $4) on conflict do nothing", [repo, number, new Date(pr.merged_at), diff]);

@@ -79,29 +79,51 @@ export function churnStep(pr: ChurnPr, files: ChurnFiles, opts: ChurnOpts, parse
       if (d.from) files.delete(d.from);
       continue;
     }
-    const cells = (d.from ? files.get(d.from) : undefined) ?? [];
+    const old = (d.from ? files.get(d.from) : undefined) ?? [];
     if (d.from) files.delete(d.from);
+    // One forward rebuild in old-file coordinates: every tracked line is copied once and every diff line touched
+    // once, so a large PR costs its file's lines plus its diff's lines rather than shifting the tail per edit.
+    const cells: ChurnCell[] = [];
+    let curOld = 0;
     let shift = 0;
     for (const h of d.hunks) {
-      let i = (h.count === 0 ? h.start : h.start - 1) + shift;
+      const start = h.count === 0 ? h.start : h.start - 1;
+      for (let k = curOld; k < Math.min(start, old.length); k++) {
+        const cell = old[k];
+        if (cell) cells.push(cell);
+      }
+      if (start > curOld) curOld = start;
       for (const l of h.lines) {
-        if (l.op === " ") i++;
-        else if (l.op === "-") {
-          while (cells.length <= i) cells.push({ text: "", owner: null });
-          const [gone] = cells.splice(i, 1);
+        const i = curOld + shift;
+        if (l.op === " ") {
+          const cell = old[curOld];
+          if (cell) cells.push(cell);
+          curOld++;
+        } else if (l.op === "-") {
+          let gone: ChurnCell;
+          if (curOld < old.length) {
+            gone = old[curOld] ?? { text: "", owner: null };
+          } else {
+            while (cells.length <= i) cells.push({ text: "", owner: null });
+            gone = cells.pop() ?? { text: "", owner: null };
+          }
           // A tracked line that is not the text the patch removes means the history here was not replayed (a direct push): no one owns it.
-          if (gone) removed.push({ text: l.text, owner: gone.text !== "" && gone.text !== l.text ? null : gone.owner });
+          removed.push({ text: l.text, owner: gone.text !== "" && gone.text !== l.text ? null : gone.owner });
+          curOld++;
           shift--;
         } else {
           const c: ChurnCell = { text: l.text, owner: { pr: pr.pr, at } };
           // Untracked history before the insertion: pad so it lands where it is, as a removal does.
           while (cells.length < i) cells.push({ text: "", owner: null });
-          cells.splice(i, 0, c);
+          cells.push(c);
           fresh.push(c);
-          i++;
           shift++;
         }
       }
+    }
+    for (let k = curOld; k < old.length; k++) {
+      const cell = old[k];
+      if (cell) cells.push(cell);
     }
     if (d.to) files.set(d.to, cells);
   }

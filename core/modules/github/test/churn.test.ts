@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { churn, DEFAULT_CHURN_EXCLUDE, diffOf } from "../src/churn.ts";
+import { churn, churnStep, DEFAULT_CHURN_EXCLUDE, diffOf, type ChurnCell, type ChurnFiles } from "../src/churn.ts";
 import { flowChurnPort } from "../../../src/board/contributions.ts";
 import { sharedGithub, type GithubWorld } from "../../../test/github-world.ts";
 
@@ -42,6 +42,23 @@ test("a removal that is not the text the patch tracked there is no one's rewrite
   const out = churn([{ pr: "a/b#1", mergedAt: DAYS(0), diff: added }, { pr: "a/b#2", mergedAt: DAYS(1), diff: edit }], { windowDays: 30, exclude: [] });
   expect(out.rewritten).toEqual([]);
 });
+
+test("a large tracked file and diff replay linearly", () => {
+  const lines = 40_000;
+  const changed = 20_000;
+  const old: ChurnCell[] = Array.from({ length: lines }, (_, i) => ({ text: `const v${i} = compute(${i});`, owner: { pr: "a/b#1", at: Date.parse(DAYS(0)) } }));
+  const files = new Map<string, ChurnCell[]>([["a.ts", old]]);
+  const view: ChurnFiles = { get: (p) => files.get(p), set: (p, v) => void files.set(p, v), delete: (p) => void files.delete(p) };
+  const hunk = Array.from({ length: changed }, (_, i) => [`-const v${i} = compute(${i});`, `+const w${i} = compute(${i});`]).flat();
+  const diff = diffOf([file("a.ts", `@@ -1,${changed} +1,${changed} @@\n${hunk.join("\n")}`)]);
+  const started = performance.now();
+  const step = churnStep({ pr: "a/b#2", mergedAt: DAYS(1), diff }, view, { windowDays: 30, exclude: [] });
+  const took = performance.now() - started;
+  expect(step.added).toBe(changed);
+  expect(step.rewritten).toEqual([{ pr: "a/b#1", by_pr: "a/b#2", lines: changed, sum: changed }]);
+  expect(files.get("a.ts")).toHaveLength(lines);
+  expect(took).toBeLessThan(2_000);
+}, 30_000);
 
 test("a merge event only queues the PR; the tick counts it from the merge commit's files and recounts the window, whatever order the merges came in", async () => {
   g = await pool("bare");
@@ -269,7 +286,7 @@ test("a work pass without room leaves the churn queue untouched and asks for the
   g = await pool("bare");
   const w = g;
   await w.h.db.owner.pool.query('insert into "mod_github".churn_queue (repo, number) values ($1, $2)', ["acme/api", 7]);
-  const r = await w.h.host.workers.invoke("github", "subscriber:github.on_wait", { events: [{ position: "n1", kind: "github.tick", body: { name: "churn", slot: "n1" } }] }, 4_000, {});
+  const r = await w.h.host.workers.invoke("github", "subscriber:github.on_wait", { events: [{ position: "n1", kind: "github.tick", body: { name: "churn", slot: "n1" } }] }, 7_000, {});
   if (!("ok" in r)) throw new Error(`on_wait: ${r.why}`);
   const effects = r.value as { kind: string; event?: string }[];
   expect(effects.filter((e) => e.kind === "emit" && e.event === "github.due")).toHaveLength(1);
@@ -289,14 +306,146 @@ test("a slow merge read stops at the pass room, defers the queue row and emits g
   const started = Date.now();
   let r: Awaited<ReturnType<typeof w.h.host.workers.invoke>>;
   try {
-    r = await w.h.host.workers.invoke("github", "subscriber:github.on_wait", { events: [{ position: "slow1", kind: "github.tick", body: {} }] }, 6_000, {});
+    r = await w.h.host.workers.invoke("github", "subscriber:github.on_wait", { events: [{ position: "slow1", kind: "github.tick", body: {} }] }, 10_000, {});
   } finally {
     release();
   }
   if (!("ok" in r)) throw new Error(`on_wait: ${r.why}`);
   const effects = r.value as { kind: string; event?: string }[];
-  expect(Date.now() - started).toBeLessThan(6_000);
+  expect(Date.now() - started).toBeLessThan(10_000);
   expect(effects.filter((e) => e.kind === "emit" && e.event === "github.due")).toHaveLength(1);
   expect(effects.filter((e) => e.kind === "call")).toHaveLength(0);
   expect((await w.h.db.owner.pool.query('select tries, retry_at > now() + interval \'30 seconds\' as deferred from "mod_github".churn_queue where repo = $1 and number = 7', ["acme/api"])).rows).toEqual([{ tries: 0, deferred: true }]);
 }, 60_000);
+
+test("an over-limit diff is rejected at ingest once and kept out of churn", async () => {
+  g = await pool("bare");
+  const w = g;
+  const merged_at = new Date(Date.now() - 86_400_000).toISOString();
+  const count = 100_001;
+  const bigPatch = `@@ -0,0 +1,${count} @@\n` + Array.from({ length: count }, (_, i) => `+const l${i} = f(${i});`).join("\n");
+  w.vendor.state.answer = (r) => {
+    const p = r.path.split("?")[0] ?? "";
+    if (p === "/repos/acme/api/pulls/1") return { status: 200, body: { merged_at, merge_commit_sha: "f".repeat(40), base: { ref: "main", repo: { default_branch: "main" } } } };
+    if (p === `/repos/acme/api/commits/${"f".repeat(40)}`) return { status: 200, body: { files: [file("big.ts", bigPatch, "added")] } };
+    return { status: 404, body: {} };
+  };
+  const deliver = async (position: string, event: { kind: string; body: unknown }) => {
+    const r = await w.h.host.workers.invoke("github", "subscriber:github.on_wait", { events: [{ position, ...event }] }, 30_000, {});
+    if (!("ok" in r)) throw new Error(`on_wait: ${r.why}`);
+  };
+  const tick = { kind: "github.tick", body: { name: "churn", slot: "big" } };
+  await deliver("g1", { kind: "pull_request.closed", body: { resource: "Acme/Api", data: { number: 1, merged: true } } });
+  await deliver("g2", tick);
+  expect((await w.h.db.owner.pool.query('select 1 from "mod_github".churn_queue')).rowCount).toBe(0);
+  expect((await w.h.db.owner.pool.query('select 1 from "mod_github".churn_prs')).rowCount).toBe(0);
+  expect((await w.h.db.owner.pool.query('select 1 from "mod_github".churn_counts')).rowCount).toBe(0);
+  expect((await w.h.db.owner.pool.query('select paths from "mod_github".churn_skipped where repo = $1 and number = 1', ["acme/api"])).rows).toEqual([{ paths: ["big.ts"] }]);
+  const seen = w.vendor.seen.length;
+  await deliver("g3", tick);
+  expect(w.vendor.seen.length).toBe(seen);
+  // A later recount replays the skipped PR's marker between its neighbours, forgetting its files' old line owners.
+  const now = Date.now();
+  const db = w.h.db.owner.pool;
+  const add = diffOf([file("big.ts", "@@ -0,0 +1,1 @@\n+const old = value(1);", "added")]);
+  const edit = diffOf([file("big.ts", patch(1, ["const old = value(1);"], ["const fresh = value(2);"]))]);
+  await db.query('insert into "mod_github".churn_prs (repo, number, merged_at, diff) values ($1, 10, $2, $3)', ["acme/api", new Date(now - 5 * 86_400_000).toISOString(), add]);
+  await db.query('insert into "mod_github".churn_prs (repo, number, merged_at, diff) values ($1, 11, $2, $3)', ["acme/api", new Date(now - 12 * 3_600_000).toISOString(), edit]);
+  const sha = "9".repeat(40);
+  const lastAt = new Date(now - 3_600_000).toISOString();
+  w.vendor.state.answer = (r) => {
+    const p = r.path.split("?")[0] ?? "";
+    if (p === "/repos/acme/api/pulls/12") return { status: 200, body: { merged_at: lastAt, merge_commit_sha: sha, base: { ref: "main", repo: { default_branch: "main" } } } };
+    if (p === `/repos/acme/api/commits/${sha}`) return { status: 200, body: { files: [file("z.ts", "@@ -0,0 +1,1 @@\n+const z = value(9);", "added")] } };
+    return { status: 404, body: {} };
+  };
+  await deliver("g4", { kind: "pull_request.closed", body: { resource: "Acme/Api", data: { number: 12, merged: true } } });
+  await deliver("g5", tick);
+  expect((await db.query('select kind, pr, lines from "mod_github".churn_counts order by key')).rows.map((r) => [r.kind, r.pr, r.lines])).toEqual([
+    ["added", "acme/api#10", 1],
+    ["added", "acme/api#11", 1],
+    ["added", "acme/api#12", 1],
+  ]);
+}, 120_000);
+
+test("an already-stored over-limit diff is skipped and the recount completes with normal counts", async () => {
+  g = await pool("bare");
+  const w = g;
+  const now = Date.now();
+  const normal1 = diffOf([file("a.ts", "@@ -0,0 +1,2 @@\n+const alpha = compute(1);\n+const beta = compute(2);", "added")]);
+  const count = 100_001;
+  const over = `diff --git a/big.ts b/big.ts\n--- /dev/null\n+++ b/big.ts\n@@ -0,0 +1,${count} @@\n` + Array.from({ length: count }, (_, i) => `+const l${i} = f(${i});`).join("\n");
+  const db = w.h.db.owner.pool;
+  await db.query('insert into "mod_github".churn_prs (repo, number, merged_at, diff) values ($1, $2, $3, $4)', ["acme/api", 1, new Date(now - 2 * 86_400_000).toISOString(), normal1]);
+  await db.query('insert into "mod_github".churn_prs (repo, number, merged_at, diff) values ($1, $2, $3, $4)', ["acme/api", 2, new Date(now - 86_400_000).toISOString(), over]);
+  await db.query(`insert into "mod_github".churn_counts (key, kind, pr, by_pr, lines, days, merged_at) values ('added:acme/api#2', 'added', 'acme/api#2', null, 7, null, now())`);
+  await db.query(`insert into "mod_github".churn_counts (key, kind, pr, by_pr, lines, days, merged_at) values ('rewritten:acme/api#0:acme/api#2', 'rewritten', 'acme/api#0', 'acme/api#2', 4, 3, now())`);
+  const merged_at = new Date(now - 3_600_000).toISOString();
+  const sha = "2".repeat(40);
+  const edit = patch(2, ["const beta = compute(2);"], ["const beta = compute(20);"]);
+  w.vendor.state.answer = (r) => {
+    const p = r.path.split("?")[0] ?? "";
+    if (p === "/repos/acme/api/pulls/3") return { status: 200, body: { merged_at, merge_commit_sha: sha, base: { ref: "main", repo: { default_branch: "main" } } } };
+    if (p === `/repos/acme/api/commits/${sha}`) return { status: 200, body: { files: [file("a.ts", edit)] } };
+    return { status: 404, body: {} };
+  };
+  const deliver = async (position: string, event: { kind: string; body: unknown }) => {
+    const r = await w.h.host.workers.invoke("github", "subscriber:github.on_wait", { events: [{ position, ...event }] }, 30_000, {});
+    if (!("ok" in r)) throw new Error(`on_wait: ${r.why}`);
+  };
+  await deliver("h1", { kind: "pull_request.closed", body: { resource: "Acme/Api", data: { number: 3, merged: true } } });
+  await deliver("h2", { kind: "github.tick", body: { name: "churn", slot: "h" } });
+  expect((await db.query('select 1 from "mod_github".churn_queue')).rowCount).toBe(0);
+  expect((await db.query('select 1 from "mod_github".churn_recount')).rowCount).toBe(0);
+  expect((await db.query('select 1 from "mod_github".churn_recount_prs')).rowCount).toBe(0);
+  expect((await db.query('select 1 from "mod_github".churn_files')).rowCount).toBe(0);
+  expect((await db.query('select number from "mod_github".churn_prs order by number')).rows.map((r) => r.number)).toEqual([1, 3]);
+  expect((await db.query('select paths from "mod_github".churn_skipped where repo = $1 and number = 2', ["acme/api"])).rows).toEqual([{ paths: ["big.ts"] }]);
+  expect((await db.query('select key, lines from "mod_github".churn_counts order by key')).rows.map((r) => [r.key, r.lines])).toEqual([
+    ["added:acme/api#1", 2],
+    ["added:acme/api#3", 1],
+    ["rewritten:acme/api#1:acme/api#3", 1],
+  ]);
+}, 120_000);
+
+test("a PR whose touched tracked files exceed the cell cap is skipped and the recount completes", async () => {
+  g = await pool("bare");
+  const w = g;
+  const now = Date.now();
+  const diff = diffOf([file("big.ts", patch(1, ["old line here"], ["new line here"]))]);
+  const db = w.h.db.owner.pool;
+  await db.query('insert into "mod_github".churn_queue (repo, number) values ($1, $2)', ["acme/api", 7]);
+  await db.query('insert into "mod_github".churn_recount (repo, queue_number, cursor_seq) values ($1, $2, 0)', ["acme/api", 7]);
+  await db.query('insert into "mod_github".churn_recount_prs (repo, seq, pr_number, merged_at) values ($1, 1, 1, $2)', ["acme/api", new Date(now - 86_400_000).toISOString()]);
+  await db.query('insert into "mod_github".churn_prs (repo, number, merged_at, diff) values ($1, 1, $2, $3)', ["acme/api", new Date(now - 86_400_000).toISOString(), diff]);
+  await db.query(`insert into "mod_github".churn_files (repo, path, part, cells) with one as (select (select jsonb_agg(null::jsonb) from generate_series(1, 1024)) as cells) select 'acme/api', 'big.ts', g, one.cells from one, generate_series(0, 500) g`);
+  const r = await w.h.host.workers.invoke("github", "subscriber:github.on_wait", { events: [{ position: "k1", kind: "github.tick", body: { name: "churn", slot: "k" } }] }, 30_000, {});
+  if (!("ok" in r)) throw new Error(`on_wait: ${r.why}`);
+  expect((await db.query('select 1 from "mod_github".churn_queue')).rowCount).toBe(0);
+  expect((await db.query('select 1 from "mod_github".churn_recount')).rowCount).toBe(0);
+  expect((await db.query('select 1 from "mod_github".churn_files')).rowCount).toBe(0);
+  expect((await db.query('select 1 from "mod_github".churn_counts')).rowCount).toBe(0);
+  expect(w.vendor.seen).toEqual([]);
+}, 120_000);
+
+test("a skipped PR forgets its touched files' stale state before later PRs replay", async () => {
+  g = await pool("bare");
+  const w = g;
+  const now = Date.now();
+  const count = 100_001;
+  const path = "dir b/file.ts";
+  const over = `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1,0 +1,${count} @@\n` + Array.from({ length: count }, (_, i) => `+const l${i} = f(${i});`).join("\n");
+  const edit = diffOf([file(path, patch(1, ["old line here"], ["new line here"]))]);
+  const db = w.h.db.owner.pool;
+  await db.query('insert into "mod_github".churn_queue (repo, number) values ($1, $2)', ["acme/api", 7]);
+  await db.query('insert into "mod_github".churn_recount (repo, queue_number, cursor_seq) values ($1, $2, 0)', ["acme/api", 7]);
+  await db.query('insert into "mod_github".churn_recount_prs (repo, seq, pr_number, merged_at) values ($1, 1, 1, $2), ($1, 2, 2, $3)', ["acme/api", new Date(now - 2 * 86_400_000).toISOString(), new Date(now - 86_400_000).toISOString()]);
+  await db.query('insert into "mod_github".churn_prs (repo, number, merged_at, diff) values ($1, 1, $2, $3), ($1, 2, $4, $5)', ["acme/api", new Date(now - 2 * 86_400_000).toISOString(), over, new Date(now - 86_400_000).toISOString(), edit]);
+  await db.query('insert into "mod_github".churn_files (repo, path, part, cells) values ($1, $2, 0, $3::jsonb)', ["acme/api", path, JSON.stringify([["old line here", "acme/api#9", now - 2 * 86_400_000]])]);
+  const r = await w.h.host.workers.invoke("github", "subscriber:github.on_wait", { events: [{ position: "m1", kind: "github.tick", body: { name: "churn", slot: "m" } }] }, 30_000, {});
+  if (!("ok" in r)) throw new Error(`on_wait: ${r.why}`);
+  expect((await db.query('select key, lines from "mod_github".churn_counts order by key')).rows.map((x) => [x.key, x.lines])).toEqual([["added:acme/api#2", 1]]);
+  expect((await db.query('select 1 from "mod_github".churn_queue')).rowCount).toBe(0);
+  expect((await db.query('select 1 from "mod_github".churn_recount')).rowCount).toBe(0);
+  expect((await db.query('select paths from "mod_github".churn_skipped where repo = $1 and number = 1', ["acme/api"])).rows).toEqual([{ paths: [path] }]);
+}, 120_000);
