@@ -171,6 +171,12 @@ async function exceptionsAt(gh: GitHub, at: { owner: string; name: string }, ref
   return file.success ? Buffer.from(file.data.content, "base64").toString("utf8") : undefined;
 }
 
+/** The exceptions file at the PR's merge base, never the base branch's tip: an entry the base changed since is not this PR's. */
+async function exceptionsBefore(gh: GitHub, at: { owner: string; name: string }, pr: NonNullable<NonNullable<MergeState["repository"]>["pullRequest"]>): Promise<string | undefined> {
+  const since = z.looseObject({ merge_base_commit: z.looseObject({ sha: z.string() }) }).safeParse(await gh.get(`/repos/${at.owner}/${at.name}/compare/${encodeURIComponent(pr.baseRefName)}...${pr.headRefOid}`, { per_page: 1 }).catch(absent));
+  return since.success ? exceptionsAt(gh, at, since.data.merge_base_commit.sha) : undefined;
+}
+
 /** For a PR that changes the exceptions file: its text at the merge base and at the head, for the merge rule to tell what it adds. */
 async function readExceptionsChange(gh: GitHub, at: { owner: string; name: string }, pr: NonNullable<NonNullable<MergeState["repository"]>["pullRequest"]>): Promise<void> {
   const files = pr.files;
@@ -181,12 +187,8 @@ async function readExceptionsChange(gh: GitHub, at: { owner: string; name: strin
     files.exceptions = { base: "", head: "" };
     return;
   }
-  // The merge base, never the base branch's tip: an entry the base changed since is not this PR's.
-  const since = z.looseObject({ merge_base_commit: z.looseObject({ sha: z.string() }) }).safeParse(await gh.get(`/repos/${at.owner}/${at.name}/compare/${encodeURIComponent(pr.baseRefName)}...${pr.headRefOid}`, { per_page: 1 }).catch(absent));
-  if (!since.success) return;
-  const head = await exceptionsAt(gh, at, pr.headRefOid);
-  // A file the PR adds (or renames into place) is not at the merge base: every line of it is then new.
-  const base = node.changeType === "ADDED" || node.changeType === "RENAMED" ? "" : await exceptionsAt(gh, at, since.data.merge_base_commit.sha);
+  const added = node.changeType === "ADDED" || node.changeType === "RENAMED";
+  const [base, head] = await Promise.all([added ? "" : exceptionsBefore(gh, at, pr), exceptionsAt(gh, at, pr.headRefOid)]);
   if (base !== undefined && head !== undefined) files.exceptions = { base, head };
 }
 
