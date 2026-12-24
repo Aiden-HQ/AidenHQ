@@ -133,3 +133,23 @@ test("work remaining returns one github.due continuation and keeps stashed effec
     setSystemTime();
   }
 });
+
+test("a replayed work pass keeps a call's explicit effect key and source events", async () => {
+  setSystemTime(new Date(BASE));
+  try {
+    const call = {
+      position: "r1",
+      kind: "call" as const,
+      connection: "github",
+      tool: "github_product_issue",
+      args: { fingerprint: "product-bug:boot-loop" },
+      ref: "product-bug:boot-loop",
+      key: "upgrade:9001",
+      of: ["7001"],
+    };
+    const { ctx } = fakeHost({ "work|r1": [call] }, () => {});
+    expect(await handleWork(ctx, [tick("r1")])).toEqual([call]);
+  } finally {
+    setSystemTime();
+  }
+});

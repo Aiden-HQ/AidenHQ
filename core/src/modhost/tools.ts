@@ -203,12 +203,17 @@ export function createToolHost(d: Deps): ToolHost {
   const cancelled = (): Refusal => refuse("cancelled", "the calling module's call ended");
 
   // A run answering someone other than the owner (a bound policy's) reads a refusal only in the kernel's words: a module's
-  // hook, plan or account choice may carry the module's or a vendor's. The kernel's own checks of the run's call pass.
+  // hook, plan or account choice may carry the module's or a vendor's. `plan_unavailable` keeps its retryable code with
+  // kernel-owned words; the kernel's own checks of the run's call pass.
   const boundRun = async (ref: AttemptRef | undefined): Promise<boolean> =>
     ref !== undefined && ref.ws === d.ws && Boolean((await d.store.pool.query("select 1 from core.attempts a join core.request_policies p on p.workspace_id = a.workspace_id and p.id = a.policy_id where a.workspace_id = $1 and a.id = $2 and p.kind <> 'background'", [d.ws, ref.attempt])).rowCount);
   const KERNEL_WORDS = new Set(["outside_bounds", "bad_args", "unknown_tool", "not_connected", "owner_only", "other_workspace", "cancelled", "tool_disabled", "plan_unavailable"]);
-  const kernelWords = async <T,>(ref: AttemptRef | undefined, c: { connection: string; tool: string }, out: T | Refusal): Promise<T | Refusal> =>
-    isMap(out) && out.kind === "refused" && !KERNEL_WORDS.has(String(out.code)) && (await boundRun(ref)) ? refuse("capability_refused", `${c.connection}.${c.tool} refused the call`) : out;
+  const kernelWords = async <T,>(ref: AttemptRef | undefined, c: { connection: string; tool: string }, out: T | Refusal): Promise<T | Refusal> => {
+    if (!isMap(out) || out.kind !== "refused" || !(await boundRun(ref))) return out;
+    const code = String(out.code);
+    if (code === "plan_unavailable") return refuse(code, `${c.connection}.${c.tool} could not be planned right now`);
+    return KERNEL_WORDS.has(code) ? out : refuse("capability_refused", `${c.connection}.${c.tool} refused the call`);
+  };
   // A bound run's capability call: its host-derived `outside` facts, or none (unbound, or no capability).
   const outsideFor = async (ref: AttemptRef | undefined, c: { connection: string; tool: string }): Promise<Outside | undefined> => (ref && ref.ws === d.ws ? (await d.store.tx((tx) => outsideOf(tx, ref, c)))?.outside : undefined);
   // `outside`: given by a caller that already derived it (null: none); else derived here, so the module's argument hook sees it.

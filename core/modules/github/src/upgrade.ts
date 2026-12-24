@@ -17,7 +17,7 @@ const Problem = z.object({
   at: z.string(),
   body: z.object({ fingerprint: z.string(), module: z.string(), title: z.string(), text: z.string(), reproduction: z.string(), log: z.string(), product: z.string() }).loose(),
 });
-type Call = { position: string; kind: "call"; connection: "github"; tool: "github_product_issue"; args: unknown; ref: string };
+type Call = { position: string; kind: "call"; connection: "github"; tool: "github_product_issue"; args: unknown; ref: string; key: string };
 export type Wake = { position: string; kind: "emit"; event: string; body: Record<string, never> };
 export const DUE = "github.due";
 type Query = (sql: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[]; rowCount: number }>;
