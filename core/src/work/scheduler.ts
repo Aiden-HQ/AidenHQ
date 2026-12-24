@@ -330,6 +330,7 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
   // gate, and `writers_at` records it separately from the `boot` evidence above.
   const opened = deps.now();
   const boot = kernelStart(opened);
+  const heartbeat = (now = deps.now()) => writeKernelHeartbeat(store, now, boot, opened);
   // Resolves once this process's boot is recorded (unconditionally on the first pass): delivery health's first look waits on
   // it, so a backlog queued while the kernel was down is not read against uptime the kernel never had.
   let booted: (recorded: boolean) => void = () => undefined;
@@ -529,7 +530,7 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
       },
     },
     // The heartbeat runs first so a wake from a host sleep records its suspend evidence before the rest of the pass.
-    { name: "beat", everyMs: MINUTE, run: () => writeKernelHeartbeat(store, deps.now(), boot, opened) },
+    { name: "beat", everyMs: MINUTE, run: () => heartbeat() },
     // Timed wakes due now become input on their tasks, before the due step starts runs.
     { name: "wakes", due: (bind) => `select workspace_id, key from core.wakes where due_at <= ${bind(deps.now())} order by due_at limit 500`, run: wakes },
     { name: "due", due: pendingDue, run: pending },
@@ -571,6 +572,7 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
     ticks: async () => ticks(await dueRows(store.pool, ticksDue)),
     retention,
     stale,
+    heartbeat,
     booted: ready,
     async close() {
       await Promise.all([loop.close(), routines.close()]);
