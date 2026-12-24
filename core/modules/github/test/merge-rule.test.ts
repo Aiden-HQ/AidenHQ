@@ -7,12 +7,14 @@ import { mergeState } from "./merge-state.ts";
 const HEAD = "a".repeat(40);
 const SOURCE = ".github/supply-chain-source-exceptions.yaml";
 const EXCEPTIONS = ".github/supply-chain-exceptions.yaml";
-const PASS: Review = { verdict: "pass", reviewed: true };
-const UNREVIEWED: Review = { verdict: "pass", reviewed: false };
+const PASS: Review = { verdict: "pass", reviewedHead: HEAD };
+const UNREVIEWED: Review = { verdict: "pass" };
+// The gate passes a head on the review of an older one (push reviews used up, a tier reviewed only on opening).
+const EARLIER: Review = { verdict: "pass", reviewedHead: "c".repeat(40) };
 const OLD = `  - { ecosystem: npm, package: old, version: 1.0.0, owner: approved, expires: 2026-01-01, reason: "r" }`;
 const FIX = `  - { ecosystem: apt, package: libc6, version: 2.41-12+deb13u6, advisory: CVE-2026-84243, reason: "DSA-6693-1 (2026-12-08), under 7 days old" }`;
 /** A change to the exceptions file: what its `exceptions:` list holds on the base and at the head. */
-const excepts = (head: string[], base: string[] = [OLD], o: Opts = {}) => asked({ files: [EXCEPTIONS, "core/Dockerfile"], ...o }, { files: { pageInfo: { hasNextPage: false }, nodes: [{ path: EXCEPTIONS }, { path: "core/Dockerfile" }], exceptions: { base: ["exceptions:", ...base].join("\n"), head: ["# header", "exceptions:", ...head].join("\n") } } });
+const excepts = (head: string[], base: string[] = [OLD], o: Opts = {}, reviewed?: string[]) => asked({ files: [EXCEPTIONS, "core/Dockerfile"], ...o }, { files: { pageInfo: { hasNextPage: false }, nodes: [{ path: EXCEPTIONS }, { path: "core/Dockerfile" }], exceptions: { base: ["exceptions:", ...base].join("\n"), head: ["# header", "exceptions:", ...head].join("\n"), ...(reviewed ? { reviewed: ["exceptions:", ...reviewed].join("\n") } : {}) } } });
 const HELD = { do: "wait", approval: true, appApprove: false } as const;
 type Check = { name: string; conclusion: string | null; required?: boolean };
 type Opts = Parameters<typeof mergeState>[0];
@@ -93,6 +95,9 @@ const ROWS: Row[] = [
   { name: "an added entry naming an advisory merges on green checks and code review", state: excepts([OLD, FIX]), is: { do: "merge" } },
   { name: "removing entries needs no one, reviewed or not", state: excepts([]), review: UNREVIEWED, is: { do: "merge" } },
   { name: "an advisory entry code review never covered waits for a person", state: excepts([OLD, FIX]), review: UNREVIEWED, is: HELD, why: "code review did not review" },
+  { name: "an advisory entry added after the last review waits for a person", state: excepts([OLD, FIX], [OLD], {}, [OLD]), review: EARLIER, is: HELD, why: "code review did not review" },
+  { name: "a push after the last review that leaves its reviewed entry alone merges", state: excepts([OLD, FIX], [OLD], {}, [OLD, FIX]), review: EARLIER, is: { do: "merge" } },
+  { name: "an advisory entry waits for a person when the reviewed head's file was not read", state: excepts([OLD, FIX]), review: EARLIER, is: HELD, why: "code review did not review" },
   { name: "an advisory entry still waits on code review's verdict", state: excepts([OLD, FIX]), review: { verdict: "wait", reasons: ["2 open findings"] }, is: { do: "wait" }, why: "code review: 2 open findings", not: ["approval"] },
   { name: "an added owner-approved entry waits for a person, never the App's approval", state: excepts([OLD], []), is: HELD, why: "without a security advisory" },
   { name: "a changed owner-approved entry waits for a person", state: excepts([OLD.replace("2026-01-01", "2027-01-01")]), is: HELD, why: "without a security advisory", not: ["settling"] },

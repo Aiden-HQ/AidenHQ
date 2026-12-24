@@ -1,5 +1,5 @@
 # Security-fix exceptions to the 7-day rule (CONTRIBUTING.md, "Supply chain"): a version under 7 days old that fixes a
-# vulnerability. An entry naming a published advisory (CVE, GHSA, GO or DSA id) merges on green checks and the code review;
+# vulnerability. An entry naming a published advisory (CVE, GHSA, GO or DSA id) merges on green checks and a code review that covered it;
 # any other added or changed entry needs a person's approving review; a removal needs none. Security Watch adds entries when
 # an advisory needs a fresh version, and the CI checks read this file from the PR's head, so an entry and the change that
 # uses it land in one PR.

@@ -34,7 +34,7 @@ const number = z.number().int().min(1).max(9_999_999_999);
 
 const Ok = z.object({ ok: z.literal(true) });
 // What code review says beside its verdict: its important findings still open and the head's risk tier, when it knows them.
-const Facts = { open_important: z.number().int().min(0).optional(), tier: z.string().optional(), requires_review: z.boolean().optional() };
+const Facts = { open_important: z.number().int().min(0).optional(), tier: z.string().optional(), reviewed_head: z.string().optional() };
 const Verdict = z.union([z.object({ none: z.literal(true) }), z.object({ verdict: z.literal("pass"), ...Facts }), z.object({ verdict: z.literal("wait"), reasons: z.array(z.object({ text: z.string() })), ...Facts })]);
 type ReviewView = { review: Review; findings: number | null; tier: string | null };
 
@@ -65,7 +65,7 @@ export async function reviewOf(ctx: HostApi, repo: string, number: number, head:
   // No code review module answers (turned off, or failed to load): no verdict, so nothing merges.
   if ("none" in v.data) return { review: { verdict: "wait", reasons: ["no code review module is on to give its verdict, and merging needs one"] }, findings: null, tier: null };
   const facts = { findings: v.data.open_important ?? null, tier: v.data.tier ?? null };
-  return v.data.verdict === "pass" ? { review: { verdict: "pass", reviewed: v.data.requires_review === true }, ...facts } : { review: { verdict: "wait", reasons: v.data.reasons.map((r) => r.text) }, ...facts };
+  return v.data.verdict === "pass" ? { review: { verdict: "pass", reviewedHead: v.data.reviewed_head }, ...facts } : { review: { verdict: "wait", reasons: v.data.reasons.map((r) => r.text) }, ...facts };
 }
 const HostRefusal = z.object({ kind: z.literal("refused"), why: z.string() });
 
@@ -160,9 +160,9 @@ async function changedPaths(gh: GitHub, at: { owner: string; name: string; numbe
   }
 }
 
-/** A read GitHub refuses leaves the text unread, so a person can still approve; an outage or a rate limit is asked again. */
+/** A read GitHub refuses leaves the text unread, so a person can still approve; a timeout, an outage or a rate limit is asked again. */
 const unread = (err: unknown): undefined => {
-  if (err instanceof HttpError && err.status < 500) return undefined;
+  if (err instanceof HttpError && err.status < 500 && err.status !== 408) return undefined;
   throw err;
 };
 
@@ -191,6 +191,15 @@ async function readExceptionsChange(gh: GitHub, at: { owner: string; name: strin
   const added = node.changeType === "ADDED" || node.changeType === "RENAMED";
   const [base, head] = await Promise.all([added ? "" : exceptionsBefore(gh, at, pr), exceptionsAt(gh, at, pr.headRefOid)]);
   if (base !== undefined && head !== undefined) files.exceptions = { base, head };
+}
+
+/** `reviewOf` for a merge decision: where the PR changes the exceptions file and an older head was the last reviewed, the file as that head had it. */
+async function reviewForMerge(gh: GitHub, ctx: HostApi, at: { owner: string; name: string; number: number }, state: MergeState, head: string): Promise<ReviewView> {
+  const seen = await reviewOf(ctx, `${at.owner}/${at.name}`, at.number, head);
+  const exceptions = state.repository?.pullRequest?.files?.exceptions;
+  const older = seen.review !== "unchecked" && seen.review.verdict === "pass" && seen.review.reviewedHead !== head ? seen.review.reviewedHead : undefined;
+  if (exceptions && older) exceptions.reviewed = await exceptionsAt(gh, at, older);
+  return seen;
 }
 
 /** The merge state, a writer's opinions, the head's checks and the changed files paged in full. `contexts: false` skips paging
@@ -742,7 +751,7 @@ export const codehostReads: Record<string, Read> = {
       const pr = state.repository?.pullRequest;
       if (!pr) throw new Refused(`${owner}/${name}#${a.number} not found`);
       const open = pr.state === "OPEN";
-      const seen = open ? await reviewOf(ctx, `${owner}/${name}`, a.number, pr.headRefOid) : { review: "unchecked" as const, findings: null, tier: null };
+      const seen = open ? await reviewForMerge(gh, ctx, { owner, name, number: a.number }, state, pr.headRefOid) : { review: "unchecked" as const, findings: null, tier: null };
       const path = open ? await pathOf(gh, owner, name, state) : { queue: false };
       const comments = a.comments ? await openMemberComments(gh, ctx, owner, name, a.number, a.comments) : undefined;
       // The review threads still open (a repo may require them resolved to merge): each with the comment github_pr_thread_resolve names.
@@ -928,7 +937,7 @@ export const codehostWrites: Record<string, Write> = {
       const path = await pathOf(gh, owner, name, state);
       // GitHub's side first: a PR that can't merge anyway says why without asking code review.
       const pre = decide(state, a.head, "unchecked", path, a.stop_label);
-      const d = pre.do === "wait" && pre.why === UNCHECKED ? decide(state, a.head, (await reviewOf(ctx, `${owner}/${name}`, a.number, a.head)).review, path, a.stop_label) : pre;
+      const d = pre.do === "wait" && pre.why === UNCHECKED ? decide(state, a.head, (await reviewForMerge(gh, ctx, { owner, name, number: a.number }, state, a.head)).review, path, a.stop_label) : pre;
       if (d.do !== "merge") throw new Refused(`${d.do === "done" ? "done" : d.do}: ${owner}/${name}#${a.number} ${d.why}`);
       if ((await appApprovals(ctx, `${owner}/${name}`, a.number, a.head)).stale) throw new Refused(`wait: ${owner}/${name}#${a.number} ${STALE_APPROVAL}`);
       const { mark: kept, pr_id: _id, ...rest } = a;

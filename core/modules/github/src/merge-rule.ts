@@ -12,8 +12,8 @@ import { z } from "@aidenhq/core-sdk";
 /** Code review's commit status: a mirror for people, never a check here (the verdict comes from `review:gate`). */
 const REVIEW_STATUS = "aidenhq/review";
 /** Code review's verdict on the head; `unchecked` judges only GitHub's side (it never makes a merge). */
-/** `reviewed`: a review covered the PR, rather than the gate passing one it never reviews (an unwatched repo, a skip tier). */
-export type Review = { verdict: "pass"; reviewed: boolean } | { verdict: "wait"; reasons: string[] } | "unchecked";
+/** `reviewedHead`: the head code review's newest review covered, which may be older than the one that passes; absent when none did. */
+export type Review = { verdict: "pass"; reviewedHead?: string | undefined } | { verdict: "wait"; reasons: string[] } | "unchecked";
 /** What `decide` says of a PR that merges on GitHub's side when code review was not asked. */
 export const UNCHECKED = "code review's verdict was not asked";
 /** The checks approval-carry posts: the required one, and its observe twin. */
@@ -114,8 +114,9 @@ export const MergeState = z.looseObject({
               pageInfo: z.looseObject({ hasNextPage: z.boolean() }).optional(),
               nodes: z.array(z.looseObject({ path: z.string(), changeType: z.string().nullish() })),
               previousPaths: z.array(z.string()).optional(),
-              // The exceptions file's text at the merge base and at the head, read when the PR changes it.
-              exceptions: z.object({ base: z.string(), head: z.string() }).optional(),
+              // The exceptions file's text at the merge base and at the head, read when the PR changes it; `reviewed`, at the older head
+              // code review last reviewed.
+              exceptions: z.object({ base: z.string(), head: z.string(), reviewed: z.string().optional() }).optional(),
             })
             .nullish(),
           // A writer's latest opinionated review: its head is the commit it judged, and a Bot is never the person who approves.
@@ -285,8 +286,12 @@ export function decide(s: MergeState, head: string, review: Review, path: Path =
   // A pending approval check is GitHub's required-check rule's to hold and approval-carry's verdict's (Ship asks it): a module turned off mid-judge never finishes it.
   if (named.some((c) => c.pending && c.name !== APPROVAL_CHECK)) return { do: "wait", why: "checks are still running on its head" };
   if (review !== "unchecked" && review.verdict === "wait") return { do: "wait", why: `code review: ${review.reasons.join("; ").replace(/`/g, "'").slice(0, 400) || "its verdict on this head is not in yet"}` };
-  // An advisory entry rests on code review: where none covered the PR, a person looks instead.
-  if (!approved && added?.length && review !== "unchecked" && review.verdict === "pass" && !review.reviewed) return personFor(`a change to ${EXCEPTIONS} that code review did not review`);
+  // An advisory entry rests on code review: the file at the head it last reviewed must have held it, else a person looks instead.
+  if (!approved && added?.length && review !== "unchecked" && review.verdict === "pass") {
+    const reviewed = review.reviewedHead === head ? files.exceptions?.head : files.exceptions?.reviewed;
+    const unseen = addedLines({ base: reviewed ?? "", head: files.exceptions?.head ?? "" });
+    if (added.some((l) => unseen.includes(l))) return personFor(`a change to ${EXCEPTIONS} that code review did not review`);
+  }
   const method = mergeMethod(s);
   if (!method) return { do: "fail", why: "the repository allows no merge method" };
   const merge: Decision = review === "unchecked" ? { do: "wait", why: UNCHECKED } : { do: "merge", method, via: path.queue ? "queue" : "direct" };

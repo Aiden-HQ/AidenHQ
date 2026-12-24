@@ -31,8 +31,10 @@ Who approves a change to the exception files is the merge rule's (`core/modules/
 PR's head. A person (a non-bot writer) approves, on the current head, any change to
 `.github/supply-chain-source-exceptions.yaml`, and an added or changed line of `.github/supply-chain-exceptions.yaml` that is
 not an entry naming an advisory (a CVE, GHSA, GO or DSA id, with no `owner` or `source` key); the App's approval never stands
-in. An advisory entry merges on green checks and the code review, unless code review never covered the PR (a repo it does not
-watch, a tier it skips) or the file can't be read: then a person approves. Removing entries needs no one. Where a person must
+in. An advisory entry merges on green checks and a code review that covered it: the file, at the head the PR's newest posted
+mandatory review covered (whole or in part), already had that line. A person approves an entry added or changed since (push
+reviews used up, a tier reviewed only on opening), one on a PR no such review covered, and any entry when the file can't be
+read. Removing entries needs no one. Where a person must
 approve a fleet PR Ship holds, Ship tells the owner once per head, with a link. A change to the source file must also go
 alone: the merge rule refuses it bundled with any other path, so no PR can record or edit its own approval. CI's `pins.ts` reads the source file from the base commit: a new or changed apt
 pin from a third-party repository must already have a matching record there (`ecosystem: apt`, the same `package`, `to` the

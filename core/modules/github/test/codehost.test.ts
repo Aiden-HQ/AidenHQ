@@ -514,6 +514,12 @@ test("a PR over a hundred files merges unless any page of its files, or a rename
   };
   state = mergeState({ files: [".github/supply-chain-exceptions.yaml"] });
   expect(await verdict()).toMatchObject({ kind: "ok", result: { merge: { do: "merge" } } });
+  // PR 13's last review is of an older head: an entry the file lacked there waits for a person, and a timeout reading it is asked again.
+  const older = () => w.call("pr_state", { repo: "acme/api", number: 13 });
+  expect(await older()).toMatchObject({ kind: "ok", result: { merge: { do: "wait", why: expect.stringContaining("code review did not review") } } });
+  const answered = w.vendor.state.answer;
+  w.vendor.state.answer = (r, ...rest) => (path(r).endsWith("supply-chain-exceptions.yaml") && r.path.includes("f".repeat(40)) ? { status: 408 } : answered?.(r, ...rest) ?? { status: 404 });
+  expect(await older()).not.toMatchObject({ kind: "ok" });
   expect(sent(w).filter((r) => r.method === "PUT")).toHaveLength(1);
 }, 90_000);
 
