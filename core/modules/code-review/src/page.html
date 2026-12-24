@@ -618,11 +618,12 @@
       g.pr || !newest.pr_merged && newest.pr_open !== false ? linkBtn("Review again", () => { prDraft = { url: `https://github.com/${g.repo}/pull/${g.number}`, combos: [] }; nav("review"); }) : null));
     xp.replaceChildren(...kids);
   }
-  const whereOf = (f) => (`${f.path}:${f.line}${f.end_line && f.end_line !== f.line ? `-${f.end_line}` : ""}`);
+  const hasLocation = (f) => typeof f.path === "string" && f.path !== "" && Number.isInteger(f.line) && f.line > 0;
+  const whereOf = (f) => (hasLocation(f) ? `${f.path}:${f.line}${f.end_line && f.end_line !== f.line ? `-${f.end_line}` : ""}` : f.path ? `${f.path} (no line)` : "no line");
   const briefOf = (f, run) => (run ? [`Fix in ${run.repo} (PR #${run.number}, ${short(run.head)}): ${f.title}`, `Where: ${whereOf(f)}`, `Why: ${f.why ?? ""}`, ...(f.evidence ? [`Evidence: ${f.evidence}`] : [])].join("\n") : "");
   /** A finding: its severity bar, title, place, why, its outcome, the fix brief and (an open gating one) Dismiss. */
   function fd(f, outcome, run, g, gating) {
-    const where = whereOf(f), blob = run ? `https://github.com/${run.repo}/blob/${run.head}/${f.path.split("/").map(encodeURIComponent).join("/")}#L${f.line}${f.end_line ? `-L${f.end_line}` : ""}` : "";
+    const where = whereOf(f), blob = run && hasLocation(f) ? `https://github.com/${run.repo}/blob/${run.head}/${f.path.split("/").map(encodeURIComponent).join("/")}#L${f.line}${f.end_line ? `-L${f.end_line}` : ""}` : "";
     const brief = briefOf(f, run), area = h("textarea", { readOnly: true, value: brief, ariaLabel: "Fix brief", rows: 6, spellcheck: false }), closed = outcome != null;
     const st = h("div", { className: "st" }, closed ? t("span", `tag ${outcome === "fixed" ? "ok" : ""}`, OUTCOMES[outcome] ?? outcome) : t("span", "tag needs", "Open"));
     if (gating) st.append(btn("Dismiss…", () => { const body = st.closest(".fd").querySelector(".dz"); if (body.firstChild) return body.replaceChildren(); body.append(dismissForm(g, f)); }, "sm"));
@@ -704,7 +705,7 @@
     return out;
   }
   function finding(f, run) {
-    const where = whereOf(f), blob = `https://github.com/${run.repo}/blob/${run.head}/${f.path.split("/").map(encodeURIComponent).join("/")}#L${f.line}${f.end_line ? `-L${f.end_line}` : ""}`;
+    const where = whereOf(f), blob = hasLocation(f) ? `https://github.com/${run.repo}/blob/${run.head}/${f.path.split("/").map(encodeURIComponent).join("/")}#L${f.line}${f.end_line ? `-L${f.end_line}` : ""}` : "";
     const brief = briefOf(f, run), area = h("textarea", { readOnly: true, value: brief, ariaLabel: "Fix brief", rows: 6, spellcheck: false });
     return h("div", { className: `finding ${f.severity}` },
       h("div", { className: "bar" }, h("h4", { textContent: f.title }), f.outcome ? t("span", "tag", OUTCOMES[f.outcome] ?? f.outcome) : null),
@@ -716,7 +717,7 @@
   function gateCard(run, gate) {
     const g = { repo: run.repo, number: run.number, key: `${run.repo}#${run.number}` };
     const open = gate.open.map((f) => {
-      const row = h("div", { className: "gopen" }, h("span", {}, h("span", { className: "mono", textContent: `${f.path}:${f.line}` }), ` ${f.title}`), h("div", { className: "dz" }));
+      const row = h("div", { className: "gopen" }, h("span", {}, h("span", { className: "mono", textContent: whereOf(f) }), ` ${f.title}`), h("div", { className: "dz" }));
       const b = btn("Dismiss…", () => { const z = row.querySelector(".dz"); if (z.firstChild) return z.replaceChildren(); z.append(dismissForm(g, f)); }, "sm"); row.insertBefore(b, row.lastChild);
       return row;
     });

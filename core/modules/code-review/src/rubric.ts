@@ -2,6 +2,7 @@
 // module's rows give it, so Task 5's merge rule and the `aidenhq/review` status read one answer: pass once the mandatory reviewers are done and no important finding of a mandatory run is open;
 // else wait, naming each reason and how it unblocks. There is no fail: the merge rule asks again.
 import type { Tier } from "../recipe/tiers.ts";
+import { whereOf } from "../recipe/findings.ts";
 import { gated, label, type TierCfg } from "./config.ts";
 import { need, POST_CONFIRM_MS, postRetryMs, retryAfterMs, type Run } from "./coverage.ts";
 export type { Run } from "./coverage.ts";
@@ -52,7 +53,7 @@ export function verdict(f: Facts, now = Date.now()): Verdict {
   const reasons: Reason[] = [];
   const findings = () => reasons.push({
     code: "findings",
-    text: `${f.open.length} important finding${f.open.length === 1 ? "" : "s"} open: ${f.open.slice(0, 10).map((o) => `${o.title.slice(0, 80)} (${o.path}:${o.line}, id ${o.id})`).join("; ")}${f.open.length > 10 ? "; …" : ""}`,
+    text: `${f.open.length} important finding${f.open.length === 1 ? "" : "s"} open: ${f.open.slice(0, 10).map((o) => `${o.title.slice(0, 80)} (${whereOf(o)}, id ${o.id})`).join("; ")}${f.open.length > 10 ? "; …" : ""}`,
     unblock: "record each outcome with code_review_resolve ({ repo, number, id, word: fixed (once the fix is pushed), disputed, by design or won't fix, reason }), or reply `fixed: <what changed>` on its thread; the owner may also dismiss it",
   });
   // A tier no mandatory combo gates asks for no review, only what earlier mandatory runs left open.

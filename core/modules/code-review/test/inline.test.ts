@@ -3,7 +3,7 @@
 import { expect, test } from "bun:test";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
-import { callOutcome, deliverPr, finishCheck, newRuns, postOutcome, setMarkers, workPass, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
+import { callOutcome, deliverPr, finishCheck, newRuns, postOutcome, setMarkers, settle, workPass, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
 
 const fresh = sharedWorld(bootReviewWorld, resetReviewWorld);
 let h: ReviewWorld;
@@ -60,6 +60,46 @@ test("on a PR of 45 large files every finding the run placed gets its comment, o
   expect(body).toContain("fixed: b1 what changed");
   expect(body).not.toContain("fixed: l0 what changed");
   expect((await rows(h, "select count(*)::int as n from mod_github.reads where tool = 'github_pr_files'"))[0]?.n).toBe(before);
+});
+
+test("a no-line important finding is stored and posted in the review body, fails the merge gate until answered or dismissed, and creates no comment", async () => {
+  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5, patch: "@@ -1,1 +1,21 @@\n a\n+b\n c\n d" }]);
+  const run = await started(h);
+  const noPath = { ...imp("n1", "", 0), title: "Nowhere bug", why: "Failure scenario: the call fails." };
+  const pathOnly = { ...imp("n2", "src/a.ts", 0), title: "Missing line bug", why: "Failure scenario: the line is unknown." };
+  await finishCheck(h, run, { findings: [noPath, pathOnly] });
+  expect(await rows(h, `select id, severity, path, line, place from ${T}.run_findings order by id`)).toEqual([
+    { id: "n1", severity: "important", path: "", line: 0, place: null },
+    { id: "n2", severity: "important", path: "src/a.ts", line: 0, place: null },
+  ]);
+  const posted = [...(await postOutcome(h, run)), ...(await settle(h))] as { tool?: string; args?: { state?: string; body?: string; comments?: unknown[] } }[];
+  expect(posted.filter((e) => e.tool === "github_commit_status").at(-1)?.args?.state).toBe("failure");
+  expect(await storedCalls(h, `${run}:line:`)).toEqual([]);
+  const review = (await storedCalls(h, `${run}@`))[0]!;
+  expect(review.args.comments).toBeUndefined();
+  const body = String(review.args.body);
+  expect(body).toContain("2 important");
+  expect(body).toContain("Nowhere bug");
+  expect(body).toContain("Missing line bug");
+  expect(body).toContain("| 🔴 | Nowhere bug | `no line` |");
+  expect(body).toContain("| 🔴 | Missing line bug | `a.ts (no line)` |");
+  expect(body).toContain("fixed: n1 what changed");
+  expect(body).toContain("fixed: n2 what changed");
+  expect(body).not.toContain("a.ts:0");
+  expect(body).not.toContain("src/a.ts:0");
+  expect(body).not.toContain("files#diff-");
+  const gate = async () => h.host.workers.invoke("code-review", "tool:code_review.code_review_gate", { repo: REPO, number: 9, head: A }, 20_000, { bound: { connection: "code_review", account: "default" } });
+  expect(await gate()).toMatchObject({ ok: true, value: expect.objectContaining({ verdict: "wait", open_important: 2 }) });
+  // A top-level answer in the documented PR-comment form closes one no-line finding.
+  await deliverPr(h, [event("issue_comment.created", { pr: true, author_kind: "outside" }, { author: "dev", text: "fixed: n1 guarded the call" })]);
+  expect(await rows(h, `select id, outcome from ${T}.findings order by id`)).toEqual([{ id: "n1", outcome: "fixed" }, { id: "n2", outcome: null }]);
+  expect(await gate()).toMatchObject({ ok: true, value: expect.objectContaining({ verdict: "wait", open_important: 1 }) });
+  // The owner's dismissal releases the last one and the head's status turns green.
+  const dismissed = await h.host.workers.invoke("code-review", "tool:code_review.code_review_dismiss", { repo: REPO, number: 9, id: "n2", reason: "noise" }, 20_000, { bound: { connection: "code_review", account: "default" } });
+  expect(dismissed).toMatchObject({ ok: true, value: { dismissed: "n2" } });
+  const after = (await settle(h)) as { tool?: string; args?: { state?: string } }[];
+  expect(after.filter((e) => e.tool === "github_commit_status").at(-1)?.args?.state).toBe("success");
+  expect(await gate()).toMatchObject({ ok: true, value: expect.objectContaining({ verdict: "pass", open_important: 0 }) });
 });
 
 test("an answer resolves its finding's thread, whether given in the thread, in a PR comment or through code_review_resolve", async () => {

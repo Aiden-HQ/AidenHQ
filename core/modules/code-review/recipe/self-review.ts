@@ -159,10 +159,9 @@ async function main(): Promise<{ out: string[]; code: number }> {
         if (r.cause) return { bad: r.cause, findings: [] };
         const { kept, dropped } = clean(r.findings, root);
         // What the PR check counts: findings at a real place in the files its scope keeps (a finding in a file the scope leaves out is dropped,
-        // one in a file the change doesn't touch is a nit).
-        const { placed, lost } = place(kept, root, new Set(reviewed), new Set(mine.reviewed), left, head);
-        const unplaced = dropped + lost;
-        const gap = unplaced ? `${unplaced} important finding${unplaced === 1 ? "" : "s"} without a usable file and line` : undefined;
+        // one in a file the change doesn't touch is a nit); an important finding without a usable place stays a no-line finding.
+        const { placed } = place(kept, root, new Set(reviewed), new Set(mine.reviewed), left, head);
+        const gap = dropped ? `${dropped} important finding${dropped === 1 ? "" : "s"} had no readable title` : undefined;
         return { incomplete: [r.incomplete, gap].filter(Boolean).join("; ") || undefined, findings: placed };
       } catch (e) { return { bad: errText(e), findings: [] }; }
     }));

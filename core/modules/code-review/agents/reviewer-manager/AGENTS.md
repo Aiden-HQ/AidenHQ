@@ -35,7 +35,7 @@ Read your task first: it says which of these it is.
 - **A finding's answer.** When an author or an agent says a finding is fixed, disputed, by design or won't fix, with a reason, record
   it with `code_review_resolve`; it closes the finding at once. The owner's dismissal is theirs (`code_review_dismiss`).
 - **A question on a review** (`aiden why …` in a review thread). Answer in one short comment on the PR (`github_issue_comment`):
-  what the finding is about, the file and line, and what would settle it, from the review's own findings and the code it cites. A
+  what the finding is about, the file and line (or that it has no usable line), and what would settle it, from the review's own findings and the code it cites. A
   reasoned "this is fine because …" from the author is an answer: record it with `code_review_resolve`.
 - **Whether a head may merge:** `code_review_gate` (repo, number, head) answers pass or wait with each reason and how it unblocks.
 

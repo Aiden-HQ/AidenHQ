@@ -57,3 +57,20 @@ test("a finding sits where the review run placed it: on its line, on its file, o
   expect(body).toContain("fixed: f3 what changed");
   expect(body).not.toContain("fixed: f2 what changed");
 });
+
+test("a no-line important finding stays in the table and body, names its id, and creates no comment or diff link", () => {
+  const noPath: Stored = { ...imp("n1", "", 0), title: "No path finding" };
+  const pathOnly: Stored = { ...imp("n2", "src/a.ts", 0), title: "Path only finding", place: "file" };
+  const { body, comments } = render(base, [{ ...imp("f1", "src/a.ts", 10), place: "line" }, noPath, pathOnly]);
+  expect(body).toContain("🔴 3 important · **blocks the merge**");
+  expect(body).toContain("| 🔴 | No path finding | `no line` |");
+  expect(body).toContain("| 🔴 | Path only finding | `a.ts (no line)` |");
+  expect(body).toContain("fixed: n1 what changed");
+  expect(body).toContain("fixed: n2 what changed");
+  expect(body).not.toContain("a.ts:0");
+  expect(body).not.toContain("src/a.ts:0");
+  const anchor = createHash("sha256").update("src/a.ts").digest("hex");
+  expect(body).not.toContain(`files#diff-${anchor})`);
+  expect(comments).toHaveLength(1);
+  expect(comments![0]!.finding).toBe("f1");
+});

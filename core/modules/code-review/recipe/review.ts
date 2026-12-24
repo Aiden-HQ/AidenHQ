@@ -5,8 +5,9 @@
 // (incremental only) and the spec at $AIDENHQ_SPEC: { repo, head, base, incremental_from, since, since_base, pr, combo }; a review is
 // incremental only when `since` (the covered head) is the resolved incremental_from and the base is still `since_base`. It makes its own
 // history from them (base, last reviewed head, head), and the combo's engine reviews that range with its vendor's own reviewer (engines.ts).
-// Code then keeps only findings at a real place in the files the scope keeps (ignore globs, binary, lockfiles and generated files are left
-// out), dedupes, ranks, assigns stable ids and withholds nits past max_nits. The PR's earlier findings (the input file /aidenhq-out/previous,
+// Code then keeps findings at a real place in the files the scope keeps (ignore globs, binary, lockfiles and generated files are left
+// out), or an important finding without a usable place as a no-line finding, dedupes, ranks, assigns stable ids and withholds nits past
+// max_nits. The PR's earlier findings (the input file /aidenhq-out/previous,
 // JSON { findings }) are matched by code: a finding that is the same problem as an open one (its id, or its title-based id) is not
 // reported again, nor one at the anchor of an answered one. A review never closes an earlier finding: an answer or a dismissal does.
 // Exit 0 with a result; 1 with none.
@@ -15,7 +16,7 @@ import { execFileSync } from "node:child_process";
 import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, readSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { atReviewer, cap, clean, DESIGN_NOTE, SEVERITIES, scrub } from "./findings.ts";
+import { atReviewer, cap, clean, DESIGN_NOTE, hasLocation, normText, SEVERITIES, scrub } from "./findings.ts";
 import type { Placed, Severity } from "./findings.ts";
 import { changed, generatedRules, place, placeAll, scope } from "./scope.ts";
 import { runEngine } from "./engines.ts";
@@ -101,15 +102,17 @@ export function history(ws: string, out: string, spec: Spec) {
 
 const words = (t: string) => new Set(t.toLowerCase().replace(/\[r:[^\]]*\]/g, " ").split(/\W+/).filter((w) => w.length > 2));
 /** One finding per problem (same file and either the same line and severity, or lines within 3 and titles mostly alike: the
- * higher severity, the longer text), ranked. */
+ * higher severity, the longer text), ranked. No-line findings never merge merely because both have no path and line 0: only
+ * an identical title/explanation (`alt`) collapses them. */
 export function dedupe(findings: Placed[]) {
   const kept: Placed[] = [];
   for (const f of [...findings].sort((a, b) => RANK[a.severity] - RANK[b.severity] || b.why.length - a.why.length)) {
-    const same = kept.find((k) => k.alt === f.alt || (k.path === f.path && k.line === f.line && k.severity === f.severity) || (k.path === f.path && Math.abs(k.line - f.line) <= 3 && (() => {
+    const similar = (k: Placed) => {
       const a = words(k.title), b = words(f.title);
       const inter = [...a].filter((w) => b.has(w)).length;
       return inter / Math.max(1, new Set([...a, ...b]).size) >= 0.5;
-    })()));
+    };
+    const same = kept.find((k) => k.alt === f.alt || (hasLocation(k) && hasLocation(f) && ((k.path === f.path && k.line === f.line && k.severity === f.severity) || (k.path === f.path && Math.abs(k.line - f.line) <= 3 && similar(k)))));
     if (!same) kept.push(f);
   }
   return kept.sort((a, b) => RANK[a.severity] - RANK[b.severity] || a.path.localeCompare(b.path) || a.line - b.line);
@@ -186,21 +189,19 @@ export async function review({ spec, ws, out, run: engine = runEngine }: { spec:
   if (r.incomplete) gaps.push(r.incomplete);
   const root = ws.replace(/\/$/, "");
   const { kept: cleaned, dropped } = clean(r.findings, root);
-  const { placed, lost } = place(cleaned, ws, reviewedSet, own, left, h.head);
-  const unplaced = dropped + lost;
-  if (unplaced) gaps.push(`${unplaced} important finding${unplaced === 1 ? "" : "s"} without a usable file and line`);
+  const { placed } = place(cleaned, ws, reviewedSet, own, left, h.head);
+  if (dropped) gaps.push(`${dropped} important finding${dropped === 1 ? "" : "s"} had no readable title`);
   // A candidate is the same problem as an open finding only on the same file at no higher severity (a new important one of a mandatory
   // review only a gating one), when its id or title-based id (`alt`) is that finding's. An answered finding's anchor stays answered for findings no more severe than it.
   const restates = (f: Placed, id: string) => {
     const p = reported.get(id);
     return !!p && p.path === f.path && RANK[p.severity] <= RANK[f.severity] && (f.severity !== "important" || !combo.mandatory || p.gating);
   };
-  const norm = (t: string) => t.toLowerCase().replace(/\W+/g, " ").trim();
   // A PR that is only documents (docs plans, specs, designs) never has an important finding (below), so an earlier answer is
   // compared at the severity a finding is stored with there.
   const proseOnly = !addressed && prChanged.size > 0 && [...prChanged].every((p) => matches(p, PROSE) && !matches(p, INSTRUCTIONS));
   const stored = (f: Placed): Severity => (proseOnly && f.severity === "important" ? "pre_existing" : f.severity);
-  const repeats = (f: Placed) => restates(f, f.alt) || (restates(f, f.id) && norm(reported.get(f.id)?.title ?? "") === norm(f.title)) || answered.some((a) => RANK[a.severity] <= RANK[stored(f)] && (a.anchor ? a.anchor === f.anchor : a.path === f.path && norm(a.title) === norm(f.title)));
+  const repeats = (f: Placed) => restates(f, f.alt) || (restates(f, f.id) && normText(reported.get(f.id)?.title ?? "") === normText(f.title)) || answered.some((a) => RANK[a.severity] <= RANK[stored(f)] && (a.anchor ? a.anchor === f.anchor : a.path === f.path && normText(a.title) === normText(f.title)));
   let candidates = dedupe(placed).filter((f) => !repeats(f));
   // A candidate's id is its alt where it collides with another candidate of this run, or with an earlier finding it does not repeat.
   const count = new Map<string, number>();

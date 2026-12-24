@@ -26,4 +26,4 @@ export function comboProblem(c: Combo | null | undefined) {
 /** What an engine hands back: its findings in our shape (severity mapped from its own), or `cause` when it gave no review. `incomplete`:
  * it reviewed only part of the change (cut at its budget or time). */
 export interface EngineResult { findings: RawFinding[]; cause?: string | undefined; incomplete?: string | undefined }
-export interface RawFinding { severity: string; path: string; line: number; end_line?: number | undefined; title: string; why: string }
+export interface RawFinding { severity: string; path: string; line: number; end_line?: number | undefined; title: string; why: string; evidence?: string | undefined }
