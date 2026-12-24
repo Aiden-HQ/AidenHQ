@@ -48,7 +48,7 @@ const moduleName = z.string().regex(MODULE_NAME, "a module name is lowercase let
  * The module API this SDK provides (SemVer, `core/sdk/package.json`'s version): the manifest schema, `HostApi`, the
  * helpers and the zod major the SDK re-exports. A manifest's `core:` range must cover it.
  */
-export const MODULE_API = "3.30.0";
+export const MODULE_API = "3.31.0";
 /** The header a manifest the kernel writes for a new module starts with: `core` stays at the base API a new module uses, so any kernel of this major can load it. */
 export const MANIFEST_HEADER = { protocol: 2, version: "1.0.0", core: "^3.0.0" } as const;
 // semver.org's grammar.
@@ -706,9 +706,12 @@ const SetupFlow = z.strictObject({
 // The module's own calls outside an attempt. `as`: the agent they run as, through its grants. `paused_by`: one of the module's
 // own boolean settings; while it is true the kernel refuses the module's own writes, when they are decided and again right
 // before they are sent (a kill switch that holds work already filed). `tools`: per connection, the tools its code calls.
+// `migrate_from`: the agent these calls ran as before a split; on the first publish that creates `as`, its owner-set
+// enablement and grant restrictions carry over to it, and the calls' tools leave the old agent.
 const Calls = z.strictObject({
   as: z.string().optional(),
   paused_by: z.string().optional(),
+  migrate_from: z.string().optional(),
   tools: z.record(z.string(), z.array(z.string())).optional(),
 });
 
@@ -1279,6 +1282,8 @@ export const Manifest = z.strictObject({
   }
   const pausedBy = m.calls?.paused_by;
   if (pausedBy !== undefined && typeof m.settings?.[pausedBy]?.default !== "boolean") fail(["calls", "paused_by"], `${pausedBy} must be one of this module's own settings, with a boolean default`);
+  const migrateFrom = m.calls?.migrate_from;
+  if (migrateFrom !== undefined && (m.calls?.as === undefined || m.calls.as === migrateFrom)) fail(["calls", "migrate_from"], "migrate_from names the agent the calls ran as before: set calls.as to a different agent key");
   for (const [i, s] of (m.signins ?? []).entries()) {
     const under = s.route.callback_under;
     if (under !== undefined && (!s.route.loopback_only || !m.settings?.[under])) fail(["signins", i, "route", "callback_under"], `callback_under lifts loopback_only: it needs loopback_only: true and names one of this module's own settings (${under})`);

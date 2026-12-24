@@ -1,8 +1,8 @@
 import { isMap } from "yaml";
 import { columnOf, entrySpan, indentBlock, nodeAt, replaceNode, textOf, type Transform, valueAt } from "./edit.ts";
 
-// Module API 3: `calls` is `{ as, paused_by, tools: { <connection>: [tool, ...] } }`; its connection lists move under `tools`.
-const ONE = new Set(["as", "paused_by"]);
+// Module API 3: `calls` is `{ as, paused_by, migrate_from, tools: { <connection>: [tool, ...] } }`; its connection lists move under `tools`.
+const ONE = new Set(["as", "paused_by", "migrate_from"]);
 export const callsTools: Transform = {
   id: "calls-tools",
   does: "move calls' connection lists under calls.tools",

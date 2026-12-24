@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { localToolRows, OFFER_ONLY, webToolRows } from "../tool-rows/index.ts";
 import { grantCounts, introduced, markIntroduced, offerStates, pinFor, pinOffer, revokeOffer, revokePolicies, wider, type Declared } from "../policy/index.ts";
 import { recordNotice } from "../events/index.ts";
@@ -180,6 +180,13 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
 
   // (2) Agents. Handbook: the module's agents/<key>/AGENTS.md. Rules: a local pin's own rules/<key>.md, else the instance's
   // agents/<key>.md; when neither applies (unknown instance rules) the stored rules stay untouched.
+  const existed = new Map<string, AgentId>();
+  for (const r of (await tx.query("select id, key from core.agents where workspace_id = $1 and module = $2 and template is null", [ws, m.name])).rows) {
+    const row = z.object({ id: z.string(), key: z.string() }).parse(r);
+    existed.set(row.key, AgentId.parse(row.id));
+  }
+  const created = new Set<string>();
+  const agentIds = new Map<string, AgentId>();
   for (const [key, a] of agents) {
     for (const s of a.skills ?? []) if (!optional(s) && !skills.has(s)) refuse(`agent ${key} lists skill ${s}, which no loaded module has: add skills/${s.split(".")[1] ?? s}/SKILL.md to module ${s.split(".")[0] ?? "?"}, or drop it (write ${s}? to use it only while its module is loaded)`);
     const handbook = readFileSync(inside(m, `agents/${key}/AGENTS.md`, `agent ${key}'s handbook`), "utf8").trim();
@@ -188,10 +195,13 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
       `insert into core.agents (workspace_id, key, name, model, effort, skills, module, description) values ($1, $2, $3, $4, $5, $6, $7, $8)
        on conflict (workspace_id, key) do update set model = excluded.model, effort = excluded.effort, skills = excluded.skills
        where core.agents.module = excluded.module
-       returning id`,
+       returning id, (xmax = 0) as created`,
       [ws, key, a.name, a.model ?? "role:default", a.effort ?? null, [...new Set([...heldSkills(a.skills, skills), ...extraOf(key)])], m.name, a.description ?? ""],
     );
-    const id = AgentId.parse(Row.parse(up.rows[0] ?? refuse(`agent ${key} belongs to another module`)).id);
+    const row = z.object({ id: z.string(), created: z.boolean() }).parse(up.rows[0] ?? refuse(`agent ${key} belongs to another module`));
+    const id = AgentId.parse(row.id);
+    agentIds.set(key, id);
+    if (row.created) created.add(key);
     // `internal` (never takes a task) and `read_only` (authorize.ts holds it to reads) are the module's own declarations, not owner-editable subjects.
     await tx.query("update core.agents set internal = $3, read_only = $4 where workspace_id = $1 and id = $2", [ws, id, a.internal === true, a.read_only === true]);
     const seeds: [Extract<Subject, { kind: "agent" }>["field"], unknown][] = [
@@ -253,6 +263,13 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
   // (6) Every module agent's grants, (7) the skills this module's agents list can reach their tools, (8) routines, whose
   // recipe tools resolve against their agent's grants.
   await seedGrants(c, o.seed, m);
+  const migrateFrom = man.calls?.migrate_from;
+  const callsAs = man.calls?.as;
+  if (migrateFrom !== undefined && callsAs !== undefined && migrateFrom !== callsAs && created.has(callsAs) && existed.has(migrateFrom)) {
+    const from = existed.get(migrateFrom);
+    const to = agentIds.get(callsAs);
+    if (from !== undefined && to !== undefined) await migrateCallsAgent(tx, ws, m, { from: { id: from, key: migrateFrom }, to: { id: to, key: callsAs } });
+  }
   await writeOffers(c, m, agents, o.preview === true);
   for (const [key, a] of agents) await checkSkillTools(c, key, a, skills);
   await writeRoutines(c, m, o);
@@ -813,6 +830,103 @@ async function restoreUnseen(tx: Tx, ws: WorkspaceId, agent: AgentId, connection
      on conflict do nothing`,
     [ws, agent, connection, manifest, `grant:${agent}:${connection}`],
   );
+}
+
+type CarriedChange = { subject: Subject; key: string; before: unknown; after: unknown; rev: number };
+type CarriedDecision = { subject: Subject; key: string; before: unknown; after: unknown; write: () => Promise<void>; changes: CarriedChange[] };
+
+/** Records a decision carried from another agent on a subject the seed just wrote: its seeded default stays, the carried value
+ *  takes effect, and later seeds keep it. The carried change joins the migration revision, so a later seed knows both sides. */
+async function carryDecision(tx: Tx, ws: WorkspaceId, c: CarriedDecision): Promise<void> {
+  await tx.query("insert into core.subject_revs (workspace_id, subject_key) values ($1, $2) on conflict do nothing", [ws, c.key]);
+  const locked = z.object({ overridden: z.boolean() }).parse((await tx.query("select overridden from core.subject_revs where workspace_id = $1 and subject_key = $2 for update", [ws, c.key])).rows[0]);
+  if (locked.overridden) return;
+  await c.write();
+  const rev = z.object({ rev: z.number() }).parse((await tx.query("update core.subject_revs set overridden = true, rev = rev + 1 where workspace_id = $1 and subject_key = $2 returning rev", [ws, c.key])).rows[0]).rev;
+  c.changes.push({ subject: c.subject, key: c.key, before: c.before, after: c.after, rev });
+}
+
+/**
+ * A module moved its calls to a newly created agent (`calls.migrate_from`): the owner's saved enablement and per-connection
+ * grant restrictions on the old agent carry to the new one, and the calls' tools leave the old agent where its new declaration
+ * no longer holds them. Other owner choices on the old agent stand.
+ */
+async function migrateCallsAgent(tx: Tx, ws: WorkspaceId, m: LoadedModule, move: { from: { id: AgentId; key: string }; to: { id: AgentId; key: string } }): Promise<void> {
+  const { from, to } = move;
+  const enabledSubject = (agent: AgentId) => `agent:${agent.toLowerCase()}:enabled`;
+  const grantSubject = (agent: AgentId, connection: string) => `grant:${agent.toLowerCase()}:${connection}`;
+  const saved = async (subject: string): Promise<boolean> => {
+    const row = (await tx.query("select overridden from core.subject_revs where workspace_id = $1 and subject_key = $2", [ws, subject])).rows[0];
+    return row !== undefined && z.object({ overridden: z.boolean() }).parse(row).overridden;
+  };
+  const tools = async (agent: AgentId, connection: string): Promise<string[]> =>
+    (await tx.query("select tool from core.grants where workspace_id = $1 and agent_id = $2 and connection = $3 order by tool", [ws, agent, connection])).rows.map((r) => z.string().parse(r.tool));
+  const changes: CarriedChange[] = [];
+
+  if (await saved(enabledSubject(from.id))) {
+    const fromRow = z.object({ enabled: z.boolean() }).parse((await tx.query("select enabled from core.agents where workspace_id = $1 and id = $2", [ws, from.id])).rows[0]);
+    const toRow = z.object({ enabled: z.boolean() }).parse((await tx.query("select enabled from core.agents where workspace_id = $1 and id = $2", [ws, to.id])).rows[0]);
+    await carryDecision(tx, ws, {
+      subject: { kind: "agent", agent: to.id, field: "enabled" },
+      key: enabledSubject(to.id),
+      before: toRow.enabled,
+      after: fromRow.enabled,
+      write: async () => {
+        await tx.query("update core.agents set enabled = $3 where workspace_id = $1 and id = $2", [ws, to.id, fromRow.enabled]);
+      },
+      changes,
+    });
+  }
+  // A saved grant list on the old agent restricts the new one to what both the owner left and the new agent declares.
+  const connections = new Set([
+    ...Object.keys(m.manifest.agents?.[to.key]?.connections ?? {}).map(bare),
+    ...Object.keys(m.manifest.calls?.tools ?? {}),
+  ]);
+  for (const connection of connections) {
+    if (!(await saved(grantSubject(from.id, connection)))) continue;
+    const want = await tools(to.id, connection);
+    const keep = (await tools(from.id, connection)).filter((t) => want.includes(t));
+    if (keep.length === want.length) continue;
+    await carryDecision(tx, ws, {
+      subject: { kind: "grant", agent: to.id, connection },
+      key: grantSubject(to.id, connection),
+      before: want,
+      after: keep,
+      write: async () => {
+        await tx.query("delete from core.grants where workspace_id = $1 and agent_id = $2 and connection = $3 and not (tool = any($4::text[]))", [ws, to.id, connection, keep]);
+        if (keep.length) {
+          await tx.query(
+            "insert into core.grants (workspace_id, agent_id, connection, tool) select $1, $2, $3, x from unnest($4::text[]) x on conflict do nothing",
+            [ws, to.id, connection, keep],
+          );
+        }
+      },
+      changes,
+    });
+  }
+  if (changes.length) {
+    const revision = randomUUID();
+    await tx.query("insert into core.revisions (workspace_id, id, by, authority, via) values ($1, $2, $3, $4, $5)", [ws, revision, JSON.stringify({ kind: "system" }), "owner", "updater"]);
+    for (const c of changes) {
+      await tx.query(
+        "insert into core.revision_changes (workspace_id, revision_id, subject_key, subject, before, before_inherited, after, rev) values ($1, $2, $3, $4, $5, $6, $7, $8)",
+        [ws, revision, c.key, JSON.stringify(c.subject), JSON.stringify(c.before ?? null), true, JSON.stringify(c.after ?? null), c.rev],
+      );
+    }
+  }
+  // The calls' own tools are no longer the old agent's to hold, even where the owner saved a list that kept them.
+  for (const [connection, listed] of Object.entries(m.manifest.calls?.tools ?? {})) {
+    const seeded = (await tx.query("select tools from core.grant_seeds where workspace_id = $1 and agent_id = $2 and connection = $3", [ws, from.id, connection])).rows[0];
+    const declared = seeded === undefined ? [] : z.array(z.string()).parse(seeded.tools);
+    const held = await tools(from.id, connection);
+    const gone = listed.filter((t) => held.includes(t) && !declared.includes(t));
+    if (!gone.length) continue;
+    await tx.query("delete from core.grants where workspace_id = $1 and agent_id = $2 and connection = $3 and tool = any($4::text[])", [ws, from.id, connection, gone]);
+    for (const t of gone) await revokePolicies(tx, ws, { agent: from.id, connection, tool: t });
+    const subject = grantSubject(from.id, connection);
+    await tx.query("insert into core.subject_revs (workspace_id, subject_key) values ($1, $2) on conflict do nothing", [ws, subject]);
+    await tx.query("update core.subject_revs set rev = rev + 1 where workspace_id = $1 and subject_key = $2", [ws, subject]);
+  }
 }
 
 /**

@@ -827,6 +827,87 @@ test("a saved grant list keeps its owner's decisions and still gets a tool the m
   expect(await grantsOf(x, "kit-bot")).toEqual(["kit.kit_list", "kit.kit_points"]);
 }, 60_000);
 
+/** A kit copy with the internal engine agent's handbook, for a calls move from kit-bot to kit-engine. */
+function kitWithEngine(): string {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-kit-engine-"));
+  cpSync(kit, dir, { recursive: true });
+  mkdirSync(join(dir, "agents", "kit-engine"), { recursive: true });
+  writeFileSync(join(dir, "agents", "kit-engine", "AGENTS.md"), "The kit engine.\n");
+  return dir;
+}
+
+test("moving a module's calls carries the owner's disable and grant restrictions to the new agent, once", async () => {
+  h = await world({ local: root({ kit: kitWithEngine() }) });
+  const x = h;
+  const m = mod(x, "kit");
+  const bot = m.manifest.agents?.["kit-bot"] ?? fail("no kit-bot");
+  const old = {
+    ...m,
+    manifest: {
+      ...m.manifest,
+      calls: { as: "kit-bot", tools: { kit: ["kit_list", "kit_note"] } },
+      agents: { "kit-bot": { ...bot, connections: { kit: ["kit_list", "kit_note", "kit_points"] } } },
+    },
+  };
+  expect(await x.host.publish(old)).toEqual({ ok: true });
+  const botId = await agentId(x, "kit-bot");
+  await ownerSave(x, { kind: "agent", agent: botId, field: "enabled" }, false);
+  await ownerSave(x, { kind: "grant", agent: botId, connection: "kit" }, ["kit_list"]);
+  const next = {
+    ...m,
+    manifest: {
+      ...m.manifest,
+      calls: { as: "kit-engine", migrate_from: "kit-bot", tools: { kit: ["kit_list", "kit_note"] } },
+      agents: {
+        "kit-bot": { ...bot, connections: { kit: ["kit_list"] } },
+        "kit-engine": { name: "Kit engine", internal: true, connections: { kit: ["kit_list", "kit_note"] } },
+      },
+    },
+  };
+  expect(await x.host.publish(next)).toEqual({ ok: true });
+  expect((await x.q("select enabled from core.agents where key = 'kit-engine'"))[0]?.enabled).toBe(false);
+  expect(await grantsOf(x, "kit-engine")).toEqual(["kit.kit_list"]);
+  expect(await grantsOf(x, "kit-bot")).toEqual(["kit.kit_list"]);
+  // The migration runs once: later owner choices on the new agent stand through another publish.
+  const engineId = await agentId(x, "kit-engine");
+  await ownerSave(x, { kind: "agent", agent: engineId, field: "enabled" }, true);
+  await ownerSave(x, { kind: "grant", agent: engineId, connection: "kit" }, ["kit_list", "kit_note"]);
+  expect(await x.host.publish(next)).toEqual({ ok: true });
+  expect((await x.q("select enabled from core.agents where key = 'kit-engine'"))[0]?.enabled).toBe(true);
+  expect(await grantsOf(x, "kit-engine")).toEqual(["kit.kit_list", "kit.kit_note"]);
+}, 60_000);
+
+test("moving calls off an agent revokes its old engine tools even from a saved grant list, keeping other choices", async () => {
+  h = await world({ local: root({ kit: kitWithEngine() }) });
+  const x = h;
+  const m = mod(x, "kit");
+  const bot = m.manifest.agents?.["kit-bot"] ?? fail("no kit-bot");
+  const old = {
+    ...m,
+    manifest: {
+      ...m.manifest,
+      calls: { as: "kit-bot", tools: { kit: ["kit_list", "kit_note"] } },
+      agents: { "kit-bot": { ...bot, connections: { kit: ["kit_list", "kit_note", "kit_points"] } } },
+    },
+  };
+  expect(await x.host.publish(old)).toEqual({ ok: true });
+  await ownerSave(x, { kind: "grant", agent: await agentId(x, "kit-bot"), connection: "kit" }, ["kit_list", "kit_note", "kit_points"]);
+  const next = {
+    ...m,
+    manifest: {
+      ...m.manifest,
+      calls: { as: "kit-engine", migrate_from: "kit-bot", tools: { kit: ["kit_list", "kit_note"] } },
+      agents: {
+        "kit-bot": { ...bot, connections: { kit: ["kit_list"] } },
+        "kit-engine": { name: "Kit engine", internal: true, connections: { kit: ["kit_list", "kit_note"] } },
+      },
+    },
+  };
+  expect(await x.host.publish(next)).toEqual({ ok: true });
+  expect(await grantsOf(x, "kit-bot")).toEqual(["kit.kit_list", "kit.kit_points"]);
+  expect(await grantsOf(x, "kit-engine")).toEqual(["kit.kit_list", "kit.kit_note"]);
+}, 60_000);
+
 test("a tool a revision stops declaring takes its grants with it, a saved one included, and the owner's other choices stand", async () => {
   h = await world({ local: root({ kit }) });
   const x = h;

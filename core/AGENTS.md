@@ -84,6 +84,9 @@ The core: Postgres 18 and TypeScript on Bun. A standalone package with its own `
   Module API 3.29 adds `timeout_ms` to a module's `http.fetch` request: a per-request bound in milliseconds, never beyond the call's own deadline.
   Module API 3.30 adds an agent's `read_only: true` (of every connection it holds the read tools alone, a default grant's or a saved one's write counting for nothing) and a
   scheduled routine's `report: chat` (each run's final message is posted in its agent's own chat with the owner).
+  Module API 3.31 adds `calls.migrate_from`: the agent a module's calls ran as before it moved to `calls.as`; on the
+  first publish that creates `as`, the owner's saved enablement and grant restrictions on `migrate_from` carry over and
+  the calls' tools its declaration drops are retracted.
 - `core/modules/<m>/manifest.yaml` is a protocol 2 module; `core/modules/defaults.json` is the default bundle.
 
 ## Where each area is documented
