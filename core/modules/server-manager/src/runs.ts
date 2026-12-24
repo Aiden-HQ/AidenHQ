@@ -53,13 +53,14 @@ export async function syncRuns(ctx: HostApi): Promise<void> {
   const running = await db.runningRuns(ctx.db.query);
   if (!running.length) return;
   // The last server was removed and the service stopped with it: nothing is left to finish these.
-  if (await noServers(ctx)) {
-    for (const run of running) await db.finishRun(ctx.db.query, run.id, "interrupted", null);
-    return;
-  }
+  const stopped = await noServers(ctx);
   for (const run of running) {
     // A run still being submitted is the service's to answer after the POST returns: only a submitted run it does not know was cut off, and one never submitted is given ten minutes.
     if (!run.submitted && run.age_s < 600) continue;
+    if (stopped) {
+      await db.finishRun(ctx.db.query, run.id, "interrupted", null);
+      continue;
+    }
     const r = await svc(ctx, "GET", `/runs/${run.id}`);
     if (r.body.state === "done" && isMap(r.body.outcome)) await settle(ctx, run, r.body.outcome);
     else if (r.body.state === "interrupted" || r.status === 404) await db.finishRun(ctx.db.query, run.id, "interrupted", null);
