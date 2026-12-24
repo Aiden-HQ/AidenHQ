@@ -372,7 +372,7 @@ export const CORE_DECLS = {
   },
   write_settle: {
     access: "write", fenced: false,
-    text: "Settle a write on this task whose delivery could not be confirmed automatically (a `write.unresolved` input names it); it was not sent again. First read its target on the same connection and account. `delivered`: quote, as `evidence.quote`, words of the write's own text exactly as that read's result shows them in the message itself, sent at or after the write. `unverifiable`: anything you cannot confirm delivered, a likely failure included; the owner is asked. Settle it in this run: if the run ends without settling it, the owner is asked.",
+    text: "Settle a write on this task whose delivery could not be confirmed automatically (a `write.unresolved` input names it); it was not sent again. First read its target on the same connection and account. `delivered`: quote, as `evidence.quote`, words of the write's own text exactly as that read's result shows them in the message itself, sent at or after the write. `unverifiable`: anything you cannot confirm delivered, a likely failure included; the owner is asked, unless the write's tool declares `visibility: workspace`, in which case it stays unconfirmed and the owner is not asked. Settle it in this run: if the run ends without settling an external write, the owner is asked.",
     schema: z.object({ write: z.uuid(), outcome: z.enum(["delivered", "unverifiable"]), evidence: z.object({ quote: z.string().min(8).max(500) }).optional() }),
   },
   // The services' own tools: granted only by an offer (no module grants them today), so no run is offered them yet.

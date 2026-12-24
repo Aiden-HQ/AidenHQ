@@ -770,6 +770,71 @@ test("an unknown write no agent settled is in Needs you, put off by its write an
   expect((await rows()).map((r) => r.id)).not.toContain(write);
 });
 
+test("a workspace write is never a delivery row, taskless or closed; an external write still is and resolves", async () => {
+  const x = await open({ executor: { execute: async () => ({ outcome: "unknown", why: "the answer was lost" }) } });
+  const agent = await x.agent("clerk");
+  await x.q("insert into core.tools (workspace_id, connection, tool, access, visibility) values ($1, 'notes', 'log', 'write', 'workspace'), ($1, 'chat', 'send', 'write', 'external')", [x.ws]);
+  await x.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'notes', 'log'), ($1, $2, 'chat', 'send')", [x.ws, agent]);
+  const kindOf = (i: { body: unknown }) => z.looseObject({ kind: z.string().optional() }).safeParse(i.body).data?.kind;
+  x.bodies.set(agent, async (a: AttemptCtx) => {
+    if (a.inputs.some((i) => kindOf(i) === "write.unresolved")) return {};
+    await a.tool("log", { connection: "notes", tool: "log", args: { entries: [{ item: "one", outcome: "nothing" }] } });
+    return {};
+  });
+  const task = await x.task(agent, { title: "Triage" });
+  // The task's agent is told to settle the unknown write; it does not, and the task closes.
+  const write = WriteId.parse((await until("the agent told to settle", async () => (await x.q("select w.id from core.writes w join core.inputs i on i.workspace_id = w.workspace_id and i.body->>'write' = w.id::text where w.task_id = $1 and w.state = 'unknown' and i.body->>'kind' = 'write.unresolved'", [task]))[0]))?.id);
+  await until("the task's input to be acked", async () => (await x.q("select 1 from core.pending p where p.task_id = $1 and p.live_run is null and p.acked >= coalesce((select max(revision) from core.inputs i where i.task_id = $1), 0)", [task]))[0]);
+  await x.tx((c) => close(c, task, "done", x.owner));
+  // An owner's own taskless write of the workspace tool.
+  expect(await x.core.writes.ownerWrite(x.ws, { connection: "notes", tool: "log", args: { entries: [] }, user: x.ownerId, key: "own-ws" })).toEqual({ kind: "unknown" });
+  const loneWs = WriteId.parse((await x.q("select id from core.writes where task_id is null and tool = 'log' and state = 'unknown'"))[0].id);
+  await x.core.writes.proveUnknowns();
+  // The workspace writes asked no owner and have no delivery row, taskless or closed.
+  for (const id of [write, loneWs]) {
+    expect(await x.q("select 1 from core.writes where id = $1 and owner_needed_at is not null", [id])).toEqual([]);
+    expect(await x.q("select 1 from events.log where kind = 'write.unresolved' and source_id = $1", [`write.unresolved:${id}:owner`])).toEqual([]);
+  }
+  const home = async () =>
+    z
+      .object({
+        greeting: z.object({ needs: z.number() }),
+        needs: z.object({ total: z.number(), asks: z.number(), rows: z.array(z.looseObject({ kind: z.string(), id: z.string(), task: z.object({ id: z.string() }).nullable().optional() })) }),
+      })
+      .parse((await x.call("GET", "/api/home")).body);
+  const delivery = async () => (await home()).needs.rows.filter((r) => r.kind === "delivery");
+  expect(await delivery()).toEqual([]);
+  expect(await home()).toMatchObject({ greeting: { needs: 0 }, needs: { asks: 0 } });
+  // An external write still reaches the Board and resolves there.
+  expect(await x.core.writes.ownerWrite(x.ws, { connection: "chat", tool: "send", args: { text: "mine" }, user: x.ownerId, key: "own-ext" })).toEqual({ kind: "unknown" });
+  const loneExt = WriteId.parse((await x.q("select id from core.writes where task_id is null and tool = 'send' and state = 'unknown'"))[0].id);
+  await x.core.writes.proveUnknowns();
+  expect(await delivery()).toContainEqual(expect.objectContaining({ kind: "delivery", id: loneExt, write: loneExt, task: null, why: "AidenHQ could not confirm this went through" }));
+  expect(await home()).toMatchObject({ greeting: { needs: 1 }, needs: { asks: 1 } });
+  expect((await x.call("POST", "/api/writes/:id/resolve", { params: { id: loneExt }, input: { outcome: "delivered" } })).body).toMatchObject({ id: loneExt });
+  expect((await x.q("select state from core.writes where id = $1", [loneExt]))[0].state).toBe("delivered");
+  expect(await delivery()).toEqual([]);
+});
+
+test("a delivery row follows the visibility a write was sent under, not a later tool revision", async () => {
+  const x = await open({ executor: { execute: async () => ({ outcome: "unknown", why: "the answer was lost" }) } });
+  await x.q("insert into core.tools (workspace_id, connection, tool, access, visibility) values ($1, 'notes', 'log', 'write', 'workspace'), ($1, 'chat', 'send', 'write', 'workspace')", [x.ws]);
+  const delivery = async () =>
+    (await z.object({ needs: z.object({ rows: z.array(z.looseObject({ kind: z.string(), id: z.string() })) }) }).parse((await x.call("GET", "/api/home")).body)).needs.rows.filter((r) => r.kind === "delivery");
+  // A workspace write whose tool is later reclassified external stays off the Board.
+  expect(await x.core.writes.ownerWrite(x.ws, { connection: "notes", tool: "log", args: { entries: [] }, user: x.ownerId, key: "ws-then-ext" })).toEqual({ kind: "unknown" });
+  await x.q("update core.tools set visibility = 'external' where connection = 'notes' and tool = 'log'");
+  await x.core.writes.proveUnknowns();
+  expect(await delivery()).toEqual([]);
+  // An external write whose tool is later reclassified workspace still reaches the Board.
+  await x.q("update core.tools set visibility = 'external' where connection = 'chat' and tool = 'send'");
+  expect(await x.core.writes.ownerWrite(x.ws, { connection: "chat", tool: "send", args: { text: "mine" }, user: x.ownerId, key: "ext-then-ws" })).toEqual({ kind: "unknown" });
+  const ext = WriteId.parse((await x.q("select id from core.writes where tool = 'send' and state = 'unknown'"))[0].id);
+  await x.q("update core.tools set visibility = 'workspace' where connection = 'chat' and tool = 'send'");
+  await x.core.writes.proveUnknowns();
+  expect((await delivery()).map((r) => r.id)).toEqual([ext]);
+});
+
 test("a write already unknown before the upgrade closes quietly; one that went unknown since still reaches the owner", async () => {
   // A vendor that would prove any write delivered: a closed write never asks it.
   let vendorAsked = 0;

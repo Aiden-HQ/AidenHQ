@@ -79,6 +79,7 @@ const needsBody = (today: string, parked: string) => `with n as (
       left join core.agents g on g.workspace_id = x.workspace_id and g.id = x.agent_id
     where x.workspace_id = $1 and x.state = 'unknown' and x.origin->>'kind' is distinct from 'system' and x.closed_at is null
       and (x.owner_needed_at is not null or (x.proof_ended_at is not null and not (t.assignee_agent_id is not null and ${OPEN_TASK("t")})))
+      and x.visibility is distinct from 'workspace'
       and ${awake("'write:' || x.id")}
   )`;
 // `$8` widens the page by the number of asks: the first read holds every ask, then `limit` to-dos.
@@ -153,7 +154,7 @@ export async function needs(tx: Tx, ws: WorkspaceId, user: UserId, now: Date, pa
       if (q) out.push({ ...base, kind: "question", id: r.id, task, question: questionView(q), title: q.text, why: "needs your answer" });
     } else if (r.kind === "delivery" && r.extra && r.wait && card) {
       const dot = r.wait.indexOf(".");
-      out.push({ ...base, kind: "delivery", id: r.id, task, write: r.extra, connection: r.wait.slice(0, dot), tool: r.wait.slice(dot + 1), title: card.check, why: "the send was not confirmed" });
+      out.push({ ...base, kind: "delivery", id: r.id, task, write: r.extra, connection: r.wait.slice(0, dot), tool: r.wait.slice(dot + 1), title: card.check, why: "AidenHQ could not confirm this went through" });
     }
   }
   // Past the last row the window counts are gone with the rows: count again so a late page still says how many there are.
