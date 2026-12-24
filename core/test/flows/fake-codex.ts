@@ -11,21 +11,87 @@
 // `request-failure` (an unrelated request refusal), `interrupted` (the turn ends interrupted
 // with error null, as Codex's instant interrupt does), `interrupted-error` (interrupted carrying an error message),
 // `interrupted-retryable` (a retryable error notification, then interrupted with no error), `interrupted-terminal` (a
-// terminal error notification, then interrupted with no error).
+// terminal error notification, then interrupted with no error), `mcp-gated` (the aidenhq MCP server reports starting, then
+// ready once FAKE_CODEX_MCP_GATE exists), `mcp-early-ready` (ready before the thread response), `mcp-null-ready` (thread-wide
+// ready with no threadId), `mcp-null-than-exact` (thread-wide ready, then the exact thread's own gated ready), `mcp-failed`
+// (startup fails), `mcp-error` (a terminal error notification during startup), `mcp-exit` (the process exits while starting),
+// `mcp-hang` (starting forever). Every other mode reports immediate ready. Events are appended as `{ name, at }` to
+// FAKE_CODEX_EVENTS when set.
 // `missing` and `missing-provider` never complete the turn. The turn ends by itself after FAKE_CODEX_HOLD_MS. Every steer's
 // params are appended to FAKE_CODEX_LOG.
-import { appendFileSync } from "node:fs";
+import { appendFileSync, existsSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 const mode = process.env.FAKE_CODEX_MODE ?? "steer";
 const want = Number(process.env.FAKE_CODEX_STEERS ?? 1);
 const hold = Number(process.env.FAKE_CODEX_HOLD_MS ?? 1500);
 const log = process.env.FAKE_CODEX_LOG ?? "";
+const eventsLog = process.env.FAKE_CODEX_EVENTS ?? "";
+const mcpGate = process.env.FAKE_CODEX_MCP_GATE ?? "";
 const send = (o: unknown) => process.stdout.write(`${JSON.stringify(o)}\n`);
+const event = (name: string) => {
+  if (eventsLog) appendFileSync(eventsLog, `${JSON.stringify({ name, at: Date.now() })}\n`);
+};
 let taken = 0;
 let over = false;
 // The app-server emits raw Response items only for a thread whose start opted in; `thread/resume` has no such option.
 let raw = false;
+let mcpReady = false;
+const sendMcp = (threadId: string | null, status: string, extra: Record<string, unknown> = {}) =>
+  send({ method: "mcpServer/startupStatus/updated", params: { threadId, name: "aidenhq", environmentId: null, status, durationMs: null, error: null, failureReason: null, ...extra } });
+const whenGated = (then: () => void) => {
+  const poll = () => (mcpGate && existsSync(mcpGate) ? then() : setTimeout(poll, 5));
+  poll();
+};
+// The aidenhq MCP server's startup sequence for this thread, after (or for the early modes, before) the thread response.
+const startMcp = () => {
+  const thread = "thr-1";
+  const exactReady = () => {
+    mcpReady = true;
+    event("mcp-ready");
+    sendMcp(thread, "ready", { durationMs: 10 });
+  };
+  if (mode === "mcp-early-ready") {
+    mcpReady = true;
+    event("mcp-ready");
+    sendMcp(thread, "ready", { durationMs: 0 });
+    return;
+  }
+  if (mode === "mcp-null-ready") {
+    mcpReady = true;
+    event("mcp-null-ready");
+    sendMcp(null, "ready", { durationMs: 0 });
+    return;
+  }
+  if (mode === "mcp-null-than-exact") {
+    event("mcp-null-ready");
+    sendMcp(null, "ready", { durationMs: 0 });
+    event("mcp-starting");
+    sendMcp(thread, "starting");
+    whenGated(exactReady);
+    return;
+  }
+  event("mcp-starting");
+  sendMcp(thread, "starting");
+  if (mode === "mcp-gated") whenGated(exactReady);
+  else if (mode === "mcp-failed") setTimeout(() => (event("mcp-failed"), sendMcp(thread, "failed", { error: "MCP client for `aidenhq` failed to start: connection refused" })), 20);
+  else if (mode === "mcp-error") setTimeout(() => (event("mcp-error"), send({ method: "error", params: { error: { message: "MCP client for `aidenhq` failed to start: backend down" }, willRetry: false, threadId: thread, turnId: "" } })), 20);
+  else if (mode === "mcp-exit") setTimeout(() => process.exit(7), 20);
+  else if (mode === "mcp-hang") return;
+  else {
+    mcpReady = true;
+    event("mcp-ready");
+    sendMcp(thread, "ready", { durationMs: 0 });
+  }
+};
+const startThread = (id: number, method: "thread/start" | "thread/resume", params?: unknown) => {
+  raw = params !== undefined && typeof params === "object" && params !== null && "experimentalRawEvents" in params && params.experimentalRawEvents === true;
+  const early = mode === "mcp-early-ready" || mode === "mcp-null-ready" || mode === "mcp-null-than-exact";
+  if (early) startMcp();
+  event(method);
+  send({ id, result: { thread: { id: "thr-1" } } });
+  if (!early) startMcp();
+};
 const finish = () => {
   if (over) return;
   over = true;
@@ -41,6 +107,11 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (m.id === undefined) continue;
   switch (m.method) {
     case "turn/start":
+      event("turn/start");
+      if (!mcpReady) {
+        send({ id: m.id, error: { code: -32600, message: "turn/start before the aidenhq MCP server was ready" } });
+        break;
+      }
       if (mode === "context-overflow-rpc") {
         send({ id: m.id, error: { code: -32600, message: "This endpoint's maximum context length is 1048576 tokens." } });
         break;
@@ -130,12 +201,10 @@ for await (const line of createInterface({ input: process.stdin })) {
       if (taken >= want) setTimeout(finish, 100);
       break;
     case "thread/start":
-      raw = m.params?.experimentalRawEvents === true;
-      send({ id: m.id, result: { thread: { id: "thr-1" } } });
+      startThread(m.id, "thread/start", m.params);
       break;
     case "thread/resume":
-      raw = m.params?.experimentalRawEvents === true;
-      send({ id: m.id, result: { thread: { id: "thr-1" } } });
+      startThread(m.id, "thread/resume", m.params);
       break;
     default:
       send({ id: m.id, result: {} });
