@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { z, isMap, numberedRef, repoName, REPO_EXAMPLE, Refused, type HostApi, type HttpRequest, type HttpResponse, type PlanRequest } from "@aidenhq/core-sdk";
 import { watched } from "./needs.ts";
 import { parse } from "./json.ts";
@@ -60,16 +61,9 @@ async function canChooseStatus(gh: GitHub, ctx: HostApi, at: ReopenAt): Promise<
   return d.repository?.issue?.viewerCanSetStatus === true;
 }
 
-/** Whether an object is exactly the body `wanted` carries, with no other fields. */
-function exactBody(stored: unknown, wanted: Record<string, string>): boolean {
-  if (!isMap(stored)) return false;
-  const keys = Object.keys(stored);
-  return keys.length === Object.keys(wanted).length && keys.every((k) => stored[k] === wanted[k]);
-}
-
 /** Whether a reopen PATCH body is one this module sends: the status-only Backlog body or the state-only reopen body. */
 export function isReopenBody(stored: unknown): boolean {
-  return exactBody(stored, REOPEN_STATUS) || exactBody(stored, REOPEN);
+  return isDeepStrictEqual(stored, REOPEN_STATUS) || isDeepStrictEqual(stored, REOPEN);
 }
 
 /** What a reopen PATCH may carry: `ignore` when no closed-category status needs replacing (a state-only reopen), `backlog`
@@ -89,10 +83,10 @@ export async function reopenFor(gh: GitHub, ctx: HostApi, at: ReopenAt): Promise
 export function reopenMatches(stored: unknown, now: Reopen): boolean {
   switch (now.rule) {
     case "backlog":
-      return exactBody(stored, REOPEN_STATUS);
+      return isDeepStrictEqual(stored, REOPEN_STATUS);
     case "absent":
     case "ignore":
-      return exactBody(stored, REOPEN);
+      return isDeepStrictEqual(stored, REOPEN);
     default: {
       const never: never = now.rule;
       return never;
