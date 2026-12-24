@@ -5,6 +5,14 @@ pressure and OOM kills, containers restarting, a systemd unit down, deployed app
 "host down"; this covers everything short of it. Every alert opens an incident task for the fleet's operator; only the critical
 ones also tell the owner.
 
+## Off until turned on
+
+A new install starts with the module off (`opt_in`), so none of its containers run; the owner turns it on from the Modules
+page or by asking Aiden. A module's on/off is recorded when its row is first made and is the owner's from then on, so an install
+that already ran monitoring keeps it on through the upgrade. While it is off, its connections, the `alerts` source, Grafana's
+site and token are absent, and agents' optional grants of its tools wait until it is on. The updater's own incidents (the board
+down, disk low) don't depend on it.
+
 ## What runs
 
 | Piece | Notes |
