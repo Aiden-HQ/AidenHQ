@@ -33,7 +33,7 @@ export type Acts = {
   retry: (r: NeedRow) => Promise<void>;
   resolve: (r: NeedRow & { kind: "delivery" }, outcome: "delivered" | "failed") => Promise<void>;
 };
-export type Receipt = { text: string; onUndo?: () => void; row: NeedRow };
+export type Receipt = { text: string; onUndo?: () => void; row: NeedRow; /** The row goes at once: a toast says what happened. */ now?: true; /** The kernel has not taken it yet: an open drawer keeps its form and draft. */ saving?: boolean };
 
 /** The identifier's board prefix (the part before the dash): Markdown links that board's references. */
 const boardOf = (identifier: string) => identifier.replace(/-\d+$/, "");
