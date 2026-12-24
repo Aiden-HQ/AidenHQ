@@ -40,10 +40,10 @@ COPY --from=oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0
 RUN ln -s bun /usr/local/bin/bunx && bunx --version | grep -qx 1.4.5
 # Chrome for Testing, checksummed: ui-review's and the runner's screenshot evidence.
 RUN case "$(dpkg --print-architecture)" in \
-      amd64) cft=linux64 sum=90a50ae501264dcba9ebacf3986475a8ca4fc42c455d06e431da85bea4cca423 ;; \
-      arm64) cft=linux-arm64 sum=fe56e982b4c76a71884a0ebc624ad8c0e47a8b64675bca90e588036adfac3fe9 ;; \
+      amd64) cft=linux64 sum=6b10f4a9d82f26bff4c2ad4884f3ff955245de7cd8c9ec0745eee485fdd2f4eb ;; \
+      arm64) cft=linux-arm64 sum=e843c235a8544e90d5db31d8113d49b3cffc40e57e3701280791a455c2994b5d ;; \
     esac \
- && curl -fsSLo /tmp/chrome.zip "https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.59/$cft/chrome-$cft.zip" \
+ && curl -fsSLo /tmp/chrome.zip "https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.112/$cft/chrome-$cft.zip" \
  && echo "$sum  /tmp/chrome.zip" | sha256sum -c - \
  && unzip -q /tmp/chrome.zip -d /tmp && mv "/tmp/chrome-$cft" /opt/chrome && rm /tmp/chrome.zip \
  && chmod -R a+rX /opt/chrome && /opt/chrome/chrome --version
