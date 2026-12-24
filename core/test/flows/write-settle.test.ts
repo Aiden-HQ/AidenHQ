@@ -25,12 +25,12 @@ const kindOf = (i: { body: unknown }) => z.looseObject({ kind: z.string().option
 
 // A world whose agent sends once (the vendor's answer is lost and the module cannot prove it), so its checks end at once and the
 // agent is woken to settle it. The settling run waits on `release` and exposes its attempt as `held`.
-async function settling(o: { destination?: string; status?: Executor["status"] } = {}) {
+async function settling(o: { destination?: string; status?: Executor["status"]; visibility?: string } = {}) {
   const executor: Executor = { execute: async () => ({ outcome: "unknown", why: "the answer was lost" }), status: o.status ?? (async () => "unsupported") };
   w = await world({ executor });
   const agent = await w.agent("mailer");
   // The tool signs its `text`: that field is the write's own words a quote is checked against.
-  await w.q("insert into core.tools (workspace_id, connection, tool, access, signs) values ($1, 'chat', 'send', 'write', 'text')", [w.ws]);
+  await w.q("insert into core.tools (workspace_id, connection, tool, access, signs, visibility) values ($1, 'chat', 'send', 'write', 'text', $2)", [w.ws, o.visibility ?? null]);
   await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'chat', 'send')", [w.ws, agent]);
   const held: AttemptRef[] = [];
   let release = () => {};
@@ -291,6 +291,53 @@ test("a disabled assignee, a wedged input and a closed task hand the write to th
   await w.tx((x) => close(x, closed.task, "done", { kind: "user", user: w.ownerId }));
   await w.core.writes.proveUnknowns();
   expect((await stateOf(closed.write)).owner_needed_at).not.toBeNull();
+});
+
+test("a workspace write never asks the owner: unverifiable, an ended run, a disabled assignee and a closed task leave it unconfirmed", async () => {
+  const ownerTold = (id: WriteId) => w.q("select 1 from events.log where kind = 'write.unresolved' and source_id = $1", [`write.unresolved:${id}:owner`]);
+  // The agent answers unverifiable: the write stays unknown, unconfirmed, and no owner event is written.
+  const s = await settling({ visibility: "workspace" });
+  const ref = await until("the settling run", async () => s.held[0]);
+  expect(await w.q("select 1 from core.inputs where task_id = $1 and body->>'kind' = 'write.unresolved' and body->>'write' = $2", [s.task, s.write])).toHaveLength(1);
+  expect(await settle(ref, s.write, "unverifiable")).toEqual({ outcome: "unconfirmed" });
+  expect(await w.q("select state, owner_needed_at from core.writes where id = $1", [s.write])).toEqual([{ state: "unknown", owner_needed_at: null }]);
+  expect(await ownerTold(s.write)).toHaveLength(0);
+  s.release();
+  await acked(s.task);
+  await w.core.writes.proveUnknowns();
+  expect((await stateOf(s.write)).owner_needed_at).toBeNull();
+  expect(await ownerTold(s.write)).toHaveLength(0);
+  await w.close();
+
+  // The run ends without settling: the next pass still leaves the owner out.
+  const ended = await settling({ visibility: "workspace" });
+  await until("the settling run", async () => ended.held[0]);
+  ended.release();
+  await acked(ended.task);
+  await w.core.writes.proveUnknowns();
+  expect((await stateOf(ended.write)).owner_needed_at).toBeNull();
+  expect(await ownerTold(ended.write)).toHaveLength(0);
+  await w.close();
+
+  // A disabled assignee.
+  const off = await settling({ visibility: "workspace" });
+  await until("the settling run", async () => off.held[0]);
+  await w.q("update core.agents set enabled = false where id = $1", [off.agent]);
+  await w.core.writes.proveUnknowns();
+  expect((await stateOf(off.write)).owner_needed_at).toBeNull();
+  expect(await ownerTold(off.write)).toHaveLength(0);
+  off.release();
+  await w.close();
+
+  // A closed task.
+  const closed = await settling({ visibility: "workspace" });
+  await until("the settling run", async () => closed.held[0]);
+  closed.release();
+  await w.settled(closed.task);
+  await w.tx((x) => close(x, closed.task, "done", { kind: "user", user: w.ownerId }));
+  await w.core.writes.proveUnknowns();
+  expect((await stateOf(closed.write)).owner_needed_at).toBeNull();
+  expect(await ownerTold(closed.write)).toHaveLength(0);
 });
 
 test("a settlement run that ended leaves the owner asked even while unrelated work runs on the task", async () => {

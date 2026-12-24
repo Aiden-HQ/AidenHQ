@@ -179,7 +179,7 @@ export function RowDetail({ row, timezone, onClose, receipt, acts }: { row: OneR
             {row.detail && <details className="approval-fold"><summary>Technical details</summary><div><FencedText f={row.detail} /></div></details>}
           </div>
         )}
-        {row.kind === "delivery" && <p className="home-muted">It was sent on your behalf and nobody has confirmed it arrived.</p>}
+        {row.kind === "delivery" && <p className="home-muted">AidenHQ could not confirm this went through.</p>}
         {row.kind === "delivery" && <ExplainPanel write={row.write} />}
         {row.kind === "open" && row.link && <p className="home-muted">Reply where they wrote to you, then mark it done.</p>}
         <TaskText task={task} />

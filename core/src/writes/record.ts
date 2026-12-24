@@ -1335,6 +1335,7 @@ export function createWrites(d: WriteDeps) {
     const { rows } = await store.pool.query(
       `update core.writes w set owner_needed_at = now()
        where w.state = 'unknown' and w.proof_ended_at is not null and w.owner_needed_at is null and w.origin->>'kind' is distinct from 'system' and w.closed_at is null
+         and not exists (select 1 from core.tools t where t.workspace_id = w.workspace_id and t.connection = w.connection and t.tool = w.tool and t.visibility = 'workspace')
          and not exists (
            select 1 from core.tasks t
              join core.agents g on g.workspace_id = t.workspace_id and g.id = t.assignee_agent_id and g.enabled
@@ -1387,9 +1388,9 @@ export function createWrites(d: WriteDeps) {
 
   // The agent holding an exhausted write's task settles it ([R:core.delivery-unknown]): `delivered`, citing a read its own run
   // made after the write became unknown, on the write's connection and account, whose result shows this write's own text in
-  // its target; or `unverifiable`, which asks the owner. An agent never records `not_delivered`: a wrong one would lead to a
-  // resend. Locks the task, then the write, then the event head.
-  async function settleByAgent(ref: AttemptRef, id: WriteId, outcome: "delivered" | "unverifiable", evidence?: { quote: string }): Promise<{ outcome: "delivered" | "owner" } | Refusal> {
+  // its target; or `unverifiable`, which asks the owner, except for a workspace-only tool whose write stays unconfirmed. An agent
+  // never records `not_delivered`: a wrong one would lead to a resend. Locks the task, then the write, then the event head.
+  async function settleByAgent(ref: AttemptRef, id: WriteId, outcome: "delivered" | "unverifiable", evidence?: { quote: string }): Promise<{ outcome: "delivered" | "owner" | "unconfirmed" } | Refusal> {
     return store.tx(async (tx) => {
       const of = await tx.query("select task_id from core.writes where workspace_id = $1 and id = $2", [ref.ws, id]);
       if (!of.rows[0]) return refuse("not_found", "no such write");
@@ -1404,7 +1405,14 @@ export function createWrites(d: WriteDeps) {
       if (w.claimed_by?.startsWith("resume:") && Date.now() - w.updated_at.getTime() < ABANDONED_MS) return refuse("in_flight", "this write's missing request is being resumed");
       const actor: Actor = { kind: "agent", agent: ref.agent, attempt: ref.attempt };
       if (outcome === "unverifiable") {
-        await tx.query("update core.writes set owner_needed_at = now() where workspace_id = $1 and id = $2 and owner_needed_at is null", [ref.ws, id]);
+        const asked = await tx.query(
+          `update core.writes w set owner_needed_at = now()
+           where w.workspace_id = $1 and w.id = $2
+             and not exists (select 1 from core.tools t where t.workspace_id = w.workspace_id and t.connection = w.connection and t.tool = w.tool and t.visibility = 'workspace')
+           returning 1`,
+          [ref.ws, id],
+        );
+        if (!asked.rows[0]) return { outcome: "unconfirmed" as const };
         await event(tx, ref.ws, "write.unresolved", `${id}:owner`, actor, w.task_id, { connection: w.connection, tool: w.tool, owner: true });
         return { outcome: "owner" as const };
       }
