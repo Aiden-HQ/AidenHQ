@@ -7,11 +7,12 @@ ones also tell the owner.
 
 ## Off until turned on
 
-A new install starts with the module off (`opt_in`), so none of its containers run; the owner turns it on from the Modules
-page or by asking Aiden. A module's on/off is recorded when its row is first made and is the owner's from then on, so an install
-that already ran monitoring keeps it on through the upgrade. While it is off, its connections, the `alerts` source, Grafana's
-site and token are absent, and agents' optional grants of its tools wait until it is on. The updater's own incidents (the board
-down, disk low) don't depend on it.
+The module starts off (`opt_in`), so none of its containers run until the owner switches it on from the Modules page or asks
+Aiden. The upgrade that made it so turned it off once on every install whose owner had never switched it on themselves (no
+`module:monitoring` revision saying on); the choice is the owner's from then on. Off, its connections, the `alerts` source
+and Grafana's site are absent, agents' optional grants of its tools wait, and the incidents it had open close (the same
+for any module switched off). Prometheus and Grafana data and Grafana's token stay for when it is turned on (switching off revokes nothing). The updater's own incidents
+(the board down, disk low) don't depend on it, and product telemetry is separate.
 
 ## What runs
 

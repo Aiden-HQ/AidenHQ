@@ -11,7 +11,7 @@ title: Monitoring
 description: Keeps an eye on this server and your agents. Every alert opens a task for the Fleet Steward (Aiden when it is off) that closes itself once the alert has really cleared; critical ones also tell you in one line.
 requires:
   - chief-of-staff
-# Five always-on containers: a new install starts without them. An install that already ran them keeps them on.
+# Five always-on containers: off until the owner turns it on.
 opt_in: true
 turn_on_note: "Adds five always-on containers that watch this server and draw its graphs. They use memory and processor time all the time."
 settings:

@@ -1,13 +1,14 @@
-// Monitoring is off on a new install and stays on where it already ran: the real module on a real kernel, each push rendered as the host
-// renders it (the release's pins).
+// Monitoring runs only where its owner switched it on: the real module on a real kernel, each push rendered as the host renders it (the
+// release's pins), and the upgrade's one-time migration run over what the release before left.
 import { afterAll, expect, test } from "bun:test";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { HostConfig, UpdaterClient } from "../../src/settings/index.ts";
 import { planCompose, type CoreManifest } from "../../src/updater/index.ts";
+import { raiseIncident } from "../../src/work/index.ts";
 import { fileVault } from "../file-vault.ts";
-import { world } from "../fixture.ts";
+import { world, type World } from "../fixture.ts";
 import { manifest } from "../updater/world.ts";
 import { until } from "../until.ts";
 
@@ -18,6 +19,8 @@ const running = (b: HostConfig) => {
   const services = planCompose(release, { mode: "local", lan: false }, { launcher: false, foreignEnabled: b.foreign_enabled, foreignEnv: b.foreign_env, moduleServices: b.module_services, workspace: "w" }).services;
   return FIVE.filter((n) => n in services);
 };
+const migrations = new URL("../../migrations/", import.meta.url);
+const upgrade = readFileSync(new URL(readdirSync(migrations).find((f) => f.endsWith("_monitoring_off.sql"))!, migrations), "utf8");
 
 const made: string[] = [];
 /** The real module beside a stand-in for the one it requires; `before` is the manifest as the release before shipped it. */
@@ -38,36 +41,65 @@ function modules(before = false): string {
 const pushes: HostConfig[] = [];
 const updater: UpdaterClient = { config: async (b) => (pushes.push(b), { revision: b.revision, state: "applied" }), status: async () => ({}) };
 const host = (dir: string) => ({ dirs: { official: dir }, runDir: mkdtempSync(join(tmpdir(), "ahq-run-")), vault: fileVault(mkdtempSync(join(tmpdir(), "ahq-vault-"))), credentials: { headers: async () => undefined } });
-const enabled = async (w: Awaited<ReturnType<typeof world>>) => (await w.q("select enabled from core.modules where name = 'monitoring'"))[0]?.enabled;
+const start = async (dir: string, from?: World) => {
+  pushes.length = 0;
+  const w = await world({ modules: host(dir), updater, hostStartup: true, ...(from ? { restart: { db: from.db, ws: from.ws, ownerId: from.ownerId } } : {}) });
+  await until("the startup push", async () => pushes.length > 0);
+  return w;
+};
+const enabled = async (w: World) => (await w.q("select enabled from core.modules where name = 'monitoring'"))[0]?.enabled;
+const turn = async (w: World, on: boolean) => {
+  const subject = { kind: "module" as const, module: "monitoring" };
+  const [cur] = await w.core.settings.read(w.ws, [subject]);
+  const r = await w.core.settings.ownerSave(w.ws, w.ownerId, [{ subject, value: { on }, base: cur?.rev ?? 0 }], "board");
+  if ("kind" in r) throw new Error(r.why);
+  await until(`turned ${on ? "on" : "off"}`, async () => running(pushes.at(-1)!).length === (on ? FIVE.length : 0));
+};
+/** The new release starting over the old one's database: its migration, then its modules. */
+const upgraded = async (old: World) => {
+  await old.stop();
+  await old.db.owner.tx((t) => t.query(upgrade));
+  return start(modules(), old);
+};
 afterAll(() => made.forEach((d) => rmSync(d, { recursive: true, force: true })));
 
-test("a new install runs none of its five services until the owner turns it on", async () => {
-  pushes.length = 0;
-  const w = await world({ modules: host(modules()), updater, hostStartup: true });
+test("a new install runs none of its five services; turned on, it stays on through a restart", async () => {
+  let w = await start(modules());
+  expect(await enabled(w)).toBe(false);
+  expect(running(pushes.at(-1)!)).toEqual([]);
+  await turn(w, true);
+  w = await upgraded(w);
   try {
-    await until("the startup push", async () => pushes.length > 0);
-    expect(await enabled(w)).toBe(false);
-    expect(running(pushes.at(-1)!)).toEqual([]);
-    const subject = { kind: "module" as const, module: "monitoring" };
-    const [cur] = await w.core.settings.read(w.ws, [subject]);
-    const r = await w.core.settings.ownerSave(w.ws, w.ownerId, [{ subject, value: { on: true }, base: cur?.rev ?? 0 }], "board");
-    if ("kind" in r) throw new Error(r.why);
-    await until("turned on", async () => running(pushes.at(-1)!).length === FIVE.length);
+    expect(await enabled(w)).toBe(true);
+    expect(running(pushes.at(-1)!)).toEqual(FIVE);
   } finally {
     await w.close();
   }
 }, 120_000);
 
-test("an install that ran it only by the old default keeps all five through the upgrade", async () => {
-  pushes.length = 0;
-  let w = await world({ modules: host(modules(true)), updater, hostStartup: true });
-  await until("the old release's push", async () => pushes.length > 0);
+test("the upgrade turns it off where it ran only by the old default, and closes what it had open", async () => {
+  let w = await start(modules(true));
   expect(running(pushes.at(-1)!)).toEqual(FIVE);
-  await w.stop();
-  pushes.length = 0;
-  w = await world({ modules: host(modules()), updater, hostStartup: true, restart: { db: w.db, ws: w.ws, ownerId: w.ownerId } });
+  await w.tx((x) => raiseIncident(x, "monitoring", { cause: "alert:memory", episode: "1", title: "Memory is low", body: "The server is short of memory." }));
+  w = await upgraded(w);
   try {
-    await until("the new release's push", async () => pushes.length > 0);
+    expect(await enabled(w)).toBe(false);
+    expect(running(pushes.at(-1)!)).toEqual([]);
+    await until("its incident closed", async () => (await w.q("select status from core.tasks where title = 'Memory is low'"))[0]?.status === "cancelled");
+    await turn(w, true);
+    w = await upgraded(w);
+    expect(running(pushes.at(-1)!)).toEqual(FIVE);
+  } finally {
+    await w.close();
+  }
+}, 120_000);
+
+test("the upgrade keeps it running where the owner had switched it on themselves", async () => {
+  let w = await start(modules(true));
+  await turn(w, false);
+  await turn(w, true);
+  w = await upgraded(w);
+  try {
     expect(await enabled(w)).toBe(true);
     expect(running(pushes.at(-1)!)).toEqual(FIVE);
   } finally {

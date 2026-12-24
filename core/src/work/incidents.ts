@@ -233,6 +233,25 @@ const stalledRows = async (q: Pick<Tx, "query">, before: Date, task?: TaskId) =>
     )
   ).rows.map((x) => Stalled.parse(x));
 
+/** A module that is off watches nothing, so it can never report a recovery: what it raised closes. A send the owner must settle first waits. */
+export async function closeOffModuleIncidents(store: Store, deps: WorkDeps): Promise<void> {
+  const { rows } = await store.pool.query(
+    `select t.workspace_id, t.id, m.name from core.modules m
+     join core.task_markers k on k.workspace_id = m.workspace_id and k.marker = 'incident-of:' || m.name
+     join core.tasks t on t.workspace_id = k.workspace_id and t.id = k.task_id and ${OPEN_TASK("t")}
+     where not m.enabled and t.waiting_on->>'kind' is distinct from 'delivery' limit 200`,
+  );
+  for (const row of rows) {
+    const c = z.object({ workspace_id: WorkspaceId, id: TaskId, name: z.string() }).parse(row);
+    await store.tx(async (tx) => {
+      const w: W = { ...deps, tx, ws: c.workspace_id };
+      const key = `incident-module-off:${c.id}:${deps.now().getTime()}`;
+      await notice(w, c.id, { body: `Closed: the ${c.name} module is off, so it no longer watches this.`, by: { kind: "system" }, effectKey: key, item: "incident" });
+      await close(w, c.id, "cancelled", { kind: "system" }, { key: `${key}|close`, item: "incident" });
+    });
+  }
+}
+
 /**
  * Wakes, then moves on, an incident repair that shows no progress. Stage 1 (an hour without progress): a notice and a wake for the
  * assignee. Stage 2 (another hour): the task goes to the next of the settler, the chief of staff, the owner that has not held it, and

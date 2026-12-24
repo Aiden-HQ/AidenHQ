@@ -17,7 +17,7 @@ import { rebalance } from "./rebalance.ts";
 import { applyPending, authorityFor, awaitsModel, childOf, createTask, emit, fireWake, quietChatTask, Report, scopeOfActor, type W, type WorkDeps } from "./tasks.ts";
 import { routineModel } from "./routine-model.ts";
 import { renderRoutineBody } from "./routine-body.ts";
-import { stalledIncidents } from "./incidents.ts";
+import { closeOffModuleIncidents, stalledIncidents } from "./incidents.ts";
 import { drainUnarmed, sweepUnarmed } from "./unarmed.ts";
 import { HEARTBEAT_KEEP_MS, SUSPEND_GRACE_MS } from "./heartbeat.ts";
 
@@ -549,7 +549,11 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
       if (o.ticks !== false) await step("ticks", STEP_MS, () => ticks());
       if (hourly.stale()) await step("stale", STEP_MS, () => stale());
       if (minutely.retired()) await step("retired routines", STEP_MS, () => closeRetiredRoutineTasks(store, deps));
-      if (minutely.stalled()) await step("stalled incidents", STEP_MS, () => stalledIncidents(store, deps));
+      if (minutely.stalled()) {
+        // First, so nothing nags about what a switched-off module left open.
+        await step("off modules' incidents", STEP_MS, () => closeOffModuleIncidents(store, deps));
+        await step("stalled incidents", STEP_MS, () => stalledIncidents(store, deps));
+      }
       if (o.due) await step("module due", STEP_MS, o.due);
       if (o.reconcile && !reconciling.busy && minutely.reconcile()) void reconciling.run().catch((err: unknown) => log("error", "scheduler", "reconcile failed", err));
       if (!retaining.busy && hourly.retention()) void retaining.run().catch((err: unknown) => log("error", "scheduler", "retention failed", err));
