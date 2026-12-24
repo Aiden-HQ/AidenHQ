@@ -163,6 +163,7 @@ export function HomeView({ card, name, timezone, front, day }: { card?: string; 
   const stopSelecting = () => (setSelecting(false), setTicked(new Set()), setReviewing(false), setRejectAsk(false), setReason(""));
   const tick = (k: string) => setTicked((t) => { const n = new Set(t); if (n.has(k)) n.delete(k); else n.add(k); return n; });
 
+  const paneReceipt = pane?.kind === "row" ? receipts.get(pane.key) : undefined;
   const paneRow = pane?.kind === "row" ? rows.find((r): r is OneRow => r.kind !== "stopped" && needKey(r) === pane.key) : undefined;
   const paneWaiting = pane?.kind === "waiting" ? waitingOn.rows.find((w) => w.id === pane.id) : undefined;
 
@@ -192,8 +193,10 @@ export function HomeView({ card, name, timezone, front, day }: { card?: string; 
   };
   /** Closes a row's task: the row leaves at the click, and comes back with the error if the close is refused. */
   const closeNow = async (row: NeedRow, task: string, as: "done" | "cancelled", text: string, what: string) => {
-    receipt(row, { text, now: true });
+    const k = needKey(row);
+    receipt(row, { text, now: true, saving: true });
     await attempt(what, () => tasksApi.close(task, as)).catch((e) => { receipt(row, null); throw e; });
+    setReceipts((m) => { const r = m.get(k); return r ? new Map(m).set(k, { ...r, saving: false }) : m; });
     undoClose(row, task, as === "done" ? "done" : "dismissed");
   };
   // An agent's task comes back open, its question or failure gone: that is said as what it is.
@@ -312,7 +315,7 @@ export function HomeView({ card, name, timezone, front, day }: { card?: string; 
   // A row opens in a right drawer over the page (a full-screen sheet on a phone): Home underneath keeps its layout.
   const detail =
     pane?.kind === "row" && paneRow ? (
-      <RowDetail key={`row:${pane.key}`} row={paneRow} timezone={timezone} onClose={closePane} receipt={receipts.get(needKey(paneRow))} acts={acts} />
+      <RowDetail key={`row:${pane.key}`} row={paneRow} timezone={timezone} onClose={closePane} receipt={paneReceipt?.saving ? undefined : paneReceipt} acts={acts} />
     ) : pane?.kind === "waiting" && paneWaiting ? (
       <WaitingDetail key={`waiting:${pane.id}`} w={paneWaiting} timezone={timezone} onClose={closePane} close={waitingOn.close} later={waitingOn.later} />
     ) : pane?.kind === "card" ? (
