@@ -242,6 +242,36 @@ const stalledRows = async (q: Pick<Tx, "query">, before: Date, one?: z.infer<typ
   ).rows.map((x) => Stalled.parse(x));
 
 /**
+ * A module that is off watches nothing, so it can never report a recovery: what it raised closes, and its episodes are forgotten, so a
+ * problem it still sees once back on opens anew. A send the owner must settle first waits.
+ */
+export async function closeOffModuleIncidents(store: Store, deps: WorkDeps): Promise<void> {
+  // Its health episode ends too, whether or not its task is still open.
+  await store.pool.query("delete from core.module_health h using core.modules m where m.workspace_id = h.workspace_id and m.name = h.module and not m.enabled");
+  const open = (task: string) => `select t.workspace_id, t.id, m.name, fx.result from core.modules m
+     join core.task_markers k on k.workspace_id = m.workspace_id and k.marker = 'incident-of:' || m.name
+     join core.tasks t on t.workspace_id = k.workspace_id and t.id = k.task_id and ${OPEN_TASK("t")}
+     join core.effects fx on fx.workspace_id = t.workspace_id and fx.effect_key = 'incident-task:' || t.id::text and fx.result->>'producer' = m.name
+     where not m.enabled and t.waiting_on->>'kind' is distinct from 'delivery' and ${task}`;
+  const Row = z.object({ workspace_id: WorkspaceId, id: TaskId, name: z.string(), result: Rec });
+  for (const c of (await store.pool.query(`${open("true")} limit 200`)).rows.map((r) => Row.parse(r))) {
+    // One task's contested lock or failure never skips the incidents after it.
+    await store.tx(async (tx) => {
+      const w: W = { ...deps, tx, ws: c.workspace_id };
+      await tx.query("set local statement_timeout = '30000 ms'");
+      await tx.query("set local lock_timeout = '10000 ms'");
+      await lock(w, c.name, c.result.cause);
+      // Rechecked under the locks: switched on again, closed or waiting on a delivery since the scan.
+      if (!(await tx.query(`${open("t.workspace_id = $1 and t.id = $2")} for share of m for no key update of t`, [w.ws, c.id])).rowCount) return;
+      const key = `incident-module-off:${c.id}:${deps.now().getTime()}`;
+      await notice(w, c.id, { body: `Closed: the ${c.name} module is off, so it no longer watches this.`, by: { kind: "system" }, effectKey: key, item: "incident" });
+      await close(w, c.id, "cancelled", { kind: "system" }, { key: `${key}|close`, item: "incident" });
+      await tx.query("delete from core.effects where workspace_id = $1 and effect_key = $2", [w.ws, receipt(c.name, c.result.cause, c.result.episode)]);
+    }).catch((e: unknown) => log("error", "scheduler", `could not close ${c.name}'s incident ${c.id}`, e));
+  }
+}
+
+/**
  * Wakes, then moves on, an incident repair that shows no progress. Stage 1 (an hour without progress): a notice and a wake for the
  * assignee. Stage 2 (another hour): the task goes to the next of the settler, the chief of staff, the owner that has not held it, and
  * lands in the owner's needs once it reaches them. Each stage is one claim per assignee; elapsed time leaves out host sleeps and

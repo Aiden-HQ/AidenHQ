@@ -40,6 +40,8 @@ export async function monitoringWorld(initial: Partial<Pick<Fakes, "healthy" | "
     h = await moduleWorld({
       module: "monitoring",
       stubs: { "chief-of-staff": CHIEF_OF_STAFF },
+      // As an owner has it after turning it on: a module that starts off isn't run by a first start.
+      edit: { "manifest.yaml": (t) => t.replace("opt_in: true\n", "") },
       serviceUrl: () => {
         if (fakes.failNext > 0) {
           fakes.failNext -= 1;
