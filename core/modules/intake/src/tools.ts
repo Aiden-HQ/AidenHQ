@@ -1,8 +1,8 @@
 // The `intake` connection's tools: the agent's reads and outcomes, and the owner's ignore list: intake_rule_add
 // and intake_rule_undo, from Intake's page or an owner-authority run (Aiden asked by the owner); any other attempt is refused.
 import type { HostApi } from "@aidenhq/core-sdk";
-import { alertScope, eventFiles, fromOwner, matchOf, messageAt, ownerOverlaps, unaddressed, type Ev } from "./rules.ts";
-import { asEv, asMatch, base, sourceDecls, teammateGap, find, isOpen, markers, storedRules, type Found, type Row } from "./store.ts";
+import { alertScope, eventFiles, fromOwner, matchOf, messageAt, unaddressed, type Ev } from "./rules.ts";
+import { asEv, base, sourceDecls, teammateGap, find, isOpen, markers, replaceOwnerRules, storedRules, type Found, type Row } from "./store.ts";
 import { alert, chatTask, DECIDED, evidenceOf, filingMarkers, findingMarkers, itemKey, obKey, owe, relatedTask, type Op } from "./subscriber.ts";
 import { isMap, Refused } from "@aidenhq/core-sdk";
 
@@ -470,12 +470,9 @@ async function ruleAdd(a: Record<string, unknown>, ctx: HostApi) {
   const key = typeof a.key === "string" && KEY.test(a.key) ? a.key : fail("key is <connection>|author|<sender> or <connection>|resource|<channel>");
   const source = `page:${key}`;
   const match = matchOf(key);
-  const connection = key.split("|")[0] ?? "";
   const c = await base(ctx, ctx.db.query);
   return ctx.db.tx(async ({ query: q }) => {
-    const existing = (await q("select id, match from rules where key = $1 and source <> $2", [key, source])).rows;
-    const gone = existing.filter((row) => ownerOverlaps(asMatch(row.match), match, connection, c)).map((row) => Number(row.id));
-    if (gone.length) await q("delete from rules where id = any($1::int[])", [gone]);
+    await replaceOwnerRules(q, c, { key, source, match });
     const { rows } = await q(
       "insert into rules (origin, match, action, key, name, source) values ('owner', $1, $2, $3, $4, $5) on conflict (source) do update set action = excluded.action, name = coalesce(excluded.name, rules.name) returning id",
       [JSON.stringify(match), a.action === "leave" ? "leave" : "drop", key, typeof a.name === "string" ? a.name.slice(0, 200) : null, source],

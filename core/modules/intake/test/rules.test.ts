@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { z } from "zod";
-import { BUILTIN, conv, hit, keysOf, matchOf, matches, messageAt, settle, sourceOf, taskText, type Ctx, type Ev, type Marker, type Rule, type SourceDecl } from "../src/rules.ts";
+import { BUILTIN, conv, hit, keysOf, learnedKinds, matchOf, matches, messageAt, ownerRemainder, settle, sourceOf, taskText, type Ctx, type Ev, type Marker, type Rule, type SourceDecl } from "../src/rules.ts";
 
 const SOURCES: SourceDecl[] = [
   { connection: "google_workspace", prefix: "gmail", label: "Email", channels: false, conv: "{thread}" },
@@ -173,6 +173,57 @@ test("an owner rule covers an unqualified source's events but not a kind a modul
   expect(settle(ev("message"), c)).toMatchObject({ action: "route", target: "chief-of-staff" });
   expect(settle(ev("other"), c)).toMatchObject({ action: "route", target: "chief-of-staff" });
   expect(settle(ev("drive_file"), c)).toMatchObject({ action: "leave", rule: "module:x:leave-drive" });
+});
+
+test("learned rules cover the source's kinds, keeping multi-kind sources whole and not taking over a kind a module leaves", () => {
+  const sources: SourceDecl[] = [
+    { connection: "google_workspace", prefix: "gmail", label: "Email", channels: false, conv: "{thread}", kind: ["message", "calendar_reply", "label_added", "label_removed"] },
+    { connection: "google_workspace", prefix: "drive", label: "Drive", channels: false, conv: "{thread}", kind: ["drive_file"] },
+    { connection: "linear", prefix: "linear", label: "Linear" },
+  ];
+  const rules: Rule[] = [
+    { origin: "module", match: { connection: "google_workspace", kind: ["calendar_reply"] }, action: "leave", source: "module:aria:leave-calendar-replies" },
+    { origin: "module", match: { connection: "google_workspace", kind: ["drive_file"] }, action: "leave", source: "module:google:google-drive-files" },
+  ];
+  const c = { sources, rules };
+  expect(learnedKinds("google_workspace", "message", c)).toEqual(["message", "label_added", "label_removed"]);
+  expect(learnedKinds("google_workspace", "drive_file", c)).toEqual(["drive_file"]);
+  expect(learnedKinds("linear", "issue_assigned", c)).toBeUndefined();
+  // A source that names several kinds keeps them together.
+  const named: Rule[] = [];
+  expect(learnedKinds("linear", "issue_assigned", { sources: [{ connection: "linear", prefix: "linear", label: "Linear", kind: ["issue_assigned", "comment"] }], rules: named })).toEqual(["issue_assigned", "comment"]);
+});
+
+test("ownerRemainder keeps the kinds a newer rule does not replace, ignoring conditional leaves", () => {
+  const sources: SourceDecl[] = [
+    { connection: "google_workspace", prefix: "gmail", label: "Email", channels: false, conv: "{thread}", kind: ["message", "calendar_reply", "label_added", "label_removed"] },
+    { connection: "google_workspace", prefix: "drive", label: "Drive", channels: false, conv: "{thread}", kind: ["drive_file"] },
+  ];
+  const rules: Rule[] = [
+    { origin: "module", match: { connection: "google_workspace", kind: ["calendar_reply"] }, action: "leave", source: "module:aria:leave-calendar-replies" },
+    { origin: "module", match: { connection: "google_workspace", kind: ["drive_file"] }, action: "leave", source: "module:google:google-drive-files" },
+    // A conditional leave narrows only its own items; it never excludes the whole kind from an owner rule.
+    { origin: "module", match: { connection: "google_workspace", kind: ["message"], resource: ["noise"] }, action: "leave", source: "module:x:leave-noise" },
+  ];
+  const c = { sources, rules };
+  const old = { connection: "google_workspace", author: ["dana@acme.com"] };
+  const next = { connection: "google_workspace", kind: ["message"], author: ["dana@acme.com"] };
+  expect(ownerRemainder(old, next, "google_workspace", c)).toEqual({ narrowed: true, match: { ...old, kind: ["label_added", "label_removed"] } });
+  const explicit = { ...old, kind: ["message", "label_added"] };
+  expect(ownerRemainder(explicit, next, "google_workspace", c)).toEqual({ narrowed: true, match: { ...old, kind: ["label_added"] } });
+  expect(ownerRemainder({ ...old, kind: ["message"] }, next, "google_workspace", c)).toBeNull();
+  expect(ownerRemainder({ ...old, kind: ["drive_file"] }, next, "google_workspace", c)).toEqual({ narrowed: false, match: { ...old, kind: ["drive_file"] } });
+});
+
+test("a kind-scoped owner rule wins over an older unscoped rule for the same key", () => {
+  const sources: SourceDecl[] = [{ connection: "linear", prefix: "linear", label: "Linear" }];
+  const old: Rule = { origin: "owner", match: { connection: "linear", resource: ["T1"] }, action: "route:owner", key: "linear|resource|T1", source: "page:linear|resource|T1" };
+  const next: Rule = { origin: "owner", match: { connection: "linear", kind: ["comment"], resource: ["T1"] }, action: "route:engineer", key: "linear|resource|T1", source: "assign:1" };
+  const c: Ctx = { rules: [old, next, ...BUILTIN], marker: () => undefined, refuse: () => undefined, sources, labels: [] };
+  const comment: Ev = { connection: "linear", resource: "T1", id: "comment:c1", kind: "comment", author: "U1", thread: "ENG-1" };
+  const assigned: Ev = { connection: "linear", resource: "T1", id: "assigned:i1", kind: "issue_assigned", thread: "ENG-1" };
+  expect(settle(comment, c)).toMatchObject({ action: "route", target: "engineer", rule: next.source });
+  expect(settle(assigned, c)).toMatchObject({ action: "route", target: "owner", rule: old.source });
 });
 
 test("Outlook items are ordered by their own sent time", () => {

@@ -89,6 +89,7 @@ agents:
     - { id: leave-drive-files, match: { connection: google_workspace, kind: [drive_file] }, action: leave }
   intake.sources?:
     - { id: gmail, connection: google_workspace, prefix: gmail, label: Email, channels: false, conv: "{thread}", kind: [message, calendar_reply, label_added, label_removed], clear: { tool: gmail_label, args: { thread_id: "{thread}", remove: [Aiden], account: "{account}" } } }
+    - { id: drive, connection: google_workspace, prefix: drive, label: Drive, channels: false, conv: "{thread}", kind: [drive_file] }
     - { id: slack, connection: slack, prefix: slack, label: Slack }`,
   },
   "chief-of-staff": CHIEF_OF_STAFF,

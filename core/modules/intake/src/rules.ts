@@ -178,11 +178,12 @@ export function keysOf(ev: Ev, ctx: Pick<Ctx, "sources">): { key: string; match:
   return out;
 }
 
-/** An owner sender/channel rule's match: a learned rule names the event kind it came from; an unscoped one leaves it out. */
-export function matchOf(key: string, kind?: string): Match {
+/** An owner sender/channel rule's match: a learned rule names its kinds; an unscoped one leaves them out. */
+export function matchOf(key: string, kind?: string | string[]): Match {
   const [connection = "", field, ...rest] = key.split("|");
   const v = rest.join("|");
-  return field === "author" ? { connection, ...(kind ? { kind: [kind] } : {}), author: [v] } : { connection, ...(kind ? { kind: [kind] } : {}), resource: [v] };
+  const kinds = typeof kind === "string" ? [kind] : kind?.length ? [...kind] : undefined;
+  return field === "author" ? { connection, ...(kinds ? { kind: kinds } : {}), author: [v] } : { connection, ...(kinds ? { kind: kinds } : {}), resource: [v] };
 }
 
 /** Low-value items (Cc only, a muted chat, a categorised mail, a group message not to the owner). */
@@ -212,36 +213,76 @@ function ownerHit(r: Rule, ev: Ev, ctx: Pick<Ctx, "sources">, left: boolean): bo
   return !decls.length || decls.some((s) => !s.kind || s.kind.includes(ev.kind));
 }
 
-type OwnerScope = { all: boolean; kinds: Set<string>; left: Set<string> };
+type KindScope = { all: boolean; kinds: Set<string>; left: Set<string> };
 
-function leaveKinds(connection: string, ctx: Pick<Ctx, "rules">): Set<string> {
-  const left = new Set<string>();
+/** Whether a module leave rule leaves every event of the kinds it names on this connection (no event-narrowing selectors). */
+function unconditionalLeave(m: Match, connection: string): boolean {
+  if (m.connection && m.connection !== "*" && m.connection !== connection) return false;
+  if (m.resource !== undefined && m.resource !== "*") return false;
+  if (m.author !== undefined || m.label !== undefined) return false;
+  if (m.contains?.length || m.bot !== undefined || m.held) return false;
+  if (m.data && Object.keys(m.data).length) return false;
+  if (m.present?.length) return false;
+  return true;
+}
+
+function leaveScope(connection: string, ctx: Pick<Ctx, "rules">): { all: boolean; kinds: Set<string> } {
+  const kinds = new Set<string>();
+  let all = false;
   for (const r of ctx.rules) {
     if (r.origin !== "module" || r.action !== "leave") continue;
-    if (r.match.connection && r.match.connection !== connection) continue;
-    for (const k of r.match.kind ?? []) left.add(k);
+    if (!unconditionalLeave(r.match, connection)) continue;
+    if (!r.match.kind) all = true;
+    else for (const k of r.match.kind) kinds.add(k);
   }
-  return left;
+  return { all, kinds };
 }
 
-function ownerScope(match: Match, connection: string, ctx: Pick<Ctx, "sources" | "rules">): OwnerScope {
-  const left = leaveKinds(connection, ctx);
-  if (match.kind) return { all: false, kinds: new Set(match.kind), left };
+function ownerScope(match: Match, connection: string, ctx: Pick<Ctx, "sources" | "rules">): KindScope {
+  const left = leaveScope(connection, ctx);
+  if (match.kind) return { all: false, kinds: new Set(match.kind), left: new Set() };
+  if (left.all) return { all: false, kinds: new Set(), left: new Set() };
   const decls = ctx.sources.filter((s) => s.connection === connection);
-  if (!decls.length || decls.some((s) => !s.kind)) return { all: true, kinds: new Set(), left };
+  if (!decls.length || decls.some((s) => !s.kind)) return { all: true, kinds: new Set(), left: left.kinds };
   const kinds = new Set<string>();
-  for (const d of decls) for (const k of d.kind ?? []) if (!left.has(k)) kinds.add(k);
-  return { all: false, kinds, left };
+  for (const d of decls) for (const k of d.kind ?? []) if (!left.kinds.has(k)) kinds.add(k);
+  return { all: false, kinds, left: left.kinds };
 }
 
-/** Whether two owner rules for one key can match the same item: their kinds intersect on this connection. */
-export function ownerOverlaps(a: Match, b: Match, connection: string, ctx: Pick<Ctx, "sources" | "rules">): boolean {
-  const sa = ownerScope(a, connection, ctx), sb = ownerScope(b, connection, ctx);
-  const has = (s: OwnerScope, k: string) => (s.all ? !s.left.has(k) : s.kinds.has(k));
-  if (sa.all && sb.all) return true;
-  if (sa.all) return [...sb.kinds].some((k) => has(sa, k));
-  if (sb.all) return [...sa.kinds].some((k) => has(sb, k));
-  return [...sa.kinds].some((k) => sb.kinds.has(k));
+const inScope = (s: KindScope, k: string) => (s.all ? !s.left.has(k) : s.kinds.has(k));
+
+type OwnerRemainder = { match: Match; narrowed: boolean } | null;
+
+/**
+ * The non-overlapping part of an existing owner rule after a newer rule for the same key is written: the existing match
+ * (unchanged), a narrowed match for the kinds the newer rule does not cover, or null when the newer rule replaces it whole.
+ */
+export function ownerRemainder(existing: Match, next: Match, connection: string, ctx: Pick<Ctx, "sources" | "rules">): OwnerRemainder {
+  const a = ownerScope(existing, connection, ctx);
+  const b = ownerScope(next, connection, ctx);
+  if (!existing.kind) return unscopedRemainder(existing, a, b);
+  const keep = existing.kind.filter((k) => !inScope(b, k));
+  if (keep.length === existing.kind.length) return { match: existing, narrowed: false };
+  return keep.length ? { match: { ...existing, kind: keep }, narrowed: true } : null;
+}
+
+function unscopedRemainder(existing: Match, a: KindScope, b: KindScope): OwnerRemainder {
+  if (a.all) return b.all ? null : { match: existing, narrowed: false };
+  const keep = [...a.kinds].filter((k) => !inScope(b, k));
+  if (keep.length === a.kinds.size) return { match: existing, narrowed: false };
+  return keep.length ? { match: { ...existing, kind: keep }, narrowed: true } : null;
+}
+
+/**
+ * The kinds a rule learned from `eventKind` covers: the matched source declaration's kinds (excluding kinds a module
+ * leaves, unless that is the event's own kind), or none for a source that declares no kinds.
+ */
+export function learnedKinds(connection: string, eventKind: string, ctx: Pick<Ctx, "sources" | "rules">): string[] | undefined {
+  const source = ctx.sources.filter((s) => s.connection === connection).find((s) => s.kind?.includes(eventKind));
+  if (!source?.kind) return undefined;
+  const left = leaveScope(connection, ctx);
+  if (left.all) return [eventKind];
+  return source.kind.filter((k) => k === eventKind || !left.kinds.has(k));
 }
 
 export const BUILTIN: Rule[] = [
@@ -285,7 +326,7 @@ function decide(ev: Ev, ctx: Ctx): Settled {
   if (ev.held) return { action: "leave", why: "a summoned teammate handles it" };
   const byOrigin = (o: Origin) => ctx.rules.filter((r) => r.origin === o);
   const left = byOrigin("module").some((r) => r.action === "leave" && hit(r.match, ev));
-  for (const r of byOrigin("owner")) {
+  for (const r of ownerOrder(byOrigin("owner"))) {
     if (!ownerHit(r, ev, ctx, left)) continue;
     const s = act(r, ev, ctx, c);
     if (s) return s;
@@ -322,6 +363,26 @@ function decide(ev: Ev, ctx: Ctx): Settled {
   }
   // A conversation whose task is closed: the new message is judged, with that task named (it may reopen it).
   return m && !m.open ? { action: "judge", why: "needs judgment; its conversation's task is closed", closedTask: m.number } : { action: "judge", why: "needs judgment" };
+}
+
+/** Rules for one key stay together in their first-seen order; within a key, kind-scoped rules precede unscoped ones. */
+function ownerOrder(rules: Rule[]): Rule[] {
+  const groups: Rule[][] = [];
+  const byKey = new Map<string, Rule[]>();
+  for (const r of rules) {
+    if (!r.key) {
+      groups.push([r]);
+      continue;
+    }
+    let g = byKey.get(r.key);
+    if (!g) {
+      g = [];
+      byKey.set(r.key, g);
+      groups.push(g);
+    }
+    g.push(r);
+  }
+  return groups.flatMap((g) => [...g.filter((r) => r.match.kind !== undefined), ...g.filter((r) => r.match.kind === undefined)]);
 }
 
 /**

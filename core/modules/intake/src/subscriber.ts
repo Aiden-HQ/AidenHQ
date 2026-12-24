@@ -7,8 +7,8 @@
 // before the checkpoint) returns exactly the effects it returned before, which the kernel keys by position and order.
 import { createHash } from "node:crypto";
 import { deliverOnce, EVENT_BUDGET_MS, isPassCut, passRead, passRoom, RetryAt, type HostApi } from "@aidenhq/core-sdk";
-import { conv, eventFiles, fromOwner, itemId, keysOf, lowValue, matchOf, objectOf, ownerOverlaps, pinnedThread, settle, sourceOf, taskText, type Ctx, type Ev, type Marker, type OmittedFile, type Settled, type SourceDecl } from "./rules.ts";
-import { asEv, asMatch, base, findByConvs, findByKeys, find, isOpen, markerOf, markers, ownFilings, sourceDecls, type Base, type Found } from "./store.ts";
+import { conv, eventFiles, fromOwner, itemId, keysOf, learnedKinds, lowValue, matchOf, objectOf, pinnedThread, settle, sourceOf, taskText, type Ctx, type Ev, type Marker, type OmittedFile, type Settled, type SourceDecl } from "./rules.ts";
+import { asEv, base, findByConvs, findByKeys, find, isOpen, markerOf, markers, ownFilings, replaceOwnerRules, sourceDecls, type Base, type Found } from "./store.ts";
 import { isMap } from "@aidenhq/core-sdk";
 
 type Query = HostApi["db"]["query"];
@@ -279,13 +279,10 @@ async function dropCloses(q: Query, keys: string[]): Promise<void> {
   );
 }
 
-/** A rule from the owner's word: earlier owner rules on the same key and overlapping event kinds go. */
-async function ownerRule(q: Query, b: Base, r: { key: string; kind?: string; action: string; name: unknown; source: string }): Promise<void> {
-  const match = matchOf(r.key, r.kind);
-  const connection = r.key.split("|")[0] ?? "";
-  const existing = (await q("select id, match, source from rules where key = $1 and source <> $2", [r.key, r.source])).rows;
-  const gone = existing.filter((row) => ownerOverlaps(asMatch(row.match), match, connection, b)).map((row) => Number(row.id));
-  if (gone.length) await q("delete from rules where id = any($1::int[])", [gone]);
+/** A rule from the owner's word: earlier owner rules on the same key give up the kinds it replaces. */
+async function ownerRule(q: Query, b: Base, r: { key: string; kinds?: string[]; action: string; name: unknown; source: string }): Promise<void> {
+  const match = matchOf(r.key, r.kinds);
+  await replaceOwnerRules(q, b, { key: r.key, source: r.source, match });
   await q("insert into rules (origin, match, action, key, name, source) values ('owner', $1, $2, $3, $4, $5) on conflict (source) do nothing", [JSON.stringify(match), r.action, r.key, typeof r.name === "string" ? r.name : null, r.source]);
 }
 
@@ -394,10 +391,11 @@ async function settleTaskChunk(ctx: HostApi, o: { b: Base; wake: string; chunk: 
           if (!keyed || typeof keyed.key !== "string") break row;
           const key = keyed.key;
           const kind = isMap(keyed.origin) && typeof keyed.origin.kind === "string" ? keyed.origin.kind : undefined;
+          const kinds = kind ? learnedKinds(key.split("|")[0] ?? "", kind, b) : undefined;
           const reason = b.refuse(to, key.split("|")[0] ?? "");
           const source = `assign:${e.taskId}:${e.position}`;
           if (reason) rejections.push({ source, key, target: to, reason });
-          else await ownerRule(q, b, { key, ...(kind ? { kind } : {}), action: `route:${to}`, name: keyed.name, source });
+          else await ownerRule(q, b, { key, ...(kinds ? { kinds } : {}), action: `route:${to}`, name: keyed.name, source });
           break row;
         }
         if (e.kind !== "task.done" && e.kind !== "task.cancelled") break row;
