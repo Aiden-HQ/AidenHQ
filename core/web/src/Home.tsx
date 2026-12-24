@@ -201,13 +201,18 @@ export function HomeView({ card, name, timezone, front, day }: { card?: string; 
   };
   // An agent's task comes back open, its question or failure gone: that is said as what it is.
   const undoClose = (row: NeedRow, task: string, how: string) => toast(`${row.title} · ${how}`, { label: row.group === "todo" ? "Undo" : "Reopen", run: () => void tasksApi.reopen(task).then(() => (receipt(row, null), reload()), (e) => fail(e, "undo")) });
+  /** Refuses words for a row being closed: the drawer's form says so and keeps them. */
+  const stillOpen = (row: NeedRow) => {
+    if (receipts.has(needKey(row))) throw new Error("Not sent: this is being closed");
+  };
   const acts: Acts = {
-    // A row being dismissed takes no answer.
     answer: async (row, text) => {
-      if (!receipts.has(needKey(row))) await attempt("answer", () => answerTask(row.task.id, text, row.wait)).then(() => receipt(row, { text: `Sent: ${text}` }));
+      stillOpen(row);
+      await attempt("answer", () => answerTask(row.task.id, text, row.wait)).then(() => receipt(row, { text: `Sent: ${text}` }));
     },
     tapped: async (row, option) => {
-      if (!receipts.has(needKey(row))) await attempt("answer", () => homeApi.answer(row.id, option)).then(() => receipt(row, { text: `Answered: ${row.question.options[option] ?? ""}` }));
+      stillOpen(row);
+      await attempt("answer", () => homeApi.answer(row.id, option)).then(() => receipt(row, { text: `Answered: ${row.question.options[option] ?? ""}` }));
     },
     decided: (row, as) => receipt(row, { text: as === "approve" ? "Approved" : "Rejected" }),
     later: async (row, date) => {
@@ -234,7 +239,8 @@ export function HomeView({ card, name, timezone, front, day }: { card?: string; 
       else if (act === "retry") await acts.retry(row);
     },
     reply: async (row, text, said = "Comment sent") => {
-      if (!receipts.has(needKey(row))) await attempt("send that", () => tasksApi.comment(row.task.id, text)).then(() => receipt(row, { text: said }));
+      stillOpen(row);
+      await attempt("send that", () => tasksApi.comment(row.task.id, text)).then(() => receipt(row, { text: said }));
     },
     dismiss: async (row) => {
       const task = row.closes ? row.task : null;
