@@ -220,13 +220,20 @@ const Stalled = z.object({ workspace_id: WorkspaceId, id: TaskId, agent: AgentId
 const stalledRows = async (q: Pick<Tx, "query">, before: Date, task?: TaskId) =>
   (
     await q.query(
-      `select * from (
+      // The effects are read once: matched per task, under this collation the key patterns scan the whole table each time.
+      `with incident as materialized (
+         select workspace_id, substr(effect_key, 15)::uuid as task from core.effects where effect_key like 'incident-task:%'),
+       stall as materialized (
+         select workspace_id, split_part(effect_key, ':', 2) as task, max((result->>'at')::timestamptz) as at
+         from core.effects where effect_key like 'incident-stall:%:%' group by 1, 2)
+       select * from (
          select t.workspace_id, t.id, t.assignee_agent_id as agent,
            greatest(t.created_at,
              coalesce((select max(greatest(a.started_at, coalesce(a.ended_at, a.started_at))) from core.attempts a where a.workspace_id = t.workspace_id and a.task_id = t.id), t.created_at),
              coalesce((select max(c.at) from core.comments c where c.workspace_id = t.workspace_id and c.task_id = t.id and c.kind = 'comment' and c.author->>'kind' <> 'system'), t.created_at),
-             coalesce((select max((e.result->>'at')::timestamptz) from core.effects e where e.workspace_id = t.workspace_id and e.effect_key like 'incident-stall:' || t.id::text || ':%'), t.created_at)) as progress
-         from core.tasks t join core.effects fx on fx.workspace_id = t.workspace_id and fx.effect_key = 'incident-task:' || t.id::text
+             coalesce(s.at, t.created_at)) as progress
+         from incident i join core.tasks t on t.workspace_id = i.workspace_id and t.id = i.task
+           left join stall s on s.workspace_id = t.workspace_id and s.task = t.id::text
          where t.assignee_agent_id is not null and ($2::uuid is null or t.id = $2) and ${NOT_WAITING}) s
        where progress < $1 order by progress limit 200`,
       [before, task ?? null],
