@@ -62,7 +62,12 @@ test("a pushed head owes its push review until its rounds are used up, and then 
   expect(codes(at(B, { runs: [run(), terra({ head: B, status: "running", posted: null })] }))).toEqual(["running"]);
   // The round is used once B's push review posted: C stands on the earlier reviews, and its status says so.
   const v = verdict(at(C, { runs: [run(), terra({ head: B, created: 2 })] }));
-  expect(v).toMatchObject({ verdict: "pass", standing: { rounds: 1, of: 1 } });
+  expect(v).toMatchObject({ verdict: "pass", standing: { rounds: 1, of: 1 }, reviewed_head: B });
+  // What was last reviewed is what the merge rule holds a later change against: never an advisory, unposted or other-base run.
+  const D = "d".repeat(40);
+  const unseen = [terra({ head: D, mandatory: false, created: 3 }), terra({ head: D, posted: "refused", why: "moved", created: 3 }), terra({ head: `${D}@main`, otherBase: true, created: 3 })];
+  expect(verdict(at(C, { runs: [run(), terra({ head: B, created: 2 }), ...unseen] })).reviewed_head).toBe(B);
+  expect(verdict(at(B, { runs: [run(), terra({ head: B, created: 2 })] })).reviewed_head).toBe(B);
   expect(statusOf(v)?.description).toBe("code review passed: push reviews used (1 of 1), earlier reviews stand");
   // A push review that never posted spent no round (its findings were never shown).
   expect(codes(at(C, { runs: [run(), terra({ head: B, posted: "refused", why: "moved", created: 2 })] }))).toEqual(["not_started"]);

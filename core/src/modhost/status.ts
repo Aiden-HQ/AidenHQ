@@ -334,24 +334,26 @@ export async function reportHealth(tx: Tx, ws: WorkspaceId, connection: string, 
 }
 
 /**
- * Tells the owner of each connection whose vendor has not answered for `OUTAGE_NOTICE_MS`: at most once per connection per
- * UTC day, rechecked under the row's lock so an outage that ended meanwhile is not told. Returns the connections asked about.
+ * Tells the owner of each connection whose vendor has not answered for `OUTAGE_NOTICE_MS`: once per outage (`outage_told` is
+ * the start of the one told), rechecked under the row's lock so an outage that ended meanwhile is not told. Returns the
+ * connections told.
  */
 export async function reportOutages(store: Store, ws: WorkspaceId, now: number, title: (connection: string) => string): Promise<string[]> {
   const cutoff = new Date(now - OUTAGE_NOTICE_MS);
-  const day = new Date(now).toISOString().slice(0, 10);
-  const { rows } = await store.pool.query("select name from core.connections where workspace_id = $1 and status = 'problem' and outage_since <= $2 order by name", [ws, cutoff]);
+  const { rows } = await store.pool.query("select name from core.connections where workspace_id = $1 and status = 'problem' and outage_since <= $2 and outage_told is distinct from outage_since order by name", [ws, cutoff]);
   const told: string[] = [];
   for (const r of rows) {
     const name = z.string().parse(r.name);
     const sent = await store.tx(async (tx) => {
-      const cur = await tx.query("select module, outage_since from core.connections where workspace_id = $1 and name = $2 and status = 'problem' and outage_since <= $3 for update", [ws, name, cutoff]);
+      const cur = await tx.query("select module, outage_since from core.connections where workspace_id = $1 and name = $2 and status = 'problem' and outage_since <= $3 and outage_told is distinct from outage_since for update", [ws, name, cutoff]);
       const since = cur.rows[0] === undefined ? undefined : z.date().parse(cur.rows[0].outage_since);
       if (!since) return false;
+      const outage = `outage:${name}:${since.getTime()}`;
       const when = `${since.toISOString().slice(0, 16).replace("T", " ")} UTC`;
-      await recordNotice(tx, ws, { source: "connections", key: `outage:${name}:${day}`, actor: { kind: "system" }, notice: { kind: "info", text: `${title(name)} has not answered since ${when}. AidenHQ keeps retrying it; calls to it fail meanwhile.`, subject: needSubject(name) } });
+      await recordNotice(tx, ws, { source: "connections", key: outage, actor: { kind: "system" }, notice: { kind: "info", text: `${title(name)} has not answered since ${when}. AidenHQ keeps retrying it; calls to it fail meanwhile.`, subject: needSubject(name) } });
       // The tile moves to Needs you now (its view reads the outage's age): an open Connections page reads it again.
-      await append(tx, ws, { source: "connections", sourceId: `${name}:outage:${day}`, kind: "connection.status", actor: { kind: "system" }, body: { connection: name, module: z.string().parse(cur.rows[0]?.module), status: "problem" } });
+      await append(tx, ws, { source: "connections", sourceId: `${name}:${outage}`, kind: "connection.status", actor: { kind: "system" }, body: { connection: name, module: z.string().parse(cur.rows[0]?.module), status: "problem" } });
+      await tx.query("update core.connections set outage_told = outage_since where workspace_id = $1 and name = $2", [ws, name]);
       return true;
     });
     if (sent) told.push(name);

@@ -1,7 +1,8 @@
 # Security-fix exceptions to the 7-day rule (CONTRIBUTING.md, "Supply chain"): a version under 7 days old that fixes a
-# vulnerability. The owner's review of a change to this file is the approval; Security Watch adds entries (through its
-# normal PR and approval path) when an advisory needs a fresh version, and the CI checks read this file from the PR's head,
-# so an entry and the change that uses it land in one PR.
+# vulnerability. An entry naming a published advisory (CVE, GHSA, GO or DSA id) merges on green checks and a code review that covered it;
+# any other added or changed entry needs a person's approving review; a removal needs none. Security Watch adds entries when
+# an advisory needs a fresh version, and the CI checks read this file from the PR's head, so an entry and the change that
+# uses it land in one PR.
 #
 # One entry per line, in this flow style (other YAML shapes are not read):
 #   - { ecosystem: npm, package: fast-uri, version: 3.1.1, advisory: GHSA-xxxx-xxxx-xxxx, reason: "why it cannot wait" }
@@ -10,7 +11,7 @@
 # Use it only when waiting would block a release of code already running elsewhere in the product.
 # ecosystem: npm (lockfiles and global installs), pypi, docker (package = the image without its tag, version = the
 # tag), github-action, github-release or apt. npm entries are checked against the GitHub Advisory Database
-# (core/modules/ci/template/.github/supply-chain/npm-age.ts); the others rest on review. core/modules/ci/template/.github/supply-chain/best-version.ts returns a listed
+# (core/modules/ci/template/.github/supply-chain/npm-age.ts); the others rest on the code review. core/modules/ci/template/.github/supply-chain/best-version.ts returns a listed
 # version for its package.
 exceptions:
   - { ecosystem: apt, package: tailscale, version: 1.106.4, advisory: GO-2026-6865, reason: "the same 1.106.4 fixes (klauspost/compress v1.20.2, golang.org/x/net v0.62.0, also GO-2026-6860) for the host tailscaled; the release is under 7 days old" }

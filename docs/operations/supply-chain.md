@@ -12,9 +12,9 @@ unpinned, and any lockfile entry, image, action, apt or global package a change 
 Images are dated by the registry's own record (Docker Hub's push time, ghcr.io's GitHub Packages publish time), never by
 the image's `created` field, which its author sets; a pin no record dates (a Debian package, an image with no push record) is a printed warning, not a failure. A security
 fix is the one exception: add `{ecosystem, package, version, advisory, reason}` to `.github/supply-chain-exceptions.yaml`
-in the PR that needs it (CI reads it from the head); for npm, CI checks the advisory patches that version; the owner's review
-of the file is the approval. An owner-approved entry (`owner: approved, expires: YYYY-MM-DD`, exact version, expiring within 14 days, no
-advisory) is for when waiting would block a release of code already running elsewhere in the product. CI also scans new commits for secrets (gitleaks); fake values in tests go in `.gitleaks.toml` by exact
+in the PR that needs it (CI reads it from the head); for npm, CI checks the advisory patches that version; code review is
+the approval. An owner-approved entry (`owner: approved, expires: YYYY-MM-DD`, exact version, expiring within 14 days, no
+advisory) is for when waiting would block a release of code already running elsewhere in the product, and a person approves it. CI also scans new commits for secrets (gitleaks); fake values in tests go in `.gitleaks.toml` by exact
 value.
 
 A fix that needs a **new registry, URL or git source** (a vendor's apt repository, say, because the distro's package is too
@@ -27,11 +27,16 @@ or apt/git source: any other host is that other vendor's registry whatever it ca
 under that name, and the same repository copied onto such a host is still a new source. When they approve one for one package and one source, record it in
 `.github/supply-chain-source-exceptions.yaml`, in the same flow style, in a PR of its own:
 `- { ecosystem: apt, package: gh, from: "Debian sid main", to: "https://cli.github.com/packages stable main", version: 2.104.0, approved_by: owner, reference: "where the owner said so", reason: "CVE-…" }`.
-Both exception files are changes the owner approves by reviewing them. The merge rule
-(`core/modules/github/src/merge-rule.ts`) requires an approving review from a person (a non-bot writer) on the PR's current
-head for any change to either file, and never lets the App's own approval stand in for it. A change to
-`.github/supply-chain-source-exceptions.yaml` must also go alone: the merge rule refuses it bundled with any other path, so
-no PR can record or edit its own approval. CI's `pins.ts` reads the source file from the base commit: a new or changed apt
+Who approves a change to the exception files is the merge rule's (`core/modules/github/src/merge-rule.ts`), decided from the
+PR's head. A person (a non-bot writer) approves, on the current head, any change to
+`.github/supply-chain-source-exceptions.yaml`, and an added or changed line of `.github/supply-chain-exceptions.yaml` that is
+not an entry naming an advisory (a CVE, GHSA, GO or DSA id, with no `owner` or `source` key); the App's approval never stands
+in. An advisory entry merges on green checks and a code review that covered it: the file, at the head the PR's newest posted
+mandatory review covered (whole or in part), already had that line. A person approves an entry added or changed since (push
+reviews used up, a tier reviewed only on opening), one on a PR no such review covered, and any entry when the file can't be
+read. Removing entries needs no one. Where a person must
+approve a fleet PR Ship holds, Ship tells the owner once per head, with a link. A change to the source file must also go
+alone: the merge rule refuses it bundled with any other path, so no PR can record or edit its own approval. CI's `pins.ts` reads the source file from the base commit: a new or changed apt
 pin from a third-party repository must already have a matching record there (`ecosystem: apt`, the same `package`, `to` the
 exact `<url> <suite> <component>`, and `approved_by: owner`), and a record added in the same PR does not count. The record
 approves that one package and source, nothing else.

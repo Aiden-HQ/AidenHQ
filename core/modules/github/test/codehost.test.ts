@@ -489,16 +489,37 @@ test("a PR over a hundred files merges unless any page of its files, or a rename
   };
   const merge = () => w.call("pr_merge", { repo: "acme/api", number: 7, head: HEAD });
   expect(await merge()).toMatchObject({ kind: "ok", result: { merged: true } });
-  // An exception file on page two needs a person's approval; the same file renamed away does too.
+  // An exception file on page two that can't be read needs a person's approval; renamed away it grants nothing.
   pages = [many, [{ filename: ".github/supply-chain-exceptions.yaml", status: "modified" }]];
   expect(await merge()).toMatchObject({ kind: "refused", why: expect.stringContaining("needs a person's approving review") });
+  const verdict = () => w.call("pr_state", { repo: "acme/api", number: 7 });
   pages = [many, [{ filename: "docs/old.yaml", status: "renamed", previous_filename: ".github/supply-chain-exceptions.yaml" }]];
-  expect(await merge()).toMatchObject({ kind: "refused", why: expect.stringContaining("needs a person's approving review") });
+  expect(await verdict()).toMatchObject({ kind: "ok", result: { merge: { do: "merge" } } });
   // A rename within the first hundred files is read the same way.
   state = mergeState({});
   Object.assign(state.data.repository.pullRequest, { files: { pageInfo: { hasNextPage: false }, nodes: [{ path: "docs/old.yaml", changeType: "RENAMED" }] } });
   pages = [[{ filename: "docs/old.yaml", status: "renamed", previous_filename: ".github/supply-chain-exceptions.yaml" }]];
-  expect(await merge()).toMatchObject({ kind: "refused", why: expect.stringContaining("needs a person's approving review") });
+  expect(await verdict()).toMatchObject({ kind: "ok", result: { merge: { do: "merge" } } });
+  // A changed file is read at the merge base and at the head: an entry naming an advisory needs no person.
+  const b64 = (text: string) => ({ status: 200, body: { encoding: "base64", content: Buffer.from(text).toString("base64") } });
+  const entry = "  - { ecosystem: npm, package: x, version: 1.0.1, advisory: GHSA-aaaa-bbbb-cccc, reason: fix }";
+  const answer = w.vendor.state.answer;
+  // An owner-approved entry the base branch dropped since the merge base is not this PR's.
+  const kept = "  - { ecosystem: npm, package: old, version: 1.0.0, owner: approved, expires: 2026-01-01, reason: r }";
+  w.vendor.state.answer = (r, ...rest) => {
+    const p = path(r);
+    if (p.startsWith("/repos/acme/api/compare/")) return { status: 200, body: { merge_base_commit: { sha: "d".repeat(40) } } };
+    if (p === "/repos/acme/api/contents/.github/supply-chain-exceptions.yaml") return b64(r.path.includes(HEAD) ? `exceptions:\n${kept}\n${entry}` : r.path.includes("d".repeat(40)) ? `exceptions:\n${kept}` : "exceptions:");
+    return answer?.(r, ...rest);
+  };
+  state = mergeState({ files: [".github/supply-chain-exceptions.yaml"] });
+  expect(await verdict()).toMatchObject({ kind: "ok", result: { merge: { do: "merge" } } });
+  // PR 13's last review is of an older head: an entry the file lacked there waits for a person, and a timeout reading it is asked again.
+  const older = () => w.call("pr_state", { repo: "acme/api", number: 13 });
+  expect(await older()).toMatchObject({ kind: "ok", result: { merge: { do: "wait", why: expect.stringContaining("code review did not review") } } });
+  const answered = w.vendor.state.answer;
+  w.vendor.state.answer = (r, ...rest) => (path(r).endsWith("supply-chain-exceptions.yaml") && r.path.includes("f".repeat(40)) ? { status: 408 } : answered?.(r, ...rest) ?? { status: 404 });
+  expect(await older()).not.toMatchObject({ kind: "ok" });
   expect(sent(w).filter((r) => r.method === "PUT")).toHaveLength(1);
 }, 90_000);
 

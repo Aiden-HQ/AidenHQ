@@ -30,7 +30,7 @@ security fix (step 4).
    to another org's package, say — do not approximate it from the release or the tag. Such an image is adopted through an
    entry in `.github/supply-chain-exceptions.yaml` instead. No check enforces that entry: `pins.ts` dates the pin itself,
    prints a warning when it cannot and passes it, so CI cannot confirm the age and a green check never proves the image is
-   old enough. The entry is the owner's recorded decision at review — an advisory covering the exact digest, or the
+   old enough. The entry is a recorded decision — an advisory covering the exact digest, which code review approves, or the
    owner's approval of that exact digest, at most 14 days out, for a release of code already running in the product that
    waiting would block — and it is not something the code agent records on its own.
 4. A newer version is allowed only for a security fix: the script returns it with the advisory (the lowest fixing

@@ -1051,3 +1051,17 @@ test("Ship loads and merges with no approval-carry module installed", async () =
   expect(without(await feed(h, event("pull_request.labeled", { number: 77, label: "ship", actor: "maya" })), "pr_note")).toEqual([merge(77, "h1")]);
 }, 60_000);
 
+
+test("the owner is told once a head that a fleet PR waits on a person's approval, and never about a member's", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  const told = (out: Out[]) => out.filter((e) => e.kind === "notify").map((e) => e.notice);
+  await h.facts({ needsApproval: true, tier: "standard", task: "7d1c2f9e-3b2a-4c1d-9e8f-0a1b2c3d4e5f" });
+  expect(told(await feed(h, event("pull_request.opened", { number: 90, head: "h1" }, { author: "aidenhq" })))).toEqual([expect.objectContaining({ kind: "decision", text: expect.stringContaining(`https://github.com/${REPO}/pull/90`) })]);
+  expect(told(await feed(h, event("status", { head: "h1", prs: [90] })))).toEqual([]);
+  await h.facts({ needsApproval: true, tier: "standard", task: "7d1c2f9e-3b2a-4c1d-9e8f-0a1b2c3d4e5f", head: "h2" });
+  expect(told(await feed(h, event("check_run.completed", { head: "h2", prs: [90] })))).toHaveLength(1);
+  // A person's PR handed to Ship: its review is the team's ordinary one.
+  await h.facts({ needsApproval: true, tier: "standard" });
+  expect(told(await feed(h, event("pull_request.labeled", { number: 91, label: "ship", actor: "maya" })))).toEqual([]);
+});
