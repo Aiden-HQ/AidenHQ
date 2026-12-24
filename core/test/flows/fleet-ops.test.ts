@@ -1448,16 +1448,17 @@ async function silentWorld() {
        values ($1, $2, $3, $4, $5, 0, $6, $7, $8, $9)`,
       [x.ws, name, `acme/${o.scope ?? "org"}`, new Date(finished.getTime() - 60_000), finished, o.status ?? null, o.error ?? null, o.done === undefined ? true : o.done, o.next ?? null],
     );
-  const beat = (o: { readAt?: Date; age?: number; boot?: number; suspendedAt?: Date; suspendedMs?: number; suspendedPrevAt?: Date } = {}) => {
+  const beat = (o: { readAt?: Date; age?: number; schedulerAge?: number | null; boot?: number; suspendedAt?: Date; suspendedMs?: number; suspendedPrevAt?: Date } = {}) => {
     const readAt = o.readAt ?? view;
     const boot = o.boot ?? 7200;
+    const schedulerAt = o.schedulerAge === null ? null : new Date(readAt.getTime() - (o.schedulerAge ?? o.age ?? 30) * 1000);
     const suspend = o.suspendedAt
       ? [{ at: o.suspendedAt.toISOString(), kind: "suspend", ...(o.suspendedMs === undefined ? {} : { ms: o.suspendedMs }), ...(o.suspendedPrevAt === undefined ? {} : { prev_at: o.suspendedPrevAt.toISOString() }) }]
       : [];
     return q(
-      `insert into core.kernel_heartbeat (workspace_id, at, boot, uptime_ms, events) values ($1, $2, $3, $4, $5)
-       on conflict (workspace_id) do update set at = excluded.at, boot = excluded.boot, uptime_ms = excluded.uptime_ms, events = excluded.events`,
-      [x.ws, new Date(readAt.getTime() - (o.age ?? 30) * 1000), new Date(readAt.getTime() - boot * 1000), boot * 1000, JSON.stringify(suspend)],
+      `insert into core.kernel_heartbeat (workspace_id, at, boot, uptime_ms, events, scheduler_at) values ($1, $2, $3, $4, $5, $6)
+       on conflict (workspace_id) do update set at = excluded.at, boot = excluded.boot, uptime_ms = excluded.uptime_ms, events = excluded.events, scheduler_at = excluded.scheduler_at`,
+      [x.ws, new Date(readAt.getTime() - (o.age ?? 30) * 1000), new Date(readAt.getTime() - boot * 1000), boot * 1000, JSON.stringify(suspend), schedulerAt],
     );
   };
   const silent = async (readAt = view) => (await x.tx((t) => fleetStatus(t.tx, t.ws, readAt))).all_sources_silent.items;
@@ -1484,6 +1485,12 @@ test("an all-sources gap is named when the kernel ticked straight through it; a 
   expect(await g.silent()).toEqual([expect.objectContaining({ expected: true, reason: "the kernel started inside the gap" })]);
   // A heartbeat gone stale on a kernel that kept running, with no suspend or boot mark to explain it: a real stall.
   await g.beat({ age: 900 });
+  expect(await g.silent()).toEqual([expect.objectContaining({ expected: false, reason: expect.stringContaining("scheduler is not ticking") })]);
+  // Delivery health keeps `at` fresh while the scheduler is wedged: only the scheduler's own beat counts.
+  await g.beat({ age: 30, schedulerAge: 900 });
+  expect(await g.silent()).toEqual([expect.objectContaining({ expected: false, reason: expect.stringContaining("scheduler is not ticking") })]);
+  // A row with no scheduler beat at all is not a fresh scheduler heartbeat.
+  await g.beat({ age: 30, schedulerAge: null });
   expect(await g.silent()).toEqual([expect.objectContaining({ expected: false, reason: expect.stringContaining("scheduler is not ticking") })]);
   await g.beat({ age: 900, suspendedAt: g.at(300) });
   expect(await g.silent()).toEqual([expect.objectContaining({ expected: true, reason: expect.stringContaining("suspended") })]);
