@@ -256,23 +256,28 @@ export const codex: Harness = {
       if (error === undefined) w.ok();
       else w.no(new Error(error));
     };
+    const mcpOutcome = (thread: string): { ok: true } | { ok: false; error: string } | undefined => {
+      const state = mcp.get(thread) ?? mcp.get("");
+      if (state?.status === "ready") return { ok: true };
+      if (state?.status === "failed" || state?.status === "cancelled") return { ok: false, error: mcpFailed(state) };
+      return undefined;
+    };
     const recordMcp = (p: NonNullable<Message["params"]>) => {
       if (p.name !== REQUIRED_MCP) return;
       const key = p.threadId ?? "";
       mcp.set(key, p);
       if (!mcpWait || (key !== "" && key !== mcpWait.thread)) return;
-      const state = mcp.get(mcpWait.thread) ?? mcp.get("");
-      if (state?.status === "ready") settleMcp();
-      else if (state?.status === "failed" || state?.status === "cancelled") settleMcp(mcpFailed(state));
+      const outcome = mcpOutcome(mcpWait.thread);
+      if (outcome) settleMcp(outcome.ok ? undefined : outcome.error);
     };
     const waitMcpReady = (thread: string) =>
       new Promise<void>((ok, no) => {
         if (gone) return no(new Error(gone));
         const failure = mcpFailure && (mcpFailure.threadId === null || mcpFailure.threadId === thread) ? mcpFailure.message : undefined;
         if (failure !== undefined) return no(new Error(failure));
-        const state = mcp.get(thread) ?? mcp.get("");
-        if (state?.status === "ready") return ok();
-        if (state?.status === "failed" || state?.status === "cancelled") return no(new Error(mcpFailed(state)));
+        const outcome = mcpOutcome(thread);
+        if (outcome?.ok === true) return ok();
+        if (outcome) return no(new Error(outcome.error));
         mcpWait = { thread, ok, no };
       });
     // Every call is answered, rejected when the app-server exits or breaks its pipe: the runner always reaches result.json.
