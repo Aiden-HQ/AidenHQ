@@ -46,12 +46,14 @@ const NO_RETRIES = 0;
 
 // The items that are work done in the box: a command, a file change, a web search.
 const WORK_ITEMS = new Set(["commandExecution", "fileChange", "webSearch"]);
+// The MCP server that serves the kernel's tool catalog: Codex starts it per thread and reports readiness asynchronously.
+const REQUIRED_MCP = "aidenhq";
 // A tool the thread's catalog lacks ends the run: the provider says it is not in the conversation, or the pinned registry answers `unsupported call: <name>`, and the next run starts a fresh thread.
 const MISSING_TOOL = /does not exist in this conversation|unsupported call: /;
 type TurnError = { message?: string; codexErrorInfo?: unknown };
 type Turn = { id?: string; status?: string; error?: TurnError | null };
 type Item = { id?: string; type?: string; status?: string; aggregatedOutput?: string | null; exitCode?: number | null; durationMs?: number | null; call_id?: string; text?: string; command?: string; server?: string; tool?: string; arguments?: unknown; query?: string; changes?: { path?: string }[]; content?: { text?: string }[]; error?: unknown; output?: unknown };
-export type Message = { id?: number; method?: string; result?: unknown; error?: { message?: string; codexErrorInfo?: unknown; data?: unknown }; params?: { turn?: Turn; error?: unknown; willRetry?: boolean; item?: Item; itemId?: string; delta?: unknown } };
+export type Message = { id?: number; method?: string; result?: unknown; error?: { message?: string; codexErrorInfo?: unknown; data?: unknown }; params?: { turn?: Turn; error?: unknown; willRetry?: boolean; item?: Item; itemId?: string; delta?: unknown; threadId?: string | null; name?: string; status?: string; failureReason?: string | null } };
 // A running command's output is a sign of life at most this often (the judge reads minutes, not lines).
 const BUSY_EVERY_MS = 60_000;
 // The items that are tool calls.
@@ -150,11 +152,14 @@ const refusedOutput = (item: Item | undefined): string | undefined => {
   return said !== undefined && REFUSED_CALL.test(said) ? said.slice(0, 500) : undefined;
 };
 
+const errorMessage = (e: unknown): string | undefined =>
+  typeof e === "string" ? e : typeof e === "object" && e !== null && "message" in e && typeof e.message === "string" ? e.message : undefined;
+
 /** The message of Codex's refusal: a tool absent from the thread's catalog is never text the run merely read. */
 const missingTool = (m: Message): string | undefined => {
   const errors = [m.error, m.params?.error, m.params?.turn?.error, m.params?.item?.error];
   for (const e of errors) {
-    const said = typeof e === "string" ? e : typeof e === "object" && e !== null && "message" in e && typeof e.message === "string" ? e.message : undefined;
+    const said = errorMessage(e);
     if (said !== undefined && MISSING_TOOL.test(said)) return said.slice(0, 500);
   }
   return refusedOutput(m.params?.item);
@@ -234,11 +239,48 @@ export const codex: Harness = {
     const turn = new Promise<Turn>((r) => (turnDone = r));
     let gone: string | null = null;
     let missing: string | null = null;
+    // Codex reports each thread's MCP startup asynchronously; a thread-wide (null threadId) status is the older scope and exact-thread state wins.
+    const mcp = new Map<string, NonNullable<Message["params"]>>();
+    let mcpWait: { thread: string; ok: () => void; no: (e: Error) => void } | null = null;
+    let mcpFailure: { threadId: string | null; message: string } | null = null;
+    let mcpActive = true;
+    let mcpWaiting = false;
+    const mcpFailed = (p: NonNullable<Message["params"]>) => {
+      const detail = [errorMessage(p.error), p.failureReason].filter((x): x is string => typeof x === "string" && x.length > 0).join("; ");
+      return `the ${REQUIRED_MCP} MCP server ${p.status === "cancelled" ? "was cancelled" : "failed"}${detail ? `: ${detail}` : ""}`;
+    };
+    const settleMcp = (error?: string) => {
+      const w = mcpWait;
+      if (!w) return;
+      mcpWait = null;
+      if (error === undefined) w.ok();
+      else w.no(new Error(error));
+    };
+    const recordMcp = (p: NonNullable<Message["params"]>) => {
+      if (p.name !== REQUIRED_MCP) return;
+      const key = p.threadId ?? "";
+      mcp.set(key, p);
+      if (!mcpWait || (key !== "" && key !== mcpWait.thread)) return;
+      const state = mcp.get(mcpWait.thread) ?? mcp.get("");
+      if (state?.status === "ready") settleMcp();
+      else if (state?.status === "failed" || state?.status === "cancelled") settleMcp(mcpFailed(state));
+    };
+    const waitMcpReady = (thread: string) =>
+      new Promise<void>((ok, no) => {
+        if (gone) return no(new Error(gone));
+        const failure = mcpFailure && (mcpFailure.threadId === null || mcpFailure.threadId === thread) ? mcpFailure.message : undefined;
+        if (failure !== undefined) return no(new Error(failure));
+        const state = mcp.get(thread) ?? mcp.get("");
+        if (state?.status === "ready") return ok();
+        if (state?.status === "failed" || state?.status === "cancelled") return no(new Error(mcpFailed(state)));
+        mcpWait = { thread, ok, no };
+      });
     // Every call is answered, rejected when the app-server exits or breaks its pipe: the runner always reaches result.json.
     const lost = (why: string) => {
       gone ??= why;
       for (const c of calls.values()) c.no(new Error(why));
       calls.clear();
+      if (mcpWait) settleMcp(why);
     };
     let catalog: string | undefined;
     if (spec.toolless) writeFileSync((catalog = join(o.stateDir, "toolless-models.json")), toollessCatalog(readFileSync(CODEX_MODEL_CATALOG, "utf8")));
@@ -251,6 +293,10 @@ export const codex: Harness = {
         try {
           m = JSON.parse(line);
         } catch {
+          return;
+        }
+        if (m.method === "mcpServer/startupStatus/updated") {
+          recordMcp(m.params ?? {});
           return;
         }
         const refused = missingTool(m);
@@ -278,6 +324,11 @@ export const codex: Harness = {
           failureTerminal ||= m.params.willRetry !== true;
           failureOverflow = m.params.willRetry !== true && overflowError(m.params.error);
           failureNonResumable = m.params.willRetry !== true && maxOutputTokensError(m.params.error);
+          if (mcpActive && m.params.willRetry !== true) {
+            const why = errorMessage(m.params.error) ?? failure;
+            mcpFailure = { threadId: m.params.threadId ?? null, message: why };
+            if (mcpWait && (mcpFailure.threadId === null || mcpFailure.threadId === mcpWait.thread)) settleMcp(why);
+          }
         }
         else if (m.method === "item/started" && m.params?.item?.type === "userMessage") read(m.params.item.content);
         else if (m.method === "item/completed" && m.params?.item?.type === "agentMessage" && m.params.item.text?.trim()) said = m.params.item.text.trim();
@@ -314,6 +365,11 @@ export const codex: Harness = {
       // The registry's miss arrives only as a raw Response item, which 0.166.0 emits only when `thread/start` opts in (`thread/resume` has no such field, so its miss is the provider error below).
       const started = await call(o.resume ? "thread/resume" : "thread/start", o.resume ? { ...base, threadId: o.resume, excludeTurns: true } : { ...base, experimentalRawEvents: true });
       const id = threadId(started);
+      // Codex starts the thread's MCP servers asynchronously: a turn started first would see no kernel tools.
+      mcpWaiting = true;
+      await waitMcpReady(id);
+      mcpWaiting = false;
+      mcpActive = false;
       session = id;
       saveSession(o.stateDir, id);
       const begun = await call("turn/start", { threadId: id, input: [{ type: "text", text: o.prompt, text_elements: [] }] });
@@ -335,7 +391,7 @@ export const codex: Harness = {
         maxOutputTokensError(result.error) || failureNonResumable,
       );
     } catch (e) {
-      if (proc.timedOut()) return withTimes({ exit: "timeout", final: said, session });
+      if (proc.timedOut()) return withTimes({ exit: "timeout", final: mcpWaiting ? `the ${REQUIRED_MCP} MCP server did not become ready before the deadline` : said, session });
       if (missing) return withTimes({ exit: "failed", final: missing, session: null });
       const why = e instanceof Error ? e.message : String(e);
       return failed(why, contextOverflow(why), MAX_OUTPUT_TOKENS.test(why));
