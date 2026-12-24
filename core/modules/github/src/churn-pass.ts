@@ -150,10 +150,10 @@ export async function churnWork(ctx: HostApi, o: { by: number }): Promise<{ more
       if (!row) break;
       const { repo, number } = row;
       if (!active) {
-        let counted = false;
+        let recount = false;
         try {
           const result = await passRead(ctx, `reading ${repo}#${number}'s merge files`, () => readTool(ctx, "github", "flow_churn_merge", { repo, number }));
-          counted = z.object({ counted: z.boolean() }).parse(result).counted;
+          recount = z.object({ recount: z.boolean() }).parse(result).recount;
         } catch (err) {
           if (isPassCut(err)) {
             // Let later queue rows take their turn; this one tries again after a minute.
@@ -172,7 +172,7 @@ export async function churnWork(ctx: HostApi, o: { by: number }): Promise<{ more
           rows++;
           continue;
         }
-        if (!counted) {
+        if (!recount) {
           await passTx(ctx, `dropping uncounted churn for ${repo}#${number}`, (q) => q("delete from churn_queue where repo = $1 and number = $2", [repo, number]));
           rows++;
           continue;
@@ -393,7 +393,7 @@ export const flowReads: Record<string, Read> = {
     z.object({ repo: z.string().max(200), number: z.number().int().min(1) }),
     async (a, { gh, ctx }) => {
       const { owner, name } = splitRepo(a.repo);
-      return { counted: await churnMerge(`${owner}/${name}`.toLowerCase(), a.number, ctx, gh) };
+      return { recount: await churnMerge(`${owner}/${name}`.toLowerCase(), a.number, ctx, gh) };
     },
   ),
   flow_churn_stats: read("Flow's code churn: lines of merged pull requests added, rewritten within 30 days, the share of the mature cohort (PRs merged over 30 days ago) rewritten within 30 days, and the lines rewritten by three or more later PRs; null before anything is counted. The Board's Flow reads it.", z.object({}), async (_a, { ctx }) => {
@@ -413,6 +413,7 @@ export const flowReads: Record<string, Read> = {
   }),
 };
 
+/** Keeps a merged PR's diff or its skipped marker, returning whether the window must be recounted now. */
 async function churnMerge(repo: string, number: number, ctx: HostApi, gh: GitHub): Promise<boolean> {
   const pr = Pull.parse(await gh.get(`/repos/${repo}/pulls/${number}`));
   // Only what landed on the default branch: a PR stacked on another branch's churn arrives with that branch's merge.
@@ -442,7 +443,9 @@ async function churnMerge(repo: string, number: number, ctx: HostApi, gh: GitHub
       [repo, number, new Date(pr.merged_at), paths],
     );
     console.error(`github: ${repo}#${number}'s diff is ${over}: its churn is not counted`);
-    return false;
+    // Recount even though this PR has no churn: a later merge counted before it may carry rewrite attribution that this
+    // skipped merge invalidates when the recount replays its marker in merge order.
+    return true;
   }
   await ctx.db.query("insert into churn_prs (repo, number, merged_at, diff) values ($1, $2, $3, $4) on conflict do nothing", [repo, number, new Date(pr.merged_at), diff]);
   return true;

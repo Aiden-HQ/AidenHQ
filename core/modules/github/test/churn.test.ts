@@ -368,6 +368,56 @@ test("an over-limit diff is rejected at ingest once and kept out of churn", asyn
   ]);
 }, 120_000);
 
+test("recording an oversized merge triggers a recount that clears a later PR's stale rewrite attribution", async () => {
+  g = await pool("bare");
+  const w = g;
+  const now = Date.now();
+  const line = "const old = value(1);";
+  const add = diffOf([file("big.ts", `@@ -0,0 +1,1 @@\n+${line}`, "added")]);
+  const edit = patch(1, [line], ["const fresh = value(2);"]);
+  const count = 100_001;
+  const overPatch = `@@ -0,0 +1,${count} @@\n` + Array.from({ length: count }, (_, i) => `+const l${i} = f(${i});`).join("\n");
+  const merged11 = new Date(now - 2 * 86_400_000).toISOString();
+  const sha11 = "d".repeat(40);
+  const merged12 = new Date(now - 86_400_000).toISOString();
+  const sha12 = "e".repeat(40);
+  const db = w.h.db.owner.pool;
+  await db.query('insert into "mod_github".churn_prs (repo, number, merged_at, diff) values ($1, 10, $2, $3)', ["acme/api", new Date(now - 5 * 86_400_000).toISOString(), add]);
+  w.vendor.state.answer = (r) => {
+    const p = r.path.split("?")[0] ?? "";
+    if (p === "/repos/acme/api/pulls/11") return { status: 200, body: { merged_at: merged11, merge_commit_sha: sha11, base: { ref: "main", repo: { default_branch: "main" } } } };
+    if (p === `/repos/acme/api/commits/${sha11}`) return { status: 200, body: { files: [file("big.ts", overPatch, "added")] } };
+    if (p === "/repos/acme/api/pulls/12") return { status: 200, body: { merged_at: merged12, merge_commit_sha: sha12, base: { ref: "main", repo: { default_branch: "main" } } } };
+    if (p === `/repos/acme/api/commits/${sha12}`) return { status: 200, body: { files: [file("big.ts", edit)] } };
+    return { status: 404, body: {} };
+  };
+  const deliver = async (position: string, event: { kind: string; body: unknown }) => {
+    const r = await w.h.host.workers.invoke("github", "subscriber:github.on_wait", { events: [{ position, ...event }] }, 30_000, {});
+    if (!("ok" in r)) throw new Error(`on_wait: ${r.why}`);
+  };
+  const merged = (number: number) => ({ kind: "pull_request.closed", body: { resource: "Acme/Api", data: { number, merged: true } } });
+  const tick = (position: string) => deliver(position, { kind: "github.tick", body: { name: "churn", slot: position } });
+  const counts = async () => (await db.query('select key, lines from "mod_github".churn_counts order by key')).rows.map((r) => [r.key, r.lines]);
+  // The later merge is counted first: PR 12's edit attributes a rewrite to PR 10 although the oversized PR 11 sits between them.
+  await deliver("r1", merged(12));
+  await tick("r2");
+  expect(await counts()).toEqual([
+    ["added:acme/api#10", 1],
+    ["added:acme/api#12", 1],
+    ["rewritten:acme/api#10:acme/api#12", 1],
+  ]);
+  // The oversized merge arrives late; recording its marker recounts and clears the rewrite PR 11 invalidates.
+  await deliver("r3", merged(11));
+  await tick("r4");
+  expect(await counts()).toEqual([
+    ["added:acme/api#10", 1],
+    ["added:acme/api#12", 1],
+  ]);
+  expect((await db.query('select 1 from "mod_github".churn_queue')).rowCount).toBe(0);
+  expect((await db.query('select 1 from "mod_github".churn_recount')).rowCount).toBe(0);
+  expect((await db.query('select paths from "mod_github".churn_skipped where repo = $1 and number = 11', ["acme/api"])).rows).toEqual([{ paths: ["big.ts"] }]);
+}, 120_000);
+
 test("an already-stored over-limit diff is skipped and the recount completes with normal counts", async () => {
   g = await pool("bare");
   const w = g;
