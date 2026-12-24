@@ -20,7 +20,7 @@ export const HOST_METRICS_MS = 30_000;
  *  kernel writes its own files in the same folder. */
 const RETIRED_TEXTFILES: readonly string[] = ["reclaim.prom", "http.prom", "secrets.prom"];
 
-/** The units the updater installs on the host: itself, the daily kernel-updates run with its timer, and a migrated install's apps node. */
+/** The units the updater installs on the host: itself and the daily kernel-updates run with its timer. */
 const UNITS = ["aidenhq-updater.service", "aidenhq-kernel-updates.service", "aidenhq-kernel-updates.timer"];
 
 type Run = (argv: string[], o?: { timeoutMs?: number }) => Promise<Result>;

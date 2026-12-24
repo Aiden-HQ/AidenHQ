@@ -1214,16 +1214,13 @@ export function createWrites(d: WriteDeps) {
     outcome: "delivered" | "failed",
     actor: Actor,
     o: { detail: unknown; notify?: boolean },
-  ): Promise<{ task: TaskId | null; waitTask: TaskId | null; origKey: string | null; connection: string } | Refusal> {
+  ): Promise<{ task: TaskId | null; waitTask: TaskId | null; connection: string } | Refusal> {
     // The write's task, then the self-task holding the write: parent before child, as closing a parent locks.
     const of = await tx.query("select task_id, wait_task from core.writes where workspace_id = $1 and id = $2", [ws, id]);
     if (of.rows[0]?.task_id) await lockTask(tx, ws, TaskId.parse(of.rows[0].task_id));
     if (of.rows[0]?.wait_task) await lockTask(tx, ws, TaskId.parse(of.rows[0].wait_task));
     const { rows } = await tx.query(
-      `select w.task_id, w.wait_task, i.origin_key, w.connection, w.claimed_by, w.updated_at from core.writes w
-       left join core.attempts a on a.workspace_id = w.workspace_id and a.id = w.attempt_id
-       left join core.work_items i on i.workspace_id = a.workspace_id and i.id = a.work_item
-       where w.workspace_id = $1 and w.id = $2 and w.state = 'unknown' for update of w`,
+      "select task_id, wait_task, connection, claimed_by, updated_at from core.writes where workspace_id = $1 and id = $2 and state = 'unknown' for update",
       [ws, id],
     );
     if (!rows[0]) return refuse("not_unknown", "the write's delivery is not unknown");
@@ -1231,49 +1228,20 @@ export function createWrites(d: WriteDeps) {
     if (actor.kind !== "system" && resuming) return refuse("in_flight", "this write's missing request is being resumed");
     const task = TaskId.nullable().parse(rows[0].task_id);
     const waitTask = TaskId.nullable().parse(rows[0].wait_task);
-    const origKey = z.string().nullable().parse(rows[0].origin_key);
     if (o.notify && outcome === "failed") await lockNumbering(tx, ws);
     await move(tx, ws, { id, state: "unknown", task_id: task }, { kind: "resolved", outcome }, actor, o.detail);
     await event(tx, ws, "delivery.resolved", id, actor, task, { outcome });
     return {
       task,
       waitTask,
-      origKey,
       connection: z.string().parse(rows[0].connection),
     };
   }
 
   // The one place an unknown write's settled outcome reaches whoever waits on it, whoever settled it (the owner's word or a module's
-  // proof): the typed wait on the write (once) or a run's own wait.
+  // proof): the typed wait on the write (once).
   async function deliver(tx: Tx, ws: WorkspaceId, id: string, r: Exclude<Awaited<ReturnType<typeof resolve>>, Refusal>, outcome: "delivered" | "failed", actor: Actor): Promise<void> {
     await d.taskWaits.end(tx, ws, { source: WRITES_SOURCE, key: deliveryKey(id), outcome: outcome === "delivered" ? "delivered: the write reached its target" : "failed: the write did not reach its target, and nothing was sent again" });
-    // A write a self-task holds is that task's to report.
-    if (r.waitTask) return;
-    // A run an earlier kernel parked on this write's delivery (it waits on the owner's word, with no deadline once escalated) is released
-    // by whoever settles the write. No new run waits here; this line goes once every such run has ended.
-    if (r.task && r.origKey) {
-      await d.taskWaits.resumed(tx, ws, r.task, waitName(r.origKey, "delivery", id), { outcome });
-      await d.engine.signal(tx, waitName(r.origKey, "delivery", id), { outcome });
-      await d.engine.signal(tx, waitName(r.origKey, "delivery", `${id}:escalated`), { outcome });
-    }
-  }
-
-  // The checkpoint's settle (K96): a run an earlier kernel parked on an unknown write's delivery is released now, with the outcome
-  // still unknown, so it goes on as a run of today's kernel does (told once, armed on the write's proof). Once a required stop has run
-  // this, nothing waits on a delivery and `deliver`'s run branch goes.
-  async function releaseParked(): Promise<number> {
-    const { rows } = await store.pool.query("select workspace_id, id, waiting_on->>'wait' as wait from core.tasks where waiting_on->>'kind' = 'delivery' and waiting_on ? 'run'");
-    for (const r of rows) {
-      const ws = WorkspaceId.parse(r.workspace_id);
-      const task = TaskId.parse(r.id);
-      const wait = z.string().parse(r.wait);
-      await store.tx(async (tx) => {
-        await lockTask(tx, ws, task);
-        await d.taskWaits.resumed(tx, ws, task, wait, { outcome: "unknown" });
-        await d.engine.signal(tx, `${wait}:escalated`, { outcome: "unknown" });
-      });
-    }
-    return rows.length;
   }
 
   // The owner's word on a write whose delivery is unknown.
@@ -1515,6 +1483,6 @@ export function createWrites(d: WriteDeps) {
     }
   }
 
-  return { toolStep, systemWrite, systemResume, ownerWrite, ownerWriteOnce, moduleWrite, decide, resolveUnknown, settleUnknown, settleByAgent, reconcileSends, proveUnknown, proveUnknowns, releaseParked, notifyNextLegRefused };
+  return { toolStep, systemWrite, systemResume, ownerWrite, ownerWriteOnce, moduleWrite, decide, resolveUnknown, settleUnknown, settleByAgent, reconcileSends, proveUnknown, proveUnknowns, notifyNextLegRefused };
 }
 export type Writes = ReturnType<typeof createWrites>;

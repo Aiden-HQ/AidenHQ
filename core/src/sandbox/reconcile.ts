@@ -68,10 +68,10 @@ const PURGE_AFTER_MS = 60 * 60_000;
 const PURGE_PER_PASS = 1;
 const PURGE_ATTEMPTS = 2;
 const PURGE_CANDIDATES = 10;
-// A finished run whose folder nothing reads again ($1: removed before this). A retired build's goes like a check's. A retired coding
+// A finished run whose folder nothing reads again ($1: removed before this). A retired coding
 // session's folder may hold the only copy of unpublished work (its state bundle): it stays until its task closed.
 const PURGE_DUE = `s.purged_done_at is null and s.removed_at < $1 and (
-  (s.kind in ('check', 'build') and s.state = 'exited')
+  (s.kind = 'check' and s.state = 'exited')
   or (s.kind = 'session' and s.state = 'collected' and (s.spec->>'mode' = 'agent'
     or exists (select 1 from core.tasks t where t.workspace_id = s.workspace_id and t.id = s.task_id and ${CLOSED_TASK("t")} and t.updated_at < $1))))`;
 // Pages of a box's progress file one pass reads before it moves on to the next box.

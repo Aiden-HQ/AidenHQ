@@ -265,12 +265,6 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
       chmodSync(`${paths.run}/updater`, 0o750);
     },
 
-    /** After a cutover's commit point: Docker stops requiring the retired legacy install's vault (its own drop-in). */
-    async dropLegacyVaultRequirement(): Promise<void> {
-      rmSync(join(unitDir, "docker.service.d", "aidenhq-vault.conf"), { force: true });
-      await ok(["systemctl", "daemon-reload"], "reloading systemd");
-    },
-
     /** The updater's own unit: installed, enabled and started (it replaces this process on a rerun). */
     async unit(bin: string, start: boolean): Promise<void> {
       mkdirSync(unitDir, { recursive: true });

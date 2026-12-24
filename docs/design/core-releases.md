@@ -111,11 +111,6 @@ contract, and squashing. A dump is taken before any upgrade that packages a new 
 files a stop packaged with the next `NNNN_baseline.sql` (`core/scripts/squash-migrations.ts <stop>`, ADR 0042) and lands only in
 a stop release whose `min_from` is that stop.
 
-Stored state that only an older kernel wrote is put in today's shape when a kernel starts, before it reports prepared
-(`settleCheckpoint` in `core/src/lifecycle/kernel.ts`, `settleUnsplitCaches` in `core/src/modhost/fetch.ts`). Once a stop contains
-that settle, the next release deletes the code that read the old shape, keeping what the settle could not reach (a token of a
-module that was off then) ([R:delivery.checkpoints]).
-
 ## The update's downtime
 
 An update stops the running kernel, migrates, starts the new release held, and opens it. The board is dark from the stop to
