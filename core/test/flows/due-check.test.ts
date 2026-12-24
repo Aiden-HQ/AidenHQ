@@ -263,14 +263,14 @@ test("an idle kernel stays under 30 database statements a second, with tasks wai
     const agent = await idle.agent("waiting");
     for (let i = 0; i < 10; i++) await idle.task(agent);
     await idle.q("insert into core.subscriptions (workspace_id, agent_id, routine, history) values ($1, $2, 't.history', true)", [idle.ws, agent]);
-    // The start's own work is over once a check finds nothing to pass for: what one more check costs is what idling costs.
-    const checksLater = async (n: number) => {
-      const from = { ...sent };
-      return until(`${n} more checks`, async () => sent.checks >= from.checks + n && { calls: sent.calls - from.calls, checks: sent.checks - from.checks }, 20_000);
+    // Statements a second while the kernel makes `n` more checks and does what they ask for.
+    const rate = async (n: number) => {
+      const from = { ...sent, at: performance.now() };
+      await until(`${n} more checks`, async () => sent.checks >= from.checks + n, 20_000);
+      return ((sent.calls - from.calls) * 1000) / (performance.now() - from.at);
     };
-    await until("the start is over", async () => ((c) => c.calls / c.checks < 30)(await checksLater(1)));
-    const quiet = await checksLater(5);
-    expect(quiet.calls / quiet.checks).toBeLessThan(30);
+    await until("the start's own work is over", async () => (await rate(1)) < 30);
+    expect(await rate(5)).toBeLessThan(30);
   } finally {
     spy.mockRestore();
     await idle.close();
