@@ -86,3 +86,12 @@ test("every no-line finding keeps its explanation and answer id in the review bo
     expect(body).toContain(`fixed: n${i} what changed`);
   }
 });
+
+test("long detail blocks leave room for every overflow answer id and the footer", () => {
+  const findings = Array.from({ length: 70 }, (_, i) => ({ ...imp(`id-${i}-end`, "", 0), title: `No-line finding ${i}`, why: `Failure scenario: ${"x".repeat(4000)}` }));
+  const { body } = render(base, findings);
+  expect(body.length).toBeLessThanOrEqual(59_000);
+  expect(body).toContain("more:");
+  expect(body).toContain("<sub>`aaaaaaa` · whole PR</sub>");
+  for (const f of findings) expect(body).toContain(f.id);
+});

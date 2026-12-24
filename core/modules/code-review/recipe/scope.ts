@@ -86,9 +86,18 @@ function linesOf(root: string, path: string, reviewed: Set<string>, head?: strin
 
 const sha = (t: string) => createHash("sha256").update(t).digest("hex").slice(0, 16);
 
-/** Whether `path` under `root` is a regular file git would treat as binary (a NUL byte in its first 8000 bytes). */
-export function binaryAt(root: string, path: string): boolean {
-  if (path.split("/").includes(".git") || !plain(root, path)) return false;
+/** Whether `path` is a regular file git would treat as binary (a NUL byte in its first 8000 bytes), read from `head` when given
+ * (the reviewed commit, not a work tree the engine may have touched) or from the work tree otherwise. */
+export function binaryAt(root: string, path: string, head?: string | undefined): boolean {
+  if (path.split("/").includes(".git")) return false;
+  if (head) {
+    if (!/^100(644|755) /.test(entryAt(root, head, path))) return false;
+    try {
+      const buf = execFileSync("git", ["show", `${head}:${path}`], { cwd: root, maxBuffer: 8 << 20, stdio: ["ignore", "pipe", "ignore"] });
+      return buf.subarray(0, 8000).includes(0);
+    } catch { return false; }
+  }
+  if (!plain(root, path)) return false;
   let fd: number;
   try { fd = openSync(join(root, path), "r"); } catch { return false; }
   try {
@@ -101,7 +110,7 @@ export function binaryAt(root: string, path: string): boolean {
  * (`line: 0`, with a safe relative path kept as context). `anchor`: the place an answer is matched by (path and the line's trimmed
  * text, so an edit elsewhere in the file never moves it); `id`: stable from the anchor and how many earlier lines of the file read
  * the same; `alt`: the older id, hash(path, title, anchor line text), for when `id` collides. A no-line finding's anchor and ids come
- * from its available path and normalized text, with identical no-line findings told apart by a count. Any line of a changed file
+ * from its available path and normalized title (its explanation may be reworded), with identical no-line findings told apart by a count. Any line of a changed file
  * counts, old code as much as new; a finding in an unchanged file (outside `own`, the PR's files the scope keeps) is a nit since
  * GitHub gives it no thread; one in a file the scope leaves out (`left`) is dropped. The result keeps `lost: 0` for callers; no
  * important finding without a place is lost now. `head`: read files from that commit, not the work tree. */
@@ -109,7 +118,7 @@ export function place(findings: Cleaned[], root: string, reviewed: Set<string>, 
   const out: Placed[] = [];
   const noLine = new Map<string, number>();
   const addNoLine = (f: Cleaned) => {
-    const key = `${f.path}\n(no line)\n${identityText(`${f.title}\n${f.why}`)}`;
+    const key = `${f.path}\n(no line)\n${identityText(f.title)}`;
     const k = noLine.get(key) ?? 0;
     noLine.set(key, k + 1);
     const { end_line: _e, ...rest } = f;

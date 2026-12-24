@@ -97,14 +97,15 @@ export function render(r: Review, findings: Stored[]): PostArgs {
     "",
     `<sub>${code(r.head.slice(0, 7))} · ${r.since ? `changes since ${code(r.since.slice(0, 7))}` : "whole PR"}</sub>`,
   ];
-  let used = [...top, ...bottom].join("\n").length + 1;
+  const overflowOf = (items: Stored[]) => (items.length ? ["", `${items.length} more: ${items.map((f) => `${plain(f.title, 100)} ${code(whereOf(f))} ${code(f.id)}`).join(" · ")}`] : []);
   const details: string[] = [], compact: Stored[] = [];
-  for (const f of loose) {
-    const part = ["", block(f)], n = part.join("\n").length + 1;
-    if (used + n <= BODY_MAX) { details.push(...part); used += n; } else compact.push(f);
+  for (let i = 0; i < loose.length; i++) {
+    const part = ["", block(loose[i]!)];
+    // Reserve room for the compact entries of every finding not yet detailed, and the footer, before admitting a detail block.
+    const withDetail = [...top, ...details, ...part, ...overflowOf([...compact, ...loose.slice(i + 1)]), ...bottom].join("\n");
+    if (withDetail.length <= BODY_MAX) details.push(...part); else compact.push(loose[i]!);
   }
-  const overflow = compact.length ? ["", `${compact.length} more: ${compact.map((f) => `${plain(f.title, 100)} ${code(whereOf(f))} ${code(f.id)}`).join(" · ")}`] : [];
-  const body = [...top, ...details, ...overflow, ...bottom].join("\n").slice(0, BODY_MAX);
+  const body = [...top, ...details, ...overflowOf(compact), ...bottom].join("\n").slice(0, BODY_MAX);
   return { repo: r.repo, number: r.number, commit_id: r.head, event: "comment", body, ...(placed.length ? { comments: placed.map((f) => ({ finding: f.id, path: f.path, ...(f.place === "line" ? { line: f.line } : {}), body: comment(f, r.run) })) } : {}) };
 }
 

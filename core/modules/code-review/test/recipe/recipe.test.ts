@@ -10,7 +10,7 @@ import { createHash } from "node:crypto";
 import { bound, dedupe, history, review, writeFailure } from "../../recipe/review.ts";
 import { factsOf, INSTRUCTIONS, classify, DEFAULT_RULES, matches } from "../../recipe/tiers.ts";
 import { clean, hasLocation, scrub, type Cleaned, type Placed } from "../../recipe/findings.ts";
-import { place, placeAll } from "../../recipe/scope.ts";
+import { binaryAt, place, placeAll } from "../../recipe/scope.ts";
 import { genieFindings, nativeFindings, runEngine, skillFindings } from "../../recipe/engines.ts";
 import type { RawFinding } from "../../recipe/engine-types.ts";
 import { engineError } from "../../recipe/proc.ts";
@@ -187,17 +187,20 @@ test("place preserves no-line important findings, drops excluded and malformed o
   assert.notEqual(a.anchor, b.anchor);
   const [sameWhyA, sameWhyB] = place([cleaned({ path: "", line: 0, title: "First title", why: "same explanation" }), cleaned({ path: "", line: 0, title: "Second title", why: "same explanation" })], root, new Set(["src/a.ts"])).placed as [Placed, Placed]; // as: the two findings returned above
   assert.notEqual(sameWhyA.anchor, sameWhyB.anchor, "findings sharing an explanation but not a title keep separate answer anchors");
-  const [uniA, uniB] = place([cleaned({ path: "", line: 0, title: "错误一", why: "解析失败" }), cleaned({ path: "", line: 0, title: "错误一", why: "解析错误" })], root, new Set(["src/a.ts"])).placed as [Placed, Placed]; // as: the two findings returned above
+  const [uniA, uniB] = place([cleaned({ path: "", line: 0, title: "错误一", why: "解析失败" }), cleaned({ path: "", line: 0, title: "错误二", why: "解析失败" })], root, new Set(["src/a.ts"])).placed as [Placed, Placed]; // as: the two findings returned above
   assert.notEqual([uniA.alt, uniA.anchor].join(), [uniB.alt, uniB.anchor].join(), "non-ASCII findings keep distinct identities");
   assert.equal(dedupe([uniA, uniB]).length, 2, "non-ASCII findings are not collapsed to the same key");
-  const [opA, opB] = place([cleaned({ path: "", line: 0, title: "Comparison bug", why: "offset x < 0 breaks" }), cleaned({ path: "", line: 0, title: "Comparison bug", why: "offset x > 0 breaks" })], root, new Set(["src/a.ts"])).placed as [Placed, Placed]; // as: the two findings returned above
+  const [opA, opB] = place([cleaned({ path: "", line: 0, title: "Comparison x < 0 bug", why: "breaks" }), cleaned({ path: "", line: 0, title: "Comparison x > 0 bug", why: "breaks" })], root, new Set(["src/a.ts"])).placed as [Placed, Placed]; // as: the two findings returned above
   assert.notEqual([opA.alt, opA.anchor].join(), [opB.alt, opB.anchor].join(), "comparison operators keep distinct identities");
   assert.equal(dedupe([opA, opB]).length, 2);
+  const rewordedWhy = place([cleaned({ path: "", line: 0, title: "First no-line", why: "a completely different explanation" })], root, new Set(["src/a.ts"])).placed[0]!;
+  assert.deepEqual([rewordedWhy.id, rewordedWhy.anchor, rewordedWhy.alt], [a.id, a.anchor, a.alt], "a reworded explanation keeps the same no-line identity");
   const [same1, same2] = place([first, first], root, new Set(["src/a.ts"])).placed as [Placed, Placed]; // as: the two identical findings returned above
   assert.notEqual(same1.id, same2.id, "identical no-line findings get collision-handled ids");
   assert.equal(same1.anchor, same2.anchor);
   const again = place([first], root, new Set(["src/a.ts"])).placed[0]!;
   assert.deepEqual([again.id, again.anchor], [a.id, a.anchor], "the same finding rerun keeps its id and anchor");
+  assert.equal(binaryAt(root, "src/a.ts/child.ts"), false, "a path through a file is not binary and does not throw");
 });
 
 test("dedupe never merges distinct no-line findings just because both have empty path and line 0", () => {
@@ -224,9 +227,29 @@ test("a no-line important finding keeps its id and anchor across reruns and its 
   assert.deepEqual((await review({ spec: spec({ previous: "sha" }), ...box({ head, base, previous: previous({ answered: "disputed" }) }), run: found(raw) })).findings, [], "the same no-line finding at its answered anchor is not reported again");
   const reworded = [F({ path: "", line: 0, title: "Reworded entirely", why: "Failure scenario: something breaks" })];
   assert.equal((await review({ spec: spec({ previous: "sha" }), ...box({ head, base, previous: previous({ answered: "disputed" }) }), run: found(reworded) })).findings.length, 1, "a different title with the same explanation is not suppressed by an answered anchor");
+  const rewordedWhy = [F({ path: "", line: 0, title: "No usable place", why: "Failure scenario: completely different wording" })];
+  assert.deepEqual((await review({ spec: spec({ previous: "sha" }), ...box({ head, base, previous: previous({}) }), run: found(rewordedWhy) })).findings, [], "a reworded explanation of an open no-line finding is not reported again");
+  assert.deepEqual((await review({ spec: spec({ previous: "sha" }), ...box({ head, base, previous: previous({ answered: "disputed" }) }), run: found(rewordedWhy) })).findings, [], "a reworded explanation at an answered no-line anchor does not reopen it");
   const distinct = await review({ spec: spec(), ...box({ head, base }), run: found([F({ path: "", line: 0, title: "One", why: "first" }), F({ path: "", line: 0, title: "Two", why: "second" })]) });
   assert.equal(distinct.findings.length, 2);
   assert.notEqual(distinct.findings[0]!.id, distinct.findings[1]!.id);
+});
+
+test("a named path through a file is non-binary and becomes a no-line finding", async () => {
+  const base = { "a.js": "1\n" }, head = { "a.js": "1\n2\n" };
+  const r = await review({ spec: spec(), ...box({ head, base }), run: found([F({ path: "a.js/child.ts", line: 2, title: "Under a file" })]) });
+  assert.deepEqual(r.findings.map((f) => [f.path, f.line, f.severity]), [["a.js/child.ts", 0, "important"]]);
+});
+
+test("binary classification reads the reviewed commit, not a work tree the engine changed", async () => {
+  const two = twoCommits();
+  writeFileSync(join(two.repo, "a.js"), "\u0000binary now");
+  assert.equal(binaryAt(two.repo, "a.js", two.head), false, "the committed file is text");
+  assert.equal(binaryAt(two.repo, "a.js"), true, "the changed work tree is binary");
+  const base = { "a.js": "1\n" }, head = { "a.js": "1\n2\n" };
+  const { ws, out } = box({ head, base });
+  const r = await review({ spec: spec(), ws, out, run: async () => { writeFileSync(join(ws, "a.js"), "\u0000binary now"); return { findings: [F({ path: "a.js", line: 0, title: "Named text file" })] }; } });
+  assert.deepEqual(r.findings.map((f) => [f.path, f.line, f.severity]), [["a.js", 0, "important"]]);
 });
 
 test("a no-line finding naming an unchanged excluded file stays excluded", async () => {
