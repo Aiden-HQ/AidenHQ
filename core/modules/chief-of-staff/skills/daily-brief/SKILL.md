@@ -8,7 +8,7 @@ tools: [ core.task_list, core.task_search, core.task_create, core.task_comment, 
 
 One short read that tells the owner what needs them, what happened and what is next. One line an item, empty parts left
 out, every number read in this run. Read whole lists (`task_list` with `all: true`, following `cursor`), and count shipped
-work from the last brief.
+work since the last brief (`done_since`).
 
 - **Needs you:** at most five of their to-dos and meeting actions, most important first, each with why. Then what waits for
   their answer or approval (someone waiting on a reply is named), and chase drafts. What its source shows as handled is
@@ -17,7 +17,7 @@ work from the last brief.
 - **Moving to Later:** the `task_stale` tasks, unsorted for 14 days; they move once this brief is out unless the owner moves one.
 - **Shipped:** what agents finished since the last brief.
 - **Failed:** every failed run, task, routine or source, with the reason and what happens next.
-- **Spend and count:** `fleet_costs` with `summary: true`. It is recorded spend, not a bill; say which figures are still settling
+- **Spend:** `fleet_costs` with `summary: true`. It is recorded spend, not a bill; say which figures are still settling
   or missing.
 - **Next:** today's meetings in the owner's timezone with related tasks, what others owe them (`waiting-on`: how many, and
   which are overdue), and up to three suggestions.

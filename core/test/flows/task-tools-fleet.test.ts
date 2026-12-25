@@ -194,7 +194,6 @@ test("fleet_costs summary: the owner's days, what is still settling and what is 
     spend_yesterday: { usd: 2, state: "complete" },
     average_7d: { usd: 1, state: "complete", days: 3 },
     top_agents: [{ agent: "kai", usd: 2, state: "complete" }],
-    finished_24h: 1,
   });
 
   await spend(midnight - 2, "estimated", 9);

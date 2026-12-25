@@ -956,7 +956,7 @@ function figure(rows: DayCost[], days: number) {
 
 /**
  * The owner's morning figures, on their days (`zone`): yesterday's spend, the daily average of the seven days before it (only
- * the days the install existed), yesterday's three costliest agents and how many tasks agents finished in the last 24 hours.
+ * the days the install existed) and yesterday's three costliest agents.
  */
 export async function fleetSummary(tx: Tx, ws: string, now: Date, zone: string) {
   const today = dayIn(zone, now);
@@ -977,17 +977,11 @@ export async function fleetSummary(tx: Tx, ws: string, now: Date, zone: string) 
     .flatMap((r) => (r.agent !== null && (r.usd > 0 || r.unsettled > 0) ? [{ agent: r.agent, ...figure([r], 1) }] : []))
     .sort((a, b) => (b.usd ?? 0) - (a.usd ?? 0) || a.agent.localeCompare(b.agent))
     .slice(0, 3);
-  const done = await tx.query(
-    `select count(*) as n from core.tasks t where t.workspace_id = $1 and t.status = 'done' and t.assignee_agent_id is not null
-       and exists (select 1 from events.log l where l.workspace_id = t.workspace_id and l.task_id = t.id and l.kind = 'task.done' and l.at >= $2)`,
-    [ws, new Date(now.getTime() - 24 * HOUR)],
-  );
   return {
     yesterday,
     spend_yesterday: figure(last, yesterday >= born ? 1 : 0),
     average_7d: { ...figure(rows.filter((r) => before.includes(r.day)), before.length), days: before.length },
     top_agents: yesterday >= born ? top : [],
-    finished_24h: z.coerce.number().parse(done.rows[0]?.n),
   };
 }
 
