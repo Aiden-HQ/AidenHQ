@@ -44,13 +44,11 @@ retention:
   - { table: passes, time_column: superseded_at, days: 90 }
 worker:
   entry: src/worker.ts
-# The module's own calls, made as `security-status`, an identity no task is ever filed for: the round's settle, and which
-# repositories take security fix PRs.
+# The module's own call, the round's settle, is made as `security-status`, an identity no task is ever filed for.
 calls:
   as: security-status
   tools:
     security: [security_record_scan]
-    github: [github_maintained_repos]
 # Security work (a task Security Watch created or holds, itself or an ancestor) publishes branches and PRs only where
 # security fix PRs may go (a maintained repo that turns them on, or, unlisted, the agents orgs): the kernel enforces it
 # before any push or PR leaves.
@@ -62,7 +60,7 @@ sources:
     connection: security
     reads: [scan_status]
 # A verdict (`security.judged`) asks for the work pass, which files its fix task (one per target, keyed
-# security:fix:<fleet|owner>:<target>). The module's own tick starts a scan round; `check.finished`
+# security:fix:<fleet|private|owner>:<target>). The module's own tick starts a scan round; `check.finished`
 # (database only) emits `security.due` for a check of the open round, and the tick and `security.due` are the work pass that moves it on (src/rounds.ts).
 ticks:
   hourly:
@@ -121,8 +119,6 @@ agents:
     connections:
       security:
         - security_record_scan
-      github:
-        - github_maintained_repos
   security-watch:
     name: Vik
     title: Judges vulnerability findings and security news for our stack; sees the fixes through.

@@ -2,7 +2,7 @@
 // only for a change an agent should see (a new or changed finding, a resolution, a retirement); a daily re-sighting
 // (`last_seen`) and a moving EPSS score are written beside it, so they never re-deliver a row.
 import type { HostApi } from "@aidenhq/core-sdk";
-import { oweScanned } from "./fixes.ts";
+import { oweScanned, replaced } from "./fixes.ts";
 import { REPORTED, type Briefing, type Finding, type ScanResult } from "./result.ts";
 import { keyOf, settle, type Plan } from "./settle.ts";
 
@@ -221,7 +221,9 @@ async function retire(q: Query, r: { target: string; replacement: string | null;
   for (const chunk of sizedChunks(r.carried, encodedBytes)) {
     written += (await q(RETIRE_CARRIED, [r.target, chunk, now, covered])).rowCount;
   }
-  return written + (await q(RETIRE_PLAIN, [r.target, now, gone])).rowCount;
+  written += (await q(RETIRE_PLAIN, [r.target, now, gone])).rowCount;
+  await replaced(q, r.target, r.replacement);
+  return written;
 }
 
 /** A verdict holds only while the finding it judged is unchanged, and a not-affected one for 30 days. */

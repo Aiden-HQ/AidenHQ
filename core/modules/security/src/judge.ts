@@ -3,7 +3,7 @@
 // that version under the lock every scan takes, so a verdict never lands on evidence its judge did not see.
 import { createHash } from "node:crypto";
 import { Refused, text, z, type HostApi } from "@aidenhq/core-sdk";
-import { EXPLOITED, NAMES_IT } from "./exploited.ts";
+import { EXPLOITED } from "./exploited.ts";
 import { owe } from "./fixes.ts";
 import { imageNote } from "./image-source.ts";
 
@@ -12,11 +12,13 @@ type Row = Record<string, unknown>;
 
 // More targets than this come as the next group.
 const GROUP = 15;
-// Unjudged and urgent, or exploited with something its verdict did not see. Medium and lower findings wait only once exploited.
+// A Zero Wire briefing of the last 30 days (`zerowire z`) that names the finding's vulnerability: evidence, whatever it says of exploitation.
+const NAMES_IT = "z.ingested_at >= now() - interval '30 days' and (f.vuln_id = any(z.cves) or f.aliases && z.cves)";
+// Unjudged and urgent, exploited with something its verdict did not see, or named by a briefing no verdict has seen.
 const WAITING = `f.present and f.out_of_scope_reason is null and (
   (f.verdict is null and (f.severity in ('critical', 'high') or ${EXPLOITED}))
-  or (f.verdict is not null and ${EXPLOITED} and (f.seq is distinct from f.at_seq
-    or exists (select 1 from zerowire z where ${NAMES_IT} and z.exploitation is not null and z.seq > f.at_seq))))`;
+  or (f.verdict is not null and ${EXPLOITED} and f.seq is distinct from f.at_seq)
+  or exists (select 1 from zerowire z where ${NAMES_IT} and z.seq > coalesce(f.at_seq, 0)))`;
 const RANK = `case when ${EXPLOITED} then 0 else 10 end + case f.severity when 'critical' then 0 when 'high' then 1 when 'medium' then 2 when 'low' then 3 else 4 end`;
 const GROUPS = `select min(${RANK})::int as rank, f.package, f.version, f.vuln_id from findings f where ${WAITING} group by f.package, f.version, f.vuln_id`;
 

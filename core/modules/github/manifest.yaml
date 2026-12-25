@@ -883,9 +883,11 @@ settings:
     repos: /repos
     repos_while: maintainer
     # The Maintainer's event handlers read it themselves (a delivery makes no tool call), and the change feed covers its repos.
+    # Security files a fix by its repo's `security_prs`, as the publish gate does.
     read_by:
       - maintainer
       - github
+      - security
     feed_repos: /repos
     writers:
       - owner

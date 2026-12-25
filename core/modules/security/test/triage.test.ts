@@ -15,8 +15,11 @@ import { securityWorld } from "./world.ts";
 type Row = Record<string, unknown>;
 let h: HostWorld;
 const sql = async (x: HostWorld, text: string, params: unknown[] = []): Promise<Row[]> => (await x.db.owner.pool.query(text, params)).rows;
+/** The Maintainer's entry for fleet/closed: whether it takes security fix pull requests. */
+const securityPrs = (x: HostWorld, on: unknown) => saveSetting(x, "maintainer_repos", { repos: [{ repo: "Fleet/Closed", security_prs: on }] });
 const fresh = sharedWorld(() => securityWorld(), async (x) => {
   await saveSetting(x, "github_fleet_org", "fleet");
+  await securityPrs(x, false);
   // A round recorded just now, which read each app's repository, keeps a tick from starting another.
   await sql(x, "insert into mod_security.rounds (started_at, recorded_at) values (now(), now())");
   await sql(x, "insert into mod_security.scans (round, target, repo, sha, status) select max(id), 'app:notes', 'fleet/notes', 'a', 'done' from mod_security.rounds union all select max(id), 'app:closed', 'fleet/closed', 'a', 'done' from mod_security.rounds");
@@ -91,9 +94,9 @@ test("the queue gives one vulnerability across its targets, exploited first; a v
   await expect(judge(read)).rejects.toThrow("the evidence changed");
   for (let g = await next(); g.waiting; g = await next()) await judge(g);
 
-  // Judged findings come back once exploitation their verdict did not see appears: a briefing, a KEV listing, a high EPSS.
-  await scan(all({ fixed_version: "3.0.3" }), [{ guid: "zw-1", title: "CVE-1 exploited", cves: ["CVE-1"], exploitation: "Exploited in the wild." }]);
-  expect(await next()).toMatchObject({ waiting: 1, vuln_id: "CVE-1", exploited: true, briefings: [{ exploitation: "Exploited in the wild." }] });
+  // A judged finding comes back for a briefing its verdict did not see, which alone marks nothing exploited, and once CISA lists it or its EPSS is high.
+  await scan(all({ fixed_version: "3.0.3" }), [{ guid: "zw-1", title: "CVE-1", cves: ["CVE-1"], exploitation: "No exploitation was seen." }]);
+  expect(await next()).toMatchObject({ waiting: 1, vuln_id: "CVE-1", exploited: false, briefings: [{ exploitation: "No exploitation was seen." }] });
   for (let g = await next(); g.waiting; g = await next()) await judge(g);
   const later = all({ fixed_version: "3.0.3", kev: true, kev_added: "2026-12-20" });
   later["app:notes"][3] = finding("app:notes", "CVE-4", { severity: "medium", epss: 0.4 });
@@ -153,16 +156,44 @@ test("where security fixes may not be pull requests, and where the call is the o
   h = await fresh();
   await scan({ "app:closed": [finding("app:closed", "CVE-1"), finding("app:closed", "CVE-2")] });
   // While the repository's setting can't be read, nothing is filed anywhere.
-  await saveSetting(h, "github_fleet_org", "down");
+  await securityPrs(h, "unreadable");
   await judge(await next());
   await judge(await next(), { whose: "owner", change: "accept the risk, or drop the TLS port" });
   await deliver();
   expect(await tasks()).toMatchObject([{ title: "Security decision: app:closed", owner: true, agent: null, body: expect.stringContaining("drop the TLS port") }]);
-  await saveSetting(h, "github_fleet_org", "fleet");
+  await securityPrs(h, false);
   await tick();
   expect(await tasks()).toMatchObject([{ title: "Security decision: app:closed" }, { title: "Private security fix: app:closed", owner: true, agent: null, body: expect.stringContaining("fleet/closed takes no security fix pull requests") }]);
   const notices = await sql(h, "select body->>'kind' as kind, body->>'text' as text from events.log where workspace_id = $1 and kind = 'notice.owner' and body->>'text' like '%app:closed%' order by position", [h.ws]);
   expect(notices.map((n) => n.kind)).toEqual(["decision", "info"]);
+
+  // The owner turns them on, then off again: the fix moves with the setting, and each move to the owner is said.
+  const fixes = async () => (await tasks()).filter((t) => t.title !== "Security decision: app:closed").map((t) => [t.title, t.owner, t.status]);
+  await securityPrs(h, true);
+  await tick();
+  expect(await fixes()).toEqual([["Private security fix: app:closed", true, "cancelled"], ["Security fix: app:closed", false, "open"]]);
+  await securityPrs(h, false);
+  await tick();
+  await tick();
+  expect(await fixes()).toEqual([["Private security fix: app:closed", true, "cancelled"], ["Security fix: app:closed", false, "cancelled"], ["Private security fix: app:closed", true, "open"]]);
+  expect(await sql(h, "select 1 from events.log where workspace_id = $1 and kind = 'notice.owner' and body->>'text' like 'Private security fix: app:closed%'", [h.ws])).toHaveLength(2);
+  expect(await owed()).toBe(0);
+});
+
+test("an image replaced by one that scans clean closes its fix task; what the new image still has moves to its own", async () => {
+  h = await fresh();
+  const image = (n: number, ...vulns: string[]) => ({ [`image:web@sha256:${n}`]: vulns.map((v) => finding(`image:web@sha256:${n}`, v)) });
+  const state = async () => (await tasks()).map((t) => [t.title, t.status]);
+  await scan(image(1, "CVE-1", "CVE-2"));
+  for (let g = await next(); g.waiting; g = await next()) await judge(g);
+  await tick();
+  expect(await state()).toEqual([["Security fix: image:web@sha256:1", "open"]]);
+  await scan(image(2, "CVE-2"));
+  await tick();
+  expect(await state()).toEqual([["Security fix: image:web@sha256:1", "done"], ["Security fix: image:web@sha256:2", "open"]]);
+  await scan(image(3));
+  await tick();
+  expect(await state()).toEqual([["Security fix: image:web@sha256:1", "done"], ["Security fix: image:web@sha256:2", "done"]]);
 });
 
 test("a scan that leaves something to judge wakes the triage run at once, not at a slot", async () => {

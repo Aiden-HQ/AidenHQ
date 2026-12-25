@@ -14,18 +14,18 @@ export const STUBS: Record<string, Stub> = {
 worker: { entry: src/main.ts }`,
   },
   github: {
-    // The Maintainer's list: fleet/closed takes no security fix PRs. With the fleet org set to "down" it can't be read.
-    main: `export default { tools: { github: { github_maintained_repos: async (_a, ctx) => {
-  const org = (await ctx.host("settings.read", { keys: ["github_fleet_org"] })).github_fleet_org?.value;
-  if (org === "down") throw new Error("the list can't be read");
-  return { set: [], repos: [{ repo: "fleet/closed", security_prs: false }], defaults: {} };
-} } } };`,
     manifest: `connections:
   github:
     transport: { kind: worker }
     tools: { read: [github_maintained_repos] }
 worker: { entry: src/main.ts }
 settings:
+  maintainer_repos:
+    title: Repos the Maintainer looks after
+    type: object
+    default: { repos: [] }
+    read_by: [security]
+    writers: [owner]
   github_fleet_org:
     title: Fleet org
     default: ""
