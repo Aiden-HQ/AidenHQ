@@ -1131,10 +1131,11 @@ async function publish(input: unknown, ctx: HostApi): Promise<Dict> {
     const { rows: left } = await q("select distinct l.meeting_id from meeting_sources l join sources o on o.id = l.source_id where o.file_id = $1 and o.seq < $2 and l.meeting_id <> $3", [s.file_id, s.seq, m.id]);
     for (const r of left) await orphan(q, String(r.meeting_id));
     const changed = await saveNote(q, m, title, x, cfg.timezone);
-    if (changed !== "unchanged") met = m.start_at;
+    met = m.start_at;
     return { source_id: s.id, meeting_id: m.id, title, actions: x.actions.length, state: changed };
   });
-  // What was said may settle an ask made before the meeting: the owner's open to-dos, for the run that just read it.
+  // What was said may settle an ask made before the meeting: the owner's open to-dos, for the run that just read it (a repeat publish
+  // answers them again, so a lookup that failed is only asked again).
   return met === undefined ? done : { ...done, ...(await ownerTasks(ctx.host, { before: Date.parse(met) })) };
 }
 

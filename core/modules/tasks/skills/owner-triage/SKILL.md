@@ -20,7 +20,7 @@ Any agent closes any open owner task, whoever filed it, once a source shows the 
 Evidence is any source you can read, read now: the conversation that asked, another one, a meeting's notes. It is newer than the ask and settles this task's own ask:
 
 - the owner's own message that answers the ask or says it is done, wherever they sent it (its permalink);
-- the owner's own reaction on the asking message, when the emoji fully answers it (a check mark on something to do, a thumbs-up on a yes-or-no question; never on a review);
+- the owner's own reaction on the asking message, when the emoji fully answers it (a check mark on something to do, a thumbs-up on a yes-or-no question or on an offer that stands as it is; never on a review);
 - a meeting's notes recording the owner's answer or decision on it (the meeting and its date);
 - the promised thing delivered (the message, file, issue or doc link);
 - the PR the task waits on merged (the PR link); a newer task that covers it (its number);
