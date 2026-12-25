@@ -41,7 +41,7 @@ test("the upstream Caddy base pin and the derived release image get distinct rem
 test("a retired or unrecognised image says so, and its note never sends an engineer to a file nothing builds", () => {
   expect(imageFix("image:aidenhq/paperclip:local")).toMatchObject({ kind: "retired" });
   expect(imageFix("image:ghcr.io/paperclipai/paperclip:2026.1117.0@sha256:bdf38d10544dc6c831e16dc027f23ad586353ef3be1a1b2c6979e63b956aceb1")).toMatchObject({ kind: "retired" });
-  expect(imageNote("image:aidenhq/paperclip:local")).toContain("Nothing to fix");
+  expect(imageNote("image:aidenhq/paperclip:local")).toContain("docker ps");
   expect(imageFix("image:aidenhq/apps-mcp:local")).toMatchObject({ kind: "unknown" });
   expect(imageNote("image:sha256:" + "b".repeat(64))).toContain("Build source unknown");
   expect(imageNote("image:ghcr.io/aiden-hq/monitoring-node-exporter@sha256:" + "c".repeat(64))).toContain("a Dockerfile edit alone changes nothing the host runs");

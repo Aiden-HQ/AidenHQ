@@ -1,0 +1,175 @@
+// From a scan to a fix task that closes itself: findings judged through the module's own tools, and their tasks filed by the
+// kernel's real consumer.
+import { expect, test } from "bun:test";
+import { randomUUID } from "node:crypto";
+import { append } from "../../../src/events/index.ts";
+import type { HostWorld } from "../../../test/modhost-world.ts";
+import { saveSetting } from "../../../test/module-world.ts";
+import { sharedWorld } from "../../../test/shared-world.ts";
+import { until } from "../../../test/until.ts";
+import { record } from "../src/record.ts";
+import { parseResult } from "../src/result.ts";
+import { securityWorld } from "./world.ts";
+
+type Row = Record<string, unknown>;
+let h: HostWorld;
+const sql = async (x: HostWorld, text: string, params: unknown[] = []): Promise<Row[]> => (await x.db.owner.pool.query(text, params)).rows;
+const fresh = sharedWorld(() => securityWorld(), async (x) => {
+  await saveSetting(x, "github_fleet_org", "fleet");
+  // A round recorded just now, which read each app's repository, keeps a tick from starting another.
+  await sql(x, "insert into mod_security.rounds (started_at, recorded_at) values (now(), now())");
+  await sql(x, "insert into mod_security.scans (round, target, repo, sha, status) select max(id), 'app:notes', 'fleet/notes', 'a', 'done' from mod_security.rounds union all select max(id), 'app:closed', 'fleet/closed', 'a', 'done' from mod_security.rounds");
+});
+
+const finding = (target: string, vuln: string, over: Row = {}) => ({ target, package: "openssl", version: "3.0.1", vuln_id: vuln, finding_id: `${target}|${vuln}`, target_kind: "app", severity: "high", fixed_version: "3.0.2", fix_state: "fixed", ...over });
+/** One scan pass, in one transaction as a round records it: each target's whole list. A target left out has left the scan. */
+async function scan(targets: Record<string, Row[]>, zerowire: Row[] = []): Promise<void> {
+  const c = await h.db.owner.pool.connect();
+  try {
+    await c.query("set search_path to mod_security");
+    await c.query("begin");
+    await record((sql, params = []) => c.query(sql, params).then((r) => ({ rows: r.rows, rowCount: r.rowCount ?? 0 })), parseResult({ finishedAt: new Date().toISOString(), imagesComplete: true, targets: Object.entries(targets).map(([target, findings]) => ({ target, findings })), zerowire }), new Date());
+    await c.query("commit");
+  } finally {
+    c.release();
+  }
+}
+async function tool(name: string, args: Row = {}): Promise<Row> {
+  const r = await h.host.workers.invoke("security", `tool:security.${name}`, args, 20_000, { bound: { connection: "security", account: "default" } });
+  if (!("ok" in r)) throw new Error(r.why);
+  return r.value as Row;
+}
+const next = (after?: unknown) => tool("finding_next", after === undefined ? {} : { after });
+const judge = (g: Row, over: Row = {}) => tool("finding_verdict", { evidence_version: g.evidence_version, verdict: "confirmed", reason: "it terminates TLS", change: "bump openssl to 3.0.2", ...over });
+const targetsOf = (g: Row) => (g.targets as Row[]).map((t) => t.target);
+// The kernel delivers all there is, and what those deliveries log in turn.
+const deliver = () => until("security's events are delivered", async () => {
+  await h.core.pass();
+  return (await sql(h, "select 1 from core.subscriptions where workspace_id = $1 and module = 'security' and position < (select max(position) from events.log where workspace_id = $1)", [h.ws])).length === 0 || undefined;
+}, 20_000);
+const tick = async () => {
+  await h.core.store.tx((tx) => append(tx, h.ws, { source: "security", sourceId: `tick:${randomUUID()}`, kind: "security.tick", actor: { kind: "system" }, body: {} }));
+  await deliver();
+};
+const tasks = () => sql(h, 
+  `select t.title, t.body, t.status, t.priority, a.key as agent, t.assignee_user_id is not null as owner, (select count(*)::int from core.comments c where c.task_id = t.id) as comments, t.id
+     from core.tasks t left join core.agents a on a.id = t.assignee_agent_id where 'security' = any(t.labels) order by t.number`);
+const owed = async () => (await sql(h, "select count(*)::int as n from mod_security.follow_ups"))[0]?.n;
+
+test("the queue gives one vulnerability across its targets, exploited first; a verdict binds to the evidence read, and new exploitation brings a judged one back", async () => {
+  h = await fresh();
+  const all = (over: Row = {}) => ({
+    "app:notes": [finding("app:notes", "CVE-1"), finding("app:notes", "CVE-2", { severity: "critical", ...over }), finding("app:notes", "CVE-3", { severity: "medium", kev: true, kev_added: "2026-12-01" }), finding("app:notes", "CVE-4", { severity: "medium" })],
+    "app:closed": [finding("app:closed", "CVE-1")],
+  });
+  await scan(all());
+  const kev = await next();
+  expect(kev).toMatchObject({ waiting: 3, vuln_id: "CVE-3", exploited: true, kev: true });
+  // Passed over, a group stays in the queue for the next run.
+  const critical = await next(kev.evidence_version);
+  expect(critical).toMatchObject({ waiting: 2, vuln_id: "CVE-2" });
+  const shared = await next(critical.evidence_version);
+  expect(targetsOf(shared)).toEqual(["app:closed", "app:notes"]);
+  expect(await next(shared.evidence_version)).toEqual({ waiting: 0 });
+  expect(await next()).toMatchObject({ vuln_id: "CVE-3" });
+
+  // One target judged alone leaves the other waiting, and that version is spent.
+  expect(await judge(shared, { verdict: "not-affected", change: undefined, targets: ["app:closed"] })).toMatchObject({ targets: ["app:closed"], waiting: 3 });
+  await expect(judge(shared)).rejects.toThrow("nothing was recorded");
+  const rest = await next(critical.evidence_version);
+  expect(targetsOf(rest)).toEqual(["app:notes"]);
+  expect(rest.judged).toMatchObject([{ target: "app:closed", verdict: "not-affected" }]);
+  await expect(judge(rest, { change: undefined })).rejects.toThrow("the change that fixes it");
+  await judge(rest);
+
+  // A scan changed the evidence, or a briefing came, between the read and the verdict.
+  await scan(all({ fixed_version: "3.0.3" }));
+  await expect(judge(critical)).rejects.toThrow("the evidence changed");
+  const read = await next(kev.evidence_version);
+  await scan(all({ fixed_version: "3.0.3" }), [{ guid: "zw-2", title: "CVE-2 exploited", cves: ["CVE-2"], exploitation: "Exploited in the wild." }]);
+  await expect(judge(read)).rejects.toThrow("the evidence changed");
+  for (let g = await next(); g.waiting; g = await next()) await judge(g);
+
+  // Judged findings come back once exploitation their verdict did not see appears: a briefing, a KEV listing, a high EPSS.
+  await scan(all({ fixed_version: "3.0.3" }), [{ guid: "zw-1", title: "CVE-1 exploited", cves: ["CVE-1"], exploitation: "Exploited in the wild." }]);
+  expect(await next()).toMatchObject({ waiting: 1, vuln_id: "CVE-1", exploited: true, briefings: [{ exploitation: "Exploited in the wild." }] });
+  for (let g = await next(); g.waiting; g = await next()) await judge(g);
+  const later = all({ fixed_version: "3.0.3", kev: true, kev_added: "2026-12-20" });
+  later["app:notes"][3] = finding("app:notes", "CVE-4", { severity: "medium", epss: 0.4 });
+  await scan(later);
+  const back = await next();
+  expect(back).toMatchObject({ waiting: 2, vuln_id: "CVE-2" });
+  expect(await next(back.evidence_version)).toMatchObject({ vuln_id: "CVE-4", epss: 0.4 });
+});
+
+test("a target's confirmed findings are one fix task: never a second after a lost step, open while any is unproven, closed by the scan that clears the last", async () => {
+  h = await fresh();
+  const [one, two] = [finding("app:notes", "CVE-1"), finding("app:notes", "CVE-2")];
+  await scan({ "app:notes": [one, two] });
+  await judge(await next());
+  // The queue isn't empty, so nothing is filed yet; the tick files what a run cut short left.
+  await deliver();
+  expect(await tasks()).toEqual([]);
+  await tick();
+  expect(await tasks()).toMatchObject([{ title: "Security fix: app:notes", agent: "security-watch", status: "open", body: expect.stringContaining("fleet/notes") }]);
+  await judge(await next());
+  await deliver();
+  const [task, ...others] = await tasks();
+  expect(others).toEqual([]);
+  expect(task).toMatchObject({ comments: 1 });
+  expect(task?.body).toContain("CVE-1");
+  expect(task?.body).toContain("CVE-2");
+  expect(await h.host.workers.invoke("security", "hook:waits", { task: task?.id }, 20_000, {})).toEqual({ ok: true, value: { armed: true } });
+
+  // The debt is forgotten only once the task shows it, so a pass that ran again files nothing, even with the task closed since.
+  const debt = (await sql(h, "select target, whose, rev::text as rev, news from mod_security.follow_ups"))[0];
+  await tick();
+  expect(await owed()).toBe(0);
+  await sql(h, "insert into mod_security.follow_ups (target, whose, rev, news) values ($1, $2, $3, $4)", [debt?.target, debt?.whose, debt?.rev, debt?.news]);
+  await sql(h, "update core.tasks set status = 'done' where id = $1", [task?.id]);
+  await tick();
+  expect(await tasks()).toHaveLength(1);
+  expect(await owed()).toBe(0);
+  await sql(h, "update core.tasks set status = 'open' where id = $1", [task?.id]);
+
+  // One resolved: the task stays, for the other.
+  await scan({ "app:notes": [two] });
+  await tick();
+  const [left] = await tasks();
+  expect(left).toMatchObject({ status: "open", comments: 1 });
+  expect(left?.body).not.toContain("CVE-1");
+  // The app left the scan: no proof of a fix, so the task stays and its holder hears why.
+  await scan({ "app:other": [] });
+  await tick();
+  expect(await tasks()).toMatchObject([{ status: "open", comments: 2, body: expect.stringContaining("its target left the scan") }]);
+  // Scanned again without it: that is proof.
+  await scan({ "app:notes": [] });
+  await tick();
+  expect(await tasks()).toMatchObject([{ status: "done" }]);
+});
+
+test("where security fixes may not be pull requests, and where the call is the owner's, the finding goes to the owner's board alone", async () => {
+  h = await fresh();
+  await scan({ "app:closed": [finding("app:closed", "CVE-1"), finding("app:closed", "CVE-2")] });
+  // While the repository's setting can't be read, nothing is filed anywhere.
+  await saveSetting(h, "github_fleet_org", "down");
+  await judge(await next());
+  await judge(await next(), { whose: "owner", change: "accept the risk, or drop the TLS port" });
+  await deliver();
+  expect(await tasks()).toMatchObject([{ title: "Security decision: app:closed", owner: true, agent: null, body: expect.stringContaining("drop the TLS port") }]);
+  await saveSetting(h, "github_fleet_org", "fleet");
+  await tick();
+  expect(await tasks()).toMatchObject([{ title: "Security decision: app:closed" }, { title: "Private security fix: app:closed", owner: true, agent: null, body: expect.stringContaining("fleet/closed takes no security fix pull requests") }]);
+  const notices = await sql(h, "select body->>'kind' as kind, body->>'text' as text from events.log where workspace_id = $1 and kind = 'notice.owner' and body->>'text' like '%app:closed%' order by position", [h.ws]);
+  expect(notices.map((n) => n.kind)).toEqual(["decision", "info"]);
+});
+
+test("a scan that leaves something to judge wakes the triage run at once, not at a slot", async () => {
+  h = await fresh();
+  await h.core.store.tx((tx) => append(tx, h.ws, { source: "security", sourceId: "scan:round:1", kind: "security.scan_done", actor: { kind: "connector", connection: "security", externalId: "", attestedOwner: false }, body: { resource: "scan", written: 1 } }));
+  const run = await until("the triage run is owed", async () => {
+    await h.core.pass();
+    return (await sql(h, "select t.title, w.due_at <= now() as due from core.pending w join core.tasks t on t.id = w.task_id join core.agents a on a.id = t.assignee_agent_id where a.key = 'security-watch'"))[0];
+  });
+  expect(run).toEqual({ title: "Security scan triage", due: true });
+});

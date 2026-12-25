@@ -489,19 +489,6 @@ test("an anchor check failure fails the pass and names the anchor for host and i
   s.release();
 });
 
-test("a remediation's fix task is asked for once per batch however many targets and vulnerabilities carry it, and no day cap files fewer", async () => {
-  h = await fresh();
-  const mk = (id: string, target: string, vuln = "CVE-2026-0001", pkg = "glibc") => ({ position: String(Math.random()).slice(2), source: "security", kind: "security.finding", actor: { kind: "connector", connection: "security" }, body: { resource: target, kind: "security.finding", data: { finding_id: id, target, package: pkg, version: "2.36", vuln_id: vuln, severity: "high", present: true } } });
-  const run = async (events: unknown[]) => ((await h!.host.workers.invoke("security", "subscriber:security.on_security", { events }, 20_000, {})) as { ok: true; value: Record<string, unknown>[] }).value;
-  const first = await run([mk("a", "image:one"), mk("b", "image:two"), mk("b2", "image:one", "CVE-2026-0002")]);
-  expect(first).toHaveLength(1);
-  // Another batch for the same package version asks for the same filing key: the kernel returns the task that exists.
-  expect((await run([mk("c", "host")])).map((e) => e.key)).toEqual([first[0]?.key]);
-  // Thirty more source versions in one day: each is asked for.
-  const many = await run(Array.from({ length: 30 }, (_, i) => mk(`d${i}`, "host", "CVE-2026-1000", `pkg${i}`)));
-  expect(new Set(many.map((e) => e.key)).size).toBe(30);
-});
-
 test("scan_status says why no pass exists", async () => {
   h = await fresh();
   const status = async () => {
@@ -852,12 +839,11 @@ test("check.finished is database only: a finished check of the open round asks f
   s.release();
 });
 
-test("a finding batch is database only and moves no round; the tick and the due event do the work", async () => {
+test("a verdict's event is database only and asks for the work pass; the tick and the due event do the work", async () => {
   h = await fresh();
   const s = await store(h);
   const script: Script = { started: [], events: [], failing: new Set() };
-  const finding = { position: "100", kind: "security.finding", body: { resource: "host", data: { finding_id: "x1", target: "host", severity: "low", present: true } } };
-  expect(await onSecurity({ events: [finding] }, dbOnly(s))).toEqual([]);
+  expect(await onSecurity({ events: [{ position: "100", kind: "security.judged", body: {} }] }, dbOnly(s))).toEqual([{ position: "100", kind: "emit", event: "security.due", body: {} }]);
   expect((await s.query("select count(*)::int as n from rounds")).rows).toEqual([{ n: 0 }]);
   const effects = await onSecurity({ events: [{ position: "101", kind: "security.due", body: null }] }, hostFor(s, script));
   expect(script.started.length).toBeGreaterThan(0);

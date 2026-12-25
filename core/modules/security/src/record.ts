@@ -2,6 +2,7 @@
 // only for a change an agent should see (a new or changed finding, a resolution, a retirement); a daily re-sighting
 // (`last_seen`) and a moving EPSS score are written beside it, so they never re-deliver a row.
 import type { HostApi } from "@aidenhq/core-sdk";
+import { oweScanned } from "./fixes.ts";
 import { REPORTED, type Briefing, type Finding, type ScanResult } from "./result.ts";
 import { keyOf, settle, type Plan } from "./settle.ts";
 
@@ -176,40 +177,6 @@ async function* heldRows(q: Query, target: string): AsyncGenerator<HeldRow> {
   }
 }
 
-// A date column reaches the worker as an ISO timestamp, and a Date object in tests: both compare as the calendar day.
-const norm = (v: unknown): unknown => (v instanceof Date ? v.toISOString().slice(0, 10) : typeof v === "string" && /^\d{4}-\d{2}-\d{2}T/.test(v) ? v.slice(0, 10) : v);
-const same = (a: unknown, b: unknown): boolean => JSON.stringify(norm(a)) === JSON.stringify(norm(b));
-
-const INSERT_COLS = ["target", "package", "version", "vuln_id", "tool", "finding_id", ...REPORTED, "last_seen", "first_seen_at"];
-// `first_seen_at` takes the time `last_seen` does: the last placeholder is used twice.
-const INSERT = `insert into findings (${INSERT_COLS.join(", ")}) values (${INSERT_COLS.map((_, i) => `$${Math.min(i + 1, INSERT_COLS.length - 1)}`).join(",")})`;
-const UPDATE = `update findings set ${MATERIAL.map((c, i) => `${c}=$${i + 5}`).join(", ")},
-         present=true, resolved_at=null, resolved_reason=null, out_of_scope_reason=null, evidence_only=false, seq=nextval('seq'), changed_at=now()
-       where target=$1 and package=$2 and version=$3 and vuln_id=$4`;
-
-/** One finding of `tool`: new, changed, or back from resolved moves its `seq`; a daily re-sighting and a moving EPSS score do not. Returns 1 when it wrote news. */
-export async function upsertFinding(q: Query, f: Finding, o: { tool: string; cur: Record<string, unknown> | undefined; now: Date }): Promise<number> {
-  const { tool, cur, now } = o;
-  if (!cur) {
-    await q(INSERT, [f.target, f.package, f.version, f.vuln_id, tool, f.finding_id, ...REPORTED.map((c) => f[c]), now]);
-    return 1;
-  }
-  let wrote = 0;
-  if (cur.present !== true || MATERIAL.some((c) => !same(cur[c], f[c]))) {
-    await q(UPDATE, [f.target, f.package, f.version, f.vuln_id, ...MATERIAL.map((c) => f[c])]);
-    wrote = 1;
-  }
-  // EPSS moves daily: written outside the change check, like last_seen, so a drift is no news. Crossing 0.1 (the handbook's "high") is: it moves the row's place in the mirror, with no announcement of its own.
-  await q(
-    `update findings set epss=$5, epss_percentile=$6, last_seen=$7,
-       seq = case when (coalesce(epss, 0) >= 0.1) <> (coalesce($5::real, 0) >= 0.1) then nextval('seq') else seq end,
-       changed_at = case when (coalesce(epss, 0) >= 0.1) <> (coalesce($5::real, 0) >= 0.1) then now() else changed_at end
-     where target=$1 and package=$2 and version=$3 and vuln_id=$4 and (epss is distinct from $5 or epss_percentile is distinct from $6 or last_seen is distinct from $7)`,
-    [f.target, f.package, f.version, f.vuln_id, f.epss, f.epss_percentile, now],
-  );
-  return wrote;
-}
-
 async function upsertBatch(q: Query, rows: string, now: Date): Promise<number> {
   const material = (await q(UPDATE_MATERIAL, [rows])).rowCount;
   await q(UPDATE_EPSS, [rows, now]);
@@ -260,7 +227,7 @@ async function retire(q: Query, r: { target: string; replacement: string | null;
 /** A verdict holds only while the finding it judged is unchanged, and a not-affected one for 30 days. */
 async function expireVerdicts(q: Query, now: Date): Promise<void> {
   await q(
-    `update findings set verdict=null, verdict_reason=null, verdict_by=null, verdict_at=null, at_severity=null, at_fixed_version=null, at_fix_state=null, at_present=null, at_kev=null, at_kev_added=null, seq=nextval('seq'), changed_at=now()
+    `update findings set verdict=null, verdict_reason=null, verdict_by=null, verdict_at=null, at_severity=null, at_fixed_version=null, at_fix_state=null, at_present=null, at_kev=null, at_kev_added=null, at_seq=null, seq=nextval('seq'), changed_at=now()
      where verdict is not null and (severity is distinct from at_severity or fixed_version is distinct from at_fixed_version or fix_state is distinct from at_fix_state or present is distinct from at_present
        or kev is distinct from at_kev or kev_added is distinct from at_kev_added
        or (verdict = 'not-affected' and verdict_at < $1::timestamptz - make_interval(days => ${VERDICT_DAYS})))`,
@@ -318,6 +285,7 @@ export async function record(q: Query, result: ScanResult, now: Date): Promise<R
   for (const r of plan.retire) written += await retire(q, r, now);
   written += await zerowire(q, result.zerowire);
   await expireVerdicts(q, now);
+  await oweScanned(q);
   await purgeResolved(q, now);
   const notes = [...(plan.stale ? [plan.stale] : []), ...plan.skipped.map((s) => s.why), ...plan.unverified.map((u) => `${u.target}: ${u.why}`)];
   await writePass(q, { finishedAt: result.finishedAt, written, failure: plan.failure, notes });
