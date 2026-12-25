@@ -16,6 +16,7 @@ description: "Gets a branch reviewed, published and merged. Use before every `ai
 
 - A Conventional Commit title. The body starts with why, has `Fixes <owner>/<repo>#<n>` for each issue closed, and ends with `## Evidence`: the `self-review:` lines, commands and results, screenshots or numbers, and `Not verified: <why>`.
 - `pr_update` replaces the whole body.
+- Review findings: fix the real ones together in one commit, then answer each with `code_review_resolve`. An unlikely one is `by design`, with why it can't happen or fails loudly: simplicity wins over added code.
 - It must wait on something outside it: `pr_hold` right after opening, and lift it when the wait ends.
 
 ## Merging
