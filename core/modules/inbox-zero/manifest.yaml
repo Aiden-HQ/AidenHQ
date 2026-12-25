@@ -41,4 +41,4 @@ routines:
       - Delegate: it is someone else's (an invoice, a support request); say whose.
       - Archive: notifications, receipts, newsletters, FYIs, and always these senders: ${settings.inbox_zero_skip_senders}.
       Send one `notify` (kind `info`) for the whole run, the counts first in **bold**, the most urgent replies named, at most 5 lines on a phone. No mail, no message.
-      If a read fails and won't recover, send no partial summary: call `task_retry_later` naming it. Otherwise `task_close` (status `done`) with a one-line note.
+      If a read fails and won't recover, send no partial summary: call `task_retry_later` naming it. Otherwise end with a one-line note.

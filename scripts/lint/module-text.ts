@@ -5,6 +5,8 @@ import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { check as test, assert, root } from "./lib.ts";
 
+declare const Bun: { YAML: { parse(text: string): unknown } }; // this tool runs on Bun; the scripts package carries no Bun types
+
 const modules = fileURLToPath(new URL("core/modules/", root));
 const owner = new RegExp("mu" + "dit", "i");
 const aria = new RegExp(["mu" + "dit", "du" + "bai", "poly" + "gon"].join("|"), "i");

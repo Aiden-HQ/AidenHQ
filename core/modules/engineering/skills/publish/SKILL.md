@@ -9,6 +9,7 @@ description: "Gets a branch reviewed, published and merged. Use before every `ai
 2. **Self-review** the committed head from the clone, with the branch checked out: `node /opt/aidenhq/code-review/self-review.ts <base-branch> <branch>`.
    - Exit 0: publish. Exit 1: fix the real findings and run it again. Exit 2: incomplete; do the setup step it names, else publish and say why.
    - `publish` takes only a head self-review recorded. When it says the branch had its reviews, publish and list what is still open, with your judgment.
+   - A finding that the change could act on the wrong record or person: `pr_hold` its open PR (or ask whoever opened it to), confirm the intent with who asked, and lift the hold once the corrected head has passed.
 3. A review finding that points at the design goes to the advisor before you patch around it.
 4. **Publish:** `aidenhq publish <org/repo> <branch>`, then `pr_open`, or `pr_update` when the change already has a PR (`change_open` for a `local/…` repository).
 
