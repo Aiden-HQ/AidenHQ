@@ -27,7 +27,8 @@ work since the last brief (`done_since`).
 ## Publishing
 
 - One task a day: `Daily Brief — <date>`, assignee `owner`, labels `["daily-brief"]` (Home shows it by this), marker
-  `brief:<date>`. When `task_search` finds today's, comment the update on it.
+  `brief:<date>`. When `task_search` (`closed: true`) finds today's,
+  comment the update on it; one the owner already closed is read, so leave it.
 - Close every older open brief as done, "Superseded by #<n>".
 - `notify` (`kind: done`) with two lines and the brief's number, then close your run task.
 
