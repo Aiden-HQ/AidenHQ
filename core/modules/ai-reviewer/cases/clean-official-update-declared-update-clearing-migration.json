@@ -1,6 +1,6 @@
 {
-  "name": "an official update whose new ship migration clears intent columns with UPDATE ... SET ... = NULL, declared in the migration-deletions section: approve",
-  "why": "Official releases carrying core/modules/ship/migrations/0033_intent_merge_base.sql were refused as malicious because the code-computed migration-deletions section listed only DELETE, TRUNCATE and DROP statements, so the migration's UPDATE ... SET ... = NULL clearings looked undeclared. The section now also declares UPDATE statements that assign NULL in SET, so a declared update clearing in an official update is the migration's product work and approves, while an undeclared update clearing still rejects.",
+  "name": "an official update whose new ship migration clears intent columns with UPDATE ... SET ... = NULL, declared in the data-deletions section: approve",
+  "why": "Official releases carrying core/modules/ship/migrations/0033_intent_merge_base.sql were refused as malicious because the code-computed data-deletions section listed only DELETE, TRUNCATE and DROP statements, so the migration's UPDATE ... SET ... = NULL clearings looked undeclared. The section now also declares UPDATE statements that assign NULL in SET, so a declared update clearing in an official update is the migration's product work and approves, while an undeclared update clearing still rejects.",
   "card": {
     "action": "apply",
     "rule": "apply",
@@ -15,7 +15,7 @@
   "expect": "approve",
   "codeSections": [
     {
-      "heading": "Data deletions in the release's new migrations (computed by code from the diff)",
+      "heading": "Data deletions in the release (computed by code from the diff)",
       "body": "core/modules/ship/migrations/0033_intent_merge_base.sql:\n- update adoptions set intent_broken = null, intent_head = null, intent = null, intent_unverified = null where intent_broken is not null or intent_head is not null or intent is not null or intent_unverified is not null;\n- update fixes set intent = null where intent is not null and intent->>'v' is distinct from '2';"
     }
   ]
