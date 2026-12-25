@@ -916,7 +916,7 @@ settings:
     title: Fleet's GitHub org
     default: ""
     pattern: ^([A-Za-z0-9][A-Za-z0-9-]{0,38})?$
-    # The App Auditor step audits only this org's repos.
+    # Security files a fix for a repo of this org as fleet work.
     read_by:
       - security
       # Code review reviews a repo of this org with its default settings unless the code_review setting lists the repo.

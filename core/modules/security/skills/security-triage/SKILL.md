@@ -29,6 +29,7 @@ One thing can't wait for a task: a critical one that is exploited in the wild an
   `.github/supply-chain-exceptions.yaml`, in the same pull request.
 - Host packages install themselves, and the host reboots itself when idle. A fix still missing a day after its release means that
   broke: a product bug.
-- A command someone must run on the host once goes to the chief of staff, titled `Operator ask: <command>`.
+- A command someone must run on the host once goes to the Fleet Steward as a task, with the command and what shows it worked: only it can put
+  one to the owner.
 - Nothing released yet: `remind_at` within a week, and look again.
 - A target that left the scan proves nothing by itself. Find out whether it is really gone, then close the task or keep going.
