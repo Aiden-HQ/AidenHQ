@@ -82,8 +82,6 @@ const OWED: Record<string, string> = {
   "aria skill google.gmail-writes: gmail_untrash": "Aria sends and drafts only (legacy granted the same)",
   "aria skill google.gmail-writes: gmail_draft_delete": "Aria sends and drafts only; a single-draft delete is not granted",
   "assistant skill google.gmail-writes: gmail_draft_delete": "the shared skill names every Gmail write; a single-draft delete is not granted to the Researcher",
-  "fleet-steward skill fleet-steward.fleet-check: github_product_issue": "the Fleet Steward's port is in flight",
-  "reviewer-manager handbook: code_review_dismiss": "dismissing a finding is the owner's on the board",
 };
 
 const skillText = (id: string): string => {

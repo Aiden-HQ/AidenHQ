@@ -37,7 +37,7 @@ const caseDir = join(here, "evals/cases");
 
 test("each eval case runs one of the agent's skills and checks only tools it holds", () => {
   const files = readdirSync(caseDir);
-  expect(files.length).toBe(14);
+  expect(files.length).toBe(13);
   for (const f of files) {
     const c = Case.parse(JSON.parse(readFileSync(join(caseDir, f), "utf8")));
     expect(c.name).toBe(f.replace(/\.json$/, ""));
