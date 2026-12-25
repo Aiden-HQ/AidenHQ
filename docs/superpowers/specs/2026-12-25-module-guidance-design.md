@@ -53,7 +53,7 @@ agents and authors read, so new agents start lean.
 > - The repository's own `AGENTS.md` comes first.
 > - The brief sets the scope. When the fix needs more, ask whoever wrote it.
 > - `write-code` is how we like code. `publish` gets it reviewed and out.
-> - Done is merged, or a clear word on what blocks it. While a PR is open, wait on it.
+> - Done is merged, or a clear word on what blocks it. While your own PR is open, wait on it.
 
 `tasks/skills/write-code/SKILL.md`, the one coding skill for every agent that writes code (it absorbs `engineering-standards`):
 
@@ -68,34 +68,41 @@ agents and authors read, so new agents start lean.
 > - **Comments** say only the why the code can't.
 > - **Ask your advisor** for the simplest design before a change of any size, and what to delete after it.
 
-`publish` keeps the commands an agent can't guess. The local review stays: `aidenhq publish` already refuses a commit the
-native reviewer hasn't seen, so the skill only names the command.
+`publish` keeps the commands an agent can't guess. The local review stays in code: `aidenhq publish` refuses a head that
+`self-review` hasn't recorded, so the skill only names the command. `self-review` runs the native reviewer on a branch's first
+two heads (one for a Ship fix that merged the base in), then records later heads and leaves them to the PR's own review. It
+records without a review where none gates the change or code review isn't installed.
 
 ## Changes
 
 **Everywhere.** Rewrite all handbooks, skills, references and prompts. Tool lists go (tools describe themselves). Repeated
 security text goes where the kernel already gives every run the untrusted-text rule. The shared prompts how-we-work and
-progress become one. Hard limits kept: the Red Teamer's rules of engagement. A lint over `core/modules` agent text fails on a
-product repo path or a rule id. Legacy `source:` marker aliases are migrated once, checking for collisions; the fallback
-prose goes.
+progress become one. One hard limit stays, the Red Teamer's: its writes touch only test
+records it made, because `app_api` can't tell a test record from a real one. The rest of its rules become its mission's scope. A lint over `core/modules` agent text fails on a
+product repo path or a rule id. `task_search` reads a marker with or without its `source:` prefix, as filing already does, and
+the few renamed markers get their new name added once; the fallback prose goes. Stored filing keys stay as they are.
+
+**Deleted skills.** Today an agent that lists a skill no module has takes its whole module down, so a deleted official skill
+would break a user's local module. The loader and the local-module checker skip a missing skill and report it instead.
 
 **engineering.** Delete `aidenhq-product`, its sync entries and `build-app`. `fleet-change` becomes one short skill for landing
 a local module with `aidenhq apply`; who decides grants and schedules is unchanged.
 
 **The product repo.** `AGENTS.md` becomes canonical, cut to what a newcomer couldn't know; `CLAUDE.md` is `@AGENTS.md`. The
-runner's note names `AGENTS.md`, else `CLAUDE.md`. The conventions keep their ids and checks.
+runner's note names `AGENTS.md` (`AGENTS.override.md` first, as now), else `CLAUDE.md`. The conventions keep their ids and checks.
 
-**apps-platform.** The starter's `AGENTS.md` holds an app repo's own rules. One short reference keeps the platform contract
-older apps need (signed identity, safe retries of writes, migrations that can roll back), and the Board's build guide points
-at it. Manifest facts move to the app kit. Watching shared sources moves to the Fleet Steward through `fleet_status`.
+**apps-platform.** The starter's `AGENTS.md` holds an app repo's own rules. The `design-system` skill, which every
+app-writing agent holds, gets one short reference with the platform contract older apps need (signed identity, safe retries of
+writes, migrations that can roll back). The Board's build guide reads skills by file and heading, so its source list moves in
+the same PR. Manifest facts move to the app kit. Watching shared sources moves to the Fleet Steward through `fleet_status`.
 
 **chief-of-staff.** Aiden's and the Researcher's handbooks become mission and ways of working. One line replaces six on acting
 for the owner. A read returns the daily brief's counts and spend comparison; the agent writes the brief.
 
 **security.** App Auditor (connection, settings, code, the Slack-command tasks) leaves for a local module on the instance that
-uses it, with its own findings store. Two tools replace the triage bookkeeping: one read returns the next group with its
-evidence and an evidence version; one write records the verdict with a pending follow-up, which the existing subscriber files,
-keyed and retried. The skill keeps the judgment: is it reachable, is it worth fixing, whose call is it.
+uses it, with its own connection name and findings store. Two tools replace the triage bookkeeping: one read returns the next group with its
+evidence and an evidence version; one write records the verdict with a pending follow-up, which the subscriber files
+under its own key and retries. The write extends today's `finding_verdict`, which the publish scope is bound to. The skill keeps the judgment: is it reachable, is it worth fixing, whose call is it.
 
 **Merged skills.** Architect: design and definition. Fleet Steward: handbook-prune into knowledge-lint. Maintainer: the
 product-bug skill into the shared upstream reporting.
@@ -103,11 +110,12 @@ product-bug skill into the shared upstream reporting.
 ## Delivery
 
 1. **Guidance PR:** every rewrite, the product repo's `AGENTS.md`, the runner note, the lint, the marker migration and the skill
-   merges. The security triage and daily-brief text waits for its code. Lanes by module group run in parallel; one person's
+   merges. Ship's fix brief says the task ends with the push. The security triage and daily-brief text waits for its code. Lanes by module group run in parallel; one person's
    read at the end keeps one voice.
 2. **Brief PR:** the brief's numbers in code, with its short skill.
 3. **Security PR:** the two triage tools with their short skill, and App Auditor's removal. The local module lands on our
-   instance first, taking over open audits and findings.
+   instance first under its own names, copies open audits and findings across once, and takes over when the old one stops. The
+   release notes tell any other install that set it up.
 
 Each PR body lists, per module, the behaviours it drops on purpose. Existing flow tests and CI run as usual. Tests that
 assert guidance wording are deleted.
