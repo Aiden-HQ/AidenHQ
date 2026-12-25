@@ -419,9 +419,9 @@ export function messageAt(ev: Ev): number {
 }
 
 /**
- * Why a `needs-response` task for the owner is refused for this item, or undefined when one may be filed: a message in a
+ * Why a `needs-response` task for the owner, or someone's promise to the owner (`waiting`), is refused for this item, or undefined when one may be filed: a message in a
  * channel or group conversation of `GROUP_GATE` or more members (a channel of unknown size counts as wide), that neither names the owner, nor answers the owner's
- * own message, nor sits in a thread the owner started or wrote in, is nobody's ask of the owner. Only facts its connection
+ * own message, nor sits in a thread the owner started or wrote in, is nobody's ask of the owner, nor a promise to them. Only facts its connection
  * stated count: an unknown (null) fact never refuses. The owner's own messages are never refused here.
  */
 export function unaddressed(ev: Ev): string | undefined {
@@ -430,5 +430,5 @@ export function unaddressed(ev: Ev): string | undefined {
   const wide = a.conversation_size !== null ? (a.conversation === "channel" || a.conversation === "group") && a.conversation_size >= GROUP_GATE : a.conversation === "channel";
   if (!wide || a.mentions_owner !== false || a.reply_to_owner !== false || a.owner_in_thread !== false) return undefined;
   const where = a.conversation === "channel" ? `a channel${a.conversation_size === null ? "" : ` of ${String(a.conversation_size)}`}` : `a group of ${String(a.conversation_size)}`;
-  return `not an ask of the owner: a message in ${where} that neither mentions the owner, nor answers the owner's message, nor sits in a thread the owner is in. Decide nothing, a note on its open task, waiting, or an alert`;
+  return `not addressed to the owner: a message in ${where} that neither mentions the owner, nor answers the owner's message, nor sits in a thread the owner is in. Decide nothing, a note on its open task, \`waiting\` with only a \`same\` that names an open obligation, or an alert`;
 }
