@@ -222,7 +222,6 @@ async function retire(q: Query, r: { target: string; replacement: string | null;
     written += (await q(RETIRE_CARRIED, [r.target, chunk, now, covered])).rowCount;
   }
   written += (await q(RETIRE_PLAIN, [r.target, now, gone])).rowCount;
-  await replaced(q, r.target, r.replacement);
   return written;
 }
 
@@ -287,6 +286,8 @@ export async function record(q: Query, result: ScanResult, now: Date): Promise<R
   for (const r of plan.retire) written += await retire(q, r, now);
   written += await zerowire(q, result.zerowire);
   await expireVerdicts(q, now);
+  // After the expiry, so a verdict this pass ended keeps no finding from its replacement's fix task.
+  for (const r of plan.retire) if (r.replacement !== null) await replaced(q, r.target, r.replacement);
   await oweScanned(q);
   await purgeResolved(q, now);
   const notes = [...(plan.stale ? [plan.stale] : []), ...plan.skipped.map((s) => s.why), ...plan.unverified.map((u) => `${u.target}: ${u.why}`)];

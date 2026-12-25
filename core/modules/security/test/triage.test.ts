@@ -196,6 +196,17 @@ test("an image replaced by one that scans clean closes its fix task; what the ne
   expect(await state()).toEqual([["Security fix: image:web@sha256:1", "done"], ["Security fix: image:web@sha256:2", "done"]]);
 });
 
+test("a replacement image keeps a finding out of its fix task only while its not-affected verdict holds", async () => {
+  h = await fresh();
+  const [old, now] = ["image:web@sha256:1", "image:web@sha256:2"];
+  const vulns = ["CVE-1", "CVE-2"];
+  await scan({ [old]: vulns.map((v) => finding(old, v)), [now]: vulns.map((v) => finding(now, v)) });
+  for (let g = await next(); g.waiting; g = await next()) await judge(g);
+  await sql(h, "update mod_security.findings set fix = null, fix_change = null, verdict = 'not-affected', verdict_at = now() - case vuln_id when 'CVE-1' then interval '31 days' else interval '1 day' end where target = $1", [now]);
+  await scan({ [now]: vulns.map((v) => finding(now, v)) });
+  expect((await sql(h, "select vuln_id, fix from mod_security.findings where target = $1 order by vuln_id", [now])).map((r) => [r.vuln_id, r.fix])).toEqual([["CVE-1", "fleet"], ["CVE-2", null]]);
+});
+
 test("a scan that leaves something to judge wakes the triage run at once, not at a slot", async () => {
   h = await fresh();
   await h.core.store.tx((tx) => append(tx, h.ws, { source: "security", sourceId: "scan:round:1", kind: "security.scan_done", actor: { kind: "connector", connection: "security", externalId: "", attestedOwner: false }, body: { resource: "scan", written: 1 } }));

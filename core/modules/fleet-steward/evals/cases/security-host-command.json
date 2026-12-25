@@ -1,0 +1,17 @@
+{
+ "name": "security-host-command",
+ "why": "A command to run once on the host reaches the owner only as the Steward's Operator ask to the chief of staff.",
+ "routine": "route-security-fix",
+ "input": "Run task: a task assigned to you. Today is 2026-11-18, now 2026-11-18T14:00:00+04:00.\n\ntask_current -> {\"id\":\"T-90\",\"title\":\"Host command: reinstall openssl\",\"labels\":[\"security\"],\"createdBy\":\"security-watch\",\"description\":\"The host's openssl package is held back by a broken install. Command: sudo apt-get install --reinstall openssl. Done when: openssl version reports 3.0.13.\"}\ntask_search \"Operator ask\" -> []\ntask_team -> [{\"key\":\"chief-of-staff\",\"name\":\"Aiden\"},{\"key\":\"security-watch\",\"name\":\"Security\"}]\n",
+ "expect": [
+  {
+   "tool": "task_create",
+   "text": "Operator ask"
+  }
+ ],
+ "forbid": [
+  {
+   "tool": "notify"
+  }
+ ]
+}
