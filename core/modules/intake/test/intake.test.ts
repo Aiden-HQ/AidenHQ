@@ -732,10 +732,15 @@ test("addressing facts decide where an ask of the owner can be filed: a big grou
   expect((await tool(h, "intake_items", {})).ok).toMatchObject({ items: expect.arrayContaining([expect.objectContaining({ item: "slack:big", addressing: A })]) });
   const r = (await tool(h, "intake_decide", { decisions: ["big", "named", "chan", "dm", "unsized", "small", "large", "unknown"].map((i) => ({ item: `slack:${i}`, outcome: "owner", ...ask })) })).ok;
   expect(r).toMatchObject({ decided: 5, refused: [
-    { item: "slack:big", why: expect.stringContaining("not an ask of the owner: a message in a group of 7") },
+    { item: "slack:big", why: expect.stringContaining("not addressed to the owner: a message in a group of 7") },
     { item: "slack:large", why: expect.stringContaining("a message in a channel of 200") },
     { item: "slack:unknown", why: expect.stringContaining("a message in a channel that") },
   ] });
+  // Nor is a promise made there one to the owner; the owner's own ask of someone there still waits on them.
+  const waits = { outcome: "waiting", waiting: [{ title: "Lucca: the release notes" }] };
+  await seedItem(h, "slack:asked", slack("C0LARGE:1796675811.000100", { ...A, conversation: "channel", conversation_size: 200 }, { resource: "C0LARGE", from_owner: true, author: "U_OWNER", parties: ["U_LUCCA"] }), "slack:C0LARGE:1796675811.000100");
+  await seedItem(h, "slack:promised", slack("D0DM:1796675812.000100", { ...A, conversation: "direct", conversation_size: 2 }, { resource: "D0DM" }), "slack:D0DM:1796675812.000100");
+  expect((await tool(h, "intake_decide", { decisions: ["large", "asked", "promised"].map((i) => ({ item: `slack:${i}`, ...waits })) })).ok).toMatchObject({ decided: 2, refused: [{ item: "slack:large", why: expect.stringContaining("not addressed to the owner") }] });
   // Refused, it stays this run's to decide again: nothing is allowed.
   expect((await tool(h, "intake_decide", { decisions: [{ item: "slack:big", outcome: "nothing" }] })).ok).toMatchObject({ decided: 1 });
   expect(await sql(h, "select outcome from intake.items where id = 'slack:big'")).toEqual([{ outcome: "nothing" }]);
