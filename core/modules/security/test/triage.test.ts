@@ -2,6 +2,7 @@
 // kernel's real consumer.
 import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { append } from "../../../src/events/index.ts";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { saveSetting } from "../../../test/module-world.ts";
@@ -172,4 +173,49 @@ test("a scan that leaves something to judge wakes the triage run at once, not at
     return (await sql(h, "select t.title, w.due_at <= now() as due from core.pending w join core.tasks t on t.id = w.task_id join core.agents a on a.id = t.assignee_agent_id where a.key = 'security-watch'"))[0];
   });
   expect(run).toEqual({ title: "Security scan triage", due: true });
+});
+
+test("an upgrade gives each target with confirmed findings its fix task, then closes the old tasks once, leaving the owner's alone", async () => {
+  h = await fresh();
+  const many = Array.from({ length: 120 }, (_, i) => finding("app:notes", `CVE-${i}`, { package: `lib${i % 3}` }));
+  await scan({ "app:notes": many, "image:web@sha256:1": [finding("image:web@sha256:1", "CVE-1")], "app:mine": [finding("app:mine", "CVE-1")], "app:new": [finding("app:new", "CVE-1")] });
+  await sql(h, "update mod_security.findings set verdict = 'confirmed', verdict_reason = repeat('reachable ', 200), verdict_by = 'security-watch', verdict_at = now() where target <> 'app:new'");
+  const agent = (await sql(h, "select id from core.agents where key = 'security-watch'"))[0]?.id;
+  const owner = (await sql(h, "select id from core.users where role = 'owner'"))[0]?.id;
+  const old = async (number: number, marker: string, o: { owner?: boolean; module?: boolean } = {}) => {
+    const id = (await sql(h, `insert into core.tasks (workspace_id, number, title, status, created_by, created_authority, assignee_agent_id, assignee_user_id, filed_by)
+      values ($1, $2, $3, 'open', '{"kind":"system"}', 'owner', $4, $5, $6) returning id`, [h.ws, number, marker, o.owner ? null : agent, o.owner ? owner : null, o.module ? "security" : null]))[0]?.id;
+    await sql(h, "insert into core.task_markers (workspace_id, task_id, marker) values ($1, $2, $3)", [h.ws, id, marker]);
+    if (o.module) await sql(h, "insert into core.task_markers (workspace_id, task_id, marker, filer, role) values ($1, $2, 'finding-group:abc', 'security', 'owner')", [h.ws, id]);
+  };
+  await old(9001, "finding:app:notes|CVE-1", { module: true });
+  await old(9002, "source:security:target:app:notes");
+  await old(9003, "security:parked:image:web/sha256:1");
+  await old(9004, "source:security:private:app:mine", { owner: true });
+  await old(9005, "security:weekly:2026-W52", { owner: true });
+  // The migration's own statements, over a store that has verdicts.
+  const migration = readFileSync(new URL("../migrations/0018_fixes.sql", import.meta.url), "utf8");
+  await sql(h, `set search_path to mod_security; ${migration.slice(migration.indexOf("update findings set fix = 'fleet'")).replace(/^create table switchover.*$/m, "")}; reset search_path`);
+  const notices = async () => (await sql(h, "select count(*)::int as n from events.log where workspace_id = $1 and kind = 'notice.owner'", [h.ws]))[0]?.n;
+  const before = await notices();
+  for (let i = 0; i < 4; i++) await tick();
+
+  const filed = await tasks();
+  expect(filed.map((t) => [t.title, t.agent, t.status]).sort()).toEqual([
+    ["Close the old security fix tasks", "security-watch", "open"],
+    ["Security fix: app:notes", "security-watch", "open"],
+    ["Security fix: image:web@sha256:1", "security-watch", "open"],
+  ]);
+  const body = String(filed.find((t) => t.title === "Security fix: app:notes")?.body);
+  expect(body.match(/^\*\*Update lib\d to 3\.0\.2\*\*$/gm)).toHaveLength(3);
+  expect(body).toContain("- and 35 more");
+  expect(body.length).toBeLessThan(8_000);
+  const cleanup = String(filed.find((t) => t.title === "Close the old security fix tasks")?.body);
+  expect(cleanup.match(/T-\d+/g)?.sort()).toEqual(["T-9002", "T-9003"]);
+  expect(await sql(h, "select number::int as number, status from core.tasks where number > 9000 and number < 9006 order by number")).toEqual([
+    { number: 9001, status: "cancelled" }, { number: 9002, status: "open" }, { number: 9003, status: "open" }, { number: 9004, status: "open" }, { number: 9005, status: "open" },
+  ]);
+  expect(await notices()).toBe(before);
+  expect(await sql(h, "select 1 from mod_security.switchover")).toEqual([]);
+  expect(await owed()).toBe(0);
 });

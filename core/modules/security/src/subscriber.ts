@@ -3,10 +3,12 @@
 import { isMap, type Effect, type HostApi } from "@aidenhq/core-sdk";
 import { fileFixes } from "./fixes.ts";
 import { advance, type CallEffect } from "./rounds.ts";
+import { closeOld, keepOwners } from "./switchover.ts";
 
 /** The fix tasks owed, then the scan: a scan that can't move on holds back no fix that is owed. */
 async function work(ctx: HostApi, position: string): Promise<(Effect | CallEffect)[]> {
-  const fixes = await fileFixes(ctx, position);
+  await keepOwners(ctx);
+  const fixes = [...(await fileFixes(ctx, position)), ...(await closeOld(ctx, position))];
   try {
     return [...fixes, ...(await advance(ctx, position))];
   } catch (e) {

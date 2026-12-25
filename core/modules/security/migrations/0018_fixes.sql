@@ -14,3 +14,10 @@ create table follow_ups (
   news text,
   primary key (target, whose)
 );
+-- Findings confirmed before fix tasks were filed in code get theirs now: each target is owed once. The change is named by its package, so hundreds of findings read as a few changes.
+update findings set fix = 'fleet', fix_change = left(case when coalesce(fixed_version, '') = '' then 'Find a release that fixes ' || package || ' ' || version else 'Update ' || package || ' to ' || fixed_version end, 1000)
+ where present and verdict = 'confirmed' and out_of_scope_reason is null;
+insert into follow_ups (target, whose) select distinct target, 'fleet' from findings where fix is not null;
+-- One row while the tasks filed before this still have to close (src/switchover.ts); `upto` is the last follow-up owed here. A new install has none.
+create table switchover (upto bigint);
+insert into switchover select (select max(rev) from follow_ups) where exists (select 1 from findings);

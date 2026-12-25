@@ -9,8 +9,10 @@ type Query = HostApi["db"]["query"];
 type Owed = { target: string; whose: string; news: string | null };
 
 const PASS = 50;
-// A task's body lists this many findings; the rest are counted.
-const LISTED = 50;
+// A task's body shows this many changes, this many findings of each and this much of why; the rest are counted. It stays readable, and under what a task may hold.
+const CHANGES = 25;
+const LISTED = 5;
+const REASON = 300;
 const FIX = "security:fix:";
 const keyOf = (o: Pick<Owed, "target" | "whose">): string => `${FIX}${o.whose}:${o.target}`;
 
@@ -66,21 +68,22 @@ function taskFor(o: Owed, findings: Record<string, unknown>[], at: { repo: strin
     : at.private
       ? `${at.repo} takes no security fix pull requests, so nothing here was put on GitHub. The change is yours to make.`
       : `See every finding below fixed${at.repo ? ` in ${at.repo}` : ""}.`;
-  // One paragraph a change: the findings it clears, exploited first.
-  const changes = new Map<string, string[]>();
-  for (const f of findings.slice(0, LISTED)) {
-    const change = `**${text(f.fix_change)}**${text(f.verdict_reason) ? `\n${text(f.verdict_reason)}` : ""}`;
-    const line = `- ${text(f.severity)} ${text(f.vuln_id)}${f.exploited === true ? " (exploited)" : ""}: ${text(f.package)} ${text(f.version)}${text(f.fixed_version) ? `, fixed in ${text(f.fixed_version)}` : ""}${f.present === true ? "" : " (its target left the scan)"} ${text(f.url)}`.trimEnd();
-    changes.set(change, [...(changes.get(change) ?? []), line]);
-  }
-  const more = findings.length - LISTED;
+  // One paragraph a change: why, and the findings it clears, exploited first.
+  const changes = new Map<string, Record<string, unknown>[]>();
+  for (const f of findings) changes.set(text(f.fix_change), [...(changes.get(text(f.fix_change)) ?? []), f]);
+  const paragraph = ([change, fs]: [string, Record<string, unknown>[]]): string => {
+    const why = text(fs[0]?.verdict_reason);
+    const lines = fs.slice(0, LISTED).map((f) => `- ${text(f.severity)} ${text(f.vuln_id)}${f.exploited === true ? " (exploited)" : ""}: ${text(f.package)} ${text(f.version)}${text(f.fixed_version) ? `, fixed in ${text(f.fixed_version)}` : ""}${f.present === true ? "" : " (its target left the scan)"} ${text(f.url)}`.trimEnd().slice(0, 500));
+    return [`**${change}**`, why.length > REASON ? `${why.slice(0, REASON)}…` : why, ...lines, fs.length > LISTED ? `- and ${fs.length - LISTED} more` : ""].filter(Boolean).join("\n");
+  };
+  const more = changes.size - CHANGES;
   return {
     title: `${o.whose === "owner" ? "Security decision" : at.private ? "Private security fix" : "Security fix"}: ${o.target}`.slice(0, 200),
     body: [
       `${lead} The scan closes this task once it no longer finds any of them.`,
       o.target.startsWith("image:") ? imageNote(o.target) : "",
-      ...[...changes].map(([change, lines]) => `${change}\n${lines.join("\n")}`),
-      more > 0 ? `And ${more} more.` : "",
+      ...[...changes].slice(0, CHANGES).map(paragraph),
+      `${more > 0 ? `And ${more} more changes. ` : ""}Every finding with its full evidence: src_security.findings where target = '${o.target}' and verdict = 'confirmed'.`,
     ].filter(Boolean).join("\n\n"),
     priority: findings.some((f) => f.exploited === true) ? "urgent" : findings.some((f) => f.severity === "critical") ? "high" : "medium",
   };
