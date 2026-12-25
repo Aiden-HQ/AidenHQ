@@ -160,8 +160,8 @@ export const HostFns = {
   "writes.echo": fn(z.strictObject({ target: z.string().regex(/^[\w:.-]{1,200}$/), text: z.string().min(1).max(262_144) }), z.looseObject({ echo: z.enum(["own", "pending", "none"]), task: z.string().optional() })),
   "tasks.find": fn(
     z
-      .strictObject({ keys: Strs.optional(), markers: Strs.optional(), task: z.uuid().optional(), number: z.number().int().positive().optional(), label: z.string().min(1).max(60).optional(), counterparty: z.string().min(1).max(500).optional(), after: z.string().regex(/^\d+$/).optional() })
-      .refine((a) => [a.keys, a.markers, a.task, a.number, a.label, a.counterparty].filter((x) => x !== undefined).length === 1, "name one of keys, markers, task, number, label or counterparty"),
+      .strictObject({ keys: Strs.optional(), markers: Strs.optional(), task: z.uuid().optional(), number: z.number().int().positive().optional(), label: z.string().min(1).max(60).optional(), counterparty: z.string().min(1).max(500).optional(), owner_open: z.literal(true).optional(), after: z.string().regex(/^\d+$/).optional() })
+      .refine((a) => [a.keys, a.markers, a.task, a.number, a.label, a.counterparty, a.owner_open].filter((x) => x !== undefined).length === 1, "name one of keys, markers, task, number, label, counterparty or owner_open"),
     z.looseObject({
       tasks: z.array(
         z.looseObject({

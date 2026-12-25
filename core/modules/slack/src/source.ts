@@ -1123,12 +1123,12 @@ export async function webhook(push: Push, envelope: { type: string; payload: unk
       if (rows.length || (await push.openAsk(team, channel, thread))) mapped = { ...mapped, needed: true };
     }
     // A pin is state as well as an event: the scope's held pins follow it, so the daily listing announces nothing already seen.
-    if (mapped?.event.kind === "reaction_added" || mapped?.event.kind === "reaction_removed") {
+    if (mapped?.event.kind === "reaction_added" || mapped?.event.kind === "reaction_removed" || mapped?.event.kind === "reaction") {
       const target = isObj(mapped.event.data?.target) ? mapped.event.data.target : {};
       const root = await rootOf(push.read, team, String(target.channel), String(target.ts));
       if (root) mapped = { ...mapped, event: { ...mapped.event, thread: root } };
       const k = `${PIN}${String(target.channel)}:${String(target.ts)}`;
-      return { account, scope: pinsScope(team), items: [{ at: reactionAt(ev) ?? at, events: [mapped.event], requiredBy: ["intake"] }], state: mapped.event.kind === "reaction_added" ? { set: { [k]: true } } : { del: [k] } };
+      return { account, scope: pinsScope(team), items: [{ at: reactionAt(ev) ?? at, events: [mapped.event], requiredBy: ["intake"] }], ...(mapped.event.kind === "reaction" ? {} : { state: mapped.event.kind === "reaction_added" ? { set: { [k]: true } } : { del: [k] } }) };
     }
     const w = eventWrite(p, { team, domain: "" }, guarded(type, dm));
     const e = mapped?.event;

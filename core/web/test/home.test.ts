@@ -175,13 +175,11 @@ describe("Home", () => {
     await shows("the drawer's form", () => !!draft());
     await typeInto(draft()!, "The second one");
     await act(async () => byText(el.querySelector(".home-drawer")!, "Dismiss").click());
-    await shows("the row leaving", () => !!el.querySelector("#need-answer-t2.need-out"));
-    await act(async () => void el.querySelector("#need-answer-t2")!.dispatchEvent(new Event("animationend", { bubbles: true })));
     expect(el.querySelector("#need-answer-t2")).toBeNull();
     await act(async () => byText(el.querySelector(".home-drawer")!, "Send answer").click());
     await shows("the answer refused", () => el.querySelector(".home-drawer")!.textContent!.includes("Not sent: this is being closed"));
     await act(async () => refuse());
-    await shows("the row back", () => !!el.querySelector("#need-answer-t2:not(.need-out)"));
+    await shows("the row back", () => !!el.querySelector("#need-answer-t2"));
     expect(draft()!.value).toBe("The second one");
     expect(sent.filter((s) => s.method === "POST").map((s) => s.path)).toEqual(["/api/tasks/t2/close"]);
     expect(toastTexts().at(-1)).toBe("Already handled, or it changed");
@@ -244,6 +242,16 @@ describe("Home", () => {
     const late = await mount(undefined, only(q(new Date(Date.now() - 1000).toISOString())));
     expect(late.el.querySelector("#need-question-q1")?.textContent).toContain("Expired: not answered in time");
     expect(byText(late.el.querySelector("#need-question-q1")!, "Share it")).toBeUndefined();
+  });
+
+  it("the next to-do takes a dismissed one's place at the click, before the kernel answers, so the list keeps its height", async () => {
+    const many = Array.from({ length: 12 }, (_, i) => ({ ...todo, title: `Thing ${i}`, id: `p${i}`, since: "2026-12-07T07:00:00Z", task: task(200 + i, `Thing ${i}`) }));
+    const { el } = await mount((path) => (path.endsWith("/close") ? new Promise(() => {}) : undefined), only(...many));
+    const titles = () => [...el.querySelectorAll(".hl-todo-title")].map((t) => t.textContent);
+    expect(titles()).toEqual(many.slice(0, 10).map((r) => r.title));
+    await act(async () => el.querySelector<HTMLButtonElement>("[aria-label='Dismiss: Thing 3']")!.click());
+    expect(titles()).toEqual(many.filter((_, i) => i !== 3 && i < 11).map((r) => r.title));
+    expect(byText(el, "Show 1 more")).not.toBeUndefined();
   });
 
   it("ticks a to-do off with Undo, and shows ten before Show more", async () => {

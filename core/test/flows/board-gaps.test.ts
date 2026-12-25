@@ -98,16 +98,17 @@ test("an answer names the wait it answers, and one the task has moved past is re
   expect((await x.q("select count(*)::int as n from core.comments where task_id = $1 and body = 'Acme'", [task]))[0].n).toBe(1);
 });
 
-test("Home's needs page past the first ten, and a page past the end still counts them", async () => {
+test("Home's needs page past the first read, and a page past the end still counts them", async () => {
   const x = await open();
-  for (let i = 0; i < 12; i++) expect((await x.call("POST", "/api/tasks", { input: { title: `Reply ${i}`, assignee: "me", labels: ["needs-response"] } })).status).toBe(200);
+  for (let i = 0; i < 32; i++) expect((await x.call("POST", "/api/tasks", { input: { title: `Reply ${i}`, assignee: "me", labels: ["needs-response"] } })).status).toBe(200);
   const home = z.object({ needs: Rows }).parse((await x.call("GET", "/api/home")).body);
-  expect([home.needs.total, home.needs.rows.length]).toEqual([12, 10]);
-  const rest = Rows.parse((await x.call("GET", "/api/home/needs", { input: { offset: "10" } })).body);
-  expect([rest.total, rest.rows.length]).toEqual([12, 2]);
+  // More than the ten it shows: the next takes a closed one's place without a read.
+  expect([home.needs.total, home.needs.rows.length]).toEqual([32, 30]);
+  const rest = Rows.parse((await x.call("GET", "/api/home/needs", { input: { offset: "30" } })).body);
+  expect([rest.total, rest.rows.length]).toEqual([32, 2]);
   const all = Rows.parse((await x.call("GET", "/api/home/needs", { input: {} })).body);
-  expect(all.rows.length).toBe(12);
-  expect(Rows.parse((await x.call("GET", "/api/home/needs", { input: { offset: "40" } })).body)).toEqual({ total: 12, rows: [] });
+  expect(all.rows.length).toBe(32);
+  expect(Rows.parse((await x.call("GET", "/api/home/needs", { input: { offset: "40" } })).body)).toEqual({ total: 32, rows: [] });
 });
 
 test("Home names today's brief until it is read", async () => {
