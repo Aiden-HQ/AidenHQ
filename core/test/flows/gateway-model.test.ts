@@ -928,6 +928,24 @@ test("an upstream that drops a required tool argument is asked around once, and 
   expect(w.or.requests[2]?.body["provider"]).toEqual({ ...ZDR_ROUTING, ignore: ["badhost"] });
 });
 
+test("a call repeated for the same answer moves the run to another upstream, once per repeat", async () => {
+  const w = await world();
+  const streak = (call: string, n: number) => w.db.owner.pool.query("update core.sandboxes set run_state = jsonb_build_object('streak', jsonb_build_object('call', $1::text, 'answer', 'a', 'n', $2::int))", [call, n]);
+  const reply = (id: string) => ({ ...sse({ type: "response.created", response: { id } }, { type: "response.completed", response: { id, usage: { input_tokens: 1, output_tokens: 1, cost: 0.01 } } }), headers: { "x-generation-id": id } });
+  const ask = async () => void (await (await w.post("/api/v1/responses", { model: MODEL, input: "a", stream: true })).text());
+  w.or.served("gen-r1", "BadHost", "badhost");
+  w.or.served("gen-r2", "GoodHost", "goodhost");
+  w.or.reply(reply("gen-r1"), reply("gen-r2"), reply("gen-r3"));
+  // A first answer is no repeat.
+  await streak("c1", 1);
+  await ask();
+  await streak("c1", 2);
+  await ask();
+  // The harness's own tools leave the streak as it was: the upstream that took over is kept.
+  await ask();
+  expect(w.or.requests.map((r) => r.body["provider"])).toEqual([{ ...ZDR_ROUTING }, { ...ZDR_ROUTING, ignore: ["badhost"] }, { ...ZDR_ROUTING, ignore: ["badhost"] }]);
+});
+
 test("a re-ask no upstream can serve replays the first answer and leaves the model available", async () => {
   const w = await world({ gw: { holdMs: 2_000 } });
   const ns = (n: number) => ({ type: "namespace", name: "mcp__aidenhq", tools: Array.from({ length: n }, (_, i) => ({ type: "function", name: `t${i}`, parameters: { type: "object", properties: {} } })) });

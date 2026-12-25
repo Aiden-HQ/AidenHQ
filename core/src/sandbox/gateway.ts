@@ -394,6 +394,7 @@ function prepare(route: ModelRoute, raw: string, parsed: Record<string, unknown>
 export type Pause = { kind: "quota" | "auth"; resetAt?: string; message: string };
 // `affinity`: one stable name for the caller (its agent, a check's module): OpenRouter keeps it on one upstream host, whose
 // prompt cache then serves its next run.
+// `repeat`: names the call the run just made again for the same answer: the next answer is asked of another upstream.
 // `token`: the box's own credential, which reaches the box's shell (its `aidenhq` and `gh` commands call the kernel with it):
 // wherever it shows up in what the model is sent (a command that printed the environment, a file read), it goes up masked,
 // so the model never holds it to repeat, store or work around its tools with.
@@ -415,7 +416,7 @@ const pause = (ms: number, signal: AbortSignal) =>
 type Inspect = () => { generation: string | undefined; lost: string[]; failure: string | undefined };
 type Out = { res: Response; inspect?: Inspect } | { retry: { afterMs?: number | undefined } } | { reask: true };
 
-export async function forwardModel(call: { confirm?: boolean; env: SpendRef; models: readonly string[] | null; route: ModelRoute; req: Request; token: string; web?: boolean; toolless?: boolean; provider?: BoxProvider; affinity?: string; paused?(p: Pause): Promise<void>; failed?(kind: ModelErrorKind, message: string): Promise<void>; refused?(code: string, why: string): Promise<void>; admitted?(): Promise<void> }, d: GatewayDeps): Promise<Response> {
+export async function forwardModel(call: { confirm?: boolean; env: SpendRef; models: readonly string[] | null; route: ModelRoute; req: Request; token: string; web?: boolean; toolless?: boolean; provider?: BoxProvider; affinity?: string; repeat?: string; paused?(p: Pause): Promise<void>; failed?(kind: ModelErrorKind, message: string): Promise<void>; refused?(code: string, why: string): Promise<void>; admitted?(): Promise<void> }, d: GatewayDeps): Promise<Response> {
   const { env, models, route, req } = call;
   // A terminal answer is also told to the run (its box's state), so the run's recovery reads the typed outcome rather than text.
   const refuse = async (kind: ModelErrorKind, message: string, extra: Record<string, unknown> = {}) => (await call.failed?.(kind, message).catch((e: unknown) => log("error", "sandbox gateway", "recording a call's outcome failed", e)), typed(kind, message, extra));
@@ -465,6 +466,7 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
   // its answer is held and asked around once. A request that carried `deferred_tools` stays on the pass-through path.
   const mayLose = provider === "openrouter" && route === "responses" && needs.size > 0;
   const read = (status: number, text: string): Classified => d.classify?.(provider, status, text) ?? byStatus(status, text);
+  if (call.repeat !== undefined && key && AVOIDED.get(avoidKey)?.repeat !== call.repeat) await avoidRepeating(call.repeat, key);
   for (let n = 1; ; ) {
     const out = await attempt();
     if ("res" in out) {
@@ -482,6 +484,17 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
     if (req.signal.aborted) return error(499, "client_closed_request", "the client closed the request");
   }
 
+  // An upstream can drop part of a call's arguments (a field inside a list), which no schema check here sees: the model means the
+  // whole call, the tool answers the same refusal, and the caller's affinity keeps it on that upstream. Once per repeat, since the
+  // harness's own tools do not end one.
+  async function avoidRepeating(repeat: string, bearer: string): Promise<void> {
+    const { rows } = await d.store.pool.query("select generation_id from core.spend where workspace_id = $1 and parent_id = $2 and generation_id is not null order by at desc limit 1", [env.ws, env.id]);
+    const generation = rows[0]?.generation_id;
+    const upstream = typeof generation === "string" ? await servedBy({ upstream: d.upstream ?? OPENROUTER, key: bearer, generation, deadlineMs: 5_000, signal: req.signal }) : undefined;
+    rememberAvoided(avoidKey, upstream, repeat);
+    if (upstream) log("warn", "sandbox gateway", `${upstream} wrote the same tool call again for the same answer: this run avoids it from now on`);
+  }
+
   // One held answer, judged once: a whole answer that lost a required argument is asked again from another upstream; every
   // other answer, and any fallback, goes on exactly as it came.
   async function askAround(first: Response, stream: ReadableStream<Uint8Array>, inspect: Inspect): Promise<Response> {
@@ -494,7 +507,7 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
       return replay(first, held);
     }
     if (req.signal.aborted) return replay(first, held);
-    const avoid = [...new Set([...(AVOIDED.get(avoidKey) ?? []), upstream])];
+    const avoid = [...new Set([...(AVOIDED.get(avoidKey)?.upstreams ?? []), upstream])];
     const second = await attempt(avoid, true, d.holdMs ?? HOLD_MS);
     // No other upstream would take it (or the retry failed): the first answer goes on, and the run keeps its routing.
     if (!("res" in second) || !second.res.ok || !second.res.body) {
@@ -532,7 +545,7 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
       return { res: provider === "openrouter" ? error(503, "no_upstream_key", "no OpenRouter key is set for this install") : error(503, "no_provider", `this kernel serves no ${provider} calls`) };
     }
     // ZDR is written last, so nothing in the body can unset it; the run's learned upstreams are ignored beside it.
-    const ignored = [...new Set([...(AVOIDED.get(avoidKey) ?? []), ...avoid])];
+    const ignored = [...new Set([...(AVOIDED.get(avoidKey)?.upstreams ?? []), ...avoid])];
     const sent = provider === "openrouter" ? { ...body, provider: { ...ZDR_ROUTING, ...(ignored.length ? { ignore: ignored } : {}) } } : body;
     const t0 = Date.now();
     let firstAt: number | undefined;
@@ -839,14 +852,15 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
   }
 }
 
-// The upstreams each run avoids (keyed by its envelope), learned from its own lost-argument answers; the oldest run is forgotten past the cap.
-const AVOIDED = new Map<string, string[]>();
+// The upstreams each run avoids (keyed by its envelope), learned from its own lost-argument answers and repeated calls (`repeat`: the
+// last one acted on); the oldest run is forgotten past the cap.
+const AVOIDED = new Map<string, { upstreams: string[]; repeat?: string | undefined }>();
 const AVOIDED_MAX = 1000;
-function rememberAvoided(key: string, upstream: string): void {
+function rememberAvoided(key: string, upstream: string | undefined, repeat = AVOIDED.get(key)?.repeat): void {
   // Merged with what the run learned meanwhile (another call may have retried at the same time).
-  const learned = [...new Set([...(AVOIDED.get(key) ?? []), upstream])];
+  const learned = [...new Set([...(AVOIDED.get(key)?.upstreams ?? []), ...(upstream === undefined ? [] : [upstream])])];
   AVOIDED.delete(key);
-  AVOIDED.set(key, learned);
+  AVOIDED.set(key, { upstreams: learned, repeat });
   if (AVOIDED.size > AVOIDED_MAX) AVOIDED.delete(AVOIDED.keys().next().value ?? "");
 }
 

@@ -117,12 +117,12 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
       }
       if (c.kind !== "session") return { c, spec: undefined };
       const { rows } = await tx.query(
-        "select spec, provider, agent_id::text as agent_id, case when run_state ? 'spendLimit' then coalesce(run_state->'spendLimit'->>'id', '') end as spend_limit_id from core.sandboxes where workspace_id = $1 and id = $2 and gen = $3",
+        "select spec, provider, agent_id::text as agent_id, case when run_state ? 'spendLimit' then coalesce(run_state->'spendLimit'->>'id', '') end as spend_limit_id, case when (run_state->'streak'->>'n')::int > 1 then concat(run_state->'streak'->>'call', ':', run_state->'streak'->>'n') end as repeat from core.sandboxes where workspace_id = $1 and id = $2 and gen = $3",
         [c.ws, c.sandbox, c.gen],
       );
       if (!rows[0]) return { refused: "ended" };
       const spec = SessionRow.safeParse(rows[0].spec);
-      if (spec.success) return { c, spec: spec.data, provider: String(rows[0].provider), agentId: typeof rows[0].agent_id === "string" ? rows[0].agent_id : undefined, spendLimitId: typeof rows[0].spend_limit_id === "string" ? rows[0].spend_limit_id : undefined };
+      if (spec.success) return { c, spec: spec.data, provider: String(rows[0].provider), agentId: typeof rows[0].agent_id === "string" ? rows[0].agent_id : undefined, spendLimitId: typeof rows[0].spend_limit_id === "string" ? rows[0].spend_limit_id : undefined, repeat: typeof rows[0].repeat === "string" ? rows[0].repeat : undefined };
       const why = `its session record no longer parses (${(sessionRowError(rows[0].spec) ?? "").slice(0, 300)})`;
       await tx.query(
         `update core.sandboxes set stop_reason = 'fault', run_state = coalesce(run_state, '{}'::jsonb) || jsonb_build_object('stalled', $4::text), updated_at = now()
@@ -140,7 +140,7 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     const out = await resolve(req);
     return "refused" in out ? undefined : out;
   };
-  type Who = { c: SandboxCaller; spec: SessionRow | undefined; provider?: string; model?: boolean; module?: string | undefined; agentId?: string | undefined; spendLimitId?: string | undefined };
+  type Who = { c: SandboxCaller; spec: SessionRow | undefined; provider?: string; model?: boolean; module?: string | undefined; agentId?: string | undefined; spendLimitId?: string | undefined; repeat?: string | undefined };
   const box = (h: (who: Who, req: Request, params: Record<string, string>) => Promise<Response>) => async (req: Request, params: Record<string, string>) => {
     if (!fromLauncher(req)) return status(403, "forbidden");
     const who = await resolve(req);
@@ -156,7 +156,7 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
   // An agent run on a plan calls its box tools' models (self-review) on that plan.
   const boxProvider = (s: { provider?: string | undefined }): BoxProvider | undefined =>
     s.provider === "openrouter" || s.provider === "chatgpt" || s.provider === "claude" ? s.provider : undefined;
-  const session = (who: Who) => (who.c.kind === "session" && who.spec ? { c: who.c, spec: who.spec, provider: who.provider, agentId: who.agentId, spendLimitId: who.spendLimitId } : undefined);
+  const session = (who: Who) => (who.c.kind === "session" && who.spec ? { c: who.c, spec: who.spec, provider: who.provider, agentId: who.agentId, spendLimitId: who.spendLimitId, repeat: who.repeat } : undefined);
 
   const models: SandboxRoute[] = MODEL_ROUTES.map((route) => ({
     method: "POST",
@@ -190,7 +190,7 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
       // erase a newer refusal (each refusal carries its own id; a legacy id-less marker is '').
       const clearSeen = s.spendLimitId === undefined ? undefined : () => store.tx(async (tx) => void (await tx.query("update core.sandboxes set run_state = coalesce(run_state, '{}'::jsonb) - 'spendLimit' where workspace_id = $1 and id = $2 and gen = $3 and run_state ? 'spendLimit' and coalesce(run_state->'spendLimit'->>'id', '') = $4", [box.ws, box.id, box.gen, s.spendLimitId])));
       const refused = (code: string, why: string) => (code === "spend_limit" ? spendLimit(why) : (clearSeen?.() ?? Promise.resolve()));
-      return forwardModel({ env: { ws: s.c.ws, id: s.c.envelope }, models: s.spec.models, route, req, token: bearer(req) ?? "", web, ...(s.spec.toolless ? { toolless: true } : {}), provider, ...(s.agentId ? { affinity: `agent:${s.agentId}` } : {}), paused, failed, refused, ...(clearSeen ? { admitted: clearSeen } : {}) }, { ...d.gateway, store });
+      return forwardModel({ env: { ws: s.c.ws, id: s.c.envelope }, models: s.spec.models, route, req, token: bearer(req) ?? "", web, ...(s.spec.toolless ? { toolless: true } : {}), provider, ...(s.agentId ? { affinity: `agent:${s.agentId}` } : {}), ...(s.repeat ? { repeat: s.repeat } : {}), paused, failed, refused, ...(clearSeen ? { admitted: clearSeen } : {}) }, { ...d.gateway, store });
     }),
   }));
 
