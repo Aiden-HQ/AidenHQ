@@ -25,7 +25,9 @@ type Added = Map<string, Set<number> | "all">;
 function addedLines(): Added | null {
   let diff: string;
   let untracked: string[] = [];
-  if (staged) diff = git("diff", ...DIFF, "--cached");
+  // A merge commit is judged against the side it merges in, whose lines were judged there; the branch's own were judged as it committed them.
+  const merging = staged && spawnSync("git", ["rev-parse", "-q", "--verify", "MERGE_HEAD"], { cwd }).status === 0;
+  if (staged) diff = git("diff", ...DIFF, "--cached", ...(merging ? ["MERGE_HEAD"] : []));
   else {
     const ci = process.env.GITHUB_ACTIONS === "true";
     let base = process.env.AIDENHQ_BASE;
