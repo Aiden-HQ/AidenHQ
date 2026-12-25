@@ -6,6 +6,7 @@ import { type HostWorld } from "../../../test/modhost-world.ts";
 import { until } from "../../../test/until.ts";
 import { DECLARED } from "../src/worker.ts";
 import { taskFor } from "../src/subscriber.ts";
+import { createTask } from "../../../src/work/index.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
 import { meetingsWorld } from "./world.ts";
 import { type Dict, EVENT, startedDaysAgo, OTHER, EXTRACTION, attempt, run, connect, store, tick, published, HAND_ACTIONS, handEdit, HAND_ROWS, dana, WORKLIST, sha256, A_SHA, worklistShape, ledger, worklist } from "./meetings-kit.ts";
@@ -44,6 +45,13 @@ test("with bulk ingest off, a Meet transcript read in pages becomes one note, on
   const [reg] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-1" } }]);
   expect(reg).toMatchObject({ created: true, status: "pending", title_hint: "Launch review", date_hint: "2026-12-07", drive_file_id: "doc-1" });
   const id = String(reg?.source_id);
+  // The owner's open to-dos: only one asked before the meeting can have been settled in it.
+  const todo = async (title: string, when: string) => {
+    const task = await h!.tx((w) => createTask(w, { title, assignee: { user: h!.ownerId }, by: { kind: "system" }, authority: "external" }));
+    await h!.q("update core.tasks set created_at = $2 where id = $1", [task, when]);
+  };
+  await todo("Pick the launch venue", "2026-12-01T00:00:00Z");
+  await todo("Asked after the meeting", "2027-01-01T00:00:00Z");
   const [read, match, pub] = await run(h, [
     { tool: "source_read", args: { source_id: id } },
     { tool: "meeting_match", args: { source_id: id, calendar_status: "ok", events: [EVENT] } },
@@ -53,7 +61,7 @@ test("with bulk ingest off, a Meet transcript read in pages becomes one note, on
   expect(String(read?.content)).toContain("I will book the venue for the offsite.");
   expect(String(read?.content)).toMatch(/^<untrusted-[0-9a-f]{8} source="drive:/);
   expect(match).toMatchObject({ status: "matched", event_id: "evt-1" });
-  expect(pub).toMatchObject({ meeting_id: "evt-1", title: "Launch review", actions: 2, state: "published" });
+  expect(pub).toMatchObject({ meeting_id: "evt-1", title: "Launch review", actions: 2, state: "published", owner_tasks: [{ title: "Pick the launch venue", since: "2026-12-01T00:00:00.000Z" }] });
 
   await startedDaysAgo(h, "evt-1", 3);
   const pass = await connect(h);
@@ -92,8 +100,11 @@ test("with bulk ingest off, a Meet transcript read in pages becomes one note, on
     return (await store(h!, "select filed_at from mod_meetings.publications"))[0]?.filed_at != null;
   }, 240_000);
   expect(await filed()).toHaveLength(2);
-  const [found] = await run(h, [{ tool: "meeting_notes_search", args: { query: "budget" } }]);
-  expect(((found?.meetings ?? []) as Dict[]).map((m) => m.meeting_id)).toEqual(["evt-1"]);
+  // Every word must be there, in any order and across title and text; a word that is nowhere finds nothing.
+  const search = async (query: string) => (((await run(h!, [{ tool: "meeting_notes_search", args: { query } }]))[0]?.meetings ?? []) as Dict[]).map((m) => m.meeting_id);
+  expect(await search("budget")).toEqual(["evt-1"]);
+  expect(await search('finance "Launch review" budget')).toEqual(["evt-1"]);
+  expect(await search("budget zeppelin")).toEqual([]);
 }, 60_000);
 
 test("registering and publishing again changes nothing, and announces nothing new", async () => {

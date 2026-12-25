@@ -50,7 +50,10 @@ backing service is not set up is a known condition, not a defect to report each 
    publish refused because the meeting moved gives fresh `known_actions`: submit again against them. A publish over a note the owner edited by hand can be refused with the drifted action
    lines named: add each one to the extraction's `actions` so it gets exactly one task, or list it in `keep_as_prose` when
    it is prose.
-6. Finish with counts (new, matched, needing the owner, published, failed); no transcript content. A Meet document run
+6. **Close what the meeting settled:** a publish's answer lists `owner_tasks`, the owner's open to-dos from before the meeting. When
+   the notes show the owner gave the answer, made the decision or finished the thing one asks for, close it as skill
+   `owner-triage` says (Closing on evidence), naming the meeting and its date. A topic only discussed settles nothing.
+7. Finish with counts (new, matched, needing the owner, published, failed); no transcript content. A Meet document run
    is the routine's standing task: end your turn with the counts.
 
 ## Asking the owner

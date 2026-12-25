@@ -4,6 +4,7 @@
 // supplies the calendar events and the extraction.
 import { createHash } from "node:crypto";
 import { canonicalJson, str, type HostApi, isMap, Refused } from "@aidenhq/core-sdk";
+import { ownerTasks } from "@aidenhq/core-sdk/official";
 import { type Action, type Extraction, hasUsableText, inline, keyedActions, stubExtraction, withoutKeys } from "./extraction.ts";
 import { actionLine, actionLines, comparableActionLine, noteActionLines, renderNote } from "./note.ts";
 import { meetDocKind, parseMeetDocTitle } from "./parse.ts";
@@ -1077,7 +1078,8 @@ async function resolve(input: unknown, ctx: HostApi): Promise<Dict> {
 async function publish(input: unknown, ctx: HostApi): Promise<Dict> {
   const a = checked<{ source_id: string; extraction?: Extraction; title?: string; known_rev?: number }>(input);
   const { cfg } = await owner(ctx);
-  return ctx.db.tx(async ({ query: q }) => {
+  let met: string | undefined;
+  const done = await ctx.db.tx(async ({ query: q }) => {
     // The file's lock, then the revision lock, before any read of the source, its decision or its link: a registration, a
     // match, a resolution or another publish waits, so everything read below holds until this commits.
     const { rows: f } = await q("select file_id from sources where id = $1", [a.source_id]);
@@ -1129,8 +1131,11 @@ async function publish(input: unknown, ctx: HostApi): Promise<Dict> {
     const { rows: left } = await q("select distinct l.meeting_id from meeting_sources l join sources o on o.id = l.source_id where o.file_id = $1 and o.seq < $2 and l.meeting_id <> $3", [s.file_id, s.seq, m.id]);
     for (const r of left) await orphan(q, String(r.meeting_id));
     const changed = await saveNote(q, m, title, x, cfg.timezone);
+    if (changed !== "unchanged") met = m.start_at;
     return { source_id: s.id, meeting_id: m.id, title, actions: x.actions.length, state: changed };
   });
+  // What was said may settle an ask made before the meeting: the owner's open to-dos, for the run that just read it.
+  return met === undefined ? done : { ...done, ...(await ownerTasks(ctx.host, { before: Date.parse(met) })) };
 }
 
 /**
@@ -1310,10 +1315,11 @@ async function setAsideFile(input: unknown, ctx: HostApi): Promise<Dict> {
 
 async function search(input: unknown, ctx: HostApi): Promise<Dict> {
   const a = checked<{ query: string; limit?: number }>(input);
+  const words = a.query.match(/[\p{L}\p{M}\p{N}]+/gu) ?? refuse("the query names no word to search for");
   const { rows } = await ctx.db.query(
     `select id, title, start_at, substr(note, 1, 400) as excerpt from meetings
-     where published_at is not null and not deleted and (title ilike $1 or note ilike $1) order by start_at desc limit $2`,
-    [`%${a.query.replace(/[%_\\]/g, "\\$&")}%`, Math.min(a.limit ?? 10, 50)],
+     where published_at is not null and not deleted and concat_ws(E'\\n', title, note) ilike all($1) order by start_at desc limit $2`,
+    [words.map((w) => `%${w}%`), Math.min(a.limit ?? 10, 50)],
   );
   return { meetings: rows.map((r) => ({ meeting_id: String(r.id), title: String(r.title), start_at: r.start_at instanceof Date ? r.start_at.toISOString() : String(r.start_at), excerpt: fence(String(r.excerpt ?? ""), `meeting:${String(r.id)}`) })), notice: UNTRUSTED };
 }
