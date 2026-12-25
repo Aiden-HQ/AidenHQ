@@ -6,7 +6,7 @@ import { cap, head, stripHidden } from "../fence.ts";
 import { error, ok, type Handlers, LIST_MAX } from "../core-kit.ts";
 import { LIST_LIMIT_MAX } from "../../tool-rows/index.ts";
 import { CLOSED_TASK, OPEN_TASK, OWNER_AUTHOR_SQL, taskIdentifier } from "../../kinds/index.ts";
-import { BUCKETS, PRIORITIES, taskBucketSql } from "../../work/index.ts";
+import { BUCKETS, filingKey, PRIORITIES, taskBucketSql } from "../../work/index.ts";
 import { searchMessages } from "../../search/index.ts";
 
 // Reading tasks: the team, the task list, one task with its comments and runs, a run's logs and a search. Each read is the
@@ -67,6 +67,12 @@ function markerLine(all: string[]): string {
 }
 // A page of one comment, or of comments read on from a point, that `task_get` returns: a small reply (R:design.small-replies).
 const READ_FULL = 8_000;
+
+// A marker as it may be stored: as asked, plain, or as a filing key (`source:`).
+const markerForms = (marker: string) => {
+  const key = filingKey(marker);
+  return [marker, key, key.slice("source:".length)];
+};
 
 // Who wrote a comment, as the core knows it: the agent `self` (named `as`), another agent by key, the owner, or the source it came from.
 const Author = z.object({ kind: z.string(), agent: z.string().optional(), connection: z.string().optional() });
@@ -269,9 +275,9 @@ export const TASK_READS = {
       (
         await tx.query(
           `select t.number, t.title, t.status from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id
-           where m.workspace_id = $1 and m.marker = $2 and ($3::boolean or ${OPEN_TASK("t")})
+           where m.workspace_id = $1 and m.marker = any($2) and ($3::boolean or ${OPEN_TASK("t")})
            order by ${CLOSED_TASK("t")}, case when ${CLOSED_TASK("t")} then -t.number else t.number end limit ${LIST_MAX}`,
-          [ws, p.marker ?? "", p.closed === true],
+          [ws, markerForms(p.marker ?? ""), p.closed === true],
         )
       ).rows.map((r) => `#${Number(r.number)} [${String(r.status)}] ${String(r.title)}`),
     );

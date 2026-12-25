@@ -13,6 +13,7 @@ import { render, ToolView, type Context, type Down, type Envelope, type Facts, t
 import type { SkillIndex } from "../modhost/index.ts";
 import { THREAD_BUDGET, THREAD_EACH } from "./fence.ts";
 import { namedIn, tailOf, toolUse } from "./tail.ts";
+import { WEB, WEB_TOOLS } from "../tool-rows/index.ts";
 import { loadOutsiderContext, outsiderToolNames, renderOutsider } from "./outsider-context.ts";
 
 // The context shell: one read transaction loads what a work item's first attempt renders, and the rendered text is
@@ -229,7 +230,7 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
 
   // Past the direct cap, the least used go to the run's tail (tail.ts): ranked once, persisted with the item's context.
   const words = [d.prompts.rules.text, chat ? d.prompts.chat.text : d.prompts.loop.text, agent.handbook, agent.rules ?? "", ...modulePrompts.map((p) => p.text)].join("\n");
-  const tail = await tailOf(tools, () => toolUse(tx, ref.ws, ref.agent, at), new Set([...(d.declared?.().get(agent.key) ?? []), ...namedIn(words, tools)]), await offlineNow(tx, ref.ws));
+  const tail = await tailOf(tools, () => toolUse(tx, ref.ws, ref.agent, at), new Set([...(d.declared?.().get(agent.key) ?? []), ...namedIn(words, tools), ...Object.keys(WEB_TOOLS).map((t) => `${WEB}.${t}`)]), await offlineNow(tx, ref.ws));
   const offered = tools.map((t) => (tail.has(`${t.connection}.${t.tool}`) ? { ...t, tail: true as const } : t));
 
   const t = own;

@@ -21,8 +21,7 @@ const underAny = (f: string, ps: string[]) => ps.some((p) => f === p || f.starts
 const lintPaths = areas.suites.find((s) => s.name === "lint")!.paths;
 const gatedMarkdown = (f: string) => underAny(f, areas.markdown) && underAny(f, lintPaths);
 const docs = files.filter((f) => /^docs\/conventions-[^/]+\.md$/.test(f));
-// The skill's copies of the rules (sync-shared.ts writes them) hold the rule text itself: not checked.
-const skipCites = (f: string) => /^core\/modules\/engineering\/skills\/[^/]+\/references\/conventions-/.test(f) || !TEXT.test(f) || (f.endsWith(".md") && !gatedMarkdown(f)) || f.startsWith("scripts/lint/") || /^docs\/superpowers\//.test(f) || /(^|\/)(test|fixtures)\//.test(f);
+const skipCites = (f: string) => !TEXT.test(f) || (f.endsWith(".md") && !gatedMarkdown(f)) || f.startsWith("scripts/lint/") || /^docs\/superpowers\//.test(f) || /(^|\/)(test|fixtures)\//.test(f);
 
 const defined: string[] = [];
 const ruleIds = new Map<string, string>();

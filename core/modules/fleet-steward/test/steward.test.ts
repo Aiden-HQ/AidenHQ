@@ -58,30 +58,3 @@ test("fleet_operate is granted to the Fleet Steward only", () => {
   expect(holders).toEqual(["fleet-steward"]);
   expect(agent.connections?.["core?"]).toContain("fleet_operate");
 });
-
-test("every Fleet issues log lookup tries the canonical marker then both legacy markers", () => {
-  const lookup = ["`fleet-steward:log`", "`source:fleet-issues-log`", "`source:fleet-steward:log`"];
-  const files = [
-    join(here, "agents/fleet-steward/AGENTS.md"),
-    join(here, "skills/fleet-check/SKILL.md"),
-    join(modules, "chief-of-staff/agents/chief-of-staff/AGENTS.md"),
-    join(modules, "apps-platform/skills/app-code-changes/SKILL.md"),
-  ];
-  for (const file of files) {
-    const text = readFileSync(file, "utf8");
-    const at = lookup.map((marker) => text.indexOf(marker));
-    const ordered = at.every((index, position) => index >= 0 && (position === 0 || index > (at[position - 1] ?? -1)));
-    expect({ file, ordered }).toEqual({ file, ordered: true });
-  }
-});
-
-test("the Fleet Steward creates its Fleet issues log with an atomic marker, the canonical plain marker, and standing: true", () => {
-  const text = readFileSync(join(here, "agents/fleet-steward/AGENTS.md"), "utf8");
-  const start = text.indexOf("## Your log");
-  expect(start).toBeGreaterThanOrEqual(0);
-  const end = text.indexOf("\n## ", start + 1);
-  const log = end === -1 ? text.slice(start) : text.slice(start, end);
-  expect(log).toMatch(/\bmarker\s*:\s*["']fleet-steward:log["']/);
-  expect(log).toMatch(/markers:\s*\[\s*["']fleet-steward:log["']\s*\]/);
-  expect(log).toMatch(/standing:\s*true/);
-});

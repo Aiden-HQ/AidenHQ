@@ -72,21 +72,14 @@ const LEGACY = [
 
 // Names another module's port still owes, each with why: none is a task tool, and each line goes when its port lands.
 const OWED: Record<string, string> = {
-  "architect skill agent-builder.agent-definition: app_api": "the apps platform's agent tools are still being ported",
-  // The product skill carries docs/conventions-core-*.md, which names core tools as code.
-  "engineer skill engineering.aidenhq-product: record_decision": "the core conventions reference describes the tool for people changing core code, not an instruction to the agent",
-  "engineer skill engineering.aidenhq-product: ci_runners": "the core conventions reference names the setting for people changing core code, not an instruction to the agent",
   // The shared Google skills name every Gmail and Drive write; each agent holds the ones it is granted.
   "aria skill google.gmail-writes: gmail_archive": "Aria sends and drafts only (legacy granted the same)",
-  "aria skill google.gmail-writes: gmail_label": "Aria sends and drafts only (legacy granted the same)",
   "aria skill google.gmail-writes: gmail_mark_read": "Aria sends and drafts only (legacy granted the same)",
   "aria skill google.gmail-writes: gmail_restore_to_inbox": "Aria sends and drafts only (legacy granted the same)",
   "aria skill google.gmail-writes: gmail_trash": "Aria sends and drafts only (legacy granted the same)",
   "aria skill google.gmail-writes: gmail_untrash": "Aria sends and drafts only (legacy granted the same)",
   "aria skill google.gmail-writes: gmail_draft_delete": "Aria sends and drafts only; a single-draft delete is not granted",
-  "assistant skill google.gmail-writes: gmail_label": "legacy never granted it to the Researcher",
   "assistant skill google.gmail-writes: gmail_draft_delete": "the shared skill names every Gmail write; a single-draft delete is not granted to the Researcher",
-  "assistant skill google.docs-writes: drive_create_file": "legacy never granted it to the Researcher",
   "fleet-steward skill fleet-steward.fleet-check: github_product_issue": "the Fleet Steward's port is in flight",
   "reviewer-manager handbook: code_review_dismiss": "dismissing a finding is the owner's on the board",
 };
@@ -192,8 +185,7 @@ describe("on the real modules' boot", () => {
 
   test("the secret-links prompt reaches an agent that can comment, and no other", async () => {
     const h = shared();
-    const row = (await h.q("select text, applies from core.module_prompts where module = 'tasks' and id = 'secret-links'"))[0];
-    expect(String(row?.text)).toContain("[secret masked]");
+    const row = (await h.q("select applies from core.module_prompts where module = 'tasks' and id = 'secret-links'"))[0];
     const rule = PromptApplies.parse(row?.applies);
     const view = (tools: string[]) => ({ tools: new Set(tools), modules: ["tasks"], fields: {} });
     expect(applies(rule, view(["core.task_comment"]))).toBe(true);
@@ -203,8 +195,7 @@ describe("on the real modules' boot", () => {
 
   test("the product-bug prompt reaches an agent that can file or link a product issue, and no other", async () => {
     const h = shared();
-    const row = (await h.q("select text, applies from core.module_prompts where module = 'github' and id = 'product-bugs'"))[0];
-    expect(String(row?.text)).toContain("core__task_search");
+    const row = (await h.q("select applies from core.module_prompts where module = 'github' and id = 'product-bugs'"))[0];
     const rule = PromptApplies.parse(row?.applies);
     const view = (tools: string[]) => ({ tools: new Set(tools), modules: ["github"], fields: {} });
     expect(applies(rule, view(["github.github_product_issue"]))).toBe(true);

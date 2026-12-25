@@ -469,7 +469,7 @@ test("task_create accepts a Meetings review marker containing @, deduplicates a 
   const agent = await w.agent("meetings");
   const source = "1xJhryaLrr17QWX8kPgCYkmiya2uNQ55XvJaWUtHrH4E@94263dd23fb1";
   const marker = `meeting-review:${source}`;
-  const create = (id: string) => call(id, "core__task_create", { title: "Which meeting is Weekly sync?", body: source, assignee: "me", marker, markers: [marker] });
+  const create = (id: string) => call(id, "core__task_create", { title: "Which meeting is Weekly sync?", body: source, assignee: "me", marker });
   w.replyAs(
     agent,
     { events: calls(create("c1"), create("c2"), call("s1", "core__task_search", { marker }), call("s2", "core__task_search", { marker: `source:${marker}` })) },
@@ -479,7 +479,7 @@ test("task_create accepts a Meetings review marker containing @, deduplicates a 
   await w.settled(t);
   const kids = await childrenOf(w, t);
   expect(kids).toHaveLength(1);
-  expect((await w.q("select marker from core.task_markers where task_id = $1 order by marker", [kids[0]?.id])).map((r) => r.marker)).toEqual([marker, `source:${marker}`]);
+  expect((await w.q("select marker from core.task_markers where task_id = $1 order by marker", [kids[0]?.id])).map((r) => r.marker)).toEqual([`source:${marker}`]);
   const out = outputs(w, agent);
   expect(out[0]).toBe(`created task #${String(kids[0]?.number)}`);
   expect(out[1]).toStartWith(`deduplicated: task #${String(kids[0]?.number)} (open) already carries this item; no new task.`);

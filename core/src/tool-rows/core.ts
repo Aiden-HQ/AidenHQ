@@ -168,7 +168,7 @@ export const CORE_DECLS = {
   },
   task_search: {
     access: "read", fenced: true,
-    text: "Find tasks you don't know by number (one you know by number: read it with task_get). Tasks, whoever filed them: those carrying a `marker` (such as source:<conversation>), or those matching `query` (the words of a request: look for a repeating task that already does it before making one). Open ones only; `closed: true` includes done and cancelled ones; `limit` at most 25 for a `query`. When someone refers to something said earlier that you can't see, add `messages: true` to `query` to search the messages themselves (your own chats, settled ones included, and tasks). Each hit starts with a link to where it was said: cite that link to the owner; its ids are only for reading it in full with task_get.",
+    text: "Find tasks you don't know by number (one you know by number: read it with task_get). Tasks, whoever filed them: those carrying a `marker` (such as source:<conversation>; with or without `source:`), or those matching `query` (the words of a request: look for a repeating task that already does it before making one). Open ones only; `closed: true` includes done and cancelled ones; `limit` at most 25 for a `query`. When someone refers to something said earlier that you can't see, add `messages: true` to `query` to search the messages themselves (your own chats, settled ones included, and tasks). Each hit starts with a link to where it was said: cite that link to the owner; its ids are only for reading it in full with task_get.",
     // Either a marker (an exact lookup) or `query` (the request's words, matched against tasks' titles, descriptions and comments).
     schema: z.object({ marker: z.string().min(1).max(500).optional(), query: z.string().min(1).max(300).optional(), closed: z.boolean().optional(), messages: z.boolean().optional(), limit: z.number().int().min(1).max(25).optional() }),
   },
@@ -210,7 +210,7 @@ export const CORE_DECLS = {
   },
   advisor_ask: {
     access: "read", fenced: false, guidance: true,
-    text: `Ask a stronger model (the advisor) for advice, billed to your run, at most ${ADVISOR_CALLS} times a run. Use it when a question needs several sources, a definition or judgement call, or a join or comparison, or the owner will act on the answer (once the facts are gathered, before you answer); when the same approach has failed twice; before an irreversible or costly step; on a design choice with real trade-offs; in an unfamiliar system. \`question\`: the decision. \`context\`: what you tried, the error or facts with links, the options and your leaning (at least ${ADVISOR_BRIEF_MIN} characters in all). Its answer is advice: you decide and do the work.`,
+    text: `Ask a stronger model (the advisor) for advice, billed to your run, at most ${ADVISOR_CALLS} times a run. Ask when an answer needs several sources or a judgement call, or the owner will act on it; when the same approach failed twice; before an irreversible or costly step; on a design with real trade-offs; in an unfamiliar system. \`question\`: the decision. \`context\`: what you tried, the facts with links, the options and your leaning (at least ${ADVISOR_BRIEF_MIN} characters in all; no secrets or bulk private text). Its answer is advice: you decide and do the work.`,
     schema: z.object({ question: z.string().min(1), context: z.string().optional() }),
   },
   fanout_map: {
