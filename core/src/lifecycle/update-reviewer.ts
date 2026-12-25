@@ -590,31 +590,65 @@ function groupingParen(chars: string[], open: number): boolean {
   return CALL_KEYWORDS.has(chars.slice(start, i + 1).join(""));
 }
 
-function concatenated(chars: string[], from: number, to: number): boolean {
-  let before = from - 1;
-  let after = to;
+type LiteralLink = { left: number; right: number };
+
+function plusLinks(chars: string[], literal: StringLiteral): LiteralLink {
+  let before = literal.open - 1;
+  let after = literal.close;
   for (;;) {
     while (before >= 0 && /\s/.test(chars[before] ?? "")) before--;
     while (after < chars.length && /\s/.test(chars[after] ?? "")) after++;
-    if (before >= 0 && chars[before] === "+") return true;
-    if (chars[after] === "+") return true;
+    if (chars[before] === "+") return { left: before, right: chars[after] === "+" ? after : -1 };
+    if (chars[after] === "+") return { left: -1, right: after };
     const open = chars[before] ?? "";
-    if ((open !== "(" && open !== "[") || chars[after] !== (open === "(" ? ")" : "]")) return false;
-    if (open === "(" && !groupingParen(chars, before)) return false;
+    if ((open !== "(" && open !== "[") || chars[after] !== (open === "(" ? ")" : "]")) return { left: -1, right: -1 };
+    if (open === "(" && !groupingParen(chars, before)) return { left: -1, right: -1 };
     before -= 1;
     after += 1;
   }
 }
 
-function literalDeletions(literal: StringLiteral): SqlDeletion[] {
-  if (!literal.starts.length) return [];
-  return anchoredDeletions(sqlDeletions(literal.text, 0)).map((deletion) => {
-    const first = Math.max(0, Math.min(deletion.start, literal.starts.length - 1));
-    const last = Math.max(first, Math.min(deletion.end - 1, literal.ends.length - 1));
-    const start = literal.starts[first] ?? literal.open;
-    const end = literal.ends[last] ?? literal.close;
+function endsAtBoundary(text: string): boolean {
+  const last = text.charAt(text.length - 1);
+  return last === "" || !/[A-Za-z0-9_$."`\]\\]/.test(last);
+}
+
+function mappedDeletions(source: StringLiteral): SqlDeletion[] {
+  if (!source.starts.length) return [];
+  return anchoredDeletions(sqlDeletions(source.text, 0)).map((deletion) => {
+    const first = Math.max(0, Math.min(deletion.start, source.starts.length - 1));
+    const last = Math.max(first, Math.min(deletion.end - 1, source.ends.length - 1));
+    const start = source.starts[first] ?? source.open;
+    const end = source.ends[last] ?? source.close;
     return { text: deletion.text, start, end: Math.max(end, start + 1) };
   });
+}
+
+function literalDeletions(literal: StringLiteral): SqlDeletion[] {
+  return mappedDeletions(literal);
+}
+
+function chainDeletions(chain: StringLiteral[], suffixDynamic: boolean, chars: string[], lastPlus: number): SqlDeletion[] {
+  const text = chain.map((literal) => literal.text).join("");
+  if (suffixDynamic && !endsAtBoundary(text)) return [];
+  if (!chain.some((literal) => anchoredDeletions(sqlDeletions(literal.text, 0)).length > 0)) return [];
+  const starts: number[] = [];
+  const ends: number[] = [];
+  for (const literal of chain) {
+    starts.push(...literal.starts);
+    ends.push(...literal.ends);
+  }
+  let sql = text;
+  if (suffixDynamic) {
+    let at = lastPlus + 1;
+    while (at < chars.length && /\s/.test(chars[at] ?? "")) at++;
+    starts.push(at);
+    ends.push(at + 1);
+    sql += "?";
+  }
+  const first = chain[0];
+  const last = chain[chain.length - 1];
+  return mappedDeletions({ text: sql, starts, ends, open: first?.open ?? 0, close: last?.close ?? 0 });
 }
 
 function codeDeletions(text: string): SqlDeletion[] {
@@ -651,8 +685,56 @@ function codeDeletions(text: string): SqlDeletion[] {
     i++;
   }
   const out: SqlDeletion[] = [];
+  const links = new Map<StringLiteral, LiteralLink>();
+  for (const literal of literals) links.set(literal, plusLinks(chars, literal));
+  const rightOperand = new Map<number, StringLiteral>();
+  const leftOperand = new Map<number, StringLiteral>();
   for (const literal of literals) {
-    if (!concatenated(chars, literal.open, literal.close)) out.push(...literalDeletions(literal));
+    const link = links.get(literal);
+    if (!link) continue;
+    if (link.left >= 0) rightOperand.set(link.left, literal);
+    if (link.right >= 0) leftOperand.set(link.right, literal);
+  }
+  const visited = new Set<StringLiteral>();
+  for (const literal of literals) {
+    if (visited.has(literal)) continue;
+    const chain: StringLiteral[] = [literal];
+    visited.add(literal);
+    let prefixDynamic = false;
+    let left = literal;
+    for (;;) {
+      const link = links.get(left);
+      if (!link || link.left < 0) break;
+      const prev = leftOperand.get(link.left);
+      if (!prev) {
+        prefixDynamic = true;
+        break;
+      }
+      if (visited.has(prev)) break;
+      chain.unshift(prev);
+      visited.add(prev);
+      left = prev;
+    }
+    let suffixDynamic = false;
+    let lastPlus = -1;
+    let right = chain[chain.length - 1] ?? literal;
+    for (;;) {
+      const link = links.get(right);
+      if (!link || link.right < 0) break;
+      const next = rightOperand.get(link.right);
+      if (!next) {
+        suffixDynamic = true;
+        lastPlus = link.right;
+        break;
+      }
+      if (visited.has(next)) break;
+      chain.push(next);
+      visited.add(next);
+      right = next;
+    }
+    if (prefixDynamic) continue;
+    if (chain.length === 1 && !suffixDynamic) out.push(...literalDeletions(literal));
+    else out.push(...chainDeletions(chain, suffixDynamic, chars, lastPlus));
   }
   out.push(...anchoredDeletions(sqlDeletions(chars.join(""), 0)));
   return out;

@@ -421,17 +421,34 @@ test("concatenated SQL literals are not declared as complete statements", async 
   const diff = addedMigration("core/src/cleanup.ts", [
     'await q("delete from users" + condition);',
     'await q(condition + "delete from users");',
-    'await q("delete from users" + " where id = 1");',
     'await q(("delete from users") + condition);',
     'await q(condition + ("delete from users"));',
     'return ("delete from users") + condition;',
     'await q(["delete from users"] + condition);',
+    'await q("delete from " + table);',
   ]);
   const { r, asked } = reviewer(verdict({ decision: "approve", reason_code: "clean", reason: "ordinary" }), diff);
   await r(target);
   const section = sectionOf(asked[0]!);
   expect(section).toContain("(none)");
   expect(section).not.toContain("delete from");
+});
+
+test("concatenated SQL statements are declared with active expressions and dynamic operands marked", async () => {
+  const diff = addedMigration("core/src/cleanup.ts", [
+    'await q("delete from users" + " where id = 1");',
+    'await q("delete from users " + condition);',
+    'await q("delete from user" + "s");',
+    'await q("DELETE FROM users WHERE id = " + id);',
+  ]);
+  const { r, asked } = reviewer(verdict({ decision: "approve", reason_code: "clean", reason: "ordinary" }), diff);
+  await r(target);
+  const section = sectionOf(asked[0]!);
+  expect(section).toContain("core/src/cleanup.ts");
+  expect(section).toContain("- delete from users where id = 1");
+  expect(section).toContain("- delete from users ?");
+  expect(section).toContain("- delete from users");
+  expect(section).toContain("- DELETE FROM users WHERE id = ?");
 });
 
 test("a complete literal passed to a call stays declared when the call result is concatenated", async () => {
