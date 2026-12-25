@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { comment } from "../../src/work/index.ts";
 import { until } from "../until.ts";
-import { aidenhq, freePort } from "./cli.ts";
+import { aidenhq } from "./cli.ts";
 import { gateWaits } from "./gate-kit.ts";
 import { gate, type Gate } from "./kill.ts";
 
@@ -23,8 +23,7 @@ test("upgrade mid run", async () => {
   const db = g.db.url;
   const cli = (args: string[], env: Record<string, string> = {}) => aidenhq(args, { DATABASE_URL: db, ...env });
   expect((await cli(["open", "--release", "cur"])).code).toBe(0);
-  const curPort = freePort();
-  let kernel = await g.start({ AIDENHQ_RELEASE: "cur", HTTP_PORT: String(curPort) });
+  let kernel = await g.start({ AIDENHQ_RELEASE: "cur", HTTP_PORT: "0" });
 
   // C: a write whose vendor call returned no proof (the kernel died after the vendor recorded it).
   const releaseC = await g.hold("w:after-vendor:send");
@@ -33,7 +32,7 @@ test("upgrade mid run", async () => {
   await g.kill(kernel);
   await releaseC();
   // The drain's grace is short here: the latch holds B's step, so the kernel leaves at the limit (the drain test covers 20 s).
-  kernel = await g.start({ AIDENHQ_RELEASE: "cur", HTTP_PORT: String(freePort()), DRAIN_MS: "1000" });
+  kernel = await g.start({ AIDENHQ_RELEASE: "cur", HTTP_PORT: "0", DRAIN_MS: "1000" });
   await until("C unknown", async () => (await g?.q("select 1 from core.writes where task_id = $1 and state = 'unknown'", [c]))?.[0]);
   // C's resumed run and its one settle wake once the checks end.
   expect(await settled(c)).toEqual(["done", "done"]);
@@ -57,10 +56,8 @@ test("upgrade mid run", async () => {
   const [owed] = await g.q("select revision, acked from core.pending where task_id = $1", [b]);
   expect(BigInt(owed.revision) > BigInt(owed.acked)).toBe(true);
 
-  const nextPort = freePort();
-  const next = { AIDENHQ_RELEASE: "next", HTTP_PORT: String(nextPort), AIDENHQ_MIGRATIONS_EXTRA: extra };
-  await g.start(next);
-  expect((await cli(["prepared"], { AIDENHQ_PORT: String(nextPort) })).code).toBe(0);
+  const next = await g.start({ AIDENHQ_RELEASE: "next", HTTP_PORT: "0", AIDENHQ_MIGRATIONS_EXTRA: extra });
+  expect((await cli(["prepared"], { AIDENHQ_PORT: String(next.port) })).code).toBe(0);
   // Held: nothing of B's runs yet.
   expect((await g.counts())["model#1"]).toBe(1);
   expect((await cli(["open", "--release", "next"], { AIDENHQ_MIGRATIONS_EXTRA: extra })).code).toBe(0);

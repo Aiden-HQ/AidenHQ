@@ -283,4 +283,5 @@ process.on("SIGTERM", () => {
   if (lifecycle) void drain(core, env.DRAIN_MS).then(() => lifecycle.close()).then(() => process.exit(0));
   else void core.close().then(() => pool.end()).then(() => process.exit(0));
 });
+if (core.http) await pool.query("insert into public.test_markers (name) values ($1)", [`port:${env.WORKER}:${process.pid}:${core.http.port}`]);
 await pool.query("insert into public.test_markers (name) values ($1)", [`ready:${env.WORKER}:${process.pid}`]);
