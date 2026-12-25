@@ -23,6 +23,7 @@ function host() {
     ended: [] as [string, string][],
     journal: true,
     docker: true,
+    inspect: true,
     argv: [] as string[][],
     /** A unit's cgroup: its CPU so far (s) and memory, of which `cache` is inactive file cache. */
     unit(unit: string, cpuS: number, mem = 0, cache = 0) {
@@ -40,6 +41,7 @@ function host() {
       const ok = (out: string) => ({ code: 0, out, err: "" });
       const fail = { code: 1, out: "", err: "boom" };
       if (argv[0] === "docker" && argv[1] === "ps") return h.docker ? ok([...running.keys()].join("\n")) : fail;
+      if (argv[1] === "inspect" && !h.inspect) return { code: 1, out: "[]", err: "Cannot connect to the Docker daemon" };
       if (argv[1] === "inspect") return ok(JSON.stringify([...running].map(([Id, Labels]) => ({ Id, Name: "/x", RestartCount: 0, State: { Running: true, Restarting: false, ExitCode: 0, OOMKilled: false, FinishedAt: "0001-01-01T00:00:00Z" }, Config: { Image: "i", Labels } }))));
       if (argv[0] !== "journalctl") return ok("");
       if (!h.journal) return fail;
@@ -118,6 +120,26 @@ test("an unreadable value is null, never 0; a reboot or a journal that fails lea
   const sent = usage().length;
   await tick();
   expect(usage()).toHaveLength(sent);
+});
+
+test("a container gone between the listing and its counter counts once, from the journal", async () => {
+  const { h, tick } = await ticking();
+  await tick();
+  delete h.files[`/sys/fs/cgroup/system.slice/${scope(KERNEL)}/cpu.stat`];
+  h.consumed.push([scope(KERNEL), 136]);
+  expect((await tick()).roles).toMatchObject({ kernel: { cpu_cores: 0.01, mem_bytes: 0 } });
+});
+
+test("a reading Docker missed is taken at a later tick of the same hour", async () => {
+  const { h, t, tick, usage } = await ticking();
+  await tick();
+  h.inspect = false;
+  await tick();
+  expect(usage()).toHaveLength(1);
+  h.inspect = true;
+  t.clock.t += 60_000;
+  await t.w.telemetry.tick();
+  expect(usage()).toHaveLength(2);
 });
 
 test("telemetry off reads nothing, and the first reading after it spans none of it", async () => {

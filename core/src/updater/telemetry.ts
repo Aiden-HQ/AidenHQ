@@ -464,10 +464,10 @@ export function productTelemetry(d: TelemetryDeps) {
       await refreshDocker();
       const day = iso().slice(0, 10);
       const thisHour = new Date(Math.floor(d.now() / 3_600_000) * 3_600_000).toISOString();
-      // Probed once an hour, and only while telemetry is on (judged again when the reading is journaled).
+      // Probed once an hour (again the next tick for whichever of the two readings is missing), and only while telemetry is on (judged again when the reading is journaled).
       const before = readJournal();
       const known = readIdentity();
-      const readings = d.hostReadings && known && !gate(known, before).off && before.health !== thisHour ? await d.hostReadings(before.usage).catch((e: unknown) => (console.error("updater: reading host health failed:", e), null)) : null;
+      const readings = d.hostReadings && known && !gate(known, before).off && (before.health !== thisHour || before.usage?.hour !== thisHour) ? await d.hostReadings(before.usage).catch((e: unknown) => (console.error("updater: reading host health failed:", e), null)) : null;
       const s = await d.state();
       const daily = { auto_update: d.settings().auto_update, retry_pending: await d.retryPending(), latest_seen: wireRelease(d.available()) };
       await locked(() => {

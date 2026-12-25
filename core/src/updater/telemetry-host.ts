@@ -6,7 +6,7 @@ import { z } from "zod";
 import { ContainerRole, Hour, type TelemetryEvent } from "../kinds/telemetry.ts";
 import { PROJECT } from "./compose.ts";
 import { InFlight, type UpdaterState } from "./decide.ts";
-import { containerHealth } from "./host-metrics.ts";
+import { containerHealth, inspectedWhole } from "./host-metrics.ts";
 import { hostUsage, type UsageSnapshot } from "./host-usage.ts";
 import type { Result } from "./host.ts";
 import { inFlight } from "./overdue.ts";
@@ -35,8 +35,7 @@ async function aidenhqContainers(run: (argv: string[], o?: { timeoutMs?: number 
   }
   if (!ids.size) return [];
   const inspected = await run(["docker", "inspect", ...ids], { timeoutMs: 20_000 });
-  // A container removed between the listing and the inspect: docker still prints the rest.
-  if (!inspected.out.trimStart().startsWith("[")) return null;
+  if (!inspectedWhole(inspected)) return null;
   return z.array(z.unknown()).parse(JSON.parse(inspected.out));
 }
 
@@ -96,6 +95,6 @@ export async function hostReadings(p: Probes, prev: UsageSnapshot | null) {
   const u = inFlight(state, at);
   const health = hostHealthEvent({ at: new Date(at).toISOString(), hour: hourStart(at), disk: p.disk(), kernelLive: live, update: u, containers: inspected ? containerHealth(inspected) : [], vmstat: p.readFile("/proc/vmstat") });
   // No listing, no usage: sums without the containers would read as idle.
-  const usage = inspected ? await hostUsage(p, at, hourStart(at), inspected, prev).catch((e: unknown) => (console.error("updater: reading AidenHQ's CPU and memory failed:", e), null)) : null;
+  const usage = inspected ? await hostUsage(p, hourStart(at), inspected, prev).catch((e: unknown) => (console.error("updater: reading AidenHQ's CPU and memory failed:", e), null)) : null;
   return { health, usage };
 }

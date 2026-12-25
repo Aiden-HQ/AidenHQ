@@ -76,8 +76,10 @@ async function ended(p: Probes, from: number, to: number): Promise<{ usec: Map<s
  * One reading as `host.usage` plus the snapshot the next one is measured from; null when this hour's is already taken. `inspected` is
  * `docker inspect` of AidenHQ's containers. CPU is null without a usable previous reading; a value that can't be read is null.
  */
-export async function hostUsage(p: Probes, at: number, hour: string, inspected: unknown, prev: UsageSnapshot | null): Promise<{ event: Omit<HostUsage, "id">; snapshot: UsageSnapshot } | null> {
+export async function hostUsage(p: Probes & { now(): number }, hour: string, inspected: unknown, prev: UsageSnapshot | null): Promise<{ event: Omit<HostUsage, "id">; snapshot: UsageSnapshot } | null> {
   if (prev?.hour === hour) return null;
+  // The journal's cutoff, after the listing and right before the counters: an exit the listing saw is in this window.
+  const at = p.now();
   const roles = new Map<string, Role>();
   const now = new Map<string, { role: Role; usec: number | null; mem: number | null }>();
   const add = (unit: string, role: Role) => now.set(unit, { role, ...counters(p, unit) });
@@ -92,6 +94,9 @@ export async function hostUsage(p: Probes, at: number, hour: string, inspected: 
   const boot = p.readFile("/proc/sys/kernel/random/boot_id")?.trim() ?? "";
   const window = prev && boot && prev.boot === boot && at - prev.at > 0 && at - prev.at <= MAX_WINDOW_MS ? at - prev.at : null;
   const gone = window === null ? null : await ended(p, prev!.at, at);
+
+  // Listed as running but gone by the time its counter was read: the journal has its total.
+  for (const [unit, v] of now) if (v.usec === null && gone?.usec.has(unit)) now.delete(unit);
 
   const used = new Map<Role, { cpu: number | null; mem: number | null }>();
   const role = (r: Role) => used.get(r) ?? used.set(r, { cpu: gone ? 0 : null, mem: 0 }).get(r)!;
