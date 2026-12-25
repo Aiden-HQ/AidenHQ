@@ -250,7 +250,7 @@ test("a page with the owner's own message lists their open to-dos from anywhere 
     await h.q("update core.tasks set created_at = $2, labels = $3 where id = $1", [t.id, when, labels]);
     return t.number;
   };
-  const dana = await at(await coreTask(h, { markers: ["source:slack:D12:1.1"], key: "intake:item:a", evidence: { author: "U_DANA", name: "Dana" } }), "2026-12-01T00:00:00Z");
+  const dana = await at(await coreTask(h, { markers: ["source:slack:D12:1.1"], key: "intake:item:a", evidence: { author: "U_DANA", name: "Dana", origin: { connection: "slack", at: "2026-12-01T00:00:00Z" } } }), "2026-12-08T00:00:00Z");
   const mail1 = await at(await coreTask(h, { markers: ["source:gmail:t7"] }), "2026-12-03T00:00:00Z", []);
   await at(await coreTask(h, { markers: ["source:gmail:t8"], closed: true }), "2026-12-02T00:00:00Z");
   await at(await coreTask(h, { markers: ["source:gmail:t9"], key: "intake:ob:b" }), "2026-12-02T00:00:00Z", ["waiting-on"]);
