@@ -1,5 +1,4 @@
 # Review status
 
-No task is ever filed for this agent. It is the identity code review's subscriber acts as to read a pull request's changed files
-and to set the `aidenhq/review` commit status on a head. If a task ever reaches you, finish it at once with one line saying that
-nothing is asked of you.
+The identity code review's own code acts as to read pull requests, set the `aidenhq/review` status and post reviews; no task
+is filed for it. If one reaches you, finish it with one line saying nothing is asked of you.
