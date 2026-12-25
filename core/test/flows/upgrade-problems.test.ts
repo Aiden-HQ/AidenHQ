@@ -1763,6 +1763,34 @@ test("five harness-failed runs of a module raise its harness_failed problem, not
   expect(problems).toEqual(["product-bug:upgrade-runs-fleet-steward-harness-failed"]);
 }, 30_000);
 
+test("runs failed by a provider or network outage raise no upgrade problem; a refused request does, with its cause", async () => {
+  const w = await world();
+  close = w.close;
+  const owner: Q = async (sql, p = []) => (await w.db.owner.pool.query(sql, p)).rows;
+  await opened(owner);
+  await owner("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'fleet-steward', 'official', 'd', 'loaded')", [w.ws]);
+  const agent = await w.agent("fleet-steward", false, "fleet-steward");
+  const task = await w.task(agent, { title: "a task whose model calls fail" });
+  const lastCall = (outcome: string, status: number | null) =>
+    w.q("insert into core.spend (workspace_id, attempt_id, effect_key, step, status, cost_usd, model, outcome, http_status, provider) values ($1, $2, $2, 'run', 'settled', 0, 'm', $3, $4, 'openrouter')", [w.ws, `upgrade-problems:${attempt}`, outcome, status]);
+  for (let i = 0; i < 6; i++) {
+    await failedRun(w, agent, task, "the harness failed: stream disconnected", { code: "harness_failed" });
+    await lastCall("transient", null);
+  }
+  const now = new Date();
+  const check = upgradeProblems({ store: w.core.store, ws: w.ws, owner: ownerNotice(w.core.store, w.ws, "info"), repo: () => "Aiden-HQ/AidenHQ", now: () => now });
+  const logs = async () => (await w.q("select body->>'log' as l from events.log where kind = 'upgrade.problem'")).map((r) => r.l);
+  await check.run(RELEASE, PRODUCT);
+  expect(await logs()).toEqual([]);
+  for (let i = 0; i < 5; i++) {
+    await failedRun(w, agent, task, "the harness failed: the provider refused the request", { code: "harness_failed" });
+    await lastCall("request", 400);
+  }
+  now.setTime(now.getTime() + 11 * MIN);
+  await check.run(RELEASE, PRODUCT);
+  expect(await logs()).toEqual(["5 runs ended harness_failed since the update (model_error: 5)"]);
+}, 30_000);
+
 // 2026-12-12: a held "file it" link outlived its problem. `tell()` records an `info` notice for the digest; the digest must
 // re-check it at the flush, because the update loop's last pass can be ten minutes earlier. Synthetic data.
 const holdToday = (w: HostWorld) =>

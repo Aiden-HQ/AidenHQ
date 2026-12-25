@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { argsDigest } from "@aidenhq/core-sdk";
 import { append, LOG_DAYS, pagedSince } from "../events/index.ts";
-import { AGENT_FAILED, onceEvery, type WorkspaceId, log } from "../kinds/index.ts";
+import { AGENT_FAILED, onceEvery, runCause, type WorkspaceId, log } from "../kinds/index.ts";
+import { RunEndCode } from "../kinds/telemetry.ts";
 import { CAP_REFUSAL } from "../policy/index.ts";
 import { singleFlight } from "../proc/index.ts";
 import type { Store } from "../store/index.ts";
@@ -51,6 +52,8 @@ const COVERAGE = "upgrade-problems:";
 // Refusals that are the owner's settings or the run being replaced, not a defect.
 // A run refused because its authority changed under it (a setting, a freeze) is the kernel working as meant, not a defect.
 const NOT_A_DEFECT = new Set(["superseded", "spend_limit", "task_limit", "paused", "stale_authority"]);
+// A model call that ended so failed at the provider, its account or the network, whatever release made it; a refused `request` may be ours.
+const OUTSIDE = new Set(["transient", "quota", "auth"]);
 
 /** What product telemetry sends of a problem (lifecycle/telemetry.ts): literals and official names set where the problem is built, never read back from its text. */
 type ProblemTel = { check: "module" | "settings" | "connection" | "schedule" | "runs"; module: string; subject: string | null; run_end: "failed" | "harness_failed" | "refused" | null };
@@ -262,15 +265,18 @@ async function stuckSchedules(q: Q, ws: WorkspaceId, now: Date): Promise<Problem
   }));
 }
 
-/** Five or more failed or refused runs of one kind in one module since the release opened; an end the machinery made is no run's failure. */
+/** Five or more failed or refused runs of one kind in one module since the release opened; an end the machinery made, or a model
+ *  provider or network that failed the run's last call, is no run's failure. */
 async function failedRuns(q: Q, ws: WorkspaceId, opened: Date): Promise<Problem[]> {
   const rows = await q(
-    `select a.module, m.tier, t.state, t.why, t.outcome->>'code' as outcome_code, count(*)::int as n from core.attempts t join core.agents a on a.workspace_id = t.workspace_id and a.id = t.agent_id
+    `select a.module, m.tier, t.state, t.why, t.outcome->>'code' as outcome_code, lc.outcome as call_outcome, lc.http_status as call_status, lc.provider as call_provider, count(*)::int as n from core.attempts t join core.agents a on a.workspace_id = t.workspace_id and a.id = t.agent_id
        left join core.modules m on m.workspace_id = t.workspace_id and m.name = a.module
-      where t.workspace_id = $1 and (t.state = 'refused' or ${AGENT_FAILED("t")}) and t.started_at >= $2 group by 1, 2, 3, 4, 5`,
+       left join lateral (select s.outcome, s.http_status, s.provider from core.spend s where s.workspace_id = t.workspace_id and s.attempt_id = t.id and s.outcome is not null
+                           order by s.at desc limit 1) lc on true
+      where t.workspace_id = $1 and (t.state = 'refused' or ${AGENT_FAILED("t")}) and t.started_at >= $2 group by 1, 2, 3, 4, 5, 6, 7, 8`,
     [ws, opened],
   );
-  const counts = new Map<string, { module: string; official: boolean; code: string; n: number }>();
+  const counts = new Map<string, { module: string; official: boolean; code: string; n: number; causes: Map<string, number> }>();
   for (const r of rows) {
     const why = String(r.why ?? "");
     const outcome = String(r.outcome_code ?? "");
@@ -283,18 +289,23 @@ async function failedRuns(q: Q, ws: WorkspaceId, opened: Date): Promise<Problem[
       : outcome === "harness_failed" || /^harness_failed\b/.test(why) ? "harness_failed"
       : "failed";
     if (NOT_A_DEFECT.has(code) || why === "stopped by the owner") continue;
+    const cause = r.state === "refused" ? null : runCause(outcome || null, String(r.state), { outcome: r.call_outcome, status: r.call_status, provider: r.call_provider });
+    if (cause?.startsWith("model_") && OUTSIDE.has(String(r.call_outcome))) continue;
     const official = r.tier === "official";
     // Counted per real module; a local or third-party one is named only by its tier once it passes the threshold.
     const k = `${String(r.module)}\0${code}`;
-    const c = counts.get(k) ?? { module: official ? String(r.module) : "local", official, code, n: 0 };
+    const c = counts.get(k) ?? { module: official ? String(r.module) : "local", official, code, n: 0, causes: new Map() };
     c.n += Number(r.n);
+    // The cause, or the run's own end code where no cause names it: both closed vocabularies, never the failure's text.
+    const named = cause === "other" ? RunEndCode.catch("failed").parse(outcome) : cause;
+    if (named && named !== code) c.causes.set(named, (c.causes.get(named) ?? 0) + Number(r.n));
     counts.set(k, c);
   }
   return group([...counts.values()].filter((c) => c.n >= RUN_FAILURES).map((c) => ({
     key: fp("runs", c.module, c.code), module: c.official ? c.module : "kernel",
     title: `Upgrade: ${c.official ? `${c.module}'s` : "a local module's"} runs keep ending ${c.code}`,
     check: "the runs (core.attempts) since the release opened, by module and how they ended",
-    line: `${c.official ? "" : "a local module: "}${c.n} runs ended ${c.code} since the update`,
+    line: `${c.official ? "" : "a local module: "}${c.n} runs ended ${c.code} since the update${c.causes.size ? ` (${[...c.causes].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([k, n]) => `${k}: ${n}`).join(", ")})` : ""}`,
     tel: { check: "runs", module: c.official ? c.module : "kernel", subject: c.official ? c.module : "local", run_end: c.code === "failed" || c.code === "harness_failed" ? c.code : "refused" },
   })));
 }
