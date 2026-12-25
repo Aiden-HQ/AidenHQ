@@ -130,6 +130,28 @@ describe("Aiden's first chat", () => {
   });
 });
 
+it("opens Aiden's first chat though the chat list names it before its thread is read", async () => {
+  const read = deferred<ReturnType<typeof answer>>();
+  let made = false;
+  stubGlobal("EventSource", FakeSource);
+  const { el } = await mountApp("#/agents/t/chief-of-staff", (path, method) => {
+    if (path === "/api/agents") return answer(agents);
+    if (path === "/api/agents/chief-of-staff/chats") return answer(chats(made ? [chatRow("t-chat", "hello")] : []));
+    if (path === "/api/agents/chief-of-staff") return answer(agentPage("chief-of-staff"));
+    if (path === "/api/chats" && method === "POST") return (made = true), answer({ identifier: "WOR-1", task: "t-chat", comment: "c1" });
+    if (path === "/api/tasks/t-chat") return read.promise;
+    return undefined;
+  });
+  const box = el.querySelector<HTMLTextAreaElement>(".mate-chat textarea")!;
+  await typeInto(box, "hello");
+  await enter(box);
+  await act(async () => void refetchMounted());
+  await settle();
+  await act(async () => read.resolve(answer(thread({ comments: [comment("c1", "me", "hello")] }))));
+  await settle();
+  expect(location.hash).toBe("#/agents/t/chief-of-staff/c/t-chat");
+});
+
 describe("Aiden's first chat: what may be sent", () => {
   const box = (el: ParentNode) => el.querySelector<HTMLTextAreaElement>(".mate-chat textarea")!;
   const posts = (sent: { method: string; path: string }[]) => sent.filter((s) => s.method === "POST" && s.path.includes("chat"));

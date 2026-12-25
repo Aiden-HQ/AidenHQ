@@ -320,7 +320,7 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
   // Other chats' titles are the owner's alone. They are listed only in the agent's own chat with no source conversation
   // (others can read the reply in one), on a run whose every input has the owner's authority. A bound run never gets here.
   const ownerChat = t.chat_agent === ref.agent && t.conversation === null && item.authority === "owner";
-  const recent = ownerChat ? await listChats(tx, ref.ws, ref.agent, { limit: RECENT_CHATS, except: ref.task }) : [];
+  const recent = ownerChat ? await listChats(tx, ref.ws, ref.agent, { limit: RECENT_CHATS, except: ref.task, asOf: at }) : [];
   const index = d.skills();
   // The skills every agent gets (the owner's `agent_skills_all`) join its own list.
   const every = z.array(z.string()).catch([]).parse((await tx.query("select value from core.settings where workspace_id = $1 and key = 'agent_skills_all'", [ref.ws])).rows[0]?.value);

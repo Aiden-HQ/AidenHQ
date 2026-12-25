@@ -23,7 +23,7 @@ describe("the frame's roster", () => {
   });
 
   it("finds an earlier conversation by its title and opens its read-only route", async () => {
-    await mountApp("#/", (path) => (path === "/api/agents" ? answer(agents) : path === "/api/agents/max/chats" ? answer({ rows: [{ task: { id: "t-old", identifier: "WOR-4", title: "Launch retro" }, standing: false, at: "2026-12-01T00:00:00Z", link: null, source: null }], more: false }) : path.endsWith("/chats") ? answer({ rows: [], more: false }) : undefined));
+    await mountApp("#/", (path) => (path === "/api/agents" ? answer(agents) : path === "/api/agents/max/chats?limit=50" ? answer({ rows: [{ task: { id: "t-old", identifier: "WOR-4", title: "Launch retro" }, standing: false, at: "2026-12-01T00:00:00Z", link: null, source: null }], more: false }) : path.endsWith("/chats") ? answer({ rows: [], more: false }) : undefined));
     await key("k", { metaKey: true });
     await settle();
     const box = document.querySelector<HTMLInputElement>(".palette input")!;

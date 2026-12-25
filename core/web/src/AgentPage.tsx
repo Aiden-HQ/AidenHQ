@@ -1,7 +1,7 @@
 // An agent's page (#/agents/all/<key>/<tab>): who it is and what it is doing, what waits on you, its tasks, what happened
 // (Activity), its handbook and its settings. Every edit here is a setting saved at once, with "Saved · Undo". A teammate also has
 // a Chat tab, at its own address (#/agents/t/<key>[/c/<chat>]), so a link to its chat opens this page on it.
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AgentActivity } from "./AgentActivity";
 import { AgentChatTab, ChatCard, ChatSide } from "./AgentChat";
 import { AgentHandbook } from "./AgentHandbook";
@@ -46,7 +46,10 @@ export function AgentPage({ agentKey, tab, chat, text, onSearch }: { agentKey: s
   // Aiden's first chat is one column with one header: the tabs and the side column come with a second chat.
   const chats = useQuery(chatsQuery(agentKey));
   const mayBeFirst = agentKey === "chief-of-staff" && tab === "chat";
-  const first = mayBeFirst && !!chats.data && !chats.data.more && chats.data.rows.length <= 1 && chats.data.rows.every((r) => r.task.id === chat);
+  // Held while its first message is being sent: the list may name the new chat before the page opens it, and a second layout would drop the composer.
+  const begun = useRef(false);
+  begun.current = mayBeFirst && !chat && (begun.current || chats.data?.rows.length === 0);
+  const first = begun.current || (mayBeFirst && !!chats.data && !chats.data.more && chats.data.rows.length <= 1 && chats.data.rows.every((r) => r.task.id === chat));
   // One reload for what this page and the roster behind the sidebar show, after a save or an event.
   const reload = useCallback(() => Promise.all([load(), roster.reload()]), [load, roster.reload]);
   const live = useLiveSave(reload);

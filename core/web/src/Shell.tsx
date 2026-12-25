@@ -295,7 +295,7 @@ function PaletteBody({ onClose, roster, onNewTask, tasks = [] }: PaletteProps) {
   const [earlier, setEarlier] = useState<{ agent: RosterAgent; id: string; title: string }[]>([]);
   useEffect(() => {
     let live = true;
-    void Promise.all(roster.filter(takesChat).map((a) => chatApi.chats(a.key).then((c) => c.rows.map((e) => ({ agent: a, id: e.task.id, title: chatTitle(e) })), () => []))).then((rows) => live && setEarlier(rows.flat()));
+    void Promise.all(roster.filter(takesChat).map((a) => chatApi.chats(a.key, 0, 50).then((c) => c.rows.map((e) => ({ agent: a, id: e.task.id, title: chatTitle(e) })), () => []))).then((rows) => live && setEarlier(rows.flat()));
     return () => void (live = false);
   }, [roster]);
   // The apps the apps platform runs, read each time the palette opens (none when that module is off).

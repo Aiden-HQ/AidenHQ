@@ -250,8 +250,8 @@ listed as "Messages and updates".
 - **Home's box** (`HomeChat.tsx`) rests as the composer in one row with "Recent chats" (a dialog). A send grows it once to
   `clamp(360px, 60dvh, 560px)`, and its height never follows what is in it: the conversation scrolls inside. Its head has the
   title, New chat, Open full page and Close (back to a new chat). Sending never scrolls the page. While Home is in front,
-  Ask Aiden (⌘J, the palette, a button on the page) focuses the box. On a phone the box stays a composer and a send opens the
-  chat's page.
+  Ask Aiden (⌘J, the palette, a button on the page) focuses the box. On a phone the box stays a composer, a send opens the
+  chat's page, and Ask Aiden is the full-screen sheet with the recent chats.
 - **Ask Aiden** off Home is the same chat in a side panel; on a new chat the recent ones are listed under the composer.
 - **The list** (`ChatList.tsx`) is flat, newest first: ten at a time (five under the panel's composer), then "Show older
   chats". A row links to Slack where the chat has a thread there.

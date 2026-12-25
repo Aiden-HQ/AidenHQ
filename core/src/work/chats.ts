@@ -38,18 +38,18 @@ const Listed = z.object({ id: TaskId, number: z.coerce.number(), title: z.string
 
 /**
  * A page of an agent's chats, the newest word first (a chat nothing was said on yet by when it was made). `standing`: the
- * one chat channels land in. Side chats are listed on their task, never here.
+ * one chat channels land in. Side chats are listed on their task, never here. `asOf`: as they stood then, so a retry reads the same.
  */
-export async function listChats(tx: Tx, ws: WorkspaceId, agent: AgentId, o: { offset?: number; limit: number; except?: TaskId }): Promise<z.infer<typeof Listed>[]> {
+export async function listChats(tx: Tx, ws: WorkspaceId, agent: AgentId, o: { offset?: number; limit: number; except?: TaskId; asOf?: Date }): Promise<z.infer<typeof Listed>[]> {
   const { rows } = await tx.query(
     `select t.id, t.number, t.title, t.conversation_url as link, nullif(split_part(t.conversation, '|', 1), '') as source,
             coalesce(g.chat_task = t.id, false) as standing, coalesce(c.at, t.created_at) as at
      from core.tasks t
      join core.agents g on g.workspace_id = t.workspace_id and g.id = t.chat_agent
-     left join lateral (select max(c.at) as at from core.comments c where c.workspace_id = t.workspace_id and c.task_id = t.id) c on true
-     where t.workspace_id = $1 and t.chat_agent = $2 and t.aside_of is null and t.id is distinct from $3::uuid
+     left join lateral (select max(c.at) as at from core.comments c where c.workspace_id = t.workspace_id and c.task_id = t.id and c.at <= $6::timestamptz) c on true
+     where t.workspace_id = $1 and t.chat_agent = $2 and t.aside_of is null and t.id is distinct from $3::uuid and t.created_at <= $6::timestamptz
      order by 7 desc, t.id offset $4 limit $5`,
-    [ws, agent, o.except ?? null, o.offset ?? 0, o.limit],
+    [ws, agent, o.except ?? null, o.offset ?? 0, o.limit, o.asOf ?? 'infinity'],
   );
   return rows.map((r) => Listed.parse(r));
 }
