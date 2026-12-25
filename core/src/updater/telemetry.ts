@@ -484,7 +484,7 @@ export function productTelemetry(d: TelemetryDeps) {
           j.health = health.hour;
         }
         // A reading from before a consent change that landed meanwhile is no base for the next average.
-        if (usage && j.usage?.hour !== usage.snapshot.hour && !(j.boundary && usage.snapshot.at < Date.parse(j.boundary))) {
+        if (usage && j.usage?.hour !== usage.snapshot.hour && j.boundary === before.boundary) {
           add(j, id, { ...usage.event, id: eventId(["host.usage", id.install_id, usage.snapshot.hour]) });
           j.usage = usage.snapshot;
         }

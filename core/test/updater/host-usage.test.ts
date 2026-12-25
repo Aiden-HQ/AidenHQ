@@ -24,6 +24,7 @@ function host() {
     journal: true,
     docker: true,
     inspect: true,
+    whileListing: async () => {},
     argv: [] as string[][],
     /** A unit's cgroup: its CPU so far (s) and memory, of which `cache` is inactive file cache. */
     unit(unit: string, cpuS: number, mem = 0, cache = 0) {
@@ -38,6 +39,7 @@ function host() {
     },
     exec: async (argv: string[]) => {
       h.argv.push(argv);
+      if (argv[1] === "ps") await h.whileListing();
       const ok = (out: string) => ({ code: 0, out, err: "" });
       const fail = { code: 1, out: "", err: "boom" };
       if (argv[0] === "docker" && argv[1] === "ps") return h.docker ? ok([...running.keys()].join("\n")) : fail;
@@ -125,7 +127,7 @@ test("an unreadable value is null, never 0; a reboot or a journal that fails lea
 test("a container gone between the listing and its counter counts once, from the journal", async () => {
   const { h, tick } = await ticking();
   await tick();
-  delete h.files[`/sys/fs/cgroup/system.slice/${scope(KERNEL)}/cpu.stat`];
+  for (const f of ["cpu.stat", "memory.current", "memory.stat"]) delete h.files[`/sys/fs/cgroup/system.slice/${scope(KERNEL)}/${f}`];
   h.consumed.push([scope(KERNEL), 136]);
   expect((await tick()).roles).toMatchObject({ kernel: { cpu_cores: 0.01, mem_bytes: 0 } });
 });
@@ -140,6 +142,19 @@ test("a reading Docker missed is taken at a later tick of the same hour", async 
   t.clock.t += 60_000;
   await t.w.telemetry.tick();
   expect(usage()).toHaveLength(2);
+});
+
+test("a consent change while Docker is being read drops the reading", async () => {
+  const { h, t, tick, usage } = await ticking();
+  await tick();
+  h.whileListing = async () => {
+    h.whileListing = async () => {};
+    await t.w.telemetry.consent(false);
+    await t.w.telemetry.consent(true);
+  };
+  await tick();
+  expect(usage()).toHaveLength(1);
+  expect(t.journal().usage).toBeNull();
 });
 
 test("telemetry off reads nothing, and the first reading after it spans none of it", async () => {

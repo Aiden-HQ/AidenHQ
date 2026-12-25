@@ -3,18 +3,17 @@
 // kernel's /live, the update in flight (overdue.ts) and the containers (host-metrics.ts `containerHealth`, never their logs). The
 // kernel's own liveness is the kernel's to send: this event never stands in for it.
 import { z } from "zod";
-import { ContainerRole, Hour, type TelemetryEvent } from "../kinds/telemetry.ts";
+import { ContainerRole, type TelemetryEvent } from "../kinds/telemetry.ts";
 import { PROJECT } from "./compose.ts";
 import { InFlight, type UpdaterState } from "./decide.ts";
 import { containerHealth, inspectedWhole } from "./host-metrics.ts";
-import { hostUsage, type UsageSnapshot } from "./host-usage.ts";
+import { hostUsage, hourStart, type UsageSnapshot } from "./host-usage.ts";
 import type { Result } from "./host.ts";
 import { inFlight } from "./overdue.ts";
 
 type HostHealth = Extract<TelemetryEvent, { kind: "host.health" }>;
 const GB = 1e9;
 const MAX_SECONDS = 86_400 * 366;
-const HOUR_MS = 3_600_000;
 
 /** The host kernel's out-of-memory kills since boot, from /proc/vmstat's `oom_kill`; null when the line is absent or unreadable. */
 function oomKills(vmstat: string | null): number | null {
@@ -38,9 +37,6 @@ async function aidenhqContainers(run: (argv: string[], o?: { timeoutMs?: number 
   if (!inspectedWhole(inspected)) return null;
   return z.array(z.unknown()).parse(JSON.parse(inspected.out));
 }
-
-/** The UTC hour `at` falls in. */
-const hourStart = (at: number): string => Hour.parse(new Date(Math.floor(at / HOUR_MS) * HOUR_MS).toISOString());
 
 type Facts = {
   /** When the reading was taken, and the start of the hour it was taken in (one reading an hour). */
@@ -95,6 +91,6 @@ export async function hostReadings(p: Probes, prev: UsageSnapshot | null) {
   const u = inFlight(state, at);
   const health = hostHealthEvent({ at: new Date(at).toISOString(), hour: hourStart(at), disk: p.disk(), kernelLive: live, update: u, containers: inspected ? containerHealth(inspected) : [], vmstat: p.readFile("/proc/vmstat") });
   // No listing, no usage: sums without the containers would read as idle.
-  const usage = inspected ? await hostUsage(p, hourStart(at), inspected, prev).catch((e: unknown) => (console.error("updater: reading AidenHQ's CPU and memory failed:", e), null)) : null;
+  const usage = inspected ? await hostUsage(p, inspected, prev).catch((e: unknown) => (console.error("updater: reading AidenHQ's CPU and memory failed:", e), null)) : null;
   return { health, usage };
 }

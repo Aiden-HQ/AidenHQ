@@ -2,7 +2,7 @@
 // apart of the cgroup v2 counters of its containers and of the updater's and Docker's units. A container that ended in between has no
 // cgroup left: systemd logs each finished unit's CPU in the journal, and the launcher logs which box a finished container was.
 import { z } from "zod";
-import { UsageRole, type TelemetryEvent } from "../kinds/telemetry.ts";
+import { Hour, UsageRole, type TelemetryEvent } from "../kinds/telemetry.ts";
 import { PROJECT, RESERVED } from "./compose.ts";
 import type { Result } from "./host.ts";
 
@@ -21,6 +21,8 @@ const CONSUMED = "MESSAGE_ID=ae8f7b866b0347b9af31fe1c80b127c0";
 const MAX_WINDOW_MS = 2 * 3_600_000;
 
 const scope = (id: string) => `docker-${id}.scope`;
+/** The UTC hour `at` falls in. */
+export const hourStart = (at: number): string => Hour.parse(new Date(Math.floor(at / 3_600_000) * 3_600_000).toISOString());
 const Listed = z.array(z.object({ Id: z.string(), State: z.object({ Running: z.boolean() }), Config: z.object({ Labels: z.record(z.string(), z.string()).nullish() }) }));
 const Consumed = z.object({ UNIT: z.string(), CPU_USAGE_NSEC: z.coerce.number() });
 
@@ -76,10 +78,11 @@ async function ended(p: Probes, from: number, to: number): Promise<{ usec: Map<s
  * One reading as `host.usage` plus the snapshot the next one is measured from; null when this hour's is already taken. `inspected` is
  * `docker inspect` of AidenHQ's containers. CPU is null without a usable previous reading; a value that can't be read is null.
  */
-export async function hostUsage(p: Probes & { now(): number }, hour: string, inspected: unknown, prev: UsageSnapshot | null): Promise<{ event: Omit<HostUsage, "id">; snapshot: UsageSnapshot } | null> {
-  if (prev?.hour === hour) return null;
+export async function hostUsage(p: Probes & { now(): number }, inspected: unknown, prev: UsageSnapshot | null): Promise<{ event: Omit<HostUsage, "id">; snapshot: UsageSnapshot } | null> {
   // The journal's cutoff, after the listing and right before the counters: an exit the listing saw is in this window.
   const at = p.now();
+  const hour = hourStart(at);
+  if (prev?.hour === hour) return null;
   const roles = new Map<string, Role>();
   const now = new Map<string, { role: Role; usec: number | null; mem: number | null }>();
   const add = (unit: string, role: Role) => now.set(unit, { role, ...counters(p, unit) });
@@ -95,8 +98,8 @@ export async function hostUsage(p: Probes & { now(): number }, hour: string, ins
   const window = prev && boot && prev.boot === boot && at - prev.at > 0 && at - prev.at <= MAX_WINDOW_MS ? at - prev.at : null;
   const gone = window === null ? null : await ended(p, prev!.at, at);
 
-  // Listed as running but gone by the time its counter was read: the journal has its total.
-  for (const [unit, v] of now) if (v.usec === null && gone?.usec.has(unit)) now.delete(unit);
+  // A container listed as running whose cgroup was gone by the time it was read: the journal has its total.
+  for (const [unit, v] of now) if (unit.startsWith("docker-") && v.usec === null && v.mem === null && gone?.usec.has(unit)) now.delete(unit);
 
   const used = new Map<Role, { cpu: number | null; mem: number | null }>();
   const role = (r: Role) => used.get(r) ?? used.set(r, { cpu: gone ? 0 : null, mem: 0 }).get(r)!;
