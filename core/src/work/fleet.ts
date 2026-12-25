@@ -2,7 +2,8 @@ import { clip, parseJson } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { sourceFleetLists } from "../sources/index.ts";
 import { list, setBySql, type List, type Tx } from "../store/index.ts";
-import { NEVER_RUNS } from "../schedule/index.ts";
+import { isEnvelope, SPENT } from "../policy/index.ts";
+import { dayIn, NEVER_RUNS } from "../schedule/index.ts";
 import { detectorLists, HOUR, TITLE, type DetectorLists } from "./fleet-detector.ts";
 import { OwnerAction } from "./owner-call.ts";
 import type { ModuleGate } from "./subscribe/deliver.ts";
@@ -941,6 +942,53 @@ export async function fleetCosts(tx: Tx, ws: string, now: Date, days: number) {
     [ws, since],
   );
   return rows.map((r) => Cost.parse(r));
+}
+
+const DayCost = z.object({ day: z.string(), agent: z.string().nullable(), usd: z.coerce.number(), unsettled: z.coerce.number() });
+type DayCost = z.infer<typeof DayCost>;
+/** A spend figure, never a bare number: `settling` still has unpriced calls, so it can rise; `missing` has no day to read. */
+function figure(rows: DayCost[], days: number) {
+  if (!days) return { usd: null, state: "missing" as const };
+  const usd = Math.round((rows.reduce((n, r) => n + r.usd, 0) / days) * 10_000) / 10_000;
+  const unsettled = rows.reduce((n, r) => n + r.unsettled, 0);
+  return unsettled ? { usd, state: "settling" as const, unsettled_calls: unsettled } : { usd, state: "complete" as const };
+}
+
+/**
+ * The owner's morning figures, on their days (`zone`): yesterday's spend, the daily average of the seven days before it (only
+ * the days the install existed), yesterday's three costliest agents and how many tasks agents finished in the last 24 hours.
+ */
+export async function fleetSummary(tx: Tx, ws: string, now: Date, zone: string) {
+  const today = dayIn(zone, now);
+  const ago = (n: number) => new Date(Date.parse(today) - n * 24 * HOUR).toISOString().slice(0, 10);
+  const yesterday = ago(1);
+  const born = z.string().parse((await tx.query("select (created_at at time zone $2)::date::text as day from core.workspaces where id = $1", [ws, zone])).rows[0]?.day);
+  const rows = (
+    await tx.query(
+      `select (s.at at time zone $2)::date::text as day, a.key as agent, coalesce(sum(${SPENT}), 0) as usd, count(*) filter (where s.status in ('reserved', 'estimated')) as unsettled
+       from core.spend s left join core.attempts x on x.workspace_id = s.workspace_id and x.id = s.attempt_id left join core.agents a on a.workspace_id = x.workspace_id and a.id = x.agent_id
+       where s.workspace_id = $1 and s.at >= $3 and not ${isEnvelope("s")} group by 1, 2`,
+      [ws, zone, new Date(now.getTime() - 10 * 24 * HOUR)],
+    )
+  ).rows.map((r) => DayCost.parse(r));
+  const before = [2, 3, 4, 5, 6, 7, 8].map(ago).filter((d) => d >= born);
+  const last = rows.filter((r) => r.day === yesterday);
+  const top = last
+    .flatMap((r) => (r.agent !== null && (r.usd > 0 || r.unsettled > 0) ? [{ agent: r.agent, ...figure([r], 1) }] : []))
+    .sort((a, b) => (b.usd ?? 0) - (a.usd ?? 0) || a.agent.localeCompare(b.agent))
+    .slice(0, 3);
+  const done = await tx.query(
+    `select count(*) as n from core.tasks t where t.workspace_id = $1 and t.status = 'done' and t.assignee_agent_id is not null
+       and exists (select 1 from events.log l where l.workspace_id = t.workspace_id and l.task_id = t.id and l.kind = 'task.done' and l.at >= $2)`,
+    [ws, new Date(now.getTime() - 24 * HOUR)],
+  );
+  return {
+    yesterday,
+    spend_yesterday: figure(last, yesterday >= born ? 1 : 0),
+    average_7d: { ...figure(rows.filter((r) => before.includes(r.day)), before.length), days: before.length },
+    top_agents: yesterday >= born ? top : [],
+    finished_24h: z.coerce.number().parse(done.rows[0]?.n),
+  };
 }
 
 // Each routine with what a change through change_settings / change_authority names: its schedule and each field's revision.
