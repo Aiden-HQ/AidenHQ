@@ -18,7 +18,7 @@ import { STANDING_CHAT, chatApi, sendRequests, streamPath, type RosterAgent, typ
 import { HttpStatusError, SignInRequired } from "./kernel";
 import { Markdown } from "./markdown";
 import { QUERIES, threadQuery } from "./queries";
-import { useQuery } from "./cache";
+import { load as readNow, useQuery } from "./cache";
 import { SkeletonLines } from "./Skeleton";
 import { Composer, UnconfirmedSend, jobOf, type Mate } from "./Composer";
 import { carryDraft, carryDraftFiles, dropDraft, dropDraftFile } from "./drafts";
@@ -439,6 +439,9 @@ export function FirstMessage({ agent, mates, intercept, autoFocus, seed, onSeede
         setPending((now) => (now?.id === p.id ? { ...now, attached: done } : now));
       }
       requests.current.landed();
+      // Read first, so the chat opens on its message: a loading skeleton would take the composer and the cursor away.
+      // ignore: the chat reads itself again, and says so, when it opens
+      if (here.current) await readNow(threadQuery(target)).catch(() => {});
       if (here.current) started(target);
     } catch (e) {
       // An upload that got no answer may have landed: keep the words with the composer rather than offering a Retry that

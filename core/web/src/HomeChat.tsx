@@ -60,7 +60,7 @@ export function HomeChat({ front }: { front: boolean }) {
   return (
     <section ref={root} className={`home-chat${open ? ` open${found.current ? "" : " grow"}` : ""}${pending ? " pending" : ""}`} aria-label="Ask Aiden">
       {/* A phone's sheet writes the same draft: the box reads it again once the sheet closes. */}
-      <OpenChat key={mobile && ask.open ? "behind" : "front"} agent={agent} chat={chat} show={mobile ? showPage : showChat} header={open ? head : undefined} autoFocus={!mobile && ask.nav !== was.nav} onPending={setPending} />
+      <OpenChat key={mobile && ask.open ? "behind" : "front"} agent={agent} chat={chat} show={mobile ? showPage : showChat} header={open ? head : undefined} autoFocus={!mobile && ask.nav !== was.nav} onPending={setPending} below={open && <ChatList agent={agent} title="Recent chats" first={3} onPick={(task) => showChat(agent, task)} />} />
       {!open && <button type="button" className="link-btn home-chat-recent" onClick={() => setList(true)}>Recent chats</button>}
       <Dialog open={list} onClose={() => setList(false)} title="Recent chats">
         <div onClick={(e) => e.target instanceof Element && e.target.closest("a") && setList(false)}>
