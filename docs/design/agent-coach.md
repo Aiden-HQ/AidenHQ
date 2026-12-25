@@ -11,6 +11,9 @@ ongoing output is right (not just whether runs succeeded) and files the cheapest
 - **A review** checks purpose, output quality (precision), misses (recall), inputs, behaviour and cost, feedback, and
   instructions, then re-checks earlier fixes. No evidence means `inconclusive`, never a defect. Fixes carry a marker
   `coach:<agent>:<slug>`, at most 2 new ones per run.
+- **Module state:** `fleet_status` with `agent` carries the agent's `module: { name, enabled, enabled_by }` (null for a
+  hand-made agent). If the agent or its module is off, a Coach fix lands with it off and never re-enables it: turning it
+  on is the owner's decision.
 - **Cheapest durable fix:** a writer rule in the app (prevent), then a health check (detect), then a handbook line (advise).
 
 ## App quality checks

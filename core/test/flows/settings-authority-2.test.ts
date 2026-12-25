@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { z } from "zod";
-import { MarketplacePin, type AgentId, type AttemptRef, type TaskId } from "../../src/kinds/index.ts";
+import { AttemptId, MarketplacePin, type AgentId, type AttemptRef, type TaskId } from "../../src/kinds/index.ts";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseManifest } from "@aidenhq/core-sdk";
@@ -12,7 +12,7 @@ import { external } from "../fixture.ts";
 import { until } from "../until.ts";
 import { moduleFacts } from "../settings-fixture.ts";
 
-import { closeHeld, open, agentWith, call, callOn, pendingDecision, set, ROLES } from "../fixtures/settings-authority.ts";
+import { closeHeld, open, agentWith, call, callOn, decide, pendingDecision, set, ROLES } from "../fixtures/settings-authority.ts";
 afterEach(closeHeld);
 
 test("record_decision takes an owner decision their operator relayed, labelled in code, and still only its own prose", async () => {
@@ -444,3 +444,135 @@ test("a revision's renames are judged together: two to one name are refused, a s
   expect(await rename([["scout", "Beta"], ["writer", "Alpha"]])()).toMatchObject({ kind: "ok" });
   expect(await x.q("select key, name from core.agents where key in ('scout','writer') order by key")).toEqual([{ key: "scout", name: "Beta" }, { key: "writer", name: "Alpha" }]);
 });
+
+test("turning back on a module another agent turned off is the owner's; the same agent's undo and a seeded-off module stay authority", async () => {
+  const { x, box } = await open();
+  const [a, b] = [await agentWith(x, "a"), await agentWith(x, "b")];
+  const change = (module: string, value: unknown, base: number) => ({ changes: [{ subject: { kind: "module" as const, module }, value, base }] });
+  const enabled = async (module: string) => (await x.q("select enabled from core.modules where name = $1", [module]))[0]?.enabled;
+  const rating = (seen: unknown) => z.object({ bound: z.object({ rating: z.string() }) }).parse(seen).bound.rating;
+
+  await x.addModule(moduleFacts("m"), true);
+  // A turns it off; B's turn-on is owner_only, stays pending on the owner's card and applies only after approval.
+  const off = await call(x, a, "change_settings", change("m", { on: false }, 0));
+  await x.settled(off.task);
+  expect(off.results[0]).toMatchObject({ kind: "ok" });
+  expect(await enabled("m")).toBe(false);
+  const asked = await call(x, b, "change_authority", change("m", { on: true }, 1));
+  const denied = await pendingDecision(x, asked.task);
+  expect(rating(box.seen.at(-1))).toBe("owner_only");
+  expect(await enabled("m")).toBe(false);
+  await decide(x, denied, "reject");
+  await x.settled(asked.task);
+  expect(asked.results[0]).toMatchObject({ kind: "refused", code: "rejected" });
+  expect(await enabled("m")).toBe(false);
+  const allowed = await call(x, b, "change_authority", change("m", { on: true }, 1));
+  await decide(x, await pendingDecision(x, allowed.task));
+  await x.settled(allowed.task);
+  expect(allowed.results[0]).toMatchObject({ kind: "ok" });
+  expect(await enabled("m")).toBe(true);
+
+  // A's own undo: A turns it off again and back on; that stays authority and applies without an owner card.
+  const offAgain = await call(x, a, "change_settings", change("m", { on: false }, 2));
+  await x.settled(offAgain.task);
+  expect(offAgain.results[0]).toMatchObject({ kind: "ok" });
+  const undo = await call(x, a, "change_authority", change("m", { on: true }, 3));
+  await x.settled(undo.task);
+  expect(rating(box.seen.at(-1))).toBe("authority");
+  expect(undo.results[0]).toMatchObject({ kind: "ok" });
+  expect(await enabled("m")).toBe(true);
+
+  // Seeded off (no revision): still authority.
+  await x.addModule(moduleFacts("seeded"), false);
+  const seeded = await call(x, a, "change_authority", change("seeded", { on: true }, 0));
+  await x.settled(seeded.task);
+  expect(rating(box.seen.at(-1))).toBe("authority");
+  expect(seeded.results[0]).toMatchObject({ kind: "ok" });
+
+  // Third-party and owner-granted modules stay owner_only.
+  const pin = { marketplace: "m", url: "https://github.com/acme/m.git", path: "", sha: "a".repeat(40) };
+  await x.addModule(moduleFacts("vendor", { tier: "third-party" }), false);
+  const vendor = await call(x, a, "change_authority", change("vendor", { on: true, source: pin }, 0));
+  const vendorCard = await pendingDecision(x, vendor.task);
+  await decide(x, vendorCard, "reject");
+  await x.settled(vendor.task);
+  expect(await enabled("vendor")).toBe(false);
+  await x.addModule(moduleFacts("granted", { ownerGranted: true }), false);
+  const granted = await call(x, a, "change_authority", change("granted", { on: true }, 0));
+  const grantedCard = await pendingDecision(x, granted.task);
+  await decide(x, grantedCard, "reject");
+  await x.settled(granted.task);
+  expect(await enabled("granted")).toBe(false);
+
+  // An owner-off module keeps the owner_set guard.
+  await x.addModule(moduleFacts("owned"), true);
+  expect(await x.s.ownerSave(x.ws, x.ownerId, change("owned", { on: false }, 0).changes, "board")).toMatchObject({ rev: { "module:owned": 1 } });
+  const owned = await call(x, a, "change_authority", change("owned", { on: true }, 1));
+  await x.settled(owned.task);
+  expect(owned.results[0]).toMatchObject({ kind: "refused", code: "owner_set" });
+  expect(await enabled("owned")).toBe(false);
+
+  // A no-op save by another agent does not take over the off A made.
+  await x.addModule(moduleFacts("noop"), true);
+  const noopOff = await call(x, a, "change_settings", change("noop", { on: false }, 0));
+  await x.settled(noopOff.task);
+  expect(noopOff.results[0]).toMatchObject({ kind: "ok" });
+  const noopSame = await call(x, b, "change_settings", change("noop", { on: false }, 1));
+  await x.settled(noopSame.task);
+  expect(noopSame.results[0]).toMatchObject({ kind: "ok" });
+  const noopOn = await call(x, b, "change_authority", change("noop", { on: true }, 2));
+  const noopCard = await pendingDecision(x, noopOn.task);
+  expect(await enabled("noop")).toBe(false);
+  await decide(x, noopCard, "reject");
+  await x.settled(noopOn.task);
+  expect(await enabled("noop")).toBe(false);
+
+  // A reset that leaves the module off counts as turning it off.
+  await x.addModule(moduleFacts("reset"), true);
+  const resetOff = await call(x, a, "change_settings", change("reset", null, 0));
+  await x.settled(resetOff.task);
+  expect(resetOff.results[0]).toMatchObject({ kind: "ok" });
+  expect(await enabled("reset")).toBe(false);
+  const resetOn = await call(x, b, "change_authority", change("reset", { on: true }, 1));
+  const resetCard = await pendingDecision(x, resetOn.task);
+  expect(await enabled("reset")).toBe(false);
+  await decide(x, resetCard, "reject");
+  await x.settled(resetOn.task);
+  expect(await enabled("reset")).toBe(false);
+
+  // A reset of a module another agent already turned off is a no-op: B's turn-on still needs the owner.
+  await x.addModule(moduleFacts("noopreset"), true);
+  const noopResetOff = await call(x, a, "change_settings", change("noopreset", { on: false }, 0));
+  await x.settled(noopResetOff.task);
+  const noopResetSame = await call(x, b, "change_settings", change("noopreset", null, 1));
+  await x.settled(noopResetSame.task);
+  expect(noopResetSame.results[0]).toMatchObject({ kind: "ok" });
+  const noopResetOn = await call(x, b, "change_authority", change("noopreset", { on: true }, 2));
+  const noopResetCard = await pendingDecision(x, noopResetOn.task);
+  expect(await enabled("noopreset")).toBe(false);
+  await decide(x, noopResetCard, "reject");
+  await x.settled(noopResetOn.task);
+  expect(await enabled("noopreset")).toBe(false);
+}, 60_000);
+
+test("an off by another agent arriving between prepare and execute refuses the module turn-on", async () => {
+  const { x, box } = await open();
+  const [a, b] = [await agentWith(x, "a"), await agentWith(x, "b")];
+  const change = (on: boolean, base: number) => ({ changes: [{ subject: { kind: "module" as const, module: "m" }, value: { on }, base }] });
+  await x.addModule(moduleFacts("m"), true);
+  // B turns it off and asks to turn it back on: its own undo rates authority when prepared.
+  const off = await call(x, b, "change_settings", change(false, 0));
+  await x.settled(off.task);
+  expect(off.results[0]).toMatchObject({ kind: "ok" });
+  const results: unknown[] = [];
+  x.bodies.set(b, async (ctx) => {
+    box.onReview = async () => void (await x.s.save(x.ws, { ...change(false, 1), by: { kind: "agent", agent: a, attempt: AttemptId.parse("earlier") }, authority: "external", via: "agent" }));
+    results.push(await ctx.tool("change", { connection: "core", tool: "change_authority", args: change(true, 1) }));
+    return {};
+  });
+  const task = await x.task(b);
+  await x.settled(task);
+  expect(z.object({ bound: z.object({ rating: z.string() }) }).parse(box.seen.at(-1)).bound.rating).toBe("authority");
+  expect(results[0]).toMatchObject({ kind: "failed" });
+  expect((await x.q("select enabled from core.modules where name = 'm'"))[0]?.enabled).toBe(false);
+}, 60_000);

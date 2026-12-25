@@ -388,7 +388,20 @@ export async function connectionGrants(tx: Tx, ws: string, connection: string, o
   return page(best);
 }
 
-const Profile = z.object({ id: z.string(), key: z.string(), name: z.string(), enabled: z.boolean(), enabled_by: z.string(), handbook: z.string(), rules: z.string().nullable(), skills: z.array(z.string()), description: z.string() });
+const Profile = z.object({
+  id: z.string(),
+  key: z.string(),
+  name: z.string(),
+  enabled: z.boolean(),
+  enabled_by: z.string(),
+  module: z.string().nullable(),
+  module_enabled: z.boolean().nullable(),
+  module_enabled_by: z.string(),
+  handbook: z.string(),
+  rules: z.string().nullable(),
+  skills: z.array(z.string()),
+  description: z.string(),
+});
 const Run = z.object({ number: z.coerce.number(), state: z.string(), why: z.string().nullable(), ended_at: z.date().nullable() });
 /** The review read stays inside one tool reply: the handbook comes a page at a time from `from`, and says where the next starts. */
 const HANDBOOK_PAGE = 6_000;
@@ -497,6 +510,7 @@ type AgentReview = {
   name: string;
   enabled: boolean;
   enabled_by: string;
+  module: { name: string; enabled: boolean; enabled_by: string } | null;
   description: string;
   handbook: string;
   handbook_chars: number;
@@ -659,7 +673,16 @@ export async function agentReview(
   const snapshot = o.now ?? new Date();
   const from = o.from ?? 0;
   const rulesFrom = o.rules_from ?? 0;
-  const row = (await tx.query(`select a.id, a.key, a.name, a.enabled, ${setBySql("a.workspace_id", "'agent:' || a.id::text || ':enabled'")} as enabled_by, a.handbook, a.rules, a.skills, a.description from core.agents a where a.workspace_id = $1 and a.key = $2`, [ws, key])).rows[0];
+  const row = (
+    await tx.query(
+      `select a.id, a.key, a.name, a.enabled, ${setBySql("a.workspace_id", "'agent:' || a.id::text || ':enabled'")} as enabled_by,
+              a.module, m.enabled as module_enabled, ${setBySql("m.workspace_id", "'module:' || m.name")} as module_enabled_by,
+              a.handbook, a.rules, a.skills, a.description
+       from core.agents a left join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module
+       where a.workspace_id = $1 and a.key = $2`,
+      [ws, key],
+    )
+  ).rows[0];
   if (!row) return undefined;
   const a = Profile.parse(row);
   if (o.cursor !== undefined) return reviewPage(tx, ws, a, o.cursor);
@@ -682,6 +705,7 @@ export async function agentReview(
     name: a.name,
     enabled: a.enabled,
     enabled_by: a.enabled_by,
+    module: a.module === null ? null : { name: a.module, enabled: a.module_enabled ?? false, enabled_by: a.module_enabled_by },
     description: a.description,
     handbook: page(a.handbook, from),
     handbook_chars: a.handbook.length,

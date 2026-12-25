@@ -6,7 +6,7 @@ import { holds, lowest } from "../policy/index.ts";
 import type { Tx } from "../store/index.ts";
 import type { ReviewHook } from "../writes/index.ts";
 import type { ModuleFacts } from "./catalog.ts";
-import { classifySave, shapeProblem, subjectKey, type ClassifyInput, type Rating, type Subject } from "./decide.ts";
+import { classifySave, ModuleValue, shapeProblem, subjectKey, type ClassifyInput, type Rating, type Subject } from "./decide.ts";
 import { needsProblem } from "./needs.ts";
 import { notGrantable, rowTier, type KindCtx, type SettingsPorts } from "./kinds.ts";
 import { current, effectiveAfter, lockSubjects, parseChanges, save, type Change, type Saved, type SaveRefusal, type Via } from "./revisions.ts";
@@ -59,13 +59,19 @@ async function effectiveChange(tx: Tx, ws: WorkspaceId, changes: Change[], ctx: 
     const dropsSafeguard = s.kind === "module" && closureOf(s.module, modules, enabled).some((m) => m.safeguard);
     const loaded = s.kind === "module" ? modules.find((m) => m.name === s.module) : undefined;
     const ownerGranted = s.kind === "module" && (loaded?.ownerGranted ?? ctx.ports.ownerTurnsOn?.(s.module) ?? false);
+    const beforeOn = s.kind === "module" ? ModuleValue.safeParse(before.value).data?.on : undefined;
+    const afterOn = s.kind === "module" ? ModuleValue.safeParse(after).data?.on : undefined;
+    const turningModuleOn = beforeOn === false && afterOn === true;
+    // Turning a module another agent turned off back on is the owner's; a seeded-off module (no revision) and the same
+    // agent's own undo stay `authority`.
+    const foreignOff = turningModuleOn && (await offByOther(tx, ws, key, selfAgent));
     // Told before anyone reviews the change; the save checks it again (`grant`).
     const kept = s.kind === "grant" && selfAgent ? await notGrantable(tx, ws, s, after, undefined) : undefined;
     if (kept) return { ...kept, subject: key };
     // An agent hears it before the review; the save checks it again (the module kind).
     const needs = s.kind === "module" && selfAgent ? await needsProblem(tx, ws, s.module, after, parsed.changes) : undefined;
     if (needs) return { ...needs, subject: key };
-    inputs.push({ subject: s, before: before.value, after, dropsSafeguard, ownerGranted, ...(decl ? { decl } : {}), ...(tier ? { tier } : {}), ...(selfAgent ? { selfAgent } : {}) });
+    inputs.push({ subject: s, before: before.value, after, dropsSafeguard, ownerGranted, foreignOff, ...(decl ? { decl } : {}), ...(tier ? { tier } : {}), ...(selfAgent ? { selfAgent } : {}) });
     effective.push({ key, before: before.value, after });
   }
   return { inputs, effective };
@@ -106,6 +112,23 @@ export async function lastRevision(tx: Tx, ws: WorkspaceId, key: string) {
     [ws, key],
   );
   return z.object({ by: Actor, via: z.string(), at: z.date(), after: z.unknown() }).safeParse(rows[0]);
+}
+
+/** Whether the revision that last changed the module's `on` switch turned it off and was made by an agent other than `selfAgent`. */
+async function offByOther(tx: Tx, ws: WorkspaceId, key: string, selfAgent?: AgentId): Promise<boolean> {
+  const { rows } = await tx.query(
+    `with revs as (
+       select c.rev, r.by, c.before, c.after, lag(c.before) over (order by c.rev desc) as newer_before
+       from core.revision_changes c join core.revisions r on r.workspace_id = c.workspace_id and r.id = c.revision_id
+       where c.workspace_id = $1 and c.subject_key = $2
+     )
+     select by from revs
+     where coalesce((after->>'on')::boolean, (newer_before->>'on')::boolean, false) is distinct from (before->>'on')::boolean
+     order by rev desc limit 1`,
+    [ws, key],
+  );
+  const last = z.object({ by: Actor }).safeParse(rows[0]);
+  return last.success && last.data.by.kind === "agent" && last.data.by.agent !== selfAgent;
 }
 
 export async function ownerSet(tx: Tx, ws: WorkspaceId, effective: { key: string }[], named?: (key: string, at: Date) => Promise<boolean>): Promise<Refusal | undefined> {

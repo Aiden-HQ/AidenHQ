@@ -20,7 +20,8 @@ remove a safeguard; the owner keeps `autonomy` (`off`, `tier0`, `full`) to gate 
   recomputed at execute; any difference refuses. Local modules and settings declaring `authority: true` (the timezone)
   and grant additions rate `authority` (AI review, no owner tap; a third-party agent's grant ceiling stays the hard
   limit); `writers: [owner]` settings (autonomy, the spend caps), third-party code and safeguard removals rate
-  `owner_only`.
+  `owner_only`, as does an agent turning back on a module another agent turned off (the same agent's undo and a seeded-off
+  module stay `authority`; an owner's own off stays under the `owner_set` guard).
 - The module loader writes manifest values through settings' `seedDefault` (a saved value is kept) and reads module
   settings and the install's timezone from the saved rows; a saved change to either reaches the running module host,
   and a timezone change re-resolves every routine that runs in it.

@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { startRouter } from "../../src/conversation/index.ts";
 import { append } from "../../src/events/index.ts";
-import { TaskId, type AgentId } from "../../src/kinds/index.ts";
+import { AttemptId, TaskId, type AgentId } from "../../src/kinds/index.ts";
 import { coreTools } from "../../src/loop/index.ts";
 import { NEVER_RUNS } from "../../src/schedule/index.ts";
 import { enqueue, linkedSaid, readLinked, unstampRecheck, agentReview, coachDue, createTask, fleetDue, fleetStatus, isAgentReviewCursor, linkedAsks, ownerCards, ownerRecheck, recheckRows, recordReview, reviewHistory, syncModuleSubscriptions, RecheckSlice } from "../../src/work/index.ts";
@@ -806,6 +806,27 @@ test("pinned: runs the machinery ended raise no failing agent, failing routine o
   await coded("harness_failed");
   expect(await read()).toEqual({ agents: ["b"], routines: ["m.sweep"], flagged: [`health flag changed since the last review: failing, repeat:#${await num(w, t)}`] });
 }, 60_000);
+
+test("fleet_status {agent} reports its module state and who turned it off; a hand-made agent has no module", async () => {
+  w = await world();
+  const chief = await w.agent("chief");
+  await w.agent("b", false, "m");
+  await w.q("insert into core.modules (workspace_id, name, tier, digest, state, enabled) values ($1, 'm', 'official', 'sha256:t', 'loaded', true)", [w.ws]);
+  const read = (key: string) => w!.tx((x) => agentReview(x.tx, x.ws, key, { memory: async () => "" }));
+  expect((await read("b"))?.module).toEqual({ name: "m", enabled: true, enabled_by: "default" });
+  // The chief turns the module off: an agent review sees it off and who turned it off.
+  const saved = await w.core.settings.save(w.ws, {
+    changes: [{ subject: { kind: "module", module: "m" }, value: { on: false }, base: 0 }],
+    by: { kind: "agent", agent: chief, attempt: AttemptId.parse(crypto.randomUUID()) },
+    authority: "external",
+    via: "agent",
+  });
+  expect(saved).toHaveProperty("revision");
+  expect((await read("b"))?.module).toEqual({ name: "m", enabled: false, enabled_by: expect.stringContaining("agent chief via agent at ") });
+  // A hand-made agent has no module.
+  await w.agent("hand");
+  expect((await read("hand"))?.module).toBeNull();
+});
 
 test("fleet_status {agent} reads the handbook a page at a time, with the whole memory", async () => {
   w = await world();
