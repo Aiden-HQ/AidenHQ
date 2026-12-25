@@ -72,6 +72,8 @@ const LEGACY = [
 
 // Names another module's port still owes, each with why: none is a task tool, and each line goes when its port lands.
 const OWED: Record<string, string> = {
+  // The platform contract says which of its tools reach an app, for the people writing that app: no call is asked of these three.
+  ...Object.fromEntries(["engineer", "ui-designer", "ui-reviewer"].flatMap((a) => ["app_api", "app_query"].map((t) => [`${a} skill apps-platform.design-system: ${t}`, "describes how agents reach an app"]))),
   // The shared Google skills name every Gmail and Drive write; each agent holds the ones it is granted.
   "aria skill google.gmail-writes: gmail_archive": "Aria sends and drafts only (legacy granted the same)",
   "aria skill google.gmail-writes: gmail_mark_read": "Aria sends and drafts only (legacy granted the same)",
