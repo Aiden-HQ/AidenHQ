@@ -86,7 +86,7 @@ Contribute: [CONTRIBUTING.md](CONTRIBUTING.md). Contributors have read access: f
 | [docs/operations/restore.md](docs/operations/restore.md) | Back up and restore an install |
 | [docs/hosting/kubernetes.md](docs/hosting/kubernetes.md) | Hosting core on Kubernetes |
 | [docs/design/](docs/design/) | Notes for features being built, and short references for how shipped subsystems work (approvals, access, sources); a shipped note keeps no history |
-| [CONTRIBUTING.md](CONTRIBUTING.md), [CLAUDE.md](CLAUDE.md) | How to contribute; the guide for coding agents |
+| [CONTRIBUTING.md](CONTRIBUTING.md), [AGENTS.md](AGENTS.md) | How to contribute; the guide for coding agents |
 
 ## Licence
 

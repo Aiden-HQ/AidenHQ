@@ -19,7 +19,7 @@ ratio budget: a change is judged by whether it keeps one path per concern and a 
 
 ## Areas
 
-- **Module host and SDK** ([models-and-tools](models-and-tools.md), `core/AGENTS.md`). A module is a manifest plus code that
+- **Module host and SDK** ([models-and-tools](models-and-tools.md), [module-contract](module-contract.md)). A module is a manifest plus code that
   reaches the kernel only through the SDK ([R:core.modules-through-sdk]); one admission path loads, refuses or starts every
   module, and the SDK helpers (backoff, delivery, repo refs, feed sources) are the toolbox official, local and third-party
   modules share. The module API is SemVer ([R:design.module-api]); a breaking major translates old shapes at load where
