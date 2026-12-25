@@ -1596,6 +1596,12 @@ test("a pin on a stored reply names the reply's thread, live and in a listing, s
   const listed = await fetchScope({ ...pinsEnv([pin("C1", REPLY)]), read }, "reactions:T1", from("reactions:T1"), {});
   if (!("page" in listed)) throw new Error("no page");
   expect(listed.page.items[0]?.events?.[0]).toMatchObject({ kind: "reaction_added", thread: ROOT });
+  // Any other emoji joins the thread the same way, and is no pin: the held pins stay as they are.
+  const envelopeOf = envelope("events_api_pin");
+  const cheer = await webhook(pushOf({ read }), { type: "events_api", payload: { ...envelopeOf, event: { ...(envelopeOf.event as Obj), reaction: "white_check_mark" } } });
+  if (!("items" in cheer)) throw new Error("refused");
+  expect(cheer.items[0]?.events?.[0]).toMatchObject({ kind: "reaction", thread: ROOT });
+  expect(cheer.state).toBeUndefined();
   // A message that starts no thread is its own.
   const own = await webhook(pushOf({ read: async (name) => (name === "thread_of" ? [{ thread_ts: null }] : []) }), socketEnvelope("events_api_pin"));
   if (!("items" in own)) throw new Error("refused");

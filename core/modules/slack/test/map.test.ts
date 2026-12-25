@@ -29,11 +29,13 @@ test("a deletion is the message's last revision, so Intake can retire what it ma
   expect(gone?.event.text).toBeUndefined();
 });
 
-test("the owner's task emoji is an event with its target; another person's or another emoji is none", () => {
+test("the owner's task emoji is a pin and any other emoji they add a reaction; another person's, one taken back and an acknowledgement are none", () => {
   const react = (o: Record<string, string>) => eventOf({ team_id: "T1", event: { type: "reaction_added", user: "UOWNER", reaction: "pushpin", item: { type: "message", channel: "C1", ts: "1701000300.000100" }, event_ts: "1701000600.000200", ...o } }, "UOWNER", undefined);
   expect(react({})?.event.object).toBeUndefined();
   expect(react({})).toMatchObject({ needed: true, event: { ns: "T1", id: "C1:1701000300.000100:reaction_added:1701000600.000200", kind: "reaction_added", thread: "1701000300.000100", data: { emoji: "pushpin", sent_at: "2023-11-26T12:05:00.000Z", target: { channel: "C1", ts: "1701000300.000100" } } } });
   expect(react({ user: "UOTHER" })).toBeNull();
+  expect(react({ reaction: "+1" })).toMatchObject({ needed: true, event: { ns: "T1", kind: "reaction", thread: "1701000300.000100", data: { emoji: "+1", target: { channel: "C1", ts: "1701000300.000100" } } } });
+  expect(react({ reaction: "+1", type: "reaction_removed" })).toBeNull();
   expect(react({ reaction: "eyes" })).toBeNull();
 });
 

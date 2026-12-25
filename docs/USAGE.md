@@ -30,7 +30,7 @@ model is connected yet, **Connect a model** there takes you to Settings and back
 - **Forward** messages you need to act on or track, with one line of intent: "track this", "chase if no reply by
   Friday", "summarize". Forwarded text is treated as information, never as orders.
 - **What reaches you is already filtered.** Intake turns what needs you in your inbox, Slack, Telegram and WhatsApp into one
-  task each, sets automated mail aside, pages you only for an urgent ask and closes a task once its source shows it
+  task each, sets automated mail aside, pages you only for an urgent ask and closes a task once a source shows it
   handled. Label a Gmail thread `Aiden` to make it a task yourself.
 - **Chase drafts** (the Open Loops module, from the catalog): when someone owes you something and goes quiet, its agent
   drafts a nudge and asks "Send this chaser?". Say "send" and it becomes a Slack draft in your DMs that you send yourself.

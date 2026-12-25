@@ -77,6 +77,11 @@ test("signals: a removed label closes, the task emoji pins, a held item is left 
   expect(settle(held, ctx({ rules: [owner("slack|author|U1", "route:owner")] })).action).toBe("leave");
 });
 
+test("an ordinary reaction is never routed as an ask, whatever rule its chat has", () => {
+  const react: Ev = { connection: "slack", resource: "C2", id: "C2:1700000000.000100:reaction:tada:1", kind: "reaction", thread: "1700000000.000100", author: "U_OWNER" };
+  expect(settle(react, ctx({ rules: [owner("slack|resource|C2", "route:owner")] })).action).toBe("drop");
+});
+
 test("a message in an open conversation is judged, never noted bare: the owner, its asker, or another participant whose ask is its own", () => {
   const m: Marker = { conv: "gmail:t1", task: "7", number: 7, key: null, author: "dana@acme.com", open: true, keys: [] };
   expect(settle(mail({ author: "eve@acme.com" }), ctx({ markers: [m] }))).toEqual({ action: "judge", why: "In a conversation with an open task." });
