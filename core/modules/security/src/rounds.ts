@@ -10,6 +10,7 @@ import { createHash } from "node:crypto";
 import { gunzipSync } from "node:zlib";
 import { isMap, isPassCut, passRead, passRoom, text, z, type HostApi } from "@aidenhq/core-sdk";
 import { reportHealth } from "./health.ts";
+import { waitingGroups } from "./judge.ts";
 import { record, writePass } from "./record.ts";
 import { findingId, kindOf, MAX_FINDINGS, parseResult } from "./result.ts";
 
@@ -266,7 +267,7 @@ async function publishScanDone(ctx: HostApi, round: number): Promise<void> {
   await ctx.db.query("update rounds set scan_done_pending = false where id = $1", [round]);
 }
 
-/** Records a round once: every check's pass verified and merged, settled against what is held, one `passes` row, one `security.scan_done`. */
+/** Records a round once: every check's pass verified and merged, settled against what is held, one `passes` row, and one `security.scan_done` while findings wait to be judged. */
 export async function recordRound(ctx: HostApi, round: number): Promise<RoundRecord> {
   try {
     return await recordRoundOnce(ctx, round);
@@ -314,7 +315,8 @@ async function recordRoundOnce(ctx: HostApi, round: number): Promise<RoundRecord
     r = await ctx.db.tx(async ({ query }) => {
       if ((await query("select 1 from rounds where id = $1 and recorded_at is null for update", [round])).rowCount === 0) return undefined;
       const recorded = await record(query, result, now);
-      await query("update rounds set recorded_at = now(), scan_done_pending = $2, scan_done_written = $3 where id = $1", [round, recorded.written > 0, recorded.written]);
+      // The triage run it wakes is worth one only while something waits to be judged, new or left by the run before.
+      await query("update rounds set recorded_at = now(), scan_done_pending = $2, scan_done_written = $3 where id = $1", [round, (await waitingGroups(query)) > 0, recorded.written]);
       return recorded;
     });
   } catch (e) {
@@ -325,6 +327,6 @@ async function recordRoundOnce(ctx: HostApi, round: number): Promise<RoundRecord
     await publishScanDone(ctx, round);
     return { round, already: true };
   }
-  if (r.written > 0) await publishScanDone(ctx, round);
+  await publishScanDone(ctx, round);
   return { round, written: r.written, failure: r.failure, notes: r.plan.unverified.length + r.plan.skipped.length };
 }

@@ -1,81 +1,28 @@
-// The fix task each new high or critical finding owes; medium and low findings go to the weekly summary.
-// One per source package version, ever: what a later finding of the same version adds is Security Watch's triage to cover.
-import { createHash } from "node:crypto";
-import { isMap, text, type HostApi } from "@aidenhq/core-sdk";
-import { imageNote } from "./image-source.ts";
+// What the module's own events ask for. A verdict (`security.judged`) is database only and asks for the work pass (the tick and
+// `security.due`), which alone calls out.
+import { isMap, type Effect, type HostApi } from "@aidenhq/core-sdk";
+import { fileFixes } from "./fixes.ts";
 import { advance, type CallEffect } from "./rounds.ts";
+import { closeOld, keepOwners } from "./switchover.ts";
 
-const AGENT = "security-watch";
-const URGENT = new Set(["critical", "high"]);
-// The source a package is built from: a distro purl's `upstream=name[@version]`, else the package itself at its version.
-function sourceOf(d: Record<string, unknown>): { name: string; version: string } {
-  const raw = /[?&]upstream=([^&]+)/.exec(text(d.purl))?.[1];
-  let up = "";
+/** The fix tasks owed, then the scan: a scan that can't move on holds back no fix that is owed. */
+async function work(ctx: HostApi, position: string): Promise<(Effect | CallEffect)[]> {
+  await keepOwners(ctx);
+  const fixes = [...(await fileFixes(ctx, position)), ...(await closeOld(ctx, position))];
   try {
-    up = raw ? decodeURIComponent(raw) : "";
-  } catch {
-    up = "";
+    return [...fixes, ...(await advance(ctx, position))];
+  } catch (e) {
+    if (!fixes.length) throw e;
+    console.error(`security: the scan could not move on: ${e instanceof Error ? e.message : String(e)}`);
+    return fixes;
   }
-  const [name, version] = up.split("@");
-  return { name: name || text(d.package), version: version || text(d.version) };
-}
-// Keyed by ecosystem, since two can share a name and version; a versionless row (an App Auditor finding) names no upgrade.
-const groupOf = (d: Record<string, unknown>, s: { name: string; version: string }): string =>
-  createHash("sha256").update(s.version ? `${text(d.pkg_type)}|${s.name}|${s.version}` : `finding|${text(d.finding_id)}`).digest("hex").slice(0, 16);
-// What triage searches to find the task a later CVE in the same source version shares: the source, not the CVE, is the upgrade.
-const sourceMarker = (d: Record<string, unknown>, s: { name: string; version: string }): string =>
-  `security:source:${text(d.pkg_type)}:${s.name}@${s.version}`;
-
-type Delivered = { position: string; body: unknown };
-const isDelivered = (v: unknown): v is Delivered => isMap(v) && typeof v.position === "string";
-
-// Its filing key is the finding group: filed once ever (a closed task included), whatever the group's later findings.
-export type Effect = { position: string; kind: "create_task"; agent: string; title: string; body: string; markers: string[]; key: string; dedupe_closed: true };
-
-function taskFor(d: Record<string, unknown>, src: { name: string; version: string }): { title: string; body: string } {
-  const where = `${text(d.package)} ${text(d.version)} in ${text(d.target)}`;
-  const fix = text(d.fixed_version) ? `Fixed in ${text(d.fixed_version)} for ${text(d.package)} ${text(d.version)}.` : `No fix is published for ${text(d.package)} ${text(d.version)} (${text(d.fix_state) || "unknown"}).`;
-  const purls = src.version ? [src.name, `${src.name}@${src.version}`].map((s) => `upstream=${encodeURIComponent(s)}`).join(" or ") : "";
-  return {
-    title: src.version ? `Security: critical or high findings in ${src.name} ${src.version} (${text(d.target)})`.slice(0, 200) : `Security: ${text(d.severity)} ${text(d.vuln_id)} in ${where}`.slice(0, 200),
-    body: [
-      `${text(d.severity)} finding ${text(d.vuln_id)} (finding ${text(d.finding_id)}): ${where}. ${fix}`,
-      text(d.url) ? `Advisory: ${text(d.url)}` : "",
-      text(d.target).startsWith("image:") ? imageNote(text(d.target), true) : "",
-      src.version
-        ? `This task stands for every critical or high finding of ${src.name} ${src.version}${text(d.pkg_type) ? ` (${text(d.pkg_type)})` : ""}, on any package built from it and any target; the subscriber files no other, and Security Watch's triage covers later rows. Query src_security.findings for the present ones (${text(d.pkg_type) ? `pkg_type ${text(d.pkg_type)}: ` : ""}package ${src.name} version ${src.version}, or a purl naming its source (${purls})) and file the remediation task(s) that clear them.`
-        : "",
-      "Verify it as skill `security-triage` says. Record one verdict per vulnerability over every target that carries it (finding_verdict takes the package, version and vuln_id), and file the remediation task(s). Close this task with the outcome.",
-    ].filter(Boolean).join("\n\n"),
-  };
 }
 
-/** The kernel keys each returned effect by its event's position, and the filing key makes one task per source version ever, so this keeps no
- *  record of what it filed: the same batch delivered again returns the same effects. A batch asks for each group once. */
-function onFinding(input: unknown): Effect[] {
-  const events = isMap(input) && Array.isArray(input.events) ? input.events.filter(isDelivered) : [];
-  const out: Effect[] = [];
-  const asked = new Set<string>();
-  for (const e of events) {
-    const d = isMap(e.body) && isMap(e.body.data) ? e.body.data : {};
-    const id = text(d.finding_id);
-    // A resolved finding needs no task, and a reviewed false positive is not new work.
-    if (!id || d.present !== true || !URGENT.has(text(d.severity)) || d.verdict === "not-affected") continue;
-    const src = sourceOf(d);
-    const group = groupOf(d, src);
-    if (asked.has(group)) continue;
-    asked.add(group);
-    const t = taskFor(d, src);
-    out.push({ position: e.position, kind: "create_task", agent: AGENT, title: t.title, body: t.body, markers: [`finding-group:${group}`, `finding:${id}`, ...(src.version ? [sourceMarker(d, src)] : [])], key: `finding-group:${group}`, dedupe_closed: true });
-  }
-  return out;
-}
-
-/** A finding batch is an event: database only. The work pass (`advance`, which calls out) runs only on the module's own `security.tick` or `security.due`. */
 export async function onSecurity(input: unknown, ctx: HostApi): Promise<(Effect | CallEffect)[]> {
   const events = isMap(input) && Array.isArray(input.events) ? input.events.filter(isMap) : [];
-  const findings = onFinding({ ...(isMap(input) ? input : {}), events: events.filter((e) => e.kind === "security.finding") });
-  const position = String(events[events.length - 1]?.position ?? "");
-  const work = position && events.some((e) => e.kind === "security.tick" || e.kind === "security.due");
-  return [...findings, ...(work ? await advance(ctx, position) : [])];
+  const last = events[events.length - 1];
+  if (!last) return [];
+  const position = String(last.position);
+  // The kernel delivers a verdict's event apart from the work pass's.
+  return last.kind === "security.judged" ? [{ position, kind: "emit", event: "security.due", body: {} }] : work(ctx, position);
 }
