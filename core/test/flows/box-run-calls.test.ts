@@ -996,6 +996,27 @@ test("code.apply removes a complete local module folder as one reviewed deletion
   expect(await inInstance("ls-tree", "--name-only", "main", "modules/other")).toBe("");
 }, 60_000);
 
+test("code.apply refuses a module removal the reviewer cannot fit in its bounded parts", async () => {
+  const r = await rig();
+  const instance = "local/instance";
+  const inInstance = (...cmd: string[]) => sh(r.dir, "git", "--git-dir", join(r.remotes, "instance.git"), ...cmd);
+  const main = async () => (await inInstance("rev-parse", "main")).trim();
+  const deep = Array.from({ length: 10 }, () => "a".repeat(250)).join("/");
+  const files: Record<string, string> = {
+    "modules/retired/manifest.yaml": "protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: retired\ntitle: Retired\ndescription: A large module.\n",
+    "modules/retired/PLAN.md": "# Retired plan\n",
+  };
+  for (let i = 0; i < 32; i++) files[`modules/retired/${String(i).padStart(2, "0")}/${deep}/file${i}.txt`] = `${"x".repeat(52_000)}\n`;
+  const seeded = await r.upload("seed", { repo: instance, files });
+  await sh(join(r.dir, "clone"), "git", "push", "-q", join(r.remotes, "instance.git"), `${seeded}:refs/heads/main`);
+  await r.upload("a/big", { repo: instance, from: seeded, files: {}, delete: ["modules/retired"] });
+
+  const out = await r.publish("a/big", { repo: instance, tool: "apply" });
+  expect(JSON.stringify(out)).toContain("too_large_to_review");
+  expect(await main()).toBe(seeded);
+  expect(r.reviewed).not.toContain("apply");
+}, 60_000);
+
 test("every call a box made is recorded with what it was answered, a lost task marks the record not whole, and the record goes with the run's outputs", async () => {
   w = await loopWorld({ manualBoxes: true, executor: { execute: async () => ({ outcome: "delivered", result: "ok" }) } });
   const l = w;

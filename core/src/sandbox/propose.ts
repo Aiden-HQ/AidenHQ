@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { errText, isMap, literalCredential, refuse, REVIEW_PART_MAX, REVIEW_PARTS_MAX, secretIn, type AttemptRef, type Refusal, type WorkspaceId } from "../kinds/index.ts";
+import { errText, isMap, literalCredential, refuse, REVIEW_PARTS_MAX, secretIn, type AttemptRef, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import { parseManifest, withLegacyLocalHeader } from "@aidenhq/core-sdk";
 import type { RowsQuery, Store } from "../store/index.ts";
-import type { Executor, ToolCall } from "../writes/index.ts";
+import { reviewParts, type Executor, type ToolCall } from "../writes/index.ts";
 import type { CodeHost } from "./codehost.ts";
 import { AIDENHQ_COMMITTER, PREFLIGHT_MS, stagedRef, type GitCache } from "./git.ts";
 import { AgentNewArgs, askOf, introduce, renderAgent, type NewAgents } from "./simple-agent.ts";
@@ -107,15 +107,9 @@ async function removalRefusal(db: RowsQuery, ws: WorkspaceId, name: string): Pro
 }
 
 /** A refusal when a module removal's whole change cannot fit the reviewer's bounded parts beside the repeated arguments. */
-function reviewPartsRefusal(p: ProposePrepared): Refusal | undefined {
+function reviewPartsRefusal(p: ProposePrepared, rendered?: unknown): Refusal | undefined {
   if (typeof p.change !== "string" || p.change.length === 0) return undefined;
-  const meta: Record<string, unknown> = { ...p };
-  delete meta.change;
-  delete meta.files;
-  // review.ts pinParts repeats these arguments in every part, so the change must fit in what each part leaves.
-  const base = JSON.stringify({ args: meta }, null, 1).length + 32;
-  const room = REVIEW_PART_MAX - base;
-  if (room <= 0 || JSON.stringify(p.change).length > (REVIEW_PARTS_MAX - 1) * room) {
+  if (!reviewParts({ args: p, ...(rendered === undefined ? {} : { rendered }) })) {
     return refuse("too_large_to_review", `what this removal deletes is too large to review beside its ${p.deletions?.length ?? 0}-file manifest in ${REVIEW_PARTS_MAX} parts: remove fewer files or shrink the module in the instance repository first`);
   }
   return undefined;
@@ -420,7 +414,7 @@ export function proposeModule(d: ProposeDeps) {
   }
 
   // Rebuilt and rechecked right before sending a deletions-only apply: the same removal, and what it depends on still holds.
-  async function retired(ws: WorkspaceId, p: ProposePrepared): Promise<{ already: boolean } | Refusal> {
+  async function retired(ws: WorkspaceId, p: ProposePrepared, rendered?: unknown): Promise<{ already: boolean } | Refusal> {
     if (!deletionsOnly(p)) return refuse("bad_args", "a deletions-only apply has no module, no files and at least one path to retire or remove");
     if (p.repo !== d.instanceRepo()) return refuse("no_instance_repo", "the instance repository changed since the change");
     const { defaultBranch } = await d.git.fetch(p.repo);
@@ -432,9 +426,9 @@ export function proposeModule(d: ProposeDeps) {
     if ("kind" in built) return built;
     if (built.expected !== p.expected) return refuse("changed", "the deletions no longer build the commit they were filed with");
     if (p.change !== undefined && built.change !== p.change) return refuse("pin_moved", built.name !== undefined ? "the module removal changed since this change was read: make the change again" : "the retired rules changed since this change was read: make the change again");
-    if (built.change_digest !== undefined && p.change_digest !== built.change_digest) return refuse("pin_moved", "the module removal changed since this change was read: make the change again");
     if (built.name !== undefined) {
-      const bad = reviewPartsRefusal({ ...p, change: built.change });
+      if (built.change_digest === undefined || p.change_digest !== built.change_digest) return refuse("pin_moved", "the module removal changed since this change was read: make the change again");
+      const bad = reviewPartsRefusal({ ...p, change: built.change, change_digest: built.change_digest }, rendered);
       if (bad) return bad;
     }
     return { already: false };
@@ -461,8 +455,8 @@ export function proposeModule(d: ProposeDeps) {
       }
     },
     // Rebuilt and rechecked right before sending: the same commit, the main still at `base`, nothing outside the module.
-    async ready(ws: WorkspaceId, p: ProposePrepared, reviewed: boolean): Promise<{ already: boolean } | Refusal> {
-      if (p.deletions !== undefined) return retired(ws, p);
+    async ready(ws: WorkspaceId, p: ProposePrepared, reviewed: boolean, rendered?: unknown): Promise<{ already: boolean } | Refusal> {
+      if (p.deletions !== undefined) return retired(ws, p, rendered);
       const bad = proposalRefusal(p);
       if (bad) return bad;
       if (p.repo !== d.instanceRepo()) return refuse("no_instance_repo", "the instance repository changed since the proposal");
@@ -503,7 +497,7 @@ export function proposalHandlers(k: ProposalKit) {
     try {
       const bad = task ? await k.proposalRefusal(w.ws, task) : undefined;
       if (bad) return { outcome: "failed", error: bad.why };
-      const r = await propose.ready(w.ws, p, pin);
+      const r = await propose.ready(w.ws, p, pin, w.rendered);
       if ("kind" in r) return { outcome: "failed", error: r.why };
       // Landed by an earlier try whose answer was lost: only the pin is left to do.
       if (r.already) return { outcome: "delivered", result: await landed(w.ws, p, pin) };
