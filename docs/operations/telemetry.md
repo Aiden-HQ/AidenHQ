@@ -11,9 +11,27 @@ producers (the updater, the kernel, or both).
   when the machine id changes, so a cloned host is a new install and drops what it copied). It journals `update.outcome` at each
   run's settlement and at the installer's failures, plus one `host.daily` and one `host.health` an hour (`telemetry-host.ts`: disk
   free and its 24 h forecast from the disk job, its own kernel `/live` probe, an update in flight and whether it is overdue,
-  AidenHQ's containers by role, host OOM kills), and an `upgrade.problem` (check `box_network`) when its probe after an install or
+  AidenHQ's containers by role, host OOM kills), one `host.usage` an hour (below), and an `upgrade.problem` (check `box_network`) when its probe after an install or
   update finds the launcher's listeners unreachable from the box network or the kernel, and sends them itself outside the update lock. It lists
   the `telemetry` capability and `telemetry` (id, opt-out, host facts) on `GET /status`.
+- **AidenHQ's own CPU and memory** (`host.usage`, `core/src/updater/host-usage.ts`), read with `host.health`: numbers only,
+  never the whole system's use. Per role: `postgres`, `kernel`, `caddy`, `launcher`, `gate`, `front`, `module` (every module
+  service), `app`, `agent` (session and check boxes), `job` (module jobs and security scans), `runner` (CI runners), `claude`
+  (the Claude plan's standing box), `updater` (its unit) and `docker` (dockerd and containerd: also image builds and pulls, and
+  their work for any container AidenHQ did not start). A role with nothing running or finished is absent.
+  - `cpu_cores`: the average over `window_s`, the time since the previous reading (about an hour), from cgroup v2's cumulative
+    counters. A container that ended in between counts through the line systemd logs for it, attributed by the launcher's
+    `launcher: ended` line or by the previous reading. Missed: a finished container that used under about a second of CPU (systemd
+    logs none), one that started and ended while the launcher was not running, and short helpers that are not boxes (a
+    package-cache trim, a vault read, a migration).
+  - `mem_bytes`: held at the reading by what is running then, `memory.current` less inactive file cache (as `docker stats`
+    counts). It includes shared memory (Postgres's buffers), kernel memory and recently used file cache; it is not an hour's
+    average or peak.
+  - `agent_boxes`: session and check boxes that ran at any time in the window; 0 marks an idle hour.
+  - `vcpus` and `mem_total_bytes`: the machine's size (on a Mac, the Lima VM's).
+  - A value that can't be read is null, never 0. CPU and `agent_boxes` are null on the first reading, after a reboot, a gap over
+    two hours or telemetry turned back on, and when the journal can't be read. No event goes out when Docker doesn't answer.
+  - A hosted (Kubernetes) install has no updater and sends none.
 - **The kernel** (`core/src/lifecycle/telemetry.ts`) pages the event log (`connection.status` transitions and `upgrade.problem`)
   with one acknowledged cursor (`core.telemetry`) and adds `usage.daily` for each closed UTC day. Each UTC hour the kernel also logs one
   `telemetry.hour` row (`telemetry-health.ts`, and a partial one when it stops), sent from the same page as `error.fingerprint`

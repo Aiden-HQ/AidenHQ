@@ -57,6 +57,7 @@ export function telemetryExamples(day: string): Record<Producer, TelemetryEvent[
       { kind: "telemetry.gap", id: id(8), at, lost: 1, pruned: false },
       { kind: "upgrade.problem", id: id(24), at, check: "box_network", module: "kernel", subject: null, run_end: null },
       { kind: "host.health", id: id(12), at: `${day}T11:40:00.000Z`, hour, disk_free_pct: 38, disk_free_gb: 180, disk_forecast_gb: 172, kernel_live: true, update: { phase: "migrated", phase_s: 120, overdue: false }, containers: [{ role: "kernel", running: true, restarts: 1, exit_code: null, oom_killed: false }, { role: "module", running: false, restarts: 4, exit_code: 137, oom_killed: true }], oom_kills: 1 },
+      { kind: "host.usage", id: id(25), at: `${day}T11:40:00.000Z`, hour, window_s: 3600, vcpus: 8, mem_total_bytes: 16_000_000_000, agent_boxes: 2, roles: { postgres: { cpu_cores: 0.031, mem_bytes: 900_000_000 }, agent: { cpu_cores: 0.4, mem_bytes: 0 }, updater: { cpu_cores: null, mem_bytes: 70_000_000 } } },
     ],
   };
 }

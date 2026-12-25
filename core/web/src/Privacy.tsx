@@ -34,7 +34,7 @@ export function PrivacyPage({ settings }: { settings: SettingsHook }) {
   const labels = { on: "On", off: "Off" };
   const opts = {
     telemetry: {
-      sub: "Health, update and usage counts under a random install id, plus the owner email only when it is a polygon.technology address; never content, names or secrets.",
+      sub: "Health, update and usage counts, and the CPU and memory AidenHQ itself uses, under a random install id, plus the owner email only when it is a polygon.technology address; never content, names or secrets.",
       labels,
       // The environment decides: the setting is shown as it is, locked, and the line below says why.
       ...(envOff ? { control: (v: unknown) => <Segmented value={v === "on" ? "on" : "off"} label="Product telemetry" options={Object.entries(labels)} onChange={() => {}} disabled /> } : {}),

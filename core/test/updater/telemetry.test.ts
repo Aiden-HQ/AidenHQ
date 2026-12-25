@@ -91,6 +91,7 @@ test("two settlements between ticks are both sent: the journal, not the last sta
     ["update.outcome", "failed", "network"],
     ["update.outcome", "good", null],
     ["host.daily", "good", undefined],
+    ["host.usage", undefined, undefined],
   ]);
   // One host.daily a UTC day.
   await settle(t.w, state("failed", { attempt: iso(9), at: iso(9) }));

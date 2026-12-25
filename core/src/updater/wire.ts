@@ -32,7 +32,7 @@ import { hostSetup, type Roots } from "./setup.ts";
 import { Busy, STATE_DIR, chainStore, cutoverStore, fileStore, type StateStore } from "./state.ts";
 import { productTelemetry } from "./telemetry.ts";
 import { syncLauncherRules } from "./launcher-firewall.ts";
-import { hostHealth } from "./telemetry-host.ts";
+import { hostReadings } from "./telemetry-host.ts";
 import { legacyLeftovers } from "./legacy-host.ts";
 import { reclaimLegacy } from "./legacy-reclaim.ts";
 import { hostProbe, verifyRoute } from "./route.ts";
@@ -102,7 +102,7 @@ export function wire(o: { telemetry?: TelemetryOpts; paths?: Paths; source?: Rel
     retryPending: async () => Object.keys(await store.retries()).length > 0,
     available: () => available?.release ?? null,
     // The health jobs' own last disk reading and /live probe: nothing is measured twice.
-    hostHealth: () => hostHealth({ now, disk: () => health.diskNow(), live: () => healthDeps.live(), state: () => store.read(), run: exec, readFile: o.telemetry?.readFile ?? readHostFile }),
+    hostReadings: (prev) => hostReadings({ now, disk: () => health.diskNow(), live: () => healthDeps.live(), state: () => store.read(), run: exec, readFile: o.telemetry?.readFile ?? readHostFile }, prev),
   });
   const compose = ["docker", "compose", "-p", PROJECT, "-f", join(paths.opt, "compose.yaml")];
   // The host facts a route check reads (`ss`, `tailscale`, `ufw`) are bounded: a hung one fails the check, never holds the health tick.

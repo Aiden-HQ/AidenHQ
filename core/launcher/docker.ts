@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { statfsSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { z } from "zod";
-import { type AppStats, Hint, LABEL } from "./protocol.ts";
+import { type AppStats, Hint, LABEL, endedLine } from "./protocol.ts";
 import { type Box, type Ended, type ExecStream, type LaunchInputs, type Runtime, RuntimeFailed } from "./runtime.ts";
 
 export type Result = { exitCode: number | null; timedOut: boolean; stdout: string; stderr: string };
@@ -171,7 +171,7 @@ const parsed = (line: string): unknown => {
   }
 };
 const refusedBy = (r: Result) => r.exitCode !== 0 && !r.stderr.includes("No such container");
-const DockerEvent = z.object({ Action: z.string(), Actor: z.object({ Attributes: z.record(z.string(), z.string()) }) });
+const DockerEvent = z.object({ Action: z.string(), Actor: z.object({ ID: z.string(), Attributes: z.record(z.string(), z.string()) }) });
 
 /** Today's runtime: the Docker CLI on the launcher's socket. `state` is the folder whose disk `disk()` reports; `members`,
  *  the containers besides the sandbox's own whose starts and ends a sweep answers. */
@@ -255,6 +255,7 @@ export function dockerRuntime(o: { runtimeClass: string; state: string; startMs:
             const a = e.Actor.Attributes;
             if (a[LABEL.sandbox] !== undefined || o.members?.includes(a.name ?? "")) changed?.();
             if (e.Action !== "die") continue;
+            if (a[LABEL.kind]) console.log(endedLine(e.Actor.ID, a[LABEL.kind]!));
             const hint = Hint.safeParse({ id: a[LABEL.sandbox], gen: Number(a[LABEL.gen]), exitCode: a.exitCode === undefined ? null : Number(a.exitCode) });
             if (hint.success) yield { name: a.name ?? "", kind: a[LABEL.kind] ?? "", ...hint.data } satisfies Ended;
           }
