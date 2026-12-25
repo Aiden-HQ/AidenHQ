@@ -18,6 +18,7 @@ export { resync, dropParked, parkSubscriptions, resumeRoutineSubscriptions, retr
 export { listChats, postOperatorAsk, sideChat, startChat } from "./chats.ts";
 export { leadAgent } from "./lead.ts";
 export { assign, attach, attachOnce, authorityFor, chatTask, quietChatTask, close, comment, conversationChat, conversationKey, correct, createAgent, createTask, emit, enqueue, eventConversation, notice, recur, reopen, resumeWait, retry, startsWork, stop, stopRecurring, unblock, tellRequester, waitOn, type Conversation, type W, type WorkDeps } from "./tasks.ts";
+export { filingKey } from "./tasks.ts";
 export { attachFiling, attachFilingToTask } from "./tasks.ts"; // test seam: the Open Loops flow files evidence and adoptions through the kernel's own task writer
 export { claimEffect, claimOnce, recordEffect } from "../engine/index.ts";
 export { resumeCapped, resumeInstallLimit } from "./capped.ts";

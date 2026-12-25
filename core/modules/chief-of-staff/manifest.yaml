@@ -170,7 +170,6 @@ agents:
     skills:
       - chief-of-staff.recurring-reports
       - chief-of-staff.research-tasks
-      - chief-of-staff.research-tools
       - chief-of-staff.task-replies
       - google.calendar-changes?
       - google.gmail-writes?
@@ -354,9 +353,7 @@ routines:
     agent: assistant
     description: |
       Today is {{date}}. Process replies on: {{tasks}}
-      Follow "B. Processing the user's replies" in your instructions: act on clear intent only, with task_update, task_schedule,
-      task_recurring, task_merge, task_close and task_comment, and the GitHub, Primer and meeting-note writes that section names.
-      Then close this task with one line saying what you did.
+      Follow your skill task-replies.
     concurrency: always_enqueue
 prompts:
   - id: how-we-work
@@ -369,14 +366,6 @@ prompts:
         - core.task_comment
         - core.notify
         - core.task_create
-  - id: progress
-    file: prompts/progress.md
-    order: first
-    when:
-      fields:
-        profile: crew
-      tools_any:
-        - core.task_comment
   - id: replying
     file: prompts/replying.md
     order: first

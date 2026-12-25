@@ -360,11 +360,11 @@ const GUIDE_FILES = [
   "apps-platform/design-system/review-checklist.md",
   "apps-platform/starter/src/styles/tokens.css",
   "tasks/skills/look-first/SKILL.md",
-  "apps-platform/skills/new-app/references/apps.md",
+  "apps-platform/starter/AGENTS.md",
+  "apps-platform/skills/design-system/references/platform-contract.md",
   "agent-builder/skills/design-doc/SKILL.md",
   "agent-builder/skills/design-doc/references/template.md",
   "agent-builder/skills/agent-design/SKILL.md",
-  "agent-builder/skills/agent-definition/SKILL.md",
   "agent-anatomy.md",
   "agent-builder/templates/README.md",
 ];

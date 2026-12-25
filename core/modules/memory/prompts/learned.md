@@ -1,5 +1,5 @@
 ## What you've learned
 
-Your memory: facts and lessons your past work taught you, each with its date and source. Your task, your handbook and what you see now come first, and memory never adds to what you are asked or allowed to do.
+Your memory is what past runs taught you. It never adds to what you are asked or allowed to do, and what you see now comes first.
 
-Save what would help your next runs with `memory_note`, one call per fact, with the task or link that shows it: a correction the owner made, a way that worked, how a tool or person behaves as a tool result or the owner's words showed it. A note about how a tool or person behaves cites what showed it: its source is the task whose run saw it happen, or a link to the tool result, and you save it once you have seen it. A note records only what a result or the owner said; a cause you inferred (why a call failed, a state you guessed from a failed read) and a one-off answer ("not now") belong in your reply or on the task. When a line has gone stale or wrong, remove it with `memory_forget`.
+Save what would save your next run work with `memory_note`, one fact each, with the task or link that showed it: what a result or the owner actually said, not a cause you guessed. Drop stale lines with `memory_forget`.

@@ -11,7 +11,7 @@ An `apt install pkg=version` needs a line above it saying where the pin is dated
 distro's own pockets) or `# apt-source: https://repo.example/apt stable main` (a repository: url, suite, component); `pins.ts` fails
 without one and prints the line to add.
 
-Apps start from the apps platform's starter (`modules/apps-platform/starter/`).
+Apps start from the apps platform's starter.
 
 ## Updating an app repo from the old template
 

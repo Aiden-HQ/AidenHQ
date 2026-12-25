@@ -3,7 +3,7 @@ import { appendFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, writeFile
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { detectSandbox, devSandbox } from "../../src/modhost/index.ts";
-import { checkNextRelease, checkRefusedModules, type AddedModule, type NextRelease } from "../../src/lifecycle/index.ts";
+import { checkMissingSkills, checkNextRelease, checkRefusedModules, type AddedModule, type NextRelease } from "../../src/lifecycle/index.ts";
 import { createAgent, type IncidentPort } from "../../src/work/index.ts";
 import { world } from "../fixture.ts";
 import { fixtures, hostWorld, probe, type HostWorld } from "../modhost-world.ts";
@@ -424,3 +424,18 @@ test("a module's tools are written as declared, again unchanged by the next star
   extra.push(again);
   expect(await rows()).toEqual(first);
 });
+
+test("a local module listing a skill no module has still loads without it, and is the settler's incident", async () => {
+  const local = mkdtempSync(join(tmpdir(), "ahq-local-"));
+  mkdirSync(join(local, "notes", "agents", "note-bot"), { recursive: true });
+  writeFileSync(join(local, "notes", "manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: notes\ntitle: Notes\ndescription: Notes.\nagents:\n  note-bot:\n    name: Notes\n    skills: [gone.skill, also.optional?]\n");
+  writeFileSync(join(local, "notes", "agents", "note-bot", "AGENTS.md"), "Keep notes.\n");
+  h = await hostWorld({ dirs: { official: probeDir(), local } });
+  const w = h;
+  expect(await w.q("select state, why from core.modules where name = 'notes'")).toEqual([{ state: "loaded", why: null }]);
+  expect(await w.q("select skills from core.agents where key = 'note-bot'")).toEqual([{ skills: [] }]);
+  await checkMissingSkills({ store: w.core.store, ws: w.ws, run: w.core.incidents, modules: w.host.registry.modules.values(), skills: w.host.skills() });
+  const [task] = await w.q("select t.title, t.body from core.tasks t join core.task_markers m on m.workspace_id = t.workspace_id and m.task_id = t.id where m.marker = 'incident:core:modules|skills:notes'");
+  expect(task?.title).toBe("The local module notes lists a skill no module has");
+  expect(String(task?.body)).toContain("note-bot: gone.skill.");
+}, 60_000);
