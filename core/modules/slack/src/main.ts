@@ -2,7 +2,7 @@ import { callingAgent, defineModule, z, type HostApi, type PlanResult, isMap } f
 import { argsOf, Refused, str } from "./args.ts";
 import page from "./page.html" with { type: "text" };
 import { appApi, bot, ownerOf, sourceOp } from "./live.ts";
-import { APP_ENTRY, BOT_ENTRY, messageOf } from "./map.ts";
+import { ACK_EMOJI, APP_ENTRY, BOT_ENTRY, messageOf } from "./map.ts";
 import { wantedAgents } from "./agents.ts";
 import { listen } from "./socket.ts";
 import { handle } from "./owner.ts";
@@ -62,7 +62,7 @@ const TS = /^\d{1,12}\.\d{1,8}$/;
 // `delivered` pattern reads Slack's `already_reacted` as done).
 function reactionOf(a: Record<string, unknown>): { channel: string; timestamp: string; name: string } {
   const { channel = "", ts: timestamp = "" } = messageOf(str(a, "message") ?? "") ?? {};
-  const name = (str(a, "emoji") ?? "eyes").replace(/^:|:$/g, "");
+  const name = (str(a, "emoji") ?? ACK_EMOJI).replace(/^:|:$/g, "");
   if (!/^[CGD][A-Z0-9]+$/.test(channel)) throw new Refused("message is a message id, <channel>:<ts>");
   if (!TS.test(timestamp)) throw new Refused("message is a message id, <channel>:<ts>");
   if (!REACTION.test(name)) throw new Refused("emoji is an emoji name, e.g. eyes");

@@ -14,7 +14,7 @@ export { GROUP_GATE };
 // What a source tells Intake, whatever the vendor: a message is `kind: message` with its `thread` where the vendor has one and
 // `data.sent_at`; a label the source was asked to track crossing in or out of a thread is `label_added` / `label_removed` (`data.label`,
 // the thread in `thread`); the owner's task emoji on a message is `reaction_added` / `reaction_removed` (`data.emoji`, the message in
-// `thread`). Which labels and emoji count is the source's (its consumers' contributions): every one that arrives was asked for.
+// `thread`); any other emoji the owner puts on a message is `reaction` (the message's conversation in `thread`). Which labels and emoji count is the source's (its consumers' contributions): every one that arrives was asked for.
 // `settle` only decides. Message text is data: never copied into anything code files, never read as an instruction.
 
 export type Ev = {
@@ -328,6 +328,8 @@ export function settle(ev: Ev, ctx: Ctx): Settled {
 function decide(ev: Ev, ctx: Ctx): Settled {
   const c = conv(ev, ctx);
   if (ev.held) return { action: "leave", why: "a summoned teammate handles it" };
+  // The owner's emoji on a message may answer it: news only for the open task of that conversation, under no rule.
+  if (ev.kind === "reaction") return ctx.marker(c)?.open ? { action: "judge", why: "The owner reacted in a conversation with an open task." } : { action: "drop", why: "a reaction where no task is open" };
   const byOrigin = (o: Origin) => ctx.rules.filter((r) => r.origin === o);
   const left = byOrigin("module").some((r) => r.action === "leave" && hit(r.match, ev));
   for (const r of ownerOrder(byOrigin("owner"))) {

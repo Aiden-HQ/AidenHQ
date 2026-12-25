@@ -89,6 +89,7 @@ The core: Postgres 18 and TypeScript on Bun. A standalone package with its own `
   the calls' tools its declaration drops are retracted.
   Module API 3.32 adds `on_demand`: a service (`{connection}` or `{setting}`) or an adapter (`on_demand: true`) that runs only
   once the owner sets it up (`docs/design/updater-and-release.md`, services run when used).
+  Module API 3.33 adds `tasks.find`'s `owner_open: true`: every open task the owner holds, whoever filed it.
 - `core/modules/<m>/manifest.yaml` is a protocol 2 module; `core/modules/defaults.json` is the default bundle.
 
 ## Where each area is documented
