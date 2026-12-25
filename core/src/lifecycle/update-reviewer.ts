@@ -473,7 +473,8 @@ function sqlDeletions(sql: string, base: number): SqlDeletion[] {
 
 type HunkLine = { text: string; added: boolean };
 type DeletionFile = { path: string; statements: string[]; start: number; end: number };
-type StringLiteral = { text: string; start: number };
+type DecodedString = { text: string[]; starts: number[]; ends: number[] };
+type StringLiteral = { text: string; starts: number[]; ends: number[]; open: number; close: number };
 
 const SQL_STATEMENT_START = /^(?:delete\s+from\s+[\w"\[`$]|truncate\s+(?:only\s+|table\s+)?[\w"\[`$]|drop\s+(?:table|schema)\s+(?:if\s+exists\s+)?[\w"\[`$]|alter\s+table\s+[\w"\[`$]|update\s+[\w"\[`$]|with\s+[\w"\[`$]|do\s+[\w$'"]|create\s+(?:or\s+replace\s+)?(?:function|procedure)\b)/i;
 
@@ -481,25 +482,56 @@ function anchoredDeletions(deletions: SqlDeletion[]): SqlDeletion[] {
   return deletions.filter((deletion) => SQL_STATEMENT_START.test(deletion.text));
 }
 
-function readString(text: string, at: number, out?: string[]): { end: number } {
+const SIMPLE_ESCAPES: Record<string, string> = { n: "\n", r: "\r", t: "\t", b: "\b", f: "\f", v: "\v", "0": "\0" };
+
+function decodeEscape(text: string, at: number): { value: string; end: number } {
+  const esc = text.charAt(at + 1);
+  if (esc === "\n") return { value: "", end: at + 2 };
+  if (esc === "\r") return { value: "", end: text.charAt(at + 2) === "\n" ? at + 3 : at + 2 };
+  if (esc === "x") {
+    const hex = text.slice(at + 2, at + 4);
+    if (/^[0-9a-fA-F]{2}$/.test(hex)) return { value: String.fromCharCode(parseInt(hex, 16)), end: at + 4 };
+  }
+  if (esc === "u") {
+    if (text.charAt(at + 2) === "{") {
+      const close = text.indexOf("}", at + 3);
+      const hex = close < 0 ? "" : text.slice(at + 3, close);
+      const point = /^[0-9a-fA-F]{1,6}$/.test(hex) ? parseInt(hex, 16) : -1;
+      if (point >= 0 && point <= 0x10ffff) return { value: String.fromCodePoint(point), end: close + 1 };
+    } else {
+      const hex = text.slice(at + 2, at + 6);
+      if (/^[0-9a-fA-F]{4}$/.test(hex)) return { value: String.fromCharCode(parseInt(hex, 16)), end: at + 6 };
+    }
+  }
+  return { value: SIMPLE_ESCAPES[esc] ?? esc, end: at + 2 };
+}
+
+function readString(text: string, at: number, out?: DecodedString): { end: number } {
   const quote = text.charAt(at);
+  const push = (ch: string, from: number, to: number) => {
+    if (!out) return;
+    out.text.push(ch);
+    out.starts.push(from);
+    out.ends.push(to);
+  };
   let i = at + 1;
   while (i < text.length) {
     const c = text.charAt(i);
     if (c === "\\" && i + 1 < text.length) {
-      if (out) for (const ch of text.slice(i, i + 2)) out.push(ch);
-      i += 2;
+      const decoded = decodeEscape(text, i);
+      for (let k = 0; k < decoded.value.length; k++) push(decoded.value.charAt(k), i, decoded.end);
+      i = decoded.end;
       continue;
     }
     if (quote === "`" && c === "$" && text.charAt(i + 1) === "{") {
       const end = skipTemplateExpression(text, i + 2);
-      if (out) for (const ch of text.slice(i, end)) out.push(ch);
+      for (let k = i; k < end; k++) push(text.charAt(k), k, k + 1);
       i = end;
       continue;
     }
     if (c === quote) return { end: i + 1 };
     if (quote !== "`" && (c === "\n" || c === "\r")) return { end: i };
-    if (out) out.push(c);
+    push(c, i, i + 1);
     i++;
   }
   return { end: text.length };
@@ -544,6 +576,26 @@ function proseDeletions(text: string): SqlDeletion[] {
 }
 
 // SQL deletions in code files: statements in string literals, plus raw SQL statements, with comments and prose left out.
+function concatenated(chars: string[], from: number, to: number): boolean {
+  let before = from - 1;
+  while (before >= 0 && (/\s/.test(chars[before] ?? "") || chars[before] === "(" || chars[before] === "[")) before--;
+  if (before >= 0 && chars[before] === "+") return true;
+  let after = to;
+  while (after < chars.length && (/\s/.test(chars[after] ?? "") || chars[after] === ")" || chars[after] === "]")) after++;
+  return chars[after] === "+";
+}
+
+function literalDeletions(literal: StringLiteral): SqlDeletion[] {
+  if (!literal.starts.length) return [];
+  return anchoredDeletions(sqlDeletions(literal.text, 0)).map((deletion) => {
+    const first = Math.max(0, Math.min(deletion.start, literal.starts.length - 1));
+    const last = Math.max(first, Math.min(deletion.end - 1, literal.ends.length - 1));
+    const start = literal.starts[first] ?? literal.open;
+    const end = literal.ends[last] ?? literal.close;
+    return { text: deletion.text, start, end: Math.max(end, start + 1) };
+  });
+}
+
 function codeDeletions(text: string): SqlDeletion[] {
   const chars = text.split("");
   const blank = (from: number, to: number) => {
@@ -568,9 +620,9 @@ function codeDeletions(text: string): SqlDeletion[] {
       continue;
     }
     if (c === "'" || c === '"' || c === "`") {
-      const content: string[] = [];
-      const { end } = readString(text, i, content);
-      literals.push({ text: content.join(""), start: i + 1 });
+      const decoded: DecodedString = { text: [], starts: [], ends: [] };
+      const { end } = readString(text, i, decoded);
+      literals.push({ text: decoded.text.join(""), starts: decoded.starts, ends: decoded.ends, open: i, close: end });
       blank(i, end);
       i = end;
       continue;
@@ -578,7 +630,9 @@ function codeDeletions(text: string): SqlDeletion[] {
     i++;
   }
   const out: SqlDeletion[] = [];
-  for (const literal of literals) out.push(...anchoredDeletions(sqlDeletions(literal.text, literal.start)));
+  for (const literal of literals) {
+    if (!concatenated(chars, literal.open, literal.close)) out.push(...literalDeletions(literal));
+  }
   out.push(...anchoredDeletions(sqlDeletions(chars.join(""), 0)));
   return out;
 }
@@ -656,14 +710,20 @@ function deletionsSection(unreadable: boolean, files: DeletionFile[]): string {
   if (full.length <= DELETIONS_MAX) return `${DELETIONS_HEADING}\n\n${fence(full, "migration_deletions")}`;
   const compact = deletionList(files, COMPACT_MAX);
   if (compact.length <= DELETIONS_MAX) return `${DELETIONS_HEADING}\n\n${fence(compact, "migration_deletions")}`;
-  // Too many statements to show: declare every deletion in these files by file so none looks undeclared, and keep the section bounded.
+  // Too many statements to show: declare only the deletions the scanner detected, by file, so none of those looks undeclared while the section stays bounded.
   const count = files.reduce((n, file) => n + file.statements.length, 0);
-  const declared = files.map(({ path, statements }) => `${path}: ${statements.length} data deletion${statements.length === 1 ? "" : "s"} declared`).join("\n");
-  if (declared.length > DELETIONS_MAX) {
-    const summary = `${files.length} files, ${count} data deletion${count === 1 ? "" : "s"} declared`;
-    return `${DELETIONS_HEADING}\n\nThe list exceeded ${DELETIONS_MAX} characters; every data deletion added in the release is declared.\n\n${fence(summary, "migration_deletions")}`;
+  const detected = `${count} data deletion${count === 1 ? "" : "s"}`;
+  const undeclared = "Deletions the scanner cannot detect, such as SQL assembled at runtime, are not declared.";
+  const declared = files.map(({ path, statements }) => `${path}: ${statements.length} detected data deletion${statements.length === 1 ? "" : "s"} declared`).join("\n");
+  if (declared.length <= DELETIONS_MAX) {
+    return `${DELETIONS_HEADING}\n\nThe list was too large to show in full; the code scanner detected ${detected} in the files below and declares those detected deletions. ${undeclared}\n\n${fence(declared, "migration_deletions")}`;
   }
-  return `${DELETIONS_HEADING}\n\nThe list was too large to show in full; every data deletion added in the files below is declared.\n\n${fence(declared, "migration_deletions")}`;
+  const paths = files.map(({ path }) => path).join("\n");
+  if (paths.length <= DELETIONS_MAX) {
+    return `${DELETIONS_HEADING}\n\nThe list was too large to show in full; the code scanner detected ${detected} in the files below and declares those detected deletions. ${undeclared}\n\n${fence(paths, "migration_deletions")}`;
+  }
+  const summary = `${files.length} files, ${count} detected data deletion${count === 1 ? "" : "s"} declared`;
+  return `${DELETIONS_HEADING}\n\nThe list exceeded ${DELETIONS_MAX} characters; the code scanner detected ${detected} in the ${files.length} file${files.length === 1 ? "" : "s"} this section covers and declares those detected deletions. ${undeclared}\n\n${fence(summary, "migration_deletions")}`;
 }
 
 type UpdateReviewerDeps = {

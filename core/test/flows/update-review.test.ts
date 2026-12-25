@@ -417,6 +417,34 @@ test("deletions only in comments, prose or dynamic SQL stay undeclared", async (
   expect(section).not.toContain("notes.md");
 });
 
+test("concatenated SQL literals are not declared as complete statements", async () => {
+  const diff = addedMigration("core/src/cleanup.ts", [
+    'await q("delete from users" + condition);',
+    'await q(condition + "delete from users");',
+    'await q("delete from users" + " where id = 1");',
+    'await q(("delete from users") + condition);',
+    'await q(condition + ("delete from users"));',
+  ]);
+  const { r, asked } = reviewer(verdict({ decision: "approve", reason_code: "clean", reason: "ordinary" }), diff);
+  await r(target);
+  const section = sectionOf(asked[0]!);
+  expect(section).toContain("(none)");
+  expect(section).not.toContain("delete from");
+});
+
+test("escaped quotes in SQL string literals are decoded before scanning", async () => {
+  const diff = addedMigration("core/src/cleanup.ts", [
+    'await q("delete from \\"users\\" where id = $1", [id]);',
+    "await q('delete from users where name = \\'bob\\'', [name]);",
+  ]);
+  const { r, asked } = reviewer(verdict({ decision: "approve", reason_code: "clean", reason: "ordinary" }), diff);
+  await r(target);
+  const section = sectionOf(asked[0]!);
+  expect(section).toContain("core/src/cleanup.ts");
+  expect(section).toContain('- delete from "users" where id = $1');
+  expect(section).toContain("- delete from users where name = 'bob'");
+});
+
 test("a long migration-deletion statement is abbreviated but stays declared", async () => {
   const huge = `delete from rows where id in (${"1,".repeat(11_000)}0);`;
   const { r, asked } = reviewer(verdict({ decision: "approve", reason_code: "clean", reason: "ordinary" }), addedMigration("core/migrations/0005_huge.sql", [huge]));
@@ -448,9 +476,22 @@ test("a single part's oversized deletion list is declared by file instead of dro
   const { r, asked } = reviewer(verdict({ decision: "approve", reason_code: "clean", reason: "ordinary" }), addedMigration("core/migrations/0010_many.sql", lines));
   await r(target);
   const section = sectionOf(asked[0]!);
-  expect(section).toContain("every data deletion added in the files below is declared");
-  expect(section).toContain("core/migrations/0010_many.sql: 200 data deletions declared");
+  expect(section).toContain("the code scanner detected 200 data deletions in the files below and declares those detected deletions");
+  expect(section).toContain("Deletions the scanner cannot detect, such as SQL assembled at runtime, are not declared");
+  expect(section).toContain("core/migrations/0010_many.sql: 200 detected data deletions declared");
   expect(section).not.toContain("unknown");
+});
+
+test("an oversized deletion summary declares only detected deletions, never every deletion in the release", async () => {
+  const writes = Array.from({ length: 300 }, (_, i) =>
+    addedMigration(`core/migrations/${String(i).padStart(4, "0")}_${"x".repeat(50)}.sql`, [`delete from rows_${i};`]),
+  );
+  const { r, asked } = reviewer(verdict({ decision: "approve", reason_code: "clean", reason: "ordinary" }), writes.join(""));
+  await r(target);
+  const section = sectionOf(asked[0]!);
+  expect(section).toContain("300 files, 300 detected data deletions declared");
+  expect(section).toContain("Deletions the scanner cannot detect, such as SQL assembled at runtime, are not declared");
+  expect(section).not.toContain("every data deletion added in the release");
 });
 
 test("dropped columns and schemas are declared, while dropped constraints are not", async () => {
