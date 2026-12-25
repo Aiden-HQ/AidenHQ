@@ -146,7 +146,7 @@ services:
     volume: true
     limits: { memory: 512m, cpus: 1 }
   mcp-grafana:
-    image: ghcr.io/aiden-hq/monitoring-mcp-grafana@sha256:c7bcffd3b75b8e48c356981135d0b3f19183695a84872e3bbf9e006fe53547d9
+    image: ghcr.io/aiden-hq/monitoring-mcp-grafana@sha256:086877001fc273a580809844b3a3f754d81014ace8aa3a3150dfab54309ac99b
     port: 8000
     command:
       - --transport
