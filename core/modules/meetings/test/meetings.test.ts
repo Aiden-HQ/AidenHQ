@@ -118,13 +118,16 @@ test("registering and publishing again changes nothing, and announces nothing ne
   const pass = await connect(h);
   await pass("the first publish is announced", async () => (await published(h as HostWorld)).length === 1);
   const rev = await store(h, "select rev from mod_meetings.meetings");
+  // A to-do the meeting may have settled is answered again on a repeat publish: a run whose first answer was lost asks once more.
+  const task = await h.tx((w) => createTask(w, { title: "Pick the launch venue", assignee: { user: (h as HostWorld).ownerId }, by: { kind: "system" }, authority: "external" }));
+  await h.q("update core.tasks set created_at = '2026-12-01T00:00:00Z' where id = $1", [task]);
   // A re-extraction that only reorders the actions keeps their keys and the note.
   const [again, republish] = await run(h, [
     { tool: "source_register_drive_document", args: { file_id: "doc-1" } },
     { tool: "meeting_publish", args: { source_id: id, extraction: EXTRACTION } },
   ]);
   expect(again).toMatchObject({ created: false, source_id: id });
-  expect(republish).toMatchObject({ state: "unchanged" });
+  expect(republish).toMatchObject({ state: "unchanged", owner_tasks: [{ title: "Pick the launch venue" }] });
   expect(await store(h, "select rev from mod_meetings.meetings")).toEqual(rev);
   await pass("another pass runs", async () => true);
   expect(await published(h)).toHaveLength(1);
