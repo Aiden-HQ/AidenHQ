@@ -430,5 +430,5 @@ export function unaddressed(ev: Ev): string | undefined {
   const wide = a.conversation_size !== null ? (a.conversation === "channel" || a.conversation === "group") && a.conversation_size >= GROUP_GATE : a.conversation === "channel";
   if (!wide || a.mentions_owner !== false || a.reply_to_owner !== false || a.owner_in_thread !== false) return undefined;
   const where = a.conversation === "channel" ? `a channel${a.conversation_size === null ? "" : ` of ${String(a.conversation_size)}`}` : `a group of ${String(a.conversation_size)}`;
-  return `not addressed to the owner: a message in ${where} that neither mentions the owner, nor answers the owner's message, nor sits in a thread the owner is in. Decide nothing, a note on its open task, or an alert`;
+  return `not addressed to the owner: a message in ${where} that neither mentions the owner, nor answers the owner's message, nor sits in a thread the owner is in. Decide nothing, a note on its open task, \`waiting\` with only a \`same\` that names an open obligation, or an alert`;
 }
