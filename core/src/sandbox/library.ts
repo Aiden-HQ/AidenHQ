@@ -31,7 +31,8 @@ const Change = z.discriminatedUnion("kind", [
 export const LibraryArgs = z.strictObject({ changes: z.array(Change).min(1).max(10), why: z.string().min(1).max(1000) });
 const Frontmatter = z.looseObject({ name: z.string().optional(), description: z.string().trim().min(1).refine((d) => !d.includes("\n"), "one line") });
 
-const isText = (b: Buffer) => { try { new TextDecoder("utf-8", { fatal: true }).decode(b); return true; } catch { return false; } };
+/** Whether these bytes are strict UTF-8 text (a binary file does not survive being rewritten as text). */
+export const isText = (b: Buffer) => { try { new TextDecoder("utf-8", { fatal: true }).decode(b); return true; } catch { return false; } };
 
 /** The module's regular files as text, by path inside it; undefined when it has none yet. */
 export function filesOf(entries: TreeEntry[] | undefined, dir = `modules/${LIBRARY}`): Record<string, string> | Refusal | undefined {
