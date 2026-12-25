@@ -33,14 +33,7 @@ routines:
     schedules:
       - schedule: "0 16 * * 5"
     description: |
-      Today is {{date}}, now {{timestamp}}. Review the owner's week.
-
-      Read:
-      1. Wins: `task_list` with `done_since` Monday morning (an ISO time with the owner's offset): the tasks completed this week; pick the 3 most consequential by title and `task_get` only to confirm one.
-      2. Open loops: `task_list` with `label: "waiting-on"` for what others owe the owner (an unknown label means no such list: leave this part out without comment); the count and the oldest (who, what, days).
-      3. Next week: `calendar_list_events` from next Monday to Friday. Count the hours of meetings per day (skip declined and all-day events and focus blocks), the busiest day and its meeting count, and the longest free stretch.
-      A week with more than ${settings.weekly_review_heavy_hours} hours of meetings is heavy: say so and name the one meeting to move or drop first, with the reason.
-
-      Message shape: the headline first in **bold** ("Week in review: 14 tasks done"), then Wins, Open loops, Next week. At most 5 lines on a phone, tasks by identifier.
-      Send every week. A failed read is named in one line.
-      Finish with one `notify` call (kind `info`; the owner changes or pauses it on its Library page), then close this task with `task_close` (status `done`) and a one-line note.
+      Today is {{date}}, now {{timestamp}}. Review the owner's week: the 3 wins that mattered (`task_list` with `done_since` Monday), open loops (`task_list` with `label: "waiting-on"`: how many and the oldest), and how heavy next week's calendar is.
+      Over ${settings.weekly_review_heavy_hours} hours of meetings is heavy: say which one to move or drop first, and why.
+      Send every week, the headline in **bold**, tasks by identifier, at most 5 lines on a phone. Name a read that failed.
+      Finish with one `notify` (kind `info`), then `task_close` (status `done`) with a one-line note.
