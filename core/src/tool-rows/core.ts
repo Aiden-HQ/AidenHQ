@@ -324,7 +324,7 @@ export const CORE_DECLS = {
   },
   fleet_costs: {
     access: "read", fenced: true, granted: true,
-    text: "Model spend per agent per day (UTC) over the last `days` (default 7, at most 31): calls, dollars and tokens. A call priced at nothing adds nothing, so rely on calls and tokens for volume. `summary: true` returns instead, on the owner's days: `spend_yesterday`, `average_7d` (per day, over the `days` before it that this install existed), yesterday's `top_agents` and `finished_24h` (tasks agents finished). Each spend figure's `state` is `complete`, `settling` (calls not yet priced, so it can rise) or `missing` (no day to read; not zero).",
+    text: "Model spend per agent per day (UTC) over the last `days` (default 7, at most 31): calls, dollars and tokens. A call priced at nothing adds nothing, so rely on calls and tokens for volume. `summary: true` returns instead, on the owner's days: `spend_yesterday`, `average_7d` (per day, over the seven days before it, or as many as this install existed; the input `days` plays no part), yesterday's `top_agents` and `finished_24h` (tasks agents finished). Each spend figure is what the ledger recorded, and its `state` is `complete`, `settling` (calls not yet priced, so it can rise) or `missing` (no day to read; not zero).",
     schema: z.object({ days: z.number().int().min(1).max(31).optional(), summary: z.boolean().optional() }),
   },
   fleet_catalog: {
