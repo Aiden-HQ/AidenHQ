@@ -576,13 +576,34 @@ function proseDeletions(text: string): SqlDeletion[] {
 }
 
 // SQL deletions in code files: statements in string literals, plus raw SQL statements, with comments and prose left out.
+const CALL_KEYWORDS = new Set(["return", "throw", "case", "yield", "await", "typeof", "void", "delete", "new", "do", "else", "in", "of", "instanceof"]);
+
+function groupingParen(chars: string[], open: number): boolean {
+  let i = open - 1;
+  while (i >= 0 && /\s/.test(chars[i] ?? "")) i--;
+  if (i < 0) return true;
+  const c = chars[i] ?? "";
+  if (!/[A-Za-z0-9_$]/.test(c)) return c !== ")" && c !== "]" && c !== "}";
+  let start = i;
+  while (start > 0 && /[A-Za-z0-9_$]/.test(chars[start - 1] ?? "")) start--;
+  if (start > 0 && chars[start - 1] === ".") return false;
+  return CALL_KEYWORDS.has(chars.slice(start, i + 1).join(""));
+}
+
 function concatenated(chars: string[], from: number, to: number): boolean {
   let before = from - 1;
-  while (before >= 0 && (/\s/.test(chars[before] ?? "") || chars[before] === "(" || chars[before] === "[")) before--;
-  if (before >= 0 && chars[before] === "+") return true;
   let after = to;
-  while (after < chars.length && (/\s/.test(chars[after] ?? "") || chars[after] === ")" || chars[after] === "]")) after++;
-  return chars[after] === "+";
+  for (;;) {
+    while (before >= 0 && /\s/.test(chars[before] ?? "")) before--;
+    while (after < chars.length && /\s/.test(chars[after] ?? "")) after++;
+    if (before >= 0 && chars[before] === "+") return true;
+    if (chars[after] === "+") return true;
+    const open = chars[before] ?? "";
+    if ((open !== "(" && open !== "[") || chars[after] !== (open === "(" ? ")" : "]")) return false;
+    if (open === "(" && !groupingParen(chars, before)) return false;
+    before -= 1;
+    after += 1;
+  }
 }
 
 function literalDeletions(literal: StringLiteral): SqlDeletion[] {

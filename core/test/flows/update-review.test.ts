@@ -424,12 +424,28 @@ test("concatenated SQL literals are not declared as complete statements", async 
     'await q("delete from users" + " where id = 1");',
     'await q(("delete from users") + condition);',
     'await q(condition + ("delete from users"));',
+    'return ("delete from users") + condition;',
+    'await q(["delete from users"] + condition);',
   ]);
   const { r, asked } = reviewer(verdict({ decision: "approve", reason_code: "clean", reason: "ordinary" }), diff);
   await r(target);
   const section = sectionOf(asked[0]!);
   expect(section).toContain("(none)");
   expect(section).not.toContain("delete from");
+});
+
+test("a complete literal passed to a call stays declared when the call result is concatenated", async () => {
+  const diff = addedMigration("core/src/cleanup.ts", [
+    'await db.exec("delete from users") + suffix;',
+    'await q("delete from runs", [id]);',
+  ]);
+  const { r, asked } = reviewer(verdict({ decision: "approve", reason_code: "clean", reason: "ordinary" }), diff);
+  await r(target);
+  const section = sectionOf(asked[0]!);
+  expect(section).toContain("core/src/cleanup.ts");
+  expect(section.split("- delete from ").length - 1).toBe(2);
+  expect(section).toContain("- delete from users");
+  expect(section).toContain("- delete from runs");
 });
 
 test("escaped quotes in SQL string literals are decoded before scanning", async () => {
