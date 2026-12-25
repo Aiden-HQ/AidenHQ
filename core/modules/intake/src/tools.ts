@@ -1,7 +1,7 @@
 // The `intake` connection's tools: the agent's reads and outcomes, and the owner's ignore list: intake_rule_add
 // and intake_rule_undo, from Intake's page or an owner-authority run (Aiden asked by the owner); any other attempt is refused.
 import type { HostApi } from "@aidenhq/core-sdk";
-import { alertScope, eventFiles, fromOwner, matchOf, messageAt, unaddressed, type Ev } from "./rules.ts";
+import { alertScope, earlierOf, earlierScope, eventFiles, fromOwner, matchOf, messageAt, messageKey, unaddressed, type Ev } from "./rules.ts";
 import { asEv, base, sourceDecls, teammateGap, find, isOpen, markers, replaceOwnerRules, storedRules, type Found, type Row } from "./store.ts";
 import { ownerTasks } from "@aidenhq/core-sdk/official";
 import { alert, chatTask, DECIDED, evidenceOf, filingMarkers, findingMarkers, itemKey, obKey, owe, relatedTask, type Op } from "./subscriber.ts";
@@ -15,7 +15,8 @@ type Outcome = (typeof OUTCOMES)[number];
 export const KINDS = ["needs-response", "todo"] as const;
 type Kind = (typeof KINDS)[number];
 export const BATCH_ITEMS = 20;
-const PAGE_CHARS = 6000;
+// Under the ~8k a tool reply keeps to, with room for the up to two `earlier` messages an item now carries.
+const PAGE_CHARS = 7_000;
 const ALERT_TEXT_MAX = 1_000;
 const KEY = /^[\w.-]+\|(author|resource)\|.{1,200}$/;
 const ACTION = /^(drop|route:owner|route:[a-z0-9][a-z0-9_-]{0,40})$/;
@@ -71,6 +72,26 @@ async function waitingOn(host: HostApi["host"], ev: Ev): Promise<{ key: string; 
 // Each open obligation's key with the party who owes it: `same` names one, and the same party.
 const waitingOnKeys = async (host: HostApi["host"], ev: Ev) => new Map((await waitingOn(host, ev)).map((w) => [w.key, w.party]));
 
+/**
+ * The messages Intake has seen in the scopes of a page's items (their threads, and their chats' recent lines), in one read and in
+ * the order Intake logged them: `earlierOf` picks each item's own from them. Intake's rows hold what reached it (a bot's line or
+ * an ignored sender's never does); a message deleted since is left out.
+ */
+async function seenAround(q: Query, evs: Ev[], c: Parameters<typeof earlierScope>[1]): Promise<Ev[]> {
+  const scopes = evs.map((e) => earlierScope(e, c)).filter((s) => s !== undefined);
+  const convs = scopes.flatMap((s) => ("conv" in s ? [s.conv] : []));
+  const chats = scopes.flatMap((s) => ("chat" in s ? [s] : []));
+  if (!convs.length && !chats.length) return [];
+  // A chat line is logged when it arrives, never before it was sent: the window's start bounds the read.
+  const since = chats.length ? new Date(Math.min(...chats.map((s) => s.since))) : new Date();
+  const { rows } = await q("select ev from items where conv = any($1) or ((ev->>'connection') || '|' || (ev->>'resource') = any($2) and at >= $3) order by seq", [convs, chats.map((s) => s.chat), since]);
+  const seen = rows.map((r) => asEv(r.ev)).filter((e): e is Ev => e !== undefined);
+  // A deletion is recorded under the message's own key (`objectOf`): with no revision, or as its `deleted` revision.
+  const keys = [...new Set(seen.map(messageKey))];
+  const gone = new Set((await q("select object from processed where action = 'deleted' and object = any($1)", [keys.flatMap((k) => [`${k}:deleted`, `${k}:rev:deleted:deleted`])])).rows.map((r) => String(r.object).replace(/(:rev:deleted)?:deleted$/, "")));
+  return seen.filter((e) => !gone.has(messageKey(e)));
+}
+
 // Open Meetings action tasks for a Gmail item: the meeting is within 14 days before the email, with a small skew after it allowed.
 const MEETING_LABEL = "meeting-action";
 const MEETING_WINDOW_MS = 14 * 86_400_000;
@@ -123,9 +144,11 @@ async function items(a: Record<string, unknown>, ctx: HostApi) {
     const channels = new Map<string, Promise<Found[]>>();
     const meetings: MeetingLookup = {};
     const sources = { sources: await sourceDecls(ctx.host) };
+    const seen = await seenAround(q, rows.map((r) => asEv(r.ev)).filter((e): e is Ev => e !== undefined), sources);
     for (const r of rows) {
       const ev = asEv(r.ev);
       if (!ev) continue;
+      const earlier = earlierOf(ev, sources, seen);
       // The owner's later word answers an ask of the owner, never the owner's own promise or ask.
       const answered_at = fromOwner(ev) ? undefined : await answeredAfter(q, String(r.conv), ev);
       // Its conversation's open task (the core's), else for a direct-message line with no thread its chat's newest open task:
@@ -142,7 +165,7 @@ async function items(a: Record<string, unknown>, ctx: HostApi) {
       // the nearest ten; `meeting_tasks_truncated` says more exist, and decide accepts any of them as a note target.
       const nearMeetings = await meetingTasks(ctx.host, ev, meetings);
       const meeting_tasks = nearMeetings?.slice(0, MEETING_TASKS_MAX).map((m) => ({ number: String(m.number), title: m.title, meeting_at: m.meeting_at }));
-      const item: Row = { item: String(r.id), conversation: String(r.conv), ...ev, ...(answered_at ? { answered: true, answered_at } : {}), ...(task ? { open_task: String(task) } : {}), ...(closed ? { closed_task: String(closed) } : {}), ...(meeting_tasks ? { meeting_tasks } : {}), ...(nearMeetings && nearMeetings.length > MEETING_TASKS_MAX ? { meeting_tasks_truncated: true } : {}), ...(missed ? { missed } : {}), ...(open_waiting.length ? { open_waiting } : {}), ...(related ? { related_task: { number: String(related.number), title: related.title } } : {}) };
+      const item: Row = { item: String(r.id), conversation: String(r.conv), ...ev, ...(answered_at ? { answered: true, answered_at } : {}), ...(task ? { open_task: String(task) } : {}), ...(closed ? { closed_task: String(closed) } : {}), ...(meeting_tasks ? { meeting_tasks } : {}), ...(nearMeetings && nearMeetings.length > MEETING_TASKS_MAX ? { meeting_tasks_truncated: true } : {}), ...(missed ? { missed } : {}), ...(open_waiting.length ? { open_waiting } : {}), ...(related ? { related_task: { number: String(related.number), title: related.title } } : {}), ...(earlier.length ? { earlier } : {}) };
       const n = JSON.stringify(item).length;
       if (out.length && (chars + n > PAGE_CHARS || out.length >= BATCH_ITEMS)) break;
       out.push(item);
@@ -191,7 +214,7 @@ function partyOf(ev: Ev): string {
 type Bad = { item: string; why: string };
 
 /** Each decision checked on its own: one that is malformed comes back refused, with why, and the others stand. */
-function decisionsOf(a: Record<string, unknown>): (Decision | Bad)[] {
+export function decisionsOf(a: Record<string, unknown>): (Decision | Bad)[] {
   const ds = Array.isArray(a.decisions) ? a.decisions : fail("decisions is required: an array of { item, outcome } with at least one entry");
   if (!ds.length) fail("decisions is required: an array of { item, outcome } with at least one entry");
   if (ds.length > BATCH_ITEMS) fail(`decisions holds at most ${BATCH_ITEMS} entries; got ${ds.length}`);
@@ -227,6 +250,32 @@ function decisionsOf(a: Record<string, unknown>): (Decision | Bad)[] {
     if (typeof waiting === "string") return bad(waiting);
     return { item: d.item, outcome, ...(agent ? { agent } : {}), ...(task ? { task } : {}), ...(text ? { text } : {}), ...(outcome === "alert" && d.changed === true ? { changed: true as const } : {}), ...(title ? { title } : {}), ...(body ? { body } : {}), ...(kind ? { kind } : {}), ...(waiting.length ? { waiting } : {}) };
   });
+}
+
+type Owed = Waiting & { party: string; text: string };
+/** Who owes each waiting entry of one well-formed decision, or why it is refused. `open`: the item's `open_waiting` keys, each with who owes it. */
+export function owedOf(waiting: Waiting[], ev: Ev, open: ReadonlyMap<string, string>): Owed[] | string {
+  const known = new Set([ev.author, ...(ev.parties ?? [])].filter((p): p is string => typeof p === "string"));
+  const owed = waiting.map((w) => ({ ...w, party: w.party ?? partyOf(ev), text: w.text ?? w.title }));
+  const why = (w: Owed) =>
+    fromOwner(ev) && w.party === ev.author ? "the owner owes nothing they wait on: name who owes it, or leave party out"
+    : w.party !== "unknown" && !known.has(w.party) ? `${w.party} is not one of this item's parties: name its author, one of its parties, or "unknown"`
+    : w.same === undefined ? undefined
+    : !open.has(w.same) ? `${w.same} is not one of this item's open_waiting keys: decide the item again`
+    : open.get(w.same) !== w.party ? `${w.same} is owed by ${open.get(w.same)}, not ${w.party}: name its own party, or file it as new`
+    : undefined;
+  return owed.map(why).find((x) => x !== undefined) ?? owed;
+}
+
+/** An owner task on the owner's own message is their promise (`todo`); on anyone else's, an ask of the owner (`needs-response`). */
+const kindOf = (d: Decision, ev: Ev): Kind | undefined => (d.outcome === "owner" ? (fromOwner(ev) ? "todo" : "needs-response") : d.kind);
+
+/** The outcome code keeps for one decision, or why it is refused: an ask the owner already answered (`answered`) files nothing, and one that its `addressing` shows does not reach the owner is refused. */
+export function filingOf(d: Decision, ev: Ev, answered: boolean): { refused: string } | { kept: Outcome; kind?: Kind } {
+  const kept: Outcome = (d.outcome === "owner" || d.outcome === "alert") && !fromOwner(ev) && answered ? "nothing" : d.outcome;
+  const kind = kept === d.outcome ? kindOf(d, ev) : undefined;
+  const refusal = kept === "owner" && kind === "needs-response" ? unaddressed(ev) : undefined;
+  return refusal ? { refused: refusal } : { kept, ...(kind ? { kind } : {}) };
 }
 
 type DecisionPlan = {
@@ -272,8 +321,7 @@ async function decide(a: Record<string, unknown>, ctx: HostApi) {
       plans.push({ d, problem: `${missing}: decide the item again (owner, or another teammate)` });
       continue;
     }
-    // An owner task on the owner's own message is their promise (`todo`); on anyone else's, an ask of the owner (`needs-response`).
-    const kind: Kind | undefined = d.outcome === "owner" ? (fromOwner(ev) ? "todo" : "needs-response") : d.kind;
+    const kind = kindOf(d, ev);
     const position = typeof row.position === "string" ? row.position : "";
     const ops: Op[] = [];
     if ((d.outcome === "owner" || d.outcome === "agent") && d.title && d.body) {
@@ -298,19 +346,9 @@ async function decide(a: Record<string, unknown>, ctx: HostApi) {
       ops.push({ op: "note", task: target.task, body: d.text, ...(att.files.length ? { files: att.files } : {}), ...(att.omitted.length ? { omitted: att.omitted } : {}) });
     }
     if (d.outcome === "waiting" && d.waiting) {
-      const known = new Set([ev.author, ...(ev.parties ?? [])].filter((p): p is string => typeof p === "string"));
-      const open = await waitingOnKeys(ctx.host, ev);
-      const owed = d.waiting.map((w) => ({ ...w, party: w.party ?? partyOf(ev), text: w.text ?? w.title }));
-      const why = (w: (typeof owed)[number]) =>
-        fromOwner(ev) && w.party === ev.author ? "the owner owes nothing they wait on: name who owes it, or leave party out"
-        : w.party !== "unknown" && !known.has(w.party) ? `${w.party} is not one of this item's parties: name its author, one of its parties, or "unknown"`
-        : w.same === undefined ? undefined
-        : !open.has(w.same) ? `${w.same} is not one of this item's open_waiting keys: decide the item again`
-        : open.get(w.same) !== w.party ? `${w.same} is owed by ${open.get(w.same)}, not ${w.party}: name its own party, or file it as new`
-        : undefined;
-      const bad = owed.map(why).find((x) => x !== undefined);
-      if (bad) {
-        plans.push({ d, problem: bad });
+      const owed = owedOf(d.waiting, ev, await waitingOnKeys(ctx.host, ev));
+      if (typeof owed === "string") {
+        plans.push({ d, problem: owed });
         continue;
       }
       const origin = evidenceOf(ev, c, cv);
@@ -352,13 +390,12 @@ async function decide(a: Record<string, unknown>, ctx: HostApi) {
       const cv = String(row.conv);
       // An ask the owner already answered in the thread files nothing: only the owner's own word settles it.
       const stale = (p.d.outcome === "owner" || p.d.outcome === "alert") && !fromOwner(ev) && (await answeredAfter(q, cv, ev)) !== undefined;
-      const kept: Outcome = stale ? "nothing" : p.d.outcome;
-      const kind: Kind | undefined = kept === "owner" ? (fromOwner(ev) ? "todo" : "needs-response") : p.d.kind;
-      const refusal = kind === "needs-response" && kept === "owner" ? unaddressed(ev) : undefined;
-      if (refusal) {
-        (out.refused ??= []).push({ item: p.d.item, why: refusal });
+      const f = filingOf(p.d, ev, stale);
+      if ("refused" in f) {
+        (out.refused ??= []).push({ item: p.d.item, why: f.refused });
         continue;
       }
+      const kept = f.kept;
       const outcome = kept === "agent" && p.d.agent ? `agent:${p.d.agent}` : kept;
       const ops = stale ? [] : (p.ops ?? []);
       const position = typeof row.position === "string" ? row.position : "";

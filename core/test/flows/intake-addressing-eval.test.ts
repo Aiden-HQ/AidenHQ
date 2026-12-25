@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ANSWERED_WITHIN, build, influential, interval, metrics, modelCovers, outcomeOf, predsOf, WINDOW_FROM, type Item, type Mode, type Pred, type Row } from "../../evals/intake-addressing.ts";
+import { ANSWERED_WITHIN, build, decidedOf, influential, interval, itemRow, metrics, modelCovers, outcomeOf, predsOf, WINDOW_FROM, type Item, type Mode, type Pred, type Row } from "../../evals/intake-addressing.ts";
 
 // The Intake addressing eval's scoring on an invented store: no fixture text from the private store is used here.
 
@@ -201,27 +201,53 @@ test("rates come weighted and unweighted, and a heavy item is listed with its bo
   expect(a.recall?.[0]).toBeLessThanOrEqual(a.recall?.[1] ?? 0);
 });
 
-test("a model arm is covered only by a task whose own message that arm would have filed, or by a pin", () => {
-  const origin = { id: "o", gated: true } as Item;
-  const byId = new Map([["o", origin]]);
+test("a model arm is covered only by a task whose own message that arm filed, or by a pin", () => {
   const at = (covers: Item["covers"]) => ({ covers }) as Item;
-  const yes = { today: { owner: true, waiting: false }, facts: { owner: false, waiting: false } };
-  const waits = { today: { owner: false, waiting: true }, facts: { owner: false, waiting: false } };
+  const no = { owner: false, waiting: false, todo: false, refused: 0 };
+  const yes = { main: { ...no, owner: true }, context: no };
+  const waits = { main: { ...no, waiting: true }, context: no };
   const task = at([{ origin: "o", pin: false, refuse: true }]);
-  expect(modelCovers(task, { o: yes }, byId)("today", false)).toBe(true);
-  expect(modelCovers(task, { o: yes }, byId)("today", true)).toBe(false);
-  expect(modelCovers(task, { o: yes }, byId)("facts", false)).toBe(false);
-  expect(modelCovers(task, { o: waits }, byId)("today", true)).toBe(true);
-  expect(modelCovers(task, {}, byId)("today", false)).toBe(false);
-  expect(modelCovers(at([{ origin: null, pin: true, refuse: false }]), {}, byId)("facts", true)).toBe(true);
+  expect(modelCovers(task, { o: yes })("main")).toBe(true);
+  expect(modelCovers(task, { o: yes })("context")).toBe(false);
+  expect(modelCovers(task, { o: waits })("main")).toBe(true);
+  expect(modelCovers(task, {})("main")).toBe(false);
+  expect(modelCovers(at([{ origin: null, pin: true, refuse: false }]), {})("context")).toBe(true);
 });
 
 test("a policy's predictions: the gate takes only owner tasks, never waiting", () => {
   const i = { today: true, todayOwner: true, todayWaiting: true, todayTodo: false, gated: true, gatedUnsized: true, covered: true, coveredGate: false, coveredGateUnsized: true } as Item;
-  const p = predsOf(i, { today: { owner: true, waiting: true }, facts: { owner: true, waiting: false } }, (which) => which === "today");
+  const no = { owner: false, waiting: false, todo: false, refused: 0 };
+  const p = predsOf(i, { main: { ...no, owner: true, waiting: true }, context: { ...no, todo: true } }, (which) => which === "main");
   expect(p["today_gate"]).toEqual({ owner: false, waiting: true, any_filing: false, covered: false, todo: false });
-  expect(p["model_facts_gate"]).toEqual({ owner: false, waiting: false, any_filing: false, covered: false, todo: false });
-  expect(p["model_today"]).toEqual({ owner: true, waiting: true, any_filing: true, covered: true, todo: false });
+  expect(p["model_main"]).toEqual({ owner: true, waiting: true, any_filing: true, covered: true, todo: false });
+  expect(p["model_context"]).toEqual({ owner: false, waiting: false, any_filing: false, covered: false, todo: true });
   expect(p["today_gate_unsized"]?.covered).toBe(true);
-  expect(predsOf(i)["model_today"]).toBeUndefined();
+  expect(predsOf(i)["model_main"]).toBeUndefined();
+});
+
+test("each item reads its earlier messages as intake_items shows them: a DM's recent lines, a thread's, none for a channel's top-level line or the owner's own", () => {
+  const all = items();
+  expect(all.get(`D4:${ts(at("2026-11-29", 5))}`)?.earlier).toEqual([]);
+  const later = all.get(`D3:${ts(at("2026-11-26", 120))}`);
+  expect(later?.earlier.map((e) => e.text)).toEqual(["an older thread", "ask three"]);
+  expect(all.get(`D2:${ts(at("2026-11-25", 120))}`)?.earlier.map((e) => e.text)).toEqual(["ask one", "other sender"]);
+  expect(all.get(`C2:${ts(D + 3600)}`)?.earlier.map((e) => e.text)).toEqual(["the ask"]);
+  expect(all.get(`C2:${ts(D + 72000)}`)?.earlier.map((e) => e.text)).toEqual(["the ask", "any news"]);
+  expect(all.get(`C1:${ts(root)}`)?.earlier).toEqual([]);
+  expect(itemRow(later ?? ({} as Item), false)["earlier"]).toBeUndefined();
+  expect(itemRow(later ?? ({} as Item), true)["earlier"]).toHaveLength(2);
+});
+
+test("the model's call is decided by Intake's own logic: the owner task's kind from whose message it is, the gate's refusal, a malformed call refused", () => {
+  const all = items();
+  const promise = all.get(`D4:${ts(at("2026-11-29", 5))}`) ?? ({} as Item);
+  const call = (i: Item, d: Record<string, unknown>) => decidedOf(i, { decisions: [{ item: `slack:${i.ev.id}`, ...d }] });
+  const owner = { outcome: "owner", title: "Send it", body: "Priority: medium." };
+  expect(call(promise, owner)).toEqual({ judged: { owner: false, todo: true, waiting: false } });
+  expect(call(all.get(`D4:${ts(at("2026-11-29"))}`) ?? ({} as Item), owner)).toEqual({ judged: { owner: true, todo: false, waiting: false } });
+  expect(call(all.get(`C5:${ts(at("2026-11-24"))}`) ?? ({} as Item), owner)).toMatchObject({ refused: expect.stringContaining("not an ask of the owner") });
+  expect(call(promise, { outcome: "waiting", waiting: [{ title: "U4 sends it" }] })).toEqual({ judged: { owner: false, todo: false, waiting: true } });
+  expect(call(promise, { outcome: "owner" })).toMatchObject({ refused: expect.stringContaining("title and body") });
+  expect(decidedOf(promise, { decisions: [] })).toMatchObject({ refused: expect.stringContaining("invalid arguments for intake_decide") });
+  expect(decidedOf(promise, { decisions: [{ item: `slack:${promise.ev.id}`, outcome: "alert", text: "x", changed: "yes" }] })).toMatchObject({ refused: expect.stringContaining("invalid arguments") });
 });
