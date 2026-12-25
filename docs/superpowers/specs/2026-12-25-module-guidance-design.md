@@ -1,6 +1,6 @@
 # Module guidance from a blank page
 
-Status: design, awaiting owner approval (2026-12-25).
+Status: approved by the owner (2026-12-25), in build.
 
 ## Why
 
@@ -83,7 +83,10 @@ product repo path or a rule id. `task_search` reads a marker with or without its
 the few renamed markers get their new name added once; the fallback prose goes. Stored filing keys stay as they are.
 
 **Deleted skills.** Today an agent that lists a skill no module has takes its whole module down, so a deleted official skill
-would break a user's local module. The loader and the local-module checker skip a missing skill and report it instead.
+would break a user's local module. The loader skips a missing skill and reports it; the local-module checker still names it, so an
+author catches a typo when they next change the module.
+
+**Prompts every run reads.** The advisor, web and fan-out prompts become their tools' descriptions.
 
 **engineering.** Delete `aidenhq-product`, its sync entries and `build-app`. `fleet-change` becomes one short skill for landing
 a local module with `aidenhq apply`; who decides grants and schedules is unchanged.
@@ -99,23 +102,24 @@ the same PR. Manifest facts move to the app kit. Watching shared sources moves t
 **chief-of-staff.** Aiden's and the Researcher's handbooks become mission and ways of working. One line replaces six on acting
 for the owner. A read returns the daily brief's counts and spend comparison; the agent writes the brief.
 
-**security.** App Auditor (connection, settings, code, the Slack-command tasks) leaves for a local module on the instance that
-uses it, with its own connection name and findings store. Two tools replace the triage bookkeeping: one read returns the next group with its
-evidence and an evidence version; one write records the verdict with a pending follow-up, which the subscriber files
-under its own key and retries. The write extends today's `finding_verdict`, which the publish scope is bound to. The skill keeps the judgment: is it reachable, is it worth fixing, whose call is it.
+**security.** App Auditor goes: connection, settings, code, table and the Slack-command tasks. Our instance never connected it (no
+audits, no findings), so nothing moves. Two tools replace the triage bookkeeping: one read returns the next group with its evidence
+and an evidence version; one write, extending `finding_verdict`, records the verdict with a pending follow-up, which the
+subscriber files under its own key and retries. The skill keeps the judgment: is it reachable, is it worth fixing, whose call.
 
-**Merged skills.** Architect: design and definition. Fleet Steward: handbook-prune into knowledge-lint. Maintainer: the
-product-bug skill into the shared upstream reporting.
+**Retired skills** (left goes into right): `tasks.engineering-standards` and `tasks.supply-chain` into `tasks.write-code`;
+`engineering.build-app` into `apps-platform.design-system`; `agent-builder.agent-definition` into `agent-design`;
+`chief-of-staff.research-tools` into `research-tasks`; `fleet-steward.handbook-prune` into `knowledge-lint`;
+`maintainer.report-product-bug` into the `github` module's product-bugs prompt; `engineering.aidenhq-product` is deleted. Every
+agent stays.
 
 ## Delivery
 
-1. **Guidance PR:** every rewrite, the product repo's `AGENTS.md`, the runner note, the lint, the marker migration and the skill
+1. **Guidance PR:** every rewrite, the product repo's `AGENTS.md`, the runner note, the lint, the marker aliases and the skill
    merges. Ship's fix brief says the task ends with the push. The security triage and daily-brief text waits for its code. Lanes by module group run in parallel; one person's
    read at the end keeps one voice.
 2. **Brief PR:** the brief's numbers in code, with its short skill.
-3. **Security PR:** the two triage tools with their short skill, and App Auditor's removal. The local module lands on our
-   instance first under its own names, copies open audits and findings across once, and takes over when the old one stops. The
-   release notes tell any other install that set it up.
+3. **Security PR:** the triage tools with the module's short guidance, and App Auditor's removal.
 
 Each PR body lists, per module, the behaviours it drops on purpose. Existing flow tests and CI run as usual. Tests that
 assert guidance wording are deleted.
