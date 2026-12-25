@@ -50,9 +50,11 @@ How the product is designed. `conventions-code.md` comes first (rule ids, citing
   Look for a hidden link (copies or conventions that must change in step with nothing in the code saying so), a needless
   link (code tied to something that changes for other reasons), surplus (a wrapper or setting that never changes alone) and a
   switch repeated across files (one table or union instead). Checked by: code review.
-- **[R:design.rules-once]** MUST: a rule's text lives in the conventions; skills, handbooks and docs cite its id.
-  - `write-code` and `publish` keep procedure only; delegation lives in `delegate-work`; routing in each agent's one-line `description:`.
-  - Handbooks state the mission and link skills; how-to lives in skills.
+- **[R:design.rules-once]** MUST: a rule's text lives once: a product rule in these conventions, which docs cite by id; a fact an
+  agent needs at runtime in the one place `core/modules/agent-anatomy.md` names. Shipped agent text names no rule id or product
+  repo path, because another owner's agents can't open them. Enforced by: `bun run lint`.
+- **[R:design.minimal-guidance]** SHOULD: agent guidance is a few carrots: how we like to work and what we want to happen;
+  the agent makes the decisions. Where each fact lives is in `core/modules/agent-anatomy.md`.
 - **[R:design.security-review-new-path]** MUST: every new path gets a security review before it switches on, each finding is
   fixed, and one end-to-end test proves it where it is reachable in normal use. The reviewer eval gates `REVIEWER_CODE`.
 - **[R:design.generic-core]** MUST: the core knows nothing about specific workflows. New behaviour is an agent definition, a
