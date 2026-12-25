@@ -15,8 +15,7 @@ const Verdict = z.object({
   findings: z.array(z.object({ issue: z.string(), quote: z.string() })).default([]),
 });
 const squash = (s: string) => s.replace(/\s+/g, " ").trim();
-const MIGRATIONS_HEADING = "## Data deletions in the release's new migrations (computed by code from the diff)";
-const MIGRATION_SQL = /^core\/(?:migrations|modules\/[^/]+\/migrations)\/(?:[^/]+\/)*[^/]+\.sql$/;
+const DELETIONS_HEADING = "## Data deletions in the release (computed by code from the diff)";
 const DATA_DELETION = /\b(?:delete\s+from|truncate|drop\s+(?:table|schema)|alter\s+table\b[^;]*?\bdrop\s+column)\b/i;
 const DATA_DELETION_START = /^(?:delete\s+from|truncate|drop\s+(?:table|schema)|alter\s+table\b[^;]*?\bdrop\s+column)\b/i;
 const PROCEDURAL_SQL = /^(?:do|create\s+(?:or\s+replace\s+)?(?:function|procedure))\b/i;
@@ -25,12 +24,12 @@ const STATEMENT_MAX = 1_000;
 const COMPACT_MAX = 160;
 const DELETIONS_MAX = 20_000;
 
-function migrationPath(line: string): string | undefined {
+function changedPath(line: string): string | undefined {
   const raw = line.slice(4).split("\t", 1)[0]?.replace(/\r$/, "") ?? "";
   const unquoted = raw.startsWith('"') && raw.endsWith('"') ? raw.slice(1, -1) : raw;
   if (!unquoted.startsWith("b/")) return undefined;
   const path = unquoted.slice(2);
-  return MIGRATION_SQL.test(path) && path.split("/").every((part) => part !== "" && part !== "." && part !== "..") ? path : undefined;
+  return path.split("/").every((part) => part !== "" && part !== "." && part !== "..") ? path : undefined;
 }
 
 type SqlSource = { text: string; start: number; end: number };
@@ -473,9 +472,270 @@ function sqlDeletions(sql: string, base: number): SqlDeletion[] {
 }
 
 type HunkLine = { text: string; added: boolean };
-type MigrationFile = { path: string; statements: string[]; start: number; end: number };
+type DeletionFile = { path: string; statements: string[]; start: number; end: number };
+type DecodedString = { text: string[]; starts: number[]; ends: number[] };
+type StringLiteral = { text: string; starts: number[]; ends: number[]; open: number; close: number };
 
-function hunkDeletions(lines: HunkLine[]): string[] {
+const SQL_STATEMENT_START = /^(?:delete\s+from\s+[\w"\[`$]|truncate\s+(?:only\s+|table\s+)?[\w"\[`$]|drop\s+(?:table|schema)\s+(?:if\s+exists\s+)?[\w"\[`$]|alter\s+table\s+[\w"\[`$]|update\s+[\w"\[`$]|with\s+[\w"\[`$]|do\s+[\w$'"]|create\s+(?:or\s+replace\s+)?(?:function|procedure)\b)/i;
+
+function anchoredDeletions(deletions: SqlDeletion[]): SqlDeletion[] {
+  return deletions.filter((deletion) => SQL_STATEMENT_START.test(deletion.text));
+}
+
+const SIMPLE_ESCAPES: Record<string, string> = { n: "\n", r: "\r", t: "\t", b: "\b", f: "\f", v: "\v", "0": "\0" };
+
+function decodeEscape(text: string, at: number): { value: string; end: number } {
+  const esc = text.charAt(at + 1);
+  if (esc === "\n") return { value: "", end: at + 2 };
+  if (esc === "\r") return { value: "", end: text.charAt(at + 2) === "\n" ? at + 3 : at + 2 };
+  if (esc === "x") {
+    const hex = text.slice(at + 2, at + 4);
+    if (/^[0-9a-fA-F]{2}$/.test(hex)) return { value: String.fromCharCode(parseInt(hex, 16)), end: at + 4 };
+  }
+  if (esc === "u") {
+    if (text.charAt(at + 2) === "{") {
+      const close = text.indexOf("}", at + 3);
+      const hex = close < 0 ? "" : text.slice(at + 3, close);
+      const point = /^[0-9a-fA-F]{1,6}$/.test(hex) ? parseInt(hex, 16) : -1;
+      if (point >= 0 && point <= 0x10ffff) return { value: String.fromCodePoint(point), end: close + 1 };
+    } else {
+      const hex = text.slice(at + 2, at + 6);
+      if (/^[0-9a-fA-F]{4}$/.test(hex)) return { value: String.fromCharCode(parseInt(hex, 16)), end: at + 6 };
+    }
+  }
+  return { value: SIMPLE_ESCAPES[esc] ?? esc, end: at + 2 };
+}
+
+function readString(text: string, at: number, out?: DecodedString): { end: number } {
+  const quote = text.charAt(at);
+  const push = (ch: string, from: number, to: number) => {
+    if (!out) return;
+    out.text.push(ch);
+    out.starts.push(from);
+    out.ends.push(to);
+  };
+  let i = at + 1;
+  while (i < text.length) {
+    const c = text.charAt(i);
+    if (c === "\\" && i + 1 < text.length) {
+      const decoded = decodeEscape(text, i);
+      for (let k = 0; k < decoded.value.length; k++) push(decoded.value.charAt(k), i, decoded.end);
+      i = decoded.end;
+      continue;
+    }
+    if (quote === "`" && c === "$" && text.charAt(i + 1) === "{") {
+      const end = skipTemplateExpression(text, i + 2);
+      for (let k = i; k < end; k++) push(text.charAt(k), k, k + 1);
+      i = end;
+      continue;
+    }
+    if (c === quote) return { end: i + 1 };
+    if (quote !== "`" && (c === "\n" || c === "\r")) return { end: i };
+    push(c, i, i + 1);
+    i++;
+  }
+  return { end: text.length };
+}
+
+function skipTemplateExpression(text: string, at: number): number {
+  let depth = 1;
+  let i = at;
+  while (i < text.length && depth > 0) {
+    const c = text.charAt(i);
+    if (c === "'" || c === '"' || c === "`") {
+      i = readString(text, i).end;
+      continue;
+    }
+    if (c === "/" && text.charAt(i + 1) === "/") {
+      const newline = text.indexOf("\n", i);
+      i = newline < 0 ? text.length : newline;
+      continue;
+    }
+    if (c === "/" && text.charAt(i + 1) === "*") {
+      const close = text.indexOf("*/", i + 2);
+      i = close < 0 ? text.length : close + 2;
+      continue;
+    }
+    if (c === "{") depth++;
+    else if (c === "}") depth--;
+    i++;
+  }
+  return i;
+}
+
+const PROSE_FILE = /\.(?:md|markdown|mdx|txt|rst)$/i;
+
+function proseDeletions(text: string): SqlDeletion[] {
+  const out: SqlDeletion[] = [];
+  let at = 0;
+  for (const line of text.split("\n")) {
+    out.push(...anchoredDeletions(sqlDeletions(line, at)));
+    at += line.length + 1;
+  }
+  return out;
+}
+
+// SQL deletions in code files: statements in string literals, plus raw SQL statements, with comments and prose left out.
+const CALL_KEYWORDS = new Set(["return", "throw", "case", "yield", "await", "typeof", "void", "delete", "new", "do", "else", "in", "of", "instanceof"]);
+
+function groupingParen(chars: string[], open: number): boolean {
+  let i = open - 1;
+  while (i >= 0 && /\s/.test(chars[i] ?? "")) i--;
+  if (i < 0) return true;
+  const c = chars[i] ?? "";
+  if (!/[A-Za-z0-9_$]/.test(c)) return c !== ")" && c !== "]" && c !== "}";
+  let start = i;
+  while (start > 0 && /[A-Za-z0-9_$]/.test(chars[start - 1] ?? "")) start--;
+  if (start > 0 && chars[start - 1] === ".") return false;
+  return CALL_KEYWORDS.has(chars.slice(start, i + 1).join(""));
+}
+
+type LiteralLink = { left: number; right: number };
+
+function plusLinks(chars: string[], literal: StringLiteral): LiteralLink {
+  let before = literal.open - 1;
+  let after = literal.close;
+  for (;;) {
+    while (before >= 0 && /\s/.test(chars[before] ?? "")) before--;
+    while (after < chars.length && /\s/.test(chars[after] ?? "")) after++;
+    if (chars[before] === "+") return { left: before, right: chars[after] === "+" ? after : -1 };
+    if (chars[after] === "+") return { left: -1, right: after };
+    const open = chars[before] ?? "";
+    if ((open !== "(" && open !== "[") || chars[after] !== (open === "(" ? ")" : "]")) return { left: -1, right: -1 };
+    if (open === "(" && !groupingParen(chars, before)) return { left: -1, right: -1 };
+    before -= 1;
+    after += 1;
+  }
+}
+
+function endsAtBoundary(text: string): boolean {
+  const last = text.charAt(text.length - 1);
+  return last === "" || !/[A-Za-z0-9_$."`\]\\]/.test(last);
+}
+
+function mappedDeletions(source: StringLiteral): SqlDeletion[] {
+  if (!source.starts.length) return [];
+  return anchoredDeletions(sqlDeletions(source.text, 0)).map((deletion) => {
+    const first = Math.max(0, Math.min(deletion.start, source.starts.length - 1));
+    const last = Math.max(first, Math.min(deletion.end - 1, source.ends.length - 1));
+    const start = source.starts[first] ?? source.open;
+    const end = source.ends[last] ?? source.close;
+    return { text: deletion.text, start, end: Math.max(end, start + 1) };
+  });
+}
+
+function literalDeletions(literal: StringLiteral): SqlDeletion[] {
+  return mappedDeletions(literal);
+}
+
+function chainDeletions(chain: StringLiteral[], suffixDynamic: boolean, chars: string[], lastPlus: number): SqlDeletion[] {
+  const text = chain.map((literal) => literal.text).join("");
+  if (suffixDynamic && !endsAtBoundary(text)) return [];
+  if (!chain.some((literal) => anchoredDeletions(sqlDeletions(literal.text, 0)).length > 0)) return [];
+  const starts: number[] = [];
+  const ends: number[] = [];
+  for (const literal of chain) {
+    starts.push(...literal.starts);
+    ends.push(...literal.ends);
+  }
+  let sql = text;
+  if (suffixDynamic) {
+    let at = lastPlus + 1;
+    while (at < chars.length && /\s/.test(chars[at] ?? "")) at++;
+    starts.push(at);
+    ends.push(at + 1);
+    sql += "?";
+  }
+  const first = chain[0];
+  const last = chain[chain.length - 1];
+  return mappedDeletions({ text: sql, starts, ends, open: first?.open ?? 0, close: last?.close ?? 0 });
+}
+
+function codeDeletions(text: string): SqlDeletion[] {
+  const chars = text.split("");
+  const blank = (from: number, to: number) => {
+    for (let i = from; i < to; i++) if (chars[i] !== "\n" && chars[i] !== "\r") chars[i] = " ";
+  };
+  const literals: StringLiteral[] = [];
+  let i = 0;
+  while (i < text.length) {
+    const c = text.charAt(i);
+    if (c === "/" && text.charAt(i + 1) === "/") {
+      const newline = text.indexOf("\n", i);
+      const end = newline < 0 ? text.length : newline;
+      blank(i, end);
+      i = end;
+      continue;
+    }
+    if (c === "/" && text.charAt(i + 1) === "*") {
+      const close = text.indexOf("*/", i + 2);
+      const end = close < 0 ? text.length : close + 2;
+      blank(i, end);
+      i = end;
+      continue;
+    }
+    if (c === "'" || c === '"' || c === "`") {
+      const decoded: DecodedString = { text: [], starts: [], ends: [] };
+      const { end } = readString(text, i, decoded);
+      literals.push({ text: decoded.text.join(""), starts: decoded.starts, ends: decoded.ends, open: i, close: end });
+      blank(i, end);
+      i = end;
+      continue;
+    }
+    i++;
+  }
+  const out: SqlDeletion[] = [];
+  const links = new Map<StringLiteral, LiteralLink>();
+  for (const literal of literals) links.set(literal, plusLinks(chars, literal));
+  const rightOperand = new Map<number, StringLiteral>();
+  const leftOperand = new Map<number, StringLiteral>();
+  for (const literal of literals) {
+    const link = links.get(literal);
+    if (!link) continue;
+    if (link.left >= 0) rightOperand.set(link.left, literal);
+    if (link.right >= 0) leftOperand.set(link.right, literal);
+  }
+  const visited = new Set<StringLiteral>();
+  for (const literal of literals) {
+    if (visited.has(literal)) continue;
+    const chain: StringLiteral[] = [literal];
+    visited.add(literal);
+    let left = literal;
+    for (;;) {
+      const link = links.get(left);
+      if (!link || link.left < 0) break;
+      const prev = leftOperand.get(link.left);
+      if (!prev) break;
+      if (visited.has(prev)) break;
+      chain.unshift(prev);
+      visited.add(prev);
+      left = prev;
+    }
+    let suffixDynamic = false;
+    let lastPlus = -1;
+    let right = chain[chain.length - 1] ?? literal;
+    for (;;) {
+      const link = links.get(right);
+      if (!link || link.right < 0) break;
+      const next = rightOperand.get(link.right);
+      if (!next) {
+        suffixDynamic = true;
+        lastPlus = link.right;
+        break;
+      }
+      if (visited.has(next)) break;
+      chain.push(next);
+      visited.add(next);
+      right = next;
+    }
+    if (chain.length === 1 && !suffixDynamic) out.push(...literalDeletions(literal));
+    else out.push(...chainDeletions(chain, suffixDynamic, chars, lastPlus));
+  }
+  out.push(...anchoredDeletions(sqlDeletions(chars.join(""), 0)));
+  return out;
+}
+
+function hunkDeletions(lines: HunkLine[], path: string): string[] {
   const text = lines.map((line) => line.text).join("\n");
   const spans: { start: number; end: number; added: boolean }[] = [];
   let at = 0;
@@ -483,12 +743,13 @@ function hunkDeletions(lines: HunkLine[]): string[] {
     spans.push({ start: at, end: at + line.text.length, added: line.added });
     at += line.text.length + 1;
   }
-  return sqlDeletions(text, 0)
+  const deletions = path.toLowerCase().endsWith(".sql") ? sqlDeletions(text, 0) : PROSE_FILE.test(path) ? proseDeletions(text) : codeDeletions(text);
+  return deletions
     .filter((deletion) => spans.some((line) => line.added && deletion.start < line.end && deletion.end > line.start))
     .map((deletion) => deletion.text);
 }
 
-function migrationDeletions(diff: string): MigrationFile[] {
+function releaseDeletions(diff: string): DeletionFile[] {
   const found = new Map<string, string[]>();
   const spans = new Map<string, { start: number; end: number }>();
   let path: string | undefined;
@@ -500,7 +761,7 @@ function migrationDeletions(diff: string): MigrationFile[] {
       lines = [];
       return;
     }
-    const statements = hunkDeletions(lines);
+    const statements = hunkDeletions(lines, path);
     if (statements.length) found.set(path, [...(found.get(path) ?? []), ...statements]);
     lines = [];
   };
@@ -521,7 +782,7 @@ function migrationDeletions(diff: string): MigrationFile[] {
       inHunk = false;
       fileStart = lineStart;
     } else if (!inHunk && line.startsWith("+++ ")) {
-      path = migrationPath(line);
+      path = changedPath(line);
     } else if (line.startsWith("@@")) {
       flush();
       inHunk = true;
@@ -534,27 +795,33 @@ function migrationDeletions(diff: string): MigrationFile[] {
   return [...found].map(([path, statements]) => ({ path, statements, ...(spans.get(path) ?? { start: 0, end: diff.length }) }));
 }
 
-function deletionList(files: MigrationFile[], statementMax = STATEMENT_MAX): string {
+function deletionList(files: DeletionFile[], statementMax = STATEMENT_MAX): string {
   return files
     .map(({ path, statements }) => `${path}:\n${statements.map((statement) => `- ${cap(statement, statementMax)}`).join("\n")}`)
     .join("\n\n");
 }
 
-function migrationSection(unreadable: boolean, files: MigrationFile[]): string {
-  if (unreadable) return `${MIGRATIONS_HEADING}\n\n(unknown: the release diff could not be read)`;
-  if (!files.length) return `${MIGRATIONS_HEADING}\n\n(none)`;
+function deletionsSection(unreadable: boolean, files: DeletionFile[]): string {
+  if (unreadable) return `${DELETIONS_HEADING}\n\n(unknown: the release diff could not be read)`;
+  if (!files.length) return `${DELETIONS_HEADING}\n\n(none)`;
   const full = deletionList(files);
-  if (full.length <= DELETIONS_MAX) return `${MIGRATIONS_HEADING}\n\n${fence(full, "migration_deletions")}`;
+  if (full.length <= DELETIONS_MAX) return `${DELETIONS_HEADING}\n\n${fence(full, "migration_deletions")}`;
   const compact = deletionList(files, COMPACT_MAX);
-  if (compact.length <= DELETIONS_MAX) return `${MIGRATIONS_HEADING}\n\n${fence(compact, "migration_deletions")}`;
-  // Too many statements to show: declare every deletion in these files by file so none looks undeclared, and keep the section bounded.
+  if (compact.length <= DELETIONS_MAX) return `${DELETIONS_HEADING}\n\n${fence(compact, "migration_deletions")}`;
+  // Too many statements to show: declare only the deletions the scanner detected, by file, so none of those looks undeclared while the section stays bounded.
   const count = files.reduce((n, file) => n + file.statements.length, 0);
-  const declared = files.map(({ path, statements }) => `${path}: ${statements.length} data deletion${statements.length === 1 ? "" : "s"} declared`).join("\n");
-  if (declared.length > DELETIONS_MAX) {
-    const summary = `${files.length} migration files, ${count} data deletion${count === 1 ? "" : "s"} declared`;
-    return `${MIGRATIONS_HEADING}\n\nThe list exceeded ${DELETIONS_MAX} characters; every data deletion added in the release's new or changed migration files is declared.\n\n${fence(summary, "migration_deletions")}`;
+  const detected = `${count} data deletion${count === 1 ? "" : "s"}`;
+  const undeclared = "Deletions the scanner cannot detect, such as SQL assembled at runtime, are not declared.";
+  const declared = files.map(({ path, statements }) => `${path}: ${statements.length} detected data deletion${statements.length === 1 ? "" : "s"} declared`).join("\n");
+  if (declared.length <= DELETIONS_MAX) {
+    return `${DELETIONS_HEADING}\n\nThe list was too large to show in full; the code scanner detected ${detected} in the files below and declares those detected deletions. ${undeclared}\n\n${fence(declared, "migration_deletions")}`;
   }
-  return `${MIGRATIONS_HEADING}\n\nThe list was too large to show in full; every data deletion added in the migration files below is declared.\n\n${fence(declared, "migration_deletions")}`;
+  const paths = files.map(({ path }) => path).join("\n");
+  if (paths.length <= DELETIONS_MAX) {
+    return `${DELETIONS_HEADING}\n\nThe list was too large to show in full; the code scanner detected ${detected} in the files below and declares those detected deletions. ${undeclared}\n\n${fence(paths, "migration_deletions")}`;
+  }
+  const summary = `${files.length} files, ${count} detected data deletion${count === 1 ? "" : "s"} declared`;
+  return `${DELETIONS_HEADING}\n\nThe list exceeded ${DELETIONS_MAX} characters; the code scanner detected ${detected} in the ${files.length} file${files.length === 1 ? "" : "s"} this section covers and declares those detected deletions. ${undeclared}\n\n${fence(summary, "migration_deletions")}`;
 }
 
 type UpdateReviewerDeps = {
@@ -599,8 +866,8 @@ export function createUpdateReviewer(d: UpdateReviewerDeps): UpdateReviewer {
       unreadable = true;
       diff = `(the source change could not be read: ${errText(e)}; judge the manifest alone)`;
     }
-    const migrationFiles = unreadable ? [] : migrationDeletions(diff);
-    const allDeletions = deletionList(migrationFiles);
+    const deletionFiles = unreadable ? [] : releaseDeletions(diff);
+    const allDeletions = deletionList(deletionFiles);
     // Every part carries the full list while it fits the bound; a larger one is narrowed to the files that part shows, so no declaration is dropped.
     const shareDeletions = allDeletions.length <= DELETIONS_MAX;
     const reason = t.ownerRequested ? "the owner asked for this update (Retry or Update now): their own request, reviewed for malice only." : "an official update, reviewed for malice only.";
@@ -623,9 +890,9 @@ export function createUpdateReviewer(d: UpdateReviewerDeps): UpdateReviewer {
       // Out of time: the parts left unread make the whole unread (a Retry keeps its refusal), never an approval it didn't earn.
       if (remaining() <= 0) { failed = true; break; }
       const label = parts.length > 1 ? `part ${n + 1} of ${parts.length}` : "whole";
-      const deletions = migrationSection(
+      const deletions = deletionsSection(
         unreadable,
-        shareDeletions ? migrationFiles : migrationFiles.filter((file) => file.start < part.end && file.end > part.start),
+        shareDeletions ? deletionFiles : deletionFiles.filter((file) => file.start < part.end && file.end > part.start),
       );
       const input = `${card}\n\n## The release manifest (image digests, updater binaries, foreign services)\n\n${fence(cap(manifest, 20_000), "manifest")}\n\n${deletions}\n\n## The change (${label})\n\n${fence(part.text, "diff")}`;
       const v = await judge(d, input, squash(`${card}\n${manifest}\n${deletions}\n${part.text}`), bounded);

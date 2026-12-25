@@ -11,7 +11,7 @@ const reviewer = (answer: string | Error, diff: string | Error = DIFF) => {
   return { r, asked };
 };
 const verdict = (v: object) => JSON.stringify({ findings: [], ...v });
-const MIGRATION_HEADING = "## Data deletions in the release's new migrations (computed by code from the diff)";
+const DELETIONS_HEADING = "## Data deletions in the release (computed by code from the diff)";
 const addedMigration = (path: string, lines: string[]) => [
   `diff --git a/${path} b/${path}`,
   "new file mode 100644",
@@ -22,10 +22,10 @@ const addedMigration = (path: string, lines: string[]) => [
   ...lines.map((line) => `+${line}`),
 ].join("\n") + "\n";
 const sectionOf = (input: string) => {
-  const at = input.indexOf(MIGRATION_HEADING);
+  const at = input.indexOf(DELETIONS_HEADING);
   expect(at).toBeGreaterThanOrEqual(0);
   if (at < 0) return "";
-  const end = input.indexOf("\n## ", at + MIGRATION_HEADING.length);
+  const end = input.indexOf("\n## ", at + DELETIONS_HEADING.length);
   return input.slice(at, end === -1 ? undefined : end);
 };
 
@@ -338,19 +338,165 @@ test("comments, strings and E-strings do not declare UPDATE clears", async () =>
   expect(section).not.toContain("E'old");
 });
 
-test("the migration-deletions section says (none) and ignores deletions outside migration SQL paths", async () => {
-  const outside = addedMigration("core/src/cleanup.ts", ["delete from runs where number = 0;"]);
+test("deletions in any changed file are declared, while non-deletion SQL and quoted data stay (none)", async () => {
+  const diff = addedMigration("core/src/cleanup.ts", ["delete from runs where number = 0;"]);
+  const { r, asked } = reviewer(verdict({ decision: "approve", reason_code: "clean", reason: "ordinary" }), diff);
+  await r(target);
+  const section = sectionOf(asked[0]!);
+  expect(section).toContain("core/src/cleanup.ts");
+  expect(section).toContain("- delete from runs where number = 0;");
+
   const appMigration = addedMigration("migrations/0007_notes_v2.sql", ["drop table contacts_archive;"]);
+  const appReview = reviewer(verdict({ decision: "approve", reason_code: "clean", reason: "ordinary" }), appMigration);
+  await appReview.r(target);
+  expect(sectionOf(appReview.asked[0]!)).toContain("migrations/0007_notes_v2.sql");
+  expect(sectionOf(appReview.asked[0]!)).toContain("- drop table contacts_archive;");
+
   const noDeletion = addedMigration("core/migrations/0001_add_column.sql", ["alter table notes add column pinned boolean;"]);
   const dollarData = addedMigration("core/migrations/0006_audit.sql", ["insert into audit (note) values ($$delete from rows;$$);"]);
-  for (const diff of [outside, appMigration, noDeletion, dollarData]) {
-    const { r, asked } = reviewer(verdict({ decision: "approve", reason_code: "clean", reason: "ordinary" }), diff);
-    await r(target);
-    const section = sectionOf(asked[0]!);
-    expect(section).toContain("(none)");
-    expect(section).not.toContain("delete from");
-    expect(section).not.toContain("drop table");
+  for (const quiet of [noDeletion, dollarData]) {
+    const quietReview = reviewer(verdict({ decision: "approve", reason_code: "clean", reason: "ordinary" }), quiet);
+    await quietReview.r(target);
+    const quietSection = sectionOf(quietReview.asked[0]!);
+    expect(quietSection).toContain("(none)");
+    expect(quietSection).not.toContain("delete from");
+    expect(quietSection).not.toContain("drop table");
   }
+});
+
+test("SQL deletions inside TS strings and multi-line template literals are declared", async () => {
+  const inline = addedMigration("core/modules/github/src/churn-pass.ts", [
+    'await q("delete from churn_prs where repo = $1 and number = $2", [repo, prNumber]);',
+    "await q('update runs set engine = null where id = $1', [id]);",
+  ]);
+  const inlined = reviewer(verdict({ decision: "approve", reason_code: "clean", reason: "ordinary" }), inline);
+  await inlined.r(target);
+  const inlineSection = sectionOf(inlined.asked[0]!);
+  expect(inlineSection).toContain("core/modules/github/src/churn-pass.ts");
+  expect(inlineSection).toContain("- delete from churn_prs where repo = $1 and number = $2");
+  expect(inlineSection).toContain("- update runs set engine = null where id = $1");
+
+  const template = addedMigration("core/modules/github/src/churn-pass.ts", [
+    "await q(`",
+    "  delete from churn_prs",
+    "   where repo = $1 and number = $2",
+    "`, [repo, prNumber]);",
+    "await q(`delete from ${ident(schema)}.change_prs where id = $1`, [id]);",
+  ]);
+  const templated = reviewer(verdict({ decision: "approve", reason_code: "clean", reason: "ordinary" }), template);
+  await templated.r(target);
+  const templateSection = sectionOf(templated.asked[0]!);
+  expect(templateSection).toContain("core/modules/github/src/churn-pass.ts");
+  expect(templateSection).toContain("- delete from churn_prs where repo = $1 and number = $2");
+  expect(templateSection).toContain("- delete from ${ident(schema)}.change_prs where id = $1");
+});
+
+test("deletions only in comments, prose or dynamic SQL stay undeclared", async () => {
+  const diff = [
+    addedMigration("core/src/cleanup.ts", [
+      "// delete from runs where number = 0;",
+      "/* truncate stale_rows; */",
+      "const note = 'the cleanup will delete from runs where number = 0';",
+      "const verb = 'delete';",
+      "await q(`${verb} from runs where number = 0`);",
+      "await q('delete ' + 'from runs');",
+      "await q(loadSql());",
+    ]),
+    addedMigration("docs/notes.md", [
+      "The cleanup will delete from runs where the owner asks.",
+      "Use `delete from runs` to clear rows.",
+    ]),
+  ].join("");
+  const { r, asked } = reviewer(verdict({ decision: "approve", reason_code: "clean", reason: "ordinary" }), diff);
+  await r(target);
+  const section = sectionOf(asked[0]!);
+  expect(section).toContain("(none)");
+  expect(section).not.toContain("delete from");
+  expect(section).not.toContain("truncate");
+  expect(section).not.toContain("cleanup.ts");
+  expect(section).not.toContain("notes.md");
+});
+
+test("concatenated SQL literals are not declared as complete statements", async () => {
+  const diff = addedMigration("core/src/cleanup.ts", [
+    'await q("delete from users" + condition);',
+    'await q(("delete from users") + condition);',
+    'return ("delete from users") + condition;',
+    'await q(["delete from users"] + condition);',
+    'await q("delete from " + table);',
+    'await q(condition + "users where id = 1");',
+    'await q(condition + "the cleanup will delete from users");',
+    'await q(condition + "delete from " + table);',
+    'await q(condition + "delete " + "from users");',
+  ]);
+  const { r, asked } = reviewer(verdict({ decision: "approve", reason_code: "clean", reason: "ordinary" }), diff);
+  await r(target);
+  const section = sectionOf(asked[0]!);
+  expect(section).toContain("(none)");
+  expect(section).not.toContain("delete from");
+});
+
+test("static SQL in the tail of a dynamic concatenation is declared", async () => {
+  const diff = addedMigration("core/src/cleanup.ts", [
+    'await q(condition + "delete from users");',
+    'await q(condition + ("delete from users"));',
+    'await q(prefix + "DELETE FROM users WHERE id = 1");',
+    'await q(prefix + "delete from users" + " where id = 1");',
+    'await q(prefix + "delete from users " + condition);',
+  ]);
+  const { r, asked } = reviewer(verdict({ decision: "approve", reason_code: "clean", reason: "ordinary" }), diff);
+  await r(target);
+  const section = sectionOf(asked[0]!);
+  expect(section).toContain("core/src/cleanup.ts");
+  expect(section.split("- delete from ").length - 1).toBe(4);
+  expect(section).toContain("- delete from users");
+  expect(section).toContain("- DELETE FROM users WHERE id = 1");
+  expect(section).toContain("- delete from users where id = 1");
+  expect(section).toContain("- delete from users ?");
+});
+
+test("concatenated SQL statements are declared with active expressions and dynamic operands marked", async () => {
+  const diff = addedMigration("core/src/cleanup.ts", [
+    'await q("delete from users" + " where id = 1");',
+    'await q("delete from users " + condition);',
+    'await q("delete from user" + "s");',
+    'await q("DELETE FROM users WHERE id = " + id);',
+  ]);
+  const { r, asked } = reviewer(verdict({ decision: "approve", reason_code: "clean", reason: "ordinary" }), diff);
+  await r(target);
+  const section = sectionOf(asked[0]!);
+  expect(section).toContain("core/src/cleanup.ts");
+  expect(section).toContain("- delete from users where id = 1");
+  expect(section).toContain("- delete from users ?");
+  expect(section).toContain("- delete from users");
+  expect(section).toContain("- DELETE FROM users WHERE id = ?");
+});
+
+test("a complete literal passed to a call stays declared when the call result is concatenated", async () => {
+  const diff = addedMigration("core/src/cleanup.ts", [
+    'await db.exec("delete from users") + suffix;',
+    'await q("delete from runs", [id]);',
+  ]);
+  const { r, asked } = reviewer(verdict({ decision: "approve", reason_code: "clean", reason: "ordinary" }), diff);
+  await r(target);
+  const section = sectionOf(asked[0]!);
+  expect(section).toContain("core/src/cleanup.ts");
+  expect(section.split("- delete from ").length - 1).toBe(2);
+  expect(section).toContain("- delete from users");
+  expect(section).toContain("- delete from runs");
+});
+
+test("escaped quotes in SQL string literals are decoded before scanning", async () => {
+  const diff = addedMigration("core/src/cleanup.ts", [
+    'await q("delete from \\"users\\" where id = $1", [id]);',
+    "await q('delete from users where name = \\'bob\\'', [name]);",
+  ]);
+  const { r, asked } = reviewer(verdict({ decision: "approve", reason_code: "clean", reason: "ordinary" }), diff);
+  await r(target);
+  const section = sectionOf(asked[0]!);
+  expect(section).toContain("core/src/cleanup.ts");
+  expect(section).toContain('- delete from "users" where id = $1');
+  expect(section).toContain("- delete from users where name = 'bob'");
 });
 
 test("a long migration-deletion statement is abbreviated but stays declared", async () => {
@@ -384,9 +530,22 @@ test("a single part's oversized deletion list is declared by file instead of dro
   const { r, asked } = reviewer(verdict({ decision: "approve", reason_code: "clean", reason: "ordinary" }), addedMigration("core/migrations/0010_many.sql", lines));
   await r(target);
   const section = sectionOf(asked[0]!);
-  expect(section).toContain("every data deletion added in the migration files below is declared");
-  expect(section).toContain("core/migrations/0010_many.sql: 200 data deletions declared");
+  expect(section).toContain("the code scanner detected 200 data deletions in the files below and declares those detected deletions");
+  expect(section).toContain("Deletions the scanner cannot detect, such as SQL assembled at runtime, are not declared");
+  expect(section).toContain("core/migrations/0010_many.sql: 200 detected data deletions declared");
   expect(section).not.toContain("unknown");
+});
+
+test("an oversized deletion summary declares only detected deletions, never every deletion in the release", async () => {
+  const writes = Array.from({ length: 300 }, (_, i) =>
+    addedMigration(`core/migrations/${String(i).padStart(4, "0")}_${"x".repeat(50)}.sql`, [`delete from rows_${i};`]),
+  );
+  const { r, asked } = reviewer(verdict({ decision: "approve", reason_code: "clean", reason: "ordinary" }), writes.join(""));
+  await r(target);
+  const section = sectionOf(asked[0]!);
+  expect(section).toContain("300 files, 300 detected data deletions declared");
+  expect(section).toContain("Deletions the scanner cannot detect, such as SQL assembled at runtime, are not declared");
+  expect(section).not.toContain("every data deletion added in the release");
 });
 
 test("dropped columns and schemas are declared, while dropped constraints are not", async () => {
