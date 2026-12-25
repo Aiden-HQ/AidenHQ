@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { boardPart } from "../../src/board/index.ts";
 import { AttemptId, TaskId, type Actor } from "../../src/kinds/index.ts";
+import { startOfDay } from "../../src/schedule/index.ts";
 import { BUCKETS, close, comment, connectionGrants, createTask } from "../../src/work/index.ts";
 import { external } from "../fixture.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
@@ -161,6 +162,42 @@ test("the chief of staff's fleet tools: costs, catalog, running a routine on the
   expect(r.out[7]).toContain("not_a_request");
   // Nor is a request cut out of the owner's refusal.
   expect(r.out[8]).toContain("not_quoted");
+}, 60_000);
+
+test("fleet_costs summary: the owner's days, what is still settling and what is missing, never a bare zero", async () => {
+  const l = (w = await fresh());
+  const aiden = await l.agent("chief-of-staff");
+  const kai = await l.agent("kai");
+  await grantCore(l, aiden, "fleet_costs");
+  const worked = await agentTask(l, kai, { title: "report" });
+  await l.settled(worked);
+  await l.tx((x) => close(x, worked, "done", l.owner));
+  const read = async () => {
+    const r = await run(l, aiden, () => agentTask(l, aiden, { title: "brief" }), ["fleet_costs", { summary: true }]);
+    return JSON.parse(r.out[0]?.match(/\{.*\}/s)?.[0] ?? "null");
+  };
+
+  // An install from today has no yesterday: missing, not a zero.
+  expect(await read()).toMatchObject({ spend_yesterday: { usd: null, state: "missing" }, average_7d: { usd: null, state: "missing", days: 0 }, top_agents: [] });
+
+  // The owner's midnight (Asia/Dubai) splits the days, not UTC's.
+  const midnight = startOfDay(new Date(), "Asia/Dubai").getTime();
+  const attempt = (await l.attempts(worked))[0]?.id;
+  await l.q("update core.workspaces set created_at = $2 where id = $1", [l.ws, new Date(midnight - 4 * 86_400_000)]);
+  const spend = (at: number, status: string, usd: number | null) =>
+    l.q("insert into core.spend (workspace_id, attempt_id, effect_key, step, status, cost_usd, at) values ($1, $2, gen_random_uuid()::text || ':call', 'm', $3, $4, $5)", [l.ws, attempt, status, usd, new Date(at)]);
+  await spend(midnight - 1, "settled", 2);
+  await spend(midnight - 86_400_000 - 1, "settled", 3);
+  await spend(midnight, "settled", 100);
+  const complete = await read();
+  expect(complete).toMatchObject({
+    spend_yesterday: { usd: 2, state: "complete" },
+    average_7d: { usd: 1, state: "complete", days: 3 },
+    top_agents: [{ agent: "kai", usd: 2, state: "complete" }],
+  });
+
+  await spend(midnight - 2, "estimated", 9);
+  expect((await read()).spend_yesterday).toEqual({ usd: 2, state: "settling", unsettled_calls: 1 });
 }, 60_000);
 
 test("fleet_catalog searches row values, not shared field names", async () => {
