@@ -6,33 +6,16 @@ components wear (in the starter's `src/styles/`), the rules, and the review chec
 
 | File | What it is |
 |---|---|
-| `starter/src/styles/tokens.css` | Every colour, size, space, radius and duration: four palettes (`neutral`, `warm`, `contrast`, `data`) from Radix Colors, each in light and dark, all AA. |
-| `starter/src/styles/presets.json` | Theme presets as data (`crisp`, `polished`, `editorial`, `dense`, `ops`, `indigo`, `soft`, `slate`, `minimal`, `graphite`): palette in light and dark, accent, radius, fonts and density. Vite writes each as `src/styles/presets/<name>.css` (not committed) whenever it starts; an app imports one after `shadcn.css` and sets `<html data-palette="<name>">`. A starting point, not a rule; all AA. |
+| `starter/src/styles/tokens.css` | Every colour, size, space, radius and duration: the `neutral` palette from Radix Colors, each colour written once as `light-dark()`, all AA. Dark mode is `color-scheme` (the system's, or `<html data-theme>`). |
+| `starter/src/styles/presets.json` | Theme presets as data (`warm`, `contrast`, `data`, `crisp`, `polished`, `editorial`, `dense`, `ops`, `indigo`, `soft`, `slate`, `minimal`, `graphite`): palette in light and dark, accent, radius, fonts and density. Vite writes each as `src/styles/presets/<name>.css` (not committed) whenever it starts; an app imports one after `shadcn.css` and sets `<html data-palette="<name>">`. A starting point, not a rule; all AA. |
 | `starter/src/styles/shadcn.css` | Maps the tokens onto shadcn's variables (`--background`, `--primary`, `--muted-foreground`, `--sidebar`…) and Tailwind's colour names, plus status (`ok`, `warn`, `danger`, `info`), `link`, `page` and `chart-1…6`. Points Tailwind's `dark:` at `<html data-theme>`. |
 | `guidelines.md` | The floors every app meets (readable contrast in both themes, visible focus, details at a URL that opens them on load, empty, loading and error states) and the stack. The look is the UI/UX Designer's, per app. |
-| `review-checklist.md` | What blocks a UI pull request (obvious, major breakage only; the rest is a non-blocking note), plus the Engineer's self-review. |
+| `review-checklist.md` | What blocks a UI pull request (obvious, major breakage only; the rest is a non-blocking note), plus the code agent's self-review. |
 
 The catalog is the starter's dev-only `catalog.html` (`bun run catalog`): every block, component, variant, shell and
 preset, themed, with palette and mode pickers (`?palette=crisp&mode=dark`). Apps never ship it. The starter's `src/styles/` is the one
 copy of the theme (an app vendors it unchanged), and the agent computers' image
 copies this folder to `/opt/aidenhq/design-system/` and the starter to `/opt/aidenhq/app-starter/` (`core/image/Dockerfile`): no copy in the repo.
-
-## The model picker on module pages
-
-Module pages (plain HTML in a board frame, with the page kit `core/src/board/page-kit.js` + `page-kit.css` inlined by the
-frame route) pick a model with `modelPicker`, never a `<datalist>`, a bare text input or a `<select>` of ids. It is
-the twin of the board's `ModelPicker.tsx`: a trigger with the model's plain name over its id, and a searchable list (name, id or
-provider) with Recommended first, then providers, a "Suggested" tag, a check on the current row, a count and arrow/Enter/Esc keys.
-
-```js
-modelPicker({ label: "Reviewer 1 model", value: c.model, models: engine.models, suggested: engine.models[0],
-              custom: true, none: "The repo's default", onChange: (id) => set({ model: id }) })
-```
-
-`models` are ids (or `{ id, name?, provider?, meta? }`): the page's own short list, shown first as Recommended (`recommended` narrows it). The picker also lists the board's whole model catalog (asked from the board when it opens, so a page never fetches or copies it), grouped Latest aliases then by provider, with older versions only in a search; while that loads, or if it can't be read, the page's `models` are all there is; `custom` lets a typed id that isn't listed be used; `none` adds a "no model" row
-that picks `""`; `name` gives the hidden input that carries the id when a page submits a form; `usable(id)` (optional) says whether the
-page's active model provider can run an id: the list and the typed "Use" row offer only ids it can run, so a click and Enter both pick a
-model the page accepts. Edit the picker in `core/src/board/page-kit.js`.
 
 ## A new app
 
@@ -46,14 +29,14 @@ dependency exactly at a version at least 7 days old, and check the browser conso
 `theme.css` imported after `shadcn.css`, in light and dark, checked for contrast. When the instance repo has
 `design/theme.css`, apps use that file. Don't edit the vendored files.
 
-**Updating:** copy the starter's `tokens.css` and `shadcn.css` again and note the version (the `design-system version:` line) in the PR.
+**Updating:** copy the starter's `tokens.css` and `shadcn.css` again and note the version (the `design-system version:` line) in the PR. From 4.0.0 `warm`, `contrast` and `data` are presets, not part of `tokens.css`: an app that sets one of them also copies `presets.json`, `scripts/presets.mjs` and the `presets` plugin of the starter's `vite.config.ts` (it writes `src/styles/presets/<name>.css` whenever Vite starts), imports that sheet after `shadcn.css`, and takes the starter's `build.cssTarget` (the colours are `light-dark()`).
 Blocks and fixed components are app-owned copies, so an app made before a block existed doesn't have it: copy any
 missing or older file from the current starter's `src/components/blocks/` and `src/components/ui/` (e.g.
 `ui/sidebar.tsx`) when you need it.
 
 ## Migrating an existing server-rendered app
 
-For an app that renders HTML on the server (with or without the old kit). One Engineer PR per step where possible; the
+For an app that renders HTML on the server (with or without the old kit). One code-agent PR per step where possible; the
 UI Reviewer reviews each with `ui-review capture --baseline` against the version before. The data layer, the API, auth, the
 gate check and migrations stay as they are: only the UI moves.
 

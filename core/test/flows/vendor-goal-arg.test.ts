@@ -39,13 +39,13 @@ test("a vendor call that requires a goal carries its own query there, and a goal
     join(root, "kb", "manifest.yaml"),
     `protocol: 2
 version: 1.0.0
-core: ^2.0.0
+core: ^3.0.0
 name: kb
 title: KB
 description: A vendor MCP search that wants a goal, written by a test.
 connections:
   kb:
-    transport: { kind: mcp, url: "${v.url}", auth: { oauth: { register: dynamic, scopes: { always: [] } } } }
+    transport: { kind: mcp, url: "${v.url}", auth: { kind: oauth, register: dynamic, scopes: { always: [] } } }
     tools: { read: [search] }
 `,
   );

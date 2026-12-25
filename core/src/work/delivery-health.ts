@@ -2,15 +2,16 @@ import type { WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 import { deliveryTrouble } from "./fleet-detector.ts";
 import { openIncidents, raiseIncident, resolveIncident } from "./incidents.ts";
-import { serialPass } from "./loop.ts";
-import { DELIVERY, type ModuleGate } from "./subscribe.ts";
+import { serialPass } from "../proc/index.ts";
+import { DELIVERY, type ModuleGate } from "./subscribe/deliver.ts";
 import type { WorkDeps } from "./tasks.ts";
+import { log } from "../kinds/index.ts";
 
 const QUIET_MS = 10 * 60_000;
 const MODULE = "module:";
 
 /** What the consumer measured of one module's delivery (in memory: since its start, or since the module's last incident closed). */
-export type DeliveryView = {
+type DeliveryView = {
   slowest(module: string): { handler: string; kind: string; ms: number; events: number; outcome: string } | undefined;
   breachAt(module: string): Date | undefined;
   settled(module: string): void;
@@ -22,8 +23,14 @@ export type DeliveryView = {
  * settler gets it and the owner is never paged), naming what is wrong and its slowest recent handler. It closes only when a full
  * look finds the module's subscriptions caught up, nothing set aside, and no broken delivery for ten minutes.
  */
-export function startDeliveryHealth(store: Store, deps: WorkDeps, o: { ws: WorkspaceId; gate: ModuleGate; delivery: DeliveryView; everyMs?: number }) {
+export function startDeliveryHealth(store: Store, deps: WorkDeps, o: { ws: WorkspaceId; gate: ModuleGate; delivery: DeliveryView; ready: Promise<boolean>; everyMs?: number }) {
+  let closed = false;
+  let wake: () => void = () => undefined;
+  const stop = new Promise<false>((resolve) => (wake = () => resolve(false)));
   const check = async () => {
+    // This kernel's boot must be on record before the first look, so a backlog queued while the kernel was down is not
+    // counted as lag against uptime the kernel never had; a close before it lands cancels the wait.
+    if (closed || !(await Promise.race([o.ready, stop]))) return;
     const now = deps.now();
     const trouble = await store.tx((tx) => deliveryTrouble(tx, o.ws, now, o.gate));
     const open = new Map((await store.tx((tx) => openIncidents({ tx, ws: o.ws }, DELIVERY))).filter((i) => i.cause.startsWith(MODULE)).map((i) => [i.cause.slice(MODULE.length), i]));
@@ -38,7 +45,7 @@ export function startDeliveryHealth(store: Store, deps: WorkDeps, o: { ws: Works
       ].join("\n");
       await store
         .tx((tx) => raiseIncident({ ...deps, tx, ws: o.ws }, DELIVERY, { cause: `${MODULE}${module}`, episode: String(now.getTime()), title: `${module} is falling behind on its events`.slice(0, 200), body: body.slice(0, 4_000), facts: { module } }))
-        .catch((err: unknown) => console.error(`delivery health: raising ${module}'s incident failed`, err));
+        .catch((err: unknown) => log("error", "delivery health", `raising ${module}'s incident failed`, err));
     }
     for (const [module, inc] of open) {
       const t = trouble.get(module);
@@ -51,12 +58,19 @@ export function startDeliveryHealth(store: Store, deps: WorkDeps, o: { ws: Works
       const state = await store
         .tx((tx) => resolveIncident({ ...deps, tx, ws: o.ws }, DELIVERY, { cause: inc.cause, episode: inc.episode, evidence: `${module}'s subscriptions are caught up, nothing is set aside, and no delivery broke for ten minutes.` }))
         .catch((err: unknown) => {
-          console.error(`delivery health: resolving ${module}'s incident failed`, err);
+          log("error", "delivery health", `resolving ${module}'s incident failed`, err);
           return undefined;
         });
       if (state === "closed") o.delivery.settled(module);
     }
   };
   const loop = serialPass("delivery health", check, o.everyMs ?? 60_000);
-  return { check: loop.run, close: loop.close };
+  return {
+    check: loop.run,
+    async close() {
+      closed = true;
+      wake();
+      await loop.close();
+    },
+  };
 }

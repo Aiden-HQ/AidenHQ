@@ -41,7 +41,7 @@ const KNOWN: [RegExp, (m: RegExpExecArray) => ImageFix][] = [
   [/^aidenhq-(telegram|whatsapp)-adapter$/, (m) => built(`${m[1]}-adapter`, `core/modules/${m[1]}/adapter/Dockerfile`)],
   [/^aidenhq-gate$/, () => built("gate", "core/modules/apps-platform/gate/Dockerfile")],
   [/^(?:aidenhq-computer|aidenhq\/computer)$/, () => built("computer", "core/image/Dockerfile")],
-  [/^monitoring-(prometheus|alertmanager|grafana)$/, (m) => built(`monitoring-${m[1]}`, `core/modules/monitoring/${m[1]}/Dockerfile`)],
+  [/^monitoring-(prometheus|grafana)$/, (m) => built(`monitoring-${m[1]}`, `core/modules/monitoring/${m[1]}/Dockerfile`)],
   [/^server-manager-ssh$/, () => built("server-manager-ssh", "core/modules/server-manager/service/Dockerfile")],
   [/^primer-server$/, () => built("primer-server", "core/modules/primer/server/Dockerfile")],
   [/^ci-runner$/, () => built("ci-runner", "core/modules/ci/runner/Dockerfile")],
@@ -52,7 +52,6 @@ const KNOWN: [RegExp, (m: RegExpExecArray) => ImageFix][] = [
   [/^aidenhq-postgres$/, () => built("postgres", "core/postgres/Dockerfile")],
   [/^aidenhq-caddy$/, () => built("caddy", "core/caddy/Dockerfile")],
   [/^caddy$/, () => pinnedBase("caddy", "core/caddy/Dockerfile")],
-  [/^cloudflare\/cloudflared$/, () => pinned("cloudflared")],
 ];
 
 // Images an earlier stack ran that this release does not deploy (its container is gone from the host and no pin names it).

@@ -4,14 +4,14 @@
 #   docker buildx build --file core/modules/whatsapp/adapter/Dockerfile core
 # `wa`, the whatsmeow child (wa/, Go, JSON lines over stdio): one static binary built here and copied into the Node runtime below.
 # Bun builds one JavaScript file (the SDK's TypeScript source is inlined); Node 24 runs it, as `node:sqlite` needs.
-FROM golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34 AS wa
+FROM golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS wa
 WORKDIR /src
 COPY modules/whatsapp/adapter/wa/go.mod modules/whatsapp/adapter/wa/go.sum ./
 RUN go mod download
 COPY modules/whatsapp/adapter/wa/ ./
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/wa .
 
-FROM node:24.23.0-trixie-slim@sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143 AS build
+FROM node:24.24.0-trixie-slim@sha256:dba4ec110a0d6a2f5c030319586a231e634325e344b80577e25f9cbf303aa6f7 AS build
 COPY --from=oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 /usr/local/bin/bun /usr/local/bin/bun
 WORKDIR /src
 # core/ is one Bun workspace (its sdk and each adapter are members, one lockfile): only this member's manifest is copied, so only its dependencies install.
@@ -23,7 +23,7 @@ COPY sdk sdk
 COPY modules/whatsapp/adapter/src modules/whatsapp/adapter/src
 RUN cd modules/whatsapp/adapter && bun run build && cd /src && rm -rf node_modules && bun install --frozen-lockfile --ignore-scripts --production --filter whatsapp-adapter
 
-FROM node:24.23.0-trixie-slim@sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143
+FROM node:24.24.0-trixie-slim@sha256:dba4ec110a0d6a2f5c030319586a231e634325e344b80577e25f9cbf303aa6f7
 ARG SECURITY_REFRESH=unset
 RUN apt-get update --error-on=any && apt-get upgrade -y --with-new-pkgs && rm -rf /var/lib/apt/lists
 # The workspace layout is kept (the member's node_modules links into the root's store by relative path).

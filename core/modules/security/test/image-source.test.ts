@@ -15,7 +15,7 @@ test("every image the release pins has a fix path naming its pin, and a Dockerfi
 });
 
 test("the release-built images name the Dockerfile that builds them, and it exists", () => {
-  const refs = ["aidenhq", "aidenhq-telegram-adapter", "aidenhq-whatsapp-adapter", "aidenhq-gate", "aidenhq-computer", "monitoring-prometheus", "monitoring-alertmanager", "monitoring-grafana", "server-manager-ssh", "primer-server", "ci-runner", "voice-whisper", "primer-db", "aidenhq-postgres", "aidenhq-caddy"];
+  const refs = ["aidenhq", "aidenhq-telegram-adapter", "aidenhq-whatsapp-adapter", "aidenhq-gate", "aidenhq-computer", "monitoring-prometheus", "monitoring-grafana", "server-manager-ssh", "primer-server", "ci-runner", "voice-whisper", "primer-db", "aidenhq-postgres", "aidenhq-caddy"];
   for (const r of refs) {
     const f = imageFix(`image:ghcr.io/aiden-hq/${r}@sha256:${"a".repeat(64)}`);
     expect(f.kind).toBe("built");

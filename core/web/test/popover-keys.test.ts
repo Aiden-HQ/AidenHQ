@@ -1,19 +1,10 @@
 // The popover menus (web/src/components.tsx Popover): a keyboard user can reach every item. Opening puts focus on the
 // first item, the arrows and Home/End walk the items, Tab moves between them and past either end returns to the button,
 // and Escape closes the menu back to the button.
-import { afterEach, describe, expect, it } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import { act, createElement } from "react";
-import { createRoot, type Root } from "react-dom/client";
 import { LaterMenu } from "../src/LaterMenu";
-
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-
-let root: Root | undefined;
-afterEach(() => {
-  act(() => root?.unmount());
-  root = undefined;
-  document.body.innerHTML = "";
-});
+import { mountNode } from "./render";
 
 const key = async (target: Element, k: string, shiftKey = false) =>
   act(async () => {
@@ -21,11 +12,7 @@ const key = async (target: Element, k: string, shiftKey = false) =>
   });
 
 const mount = async (onPick: (d: string) => void) => {
-  const box = document.createElement("div");
-  document.body.append(box);
-  root = createRoot(box);
-  await act(async () => root!.render(createElement(LaterMenu, { timezone: "UTC", onPick })));
-  return box;
+  return mountNode(createElement(LaterMenu, { timezone: "UTC", onPick }));
 };
 
 const items = () => [...document.querySelectorAll<HTMLElement>('[role="menu"] [role="menuitem"]')];

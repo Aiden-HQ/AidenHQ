@@ -1,10 +1,9 @@
 // The `intake` connection's tools: the agent's reads and outcomes, and the owner's ignore list: intake_rule_add
 // and intake_rule_undo, from Intake's page or an owner-authority run (Aiden asked by the owner); any other attempt is refused.
-import { createHash } from "node:crypto";
 import type { HostApi } from "@aidenhq/core-sdk";
-import { alertScope, earlierOf, earlierScope, fromOwner, matchOf, messageAt, messageKey, unaddressed, type Ev } from "./rules.ts";
+import { alertScope, earlierOf, earlierScope, eventFiles, fromOwner, matchOf, messageAt, messageKey, unaddressed, type Ev } from "./rules.ts";
 import { asEv, base, sourceDecls, teammateGap, find, isOpen, markers, storedRules, type Found, type Row } from "./store.ts";
-import { chatTask, DECIDED, evidenceOf, filingMarkers, findingMarkers, itemKey, obKey, owe, relatedTask, type Op } from "./subscriber.ts";
+import { alert, chatTask, DECIDED, evidenceOf, filingMarkers, findingMarkers, itemKey, obKey, owe, relatedTask, type Op } from "./subscriber.ts";
 import { isMap, Refused } from "@aidenhq/core-sdk";
 
 type Query = HostApi["db"]["query"];
@@ -17,8 +16,6 @@ type Kind = (typeof KINDS)[number];
 export const BATCH_ITEMS = 20;
 // Under the ~8k a tool reply keeps to, with room for the up to two `earlier` messages an item now carries.
 const PAGE_CHARS = 7_000;
-// One alert per conversation in this window (the legacy notify's alert window); a later message that changes the ask alerts again.
-const ALERT_WINDOW_MS = 60 * 60_000;
 const ALERT_TEXT_MAX = 1_000;
 const KEY = /^[\w.-]+\|(author|resource)\|.{1,200}$/;
 const ACTION = /^(drop|route:owner|route:[a-z0-9][a-z0-9_-]{0,40})$/;
@@ -94,6 +91,40 @@ async function seenAround(q: Query, evs: Ev[], c: Parameters<typeof earlierScope
   return seen.filter((e) => !gone.has(messageKey(e)));
 }
 
+// Open Meetings action tasks for a Gmail item: the meeting is within 14 days before the email, with a small skew after it allowed.
+const MEETING_LABEL = "meeting-action";
+const MEETING_WINDOW_MS = 14 * 86_400_000;
+const MEETING_SKEW_MS = 5 * 60_000;
+const MEETING_TASKS_MAX = 10;
+const gmailMessage = (ev: Ev) => ev.connection === "google_workspace" && ev.kind === "message";
+
+type MeetingTask = { task: string; number: number; title: string; meeting_at: string };
+type MeetingLookup = { tasks?: Promise<Found[]> };
+
+/** All open Meetings `meeting-action` tasks near this Gmail message, nearest first, from one label lookup per batch. */
+async function meetingTasks(host: HostApi["host"], ev: Ev, cache: MeetingLookup): Promise<MeetingTask[] | undefined> {
+  if (!gmailMessage(ev)) return undefined;
+  const emailAt = ev.at ? Date.parse(ev.at) : NaN;
+  if (!Number.isFinite(emailAt)) return [];
+  const tasks = (cache.tasks ??= find(host, { label: MEETING_LABEL }));
+  const out: (MeetingTask & { distance: number })[] = [];
+  for (const t of await tasks) {
+    if (!isOpen(t)) continue;
+    let best: { meeting_at: string; distance: number } | undefined;
+    for (const f of t.filings) {
+      if (f.filer !== "meetings" || !isMap(f.evidence) || !isMap(f.evidence.origin)) continue;
+      const origin = f.evidence.origin;
+      if (origin.connection !== "meetings" || typeof origin.at !== "string") continue;
+      const at = Date.parse(origin.at);
+      if (!Number.isFinite(at) || at < emailAt - MEETING_WINDOW_MS || at > emailAt + MEETING_SKEW_MS) continue;
+      const distance = Math.abs(emailAt - at);
+      if (!best || distance < best.distance) best = { meeting_at: origin.at, distance };
+    }
+    if (best) out.push({ task: t.task, number: t.number, title: t.title, meeting_at: best.meeting_at, distance: best.distance });
+  }
+  return out.sort((a, b) => a.distance - b.distance || b.number - a.number).map(({ task, number, title, meeting_at }) => ({ task, number, title, meeting_at }));
+}
+
 async function items(a: Record<string, unknown>, ctx: HostApi) {
   const after = typeof a.after === "string" && /^\d+$/.test(a.after) ? a.after : "0";
   const run = runOf(ctx);
@@ -110,6 +141,7 @@ async function items(a: Record<string, unknown>, ctx: HostApi) {
     let chars = 0;
     let next: string | undefined;
     const channels = new Map<string, Promise<Found[]>>();
+    const meetings: MeetingLookup = {};
     const sources = { sources: await sourceDecls(ctx.host) };
     const seen = await seenAround(q, rows.map((r) => asEv(r.ev)).filter((e): e is Ev => e !== undefined), sources);
     for (const r of rows) {
@@ -121,14 +153,18 @@ async function items(a: Record<string, unknown>, ctx: HostApi) {
       // Its conversation's open task (the core's), else for a direct-message line with no thread its chat's newest open task:
       // advisory, the agent judges whether it is the same ask.
       const own = (await markers(ctx.host, [String(r.conv)])).get(String(r.conv));
-      const chat = own?.open ? undefined : await chatTask(ctx.host, ev);
+      const chat = own?.open ? undefined : await chatTask(ctx.host, ev, sources);
       const task = own?.open ? own.number : chat?.number;
       const closed = isMap(r.hint) && typeof r.hint.closed_task === "number" ? r.hint.closed_task : undefined;
       const missed = isMap(r.hint) && isMap(r.hint.missed) ? r.hint.missed : undefined;
       const open_waiting = await waitingOn(ctx.host, ev);
       // Another thread's open task in the same channel for the same people (a duplicate ask, a sign-off on the same subject): advisory.
       const related = await relatedTask(ctx.host, ev, sources, { cache: channels });
-      const item: Row = { item: String(r.id), conversation: String(r.conv), ...ev, ...(answered_at ? { answered: true, answered_at } : {}), ...(task ? { open_task: String(task) } : {}), ...(closed ? { closed_task: String(closed) } : {}), ...(missed ? { missed } : {}), ...(open_waiting.length ? { open_waiting } : {}), ...(related ? { related_task: { number: String(related.number), title: related.title } } : {}), ...(earlier.length ? { earlier } : {}) };
+      // The open Meetings action tasks near a Gmail message: advisory only, the agent compares the actions. The item shows
+      // the nearest ten; `meeting_tasks_truncated` says more exist, and decide accepts any of them as a note target.
+      const nearMeetings = await meetingTasks(ctx.host, ev, meetings);
+      const meeting_tasks = nearMeetings?.slice(0, MEETING_TASKS_MAX).map((m) => ({ number: String(m.number), title: m.title, meeting_at: m.meeting_at }));
+      const item: Row = { item: String(r.id), conversation: String(r.conv), ...ev, ...(answered_at ? { answered: true, answered_at } : {}), ...(task ? { open_task: String(task) } : {}), ...(closed ? { closed_task: String(closed) } : {}), ...(meeting_tasks ? { meeting_tasks } : {}), ...(nearMeetings && nearMeetings.length > MEETING_TASKS_MAX ? { meeting_tasks_truncated: true } : {}), ...(missed ? { missed } : {}), ...(open_waiting.length ? { open_waiting } : {}), ...(related ? { related_task: { number: String(related.number), title: related.title } } : {}), ...(earlier.length ? { earlier } : {}) };
       const n = JSON.stringify(item).length;
       if (out.length && (chars + n > PAGE_CHARS || out.length >= BATCH_ITEMS)) break;
       out.push(item);
@@ -190,11 +226,14 @@ export function decisionsOf(a: Record<string, unknown>): (Decision | Bad)[] {
     if (outcome === "note" && !task) return bad("a note names its open task's number");
     if (d.task !== undefined && task === undefined) return bad("task is the task's number");
     // Something the owner waits on is its own outcome, never part of an owner task.
-    if (outcome !== "waiting" && d.waiting !== undefined) return bad(`waiting entries go with outcome waiting (a promise made to the owner, or the owner's ask of someone), not ${outcome}`);
+    if (outcome !== "waiting" && d.waiting !== undefined && !(Array.isArray(d.waiting) && d.waiting.length === 0)) return bad(`waiting entries go with outcome waiting (a promise made to the owner, or the owner's ask of someone), not ${outcome}`);
     // Intake files the task itself, once, under the item's own key: the agent gives its words.
     const title = typeof d.title === "string" ? d.title.trim().slice(0, TITLE_MAX) : "";
     const body = typeof d.body === "string" ? d.body.trim().slice(0, BODY_MAX) : "";
-    if ((outcome === "owner" || outcome === "agent") && (!title || !body)) return bad(`${outcome} gives the task's title and body; Intake files it`);
+    if (outcome === "owner" || outcome === "agent") {
+      const missing = [title ? "" : "title", body ? "" : "body"].filter(Boolean);
+      if (missing.length) return bad(`${outcome} gives the task's title and body; Intake files it; missing ${missing.join(" and ")}`);
+    }
     // An agent's task may name its kind, which becomes its label; an owner task's kind is set in code from whose message it is.
     const kind = outcome === "agent" ? KINDS.find((k) => d.kind === k) : undefined;
     if (outcome === "agent" && d.kind !== undefined && !kind) return bad(`kind is ${KINDS.join(" or ")}`);
@@ -210,148 +249,197 @@ export function decisionsOf(a: Record<string, unknown>): (Decision | Bad)[] {
 }
 
 type Owed = Waiting & { party: string; text: string };
-/**
- * What code files for one well-formed decision, or why it is refused: the outcome it keeps (an ask the owner already answered
- * files nothing), the owner task's kind (from whose message it is), and who owes each waiting entry. `answered`: the owner
- * wrote in the item's conversation after it; `open`: the item's `open_waiting` keys, each with who owes it.
- */
-export function filingOf(d: Decision, ev: Ev, o: { answered: boolean; open: ReadonlyMap<string, string> }): { refused: string } | { kept: Outcome; kind?: Kind; waiting?: Owed[] } {
-  const kept: Outcome = (d.outcome === "owner" || d.outcome === "alert") && !fromOwner(ev) && o.answered ? "nothing" : d.outcome;
-  // An owner task on the owner's own message is their promise (`todo`); on anyone else's, an ask of the owner
-  // (`needs-response`), which what the item's connection says of who it is addressed to may refuse: an ask in a channel
-  // or a large group that does not reach the owner.
-  const kind: Kind | undefined = kept === "owner" ? (fromOwner(ev) ? "todo" : "needs-response") : d.kind;
-  const refusal = kind === "needs-response" && kept === "owner" ? unaddressed(ev) : undefined;
-  if (refusal) return { refused: refusal };
-  if (kept !== "waiting" || !d.waiting) return { kept, ...(kind ? { kind } : {}) };
+/** Who owes each waiting entry of one well-formed decision, or why it is refused. `open`: the item's `open_waiting` keys, each with who owes it. */
+export function owedOf(waiting: Waiting[], ev: Ev, open: ReadonlyMap<string, string>): Owed[] | string {
   const known = new Set([ev.author, ...(ev.parties ?? [])].filter((p): p is string => typeof p === "string"));
-  const owed = d.waiting.map((w) => ({ ...w, party: w.party ?? partyOf(ev), text: w.text ?? w.title }));
+  const owed = waiting.map((w) => ({ ...w, party: w.party ?? partyOf(ev), text: w.text ?? w.title }));
   const why = (w: Owed) =>
     fromOwner(ev) && w.party === ev.author ? "the owner owes nothing they wait on: name who owes it, or leave party out"
     : w.party !== "unknown" && !known.has(w.party) ? `${w.party} is not one of this item's parties: name its author, one of its parties, or "unknown"`
     : w.same === undefined ? undefined
-    : !o.open.has(w.same) ? `${w.same} is not one of this item's open_waiting keys: decide the item again`
-    : o.open.get(w.same) !== w.party ? `${w.same} is owed by ${o.open.get(w.same)}, not ${w.party}: name its own party, or file it as new`
+    : !open.has(w.same) ? `${w.same} is not one of this item's open_waiting keys: decide the item again`
+    : open.get(w.same) !== w.party ? `${w.same} is owed by ${open.get(w.same)}, not ${w.party}: name its own party, or file it as new`
     : undefined;
-  const bad = owed.map(why).find((x) => x !== undefined);
-  return bad ? { refused: bad } : { kept, waiting: owed };
+  return owed.map(why).find((x) => x !== undefined) ?? owed;
 }
+
+/** An owner task on the owner's own message is their promise (`todo`); on anyone else's, an ask of the owner (`needs-response`). */
+const kindOf = (d: Decision, ev: Ev): Kind | undefined => (d.outcome === "owner" ? (fromOwner(ev) ? "todo" : "needs-response") : d.kind);
+
+/** The outcome code keeps for one decision, or why it is refused: an ask the owner already answered (`answered`) files nothing, and one that its `addressing` shows does not reach the owner is refused. */
+export function filingOf(d: Decision, ev: Ev, answered: boolean): { refused: string } | { kept: Outcome; kind?: Kind } {
+  const kept: Outcome = (d.outcome === "owner" || d.outcome === "alert") && !fromOwner(ev) && answered ? "nothing" : d.outcome;
+  const kind = kept === d.outcome ? kindOf(d, ev) : undefined;
+  const refusal = kept === "owner" && kind === "needs-response" ? unaddressed(ev) : undefined;
+  return refusal ? { refused: refusal } : { kept, ...(kind ? { kind } : {}) };
+}
+
+type DecisionPlan = {
+  d: Decision;
+  ops?: Op[];
+  alert?: { item: string; text: string; changed: boolean };
+  problem?: string;
+};
 
 async function decide(a: Record<string, unknown>, ctx: HostApi) {
   const all = decisionsOf(a);
   const ds = all.filter((d): d is Decision => "outcome" in d);
   const run = runOf(ctx);
-  const r = await ctx.db.tx(async ({ query: q }) => {
-    const c = await base(ctx, q);
-    const gap = ds.some((d) => d.outcome === "agent") ? await teammateGap(ctx.host) : () => undefined;
-    const malformed = all.filter((d): d is Bad => !("outcome" in d));
-    const out: { decided: number; already: string[]; unknown: string[]; quiet?: string[]; refused?: Bad[] } = { decided: 0, already: [], unknown: [], ...(malformed.length ? { refused: malformed } : {}) };
-    let owed = false;
-    for (const d of ds) {
-      const row = (await q("select conv, ev, state, owner, position, hint, reader, reader_fence from items where id = $1 for update", [d.item])).rows[0];
+  const malformed = all.filter((d): d is Bad => !("outcome" in d));
+  const out: { decided: number; already: string[]; unknown: string[]; quiet?: string[]; refused?: Bad[] } = { decided: 0, already: [], unknown: [], ...(malformed.length ? { refused: malformed } : {}) };
+  if (!ds.length) return out;
+  // Host reads happen before the item lock: rules, the team directory and the core's tasks are read outside any row lock.
+  const c = await base(ctx, ctx.db.query);
+  const gap = ds.some((d) => d.outcome === "agent") ? await teammateGap(ctx.host) : () => undefined;
+  const meetings: MeetingLookup = {};
+  const pre = new Map((await ctx.db.query("select id, conv, ev, state, position, hint, reader, reader_fence from items where id = any($1)", [ds.map((d) => d.item)])).rows.map((r) => [String(r.id), r]));
+  const plans: DecisionPlan[] = [];
+  for (const d of ds) {
+    const row = pre.get(d.item);
+    if (!row) {
+      plans.push({ d, problem: "unknown" });
+      continue;
+    }
+    const ev = asEv(row.ev);
+    if (!ev) {
+      plans.push({ d, problem: "unknown" });
+      continue;
+    }
+    // Decided already, or not read by this attempt (a later attempt took it over): this run's outcome changes nothing.
+    if (row.state !== "queued" || row.reader !== run.attempt || Number(row.reader_fence) !== run.fence) {
+      plans.push({ d, problem: "already" });
+      continue;
+    }
+    const cv = String(row.conv);
+    // A teammate the kernel would refuse leaves the item waiting, with why, rather than owing a filing that never lands.
+    const missing = d.outcome === "agent" && d.agent ? gap(d.agent) : undefined;
+    if (missing) {
+      plans.push({ d, problem: `${missing}: decide the item again (owner, or another teammate)` });
+      continue;
+    }
+    const kind = kindOf(d, ev);
+    const position = typeof row.position === "string" ? row.position : "";
+    const ops: Op[] = [];
+    if ((d.outcome === "owner" || d.outcome === "agent") && d.title && d.body) {
+      const convs = isMap(row.hint) && Array.isArray(row.hint.convs) ? row.hint.convs.map(String) : [cv];
+      const att = eventFiles(ev);
+      ops.push({ op: "create", key: itemKey(d.item), position, ...(d.outcome === "owner" ? { owner: true as const } : { agent: d.agent ?? "" }), title: d.title, body: d.body, ...(kind ? { labels: [kind] } : {}), markers: filingMarkers(ev, convs, c), evidence: evidenceOf(ev, c, cv), ...(att.files.length ? { files: att.files } : {}), ...(att.omitted.length ? { omitted: att.omitted } : {}) });
+    }
+    if (d.outcome === "note" && d.task && d.text) {
+      // The conversation's open task, the one `related_task` offered, or a Meetings action task near this Gmail item: never another.
+      const own = (await find(ctx.host, { markers: findingMarkers(ev, [cv], c) })).find((t) => String(t.number) === d.task && isOpen(t));
+      const related = own ? undefined : await relatedTask(ctx.host, ev, c);
+      let target: { task: string; number: number } | undefined = own ?? (related && String(related.number) === d.task ? related : undefined);
+      if (!target) {
+        const meeting = (await meetingTasks(ctx.host, ev, meetings))?.find((m) => String(m.number) === d.task);
+        if (meeting) target = { task: meeting.task, number: meeting.number };
+      }
+      if (!target) {
+        plans.push({ d, problem: `task #${d.task} is not an open task of this conversation, its channel, or a Meetings action task near this email: decide the item again (owner, to file a new task, or nothing)` });
+        continue;
+      }
+      const att = eventFiles(ev);
+      ops.push({ op: "note", task: target.task, body: d.text, ...(att.files.length ? { files: att.files } : {}), ...(att.omitted.length ? { omitted: att.omitted } : {}) });
+    }
+    if (d.outcome === "waiting" && d.waiting) {
+      const owed = owedOf(d.waiting, ev, await waitingOnKeys(ctx.host, ev));
+      if (typeof owed === "string") {
+        plans.push({ d, problem: owed });
+        continue;
+      }
+      const origin = evidenceOf(ev, c, cv);
+      for (const [i, w] of owed.entries()) {
+        const key = obKey(d.item, i + 1);
+        const evidence = { ...origin, ...(w.party === "unknown" ? {} : { counterparty: { address: w.party, ...(w.party === ev.author && ev.author_name ? { name: ev.author_name } : {}) } }), action: w.text, action_id: i + 1 };
+        ops.push(w.same ? { op: "attach", key, onto: w.same, position, title: w.title, evidence } : { op: "create", key, position, owner: true, title: w.title, body: w.text, labels: ["waiting-on"], markers: filingMarkers(ev, [cv], c), evidence });
+      }
+    }
+    plans.push({ d, ops, ...(d.outcome === "alert" && d.text ? { alert: { item: d.item, text: d.text, changed: d.changed === true } } : {}) });
+  }
+  let owed = false;
+  const alerts: { item: string; conv: string; ev: Ev; text: string; changed: boolean; decidedAt: unknown; prior: Record<string, unknown> }[] = [];
+  await ctx.db.tx(async ({ query: q }) => {
+    for (const p of plans) {
+      if (p.problem === "unknown") {
+        out.unknown.push(p.d.item);
+        continue;
+      }
+      if (p.problem === "already") {
+        out.already.push(p.d.item);
+        continue;
+      }
+      if (p.problem) {
+        (out.refused ??= []).push({ item: p.d.item, why: p.problem });
+        continue;
+      }
+      const row = (await q("select conv, ev, state, owner, position, hint, reader, reader_fence, claim, claim_until, next_at, fails from items where id = $1 for update", [p.d.item])).rows[0];
       const ev = row ? asEv(row.ev) : undefined;
       if (!row || !ev) {
-        out.unknown.push(d.item);
+        out.unknown.push(p.d.item);
         continue;
       }
       // Decided already, or not read by this attempt (a later attempt took it over): this run's outcome changes nothing.
       if (row.state !== "queued" || row.reader !== run.attempt || Number(row.reader_fence) !== run.fence) {
-        out.already.push(d.item);
+        out.already.push(p.d.item);
         continue;
       }
       const cv = String(row.conv);
-      // A teammate the kernel would refuse leaves the item waiting, with why, rather than owing a filing that never lands.
-      const missing = d.outcome === "agent" && d.agent ? gap(d.agent) : undefined;
-      if (missing) {
-        (out.refused ??= []).push({ item: d.item, why: `${missing}: decide the item again (owner, or another teammate)` });
-        continue;
-      }
       // An ask the owner already answered in the thread files nothing: only the owner's own word settles it.
-      const answered = (d.outcome === "owner" || d.outcome === "alert") && !fromOwner(ev) && (await answeredAfter(q, cv, ev)) !== undefined;
-      const f = filingOf(d, ev, { answered, open: d.outcome === "waiting" ? await waitingOnKeys(ctx.host, ev) : new Map() });
+      const stale = (p.d.outcome === "owner" || p.d.outcome === "alert") && !fromOwner(ev) && (await answeredAfter(q, cv, ev)) !== undefined;
+      const f = filingOf(p.d, ev, stale);
       if ("refused" in f) {
-        (out.refused ??= []).push({ item: d.item, why: f.refused });
+        (out.refused ??= []).push({ item: p.d.item, why: f.refused });
         continue;
       }
-      const { kept, kind } = f;
-      const outcome = kept === "agent" && d.agent ? `agent:${d.agent}` : kept;
-      // The alert goes first: one the owner's notice limit refuses leaves its item waiting, and the others stand.
-      if (!answered && d.outcome === "alert" && d.text) {
-        const refused = await alert(q, ctx, out, { item: d.item, conv: alertScope(ev, c), ev, text: d.text, changed: d.changed === true });
-        if (refused) {
-          (out.refused ??= []).push({ item: d.item, why: refused });
-          continue;
-        }
-      }
-      // What code files for it: the task the agent's judgment decided, under the item's own key (never twice), or its note on
-      // the conversation's open task (found in the core by its number, never trusted as given).
-      const ops: Op[] = [];
+      const kept = f.kept;
+      const outcome = kept === "agent" && p.d.agent ? `agent:${p.d.agent}` : kept;
+      const ops = stale ? [] : (p.ops ?? []);
       const position = typeof row.position === "string" ? row.position : "";
-      if ((kept === "owner" || kept === "agent") && d.title && d.body) {
-        const convs = isMap(row.hint) && Array.isArray(row.hint.convs) ? row.hint.convs.map(String) : [cv];
-        ops.push({ op: "create", key: itemKey(d.item), position, ...(kept === "owner" ? { owner: true as const } : { agent: d.agent ?? "" }), title: d.title, body: d.body, ...(kind ? { labels: [kind] } : {}), markers: filingMarkers(ev, convs, c), evidence: evidenceOf(ev, c, cv) });
-      }
-      if (kept === "note" && d.task && d.text) {
-        // The conversation's open task, or the one `related_task` offered for it (same eligibility): never another task of the channel.
-        const own = (await find(ctx.host, { markers: findingMarkers(ev, [cv]) })).find((t) => String(t.number) === d.task && isOpen(t));
-        const related = own ? undefined : await relatedTask(ctx.host, ev, c);
-        const target = own ?? (related && String(related.number) === d.task ? related : undefined);
-        if (!target) {
-          (out.refused ??= []).push({ item: d.item, why: `task #${d.task} is not an open task of this conversation or its channel: decide the item again (owner, to file a new task, or nothing)` });
-          continue;
-        }
-        ops.push({ op: "note", task: target.task, body: d.text });
-      }
-      if (f.waiting) {
-        const origin = evidenceOf(ev, c, cv);
-        for (const [i, w] of f.waiting.entries()) {
-          const key = obKey(d.item, i + 1);
-          const evidence = { ...origin, ...(w.party === "unknown" ? {} : { counterparty: { address: w.party, ...(w.party === ev.author && ev.author_name ? { name: ev.author_name } : {}) } }), action: w.text, action_id: i + 1 };
-          ops.push(w.same ? { op: "attach", key, onto: w.same, position, title: w.title, evidence } : { op: "create", key, position, owner: true, title: w.title, body: w.text, labels: ["waiting-on"], markers: filingMarkers(ev, [cv], c), evidence });
-        }
-      }
       // Decided: the claim, its reader and its lease go with it (an owed filing makes the item due again, for the filing).
-      await q("update items set state = 'decided', outcome = $2, decided_at = now(), claim = null, claim_until = null, reader = null, next_at = null, fails = 0 where id = $1", [d.item, outcome]);
+      const updated = await q("update items set state = 'decided', outcome = $2, decided_at = now(), claim = null, claim_until = null, reader = null, next_at = null, fails = 0 where id = $1 returning decided_at::text as decided_at", [p.d.item, outcome]);
       if (ops.length) {
-        await owe(q, { id: d.item, conv: cv, ev, outcome, position }, ops);
+        await owe(q, { id: p.d.item, conv: cv, ev, outcome, position }, ops);
         owed = true;
       }
       out.decided++;
+      if (p.alert && !stale) {
+        const conv = alertScope(ev, c);
+        await q(
+          `insert into alert_owed (item, conv, text, changed, claim, claim_until) values ($1, $2, $3, $4, $5, now() + interval '5 minutes')
+           on conflict (item) do update set conv = excluded.conv, text = excluded.text, changed = excluded.changed, claim = excluded.claim, claim_until = excluded.claim_until, at = now()`,
+          [p.alert.item, conv, p.alert.text, p.alert.changed, ctx.call.id],
+        );
+        alerts.push({ item: p.alert.item, conv, ev, text: p.alert.text, changed: p.alert.changed, decidedAt: updated.rows[0]?.decided_at, prior: row });
+      }
     }
-    return { out, owed };
   });
   // The dispatcher files them now (Intake's own event), not at the next tick.
-  if (r.owed) await ctx.events.append({ kind: DECIDED, sourceId: `decided:${ctx.call.id}`, body: { resource: "intake" } });
-  return r.out;
-}
-
-/**
- * The alert for an `alert` outcome, sent by code and keyed by the item's source conversation (never a key the model
- * built): one an hour per conversation. A later message in that hour that the agent did not mark as changing the ask is
- * listed in `quiet` and sends nothing; the agent judges the thread's later messages. Each alert's key names its item,
- * so a retry of one is one notice and two alerts of one conversation are two. A send the kernel refuses (the owner's
- * notice limit) comes back as its reason, and nothing is recorded.
- */
-async function alert(q: Query, ctx: HostApi, out: { quiet?: string[] }, a: { item: string; conv: string; ev: Ev; text: string; changed: boolean }): Promise<string | undefined> {
-  await q("select pg_advisory_xact_lock(hashtext($1))", [`intake.alert:${a.conv}`]);
-  const last = (await q("select at from alerts where conv = $1", [a.conv])).rows[0];
-  if (last && !a.changed && Date.now() - ms(last.at) < ALERT_WINDOW_MS) {
-    (out.quiet ??= []).push(a.item);
-    return undefined;
+  if (owed) await ctx.events.append({ kind: DECIDED, sourceId: `decided:${ctx.call.id}`, body: { resource: "intake" } });
+  // Notices go out after the item lock has committed; an owed row keeps one recoverable if this process stops first. One the
+  // kernel refuses leaves its item waiting again, as before.
+  for (const a of alerts) {
+    const sent = await ctx.db.tx(async ({ query: q }) => {
+      const result = await alert(q, ctx, a);
+      if (result.state !== "refused") return result;
+      await q("delete from alert_owed where item = $1", [a.item]);
+      const reverted = await q(
+        `update items set state = 'queued', outcome = null, decided_at = null, claim = $2, claim_until = $3, reader = $4, reader_fence = $5, next_at = $6, fails = $7
+         where id = $1 and state = 'decided' and outcome = 'alert' and decided_at = $8 returning id`,
+        [a.item, a.prior.claim ?? null, a.prior.claim_until ?? null, a.prior.reader ?? null, a.prior.reader_fence ?? null, a.prior.next_at ?? null, a.prior.fails ?? 0, a.decidedAt],
+      );
+      return { ...result, reverted: reverted.rowCount === 1 };
+    });
+    if (sent.state === "quiet") (out.quiet ??= []).push(a.item);
+    else if (sent.state === "refused") {
+      if (sent.reverted) out.decided--;
+      (out.refused ??= []).push({ item: a.item, why: sent.why });
+    }
   }
-  // An item id carries its connection and the source's own id and can run past a notice key's 200 characters: the key is the item's hash.
-  const key = `alert:${createHash("sha256").update(a.item).digest("hex").slice(0, 32)}`;
-  try {
-    await ctx.notify(a.ev.url && !a.text.includes(a.ev.url) ? `${a.text} ${a.ev.url}` : a.text, { key, kind: "alert", dedupe_key: key });
-  } catch (e) {
-    return e instanceof Error ? e.message : String(e);
-  }
-  await q("insert into alerts (conv, item) values ($1, $2) on conflict (conv) do update set item = excluded.item, at = now()", [a.conv, a.item]);
-  return undefined;
+  return out;
 }
 
 async function status(q: Query) {
-  // `deciding`: queued items the dispatcher has asked the agent about (claimed), the legacy page's "being decided".
+  // `deciding`: queued items the dispatcher has asked the agent about (claimed).
   const s = (await q("select count(*)::int as pending, count(*) filter (where claim is not null)::int as deciding, min(at) filter (where claim is null) as oldest from items where state = 'queued'")).rows[0];
   const today = (await q("select action, count(*)::int as n from processed where at >= date_trunc('day', now()) group by action")).rows;
   const rejected = (await q("select key, target, reason, at from rejections order by at desc limit 10")).rows.map((r) => ({ key: String(r.key), target: String(r.target), reason: String(r.reason), at: new Date(ms(r.at)).toISOString() }));

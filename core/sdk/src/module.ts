@@ -1,11 +1,13 @@
-import type { AttemptRef, Bound, CallId, HookName } from "./protocol.ts";
+import type { z } from "zod";
+import type { HostFns } from "./host-fns.ts";
+import type { Json } from "./source.ts";
+import type { AttemptRef, Bound, CallId, HookName, Outside } from "./protocol.ts";
 
-export type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
 
 // What module code can reach: every function is a host call the kernel checks against the live call it runs under.
 export type HostApi = {
-  // `effectKey`: set when the kernel's executor runs this module's own write tool.
-  call: { id: CallId; ref?: AttemptRef; bound?: Bound; effectKey?: string; signal: AbortSignal; deadline(): number };
+  // `effectKey`: set when the kernel's executor runs this module's own write tool. `outside`: the call answers someone other than the owner.
+  call: { id: CallId; ref?: AttemptRef; bound?: Bound; outside?: Outside; effectKey?: string; signal: AbortSignal; deadline(): number };
   db: {
     query(sql: string, params?: unknown[]): Promise<{ rows: Record<string, unknown>[]; rowCount: number }>;
     tx<T>(fn: (q: { query: HostApi["db"]["query"] }) => Promise<T>): Promise<T>;
@@ -23,8 +25,14 @@ export type HostApi = {
   tools: { call(connection: string, tool: string, args: unknown): Promise<unknown> };
   // One of the module's own declared services (its `services:`), by name; only its own module reaches it.
   services: { call(service: string, req: ServiceRequest): Promise<HttpResponse> };
-  // A host function a later phase registered (and the module declared).
-  host(fn: string, args: unknown): Promise<unknown>;
+  // A host function a later phase registered (and the module declared). A listed one (`HostFns`) called with its arguments answers
+  // its parsed result, typed; every other call stays `(string, unknown)`, as before.
+  host: HostFnCall;
+};
+type HostFnCall = {
+  <K extends keyof HostFns>(fn: K, args: z.input<HostFns[K]["args"]>): Promise<z.output<HostFns[K]["result"]>>;
+  /** @deprecated since module API 3: call a function `HostFns` lists, typed. The untyped form goes at module API 4. */
+  (fn: string, args: unknown): Promise<unknown>;
 };
 
 export type HttpRequest = {
@@ -33,6 +41,8 @@ export type HttpRequest = {
   headers?: Record<string, string>;
   body?: string;
   body_base64?: string;
+  // A per-request bound in milliseconds, never beyond the call's own deadline.
+  timeout_ms?: number;
   // Inject the invoke's bound connection credential, or one of the module's declared secrets (by name or handle).
   credential?: true;
   secret?: string;
@@ -52,7 +62,7 @@ export type HttpResponse = { status: number; headers: Record<string, string>; bo
 export type ServiceRequest = { method?: string; path: string; headers?: Record<string, string>; body?: string; body_base64?: string; body_secret?: { secret: string; field: string } };
 
 // A write expressed as requests the kernel executes with the invoke's bound connection and account.
-export type PlanRequest = { method: string; path: string | (string | { $ref: string })[]; query?: Record<string, string>; headers?: Record<string, string>; body?: unknown; body_base64?: string; /** The App permissions this request needs, a subset of its route's: a route says what a merge may need (`contents`, `workflows`) and the plan asks only what this PR's diff requires (`workflows` only when it changes a workflow file). */ permissions?: string[]; /** A GET read-back: the list at `at` (or `each`, in every item of the array at `at`) must hold `includes`; a list without it fails the write with `why`, an answer with no such list leaves it unknown (`omitted: "empty"`: an item, or without `each` the answer itself, that leaves the list out holds none). One of the GETs after the plan's one idempotent write, each proving it. */ expect?: { at: string; each?: string; omitted?: "empty"; includes: string; why: string } };
+export type PlanRequest = { method: string; path: string | (string | { $ref: string })[]; query?: Record<string, string>; headers?: Record<string, string>; body?: unknown; body_base64?: string; /** The App permissions this request needs, a subset of its route's: a route says what a merge may need (`contents`, `workflows`) and the plan asks only what this PR's diff requires (`workflows` only when it changes a workflow file). */ permissions?: string[]; /** A GET read-back: the list at `at` (or `each`, in every item of the array at `at`) must hold `includes` and, when `excludes` is given, must not hold it. Without `excludes`, a list that fails proves the write failed and fails it with `why`; with `excludes`, only every read-back showing neither change proves the write left nothing (failed), while a partial result or an answer with no such list leaves it unknown (`omitted: "empty"`: an item, or without `each` the answer itself, that leaves the list out holds none). One of the GETs after the plan's one idempotent write, each proving it. */ expect?: { at: string; each?: string; omitted?: "empty"; includes: string; excludes?: string; why: string } };
 /** `report`: facts for the write's result beside the vendor's own answer (a batch that left entries out says which, and why). */
 export type PlanResult = { requests: PlanRequest[]; report?: Record<string, unknown> } | { webpush: { subscription: string; payload: unknown; urgency?: "low" | "normal" | "high"; ttl_s?: number } };
 

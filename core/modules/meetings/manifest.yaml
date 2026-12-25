@@ -1,10 +1,10 @@
-# Ported from modules/meetings/module.yaml (phase 3b Task 4). The legacy ops-mcp service is now worker code on
+# The module is worker code on
 # mod_meetings: Google Meet documents read from Drive, matched to the calendar in code, notes stored on the meeting and
 # published whole as the `meetings` source (src_meetings). The host folders (local transcripts, the notes vault,
 # knowledge bases, voice notes) are gone.
 protocol: 2
-version: 1.0.0
-core: ^2.1.0
+version: 1.1.0
+core: ^3.21.0
 name: meetings
 title: Meeting notes
 description: Nora turns your Google Meet transcripts and Gemini notes into meeting notes, and your action items into tasks.
@@ -18,7 +18,7 @@ connections:
     guide: "Nora's meeting notes and the Meet documents they came from. Built in: nothing to connect."
     tools:
       read: [meetings_scan, source_read, meeting_notes_search, meeting_note_read, meeting_actions]
-      write: [source_register_drive_document, meeting_match, meeting_resolve, meeting_publish, meeting_note_correct, source_mark_failed, source_set_aside]
+      write: [source_register_drive_document, meeting_match, meeting_resolve, meeting_publish, meeting_note_correct, source_mark_failed, source_set_aside, source_set_aside_file]
     sends:
       source_register_drive_document: { none: "keeps a copy of a Drive document in Meetings' own store; nothing leaves the workspace" }
       meeting_match: { none: "records which meeting a document is; nothing leaves the workspace" }
@@ -27,14 +27,17 @@ connections:
       meeting_note_correct: { none: "edits a note in Meetings' own store; nothing leaves the workspace" }
       source_mark_failed: { none: "marks a document failed in Meetings' own store; nothing leaves the workspace" }
       source_set_aside: { none: "keeps a document set aside in Meetings' own store; nothing leaves the workspace" }
+      source_set_aside_file: { none: "keeps a Drive document set aside in Meetings' own store; nothing leaves the workspace" }
 # source_register_drive_document reads each Meet document whole itself, as the agent that registers it.
 calls:
   as: meetings
-  google_workspace: [drive_read_file]
+  tools:
+    google_workspace: [drive_read_file, calendar_get_event]
 migrations: true
+# Event receipts: the log keeps 14 days, so a position is never delivered again after that.
+retention:
+  - { table: deliveries, time_column: at, days: 21 }
 worker: { entry: src/worker.ts }
-legacy_import:
-  files: [data/modules/meetings/ops-mcp/state.sqlite, data/modules/meetings/notes/state.json]
 sources:
   meetings: { connection: meetings, reads: [meeting_actions] }
 # Drive documents the log announced (lane G's `drive_file`), the publications the `meetings` source announces, and the module's own
@@ -46,6 +49,10 @@ subscribes:
     filter: { kind: [drive_file] }
     # From the log's start: enabling Meetings picks up the documents already announced, with no second poller.
     history: true
+  # The transcript of a call Aiden sat in, while the calls add-on is on.
+  calls?:
+    handler: on_call
+    filter: { kind: [calls.ended] }
   # Its own source's publications and its own wake (one connection, one subscription).
   meetings:
     handler: own
@@ -66,25 +73,25 @@ agents:
     web_search: disabled # reads untrusted transcripts, like Intake: no web out
     teammate:
       job: Meeting notes
+      does: Writes up each meeting and follows up on what was agreed.
       sample: "Leadership sync: 4 actions, 2 are yours, due Friday."
       face: { hair: long, accessory: pencil, body: notepad, skin: 2, hair_color: 2, palette: 2 }
     skills: [meetings.meeting-notes, tasks.owner-triage]
     effort: high
     max_parallel: 2
     connections:
-      meetings: [meetings_scan, source_read, meeting_notes_search, meeting_note_read, meeting_actions, source_register_drive_document, meeting_match, meeting_resolve, meeting_publish, meeting_note_correct, source_mark_failed, source_set_aside]
+      meetings: write
       google_workspace: [calendar_list_events, calendar_get_event, drive_read_file]
 routines:
   # What Meetings' dispatcher hands Nora: Drive documents and source revisions that are due (subscriber `work`, on `meetings.due` and the tick).
   meeting-work:
     title: Meeting notes from Google Meet documents
     agent: meetings
-    wake: live
     concurrency: coalesce_if_active
     description: |
-      Meet documents or source revisions are due. Follow your meeting-notes skill with the claim your input names: register each
-      document `meetings_scan` lists, match, extract and publish, then end your turn with a short count summary (this task stays
-      open for the next ones).
+      Meet documents or source revisions are due. Follow your meeting-notes skill with the claim your input names: register or
+      deliberately set aside each document `meetings_scan` lists, match, extract and publish, then end your turn with a short count
+      summary (this task stays open for the next ones).
     event: { connection: meetings, resource: "*", kind: [work] }
 labels:
   - { name: meeting-action, color: "#2563eb" }

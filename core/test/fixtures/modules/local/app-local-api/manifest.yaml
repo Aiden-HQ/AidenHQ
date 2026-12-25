@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^2.0.0
+core: ^3.0.0
 name: app-local-api
 title: App local API
 description: A local app module whose app another module's agent runs, with per-agent api paths and member paths (synthetic).

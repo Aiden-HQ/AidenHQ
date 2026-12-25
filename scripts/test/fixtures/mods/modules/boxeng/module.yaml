@@ -1,9 +1,0 @@
-name: boxeng
-description: boxeng
-connections:
-  aconn: { url: "http://box-mcp:1/mcp", auth: aconn_service_key, tools: { read: [ a_get ], write: [ a_set ] } }
-agents:
-  appeng: { name: App Eng, title: T, description: A fixture agent., engine: codex-openrouter, profile: engineer, image: engineer, connections: { aconn: read } }
-services:
-  run:
-    box-mcp: { image: "example.com/acme/x:1@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }

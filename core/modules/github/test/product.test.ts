@@ -1,13 +1,24 @@
 import { expect, test } from "bun:test";
-import { carriesFingerprint, normaliseFingerprint, productWrites } from "../src/product.ts";
+import { createHmac } from "node:crypto";
+import { carriesFingerprint, filedReport, EVIDENCE as evidenceSchema, normaliseFingerprint, productReads, productWrites, proveProductIssue } from "../src/product.ts";
 import type { Ctx } from "../src/tool.ts";
 
 // The product-issue report's own rules, without a host: the fingerprint as it is filed and the text the reviewer sees
 // (fingerprint normalised, this instance's names and hosts rewritten out, the privacy check run on the scrubbed result).
 
 const issue = productWrites.github_product_issue!;
+const status = productReads.github_product_issue_status!;
 
-function ctxOf(o: { repo?: string; terms?: string[]; name?: string; email?: string; ref?: boolean } = {}): Ctx {
+function statusCtx(deadline: number) {
+  const settings = { github_product_repo: { value: "upstream-org/product" }, github_owner_terms: { value: [] } };
+  const ctx = {
+    call: { id: "c1", signal: new AbortController().signal, deadline: () => deadline },
+    host: async (fn: string) => (fn === "settings.read" ? settings : {}),
+  };
+  return ctx as never;
+}
+
+function ctxOf(o: { repo?: string; terms?: string[]; name?: string; email?: string; ref?: boolean; effect?: string } = {}): Ctx {
   const settings: Record<string, { value: unknown }> = {
     github_product_repo: { value: o.repo ?? "upstream-org/product" },
     github_owner_terms: { value: o.terms ?? [] },
@@ -15,7 +26,7 @@ function ctxOf(o: { repo?: string; terms?: string[]; name?: string; email?: stri
     ...(o.email ? { owner_email: { value: o.email } } : {}),
   };
   const ctx = {
-    call: { id: "c1", signal: new AbortController().signal, deadline: () => Date.now() + 10_000, ...(o.ref === false ? {} : { ref: { ws: "ws-1", agent: "agent-1" } }) },
+    call: { id: "c1", effectKey: o.effect ?? "effect-1", signal: new AbortController().signal, deadline: () => Date.now() + 10_000, ...(o.ref === false ? {} : { ref: { ws: "ws-1", agent: "agent-1" } }) },
     db: { query: async () => ({ rows: [{ salt: "a".repeat(64) }], rowCount: 1 }), tx: async (f: (q: unknown) => unknown) => f({ query: async () => ({ rows: [] }) }) },
     host: async (fn: string) => (fn === "settings.read" ? settings : {}),
   };
@@ -23,6 +34,14 @@ function ctxOf(o: { repo?: string; terms?: string[]; name?: string; email?: stri
 }
 
 const EVIDENCE = { module: "kernel", version: "abc1234", reproduction: "1. run it", log: "boom" };
+
+test("the version field names both accepted forms and sends context to evidence.reproduction or the body", () => {
+  const version = String(evidenceSchema.shape.version.description);
+  expect(version).toContain("7-40 lowercase hex");
+  expect(version).toContain("v1.2.3");
+  expect(version).toContain("evidence.reproduction");
+  expect(version).toContain("report body");
+});
 
 test("the fingerprint is lowercased and hyphenated before it is filed, and a hyphenated slug is left as it is", () => {
   expect(normaliseFingerprint("product-bug:Runner Rebase Asks")).toBe("product-bug:runner-rebase-asks");
@@ -99,6 +118,9 @@ test("the posted report (signed after the hook) still carries its normalised fin
   const posted = `${String(args.body)}\n\nSent by assistant from [AidenHQ](https://aidenhq.ai)`;
   expect(carriesFingerprint(posted, "product-bug:runner-rebase-asks")).toBe(true);
   expect(carriesFingerprint(posted, "product-bug:runner-rebase")).toBe(false);
+  // The hidden report mark shares the origin paragraph without moving the origin line GitHub sees.
+  const instance = `instance=${createHmac("sha256", "a".repeat(64)).update("aidenhq-instance:ws-1").digest("hex").slice(0, 12)}`;
+  expect(filedReport(posted, instance)).toBe(true);
 });
 
 test("the returned arguments carry no raw evidence, so the reviewer never sees a value the scrub rewrote", async () => {
@@ -106,6 +128,17 @@ test("the returned arguments carry no raw evidence, so the reviewer never sees a
   const args = await issue.args!({ fingerprint: "product-bug:boot-loop", title: "Boot loop", body: `key ${"gh" + "p_" + "x".repeat(36)} on acme-internal.example`, evidence: { ...EVIDENCE, log: "GET https://acme-internal.example/health" } }, ctxOf({ terms: ["acme-internal.example"] }), false);
   expect(String(args.body)).toContain("key [redacted] on [redacted]");
   expect(JSON.stringify(args)).not.toMatch(/acme-internal|ghp_/);
+});
+
+test("the report carries a per-write mark, so two identical reports differ and a replay keeps its mark", async () => {
+  const input = { fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "It restarts.", evidence: EVIDENCE };
+  const one = await issue.args!(input, ctxOf({ effect: "write-1" }), false);
+  const same = await issue.args!(input, ctxOf({ effect: "write-1" }), false);
+  const two = await issue.args!(input, ctxOf({ effect: "write-2" }), false);
+  expect(String(same.body)).toBe(String(one.body));
+  expect(String(two.body)).not.toBe(String(one.body));
+  expect(String(one.body)).toMatch(/<!-- Report-Mark: [0-9a-f]{32} -->/);
+  expect(carriesFingerprint(one.body, "product-bug:boot-loop")).toBe(true);
 });
 
 test("the plan opens the issue with the scrubbed title and body and the normalised fingerprint as its marker", async () => {
@@ -125,6 +158,40 @@ test("the plan opens the issue with the scrubbed title and body and the normalis
   expect(req?.body.body).toContain("\n\nproduct-bug:runner-rebase-asks");
 });
 
+test("a stored reopen plan resumes only when its body can be sent by the actor now", async () => {
+  const body = "Report.\n\n<!-- Report-Mark: 0123456789abcdef0123456789abcdef -->\nOrigin: instance=aaaaaaaaaaaa agent=bbbbbbbbbbbb\n\nproduct-bug:boot-loop\n\nSent by assistant from [AidenHQ](https://aidenhq.ai)";
+  const args = { fingerprint: "product-bug:boot-loop", body };
+  const issue = { number: 41, html_url: "https://github.com/upstream-org/product/issues/41", state: "closed", state_reason: "completed", status: { name: "Done", category: "completed" }, closed_at: "2026-12-15T12:00:00Z", body: "Earlier.\n\nproduct-bug:boot-loop" };
+  const gh = (canSet: boolean) => ({
+    raw: async (path: string) => {
+      if (path === "/repos/upstream-org/product/issues/41") return { status: 200, headers: {}, body: JSON.stringify(issue) };
+      throw new Error(`unexpected read ${path}`);
+    },
+    get: async (path: string) => {
+      if (path === "/repos/upstream-org/product/issues/41/comments") return [{ body, created_at: "2026-12-16T19:00:00Z" }];
+      throw new Error(`unexpected read ${path}`);
+    },
+    graphql: async () => ({ repository: { issue: { viewerCanSetStatus: canSet } } }),
+  });
+  const c = (canSet: boolean) => ({ gh: gh(canSet) as never, ctx: ctxOf({ terms: [] }).ctx });
+  const plan = (reopen: unknown) => ({
+    requests: [
+      { method: "POST", path: "/repos/upstream-org/product/issues/41/comments", body: { body } },
+      { method: "PATCH", path: "/repos/upstream-org/product/issues/41", body: reopen },
+    ],
+    report: { deduplicated: true, number: 41, state: "open", reopened: true, url: issue.html_url },
+  });
+  // An actor who can choose a status resumes only a status-only Backlog plan: the old combined body and a pre-fix
+  // status-less plan would replay the 422, so neither is offered for resume.
+  expect(await proveProductIssue(args, plan({ status: "Backlog" }), c(true))).toEqual({ state: "resume", from: 1 });
+  expect(await proveProductIssue(args, plan({ state: "open", state_reason: "reopened" }), c(true))).toBeUndefined();
+  expect(await proveProductIssue(args, plan({ state: "open", state_reason: "reopened", status: "Backlog" }), c(true))).toBeUndefined();
+  // An issue author without triage reopens only with a status-less body; a status plan is refused.
+  expect(await proveProductIssue(args, plan({ state: "open", state_reason: "reopened" }), c(false))).toEqual({ state: "resume", from: 1 });
+  expect(await proveProductIssue(args, plan({ status: "Backlog" }), c(false))).toBeUndefined();
+  expect(await proveProductIssue(args, plan({ state: "open", state_reason: "reopened", status: "Backlog" }), c(false))).toBeUndefined();
+});
+
 test("the answer says where the report went: a new issue, or an existing one it commented on (deduplicated, with its state), or comments_on", async () => {
   const args = await issue.args!({ fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "It restarts.", evidence: EVIDENCE }, ctxOf({ terms: [] }), false);
   const { ctx } = ctxOf({ terms: [] });
@@ -139,13 +206,25 @@ test("the answer says where the report went: a new issue, or an existing one it 
   expect(hit.requests[0]?.path).toBe("/repos/upstream-org/product/issues/41/comments");
   expect(hit.report).toEqual({ deduplicated: true, number: 41, state: "closed", url: closed.html_url });
   // A completed closure is reopened after the comment, so the report reaches the work again.
-  const completed = await planned({ get: async () => ({ items: [{ ...closed, state_reason: "completed" }] }) });
+  const completedIssue = { ...closed, state_reason: "completed", status: { name: "Done", category: "completed" } };
+  const reopened = (canSet: boolean) => ({
+    get: async () => ({ items: [completedIssue] }),
+    raw: async () => ({ status: 200, headers: {}, body: JSON.stringify(completedIssue) }),
+    graphql: async (doc: string, vars: unknown) => {
+      expect([doc, vars]).toEqual(["issue_status", { owner: "upstream-org", name: "product", number: 41 }]);
+      return { repository: { issue: { viewerCanSetStatus: canSet } } };
+    },
+  });
+  const completed = await planned(reopened(true));
   expect(completed.requests.map((r) => [r.method, r.path])).toEqual([
     ["POST", "/repos/upstream-org/product/issues/41/comments"],
     ["PATCH", "/repos/upstream-org/product/issues/41"],
   ]);
-  expect(completed.requests[1]?.body).toEqual({ state: "open" });
+  expect(completed.requests[1]?.body).toEqual({ status: "Backlog" });
   expect(completed.report).toEqual({ deduplicated: true, number: 41, state: "open", reopened: true, url: closed.html_url });
+  // An issue's author without triage reopens without choosing a status.
+  const author = await planned(reopened(false));
+  expect(author.requests[1]?.body).toEqual({ state: "open", state_reason: "reopened" });
   // A deliberate not_planned or duplicate closure (or one with no reason) is left closed: the comment alone.
   for (const state_reason of ["not_planned", "duplicate", null]) {
     const left = await planned({ get: async () => ({ items: [{ ...closed, state_reason }] }) });
@@ -179,4 +258,42 @@ test("the privacy check still refuses, after scrubbing, content the rewrite cann
   // A plain credential is rewritten, not refused, and a name or host with it.
   const out = await issue.args!({ fingerprint: "product-bug:boot-loop", title: "Boot loop", body: `key ${"gh" + "p_" + "x".repeat(36)} on acme-internal.example`, evidence: EVIDENCE }, ctxOf({ terms: ["acme-internal.example"] }), false);
   expect(out.body).toContain("key [redacted] on [redacted]");
+});
+
+test("a known closed issue still answers when its events read never resolves", async () => {
+  const fingerprint = "product-bug:boot-loop";
+  const issues = [52, 53].map((number) => ({ number, html_url: `https://github.com/upstream-org/product/issues/${number}`, state: "closed", state_reason: "completed", body: `Earlier.\n\n${fingerprint}` }));
+  const gh = {
+    get: (path: string) => (path === "/search/issues" ? Promise.resolve({ total_count: issues.length, items: issues }) : new Promise(() => {})),
+  };
+  const deadline = Date.now() + 1000;
+  const got = await status.run({ fingerprints: [fingerprint] }, { gh: gh as never, ctx: statusCtx(deadline) });
+  expect(got).toEqual({
+    issues: issues.map((i) => ({ fingerprint, number: i.number, url: i.html_url, state: "closed", state_reason: "completed" })),
+  });
+  expect(Date.now()).toBeLessThan(deadline);
+});
+
+test("fingerprints queued behind slow searches still get searched", async () => {
+  const slow = [1, 2, 3, 4].map((n) => `product-bug:slow-${n}`);
+  const queued = "product-bug:queued-one";
+  const issue = { number: 60, html_url: "https://github.com/upstream-org/product/issues/60", state: "open", state_reason: null, body: `Earlier.\n\n${queued}` };
+  const searched: string[] = [];
+  const gh = {
+    get: (path: string, query?: Record<string, string | number>) => {
+      if (path !== "/search/issues") return Promise.resolve([]);
+      const q = String(query?.["q"] ?? "");
+      const asked = [...slow, queued].find((f) => q.includes(f)) ?? "";
+      searched.push(asked);
+      return asked === queued ? Promise.resolve({ total_count: 1, items: [issue] }) : new Promise(() => {});
+    },
+  };
+  const deadline = Date.now() + 1000;
+  const got = await status.run({ fingerprints: [...slow, queued] }, { gh: gh as never, ctx: statusCtx(deadline) });
+  expect(got).toEqual({
+    issues: [{ fingerprint: queued, number: 60, url: issue.html_url, state: "open", state_reason: null }],
+    unresolved: slow.map((fingerprint) => ({ fingerprint, why: "GitHub did not answer before the lookup's deadline" })),
+  });
+  expect(searched).toContain(queued);
+  expect(Date.now()).toBeLessThan(deadline);
 });

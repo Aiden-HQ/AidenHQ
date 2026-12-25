@@ -5,7 +5,7 @@ import { sharedWorld } from "../../../test/shared-world.ts";
 import { until } from "../../../test/until.ts";
 import { drain, finishCheck, newRuns, postOutcome, tick, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
 
-// A one-off review of a pull request link (legacy `code_review_run`): posted to the PR, never gating, and one summary to the asker.
+// A one-off review of a pull request link (`code_review_run`): posted to the PR, never gating, and one summary to the asker.
 
 // One world for the file, emptied before each journey; journeys use their own PRs and filter what they read.
 const fresh = sharedWorld(bootReviewWorld, resetReviewWorld);
@@ -81,18 +81,17 @@ test("a refused one-off post is sent again after its backoff", async () => {
 
 test("a PR link is reviewed once per ask, posted, never gating, and its asker hears one summary", async () => {
   h = await fresh({ code_review: { repos: [] } }, [{ filename: "src/a.ts", additions: 2, deletions: 0 }], OPEN);
-  const got = (await tool(h, "code_review_run", { pr_url: URL, focus: "the retry loop" })) as { task: string; ok: { pr: string; head: string; runs: { run: string; status: string }[] } };
+  const got = (await tool(h, "code_review_run", { pr_url: URL })) as { task: string; ok: { pr: string; head: string; runs: { run: string; status: string }[] } };
   const task = got.task;
   expect(got.ok).toMatchObject({ pr: "acme/app#7", head: A, runs: [{ status: "queued" }] });
   const run = got.ok.runs[0]!.run;
   await started(h, run);
   expect(await newRuns(h)).toHaveLength(1);
-  expect(await h.db.owner.pool.query(`select kind, mandatory, focus, base_ref from ${T}.runs`).then((r) => r.rows)).toEqual([{ kind: "oneoff", mandatory: false, focus: "the retry loop", base_ref: "main" }]);
-  expect((await h.core.store.pool.query("select spec->'spec'->>'focus' as focus from core.sandboxes where kind = 'check'")).rows).toEqual([{ focus: "the retry loop" }]);
+  expect(await h.db.owner.pool.query(`select kind, mandatory, base_ref from ${T}.runs`).then((r) => r.rows)).toEqual([{ kind: "oneoff", mandatory: false, base_ref: "main" }]);
   // A review bound to a head the PR has left is refused; one bound to its head runs.
   expect(await tool(h, "code_review_run", { pr_url: URL, head: "f".repeat(40) })).toMatchObject({ error: expect.stringContaining("not ffffffffffff") });
   // The same ask while its run is going is that run.
-  const again = (await tool(h, "code_review_run", { pr_url: URL, focus: "the retry loop" })) as { task: string; ok: { runs: { run: string }[] } };
+  const again = (await tool(h, "code_review_run", { pr_url: URL })) as { task: string; ok: { runs: { run: string }[] } };
   expect(again.ok.runs.map((r) => r.run)).toEqual([run]);
   // Its finished review is posted, as advice, and the summary waits for the post.
   const filed = (await finishCheck(h, run, { findings: [{ id: "f1", severity: "important", path: "src/a.ts", line: 3, title: "bug", why: "w", evidence: "e" }] })) as { kind: string; tool?: string; ref?: string; args?: { body: string } }[];

@@ -8,10 +8,10 @@
 // in a RUN step can't turn the check green either. And it no longer proves the image builds. Policy as before:
 // --only-fixed --fail-on high. Exceptions (.github/image-scan-exceptions.yaml, read from the base commit) ignore one path
 // in one base image, for files a Dockerfile replaces or never copies out, only while every Dockerfile using that image
-// still meets the exception's condition; or one accepted advisory with no fixed release in one image, until it expires.
-// Accepted risks (.github/image-scan-accepted.yaml, read from the base commit, approved by the PR's review): one finding in one
-// image pinned by digest that no newer upstream release of that image fixes yet, for at most 14 days; an expired entry stops
-// suppressing its finding and is reported as one until the Maintainer renews it (after checking no release fixes it) or drops it.
+// still meets the exception's condition. They are not waivers: no finding is waived there.
+// Accepted risks (.github/image-scan-accepted.yaml, read from the base commit, approved by the PR's review) are the one way to
+// waive a finding: one finding in one image pinned by digest that no newer upstream release of that image fixes yet. Every entry
+// holds until a PR removes it; one that carries an `expires:` date stops suppressing its finding after it and is reported as one.
 // No dependencies, Node 22+; a byte-identical copy is in the app CI template.
 //   node image-scan.ts [--exceptions <file>] [--accepted <file>] [--advisory] [--local <name>=<Dockerfile>]... [--context <Dockerfile>:<name>=<dir>]... [--service-image <ref>]... -- <Dockerfile>...
 //     (options only before --; everything after it is a path, even one that starts with -)
@@ -33,6 +33,8 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
+const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
 // A reference grype may pull: [registry[:port]/]path[:tag]@sha256:<64 hex>, lowercase path components as Docker has them.
 const COMPONENT = "[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*";
 const REPO = `(?:[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::[0-9]{1,5})?/)?${COMPONENT}(?:/${COMPONENT})*`;
@@ -52,8 +54,8 @@ interface Ref { image?: string; local?: string; final: boolean }
 interface Source { stage?: number; scratch?: boolean; ref?: Ref }
 interface Stage { base: Source; runs: string[]; copies: { src: Source; paths: string[] }[]; mounts: Source[] }
 export interface Use { final: boolean; finalRuns: string[]; copies: { paths: string[]; runs: string[] }[]; mounted: boolean }
-export interface Exception { image: string; vulnerability?: string; expires?: string; path?: string; when?: string }
-export interface Accepted { id: string; image: string; expires: string }
+export interface Exception { image: string; path: string; when: string }
+export interface Accepted { id: string; image: string; expires?: string }
 type PlannedImage = { ref: string; uses: (Use & { df: string })[]; service?: boolean };
 
 /**
@@ -185,22 +187,15 @@ export function bases(text: string, local: Set<string> = new Set(), contexts: Se
  * `- { image: node, path: /usr/local/lib/node_modules/npm/**, when: "RUN npm install -g npm@", reason: "…" }`.
  * `when` is the condition that justifies it, checked for every Dockerfile using the image (`meets`).
  */
-export function readExceptions(text: string, now = Date.now()): Exception[] {
+export function readExceptions(text: string): Exception[] {
   const out: Exception[] = [];
   for (const l of text.split("\n")) {
     if (/^\s*(#.*)?$/.test(l) || /^exceptions:\s*$/.test(l)) continue;
-    // An accepted finding with no fix to take yet: one advisory in one image, until a date at most 90 days ahead.
-    const v = /^\s*-\s*\{\s*image:\s*([^,\s]+),\s*vulnerability:\s*(GHSA(?:-[a-z0-9]{4}){3}|CVE-\d{4}-\d{4,}|GO-\d{4}-\d{4,}),\s*expires:\s*(\d{4}-\d{2}-\d{2}),\s*reason:\s*"[^"]+"\s*\}\s*$/.exec(l);
-    if (v) {
-      if (!NAMED.test(v[1]!) || !(Date.parse(v[3]!) - now <= 90 * 86_400_000)) throw new Error(`exception ${show(l.trim())}: an image name and an expiry at most 90 days ahead`);
-      out.push({ image: v[1]!, vulnerability: v[2], expires: v[3] });
-      continue;
-    }
     const m = /^\s*-\s*\{\s*image:\s*([^,\s]+),\s*path:\s*([^,\s]+),\s*when:\s*(build-stage|"RUN [A-Za-z0-9 ._@\/=:-]+"),\s*reason:\s*"[^"]+"\s*\}\s*$/.exec(l);
     // A path names at least two directories before any wildcard: never a whole image or a whole top-level directory.
     if (!m || !NAMED.test(m[1]!) || !/^\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+(\/[A-Za-z0-9._*-]+)*$/.test(m[2]!))
-      throw new Error(`exception ${show(l.trim())} is not { image: <name>, path: /<dir>/<dir or file>[/…], when: build-stage | "RUN <text>", reason: "…" } nor { image: <name>, vulnerability: <id>, expires: <YYYY-MM-DD>, reason: "…" }`);
-    out.push({ image: m[1]!, path: m[2], when: m[3]!.replace(/^"|"$/g, "") });
+      throw new Error(`exception ${show(l.trim())} is not { image: <name>, path: /<dir>/<dir or file>[/…], when: build-stage | "RUN <text>", reason: "…" }; a finding is waived in image-scan-accepted.yaml, never here`);
+    out.push({ image: m[1]!, path: m[2]!, when: m[3]!.replace(/^"|"$/g, "") });
   }
   return out;
 }
@@ -211,24 +206,19 @@ const PINNED = new RegExp(`^${REPO}(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?@sha25
 
 /**
  * Accepted risks, one flow-style line each, every other line a comment, blank or `accepted:`:
- * `- { id: GO-2026-6888, image: grafana/grafana:13.3.0, expires: 2026-11-30, reason: "…" }`. Returns the entries in
- * force and the expired ones (reported as findings: the Maintainer renews or drops them).
+ * `- { id: GO-2026-6888, image: grafana/grafana:13.3.0@sha256:…, reason: "…" }`: an optional `expires: <YYYY-MM-DD>` (before `reason`) ends it.
+ * Returns the entries in force and the expired ones (reported as findings).
  */
 export function readAccepted(text: string, now = Date.now()): { entries: Accepted[]; expired: Accepted[] } {
   const entries: Accepted[] = [], expired: Accepted[] = [];
   for (const l of text.split("\n")) {
     if (/^\s*(#.*)?$/.test(l) || /^accepted:\s*$/.test(l)) continue;
-    const m = /^\s*-\s*\{\s*id:\s*([^,\s]+),\s*image:\s*([^,\s]+),\s*expires:\s*(\d{4}-\d{2}-\d{2}),\s*reason:\s*"[^"]{12,}"\s*\}\s*$/.exec(l);
-    if (!m || !ADVISORY.test(m[1]!) || !PINNED.test(m[2]!) || Number.isNaN(Date.parse(m[3]!)))
-      throw new Error(`accepted risk ${show(l.trim())} is not { id: <GHSA-…, CVE-… or GO-…>, image: <name[:tag]@sha256:…>, expires: <YYYY-MM-DD>, reason: "…" }`);
-    // The entry stays in force through the end of its expiry date; the cap is whole calendar days (UTC) from today's date, so
-    // a date exactly 14 days out passes and 15 fails, matching the header.
-    const today = new Date(now);
-    const days = Math.round((Date.UTC(Number(m[3]!.slice(0, 4)), Number(m[3]!.slice(5, 7)) - 1, Number(m[3]!.slice(8, 10)))
-      - Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate())) / 86_400_000);
-    if (days > 14) throw new Error(`accepted risk ${show(l.trim())}: expires at most 14 days ahead`);
-    const until = Date.parse(m[3]!) + 86_400_000;
-    (now < until ? entries : expired).push({ id: m[1]!, image: m[2]!, expires: m[3]! });
+    const m = /^\s*-\s*\{\s*id:\s*([^,\s]+),\s*image:\s*([^,\s]+),\s*(?:expires:\s*(\d{4}-\d{2}-\d{2}),\s*)?reason:\s*"[^"]{12,}"\s*\}\s*$/.exec(l);
+    if (!m || !ADVISORY.test(m[1]!) || !PINNED.test(m[2]!) || (m[3] !== undefined && Number.isNaN(Date.parse(m[3]))))
+      throw new Error(`accepted risk ${show(l.trim())} is not { id: <GHSA-…, CVE-… or GO-…>, image: <name[:tag]@sha256:…>, [expires: <YYYY-MM-DD>,] reason: "…" }`);
+    // A dated entry stays in force through the end of its expiry date.
+    const lastMoment = m[3] === undefined ? Infinity : Date.parse(m[3]) + 86_400_000;
+    (now < lastMoment ? entries : expired).push({ id: m[1]!, image: m[2]!, expires: m[3] });
   }
   return { entries, expired };
 }
@@ -320,22 +310,18 @@ export function plan(dockerfiles: string[], { root, local = new Map(), services 
  * The paths to ignore in one image: a path whose exceptions (one or more, any of them may hold) cover every use of the
  * image, and why each other path isn't ignored.
  */
-export function ignored(image: PlannedImage, exceptions: Exception[], now = Date.now()) {
-  const ignore: string[] = [], vulnerabilities: string[] = [], skipped: string[] = [];
+export function ignored(image: PlannedImage, exceptions: Exception[]) {
+  const ignore: string[] = [], skipped: string[] = [];
   const mine = exceptions.filter((x) => x.image === nameOf(image.ref));
-  for (const e of mine.filter((x) => x.vulnerability)) {
-    if (now < Date.parse(e.expires!) + 86_400_000) vulnerabilities.push(e.vulnerability!);
-    else skipped.push(`${e.vulnerability} not ignored: its exception expired on ${e.expires}`);
-  }
-  for (const path of new Set(mine.filter((x) => x.path).map((e) => e.path))) {
+  for (const path of new Set(mine.map((e) => e.path))) {
     // A service image ships as its registry publishes it: no Dockerfile builds on it, so no path exception can hold.
     if (image.service) { skipped.push(`${path} not ignored: ${nameOf(image.ref)} is a module service image, published as it is`); continue; }
     const forPath = mine.filter((e) => e.path === path);
     const miss = image.uses.find((u) => !forPath.some((e) => meets(e, u)));
     if (miss) skipped.push(`${path} not ignored: ${miss.df} meets none of its conditions (${forPath.map((e) => e.when).join("; ")})`);
-    else ignore.push(path!);
+    else ignore.push(path);
   }
-  return { ignore, vulnerabilities, skipped };
+  return { ignore, skipped };
 }
 
 export function main(argv: string[]): number {
@@ -362,12 +348,12 @@ export function main(argv: string[]): number {
       else if (argv[i] === "--accepted") accepted = readAccepted(readFileSync(argv[++i]!, "utf8"));
       else throw new Error(`${show(argv[i])} is not an option; paths go after --`);
     }
-  } catch (e) { console.log(`::error::${(e as Error).message}`); return 1; }
+  } catch (e) { console.log(`::error::${errText(e)}`); return 1; }
   const root = process.cwd();
   console.log("image-scan scans each image's directory (lock files, manifests), the base images its Dockerfile names and each module service image named outright, without building anything.");
   console.log("::warning::Not covered: packages that RUN steps install (apt, pip, downloads) and ADD downloads. Only base-image and lock-file changes are proven here.");
   let p: ReturnType<typeof plan>;
-  try { p = plan(dockerfiles, { root, local, services, contexts }); } catch (e) { console.log(`::error::${(e as Error).message}`); return 1; }
+  try { p = plan(dockerfiles, { root, local, services, contexts }); } catch (e) { console.log(`::error::${errText(e)}`); return 1; }
   for (const n of p.notes) console.log(n);
   // grype runs from an empty directory, as its HOME too, with its own config and no other environment: nothing in the
   // checkout or the job (a .grype.yaml, GRYPE_* variables) configures it.
@@ -381,11 +367,11 @@ export function main(argv: string[]): number {
   // findings through with exit 0, but a scan that did not run is a cannot-run failure in both modes. An expired acceptance no
   // longer suppresses its finding and is reported like one: it is bookkeeping, not a scan that couldn't run.
   let findings = false, failed = false, n = 0;
-  for (const e of accepted.expired) { console.log(`::error::accepted risk ${e.id} in ${e.image} expired on ${e.expires} (.github/image-scan-accepted.yaml): renew it (after checking no release fixes it) or drop it`); findings = true; }
-  const scan = (label: string, target: string, { ignore = [], vulnerabilities = [], risks = [] }: { ignore?: string[]; vulnerabilities?: string[]; risks?: string[] }, ...extra: string[]) => {
+  for (const e of accepted.expired) { console.log(`::error::accepted risk ${e.id} in ${e.image} expired on ${e.expires} (.github/image-scan-accepted.yaml): drop the entry`); findings = true; }
+  const scan = (label: string, target: string, { ignore = [], risks = [] }: { ignore?: string[]; risks?: string[] }, ...extra: string[]) => {
     const config = join(cwd, `grype-${++n}.yaml`);
-    writeFileSync(config, JSON.stringify({ ignore: [...ignore.map((path) => ({ package: { location: path } })), ...[...vulnerabilities, ...risks].map((vulnerability) => ({ vulnerability }))] }) + "\n");
-    for (const x of [...ignore, ...vulnerabilities]) console.log(`${label}: ignoring ${x} (.github/image-scan-exceptions.yaml)`);
+    writeFileSync(config, JSON.stringify({ ignore: [...ignore.map((path) => ({ package: { location: path } })), ...risks.map((vulnerability) => ({ vulnerability }))] }) + "\n");
+    for (const x of ignore) console.log(`${label}: ignoring ${x} (.github/image-scan-exceptions.yaml)`);
     for (const x of risks) console.log(`${label}: accepting ${x} (.github/image-scan-accepted.yaml)`);
     // grype's output names files and packages from the repository and the images: no workflow commands inside it.
     const token = randomBytes(16).toString("hex");
@@ -401,9 +387,9 @@ export function main(argv: string[]): number {
   };
   for (const d of p.dirs) scan(`directory ${d}`, `dir:${resolve(root, d)}`, {});
   for (const i of p.images) {
-    const { ignore, vulnerabilities, skipped } = ignored(i, exceptions);
+    const { ignore, skipped } = ignored(i, exceptions);
     for (const s of skipped) console.log(`image ${i.ref}: ${s}`);
-    scan(`image ${i.ref}`, `registry:${i.ref}`, { ignore, vulnerabilities, risks: acceptedFor(i.ref, accepted.entries) }, "--platform", "linux/amd64");
+    scan(`image ${i.ref}`, `registry:${i.ref}`, { ignore, risks: acceptedFor(i.ref, accepted.entries) }, "--platform", "linux/amd64");
   }
   return failed || (findings && !advisory) ? 1 : 0;
 }

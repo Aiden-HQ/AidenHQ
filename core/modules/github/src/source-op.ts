@@ -1,14 +1,16 @@
-import { entriesOf, readOwn, z, type HostApi } from "@aidenhq/core-sdk";
+import { readOwn, z, type HostApi } from "@aidenhq/core-sdk";
 import { client as sourceClient, type Config } from "./api.ts";
 import type { GitHub } from "./client.ts";
 import { watched } from "./needs.ts";
 import { rates } from "./rate.ts";
+import { signatureOf } from "./signed.ts";
 import { githubSource, watchedRepos } from "./source.ts";
 
 // The github source's ops (decl, scopes, start, fetch), answered from the source mapping over the host's http.fetch.
 // What to cover comes from the module's settings.
 const list = (v: unknown): string[] => z.array(z.string()).catch([]).parse(v);
 const Row = z.object({ value: z.unknown() });
+const Echoed = z.object({ echo: z.enum(["own", "pending", "none"]) });
 
 // Whether the change feed reports a repository's events: the same definition its scopes come from (source.ts `watchedRepos`).
 export async function feedWatches(gh: GitHub, ctx: HostApi, full: string): Promise<boolean> {
@@ -29,21 +31,15 @@ export function configOf(ctx: HostApi): Config {
       throw err;
     }
   };
-  // The repos approval-carry turned on are read by the feed too: the module takes its events from it.
+  // The repos approval-carry turned on are read by the feed too: the module takes its events from it. Its `mode:model` is data the
+  // fetch reads (`queued`), and only an enabled entry counts, so this one setting stays a named read; every other consumer declares its repos.
   const enabled = async (): Promise<Record<string, string>> => {
     const row = await one("approval_carry");
     const repos = z.object({ repos: z.record(z.string(), z.object({ enabled: z.boolean().optional(), mode: z.string().optional(), model: z.string().optional() }).loose()) }).safeParse(row);
     return repos.success ? Object.fromEntries(Object.entries(repos.data.repos).filter(([, v]) => v.enabled === true).map(([k, v]) => [k.toLowerCase(), `${v.mode ?? ""}:${v.model ?? ""}`])) : {};
   };
-  // The repos the install's features name (legacy watched them as the code host's managed repos and the subscribers' resources):
-  // the product repo, the Maintainer's, and those code review and Ship list.
-  const named = async (): Promise<string[]> => {
-    const [product, maintained, review, ship] = await Promise.all(["github_product_repo", "maintainer_repos", "code_review", "ship"].map(one));
-    const reviewed = z.object({ repos: z.array(z.object({ repo: z.string() }).loose().catch({ repo: "" })) }).loose().safeParse(review).data?.repos.map((r) => r.repo) ?? [];
-    const shipped = Object.keys(z.object({ repos: z.record(z.string(), z.unknown()) }).loose().safeParse(ship).data?.repos ?? {});
-    const listed = entriesOf(maintained).map((e) => (typeof e === "string" ? e : z.object({ repo: z.string() }).loose().catch({ repo: "" }).parse(e).repo));
-    return [...(typeof product === "string" ? [product] : []), ...listed, ...reviewed, ...shipped].map((r) => r.trim()).filter(Boolean);
-  };
+  // The repos the loaded modules' settings list for the feed (`feed_repos`, read through the host): the product repo, the Maintainer's, code review's, Ship's, and any other consumer's.
+  const named = async (): Promise<string[]> => z.array(z.string()).parse(await ctx.host("settings.feed_repos", {}));
   const deployBranches = async () => z.array(z.object({ repo: z.string(), branch: z.string() })).parse(await ctx.host("codehost.deploy_branches", {}));
   const fleetOrg = async () => {
     const v = z.record(z.string(), Row).parse(await ctx.host("settings.read", { keys: ["github_fleet_org"] }))["github_fleet_org"]?.value;
@@ -63,7 +59,9 @@ export function configOf(ctx: HostApi): Config {
   };
   const noEmail = async (after: string) => z.array(z.object({ user_id: z.string(), handle: z.string() })).parse(await readOwn(ctx, "no_email", [after]));
   const jobsRead = async (repo: string, runIds: string[]) => z.array(z.object({ run_id: z.string(), jobs_attempt: z.number() })).parse(await readOwn(ctx, "jobs_read", [repo, runIds]));
+  const activity = async () => z.array(z.object({ repo: z.string(), baselined: z.boolean(), last_at: z.coerce.date().nullable().transform((d) => d?.toISOString() ?? null) })).parse(await readOwn(ctx, "activity", []));
   return {
+    activity,
     noEmail,
     jobsRead,
     watchedOrgs: async () => [await fleetOrg(), ...(await shipFleet()).orgs].filter(Boolean),
@@ -71,6 +69,7 @@ export function configOf(ctx: HostApi): Config {
     coverage: () => get("github_warehouse_coverage"),
     repos: async () => [...new Map([...(await named()), ...(await get("github_repos")), ...Object.keys(await enabled()), ...(await shipFleet()).repos].map((r) => [r.toLowerCase(), r])).values()],
     queued: enabled,
+    signature: () => signatureOf(ctx),
     deployBranches,
   };
 }
@@ -91,7 +90,7 @@ export async function sourceOp(rest: string, input: unknown, ctx: HostApi): Prom
   // "now" is the kernel's (a start's live_since, a fetch's read time), so a replay at another time asks what its tape holds and
   // names its events as the recording did.
   const kernelNow = op === "start" ? Start.parse(input).now : op === "fetch" ? Fetch.parse(input).now : undefined;
-  const source = githubSource({ http: watched(ctx), now: () => (kernelNow ? Date.parse(kernelNow) : Date.now()), config: configOf(ctx), appLogin: async () => z.object({ login: z.string() }).nullable().parse(await ctx.host("app.identity", {}))?.login, rates, warn: (m) => process.stderr.write(`${m}\n`) });
+  const source = githubSource({ http: watched(ctx), now: () => (kernelNow ? Date.parse(kernelNow) : Date.now()), config: configOf(ctx), appLogin: async () => z.object({ login: z.string() }).nullable().parse(await ctx.host("app.identity", {}))?.login, echo: async (target, text) => Echoed.parse(await ctx.host("writes.echo", { target, text })).echo, rates, warn: (m) => process.stderr.write(`${m}\n`) });
   if (op === "decl") return { decl: source.decl, listen: false };
   if (op === "scopes") return source.scopes(z.object({ account: z.string() }).parse(input).account);
   if (op === "start") {

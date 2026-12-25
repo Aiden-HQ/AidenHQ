@@ -1,6 +1,6 @@
 // What the board's page shows: each watched repo, and its open pull requests with the gate's verdict and the findings still open.
 import { isMap, type HostApi } from "@aidenhq/core-sdk";
-import { DEFAULT_MODEL, ENGINES, PRESETS, entryOf, type Entry } from "./config.ts";
+import { canonicalSetting, comboEfforts, DEFAULT_MODEL, PRESETS } from "./config.ts";
 import { DEFAULT_RULES } from "../recipe/tiers.ts";
 import { verdict } from "./rubric.ts";
 import { loadConfig, readSetting } from "./settings.ts";
@@ -17,14 +17,11 @@ const MODELS = [...new Set([DEFAULT_MODEL, ...Object.values(PRESETS).flatMap((p)
 export async function overview(_input: unknown, ctx: HostApi) {
   const cfg = await loadConfig(ctx);
   // The setting as saved (a repo's own fields only): the sheet shows which fields differ from the defaults.
-  const saved = await readSetting(ctx, "code_review");
+  const saved = canonicalSetting(await readSetting(ctx, "code_review")).value;
   const own = (isMap(saved) && Array.isArray(saved.repos) ? saved.repos : []).filter(isMap);
   const out = await ctx.db.tx(async (tx) => {
     const repos = [];
-    // The fleet org's repos with PRs tracked are watched by default, as the subscriber reviews them.
-    const fleet = cfg.fleet ? (await tx.query("select distinct repo from prs where repo like $1 and open order by repo", [`${cfg.fleet}/%`])).rows.flatMap((r) => entryOf(cfg, text(r.repo)) ?? []) : [];
-    const watched: Entry[] = [...cfg.repos, ...fleet.filter((f) => !cfg.repos.some((e) => e.repo === f.repo))];
-    for (const e of watched) {
+    for (const e of cfg.repos) {
       const total = Number((await tx.query("select count(*)::int as n from prs where repo = $1 and open", [e.repo])).rows[0]?.n);
       const { rows } = await tx.query("select number, head, author, draft, fork, tier, tier_why, split_part(coalesce(intent, ''), E'\n', 1) as title from prs where repo = $1 and open order by number desc limit $2", [e.repo, PRS_PER_REPO]);
       const prs = [];
@@ -37,7 +34,7 @@ export async function overview(_input: unknown, ctx: HostApi) {
         const open = (await tx.query("select id, severity, path, line, title from findings where repo = $1 and number = $2 and outcome is null order by (severity = 'important') desc, id", [e.repo, at.number])).rows;
         prs.push({ number: at.number, head: text(r.head), title: text(r.title).slice(0, 200), awaits_fork: e.forks === "manual" && unasked.has(at.number), author: text(r.author), draft: r.draft === true, fork: r.fork === true, tier: text(r.tier) || null, why: text(r.tier_why), verdict: v.verdict, blocked: v.open_important > 0, requires_review: v.requires_review, reasons: v.reasons.map((x) => x.text), findings: open });
       }
-      repos.push({ repo: e.repo, fleet: Boolean(cfg.fleet) && e.repo.startsWith(`${cfg.fleet}/`), listed: cfg.repos.some((x) => x.repo === e.repo), preset: e.preset, repo_class: e.repo_class, drafts: e.drafts, forks: e.forks, rules: e.rules, tiers: e.tiers, ignore: e.ignore, max_nits: e.max_nits, setting: own.find((x) => text(x.repo).toLowerCase() === e.repo) ?? null, total, prs });
+      repos.push({ repo: e.repo, preset: e.preset, repo_class: e.repo_class, drafts: e.drafts, forks: e.forks, rules: e.rules, tiers: e.tiers, ignore: e.ignore, max_nits: e.max_nits, setting: own.find((x) => text(x.repo).toLowerCase() === e.repo) ?? null, total, prs });
     }
     // The week: PRs reviewed, findings reported and spend, over the runs that ended in the last seven days (a carried or repo review is no PR review).
     const week = (await tx.query(
@@ -47,7 +44,7 @@ export async function overview(_input: unknown, ctx: HostApi) {
     // What each reviewer has cost per review so far, by moment: the editor says what a change to the reviewers adds.
     const costs = (await tx.query("select engine, model, effort, moment, count(*)::int as n, avg((review->>'cost_usd')::float8) as usd from runs where status = 'done' and number > 0 and kind <> 'carried' and review->>'cost_usd' is not null group by engine, model, effort, moment")).rows.map((c) => ({ engine: text(c.engine), model: text(c.model), effort: text(c.effort), moment: text(c.moment), n: Number(c.n), usd: Number(c.usd) }));
     const day = Number((await tx.query("select coalesce(sum((review->>'cost_usd')::float8), 0) as usd from runs where status = 'done' and ended_at > now() - interval '1 day'")).rows[0]?.usd);
-    return { repos, errors: cfg.errors, presets: PRESETS, default_rules: DEFAULT_RULES, engines: Object.fromEntries(Object.entries(ENGINES).map(([k, v]) => [k, v.efforts])), models: MODELS, week: { reviewed: Number(week?.reviewed), findings: Number(week?.findings), usd: Number(week?.usd) }, day_usd: day, costs };
+    return { repos, errors: cfg.errors, notices: cfg.notices, presets: PRESETS, default_rules: DEFAULT_RULES, engines: comboEfforts(), models: MODELS, week: { reviewed: Number(week?.reviewed), findings: Number(week?.findings), usd: Number(week?.usd) }, day_usd: day, costs };
   });
   return out;
 }

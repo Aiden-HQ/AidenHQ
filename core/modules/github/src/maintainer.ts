@@ -1,35 +1,32 @@
 import { createHash } from "node:crypto";
-import { ACTIONS, AUTHORITIES, BUILD_LABEL, closedIssues, DECISION_LABEL, entriesOf, parseRepos, RepoInput, TRIAGE, TRUST_ROLES, VERDICT_LABELS, VERDICTS, z, type HostApi, type MaintainedRepo } from "@aidenhq/core-sdk";
-import { HttpError, Refused, request, type GitHub } from "./client.ts";
+import { RepoInput, z, type HostApi } from "@aidenhq/core-sdk";
+import { ACTIONS, AUTHORITIES, BUILD_LABEL, closedIssues, DECISION_LABEL, entriesOf, labelIs, parseRepos, readMaintainedRepos, TRIAGE, TRUST_ROLES, VERDICT_LABELS, VERDICTS, type MaintainedRepo } from "@aidenhq/core-sdk/official";
+import { HttpError, MEMBERS, rawOf, Refused, reopenFor, request, type GitHub, type IssueStatus } from "./client.ts";
 import { decisionGate, CITE_HELP } from "./decision-gate.ts";
 import { filedReport, instanceOrigin, signedClean } from "./product.ts";
 import { labelNames } from "./reads.ts";
 import { cleaned, outside, publicText } from "./scrub.ts";
+import { endsLinkingUs } from "./signed.ts";
 import { publicTerms } from "./product.ts";
-import { graduate } from "./graduate.ts";
 import { read, write, type Ctx, type Read, type Write } from "./tool.ts";
 
 // The Maintainer's GitHub tools: the repos in `maintainer_repos` and no other, each trusting a label only from a collaborator
 // holding one of the repo's trusted roles (the owner's login is an admin, so its labels count). The issue's text and author
-// never decide trust. Ported from the legacy github-mcp maintainer.ts: reads here, each write a plan the kernel sends.
+// never decide trust. Reads here, each write a plan the kernel sends.
 
 const PAGE_CAP = 10;
 // GitHub's author associations that mean the author belongs to the repo.
-const MEMBERS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 const ISSUE_CAP = 200;
 const TREE_CAP = 5000;
 const TREE_DEPTH = 20;
 const FILE_CAP = 256 * 1024;
 
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
-// The two fixed labels match exactly (the owner's word is `agent-build`, not a case variant); a repo's own label keeps GitHub's case-insensitive reading.
-const named = (x: string, label: string) => (label === BUILD_LABEL || label === DECISION_LABEL ? x === label : same(x, label));
 
 /** The maintained repos as the install lists them now. A list that doesn't parse refuses every tool with that reason. */
 export async function maintained(ctx: HostApi): Promise<MaintainedRepo[]> {
-  const got = z.object({ maintainer_repos: z.object({ value: z.unknown() }).optional() }).parse(await ctx.host("settings.read", { keys: ["maintainer_repos"] }));
   try {
-    return parseRepos(got.maintainer_repos?.value);
+    return await readMaintainedRepos(ctx);
   } catch (err) {
     throw new Refused(err instanceof Error ? err.message : String(err));
   }
@@ -94,14 +91,14 @@ export async function labelEvents(gh: GitHub, r: MaintainedRepo, number: number,
     for (const e of batch) {
       if (e.event !== "labeled" && e.event !== "unlabeled") continue;
       const label = String(e.label?.name ?? "");
-      if (!label || (o.only && !named(label, o.only))) continue;
+      if (!label || (o.only && !labelIs(label, o.only))) continue;
       const login = e.actor?.login;
       const bot = e.performed_via_github_app != null || login?.toLowerCase().endsWith("[bot]") === true;
       let trusted = false;
       if (bot) {
         // App trust applies only to an issue's label other than agent-build. For agent-build or a pull request a bot event is
         // refused without consulting the App, so a failed identity read cannot turn one of those into a refusal.
-        if (!named(label, BUILD_LABEL) && !(await isPr())) {
+        if (!labelIs(label, BUILD_LABEL) && !(await isPr())) {
           const who = await identity();
           const via = e.performed_via_github_app?.id;
           const viaApp = who !== undefined && via != null && String(via) === who.id;
@@ -127,8 +124,9 @@ export async function labelEvents(gh: GitHub, r: MaintainedRepo, number: number,
   // The owner approved the issue as it read then: a later title or body edit withdraws `agent-build` until it is relabelled.
   const build = events.filter((e) => e.label === BUILD_LABEL).at(-1);
   if (build?.action === "labeled" && build.trusted) {
-    const edited = await lastEdited(gh, r, number);
-    if (edited && Date.parse(edited) > Date.parse(build.created_at)) Object.assign(build, { trusted: false, stale: true });
+    // A pull request's text edits are not read here (its edit time is an issue's), so its approval can't be checked: never trusted.
+    const edited = (await isPr()) ? undefined : await lastEdited(gh, r, number);
+    if (edited === undefined || (edited && Date.parse(edited) > Date.parse(build.created_at))) Object.assign(build, { trusted: false, ...(edited ? { stale: true } : {}) });
   }
   return events;
 }
@@ -140,11 +138,11 @@ async function lastEdited(gh: GitHub, r: MaintainedRepo, number: number): Promis
 }
 
 const latestLabel = (events: LabelEvent[], label: string): LabelEvent | undefined => {
-  const e = events.filter((x) => named(x.label, label)).at(-1);
+  const e = events.filter((x) => labelIs(x.label, label)).at(-1);
   return e?.action === "labeled" ? e : undefined;
 };
 
-type GhIssue = { number: number; title: string; html_url: string; updated_at: string; state: string; state_reason?: string | null; body?: string | null; labels: (string | { name: string })[]; pull_request?: unknown };
+type GhIssue = { number: number; title: string; html_url: string; updated_at: string; state: string; state_reason?: string | null; status?: IssueStatus; body?: string | null; labels: (string | { name: string })[]; pull_request?: unknown };
 
 /** The issue's current fix-label state; an untrusted label refuses, so nothing acts on a stranger's word. */
 export async function assertTrusted(gh: GitHub, r: MaintainedRepo, number: number): Promise<{ labels: string[]; pull_request: boolean }> {
@@ -213,14 +211,17 @@ export const maintainerReads: Record<string, Read> = {
     },
   ),
   github_label_events: read(
-    "One maintained repo issue's timeline reduced to label events: label, action, actor login, the actor's app_id/app_slug, created_at and `trusted`. No issue text. A label is trusted only when the fleet's own App added it on an issue, or a collaborator with one of the repo's trusted roles added it. A timeline too long to read to its end answers `unreadable` (why) with no events: no label on it is trusted.",
+    "One maintained repo issue's timeline reduced to label events (with the issue's `state` now): label, action, actor login, the actor's app_id/app_slug, created_at and `trusted`. No issue text. A label is trusted only when the fleet's own App added it on an issue, or a collaborator with one of the repo's trusted roles added it. A timeline too long to read to its end answers `unreadable` (why) with no events: no label on it is trusted.",
     z.object({ repo, number: issueNo, label: z.string().min(1).max(100).optional() }),
     async (a, { gh, ctx }) => {
       const r = await target(ctx, a.repo);
+      // `pull_request`: the number is a pull request's, which no Maintainer work on an issue applies to (the caller drops it).
+      const issue = await gh.get<GhIssue>(`/repos/${r.owner}/${r.name}/issues/${a.number}`);
+      const pull_request = Boolean(issue.pull_request);
       try {
-        return { repo: r.repo, number: a.number, events: await labelEvents(gh, r, a.number, { ...(a.label ? { only: a.label } : {}), isPr: async () => Boolean((await gh.get<GhIssue>(`/repos/${r.owner}/${r.name}/issues/${a.number}`)).pull_request) }) };
+        return { repo: r.repo, number: a.number, state: issue.state, pull_request, events: await labelEvents(gh, r, a.number, { ...(a.label ? { only: a.label } : {}), isPr: async () => pull_request }) };
       } catch (err) {
-        if (err instanceof Unreadable) return { repo: r.repo, number: a.number, events: [], unreadable: err.message };
+        if (err instanceof Unreadable) return { repo: r.repo, number: a.number, state: issue.state, pull_request, events: [], unreadable: err.message };
         throw err;
       }
     },
@@ -271,11 +272,11 @@ export const maintainerReads: Record<string, Read> = {
     },
   ),
   github_pr_fixes: read(
-    "A maintained repo's closed pull request as the Maintainer's code reads it: whether it merged into the default branch, its merge commit, and the issues its body names as its fix (`refs`: a bundle's `Refs`, which leaves the issue open) with each one's state now.",
+    "A maintained repo's pull request as the Maintainer's code reads it: its state, whether it merged into the default branch, its merge commit, and every issue its body says it closes (`closing`), and the issues it names as its fix, up to 20 (`refs`: a bundle's `Refs`, which leaves the issue open) with each one's state now.",
     z.object({ repo, number: issueNo }),
     async (a, { gh, ctx }) => {
       const r = await target(ctx, a.repo);
-      const pr = z.looseObject({ merged: z.boolean().optional(), merge_commit_sha: z.string().nullable().optional(), body: z.string().nullable().optional(), base: z.looseObject({ ref: z.string(), repo: z.looseObject({ default_branch: z.string() }) }) }).parse(await gh.get(`/repos/${r.owner}/${r.name}/pulls/${a.number}`));
+      const pr = z.looseObject({ state: z.string(), merged: z.boolean().optional(), merge_commit_sha: z.string().nullable().optional(), body: z.string().nullable().optional(), base: z.looseObject({ ref: z.string(), repo: z.looseObject({ default_branch: z.string() }) }) }).parse(await gh.get(`/repos/${r.owner}/${r.name}/pulls/${a.number}`));
       const fixes = [];
       const named = fixRefs(String(pr.body ?? ""), r.repo);
       for (const n of [...new Set([...named.closes, ...named.refs])].slice(0, 20)) {
@@ -286,7 +287,7 @@ export const maintainerReads: Record<string, Read> = {
           if (!(err instanceof HttpError && err.status === 404)) throw err;
         }
       }
-      return { repo: r.repo, number: a.number, merged: pr.merged === true, merge_sha: pr.merge_commit_sha ?? null, into_default: pr.base.ref === pr.base.repo.default_branch, fixes };
+      return { repo: r.repo, number: a.number, state: pr.state, merged: pr.merged === true, merge_sha: pr.merge_commit_sha ?? null, into_default: pr.base.ref === pr.base.repo.default_branch, closing: named.closes, fixes };
     },
   ),
   github_repo_tree: read(
@@ -322,7 +323,6 @@ export const maintainerReads: Record<string, Read> = {
 };
 
 const Comment = z.object({ issue_url: z.string().optional(), user: z.object({ login: z.string().optional(), type: z.string().optional() }).nullable().optional(), performed_via_github_app: z.unknown().optional(), body: z.string().optional(), created_at: z.string().optional(), html_url: z.string().optional(), node_id: z.string().optional() });
-const FOOTER = /\(https:\/\/aidenhq\.ai\)[^\n]*\s*$/;
 
 async function decisionComment(gh: GitHub, r: MaintainedRepo, number: number, comment: number) {
   const no = (reason: string) => ({ repo: r.repo, number, comment, trusted: false, reason });
@@ -337,7 +337,7 @@ async function decisionComment(gh: GitHub, r: MaintainedRepo, number: number, co
   const author = String(k.user?.login ?? "");
   const text = String(k.body ?? "");
   if (!author || k.user?.type === "Bot" || author.endsWith("[bot]") || k.performed_via_github_app) return no("an App or bot wrote it");
-  if (FOOTER.test(text)) return no("an agent wrote it");
+  if (endsLinkingUs(text)) return no("an agent wrote it");
   if (!(await trustedRole(gh, r, author))) return no(`${author} is not a collaborator with one of the repo's trusted roles`);
   let issue: GhIssue;
   try {
@@ -346,7 +346,7 @@ async function decisionComment(gh: GitHub, r: MaintainedRepo, number: number, co
     if (e instanceof HttpError && e.status === 404) return no(`#${number} no longer exists`);
     throw e;
   }
-  if (issue.pull_request || issue.state !== "open" || !labelNames(issue).some((l) => named(l, DECISION_LABEL))) return no(`#${number} is not an open issue labelled ${DECISION_LABEL}`);
+  if (issue.pull_request || issue.state !== "open" || !labelNames(issue).some((l) => labelIs(l, DECISION_LABEL))) return no(`#${number} is not an open issue labelled ${DECISION_LABEL}`);
   let label: LabelEvent | undefined;
   try {
     label = latestLabel(await labelEvents(gh, r, number, { only: DECISION_LABEL, isPr: async () => Boolean(issue.pull_request) }), DECISION_LABEL);
@@ -380,7 +380,7 @@ async function decisionComment(gh: GitHub, r: MaintainedRepo, number: number, co
 // A close's note must cite a PR as owner/name#number or its full /pull/ URL: a bare "PR #<n>" links nowhere.
 const BARE_PR = /(?<!\w)PR\s*#\s*\d+\b/gi;
 const OWNER_NAME_PR = /(?<![\w./:-])[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#\d+\b/g;
-export function noteProblem(note: string, state: "open" | "closed"): string | undefined {
+function noteProblem(note: string, state: "open" | "closed"): string | undefined {
   if (state !== "closed") return undefined;
   const cited = [...note.matchAll(OWNER_NAME_PR)].map((m) => ({ from: m.index ?? 0, to: (m.index ?? 0) + m[0].length }));
   for (const m of note.matchAll(BARE_PR)) {
@@ -395,19 +395,15 @@ const LabelArgs = z.object({
   number: issueNo,
   action: z.enum(["add", "remove"]),
   label: z.string().min(1).max(100).optional(),
-  authority: z.enum(AUTHORITIES).optional().describe("Only for adding needs-decision: what the owner alone must decide (money, credential, security_tradeoff or user_visible)"),
+  authority: z.enum(AUTHORITIES).optional().describe("Only for adding needs-decision: what the owner alone must decide (money, credential, security_tradeoff, user_visible or large_impact)"),
   evidence: z.string().trim().min(10).max(400).optional().describe("Only for adding needs-decision: one sentence saying why that authority is at stake"),
   decision_ref: z.string().trim().min(8).max(300).optional().describe(CITE_HELP),
 });
 const StateArgs = z.object({ repo, number: issueNo, state: z.enum(["open", "closed"]), reason: z.enum(["completed", "not_planned"]).optional(), note: z.string().min(1).max(60_000).optional() });
 
-/** The one label a pull request may carry or lose here: the one the repo's `legacy-tree` check reads (.github/ci/legacy-tree.ts). */
-const PR_LABEL = "legacy";
-
-/** The one label a call may change: the repo's fix label, needs-decision or a verdict label (`agent-build` is the owner's own), or `legacy` on a pull request. */
+/** The one label a call may change: the repo's fix label, needs-decision or a verdict label (`agent-build` is the owner's own). */
 function labelFor(r: MaintainedRepo, label: string | undefined): string {
   if (label !== undefined && same(label, BUILD_LABEL)) throw new Refused(`${BUILD_LABEL} is the owner's label`);
-  if (label !== undefined && same(label, PR_LABEL)) return PR_LABEL;
   if (label === undefined || same(label, r.fix_label)) return r.fix_label;
   const which = [DECISION_LABEL, ...Object.values(VERDICT_LABELS)].find((l) => same(label, l));
   if (!which) throw new Refused(`only the ${[r.fix_label, DECISION_LABEL, ...Object.values(VERDICT_LABELS)].join(", ")} labels may be changed on ${r.repo}`);
@@ -421,7 +417,7 @@ function decisionNeedsAuthority(r: MaintainedRepo, which: string, a: z.infer<typ
 }
 
 
-/** Adding needs-decision passes the gate: the owner's repos only, never an answered question, and user_visible only for a recorded decision it reverses. */
+/** Adding needs-decision passes the gate: the owner's repos only, never an answered question, and user_visible only for a recorded decision it reverses (large_impact needs only its evidence). */
 async function escalationGate(gh: GitHub, ctx: HostApi, r: MaintainedRepo, number: number, a: { authority?: string | undefined; decision_ref?: string | undefined }): Promise<void> {
   const events = await labelEvents(gh, r, number, { only: DECISION_LABEL, isPr: async () => false });
   await decisionGate(gh, ctx, r, number, a, events);
@@ -509,7 +505,7 @@ async function sweepStep(gh: GitHub, r: MaintainedRepo, issue: IssueNow, v: Issu
   const days = v === "no_reply" ? r.no_reply_days : r.inactive_issue_days;
   if (days === null) return { refused: `${v === "no_reply" ? "no_reply_days" : "inactive_issue_days"} is off on ${r.repo}` };
   const labels = labelNames(issue);
-  const held = labels.find((l) => same(l, r.fix_label) || named(l, BUILD_LABEL) || named(l, DECISION_LABEL) || r.protected_labels.some((p) => same(p, l)));
+  const held = labels.find((l) => same(l, r.fix_label) || labelIs(l, BUILD_LABEL) || labelIs(l, DECISION_LABEL) || r.protected_labels.some((p) => same(p, l)));
   if (held) return { refused: `#${issue.number} carries ${held}` };
   // A decision waits on a trusted collaborator, who may take weeks: an issue that ever carried needs-decision, whoever put it
   // there, is never swept, and one whose history can't be read to its end is never swept either.
@@ -576,9 +572,9 @@ async function verdictPlan(gh: GitHub, ctx: HostApi, r: MaintainedRepo, a: Verdi
   const base = `/repos/${r.owner}/${r.name}/issues/${a.number}`;
   await assertTrusted(gh, r, a.number);
   const labels = labelNames(issue);
-  const has = (l: string) => labels.some((x) => named(x, l));
+  const has = (l: string) => labels.some((x) => labelIs(x, l));
   const add = (l: string) => (has(l) ? [] : [request("POST", `${base}/labels`, { labels: [l] }, ["issues"])]);
-  const drop = (l: string) => (has(l) ? [request("DELETE", `${base}/labels/${encodeURIComponent(labels.find((x) => named(x, l)) ?? l)}`, undefined, ["issues"])] : []);
+  const drop = (l: string) => (has(l) ? [request("DELETE", `${base}/labels/${encodeURIComponent(labels.find((x) => labelIs(x, l)) ?? l)}`, undefined, ["issues"])] : []);
   const comment = request("POST", `${base}/comments`, { body });
   const close = (reason: "completed" | "not_planned") => request("PATCH", base, { state: "closed", state_reason: reason });
   switch (a.verdict) {
@@ -613,21 +609,18 @@ async function verdictPlan(gh: GitHub, ctx: HostApi, r: MaintainedRepo, a: Verdi
 
 export const maintainerWrites: Record<string, Write> = {
   github_issue_label: write(
-    "Add or remove the repo's fix label, needs-decision, or a verdict label (duplicate, invalid, fixed) on a maintained repo's issue, and no other label (agent-build is the owner's and is refused). Adding needs-decision is refused without `authority` (money, credential, security_tradeoff or user_visible) and one sentence of `evidence`, on a repo outside this install's own orgs, on an issue already decided, and for user_visible without the `decision_ref` of the recorded owner decision it reverses; the issue then waits on the owner's answer on GitHub. Refused when the issue's current fix label is untrusted. A pull request takes only the `legacy` label (a deliberate patch of a legacy release, which the `legacy-tree` check reads), and an issue never does.",
+    "Add or remove the repo's fix label, needs-decision, or a verdict label (duplicate, invalid, fixed) on a maintained repo's issue, and no other label (agent-build is the owner's and is refused). Adding needs-decision is refused without `authority` (money, credential, security_tradeoff, user_visible or large_impact: a fix that changes a default every agent or install uses) and one sentence of `evidence`, on a repo outside this install's own orgs, on an issue already decided, and for user_visible without the `decision_ref` of the recorded owner decision it reverses; the issue then waits on the owner's answer on GitHub. Refused when the issue's current fix label is untrusted. A pull request takes no label here.",
     LabelArgs,
     async (a, { gh, ctx }) => {
       const r = await target(ctx, a.repo);
       const which = labelFor(r, a.label);
       decisionNeedsAuthority(r, which, a);
-      // A pull request's labels are no trust signal (the label watcher reads issues only), so only the issue path checks the fix label's author.
       const found = await gh.get<GhIssue>(`/repos/${r.owner}/${r.name}/issues/${a.number}`);
-      const pr = Boolean(found.pull_request);
-      // An ordinary issue needs only `issues`; narrowing the route keeps an issues-only App as the actor.
-      const permissions = pr ? ["issues", "pull_requests"] : ["issues"];
-      if (pr && which !== PR_LABEL) throw new Refused(`#${a.number} is a pull request; it takes only the ${PR_LABEL} label (github_issue_comment answers pull requests)`);
-      if (!pr && which === PR_LABEL) throw new Refused(`#${a.number} is an issue; the ${PR_LABEL} label is for pull requests`);
-      const cur = pr ? { labels: labelNames(found) } : await assertTrusted(gh, r, a.number);
-      const present = cur.labels.some((l) => named(l, which));
+      if (found.pull_request) throw new Refused(`#${a.number} is a pull request; it takes no label here (github_issue_comment answers pull requests)`);
+      // An issue needs only `issues`; narrowing the route keeps an issues-only App as the actor.
+      const permissions = ["issues"];
+      const cur = await assertTrusted(gh, r, a.number);
+      const present = cur.labels.some((l) => labelIs(l, which));
       const base = `/repos/${r.owner}/${r.name}/issues/${a.number}`;
       if (a.action === "add") {
         if (present) throw new Refused(`#${a.number} already carries ${which}`);
@@ -656,14 +649,16 @@ export const maintainerWrites: Record<string, Write> = {
       const trusted = await assertTrusted(gh, r, a.number);
       if (trusted.pull_request) throw new Refused(`#${a.number} is a pull request; only issues may be closed or reopened (github_issue_comment answers pull requests)`);
       const base = `/repos/${r.owner}/${r.name}/issues/${a.number}`;
-      const cur = await gh.get<GhIssue>(base);
+      const read = await rawOf(gh, base);
+      // as: GitHub's documented issue answer.
+      const cur = read.body as GhIssue;
       // Only a real state change is sent: a note alone would be an unreviewed comment, and changing a closed issue's reason
       // means reopening it, which the Maintainer reads as a new request for work.
       if (cur.state === a.state) throw new Refused(`#${a.number} is already ${a.state}${cur.state_reason ? ` (${cur.state_reason})` : ""}: comment on it with github_issue_comment instead`);
       const requests = [];
       if (a.note !== undefined) outside(a.note, "comment");
       if (a.note !== undefined) requests.push(request("POST", `${base}/comments`, { body: a.note }));
-      requests.push(request("PATCH", base, a.state === "closed" ? { state: "closed", state_reason: a.reason ?? "completed" } : { state: "open" }));
+      requests.push(request("PATCH", base, a.state === "closed" ? { state: "closed", state_reason: a.reason ?? "completed" } : (await reopenFor(gh, ctx, { owner: r.owner, name: r.name, number: a.number, status: cur.status, app: read.app })).body));
       return { requests };
     },
     // The note as it will be posted: owner data replaced, as on every maintained repo's public text.
@@ -678,7 +673,7 @@ export const maintainerWrites: Record<string, Write> = {
     },
   ),
   github_issue_verdict: write(
-    "The Maintainer's verdict on a maintained repo's open issue, in one call: you give the verdict and your explanation (`text`), the code makes every write the repo's settings call for and writes the citation line. real: a bug to fix (adds the fix label; refused where `fixes` is off). decision: what only the owner may decide (needs-decision, with `authority` and `evidence`; the fix label comes off unless `bundle`; the issue waits on the owner's answer on GitHub). duplicate (`duplicate_of`), invalid (`reason`), fixed (`pr` and `merge_sha`): the repo's action for it (comment, label or close; a protected label turns a close into the label; the fix label comes off). ask: a request for exactly what is missing (the no-reply rule reads it back). note: a comment alone (a diagnosis where `fixes` is off, an out-of-scope report, an uncertain one). merged, no_reply and quiet are the Maintainer's own code's. Refused on a pull request, a closed issue, or while the issue's fix label is untrusted.",
+    "The Maintainer's verdict on a maintained repo's open issue, in one call: you give the verdict and your explanation (`text`), the code makes every write the repo's settings call for and writes the citation line. real: a bug to fix (adds the fix label; refused where `fixes` is off). decision: what only the owner may decide, including a fix that changes a default every agent or install uses (`authority` large_impact; needs-decision, with `authority` and `evidence`; the fix label comes off unless `bundle`; the issue waits on the owner's answer on GitHub). duplicate (`duplicate_of`), invalid (`reason`), fixed (`pr` and `merge_sha`): the repo's action for it (comment, label or close; a protected label turns a close into the label; the fix label comes off). ask: a request for exactly what is missing (the no-reply rule reads it back). note: a comment alone (a diagnosis where `fixes` is off, an out-of-scope report, an uncertain one). merged, no_reply and quiet are the Maintainer's own code's. Refused on a pull request, a closed issue, or while the issue's fix label is untrusted.",
     VerdictArgs,
     async (a, { gh, ctx }) => {
       const r = await target(ctx, a.repo);
@@ -700,23 +695,6 @@ export const maintainerWrites: Record<string, Write> = {
       const body = cleaned(publicText(verdictBody(a, sweep), terms, "comment"));
       signedClean(body, terms, "comment");
       return { ...a, repo: r.repo, body };
-    },
-  ),
-  github_release_graduate: write(
-    "LAST RESORT, only in an emergency or when the owner asks: the default is to fix what broke graduation (the harness or baseline bug: file it or fix it as its owner) and run graduate again. Graduates a maintained repo's pre-release by hand when graduation stalled on something other than it: code checks that the tag is the next one graduation tests, that its release run passed, and that the latest graduation run failed before the candidate stage (the baseline, the runner, a bootstrap), then makes it a full release and latest, closes the graduation issues it settles and publishes the product repo's release for it (called again on a release it graduated, it finishes what is missing). The product side is checked before anything is sent, so a tag on another commit or a private distro's notes heading to a public product repo is refused before the distro release moves; a private distro's notes are published to a public product repo only with publish_notes. Anything else is refused with the reason.",
-    z.object({ repo, tag: z.string().min(1).max(40), publish_notes: z.boolean().optional(), plan: z.string().regex(/^[0-9a-f]{64}$/).optional().describe("Set by the code host") }),
-    async (a, { gh, ctx }) => {
-      const r = await target(ctx, a.repo);
-      const product = (await publicTerms(ctx)).repo;
-      return graduate(gh, r.repo, a.tag, product, a.publish_notes === true);
-    },
-    // The plan is bound by its digest: right before sending, after any wait for approval, it is made again from GitHub as it
-    // is then (graduation may have judged the tag, or a newer release taken latest), and anything different is refused.
-    async (a, { gh, ctx }, recheck) => {
-      const r = await target(ctx, a.repo);
-      const fresh = createHash("sha256").update(JSON.stringify(await graduate(gh, r.repo, a.tag, (await publicTerms(ctx)).repo, a.publish_notes === true))).digest("hex");
-      if (recheck && fresh !== a.plan) throw new Refused(`${a.tag}'s graduation changed on GitHub since it was decided: ask again`);
-      return { ...a, plan: fresh };
     },
   ),
 };

@@ -1,37 +1,11 @@
-/* Hire (Hire.tsx): layout only; the parts come from the kit (ui/ui.css) and its tokens. */
-.hire { gap: var(--stack); }
-.hire-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 18px; min-width: 0; }
-.hire-search { flex: 1 1 22rem; max-width: 30rem; min-width: min(100%, 16rem); }
-.hire-bar { display: grid; gap: 8px; min-width: 0; max-width: 46rem; }
-.hire-bar-label { font-size: var(--text-lg); font-weight: 600; color: var(--text); }
-.hire-bar-row { display: flex; gap: 10px; min-width: 0; }
-.hire-bar-row > :first-child { flex: 1 1 auto; min-width: 0; }
-.hire-bar-note { margin: 0; font-size: var(--text-base); color: var(--muted); }
+/* A teammate's details and first look (AddBrowse.tsx): layout only; the parts come from the kit (ui/ui.css) and its tokens. */
 .hire-bar-error { color: var(--bad-text); }
-@media (max-width: 520px) { .hire-bar-row { flex-direction: column; } }
-.hire-groups { display: grid; gap: calc(var(--stack) * 1.4); min-width: 0; }
-.hire-next { margin: 0; font-size: var(--text-md); color: var(--muted); }
-
-/* A teammate card (Hire's Teammates): face and "Name · Job", what it does, its state and one action. */
-.hire-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap: 12px; }
-.ui-card.hire-card { display: grid; align-content: start; gap: 10px; padding: 16px; }
-.ui-card.hire-card.on { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
-.hire-card-head { display: flex; align-items: center; gap: 12px; min-width: 0; }
-.hire-card-who { display: grid; gap: 2px; min-width: 0; }
-.hire-card-who h3 { margin: 0; font-size: var(--text-lg); font-weight: 500; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.hire-card-who h3 b { color: var(--text); font-weight: 650; }
-.hire-card-market { font-size: var(--text-sm); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.hire-card-desc { margin: 0; font-size: var(--text-md); line-height: 1.5; color: var(--text); display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
-.hire-card-note { margin: 0; font-size: var(--text-sm); color: var(--muted); }
-.hire-card-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: auto; padding-top: 4px; }
-.hire-card-actions { display: flex; gap: 6px; }
-
 .hire-facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 0; font-size: var(--text-sm); }
 .hire-facts dt { color: var(--muted); }
 .hire-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .hire-pane-who { display: flex; gap: 14px; align-items: flex-start; }
 .hire-pane-who p { margin: 0; font-size: var(--text-md); line-height: 1.5; }
-.hire-pane-note { margin: 8px 0 0; font-size: var(--text-sm); color: var(--muted); }
+.hire-pane-note { display: block; margin: 8px 0 0; font-size: var(--text-sm); color: var(--muted); }
 .hire-pane-needs { margin-top: 14px; }
 .hire-pane-needs h4 { margin: 0 0 6px; font-size: var(--text-md); }
 .hire-pane-needs ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }

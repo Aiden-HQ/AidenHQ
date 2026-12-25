@@ -2,13 +2,14 @@
 // starts it (`POST /api/connections/:id/connect`) and answers a vendor address (opened in a new tab; the board's own
 // address brings the tab back and the `connections` event closes this dialog), a device code, or a QR link. While one is
 // open the dialog asks the kernel where it stands (`/test`) until the connection says connected.
-import { useEffect, useMemo, useRef, useState } from "react";
-import qrcode from "qrcode-generator";
-import { HttpStatusError, SignInRequired } from "./kernel";
+import { useEffect, useRef, useState } from "react";
+import { HttpStatusError } from "./kernel";
 import { connectionsApi, type ConnectionTile, type ConnectStarted, type PairStep } from "./kernel-connections";
-import { useEvents } from "./events";
+import { subscribe } from "./events";
+import { QrCode } from "./qr";
 import { Banner, Button, Dialog, Field, Input, OptionCard, type ButtonVariant } from "./ui";
 import "./setup-flow.css";
+import { errText } from "./util";
 
 export interface Connectable {
   /** How the connection signs in (the tile's `signin`): `groups` = what the owner may pick at Connect (`readOnly`: the organisation's app asks none), `mode: qr` = an adapter's pairing. */
@@ -22,11 +23,14 @@ export interface Connectable {
   account?: string;
   /** `account` is a new one being added: the dialog closes once that account is saved, not when the connection's others read connected. */
   adding?: boolean;
+  /** Optional scope groups that give what was asked for: one of them starts ticked. */
+  want?: string[];
+  /** Where the sign-in tab comes back to, instead of Connections. */
+  returnTo?: string;
 }
 
 const abs = (path: string) => new URL(path, location.href).href;
 const POLL_MS = 4_000;
-const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** A browser sign-in under way: the tab opened in the press's own task (a popup blocker allows that), sent to the vendor once the
  *  kernel answers, and closed if the start fails. Started by the click, so it runs exactly once per press. */
@@ -35,11 +39,13 @@ export interface Launch {
   /** The scope groups this sign-in asked for, kept so the paste way restarts it with the same ones. */
   groups?: string[];
 }
-function launchSignIn(c: Connectable, groups?: string[], paste?: boolean): Launch {
+/** `after`: a save the sign-in waits for; the tab still opens in the press's own task. */
+export function launchSignIn(c: Connectable, groups?: string[], paste?: boolean, after?: Promise<unknown>): Launch {
   const tab = window.open("about:blank", "_blank");
   if (tab) tab.opener = null;
   // The vendor's tab comes back to the board with `connected=<id>`: that tab says it can be closed (the dialog here closes by itself).
-  const result = connectionsApi.connect(c.id, { returnTo: `/#/connections?connected=${encodeURIComponent(c.id)}`, ...(c.account ? { account: c.account } : {}), ...(groups ? { groups } : {}), ...(paste ? { paste } : {}) }).then(
+  const start = () => connectionsApi.connect(c.id, { returnTo: c.returnTo ?? `/#/connections?connected=${encodeURIComponent(c.id)}`, ...(c.account ? { account: c.account } : {}), ...(groups ? { groups } : {}), ...(paste ? { paste } : {}) });
+  const result = (after ? after.then(start) : start()).then(
     (r) => {
       if ("url" in r && tab) tab.location.href = abs(r.url);
       else tab?.close();
@@ -56,7 +62,7 @@ function launchSignIn(c: Connectable, groups?: string[], paste?: boolean): Launc
 /** Whether Connect asks the owner what the product may do: a browser sign-in with optional scope groups, and no read-only organisation app in place. */
 const picks = (c: Connectable) => (c.signin?.mode === "redirect" || c.signin?.mode === "device") && !c.signin.readOnly && (c.signin.groups?.length ?? 0) > 0;
 
-export function ConnectButton({ c, variant, size, word, onClose }: { c: Connectable; variant?: ButtonVariant; size?: "sm"; word?: string; onClose?: () => void }) {
+export function ConnectButton({ c, variant, size, word, onClose }: { c: Connectable; variant?: ButtonVariant; size?: "sm"; word?: React.ReactNode; onClose?: () => void }) {
   const [open, setOpen] = useState<{ launch?: Launch; pick?: true } | null>(null);
   const close = () => (setOpen(null), onClose?.());
   return (
@@ -77,7 +83,11 @@ function ScopePicker({ c, onCancel, onContinue }: { c: Connectable; onCancel: ()
   // Reconnecting one account starts from what that account's grant holds (nothing, when its token records no scope); otherwise
   // from the tile's own start, which is the recommended groups for a first connect and the grant's for a saved one.
   const held = c.account ? (c.signin?.granted?.[c.account] ?? []) : undefined;
-  const [on, setOn] = useState(() => new Set(held ?? groups.filter((g) => g.on).map((g) => g.id)));
+  const [on, setOn] = useState(() => {
+    const start = held ?? groups.filter((g) => g.on).map((g) => g.id);
+    const want = c.want?.some((g) => start.includes(g)) ? undefined : c.want?.[0];
+    return new Set(want ? [...start, want] : start);
+  });
   const toggle = (id: string, checked: boolean) => setOn((cur) => new Set(checked ? [...cur, id] : [...cur].filter((x) => x !== id)));
   return (
     <Dialog open onClose={onCancel} title={`Connect ${c.label}`} actions={<><Button onClick={onCancel}>Cancel</Button><Button variant="primary" onClick={() => onContinue(groups.filter((g) => on.has(g.id)).map((g) => g.id))}>Continue</Button></>}>
@@ -93,7 +103,7 @@ function ScopePicker({ c, onCancel, onContinue }: { c: Connectable; onCancel: ()
 }
 
 /** Shows what the person does next for the sign-in the press started (`launch`), and closes itself once the connection is in. */
-function ConnectDialog({ c, launch, onClose }: { c: Connectable; launch?: Launch; onClose: () => void }) {
+export function ConnectDialog({ c, launch, onClose }: { c: Connectable; launch?: Launch; onClose: () => void }) {
   return c.signin?.mode === "qr" || !launch ? <DeviceSignIn c={c} label={c.label} phone={c.signin?.mode === "qr" ? c.signin.phone : false} onClose={onClose} /> : <BrowserConnect c={c} launch={launch} onClose={onClose} />;
 }
 
@@ -122,7 +132,7 @@ function BrowserConnect({ c, launch: first, onClose }: { c: Connectable; launch:
         setError(r.problem ?? "The sign-in ended before it finished.");
       } else if (r.problem) setError(r.problem);
     } catch (e) {
-      if (!(e instanceof SignInRequired)) setError(message(e));
+      setError(errText(e));
     }
   };
 
@@ -146,7 +156,7 @@ function BrowserConnect({ c, launch: first, onClose }: { c: Connectable; launch:
       (r) => live && (wasDevice.current = "device" in r, setStarted(r)),
       (e) => {
         if (!live) return;
-        const fail = () => setError(e instanceof HttpStatusError ? e.body.why : message(e));
+        const fail = () => setError(e instanceof HttpStatusError ? e.body.why : errText(e));
         // No sign-in app exists yet (`no_client`): the module's setup makes one, so Connect opens it instead of failing. Inside that
         // setup, or for a module with no setup, the reason stays.
         const setup = c.module ? `#/connections/setup/${c.module}` : undefined;
@@ -173,14 +183,13 @@ function BrowserConnect({ c, launch: first, onClose }: { c: Connectable; launch:
       await connectionsApi.finish(c.id, address.trim());
       await check();
     } catch (e) {
-      if (e instanceof SignInRequired) return;
-      setError(e instanceof HttpStatusError ? e.body.why : message(e));
+      setError(e instanceof HttpStatusError ? e.body.why : errText(e));
     } finally {
       setBusy(false);
     }
   };
 
-  useEvents(["connections"], () => void check());
+  useEffect(() => subscribe(["connections"], () => void check()), []);
   // A device sign-in has no address that returns here: ask the kernel while it is open.
   const waiting = started && "device" in started;
   useEffect(() => {
@@ -192,7 +201,8 @@ function BrowserConnect({ c, launch: first, onClose }: { c: Connectable; launch:
   const paste = started && "url" in started && started.paste === "code";
   // The kernel says `paste: "url"` when the callback is a loopback address this browser may not reach; until it says so, the
   // paste-back field stays folded under "won't open?" on every redirect.
-  const pasteUrl = started && "url" in started && (started.paste as string | undefined) === "url";
+  const pasteUrl = started && "url" in started && started.paste === "url";
+  const device = started && "device" in started ? started.device : null;
   const pasteField = (
     <>
       <Field label="Paste that page's whole address here">
@@ -241,10 +251,10 @@ function BrowserConnect({ c, launch: first, onClose }: { c: Connectable; launch:
             )}
           </>
         )}
-        {started && "device" in started && (
+        {device && (
           <>
-            <p className="devsign-lead">Open <a href={started.device.verifyUrl} target="_blank" rel="noreferrer noopener">{started.device.verifyUrl}</a> and enter this code.</p>
-            <div className="devsign-code"><output>{started.device.code}</output><Button size="sm" variant="quiet" onClick={() => copy((started as { device: { code: string } }).device.code)}>{copied ? "Copied" : "Copy"}</Button></div>
+            <p className="devsign-lead">Open <a href={device.verifyUrl} target="_blank" rel="noreferrer noopener">{device.verifyUrl}</a> and enter this code.</p>
+            <div className="devsign-code"><output>{device.code}</output><Button size="sm" variant="quiet" onClick={() => copy(device.code)}>{copied ? "Copied" : "Copy"}</Button></div>
             <p className="devsign-wait"><span className="devsign-pulse" aria-hidden /> Waiting for you to approve it</p>
           </>
         )}
@@ -253,27 +263,7 @@ function BrowserConnect({ c, launch: first, onClose }: { c: Connectable; launch:
   );
 }
 
-/** A link as a QR code (a phone's camera opens it), drawn as one SVG path from the encoder's modules. */
-export function QrCode({ text, label, className = "setup-qr" }: { text: string; label: string; className?: string }) {
-  const { size, d } = useMemo(() => {
-    const qr = qrcode(0, "M");
-    qr.addData(text);
-    qr.make();
-    const count = qr.getModuleCount();
-    let path = "";
-    for (let r = 0; r < count; r++) for (let c = 0; c < count; c++) if (qr.isDark(r, c)) path += `M${c + 4} ${r + 4}h1v1h-1z`;
-    return { size: count + 8, d: path };
-  }, [text]);
-  return (
-    <svg className={className} viewBox={`0 0 ${size} ${size}`} role="img" aria-label={label} shapeRendering="crispEdges">
-      <rect width={size} height={size} fill="#fff" />
-      <path d={d} fill="#000" />
-    </svg>
-  );
-}
-
 const minutes = (ms: number) => (ms < 60_000 ? "under a minute" : `${Math.ceil(ms / 60_000)} minutes`);
-const SESSION_ENDED = "Your session ended. Sign in again, then press Connect.";
 
 /**
  * An adapter's pairing (`POST /api/connections/:id/connect` answers a `pair` step; `GET .../pair` follows it): a QR code that
@@ -296,7 +286,7 @@ export function DeviceSignIn({ c, label, phone, onClose }: { c: Connectable; lab
   const [every, setEvery] = useState(2);
   const [copied, setCopied] = useState(false);
   const lastOk = useRef(Date.now());
-  const say = (e: unknown) => setProblem(e instanceof SignInRequired ? SESSION_ENDED : message(e));
+  const say = (e: unknown) => setProblem(errText(e));
 
   const start = () => {
     setBusy(true);
@@ -305,7 +295,7 @@ export function DeviceSignIn({ c, label, phone, onClose }: { c: Connectable; lab
     setWrong("");
     setTyped(null);
     setByPhone(false);
-    connectionsApi.pairStart(c.id).then(
+    connectionsApi.pair(c.id).then(
       (r) => {
         lastOk.current = Date.now();
         setLink(r.pair.kind === "qr" ? (r.pair.value ?? "") : "");
@@ -338,13 +328,12 @@ export function DeviceSignIn({ c, label, phone, onClose }: { c: Connectable; lab
             if (p.why) setWrong(p.why);
           } else setSecret(null);
         },
-        (e) => {
-          // A blip keeps polling while it answered lately (a QR code refreshes); an ended session stops.
-          const ended = e instanceof SignInRequired;
-          if (!ended && Date.now() - lastOk.current < 60_000) return;
+        () => {
+          // A blip keeps polling while it answered lately (a QR code refreshes).
+          if (Date.now() - lastOk.current < 60_000) return;
           setStarted(false);
           setTyped(null);
-          setProblem(ended ? SESSION_ENDED : "Couldn't check the sign-in. Get a new code to try again.");
+          setProblem("Couldn't check the sign-in. Get a new code to try again.");
         },
       );
     }, Math.max(2, every) * 1000);
@@ -360,7 +349,7 @@ export function DeviceSignIn({ c, label, phone, onClose }: { c: Connectable; lab
     if (!value || busy) return;
     setBusy(true);
     setWrong("");
-    connectionsApi.pairSubmit(c.id, value).then(() => undefined, (e) => (e instanceof SignInRequired ? say(e) : setWrong(message(e)))).finally(() => (setValue(""), setBusy(false)));
+    connectionsApi.pairSubmit(c.id, value).then(() => undefined, (e) => setWrong(errText(e))).finally(() => (setValue(""), setBusy(false)));
   };
   const clean = number.replace(/[\s-]/g, "");
   const validNumber = /^\+[1-9][0-9]{6,14}$/.test(clean);
@@ -369,9 +358,9 @@ export function DeviceSignIn({ c, label, phone, onClose }: { c: Connectable; lab
     if (!validNumber || busy) return;
     setBusy(true);
     setNumberWrong("");
-    connectionsApi.pairStart(c.id, clean).then(
+    connectionsApi.pair(c.id, { phone: clean }).then(
       (r) => setTyped({ code: r.pair.value ?? "", until: r.pair.expiresAt ?? Date.now() + 160_000 }),
-      (e) => (e instanceof SignInRequired ? say(e) : setNumberWrong(message(e))),
+      (e) => setNumberWrong(errText(e)),
     ).finally(() => setBusy(false));
   };
 

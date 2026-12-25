@@ -15,7 +15,6 @@ export type Box = {
   gen: number;
   kind: string;
   deadline: number | null;
-  tag: string | null;
   config: string | null;
   image: string | null;
   // An app's other service (its compose name); null for every other box, an app's main one included.
@@ -23,6 +22,8 @@ export type Box = {
   state: "running" | "created" | "exited";
   exitCode: number | null;
   oom: boolean;
+  // The memory cap the runtime enforces on the box (MiB); null when it declares none.
+  memoryMb: number | null;
   restarts: number;
   startedAt: string | null;
   finishedAt: string | null;
@@ -86,19 +87,18 @@ export interface Runtime {
   ended(signal?: AbortSignal): AsyncIterable<Ended>;
   disk(): Promise<{ free: number; total: number }>;
   images(): Promise<string[]>;
-  // The image is here to start from, pulled first when `pull` (a runtime that pulls at start leaves this out).
-  ensureImage?(ref: string, o: { pull: boolean; timeoutMs: number }): Promise<void>;
+  // The image is here to start from, pulled if missing (a runtime that pulls at start leaves this out).
+  ensureImage?(ref: string, o: { timeoutMs: number }): Promise<void>;
   // A hosted runtime's own ways for what a server does with Docker itself (absent: the launcher's Docker code runs).
-  apps?: HostedApps;
+  apps?: Apps;
   appBuilds?: AppBuilder;
-  runners?: HostedRunners;
-  builds?: HostedBuilds;
+  runners?: Runners;
   // The `name:address` entries a page canary's browser resolves the gate by (a server makes it a network of its own).
   canaryHosts?(): Promise<string[]>;
 }
 
-/** Apps on a hosted runtime: each generation its own workload and address. Their boxes are in `list` (kind `app`). */
-export interface HostedApps {
+/** Apps on a runtime: each generation its own workload (a hosted one) or containers (Docker) and address. Their boxes are in `list` (kind `app`). */
+export interface Apps {
   // `i` is the main service's launch (kinds.ts launchInputs). Idempotent per generation; the serving one is stopped and kept.
   start(id: string, gen: number, spec: AppSpec, i: LaunchInputs): Promise<void>;
   status(b: Box): Promise<AppStatus>;
@@ -108,6 +108,8 @@ export interface HostedApps {
   run(b: Box, script: string, timeoutMs: number): Promise<AppRun>;
   // An app's own data, gone with its last generation.
   purge(id: string): Promise<void>;
+  // An app's logs: its main service's, one of its others by name, or every one's in turn (absent: the main box's own).
+  logs?(b: Box, service: string | null, tail: number, since: number | undefined): Promise<string>;
 }
 
 /** App images built elsewhere (a build service), with the launcher's own context folder and the view the kernel reads. */
@@ -121,15 +123,12 @@ export interface AppBuilder {
   held?: (() => Promise<boolean>) | undefined;
 }
 
-/** CI runners on a hosted runtime: the release's runner image, its start file given to it alone. */
-interface HostedRunners {
+/** CI runners: the release's runner image, its start file given to it alone. */
+export interface Runners {
+  // What a runner needs before it replaces another (Docker: its CI network and the image); a refusal leaves the earlier one running.
+  prepare?(image: string): Promise<void>;
   start(id: string, gen: number, spec: RunnerSpec, image: string): Promise<void>;
   busy(name: string): Promise<boolean>;
-}
-
-/** The `build` kind on a hosted runtime: the run's context (`in/`) built by a build service; the result's tag is the pushed image. */
-interface HostedBuilds {
-  start(id: string, gen: number, o: { context: string; tag: string; base?: string; timeoutMs: number }): Promise<void>;
 }
 
 /** A refusal the control API answers as is. */

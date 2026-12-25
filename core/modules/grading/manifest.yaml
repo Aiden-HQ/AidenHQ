@@ -1,9 +1,8 @@
-# Ported from modules/grading/module.yaml (phase 3b Task 7). The legacy service, its rubric filing and its polling loop are
-# gone: an event routine reads each closed crew task once, and `grading_record` keeps one grade per task. A grade is a note
+# An event routine reads each closed crew task once, and `grading_record` keeps one grade per task. A grade is a note
 # for the board: nothing is held, sent back or sent to the owner (owner, 2026-11-27).
 protocol: 2
 version: 1.0.0
-core: ^2.1.0
+core: ^3.0.0
 name: grading
 title: Task checks
 description: Checks that finished tasks did what was asked, once the task closes, and shows the result on the board. Nothing is held back or sent back.
@@ -30,9 +29,6 @@ subscribes:
   core:
     handler: on_unfinished
     filter: { kind: [task.done], data: { holds_write: false, last_run: failed } }
-# The cutover carries each task legacy's grader checked as its grade (src/legacy-import.ts).
-legacy_import:
-  files: [data/modules/grading/grades/grades.sqlite]
 worker: { entry: src/worker.ts }
 agents:
   grader:
@@ -48,7 +44,6 @@ routines:
     title: Grade closed tasks
     agent: grader
     concurrency: skip_if_active
-    wake: live
     description: |
       Each input is a task that just closed (`task.done`, its number in the event), whose agent finished its last run and left a report. Read it
       with core__task_get, then follow your handbook: call grading_record once with the task's number, a verdict and one sentence. Finish with a count line.

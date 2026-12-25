@@ -7,6 +7,7 @@ import type { HostApi } from "@aidenhq/core-sdk";
 // The kernel closes the module's health incident only on an ok that carries evidence: this process published the trouble itself and
 // saw every part of it work again (each stuck app connected, each failed link commit a delivery).
 let apps: string[] = [];
+let appProblems = new Map<string, string>();
 // The apps told stuck and not yet seen connected again, kept across listens (a claim handoff): recovery evidence needs each back.
 const owed = new Set<string>();
 let outage = false;
@@ -14,9 +15,22 @@ let outage = false;
 let unproven = false;
 const deliveries = new Map<string, string>();
 
+const RECONNECT = /^(waiting for the app's two tokens|Slack didn't accept the bot token \((?:invalid_auth|not_authed|token_revoked|token_expired|account_inactive)\)|Slack didn't name the bot's app \(slack bots\.info: (?:invalid_auth|not_authed|token_revoked|token_expired|account_inactive)\)|slack: apps\.connections\.open: (?:invalid_auth|not_authed|account_inactive|token_revoked|token_expired)|the bot token and the app-level token are from different apps:.*|that app is installed in another Slack workspace.*|that bot is the instance's own bot|that is the instance's own Slack app:.*|that app is already .*'s)$/;
+const REINSTALL = /^can't tell whether the two tokens are one app: update and reinstall your Slack app/;
+
+const ownerAction = (): { connection: "slack_app"; action: "reconnect" | "reinstall" } | undefined => {
+  const known = apps.map((agent) => appProblems.get(agent) ?? "");
+  if (known.some((problem) => RECONNECT.test(problem))) return { connection: "slack_app", action: "reconnect" };
+  if (known.some((problem) => REINSTALL.test(problem))) return { connection: "slack_app", action: "reinstall" };
+  return undefined;
+};
+
 const detail = (): string | undefined => {
+  const appDetail = apps.length === 0 ? undefined : apps.length === 1
+    ? `the own Slack app of ${apps[0]} stopped connecting${appProblems.get(apps[0] ?? "") ? `: ${appProblems.get(apps[0] ?? "")}` : ""}`
+    : `the own Slack apps of ${apps.join(", ")} stopped connecting${apps.some((agent) => appProblems.get(agent)) ? ` (${apps.flatMap((agent) => appProblems.get(agent) ? [`${agent}: ${appProblems.get(agent)}`] : []).join("; ")})` : ""}`;
   const parts = [
-    ...(apps.length ? [`the own Slack app of ${apps.join(", ")} stopped connecting`] : []),
+    ...(appDetail ? [appDetail] : []),
     ...[...deliveries].map(([link, why]) => `${link}: a Slack delivery was not stored (${why})`),
   ];
   return parts.length ? parts.join("; ").slice(0, 300) : undefined;
@@ -34,8 +48,9 @@ export function publish(ctx: Pick<HostApi, "host">): Promise<void> {
   const run = queue.then(async () => {
     const d = detail();
     const evidence = !d && outage && !owed.size && !unproven;
+    const action = d ? ownerAction() : undefined;
     try {
-      await ctx.host("module.health", d ? { state: "degraded", detail: d } : evidence ? { state: "ok", evidence: "every Slack app and delivery that failed works again" } : { state: "ok" });
+      await ctx.host("module.health", d ? { state: "degraded", detail: d, ...(action ? { owner_action: action } : {}) } : evidence ? { state: "ok", evidence: "every Slack app and delivery that failed works again" } : { state: "ok" });
       dirty = false;
       // An ok still waiting on an owed app keeps the outage open for the ok that follows once the app is back.
       if (d) outage = true;
@@ -49,9 +64,13 @@ export function publish(ctx: Pick<HostApi, "host">): Promise<void> {
   return run;
 }
 
-/** The agent apps stuck now: each stays owed until `appsConnected` sees it back. */
-export const setApps = (stuck: string[]): void => {
+/** The agent apps stuck now and their last recorded proof failures: each stays owed until `appsConnected` sees it back. */
+export const setApps = (stuck: string[], problems = new Map<string, string>()): void => {
   apps = stuck;
+  appProblems = new Map(stuck.flatMap((agent) => {
+    const why = problems.get(agent);
+    return why === undefined ? [] : [[agent, why] as const];
+  }));
   for (const a of stuck) owed.add(a);
 };
 export const appsConnected = (agents: string[]): void => void agents.forEach((a) => owed.delete(a));
@@ -83,5 +102,6 @@ export async function deliveryRetired(ctx: Pick<HostApi, "host">, link: string):
 export const resetHealth = (): void => {
   deliveries.clear();
   owed.clear();
+  appProblems.clear();
   [apps, outage, unproven, dirty] = [[], false, false, false];
 };

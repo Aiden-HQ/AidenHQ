@@ -3,12 +3,13 @@
 // the kernel; the kernel never runs a host command.
 import { readFileSync } from "node:fs";
 import { z } from "zod";
-import { NIGHT_RETRIES, compareCore, inNightWindow, retryDue } from "../updater/index.ts";
 import { HostResult, type HostConfig, type UpdaterClient } from "../settings/index.ts";
 import type { DeployPort } from "../loop/index.ts";
 import type { FleetHost } from "../runtime/index.ts";
-import type { NextRelease } from "./module-compat.ts";
+import type { NextReleaseCheck } from "./module-compat.ts";
 import { reviewUpdate, type OwnerNotice, type RefusedUpdate, type Refusals, type UpdateReviewer } from "./review.ts";
+import { compareCore, log } from "../kinds/index.ts";
+import { TelemetryHost, type UpdateBlock, wireRelease } from "../kinds/telemetry.ts";
 
 const Available = z.object({ release: z.string(), kernel: z.string(), manifest_sha256: z.string(), upgrade: z.enum(["auto", "manual"]), notes: z.array(z.string()), manifest: z.record(z.string(), z.unknown()) });
 // With `cause` and `episode` an entry is the fleet's incident (raised, or `resolved` on the recovery the updater saw); without, the owner's notice.
@@ -25,19 +26,28 @@ const UpdaterStatus = z.object({
   available: Available.nullable(),
   config: HostResult.nullable(),
   phase: z.string(),
-  // The release whose last run failed here, and the pull-only retry the night re-files it by: absent from an older updater's answer.
+  // The release whose last run failed here, and the pre-stop retry the night re-files it by: absent from an older updater's answer.
   failed: z.string().nullable().default(null),
   retry: z.object({ release: z.string(), attempts: z.number(), after: z.string() }).nullable().default(null),
+  // Whether the updater files the waiting release now, and why not (it judges the window, auto-update, the retry record and the
+  // chain the last hop left open); `owner`: the next hop of the owner's Update now. Absent from an updater older than the kernel
+  // (a dev build keeps the installed one): the night files nothing.
+  night: z.object({ due: z.boolean(), why: z.string(), window: z.object({ from: z.number(), to: z.number() }), timezone: z.string(), owner: z.boolean().default(false), retry_requires_owner: z.boolean().optional(), off: z.boolean().optional() }).nullable().default(null),
   last_run: z.object({ phases: z.record(z.string(), z.number()), error: z.string().optional() }),
   disk: z.object({ free: z.number(), reserve: z.number(), used_by: z.string().nullable().default(null) }),
   alerts: z.array(Alert),
+  // What this updater supports beyond the base contract; absent from an older one.
+  capabilities: z.array(z.string()).default([]),
+  // Product telemetry's install id, the server's opt-out and host facts (lifecycle/telemetry.ts); a shape this kernel can't read is
+  // none, never a status that fails to parse.
+  telemetry: TelemetryHost.nullable().catch(null).default(null),
 });
 type UpdaterStatus = z.infer<typeof UpdaterStatus>;
 
 export type FullClient = UpdaterClient & {
   state(): Promise<UpdaterStatus>;
   check(): Promise<UpdaterStatus>;
-  update(o: { release?: string; force?: boolean; nightly?: boolean; review: { manifest_sha256: string; verdict: "approved" } }): Promise<{ started: string } | { refused: string }>;
+  update(o: { release?: string; force?: boolean; nightly: boolean; chain?: boolean; review: { manifest_sha256: string; verdict: "approved" } }): Promise<{ started: string } | { refused: string }>;
   ack(ids: string[]): Promise<void>;
   /** The instance pause a platform's operator asks for: the host's `operator` hold (its private API), which stops the kernel once it answered. */
   hold(reason: string): Promise<{ revision: number } | { refused: string }>;
@@ -82,7 +92,8 @@ const refusal = (r: { status: number; body: unknown }, missing: string) => {
 export function updaterClient(call: (method: string, path: string, body?: unknown) => Promise<{ status: number; body: unknown }>): FullClient {
   const must = async (method: string, path: string, body?: unknown) => {
     const r = await call(method, path, body);
-    if (r.status >= 500) throw new Error(`the updater answered ${r.status} to ${method} ${path}`);
+    // The status rides on the error as a number too (product telemetry reads it, never the message).
+    if (r.status >= 500) throw Object.assign(new Error(`the updater answered ${r.status} to ${method} ${path}`), { status: r.status });
     return r;
   };
   const state = async () => UpdaterStatus.parse((await must("GET", "/status?incidents=1")).body);
@@ -90,7 +101,7 @@ export function updaterClient(call: (method: string, path: string, body?: unknow
     state,
     async status() {
       const s = await state();
-      return s.config ? { config: s.config } : {};
+      return { ...(s.config ? { config: s.config } : {}), capabilities: s.capabilities };
     },
     async config(body: HostConfig): Promise<HostResult> {
       const { revision } = body;
@@ -192,21 +203,27 @@ type UpdateLoopDeps = {
   /** The kernel's own check of a healthy release in its first day (problems.ts): it runs beside the loop, never in its way. */
   problems?: { run(release: string, product: string): Promise<void> };
   /** The modules the install added that the waiting release (its module API) would refuse, raised for the fleet (module-compat.ts). */
-  modules?: { check(next?: NextRelease): Promise<void> };
+  modules?: { check(a: NextReleaseCheck): Promise<void> };
   refusals: Refusals;
-  autoUpdate(): boolean;
   /** A platform picks this install's release (`exposure: gateway`): the loop finds and files nothing, and keeps the status, alerts and incidents. */
   platform?(): boolean;
-  timezone(): string;
   now(): Date;
 };
 
 export const PLATFORM_MANAGED = "this install is updated by its platform";
 
+// Telemetry's record of a waiting release the automatic update did not start (lifecycle/telemetry-health.ts).
+type UpdateBlockObserver = (to: string, reason: UpdateBlock) => void;
+let updateBlocked: UpdateBlockObserver | undefined;
+export function observeUpdateBlocks(fn: UpdateBlockObserver | undefined): void {
+  updateBlocked = fn;
+}
+
 /**
- * Every poll delivers the updater's new alerts to the owner once and acknowledges them. Every hour it looks for an update; in the
- * night window with auto-update on (or on Update now) it has the reviewer read the update and asks for it only when approved. A
- * refused release is told once and not reviewed again.
+ * Every poll delivers the updater's new alerts to the owner once and acknowledges them. Every hour, and as soon as an update has
+ * settled (the kernel it started checks first), it looks for an update; when the updater says it is due (the night, or the next
+ * hop of a chain the last update left open) or on Update now it has the reviewer read the update and asks for it only when
+ * approved. A refused release is told once and not reviewed again.
  */
 export function createUpdateLoop(d: UpdateLoopDeps) {
   const refused = new Set<string>();
@@ -249,44 +266,60 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
 
   // A waiting release that names its module API is checked against the modules the install added (never a veto on the update).
   async function nextRelease(s: UpdaterStatus): Promise<void> {
-    const a = s.available && s.available.release !== s.running ? s.available : undefined;
+    const a = s.available;
     const api = a?.manifest.module_api;
-    await d.modules?.check(a && typeof api === "string" ? { release: a.release, api } : undefined).catch((e: unknown) => console.error("update loop: the module check failed", e));
+    const next = a !== null && s.running !== null && compareCore(a.release, s.running) > 0 && typeof api === "string" ? { release: a.release, api } : undefined;
+    await d.modules?.check({ running: s.running, next }).catch((e: unknown) => log("error", "update loop", "the module check failed", e));
   }
 
-  async function consider(s: UpdaterStatus, now: boolean, retry?: RefusedUpdate, ownerAsked = false): Promise<string> {
+  // What kept the automatic update from starting a release; the owner's own Update now and Retry are never counted.
+  const blocked = (auto: boolean, release: string, reason: UpdateBlock) => {
+    const to = wireRelease(release);
+    if (auto && to) updateBlocked?.(to, reason);
+  };
+
+  // `chain`: the owner's Update now, which goes on hop by hop to the newest release (a Retry stays on its one release).
+  async function consider(s: UpdaterStatus, now: boolean, o: { retry?: RefusedUpdate | undefined; chain?: boolean } = {}): Promise<string> {
+    const { retry } = o;
     const a = retry ?? s.available;
     if (!a) return "nothing available";
     // A retry or Update now names the release itself, so its upgrade mode is not what stands: the owner asked for it. A manual
-    // release still needs the installer (the updater refuses it with origin "kernel"), so the owner is told that, not "started".
-    const asked = Boolean(retry) || ownerAsked;
-    if (!retry && "upgrade" in a && a.upgrade === "manual") return `${a.release} needs the installer: run it again`;
+    // release stays pending on the installer path (the updater refuses it with origin "kernel"), never "started".
+    const asked = Boolean(retry);
+    const auto = !now && !asked && !s.night?.off;
+    if (!retry && "upgrade" in a && a.upgrade === "manual") {
+      blocked(auto, a.release, "manual_upgrade");
+      return `${a.release} is a manual upgrade and stays pending`;
+    }
     const digest = retry ? retry.manifestSha256 : (a as { manifest_sha256: string }).manifest_sha256; // as: not a retry, `a` is the updater's Available
     const kernel = retry ? retry.kernel : (a as { kernel: string }).kernel; // as: not a retry, `a` is the updater's Available
     // A refusal is kept by digest in the database: a rejected release is never installed by forgetting. The owner's Retry
     // (or Update now) re-runs that refusal through the review with the owner's own attribution (never a bypass), and only that one.
-    if (!asked && (refused.has(digest) || (await d.refusals.has(digest)))) return `${a.release} was refused by the review`;
-    if (!now && !asked && !(d.autoUpdate() && inNightWindow(d.now(), d.timezone()))) return "waiting for the night window";
-    // The night re-files on its own only a release that failed at the image pull with nothing switched, once its backoff has
-    // passed and while it is under the cap: any other failure, and one past the cap, waits for Update now. Update now is the
-    // owner's own request and never consults this.
-    if (!now && !asked && s.failed === a.release) {
-      if (s.retry?.release !== a.release) return `${a.release} waits for Update now: its last attempt here failed`;
-      if (s.retry.attempts >= NIGHT_RETRIES) return `${a.release} failed at the image pull ${s.retry.attempts} times: waiting for Update now`;
-      if (!retryDue(s.retry, d.now())) return "waiting for the retry backoff";
+    if (!asked && (refused.has(digest) || (await d.refusals.has(digest)))) {
+      blocked(auto, a.release, "review_refused");
+      return `${a.release} was refused by the review`;
     }
+    // The night's own filing waits for the updater's word: the window, auto-update and a failed release's retry record are its.
+    if (s.night?.retry_requires_owner) blocked(auto, a.release, "retry_requires_owner");
+    if (!now && !asked && !s.night?.due) return s.night?.why ?? "waiting for the updater to judge the night";
     const verdict = await reviewUpdate(d.review, d.owner, { release: a.release, manifestSha256: digest, compareUrl: link(s.running_kernel, kernel), running: { release: s.running ?? "none", kernel: s.running_kernel ?? "none" }, kernel, ...(a.manifest ? { manifest: a.manifest } : {}), ...(asked ? { ownerRequested: true } : {}) }, d.refusals);
     if (verdict !== "approved") {
       refused.add(digest);
+      blocked(auto, a.release, "review_refused");
       return `${a.release} was refused: ${verdict.refused}`;
     }
     // The owner may have turned automatic updates off, or the night ended, while the review ran: only "Update now" bypasses them.
-    if (!now && !asked && !(d.autoUpdate() && inNightWindow(d.now(), d.timezone()))) return "waiting for the night window";
-    // `nightly` is the updater's own gate for an older kernel: the night's filing can be refused before its backoff or at the
-    // cap; Update now (`false`) always starts it.
-    const r = await d.client.update({ release: a.release, nightly: !now && !asked, review: { manifest_sha256: digest, verdict: "approved" } });
+    if (!now && !asked) {
+      const again = (await d.client.state()).night;
+      if (!again?.due) return again?.why ?? "waiting for the updater to judge the night";
+    }
+    // `nightly`: the night's filing uses up a retry when it fails; Update now (`false`) never does.
+    // An older updater refuses a body field it does not know: `chain` goes only to one that lists it.
+    const chain = o.chain === true && s.capabilities.includes("chain");
+    const r = await d.client.update({ release: a.release, nightly: !now && !asked, ...(chain ? { chain } : {}), review: { manifest_sha256: digest, verdict: "approved" } });
     // The owner's request settled the refusal: Settings offers no Retry for a release the updater has started.
     if ("started" in r) await d.refusals.clear?.(digest);
+    else blocked(auto, a.release, "updater_refused");
     return "started" in r ? `updating to ${r.started}` : `the updater did not start ${a.release}: ${r.refused}`;
   }
 
@@ -301,14 +334,18 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
         void d.problems?.run(s.running, s.running_kernel);
       }
       const t = d.now().getTime();
-      if (!d.platform?.() && t - lastCheck >= HOUR_MS) {
+      // While an update runs nothing can start: the check waits for it to settle, so the next hop of a chain is filed at once.
+      const busy = s.phase !== "none" && !s.settled;
+      if (!d.platform?.() && !busy && t - lastCheck >= HOUR_MS) {
         lastCheck = t;
         // A spent GitHub budget is tried again when it resets, not an hour from now.
         s = await d.client.check().catch(defer);
         // Only a check's answer names the waiting release for sure (the updater keeps it in memory, so a state read after its
         // restart says none): checked here, before the night can take it.
         await nextRelease(s);
-        await consider(s, false).catch(defer);
+        // The owner's Update now goes on to the newest release hop by hop, each hop reviewed on its own as Update now's is.
+        const owner = s.night?.owner === true;
+        await consider(s, owner, { chain: owner }).catch(defer);
       }
     },
     /**
@@ -321,7 +358,7 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
       if (d.platform?.()) return PLATFORM_MANAGED;
       lastCheck = d.now().getTime();
       const refusedUpdate = await d.refusals.latest();
-      return d.client.check().then(async (s) => (await nextRelease(s), consider(s, true, current(refusedUpdate, s)))).catch(defer).catch(told);
+      return d.client.check().then(async (s) => (await nextRelease(s), consider(s, true, { retry: current(refusedUpdate, s), chain: true }))).catch(defer).catch(told);
     },
     /**
      * Retry a refused update: re-run that exact release and manifest through the review as the owner's own request, whatever
@@ -336,13 +373,13 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
       if (manifestSha256 && r.manifestSha256 !== manifestSha256) return "that refused update is no longer the newest; reload Settings › Updates and retry it again";
       const s = await d.client.state();
       if (!current(r, s)) return "nothing was refused";
-      return consider(s, true, r).catch(defer).catch(told);
+      return consider(s, true, { retry: r }).catch(defer).catch(told);
     },
   };
 }
 
 /** Polls every minute; a failed poll (the updater restarting) is retried by the next one. */
 export function startUpdateLoop(loop: ReturnType<typeof createUpdateLoop>, ms = POLL_MS): { stop(): void } {
-  const timer = setInterval(() => void loop.tick().catch((e: unknown) => console.error("update loop: poll failed", e)), ms);
+  const timer = setInterval(() => void loop.tick().catch((e: unknown) => log("error", "update loop", "poll failed", e)), ms);
   return { stop: () => clearInterval(timer) };
 }

@@ -1,4 +1,4 @@
-// Zero-config discovery for Ship's conflict repair (legacy ship `discover.ts`): which paths are generated and which command
+// Zero-config discovery for Ship's conflict repair: which paths are generated and which command
 // regenerates them, read from the target branch's own files (never the PR's). Pure: the caller hands it the files.
 //   globs:     `.gitattributes` `linguist-generated` and the known lockfiles only (the repo declared those); anything wider is the owner's `generated` setting.
 //   commands:  per package dir, the first of: a CI job checking generated code is up to date, a command AGENTS.md names, a Makefile `generate` target, a package.json `generate` script, `go:generate` directives.

@@ -12,11 +12,13 @@ const iso = (tool: string, what: string, v: unknown) => {
 export type Page<T> = { items: T[]; next?: string };
 /** A list answer: the array under `key` (or `nodes`, `items`), and the cursor for the next page when the answer says there is one. */
 export function page<T>(tool: string, j: Record<string, unknown>, key: string, one: (x: unknown, i: number) => T): Page<T> {
-  const list = j[key] ?? j.nodes ?? j.items;
+  const pg = obj(j.page) ?? {};
+  const list = j[key] ?? j.nodes ?? j.items ?? pg[key] ?? pg.nodes ?? pg.items;
   if (!Array.isArray(list)) throw new ShapeError(`${tool}: no ${key} list in the answer (keys: ${Object.keys(j).join(", ")})`);
-  const pi = obj(j.pageInfo) ?? {};
-  const next = str(j.cursor) ?? str(j.nextCursor) ?? str(j.endCursor) ?? str(pi.endCursor);
-  const more = j.hasNextPage ?? pi.hasNextPage ?? Boolean(next);
+  const pi = { ...(obj(pg.pageInfo) ?? {}), ...(obj(j.pageInfo) ?? {}) };
+  const next = str(j.cursor) ?? str(j.nextCursor) ?? str(j.endCursor) ?? str(j.after) ?? str(pi.endCursor) ?? str(pi.nextCursor) ?? str(pi.cursor) ?? str(pg.cursor) ?? str(pg.nextCursor) ?? str(pg.endCursor) ?? str(pg.after);
+  const bool = (v: unknown) => (typeof v === "boolean" ? v : undefined);
+  const more = bool(j.hasNextPage) ?? bool(pi.hasNextPage) ?? bool(j.hasMore) ?? bool(pi.hasMore) ?? bool(pg.hasNextPage) ?? bool(pg.hasMore) ?? bool(pg.has_more) ?? Boolean(next);
   if (more && !next) throw new ShapeError(`${tool}: the answer has more pages and no cursor`);
   return { items: list.map(one), ...(more && next ? { next } : {}) };
 }
@@ -50,10 +52,11 @@ export function issue(tool: string, x: unknown, i: number): Issue {
   if (!id || !identifier) throw new ShapeError(`${tool}: issue ${i} has no id`);
   const a = who(x, "assignee");
   const cr = o.createdById || o.createdBy ? who(x, "createdBy") : who(x, "creator");
+  const team = str(o.teamKey) ?? str(obj(o.team)?.key) ?? nameOf(o.team) ?? null;
   return {
     issue_id: id, identifier, title: str(o.title) ?? null, description: str(o.description) ?? null, status: nameOf(o.status ?? o.state) ?? null,
     priority: nameOf(o.priority) ?? (typeof o.priority === "number" ? String(o.priority) : null), assignee_id: a.id, assignee: a.name,
-    creator_id: cr.id, team: nameOf(o.team) ?? str(o.teamKey) ?? null, project: nameOf(o.project) ?? null,
+    creator_id: cr.id, team, project: nameOf(o.project) ?? null,
     labels: Array.isArray(o.labels) ? o.labels.map((l) => nameOf(l)).filter((l): l is string => Boolean(l)) : [],
     created_at_src: str(o.createdAt) ? iso(tool, `issue ${identifier} createdAt`, o.createdAt) : null, source_updated_at: iso(tool, `issue ${identifier} updatedAt`, o.updatedAt), url: str(o.url) ?? null,
   };
@@ -82,7 +85,7 @@ export const cycle = (tool: string, team: string, x: unknown, i: number): Cycle 
   const o = obj(x) ?? {};
   const id = str(o.id);
   if (!id) throw new ShapeError(`${tool}: cycle ${i} has no id`);
-  return { cycle_id: id, team, number: typeof o.number === "number" ? o.number : null, name: str(o.name) ?? null, starts_at: str(o.startsAt) ?? null, ends_at: str(o.endsAt) ?? null };
+  return { cycle_id: id, team: str(o.teamKey) ?? str(obj(o.team)?.key) ?? str(o.team) ?? team, number: typeof o.number === "number" ? o.number : null, name: str(o.name) ?? null, starts_at: str(o.startsAt) ?? null, ends_at: str(o.endsAt) ?? null };
 };
 
 export const teamKey = (tool: string, x: unknown, i: number) => {

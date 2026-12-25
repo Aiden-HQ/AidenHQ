@@ -16,7 +16,7 @@
 // It runs only on the owner's Mac, by hand: model calls go to OpenRouter (ZDR) on the capped eval key, and it prints and writes
 // counts only (`textFree`); message text stays in the store.
 //
-// bun run evals/intake-addressing.ts --dir <store>/intake-addressing --owner <slack user id> [--not-human <id,…>] [--label]
+// bun run evals/intake-addressing.ts --dir <store>/intake-addressing --owner <slack user id> [--from <ISO time>] [--not-human <id,…>] [--label]
 //   [--arms --skill-a <dir> --skill-b <dir> [--only dev] [--samples n]] [--model <role|id>] [--labeler <role|id>]
 //   [--second-labeler <role|id>] [--adjudicate]   (a second labeler reads the two heavy strata; `--adjudicate` prints the
 //   disagreements' context to the terminal, and the hand-made verdicts go in `<dir>/label-overrides.json`, id → {asked, promised_to_owner})
@@ -37,13 +37,13 @@ import { fence } from "../src/loop/index.ts";
 import { resultText } from "../src/tool-text/index.ts";
 import { addressingOf, conversationKind, mentionedUsers } from "../modules/slack/src/map.ts";
 import { conv, earlierOf, earlierScope, GROUP_GATE, unaddressed, type Earlier, type Ev } from "../modules/intake/src/rules.ts";
-import { decisionsOf, filingOf } from "../modules/intake/src/tools.ts";
+import { decisionsOf, filingOf, owedOf } from "../modules/intake/src/tools.ts";
 import { DECLARED } from "../modules/intake/src/worker.ts";
 import { inputValidator } from "../src/kinds/index.ts";
 import { evalKey, evalModels, pool, STORE_DIR } from "./run.ts";
 import { textFree } from "./report.ts";
 import type { Addressing } from "@aidenhq/core-sdk";
-import type { Item as Input, Models } from "../src/models/index.ts";
+import type { Models, TurnRequest } from "../src/models/index.ts";
 
 const Msg = z.object({ channel: z.string(), type: z.string().nullable(), ts: z.string(), thread: z.string().nullable(), user: z.string().nullable(), bot: z.string().nullable(), subtype: z.string().nullable(), text: z.string(), members: z.number().nullable() });
 const Task = z.object({ number: z.number(), status: z.string(), labels: z.array(z.string()), created: z.number(), closed: z.number().nullable(), markers: z.array(z.string()) });
@@ -95,7 +95,7 @@ function bucketOf(a: Addressing): Bucket {
   return a.conversation_size >= 6 ? "group6+" : "group≤5";
 }
 
-export function build(dir: string, owner: string, notHuman: Set<string>, gate = GROUP_GATE): Item[] {
+export function build(dir: string, owner: string, notHuman: Set<string>, gate = GROUP_GATE, from = WINDOW_FROM): Item[] {
   const { msgs, tasks } = load(dir);
   const byChannel = new Map<string, M[]>();
   for (const m of msgs) byChannel.set(m.channel, [...(byChannel.get(m.channel) ?? []), m]);
@@ -142,7 +142,7 @@ export function build(dir: string, owner: string, notHuman: Set<string>, gate = 
   for (const [channel, l] of byChannel) {
     for (const [i, m] of l.entries()) {
       const mine = isOwner(m);
-      if ((!human(m) && !mine) || m.t < WINDOW_FROM || m.t > Date.now() / 1000 - DAY) continue;
+      if ((!human(m) && !mine) || m.t < from || m.t > Date.now() / 1000 - DAY) continue;
       const thread = l.filter((x) => x.root === m.root);
       const reply = m.thread !== null && m.thread !== m.ts;
       const parent = reply ? thread[0] : undefined;
@@ -345,9 +345,11 @@ export function decidedOf(i: Item, args: unknown): { judged: Omit<Judged, "refus
   if (!d) return { refused: `no decision names item ${SLACK_ITEM(i)}` };
   if ("why" in d) return { refused: d.why };
   // Judged before the owner's later reply, with no open waiting entries offered.
-  const f = filingOf(d, i.ev, { answered: false, open: new Map() });
+  const f = filingOf(d, i.ev, false);
   if ("refused" in f) return { refused: f.refused };
-  return { judged: { owner: f.kept === "owner" && f.kind === "needs-response", todo: f.kept === "owner" && f.kind === "todo", waiting: (f.waiting?.length ?? 0) > 0 } };
+  const owed = f.kept === "waiting" ? owedOf(d.waiting ?? [], i.ev, new Map()) : [];
+  if (typeof owed === "string") return { refused: owed };
+  return { judged: { owner: f.kept === "owner" && f.kind === "needs-response", todo: f.kept === "owner" && f.kind === "todo", waiting: owed.length > 0 } };
 }
 
 // The answer is the call's arguments and nothing else (a model's JSON fence is the one wrapper taken off): never repaired.
@@ -365,7 +367,7 @@ async function decideArm(arm: { models: Models; model: string; instructions: str
   const { earlier, key } = o;
   const pick = models.resolve(arm.model);
   const page = resultText({ kind: "ok", result: { items: [itemRow(i, earlier)], done: true } }, { connection: "intake", tool: "intake_items", fenced: true });
-  const input: Input[] = [{ role: "user", content: `intake_items returned:\n${page}` }];
+  const input: TurnRequest["input"] = [{ role: "user", content: `intake_items returned:\n${page}` }];
   let refused = 0;
   for (const round of [0, 1]) {
     let raw: string;
@@ -588,12 +590,15 @@ export function paired(rows: readonly Row[], mode: Mode, reps = BOOTSTRAPS) {
 // ---- the run ----
 
 async function main() {
-  const { values } = parseArgs({ options: { dir: { type: "string" }, owner: { type: "string" }, "not-human": { type: "string" }, label: { type: "boolean" }, arms: { type: "boolean" }, "skill-a": { type: "string" }, "skill-b": { type: "string" }, model: { type: "string" }, labeler: { type: "string" }, "second-labeler": { type: "string" }, adjudicate: { type: "boolean" }, concurrency: { type: "string" }, only: { type: "string" }, samples: { type: "string" }, sweep: { type: "boolean" }, limit: { type: "string" } } });
+  const { values } = parseArgs({ options: { dir: { type: "string" }, owner: { type: "string" }, from: { type: "string" }, "not-human": { type: "string" }, label: { type: "boolean" }, arms: { type: "boolean" }, "skill-a": { type: "string" }, "skill-b": { type: "string" }, model: { type: "string" }, labeler: { type: "string" }, "second-labeler": { type: "string" }, adjudicate: { type: "boolean" }, concurrency: { type: "string" }, only: { type: "string" }, samples: { type: "string" }, sweep: { type: "boolean" }, limit: { type: "string" } } });
   const dir = values.dir ?? join(STORE_DIR, "intake-addressing");
   const owner = values.owner ?? "";
   if (!owner) throw new Error("--owner is the owner's Slack user id");
   const notHuman = new Set((values["not-human"] ?? "").split(",").filter(Boolean));
-  const items = build(dir, owner, notHuman);
+  // `--from <ISO time>`: only messages sent since then are sampled (a fresh split); earlier ones in the store are context.
+  const from = values.from ? Date.parse(values.from) / 1000 : WINDOW_FROM;
+  if (!Number.isFinite(from)) throw new Error("--from is an ISO time");
+  const items = build(dir, owner, notHuman, GROUP_GATE, from);
   const sampled = sample(items);
   const weight = sampled.weight;
   // `--limit n`: a smoke run on the first n of the sample (its report says partial).
@@ -710,7 +715,7 @@ async function main() {
   const gatedAsked = others.filter((i) => i.gated && verdicts.get(i.id)?.asked && !i.answeredFast).map((i) => ({ kind: i.kind, today: i.today, replied: i.replied }));
   const report = {
     group_gate: GROUP_GATE,
-    window_from: new Date(WINDOW_FROM * 1000).toISOString().slice(0, 10),
+    window_from: new Date(from * 1000).toISOString().slice(0, 10),
     answered_within_s: ANSWERED_WITHIN,
     strata,
     labelled: rows.length,
@@ -722,7 +727,7 @@ async function main() {
   // The gate's group-size boundary swept over the dev half: what the filed tasks keep at each size.
   const sweep = values.sweep
     ? Object.fromEntries([4, 5, 6, 7, 8, 10].map((g) => {
-        const again = new Map(build(dir, owner, notHuman, g).map((i) => [i.id, i]));
+        const again = new Map(build(dir, owner, notHuman, g, from).map((i) => [i.id, i]));
         const dev = rows.filter((r) => !r.heldOut).map((r) => {
           const t = r.arms["today"];
           const gated = again.get(r.id)?.gated ?? false;

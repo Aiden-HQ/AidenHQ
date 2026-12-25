@@ -3,7 +3,7 @@ import type { Seen } from "../../../test/fakes/http-vendor.ts";
 import { fileDeploySettled } from "../../../src/events/index.ts";
 import { TaskId } from "../../../src/kinds/index.ts";
 import type { HostPorts } from "../../../src/loop/index.ts";
-import { Selector, syncModuleSubscriptions } from "../../../src/work/index.ts";
+import { createTask, ONE_RUN, Selector, syncModuleSubscriptions } from "../../../src/work/index.ts";
 import { until } from "../../../test/until.ts";
 import { sharedGithub, type GithubWorld } from "../../../test/github-world.ts";
 
@@ -15,7 +15,7 @@ let g: GithubWorld | undefined;
 const pool = sharedGithub();
 
 const path = (r: Seen) => r.path.split("?")[0] ?? "";
-type Effect = { position: string; kind: string; task: string; body: string };
+type Effect = { position: string; kind: string; task: string; body: string; wake?: boolean };
 async function deliver(w: GithubWorld, events: { position: string; kind: string; body: unknown }[]): Promise<Effect[]> {
   const r = await w.h.host.workers.invoke("github", "subscriber:github.on_wait", { events }, 20_000, {});
   if (!("ok" in r)) throw new Error(`on_wait: ${r.why}`);
@@ -57,7 +57,7 @@ test("an open PR arms the wait, its merge comments on the waiting task once, and
   // Another PR, a comment, or a non-close changes nothing.
   expect(await deliver(w, [closed("1", "pull_request.closed", { number: 8, merged: true }), closed("2", "pull_request.synchronize", { number: 7 })])).toEqual([]);
   const first = await deliver(w, [closed("3", "pull_request.closed", { number: 7, merged: true })]);
-  expect(first).toEqual([{ position: "3", kind: "comment", task, body: "GitHub: Acme/Api#7 merged." }]);
+  expect(first).toEqual([{ position: "3", kind: "comment", task, body: "GitHub: Acme/Api#7 merged.", wake: true }]);
   // A re-delivery returns what the first one owed, and the wait is gone.
   expect(await deliver(w, [closed("3", "pull_request.closed", { number: 7, merged: true })])).toEqual(first);
   expect(await deliver(w, [closed("4", "pull_request.closed", { number: 7, merged: true })])).toEqual([]);
@@ -76,6 +76,23 @@ test("an unmerged close and the code host's own close end a wait too", async () 
   await w.call("github_wait", { repo: "acme/api", number: 9 });
   const [e] = await deliver(w, [closed("5", "codehost.pr_changed", { number: 9, change: "closed" })]);
   expect(e?.body).toBe("GitHub: Acme/Api#9 closed without merging.");
+}, 120_000);
+
+test("a one-run task that arms a github_wait stays open for the wait", async () => {
+  g = await pool("onerun");
+  const w = g;
+  await w.setting("github_repos", ["acme/api"]);
+  w.vendor.state.answer = (r) => (path(r) === "/repos/acme/api/issues/7" ? { status: 200, body: { state: "open", pull_request: {} } } : { status: 404, body: {} });
+  let armed: unknown;
+  w.h.bodies.set(w.agent, async (a) => {
+    armed = await a.tool("github_wait", { connection: "github", tool: "github_wait", args: { repo: "acme/api", number: 7 } });
+    return {};
+  });
+  const task = await w.h.tx((x) => createTask(x, { title: "Watch the PR", assignee: { agent: w.agent }, by: w.h.owner, authority: "owner", labels: [ONE_RUN] }));
+  await w.h.settled(task);
+  expect(armed).toMatchObject({ kind: "ok", result: { armed: true } });
+  // The module's wait is not a kernel row: the finish must leave the task open so the feed's close can wake it.
+  expect((await w.h.q("select status from core.tasks where id = $1", [task]))[0]?.status).toBe("open");
 }, 120_000);
 
 test("a fleet-org repo the feed lists arms the wait and its close wakes it, while one the feed skips or cannot list is refused", async () => {
@@ -100,7 +117,7 @@ test("a fleet-org repo the feed lists arms the wait and its close wakes it, whil
   const task = String((await w.h.db.owner.pool.query('select task from "mod_github".task_waits')).rows[0]?.task);
   // The feed's close for that repo ends the wait: no settings list names it.
   expect(await deliver(w, [closed("1", "pull_request.closed", { number: 12, merged: true }, "Acme-Agents/App")])).toEqual([
-    { position: "1", kind: "comment", task, body: "GitHub: Acme-Agents/App#12 merged." },
+    { position: "1", kind: "comment", task, body: "GitHub: Acme-Agents/App#12 merged.", wake: true },
   ]);
   // The fleet-org feed lists no fork, archived or disabled repo, so a wait on one is still refused.
   for (const skip of [{ fork: true }, { archived: true }, { disabled: true }]) {
@@ -122,7 +139,7 @@ test("a fleet-org repo the feed lists arms the wait and its close wakes it, whil
   const deployTask = String((await w.h.db.owner.pool.query('select task from "mod_github".task_deploy_waits')).rows[0]?.task);
   expect(await settled(w, "3", "core-3", "3333333333333333333333333333333333333333", "acme-agents/app")).toEqual([]);
   expect(await deliver(w, [closed("4", "pull_request.closed", { number: 14, merged: true }, "Acme-Agents/App")])).toEqual([
-    { position: "4", kind: "comment", task: deployTask, body: expect.stringContaining("release core-3") },
+    { position: "4", kind: "comment", task: deployTask, body: expect.stringContaining("release core-3"), wake: true },
   ]);
 }, 120_000);
 
@@ -147,13 +164,15 @@ test("a commit not yet on the default branch arms the wait; the branch move that
   const push = (position: string, after: string, commits: string[], o: { resource?: string; at?: string } = {}) => ({ position, kind: "push", ...(o.at ? { at: o.at } : {}), body: { resource: o.resource ?? "acme/api", data: { ref: "refs/heads/main", before: "t0", after, commits } } });
   // A move that does not bring it and another repo's move change nothing.
   expect(await deliver(w, [push("10", "0000000aaaa", ["0000000aaaa"]), push("11", SHA, [SHA], { resource: "acme/other" })])).toEqual([]);
+  // An auto-deploying app's staging branch moves to it: that is no landing on the default branch.
+  expect(await deliver(w, [{ position: "12", kind: "push", body: { resource: "acme/api", data: { ref: "refs/heads/staging", before: "t0", after: SHA } } }])).toEqual([]);
   // It lands in the middle of a move: the move's commits carry it.
   const first = await deliver(w, [push("13", "9999999eeee", [SHA, "9999999eeee"])]);
-  expect(first).toEqual([{ position: "13", kind: "comment", task, body: "GitHub: abc1234 is on acme/api's default branch." }]);
+  expect(first).toEqual([{ position: "13", kind: "comment", task, body: "GitHub: abc1234 is on acme/api's default branch.", wake: true }]);
   expect(await deliver(w, [push("13", "9999999eeee", [SHA, "9999999eeee"])])).toEqual(first);
   expect(await deliver(w, [push("14", SHA, [SHA])])).toEqual([]);
   // The new tip itself lands its commit too.
-  expect(await deliver(w, [push("15", "FFF0000999", [], { resource: "Acme/Api" })])).toEqual([{ position: "15", kind: "comment", task: other, body: "GitHub: fff0000 is on Acme/Api's default branch." }]);
+  expect(await deliver(w, [push("15", "FFF0000999", [], { resource: "Acme/Api" })])).toEqual([{ position: "15", kind: "comment", task: other, body: "GitHub: fff0000 is on Acme/Api's default branch.", wake: true }]);
 
   onMain = true;
   expect(await w.call("github_wait", { repo: "acme/api", sha: "abc1234" })).toMatchObject({ kind: "ok", result: { armed: false, now: "GitHub: abc1234 is on acme/api's default branch." } });
@@ -196,7 +215,7 @@ test("a commit the live deploy carries answers at once; one it does not arms the
   expect(await settled(w, "2", "core-1b", P1)).toEqual([]);
   // The push that brings it comes after a deploy settled (core-1b is live): the wait wakes at once to ask about that deploy.
   const early = await deliver(w, [{ position: "3", kind: "push", body: { resource: "acme/api", data: { ref: "refs/heads/main", before: "t0", after: SHA, commits: [SHA] } } }]);
-  expect(early).toEqual([{ position: "3", kind: "comment", task, body: `GitHub: release core-1b (product 1111111) is live on acme/api. Ask github_wait again for ${SHA} with until "deployed" to learn whether it carries it.` }]);
+  expect(early).toEqual([{ position: "3", kind: "comment", task, body: `GitHub: release core-1b (product 1111111) is live on acme/api. Ask github_wait again for ${SHA} with until "deployed" to learn whether it carries it.`, wake: true }]);
   expect((await w.h.db.owner.pool.query('select 1 from "mod_github".task_deploy_waits')).rowCount).toBe(0);
   // Asked again, core-1b does not carry it: armed for the next deploy, which wakes it once.
   onMain = true;
@@ -233,7 +252,7 @@ test("a PR waited on for its deploy wakes after it merges, and a deployed wait o
   expect(await settled(w, "2", "core-2", "1111111111111111111111111111111111111112")).toEqual([]);
   merged = true;
   // The merge reaches the feed after core-2 settled: the wait wakes at once about that deploy.
-  expect(await deliver(w, [closed("3", "pull_request.closed", { number: 7, merged: true })])).toEqual([{ position: "3", kind: "comment", task, body: expect.stringContaining("release core-2") }]);
+  expect(await deliver(w, [closed("3", "pull_request.closed", { number: 7, merged: true })])).toEqual([{ position: "3", kind: "comment", task, body: expect.stringContaining("release core-2"), wake: true }]);
   expect(await settled(w, "4", "core-3", P)).toEqual([]);
   // Asking again resolves the PR to its merge commit: the live deploy carries it.
   expect(await w.call("github_wait", { repo: "acme/api", number: 7, until: "deployed" })).toMatchObject({ kind: "ok", result: { armed: false, now: `${MERGE} is live: release core-3 (product 2222222) carries it.` } });
@@ -255,7 +274,7 @@ test("a PR that merges between the wait's read and its row is ready for the next
   await settled(w, "1", "core-1", "1111111111111111111111111111111111111111");
   expect(await w.call("github_wait", { repo: "acme/api", number: 8, until: "deployed" })).toMatchObject({ kind: "ok", result: { armed: true } });
   const task = String((await w.h.db.owner.pool.query('select task from "mod_github".task_deploy_waits')).rows[0]?.task);
-  expect(await settled(w, "2", "core-2", "1111111111111111111111111111111111111112")).toEqual([{ position: "2", kind: "comment", task, body: expect.stringContaining("release core-2") }]);
+  expect(await settled(w, "2", "core-2", "1111111111111111111111111111111111111112")).toEqual([{ position: "2", kind: "comment", task, body: expect.stringContaining("release core-2"), wake: true }]);
 }, 120_000);
 
 test("with no deploy known yet a deployed wait is refused; once one settles, the push that lands the commit wakes the wait; the live deploy is read from the retained event when the module starts late", async () => {
@@ -351,4 +370,92 @@ test("an upgrade problem is recorded by the event delivery and filed by the work
   expect(await pass("9003")).toEqual([]);
   expect(await onDeploy([problem])).toEqual([]);
   expect(await pass("9004")).toEqual([]);
+}, 60_000);
+
+test("a product-issue call outcome retries only when it ended unknown for this problem and pass", async () => {
+  g = await pool("bare");
+  const w = g;
+  const fingerprint = "product-bug:upgrade-module-x";
+  const row = async () => (await w.h.db.owner.pool.query('select sent, tries from "mod_github".upgrade_problems where fingerprint = $1', [fingerprint])).rows[0];
+  await w.h.db.owner.pool.query('insert into "mod_github".upgrade_problems (position, fingerprint, args, sent) values ($1, $2, $3, $4)', ["9001", fingerprint, "{}", "9002"]);
+  const outcome = (position: string, pass: string, ref: string, body: Record<string, unknown>) =>
+    deliver(w, [{ position, kind: "call.outcome", body: { position: pass, ref, connection: "github", tool: "github_product_issue", ...body } }]);
+  // Another fingerprint, pass or tool does not clear this row.
+  await outcome("9100", "9002", "product-bug:other", { outcome: "unknown" });
+  await outcome("9101", "9003", fingerprint, { outcome: "unknown" });
+  await outcome("9102", "9002", fingerprint, { outcome: "unknown", tool: "pr_open" });
+  expect((await row())?.sent).toBe("9002");
+  // Delivered, refused and failed are definitive: the problem stays sent.
+  for (const [position, outcomeName] of [["9103", "delivered"], ["9104", "refused"], ["9105", "failed"]] as const) {
+    await outcome(position, "9002", fingerprint, { outcome: outcomeName, ...(outcomeName === "delivered" ? {} : { why: "nope" }) });
+    expect((await row())?.sent).toBe("9002");
+  }
+  // Unknown for this problem and the pass that recorded it makes the next tick ask for the work pass again.
+  expect(await outcome("9106", "9002", fingerprint, { outcome: "unknown" })).toEqual([]);
+  expect((await row())?.sent).toBeNull();
+  const tick = (await deliver(w, [{ position: "9107", kind: "github.tick", body: { name: "churn", slot: "s" } }])) as unknown as { position: string; kind: string; event?: string; body?: unknown }[];
+  expect(tick).toContainEqual({ position: "9107", kind: "emit", event: "github.due", body: {} });
+}, 60_000);
+
+test("a spend-limit refusal retries on the next tick, then backs off until due", async () => {
+  g = await pool("bare");
+  const w = g;
+  const fingerprint = "product-bug:upgrade-spend";
+  const rows = async () => (await w.h.db.owner.pool.query('select sent, tries, retry_at <= now() as due from "mod_github".upgrade_problems where fingerprint = $1', [fingerprint])).rows[0];
+  const outcome = (position: string, pass: string, ref: string, body: Record<string, unknown>) =>
+    deliver(w, [{ position, kind: "call.outcome", body: { position: pass, ref, connection: "github", tool: "github_product_issue", ...body } }]);
+  const tick = async (position: string) =>
+    deliver(w, [{ position, kind: "github.tick", body: { name: "churn", slot: position } }]) as unknown as { position: string; kind: string; event?: string; body?: unknown }[];
+  const pass = async (position: string) =>
+    (await deliver(w, [{ position, kind: "github.due", body: {} }])) as unknown as { kind: string; ref?: string; position: string }[];
+  await w.h.db.owner.pool.query('insert into "mod_github".upgrade_problems (position, fingerprint, args, sent) values ($1, $2, $3, $4)', ["9001", fingerprint, "{}", "9002"]);
+  // A spend-limit refusal for another problem, pass or tool leaves this claim alone.
+  await outcome("9100", "9003", "product-bug:other", { outcome: "refused", code: "spend_limit", why: "limit" });
+  await outcome("9101", "9003", fingerprint, { outcome: "refused", code: "spend_limit", why: "limit" });
+  await outcome("9102", "9002", fingerprint, { outcome: "refused", code: "spend_limit", why: "limit", tool: "pr_open" });
+  expect(await rows()).toMatchObject({ sent: "9002", tries: 0 });
+  // The matching refusal clears the claim and is due for the next tick.
+  await outcome("9103", "9002", fingerprint, { outcome: "refused", code: "spend_limit", why: "the install's spend limit is reached" });
+  expect(await rows()).toMatchObject({ sent: null, tries: 1, due: true });
+  expect(await tick("9104")).toContainEqual({ position: "9104", kind: "emit", event: "github.due", body: {} });
+  // The retry claims the same problem again; a second refusal backs off, so the tick asks for nothing.
+  expect((await pass("9105")).map((e) => e.kind)).toEqual(["call"]);
+  await outcome("9106", "9105", fingerprint, { outcome: "refused", code: "spend_limit", why: "the install's spend limit is reached" });
+  expect(await rows()).toMatchObject({ sent: null, tries: 2, due: false });
+  expect(await tick("9107")).toEqual([]);
+  // Once the persisted retry time arrives, the next tick owes the work pass again.
+  await w.h.db.owner.pool.query('update "mod_github".upgrade_problems set retry_at = now() where fingerprint = $1', [fingerprint]);
+  expect(await tick("9108")).toContainEqual({ position: "9108", kind: "emit", event: "github.due", body: {} });
+}, 60_000);
+
+test("a legacy spend-limit refusal without a code also clears the claim", async () => {
+  g = await pool("bare");
+  const w = g;
+  const fingerprint = "product-bug:upgrade-spend-legacy";
+  const row = async () => (await w.h.db.owner.pool.query('select sent, tries, retry_at <= now() as due from "mod_github".upgrade_problems where fingerprint = $1', [fingerprint])).rows[0];
+  const outcome = (position: string, pass: string, body: Record<string, unknown>) =>
+    deliver(w, [{ position, kind: "call.outcome", body: { position: pass, ref: fingerprint, connection: "github", tool: "github_product_issue", ...body } }]);
+  await w.h.db.owner.pool.query('insert into "mod_github".upgrade_problems (position, fingerprint, args, sent) values ($1, $2, $3, $4)', ["9001", fingerprint, "{}", "9002"]);
+  await outcome("9100", "9002", { outcome: "refused", why: "nope" });
+  expect(await row()).toMatchObject({ sent: "9002", tries: 0 });
+  await outcome("9101", "9002", { outcome: "refused", why: "the install's spend limit is reached" });
+  expect(await row()).toMatchObject({ sent: null, tries: 1, due: true });
+}, 60_000);
+
+test("two problems with the same fingerprint are claimed one pass at a time", async () => {
+  g = await pool("bare");
+  const w = g;
+  const fingerprint = "product-bug:upgrade-same";
+  const args = JSON.stringify({ fingerprint, title: "Same", body: "Same", evidence: { module: "x", version: "1.0.0", reproduction: "r", log: "l" } });
+  await w.h.db.owner.pool.query('insert into "mod_github".upgrade_problems (position, fingerprint, args) values ($1, $2, $3), ($4, $2, $3)', ["9001", fingerprint, args, "9002"]);
+  const pass = async (position: string) =>
+    (await deliver(w, [{ position, kind: "github.due", body: {} }])) as unknown as { kind: string; ref?: string; position: string }[];
+  const rows = async () => (await w.h.db.owner.pool.query('select position, sent from "mod_github".upgrade_problems where fingerprint = $1 order by position', [fingerprint])).rows;
+  // The first pass claims only one row; running that same pass again returns the same call.
+  expect((await pass("9003")).map((e) => [e.kind, e.ref])).toEqual([["call", fingerprint]]);
+  expect((await pass("9003")).map((e) => [e.kind, e.ref])).toEqual([["call", fingerprint]]);
+  expect(await rows()).toEqual([{ position: "9001", sent: "9003" }, { position: "9002", sent: null }]);
+  // The next pass claims the second row.
+  expect((await pass("9004")).map((e) => [e.kind, e.ref])).toEqual([["call", fingerprint]]);
+  expect(await rows()).toEqual([{ position: "9001", sent: "9003" }, { position: "9002", sent: "9004" }]);
 }, 60_000);

@@ -4,7 +4,7 @@ import { SAML_SEARCH } from "./needs.ts";
 import { configOf } from "./source-op.ts";
 import { read, type Ctx, type Read } from "./tool.ts";
 
-// The github connection's reads, ported from the legacy service's github.ts and projects.ts: replies held to a budget so
+// The github connection's reads: replies held to a budget so
 // nothing is cut silently, and every continuation named.
 
 type User = { login: string };
@@ -502,7 +502,7 @@ export const reads: Record<string, Read> = {
     (a, c) => issueRead(parseRef(a), a, c),
   ),
   github_search_issues: read(
-    "Search GitHub issues and pull requests with GitHub's search syntax, e.g. 'is:pr is:open label:ship', 'repo:acme/api is:open label:bug', or 'org:acme is:pr is:open status:failure' for open pull requests whose checks fail. A query that names no repo:, org: or user: searches every organization and account this install watches (its synced organizations and the owners of its watched repositories), listed in the reply's `scope`; name one to search only there or elsewhere. Returns titles and links; read one with github_issue_read.",
+    "Search GitHub issues and pull requests with GitHub's search syntax, e.g. 'is:pr is:open label:ship', 'repo:acme/api is:open label:bug', or 'org:acme is:pr is:open status:failure' for open pull requests whose checks fail. A query that names no repo:, org: or user: searches every organization and account this install watches (its synced organizations and the owners of its watched repositories), listed in the reply's `scope`; name one to search only there or elsewhere. Returns titles and links; read one with github_issue_read. `incomplete_results: true` means GitHub timed out: search again or narrow the query before treating the list as complete.",
     z.object({ query: z.string().min(1).max(256), limit: z.number().int().min(1).max(50).default(20) }),
     async (a, { gh, ctx }) => {
       // A qualifier inside a quoted phrase is text, not a scope.
@@ -514,7 +514,7 @@ export const reads: Record<string, Read> = {
       // An unscoped search never goes to all of GitHub: with no watched owner left there is nothing to search.
       const none = (why: string) => ({ notice: UNTRUSTED, ...said(), total: 0, items: [], note: why });
       if (!scoped && !owners.length) return none("this install watches no GitHub organization yet: name repo:, org: or user: in the query");
-      let res: { total_count: number; items: Issue[] };
+      let res: { total_count: number; incomplete_results?: boolean | undefined; items: Issue[] };
       for (;;) {
         const scope = owners.filter((o) => !skipped.includes(o));
         if (!scoped && !scope.length) return none("no watched organization can be searched: authorize single sign-on for the ones in not_searched");
@@ -531,6 +531,7 @@ export const reads: Record<string, Read> = {
         notice: UNTRUSTED,
         ...(scoped ? {} : said()),
         total: res.total_count,
+        ...(res.incomplete_results === true ? { incomplete_results: true } : {}),
         items: res.items.map((i) => ({ repo: i.repository_url.replace(/^.*\/repos\//, ""), number: i.number, kind: i.pull_request ? "pull_request" : "issue", title: i.title, state: i.state, author: i.user?.login, updated_at: i.updated_at, url: i.html_url })),
       };
     },

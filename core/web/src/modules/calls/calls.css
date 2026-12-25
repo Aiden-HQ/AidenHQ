@@ -1,0 +1,22 @@
+/* The Calls page: the setup card, and two lists whose rows wrap their buttons under the text on a narrow screen. */
+.calls .cl-card { display: flex; flex-direction: column; gap: var(--sp-3); padding: var(--sp-4); border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface); }
+.calls .cl-lead { margin: 0; color: var(--text); }
+.calls .cl-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--sp-3); }
+.calls .cl-step { display: flex; gap: var(--sp-3); }
+.calls .cl-step > div { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--sp-2); }
+.calls .cl-card h3 { margin: 0; font-size: var(--text-md); }
+.calls .cl-later h3 { color: var(--muted); font-weight: 500; }
+.calls .cl-step p { margin: 0; }
+.calls .cl-num { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border: 1px solid var(--border); border-radius: 50%; font-size: var(--text-sm); }
+.calls .cl-list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface); }
+.calls .cl-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-2) var(--sp-3); padding: var(--sp-3) var(--sp-4); }
+.calls .cl-row + .cl-row { border-top: 1px solid var(--border); }
+.calls .cl-what { flex: 1 1 240px; min-width: 0; display: flex; flex-direction: column; overflow-wrap: anywhere; }
+.calls .cl-what span, .calls .cl-note, .calls .cl-empty { color: var(--muted); font-size: var(--text-sm); }
+.calls .cl-what .cl-needs { color: var(--text); font-weight: 600; }
+.calls .cl-acts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
+.calls .cl-coming { font-size: var(--text-sm); }
+.calls .cl-empty, .calls .cl-note { margin: 0; }
+.calls .cl-form { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin-top: var(--sp-2); }
+.calls .cl-form input { flex: 1 1 240px; min-width: 0; max-width: 420px; }
+.calls .cl-recap { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }

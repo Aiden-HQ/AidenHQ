@@ -73,7 +73,7 @@ export async function seedBoard(w: World, state: State, post: Post, stop: AbortS
     if (!/shortlist/i.test(String(t?.title))) return { reply: "Here is what I found, with sources." };
     // The marker carries the multiple-choice form: Needs you answers it on the row, the thread answers it on a tap.
     const answer = await a.ask("vendor", 'Which vendor should we shortlist?\n<!-- aidenhq-questions:[{"question":"Which vendor should we shortlist?","options":["Northwind","Globex","Initech"]}] -->');
-    return { reply: answer === "expired" ? "No answer came, so I left the shortlist open." : `Shortlisting ${answer.reply}.`, close: "done" };
+    return { reply: answer === "expired" || "kind" in answer ? "No answer came, so I left the shortlist open." : `Shortlisting ${answer.reply}.`, close: "done" };
   });
   const parent = await w.task(researcher, { title: "Draft the launch announcement" });
   await w.tx((x) => createTask(x, { title: "Gather customer quotes", assignee: { agent: researcher }, parent, by: w.owner, authority: "owner" }));
@@ -88,7 +88,7 @@ export async function seedBoard(w: World, state: State, post: Post, stop: AbortS
   // A grade the Grading module recorded: the task's detail shows it as one line.
   const [stalledRow] = await w.q("select number from core.tasks where id = $1", [stalled.id]);
   await w.db.owner.pool.query("insert into mod_grading.grades (task, verdict, reason, agent) values ($1, 'unmet', 'The report says the export still times out on large accounts.', 'grader')", [Number(stalledRow?.number)]);
-  await post(`/api/tasks/${stalled.id}/aside`, { text: "Why is the export slow?" });
+  await post(`/api/tasks/${stalled.id}/aside`, { text: "Why is the export slow?", agent: "chief-of-staff" });
   await w.settled(budget.task);
   await w.settled(offsite.task);
   await post(`/api/chats/${budget.task}/settle`, { settled: true });
@@ -151,13 +151,14 @@ export async function seedBoard(w: World, state: State, post: Post, stop: AbortS
   await w.q("update core.workspaces set onboarded_at = now() where id = $1", [w.ws]);
   // The model provider is connected in the full state, so Get started reads as done (the fresh state shows it).
   await w.q("update core.connections set status = 'connected', last_ok_at = now(), connected_at = now() where workspace_id = $1 and name = 'openrouter'", [w.ws]);
-  // Flow: the churn the github module's pass counted for a PR merged 41 days ago, and three later PRs that rewrote part of it.
-  const churn = (kind: string, prNo: number, byPr: number | null, lines: number, days: number | null, ago: number) =>
-    w.q("insert into core.flow_churn (workspace_id, key, kind, pr, by_pr, lines, days, merged_at) values ($1, $2, $3, $4, $5, $6, $7, now() - $8 * interval '1 day')", [w.ws, `${kind}:${prNo}:${byPr ?? ""}`, kind, `acme/api#${prNo}`, byPr === null ? null : `acme/api#${byPr}`, lines, days, ago]);
-  await churn("added", 412, null, 120, null, 41);
-  for (const by of [413, 414, 415]) await churn("rewritten", 412, by, 12, 9, 2);
   await mark("github", "needs_connect", new Date(Date.now() - 2 * 86_400_000).toISOString());
   await mark("slack", "connected", new Date().toISOString());
+  // A vendor not answering for two hours (retried by itself), one down over a day (Needs you), and a refused sign-in app.
+  const outage = (name: string, hours: number, why: string) =>
+    w.q("update core.connections set status = 'problem', problem = $3, outage_since = now() - $4 * interval '1 hour', last_ok_at = now() - $4 * interval '1 hour', connected_at = now() - interval '9 days' where workspace_id = $1 and name = $2", [w.ws, name, why, hours]);
+  await outage("glean", 2, "Glean is unavailable: its token endpoint answered 503 after 3 tries");
+  await outage("lightdash", 26, "it answered 502");
+  await w.q("update core.connections set status = 'needs_connect', problem = $3, app_refused = true, last_ok_at = now() - interval '1 day', connected_at = now() - interval '9 days' where workspace_id = $1 and name = $2", [w.ws, "google_workspace", "Google Workspace refused the sign-in app (invalid_client): check its client id and secret"]);
   // The apps platform's own connection is a dev-loop stand-in with no sign-in: connected, so no tile asks for one.
   await mark("apps", "connected", new Date().toISOString());
   await sleep(500);

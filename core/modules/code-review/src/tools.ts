@@ -1,28 +1,18 @@
 // The module's tools. Reads answer from its rows; the writes are its own: a check's result and the post's outcome
 // (granted to the PR reviewer), an answer to a finding, and the owner's dismissal.
-import { text, type HostApi, isMap, Refused, numberedRef, repoArg, repoName, repoNumberArgs, REPO_EXAMPLE } from "@aidenhq/core-sdk";
+import { text, type HostApi, isMap, Refused, repoName, repoNumberArgs, REPO_EXAMPLE } from "@aidenhq/core-sdk";
 import { authorKind, classify, factsOf, tooMany, TOO_MANY_FILES, type FileChange } from "../recipe/tiers.ts";
-import { auditRunnable } from "./audit.ts";
-import { CATALOG, described, detect, whyNot, type Mode } from "./catalog.ts";
-import { ENGINES, entryOf, label, readConfig, type Entry } from "./config.ts";
-import { answer, dismiss, FINDING_ID } from "./findings.ts";
+import { awaitsAdd, comboEfforts, entryOf, label, readConfig, type Entry } from "./config.ts";
+import { answer, answeredWith, dismiss, FINDING_ID } from "./findings.ts";
 import { verdict } from "./rubric.ts";
 import { loadConfig } from "./settings.ts";
 import { announce, headOf } from "./status.ts";
-import { askPass } from "./runs.ts";
-import { factsFor } from "./state.ts";
+import { askPass } from "./delivery.ts";
+import { factsFor, markDue, type Tx } from "./state.ts";
+import { owe } from "./events.ts";
 
-
-async function config(ctx: HostApi) {
-  return loadConfig(ctx);
-}
 // `repo` is owner/name in any form people paste, or the pull request's full address (then `number` may be left out).
 function ref(a: unknown): { repo: string; number: number } {
-  // Number 0 is the whole-repository reviews (audits): their findings are read with it.
-  if (isMap(a) && a.number === 0) {
-    if (numberedRef(a.repo)) throw new Refused("repo is a pull request's address but number is 0 (the whole-repository reviews): give one");
-    return { repo: repoArg(a.repo).toLowerCase(), number: 0 };
-  }
   const at = repoNumberArgs(isMap(a) ? a : {});
   return { repo: at.repo.toLowerCase(), number: at.number };
 }
@@ -38,15 +28,17 @@ export async function gate(input: unknown, ctx: HostApi) {
   const at = ref(input);
   const head = isMap(input) ? text(input.head) : "";
   if (!/^[0-9a-f]{7,64}$/.test(head)) throw new Refused("give the head's sha");
-  const cfg = await config(ctx);
+  const cfg = await loadConfig(ctx);
   const entry: Entry | undefined = entryOf(cfg, at.repo);
+  // A repo of the fleet's org is added to the setting on its first event: until then its PR waits for that, never passes unreviewed.
+  if (!entry && awaitsAdd(cfg, at.repo)) return verdict({ watched: true, head, runs: [], open: [] });
   // A pure read: every state change marks its PR for the work pass, so nothing here schedules.
   return verdict(await ctx.db.tx((tx) => factsFor(tx, entry, at, head, cfg.errors)));
 }
 
 export const codeReviewConfig = async (_a: unknown, ctx: HostApi) => {
-  const c = await config(ctx);
-  return { repos: c.repos.map((r) => ({ repo: r.repo, preset: r.preset, repo_class: r.repo_class, drafts: r.drafts, forks: r.forks, tiers: r.tiers })), errors: c.errors, engines: Object.fromEntries(Object.entries(ENGINES).map(([k, v]) => [k, v.efforts])) };
+  const c = await loadConfig(ctx);
+  return { repos: c.repos.map((r) => ({ repo: r.repo, preset: r.preset, repo_class: r.repo_class, drafts: r.drafts, forks: r.forks, tiers: r.tiers })), errors: c.errors, engines: comboEfforts() };
 };
 
 /** The reviews the gate runs on a change, for an Engineer's self-review: the tier of the change from its merge base (renames detected) and the mandatory combos of that tier. A repo nobody lists gets the defaults. */
@@ -56,7 +48,7 @@ export const codeReviewCombos = async (a: unknown, ctx: HostApi) => {
   const given = isMap(a) && Array.isArray(a.files) ? a.files : undefined;
   if (!repo || !base || !given || given.length > TOO_MANY_FILES + 1) throw new Refused(`repo is a GitHub repository (for example ${REPO_EXAMPLE}), base a branch and files a list`);
   const files: FileChange[] = given.flatMap((f) => (isMap(f) && typeof f.path === "string" ? [{ path: f.path, ...(typeof f.previous === "string" ? { previous: f.previous } : {}), additions: Number(f.additions) || 0, deletions: Number(f.deletions) || 0 }] : []));
-  const cfg = await config(ctx);
+  const cfg = await loadConfig(ctx);
   const entry = entryOf(cfg, repo) ?? readConfig({ repos: [{ repo }] }).repos[0];
   if (!entry) throw new Refused("repo is owner/name");
   // The instance's own App opens an Engineer's PR: a member's.
@@ -67,72 +59,23 @@ export const codeReviewCombos = async (a: unknown, ctx: HostApi) => {
 
 /** Every model a gating review of any watched repo or tier runs, the default entry's too: what an Engineer's box may call for its self-review (the op `review:models`). */
 export async function reviewModels(ctx: HostApi): Promise<string[]> {
-  const cfg = await config(ctx);
+  const cfg = await loadConfig(ctx);
   const entries = [...cfg.repos, ...(readConfig({ repos: [{ repo: "owner/name" }] }).repos)];
   const out = new Set<string>();
   for (const e of entries) for (const t of Object.values(e.tiers)) for (const c of [...t.on_open, ...t.on_push]) if (c.mandatory) out.add(c.model);
   return [...out];
 }
 
-export type ReviewTarget = { engine: string; model: string; harness?: string | undefined };
+export type ReviewTarget = { engine: string; model: string };
 
 /** Every combo any watched repo or tier runs, mandatory or not, the default entry's too: what the model canary probes on each engine's route (the op `review:targets`). */
 export async function reviewTargets(ctx: HostApi): Promise<ReviewTarget[]> {
-  const cfg = await config(ctx);
+  const cfg = await loadConfig(ctx);
   const entries = [...cfg.repos, ...(readConfig({ repos: [{ repo: "owner/name" }] }).repos)];
   const out = new Map<string, ReviewTarget>();
-  for (const e of entries) for (const t of Object.values(e.tiers)) for (const c of [...t.on_open, ...t.on_push]) {
-    const harness = c.engine.startsWith("skill:") ? c.harness : undefined;
-    out.set(`${c.engine}\u0000${c.model}`, { engine: c.engine, model: c.model, ...(harness ? { harness } : {}) });
-  }
+  for (const e of entries) for (const t of Object.values(e.tiers)) for (const c of [...t.on_open, ...t.on_push]) out.set(`${c.engine}\u0000${c.model}`, { engine: c.engine, model: c.model });
   return [...out.values()];
 }
-
-/** Every ready-made reviewer a repo review may tick, in the board's words. */
-export const codeReviewCatalog = async () => ({ options: CATALOG.map(described) });
-
-/** How many pages of paths (about 7 KB each) a repo's option detection reads. */
-const MAX_PATH_PAGES = 250;
-
-/**
- * What the Check a repo form needs for one repository: its head commit (the default branch's, or the full sha asked for), and every catalog option with whether it
- * fits the repo's files and whether an audit can run it (code_review_audit refuses the whole ask when one ticked option can't).
- */
-export const codeReviewRepoOptions = async (a: unknown, ctx: HostApi) => {
-  const repo = (isMap(a) ? repoName(a.repo) : undefined)?.toLowerCase() ?? "";
-  const ref = isMap(a) && typeof a.commit === "string" && a.commit ? a.commit : undefined;
-  if (!repo) throw new Refused(`a repository is a GitHub repository, for example ${REPO_EXAMPLE}`);
-  if (ref !== undefined && !/^[0-9a-f]{40}$/.test(ref)) throw new Refused("a commit is the full 40-character sha");
-  // The repo's file paths come a page at a time (github repo_head), every page at the first one's commit.
-  const paths: string[] = [];
-  let sha = "", branch = "", truncated = false;
-  for (let from = 0, page = 0; ; page++) {
-    const got = await ctx.tools.call("github", "repo_head", { repo, ...((sha || ref) ? { ref: sha || ref } : {}), ...(from ? { from } : {}) });
-    const head = isMap(got) && got.kind === "ok" && isMap(got.result) ? got.result : undefined;
-    if (!head || typeof head.sha !== "string" || !Array.isArray(head.paths)) throw new Refused(`that repository can't be read: ${JSON.stringify(got).slice(0, 200)}`);
-    sha ||= head.sha; branch ||= text(head.branch); truncated ||= head.truncated === true;
-    paths.push(...head.paths.filter((p): p is string => typeof p === "string"));
-    if (typeof head.next_from !== "number" || head.next_from <= from) break;
-    // A tree this long is judged on the paths read so far, said truncated.
-    if (page + 1 >= MAX_PATH_PAGES) { truncated = true; break; }
-    from = head.next_from;
-  }
-  const fit = detect(paths, CATALOG, "one_off");
-  const ticked = new Set(fit.recommended);
-  return {
-    repo, branch, sha, truncated,
-    options: CATALOG.map((o) => ({ ...described(o), runnable: auditRunnable(o), ticked: ticked.has(o.id) && auditRunnable(o), unavailable: whyNot(o, paths, "one_off") ?? (auditRunnable(o) ? null : "A repository audit can't run this yet") })),
-  };
-};
-
-/** The options a repo's paths fit, which are ticked by default and why each other one cannot run. */
-export const codeReviewAvailable = async (a: unknown) => {
-  const paths = isMap(a) && Array.isArray(a.paths) ? a.paths.filter((p): p is string => typeof p === "string") : undefined;
-  if (!paths) throw new Refused("give paths: the repo's file paths");
-  const mode: Mode = isMap(a) && a.mode === "continuous" ? "continuous" : "one_off";
-  const fit = detect(paths, CATALOG, mode);
-  return { mode, available: fit.available.map(described), recommended: fit.recommended, unavailable: CATALOG.flatMap((o) => { const why = whyNot(o, paths, mode); return why ? [{ id: o.id, why }] : []; }) };
-};
 
 export const codeReviewFindings = async (a: unknown, ctx: HostApi) => {
   const at = ref(a);
@@ -151,27 +94,43 @@ export const codeReviewFindings = async (a: unknown, ctx: HostApi) => {
   return { findings: rows };
 };
 
-export const codeReviewGate = gate;
-
-/** A finding's outcome changed: the PR's current head's status may too. */
-async function answered(ctx: HostApi, at: { repo: string; number: number; id: string }): Promise<void> {
-  const head = await ctx.db.tx((tx) => headOf(tx, at));
-  if (head) await announce(ctx, { repo: at.repo, number: at.number, head }, `finding:${at.id}`);
+/**
+ * A finding's outcome, closed in one transaction with what the PR's current head then owes: its PR marked due and its verdict
+ * owed again, so the work pass (its next due event, else the tick) writes the head's status even when the wake below is lost.
+ */
+async function close(
+  ctx: HostApi,
+  at: { repo: string; number: number; id: string },
+  closeIt: (tx: Tx) => Promise<boolean>,
+  already?: (tx: Tx) => Promise<boolean>,
+): Promise<void> {
+  const head = await ctx.db.tx(async (tx) => {
+    if (await closeIt(tx)) {
+      const h = await headOf(tx, at);
+      if (h) {
+        await markDue(tx, at);
+        await owe(tx, { repo: at.repo, number: at.number, head: h }, { verdict: true });
+      }
+      return h;
+    }
+    // A repeated resolve of the same answer is a no-op: the first close already queued its thread resolve and owed the head's verdict.
+    if (already && (await already(tx))) return undefined;
+    throw new Refused(`finding ${at.id} isn't open on ${at.repo}#${at.number}`);
+  });
+  // Only the wake: the obligation is already stored, so a lost event delays the status to the next pass, never loses it.
+  if (head) await announce(ctx, { repo: at.repo, number: at.number, head }, `finding:${at.id}`).catch((e: unknown) => console.warn(`code-review: ${at.repo}#${at.number}'s status waits for the next pass: ${e instanceof Error ? e.message : String(e)}`));
 }
 
 /** An agent's answer to an open finding, stored with no GitHub write. */
 export const codeReviewResolve = async (a: unknown, ctx: HostApi) => {
   const at = { ...ref(a), id: findingId(a) };
-  const ok = await ctx.db.tx((tx) => answer(tx, at, { word: isMap(a) ? text(a.word) : "", reason: isMap(a) ? text(a.reason) : "" }, by(ctx)));
-  if (!ok) throw new Refused(`finding ${at.id} isn't open on ${at.repo}#${at.number}`);
-  await answered(ctx, at);
+  const w = { word: isMap(a) ? text(a.word) : "", reason: isMap(a) ? text(a.reason) : "" };
+  await close(ctx, at, (tx) => answer(tx, at, w, by(ctx)), (tx) => answeredWith(tx, at, w));
   return { resolved: at.id };
 };
 
 export const codeReviewDismiss = async (a: unknown, ctx: HostApi) => {
   const at = { ...ref(a), id: findingId(a) };
-  const ok = await ctx.db.tx((tx) => dismiss(tx, at, isMap(a) ? text(a.reason) : "", by(ctx)));
-  if (!ok) throw new Refused(`finding ${at.id} isn't open on ${at.repo}#${at.number}`);
-  await answered(ctx, at);
+  await close(ctx, at, (tx) => dismiss(tx, at, isMap(a) ? text(a.reason) : "", by(ctx)));
   return { dismissed: at.id };
 };

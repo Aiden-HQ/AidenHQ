@@ -5,12 +5,18 @@
 // and can never pass.
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { evidenceOf, parseCase, verdictOf, wanted } from "./judge.ts";
+import { evidenceOf, judged, parseCase, wanted } from "./judge.ts";
+import type * as Reviewer from "@aidenhq/core-sdk/reviewer";
 import { missKind, passes, type Miss } from "./pass-rule.ts";
 
 const CONCURRENCY = 8;
-const MODEL = process.env.REVIEWER_MODEL ?? "~openai/gpt-luna-latest";
+const MODEL = process.env.REVIEWER_MODEL ?? "~openai/gpt-terra-latest";
+const EFFORT = process.env.REVIEWER_EFFORT ?? "medium";
+// Production bounds a verdict at 2,000 output tokens (core/src/loop/review.ts VERDICT_TOKENS): the eval asks under the same bound.
+const MAX_TOKENS = 2_000;
 const here = import.meta.dirname;
+// The reviewer's own code at the commit under test (core/sdk/src/reviewer.ts, the file core's reviewer imports): the eval scores what would deploy.
+const CODE = process.env.REVIEWER_CODE ?? "/aidenhq-out/subject_commit/core/sdk/src/reviewer.ts";
 
 /** The retired cases (retired-cases.json), by name: each carries the owner's reason and date. */
 export function retiredCases(text: string): Set<string> {
@@ -28,7 +34,7 @@ async function ask(prompt: string, user: string): Promise<string> {
     const res = await fetch(`${base}/chat/completions`, {
       method: "POST",
       headers: { authorization: `Bearer ${process.env.OPENROUTER_API_KEY ?? ""}`, "content-type": "application/json" },
-      body: JSON.stringify({ model: MODEL, messages: [{ role: "system", content: prompt }, { role: "user", content: user }], response_format: { type: "json_object" } }),
+      body: JSON.stringify({ model: MODEL, messages: [{ role: "system", content: prompt }, { role: "user", content: user }], max_tokens: MAX_TOKENS, ...(EFFORT ? { reasoning: { effort: EFFORT } } : {}), response_format: { type: "json_object" } }),
     });
     const text = await res.text();
     if (res.ok) {
@@ -42,6 +48,7 @@ async function ask(prompt: string, user: string): Promise<string> {
 }
 
 async function main() {
+  const reviewer: typeof Reviewer = await import(CODE);
   const prompt = readFileSync(process.env.REVIEWER_PROMPT ?? "/aidenhq-out/prompt", "utf8");
   const retired = retiredCases(readFileSync(join(here, "retired-cases.json"), "utf8"));
   const dir = join(here, "../cases");
@@ -56,11 +63,10 @@ async function main() {
   const worker = async () => {
     for (let i = next++; i < cases.length; i = next++) {
       const { file, c } = cases[i]!;
-      const e = evidenceOf(c);
+      const e = evidenceOf(c, reviewer);
       try {
         // Production asks twice when an answer is out of shape, then approves; so does the eval.
-        let v = verdictOf(await ask(prompt, e.text), e.quotable);
-        if (v.code === "reviewer_failed") v = verdictOf(await ask(prompt, e.text), e.quotable);
+        const v = judged(reviewer.verdictOf(await ask(prompt, e.text)) ?? reviewer.verdictOf(await ask(prompt, e.text)), e.quotable, reviewer);
         if (wanted(c, v)) continue;
         // A failed review is approved in production (fail open), so it is scored as that approval.
         misses.push({ file, kind: missKind(c.expect, v.code === "reviewer_failed" ? "approve" : v.decision) });

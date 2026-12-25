@@ -9,14 +9,14 @@ let g: GithubWorld | undefined;
 const pool = sharedGithub();
 
 const SHA = "b".repeat(40);
-const mint: AppMint = { token: async () => ({ token: "checker-token", app: "777" }), forget() {} };
+const mint = (api: string): AppMint => ({ api, token: async () => ({ token: "checker-token", app: "777" }), forget() {} });
 const path = (r: Seen) => r.path.split("?")[0] ?? "";
 const open = { state: "open", merged: false, head: { sha: SHA, ref: "f" }, base: { sha: "c".repeat(40), ref: "main" }, title: "t", body: "b", draft: false };
 const checker = (tool: string, args: unknown) => g!.call(tool, args, "github_checker");
 const sent = (w: GithubWorld) => w.vendor.seen.filter((r) => r.method !== "GET");
 
 test("checker_reviews marks writer from the collaborator permission and drops bots, every page", async () => {
-  g = await pool("w65eb30", { checker: () => mint });
+  g = await pool("w65eb30", { checker: mint });
   const review = (id: number, login: string, state = "APPROVED", type = "User") => ({ id, state, commit_id: SHA, submitted_at: "2026-12-01T10:00:00Z", user: { login, type } });
   g.vendor.state.answer = (r) => {
     const p = path(r);
@@ -35,7 +35,7 @@ test("checker_reviews marks writer from the collaborator permission and drops bo
 });
 
 test("checker_check_run posts a completed or in-progress check run as the checker App", async () => {
-  g = await pool("w65eb30", { checker: () => mint });
+  g = await pool("w65eb30", { checker: mint });
   g.vendor.state.answer = () => ({ status: 201, body: { id: 1 } });
   const run = { repo: "acme/api", sha: SHA, name: "aidenhq/approval-holds", conclusion: "failure", title: "needs a person", summary: "why" };
   expect(await checker("checker_check_run", run)).toMatchObject({ kind: "ok" });
@@ -47,7 +47,7 @@ test("checker_check_run posts a completed or in-progress check run as the checke
 });
 
 test("checker_dismiss_review is refused when the PR's head moved or the review is no longer an approval, and sends fixed words otherwise", async () => {
-  g = await pool("w65eb30", { checker: () => mint });
+  g = await pool("w65eb30", { checker: mint });
   let head = SHA;
   let state = "APPROVED";
   g.vendor.state.answer = (r) => {
@@ -70,7 +70,7 @@ test("checker_dismiss_review is refused when the PR's head moved or the review i
 });
 
 test("checker_base_at answers the base the PR had at a time: a retarget after it is a base no branch has", async () => {
-  g = await pool("w65eb30", { checker: () => mint });
+  g = await pool("w65eb30", { checker: mint });
   let timeline: unknown[] = [];
   g.vendor.state.answer = (r) => (path(r).endsWith("/timeline") ? { status: 200, body: timeline } : { status: 200, body: open });
   const ask = (at: string) => checker("checker_base_at", { repo: "acme/api", number: 7, at });
@@ -81,7 +81,7 @@ test("checker_base_at answers the base the PR had at a time: a retarget after it
 });
 
 test("checker_compare answers a commit GitHub no longer holds as diverged with no merge base", async () => {
-  g = await pool("w65eb30", { checker: () => mint });
+  g = await pool("w65eb30", { checker: mint });
   g.vendor.state.answer = (r) => (r.path.includes(`/compare/${SHA}...`) ? { status: 404, body: { message: "Not Found" } } : { status: 200, body: { status: "ahead", merge_base_commit: { sha: "a".repeat(40) } } });
   expect(await checker("checker_compare", { repo: "acme/api", base: "main", head: "feature/x" })).toMatchObject({ result: { status: "ahead", merge_base: "a".repeat(40) } });
   expect(await checker("checker_compare", { repo: "acme/api", base: SHA, head: "main" })).toMatchObject({ result: { status: "diverged", merge_base: "" } });

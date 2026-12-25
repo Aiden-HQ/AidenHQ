@@ -13,8 +13,6 @@ export const obj = (v: unknown): Record<string, unknown> | undefined => (typeof 
 
 /** The text cut to `n` characters, the last one an ellipsis when it was cut. */
 export const clip = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
-/** The text cut to `n` characters, with `truncated: true` when it was cut. */
-export const clipTruncated = (s: string, n: number) => ({ text: s.slice(0, n), ...(s.length > n ? { truncated: true } : {}) });
 
 /** An instant in milliseconds as ISO-8601 UTC without fractional seconds (`2026-12-02T00:00:00Z`). */
 export const isoZ = (ms: number): string => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");

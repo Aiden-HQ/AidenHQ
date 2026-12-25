@@ -7,7 +7,9 @@ const kernel = process.env.KERNEL_URL ?? "http://127.0.0.1:3128";
 const cookie = process.env.BOARD_COOKIE;
 const slow = Number(process.env.BOARD_SLOW_MS ?? 0);
 // The dev session goes only on a request with no cookie of its own: once the browser signs in, its own session wins.
-const proxy: ProxyOptions = { target: kernel, ...(cookie ? { configure: (p) => p.on("proxyReq", (out, req) => void (req.headers.cookie || out.setHeader("cookie", cookie))) } : {}) };
+// The kernel takes a WebSocket only from the Board's own origin, which in dev is this server's (scripts/dev-board.ts).
+const signIn = (out: { setHeader(name: string, value: string): void }, req: { headers: { cookie?: string | undefined } }) => void (req.headers.cookie || out.setHeader("cookie", cookie!));
+const proxy: ProxyOptions = { target: kernel, ws: true, ...(cookie ? { configure: (p) => (p.on("proxyReq", signIn), p.on("proxyReqWs", signIn)) } : {}) };
 
 export default defineConfig({
   root: new URL(".", import.meta.url).pathname,

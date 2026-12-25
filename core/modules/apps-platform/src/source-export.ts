@@ -1,6 +1,6 @@
 import type { HostApi } from "@aidenhq/core-sdk";
 import { z } from "@aidenhq/core-sdk";
-import { checkScopes, exportRowsSql, Filter, filterKey, pick, readCursor, recordServed } from "./warehouse.ts";
+import { checkScopes, cursorKeys, exportRowsSql, Filter, pick, readCursor, recordServed } from "./warehouse.ts";
 import { parse, who } from "./util.ts";
 
 // The bulk path for a large backlog: one call writes a bounded batch of a filtered view to a JSON Lines file in the calling
@@ -41,12 +41,12 @@ export async function sourceExport(input: unknown, ctx: HostApi): Promise<unknow
   const bytes = askedBytes ?? EXPORT_BYTES;
   const agent = (await who(ctx)).key;
   const { stream: s, siblings } = await pick(ctx, view);
-  const key = filterKey(filter);
+  const { key, keys } = cursorKeys(s, filter);
   // Validate the filter against the view before any work (an unknown scope is refused with the real ones).
   exportRowsSql({ s, f: filter, cursor: null, limit: 1, bytes });
   await checkScopes(ctx, s, filter, siblings);
   // The same start source_new uses: the later of this filter's own cursor and the unfiltered one, else a day back.
-  const { cursor, newest } = await readCursor(ctx, { agent, s, view, key });
+  const { cursor, newest } = await readCursor(ctx, { agent, s, view, keys });
   const q = exportRowsSql({ s, f: filter, cursor, limit: rows, bytes });
   const got = Manifest.parse(await ctx.host("apps.workspace_export", { sql: q.text, params: q.values, rows, bytes }));
   if (got.rows === 0 || got.last_seq === null) return { file: null, rows: 0, first_seq: null, last_seq: null, cursor: null, bytes: 0 };

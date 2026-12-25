@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { JobResult, type JobSpec } from "../../launcher/protocol.ts";
 import type { LauncherClient } from "./client.ts";
+import { log } from "../kinds/index.ts";
 
 // One-shot jobs on the launcher (its `job` kind): started, waited on and purged in one call, with no row of their own. A
 // caller that dies mid-run leaves the container to the launcher's sweep.
@@ -50,7 +51,7 @@ export function launcherJobs(launcher: LauncherClient, o: { pollMs?: number } = 
           await Bun.sleep(poll);
         }
       } finally {
-        await launcher.stop(id, 1, "purge").catch((e: unknown) => console.error(`jobs: removing ${id} failed (the launcher's sweep removes it)`, e));
+        await launcher.stop(id, 1, "purge").catch((e: unknown) => log("error", "jobs", `removing ${id} failed (the launcher's sweep removes it)`, e));
       }
     },
   };

@@ -2,12 +2,10 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { refuse, type Refusal } from "../kinds/index.ts";
-import { secretIn } from "../sources/index.ts";
+import { refuse, secretIn, type Refusal } from "../kinds/index.ts";
 import type { GitCache } from "./git.ts";
 
-// An app's code as the owner's Claude gets it and sends it back (build_kit's `app/` folder, propose_module's `app_base`), ported
-// from legacy `kernel/src/app-repo.ts`. One tree, three uses: what a download serves, what a new repository is seeded with, and what
+// An app's code as the owner's Claude gets it and sends it back (build_kit's `app/` folder, propose_module's `app_base`). One tree, three uses: what a download serves, what a new repository is seeded with, and what
 // a proposal is measured against, so each is made by `served` and nothing the download withheld is ever deleted by a proposal.
 
 /** A file's bound in a proposal (the apps' own: `publish-app.ts` LIMITS.file). */
@@ -66,6 +64,14 @@ export function ownApp(manifest: string | undefined): { repo: string; branch?: s
 /** The app's repository named by a module's manifest. */
 export const ownRepo = (manifest: string | undefined): string | undefined => ownApp(manifest)?.repo;
 
+type Seeding = { name: string; dir: string; manifest: { app_seed?: string | undefined; powers?: readonly string[] | undefined } };
+/** The folders a new app is seeded from, in order: the apps platform's (`apps_host`) first, its starter holding package.json, then every other module's `app_seed` by name. */
+export function seedFolders(modules: Iterable<Seeding>): string[] {
+  const all = [...modules].filter((m) => m.manifest.app_seed !== undefined).sort((a, b) => (a.name < b.name ? -1 : 1));
+  const host = all.filter((m) => m.manifest.powers?.includes("apps_host"));
+  return [...host, ...all.filter((m) => !host.includes(m))].map((m) => join(m.dir, m.manifest.app_seed ?? ""));
+}
+
 type AppCodeDeps = {
   git: GitCache;
   /** The folders a new app is seeded from, as the applied product holds them: the app starter and, with the ci module on, its template. */
@@ -78,7 +84,7 @@ type AppCodeDeps = {
   validate(args: unknown): Refusal | undefined;
 };
 
-export type AppChanges = { files: [string, string][]; delete: string[]; seed?: string };
+type AppChanges = { files: [string, string][]; delete: string[]; seed?: string };
 
 /**
  * The app folder the owner's Claude downloads (`start`) and a proposed tree as a change set (`changes`): against the repository's head

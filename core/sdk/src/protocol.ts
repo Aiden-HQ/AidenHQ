@@ -21,6 +21,19 @@ export type AttemptRef = z.infer<typeof AttemptRef>;
 export const Bound = z.object({ connection: z.string().min(1), account: z.string().min(1) });
 export type Bound = z.infer<typeof Bound>;
 
+const Subject = z.object({ issuer: z.string().min(1), id: z.string().min(1) });
+// A call made for someone other than the owner, under a request policy: who asks, through which offer and capability, and how
+// its result may be released. The host derives it from the attempt's or write's policy; a module never sets it.
+export const Outside = z.object({
+  principal: z.object({ subject: Subject, represents: Subject.nullable(), org: z.string().nullable(), email: z.string().nullable(), team: z.boolean() }).loose(),
+  offer: z.object({ name: z.string().min(1), version: z.number().int().positive() }).nullable(),
+  capability: z.object({ name: z.string().min(1), version: z.number().int().positive() }),
+  policy: z.uuid(),
+  ask: z.uuid().nullable(),
+  release: z.enum(["conversation", "requester_only"]),
+});
+export type Outside = z.infer<typeof Outside>;
+
 const name = z.string().regex(/^[a-z0-9][a-z0-9_-]*$/);
 // Tool names follow their vendor, so they are any text without whitespace; manifests and ops share this rule.
 export const ToolName = z.string().regex(/^\S+$/, "a tool name has no whitespace");
@@ -36,7 +49,7 @@ const connectionTool = z.string().regex(/^[a-z0-9][a-z0-9_-]*\.\S+$/);
 // (the vendor is never asked), `{ refuse }` refuses it, anything else sends it to the vendor as usual.
 // `waits`: whether the module holds a wait it armed for a task (`{ task }` → `{ armed }`), so the kernel, which can't read the
 // module's own tables, knows the task will be woken.
-export const HOOKS = ["tools", "args", "result", "health", "status", "validate", "delivered", "answered", "answer", "waits"] as const;
+export const HOOKS = ["tools", "args", "result", "status", "validate", "delivered", "answered", "answer", "waits"] as const;
 export type HookName = (typeof HOOKS)[number];
 
 // The op namespaces every worker speaks; later phases add theirs through the module host's `registerOpNamespace`.
@@ -60,6 +73,7 @@ export const Invoke = z.object({
   input: z.unknown(),
   ref: AttemptRef.optional(),
   bound: Bound.optional(),
+  outside: Outside.optional(),
   // A write tool run by the kernel's executor, under the write's effect key.
   execute: z.object({ effectKey: z.string().min(1).max(512) }).optional(),
 });
@@ -80,9 +94,13 @@ export const KernelNotice = z.discriminatedUnion("method", [
 ]);
 
 // Worker -> kernel: a host call, made with the worker's capability token on behalf of one live call.
-export const HostCall = z.object({ cap: z.string().min(1).max(512), call: CallId, fn: z.string().regex(/^[a-z][a-z_]*\.[a-z][a-z_]*$|^notify$/), args: z.unknown() });
+export const HostCall = z.object({ cap: z.string().min(1).max(512), call: CallId, fn: z.string().regex(/^[a-z][a-z_]*\.[a-z][a-z_]*$/), args: z.unknown() });
 export type HostCall = z.infer<typeof HostCall>;
 export const WorkerRequest = z.object({ jsonrpc: v, id, method: z.literal("host"), params: HostCall });
+// Worker -> kernel: the call whose module code is running now; `running: false` says it yielded. A worker killed for
+// silence is blamed on the last call it was running.
+export const WorkerNotice = z.object({ jsonrpc: v, method: z.literal("executing"), params: z.object({ call: CallId, running: z.boolean() }) });
+export type WorkerNotice = z.infer<typeof WorkerNotice>;
 
 const RpcError = z.object({ code: z.number().int(), message: z.string(), data: z.unknown().optional() });
 export const Response = z.union([

@@ -26,3 +26,13 @@ export const lower = (v: unknown): string | null => (typeof v === "string" ? v.t
 export type Row = Record<string, Json>;
 export const sorted = (xs: string[]): string[] => [...xs].sort();
 
+
+/** An answer's body: JSON, null when empty, and text that isn't JSON as its `message` (an edge's HTML error page). */
+export const parse = (text: string): unknown => {
+  if (!text) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return { message: text.slice(0, 200) };
+  }
+};

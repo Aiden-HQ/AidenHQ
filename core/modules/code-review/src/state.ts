@@ -1,7 +1,8 @@
 // Code review's rows, read as the rubric's facts and written as reviews finish. Every function takes one transaction.
 import { createHash } from "node:crypto";
 import { text, type HostApi, isMap } from "@aidenhq/core-sdk";
-import { label, rowAuthorKind, tierOf, tierStamp, type Combo, type Entry, type Moment } from "./config.ts";
+import { isEngine } from "../recipe/engine-types.ts";
+import { label, reviewsItself, storedTier, type Combo, type Entry, type Moment } from "./config.ts";
 import type { Facts, OpenFinding, Run } from "./rubric.ts";
 
 export type Tx = { query: HostApi["db"]["query"] };
@@ -17,14 +18,18 @@ const time = (v: unknown): number => (v instanceof Date ? v.getTime() : new Date
 export const runId = (r: Ref & { head: string; moment: Moment; kind: string }, c: { engine: string; model: string; effort: string; mandatory?: boolean }) =>
   `cr-${createHash("sha256").update(JSON.stringify([r.repo, r.number, r.head, r.moment, r.kind, label(c)])).digest("hex").slice(0, 16)}`;
 
-function runOf(r: Record<string, unknown>): Run {
+/** The run a row holds, or undefined for an engine this build does not know: that run is not current, so the head is owed its review again. */
+function runOf(r: Record<string, unknown>): Run | undefined {
+  const engine = r.engine;
+  if (!isEngine(engine)) return undefined;
   const posted = r.posted === "pending" || r.posted === "posted" || r.posted === "refused" ? r.posted : null;
   const status = r.status === "queued" || r.status === "running" || r.status === "done" || r.status === "failed" || r.status === "skipped" ? r.status : "failed";
   return {
     id: text(r.id), kind: text(r.kind),
-    engine: r.engine === "codex" || r.engine === "claude-code" || r.engine === "codegenie" || r.engine === "codex-native" ? r.engine : "codex",
+    engine,
     model: text(r.model), effort: text(r.effort), moment: r.moment === "push" ? "push" : "open", head: text(r.head), status, posted,
     why: typeof r.why === "string" ? r.why : null, partial: typeof r.partial === "string" ? r.partial : null, claimed: r.post_position !== null && r.post_position !== undefined,
+    sent: r.post_claimed_at ? time(r.post_claimed_at) : null,
     tries: num(r.post_tries) || 0, mandatory: r.mandatory === true, created: time(r.created_at), ended: r.ended_at ? time(r.ended_at) : null,
   };
 }
@@ -35,13 +40,20 @@ export async function markDue(tx: Tx, p: Ref, at?: Date): Promise<void> {
   await tx.query("insert into due (repo, number, ready_at) values ($1, $2, coalesce($3, now())) on conflict (repo, number) do update set ready_at = least(due.ready_at, excluded.ready_at)", [p.repo, p.number, at ?? null]);
 }
 
-/** The PR's runs (advisory ones flagged) as the coverage decision reads them: a run at the head under another base branch (a retarget since) reviewed another change, so it counts as another head's. */
+/** A skipped run is queued again at its head: the findings its earlier attempt filed never reached the PR, so they are dropped rather than handed to the new review as shown or posted in its place. */
+export async function forgetUnposted(tx: Tx, run: string): Promise<void> {
+  await tx.query("delete from run_findings where run = $1", [run]);
+}
+
+/** The PR's runs (advisory ones flagged) as the coverage decision reads them: a run under another base branch (a retarget since)
+ *  reviewed another change, so it satisfies nothing on this base, at this head or a later one; at this head it counts as another head's. */
 export async function prRuns(tx: Tx, p: Ref, head: string, baseRef: string): Promise<Run[]> {
   const rows = (await tx.query("select * from runs where repo = $1 and number = $2 and kind <> 'oneoff'", [p.repo, p.number])).rows;
-  return rows.map((r) => {
+  return rows.flatMap((r) => {
     const run = runOf(r);
-    const other = run.head === head && typeof r.base_ref === "string" && r.base_ref !== "" && baseRef !== "" && r.base_ref !== baseRef;
-    return other ? { ...run, head: `${run.head}@${text(r.base_ref)}`, otherBase: true } : run;
+    if (!run) return [];
+    if (!(typeof r.base_ref === "string" && r.base_ref !== "" && baseRef !== "" && r.base_ref !== baseRef)) return [run];
+    return [{ ...run, ...(run.head === head ? { head: `${run.head}@${text(r.base_ref)}` } : {}), otherBase: true }];
   });
 }
 
@@ -49,9 +61,9 @@ export async function prRuns(tx: Tx, p: Ref, head: string, baseRef: string): Pro
 export async function factsFor(tx: Tx, entry: Entry | undefined, p: Ref, head: string, configErrors: string[] = []): Promise<Facts> {
   if (!entry) return { watched: false, configErrors, head, runs: [], open: [] };
   const pr = (await tx.query("select head, base_ref, draft, author, association, own, fork, tier, tier_head, tier_config from prs where repo = $1 and number = $2", [p.repo, p.number])).rows[0];
-  const t = pr && pr.tier_head === head && pr.tier_config === tierStamp(entry, rowAuthorKind(pr)) ? tierOf(entry, text(pr.tier)) : undefined;
+  const t = storedTier(entry, pr, head);
   const runs = await prRuns(tx, p, head, text(pr?.base_ref));
-  const waits = pr?.draft === true && !entry.drafts ? "draft" : pr?.fork === true && entry.forks === "manual" ? "fork" : undefined;
+  const waits = !pr || reviewsItself(entry, { draft: pr.draft === true, fork: pr.fork === true }) ? undefined : pr.draft === true && !entry.drafts ? "draft" : "fork";
   return { watched: true, seen: pr ? text(pr.head) : undefined, head, ...(t ? { tier: t } : {}), ...(waits ? { waits } : {}), runs, open: await openImportant(tx, p) };
 }
 
@@ -80,18 +92,17 @@ const finding = (v: unknown): Finding | undefined => {
 };
 
 /**
- * A finished review: the run is done and awaiting its post, its findings filed. A finding still open stays one row; one the
- * review itself saw fixed and reports again is a regression and opens again; one a person or agent answered stays closed and
- * the new report is filed under its other id (the review's report never re-files an answered finding it restated). A review
- * that did not finish (an engine failed, or important findings were withheld) fails, so it is tried again; only then does
- * nothing close.
+ * A finished review: the run is done and awaiting its post, its findings filed. A finding still open stays one row; one an
+ * earlier review saw fixed and reports again is a regression and opens again; one a person or agent answered stays closed and
+ * the new report is filed under its other id (the review's report never re-files an answered finding it repeated). A review
+ * that did not finish (important findings were withheld) fails, so it is tried again. A review never closes a finding.
  */
-export async function recordReview(tx: Tx, run: string, review: unknown, o: { closes: boolean; check?: string } = { closes: true }): Promise<{ filed: number; fixed: number }> {
+export async function recordReview(tx: Tx, run: string, review: unknown, check?: string): Promise<{ filed: number }> {
   const r = (await tx.query("select repo, number, status, check_id, mandatory from runs where id = $1 for update", [run])).rows[0];
   if (!r) throw new Error(`no review run ${run}`);
   // Only a run still waiting on this check records it: one already done, failed, superseded by a newer head, or queued again
   // with another check (its head came back) records nothing.
-  if (r.status !== "running" || (o.check !== undefined && r.check_id !== o.check)) return { filed: 0, fixed: 0 };
+  if (r.status !== "running" || (check !== undefined && r.check_id !== check)) return { filed: 0 };
   if (!isMap(review) || !Array.isArray(review.findings)) throw new Error("a review result has a findings list");
   const failed = Array.isArray(review.failed) ? review.failed.filter((x): x is string => typeof x === "string" && x.length > 0) : [];
   const lost = isMap(review.withheld) ? num(review.withheld.important) || 0 : 0;
@@ -99,7 +110,7 @@ export async function recordReview(tx: Tx, run: string, review: unknown, o: { cl
     const why = failed.length ? `the review did not finish: ${failed.join("; ")}` : `the review withheld ${lost} important finding${lost === 1 ? "" : "s"}: it did not finish`;
     await tx.query("update runs set status = 'failed', why = $2, review = $3, ended_at = now() where id = $1", [run, why.slice(0, 500), JSON.stringify(review)]);
     await markDue(tx, { repo: text(r.repo), number: num(r.number) });
-    return { filed: 0, fixed: 0 };
+    return { filed: 0 };
   }
   const at = { repo: text(r.repo), number: num(r.number) };
   const mandatory = r.mandatory === true;
@@ -119,14 +130,11 @@ export async function recordReview(tx: Tx, run: string, review: unknown, o: { cl
     );
     filed += n.rowCount;
   }
-  // Partial coverage is said, never waited on (legacy): the next review of the PR reads it whole.
+  // Partial coverage is said, never waited on: the next review of the PR reads it whole.
   const partial = isMap(review.coverage) && typeof review.coverage.incomplete === "string" && review.coverage.incomplete ? review.coverage.incomplete.slice(0, 500) : null;
   await tx.query("update runs set status = 'done', posted = 'pending', partial = $2, review = $3, ended_at = now() where id = $1", [run, partial, JSON.stringify(review)]);
-  const ids = Array.isArray(review.fixed) ? review.fixed.filter((x): x is string => typeof x === "string") : [];
-  // Only a mandatory recheck closes a finding by seeing it gone: an advisory review never lifts a blocker.
-  const closed = ids.length && mandatory && o.closes ? await tx.query("update findings set outcome = 'fixed', outcome_at = now(), outcome_reason = 'the review found it gone at the head', outcome_by = 'review' where repo = $1 and number = $2 and id = any($3) and outcome is null", [at.repo, at.number, ids]) : { rowCount: 0 };
   await markDue(tx, at);
-  return { filed, fixed: closed.rowCount };
+  return { filed };
 }
 
 /** A run that could not finish, with the reason the rubric shows; its PR is reconciled (a retry after its backoff). One already settled (a newer head superseded it)
@@ -172,11 +180,8 @@ export async function settlePost(tx: Tx, ref: string, outcome: "delivered" | "re
   return pr;
 }
 
-/** How long a sent post waits for its outcome before the marker on the PR decides it. */
-export const POST_CONFIRM_MS = 60 * 60_000;
-
 /**
- * Records `head` covered (legacy `cover`) when each mandatory review the head owes at its own moment is done, posted, whole
+ * Records `head` covered when each mandatory review the head owes at its own moment is done, posted, whole
  * (no partial coverage) and reviewed a range starting at the merge base or another covered head; a partial one revokes it.
  * The only place an incremental review starts from.
  */

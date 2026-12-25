@@ -1,7 +1,7 @@
 import { RepoInput, repoName, z, type HostApi } from "@aidenhq/core-sdk";
+import { readMaintainedRepos } from "@aidenhq/core-sdk/official";
 import { github } from "./github.ts";
-import { Repos } from "./shared.ts";
-import { activeFix, unapprovedBuild } from "./work.ts";
+import { fixInFlight, unapprovedBuild } from "./work.ts";
 
 // The Maintainer's settings tools. The repo list is the github module's setting `maintainer_repos`: `maintainer_config` reads
 // it through the github tool, `maintainer_configure` proposes one change as a typed settings change the owner saves from the
@@ -89,13 +89,14 @@ const Brief = z.strictObject({ repo: z.string().trim().min(3), number: z.number(
  */
 export async function maintainerBriefFix(input: unknown, ctx: HostApi): Promise<unknown> {
   const a = Brief.parse(input);
-  const r = Repos.parse(await github(ctx, "github_maintained_repos", {})).repos.find((x) => x.repo.toLowerCase() === a.repo.toLowerCase());
+  const r = (await readMaintainedRepos(ctx)).find((x) => x.repo.toLowerCase() === a.repo.toLowerCase());
   if (!r) throw new Error(`${a.repo} is not a maintained repo`);
   const ref = `${r.repo}#${a.number}`;
   const unapproved = await unapprovedBuild(ctx, r, a.number);
   if (unapproved) throw new Error(`${unapproved}. Nothing is filed.`);
-  const active = await activeFix(ctx, r.repo, a.number);
-  if (active) return { filed: false, ref, fix_task_open: active.task, open_prs: active.prs.map((n) => `${r.repo}#${n}`), next: "The fix is already in flight: nothing new is filed. Its merge closes the issue and is followed in code." };
+  const fix = await fixInFlight(ctx, r.repo, a.number);
+  if (fix.closed) throw new Error(`${ref} is closed. Nothing is filed.`);
+  if (fix.task || fix.prs.length) return { filed: false, ref, fix_task_open: fix.task, open_prs: fix.prs.map((n) => `${r.repo}#${n}`), next: "The fix is already in flight: nothing new is filed. Its merge closes the issue and is followed in code." };
   await ctx.events.append({ kind: "maintainer.brief", sourceId: `brief:${ref}:${ctx.call.id}`, body: { resource: r.repo, data: { repo: r.repo, number: a.number, brief: a.brief, ...(a.refs ? { refs: true } : {}) } } });
-  return { filed: true, ref, key: `maintainer-fix:${ref}`, next: "The Engineer's task is filed from this brief. Its merge, a cancelled or failed attempt and a pull request closed unmerged are followed in code: your task is done." };
+  return { filed: true, ref, key: `maintainer-fix:${ref}`, next: "The code agent's task is filed from this brief. Its merge, a cancelled or failed attempt and a pull request closed unmerged are followed in code: your task is done." };
 }

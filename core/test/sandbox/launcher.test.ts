@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import http from "node:http";
-import { type AddressInfo, createServer } from "node:net";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
@@ -10,40 +10,26 @@ import { loadConfig } from "../../launcher/config.ts";
 import { type AppSpec, Hint, LAUNCHER_HEADER, PutRun, RunResult, RunView } from "../../launcher/protocol.ts";
 import { sweepJobs } from "../../launcher/api.ts";
 import { dockerRuntime } from "../../launcher/docker.ts";
-import { PKG_CACHE_VOLUME, inDir, outDir } from "../../launcher/kinds.ts";
+import { checkCacheVolume, PKG_CACHE_VOLUME, inDir, outDir } from "../../launcher/kinds.ts";
 import { launcherApps, launcherClient, launcherJobs } from "../../src/sandbox/index.ts";
 import { type ClaudeRun, UserMessage } from "../../launcher/protocol.ts";
 import { createClaude, createModels, launcherClaudeBox } from "../../src/models/index.ts";
 import { until } from "../until.ts";
+import { linux, linuxTest } from "../gates.ts";
+import { boundPort, boxNetwork, core, freePort, KEY, vmHostIp } from "./launcher-world.ts";
 
 // Real Docker, runc, the fake box (test/sandbox/fake), the launcher as its own process and a stub kernel. Everything this file
 // makes carries the run prefix and is removed at the end. On Linux the launcher runs as on the release topology: a host-network
 // process on the computers network's gateway address behind computer-net.sh. A Docker VM (macOS) has no such host, so there boxes
 // reach the launcher through the VM's host address on a plain network, and the one test that proves the firewall needs Linux.
-const linux = process.platform === "linux";
-const core = join(import.meta.dir, "../..");
 const RUN = `t${Math.random().toString(36).slice(2, 8)}`;
-const KEY = "launcher-key-0123456789-0123456789";
 const IMAGE = `aidenhq-sandbox-fake:${RUN}`;
-const NETWORK = linux ? "aidenhq-core-boxes" : `ahq-test-${RUN}`;
-// A Docker VM has no computer-net.sh network: make one of the same shape on a subnet of its own.
-const octet = 150 + Math.floor(Math.random() * 100);
-const NET = linux
-  ? { bridge: "ahq-core-boxes", subnet: "10.231.10.0/24", gateway: "10.231.10.1" }
-  : { bridge: `ahqt${RUN.slice(1, 7)}`, subnet: `10.231.${octet}.0/24`, gateway: `10.231.${octet}.1` };
-const GATEWAY = NET.gateway;
+const net = boxNetwork(RUN, `ahqt${RUN.slice(1, 7)}`);
+const NETWORK = net.name;
+const GATEWAY = net.gateway;
 // The app networks' members: a gate stand-in and a Postgres stand-in, both on a "core" network of their own.
 const CORE_NET = `ahq-core-${RUN}`, GATE = `${RUN}-gate`, PG = `${RUN}-pg`;
 const POOL = `10.${240 + Math.floor(Math.random() * 10)}.0.0/16`;
-
-const boundPort = (a: string | AddressInfo | null) => (a && typeof a === "object" ? a.port : 0);
-const freePort = () =>
-  new Promise<number>((resolve) => {
-    const s = createServer().listen(0, "127.0.0.1", () => {
-      const p = boundPort(s.address());
-      s.close(() => resolve(p));
-    });
-  });
 
 const sh = (cmd: string, args: string[], env: Record<string, string> = {}) => execFileSync(cmd, args, { encoding: "utf8", env: { ...process.env, ...env }, stdio: ["ignore", "pipe", "pipe"] });
 
@@ -97,13 +83,11 @@ const env = () => ({
   LAUNCHER_KEY_FILE: join(state, "key"),
   KERNEL_URL: `http://127.0.0.1:${kernelPort}`,
   LAUNCHER_LISTEN: `127.0.0.1:${controlPort}`,
-  LAUNCHER_NETWORK: NETWORK,
-  LAUNCHER_NET_BRIDGE: NET.bridge,
-  LAUNCHER_NET_SUBNET: NET.subnet,
-  LAUNCHER_NET_GATEWAY: NET.gateway,
-  SANDBOX_RUNTIME: "runc",
+  ...net.env,
   // The sweep (a check past its limit killed, a recreated gate rejoined) every second, not every five.
   LAUNCHER_SWEEP_MS: "1000",
+  // A staging job saves images whatever this disk has free.
+  LAUNCHER_SBOM_MIN_FREE_GB: "0",
   LAUNCHER_FORWARD_RETRY_MS: "100",
   LAUNCHER_APP_MEMBERS: `gate=${GATE},postgres=${PG}`,
   LAUNCHER_APP_POOL: POOL,
@@ -144,14 +128,15 @@ function killHard() {
 }
 
 const iso = () => new Date(Date.now() + 3_600_000).toISOString();
-const session = (id: string, prompt: string, gen = 1, resumeFrom?: { sandbox: string; checkpoint: number }) =>
+// An agent run whose `prompt` is the fake box's steps (test/sandbox/fake/box.ts).
+const session = (id: string, prompt: string, gen = 1) =>
   PutRun.parse({
     gen,
     spec: {
       kind: "session", image: IMAGE, token: `token-${id}`, limits: { memoryMb: 256, cpus: 1, pids: 256 }, deadlineAt: iso(),
       sessionJson: {
-        sandbox: id, repo: "o/r", branch: "b", base: "a".repeat(40), also: [], prompt, preamble: "", agent: "Engineer", harness: "codex", model: "m", effort: "high",
-        models: ["m"], skills: [], computer: {}, computerFrom: "b".repeat(40), declared: [], deadlineAt: iso(), kernelUrl: "http://kernel.invalid", ...(resumeFrom ? { resumeFrom } : {}),
+        sandbox: id, mode: "agent", prompt, handbook: "", fresh: true, web: false, repos: [], agent: "Aiden", harness: "codex", model: "m", effort: "high",
+        models: ["m"], skills: [], deadlineAt: iso(), kernelUrl: "http://kernel.invalid",
       },
     },
   });
@@ -166,7 +151,7 @@ const appImage = (v: number, user = "1000") => {
   appImages.push(tag);
   return sh("docker", ["inspect", "-f", "{{.Id}}", tag]).trim();
 };
-const apps = () => launcherApps({ url: `http://127.0.0.1:${controlPort}`, key: KEY });
+const apps = () => launcherApps({ url: `http://127.0.0.1:${controlPort}`, key: () => KEY });
 const appSpec = (image: string, o: Partial<AppSpec> = {}): AppSpec => ({
   image, port: 8080, health: "/health", limits: { memoryMb: 256, cpus: 1, pids: 256 }, stateful: false, env: {}, secrets: { AIDENHQ_APP_TOKEN: "ahqa_test", API_KEY: "k1" }, ...o,
 });
@@ -185,11 +170,9 @@ beforeAll(async () => {
   writeFileSync(join(shim, "docker"), `#!/bin/sh\nif [ "$1" = save ] && [ -e "${HOLD}" ]; then : > "${HOLD}.held"; while [ -e "${HOLD}" ]; do sleep 0.1; done; fi\nexec ${sh("which", ["docker"]).trim()} "$@"\n`, { mode: 0o755 });
   [kernelPort, controlPort, boxPort] = [await freePort(), await freePort(), await freePort()];
   writeFileSync(join(state, "key"), KEY);
-  if (linux) sh("sudo", ["-n", "bash", join(core, "launcher/computer-net.sh")]);
-  else sh("docker", ["network", "create", "--subnet", NET.subnet, "--gateway", NET.gateway, "-o", `com.docker.network.bridge.name=${NET.bridge}`, "-o", "com.docker.network.bridge.enable_icc=false", NETWORK]);
+  net.up();
   sh("docker", ["build", "-q", "-t", IMAGE, join(core, "test/sandbox/fake")]);
-  // Boxes resolve through public resolvers, so the VM's host name is dialled by address.
-  if (!linux) hostIp = sh("docker", ["run", "--rm", "--entrypoint", "getent", IMAGE, "hosts", "host.docker.internal"]).split(/\s+/)[0] ?? "";
+  if (!linux) hostIp = vmHostIp(IMAGE);
   sh("docker", ["network", "create", CORE_NET]);
   // Stand-ins that accept TCP: the gate on 7000, Postgres on 5432.
   for (const [name, port] of [[GATE, 7000], [PG, 5432]] as const)
@@ -213,7 +196,7 @@ afterAll(async () => {
   for (const n of sh("docker", ["ps", "-aq", "--filter", `name=aidenhq-sbx-${CLAUDE_ID}-g`]).split("\n").filter(Boolean)) sh("docker", ["rm", "-f", n]);
   for (const i of appImages) spawnSync("docker", ["rmi", "-f", i]);
   sh("docker", ["rmi", "-f", IMAGE]);
-  if (!linux) sh("docker", ["network", "rm", NETWORK]);
+  net.down();
   rmSync(state, { recursive: true, force: true });
 });
 
@@ -221,6 +204,7 @@ test("put is idempotent per generation", async () => {
   const a = `${RUN}a`;
   const first = RunView.parse(await (await put(a, session(a, "sleep=60"))).json());
   expect(first).toMatchObject({ id: a, gen: 1, state: "running" });
+  expect((await resultOf(a)).memoryMb).toBe(256);
   expect(await (await put(a, session(a, "sleep=60"))).json()).toEqual(first);
   expect(names()).toEqual([`aidenhq-sbx-${a}-g1`]);
   expect((await put(a, session(a, "sleep=60", 2))).status).toBe(200);
@@ -243,8 +227,10 @@ test("a container that never started is not running, and the same generation rec
   const id = `${RUN}z`;
   sh("docker", ["create", "--name", `aidenhq-sbx-${id}-g1`, "--label", "aidenhq.sandbox=" + id, "--label", "aidenhq.gen=1", "--label", "aidenhq.kind=session", IMAGE, "true"]);
   expect(await view(id)).toMatchObject({ state: "missing", exitCode: null });
+  expect((await resultOf(id)).memoryMb).toBeUndefined();
   expect(RunView.parse(await (await put(id, session(id, "result"))).json())).toMatchObject({ gen: 1 });
   expect(await exited(id)).toMatchObject({ exitCode: 0, hasResult: true });
+  expect((await resultOf(id)).memoryMb).toBe(256);
   // Docker removes the exited container behind the launcher's back: its generation's result still answers.
   sh("docker", ["rm", "-f", `aidenhq-sbx-${id}-g1`]);
   expect((await resultOf(id)).result).toBeNull();
@@ -258,7 +244,7 @@ test("a container that never started is not running, and the same generation rec
 
 test("launcher restart forgets nothing it needs", async () => {
   const id = `${RUN}b`;
-  await put(id, session(id, "progress;wait=r;checkpoint;result"));
+  await put(id, session(id, "progress;wait=r;result"));
   await until("the box at its latch", async () => (await file(id, "at-r")).status === 200 || undefined, 60_000);
   killHard();
   await startLauncher();
@@ -268,7 +254,6 @@ test("launcher restart forgets nothing it needs", async () => {
   expect(done).toMatchObject({ exitCode: 0, hasResult: true });
   const r = await resultOf(id);
   expect(r.result).toMatchObject({ exit: "done" });
-  expect(r.checkpoint).toMatchObject({ n: 1 });
   const progress = z.object({ lines: z.array(z.string()), next: z.number() }).parse(await (await api(`/runs/${id}/progress?after=0`)).json());
   expect(progress.lines).toHaveLength(1);
   expect(progress.next).toBeGreaterThan(10);
@@ -306,10 +291,11 @@ test("forwarder holds through a kernel restart", async () => {
   expect(await (await file(id, "model.json")).json()).toMatchObject({ status: 200 });
 }, 120_000);
 
-// [R:core.box-no-credentials] for the Claude harness: the owner's plan login lives in the launcher's claude-login folder, which
-// only the claude box mounts. A session box running the claude harness, and a model check, see their sandbox token and nothing of
-// the login, the launcher's key or a vendor key in the launcher's environment: not in their environment, not in any mount. The harness's calls go to the kernel with that token.
-test("a claude-harness session and a model check hold no credential but their own sandbox token", async () => {
+// [R:core.box-no-credentials]: the owner's plan login lives in the launcher's claude-login folder, which only the claude box (and a
+// run on the plan, below) mounts. An agent run off the plan, and a model check, see their sandbox token and nothing of the login, the
+// launcher's key or a vendor key in the launcher's environment: not in their environment, not in any mount. A Claude Code call (as
+// harness-claude.ts makes one) goes to the kernel with that token.
+test("an agent run and a model check hold no credential but their own sandbox token", async () => {
   const canary = `plan-login-canary-${RUN}`;
   const login = join(state, "claude-login");
   mkdirSync(login, { recursive: true, mode: 0o700 });
@@ -342,7 +328,7 @@ test("a claude-harness session and a model check hold no credential but their ow
   const before = kernel.seen.length;
   const run = session(id, "env;messages;sleep=60");
   if (run.spec.kind !== "session") throw new Error("not a session");
-  await put(id, { ...run, spec: { ...run.spec, sessionJson: { ...run.spec.sessionJson, harness: "claude", kernelUrl: loadConfig(env()).boxUrl } } });
+  await put(id, { ...run, spec: { ...run.spec, sessionJson: { ...run.spec.sessionJson, kernelUrl: loadConfig(env()).boxUrl } } });
   await until("the session's messages call", async () => (await file(id, "messages.json")).status === 200 || undefined, 60_000);
   clean(await (await file(id, "env.json")).json(), id);
   mounts(id, { "/etc/resolv.conf": resolv, "/aidenhq-out": outDir(state, id, 1), "/aidenhq-in": inDir(state, id), "/aidenhq-cache": `${VOLUME}${PKG_CACHE_VOLUME}` });
@@ -356,18 +342,18 @@ test("a claude-harness session and a model check hold no credential but their ow
   writeFileSync(join(ctx, "recipe", "recipe.ts"), "// the recipe");
   expect((await api(`/runs/${cid}/context`, { method: "PUT", body: tarOf(ctx) })).status).toBe(200);
   const probe = `require("node:fs").writeFileSync("/aidenhq-out/env.json", JSON.stringify(process.env)); setTimeout(() => {}, 60000)`;
-  expect((await put(cid, PutRun.parse({ gen: 1, spec: { kind: "check", image: IMAGE, command: ["bun", "-e", probe], timeoutMs: 120_000, readOnly: true, judge: "recipe", token: `token-${cid}` } }))).status).toBe(200);
+  expect((await put(cid, PutRun.parse({ gen: 1, spec: { kind: "check", image: IMAGE, command: ["bun", "-e", probe], timeoutMs: 120_000, readOnly: true, judge: "recipe", cache: "security", token: `token-${cid}` } }))).status).toBe(200);
   await until("the check's env", async () => (await file(cid, "env.json")).status === 200 || undefined, 60_000);
   clean(await (await file(cid, "env.json")).json(), cid);
-  mounts(cid, { "/etc/resolv.conf": resolv, "/aidenhq-out": outDir(state, cid, 1), "/workspace": join(inDir(state, cid), "ws"), "/aidenhq-judge": join(inDir(state, cid), "recipe") });
+  mounts(cid, { "/etc/resolv.conf": resolv, "/aidenhq-out": outDir(state, cid, 1), "/workspace": join(inDir(state, cid), "ws"), "/aidenhq-judge": join(inDir(state, cid), "recipe"), "/aidenhq-cache": `${VOLUME}${checkCacheVolume("security")}` });
   rmSync(ctx, { recursive: true, force: true });
   rmSync(join(login, ".credentials.json"));
 }, 180_000);
 
-// [R:core.box-no-credentials]'s one exception: a session on the owner's Claude plan mounts the claude box's login folder at
+// [R:core.box-no-credentials]'s one exception: a run on the owner's Claude plan mounts the claude box's login folder at
 // /claude-login, read-write, so the unmodified CLI refreshes the login where the claude box keeps it. Only such a session, and
-// only once someone has signed in (the test above: a session without a plan mounts nothing of it).
-test("a plan session mounts the plan login read-write, and none is mounted before a sign-in", async () => {
+// only once someone has signed in (the test above: a run without a plan mounts nothing of it).
+test("a plan run mounts the plan login read-write, and none is mounted before a sign-in", async () => {
   const login = join(state, "claude-login");
   mkdirSync(login, { recursive: true, mode: 0o700 });
   rmSync(join(login, ".credentials.json"), { force: true });
@@ -392,7 +378,7 @@ test("a plan session mounts the plan login read-write, and none is mounted befor
 
 test("files never escape the run folder", async () => {
   const id = `${RUN}f`;
-  // A result.json that is a link to a valid result on the host is no result, and no checkpoint or progress is read through a link.
+  // A result.json that is a link to a valid result on the host is no result, and no progress is read through a link.
   const hostResult = join(state, "host-result.json");
   writeFileSync(hostResult, JSON.stringify({ exit: "done" }));
   await put(id, session(id, `progress;symlink;linkresult=${hostResult}`));
@@ -414,30 +400,6 @@ test("files never escape the run folder", async () => {
     const status = await new Promise<number>((resolve) => http.get({ host: "127.0.0.1", port: controlPort, path: `/runs/${id}/files/${path}`, headers: { authorization: `Bearer ${KEY}` } }, (r) => (r.resume(), resolve(r.statusCode ?? 0))));
     expect(status).toBe(404);
   }
-});
-
-test("a relaunch resumes the checkpoint of its own earlier generation, and no result carries over", async () => {
-  const id = `${RUN}r`;
-  await put(id, session(id, "checkpoint;result"));
-  await exited(id);
-  await put(id, session(id, "resumed;sleep=30", 2, { sandbox: id, checkpoint: 1 }));
-  await until("the resumed manifest", async () => (await file(id, "resumed.json")).status === 200 || undefined);
-  expect(await (await file(id, "resumed.json")).json()).toMatchObject({ n: 1 });
-  // Generation 2 starts with none of generation 1's files.
-  expect(await view(id)).toMatchObject({ gen: 2, hasResult: false });
-  expect((await resultOf(id)).checkpoint).toBeNull();
-  const none = await put(id, session(id, "result", 3, { sandbox: id, checkpoint: 9 }));
-  expect(none.status).toBe(409);
-});
-
-test("a ttyd credential comes from term.json and the control key never reaches the box", async () => {
-  const id = `${RUN}t`;
-  await put(id, session(id, "term;sleep=30"));
-  await until("term.json", async () => (await file(id, "term.json")).status === 200 || undefined);
-  // The Docker VM's boxes are not routable from this host.
-  if (!linux) return;
-  const r = await api(`/runs/${id}/term/`);
-  expect([r.status, await r.text()]).toEqual([200, "terminal"]);
 });
 
 test("the launcher refuses a network that is not the one computer-net.sh makes, and a kernel address with a path", async () => {
@@ -462,7 +424,7 @@ test("only the launcher speaks for boxes", async () => {
   expect((await fetch(`http://127.0.0.1:${controlPort}/runs`)).status).toBe(401);
 });
 
-test.skipIf(!linux)("boxes reach the launcher and nothing else on the host", async () => {
+linuxTest("boxes reach the launcher and nothing else on the host", async () => {
   // Needs the host firewall and a host that has the gateway address: Linux only (the Docker VM has neither).
   const other = `${RUN}h`, probe = `${RUN}i`;
   const decoy = createServer((s) => s.end()).listen(0, "0.0.0.0");
@@ -496,11 +458,15 @@ test("a check writes its verdict", async () => {
 
 test("removing a run stops its staging job: nothing is published and no temp folder is left", async () => {
   const id = `${RUN}s`;
-  const build = PutRun.parse({ gen: 1, spec: { kind: "build", builder: "unused", tag: `t-${RUN}`, timeoutMs: 60_000, base: IMAGE } });
-  const [base, next] = ["base", "base.next"].map((d) => join(state, "runs", id, d));
+  const ctx = mkdtempSync(join(tmpdir(), "ahq-ctx-"));
+  mkdirSync(join(ctx, "ws"));
+  expect((await api(`/runs/${id}/context`, { method: "PUT", body: tarOf(ctx) })).status).toBe(200);
+  rmSync(ctx, { recursive: true, force: true });
+  const scan = PutRun.parse({ gen: 1, spec: { kind: "check", image: IMAGE, command: ["true"], timeoutMs: 60_000, readOnly: true, images: true } });
+  const [base, next] = ["images", "images.next"].map((d) => join(state, "runs", id, d));
   writeFileSync(HOLD, "");
-  // The first launch starts staging the base and answers busy; the job stops at its `docker save`.
-  expect((await put(id, build)).status).toBe(503);
+  // The first launch starts staging the images to scan and answers busy; the job stops at its first `docker save`.
+  expect((await put(id, scan)).status).toBe(503);
   await until("the job reaches docker save", async () => existsSync(`${HOLD}.held`));
   expect((await api(`/runs/${id}?gen=1&remove=1`, { method: "DELETE" })).status).toBe(200);
   // Released after the removal, the job ends without publishing and takes its temp folder with it.
@@ -666,7 +632,7 @@ test("a replacement that does not start leaves the running generation serving", 
 
 test("a multi-service app runs each service as a container of its generation: they name each other, keep their volumes and are read, replaced and removed together", async () => {
   const name = `${RUN}m`, img = appImage(7), port = apps(), id = `app-${name}`;
-  // A volume legacy compose left for this app (its project and key): the new generation mounts it where it is.
+  // A volume an earlier compose left for this app (its project and key): the new generation mounts it where it is.
   sh("docker", ["volume", "create", "--label", `com.docker.compose.project=${id}`, "--label", "com.docker.compose.volume=old", `${id}_old`]);
   const spec = (services: AppSpec["services"]) => appSpec(img, { needs: [{ service: "migrate", condition: "completed" }], service: "web", stateful: true, volumes: [{ name: "store", target: "/data" }, { name: "old", target: "/old" }], env: { PROBE: "cache:9100,gate:7000", PROBE_RETRY: "1" }, services });
   const sidecars = (cacheImage = img): AppSpec["services"] => [
@@ -751,26 +717,13 @@ test("a job reads its input and writes its answer as nobody on a read-only root,
   // An answer larger than the caller's cap is no answer.
   const big = await jobs().run({ image: IMAGE, command: ["bun", "-e", `require("node:fs").writeFileSync("/aidenhq-out/result.json", "x".repeat(5000))`], input: "{}", timeoutMs: 60_000, network: "boxes", resultMax: 1000 });
   expect(big.output).toBeNull();
-}, 120_000);
-
-test("a job joins a running app's network and reaches it; an app with no network refuses it", async () => {
-  const name = `${RUN}k`, port = apps();
-  await port.start(name, 1, appSpec(appImage(6)));
-  const address = (await until("an address", async () => (await port.status(name))?.address ?? undefined)) ?? "";
-  await appLog(name, "app up");
-  const r = await jobs().run({ image: IMAGE, command: ["bun", "-e", JOB_PROBE], input: JSON.stringify({ url: `http://${address}/health` }), timeoutMs: 60_000, network: { app: name }, resultMax: 64 * 1024 });
-  expect(JSON.parse(r.output ?? "null")).toMatchObject({ reach: 200 });
   // Hardened like any box: no capability, no new privileges, a read-only root.
   const id = `${RUN}jh`;
-  expect((await put(id, { gen: 1, spec: { kind: "job", image: IMAGE, command: ["sleep", "30"], input: "{}", timeoutMs: 60_000, network: { app: name } } })).status).toBe(200);
+  expect((await put(id, { gen: 1, spec: { kind: "job", image: IMAGE, command: ["sleep", "30"], input: "{}", timeoutMs: 60_000, network: "boxes" } })).status).toBe(200);
   const hc = JSON.parse(sh("docker", ["inspect", "-f", "{{json .HostConfig}}", `aidenhq-sbx-${id}-g1`]));
-  expect([hc.ReadonlyRootfs, hc.CapDrop, hc.SecurityOpt, hc.NetworkMode, hc.Privileged]).toEqual([true, ["ALL"], ["no-new-privileges"], `aidenhq-app-${name}`, false]);
+  expect([hc.ReadonlyRootfs, hc.CapDrop, hc.SecurityOpt, hc.Privileged]).toEqual([true, ["ALL"], ["no-new-privileges"], false]);
   await api(`/runs/${id}?gen=1&purge=1`, { method: "DELETE" });
-  await port.stop(name, 1, { remove: true });
-  const gone = await put(`${RUN}jn`, { gen: 1, spec: { kind: "job", image: IMAGE, command: ["true"], input: "{}", timeoutMs: 60_000, network: { app: name } } });
-  expect(gone.status).toBe(409);
-  expect(await gone.text()).toContain("no_app_network");
-}, 180_000);
+}, 120_000);
 
 // app_page_canary's browser: its own internal network from the canary range, the gate its one other member.
 const CANARY_PROBE = `const net = require("node:net"), fs = require("node:fs"), dns = require("node:dns").promises;
@@ -807,7 +760,7 @@ test("a canary's job reaches the gate on its own internal network and nothing el
 }, 180_000);
 
 test("the sweep removes a job long past its deadline and keeps a fresh one", async () => {
-  const box = (id: string, deadline: number) => ({ name: `aidenhq-sbx-${id}-g1`, cid: id, id, gen: 1, kind: "job", deadline, tag: null, state: "exited" as const, exitCode: 0, oom: false, restarts: 0, startedAt: null, finishedAt: null, config: null, image: null, service: null });
+  const box = (id: string, deadline: number) => ({ name: `aidenhq-sbx-${id}-g1`, cid: id, id, gen: 1, kind: "job", deadline, state: "exited" as const, exitCode: 0, oom: false, memoryMb: 1024, restarts: 0, startedAt: null, finishedAt: null, config: null, image: null, service: null });
   const old = `${RUN}js`, fresh = `${RUN}jf`;
   for (const id of [old, fresh]) mkdirSync(join(state, "runs", id, "in"), { recursive: true });
   await sweepJobs(dockerRuntime({ runtimeClass: "runc", state, startMs: 60_000 }), state, [box(old, Date.now() - 11 * 60_000), box(fresh, Date.now() - 60_000)], Date.now());

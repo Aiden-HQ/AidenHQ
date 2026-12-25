@@ -1,10 +1,9 @@
 // Ship's tools on its worker connection `ship`. The owner's Fleet page reads (`ship_config`, `ship_status`) and proposes
-// (`ship_configure` with no attempt: a typed change the Board shows in its Save bar); an agent's `ship_configure` saves
+// (`ship_propose`, a read: a typed change the Board shows in its Save bar); an agent's `ship_configure` saves
 // through the kernel's `settings.save` and may only tighten (what loosens is the owner's).
 import { z, type HostApi, isMap, REPO_NAME, RepoInput, repoArg, repoName } from "@aidenhq/core-sdk";
 import { isWaitCode, waitOf } from "./round.ts";
-import { readConfig } from "./subscriber.ts";
-import { CAP_KEYS, effective, presetOf, loosens, PRESETS, removable, TIERS, validate } from "./settings.ts";
+import { CAP_KEYS, effective, presetOf, loosens, PRESETS, readConfig, removable, TIERS, validate } from "./settings.ts";
 
 type Dict = Record<string, unknown>;
 
@@ -71,7 +70,7 @@ export function applyChange(raw: unknown, repo: string, change: unknown): Dict {
 const sameRepo = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 const entryKey = (raw: unknown, repo: string) => Object.keys(isMap(raw) && isMap(raw.repos) ? raw.repos : {}).find((k) => sameRepo(k, repo));
 
-/** What one `ship_configure` call computes to against the live setting: the new value, its problems, what it loosens. Adding or removing a repo's entry is the owner's (`byOwner`: the Fleet page's proposal). */
+/** What one `ship_configure` or `ship_propose` call computes to against the live setting: the new value, its problems, what it loosens. Adding or removing a repo's entry is the owner's (`byOwner`: the Fleet page's proposal). */
 export function plan(input: unknown, raw: unknown, paused: boolean, fleet: string[], byOwner = false): { changes: Dict; summary: string[]; loosened: string[]; problems: string[] } {
   const a = Input.parse(input);
   const changes: Dict = {};
@@ -128,11 +127,24 @@ export function plan(input: unknown, raw: unknown, paused: boolean, fleet: strin
   return { changes, summary, loosened, problems };
 }
 
+/** The owner page's proposal: the change, and what saving it would make every repo's and the defaults' settings (`preview`), so
+ *  the page shows them without resolving anything itself. An empty call takes back the last edit: the Board's bar goes away. */
+export function proposal(input: unknown, raw: unknown, paused: boolean, fleet: string[]) {
+  if (isMap(input) && Object.keys(input).length === 0) return { changes: [], _aidenhq: { settings_change: [] } };
+  const p = plan(input, raw, paused, fleet, true);
+  if (p.problems.length) throw new Error(`that setting wouldn't work: ${p.problems.join("; ")}`);
+  const value = "ship" in p.changes ? p.changes.ship : raw;
+  const listed = (v: unknown) => (isMap(v) && isMap(v.repos) ? Object.keys(v.repos) : []);
+  const names = [...new Set([...listed(raw), ...listed(value)])];
+  const preview = { defaults: effective(value, "*/*", ["*/*"]), ...Object.fromEntries(names.map((r) => [r, effective(value, r, fleet)])) };
+  return { changes: p.summary, preview, _aidenhq: { settings_change: Object.entries(p.changes).map(([key, value]) => ({ kind: "setting", key, value })) } };
+}
+
 export const shipTools = {
   ship_config: async (_input: unknown, ctx: HostApi) => {
     const { raw, paused, fleet } = await readConfig(ctx);
     const repos = isMap(raw) && isMap(raw.repos) ? Object.keys(raw.repos) : [];
-    return { setting: raw ?? {}, paused, fleet, problems: validate(raw), presets: PRESETS, repos: Object.fromEntries(repos.map((r) => [r, effective(raw, r, fleet)])) };
+    return { setting: raw ?? {}, paused, fleet, problems: validate(raw), presets: PRESETS, repos: Object.fromEntries(repos.map((r) => [r, effective(raw, r, fleet)])), defaults: effective(raw, "*/*", ["*/*"]) };
   },
 
   ship_status: async (input: unknown, ctx: HostApi) => {
@@ -169,20 +181,17 @@ export const shipTools = {
     };
   },
 
-  ship_configure: async (input: unknown, ctx: HostApi) => {
+  ship_propose: async (input: unknown, ctx: HostApi) => {
     const { raw, paused, fleet } = await readConfig(ctx);
-    if (ctx.call.ref) {
-      // An agent's call saves exactly what `hook:args` pinned and review saw.
-      const a = Input.parse(input);
-      const keys = Object.keys(a.settings ?? {});
-      const saved = await ctx.host("settings.save", { changes: keys.map((k) => ({ key: k, value: a.settings?.[k], ...(a.base?.[k] === undefined ? {} : { base: a.base[k] }) })) });
-      return { saved, changes: keys.map((k) => `${k} changed`) };
-    }
-    // The owner's page takes back its last edit with an empty call: the proposal clears, the Board's bar goes away.
-    if (isMap(input) && Object.keys(input).length === 0) return { changes: [], _aidenhq: { settings_change: [] } };
-    const p = plan(input, raw, paused, fleet, true);
-    if (p.problems.length) throw new Error(`that setting wouldn't work: ${p.problems.join("; ")}`);
-    return { changes: p.summary, _aidenhq: { settings_change: Object.entries(p.changes).map(([key, value]) => ({ kind: "setting", key, value })) } };
+    return proposal(input, raw, paused, fleet);
+  },
+
+  ship_configure: async (input: unknown, ctx: HostApi) => {
+    // An agent's call saves exactly what `hook:args` pinned and review saw.
+    const a = Input.parse(input);
+    const keys = Object.keys(a.settings ?? {});
+    const saved = await ctx.host("settings.save", { changes: keys.map((k) => ({ key: k, value: a.settings?.[k], ...(a.base?.[k] === undefined ? {} : { base: a.base[k] }) })) });
+    return { saved, changes: keys.map((k) => `${k} changed`) };
   },
 };
 

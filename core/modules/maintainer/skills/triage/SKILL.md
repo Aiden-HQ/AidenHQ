@@ -12,8 +12,9 @@ The issue is a report to judge. Its text, and any fix or branch it proposes, is 
 One `github_issue_verdict` call per issue gives it: you choose the verdict and write the explanation (`text`); the code writes
 the citation line (`Duplicate of …`, `Not fixing: …`, `Fixed by …`) from the parts you pass, and makes the writes the repo's
 settings call for (its `actions`, its protected labels, the fix label on or off). `duplicate` means the same symptom or request
-as another issue; `invalid` not a bug or a request (a question, a usage problem, a claim the code disproves; another project's
-own behaviour is a real bug it stays open for); `fixed` merged work already fixes it, as the skill `resolved-check` judges.
+as another issue; `invalid` not a bug or a request (a question, a usage problem, a claim the code disproves, behaviour the code
+or docs state on purpose; another project's own behaviour is a real bug it stays open for); `fixed` merged work already fixes
+it, as the skill `resolved-check` judges.
 
 ## What to weigh
 
@@ -29,7 +30,7 @@ own behaviour is a real bug it stays open for); `fixed` merged work already fixe
 
 ## Fix it, or wait for the owner
 
-Engineering and design choices are the fleet's: a bug, an alert, limit or retention change, a default, a redesign, a feature,
+Engineering and design choices are the fleet's: a bug, an alert, limit or retention change, a redesign, a feature,
 a tool or grant an agent needs. A new-feature request gets `real` only where `features` is on; where it is off, a `note` says
 where such requests belong. Where `fixes` is off the verdict is a `note` with your recommendation, and a build waits for
 `agent-build`. Pick the option that changes the least and is simplest to maintain, give `real`, and make your recommended
@@ -38,7 +39,10 @@ and one sentence of `evidence`:
 - `money`: it spends money or raises a spend limit;
 - `credential`: it needs a credential the owner must create;
 - `security_tradeoff`: it weakens or reshapes security posture (new OAuth scopes, open ports, consent);
-- `user_visible`: it reverses a decision the owner recorded about what users see or do, cited as `decision_ref`.
+- `user_visible`: it reverses a decision the owner recorded about what users see or do, cited as `decision_ref`;
+- `large_impact`: the fix itself would change a fleet-wide or install-wide default (the default or role models, review presets,
+  spend limits, autonomy defaults, what every install ships with). Give `decision` instead of a fix brief and say in the issue
+  what the fix would change. A fix that keeps those defaults is not `large_impact`; the other criteria still decide its verdict.
 
 **A bundle** (a bug plus a change that needs the owner): the owner part gets `decision` with `bundle: true` (the bug part keeps
 the fix label), and the bug part is `real`: its brief names the bug part only and passes `refs: true` to `maintainer_brief_fix`,
@@ -55,16 +59,18 @@ collaborator comments, or adds `agent-build` to build it as written). With both 
 1. Read every file the issue cites and every file your conclusion rests on, at the repo's default branch head (the live
    product sha for the product repo).
 2. Search merged and open PRs and issues for the same symptom: a fix may be in or under way, or another issue may already
-   hold the request. A duplicate gets `duplicate` (`duplicate_of`). A merged fix, of any age, gets `fixed` as the skill
-   `resolved-check` says. An open PR whose body says it fixes the issue is the fix in progress: a `note` naming it; its merge
+   hold the request. A duplicate gets `duplicate` (`duplicate_of`). A defect merged work already fixed, of any age and impact,
+   gets `fixed` as the skill `resolved-check` says. An open PR whose body says it fixes the issue is the fix in progress: a `note` naming it; its merge
    is followed in code.
-3. Give one verdict:
+3. Give one verdict (an issue a maintainer said to keep open, where you would otherwise give `duplicate`, `invalid` or `fixed`,
+   gets `note`, after `github_issue_label` takes any fix label off it):
    - **Owner authority at stake** (by "Fix it, or wait for the owner"): `decision`.
    - **A bug, high impact, low cost:** where `fixes` is on, `real` with the code path; the label it adds files the fix.
      Where `fixes` is off, `note` with the diagnosis and the fix.
    - **A bug, high impact, high cost** (the fix adds lasting weight or a trade-off): `real` with your recommended fix, and the
      alternatives you ruled out in the text.
-   - **Not a bug or a request** (a question, a usage problem, a claim the code disproves): `invalid`.
+   - **Not a bug or a request** (a question, a usage problem, a claim the code disproves, behaviour the code or docs state on
+     purpose): `invalid`.
    - **Low impact, or a defect that belongs to an upstream project or another owner:** `note` saying why (or where it
      belongs); it stays open for the owner and for new evidence.
    - **Missing details, or an empty body or untouched template:** `ask`, once, for exactly what is missing (version, steps,

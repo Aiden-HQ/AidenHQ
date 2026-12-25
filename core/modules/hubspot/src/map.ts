@@ -2,7 +2,7 @@
 // to 200 and a numeric `offset` (offset + limit may not pass 10,000, so the sync pages by modified time) and answers { results: [{ id (a number),
 // properties }], total, offset, paging.next.after }, leaving out empty properties. No tool returns associations, so *_ids stay empty. search_owners answers { owners:
 // [{ ownerId, name, isActive }], hasMore, offset } (no email; offset is an owner id). Emails come from the `users` object type (properties hs_email,
-// hubspot_owner_id; the owner id). Ported from the legacy writer; every answer is parsed here.
+// hubspot_owner_id; the owner id). Every answer is parsed here.
 import { capText, ShapeError, type Row, z } from "@aidenhq/core-sdk";
 
 interface ObjectDef {

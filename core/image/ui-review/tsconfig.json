@@ -6,8 +6,15 @@
     "noEmit": true,
     "allowImportingTsExtensions": true,
     "skipLibCheck": true,
-    "types": ["bun"],
-    "typeRoots": ["../../node_modules/@types"]
+    "types": [
+      "bun"
+    ],
+    "typeRoots": [
+      "../../node_modules/@types"
+    ],
+    "strict": true
   },
-  "include": ["*.ts"]
+  "include": [
+    "*.ts"
+  ]
 }

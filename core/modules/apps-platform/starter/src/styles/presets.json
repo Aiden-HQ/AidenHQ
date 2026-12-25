@@ -1,7 +1,61 @@
 {
+  "warm": {
+    "about": "Warm: sand and orange, the neutral shapes and spacing.",
+    "light": {
+      "bg": "#f9f9f8", "surface": "#ffffff", "surface-2": "#f1f0ef", "surface-hover": "#e9e8e6",
+      "surface-active": "#e2e1de", "line": "#dad9d6", "line-strong": "#8d8d86", "text": "#21201c",
+      "text-muted": "#63635e", "accent": "#cc4e00", "accent-hover": "#582d1d", "accent-text": "#ffffff",
+      "accent-soft": "#ffefd6", "accent-line": "#f5ae73", "accent-ink": "#582d1d", "focus": "#ef5f00",
+      "ok-solid-text": "#ffffff", "warn-solid-text": "#ffffff", "danger-solid-text": "#ffffff",
+      "info-solid-text": "#ffffff", "chart-1": "#3e63dd"
+    },
+    "dark": {
+      "bg": "#111110", "surface": "#191918", "surface-2": "#222221", "surface-hover": "#2a2a28",
+      "surface-active": "#31312e", "line": "#3b3a37", "line-strong": "#6f6d66", "text": "#eeeeec",
+      "text-muted": "#b5b3ad", "accent": "#f76b15", "accent-hover": "#ff801f", "accent-text": "#111110",
+      "accent-soft": "#331e0b", "accent-line": "#7e451d", "accent-ink": "#ffa057", "focus": "#f76b15",
+      "ok-solid-text": "#111110", "warn-solid-text": "#111110", "danger-solid-text": "#111110",
+      "info-solid-text": "#111110"
+    }
+  },
+  "contrast": {
+    "about": "Contrast: black on white, a navy accent and a thicker focus ring, for the strongest legibility.",
+    "light": {
+      "focus-width": "3px", "bg": "#f9f9f9", "surface": "#ffffff", "surface-2": "#f0f0f0", "surface-hover": "#e8e8e8",
+      "surface-active": "#e0e0e0", "line": "#bbbbbb", "line-strong": "#646464", "text": "#000000",
+      "text-muted": "#202020", "accent": "#113264", "accent-hover": "#0d74ce", "accent-text": "#ffffff",
+      "accent-soft": "#e6f4fe", "accent-line": "#8ec8f6", "accent-ink": "#113264", "focus": "#0d74ce",
+      "ok-solid-text": "#ffffff", "warn-solid-text": "#ffffff", "danger-solid-text": "#ffffff",
+      "info-solid-text": "#ffffff", "chart-1": "#3e63dd"
+    },
+    "dark": {
+      "bg": "#111111", "surface": "#191919", "surface-2": "#222222", "surface-hover": "#2a2a2a",
+      "surface-active": "#313131", "line": "#606060", "line-strong": "#b4b4b4", "text": "#ffffff",
+      "text-muted": "#eeeeee", "accent": "#70b8ff", "accent-hover": "#c2e6ff", "accent-text": "#111111",
+      "accent-soft": "#0d2847", "accent-line": "#205d9e", "accent-ink": "#c2e6ff", "focus": "#70b8ff",
+      "ok-solid-text": "#111111", "warn-solid-text": "#111111", "danger-solid-text": "#111111",
+      "info-solid-text": "#111111"
+    }
+  },
+  "data": {
+    "about": "Data: slate and teal, smaller type and tighter cells for data-heavy screens (touch targets stay 44px on touch screens).",
+    "coarse": { "control-h": "var(--tap)", "control-h-sm": "40px", "cell-py": "var(--space-3)" },
+    "light": {
+      "text-sm": "13px", "text-md": "14px", "text-lg": "16px", "text-xl": "20px", "text-2xl": "24px", "text-3xl": "30px",
+      "leading": "1.45", "control-h": "32px", "control-h-sm": "28px", "cell-py": "var(--space-2)",
+      "cell-px": "var(--space-3)", "card-pad": "var(--space-3)", "radius-lg": "6px", "radius-xl": "8px",
+      "content-max": "none", "accent": "#008573", "accent-hover": "#0d3d38", "accent-text": "#ffffff",
+      "accent-soft": "#e0f8f3", "accent-line": "#83cdc1", "accent-ink": "#0d3d38", "focus": "#0d9b8a",
+      "chart-1": "#3e63dd"
+    },
+    "dark": {
+      "accent": "#12a594", "accent-hover": "#0eb39e", "accent-text": "#111113", "accent-soft": "#0d2d2a",
+      "accent-line": "#1c6961", "accent-ink": "#0bd8b6", "focus": "#12a594"
+    }
+  },
   "crisp": {
     "about": "Crisp: a cool neutral with a muted indigo, tight corners and compact spacing (Linear-like).",
-    "coarse": "0.25rem",
+    "coarse": { "spacing": "0.25rem" },
     "light": {
       "font": "\"Inter Variable\", ui-sans-serif, system-ui, -apple-system, \"Segoe UI\", Roboto, sans-serif",
       "font-mono": "ui-monospace, SFMono-Regular, Menlo, Consolas, \"Liberation Mono\", monospace", "radius-sm": "4px",
@@ -30,7 +84,7 @@
   },
   "dense": {
     "about": "Dense: high contrast, black on white, a strong blue, small type and tight rows for data-heavy screens.",
-    "coarse": "0.25rem",
+    "coarse": { "spacing": "0.25rem" },
     "light": {
       "font": "\"Inter Variable\", ui-sans-serif, system-ui, -apple-system, \"Segoe UI\", Roboto, sans-serif",
       "font-mono": "ui-monospace, SFMono-Regular, Menlo, Consolas, \"Liberation Mono\", monospace", "radius-sm": "2px",
@@ -271,7 +325,7 @@
   },
   "soft": {
     "about": "Soft: friendly but professional, a gentle violet on a lavender-tinted page, rounder corners and roomier spacing.",
-    "coarse": "0.25rem",
+    "coarse": { "spacing": "0.25rem" },
     "light": {
       "font": "ui-sans-serif, system-ui, -apple-system, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, sans-serif",
       "font-mono": "ui-monospace, SFMono-Regular, Menlo, Consolas, \"Liberation Mono\", monospace", "radius-sm": "6px",

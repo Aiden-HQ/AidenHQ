@@ -1,26 +1,23 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DESTRUCTIVE_NAME } from "@aidenhq/core-sdk";
-import { installCoreTools } from "../../src/settings/index.ts";
+import { coreToolRows } from "../../src/settings/index.ts";
+import { upsertToolRows } from "../../src/tool-rows/index.ts";
 import { runAfterSetup } from "../../src/work/index.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
+import { officialOnly } from "../official-load.ts";
 
-// Phase 3b Task 2: the declaration-only modules and the 15 recipes, loaded from core/modules/ as they ship. What they
-// name that is not ported yet (connection modules, the tasks skills) is served by stand-ins generated from the
-// manifests themselves, so each test proves the real manifest, handbook, skills and prompts load and run.
+// The declaration-only modules and the 14 recipes, loaded from core/modules/ as they ship, on a load of just those and the Google
+// module whose tools their agents hold (`official-modules-load` loads the whole set), so each test proves the real manifest, handbook, skills and prompts load and run.
 
 const MODULES = join(import.meta.dir, "../../modules");
 const DECLARED = ["chief-of-staff", "open-loops", "engineering", "agent-builder", "memory", "model-tools", "board", "platform"];
 const RECIPES = [
   "calendar-guard", "end-of-day-wrap", "inbox-zero", "jira-sprint-pulse", "meeting-prep", "one-on-one-prep", "overdue-tasks-nudge",
-  "pr-digest", "release-notes-draft", "slack-catchup", "stale-pr-nudge", "standup-draft", "topic-watch", "weekly-review", "doc-summaries",
+  "pr-digest", "release-notes-draft", "slack-catchup", "standup-draft", "topic-watch", "weekly-review", "doc-summaries",
 ];
 const PORTED = [...DECLARED, ...RECIPES];
-// The module that will declare each legacy connection; any other connection's module has the connection's name.
-const CONNECTION_MODULE: Record<string, string> = { google_workspace: "google", google_docs: "google", microsoft_365: "microsoft", telegram_account: "telegram", ops_mcp: "meetings", apps: "apps-platform", code_review: "code-review" };
-
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
 const manifestOf = (m: string): Obj => {
@@ -28,75 +25,13 @@ const manifestOf = (m: string): Obj => {
   if (!isObj(parsed)) throw new Error(`${m}: manifest is not a map`);
   return parsed;
 };
-const bare = (k: string) => k.replace(/\?$/, "");
 const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
-
-/** A stand-in module per dependency the ported manifests name: its connection with every tool they grant, and its skills. */
-function standIns(): Map<string, { manifest: Obj; skills: string[] }> {
-  const tools = new Map<string, Set<string>>();
-  const want = (c: string, list: unknown) => {
-    const set = tools.get(c) ?? new Set<string>();
-    for (const t of strings(list)) set.add(t);
-    if (typeof list === "string") set.add(`${c}_sample_read`);
-    tools.set(c, set);
-  };
-  const skills = new Map<string, string[]>();
-  for (const m of PORTED) {
-    const man = manifestOf(m);
-    for (const a of Object.values(isObj(man.agents) ? man.agents : {})) {
-      if (!isObj(a)) continue;
-      for (const [k, g] of Object.entries(isObj(a.connections) ? a.connections : {})) want(bare(k), g);
-      for (const s of strings(a.skills)) {
-        const [owner = "", name = ""] = bare(s).split(".");
-        if (!PORTED.includes(owner)) skills.set(owner, [...new Set([...(skills.get(owner) ?? []), name])]);
-      }
-    }
-    for (const [k, g] of Object.entries(isObj(man.uses) ? man.uses : {})) if (bare(k) !== "core") want(bare(k), g);
-  }
-  const out = new Map<string, { manifest: Obj; skills: string[] }>();
-  const moduleOf = (c: string) => CONNECTION_MODULE[c] ?? c.replace(/_/g, "-");
-  for (const [c, ts] of tools) {
-    const name = moduleOf(c);
-    if (PORTED.includes(name)) continue;
-    const destructive = [...ts].filter((t) => DESTRUCTIVE_NAME.test(t)).sort();
-    const read = [...ts].filter((t) => !DESTRUCTIVE_NAME.test(t)).sort();
-    // A module with several connections gets one stand-in holding them all.
-    const prior = out.get(name)?.manifest.connections;
-    out.set(name, {
-      manifest: {
-        protocol: 2, version: "1.0.0", core: "^2.0.0", name, title: `${name} stand-in`, description: `Stands in for the ${name} module until it is ported.`,
-        connections: { ...(isObj(prior) ? prior : {}), [c]: { transport: { kind: "mcp", url: `https://${c}.${name}.standin.invalid/mcp`, auth: "none" }, tools: { read, destructive }, sends: Object.fromEntries(destructive.map((t) => [t, { none: "a stand-in tool in a test fixture" }])) } },
-      },
-      skills: [],
-    });
-  }
-  for (const [owner, names] of skills) {
-    const e = out.get(owner) ?? { manifest: { protocol: 2, version: "1.0.0", core: "^2.0.0", name: owner, title: `${owner} stand-in`, description: `Stands in for the ${owner} module's skills until it is ported.` }, skills: [] };
-    e.skills.push(...names);
-    out.set(owner, e);
-  }
-  return out;
-}
-
-/** One official root: the ported modules as they ship, plus the stand-ins. */
-function root(): string {
-  const dir = mkdtempSync(join(tmpdir(), "ahq-declared-"));
-  for (const m of PORTED) cpSync(join(MODULES, m), join(dir, m), { recursive: true });
-  for (const [name, s] of standIns()) {
-    mkdirSync(join(dir, name), { recursive: true });
-    // YAML is a superset of JSON.
-    writeFileSync(join(dir, name, "manifest.yaml"), JSON.stringify(s.manifest, null, 2));
-    for (const k of s.skills) {
-      mkdirSync(join(dir, name, "skills", k), { recursive: true });
-      writeFileSync(join(dir, name, "skills", k, "SKILL.md"), `---\nname: ${k}\ndescription: The ${name} module's ${k} skill (stand-in).\n---\n\nStand-in.\n`);
-    }
-  }
-  return dir;
-}
 
 let h: HostWorld;
 beforeAll(async () => {
-  h = await hostWorld({ dirs: { official: root() } });
+  h = await hostWorld({ dirs: { official: officialOnly([...PORTED, "apps-platform", "github", "google", "jira", "ship", "slack", "tasks"]) } });
+  // The recipes' routines wait on the connections they need: no sign-in is made here, so every one reads as connected.
+  await h.q("update core.connections set status = 'connected'");
 }, 120_000);
 afterAll(async () => {
   await h?.close();
@@ -124,14 +59,17 @@ test("aiden and the researcher load with handbook, skills, prompts and grants", 
   const aiden = agents.find((a) => a.key === "chief-of-staff");
   expect(String(aiden?.handbook)).toContain(readFileSync(join(MODULES, "chief-of-staff/agents/chief-of-staff/AGENTS.md"), "utf8").trim().slice(0, 200));
   expect(aiden?.skills).toContain("chief-of-staff.daily-brief");
-  expect(h.host.skills().get("chief-of-staff.daily-brief")?.summary).toContain("daily brief");
-  // The legacy built-in connections are core tools now: no grant names them.
+  const dailyBrief = h.host.skills().get("chief-of-staff.daily-brief");
+  expect(dailyBrief?.summary).toContain("daily brief");
+  if (!dailyBrief) throw new Error("daily-brief skill did not load");
+  expect(readFileSync(dailyBrief.file, "utf8")).toContain("`notify` (`kind: done`)");
+  // The built-in connections are core tools now: no grant names them.
   const aidenGrants = await grantsOf("chief-of-staff");
   expect(aidenGrants).toContain("google_workspace.calendar_list_events");
   expect(aidenGrants.some((t) => /^(paperclip_tasks|owner_channel|fleet_steward)\./.test(t))).toBe(false);
   expect(await grantsOf("assistant")).toContain("google_workspace.gmail_send");
   // Aiden's settings change is a grant on the core's own tools, held once they are installed.
-  await h.tx((w) => installCoreTools(w.tx));
+  await h.tx((w) => upsertToolRows(w.tx, coreToolRows()));
   const cos = h.host.registry.modules.get("chief-of-staff");
   if (!cos) throw new Error("chief-of-staff did not load");
   expect(await h.host.publish(cos)).toEqual({ ok: true });
@@ -177,18 +115,36 @@ test("every recipe loads and its run is held to its uses", async () => {
     expect([r, row?.agent]).toEqual([r, "assistant"]);
     const tools = strings(row?.task_template.tools);
     expect([r, tools.length > 0]).toEqual([r, true]);
-    const uses = isObj(man.uses) ? man.uses : {};
+    const recipe = isObj(man.recipe) ? man.recipe : {};
+    const uses = isObj(recipe.uses) ? recipe.uses : {};
     const allowed = (t: string) => {
       const [c = "", tool = ""] = t.split(/\.(.*)/s);
-      if (t === "web.search" || t === "web.fetch") return man.web_search === true;
+      if (t === "web.search" || t === "web.fetch") return recipe.web_search === true;
       const g = uses[c] ?? uses[`${c}?`];
       return c === "core" ? strings(g).includes(tool) : typeof g === "string" ? assistant.has(t) : strings(g).includes(tool);
     };
     // Nothing the assistant holds outside the recipe's uses reaches its run.
     expect([r, tools.filter((t) => !allowed(t))]).toEqual([r, []]);
-    if (man.web_search === true) expect(tools).toEqual(expect.arrayContaining(["web.search", "web.fetch"]));
+    if (recipe.web_search === true) expect(tools).toEqual(expect.arrayContaining(["web.search", "web.fetch"]));
   }
+  expect((await h.q("select paused from core.schedules where key = 'inbox-zero.inbox-zero'"))[0]?.paused).toBe(false);
 }, 60_000);
+
+test("the owner-task recipes drain every Board bucket and start unpaused", async () => {
+  for (const r of ["overdue-tasks-nudge", "end-of-day-wrap"]) {
+    const [schedule] = await h.q("select paused, task_template from core.schedules where key = $1", [`${r}.${r}`]);
+    expect([r, schedule?.paused]).toEqual([r, false]);
+    const template = isObj(schedule?.task_template) ? schedule.task_template : {};
+    const body = typeof template.body === "string" ? template.body : "";
+    expect([r, body.includes("task_list")]).toEqual([r, true]);
+    expect([r, body.includes("`bucket`")]).toEqual([r, true]);
+    for (const bucket of ["triage", "today", "tomorrow", "later", "backlog"]) expect([r, bucket, body.includes(`\`${bucket}\``)]).toEqual([r, bucket, true]);
+    expect([r, body.includes("`all: true`")]).toEqual([r, true]);
+    expect([r, body.includes("`details: true`")]).toEqual([r, true]);
+    expect([r, body.includes("`cursor`")]).toEqual([r, true]);
+    expect([r, /\battention\s*:/.test(body)]).toEqual([r, false]);
+  }
+});
 
 test("a recipe's run reads its saved settings, its defaults and the date", async () => {
   await h.q("insert into core.settings (workspace_id, key, value) values ($1, 'calendar_guard_days_ahead', '7') on conflict (workspace_id, key) do update set value = excluded.value", [h.ws]);
@@ -222,17 +178,17 @@ test("board points accept their contributors", async () => {
   // The board.reach kinds modules contribute (an address setting, an own app with its secret map), and a task line as grading declares it.
   const contributes: Record<string, (Obj & { id: string })[]> = {
     "board.reach": [
-      { id: "google_address", label: "Email", kind: "address", setting: "google_agent_addresses" },
-      { id: "slack_app", label: "Own Slack app", kind: "app", setting: "slack_agent_apps", secret_map: "slack_agent_apps" },
+      { id: "contrib_address", label: "Email", kind: "address", setting: "google_agent_addresses" },
+      { id: "contrib_app", label: "Own Slack app", kind: "app", setting: "slack_agent_apps", secret_map: "slack_agent_apps" },
     ],
   };
-  contributes["board.task_lines"] = [{ id: "grade", label: "Check", connection: "grading", tool: "grading_line" }];
+  contributes["board.task_lines"] = [{ id: "contrib_grade", label: "Check", connection: "grading", tool: "grading_line" }];
   expect(Object.values(contributes).flat().length).toBeGreaterThan(0);
   const board = h.host.registry.modules.get("board");
   if (!board) throw new Error("board did not load");
   const dir = mkdtempSync(join(tmpdir(), "ahq-contrib-"));
-  writeFileSync(join(dir, "manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: contrib\ntitle: Contributor\ndescription: Board contributions of every kind.\n");
-  const result = await h.host.publish({ ...board, name: "contrib", dir, digest: "contrib", manifest: { protocol: 2, version: "1.0.0", core: "^2.0.0", name: "contrib", title: "Contributor", description: "Board contributions of every kind.", contributes } });
+  writeFileSync(join(dir, "manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: contrib\ntitle: Contributor\ndescription: Board contributions of every kind.\n");
+  const result = await h.host.publish({ ...board, name: "contrib", dir, digest: "contrib", manifest: { protocol: 2, version: "1.0.0", core: "^3.0.0", name: "contrib", title: "Contributor", description: "Board contributions of every kind.", contributes } });
   expect(result).toEqual({ ok: true });
   const rows = await h.q("select point, count(*)::int as n from core.module_contributions where contributor = 'contrib' group by point order by point");
   expect(rows).toEqual(Object.entries(contributes).sort(([a], [b]) => a.localeCompare(b)).map(([point, list]) => ({ point, n: list.length })));

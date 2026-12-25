@@ -1,15 +1,16 @@
 import { z, type PlanResult, isMap } from "@aidenhq/core-sdk";
 import { Refused, request } from "./client.ts";
-import { docIdFrom, DocsDocument, flattenTabs, paragraphStarts } from "./doc-text.ts";
+import { docIdFrom, DocsDocument, findTab, flattenTabs, paragraphStarts } from "./doc-text.ts";
 import type { Ctx } from "./tool.ts";
 
 // Docs writes as plans: one documents.batchUpdate (or a create then a batchUpdate on the new id), JSON throughout so one
 // `verify.format: json` covers every op. Lookups a write needs (the tab, the revision) are GETs in the plan.
 
 const MAX_JSON = 90_000;
-const tooBig = (v: unknown) => JSON.stringify(v).length <= MAX_JSON;
-const BIG = `over ${MAX_JSON.toLocaleString("en-US")} characters in all: split it into several writes`;
-const doc = z.string().min(5).max(2000);
+export const fitsJson = (v: unknown) => JSON.stringify(v).length <= MAX_JSON;
+export const BIG = `over ${MAX_JSON.toLocaleString("en-US")} characters in all: split it into several writes`;
+/** A document, spreadsheet or deck: its URL or id. */
+export const doc = z.string().min(5).max(2000);
 const tab = z.string().max(200).optional().describe("The tab to change (id or title from docs_read); required when the document has several tabs");
 const Block = z.object({ text: z.string().max(10_000), namedStyle: z.enum(["HEADING_1", "HEADING_2", "NORMAL"]).optional(), bullet: z.boolean().optional() }).strict();
 
@@ -23,7 +24,7 @@ export const DocsChange = z.discriminatedUnion("op", [
       document: doc,
       index: z.number().int().min(1),
       revision_id: z.string().min(1).max(200).describe("The revision_id docs_read answered with the offset: the write is refused if the document changed since"),
-      blocks: z.array(Block).min(1).max(200).refine(tooBig, BIG),
+      blocks: z.array(Block).min(1).max(200).refine(fitsJson, BIG),
       tab_id: tab,
     })
     .strict(),
@@ -31,7 +32,7 @@ export const DocsChange = z.discriminatedUnion("op", [
     .object({
       op: z.literal("batch_update"),
       document: doc,
-      requests: z.array(z.record(z.string(), z.unknown())).min(1).max(100).refine(tooBig, BIG),
+      requests: z.array(z.record(z.string(), z.unknown())).min(1).max(100).refine(fitsJson, BIG),
       write_mode: z.enum(["EDIT", "SUGGEST"]).optional().describe("SUGGEST: insertions and deletions land as suggestions to accept or reject; EDIT (the Google default): apply them directly"),
       revision_id: z.string().min(1).max(200).optional().describe("The revision_id docs_read answered: the write is refused if the document changed since (requiredRevisionId), so indexes chosen from that read are not applied to different text"),
     })
@@ -165,9 +166,8 @@ export async function docsPlan(o: DocsChange, c: Ctx): Promise<PlanResult> {
   const wanted = o.tab_id ?? urlTab;
   // A document with several tabs needs the one to change named; an unknown tab is refused, never replaced by the first.
   if (!wanted && tabs.length > 1) throw new Refused(`this document has ${tabs.length} tabs: pass tab_id (see docs_read for the list) or a URL with ?tab=`);
-  const byTitle = wanted ? tabs.filter((t) => t.title.toLowerCase() === wanted.toLowerCase()) : [];
-  const found = wanted ? (tabs.find((t) => t.id === wanted) ?? (byTitle.length === 1 ? byTitle[0] : undefined)) : tabs[0];
-  if (!found) throw new Refused(`${byTitle.length > 1 ? `several tabs are titled "${wanted}": use tab_id` : `no tab "${wanted}" in this document`} (docs_read lists the tabs)`);
+  const found = wanted ? findTab(tabs, wanted) : tabs[0];
+  if (!found) throw new Refused("this document has no tabs");
   // The URL's tab and tab_id must agree: a stale argument never moves the edit to another tab.
   if (urlTab && o.tab_id !== undefined && found.id !== urlTab) throw new Refused(`the document URL names tab ${urlTab} and tab_id names ${found.id}: pass one of them, or make them agree`);
   if (o.op === "insert_section") {

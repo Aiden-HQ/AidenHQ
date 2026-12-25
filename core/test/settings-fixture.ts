@@ -14,6 +14,7 @@ export const moduleFacts = (name: string, o: Partial<ModuleFacts> = {}): ModuleF
   settings: {},
   writeTools: [],
   safeguard: false,
+  ownerGranted: false,
   foreign: false,
   validates: false,
   secrets: {},
@@ -22,20 +23,16 @@ export const moduleFacts = (name: string, o: Partial<ModuleFacts> = {}): ModuleF
 
 /**
  * A running core with a stand-in for the registry's settings view: modules are `ModuleFacts` the test edits (rows in
- * `core.modules`), ceilings are per agent, and the module's own check is a
+ * `core.modules`), and the module's own check is a
  * function the test sets. The runtime installed the core tools at start.
  */
 export async function settingsWorld(o: { modules?: ModuleFacts[]; review?: ReviewHook; executor?: Executor; updater?: UpdaterClient; hostStartup?: boolean; attempts?: number; gate?: SendGate; ports?: Partial<SettingsPorts>; fleetHost?: FleetHost } = {}) {
   const facts: ModuleFacts[] = [...(o.modules ?? [])];
-  const ceilings = new Map<string, Set<string>>();
   const validateCalls: { module: string; input: unknown }[] = [];
   let validator: Validate = async () => ({ ok: true });
   const ports: SettingsPorts = {
-    modules: () => facts,
-    ceilingOf: async (_tx, _ws, agent, tools) => {
-      const c = ceilings.get(agent);
-      return c ? tools.filter((t) => c.has(t)) : tools;
-    },
+    // A fresh list each read: the test edits `facts` in place, and the catalog is built once per list.
+    modules: () => [...facts],
     validate: async (ws, module, input) => (validateCalls.push({ module, input }), validator(ws, module, input)),
     ...o.ports,
   };
@@ -45,7 +42,6 @@ export async function settingsWorld(o: { modules?: ModuleFacts[]; review?: Revie
     ...w,
     s,
     facts,
-    ceilings,
     validateCalls,
     setValidator(v: Validate) {
       validator = v;

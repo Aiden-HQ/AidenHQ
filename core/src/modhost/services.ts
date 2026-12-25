@@ -1,31 +1,28 @@
-import { CONNECTED_KEY, SERVICE_OWNER_SETTINGS } from "@aidenhq/core-sdk";
+import { CONNECTED_KEY, HostFns, Service, SERVICE_OWNER_SETTINGS, whenHolds, whenKeys } from "@aidenhq/core-sdk";
 import { z } from "zod";
-import { errText, ModuleServiceSpec, serviceName, type WorkspaceId } from "../kinds/index.ts";
+import { errText, ModuleServiceSpec, serviceName, serviceTokenFile, type WorkspaceId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
-import { entryField, entryKeys } from "./secret-maps.ts";
+import { entryField, entryKeys, readModuleSecret } from "./module-secrets.ts";
 import { HostRefused, type HostFn, type LiveCall } from "./workers.ts";
 
 // A module's own foreign-runtime containers (phase 3b Task 10; decisions.md 2026-12-06). The kernel only derives what
 // to place and forwards a module's calls to its own service; the updater places them (phase 7).
 
-const Declared = z.record(z.string(), z.object({ image: z.string(), port: z.number(), command: z.array(z.string()).optional(), env: z.record(z.string(), z.string()).optional(), when: z.record(z.string(), z.string()).optional(), volume: z.boolean().optional(), share: z.boolean().optional(), limits: z.object({ memory: z.string(), cpus: z.number(), pids: z.number().optional() }) }));
-const Row = z.object({ name: z.string(), tier: z.enum(["local", "third-party"]), services: Declared });
+const Row = z.object({ name: z.string(), tier: z.enum(["local", "third-party"]), services: z.record(z.string(), Service) });
 const DEFAULT_PIDS = 512;
 
 // A `${settings.<key>}` reference in a service's environment.
 const settingRefs = () => /\$\{settings\.([A-Za-z0-9_.-]+)\}/g;
 
-/** The core settings an official module's service may read besides its own (Primer seeds its owner by email). */
+/** The core settings any module's service may read besides its own (Primer seeds its owner by email). */
 export const SERVICE_CORE_SETTINGS = SERVICE_OWNER_SETTINGS;
 
 /** The settings a module's declared services read (in their environment, and the keys of a `when`): a change to one is pushed to the updater. */
-export function serviceSettings(services: unknown): string[] {
-  const parsed = Declared.safeParse(services);
-  if (!parsed.success) return [];
+export function serviceSettings(services: Record<string, Service> | undefined): string[] {
   const keys = new Set<string>();
-  for (const s of Object.values(parsed.data)) {
+  for (const s of Object.values(services ?? {})) {
     for (const v of Object.values(s.env ?? {})) for (const [, key = ""] of v.matchAll(settingRefs())) keys.add(key);
-    for (const key of Object.keys(s.when ?? {})) keys.add(key);
+    for (const key of whenKeys(s.when)) keys.add(key);
   }
   return [...keys].sort();
 }
@@ -49,22 +46,30 @@ export const asEnv = (v: unknown) => (typeof v === "string" ? v : v === undefine
 
 /**
  * The host-apply body's `module_services`: every service of the named local and third-party modules that are loaded,
- * with each `${settings.<key>}` in its environment resolved through `setting` (the module's own setting, or nothing). An official module's services are never
- * here: they are the release's foreign runtimes, switched by `foreign_enabled`.
+ * with each `${settings.<key>}` in its environment and each `when` key resolved as an official module's are: the module's
+ * own setting (`setting`), the owner's name and email (`owner`), or whether a connection is connected
+ * (`connected_<name>`). An official module's services are never here: they are the release's foreign runtimes, switched by
+ * `foreign_enabled`.
  */
-export async function moduleServices(tx: Tx, ws: WorkspaceId, modules: string[], setting: (module: string, key: string) => Promise<unknown>): Promise<ModuleServiceSpec[]> {
+export async function moduleServices(tx: Tx, ws: WorkspaceId, modules: string[], setting: (module: string, key: string) => Promise<unknown>, owner: (key: string) => Promise<unknown>): Promise<ModuleServiceSpec[]> {
+  const valueOf = async (module: string, key: string): Promise<unknown> => {
+    const own = await setting(module, key);
+    if (own !== undefined) return own;
+    if (SERVICE_CORE_SETTINGS.includes(key)) return owner(key);
+    return connectedValue(tx, ws, key);
+  };
   const { rows } = await tx.query("select name, tier, services from core.modules where workspace_id = $1 and name = any($2) and state = 'loaded' and tier <> 'official' order by name", [ws, modules]);
   const out: ModuleServiceSpec[] = [];
   for (const r of rows.map((x) => Row.parse(x))) {
     for (const [service, s] of Object.entries(r.services).sort(([a], [b]) => a.localeCompare(b))) {
       // A service whose `when` does not hold for the module's settings is not placed.
-      let held = true;
-      for (const [key, want] of Object.entries(s.when ?? {})) if (asEnv(await setting(r.name, key)) !== want) held = false;
-      if (!held) continue;
+      const tested = new Map<string, string>();
+      for (const key of whenKeys(s.when)) tested.set(key, asEnv(await valueOf(r.name, key)));
+      if (!whenHolds(s.when, (k) => tested.get(k))) continue;
       // Every referenced value first, then one substitution over the template: a value's text is never read as a pattern.
       const refs = settingRefs();
       const values = new Map<string, string>();
-      for (const v of Object.values(s.env ?? {})) for (const [, key = ""] of v.matchAll(refs)) if (!values.has(key)) values.set(key, asEnv(await setting(r.name, key)));
+      for (const v of Object.values(s.env ?? {})) for (const [, key = ""] of v.matchAll(refs)) if (!values.has(key)) values.set(key, asEnv(await valueOf(r.name, key)));
       const env = Object.fromEntries(Object.entries(s.env ?? {}).map(([k, v]) => [k, v.replace(refs, (_m, key: string) => values.get(key) ?? "")]));
       out.push(
         ModuleServiceSpec.parse({
@@ -76,7 +81,7 @@ export async function moduleServices(tx: Tx, ws: WorkspaceId, modules: string[],
           ...(s.command ? { command: s.command } : {}),
           env,
           volume: s.volume === true,
-          limits: { memoryMb: megabytes(s.limits.memory), cpus: s.limits.cpus, pids: s.limits.pids ?? DEFAULT_PIDS },
+          limits: { memoryMb: megabytes(s.limits.memory), ...(s.limits.cpus ? { cpus: s.limits.cpus } : {}), pids: s.limits.pids ?? DEFAULT_PIDS },
         }),
       );
     }
@@ -88,16 +93,7 @@ export async function moduleServices(tx: Tx, ws: WorkspaceId, modules: string[],
 const MAX_BODY = 6 * 1024 * 1024;
 // Headers the kernel or the transport owns; a service holds no credential, so none is ever forwarded to it.
 const FORBIDDEN = new Set(["authorization", "proxy-authorization", "cookie", "host", "content-length", "transfer-encoding", "connection", "upgrade", "te", "trailer", "keep-alive"]);
-const Call = z.strictObject({
-  service: z.string(),
-  method: z.string().regex(/^[A-Z]+$/).optional(),
-  // A path on the service, never a URL: it starts with one / and stays on the service's own address.
-  path: z.string().regex(/^\/(?!\/)[^\s\\]*$/, "a path on the service, like /asr?output=json"),
-  headers: z.record(z.string(), z.string()).optional(),
-  body: z.string().optional(),
-  body_base64: z.string().optional(),
-  body_secret: z.strictObject({ secret: z.string(), field: z.string() }).optional(),
-});
+const Call = HostFns["services.call"].args;
 
 async function readCapped(res: Response, max: number): Promise<Buffer> {
   const chunks: Buffer[] = [];
@@ -121,7 +117,7 @@ async function readCapped(res: Response, max: number): Promise<Buffer> {
 function secretBody(module: LiveCall["module"], service: string, b: { secret: string; field: string }, vault: { get(name: string): string | undefined }): string {
   const decl = module.manifest.secrets && Object.hasOwn(module.manifest.secrets, b.secret) ? module.manifest.secrets[b.secret] : undefined;
   if (decl?.service !== service) throw new HostRefused(`secret ${b.secret} is not declared for service ${service}: a module sends a service only a secret it names there`);
-  const raw = vault.get(`secrets/${module.name}/${b.secret}`);
+  const raw = readModuleSecret(vault, module.name, b.secret);
   return JSON.stringify(Object.fromEntries(entryKeys(raw, b.field).map((k) => [k, entryField(raw, k, b.field)])));
 }
 
@@ -130,7 +126,7 @@ function secretBody(module: LiveCall["module"], service: string, b: { secret: st
  * the calling module and the service name alone. Nothing of the kernel's (token, credential, cookie) rides on it, it
  * follows no redirect, and it ends with its call.
  */
-export function serviceFns(o: { urlOf(module: string, service: string, port: number): string; vault: { get(name: string): string | undefined } }): Map<string, HostFn> {
+export function serviceFns(o: { urlOf(module: string, service: string, port: number): string; vault: { get(name: string): string | undefined }; credential: ServiceCredential }): Map<string, HostFn> {
   const run = async (call: LiveCall, raw: unknown): Promise<unknown> => {
     if (call.preReview) throw new HostRefused("a hook that runs before review may not call a service");
     const a = Call.parse(raw);
@@ -141,6 +137,8 @@ export function serviceFns(o: { urlOf(module: string, service: string, port: num
     const base = new URL(o.urlOf(call.module.name, a.service, decl.port));
     const url = new URL(a.path, base);
     if (url.origin !== base.origin) throw new HostRefused("the path leaves the service's address");
+    const bearer = decl.credential ? await o.credential(call.module.name, a.service) : undefined;
+    if (decl.credential && !bearer) throw new HostRefused(`service ${a.service} has no credential yet: the updater makes it when the module is switched on`);
     if (call.ended || Date.now() >= call.deadline) throw new HostRefused("the call ended");
     const ctrl = new AbortController();
     const hook = () => ctrl.abort();
@@ -148,7 +146,7 @@ export function serviceFns(o: { urlOf(module: string, service: string, port: num
     const timer = setTimeout(() => ctrl.abort(), Math.max(1, call.deadline - Date.now()));
     try {
       const body = a.body_secret ? Buffer.from(secretBody(call.module, a.service, a.body_secret, o.vault)) : a.body_base64 !== undefined ? Buffer.from(a.body_base64, "base64") : a.body !== undefined ? Buffer.from(a.body) : undefined;
-      const res = await fetch(url, { method: a.method ?? (body ? "POST" : "GET"), headers: a.headers ?? {}, redirect: "manual", signal: ctrl.signal, ...(body ? { body } : {}) });
+      const res = await fetch(url, { method: a.method ?? (body ? "POST" : "GET"), headers: { ...a.headers, ...(bearer ? { authorization: `Bearer ${bearer}` } : {}) }, redirect: "manual", signal: ctrl.signal, ...(body ? { body } : {}) });
       const bytes = await readCapped(res, MAX_BODY);
       return { status: res.status, headers: Object.fromEntries(res.headers), body: bytes.toString("utf8") };
     } catch (err) {
@@ -162,6 +160,16 @@ export function serviceFns(o: { urlOf(module: string, service: string, port: num
   };
   return new Map([["services.call", { args: Call, declared: (m) => Object.keys(m.manifest.services ?? {}).length > 0, run }]]);
 }
+
+/**
+ * The bearer of a module's service declared with `credential: true` (an official module's alone), made per install by the updater;
+ * undefined for any other service, or before it is made. Only the kernel reads it, for its own requests to the service
+ * (`services.call`, a socket relayed to the Board): no module code is ever handed it.
+ */
+export function serviceCredentials(o: { vault: { get(name: string): string | undefined }; declared(module: string, service: string): boolean }) {
+  return async (module: string, service: string): Promise<string | undefined> => (o.declared(module, service) ? o.vault.get(serviceTokenFile(module, service)) : undefined);
+}
+export type ServiceCredential = ReturnType<typeof serviceCredentials>;
 
 /**
  * Whether `url` is one of `module`'s own declared services at the kernel's address for it (`http://<serviceName>:<port>/...`): the

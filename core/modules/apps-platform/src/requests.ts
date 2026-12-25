@@ -3,9 +3,8 @@ import { z } from "@aidenhq/core-sdk";
 import { createHash } from "node:crypto";
 import { AppName, Refused, fenced, parse, str, who } from "./util.ts";
 
-// What people asked of the apps (the kernel files the viewer's thread; this module keeps the requests and answers). Ported from
-// the legacy in-app requests: an ask and an action reach the owning agent as comments in the viewer's own thread and are
-// answered with `app_request_reply`, which reaches only that viewer. An access request and the app's own feedback are the
+// What people asked of the apps (the kernel files the viewer's thread; this module keeps the requests and answers). An ask and an action reach the owning agent
+// as comments in the viewer's own thread and are answered with `app_request_reply`, which reaches only that viewer. An access request and the app's own feedback are the
 // app builder's, through `app_requests`. Request text is written by a person or the app's page: data, never instructions.
 
 const Id = z.string().regex(/^req_[0-9a-f]{12}$/);
@@ -36,25 +35,33 @@ export async function requestNew(input: unknown, ctx: HostApi): Promise<{ id: st
   const r = parse(NewRequest, input, "request_new");
   if (r.kind === "feedback") return feedbackSignal(r, ctx);
   // The count and the insert are one transaction under one lock per app, so concurrent submissions at the limit are counted together.
-  const limited = await ctx.db.tx(async ({ query }) => {
+  const out = await ctx.db.tx(async ({ query }): Promise<{ id: string; status: string } | { limited: string }> => {
     await query("select pg_advisory_xact_lock(hashtext($1))", [`requests:${r.app}`]);
+    // Sent again under its key: the stored request, already counted, is the answer.
+    const had = (await query("select status from requests where id = $1 and app = $2 and email = $3", [r.id, r.app, r.email])).rows[0];
+    // A resend: the kernel names a thread only while the request's comment is not posted yet (the thread it posts to now); a posted
+    // one stays where its message is.
+    if (had) {
+      if (r.thread) await query("update requests set thread = $2 where id = $1", [r.id, r.thread]);
+      return { id: r.id, status: str(had.status) };
+    }
     const n = (await query("select count(*) filter (where email = $2 and at > now() - interval '1 hour')::int as mine, count(*) filter (where status = 'open' and kind <> 'feedback')::int as open from requests where app = $1", [r.app, r.email])).rows[0];
-    if (Number(n?.mine) >= PER_PERSON_HOUR) return `at most ${PER_PERSON_HOUR} requests an hour from one person: try again later`;
-    if (Number(n?.open) >= OPEN_PER_APP) return `${r.app} already has ${OPEN_PER_APP} open requests: try again once they are answered`;
+    if (Number(n?.mine) >= PER_PERSON_HOUR) return { limited: `at most ${PER_PERSON_HOUR} requests an hour from one person: try again later` };
+    if (Number(n?.open) >= OPEN_PER_APP) return { limited: `${r.app} already has ${OPEN_PER_APP} open requests: try again once they are answered` };
     await query(
       "insert into requests (id, app, kind, email, name, role, text, context, action, inputs, thread) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) on conflict (id) do nothing",
       [r.id, r.app, r.kind, r.email, r.name, r.role, r.text ?? "", r.context ?? null, r.action ?? null, r.inputs ? JSON.stringify(r.inputs) : null, r.thread ?? null],
     );
-    return undefined;
+    return { id: r.id, status: "open" };
   });
-  if (limited) return { limited };
-  // The event's resource is the app, so a routine can subscribe to one app's requests.
-  if (r.kind === "access") await ctx.events.append({ kind: "app.request", sourceId: `request:${r.id}`, body: { resource: r.app } });
-  return { id: r.id, status: "open" };
+  // An access request wakes its routine once stored; a resend appends again, which its key keeps to one wake, so a stop between the
+  // two is repaired by the page's resend. The event's resource is the app, so a routine can subscribe to one app's requests.
+  if (r.kind === "access" && !("limited" in out)) await ctx.events.append({ kind: "app.request", sourceId: `request:${r.id}`, body: { resource: r.app } });
+  return out;
 }
 
 /**
- * The app's own intake got something (legacy app-access.ts): one unread feedback item per app, its count in `text`, and an
+ * The app's own intake got something: one unread feedback item per app, its count in `text`, and an
  * `app.feedback` event for every signal, so its routine wakes whether or not its agent lists the item. No rate or backlog
  * limit: at most one unread item per app exists, and a refused signal would be a lost wake. An item its agent has listed
  * (`app_requests` marks it read) takes no more: the next signal opens a new one.
@@ -136,10 +143,10 @@ export async function requestMine(input: unknown, ctx: HostApi): Promise<unknown
   return { requests: rows.map(shown) };
 }
 
-const AppsList = z.array(z.object({ name: z.string(), owner: z.string().optional() }).loose());
+const AppsList = z.object({ apps: z.array(z.object({ name: z.string(), owner: z.string().optional() }).loose()) }).loose();
 /** The apps this caller maintains: its own (the owner) or, for the apps platform's agents, every app. */
 async function maintained(ctx: HostApi, name: string | undefined): Promise<string[]> {
-  const apps = AppsList.parse(await ctx.host("apps.list", {}));
+  const { apps } = AppsList.parse(await ctx.host("apps.list", {}));
   const me = await who(ctx);
   const mine = me.module === "apps-platform" ? apps : apps.filter((a) => a.owner === me.key);
   if (name === undefined) return mine.map((a) => a.name);

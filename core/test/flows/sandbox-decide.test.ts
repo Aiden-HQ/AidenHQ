@@ -1,175 +1,144 @@
-import { expect, test } from "bun:test";
-import { ComputerYaml, declaredEvidence, SessionSpec, type Evidence, type RunView, type SessionResult } from "../../launcher/protocol.ts";
-import { codeStatus, desiredRun, sandboxIdOf, sandboxStep, whyText, type ItemOwner, type SandboxEvent, type SandboxState } from "../../src/sandbox/index.ts";
+import { afterAll, expect, test } from "bun:test";
+import { z } from "zod";
+import { SandboxId, type AgentId, type TaskId } from "../../src/kinds/index.ts";
+import { sandboxIdOf, stopSandbox } from "../../src/sandbox/index.ts";
+import { loopWorld, type LoopWorld } from "../loop-world.ts";
+import { until } from "../until.ts";
 
-const HEAD = "b".repeat(40);
-const OTHER = "c".repeat(40);
-const ev = (name: Evidence["name"], at = HEAD, exitCode = 0): Evidence => ({ name, command: name, at, exitCode, ms: 1, output: "", files: [] });
-const result = (o: Partial<SessionResult> = {}): SessionResult => ({
-  exit: "done",
-  base: "a".repeat(40),
-  head: HEAD,
-  dirty: false,
-  commits: 2,
-  diffstat: { files: 1, added: 1, removed: 0 },
-  final: "ok",
-  evidence: [],
-  checkpoint: 1,
-  harnessSession: null,
-  steered: [],
-  ...o,
-});
-const view = (gen: number, state: RunView["state"], o: Partial<RunView> = {}): RunView => ({
-  id: "sbx_x",
-  gen,
-  state,
-  exitCode: state === "exited" ? 0 : null,
-  oom: false,
-  hasResult: false,
-  startedAt: null,
-  finishedAt: null,
-  ...o,
-});
-const row = (o: Partial<SandboxState> = {}): SandboxState => ({
-  kind: "session",
-  state: "running",
-  gen: 1,
-  relaunches: 0,
-  stopReason: null,
-  queuedAt: new Date(0),
-  deadlineAt: null,
-  ...o,
-});
-const run = (s: SandboxState, events: SandboxEvent[]) => {
-  const effects = [];
-  for (const e of events) {
-    const r = sandboxStep(s, e);
-    s = r.state;
-    effects.push(...r.effects);
-  }
-  return { s, effects };
+// What the reconciler decides for a box from what the launcher shows of it: its views, its results and the work item's state, on
+// the real reconciler and a launcher stub that answers as scripted. Each case is a box of its own in one shared world.
+
+type View = { gen: number; state: "running" | "exited" | "missing"; exitCode?: number; oom?: boolean; hasResult?: boolean; top?: string[]; memoryMb?: number };
+const stub = {
+  views: new Map<string, View>(),
+  results: new Map<string, unknown>(),
+  puts: [] as { id: string; gen: number }[],
+  stops: [] as string[],
+  // Whether a launch is taken: false, the launcher answers busy and the box stays launching. `held` boxes are always refused.
+  accept: true,
+  held: new Set<string>(),
+  // The boxes whose context upload arrived, and what an upload waits on before it answers.
+  contexts: [] as string[],
+  contextGate: undefined as Promise<void> | undefined,
 };
-
-test("codeStatus never passes missing evidence", () => {
-  expect(codeStatus(result({ evidence: [ev("test")] }), ["typecheck", "test"])).toBe("checks_failed");
-  expect(codeStatus(result({ evidence: [ev("test", OTHER)] }), ["test"])).toBe("checks_failed");
-  expect(codeStatus(result({ evidence: [ev("test", HEAD, 1)] }), ["test"])).toBe("checks_failed");
-  expect(codeStatus(result({ evidence: [ev("test"), ev("typecheck")] }), ["typecheck", "test"])).toBe("done");
-  expect(codeStatus(result(), [])).toBe("unverified");
-  expect(codeStatus(result({ dirty: true, evidence: [ev("test")] }), ["test"])).toBe("uncommitted");
-  expect(codeStatus(result({ commits: 0 }), ["test"])).toBe("no_changes");
-  expect(codeStatus({ exit: "lost", why: "missing", checkpoint: null }, [])).toBe("lost");
-  expect(codeStatus(result({ exit: "timeout" }), [])).toBe("timed_out");
+let rig: { l: LoopWorld; stop(): void } | undefined;
+afterAll(async () => {
+  await rig?.l.close();
+  rig?.stop();
 });
 
-test("codeStatus judges every declared check", () => {
-  expect(codeStatus(result({ evidence: [ev("test")] }), ["typecheck", "test"])).toBe("checks_failed");
+const viewOf = (id: string, v: View) => ({
+  id,
+  gen: v.gen,
+  state: v.state,
+  exitCode: v.exitCode ?? null,
+  oom: v.oom ?? false,
+  ...(v.top ? { topProcesses: v.top } : {}),
+  hasResult: v.hasResult ?? false,
+  startedAt: new Date().toISOString(),
+  finishedAt: v.state === "exited" ? new Date().toISOString() : null,
 });
+async function world() {
+  if (rig) return rig.l;
+  const server = Bun.serve({
+    port: 0,
+    async fetch(req) {
+      const u = new URL(req.url);
+      const id = /^\/runs\/([^/]+)/.exec(u.pathname)?.[1];
+      if (u.pathname === "/runs") return Response.json([...stub.views].map(([k, v]) => viewOf(k, v)));
+      if (!id) return new Response("{}", { status: 404 });
+      if (u.pathname.endsWith("/progress")) return Response.json({ lines: [], next: Number(u.searchParams.get("after") ?? 0) });
+      if (u.pathname.endsWith("/result")) {
+        const v = stub.views.get(id);
+        return Response.json({ result: stub.results.get(id) ?? null, ...(v?.memoryMb !== undefined ? { memoryMb: v.memoryMb } : {}) });
+      }
+      if (u.pathname.endsWith("/context")) {
+        stub.contexts.push(id);
+        await stub.contextGate;
+        return Response.json({ ok: true });
+      }
+      if (req.method === "DELETE") {
+        // The container goes with a stop; the removal of a box that ended leaves the views alone.
+        if (!u.search.includes("remove") && !u.search.includes("purge")) {
+          stub.stops.push(id);
+          stub.views.delete(id);
+        }
+        return Response.json({ ok: true });
+      }
+      if (req.method === "PUT") {
+        const { gen } = z.object({ gen: z.number() }).parse(await req.json());
+        stub.puts.push({ id, gen });
+        if (!stub.accept || stub.held.has(id)) return new Response("{}", { status: 503 });
+        const v: View = { gen, state: "running" };
+        stub.views.set(id, v);
+        return Response.json(viewOf(id, v));
+      }
+      return new Response("{}", { status: 503 });
+    },
+  });
+  const l = await loopWorld({
+    manualBoxes: true,
+    sandbox: { launcher: { url: `http://127.0.0.1:${server.port}`, key: () => "launcher-key", boxUrl: "http://10.231.10.1:8200" }, backstopMs: 100, computersMax: () => 1000 },
+  });
+  rig = { l, stop: () => void server.stop(true) };
+  return l;
+}
 
-test("lost relaunches at most three times", () => {
-  let s = row();
-  const gens: number[] = [];
-  for (let i = 0; i < 3; i++) {
-    const r = run(s, [{ kind: "observed", view: undefined }]);
-    const relaunch = r.effects.find((e) => e.kind === "relaunch");
-    expect(relaunch).toBeDefined();
-    if (relaunch?.kind === "relaunch") gens.push(relaunch.gen);
-    // The relaunched generation comes up before it is lost again.
-    s = run(r.s, [{ kind: "observed", view: view(r.s.gen, "running") }]).s;
-    expect(s.state).toBe("running");
+// A new agent box on its own task, once its row exists: launching, or running once the launcher takes the launch.
+let n = 0;
+const agents: Record<string, AgentId> = {};
+const agentOf = async (l: LoopWorld, key: string) => (agents[key] ??= await l.agent(key));
+async function startBox(agent = "aiden") {
+  const l = await world();
+  const task: TaskId = await l.task(await agentOf(l, agent), { title: `box ${n++}` });
+  const found = await until("the box exists", async () => (await l.q("select id from core.sandboxes where task_id = $1 and spec->>'mode' = 'agent' order by created_at desc limit 1", [task]))[0]);
+  const id = SandboxId.parse(found.id);
+  const row = async () => (await l.q("select state, gen, relaunches, stop_reason, result, spec from core.sandboxes where id = $1", [id]))[0];
+  const putsOf = () => stub.puts.filter((p) => p.id === id);
+  return { l, task, id, row, putsOf };
+}
+type Box = Awaited<ReturnType<typeof startBox>>;
+// What the launcher shows changes without telling the reconciler: each look drives a pass first.
+const driven = <T>(b: Box, what: string, fn: () => Promise<T | undefined>) =>
+  until(what, async () => {
+    await b.l.core.sandbox?.pass();
+    return fn();
+  });
+const running = (b: Box, gen = 1) => driven(b, `generation ${gen} runs`, async () => ((await b.row())?.state === "running" && Number((await b.row())?.gen) === gen ? true : undefined));
+const exited = async (b: Box) => {
+  const r = await driven(b, "the box exits", async () => {
+    const x = await b.row();
+    return x?.state === "exited" || x?.state === "collected" ? x : undefined;
+  });
+  return r.result;
+};
+// A box the launcher keeps busy until the test lets it go: launching, its launch asked for once.
+async function launching(): Promise<Box> {
+  stub.accept = false;
+  try {
+    const b = await startBox();
+    await until("the launcher is asked", async () => (b.putsOf().length ? true : undefined));
+    stub.held.add(b.id);
+    expect(await b.row()).toMatchObject({ state: "launching", gen: 1 });
+    return b;
+  } finally {
+    stub.accept = true;
   }
-  expect(gens).toEqual([2, 3, 4]);
-  const last = run(s, [{ kind: "observed", view: undefined, checkpoint: 7 }]);
-  expect(last.s.state).toBe("exited");
-  expect(last.effects).toContainEqual({ kind: "exited", result: { exit: "lost", why: "missing", checkpoint: 7 } });
-});
+}
+const done = { exit: "done", final: "ok", harnessSession: null, steered: [] };
+const checkSpec = { module: "m", recipe: { command: ["true"], timeoutMs: 60_000, readOnly: true, hash: "h" }, repo: "o/r", sha: "a".repeat(40), run: "r", judge: null, policy: null, spec: {} };
 
-test("a finished session whose container Docker removed is collected, not relaunched", () => {
-  const done = result();
-  for (const state of ["running", "launching"] as const) {
-    const r = run(row({ state }), [{ kind: "observed", view: undefined, result: done }]);
-    expect(r.effects.some((e) => e.kind === "relaunch" || e.kind === "ensure")).toBe(false);
-    expect(r.effects).toContainEqual({ kind: "exited", result: done });
+test("a box that went away is relaunched at most three times, then lost", async () => {
+  const b = await startBox();
+  await running(b);
+  for (const gen of [2, 3, 4]) {
+    stub.views.delete(b.id);
+    await running(b, gen);
+    expect(await b.row()).toMatchObject({ relaunches: gen - 1, spec: { replaced: true } });
   }
-});
-
-test("oom is a failure, not a relaunch", () => {
-  const r = run(row(), [{ kind: "observed", view: view(1, "exited", { oom: true, exitCode: 137 }), checkpoint: 2 }]);
-  expect(r.effects.some((e) => e.kind === "relaunch")).toBe(false);
-  expect(r.effects).toContainEqual({ kind: "exited", result: { exit: "harness_failed", why: "oom", checkpoint: 2 } });
-});
-
-test("an oom names the processes the runner sampled", () => {
-  const top = ["4242 4242 3145728 node /workspace/repo/build.js", "17 17 90000 bun test"];
-  const r = run(row(), [{ kind: "observed", view: view(1, "exited", { oom: true, exitCode: 137, topProcesses: top }), checkpoint: 2 }]);
-  expect(r.effects).toContainEqual({ kind: "exited", result: { exit: "harness_failed", why: "oom", checkpoint: 2, top } });
-  expect(whyText({ why: "oom", top })).toContain("4242 4242 3145728 node /workspace/repo/build.js | 17 17 90000 bun test");
-  expect(whyText({ why: "oom" })).toBe("oom");
-  expect(whyText({ why: "no_result" })).toBe("no_result");
-});
-
-test("a runner that survived the kill keeps its result, with the sampled processes beside its words", () => {
-  const failed = result({ exit: "harness_failed", why: "the harness failed" });
-  const r = run(row(), [{ kind: "observed", view: view(1, "exited", { oom: true, hasResult: true, topProcesses: ["4242 4242 3145728 node x.js"] }), result: failed }]);
-  expect(r.effects).toContainEqual({ kind: "exited", result: { ...failed, why: expect.stringContaining("the harness failed; oom: the box was killed for memory") } });
-});
-
-test("a session result ends the session", () => {
-  const done = result();
-  const r = run(row(), [{ kind: "observed", view: view(1, "exited", { hasResult: true }), result: done }]);
-  expect(r.effects).toContainEqual({ kind: "exited", result: done });
-});
-
-test("a build and a verdict-only check finish on their first exit", () => {
-  const build = { exitCode: 0, tag: "img:1", log: "" };
-  const b = run(row({ kind: "build" }), [{ kind: "observed", view: view(1, "exited"), result: build }]);
-  expect(b.effects).toContainEqual({ kind: "exited", result: build });
-  expect(b.effects.some((e) => e.kind === "relaunch")).toBe(false);
-  const check = { exitCode: 0, timedOut: false, verdict: '{"ok":true}', result: null, log: "" };
-  const c = run(row({ kind: "check" }), [{ kind: "observed", view: view(1, "exited"), result: check }]);
-  expect(c.effects).toContainEqual({ kind: "exited", result: check });
-  expect(c.effects.some((e) => e.kind === "relaunch")).toBe(false);
-});
-
-test("stop while launching never spawns afterwards", () => {
-  const r = run(row({ state: "launching" }), [{ kind: "desired", run: false, why: "stopped" }, { kind: "observed", view: undefined, checkpoint: null }]);
-  expect(r.effects.some((e) => e.kind === "ensure")).toBe(false);
-  expect(r.effects).toContainEqual({ kind: "exited", result: { exit: "stopped", checkpoint: null } });
-  expect(r.s.stopReason).toBe("stopped");
-});
-
-test("a stale generation's view counts as missing", () => {
-  const r = run(row({ state: "launching", gen: 2, relaunches: 1 }), [{ kind: "observed", view: view(1, "running") }]);
-  expect(r.effects).toEqual([{ kind: "ensure", gen: 2 }]);
-});
-
-test("queued too long ends with no computer", () => {
-  const r = run(row({ state: "launching" }), [{ kind: "queued_expired" }]);
-  expect(r.effects).toContainEqual({ kind: "exited", result: { exit: "lost", why: "no_computer", checkpoint: null } });
-});
-
-test("collected removes the containers", () => {
-  const r = run(row({ state: "exited", gen: 3 }), [{ kind: "collected" }]);
-  expect(r.s.state).toBe("collected");
-  expect(r.effects).toEqual([{ kind: "remove", gen: 3 }]);
-});
-
-test("desiredRun follows the work item", () => {
-  const now = new Date("2026-12-06T12:00:00Z");
-  const live: ItemOwner = { item: "open", live: true, assigned: true, enabled: true };
-  const session = { kind: "session" as const, stopReason: null, deadlineAt: new Date("2026-12-06T12:30:00Z") };
-  expect(desiredRun(session, live, now)).toEqual({ run: true, why: null });
-  expect(desiredRun(session, { ...live, live: false }, now)).toEqual({ run: false, why: "superseded" });
-  expect(desiredRun(session, { ...live, assigned: false, live: false }, now)).toEqual({ run: false, why: "reassigned" });
-  expect(desiredRun(session, { ...live, enabled: false }, now)).toEqual({ run: false, why: "disabled" });
-  expect(desiredRun(session, { ...live, item: "done" }, now)).toEqual({ run: false, why: "closed" });
-  expect(desiredRun(session, null, now)).toEqual({ run: false, why: "closed" });
-  expect(desiredRun({ ...session, deadlineAt: new Date("2026-12-06T11:40:00Z") }, live, now)).toEqual({ run: false, why: "deadline" });
-  expect(desiredRun({ ...session, deadlineAt: new Date("2026-12-06T11:50:00Z") }, live, now)).toEqual({ run: true, why: null });
-  expect(desiredRun({ ...session, stopReason: "stopped" }, live, now)).toEqual({ run: false, why: "stopped" });
-  // The launching attempt was retired, but a successor holds the item: `live` comes from the item, so the box keeps running.
-  expect(desiredRun(session, { item: "open", live: true, assigned: true, enabled: true }, now).run).toBe(true);
-  expect(desiredRun({ kind: "check", stopReason: null, deadlineAt: new Date("2026-12-06T11:59:00Z") }, null, now)).toEqual({ run: false, why: "deadline" });
+  stub.views.delete(b.id);
+  expect(await exited(b)).toEqual({ exit: "lost", why: "missing" });
+  expect(b.putsOf().map((p) => p.gen)).toEqual([1, 2, 3, 4]);
 });
 
 test("the sandbox id survives a retry", () => {
@@ -178,48 +147,197 @@ test("the sandbox id survives a retry", () => {
   expect(sandboxIdOf("item-1", "code:b")).not.toBe(sandboxIdOf("item-1", "code:a"));
 });
 
-test("computer.yaml rejects unknown keys", () => {
-  const r = ComputerYaml.safeParse({ setup: "bun install", evidence: { test: "bun test", lint: "x" } });
-  expect(r.success).toBe(false);
-  expect(JSON.stringify(r.error?.issues)).toContain("lint");
-  const top = ComputerYaml.safeParse({ setupp: "x" });
-  expect(JSON.stringify(top.error?.issues)).toContain("setupp");
-  expect(declaredEvidence(ComputerYaml.parse({ evidence: { test: "bun test", app: { start: "s", url: "http://x", pages: ["/"] } } }))).toEqual(["test", "screenshots"]);
+const TOP = ["4242 4242 3145728 node /workspace/repo/build.js", "17 17 90000 bun test"];
+// A running box whose view then becomes `view` (null: gone), with the runner's `result` if it wrote one: how it ends, with no second launch.
+const observed: { title: string; view: View | null; result?: unknown; ends: object }[] = [
+  { title: "a finished session whose container Docker removed is collected, not relaunched", view: null, result: done, ends: done },
+  { title: "oom is a failure, not a relaunch", view: { gen: 1, state: "exited", exitCode: 137, oom: true }, ends: { exit: "harness_failed", why: "oom" } },
+  { title: "an oom names the processes the runner sampled", view: { gen: 1, state: "exited", exitCode: 137, oom: true, top: TOP }, ends: { exit: "harness_failed", why: "oom", top: TOP } },
+  {
+    title: "an oom carries the box's memory limit beside the processes",
+    view: { gen: 1, state: "exited", exitCode: 137, oom: true, top: TOP, memoryMb: 8192 },
+    ends: { exit: "harness_failed", why: "oom", oom: true, top: TOP, memoryMb: 8192 },
+  },
+  {
+    title: "an oom with no process sample still carries the box's memory limit",
+    view: { gen: 1, state: "exited", exitCode: 137, oom: true, memoryMb: 8192 },
+    ends: { exit: "harness_failed", why: "oom", oom: true, memoryMb: 8192 },
+  },
+  {
+    title: "a runner that survived the kill keeps its result, with the memory limit and sampled processes beside its words",
+    view: { gen: 1, state: "exited", oom: true, hasResult: true, top: ["4242 4242 3145728 node x.js"], memoryMb: 8192 },
+    result: { ...done, exit: "harness_failed", why: "the harness failed" },
+    ends: { ...done, exit: "harness_failed", why: expect.stringContaining("oom: the box was killed for memory (8192 MiB limit); its top processes at the last sample (pid, pgid, RSS kB, command): 4242 4242 3145728 node x.js; the harness failed") },
+  },
+  { title: "a session result ends the session", view: { gen: 1, state: "exited", hasResult: true }, result: done, ends: done },
+];
+for (const c of observed) {
+  test(c.title, async () => {
+    const b = await startBox();
+    await running(b);
+    if (c.result !== undefined) stub.results.set(b.id, c.result);
+    if (c.view) stub.views.set(b.id, c.view);
+    else stub.views.delete(b.id);
+    expect(await exited(b)).toMatchObject(c.ends);
+    expect(b.putsOf().map((p) => p.gen)).toEqual([1]);
+  });
+}
+
+test("a memory kill's sampled processes reach the task once a second kill in a row parks it", async () => {
+  const b = await startBox();
+  await running(b);
+  stub.views.set(b.id, { gen: 1, state: "exited", exitCode: 137, oom: true, memoryMb: 8192 });
+  await exited(b);
+  // The first kill is the machinery's: the item resumes by itself, in a new box.
+  await until("the item is due again", async () => ((await b.l.q("select 1 from core.pending where task_id = $1 and live_run is null and due_at > now()", [b.task])).length ? true : undefined));
+  const firstWhy = await until("the first kill is recorded", async () => (await b.l.q("select why from core.attempts where task_id = $1 order by started_at limit 1", [b.task]))[0]?.why);
+  expect(firstWhy).toBe("the run's computer ran out of memory: oom: the box was killed for memory (8192 MiB limit)");
+  await b.l.q("update core.pending set due_at = now() where task_id = $1", [b.task]);
+  await b.l.core.pass();
+  const next = SandboxId.parse((await until("a second box", async () => (await b.l.q("select id from core.sandboxes where task_id = $1 and id <> $2 and spec->>'mode' = 'agent'", [b.task, b.id]))[0]))?.id);
+  const b2 = { ...b, id: next, row: async () => (await b.l.q("select state, gen, relaunches, stop_reason, result, spec from core.sandboxes where id = $1", [next]))[0], putsOf: () => stub.puts.filter((p) => p.id === next) };
+  await running(b2);
+  stub.views.set(next, { gen: 1, state: "exited", exitCode: 137, oom: true, top: TOP, memoryMb: 8192 });
+  await exited(b2);
+  const said = await until("the run's end is said on the task", async () => (await b.l.comments(b.task)).map((c) => c.body).find((t) => t.includes("killed for memory")));
+  expect(said).toContain("(8192 MiB limit)");
+  expect(said).toContain(TOP.join(" | "));
 });
 
-test("an explicit missing view on launch asks for a launch, never a relaunch", () => {
-  const r = run(row({ state: "launching" }), [{ kind: "observed", view: view(1, "missing") }]);
-  expect(r.effects).toEqual([{ kind: "ensure", gen: 1 }]);
-  const c = run(row({ kind: "check", state: "launching" }), [{ kind: "observed", view: view(1, "missing") }]);
-  expect(c.effects).toEqual([{ kind: "ensure", gen: 1 }]);
+test("a verdict-only check finishes on its first exit and is never relaunched", async () => {
+  const l = await world();
+  const check = { exitCode: 0, timedOut: false, verdict: '{"ok":true}', result: null, log: "" };
+  // What the launcher shows is in place before the row is.
+  stub.views.set("chk-verdict", { gen: 1, state: "exited", exitCode: 0, hasResult: true });
+  stub.results.set("chk-verdict", check);
+  await l.q("insert into core.sandboxes (workspace_id, id, kind, state, spec, gen, queued_at, started_at, deadline_at) values ($1, 'chk-verdict', 'check', 'running', $2, 1, now(), now(), now() + interval '1 hour')", [l.ws, JSON.stringify(checkSpec)]);
+  await until("the check ends", async () => {
+    await l.core.sandbox?.pass();
+    return (await l.q("select 1 from core.sandboxes where id = 'chk-verdict' and state = 'exited'"))[0];
+  });
+  expect((await l.q("select result, gen from core.sandboxes where id = 'chk-verdict'"))[0]).toEqual({ result: check, gen: 1 });
+  expect(stub.puts.some((p) => p.id === "chk-verdict")).toBe(false);
 });
 
-test("a stale generation's result is never this generation's", () => {
-  const r = run(row({ state: "stopping", gen: 2, relaunches: 1 }), [{ kind: "observed", view: view(1, "exited", { hasResult: true }), result: result() }]);
-  expect(r.effects).toContainEqual({ kind: "exited", result: { exit: "stopped", checkpoint: null } });
+test("stop while launching never spawns afterwards", async () => {
+  const b = await launching();
+  await b.l.q("update core.sandboxes set stop_reason = 'stopped' where id = $1", [b.id]);
+  expect(await exited(b)).toEqual({ exit: "stopped" });
+  expect(await b.row()).toMatchObject({ stop_reason: "stopped" });
+  // Nothing is launched after it ended, once the launcher takes launches again.
+  const asked = b.putsOf().length;
+  stub.held.delete(b.id);
+  await b.l.core.sandbox?.pass();
+  await b.l.core.sandbox?.pass();
+  expect(b.putsOf().length).toBe(asked);
 });
 
-test("a session spec declares every check its computer.yaml has", () => {
-  const spec = {
-    sandbox: "sbx_x",
-    repo: "o/r",
-    branch: "b",
-    base: HEAD,
-    also: [],
-    prompt: "p",
-    preamble: "",
-    agent: "Engineer",
-    harness: "codex",
-    model: "m",
-    effort: "high",
-    models: ["m"],
-    skills: [],
-    computer: { evidence: { test: "bun test", typecheck: "tsc" } },
-    computerFrom: HEAD,
-    declared: ["test"],
-    deadlineAt: "2026-12-06T12:00:00Z",
-    kernelUrl: "http://10.231.10.1:8200",
-  };
-  expect(SessionSpec.safeParse(spec).success).toBe(false);
-  expect(SessionSpec.safeParse({ ...spec, declared: ["typecheck", "test"] }).success).toBe(true);
+test("a stop that lands while the box's context uploads means no start", async () => {
+  let upload!: () => void;
+  stub.contextGate = new Promise<void>((r) => (upload = r));
+  try {
+    const b = await startBox();
+    await until("the context uploads", async () => (stub.contexts.includes(b.id) ? true : undefined));
+    expect(await b.l.tx((x) => stopSandbox(x.tx, x.ws, b.id, b.l.owner))).toBeUndefined();
+    upload();
+    expect(await exited(b)).toEqual({ exit: "stopped" });
+    expect(b.putsOf()).toEqual([]);
+  } finally {
+    upload();
+    stub.contextGate = undefined;
+  }
+});
+
+test("a finished session whose container Docker removed before it ever launched is collected, not launched", async () => {
+  const b = await launching();
+  stub.results.set(b.id, done);
+  expect(await exited(b)).toEqual(done);
+});
+
+test("queued too long ends with no computer", async () => {
+  const b = await launching();
+  await b.l.q("update core.sandboxes set queued_at = now() - interval '3 hours' where id = $1", [b.id]);
+  expect(await exited(b)).toEqual({ exit: "lost", why: "no_computer" });
+});
+
+test("a stale generation's result is never this generation's", async () => {
+  const b = await startBox();
+  await running(b);
+  // Generation 2 is the live one and is stopping, and the launcher shows generation 1, finished, with its result: both in place before any pass reads them.
+  const lock = await b.l.core.store.pool.connect();
+  try {
+    await lock.query("select pg_advisory_lock(hashtext('sandbox-reconciler'))");
+    await b.l.q("update core.sandboxes set gen = 2, relaunches = 1, state = 'stopping', stop_reason = 'stopped' where id = $1", [b.id]);
+    stub.views.set(b.id, { gen: 1, state: "exited", hasResult: true });
+    stub.results.set(b.id, done);
+  } finally {
+    await lock.query("select pg_advisory_unlock(hashtext('sandbox-reconciler'))");
+    lock.release();
+  }
+  expect(await exited(b)).toEqual({ exit: "stopped" });
+});
+
+test("a stale generation's view counts as missing: the live generation is launched, not taken for running", async () => {
+  const b = await launching();
+  // Generation 2 is the live one and the launcher shows generation 1 running: both in place before any pass reads them.
+  const lock = await b.l.core.store.pool.connect();
+  try {
+    await lock.query("select pg_advisory_lock(hashtext('sandbox-reconciler'))");
+    await b.l.q("update core.sandboxes set gen = 2, relaunches = 1 where id = $1", [b.id]);
+    stub.views.set(b.id, { gen: 1, state: "running" });
+  } finally {
+    await lock.query("select pg_advisory_unlock(hashtext('sandbox-reconciler'))");
+    lock.release();
+  }
+  await driven(b, "generation 2 is asked for", async () => (b.putsOf().some((p) => p.gen === 2) ? true : undefined));
+  expect(await b.row()).toMatchObject({ state: "launching", gen: 2, relaunches: 1 });
+});
+
+test("an explicit missing view on launch asks for a launch, never a relaunch", async () => {
+  const b = await launching();
+  stub.views.set(b.id, { gen: 1, state: "missing" });
+  stub.held.delete(b.id);
+  await running(b);
+  expect(b.putsOf().at(-1)).toEqual({ id: b.id, gen: 1 });
+  expect(await b.row()).toMatchObject({ relaunches: 0 });
+});
+
+// Whether a box should keep running follows its work item: why the row says it stopped, or null while it runs.
+const desired: { title: string; agent?: string; change: (b: Box) => Promise<unknown>; why: string | null }[] = [
+  { title: "live", change: async () => undefined, why: null },
+  { title: "superseded", change: (b) => b.l.q("update core.pending set live_run = null where task_id = $1", [b.task]), why: "superseded" },
+  { title: "reassigned", change: async (b) => b.l.q("update core.tasks set assignee_agent_id = $2 where id = $1", [b.task, await agentOf(b.l, "other")]), why: "reassigned" },
+  { title: "disabled", agent: "disabled-one", change: (b) => b.l.q("update core.agents set enabled = false where id = (select assignee_agent_id from core.tasks where id = $1)", [b.task]), why: "disabled" },
+  { title: "item done", change: (b) => b.l.q("update core.work_items set state = 'done' where task_id = $1", [b.task]), why: "closed" },
+  { title: "the task closed", change: (b) => b.l.q("update core.tasks set status = 'done' where id = $1", [b.task]), why: "closed" },
+  { title: "deadline passed", change: (b) => b.l.q("update core.sandboxes set deadline_at = now() - interval '20 minutes' where id = $1", [b.id]), why: "deadline" },
+  { title: "within the deadline's grace", change: (b) => b.l.q("update core.sandboxes set deadline_at = now() - interval '10 minutes' where id = $1", [b.id]), why: null },
+  { title: "stopped", change: (b) => b.l.q("update core.sandboxes set stop_reason = 'stopped' where id = $1", [b.id]), why: "stopped" },
+];
+for (const c of desired) {
+  test(`a box follows its work item: ${c.title}`, async () => {
+    const b = await startBox(c.agent);
+    await running(b);
+    await c.change(b);
+    if (c.why) {
+      await driven(b, `the box stops for ${c.why}`, async () => ((await b.row())?.stop_reason === c.why ? true : undefined));
+      // The launcher is told to stop it.
+      await driven(b, "the launcher is sent the stop", async () => (stub.stops.includes(b.id) ? true : undefined));
+    }
+    else {
+      // The passes since have looked at it.
+      await b.l.core.sandbox?.pass();
+      await b.l.core.sandbox?.pass();
+      expect(await b.row()).toMatchObject({ state: "running", stop_reason: null });
+    }
+  });
+}
+
+test("a check past its deadline is stopped for the deadline", async () => {
+  const l = await world();
+  await l.q("insert into core.sandboxes (workspace_id, id, kind, state, spec, gen, queued_at, started_at, deadline_at) values ($1, 'chk-late', 'check', 'running', $2, 1, now(), now(), now() - interval '1 minute')", [l.ws, JSON.stringify(checkSpec)]);
+  await until("the check is stopped for its deadline", async () => {
+    await l.core.sandbox?.pass();
+    return (await l.q("select stop_reason from core.sandboxes where id = 'chk-late'"))[0]?.stop_reason === "deadline" ? true : undefined;
+  });
 });

@@ -13,7 +13,7 @@ function root(): string {
   const dir = mkdtempSync(join(tmpdir(), "ahq-ci-"));
   cpSync(here, join(dir, "ci"), { recursive: true, filter: (p) => !p.includes("/test") });
   mkdirSync(join(dir, "github"), { recursive: true });
-  writeFileSync(join(dir, "github", "manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: github\ntitle: github\ndescription: A stand-in for the github module.\n");
+  writeFileSync(join(dir, "github", "manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: github\ntitle: github\ndescription: A stand-in for the github module.\n");
   return dir;
 }
 
@@ -38,7 +38,7 @@ test("the plan is the owner's settings, read through the production binding", as
   h = await hostWorld({ dirs: { official: root() }, livenessMs: 5_000 });
   if (!h.host.registry.modules.has("ci")) throw new Error(`ci did not load: ${JSON.stringify([...h.host.registry.refused])}`);
   // A fresh install runs no runner.
-  expect(await planOf(h)).toEqual({ runners: [], group: "", repos: ["Aiden-HQ/AidenHQ", "Aiden-HQ/aidenhq-distro"] });
+  expect(await planOf(h)).toEqual({ runners: [], group: "", repos: [] });
   await set(h, "ci_runners", "aidenhq-alpha:4 Aiden-HQ:1 other:0");
   await set(h, "ci_org_runner_group", "ex44");
   await set(h, "ci_runner_repos", "Aiden-HQ/AidenHQ");

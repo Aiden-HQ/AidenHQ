@@ -7,12 +7,13 @@ import { accountApi } from "./kernel-account";
 import { SignIn } from "./SignIn";
 import "./sign-in.css";
 import { Button, Input } from "./ui";
+import { errText } from "./util.js";
 
 /** The address inside an invitation code (`ahqi_<base64url json>.<mac>`), or "" when it can't be read. */
 export function inviteEmail(code: string): string {
   try {
     const body = code.replace(/^ahqi_/, "").split(".")[0] ?? "";
-    const json = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(body.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0)))) as { email?: unknown };
+    const json: { email?: unknown } = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(body.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0))));
     return typeof json.email === "string" ? json.email : "";
   } catch {
     return "";
@@ -38,7 +39,7 @@ export function Invite({ code }: { code: string }) {
       setMade({ email: email.trim(), password });
     } catch (err) {
       // invalid_invite, email_taken and weak_password each carry the kernel's own words.
-      setError(err instanceof HttpStatusError ? err.body.why : (err as Error).message);
+      setError(err instanceof HttpStatusError ? err.body.why : errText(err));
     } finally {
       setBusy(false);
     }

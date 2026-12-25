@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { readConfig, PRESETS, type Combo } from "../src/config.ts";
+import { canonicalSetting, readConfig, PRESETS, type Combo } from "../src/config.ts";
 import { need } from "../src/coverage.ts";
 import { answerOf, wordOf } from "../src/findings.ts";
 import { statusOf, verdict, type Facts, type Run } from "../src/rubric.ts";
@@ -11,12 +11,12 @@ const C = "c".repeat(40);
 // These tests are about the rubric, not the default preset: they pin the standard tier to explicit reviewers (the `run` and `terra` fixtures below).
 const STANDARD = {
   on_open: [{ engine: "codex", model: "~deepseek/deepseek-flash-latest", effort: "medium", mandatory: true }],
-  on_push: [{ engine: "codex-native", model: "~openai/gpt-terra-latest", effort: "low", mandatory: true }],
+  on_push: [{ engine: "claude-code", model: "~openai/gpt-terra-latest", effort: "low", mandatory: true }],
   push_rounds: 1,
 };
 const entry = readConfig({ repos: [{ repo: "acme/app", by_tier: { standard: STANDARD } }] }).repos[0]!;
 const run = (over: Partial<Run> = {}): Run => ({ id: "cr-test", kind: "auto", engine: "codex", model: "~deepseek/deepseek-flash-latest", effort: "medium", moment: "open", head: HEAD, status: "done", posted: "posted", why: null, created: 1, ended: 1, ...over });
-const terra = (over: Partial<Run> = {}): Run => run({ engine: "codex-native", model: "~openai/gpt-terra-latest", effort: "low", moment: "push", ...over });
+const terra = (over: Partial<Run> = {}): Run => run({ engine: "claude-code", model: "~openai/gpt-terra-latest", effort: "low", moment: "push", ...over });
 const facts = (over: Partial<Facts> = {}): Facts => ({ watched: true, seen: HEAD, head: HEAD, tier: { name: "standard", cfg: entry.tiers.standard }, runs: [run()], open: [], ...over });
 const codes = (f: Facts) => verdict(f).reasons.map((r) => r.code);
 const at = (h: string, over: Partial<Facts> = {}) => facts({ head: h, seen: h, ...over });
@@ -69,7 +69,7 @@ test("a pushed head owes its push review until its rounds are used up, and then 
 });
 
 test("a push round is spent by a batch that ended posted, under whatever setting it ran", () => {
-  const sol = (over: Partial<Run> = {}) => terra({ engine: "codex-native", model: "~openai/gpt-sol-latest", ...over });
+  const sol = (over: Partial<Run> = {}) => terra({ engine: "claude-code", model: "~openai/gpt-sol-latest", ...over });
   // A batch a newer head cut short spends no round, even with one of its reviewers posted.
   const two = { ...entry.tiers.standard, on_push: [...entry.tiers.standard.on_push, { ...entry.tiers.standard.on_push[0]!, model: "~openai/gpt-sol-latest" }] };
   const cut = [run(), terra({ head: B, created: 2 }), sol({ head: B, status: "skipped", posted: null, why: "superseded: a newer head is being reviewed", created: 2 })];
@@ -125,8 +125,8 @@ test("a reviewer the tier no longer names holds nothing; the one it names is owe
 
 test("a repo with no preset reviews with Luna or Terra on open and Haiku on pushes, all mandatory", () => {
   const tiers = readConfig({ repos: [{ repo: "acme/plain" }] }).repos[0]!.tiers;
-  const luna: Combo = { engine: "codex-native", model: "~openai/gpt-luna-latest", effort: "medium", mandatory: true };
-  const terraOpen: Combo = { engine: "codex-native", model: "~openai/gpt-terra-latest", effort: "medium", mandatory: true };
+  const luna: Combo = { engine: "codex", model: "~openai/gpt-luna-latest", effort: "medium", mandatory: true };
+  const terraOpen: Combo = { engine: "codex", model: "~openai/gpt-terra-latest", effort: "medium", mandatory: true };
   const haiku: Combo = { engine: "claude-code", model: "anthropic/claude-haiku-5.5", effort: "low", mandatory: true };
   expect(tiers.trivial).toEqual({ on_open: [luna], on_push: [], push_rounds: 0 });
   expect(tiers.standard).toEqual({ on_open: [terraOpen], on_push: [haiku], push_rounds: 1 });
@@ -144,14 +144,23 @@ test("the settings parser lists every problem and drops the repo that has one", 
     "repos[5]: by_tier.standard: a mandatory on_push combo needs a mandatory on_open one",
   ]);
   expect(c.repos[0]?.tiers.sensitive).toEqual(PRESETS.thorough.sensitive);
-  expect(readConfig(undefined)).toEqual({ repos: [], errors: [], fleet: "", named: [] });
+  expect(readConfig(undefined)).toEqual({ repos: [], errors: [], fleet: "", named: [], notices: [] });
   expect(readConfig({ repos: "acme/x" }).errors).toEqual(["settings.code_review.repos is a list of { repo: owner/name, … }"]);
 });
 
 test("an answer needs a word and a reason that says something", () => {
   expect(answerOf("Fixed: moved the check")).toEqual({ word: "fixed", reason: "moved the check" });
   expect(answerOf("won’t fix - old code path")).toEqual({ word: "won't fix", reason: "old code path" });
-  expect(answerOf("by design, the caller retries")).toEqual({ word: "by design", reason: "the caller retries" });
+  expect(answerOf("by design: the caller retries")).toEqual({ word: "by design", reason: "the caller retries" });
+  expect(answerOf("fixed — moved the check")).toEqual({ word: "fixed", reason: "moved the check" });
+  expect(answerOf("fixed in abc1234: moved the check")).toEqual({ word: "fixed", reason: "in abc1234: moved the check" });
+  // Prose that only opens with the word is no answer: the word needs its colon, a spaced dash or the commit form.
+  expect(answerOf("by design, the caller retries")).toBeUndefined();
+  expect(answerOf("Fixed-width fields are still truncated.")).toBeUndefined();
+  expect(answerOf("Fixed. The fields are still truncated")).toBeUndefined();
+  expect(answerOf("fixed in the next PR: maybe")).toBeUndefined();
+  expect(answerOf("fixed in abc1234:")).toBeUndefined();
+  expect(answerOf("fixed in abc1234: --")).toBeUndefined();
   expect(answerOf("fixed")).toBeUndefined();
   expect(answerOf("fixed: --")).toBeUndefined();
   expect(answerOf("looks fixed to me")).toBeUndefined();
@@ -202,3 +211,22 @@ test("a failed run's cause is posted whole past 500 characters", () => {
   expect(body).toContain("this is its whole cause");
 });
 
+
+test("a file naming the renamed engine codex-native reads as codex, with one notice, and the tier still reviews", () => {
+  const old = { engine: "codex-native", model: "m/x", effort: "medium", mandatory: true };
+  const c = readConfig({ repos: [{ repo: "acme/old", by_tier: { standard: { on_open: [old], on_push: [old] } } }] });
+  expect(c.errors).toEqual([]);
+  expect(c.repos[0]!.tiers.standard.on_open[0]!.engine).toBe("codex");
+  expect(c.repos[0]!.tiers.standard.on_push[0]!.engine).toBe("codex");
+  expect(c.notices).toHaveLength(1);
+  expect(readConfig({ repos: [{ repo: "acme/new" }] }).notices).toEqual([]);
+});
+
+test("canonicalSetting renames the old engine in by_tier combos only, so a save and the editor see codex", () => {
+  const old = { engine: "codex-native", model: "m/x", effort: "low" };
+  const doc = { repos: [{ repo: "acme/a", by_tier: { trivial: { on_open: [old] } } }], metadata: { engine: "codex-native" } };
+  const r = canonicalSetting(doc);
+  expect(r.renamed).toBe(true);
+  expect(r.value).toEqual({ ...doc, repos: [{ repo: "acme/a", by_tier: { trivial: { on_open: [{ ...old, engine: "codex" }] } } }] });
+  expect(readConfig({ repos: [{ repo: "acme/a" }], metadata: { engine: "codex-native" } }).notices).toEqual([]);
+});

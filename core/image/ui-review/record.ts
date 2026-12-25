@@ -2,11 +2,8 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { launch, initScript } from "./browser.ts";
-import { putBytes, PUT_MAX } from "./evidence.ts";
-import { type Mode, pageOf } from "./guard.ts";
-import { runStep } from "./repro.ts";
-import type { Motion, Step } from "./types.ts";
+import { pageOf } from "./guard.ts";
+import type { Motion } from "./types.ts";
 
 const CLIP_SECONDS = 120;
 const CLIP_BYTES = 4_000_000;
@@ -16,7 +13,7 @@ const MAX_CLIPS = 12;
 const MIN_SECONDS = 1;
 const SIZE = { w: 1280, h: 800 };
 
-export type Recording = { file: string; page: string; flow?: string; seconds: number; bytes: number; motion: Pick<Motion, "shifts" | "longFrames"> };
+type Recording = { file: string; page: string; flow?: string; seconds: number; bytes: number; motion: Pick<Motion, "shifts" | "longFrames"> };
 
 const FLOW_MOTION = `(() => { if (window.__uiReviewFlow) return; const f = (window.__uiReviewFlow = { shifts: [], longFrames: [] });
   try { new PerformanceObserver((l) => { for (const e of l.getEntries()) if (!e.hadRecentInput) f.shifts.push(Math.round(e.value * 10000) / 10000); }).observe({ type: "layout-shift" }); } catch {}
@@ -24,10 +21,12 @@ const FLOW_MOTION = `(() => { if (window.__uiReviewFlow) return; const f = (wind
 })();`;
 const DRAIN = `(() => { const f = window.__uiReviewFlow; if (!f) return { shifts: [], longFrames: [] }; const out = { shifts: f.shifts.splice(0), longFrames: f.longFrames.splice(0) }; return out; })()`;
 
-type Msg = { id?: number; method?: string; params?: Record<string, any>; sessionId?: string; result?: any; error?: { message: string } };
+// A DevTools message: the method of an event says which of its params exist.
+type Params = { targetInfo: { type: string; targetId: string; url: string }; sessionId: string; data: string; frame: { parentId?: string; url: string; urlFragment?: string }; frameId: string; url: string };
+type Msg = { id?: number; method?: string; params?: Params; sessionId?: string; result?: { sessionId?: string; result?: { value?: { shifts?: number[]; longFrames?: number[] } } }; error?: { message: string } };
 
 class Clip {
-  ff: ChildProcess; frames = 0; ended: Promise<void>; dead = false; motion = { shifts: [] as number[], longFrames: [] as number[] };
+  ff: ChildProcess; frames = 0; ended: Promise<void>; dead = false; motion: { shifts: number[]; longFrames: number[] } = { shifts: [], longFrames: [] };
   readonly file: string; readonly page: string; readonly flow?: string;
   constructor(file: string, page: string, flow?: string) {
     this.file = file; this.page = page; this.flow = flow;
@@ -68,7 +67,7 @@ export async function recordPages(cdp: string, dir: string, o: { marks?: string 
   const stamp = Date.now().toString(36);
   // The flow's motion samples are read into its clip. The request goes out at once so a sample taken before the cut lands in the closing clip; bounded so a vanished Chrome never blocks saving.
   const drain = (session: string, c: Clip) => Promise.race([send("Runtime.evaluate", { expression: DRAIN, returnByValue: true }, session), new Promise<Msg>((ok) => setTimeout(() => ok({}), 2000).unref())]).then((r) => {
-    const v = r.result?.result?.value as { shifts?: number[]; longFrames?: number[] } | undefined;
+    const v = r.result?.result?.value;
     if (v) { c.motion.shifts.push(...(v.shifts ?? [])); c.motion.longFrames.push(...(v.longFrames ?? [])); }
   });
   const finish = (t: Tab) => {
@@ -77,18 +76,19 @@ export async function recordPages(cdp: string, dir: string, o: { marks?: string 
     t.clip = undefined;
     closing.push(Promise.all([drain(t.session, c), c.close()]).then(() => {
       const bytes = existsSync(c.file) ? statSync(c.file).size : 0, seconds = c.frames / FPS;
-      const fits = bytes > 0 && bytes <= CLIP_BYTES && putBytes("r-xxxxxxxxxxxx-xxxxxxxx", [{ name: "flow-00.webm", data: "A".repeat(Math.ceil(bytes / 3) * 4) }]) <= PUT_MAX;
+      const fits = bytes > 0 && bytes <= CLIP_BYTES;
       if (seconds < MIN_SECONDS || !fits) { rmSync(c.file, { force: true }); return; }
       done.push({ file: c.file.split("/").pop()!, page: c.page, ...(c.flow ? { flow: c.flow } : {}), seconds, bytes, motion: c.motion });
     }));
   };
   ws.onmessage = (ev) => {
-    const m = JSON.parse(String(ev.data)) as Msg;
+    const m = JSON.parse(String(ev.data)) as Msg; // as: the DevTools wire format
     if (m.id !== undefined) { waiting.get(m.id)?.(m); waiting.delete(m.id); return; }
-    const p = m.params ?? {};
+    const p = m.params;
+    if (!p) return;
     if (m.method === "Target.targetCreated" && p.targetInfo.type === "page") {
       void send("Target.attachToTarget", { targetId: p.targetInfo.targetId, flatten: true }).then(async (r) => {
-        const session = r.result?.sessionId as string | undefined;
+        const session = r.result?.sessionId;
         if (!session) return;
         tabs.set(session, { session, target: p.targetInfo.targetId, url: p.targetInfo.url, full: false });
         await send("Page.enable", {}, session);
@@ -146,28 +146,9 @@ export async function recordPages(cdp: string, dir: string, o: { marks?: string 
       done.sort((a, b) => a.file.localeCompare(b.file));
       const list = join(dir, "recordings.json");
       let before: Recording[] = [];
-      try { before = JSON.parse(readFileSync(list, "utf8")) as Recording[]; } catch { /* ignore: the folder's first recorder */ }
+      try { before = JSON.parse(readFileSync(list, "utf8")) as Recording[]; } catch { /* ignore: the folder's first recorder */ } // as: this run's own recordings.json
       writeFileSync(list, JSON.stringify([...before, ...done], null, 2));
       return done;
     },
   };
-}
-
-/** One flow, recorded: a guarded Chrome (mode as capture reads it, signed in with `session`), the page at `url`, steps run as repro runs them. Returns the clip (undefined if too short). */
-export async function recordFlow(url: string, steps: Step[], o: { out: string; mode?: Mode; width?: number }): Promise<Recording | undefined> {
-  const l = await launch({ mode: o.mode ?? "any" });
-  try {
-    const rec = await recordPages(l.cdp, o.out);
-    const width = o.width ?? 1280;
-    const ctx = await l.browser.newContext({ viewport: { width, height: 800 }, deviceScaleFactor: 1 });
-    await ctx.addInitScript(initScript(new Date().toISOString()));
-    const page = await ctx.newPage();
-    await runStep(page, url, { open: url });
-    for (const s of steps) await runStep(page, url, s);
-    await new Promise((ok) => setTimeout(ok, 400));
-    const [clip] = await rec.stop();
-    // ignore: closing what is already closed
-    await ctx.close().catch(() => {});
-    return clip && { ...clip, file: join(o.out, clip.file) };
-  } finally { await l.close(); }
 }

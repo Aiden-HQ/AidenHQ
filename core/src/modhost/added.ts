@@ -1,25 +1,28 @@
 import { MODULE_API, parseManifest, type Connection } from "@aidenhq/core-sdk";
+import { revokePolicies } from "../policy/index.ts";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 import { connectionDir, type CredentialStore } from "./credentials.ts";
-import type { Credentials } from "./host-api.ts";
+import type { Credentials } from "./outbound.ts";
 import { createMcp } from "./mcp.ts";
+import { retractGrants } from "./declarations.ts";
 import type { Vault } from "./moddb.ts";
 import type { NetPolicy } from "./netpolicy.ts";
-import { ADDED_MODULE, RAW_TOOL_NAMES, RAW_TOOLS, rawGet } from "./raw-http.ts";
+import { ADDED_MODULE } from "./module.ts";
+import { RAW_TOOL_NAMES, RAW_TOOLS, rawGet } from "./raw-http.ts";
 import { tooShort } from "./redact.ts";
 import { reportStatus } from "./status.ts";
 import { listAll } from "./tools.ts";
 import { KERNEL_DIGEST, type LoadedModule } from "./registry.ts";
+import { moduleSecretName } from "./module-secrets.ts";
 
 // Connections the owner adds from the Board (an MCP server or an HTTP API): rows in `core.added_connections`, served as
 // one kernel-owned module whose manifest is built from them and checked by the same schema as any module's. Publishing
 // it is the loader's own publish, so tools, drift, grants, sign-in and status work as they do for a shipped connection.
 
-export { ADDED_MODULE } from "./raw-http.ts";
 /** The one path every owner-added sign-in returns to: the single-use state names the connection. */
 export const ADDED_CALLBACK = "/connection/callback";
 const ADDED_NAME = /^[a-z][a-z0-9_]{1,30}$/;
@@ -27,14 +30,14 @@ const WRITE_WHY = "a tool the owner added: no field is known to carry a signatur
 const RAW_WHY = "a raw API request the owner added; every one is reviewed";
 
 const Access = z.enum(["read", "write", "destructive"]);
-export const AddedAuth = z.discriminatedUnion("mode", [
+const AddedAuth = z.discriminatedUnion("mode", [
   z.strictObject({ mode: z.literal("none") }),
   z.strictObject({ mode: z.literal("header"), header: z.string().regex(/^[A-Za-z][A-Za-z0-9-]{0,63}$/) }),
   // `client`: the owner gave a client id (and maybe a secret) the vendor issued; otherwise the client registers itself.
   z.strictObject({ mode: z.literal("oauth"), client: z.boolean().optional() }),
 ]);
 export type AddedAuth = z.infer<typeof AddedAuth>;
-export const AddedDef = z.strictObject({
+const AddedDef = z.strictObject({
   label: z.string().max(60),
   kind: z.enum(["mcp", "http"]),
   url: z.string().max(500),
@@ -85,10 +88,10 @@ function connectionOf(name: string, d: AddedDef): unknown {
   const by = (k: string) => on.filter(([, c]) => c === k).map(([n]) => n);
   const auth =
     d.auth.mode === "none"
-      ? "none"
+      ? { kind: "none" }
       : d.auth.mode === "header"
-        ? { header: d.auth.header, secret: `${name}_key` }
-        : { oauth: { register: d.auth.client ? "preregistered" : "dynamic", ...(d.auth.client ? { client: { id_secret: clientId(name), secret_secret: clientSecret(name) } } : {}), scopes: { always: [] } } };
+        ? { kind: "header", header: d.auth.header, secret: `${name}_key` }
+        : { kind: "oauth", register: d.auth.client ? "preregistered" : "dynamic", ...(d.auth.client ? { client: { id_secret: clientId(name), secret_secret: clientSecret(name) } } : {}), scopes: { always: [] } };
   return {
     transport: http ? { kind: "http", base: d.url, auth } : { kind: "mcp", url: d.url, auth },
     ...(d.guide ? { guide: d.guide } : {}),
@@ -165,7 +168,8 @@ export function addedConnections(d: Deps): Added {
     const m = addedModule(await rows(), dir);
     if ("kind" in m) return m;
     // A republish resets a failing row to its starting status; the connections this save didn't touch keep theirs.
-    const { rows: failing } = await d.store.pool.query("select name, problem from core.connections where workspace_id = $1 and module = $2 and status = 'problem' and name <> $3", [d.ws, ADDED_MODULE, name ?? ""]);
+    // A vendor outage the publish keeps as it is, with when it began.
+    const { rows: failing } = await d.store.pool.query("select name, problem from core.connections where workspace_id = $1 and module = $2 and status = 'problem' and outage_since is null and name <> $3", [d.ws, ADDED_MODULE, name ?? ""]);
     const r = await d.publish(m);
     if ("ok" in r) for (const f of failing) await d.store.tx((tx) => reportStatus(tx, d.ws, String(f.name), { status: "problem", problem: String(f.problem) }));
     if (name) d.resetSessions(name);
@@ -189,7 +193,7 @@ export function addedConnections(d: Deps): Added {
     );
     return got[0] ? String(got[0].owner) : undefined;
   };
-  const vaultSecret = (secret: string) => `secrets/${ADDED_MODULE}/${secret}`;
+  const vaultSecret = (secret: string) => moduleSecretName(ADDED_MODULE, secret);
 
   // Everything the kernel holds for a connection besides its row: accounts and tokens, the clients it registered, the
   // owner's client values and its key, and any sign-in still open.
@@ -232,15 +236,7 @@ export function addedConnections(d: Deps): Added {
           if (r.rows[0] && before) {
             const now = new Map(served(def));
             const gone = served(before).filter(([tool, access]) => now.get(tool) !== access).map(([tool]) => tool);
-            if (gone.length) {
-              // The counters first, in sorted order (as a settings save takes them), then the grant rows.
-              const holders = await tx.query("select distinct agent_id from core.grants where workspace_id = $1 and connection = $2 and tool = any($3::text[])", [d.ws, name, gone]);
-              const keys = holders.rows.map((x) => `grant:${z.string().parse(x.agent_id)}:${name}`).sort();
-              await tx.query("insert into core.subject_revs (workspace_id, subject_key) select $1, k from unnest($2::text[]) k on conflict do nothing", [d.ws, keys]);
-              await tx.query("select 1 from core.subject_revs where workspace_id = $1 and subject_key = any($2::text[]) order by subject_key for update", [d.ws, keys]);
-              await tx.query("delete from core.grants where workspace_id = $1 and connection = $2 and tool = any($3::text[])", [d.ws, name, gone]);
-              await tx.query("update core.subject_revs set rev = rev + 1 where workspace_id = $1 and subject_key = any($2::text[])", [d.ws, keys]);
-            }
+            await retractGrants(tx, d.ws, name, gone);
           }
           return r.rows[0] ? z.coerce.number().parse(r.rows[0].revision) : undefined;
         });
@@ -285,6 +281,7 @@ export function addedConnections(d: Deps): Added {
           // Its grants go with it, so an agent holds nothing on a name another connection may take later.
           await tx.query("delete from core.grants where workspace_id = $1 and connection = $2", [d.ws, name]);
           await tx.query("delete from core.grant_seeds where workspace_id = $1 and connection = $2", [d.ws, name]);
+          await revokePolicies(tx, d.ws, { connection: name });
           return true;
         });
         if (!gone) return refuse("changed_since", `no connection ${name} at revision ${revision}: reload it`);
@@ -300,13 +297,13 @@ export function addedConnections(d: Deps): Added {
       if (short) return { ok: false, error: short };
       const timeoutMs = 20_000;
       if (draft.kind === "http") {
-        const c: Connection = { transport: { kind: "http", base: draft.url, auth: "none" }, accounts: "one", returns: "untrusted", read_hint: "trust", tools: { read: ["get"], write: [], destructive: [] }, sends: {} };
+        const c: Connection = { transport: { kind: "http", base: draft.url, auth: { kind: "none" } }, accounts: "one", returns: "untrusted", read_hint: "trust", tools: { read: ["get"], write: [], destructive: [] }, sends: {} };
         const r = await rawGet(c, { path: draft.testPath ?? "/" }, { net: d.net, headers: draftHeaders(draft.auth, draft.value), timeoutMs });
         if (r.kind === "ok") return { ok: true, tools: RAW_TOOLS.map((t) => ({ name: t.name, description: t.description, proposed: httpClass(t.name) })), sample: JSON.stringify(r.result).slice(0, 2000) };
         return { ok: false, error: r.kind === "failed" ? r.error : r.kind === "refused" ? r.why : "no answer" };
       }
       const headers = draftHeaders(draft.auth, draft.value);
-      const creds: Credentials = { headers: async () => headers };
+      const creds: Credentials = { headers: async (c) => ({ headers, account: c.account, value: draft.value ?? "" }) };
       const mcp = createMcp({ net: d.net, credentials: creds, target: () => ({ url: draft.url, headers: {}, credential: Object.keys(headers).length > 0, timeoutMs }) });
       try {
         const tools = await listAll(mcp, "draft");
@@ -325,7 +322,7 @@ export function addedConnections(d: Deps): Added {
       const got = await checked();
       // Only a list read now counts: an old one is not passed off as the vendor's current tools.
       const at = (r: Record<string, unknown> | undefined) => (r?.checked_at instanceof Date ? r.checked_at.getTime() : undefined);
-      if (row.kind === "mcp" && (at(got) === undefined || at(got) === at(was))) return refuse("not_connected", "it didn't answer: connect it, then refresh");
+      if (row.kind === "mcp" && (at(got) === undefined || at(got) === at(was))) return refuse("not_connected", "it didn't answer: check that it is connected and its address is right");
       const seen = row.kind === "http" ? RAW_TOOLS : ListedTools.shape.tools.catch([]).parse(got?.tools_seen);
       const on = new Set(row.tools.filter((t) => t.on).map((t) => t.name));
       return { ok: true, revision: row.revision, tools: seen.map((t) => ({ name: t.name, description: (t.description ?? "").slice(0, 600), proposed: row.kind === "http" ? httpClass(t.name) : propose(t), known: on.has(t.name) })) };

@@ -1,6 +1,7 @@
-import { sourceGap, z, type HostApi } from "@aidenhq/core-sdk";
+import { backoff, sourceGap, z, type HostApi } from "@aidenhq/core-sdk";
 import { deliveryFailed, deliveryStored } from "./health.ts";
-import { isObj, str } from "./map.ts";
+import { isObj, retryAfterMs, str } from "./map.ts";
+import { feedGap } from "./live.ts";
 import { pinsScope } from "./source.ts";
 
 // One Socket Mode connection kept up for as long as it is wanted: ask Slack for an address, connect, store each envelope through
@@ -40,6 +41,11 @@ const channelOf = (payload: unknown): string | undefined => {
   return str(ev.channel) ?? str(isObj(ev.item) ? ev.item.channel : undefined);
 };
 
+// A conversation the live feed delivered into: one a later gap in the feed owes (src/live.ts `feedGap`).
+const seen = async (ctx: HostApi, scope: string | undefined) => {
+  if (scope) await ctx.db.query("insert into mod_slack.feed_seen (scope) values ($1) on conflict (scope) do update set at = now()", [scope]);
+};
+
 export const errText = (err: unknown) => (err instanceof Error ? err.message : String(err)).slice(0, 300);
 
 // A key that is not there yet: waiting, not a fault.
@@ -61,7 +67,7 @@ export async function openAddress(ctx: HostApi, key: Key): Promise<string> {
   const res = await ctx.http.fetch({ url: API, method: "POST", ...key }).catch((err: unknown) => {
     throw err instanceof Error && MISSING.test(err.message) ? new NotConfigured(err.message) : err;
   });
-  if (res.status === 429) throw new Retry("slack: apps.connections.open is rate limited", (Number(res.headers["retry-after"]) || BACKOFF_MIN_MS / 1000) * 1000);
+  if (res.status === 429) throw new Retry("slack: apps.connections.open is rate limited", retryAfterMs(res.headers));
   let json: unknown;
   try {
     json = JSON.parse(res.body);
@@ -101,7 +107,7 @@ export const sleeper = (signal: AbortSignal) => (ms: number) =>
 
 export async function connectLoop(ctx: HostApi, signal: AbortSignal, link: Link): Promise<void> {
   const sleep = sleeper(signal);
-  let backoff = BACKOFF_MIN_MS;
+  let failures = 0;
   let flaps = 0;
   let told = false;
   // Whether the last connection ended as Slack asked (a routine refresh) and this one followed at once: nothing was missed. Any other
@@ -110,8 +116,8 @@ export async function connectLoop(ctx: HostApi, signal: AbortSignal, link: Link)
   let endedAt = 0;
   const fail = async (err: unknown) => {
     console.error(`slack: socket mode (${link.name}) could not run (retrying)`, errText(err));
-    await sleep(err instanceof Retry ? err.afterMs : backoff);
-    backoff = Math.min(backoff * 2, BACKOFF_MAX_MS);
+    await sleep(err instanceof Retry ? err.afterMs : backoff(failures, { firstMs: BACKOFF_MIN_MS, maxMs: BACKOFF_MAX_MS }));
+    failures++;
   };
 
   while (!signal.aborted) {
@@ -165,6 +171,7 @@ export async function connectLoop(ctx: HostApi, signal: AbortSignal, link: Link)
       }
       if (z.object({ committed: z.literal(true) }).safeParse(answer).success) {
         await deliveryStored(ctx, link.name).catch(() => undefined);
+        await seen(ctx, channelOf(payload)).catch((err: unknown) => console.error(`slack: a delivery's conversation (${link.name}) was not noted`, errText(err)));
         return true;
       }
       // A payload for another workspace's installation is never ours: acking it ends Slack's retries.
@@ -174,7 +181,7 @@ export async function connectLoop(ctx: HostApi, signal: AbortSignal, link: Link)
       await deliveryFailed(ctx, link.name, why || "no reason given").catch(() => undefined);
       // Slack retries it a few times and then drops it: the conversation is owed, so a poll reads it back whatever happens.
       const channel = channelOf(payload);
-      await sourceGap(ctx, channel ? { scopes: [channel] } : {}).catch((err: unknown) => console.error(`slack: the gap of a delivery (${link.name}) was not recorded`, errText(err)));
+      await (channel ? sourceGap(ctx, { scopes: [channel] }) : feedGap(ctx)).catch((err: unknown) => console.error(`slack: the gap of a delivery (${link.name}) was not recorded`, errText(err)));
       return false;
     };
 
@@ -198,7 +205,7 @@ export async function connectLoop(ctx: HostApi, signal: AbortSignal, link: Link)
       const type = frame.type ?? "";
       if (type === "hello") {
         hello = true;
-        backoff = BACKOFF_MIN_MS;
+        failures = 0;
         // Slack splits events among the connections of one app-level token: a second one (another instance, an old
         // process) halves what this one sees.
         if ((frame.num_connections ?? 1) > 1) console.error(`slack: ${frame.num_connections} Socket Mode connections (${link.name}) hold this app-level token: Slack splits its events between them, so some never reach this instance. Stop the other consumer.`);
@@ -209,8 +216,8 @@ export async function connectLoop(ctx: HostApi, signal: AbortSignal, link: Link)
             rejected = "the app this connection is for was not proven";
             return ended(rejected);
           }
-          // Nothing arrived while it was down: owed from the kernel's own coverage, so a quiet reconnect reads back nothing new.
-          if (!(smooth && Date.now() - endedAt < SMOOTH_MS)) await sourceGap(ctx).catch((err: unknown) => console.error(`slack: the gap of a reconnect (${link.name}) was not recorded`, errText(err)));
+          // What may have arrived while it was down is owed from the kernel's own coverage, so a quiet reconnect reads back nothing new.
+          if (!(smooth && Date.now() - endedAt < SMOOTH_MS)) await feedGap(ctx).catch((err: unknown) => console.error(`slack: the gap of a reconnect (${link.name}) was not recorded`, errText(err)));
         });
         return;
       }
@@ -286,7 +293,7 @@ export async function connectLoop(ctx: HostApi, signal: AbortSignal, link: Link)
       // A refresh Slack asked for, or a connection that lived, is replaced at once; one that dies young waits longer each time.
       flaps = 0;
       await sleep(REFRESH_MS);
-    } else if (hello) await sleep(Math.min(REFRESH_MS * 2 ** flaps++, BACKOFF_MAX_MS));
+    } else if (hello) await sleep(backoff(flaps++, { firstMs: REFRESH_MS, maxMs: BACKOFF_MAX_MS }));
     else await fail(new Error("slack: the socket closed before it said hello"));
   }
 }

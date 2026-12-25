@@ -38,7 +38,7 @@ gateway:
   namespace: ""                 # the Gateway's namespace: the only source of board and app traffic
 
 builds:
-  brokerUrl: ""                 # the platform's build broker (app images, repo images); empty: nothing is built on this install
+  brokerUrl: ""                 # the platform's build broker (app images); empty: no app image is built on this install
 
 networkPolicies:
   enabled: true

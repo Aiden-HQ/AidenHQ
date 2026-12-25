@@ -1,7 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import pg from "pg";
-import { loadConfig } from "../src/config/index.ts";
 import { migrate, openStore, type Store } from "../src/store/index.ts";
 
 export const migrationsDir = new URL("../migrations/", import.meta.url);
@@ -36,7 +35,7 @@ async function template(c: pg.Client): Promise<string> {
   if ((await c.query("select 1 from pg_database where datname = $1", [name])).rowCount) return name;
   const building = `core_bld_${randomBytes(4).toString("hex")}`;
   await c.query(`create database ${building}`);
-  const store = openStore(loadConfig({ DATABASE_URL: urlFor(building) }), { role: "owner" });
+  const store = openStore(urlFor(building), { role: "owner" });
   try {
     await migrate(store, migrationsDir);
   } finally {
@@ -51,9 +50,14 @@ const dropDb = (name: string) => admin((c) => c.query(`drop database if exists $
 // `store` runs as the app role on the migrated copy; `owner` keeps the login role for fixtures that need DDL.
 export async function withDb(): Promise<TestDb> {
   const name = `core_t_${randomBytes(6).toString("hex")}`;
-  await admin(async (c) => c.query(`create database ${name} template ${await template(c)}`));
+  // A copy starts with CONNECT for everyone (the template's own revoke, in the baseline, is not copied): revoked again, as the
+  // migrated database has it, so a kernel query that needs CONNECT fails here as it does on a server.
+  await admin(async (c) => {
+    await c.query(`create database ${name} template ${await template(c)}`);
+    await c.query(`revoke connect on database ${name} from public`);
+  });
   const url = urlFor(name);
-  const cfg = loadConfig({ DATABASE_URL: url });
+  const cfg = url;
   const store = openStore(cfg);
   const owner = openStore(cfg, { role: "owner" });
   return {
@@ -70,62 +74,12 @@ export async function withDb(): Promise<TestDb> {
 // The name of a test database from its url (a held database is cloned by name).
 export const dbNameOf = (url: string) => new URL(url).pathname.slice(1);
 
-// A copy of an idle database (no session on it, as CREATE DATABASE needs): a state built once and cloned per test, at the
-// cost of a file copy instead of rebuilding it. `store` and `owner` as `withDb` opens them.
-export async function cloneDb(source: string): Promise<TestDb> {
-  const name = `core_t_${randomBytes(6).toString("hex")}`;
-  await admin((c) => c.query(`create database ${name} template ${source}`));
-  const url = urlFor(name);
-  const cfg = loadConfig({ DATABASE_URL: url });
-  const store = openStore(cfg);
-  const owner = openStore(cfg, { role: "owner" });
-  return {
-    store,
-    owner,
-    url,
-    async drop() {
-      await Promise.all([store.close(), owner.close()]);
-      await dropDb(name);
-    },
-  };
-}
-
-// The same for a database no migration was run on (only an owner store).
-export async function cloneEmptyDb(source: string): Promise<EmptyDb> {
-  const name = `core_t_${randomBytes(6).toString("hex")}`;
-  await admin((c) => c.query(`create database ${name} template ${source}`));
-  const url = urlFor(name);
-  const store = openStore(loadConfig({ DATABASE_URL: url }), { role: "owner" });
-  return {
-    store,
-    url,
-    async drop() {
-      await store.close();
-      await dropDb(name);
-    },
-  };
-}
-
-// Waits until the server has closed every session on a database a test just released (a clone needs it idle).
-export async function waitIdle(name: string): Promise<void> {
-  await admin(async (c) => {
-    for (let i = 0; i < 200; i++) {
-      if ((await c.query("select 1 from pg_stat_activity where datname = $1", [name])).rowCount === 0) return;
-      await new Promise((r) => setTimeout(r, 25));
-    }
-    throw new Error(`${name} still has sessions`);
-  });
-}
-
-// Drops a database by name (a template nobody clones any more).
-export const dropByName = dropDb;
-
 // Nothing is migrated yet, so the app role may not exist: `store` is an owner store.
 export async function emptyDb(): Promise<EmptyDb> {
   const name = `core_t_${randomBytes(6).toString("hex")}`;
   await admin((c) => c.query(`create database ${name}`));
   const url = urlFor(name);
-  const store = openStore(loadConfig({ DATABASE_URL: url }), { role: "owner" });
+  const store = openStore(url, { role: "owner" });
   return {
     store,
     url,

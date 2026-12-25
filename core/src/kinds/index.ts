@@ -1,4 +1,9 @@
 import { z } from "zod";
+import { log } from "./log.ts";
+
+export { log, onErrorReport, reportBoardError, type ErrorReport } from "./log.ts";
+export { AGENT_ENDED, AGENT_FAILED, ARMED, CLOSED_TASK, ELIGIBLE_SQL, FAILED, OPEN_TASK, OWED, PARKED, SLOTS, STANDING } from "./sql.ts";
+export { MASK, literalCredential, maskAssignments, maskLog, maskOwnerText, maskValues, maskVendorTokens, secretIn, secretValues } from "./secrets.ts";
 
 /**
  * The JSON Schema a tool publishes for its input, generated from its zod type so a union (a discriminated `kind`) lists each
@@ -9,12 +14,39 @@ export function inputSchema(schema: z.ZodType): Record<string, unknown> {
   return rest;
 }
 
+/** A gate that opens once every `ms` by `clock`: the first ask is due, then the first ask `ms` after the one that opened it. A
+ *  clock set back before that opening is due at once rather than shut until it catches up. */
+export function onceEvery(ms: number, clock: () => number = Date.now): () => boolean {
+  let last: number | undefined;
+  return () => {
+    const now = clock();
+    if (last !== undefined && now >= last && now - last < ms) return false;
+    last = now;
+    return true;
+  };
+}
+
+/** How long spend rows (and the other run records) are kept: the Board's cost windows reach no further. */
+export const RECORD_DAYS = 62;
+/** The catalog's sections, as `fleet_catalog` takes them. */
+/** The key `code_agent` (the agent that takes code work) holds until the owner sets another: the setting's default, and what the fleet catalog names before that. */
+export const CODE_AGENT_DEFAULT = "engineer";
+export const CATALOG_SECTIONS = ["agents", "modules", "apps", "connections"] as const;
+// `filed`: task references (an identifier, a number with or without its hash).
+export const REF_ID = /^[A-Za-z0-9_.#/-]{1,80}$/;
+
 // The coding tools' connection, served by the core itself (its sandbox), not a module.
 export const CODE = "code";
 
-/** The core's first migration: every file up to core-2026.12.10.1 squashed into one (ADR 0031). The store's runner and the
- * updater's schema read both name it. */
-export const BASELINE_MIGRATION = "0000_baseline.sql";
+// The reviewer reads a write's arguments whole in one call up to its own budget; a pin's whole change (a module reviewed
+// from the empty tree when its running pin is gone) is read in bounded parts instead: each part's serialized arguments
+// fit REVIEW_PART_MAX characters, and a pinning write never needs more than REVIEW_PARTS_MAX parts.
+export const REVIEW_PART_MAX = 190_000;
+export const REVIEW_PARTS_MAX = 24;
+
+/** The core's first migration: the files of a stop release squashed into one (ADR 0042); the squash script renames it each time.
+ * The store's runner and the updater's schema read both name it. */
+export const BASELINE_MIGRATION = "0001_baseline.sql";
 
 /** The app boxes an update is holding down: the names the updater stopped, and when it wrote them. The kernel's health tick
  *  reads it so a stopped app is not judged as an outage; one older than its bound is ignored. `started` names the boxes the
@@ -26,6 +58,8 @@ export const HeldApps = z.object({
 });
 export type HeldApps = z.infer<typeof HeldApps>;
 export const HELD_APPS_MAX_AGE_MS = 2 * 60 * 60_000;
+/** The kernel's grace for its in-flight steps when it stops (its SIGTERM drain), and the updater's `draining` deadline. */
+export const DRAIN_MS = 20_000;
 export const HELD_APPS_FILE = "held-apps.json";
 
 export const WorkspaceId = z.uuid().brand<"WorkspaceId">();
@@ -52,13 +86,19 @@ export type Authority = z.infer<typeof Authority>;
 
 export const Actor = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("user"), user: UserId }),
-  z.object({ kind: z.literal("agent"), agent: AgentId, attempt: AttemptId }),
+  // `standing` marks a task its agent filed for itself and keeps open between runs (a log), never a one-off task.
+  z.object({ kind: z.literal("agent"), agent: AgentId, attempt: AttemptId, standing: z.boolean().optional() }),
   z.object({ kind: z.literal("connector"), connection: z.string(), externalId: z.string(), attestedOwner: z.boolean() }),
   // `standing` marks the open task an event routine's feed waits on, so a run of that routine is never taken for it.
   z.object({ kind: z.literal("schedule"), schedule: z.string(), standing: z.boolean().optional() }),
   z.object({ kind: z.literal("system") }),
 ]);
 export type Actor = z.infer<typeof Actor>;
+/** Whether an actor is the owner speaking by shape: a user, or a connector the connection attests as the owner. Who the user is
+ *  (and that the connection may attest) is `policy.isOwnerPrincipal`'s to check; `OWNER_AUTHOR_SQL` is this rule over a JSON column. */
+export const ownerSaid = (a: Actor): boolean => a.kind === "user" || (a.kind === "connector" && a.attestedOwner === true);
+/** `ownerSaid` over an `Actor` JSON column (`col` is the column's SQL name). */
+export const OWNER_AUTHOR_SQL = (col: string): string => `(${col}->>'kind' = 'user' or (${col}->>'kind' = 'connector' and ${col}->>'attestedOwner' = 'true'))`;
 
 export const Input = z.object({ sender: Actor, authority: Authority, body: z.unknown() });
 export type Input = z.infer<typeof Input>;
@@ -68,13 +108,31 @@ export type Refusal = { kind: "refused"; code: string; why: string };
 export const TOOL_RESULT_MAX = 16_000;
 export const refuse = (code: string, why: string): Refusal => ({ kind: "refused", code, why });
 
-/** The channel modules a notice to the owner tries, in order, when the owner saved no list (the `channels` setting's default). */
-export const NOTICE_CHANNELS: readonly string[] = ["slack", "channel-telegram", "channel-push", "whatsapp"];
 
 /** A plain JSON object (not null, not an array). */
 export const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const REPO = /^[\w.-]{1,100}\/[\w.-]{1,100}$/;
+/** A repository as `owner/name`: each part up to 100 letters, digits, `_`, `.` or `-`. */
+export const Repo = z.string().regex(REPO, "owner/name");
+export const isRepo = (v: string): boolean => REPO.test(v);
+/** The github module's setting listing the repos whose agent commits, branches and pull requests go out as the owner's sign-in, unsigned (docs/design/github-identity.md). */
+export const OWNER_REPOS_SETTING = "github_human_repos";
+/** The repos a saved `OWNER_REPOS_SETTING` value lists. */
+export const ownerRepoList = (v: unknown): string[] => (Array.isArray(v) ? v.filter((r): r is string => typeof r === "string" && isRepo(r)) : []);
+/** Whether `repo` is one of `repos` (compared case-insensitively). */
+export const ownerListed = (repos: readonly string[], repo: string): boolean => repos.some((r) => r.toLowerCase() === repo.toLowerCase());
 /** What a caught value says: an Error's message, anything else as text. */
 export const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
+/** Order of two core release names, part by part as numbers (core-2026.12.20 < core-2026.12.20.1 < core-2026.12.21). */
+export function compareCore(a: string, b: string): number {
+  const [x, y] = [a, b].map((s) => s.replace(/^core-/, "").split(".").map(Number));
+  for (let i = 0; i < 4; i++) {
+    const d = (x?.[i] ?? 0) - (y?.[i] ?? 0);
+    if (d) return Math.sign(d);
+  }
+  return 0;
+}
 
 // `box`: the call comes from an agent box (ADR 0024), which acts for the attempt only while it is at that generation.
 export type AttemptRef = { ws: WorkspaceId; agent: AgentId; task: TaskId; attempt: AttemptId; fence: number; authority: Authority; box?: { sandbox: string; gen: number } };
@@ -104,7 +162,7 @@ export const ModuleServiceSpec = z.strictObject({
   command: z.array(z.string()).optional(),
   env: z.record(z.string(), z.string()),
   volume: z.boolean(),
-  limits: z.strictObject({ memoryMb: z.number().int().positive(), cpus: z.number().positive(), pids: z.number().int().positive() }),
+  limits: z.strictObject({ memoryMb: z.number().int().positive(), cpus: z.number().positive().optional(), pids: z.number().int().positive() }),
 });
 export type ModuleServiceSpec = z.infer<typeof ModuleServiceSpec>;
 
@@ -119,6 +177,8 @@ const fnv64 = (text: string): string => {
  * and a digest of the exact pair, so `alpha-beta`/`echo` and `alpha`/`beta-echo` never share a name, within one DNS label.
  */
 export const serviceName = (module: string, service: string) => `aidenhq-${`${module}-${service}`.slice(0, 30)}-${fnv64(`${module}\0${service}`)}`;
+/** The vault file holding the bearer of an official service declared with `credential`: made by the updater, read by the kernel. */
+export const serviceTokenFile = (module: string, service: string) => `${module}_${service}_token`.replaceAll("-", "_");
 
 // The updater's settings contract (`PUT /config` and its answer), shared by the kernel and the standalone updater. The
 // kernel sends one revision's host values; the updater answers for exactly that revision.
@@ -126,11 +186,12 @@ export const HostConfig = z.strictObject({
   revision: z.string().min(1),
   auto_update: z.enum(["on", "off"]).nullable(),
   timezone: z.string().nullable(),
-  exposure: z.enum(["public", "tailscale", "cloudflare", "local", "gateway"]).nullable(),
-  domain: z.string().optional(),
+  exposure: z.enum(["public", "tailscale", "local", "gateway"]).nullable(),
+  // Sent only to an updater that lists the "telemetry" capability: an older one refuses a body with an unknown key.
+  telemetry: z.boolean().optional(),
+  // The id of the owner's latest telemetry change: a new one tells the updater consent moved even when the value is the same.
+  telemetry_cut: z.string().optional(),
   app_front: z.string().optional(),
-  // Every hostname an enabled app, or My apps, is shared at: the Cloudflare tunnel routes each, whatever its zone.
-  app_hosts: z.array(z.string()).optional(),
   deadman_url: z.string().optional(),
   // Official modules' foreign runtimes on (the release's `foreign`), by module name.
   foreign_enabled: z.array(z.string()),
@@ -168,19 +229,11 @@ export const MarketplacePin = z.strictObject({
   url: z.string().max(300).regex(PIN_URL, "an https URL or an absolute local path"),
   path: z.string().max(300).refine(pinPath, "a relative folder inside the repository"),
   sha: z.string().regex(/^[0-9a-f]{40}$/),
+  // What the owner was shown at install or update (the effective-access preview): each agent key's tools as
+  // `<connection>.<tool>:<access>`. A publish that would hand out more is refused until the owner reviews it again.
+  consent: z.record(z.string().max(64), z.array(z.string().max(200).regex(/^[^:]+:(read|write|destructive)$/)).max(20_000)).optional(),
 });
 export type MarketplacePin = z.infer<typeof MarketplacePin>;
-
-/** Whether `tz` is a named IANA zone (Asia/Dubai, UTC), never a numeric offset: Postgres reads offsets with the opposite sign to Intl. */
-export function validZone(tz: string): boolean {
-  if (!/^[A-Za-z][A-Za-z0-9_+-]*(\/[A-Za-z0-9_+-]+)*$/.test(tz)) return false;
-  try {
-    new Intl.DateTimeFormat("en-US", { timeZone: tz });
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 /** A tool's name as a model calls it: `<connection>__<tool>`, 1-64 of a-z, A-Z, 0-9, _ and -. */
 export const TOOL_NAME = /^[a-zA-Z0-9_-]{1,64}$/;
@@ -188,19 +241,45 @@ export const modelToolName = (connection: string, tool: string) => `${connection
 
 // One converted validator per distinct schema text, so a schema is compiled once however often its tool is called.
 const validators = new Map<string, z.ZodType | { unreadable: string }>();
+// JSON Schema patterns are ECMA-262 regexes; Zod 4 compiles them without `u`, so unicode property escapes match literal text.
+function unicodePatterns(value: unknown, seen = new WeakSet<object>()): void {
+  if (value === null || typeof value !== "object" || value instanceof RegExp || seen.has(value)) return;
+  seen.add(value);
+  if (Array.isArray(value)) {
+    for (const item of value) unicodePatterns(item, seen);
+    return;
+  }
+  if (!isMap(value)) return;
+  const zod = value._zod;
+  const def = isMap(zod) && isMap(zod.def) ? zod.def : undefined;
+  if (def && def.check === "string_format" && def.format === "regex" && def.pattern instanceof RegExp) {
+    const pattern = def.pattern;
+    if (!pattern.flags.includes("u")) {
+      try {
+        def.pattern = new RegExp(pattern.source, `${pattern.flags}u`);
+      } catch {
+        // A legacy pattern that is valid only without `u` keeps its original regex.
+      }
+    }
+  }
+  for (const item of Object.values(value)) unicodePatterns(item, seen);
+}
 /** The validator for a tool's JSON input schema, or why it cannot be read. The loop and the module host share it. */
 export function inputValidator(schema: Record<string, unknown>): z.ZodType | { unreadable: string } {
   const key = JSON.stringify(schema);
   let v = validators.get(key);
-  if (v === undefined) {
-    try {
-      v = z.fromJSONSchema(schema);
-    } catch (err) {
-      v = { unreadable: `its input schema cannot be read (${err instanceof Error ? err.message.slice(0, 200) : "unreadable"})` };
-    }
-    validators.set(key, v);
-  }
+  if (v === undefined) validators.set(key, (v = schemaValidator(schema)));
   return v;
+}
+/** The same, not kept: for a schema made for one call. */
+export function schemaValidator(schema: Record<string, unknown>): z.ZodType | { unreadable: string } {
+  try {
+    const compiled = z.fromJSONSchema(schema);
+    unicodePatterns(compiled);
+    return compiled;
+  } catch (err) {
+    return { unreadable: `its input schema cannot be read (${err instanceof Error ? err.message.slice(0, 200) : "unreadable"})` };
+  }
 }
 
 /**
@@ -237,6 +316,8 @@ export function toolUnavailable(connection: string, tool: string, schema: unknow
   const v = inputValidator(Object.fromEntries(Object.entries(schema)));
   return "unreadable" in v ? `tool ${tool}: ${v.unreadable}` : undefined;
 }
+export const TOOL_LIST_UNREAD = "its module did not answer its tool list, so it is unavailable until a refresh reads it";
+export const unreadToolDrift = (tool: string) => `tool ${tool}: ${TOOL_LIST_UNREAD}`;
 
 /** The staged-file key (under the asking module) a check's uploaded input is kept under: its sha256, which an `input` spec field names. */
 export const CHECK_INPUT_PREFIX = "check-input:";
@@ -269,18 +350,12 @@ export function askForm(body: string): { text: string; options: string[]; questi
   return { text, options: kept[0]?.options ?? [], questions: questions.length ? questions : [{ question: text, options: [] }] };
 }
 
-/**
- * Where the cutover keeps, under the core's data folder, legacy data the import does not carry: what no official module owns
- * (cutover/archive.ts, written by the updater's root one-shot) and each local module left off (`local-modules/<name>/`). Here
- * because the kernel and the updater both name it.
- */
-export const LEGACY_ARCHIVE = "legacy-archive";
-export const LOCAL_ARCHIVE = `${LEGACY_ARCHIVE}/local-modules`;
 
 // ---- The owner profile's "Owner decisions": one standing decision per `- ` line under that heading (settings keeps them).
 
 export const DECISIONS_HEAD = /^#{1,6}\s+Owner decisions\s*$/i;
 export const DECISIONS_HEADING = /^#{1,6}\s/;
+export const DECISIONS_INTRO = "The owner's standing decisions: rules you follow, and the first place you look before asking anyone. `owner_profile` has their whole profile.";
 /** The decision lines under the profile's "Owner decisions" heading, as written (each a `- ` line). */
 export function ownerDecisions(profile: string): string[] {
   const lines = profile.split("\n");
@@ -290,7 +365,7 @@ export function ownerDecisions(profile: string): string[] {
   return lines.slice(head + 1, end < 0 ? undefined : end).map((l) => l.trim()).filter((l) => /^-\s/.test(l));
 }
 
-// The block every agent run carries (legacy handbooks carried the decisions in every crew agent's text). The decisions are
+// The block every agent run carries. The decisions are
 // the owner's own words (record_decision takes nothing else), so a runtime places it unfenced; the newest are kept when
 // they run long, and `owner_profile` has the rest.
 export const DECISIONS_MAX = 6_000;
@@ -308,7 +383,7 @@ export function ownerDecisionsBlock(profile: string): string {
   const more = lines.length - kept.length;
   return [
     "## Owner decisions",
-    "The owner's standing decisions: rules you follow, and the first place you look before asking anyone. `owner_profile` has their whole profile.",
+    DECISIONS_INTRO,
     kept.join("\n"),
     more ? `(${more} older decision${more === 1 ? "" : "s"} in \`owner_profile\`.)` : "",
   ]
@@ -338,6 +413,8 @@ const holds = (t: z.infer<typeof Test>, a: AgentView): boolean[] => [
   ...Object.entries(t.fields ?? {}).map(([f, v]) => (v === true ? a.fields[f] != null && a.fields[f] !== false : a.fields[f] === v)),
 ];
 export const applies = (p: PromptApplies, a: AgentView) => holds(p.when ?? {}, a).every(Boolean) && !holds(p.unless ?? {}, a).some(Boolean);
+/** The prompts whose selectors hold for the agent: the only ones its context renders or ranks its tools by. */
+export const selectPrompts = <P extends { applies: PromptApplies }>(prompts: readonly P[], a: AgentView): P[] => prompts.filter((p) => applies(p.applies, a));
 
 // HTML comments are invisible on the Board, so text hidden in them never reaches the model as if a person had shown it.
 export const stripHidden = (text: string) => text.replace(/<!--[\s\S]*?-->/g, "");
@@ -351,3 +428,68 @@ export function cap(text: string, max: number): string {
   const kept = head(text, max);
   return `${kept}…(cut ${text.length - kept.length} chars)`;
 }
+
+/** Runs `fn` now and then every `ms`, never two at once (a slow run makes the next one wait rather than stack up); a failure is
+ *  logged under `name`, once per cause until a run succeeds. */
+export function every(name: string, ms: number, fn: () => Promise<unknown>): { stop(): void } {
+  let busy = false;
+  let last = "";
+  const run = async () => {
+    if (busy) return;
+    busy = true;
+    try {
+      await fn();
+      last = "";
+    } catch (e) {
+      const text = errText(e);
+      if (text !== last) {
+        // `name` is usually `component: what` (the updater's jobs, the kernel's loops).
+        const at = name.indexOf(": ");
+        log("error", at < 0 ? "kernel" : name.slice(0, at), `${at < 0 ? name : name.slice(at + 2)} failed:`, text);
+      }
+      last = text;
+    } finally {
+      busy = false;
+    }
+  };
+  void run();
+  const timer = setInterval(() => void run(), ms);
+  return { stop: () => clearInterval(timer) };
+}
+
+/** Asks `probe` (given the time left) every `every` ms until it says yes; past `ms` it throws `<what> did not happen within N s`. */
+export async function until(what: string, ms: number, probe: (leftMs: number) => Promise<boolean>, o: { every?: number; now?: () => number; sleep?: (ms: number) => Promise<unknown> } = {}): Promise<void> {
+  const now = o.now ?? Date.now;
+  const sleep = o.sleep ?? ((t: number) => new Promise((r) => setTimeout(r, t)));
+  const end = now() + ms;
+  for (;;) {
+    if (await probe(Math.max(end - now(), 1_000))) return;
+    if (now() >= end) throw new Error(`${what} did not happen within ${Math.round(ms / 1000)} s`);
+    await sleep(o.every ?? 500);
+  }
+}
+
+/** The kernel's `GET /ready` answer (lifecycle/open.ts `mountLifecycle` writes it): held, with the release it is prepared as once
+ *  its checks passed; the database down; or ready, with its release and install id. The one reader every probe compares fields of. */
+type ReadyState = { state: "held"; prepared?: string } | { state: "db-down"; release: string } | { state: "ready"; release: string; install?: string } | { state: "unknown" };
+export function readyState(status: number, body: string): ReadyState {
+  const [mark, a, b] = body.trim().split(" ");
+  if (status >= 200 && status < 300 && mark === "aidenhq-ready" && a) return { state: "ready", release: a, ...(b ? { install: b } : {}) };
+  if (status === 503 && mark === "aidenhq-held") return a === "prepared" && b ? { state: "held", prepared: b } : { state: "held" };
+  if (status === 503 && mark === "aidenhq-db-down" && a) return { state: "db-down", release: a };
+  return { state: "unknown" };
+}
+export type { RunEndCode, ToolFailure } from "./telemetry.ts";
+export { AnswerVerdict, Capability, EligibleOffer, isBound, Principal, RequestPolicy, Visibility, ToolOutside, type Delivery, type PolicyCall, type Provenance, type Release, type RequestCode, type RequestFacts, type RequestRefusal, UNBOUND } from "./request.ts";
+export { AskAudience, Cell, PrincipalFacts, POLICY_KINDS, REQUEST_CODES, Tier } from "./request.ts"; // test seam: Lane 0 contract; the services card (L3) and the decision log (L1, L8) read them; L4 writes ask_audiences and principal_facts, L5 reads them
+
+/** A declared browser sign-in a chat may ask the owner to connect: the scopes each optional group adds, and what the module says about using it for a kind of access. */
+/** `setup`: the module's own setup flow, and whether Connect still needs it to make its sign-in app first. */
+export type ConnectOffer = { connection: string; module: string; label: string; setup: "needed" | "done" | "none"; groups: Record<string, readonly string[]>; access?: Record<string, { label: string; scopes?: string[] | undefined; before?: string | undefined }> };
+/** Whether a connection holds a usable sign-in for what was asked: `no_access` is signed in without the access. */
+export type Holding = "held" | "no_access" | "none";
+export type ConnectSignins = { offers(): ConnectOffer[]; holds(connection: string, o?: { account?: string; scopes?: readonly string[] }): Promise<Holding> };
+
+/** An account's name on a connection, as Connections lists it: not an email address. */
+export const ACCOUNT = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+export { runCause } from "./run-cause.ts";

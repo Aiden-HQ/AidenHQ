@@ -5,7 +5,7 @@ import { closeSync, fsyncSync, openSync, readFileSync, renameSync, writeFileSync
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import { CutoverState } from "./decide-cutover.ts";
-import { NIGHT_RETRIES, RETRY_BACKOFF_MS, Retries, UpdaterState } from "./decide.ts";
+import { Chain, Retries, UpdaterState, retryAfter } from "./decide.ts";
 
 export const STATE_DIR = "/var/lib/aidenhq/updater";
 
@@ -83,7 +83,7 @@ export function openEpisodes(list: Alert[]): Map<string, string> {
 const Alerts = z.array(Alert);
 
 /** The cutover's own record, `cutover.json` beside state.json, written the same way. */
-export interface CutoverStore {
+interface CutoverStore {
   read(): Promise<CutoverState | null>;
   write(s: CutoverState): Promise<void>;
 }
@@ -104,6 +104,17 @@ export function cutoverStore(dir: string, fs: Fs = nodeFs): CutoverStore {
   };
 }
 
+export type ChainStore = { read(): Promise<Chain | null>; write(c: Chain | null): Promise<void> };
+
+/** `chain.json` beside state.json: the update chain the night or Update now opened (decide.ts `chainOf`); none when absent. */
+export function chainStore(dir: string, fs: Fs = nodeFs): ChainStore {
+  const path = join(dir, "chain.json");
+  return {
+    read: async () => readParsed(fs, Chain.nullable(), path),
+    write: async (c) => writeAtomic(fs, path, `${JSON.stringify(c)}\n`),
+  };
+}
+
 export interface StateStore {
   read(): Promise<UpdaterState | null>;
   write(s: UpdaterState): Promise<void>;
@@ -115,14 +126,18 @@ export interface StateStore {
   ack(ids: string[]): Promise<void>;
   /** The night's retry records, keyed by release, `retries.json` beside state.json. */
   retries(): Promise<Retries>;
-  /** The pull-only failure of `release` at `at`: its next try waits the backoff, and is not counted past the cap. The first
+  /** The pre-stop failure of `release` at `at`: its next try waits the backoff, and is not counted past the cap. The first
    * failure records 0 retries; each later failure adds one, so the cap allows `NIGHT_RETRIES` retries after it. */
   retryFailed(release: string, at: Date): Promise<void>;
-  /** A manual (Update now) pull failure of an already-recorded `release` at `at`: its backoff moves on, but the attempt is not
+  /** A manual (Update now) pre-stop failure of an already-recorded `release` at `at`: its backoff moves on, but the attempt is not
    * counted, so the owner's own try never uses up a nightly retry. */
   retryDefer(release: string, at: Date): Promise<void>;
   /** The release installed (or no longer worth retrying): forget its record. */
   retryClear(release: string): Promise<void>;
+  /** A run settled (or a settled one was resumed): wire.ts journals its outcome for product telemetry. */
+  settled?(s: UpdaterState): Promise<void>;
+  /** A host problem an install or update found (wire.ts journals it for product telemetry), once per `episode`. */
+  problem?(check: "box_network", episode: string): Promise<void>;
 }
 
 /** How long a write to alerts.json or retries.json waits for another updater process's write (each lasts milliseconds). */
@@ -177,22 +192,12 @@ export function fileStore(dir: string, fs: Fs = nodeFs, now: () => Date = () => 
     }),
     retries,
     retryFailed: (release, at) => exclusive(async () => {
-      const all = await retries();
-      // The same settled failure told again (a restart's resume) is not another attempt.
-      if (all[release]?.at === at.toISOString()) return;
-      // No record yet is the initial failed pull: 0 retries used, not one.
-      const seen = all[release]?.attempts ?? -1;
-      const attempts = Math.min(seen + 1, NIGHT_RETRIES);
-      all[release] = { attempts, at: at.toISOString(), after: new Date(at.getTime() + RETRY_BACKOFF_MS).toISOString() };
-      writeAtomic(fs, retriesPath, `${JSON.stringify(all, null, 2)}\n`);
+      const next = retryAfter(await retries(), release, at, true);
+      if (next) writeAtomic(fs, retriesPath, `${JSON.stringify(next, null, 2)}\n`);
     }),
     retryDefer: (release, at) => exclusive(async () => {
-      const all = await retries();
-      const seen = all[release];
-      // Nothing recorded is a first manual try: there is no nightly schedule to move on, so it records nothing.
-      if (!seen || seen.at === at.toISOString()) return;
-      all[release] = { ...seen, at: at.toISOString(), after: new Date(at.getTime() + RETRY_BACKOFF_MS).toISOString() };
-      writeAtomic(fs, retriesPath, `${JSON.stringify(all, null, 2)}\n`);
+      const next = retryAfter(await retries(), release, at, false);
+      if (next) writeAtomic(fs, retriesPath, `${JSON.stringify(next, null, 2)}\n`);
     }),
     retryClear: (release) => exclusive(async () => {
       const all = await retries();

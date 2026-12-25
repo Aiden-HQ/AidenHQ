@@ -13,17 +13,29 @@
     "max-params": ["warn", { "max": 4 }]
   },
   "overrides": [
-    { "files": ["core/**"], "rules": { "typescript/no-explicit-any": "error", "aidenhq/no-as-assertion": "error", "aidenhq/no-lint-suppress": "error" } },
+    { "files": ["core/**", "scripts/**", "ops/**", "lint/**", ".github/**"], "rules": { "typescript/no-explicit-any": "error", "aidenhq/no-as-assertion": "error", "aidenhq/no-lint-suppress": "error" } },
+    { "files": ["core/**", "scripts/**", "ops/**"], "rules": { "aidenhq/no-host-date-parts": "error", "aidenhq/no-zoneless-date-format": "error", "aidenhq/no-zoneless-wall-clock": "error", "aidenhq/no-sqlite-now": "error" } },
     { "files": ["core/src/**"], "rules": { "aidenhq/no-engine-sql": "error" } },
     { "files": ["core/src/engine/**"], "rules": { "aidenhq/no-engine-sql": "off" } },
-    { "files": ["scripts/**"], "rules": { "aidenhq/no-silent-catch": "warn" } },
+    { "files": ["core/src/**"], "rules": { "aidenhq/no-task-status-sql": "error" } },
+    { "files": ["core/src/kinds/sql.ts"], "rules": { "aidenhq/no-task-status-sql": "off" } },
+    { "files": ["core/src/**"], "rules": { "aidenhq/no-advisory-key-sql": "error", "no-console": "error" } },
+    // The updater, proc and the standalone bundler print their own process output (a CLI's answer, a worker's lines); log() is the one console call.
+    { "files": ["core/src/updater/**", "core/src/proc/**", "core/src/modhost/bundle.ts", "core/src/kinds/log.ts"], "rules": { "no-console": "off" } },
+    { "files": ["core/src/store/locks.ts"], "rules": { "aidenhq/no-advisory-key-sql": "off" } },
+    { "files": ["core/src/**"], "rules": { "aidenhq/no-error-text-in-error-log": "error" } },
+    { "files": ["core/src/**"], "rules": { "aidenhq/no-race-timeout": "error" } },
+    { "files": ["core/src/**"], "rules": { "aidenhq/no-module-name-lookup": "error" } },
+    { "files": ["core/src/code/computers.ts"], "rules": { "aidenhq/no-module-name-lookup": "off" } },
+    // proc owns `within`; the updater is compiled on its own, and the apps, sandbox and kube loops adopt it separately.
+    { "files": ["core/src/proc/**", "core/src/updater/**", "core/src/kube/**", "core/src/apps/**", "core/src/sandbox/**"], "rules": { "aidenhq/no-race-timeout": "off" } },
+    { "files": ["scripts/**", "core/src/**"], "rules": { "aidenhq/no-silent-catch": "warn" } },
     { "files": ["**/*.test.ts", "**/*.test.tsx", "**/test/**", "**/fixtures/**"], "rules": { "aidenhq/no-test-env": "off", "aidenhq/no-legacy-names": "off", "aidenhq/no-silent-catch": "off", "max-params": "off" } },
     { "files": ["core/**/*.test.ts", "core/test/**"], "rules": { "typescript/no-explicit-any": "off", "aidenhq/no-as-assertion": "off" } },
-    { "files": ["core/modules/code-review/recipe/**", "core/modules/code-review/test/recipe/**", "core/modules/approval-carry/recipe/responses.ts", "core/modules/approval-carry/recipe/provider.ts", "core/modules/ship/recipe/responses.ts", "core/modules/ship/recipe/provider.ts"], "rules": { "typescript/no-explicit-any": "off", "aidenhq/no-as-assertion": "off" } },
-    { "files": ["core/image/ui-review/**"], "rules": { "typescript/no-explicit-any": "off", "aidenhq/no-as-assertion": "off" } },
-    { "files": ["core/modules/engineering/skills/supply-chain/best-version.ts", "core/modules/ci/template/.github/supply-chain/**"], "rules": { "typescript/no-explicit-any": "off", "aidenhq/no-as-assertion": "off" } },
     { "files": ["core/modules/apps-platform/starter/src/components/ui/**"], "rules": { "aidenhq/no-legacy-names": "off" } },
-    { "files": ["core/modules/apps-platform/starter/**"], "rules": { "typescript/no-explicit-any": "off", "aidenhq/no-as-assertion": "off", "aidenhq/no-lint-suppress": "off" } }
+    { "files": ["core/modules/apps-platform/starter/**"], "rules": { "typescript/no-explicit-any": "off", "aidenhq/no-as-assertion": "off", "aidenhq/no-lint-suppress": "off" } },
+    // Browser code formats in the viewer's zone; tests and fixtures are not server code.
+    { "files": ["**/web/**", "**/starter/src/**", "**/starter/e2e/**", "**/app-starter/src/**", "**/app-starter/e2e/**", "**/design-system/**", "**/page-kit.js", "**/public/**", "scripts/lint/**", "**/test/**", "**/*.test.*", "**/dist/**", "**/fixtures/**", "**/evals/**", "**/vendor/**"], "rules": { "aidenhq/no-host-date-parts": "off", "aidenhq/no-zoneless-date-format": "off", "aidenhq/no-zoneless-wall-clock": "off", "aidenhq/no-sqlite-now": "off" } }
   ],
   "ignorePatterns": ["node_modules", "dist", "data", "core/web/**", "**/vendor/**"]
 }

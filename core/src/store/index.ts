@@ -1,12 +1,18 @@
 import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import pg from "pg";
-import type { Config } from "../config/index.ts";
-import { BASELINE_MIGRATION } from "../kinds/index.ts";
+import { z } from "zod";
+import { BASELINE_MIGRATION, WorkspaceId, log } from "../kinds/index.ts";
+import { backoff } from "@aidenhq/core-sdk";
 
+export { cut, LIMIT, list, type List } from "./list.ts";
+export { lockNumbering, lockDeclarations, lockPart, lockChat, lockBlockers, lockTeam, tryLockRoutine, lockRoutinesOf, lockAppsReconcile, lockIncident, lockSigninPage, lockSpendPage, lockAutonomy, lockRevisions, lockHostRevisions, lockNotice, lockNotifyBrake, lockSpendKey, lockOutsideAdmit, lockBoundStart, lockMemory, lockAgentsRead, lockAppRole, lockAppRoute, lockAppThread, lockSummon, lockKeyWraps, lockSetupLink, lockProof, lockAppSchema, lockFiling, lockVolume, tryLockVolume, lockCredentials } from "./locks.ts";
+import { lockMigrations } from "./locks.ts";
 export { setBySql } from "./set-by.ts";
-export { scopeEmpty, sourceEmpty, type RowsQuery } from "./source-probe.ts";
+export { RESERVED_TABLES, scopesEmpty, sourceEmpty, type RowsQuery } from "./source-probe.ts";
 export type Tx = pg.PoolClient;
+/** Every workspace of the install. */
+export const workspaces = async (store: { pool: pg.Pool }): Promise<WorkspaceId[]> => (await store.pool.query("select id from core.workspaces")).rows.map((r) => WorkspaceId.parse(r.id));
 /** One lock for every change to a login's catalog rows (`grant connect on database`, `revoke create on schema public`, `alter role`):
  * they update one shared tuple (the database's, `public`'s), so two provisioners at once fail with "tuple concurrently updated".
  * Taken first in the transaction that makes them, held to its end. A table in `core`, not an advisory lock: app, module and
@@ -30,10 +36,10 @@ export function afterCommit(tx: Tx, fn: () => void): void {
   else fn();
 }
 
-export function openStore(cfg: Config, o: { role: "app" | "owner" } = { role: "app" }): Store {
-  const conn = connection(cfg, o.role);
+export function openStore(databaseUrl: string, o: { role: "app" | "owner" } = { role: "app" }): Store {
+  const conn = connection(z.url({ protocol: /^postgres(ql)?$/ }).parse(databaseUrl), o.role);
   const pool = new pg.Pool(conn);
-  pool.on("error", (err) => console.error("store: idle connection failed", err.message));
+  pool.on("error", (err) => log("error", "store", "idle connection failed", err));
   const listeners = new Set<Promise<{ close(): Promise<void> }>>();
   return {
     pool,
@@ -76,9 +82,9 @@ export function openStore(cfg: Config, o: { role: "app" | "owner" } = { role: "a
 // the login role. pg lets a URL's own `options` replace the config's, so the URL's are folded in with the role last.
 // JIT is off: the kernel's queries are short, and a correlated subquery's cost estimate made Postgres compile them for
 // hundreds of milliseconds each (415 of a 526 ms spend check).
-function connection(cfg: Config, role: "app" | "owner"): pg.ClientConfig {
-  if (role === "owner") return { connectionString: cfg.databaseUrl };
-  const url = new URL(cfg.databaseUrl);
+function connection(databaseUrl: string, role: "app" | "owner"): pg.ClientConfig {
+  if (role === "owner") return { connectionString: databaseUrl };
+  const url = new URL(databaseUrl);
   const own = url.searchParams.get("options");
   url.searchParams.delete("options");
   return { connectionString: url.toString(), options: [own, "-c jit=off -c role=aidenhq_app"].filter(Boolean).join(" ") };
@@ -87,7 +93,7 @@ function connection(cfg: Config, role: "app" | "owner"): pg.ClientConfig {
 async function listenOn(conn: pg.ClientConfig, channel: string, h: Listener, closed: () => void): Promise<{ close(): Promise<void> }> {
   let client: pg.Client | undefined;
   let stopped = false;
-  let backoff = 1000;
+  let failures = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const connect = async () => {
     const c = new pg.Client(conn);
@@ -105,7 +111,7 @@ async function listenOn(conn: pg.ClientConfig, channel: string, h: Listener, clo
       throw err;
     }
     ready = true;
-    backoff = 1000;
+    failures = 0;
   };
   const lost = (c: pg.Client) => {
     if (stopped || client !== c) return;
@@ -116,9 +122,9 @@ async function listenOn(conn: pg.ClientConfig, channel: string, h: Listener, clo
         if (stopped) return;
         connect().then(
           () => { if (!stopped) h.reconnected(); },
-          () => { backoff = Math.min(backoff * 2, 30_000); retry(); },
+          () => { failures++; retry(); },
         );
-      }, backoff);
+      }, backoff(failures, { firstMs: 1000, maxMs: 30_000 }));
     };
     retry();
   };
@@ -142,7 +148,7 @@ export async function loginPool(databaseUrl: string, user: string, password: str
   url.password = password;
   for (const k of ["user", "password", "options"]) url.searchParams.delete(k);
   const pool = new pg.Pool({ connectionString: url.toString(), max });
-  pool.on("error", (err) => console.error(`store: ${user} database connection failed`, err.message));
+  pool.on("error", (err) => log("error", "store", `${user} database connection failed`, err));
   const who = await pool.query("select current_user as u");
   if (who.rows[0]?.u !== user) {
     await pool.end();
@@ -151,23 +157,34 @@ export async function loginPool(databaseUrl: string, user: string, password: str
   return pool;
 }
 
-const MIGRATE_LOCK = 7_204_118_001;
-
-/** A migration file: `NNNN_name.sql` (in the product only `0000_baseline.sql`) or `YYYYMMDDHHMM_name.sql`, a UTC timestamp.
+/** A migration file: `NNNN_name.sql` (in the product only the baseline) or `YYYYMMDDHHMM_name.sql`, a UTC timestamp.
  * Both sort by full file name, the numbered ones first. */
 export const MIGRATION_FILE = /^(\d{4}|\d{12})_.+\.sql$/;
 
-// The ledger of an install from before the squash: exactly the 103 files the baseline replaces, by name and sha256 (the
-// sha256 of their sorted `name sha256\n` lines).
-const SQUASHED = { ledger: "c8026fe107223613ae10c03ec149691ef8e7d80b08a186c098e446650e6772f8", release: "core-2026.12.10.1" };
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
+// A file may declare, beside it in `<file>.accepted`, its own sha first and then the ledger shas a shipped release left
+// for it in another form (one sha256 per line; blank and `#` lines skipped). Only that file, at that sha, accepts them.
+export async function acceptedLedgerShas(at: string | URL, sha: string): Promise<Set<string>> {
+  let text: string;
+  try {
+    text = await readFile(at, "utf8");
+  } catch (err: unknown) {
+    if (err instanceof Error && "code" in err && err.code === "ENOENT") return new Set();
+    throw err;
+  }
+  const [current, ...before] = text.split(/\s+/).filter((s) => /^[0-9a-f]{64}$/.test(s));
+  return current === sha ? new Set(before) : new Set();
+}
+// A squash's baseline names the ledger it replaces on its first line: the sha256 of the replaced files' sorted `name sha256\n`
+// lines, and the release whose migrator a host below them updates through first.
+const REPLACES = /^-- replaces: ([0-9a-f]{64}) through (\S+)\n/;
 
 // Order and edit refusal [R:core.migration-order]. One run holds one advisory lock and one transaction, so a second
 // runner waits and then finds everything applied, and a failed file leaves nothing half-applied.
 export async function migrate(store: Store, dir: URL): Promise<{ applied: string[] }> {
   const files = (await readdir(dir)).filter((f) => MIGRATION_FILE.test(f)).sort();
   return store.tx(async (tx) => {
-    await tx.query("select pg_advisory_xact_lock($1)", [MIGRATE_LOCK]);
+    await lockMigrations(tx);
     await tx.query("create schema if not exists core_meta");
     await tx.query(
       "create table if not exists core_meta.migrations (name text primary key, sha256 text not null, applied_at timestamptz not null default now())",
@@ -180,25 +197,33 @@ export async function migrate(store: Store, dir: URL): Promise<{ applied: string
     );
     const rows = await tx.query<{ name: string; sha256: string }>("select name, sha256 from core_meta.migrations");
     const done = new Map(rows.rows.map((r) => [r.name, r.sha256]));
+    const names = new Set(files);
     const baseline = read.find((m) => m.name === BASELINE_MIGRATION);
-    if (baseline && done.size > 0 && !done.has(BASELINE_MIGRATION)) {
-      // An install the old files built: its schema is the baseline's, so the baseline is recorded as applied in their place.
-      const ledger = [...done].sort(([a], [b]) => (a < b ? -1 : 1)).map(([name, sha]) => `${name} ${sha}\n`);
-      if (sha256(ledger.join("")) !== SQUASHED.ledger) {
-        throw new Error(`this database's ${done.size} migrations from before the baseline are not the ones it replaces: update through ${SQUASHED.release} first`);
+    if (baseline && done.size > 0 && !done.has(baseline.name)) {
+      // A ledger from before a squash (ADR 0042): the rows no file names any more must be exactly the files the baseline
+      // replaced, and then the baseline is recorded in their place, not applied. Rows of files after the squash stay.
+      const replaces = REPLACES.exec(baseline.sql);
+      const gone = [...done.keys()].filter((n) => !names.has(n)).sort();
+      if (!replaces || sha256(gone.map((n) => `${n} ${done.get(n)}\n`).join("")) !== replaces[1]) {
+        throw new Error(`this database's migrations are from before the baseline: update through ${replaces?.[2] ?? "core-2026.12.10.22"} first`);
       }
-      await tx.query("delete from core_meta.migrations");
+      await tx.query("delete from core_meta.migrations where name = any($1)", [gone]);
       await tx.query("insert into core_meta.migrations (name, sha256) values ($1, $2)", [baseline.name, baseline.sha256]);
-      done.clear();
+      for (const n of gone) done.delete(n);
       done.set(baseline.name, baseline.sha256);
     }
-    const names = new Set(files);
     for (const name of done.keys()) if (!names.has(name)) throw new Error(`applied migration ${name} has no file`);
     const pending = [];
     for (const m of read) {
       const was = done.get(m.name);
       if (/^\s*(begin|commit|rollback)\s*;/im.test(m.sql)) throw new Error(`${m.name} controls its own transaction; the runner owns it`);
-      if (was !== undefined && was !== m.sha256) throw new Error(`${m.name} was edited after it was applied`);
+      if (was !== undefined && was !== m.sha256) {
+        if ((await acceptedLedgerShas(new URL(`${m.name}.accepted`, dir), m.sha256)).has(was)) {
+          await tx.query("update core_meta.migrations set sha256 = $1 where name = $2 and sha256 = $3", [m.sha256, m.name, was]);
+          continue;
+        }
+        throw new Error(`${m.name} was edited after it was applied`);
+      }
       if (was === undefined) pending.push(m);
     }
     for (const m of pending) {

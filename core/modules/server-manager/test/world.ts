@@ -4,7 +4,6 @@
 import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadConfig } from "../../../src/config/index.ts";
 import { type ModuleHost, type SettingsView } from "../../../src/modhost/index.ts";
 import { startCore } from "../../../src/runtime/index.ts";
 import { world } from "../../../test/fixture.ts";
@@ -27,7 +26,7 @@ function root(): string {
   cpSync(here, join(dir, "server-manager"), { recursive: true, filter: (p) => !p.includes("/test") });
   for (const [name, s] of Object.entries(STUBS)) {
     mkdirSync(join(dir, name), { recursive: true });
-    writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${s.manifest}\n`);
+    writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${s.manifest}\n`);
     if (s.agent) {
       mkdirSync(join(dir, name, "agents", s.agent), { recursive: true });
       writeFileSync(join(dir, name, "agents", s.agent, "AGENTS.md"), "A stand-in agent.\n");
@@ -62,7 +61,7 @@ async function hostWorld(o: { dirs: { official: string }; livenessMs: number; se
   if (!host) throw new Error("the module host did not start");
   // A second core on the same database and module dirs: what a restart loads. The caller closes it.
   const restart = () =>
-    startCore(loadConfig({ DATABASE_URL: w.db.url }), {
+    startCore(w.db.url, {
       parts: {},
       body: async () => ({}),
       secret: () => "test-secret-0123456789-0123456789-0123456789",

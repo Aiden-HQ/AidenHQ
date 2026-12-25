@@ -1,9 +1,10 @@
-import { clipText, fieldAt, type Connection } from "@aidenhq/core-sdk";
+import { clipText, expandField, fieldAt, signedPaths, type Connection } from "@aidenhq/core-sdk";
+import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import PostalMime, { type Address } from "postal-mime";
-import webpush from "web-push";
+import { generateRequestDetails } from "web-push";
 import { z } from "zod";
-import { hostMatches } from "./host-api.ts";
+import { hostMatches } from "../../sdk/src/setting-checks.ts";
 import { errText, isMap } from "../kinds/index.ts";
 
 // The kernel's trusted side of a planned write ([R:core.one-executor]): what a module's `plan:` returned is checked
@@ -38,6 +39,9 @@ export const Verify = z.object({
   recipient: z.union([Pointer, z.array(Pointer).min(1)]).optional(),
   content: Pointer.extend({ clip: z.number().int().optional() }).optional(),
   raw: z.union([z.string(), z.array(RoutedRaw).min(1)]).optional(),
+  // The route whose mime message may carry attachments after its text part (a send through a draft the owner attached files to), and
+  // the argument that lists them ({ name, sha256 } each): the message carries exactly those files, in that order.
+  attachments: z.object({ route: z.string(), arg: z.string() }).optional(),
   fixed: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
   // The pins hold only on requests whose body value at `at` is one of `in` (Drive takes sendNotificationEmail only on
   // a user or group grant, the only kinds that mail anyone).
@@ -81,10 +85,11 @@ const PlanRequest = z.strictObject({
   // narrows nothing (the route's own list stands).
   permissions: z.array(z.string().regex(/^[a-z_]{1,40}$/)).min(1).max(5).optional(),
   // A read-back after the write: in the JSON answer, the list at `at` (or, with `each`, the lists at `each` in every item of the array at `at`)
-  // must hold `includes` somewhere. An answer that proves it did not (a list without it) fails the write with `why` (Gmail answers a label change
-  // 200 and may leave the thread as it was); an answer that proves nothing (not JSON, no such list) leaves the write unknown. `omitted: "empty"`: the
-  // vendor leaves an empty list out of an item, or of the answer without `each` (Gmail omits `labelIds` from a message with none), so one without it holds nothing.
-  expect: z.strictObject({ at: z.string(), each: z.string().optional(), omitted: z.literal("empty").optional(), includes: z.string().min(1), why: z.string().min(1).max(200) }).optional(),
+  // must hold `includes` and, when `excludes` is given, must not hold it. Without `excludes`, a list that proves it did not fails the write with
+  // `why` (Gmail answers a label change 200 and may leave the thread as it was); with `excludes`, only every read-back showing neither change
+  // proves it left nothing, and one showing only part of it leaves the write unknown, as an answer with no such list (not JSON, no list) does.
+  // `omitted: "empty"`: the vendor leaves an empty list out of an item, or of the answer without `each` (Gmail omits `labelIds` from a message with none), so one without it holds nothing.
+  expect: z.strictObject({ at: z.string(), each: z.string().optional(), omitted: z.literal("empty").optional(), includes: z.string().min(1), excludes: z.string().min(1).optional(), why: z.string().min(1).max(200) }).optional(),
 });
 export type PlanRequest = z.infer<typeof PlanRequest>;
 const Webpush = z.strictObject({
@@ -93,17 +98,17 @@ const Webpush = z.strictObject({
   urgency: z.enum(["low", "normal", "high"]).optional(),
   ttl_s: z.number().int().min(0).max(2_419_200).optional(),
 });
-// A batch restore reads one thread back per entry: one write, then up to 50 GETs (Gmail's batch cap), so the plan holds at most 51 requests.
+// A plan may hold no request for a no-op write (delivered with nothing sent), or up to 201: one write, then up to 200 GETs (a batch restore reads one thread back per entry; gmail_trash reads every targeted message back).
 // `report`: facts the module wants in the write's result beside the vendor's own answer (a batch that left some entries out says which).
 const Report = z.record(z.string(), z.unknown());
-export const Plan = z.union([z.strictObject({ requests: z.array(PlanRequest).min(1).max(51), report: Report.optional() }), z.strictObject({ webpush: Webpush })]);
+export const Plan = z.union([z.strictObject({ requests: z.array(PlanRequest).max(201), report: Report.optional() }), z.strictObject({ webpush: Webpush })]);
 export type Plan = z.infer<typeof Plan>;
 
 /** What is stored as a write's `rendered` and what the executor sends: a plan's requests as the worker wrote them,
  *  bound to their destination (their `$ref`s resolve only at send time), or a push for a stored subscription (encrypted
  *  at send time, so a retried intent hashes the same). */
 const StoredRequest = z.union([PlanRequest, z.strictObject({ webpush: Webpush })]);
-export const Rendered = z.strictObject({ requests: z.array(StoredRequest).min(1), report: Report.optional() });
+export const Rendered = z.strictObject({ requests: z.array(StoredRequest), report: Report.optional() });
 export type Rendered = z.infer<typeof Rendered>;
 
 const scalar = (v: unknown): v is string | number | boolean => typeof v === "string" || typeof v === "number" || typeof v === "boolean";
@@ -123,7 +128,8 @@ export function pointerGet(doc: unknown, pointer: string): unknown {
   return at;
 }
 
-const REF = /^(\d+)#(\/.*)?$/;
+/** A plan's reference to an earlier request's answer: `<index>#<json pointer>`. */
+export const REF = /^(\d+)#(\/.*)?$/;
 const isRef = (v: unknown): v is { $ref: string } => isMap(v) && Object.keys(v).length === 1 && typeof v.$ref === "string";
 function walkRefs(v: unknown, into: string[]): void {
   if (Array.isArray(v)) v.forEach((x) => walkRefs(x, into));
@@ -206,6 +212,8 @@ const addresses = (list: Address[] | undefined): string[] =>
 const addressOf = (s: string) => mailbox((/<([^>]+)>/.exec(s)?.[1] ?? s).trim());
 const lines = (t: string) => t.replace(/\r\n/g, "\n").trimEnd();
 const RECIPIENTS = ["to", "cc", "bcc"];
+/** The files an argument lists, or none when it lists none. */
+const listed = (v: unknown): { name: string; sha256: string }[] => (Array.isArray(v) ? v.flatMap((f) => (isMap(f) && typeof f.name === "string" && typeof f.sha256 === "string" ? [{ name: f.name, sha256: f.sha256 }] : [])) : []);
 
 /** One request decoded with the declared format, as the document its pointers read. A MIME message decodes to the
  *  header and text views `at` names. */
@@ -330,7 +338,7 @@ async function checkRequest(v: Verify, req: PlanRequest, args: Record<string, un
   if (typeof d === "string") return d;
   // A MIME message is checked by its headers and text: recipient and content are its own. A message carried in a JSON body (Gmail's
   // `{ raw, threadId }`) also falls through to the body-field checks, where a pin binds a field such as the draft id it consumes.
-  if (d.mime) return checkMime(v, d.mime, args) ?? (isMap(req.body) ? checkFields(v, d.doc, req, args, url, openers, true) : undefined);
+  if (d.mime) return checkMime(v, d.mime, args, v.attachments !== undefined && onRoute(v.attachments.route, req, url) ? listed(args[v.attachments.arg]) : undefined) ?? (isMap(req.body) ? checkFields(v, d.doc, req, args, url, openers, true) : undefined);
   return checkFields(v, d.doc, req, args, url, openers);
 }
 
@@ -407,14 +415,19 @@ function checkPins(v: Verify, doc: unknown, url: URL): string | undefined {
   return undefined;
 }
 
-function checkMime(v: Verify, m: Awaited<ReturnType<typeof PostalMime.parse>>, args: Record<string, unknown>): string | undefined {
+function checkMime(v: Verify, m: Awaited<ReturnType<typeof PostalMime.parse>>, args: Record<string, unknown>, files: { name: string; sha256: string }[] | undefined): string | undefined {
   // The reader sees the html part, so a message may carry only the text the check read.
   if (m.html) return "a mime message carries a text part only: an html part is not what was checked";
-  if (m.attachments?.length) return "a mime message carries no attachments";
+  const sent = m.attachments ?? [];
+  if (sent.length && files === undefined) return "a mime message carries no attachments";
+  // Where files are allowed, they are exactly the ones the arguments list (what the reviewer was shown): name and bytes, in order.
+  if (files !== undefined && (sent.length !== files.length || sent.some((a, i) => a.filename !== files[i]!.name || createHash("sha256").update(typeof a.content === "string" ? a.content : new Uint8Array(a.content)).digest("hex") !== files[i]!.sha256))) return "the message's attachments are not the files its arguments list";
   const headerOf = (name: string) => m.headers.find((h) => h.key === name.toLowerCase())?.value;
   const count = (name: string) => m.headers.filter((h) => h.key === name.toLowerCase()).length;
-  // One text/plain part: a multipart message could show its reader an alternative the check never compared.
-  if (!/^text\/plain\b/i.test(headerOf("content-type") ?? "text/plain")) return "a mime message is a single text/plain part";
+  // One text/plain part: a multipart message could show its reader an alternative the check never compared. Where attachments are
+  // allowed, a multipart/mixed message is that part followed by files, and its text is the one compared.
+  const type = headerOf("content-type") ?? "text/plain";
+  if (!(sent.length ? /^multipart\/mixed\b/i : /^text\/plain\b/i).test(type)) return sent.length ? "a message with attachments is multipart/mixed" : "a mime message is a single text/plain part";
   // Where replies go is part of who the message reaches: only a pinned Reply-To may be set.
   if (count("reply-to") > 0 && !Object.keys(v.fixed ?? {}).some((k) => k.toLowerCase() === "reply-to")) return "the message has a Reply-To the tool does not declare";
   for (const h of [...RECIPIENTS, "from", "subject", "reply-to", "content-type", "content-transfer-encoding"]) if (count(h) > 1) return `the message has the ${h} header more than once`;
@@ -446,6 +459,9 @@ function checkMime(v: Verify, m: Awaited<ReturnType<typeof PostalMime.parse>>, a
   return undefined;
 }
 
+// Every string a request body holds, at any depth.
+const leaves = (v: unknown): string[] => (typeof v === "string" ? [v] : Array.isArray(v) ? v.flatMap(leaves) : isMap(v) ? Object.values(v).flatMap(leaves) : []);
+
 /** The problem with a plan against the tool's declaration and the signed args, or undefined when it renders what was
  *  signed. A `refs` problem is a plan the executor could never complete. */
 export async function checkPlan(c: Connection, o: { tool: Tool; plan: Plan; args: unknown; allowHttp: boolean }): Promise<string | undefined> {
@@ -454,12 +470,12 @@ export async function checkPlan(c: Connection, o: { tool: Tool; plan: Plan; args
   if (!verify) return "the tool declares no `verify`, so what it plans cannot be checked";
   if (!isMap(args)) return "the arguments are not an object";
   const signs = tool.signs;
-  if (signs !== undefined && verify.content?.arg !== signs) return `a signing tool's verify.content must name its signed field ${signs}`;
+  if (signs !== undefined && verify.content?.arg !== signedPaths(signs)[0]) return `a signing tool's verify.content must name its first signed field ${signedPaths(signs)[0]}`;
   // A clipped body could cut the signature off: only an unsigned push clips.
   if (signs !== undefined && verify.content?.clip) return "a signing tool's content is sent whole: it declares no clip";
   if ("webpush" in plan) {
     // A push endpoint is not one of the connection's hosts, so the connection may hold no credential to send there.
-    if (c.transport.kind !== "http" || c.transport.auth !== "none") return "a webpush goes out on a connection with `auth: none`";
+    if (c.transport.kind !== "http" || c.transport.auth.kind !== "none") return "a webpush goes out on a connection with `auth: { kind: none }`";
     if (verify.format !== "webpush") return `the tool declares verify.format ${verify.format}, and its plan is a webpush`;
     const doc = { subscription: plan.webpush.subscription, payload: plan.webpush.payload };
     for (const [name, pt] of [...recipients(verify).map((p) => ["recipient", p] as const), ["content", verify.content] as const]) {
@@ -489,6 +505,7 @@ export async function checkPlan(c: Connection, o: { tool: Tool; plan: Plan; args
     for (const j of openers) if (!plan.requests.some((r, i) => i > j && viaRef(verify, pointerGet(r.body, pt?.at ?? ""), openers))) return `request ${j}: an opening request must be what a later request's recipient refers to`;
   }
   if (verify.requests !== undefined && plan.requests.length !== verify.requests) return `the plan holds ${plan.requests.length} request(s), and the tool sends exactly ${verify.requests}`;
+  if (signs !== undefined && plan.requests.length === 0) return "a signing tool sends its signed text, so its plan cannot be empty";
   const scoped = new Set([...recipients(verify), ...(verify.content ? [verify.content] : [])].filter((pt) => pt.route !== undefined && fieldAt(args, pt.arg) !== undefined));
   const hasExpect = plan.requests.some((q) => q.expect !== undefined);
   for (const [i, req] of plan.requests.entries()) {
@@ -536,6 +553,19 @@ export async function checkPlan(c: Connection, o: { tool: Tool; plan: Plan; args
     if (bad) return `request ${i}: ${bad}`;
     for (const pt of scoped) if (pt.route !== undefined && onRoute(pt.route, req, target)) scoped.delete(pt);
   }
+  // The other signed fields (a review's line comments) have no pointer of their own: each signed text is one of the request
+  // bodies' strings, one for one, so a rendered comment cannot be swapped for unsigned text.
+  if (signs !== undefined) {
+    const sent = plan.requests.flatMap((r) => leaves(r.body));
+    for (const path of signedPaths(signs).slice(1)) {
+      for (const at of expandField(args, path)) {
+        const text = fieldAt(args, at);
+        const i = typeof text === "string" ? sent.indexOf(text) : -1;
+        if (i < 0) return `the signed text at ${at} is not in the request`;
+        sent.splice(i, 1);
+      }
+    }
+  }
   // A route-scoped pointer the agent gave holds somewhere: the signed words, or the named people, are in the plan.
   for (const pt of scoped) return `${pt.arg} is given, and no request is on ${pt.route ?? ""}`;
   return undefined;
@@ -544,7 +574,7 @@ export async function checkPlan(c: Connection, o: { tool: Tool; plan: Plan; args
 /** The request for a push: encrypted for the subscription (RFC 8291 aes128gcm) with the VAPID header (RFC 8292) signed by
  *  the vault's key. Made at send time, so the stored intent carries neither key and a retried intent hashes the same. */
 export function pushRequest(p: z.infer<typeof Webpush>, sub: { endpoint: string; p256dh: string; auth: string }, vapid: { subject: string; publicKey: string; privateKey: string }): { url: string; headers: Record<string, string>; body: Buffer } {
-  const d = webpush.generateRequestDetails(
+  const d = generateRequestDetails(
     { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } },
     JSON.stringify(p.payload ?? null),
     { TTL: p.ttl_s ?? 86_400, urgency: p.urgency ?? "normal", contentEncoding: "aes128gcm", vapidDetails: vapid },

@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { gateOf, type Change } from "../../src/settings/index.ts";
+import type { Change } from "../../src/settings/index.ts";
 import type { Executor, ReviewHook, SendGate, ToolResult } from "../../src/writes/index.ts";
 import { WriteId, type AgentId, type TaskId } from "../../src/kinds/index.ts";
 import { until } from "../until.ts";
@@ -36,21 +36,12 @@ const autonomy = async (x: SettingsWorld, v: string) => {
 };
 async function write(x: SettingsWorld, agent: AgentId, tool: "send" | "drop", detach = false) {
   const results: ToolResult[] = [];
-  x.bodies.set(agent, async (ctx) => (results.push(await ctx.tool("w", { connection: "chat", tool, args: { text: "hi" }, detachDelivery: detach })), { reply: "done" }));
+  x.bodies.set(agent, async (ctx) => (results.push(await ctx.tool("w", { connection: "chat", tool, args: { text: "hi" }, detachDecision: detach })), { reply: "done" }));
   const task = await x.task(agent);
   return { task, results };
 }
 const pending = (x: SettingsWorld, task: TaskId) =>
   until("a pending decision", async () => (await x.q("select d.* from core.decisions d join core.writes w on w.id = d.write_id where d.state = 'pending' and (w.task_id = $1 or w.wait_task is not null)", [task]))[0]);
-
-test("gateOf follows the table", () => {
-  expect(gateOf("write", "full")).toBe("run");
-  expect(gateOf("destructive", "full")).toBe("review");
-  expect(gateOf("write", "tier0")).toBe("run");
-  expect(gateOf("destructive", "tier0")).toBe("review_then_owner");
-  expect(gateOf("write", "off")).toBe("review_then_owner");
-  expect(gateOf("destructive", "off")).toBe("review_then_owner");
-});
 
 test("autonomy off sends a reversible write to the owner after the reviewer", async () => {
   const { x, agent, calls, reviewed } = await open();

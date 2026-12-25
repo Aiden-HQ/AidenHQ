@@ -3,13 +3,16 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import pg from "pg";
 import type { WorkspaceId } from "../kinds/index.ts";
-import { loginPool as storeLogin, lockCatalog, type Store } from "../store/index.ts";
+import { within } from "../proc/index.ts";
+import { acceptedLedgerShas, loginPool as storeLogin, lockCatalog, type Store } from "../store/index.ts";
 import type { LoadedModule } from "./registry.ts";
 import { errText } from "../kinds/index.ts";
 
 // `list`: every secret's name, which the share scan reads to keep each value out of a shared module. A write is seen by `get`
 // at once and its promise settles once it is stored (`vault.ts`).
-export type Vault = { get(name: string): string | undefined; put(name: string, value: string): Promise<void>; remove(name: string): Promise<void>; list(): string[] };
+/** `reread`: the name read again from where it is stored, for a caller that must see another process's latest write (a token
+ *  under its lock), through the caller's own connection `db` so it never waits on a second one. */
+export type Vault = { get(name: string): string | undefined; put(name: string, value: string): Promise<void>; remove(name: string): Promise<void>; list(): string[]; reread?(name: string, db: { query(sql: string, params: unknown[]): Promise<{ rows: unknown[] }> }): Promise<void> };
 export type ModDb = {
   // One parameterised statement, confined to the module's schema and ending by the call's absolute deadline (epoch ms).
   // `alive` is asked before committing, so a call that ended meanwhile leaves nothing behind.
@@ -23,14 +26,6 @@ const MAX_ROWS = 10_000;
 const LEDGER = "aidenhq_migrations";
 // A migration waits at most this long, for a lock or a statement, then the module is refused and the rest load on.
 const MIGRATION_MS = 60_000;
-// A file may declare, beside it in `<file>.accepted`, its own sha first and then the ledger shas a shipped release left
-// for it in another form (one sha256 per line; blank and `#` lines skipped). Only that file, at that sha, accepts them.
-function acceptedLedgerShas(dir: string, file: string, sha: string): Set<string> {
-  const at = join(dir, `${file}.accepted`);
-  if (!existsSync(at)) return new Set();
-  const [current, ...before] = readFileSync(at, "utf8").split(/\s+/).filter((s) => /^[0-9a-f]{64}$/.test(s));
-  return current === sha ? new Set(before) : new Set();
-}
 // Statements that would end or split a host-managed transaction or change the login's identity.
 const TX_CONTROL = /^(begin|commit|rollback|end|abort|start|savepoint|release|prepare|set (session |local )?(role|session authorization)|reset (role|session))( |$)/;
 
@@ -106,15 +101,10 @@ export function modDb(o: { databaseUrl: string; admin: () => Store; store: Store
   // A client from the module's pool by the deadline; one that arrives later goes straight back.
   const client = async (module: string, deadline: number) => {
     const pending = poolOf(module).connect();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const late = new Promise<"late">((r) => (timer = setTimeout(() => r("late"), Math.max(0, deadline - Date.now()))));
-    const got = await Promise.race([pending, late]);
-    clearTimeout(timer);
-    if (got === "late") {
+    return within(pending, deadline - Date.now(), () => {
       void pending.then((c) => c.release(), () => undefined);
       throw new Expired();
-    }
-    return got;
+    });
   };
   // `begin` opens the transaction in the same round trip: a statement's setup is one simple-protocol query, not three.
   const run = async (c: pg.PoolClient, module: string, sql: string, params: unknown[], deadline: number, begin = false) => {
@@ -221,16 +211,18 @@ export function modDb(o: { databaseUrl: string; admin: () => Store; store: Store
   // that same transaction; the kernel copies the ledger into core.module_migrations and refuses a file edited after it
   // was applied.
   async function migrate(m: LoadedModule, pool: pg.Pool, schema: string): Promise<{ ok: true } | { refused: string }> {
+    // One read of the module's ledger and one insert of its rows into the kernel's copy.
     const record = async () => {
       const { rows } = await pool.query(`select file, sha256 from ${ident(schema)}.${LEDGER}`);
-      for (const r of rows) {
-        await o.store.pool.query("insert into core.module_migrations (workspace_id, module, file, sha256) values ($1, $2, $3, $4) on conflict do nothing", [o.ws, m.name, String(r.file), String(r.sha256)]);
+      if (rows.length) {
+        await o.store.pool.query("insert into core.module_migrations (workspace_id, module, file, sha256) select $1, $2, * from unnest($3::text[], $4::text[]) on conflict do nothing", [o.ws, m.name, rows.map((r) => String(r.file)), rows.map((r) => String(r.sha256))]);
       }
       return new Map(rows.map((r) => [String(r.file), String(r.sha256)]));
     };
     const done = await record();
     const dir = join(m.dir, "migrations");
     if (!existsSync(dir)) return { ok: true };
+    let applied = false;
     for (const file of readdirSync(dir).filter((f) => f.endsWith(".sql")).sort()) {
       const sql = readFileSync(join(dir, file), "utf8");
       const sha = createHash("sha256").update(sql).digest("hex");
@@ -238,7 +230,7 @@ export function modDb(o: { databaseUrl: string; admin: () => Store; store: Store
       if (was === sha) continue;
       if (was !== undefined) {
         // A declared predecessor already built this file's shape: treat it as applied and let later files converge.
-        if (acceptedLedgerShas(dir, file, sha).has(was)) continue;
+        if ((await acceptedLedgerShas(join(dir, `${file}.accepted`), sha)).has(was)) continue;
         return { refused: `migration ${file} was edited after it was applied` };
       }
       const c = await pool.connect();
@@ -254,6 +246,7 @@ export function modDb(o: { databaseUrl: string; admin: () => Store; store: Store
         await c.query(`do ${outer} begin execute ${inner}${sql}${inner}; end ${outer}`);
         await c.query(`insert into ${ident(schema)}.${LEDGER} (file, sha256) values ($1, $2)`, [file, sha]);
         await c.query("commit");
+        applied = true;
       } catch (err) {
         await c.query("rollback").catch(() => undefined);
         return { refused: `migration ${file} failed: ${errText(err)}` };
@@ -261,7 +254,7 @@ export function modDb(o: { databaseUrl: string; admin: () => Store; store: Store
         c.release();
       }
     }
-    await record();
+    if (applied) await record();
     return { ok: true };
   }
 }

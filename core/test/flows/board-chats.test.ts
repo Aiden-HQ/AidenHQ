@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { z } from "zod";
 import { TaskId } from "../../src/kinds/index.ts";
-import { boardWorld, type BoardWorld } from "../board-fixture.ts";
+import { boardWorld, type BoardWorld } from "../board-world.ts";
 
 // The Board's chat routes: several chats per agent, settling and bringing one back, and the side chat beside a task.
 
@@ -12,7 +12,7 @@ afterEach(async () => {
 });
 
 const Made = z.object({ identifier: z.string(), task: z.string(), comment: z.string() });
-const Row = z.object({ task: z.object({ id: z.string() }), open: z.boolean(), settled: z.boolean(), current: z.boolean(), link: z.string().nullable() });
+const Row = z.object({ task: z.object({ id: z.string() }), open: z.boolean(), settled: z.boolean(), current: z.boolean(), link: z.string().nullable(), source: z.string().nullable() });
 const Listed = z.object({ current: z.string().nullable(), currentRow: Row.nullable(), earlier: z.array(Row) });
 const chats = async (x: BoardWorld, key: string) => Listed.parse((await x.call("GET", "/api/agents/:key/chats", { params: { key } })).body);
 const newChat = async (x: BoardWorld, agent: string, text: string) => TaskId.parse(Made.parse((await x.call("POST", "/api/chats", { input: { agent, text } })).body).task);
@@ -53,10 +53,21 @@ test("a chat made for a Slack thread lists with a link back to the thread", asyn
   await x.q("update core.tasks set conversation = $2, conversation_channel = 'C0TEAM', conversation_thread = '1712345678.123456', conversation_url = $3 where id = $1", [chat, "slack|acct|C0TEAM|1712345678.123456", "https://example.slack.com/archives/C0TEAM/p1712345678123456"]);
   const listed = await chats(x, "helper");
   expect(listed.earlier.find((r) => r.task.id === chat)?.link).toBe("https://example.slack.com/archives/C0TEAM/p1712345678123456");
+  // The link says where it opens: the conversation's connection.
+  expect(listed.earlier.find((r) => r.task.id === chat)?.source).toBe("slack");
   // A Board chat has no source conversation, so no link.
   expect(listed.earlier.find((r) => r.task.id === chat)?.current).toBe(false);
   expect((await chats(x, "helper")).earlier.filter((r) => r.link !== null)).toHaveLength(1);
   expect(agent).toBeTruthy();
+});
+
+test("an agent comment carries its agent key for identity-based faces", async () => {
+  const x = (w = await boardWorld());
+  const helper = await x.agent("helper");
+  const chat = await newChat(x, "helper", "hi");
+  await x.q("insert into core.comments (workspace_id, task_id, author, authority, body) values ($1, $2, $3, 'external', 'reply')", [x.ws, chat, JSON.stringify({ kind: "agent", agent: helper })]);
+  const read = z.object({ comments: z.array(z.object({ body: z.string(), author: z.object({ kind: z.string(), name: z.string(), key: z.string().optional() }) })) }).parse((await x.call("GET", "/api/tasks/:id", { params: { id: chat } })).body);
+  expect(read.comments.find((c) => c.body === "reply")?.author).toMatchObject({ kind: "agent", name: "helper", key: "helper" });
 });
 
 test("chats are listed a page at a time, and a reassigned chat follows its agent", async () => {
@@ -71,7 +82,7 @@ test("chats are listed a page at a time, and a reassigned chat follows its agent
   expect([second.earlier.length, second.more]).toEqual([1, false]);
   expect([...first.earlier, ...second.earlier].map((r) => r.task.id).sort()).toEqual([...made].sort());
 
-  // Reassigning a chat moves it to that agent's chats; to the owner it keeps its agent, as in the legacy Board.
+  // Reassigning a chat moves it to that agent's chats; to the owner it keeps its agent.
   await x.call("POST", "/api/tasks/:id/assign", { params: { id: made[0]! }, input: { to: other } });
   expect((await x.q("select chat_agent from core.tasks where id = $1", [made[0]]))[0]?.chat_agent).toBe(other);
   // A channel chat that moves leaves its old agent's pointer.
@@ -148,6 +159,8 @@ test("a side chat on a task is linked to it and visible from it", async () => {
   const x = (w = await boardWorld());
   const lead = await x.agent("chief-of-staff");
   const worker = await x.agent("worker");
+  // The team's lead is the one agent that reports to no one: an unnamed side chat goes to it.
+  await x.q("update core.agents set reports_to = $1 where id = $2", [lead, worker]);
   const task = await x.task(worker, { title: "Ship the report" });
   await x.settled(task);
   const thread = (await x.q("select count(*)::int as n from core.comments where task_id = $1", [task]))[0]?.n;

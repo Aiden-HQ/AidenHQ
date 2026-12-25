@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import { SEND_PROVENANCE } from "@aidenhq/core-sdk";
 import type { Seen } from "../fakes/http-vendor.ts";
 import { CONN, microsoftWorld, type MicrosoftWorld } from "../microsoft-world.ts";
 import { until } from "../until.ts";
@@ -23,6 +24,8 @@ const fresh = () => {
 };
 
 const SIGNATURE = "Sent by assistant from [AidenHQ](https://aidenhq.ai)";
+// A plain-text mail carries the footer without link markup.
+const MAIL_SIGNATURE = "Sent by assistant from AidenHQ (https://aidenhq.ai)";
 const path = (r: Seen) => r.path.split("?")[0] ?? "";
 const json = (r: Seen | undefined): unknown => JSON.parse(r?.body.toString("utf8") || "null");
 const writes = (w: MicrosoftWorld) => w.vendor.seen.filter((r) => r.method !== "GET");
@@ -66,7 +69,7 @@ test("a search reads Graph with the connection's credential and answers the mapp
   expect(path(get!)).toBe("/v1.0/me/messages");
 }, 60_000);
 
-test("a new mail goes out in one sendMail call, signed, to exactly the given recipients", async () => {
+test("a new mail goes out in one sendMail call, signed, to exactly the given recipients; an empty cc stays an empty list", async () => {
   m = fresh();
   m.vendor.state.answer = () => ({ status: 202 });
   const sent = await send(m, { to: ["ann@example.test"], subject: "Plan", body: "See you at five." });
@@ -76,17 +79,12 @@ test("a new mail goes out in one sendMail call, signed, to exactly the given rec
   expect(body.message.toRecipients).toEqual([{ emailAddress: { address: "ann@example.test" } }]);
   expect(body.message.ccRecipients).toEqual([]);
   expect(body.message.subject).toBe("Plan");
-  expect(body.message.body.content.trimEnd()).toBe(`See you at five.\n\n${SIGNATURE}`);
+  expect(body.message.body.content.trimEnd()).toBe(`See you at five.\n\n${MAIL_SIGNATURE}`);
   expect(body.saveToSentItems).toBe(true);
   // The mail source skips Sent Items entries carrying this header as the agent's own sends.
-  expect((body.message as { internetMessageHeaders?: { name: string; value: string }[] }).internetMessageHeaders?.find((x) => x.name === "X-AidenHQ-Token")?.value).toMatch(/^[0-9a-f]{32}$/);
-}, 60_000);
-
-test("an explicitly empty cc goes out as an empty list", async () => {
-  m = fresh();
-  m.vendor.state.answer = () => ({ status: 202 });
-  const sent = await send(m, { to: ["ann@example.test"], cc: [], subject: "Plan", body: "Hi." });
-  expect((json(sent) as { message: { ccRecipients: unknown } }).message.ccRecipients).toEqual([]);
+  expect((body.message as { internetMessageHeaders?: { name: string; value: string }[] }).internetMessageHeaders?.find((x) => x.name === "X-AidenHQ-Token")?.value).toBe(SEND_PROVENANCE);
+  // An explicitly empty cc goes out as an empty list too.
+  expect((json(await send(m, { to: ["ann@example.test"], cc: [], subject: "Plan", body: "Hi." })) as { message: { ccRecipients: unknown } }).message.ccRecipients).toEqual([]);
 }, 60_000);
 
 test("a reply-all carries the call's own recipients, cc included, in one replyAll call", async () => {

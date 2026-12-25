@@ -1,6 +1,10 @@
 // The hosted host end to end on the fake API: a first install in the installer's order, an upgrade through the updater's own
 // phases, a kill at each step resuming to the same end, holds, node moves and the private API's refusals.
 import { afterEach, describe, expect, test } from "bun:test";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { z } from "zod";
 import { STORE_FORMAT, mutex, recordPaused } from "../../src/kube/index.ts";
 import { R1, R2, call, world, Killed, type World } from "./world.ts";
 
@@ -74,7 +78,7 @@ describe("upgrade", () => {
     expect(await next.rec.reconcile()).toMatchObject({ phase: "good", to: { release: R2.release }, from: { release: R1.release }, dumped: true });
     expect(cmds(next)).toEqual(["pod dump", "migrate", "provision --gate", `open --release ${R2.release}`, "provision --gate"]);
     expect(await status(next)).toBe(200);
-    const upd = await call(next, "POST", "/update", { review: { manifest_sha256: "9".repeat(64), verdict: "approved" } });
+    const upd = await call(next, "POST", "/update", { nightly: true, review: { manifest_sha256: "9".repeat(64), verdict: "approved" } });
     expect(upd.status).toBe(409);
     expect(await upd.json()).toMatchObject({ why: expect.stringContaining("updated by its platform") });
   });
@@ -206,6 +210,18 @@ describe("holds", () => {
     await w.restart().rec.reconcile();
     expect(w.k.must("deployments", "kernel").spec.replicas).toBe(0);
   });
+  test("a module service restart answers once its replacement rolled out, and unknown when it did not in time", async () => {
+    const w = make();
+    await w.rec.reconcile();
+    w.k.objects.set("deployments/notes", { apiVersion: "apps/v1", kind: "Deployment", metadata: { name: "notes", labels: { "aidenhq.ai/owner": "host", "aidenhq.ai/part": "release" }, resourceVersion: "1" }, spec: { replicas: 1, template: { metadata: {}, spec: {} } }, status: { observedGeneration: 1, replicas: 1, updatedReplicas: 1, availableReplicas: 1 } });
+    // The replacement never becomes available (an image that can't be pulled).
+    w.k.rollout = (d) => d.spec?.template?.metadata?.annotations?.["aidenhq.ai/restarted"] === undefined;
+    const stuck = await call(w, "POST", "/restart", { service: "notes" });
+    expect([stuck.status, ((await stuck.json()) as { error: string }).error]).toEqual([409, "unknown"]);
+    w.k.rollout = () => true;
+    const done = await call(w, "POST", "/restart", { service: "notes" });
+    expect([done.status, await done.json()]).toEqual([200, { restarted: "notes" }]);
+  });
 });
 
 describe("node moves and restarts", () => {
@@ -266,5 +282,48 @@ describe("node moves and restarts", () => {
     const again = w.restart();
     open.push(again);
     expect(await (await call(again, "GET", "/status")).json()).toMatchObject({ config: { revision: "r7", state: "applied" } });
+  });
+});
+
+// The dump pod's own script, run under sh with psql, pg_dump, pg_restore and pg_dumpall stubbed: the role set it reads moves once
+// during the first pg_dump (`moves`), or on every read.
+async function dumpScript(moves: "once" | "always") {
+  const w = make();
+  const bin = mkdtempSync(join(tmpdir(), "kube-dump-bin-"));
+  const stub = (name: string, body: string) => (writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`), chmodSync(join(bin, name), 0o755));
+  const reads = join(bin, "reads");
+  writeFileSync(reads, "");
+  stub("psql", moves === "once" ? `echo x >> ${reads}; [ "$(wc -l < ${reads})" -ge 2 ] && echo '["app","new"]' || echo '["app"]'` : `echo x >> ${reads}; echo "[\"app$(wc -l < ${reads} | tr -d ' ')\"]"`);
+  stub("pg_dump", "echo dump");
+  stub("pg_restore", "test -s \"$2\"");
+  stub("pg_dumpall", "echo 'CREATE ROLE app;'");
+  const dumps = join(w.root, "dumps");
+  mkdirSync(dumps, { recursive: true });
+  // The fake API reads a pod's phase on every get: the script runs once, at the first.
+  let ran: { phase: string } | undefined;
+  w.k.podPhase = (pod) => {
+    if (ran) return ran;
+    const [container] = z.array(z.object({ command: z.tuple([z.literal("sh"), z.literal("-c"), z.string()]) })).parse(pod.spec?.containers);
+    const script = (container?.command[2] ?? "").replaceAll("/dumps", dumps);
+    const r = Bun.spawnSync(["sh", "-c", script], { stdin: "ignore", env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}`, PGDATABASE: "aidenhq" } });
+    w.k.podLogs.set(pod.metadata.name, r.stderr.toString());
+    return (ran = { phase: r.exitCode === 0 ? "Succeeded" : "Failed" });
+  };
+  return { w, dumps, reads: () => readFileSync(reads, "utf8").split("\n").filter(Boolean).length };
+}
+
+describe("the dump", () => {
+  test("a role set that moved while pg_dump ran is dumped again, and the roles kept are the settled ones", async () => {
+    const d = await dumpScript("once");
+    await d.w.host.dump(R1);
+    expect(d.reads()).toBe(4);
+    expect(readFileSync(join(d.dumps, "pre-upgrade.dump"), "utf8")).toBe("dump\n");
+  });
+
+  test("a role set that never settles fails the dump and keeps no partial", async () => {
+    const d = await dumpScript("always");
+    await expect(d.w.host.dump(R1)).rejects.toThrow("the roles the database names changed while it was dumped");
+    expect(d.reads()).toBe(6);
+    expect(readdirSync(d.dumps)).toEqual([]);
   });
 });

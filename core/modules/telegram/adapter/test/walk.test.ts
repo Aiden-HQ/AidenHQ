@@ -118,27 +118,91 @@ test("a flood wait on one chat parks it, the others go on, and the walk is never
   expect(later.next_page).toBeUndefined();
 });
 
-test("a crash in the middle of a walk resumes from the page the kernel kept", async () => {
+test("a crash in the middle of a walk resumes from the page the kernel kept, loading the chat lists on a fresh TDLib", async () => {
   const w = world([{ id: 7, history: ids(7, 1, 1000) }]);
   const first = await w.walk(NOW - DAY * 2, NOW);
   expect(first.next_page).toBeDefined();
-  // A fresh adapter (its own ingest) answers the next page from the position alone.
-  const again = world([{ id: 7, history: ids(7, 1, 1000) }]);
+  // A fresh adapter (its own ingest, and a TDLib that has loaded no chat until loadChats runs) answers the next page from the position alone.
+  let loaded = false;
+  const again = world([{ id: 7, history: ids(7, 1, 1000) }], (td) => {
+    td.on("loadChats", () => {
+      loaded = true;
+      throw new TdError(404, "Not Found");
+    });
+    td.on("getChat", (r: { chat_id: number }) => {
+      if (!loaded) throw new TdError(400, "Chat not found");
+      return chatOf({ id: r.chat_id, head: { id: 1000, date: NOW - DAY }, history: ids(7, 1, 1000) });
+    });
+  });
   const rest: HistoryPage = await again.walk(NOW - DAY * 2, NOW, first.next_page);
+  expect(loaded).toBe(true);
   const got = new Set([...first.updates, ...rest.updates].filter((u) => u.kind === "message").map((u) => (u as { message_id: string }).message_id));
   expect(got.size).toBe(1000);
 });
 
-test("a chat that cannot be reached is lost for the whole range with the reason, and the walk finishes", async () => {
-  const w = world([{ id: 7, history: [msg(7, 1, NOW - 100)] }, { id: 8, history: [msg(8, 1, NOW - 90)] }], (td) => {
-    td.on("getChatHistory", (r: { chat_id: number }) => {
-      if (r.chat_id === 8) throw new TdError(400, "CHAT_NOT_FOUND");
-      return { messages: [msg(7, 1, NOW - 100)] };
+test("a resumed walk loads the chat lists once per TDLib client, not on every page", async () => {
+  // One message per page forces several resumed calls without a long history.
+  const w = world([{ id: 7, history: ids(7, 1, 15) }], (td) => {
+    td.on("getChatHistory", (r: { chat_id: number; from_message_id: number }) => {
+      const next = ids(7, 1, 15).find((m) => r.from_message_id === 0 || m.id < r.from_message_id);
+      return { messages: next ? [next] : [] };
     });
   });
-  const r = await w.all(NOW - 1000, NOW);
-  expect(r.lost).toEqual([{ from: new Date((NOW - 1000) * 1000).toISOString(), to: new Date(NOW * 1000).toISOString(), why: expect.stringContaining("chat 8") }]);
-  expect(w.kinds(r.updates)).toEqual(["m1"]);
+  const r = await w.all(NOW - DAY * 2, NOW);
+  expect(r.updates.filter((u) => u.kind === "message")).toHaveLength(15);
+  expect(w.td.calls.filter((c) => c._ === "loadChats")).toHaveLength(2); // main and archive, once
+});
+
+test("a chat whose history cannot be reached is skipped without a lost range, is not retried, and the walk finishes", async () => {
+  for (const [code, message] of [[400, "Chat not found"], [403, "Can't access the chat"]] as const) {
+    const w = world([{ id: 7, history: [msg(7, 1, NOW - 100)] }, { id: 8, history: [msg(8, 1, NOW - 90)] }], (td) => {
+      td.on("getChatHistory", (r: { chat_id: number }) => {
+        if (r.chat_id === 8) throw new TdError(code, message);
+        return { messages: [msg(7, 1, NOW - 100)] };
+      });
+    });
+    const page = await w.walk(NOW - 1000, NOW);
+    expect(page.lost).toBeUndefined();
+    expect(w.kinds(page.updates)).toEqual(["m1"]);
+    expect(page.next_page).toBeUndefined();
+    expect(w.td.calls.filter((c) => c._ === "getChatHistory" && (c as { chat_id?: number }).chat_id === 8)).toHaveLength(1);
+  }
+});
+
+test("a chat in getChats that getChat cannot find is skipped while planning and walking", async () => {
+  for (const [code, message] of [[400, "Chat not found"], [403, "Can't access the chat"]] as const) {
+    const w = world([{ id: 7, history: [msg(7, 1, NOW - 100)] }], (td) => {
+      td.on("getChats", { chat_ids: [7, 8] });
+      td.on("getChat", (r: { chat_id: number }) => {
+        if (r.chat_id === 8) throw new TdError(code, message);
+        return chatOf({ id: 7, head: { id: 1, date: NOW - 100 }, history: [msg(7, 1, NOW - 100)] });
+      });
+    });
+    const since = new Date((NOW - 1000) * 1000).toISOString();
+    const until = new Date(NOW * 1000).toISOString();
+    const plan = await historyPage({ td: w.td, ingest: w.ingest, excluded: new Set(), args: { since, until, plan: true } });
+    expect(plan.chats).toEqual([{ id: "7", type: "dm", muted: false }]);
+    const r = await w.all(NOW - 1000, NOW);
+    expect(r.lost).toEqual([]);
+    expect(w.kinds(r.updates)).toEqual(["m1"]);
+    expect(w.td.calls.filter((c) => c._ === "getChatHistory" && (c as { chat_id?: number }).chat_id === 8)).toEqual([]);
+  }
+});
+
+test("a chat whose getChat fails during the walk is skipped without a lost range and the walk finishes", async () => {
+  const w = world([{ id: 7, history: [msg(7, 1, NOW - 100)] }, { id: 8, history: [msg(8, 1, NOW - 90)] }], (td) => {
+    td.on("getChat", (r: { chat_id: number }) => {
+      if (r.chat_id === 8) throw new TdError(403, "Can't access the chat");
+      return chatOf({ id: 7, head: { id: 1, date: NOW - 100 }, history: [msg(7, 1, NOW - 100)] });
+    });
+  });
+  const since = new Date((NOW - 1000) * 1000).toISOString();
+  const until = new Date(NOW * 1000).toISOString();
+  const page = await historyPage({ td: w.td, ingest: w.ingest, excluded: new Set(), now: () => NOW * 1000, args: { since, until, chats: ["7", "8"] } });
+  expect(page.lost).toBeUndefined();
+  expect(w.kinds(page.updates)).toEqual(["m1"]);
+  expect(page.next_page).toBeUndefined();
+  expect(w.td.calls.filter((c) => c._ === "getChat" && (c as { chat_id?: number }).chat_id === 8)).toHaveLength(1);
 });
 
 test("an edit and new reactions inside the span are read, a delete only when TDLib says the message is gone, and a short page never deletes", async () => {

@@ -4,20 +4,21 @@
 // sends none, so the kernel keeps the stored one.
 import { same } from "./format";
 import { useEffect, useRef, useState } from "react";
-import { HttpStatusError, SignInRequired } from "./kernel";
+import { HttpStatusError } from "./kernel";
 import { accessOf, addedApi, grantsOf, saveAdded, type Access, type AddedTile, type Grants } from "./kernel-added";
-import { ToolsEditor, WhoUses, type ToolRow } from "./ListedParts";
-import { canWriteGrants, cleanGrants, GUIDE_MAX } from "./AddConnection";
+import { canWriteGrants, cleanGrants, ToolsEditor, WhoUses, type ToolRow } from "./ListedParts";
+import { GUIDE_MAX } from "./AddConnection";
 import { Banner, Button, Disclosure, Switch } from "./ui";
 import "./listed-connections.css";
+import { errText } from "./util";
 
-const message = (e: unknown) => (e instanceof HttpStatusError ? e.body.why : e instanceof Error ? e.message : String(e));
+const message = (e: unknown) => (e instanceof HttpStatusError ? e.body.why : errText(e));
 /** The tools a save switches off or serves in another class (and `get` when Review every call turns on): the kernel takes their grants. */
 const changedTools = (was: ToolRow[], now: { name: string; class: string; on: boolean }[], dropsGet: boolean) =>
   was.filter((t) => t.on && !now.some((n) => n.name === t.name && n.on && n.class === t.class)).map((t) => t.name).concat(dropsGet ? ["get"] : []);
 
 /** `primary`: Save changes is the dialog's one primary action only when the connection needs nothing else from the owner. */
-export function ListedPanel({ tile, primary, reload, onRemoved, onSignIn }: { tile: AddedTile; primary: boolean; reload: () => Promise<void>; onRemoved: () => void; onSignIn: () => void }) {
+export function ListedPanel({ tile, primary, reload, onRemoved }: { tile: AddedTile; primary: boolean; reload: () => Promise<void>; onRemoved: () => void }) {
   const { def, name } = tile;
   // An HTTP API's tools are served in fixed classes (get reads, request is reviewed): the editor shows those, not a choice.
   const shown = (d: AddedTile["def"]): ToolRow[] => d.tools.map((t) => (d.kind === "http" ? { ...t, class: t.name === "get" ? "read" : "destructive" } : t));
@@ -41,20 +42,32 @@ export function ListedPanel({ tile, primary, reload, onRemoved, onSignIn }: { ti
       setTools(next.tools);
       setReviewAll(next.reviewAll);
       setGuide(next.guide);
-      void loadAccess().catch(fail);
+      void loadAccess(true).catch(fail);
     }
   }, [def.revision]);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [note, setNote] = useState("");
   const [confirm, setConfirm] = useState(false);
-  const fail = (e: unknown) => (e instanceof SignInRequired ? onSignIn() : setError(message(e)));
+  const fail = (e: unknown) => (setError(message(e)));
 
   // Who holds what now, as the kernel lists it: read on opening and after a save that left nothing unsaved.
-  const loadAccess = async () => {
+  // A background read (`keepEdits`) replaces an agent's row only where the owner has not touched it since the last read.
+  const seenNow = useRef<Access[] | null>(null);
+  const merged = (fresh: Grants, before: Grants) => (now: Grants) => {
+    const out: Grants = {};
+    for (const id of new Set([...Object.keys(fresh), ...Object.keys(now), ...Object.keys(before)])) {
+      const pick = same(now[id] ?? null, before[id] ?? null) ? fresh[id] : now[id];
+      if (pick) out[id] = pick;
+    }
+    return out;
+  };
+  const loadAccess = async (keepEdits = false) => {
     const a = await accessOf(name);
+    const fresh = grantsOf(a);
+    setGrants(keepEdits ? merged(fresh, grantsOf(seenNow.current ?? [])) : fresh);
+    seenNow.current = a;
     setSeen(a);
-    setGrants(grantsOf(a));
   };
   useEffect(() => void loadAccess().catch(fail), [name]);
 
@@ -64,15 +77,6 @@ export function ListedPanel({ tile, primary, reload, onRemoved, onSignIn }: { ti
   const choices = (seen ?? []).map((a) => a.agent);
   // The destructive tools any agent may be given by name: those the kernel lists on this connection.
   const destructive = [...new Set((seen ?? []).flatMap((a) => a.tools.filter((t) => t.class === "destructive").map((t) => t.name)))];
-
-  // Signed in with no tools yet: the vendor's tools are looked up once, as they come in off for the owner to switch on.
-  const looked = useRef(false);
-  useEffect(() => {
-    if (primary && tools.length === 0 && !looked.current && busy === "") {
-      looked.current = true;
-      void refresh();
-    }
-  }, [primary, tools.length]);
 
   const refresh = async () => {
     setBusy("refresh");

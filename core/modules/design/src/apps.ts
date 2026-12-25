@@ -1,5 +1,4 @@
-// The apps the UI Reviewer tests (settings.ui_testing), checked whole. Copied from modules/design/service/src/passes.ts
-// (both copies take any fix until phase 9).
+// The apps the UI Reviewer tests (settings.ui_testing), checked whole.
 import { z } from "@aidenhq/core-sdk";
 
 export const MODES = ["read", "test-write", "any"] as const;

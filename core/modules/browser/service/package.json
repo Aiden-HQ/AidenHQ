@@ -1,0 +1,9 @@
+{
+  "name": "browser-bridge",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "sherpa-onnx-node": "2.0.4",
+    "zod": "4.6.7"
+  }
+}

@@ -1,7 +1,6 @@
 // Settings › Agents: Autonomy (how much the AI reviewer decides) and Spend (the install's limits, with what has been used
 // beside each). Both are settings cards: one draft, one Save, a receipt with Undo.
 import { useEffect, useState } from "react";
-import { SignInRequired } from "./kernel";
 import { settingsApi } from "./kernel-settings";
 import { SavedReceipt, useLiveSave } from "./live-save";
 import { useHome } from "./queries";
@@ -9,12 +8,13 @@ import { SettingsCard, History, pick } from "./SettingsForm";
 import { Page, type SettingsHook } from "./settings-ui";
 import { Banner, Button, Meter } from "./ui";
 import type { C, Of } from "./kernel";
+import { usdTotal as usd } from "./format";
+import { errText } from "./util.js";
 
-const usd = (n: number) => `$${n.toLocaleString("en-US", { minimumFractionDigits: n % 1 ? 2 : 0, maximumFractionDigits: 2 })}`;
 
-export function AutonomyPage({ settings: { data, error, reload }, onSignIn }: { settings: SettingsHook; onSignIn: () => void }) {
-  const rows = pick(data?.rows ?? [], ["autonomy"]);
-  const waiting = useHome(onSignIn).count;
+export function AutonomyPage({ settings: { data, error, reload } }: { settings: SettingsHook }) {
+  const rows = pick(data?.rows ?? [], ["autonomy", "represent"]);
+  const waiting = useHome().count;
   return (
     <Page title="Autonomy" sub="Every write (a push, merge, apply, deploy or outbound message) is checked before it happens. Autonomy says how much of that the AI reviewer decides and how much waits for you.">
       {error && <Banner tone="danger">Couldn't load this page: {error}.</Banner>}
@@ -37,11 +37,14 @@ export function AutonomyPage({ settings: { data, error, reload }, onSignIn }: { 
         <SettingsCard
           rows={rows}
           reload={reload}
-          onSignIn={onSignIn}
-          opts={{ autonomy: { sub: "Off sends every write to you. Safe writes only runs the safe ones at once. Full lets the reviewer decide the rest.", labels: { off: "Off", tier0: "Safe writes only", full: "Full" } } }}
+         
+          opts={{
+            autonomy: { sub: "Off sends every write to you. Safe writes only runs the safe ones at once. Full lets the reviewer decide the rest.", labels: { off: "Off", tier0: "Safe writes only", full: "Full" } },
+            represent: { sub: "Aiden replies for you only when it has a confident, useful answer; otherwise it leaves the message for you. Needs Summon agents on, in Notifications.", labels: { on: "On", off: "Off" } },
+          }}
         />
       ) : <p className="muted">Loading…</p>}
-      {data && <History rows={rows} revisions={data.revisions} reload={reload} onSignIn={onSignIn} />}
+      {data && <History rows={rows} revisions={data.revisions} reload={reload} />}
     </Page>
   );
 }
@@ -76,7 +79,7 @@ function TaskUsage({ task }: { task: Of<typeof C.SpendNow>["task"] }) {
   );
 }
 
-export function SpendPage({ settings: { data, error, reload }, spend, onSignIn }: { settings: SettingsHook; /** What the install has spent against its day and month limits (the board's read). */ spend: Of<typeof C.SpendNow> | null; onSignIn: () => void }) {
+export function SpendPage({ settings: { data, error, reload }, spend }: { settings: SettingsHook; /** What the install has spent against its day and month limits (the board's read). */ spend: Of<typeof C.SpendNow> | null }) {
   const rows = pick(data?.rows ?? [], ["spend_day_usd", "spend_month_usd", "task_usd"]);
   // The meters measure against the limit as saved (this page's read), not the board's older copy of it.
   const capOf = (key: string, board: number) => {
@@ -91,7 +94,7 @@ export function SpendPage({ settings: { data, error, reload }, spend, onSignIn }
         <SettingsCard
           rows={rows}
           reload={reload}
-          onSignIn={onSignIn}
+         
           opts={{
             spend_day_usd: { sub: "Across every agent, each day (it resets at midnight in your timezone).", prefix: "$", below: spend && <Usage spent={spend.day.spent} cap={capOf("spend_day_usd", spend.day.cap)} period="today" /> },
             spend_month_usd: { sub: "Across every agent, each calendar month.", prefix: "$", below: spend && <Usage spent={spend.month.spent} cap={capOf("spend_month_usd", spend.month.cap)} period="this month" /> },
@@ -99,30 +102,30 @@ export function SpendPage({ settings: { data, error, reload }, spend, onSignIn }
           }}
         />
       ) : <p className="muted">Loading…</p>}
-      {data && <History rows={rows} revisions={data.revisions} reload={reload} onSignIn={onSignIn} />}
+      {data && <History rows={rows} revisions={data.revisions} reload={reload} />}
     </Page>
   );
 }
 
 /** Settings › Skills: the skills every agent gets beside its own list, such as a brand kit or a writing style. One save, with Undo. */
-export function SkillsPage({ settings: { data, error, reload }, onSignIn }: { settings: SettingsHook; onSignIn: () => void }) {
+export function SkillsPage({ settings: { data, error, reload } }: { settings: SettingsHook }) {
   const row = pick(data?.rows ?? [], ["agent_skills_all"])[0];
-  const held = Array.isArray(row?.value) ? (row.value as unknown[]).filter((x): x is string => typeof x === "string") : [];
+  const held = Array.isArray(row?.value) ? row.value.filter((x): x is string => typeof x === "string") : [];
   const [offered, setOffered] = useState<{ id: string; summary: string }[] | null>(null);
   const [problem, setProblem] = useState("");
   useEffect(() => {
     let live = true;
     settingsApi.skills().then(
       (r) => live && setOffered(r.skills),
-      (e) => (e instanceof SignInRequired ? onSignIn() : live && setProblem((e as Error).message)),
+      (e) => live && setProblem(errText(e)),
     );
     return () => void (live = false);
-  }, [onSignIn]);
-  const live = useLiveSave(reload, onSignIn);
+  }, []);
+  const live = useLiveSave(reload);
   // The owner's ticks against the saved list, so a refresh never turns an untouched box into a pending change.
   const [want, setWant] = useState<Record<string, boolean>>({});
   // A skill saved earlier whose module is off or gone stays listed so it can be taken off.
-  const rows = [...(offered ?? []), ...held.filter((id) => !offered?.some((s) => s.id === id)).map((id) => ({ id, summary: "Its module is off or gone: untick to take it off the list." }))];
+  const rows = [...(offered ?? []), ...held.filter((id) => !offered?.some((s) => s.id === id)).map((id) => ({ id, summary: "What offered it is off or gone: untick to take it off the list." }))];
   const picked = rows.map((s) => s.id).filter((id) => want[id] ?? held.includes(id));
   const dirty = picked.length !== held.length || picked.some((id) => !held.includes(id));
   return (
@@ -142,14 +145,14 @@ export function SkillsPage({ settings: { data, error, reload }, onSignIn }: { se
                 </li>
               ))}
             </ul>
-          ) : <p className="muted">No module offers a skill yet.</p>}
+          ) : <p className="muted">No skill is offered yet.</p>}
           <div className="st-save-bar">
             <Button variant="primary" disabled={live.busy || !row || !dirty} onClick={() => row && void live.save([{ subject: row.subject, value: picked, base: row.rev }]).then((ok) => ok && setWant({}))}>Save</Button>
             <SavedReceipt live={live} />
           </div>
         </section>
       ) : !error && !problem ? <p className="muted">Loading…</p> : null}
-      {data && row && <History rows={[row]} revisions={data.revisions} reload={reload} onSignIn={onSignIn} />}
+      {data && row && <History rows={[row]} revisions={data.revisions} reload={reload} />}
     </Page>
   );
 }

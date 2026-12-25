@@ -1,5 +1,5 @@
 // Reads and writes of Meetings' own schema (mod_meetings), shared by the tools and the source.
-import { isMap } from "@aidenhq/core-sdk";
+import { canonicalJson, isMap } from "@aidenhq/core-sdk";
 import type { HostApi } from "@aidenhq/core-sdk";
 import type { Extraction } from "./extraction.ts";
 import type { CalendarEvent, ScoredCandidate } from "./types.ts";
@@ -8,6 +8,26 @@ export type Query = HostApi["db"]["query"];
 type Dict = Record<string, unknown>;
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
 const iso = (v: unknown): string => (v instanceof Date ? v.toISOString() : String(v));
+
+const NUMERIC_REVISION = /^[0-9]+$/;
+const DATED_REVISION = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:Z|[+-][0-9]{2}:[0-9]{2})$/;
+const numericRevision = (r: string) => NUMERIC_REVISION.test(r);
+const datedRevision = (r: string) => DATED_REVISION.test(r);
+
+/** Whether two revisions can be ordered: Drive versions and modified times are their own domains; a mix is not provably ordered. */
+export function revisionComparable(listed: string, read: string): boolean {
+  if (listed === read) return true;
+  if (numericRevision(listed) !== numericRevision(read)) return false;
+  return datedRevision(listed) === datedRevision(read);
+}
+
+/** Whether an announced revision is newer than the revision last read: versions numerically, times chronologically, opaque ids in order. A mixed pair is not provably older, so a confirming read is due. */
+export function revisionNewer(listed: string, read: string): boolean {
+  if (listed === read) return false;
+  if (!revisionComparable(listed, read)) return true;
+  if (numericRevision(listed)) return BigInt(listed) > BigInt(read);
+  return datedRevision(listed) ? Date.parse(listed) > Date.parse(read) : listed > read;
+}
 
 export type Hints = { title_hint?: string; date_hint?: string; start_hint?: string };
 export type Status = "pending" | "matched" | "needs_review" | "unmatched" | "processed" | "failed" | "superseded" | "ignored";
@@ -25,12 +45,12 @@ export type Source = {
   detail?: string;
   fails: number;
   user_note?: string;
-  // The extraction a legacy import kept for this revision before it was matched.
+  // The extraction an import kept for this revision before it was matched.
   draft?: Extraction;
   seq: number;
 };
 export type StoredCandidate = ScoredCandidate & { event: CalendarEvent };
-export type Decision = { source_id: string; status: "matched" | "needs_review" | "unmatched" | "ignored"; score: number | null; event_id?: string; candidates: StoredCandidate[]; explanation: string; decided_by: "matcher" | "owner" | "agent" };
+export type Decision = { source_id: string; status: "matched" | "needs_review" | "unmatched" | "ignored"; score: number | null; event_id?: string; candidates: StoredCandidate[]; explanation: string; decided_by: "matcher" | "owner" | "agent"; calendar_complete?: boolean };
 export type Meeting = {
   id: string;
   series_id?: string;
@@ -130,15 +150,16 @@ export async function decision(q: Query, sourceId: string): Promise<Decision | u
     candidates: Array.isArray(r.candidates) ? stored<StoredCandidate[]>(r.candidates) : [],
     explanation: String(r.explanation ?? ""),
     decided_by: r.decided_by === "owner" || r.decided_by === "agent" ? r.decided_by : "matcher",
+    calendar_complete: r.calendar_complete === true,
   };
 }
 
 export async function saveDecision(q: Query, d: Decision): Promise<void> {
   await q(
-    `insert into decisions (source_id, status, score, event_id, candidates, explanation, decided_by) values ($1, $2, $3, $4, $5, $6, $7)
+    `insert into decisions (source_id, status, score, event_id, candidates, explanation, decided_by, calendar_complete) values ($1, $2, $3, $4, $5, $6, $7, $8)
      on conflict (source_id) do update set status = excluded.status, score = excluded.score, event_id = excluded.event_id, candidates = excluded.candidates,
-       explanation = excluded.explanation, decided_by = excluded.decided_by`,
-    [d.source_id, d.status, d.score, d.event_id ?? null, JSON.stringify(d.candidates), d.explanation, d.decided_by],
+       explanation = excluded.explanation, decided_by = excluded.decided_by, calendar_complete = excluded.calendar_complete`,
+    [d.source_id, d.status, d.score, d.event_id ?? null, JSON.stringify(d.candidates), d.explanation, d.decided_by, d.calendar_complete === true],
   );
 }
 
@@ -208,11 +229,29 @@ function organizedByOwner(e: CalendarEvent, selfEmails: string[]): boolean | nul
   return e.organizer.self === true || (e.organizer.email !== undefined && selfEmails.includes(e.organizer.email.toLowerCase()));
 }
 
+type MeetingRow = { id: string; series_id: string | null; title: string; start: string; end: string; timezone: string | null; attendees: { name?: string; email?: string }[]; html_link: string | null; organized: boolean | null; dated: boolean };
+
+/** The meeting row a calendar event writes. */
+function meetingRowOf(e: CalendarEvent, selfEmails: string[]): MeetingRow {
+  return {
+    id: e.id,
+    series_id: e.series_id ?? null,
+    title: e.title || "Untitled meeting",
+    start: e.start,
+    end: e.end,
+    timezone: e.timezone ?? null,
+    attendees: e.attendees.filter((a) => !a.self).map((a) => ({ ...(a.name !== undefined ? { name: a.name } : {}), ...(a.email !== undefined ? { email: a.email } : {}) })),
+    html_link: e.html_link ?? null,
+    organized: organizedByOwner(e, selfEmails),
+    dated: true,
+  };
+}
+
 /** The meeting row for a calendar occurrence, created or refreshed from the event (a published meeting comes back). */
 export async function upsertMeeting(q: Query, e: CalendarEvent, selfEmails: string[], unscheduled?: { id: string; title: string; start: string; end: string; timezone: string; dated: boolean }): Promise<string> {
-  const m = unscheduled
+  const m: MeetingRow = unscheduled
     ? { id: unscheduled.id, series_id: null, title: unscheduled.title, start: unscheduled.start, end: unscheduled.end, timezone: unscheduled.timezone, attendees: [], html_link: null, organized: null, dated: unscheduled.dated }
-    : { id: e.id, series_id: e.series_id ?? null, title: e.title || "Untitled meeting", start: e.start, end: e.end, timezone: e.timezone ?? null, attendees: e.attendees.filter((a) => !a.self).map((a) => ({ name: a.name, email: a.email })), html_link: e.html_link ?? null, organized: organizedByOwner(e, selfEmails), dated: true };
+    : meetingRowOf(e, selfEmails);
   await lockRevs(q);
   await q(
     `insert into meetings (id, series_id, title, start_at, end_at, timezone, attendees, html_link, organized_by_owner, dated) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
@@ -222,4 +261,23 @@ export async function upsertMeeting(q: Query, e: CalendarEvent, selfEmails: stri
     [m.id, m.series_id, m.title, m.start, m.end, m.timezone, JSON.stringify(m.attendees), m.html_link, m.organized, m.dated],
   );
   return m.id;
+}
+
+/** Refreshes a meeting from a calendar event when its title, times, series, guests, link or organizer moved; answers its id. */
+export async function refreshMeeting(q: Query, e: CalendarEvent, selfEmails: string[]): Promise<string> {
+  const row = meetingRowOf(e, selfEmails);
+  const m = await meeting(q, e.id);
+  const same =
+    m !== undefined &&
+    !m.deleted &&
+    m.dated &&
+    Date.parse(row.start) === Date.parse(m.start_at) &&
+    Date.parse(row.end) === Date.parse(m.end_at) &&
+    row.title === m.title &&
+    (row.series_id ?? undefined) === m.series_id &&
+    (row.timezone ?? undefined) === m.timezone &&
+    (row.html_link ?? undefined) === m.html_link &&
+    (row.organized === null || row.organized === m.organized_by_owner) &&
+    canonicalJson(row.attendees) === canonicalJson(m.attendees);
+  return same ? e.id : upsertMeeting(q, e, selfEmails);
 }

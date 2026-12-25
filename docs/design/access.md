@@ -7,7 +7,7 @@ through the gate, and the host opens only SSH plus what its exposure mode needs.
 ## Overview
 
 ```
-browser -> Cloudflare Access (optional per login mode) -> Tunnel -> cloudflared (outbound only)
+browser -> Cloudflare Access (optional per login mode) -> the exposure's front door
         -> gate -> the app
 owner   -> the exposure mode's front door -> board -> Better Auth session on every route
 ```
@@ -36,31 +36,34 @@ box gets only its snapshot and out folder.
 
 ## Exposure modes
 
-How the owner reaches the board is one setting, `exposure` (`local`, `public`, `tailscale`, `cloudflare`, or `gateway` on a
+How the owner reaches the board is one setting, `exposure` (`local`, `public`, `tailscale`, or `gateway` on a
 hosted instance). Every host change goes through the updater: the kernel only asks for a mode, and the updater renders Caddy's
-config, cloudflared's, the firewall and the compose file (`core/src/updater/exposure.ts`). A new install takes `tailscale` on a
-tailnet, else `public` with a public IPv4 of its own, else `local`. A switch interrupted in the middle is put back at the
-updater's next start.
+config, the firewall and the compose file (`core/src/updater/exposure.ts`). A new install takes `tailscale` on a
+tailnet, else `public` with a public IPv4 of its own, else `local`. A later switch to `tailscale` on a host not on a tailnet joins
+it with the vault secret `tailscale_authkey` when the vault holds one (through a root-only file, never argv), so it needs no shell on
+the host; the owner sets that key on the Board (Settings, Board access, Tailnet key), which writes it to the vault and never shows it again. A switch interrupted in the middle is put back at the updater's next start.
 
 | Mode | Front door | Open on the public interface |
 |---|---|---|
 | `public` | Caddy with a Let's Encrypt certificate for the host's public IPv4: the board on 443, the module door on 8447 only while a module door exists | tcp 22, 443, and 8447 while a module door exists |
 | `tailscale` | Caddy at the host's tailnet name, with the `*.ts.net` certificate from tailscaled | tcp 22, udp 41641 |
-| `cloudflare` | a Cloudflare tunnel that dials out (`cloudflared`) on the owner's domain (`domain`): the host opens nothing inbound. The board at `board.<domain>` and the sign-in at `signin.<domain>`, behind board sign-in (password and authenticator) with no Cloudflare Access in front, the same exposure as public mode; My apps at `apps.<domain>`, the module door at `door.<domain>` and every app's door at `<app>.<domain>`, through the gate | tcp 22 |
 | `local` | none: an SSH tunnel to the board on 127.0.0.1:3121 | tcp 22 |
 | `gateway` | a hosted instance ([ADR 0033](../adr/0033-hosted-on-core.md)): the platform's ingress routes the instance's host and the app hosts to the gate | none on a host: the cluster's ingress and network policy |
 
 - **Firewall.** In an active `ufw` the updater opens 443 (public mode only), 8447 (only while a module door exists), the ports a
   migrated install kept and a module web service's port (only while its module is on). A marker per port records a rule the
-  updater added, so leaving public mode removes exactly those rules and never an operator's own.
+  updater added, so leaving public mode removes exactly those rules and never an operator's own. In every mode, wherever ufw is
+  installed, it also allows the launcher's two listeners on the computers network's gateway (10.231.10.1): 8200 from the box
+  bridge and 8201 from the kernel's Docker network, each rule marked `aidenhq-launcher` and removed on uninstall. Without them
+  a "deny incoming" ufw drops every agent computer's calls. After each install and update the updater calls both listeners
+  the way boxes and the kernel do; one that does not answer is an alert naming the firewall (firewalld needs nothing: Docker
+  puts its bridges in an accepting zone).
 - **Caddy.** One container, its admin API off, HTTP/1.1 and HTTP/2 only. For every upstream it deletes `Forwarded`, the other
   `X-Forwarded-*` it doesn't set and `Tailscale-User-*`.
 - **Public certificate.** Let's Encrypt over TLS-ALPN-01 on 443 (the HTTP challenge is off, so there is no listener on 80);
   `default_sni` names the IP for clients that send no SNI. An app door's name (`<app>.<ip-with-dashes>.sslip.io`) is ordered on
   demand, only for names the gate approves ([app-doors.md](app-doors.md)).
-- **Cloudflare.** The installer does not offer this mode: nothing creates the tunnel, so the vault secret `cloudflared_credentials.json` must already exist (a host that carried it over). The tunnel's credentials are that secret; every hostname (`board`, `signin`,
-  `apps`, `door` and `*` under the domain, plus any shared app's own host) goes to Caddy on the compose network, which sends the
-  board and sign-in names to the kernel and everything else to the gate. The gate makes every proxied answer
+- **Cloudflare in front.** An app host behind Cloudflare (Access, or its proxy): the gate makes every proxied answer
   `Cache-Control: private` and drops `CDN-Cache-Control` and `Cloudflare-CDN-Cache-Control`: Cloudflare caches by file extension
   and ignores cookies.
 
@@ -89,11 +92,15 @@ The board's `/mcp` (bearer-only, never cookies) lets the owner's own Claude or C
 Accounts use Better Auth inside the kernel, stored in Postgres (ADR 0011; `core/src/identity`).
 
 - **Credentials.** Sign-in is a password and then an authenticator code (or a backup code); a user without a confirmed
-  authenticator never holds a session. Sessions last 30 days, sliding. After 10 failed sign-ins for one email within 15 minutes,
+  authenticator never holds a session. A session ends after 365 days without use; each use extends it (at most once a day) and re-sends the cookie, so an owner who keeps using the board never signs in again. After 10 failed sign-ins for one email within 15 minutes,
   further tries are refused unchecked.
 - **Roles.** `owner` and `member`. A member signs in with a password and an authenticator.
 - **Invites and resets.** An invite is a one-time link (72 hours; a new link for the same email kills older ones). A reset link
   is the same, for an existing account.
+- **Credential changes end what the account holds.** A password reset, an authenticator reset (the owner's for a member, or
+  `aidenhq reset <email>` for the owner) and an ordinary password change each end that account's other sessions, paired devices
+  and MCP grants: every device pairs again and every MCP client signs in and consents again. A password
+  change keeps the browser that made it signed in. Other accounts keep theirs.
 
 ### OIDC sign-in
 
@@ -139,7 +146,7 @@ app's access:
 - The gate takes a preview's host only when its parent is a shared host; the visitor's role is the parent's (blocked stays
   blocked), and the identity token's `aud` is the preview's own name, so preview code can't replay a visitor's token at the live
   app. My apps doesn't list previews.
-- In `cloudflare` mode the tunnel routes `*.<share.host>` of each shared app; that name needs a DNS record (and, with Cloudflare
+- `*.<share.host>` of each shared app must reach the gate like the host itself: it needs a DNS record (and, with Cloudflare
   Access, a place in the app's Access application).
 - A preview runs unreviewed code under its parent's host, so the gate makes every cookie an app sets host-only (drops its
   `Domain`): a preview can't toss cookies at the live app or any sibling, and a live app's cookies never reach its previews.
@@ -161,9 +168,9 @@ instance.
   (required on every host), expiry, an email, and `auth_method` when configured (so a magic-link sign-in is refused where only
   SSO is meant). A missing or invalid token is a 401; a valid identity that is blocked is a 403; unreachable keys are a 503. The
   header is stripped before the app (HTTP and WebSocket), `/.auth` is a 404 (the front door does sign-in), and app cookies are
-  always host-only (`Domain` removed), since sibling apps share a parent domain. The gate also listens on `app_front` (a tailnet
-  address and port), so the server has zero public inbound ports; a tailnet policy should let only the front door's tag reach
-  that address and port.
+  always host-only (`Domain` removed), since sibling apps share a parent domain. The gate also listens on `app_front` (a private
+  address and port: a tailnet's, or a private network's), so the server has zero public inbound ports; a tailnet or network
+  policy should let only the front door reach that address and port.
 
 The My apps host (setting `my_apps`) serves the catalog of apps the visitor is not blocked from, and each app's Access page. A
 user invite link lands there to set a password.
@@ -175,14 +182,14 @@ feedback signal `POST /.aidenhq/ask` `{kind: "feedback"}`, the only kind it may 
 sign-in screen. The caller is `app_page_canary` (one feedback submission), only on instances that name a test user.
 
 1. **The setting.** `test_user: { email, apps }` names one non-owner account (e.g. `canary@aidenhq.test`, non-routable) and the
-   shared apps it may reach. Unset, the canary is off: no session is minted and the test door serves nothing.
+   shared apps it may reach. Unset, the canary is off: no session is minted and the gate serves it nothing.
 2. **The session.** Only an agent granted `app_page_canary`, on its own open task, gets one: 15 minutes, for one of those apps,
    as a member of that app, never an admin, never on the board. The kernel sets the **live-app mode**: `read` for every caller,
    and `test-write` only for `app_page_canary`'s own submission; a body asking for more is refused. It answers a one-time,
    single-use, host- and state-bound handoff code, and the session ends with the task.
-3. **The test door** (`core/modules/apps-platform/gate/src/test-door.ts`, port 3132). The gate's test door is the one door the
-   canary's headless browser reaches; only a peer in the canary network range is served (on Kubernetes, the chart's
-   NetworkPolicy admits only the canary's browser pods). It serves nothing without a live test session: it redeems
+3. **The pass door** (`core/modules/apps-platform/gate/src/pass-door.ts`, port 3132). The canary's headless browser reaches the
+   gate's pass door at `<app>.canary.localhost`; only a peer in the canary network range is served there (on Kubernetes, the
+   chart's NetworkPolicy admits only the kernel and these browsers to the door). It serves nothing without a live test session: it redeems
    `/.auth/handoff?code=…&state=…` with the kernel once and sets a host-only `__Host-` cookie on `<app>.canary.localhost`. It
    never accepts the front-door identity header and never an anonymous request (401, no page), checks the cookie with the
    kernel on every request, and refuses every other host. The session's mode decides each request and upgrade: `read` serves
@@ -190,7 +197,7 @@ sign-in screen. The caller is `app_page_canary` (one feedback submission), only 
    matching `delete|destroy|remove|purge|archive|cancel|refund|pay|checkout|billing|invite|send|transfer|publish|deploy`
    (a feedback or intake path may carry `send`). A refusal is 403 `blocked by live-app mode` and never reaches the app.
 4. **The identity.** Each request is minted per request by the gate's own signer as the test user, `role: "member"`, for that
-   one app (`idp: "test"`). The cookie is valid only on the test door's origin for the named app's host: not at the visitor
+   one app (`idp: "test"`). The cookie is valid only on the pass door's canary origin for the named app's host: not at the visitor
    door, not at the app's public URL, not for another app. An expired or revoked session is a 401.
 
 Negative checks are part of the acceptance, not polish: no setting means the mint refuses and the door serves no page; an
@@ -228,7 +235,10 @@ It is validated strictly when the module loads.
 An app's intake is one store (the apps platform's `requests` table) and one gate route, for every app the gate fronts (a shared
 app or a door; never a preview). The app's own page posts `POST /.aidenhq/ask` on its own host, same origin; the gate attaches the
 verified visitor and the kernel re-resolves the role (a blocked visitor is refused). Limits: 20 items an hour per person per
-app and 50 open per app (feedback signals never count). Each item has a kind:
+app and 50 open per app (feedback signals never count). An `ask`, `action` or `access` post may carry `key` (8 to 200 characters, one per
+submission; a feedback signal ignores it): the same key from the same visitor on the same app is the same request (same id, counted once, its comment posted once), so a
+resend after a 5xx or a dropped connection files nothing new; the starter's `ask()` and `act()` make one and resend it. Each
+item has a kind:
 
 - **`ask`** (`{text}`, up to 4000 characters) and **`action`** (`{action, inputs}`: a name the app declares in its `actions`,
   with its declared inputs) go to the viewer's own thread: a child task of the app's durable task, one per viewer, so viewers

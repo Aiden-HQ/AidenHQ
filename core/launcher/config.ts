@@ -5,7 +5,7 @@ import { parseMembers, parsePool } from "./appnet.ts";
 
 const Env = z.object({
   LAUNCHER_LISTEN: z.string().default("127.0.0.1:8201"),
-  // Boxes reach the launcher only here: the computers network's gateway address (computer-net.sh), exactly as legacy did.
+  // Boxes reach the launcher only here: the computers network's gateway address (computer-net.sh).
   LAUNCHER_BOX_LISTEN: z.string().default("10.231.10.1:8200"),
   // What a box dials to reach LAUNCHER_BOX_LISTEN, when that differs (tests on a Docker VM).
   LAUNCHER_BOX_URL: z.url().optional(),
@@ -41,11 +41,11 @@ const Env = z.object({
   // The compose project of the release's own stack: a container of it running a release image is the product's; the same image run
   // beside it (the owner's own) is not.
   LAUNCHER_COMPOSE_PROJECT: z.string().min(1).default("aidenhq"),
-  // The room a scan target needs on the launcher's disk, in GB (legacy's floor): under it the target is a skipped line, not a scan.
+  // The room a scan target needs on the launcher's disk, in GB: under it the target is a skipped line, not a scan.
   LAUNCHER_SBOM_MIN_FREE_GB: z.coerce.number().int().nonnegative().default(30),
   // Seconds a box gets to end on SIGTERM before Docker kills it (the stop of a computer that is done, over its limit or stopped by the owner).
   LAUNCHER_STOP_GRACE_S: z.coerce.number().int().positive().max(600).default(10),
-  // Milliseconds between the launcher's sweeps (a check, build or job past its limit killed, an app network's members rejoined).
+  // Milliseconds between the launcher's sweeps (a check or job past its limit killed, an app network's members rejoined).
   LAUNCHER_SWEEP_MS: z.coerce.number().int().positive().max(3_600_000).default(5000),
   // Milliseconds between a box's call being tried again while the kernel refuses connections (it is restarting).
   LAUNCHER_FORWARD_RETRY_MS: z.coerce.number().int().positive().max(60_000).default(1000),

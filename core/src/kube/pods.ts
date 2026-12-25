@@ -2,6 +2,7 @@
 // built from the launcher's structured inputs. A bind is a subPath of the person's `data` claim at the same layout as on a
 // server; a named volume is a folder under `volumes/`; nothing else of the node is reachable.
 import { posix } from "node:path";
+import { z } from "zod";
 import { BOX_ROLE, CANARY_ROLE, RUNNER_ROLE, COMPONENT_LABEL, DATA_CLAIM, DATA_ROOT, GEN_LABEL, ROLE_LABEL, NAME_LABEL, NET_LABEL, OWNER, OWNER_LABEL, PART_LABEL, RUN_ANNOTATION, dnsLabel, labelValue } from "./names.ts";
 import { podName, type LaunchInputs, type Placement } from "../../launcher/runtime.ts";
 import type { Obj } from "./client.ts";
@@ -59,6 +60,25 @@ export function rewriteImage(ref: string, registry: string): string {
 export const boxImage = (ref: string, registry: string): string => (ref.startsWith(OFFICIAL) ? rewriteImage(ref, registry) : ref);
 const OFFICIAL = "ghcr.io/aiden-hq/";
 
+const MEM_UNITS: Record<string, number> = { Ki: 1024, Mi: 1024 ** 2, Gi: 1024 ** 3, Ti: 1024 ** 4, Pi: 1024 ** 5, Ei: 1024 ** 6 };
+const PodMemory = z.object({
+  containers: z.array(
+    z.object({
+      resources: z.object({ limits: z.object({ memory: z.string().optional() }).optional() }).optional(),
+    }),
+  ),
+});
+
+/** A pod's first container memory limit in MiB, from its Kubernetes quantity (`8192Mi`, `8Gi`, or plain bytes); null when none is declared or read. */
+export function memoryMbOf(podSpec: Record<string, unknown> | undefined): number | null {
+  const parsed = PodMemory.safeParse(podSpec);
+  const limit = parsed.success ? parsed.data.containers[0]?.resources?.limits?.memory : undefined;
+  const m = limit === undefined ? null : /^(\d+(?:\.\d+)?)(Ki|Mi|Gi|Ti|Pi|Ei)?$/.exec(limit.trim());
+  if (!m?.[1]) return null;
+  const mb = (Number(m[1]) * (m[2] ? (MEM_UNITS[m[2]] ?? 1) : 1)) / 1024 / 1024;
+  return Number.isFinite(mb) && mb >= 1 ? Math.round(mb) : null;
+}
+
 const user = (u: string | null) => {
   if (!u) return {};
   const [uid, gid] = u.split(":").map(Number);
@@ -67,7 +87,7 @@ const user = (u: string | null) => {
 
 const KINDS_HERE = new Set(["session", "check", "job", "claude"]);
 
-/** The box's role and network labels: a page canary's browser (its own network on a server) reaches only the gate's test door;
+/** The box's role and network labels: a page canary's browser (its own network on a server) reaches only the gate's pass door;
  * every other box is a job. */
 function roleOf(network: string): Record<string, string> {
   if (network.startsWith("aidenhq-canary-")) return { [ROLE_LABEL]: CANARY_ROLE, [NET_LABEL]: "canary" };
@@ -107,7 +127,7 @@ export function containerOf(i: LaunchInputs, o: { name: string; registry: string
 /** The launch's labels Kubernetes accepts (a comma list is kept as an annotation only). */
 export const keptLabels = (labels: Record<string, string>) => Object.fromEntries(Object.entries(labels).flatMap(([k, v]) => (labelValue(v) !== null ? [[k, v]] : [])));
 
-/** The pod of one box. `build` and `app` are the host's own (the build broker, Deployments); a runner is runnerPod. */
+/** The pod of one box. An app is the host's own (Deployments); a runner is runnerPod. */
 export function podFor(i: LaunchInputs, o: PodOpts & { envSecret?: string }): Obj {
   const kind = i.labels["aidenhq.kind"] ?? "";
   if (!KINDS_HERE.has(kind)) throw new Error(`${kind || "this kind of"} box is not started as a pod`);

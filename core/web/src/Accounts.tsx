@@ -7,15 +7,15 @@ import { HttpStatusError, SignInRequired, type C, type Of } from "./kernel";
 import { accountApi, type McpClient, type Person, type SessionRow } from "./kernel-account";
 import { Page, Group } from "./settings-ui";
 import { SkeletonLines } from "./Skeleton";
-import { agoLabel } from "./util";
+import { agoLabel, errText } from "./util";
 import { Banner, Button, Dialog, Input, StatusDot, Tag } from "./ui";
+import { RecoveryCodeForm } from "./RecoveryCode";
 
 type Session = Of<typeof C.SessionView>;
 
 const whose = (s: SessionRow) => (s.agent ? `Agent ${s.agent}` : "Browser");
-const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-export function AccountsView({ session, onSignIn }: { session: Session; onSignIn: () => void }) {
+export function AccountsView({ session }: { session: Session }) {
   const [sessions, setSessions] = useState<SessionRow[] | null>(null);
   const [apps, setApps] = useState<McpClient[] | null>(null);
   const [error, setError] = useState("");
@@ -34,7 +34,7 @@ export function AccountsView({ session, onSignIn }: { session: Session; onSignIn
   // A one-time link just made for a member who lost their password.
   const [linked, setLinked] = useState<{ who: Person; link: string; expires: string } | null>(null);
   const makeLink = (p: Person) => void accountApi.resetLink(p.id).then((r) => (setLinked({ who: p, link: r.link, expires: r.expires }), setCopied(false)), fail);
-  const fail = useCallback((e: unknown) => (e instanceof SignInRequired ? onSignIn() : setError(e instanceof Error ? e.message : String(e))), [onSignIn]);
+  const fail = useCallback((e: unknown) => setError(errText(e)), []);
 
   const load = useCallback(async () => {
     try {
@@ -65,7 +65,7 @@ export function AccountsView({ session, onSignIn }: { session: Session; onSignIn
       setPassword("");
     } catch (e) {
       // A wrong password is the form's answer, not a lost session.
-      setError(e instanceof SignInRequired ? "The password is wrong." : e instanceof Error ? e.message : String(e));
+      setError(e instanceof SignInRequired ? "The password is wrong." : errText(e));
     } finally {
       setBusy(false);
     }
@@ -77,11 +77,10 @@ export function AccountsView({ session, onSignIn }: { session: Session; onSignIn
     try {
       await accountApi.changePassword({ current: changing.current, password: changing.next });
       setChanging(null);
-      setNotice("Password changed. Your other sessions were signed out.");
+      setNotice("Password changed. Pair your devices and sign your MCP clients in again.");
       void load();
     } catch (e) {
-      if (e instanceof SignInRequired) onSignIn();
-      else setError(e instanceof HttpStatusError && e.code === "wrong_password" ? "Your current password is wrong." : message(e));
+      setError(e instanceof HttpStatusError && e.code === "wrong_password" ? "Your current password is wrong." : errText(e));
     } finally {
       setBusy(false);
     }
@@ -96,8 +95,7 @@ export function AccountsView({ session, onSignIn }: { session: Session; onSignIn
       setAdding(null);
       await load();
     } catch (e) {
-      if (e instanceof SignInRequired) onSignIn();
-      else setError(message(e));
+      setError(errText(e));
     } finally {
       setBusy(false);
     }
@@ -110,12 +108,12 @@ export function AccountsView({ session, onSignIn }: { session: Session; onSignIn
       setInviting({ ...inviting, made: await accountApi.invite(inviting.email.trim()) });
       setCopied(false);
     } catch (e) {
-      if (e instanceof SignInRequired) onSignIn();
-      else setError(message(e));
+      setError(errText(e));
     } finally {
       setBusy(false);
     }
   };
+  const [recovering, setRecovering] = useState(false);
   const company = session.login === "oidc";
 
   return (
@@ -136,8 +134,23 @@ export function AccountsView({ session, onSignIn }: { session: Session; onSignIn
               </form>
             ) : (
               <>
-                <p className="st-hint">Changing it signs your other browsers out.</p>
+                <p className="st-hint">Changing it signs your other browsers out, unpairs your devices and signs your MCP clients out.</p>
                 <div className="st-inline"><Button onClick={() => (setNotice(""), setChanging({ current: "", next: "" }))}>Change password</Button></div>
+              </>
+            )}
+          </div>
+        </Group>
+      )}
+
+      {company && session.role === "owner" && (
+        <Group title="Recovery code">
+          <div className="st-card st-pad">
+            {recovering ? (
+              <RecoveryCodeForm onDone={() => (setRecovering(false), setNotice("Your new recovery code is saved. The old one no longer opens new backups."))} onCancel={() => setRecovering(false)} />
+            ) : (
+              <>
+                <p className="st-hint">You sign in with your company's login, so a backup of this install opens with your recovery code. A new one replaces it once you confirm it.</p>
+                <div className="st-inline"><Button onClick={() => (setNotice(""), setRecovering(true))}>New recovery code</Button></div>
               </>
             )}
           </div>
@@ -200,7 +213,7 @@ export function AccountsView({ session, onSignIn }: { session: Session; onSignIn
       <Dialog open={linked !== null} onClose={() => setLinked(null)} title="Password link" actions={<Button onClick={() => setLinked(null)}>Done</Button>}>
         {linked && (
           <>
-            <p>Send this to {linked.who.name || linked.who.email}. It works once, until {new Date(linked.expires).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}; they choose a new password and keep their authenticator. A newer link stops this one.</p>
+            <p>Send this to {linked.who.name || linked.who.email}. It works once, until {new Date(linked.expires).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}; they choose a new password and keep their authenticator, and their devices must pair again. A newer link stops this one.</p>
             <div className="st-inline">
               <Input readOnly aria-label="Password link" value={linked.link} onFocus={(e) => e.currentTarget.select()} />
               <Button variant="primary" onClick={() => void navigator.clipboard?.writeText(linked.link).then(() => setCopied(true), () => undefined)}>{copied ? "Copied" : "Copy link"}</Button>
@@ -220,7 +233,7 @@ export function AccountsView({ session, onSignIn }: { session: Session; onSignIn
           </>
         }
       >
-        <p>{resetting?.name || resetting?.email} is signed out everywhere and their authenticator and backup codes are removed. Their password stays; they set up a new authenticator at the sign-in page.</p>
+        <p>{resetting?.name || resetting?.email} is signed out everywhere, their devices are unpaired, and their authenticator and backup codes are removed. Their password stays; they set up a new authenticator at the sign-in page.</p>
       </Dialog>
 
       {!company && (

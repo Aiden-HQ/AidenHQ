@@ -1,10 +1,9 @@
 import { defineModule, isMap, z, type HostApi, type ModuleDef } from "@aidenhq/core-sdk";
-import { churnTick, flowReads, queueMerges } from "./churn-pass.ts";
+import { flowReads } from "./churn-pass.ts";
 import { approveWrites } from "./approve.ts";
 import { checkerReads, checkerWrites } from "./checker.ts";
 import { canonicalArgs, client, GITHUB, Refused, type Api } from "./client.ts";
 import { codehostReads, codehostWrites, proveWrite, publishFacts, recordDelivered, recordPublication } from "./codehost.ts";
-import legacyImport from "./legacy-import.ts";
 import { maintainerReads, maintainerWrites, securityPrRepos, validateRepos } from "./maintainer.ts";
 import { repoOf, unknownRepoHint } from "./known.ts";
 import { noteAnswer } from "./needs.ts";
@@ -12,15 +11,14 @@ import { rates as shared, type Rates } from "./rate.ts";
 import { linkReads, productReads, productWrites } from "./product.ts";
 import { reads as coreReads } from "./reads.ts";
 import { proveRepair, repairReads, repairWrites } from "./repair.ts";
-import { setupReads, setupWrites } from "./setup.ts";
 import { shareReads, shareWrites } from "./share.ts";
 import { statusWrites } from "./status.ts";
 import type { Ctx, Read, Write } from "./tool.ts";
 import { sourceOp } from "./source-op.ts";
-import { reconcileRerunQueue, recordRerunQueued, rerunTick, upkeepReads, upkeepWrites } from "./upkeep.ts";
-import { onDeploy } from "./deploys.ts";
-import { DUE, onProblems, problemCalls, problemsOwed } from "./upgrade.ts";
-import { armedFor, onWait, waitReads } from "./waits.ts";
+import { reconcileRerunQueue, recordRerunQueued, upkeepReads, upkeepWrites } from "./upkeep.ts";
+import { DUE, onProblems } from "./upgrade.ts";
+import { handleWork } from "./work-pass.ts";
+import { armedFor, onDeploy, onWait, waitReads } from "./waits.ts";
 import { linkedState } from "./linked.ts";
 import { appSetup } from "./app-setup.ts";
 import { writes as coreWrites } from "./writes.ts";
@@ -36,8 +34,8 @@ const LINK = "github_report_link";
 
 // `rates`: the worker's one record of GitHub's budgets, shared with the source (a test passes its own).
 export function github(api: Api, rates: Rates = shared): ModuleDef {
-  const reads: Record<string, Read> = { ...coreReads, ...productReads, ...maintainerReads, ...codehostReads, ...upkeepReads, ...repairReads, ...setupReads, ...waitReads, ...flowReads, ...shareReads };
-  const writes: Record<string, Write> = { ...coreWrites, ...productWrites, ...maintainerWrites, ...statusWrites, ...codehostWrites, ...upkeepWrites, ...repairWrites, ...setupWrites, ...shareWrites };
+  const reads: Record<string, Read> = { ...coreReads, ...productReads, ...maintainerReads, ...codehostReads, ...upkeepReads, ...repairReads, ...waitReads, ...flowReads, ...shareReads };
+  const writes: Record<string, Write> = { ...coreWrites, ...productWrites, ...maintainerWrites, ...statusWrites, ...codehostWrites, ...upkeepWrites, ...repairWrites, ...shareWrites };
   const ctxOf = (ctx: HostApi): Ctx => ({ gh: client(ctx, api, rates), ctx });
   // A refusal is the agent's to read; GitHub's own errors pass through with their status in the words.
   const words = async <T>(f: () => Promise<T>): Promise<T> => {
@@ -74,31 +72,29 @@ export function github(api: Api, rates: Rates = shared): ModuleDef {
     // `setup:app.*`: the install's GitHub App from the board (app-setup.ts).
     setup: { app: appSetup },
     ops: {
-      legacy_import: legacyImport,
       // The security-PRs push gate's reader: the repos whose Maintainer entry sets `security_prs` (a malformed list throws, so the gate fails closed).
       maintained: async (rest, _input, ctx) => (rest === "security_prs" ? securityPrRepos(ctx) : Promise.reject(new Error(`github has no op maintained:${rest}`))),
       // `linked:state`: the pull requests a task links to, as the owner's account sees them (linked.ts).
       linked: async (rest, input, ctx) => (rest === "state" ? linkedState(input, ctxOf(ctx).gh, ctx) : Promise.reject(new Error(`github has no op linked:${rest}`))),
       // The github source (source-op.ts): decl, scopes, start, fetch.
       source: sourceOp,
-      // `subscriber:github.on_wait`: the feed's closes and default-branch pushes end the waits `github_wait` armed (waits.ts); `on_deploy`: a settled deploy wakes the deployed waits (deploys.ts) and an upgrade problem is filed (upgrade.ts).
+      // `subscriber:github.on_wait`: the feed's closes and default-branch pushes end the waits `github_wait` armed (waits.ts); `on_deploy`: a settled deploy wakes the deployed waits (waits.ts) and an upgrade problem is filed (upgrade.ts).
       subscriber: async (rest, input, ctx) => {
         // `on_deploy` hears the kernel's own events: a settled deploy, and a problem its check after an update found (upgrade.ts).
-        if (rest === "github.on_deploy" || rest === "on_deploy") return [...(await onDeploy(input, ctx)), ...(await onProblems(input, ctx))];
-        if (rest !== "github.on_wait" && rest !== "on_wait") throw new Error(`github has no subscriber ${rest}`);
-        const events = z.object({ events: z.array(z.unknown()) }).parse(input).events;
-        // The merges among them are only queued for churn here; the tick counts them (churn-pass.ts), off the waits' path.
-        await queueMerges(events, ctx);
-        const out = await onWait(input, ctx);
-        // A tick counts a few merges within a short budget (churn-pass.ts), after the waits' own work; a queue behind a busy feed would never drain if ticks were skipped.
-        const tick = events.map((e) => z.object({ kind: z.literal("github.tick"), position: z.string() }).safeParse(e)).find((p) => p.success)?.data;
-        if (tick) await churnTick(ctx);
-        // The work pass: `github.due` (a recorded upgrade problem, upgrade.ts) or the tick, whichever comes first in the batch.
-        const pass = events.map((e) => z.object({ kind: z.literal(DUE), position: z.string() }).safeParse(e)).find((p) => p.success)?.data;
-        // Runs `pr_rerun` cancelled for a job stuck queued are re-run as calls of the module's own (upkeep.ts `rerunTick`).
-        // The problems are filed at `github.due`'s own position, apart from a tick's re-runs (a retry must not shift whose key is whose); a tick only asks for that pass.
-        const problems = pass ? await problemCalls(ctx, pass.position) : tick ? await problemsOwed(ctx, tick.position) : [];
-        return [...out, ...problems, ...(tick ? await rerunTick(ctxOf(ctx), tick.position) : [])];
+        if (rest === "github.on_deploy") return [...(await onDeploy(input, ctx)), ...(await onProblems(input, ctx))];
+        if (rest !== "github.on_wait") throw new Error(`github has no subscriber ${rest}`);
+        const raw = z.object({ events: z.array(z.unknown()) }).parse(input).events;
+        // Feed events and call outcomes are database work only (the waits, the merges queued for churn, an outcome); ticks and
+        // `github.due` run the bounded work pass, which commits as it goes and asks for `github.due` when work remains.
+        const db: unknown[] = [];
+        const work: { position: string; kind: string }[] = [];
+        for (const v of raw) {
+          const e = z.object({ position: z.string(), kind: z.string() }).loose().safeParse(v);
+          if (e.success && (e.data.kind === "github.tick" || e.data.kind === DUE)) work.push({ position: e.data.position, kind: e.data.kind });
+          else db.push(v);
+        }
+        const out = db.length ? await onWait({ events: db }, ctx) : [];
+        return [...out, ...(work.length ? await handleWork(ctx, work) : [])];
       },
       codehost: (rest, input, ctx) => {
         if (rest === "published") return recordPublication(input, ctx);
@@ -108,7 +104,7 @@ export function github(api: Api, rates: Rates = shared): ModuleDef {
     },
     hooks: {
       validate: async (input) => validateRepos(input),
-      // Whether a task holds a wait `github_wait` armed (waits.ts, deploys.ts): the kernel's follow-up check asks.
+      // Whether a task holds a wait `github_wait` armed (waits.ts): the kernel's follow-up check asks.
       waits: async (input, ctx) => ({ armed: await armedFor(z.object({ task: z.string() }).parse(input).task, ctx) }),
       tools: () => ({
         [CONNECTION]: Object.fromEntries([...Object.entries(reads), ...Object.entries(writes)].map(([name, t]) => [name, describe(t)])),
@@ -116,14 +112,14 @@ export function github(api: Api, rates: Rates = shared): ModuleDef {
         [CHECKER]: Object.fromEntries([...Object.entries(checkerReads), ...Object.entries(checkerWrites)].map(([name, t]) => [name, describe(t)])),
         [APPROVE]: Object.fromEntries(Object.entries(approveWrites).map(([name, t]) => [name, describe(t)])),
       }),
-      // A write whose answer was lost: only a merge can be proved, by its own mark in the merge commit.
+      // A write whose answer was lost: a merge and a product-issue report by their own marks at GitHub.
       status: async (input, ctx) => {
-        const c = z.object({ connection: z.string(), tool: z.string(), args: z.unknown() }).safeParse(input);
+        const c = z.object({ connection: z.string(), tool: z.string(), args: z.unknown(), rendered: z.unknown().optional() }).safeParse(input);
         if (!c.success || c.data.connection !== CONNECTION) return { state: "unsupported" };
         const call = ctxOf(ctx);
         // A lost answer may leave a cancellation that landed unrecorded; its row is reconciled before the proof is read.
         if (c.data.tool === "pr_rerun") await reconcileRerunQueue(c.data.args, call).catch((err: unknown) => console.error(`github: ${c.data.tool}'s cancellations were not reconciled: ${err instanceof Error ? err.message.slice(0, 300) : String(err)}`));
-        return c.data.tool === "pr_apply_repair" ? proveRepair(c.data.args, call) : proveWrite(c.data.tool, c.data.args, call);
+        return c.data.tool === "pr_apply_repair" ? proveRepair(c.data.args, call) : proveWrite(c.data.tool, c.data.args, c.data.rendered, call);
       },
       // A write GitHub confirmed: a PR it opened is recorded with its number.
       delivered: async (input, ctx) => {

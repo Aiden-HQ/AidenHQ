@@ -2,14 +2,15 @@
 // Memory, the owner's profile, secrets and setting values are never module files, and the kernel scans the files before it shows them.
 import { useRef, useState } from "react";
 import { repoName } from "../../sdk/src/repo-name";
-import { HttpStatusError, SignInRequired } from "./kernel";
+import { HttpStatusError } from "./kernel";
 import { modulesApi, type ModuleRow, type SharePreview } from "./kernel-modules";
 import { Banner, Button, Disclosure, Field, Input, LinkButton } from "./ui";
+import { errText } from "./util.js";
 
 const kb = (n: number) => (n < 1024 ? `${n} bytes` : `${(n / 1024).toFixed(1)} KB`);
 const files = (n: number) => `${n} file${n === 1 ? "" : "s"}`;
 
-export function ModuleShare({ m, onSignIn }: { m: ModuleRow; onSignIn: () => void }) {
+export function ModuleShare({ m }: { m: ModuleRow }) {
   const [repo, setRepo] = useState("");
   const [ref, setRef] = useState("main");
   const [p, setP] = useState<SharePreview | null>(null);
@@ -18,7 +19,7 @@ export function ModuleShare({ m, onSignIn }: { m: ModuleRow; onSignIn: () => voi
   const [done, setDone] = useState<{ repo: string; ref: string; commit: string | null; count: number } | null>(null);
   // A preview is for one destination: editing it drops the preview, and an answer for an older one is ignored.
   const asked = useRef("");
-  const fail = (e: unknown) => (e instanceof SignInRequired ? onSignIn() : setError(e instanceof HttpStatusError ? e.body.why : (e as Error).message));
+  const fail = (e: unknown) => (setError(e instanceof HttpStatusError ? e.body.why : errText(e)));
   const edit = (set: (v: string) => void) => (e: { target: { value: string } }) => (set(e.target.value), setP(null), setDone(null), (asked.current = ""));
   const preview = () => {
     const name = repoName(repo);
@@ -39,7 +40,7 @@ export function ModuleShare({ m, onSignIn }: { m: ModuleRow; onSignIn: () => voi
   const total = p ? p.files.reduce((n, f) => n + f.bytes, 0) : 0;
   return (
     <div className="mod-card mod-share">
-      <p>Publish {m.title} to a public GitHub repository, for other AidenHQ installs to add. Its agents, skills, routines and code go; memory, your profile, secrets and setting values never do.</p>
+      <p>Publish {m.title} to a public GitHub repository, for other AidenHQ installs to add. Its agents, skills, repeating tasks and code go; memory, your profile, secrets and setting values never do.</p>
       <div className="mod-share-form">
         <Field label="Public repository (owner/name)">{(id, d) => <Input id={id} aria-describedby={d} value={repo} placeholder="acme/modules" onChange={edit(setRepo)} />}</Field>
         <Field label="Branch">{(id, d) => <Input id={id} aria-describedby={d} value={ref} onChange={edit(setRef)} />}</Field>
@@ -58,6 +59,12 @@ export function ModuleShare({ m, onSignIn }: { m: ModuleRow; onSignIn: () => voi
             <Banner tone="danger">
               It can't be shared until these are out of the module: {p.findings.map((f) => `${f.file ? `${f.file}: ` : ""}${f.detail}`).join("; ")}.
             </Banner>
+          )}
+          {!blocked && p.consent && (
+            <div aria-label="What it can do where it lands">
+              <p className="mod-none">Installed from your share, it can:</p>
+              <ul className="lib-plan">{p.consent.lines.map((l, i) => <li key={i} className={`lib-line ${l.class}`}><span className="lib-line-text">{l.text}</span></li>)}</ul>
+            </div>
           )}
           {!blocked && (
             <>

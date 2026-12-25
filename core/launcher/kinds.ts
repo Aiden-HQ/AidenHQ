@@ -10,7 +10,7 @@ import { type AppService, type AppVolume, appRunId, containerName, LABEL, PLAN_L
 // container's own address on its network.
 // `imageVolumes`: the paths an app image declares as VOLUME, each kept as an anonymous volume of its service's own. `labels`:
 // more of the launcher's own on an app container (its start order, a one-shot's mark).
-export type Ctx = { state: string; runtime: string; network: string; boxUrl: string; user: string; now: number; envFile?: string; hosts?: string[]; baseDigest?: string; blankLabels?: string[]; ip?: string; imageVolumes?: string[]; labels?: Record<string, string> };
+export type Ctx = { state: string; runtime: string; network: string; boxUrl: string; user: string; now: number; envFile?: string; hosts?: string[]; blankLabels?: string[]; ip?: string; imageVolumes?: string[]; labels?: Record<string, string> };
 
 export const runDir = (state: string, id: string) => join(state, "runs", id);
 // One out folder per generation, made fresh by the launcher: a later generation never sees an earlier one's files.
@@ -21,7 +21,14 @@ export const loginDir = (state: string) => join(state, "claude-login");
 // One package-manager cache for the trusted sessions (bun and npm), a named volume Docker makes on first use: a workspace volume holds no
 // download cache of its own (bun's was ~350 MB per task). A different filesystem from the workspace, so installs copy out of it.
 export const PKG_CACHE_VOLUME = "aidenhq-pkg-cache";
-export const PKG_CACHE = "/aidenhq-cache";
+// Checks whose manifest opts in (`cache: true`) keep one persistent cache per module (the security module's grype DB) across a
+// round and across rounds, `aidenhq-check-cache-<module>`: no module shares a writable cache with another, and sessions, jobs,
+// apps and checks without it never mount one. Not PKG_CACHE_VOLUME, which the launcher caps and trims.
+export const CHECK_CACHE_VOLUME = "aidenhq-check-cache";
+export const checkCacheVolume = (module: string) => `${CHECK_CACHE_VOLUME}-${module}`;
+// The image's 1777 cache dir, inherited by a fresh named volume: PKG_CACHE_VOLUME for sessions, CHECK_CACHE_VOLUME for checks.
+const CACHE_DIR = "/aidenhq-cache";
+export const PKG_CACHE = CACHE_DIR;
 
 // An app's secrets, one folder per generation, kept while it runs (its restart policy restarts it with them). The run's
 // `app` folder is 0700, so only the launcher and the box see them.
@@ -29,8 +36,8 @@ export const secretsDir = (state: string, id: string, gen: number) => join(runDi
 // An app's own network and volume, named from its run id so every generation shares them (appnet.ts makes the network).
 export const appNetwork = (id: string) => `aidenhq-${id}`;
 export const appVolume = (id: string) => `aidenhq-${id}-data`;
-// A compose volume: a named one is `<run id>_<name>`, the name legacy compose gave it (project `app-<name>`), so an app keeps
-// the data legacy left; an anonymous one (the file's, or a VOLUME of the image's) is the service's own at that path, kept
+// A compose volume: a named one is `<run id>_<name>`, the name compose gave it (project `app-<name>`), so an app keeps
+// the data already there; an anonymous one (the file's, or a VOLUME of the image's) is the service's own at that path, kept
 // across generations as compose kept it (the main service's under no name, so naming it changes nothing). No run id holds `_`.
 export const composeVolume = (id: string, service: string, v: AppVolume) =>
   v.name !== undefined ? `${id}_${v.name}` : `aidenhq-anon-${id}_${createHash("sha256").update(`${service}\0${v.target}`).digest("hex").slice(0, 16)}`;
@@ -38,23 +45,15 @@ export const composeVolume = (id: string, service: string, v: AppVolume) =>
 export const serviceContainer = (id: string, gen: number, service: string) => `${containerName(id, gen)}_${service}`;
 // A check's staged images, beside its context (an upload replaces `in/`) and removed with its containers.
 export const imagesDir = (state: string, id: string) => join(runDir(state, id), "images");
-// A build's base as an OCI layout (`docker save`), beside its context, and the digest of the manifest to build from.
-export const baseDir = (state: string, id: string) => join(runDir(state, id), "base");
-// That a build's image is in Docker: the launcher's own record, outside every folder a box mounts.
-export const loadedMarker = (state: string, id: string, gen: number) => join(runDir(state, id), "loaded", `g${gen}`);
 
-// Checks and builds carry no limits of their own on the wire.
+// Checks carry no limits of their own on the wire.
 const FIXED: Limits = { memoryMb: 6144, cpus: 2, pids: 1024 };
-const BUILD_USER = "1000:1000";
 // A job runs as nobody, small: it is one program, never a workspace.
 const JOB_USER = "65534:65534";
 const JOB_LIMITS: Limits = { memoryMb: 1024, cpus: 1, pids: 512 };
 // How long after its deadline a finished or killed job's container and folder are kept (the caller reads its answer first).
 export const JOB_KEEP_MS = 10 * 60_000;
 const JUDGE = /^[a-z0-9][a-z0-9._-]*$/;
-const BUILDER = /@sha256:[0-9a-f]{64}$/;
-// No comma: the tag is one `--output` option of buildctl.
-const TAG = /^[a-z0-9][a-z0-9._/-]*(:[A-Za-z0-9_.-]+)?$/;
 
 export class Refused extends Error {}
 
@@ -71,15 +70,15 @@ export const sessionSecrets = (token: string): Record<string, string> => ({ AIDE
 const bind = (source: string, target: string, readOnly = false): Bind => ({ source, target, readOnly });
 const named = (name: string, target: string, readOnly = false): NamedVolume => ({ name, target, readOnly });
 
-/** The box for one run, ported from legacy dockerRunArgs, jobMounts, checkMounts, buildRunArgs and claudeBoxArgs. */
+/** The box for one run. */
 export function launchInputs(id: string, gen: number, spec: LaunchSpec, c: Ctx): LaunchInputs {
   const out = outDir(c.state, id, gen), inn = inDir(c.state, id), resolv = bind(join(c.state, "resolv.conf"), "/etc/resolv.conf", true);
-  // Every box: `--init`, the run's labels, no new privileges unless `hardened` is false.
-  const box = (l: Limits, o: { user?: string | null; network?: string; shm?: boolean; hardened?: boolean; extra?: Record<string, string> } = {}): LaunchInputs => ({
+  // Every box: `--init`, the run's labels, no new privileges.
+  const box = (l: Limits, o: { user?: string | null; network?: string; shm?: boolean; extra?: Record<string, string> } = {}): LaunchInputs => ({
     name: containerName(id, gen), image: "", env: {}, binds: [], volumes: [], tmpfs: [], network: o.network ?? c.network, hosts: [],
     labels: { [LABEL.sandbox]: id, [LABEL.gen]: String(gen), [LABEL.kind]: spec.kind, ...o.extra },
     user: o.user === undefined ? c.user : o.user, readOnly: false, command: [], entrypoint: null,
-    resources: { ...l, shm: o.shm !== false }, runtimeClass: c.runtime, securityOpts: o.hardened === false ? [] : ["no-new-privileges"], capDrop: [], capAdd: [],
+    resources: { ...l, shm: o.shm !== false }, runtimeClass: c.runtime, securityOpts: ["no-new-privileges"], capDrop: [], capAdd: [],
   });
 
   if (spec.kind === "session") {
@@ -87,7 +86,7 @@ export function launchInputs(id: string, gen: number, spec: LaunchSpec, c: Ctx):
     const shared = !spec.ownCache;
     // A session on the owner's Claude plan gets the claude box's login folder, read-write: the unmodified CLI refreshes the
     // login by replacing the file in place (rotating its refresh token), which a read-only or single-file mount would break,
-    // signing the claude box out (legacy claudeLoginMount). Only such a session or agent run; never before a sign-in (Docker would
+    // signing the claude box out. Only such a session or agent run; never before a sign-in (Docker would
     // make the folder as root). [R:core.box-no-credentials]
     const plan = spec.sessionJson.plan ? [bind(planLogin(c.state), PLAN_LOGIN)] : [];
     return {
@@ -105,7 +104,7 @@ export function launchInputs(id: string, gen: number, spec: LaunchSpec, c: Ctx):
     if (spec.judge !== undefined && !JUDGE.test(spec.judge)) throw new Refused(`judge "${spec.judge}" is not a folder name`);
     if (spec.judge === "ws") throw new Refused("judge ws is the workspace");
     const [cmd, ...rest] = spec.command;
-    // The recipe's spec and result files (legacy checkEnv); a model check's token is in the env file, never on the command line.
+    // The recipe's spec and result files; a model check's token is in the env file, never on the command line.
     return {
       ...box(FIXED, { extra: { [EXTRA.deadline]: String(c.now + spec.timeoutMs) } }), image: spec.image, ...(spec.token && c.envFile ? { envFile: c.envFile } : {}),
       env: {
@@ -116,32 +115,13 @@ export function launchInputs(id: string, gen: number, spec: LaunchSpec, c: Ctx):
       workdir: spec.cwd ? `/workspace/${spec.cwd}` : "/workspace",
       binds: [resolv, bind(join(inn, "ws"), "/workspace", spec.readOnly), bind(out, "/aidenhq-out"), ...(spec.judge ? [bind(join(inn, spec.judge), "/aidenhq-judge", true)] : []),
         ...(spec.images ? [bind(imagesDir(c.state, id), "/aidenhq-images", true)] : [])],
+      volumes: spec.cache ? [named(checkCacheVolume(spec.cache), CACHE_DIR)] : [],
       entrypoint: [cmd ?? ""], command: rest,
     };
   }
 
-  if (spec.kind === "build") {
-    if (!BUILDER.test(spec.builder)) throw new Refused("builder must be an image pinned by digest");
-    if (!TAG.test(spec.tag)) throw new Refused(`tag "${spec.tag}" is not an image tag`);
-    // Rootless BuildKit needs SETUID/SETGID for newuidmap, so no-new-privileges stays off; no shm, socket or secret.
-    const b = box(FIXED, { user: BUILD_USER, shm: false, hardened: false, extra: { [EXTRA.deadline]: String(c.now + spec.timeoutMs), [EXTRA.tag]: spec.tag } });
-    return {
-      ...b, image: spec.builder, capDrop: ["ALL"], capAdd: ["SETUID", "SETGID"],
-      // Under runc (development and CI; installs run gVisor) rootless BuildKit needs its own user namespace, which Docker's
-      // default seccomp and AppArmor profiles refuse, and a /proc of its own, which masked paths refuse.
-      securityOpts: c.runtime === "runc" ? ["seccomp=unconfined", "apparmor=unconfined", "systempaths=unconfined"] : [],
-      binds: [resolv, bind(inn, "/ctx", true), bind(out, "/out"), ...(spec.base ? [bind(baseDir(c.state, id), "/base", true)] : [])],
-      entrypoint: ["buildctl-daemonless.sh"],
-      command: [
-        "build", "--frontend", "dockerfile.v0", "--local", "context=/ctx", "--local", "dockerfile=/ctx",
-        ...(spec.base && c.baseDigest ? ["--oci-layout", "base=/base", "--opt", `context:base=oci-layout://base@${c.baseDigest}`] : []),
-        "--output", `type=docker,name=${spec.tag},dest=/out/image.tar`, "--metadata-file", "/out/meta.json",
-      ],
-    };
-  }
-
   if (spec.kind === "app") {
-    // An untrusted app runs under gVisor or not at all (legacy `runtime: runsc` for `untrusted`).
+    // An untrusted app runs under gVisor or not at all.
     if (spec.untrusted && c.runtime !== "runsc") throw new Refused("this app is untrusted: it runs only under gVisor (runsc), which this server lacks; install gVisor (see the install guide)");
     const main = { name: spec.service ?? "", image: spec.image, env: spec.env, readOnly: spec.readOnly, tmpfs: spec.tmpfs, command: spec.command, entrypoint: spec.entrypoint, user: spec.user, workdir: spec.workdir, volumes: spec.volumes };
     const extra = {
@@ -157,11 +137,11 @@ export function launchInputs(id: string, gen: number, spec: LaunchSpec, c: Ctx):
     // with a small /tmp; no capability, as nobody. A canary's job runs on its own internal network, where `hosts` names the
     // gate, with a resolver that answers nothing: no name it looks up ever leaves the box.
     const [cmd, ...rest] = spec.command;
-    const canary = spec.network !== "boxes" && "canary" in spec.network;
-    const network = spec.network === "boxes" ? c.network : "canary" in spec.network ? canaryNetwork(id) : appNetwork(appRunId(spec.network.app));
+    const canary = spec.network !== "boxes";
+    const network = canary ? canaryNetwork(id) : c.network;
     return {
       ...box(JOB_LIMITS, { user: JOB_USER, network, extra: { [EXTRA.deadline]: String(c.now + spec.timeoutMs) } }), image: spec.image,
-      ...(c.ip ? { ip: c.ip } : {}), capDrop: ["ALL"], readOnly: true, tmpfs: ["/tmp:rw,nosuid,nodev,size=512m"], env: { HOME: "/tmp" }, workdir: "/tmp",
+      capDrop: ["ALL"], readOnly: true, tmpfs: ["/tmp:rw,nosuid,nodev,size=512m"], env: { HOME: "/tmp" }, workdir: "/tmp",
       hosts: canary ? (c.hosts ?? []) : [],
       binds: [canary ? bind(join(c.state, "resolv-none.conf"), "/etc/resolv.conf", true) : resolv, bind(inn, "/aidenhq-in", true), bind(out, "/aidenhq-out")],
       entrypoint: [cmd ?? ""], command: rest,
@@ -191,7 +171,7 @@ function appInputs(base: LaunchInputs, at: { id: string; gen: number; spec: AppS
   const { id, gen, spec, isMain } = at;
   const key = isMain ? "" : one.name;
   const declared = one.volumes ?? [];
-  // A stateful app's /data is its platform volume, unless its compose file mounts a volume there itself (legacy's data).
+  // A stateful app's /data is its platform volume, unless its compose file mounts a volume there itself.
   const data = isMain && spec.stateful && !declared.some((v) => v.target === "/data");
   // The file's own mounts (a volume or a tmpfs) at an image VOLUME's path win over it.
   const tmpfs = (one.tmpfs ?? []).map((t) => t.split(":")[0]);

@@ -5,18 +5,15 @@ import { existsSync } from "node:fs";
 import { dirname } from "node:path";
 import { clip } from "@aidenhq/core-sdk";
 import { append, fileDeploySettled, fileHostReboot, recordNotice } from "../events/index.ts";
-import type { WorkspaceId } from "../kinds/index.ts";
+import { compareCore, type WorkspaceId } from "../kinds/index.ts";
 import { loadPrompts, PROMPTS_DIR } from "../loop/index.ts";
-import { modelCall, type Models } from "../models/index.ts";
-import { releaseUnstarted, stampGeneration, TASK_USD } from "../policy/index.ts";
-import { compareCore, NIGHT_WINDOW } from "../updater/index.ts";
+import { keyedTurn, type Models } from "../models/index.ts";
+import { TASK_USD, type KeyedBilling } from "../policy/index.ts";
 import { raiseIncident, resolveIncident, type IncidentPort } from "../work/index.ts";
-import type { Billing } from "../runtime/index.ts";
 import type { Settings, SettingsView } from "../settings/index.ts";
-import type { Store } from "../store/index.ts";
-import { Turn } from "../models/index.ts";
+import { lockSigninPage, type Store } from "../store/index.ts";
 import { type OwnerNotice, type Refusals, type UpdateTarget } from "./review.ts";
-import { checkNextRelease, type AddedModule, type NextRelease } from "./module-compat.ts";
+import { checkNextRelease, type AddedModule, type NextReleaseCheck } from "./module-compat.ts";
 import { upgradeProblems } from "./problems.ts";
 import { createUpdateReviewer, githubDiff } from "./update-reviewer.ts";
 import { compareLink, createUpdateLoop, httpCall, PRODUCT_REPO, socketCall, type Deployed, startUpdateLoop, updaterClient, type FullClient } from "./updater-client.ts";
@@ -43,7 +40,7 @@ export function ownerNotice(store: Store, ws: WorkspaceId, kind: "alert" | "info
   return {
     async once(id, text, each = kind, subject, under) {
       await store.tx(async (tx) => {
-        if (under) await tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [under.lock]);
+        if (under) await lockSigninPage(tx, under.lock);
         if (under?.want && !(await under.want(tx))) return;
         await recordNotice(tx, ws, { source: "core", key: `notice:${id}`, actor: { kind: "system" }, notice: { kind: each, text, ...(subject ? { subject } : {}) } });
       });
@@ -93,7 +90,7 @@ export function updateRefusals(store: Store, ws: WorkspaceId): Refusals {
 }
 
 /** `added`: the loaded modules the install added (local and third-party), each with its declared module API range. */
-type Deps = { store: Store; ws: WorkspaceId; incidents: IncidentPort; models: Models; billing: Pick<Billing, "reserveKeyed" | "settleKeyed">; view: SettingsView; client: FullClient; settings?: Pick<Settings, "catalog">; added?(): AddedModule[]; now?(): Date };
+type Deps = { store: Store; ws: WorkspaceId; incidents: IncidentPort; models: Models; billing: KeyedBilling; view: SettingsView; client: FullClient; settings?: Pick<Settings, "catalog" | "catalogErrors">; added?(): AddedModule[] | undefined; now?(): Date; /** The one upgrade check the kernel also hands its digest re-check. */ problems?: ReturnType<typeof upgradeProblems> };
 
 /** The loop's deps: the reviewer (a billed checker call), the owner notices and the durable refusals. */
 function loopDeps(d: Deps) {
@@ -103,19 +100,15 @@ function loopDeps(d: Deps) {
   const boot = crypto.randomUUID();
   const ask = async (instructions: string, input: string, attempt: number) => {
     const pick = d.models.resolve("role:checker");
-    const req = { model: pick.model, effort: pick.effort, instructions, input: [{ role: "user" as const, content: input }], tools: [], affinity: "update-review", maxOutput: VERDICT_TOKENS };
-    const est = d.models.estimateUsd(req, TASK_USD);
+    const request = { model: pick.model, effort: pick.effort, instructions, input: [{ role: "user" as const, content: input }], tools: [], affinity: "update-review", maxOutput: VERDICT_TOKENS };
     // Keyed by the input, the attempt and this process: each bounded try is its own billed call.
     const key = `update-review:${createHash("sha256").update(`${boot}:${attempt}:${input}`).digest("hex")}`;
-    const held = await d.store.tx((tx) => d.billing.reserveKeyed(tx, d.ws, { key, component: "update-review", estimateUsd: est.usd }));
-    if ("kind" in held) throw new Error(held.why);
-    if (!held.fresh) throw new Error("this review call was already bought");
-    // The billing's own stamp and release, so a call the provider refused before it started settles at zero.
-    const out = await modelCall(d.models, { ...req, maxOutput: est.maxOutput }, { stamp: (id, gen) => d.store.tx((tx) => stampGeneration(tx, d.ws, id, gen)), release: (id) => d.store.tx((tx) => releaseUnstarted(tx, d.ws, id)) })(AbortSignal.timeout(120_000), key, held.id);
-    await d.store.tx((tx) => d.billing.settleKeyed(tx, d.ws, key, out.receipt));
-    const turn = Turn.parse(out.value);
-    if (turn.kind !== "final") throw new Error("the reviewer's answer was not plain text");
-    return turn.text;
+    const out = await keyedTurn(d, d.ws, { key, component: "update-review", request, roomUsd: TASK_USD, timeoutMs: 120_000 });
+    if ("kind" in out) throw new Error(out.why);
+    if ("held" in out) throw new Error("this review call was already bought");
+    if ("failed" in out) throw out.failed;
+    if (out.turn.kind !== "final") throw new Error("the reviewer's answer was not plain text");
+    return out.turn.text;
   };
   const review = createUpdateReviewer({ instructions: prompts.reviewer.text, ask, diff: (t: UpdateTarget) => githubDiff(t) });
   return {
@@ -125,21 +118,23 @@ function loopDeps(d: Deps) {
     incidents: hostIncidents(d.incidents, d.ws),
     rebooted: (id: string, text: string, at: Date) => fileHostReboot(d.store, d.ws, { id, text, at }),
     deployed: (e: Deployed) => fileDeploySettled(d.store, d.ws, e),
-    problems: upgradeProblems({
-      store: d.store,
-      ws: d.ws,
-      // A report link to file needs no answer now: an info notice, never a page.
-      owner: ownerNotice(d.store, d.ws, "info"),
-      decl: (key) => d.settings?.catalog(d.ws).decl(key)?.module,
-      // Upgrade problems go to the product's own repository, the one the release came from (owner, 2026-12-09).
-      repo: () => PRODUCT_REPO,
-      now: d.now ?? (() => new Date()),
-    }),
-    modules: { check: (next?: NextRelease) => checkNextRelease({ ws: d.ws, run: d.incidents, added: d.added?.() ?? [], ...(next ? { next } : {}) }) },
+    problems:
+      d.problems ??
+      upgradeProblems({
+        store: d.store,
+        ws: d.ws,
+        // A report link to file needs no answer now: an info notice, never a page.
+        owner: ownerNotice(d.store, d.ws, "info"),
+        declErrors: () => d.settings?.catalogErrors(d.ws) ?? [],
+        // Upgrade problems go to the product's own repository, the one the release came from (owner, 2026-12-09).
+        repo: () => PRODUCT_REPO,
+        now: d.now ?? (() => new Date()),
+      }),
+    modules: {
+      check: (a: NextReleaseCheck) => checkNextRelease({ ws: d.ws, run: d.incidents, added: d.added?.(), ...a }),
+    },
     refusals: updateRefusals(d.store, d.ws),
-    autoUpdate: () => d.view.get(d.ws, "auto_update") !== false && d.view.get(d.ws, "auto_update") !== "off",
     platform: () => d.view.get(d.ws, "exposure") === "gateway",
-    timezone: () => String(d.view.get(d.ws, "timezone") ?? "UTC"),
     now: d.now ?? (() => new Date()),
   };
 }
@@ -159,7 +154,8 @@ type OwnerUpdateStatus = {
   error: string | null;
   auto: boolean;
   timezone: string;
-  window: { from: number; to: number };
+  /** The update night's hours, as the updater judges them (null from an updater older than the kernel). */
+  window: { from: number; to: number } | null;
   last: { release: string; outcome: "installed" | "failed"; at: string | null; why: string | null } | null;
 };
 
@@ -184,8 +180,8 @@ export function ownerUpdates(d: Deps): { updateNow(): Promise<string>; retryRefu
         settled: s.phase === "good" || s.phase === "none" || failed,
         error: s.last_run.error ?? null,
         auto,
-        timezone: String(d.view.get(d.ws, "timezone") ?? "UTC"),
-        window: NIGHT_WINDOW,
+        timezone: s.night?.timezone ?? String(d.view.get(d.ws, "timezone") ?? "UTC"),
+        window: s.night?.window ?? null,
         last,
       };
     },

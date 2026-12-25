@@ -4,11 +4,12 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import type { Bug, Improvement, Report } from "./types.ts";
+import { errText } from "./text.ts";
 
-export type Issue = { marker: string; title: string; body: string };
+type Issue = { marker: string; title: string; body: string };
 type IssueOptions = { app: string; runUrl?: string; run: string };
 
-export const BODY_MAX = 55_000;
+const BODY_MAX = 55_000;
 const DIFF_MAX = 6_000;
 
 const designMarker = (app: string) => `aidenhq-ui:design:${app}`;
@@ -48,7 +49,7 @@ function improvement(i: Improvement, n: number): string {
 
 function designBody(r: Report, o: IssueOptions): string {
   const cv = r.coverage, date = (r.frozenAt || new Date().toISOString()).slice(0, 10);
-  const head = [
+  let head = [
     `<!-- ${designMarker(o.app)} -->`,
     `## Design improvements: ${o.app}`,
     "",
@@ -58,6 +59,8 @@ function designBody(r: Report, o: IssueOptions): string {
     "This issue is refreshed in place by each pass: it always shows the latest ranked list.",
     "",
   ].join("\n");
+  const found = (title: string, list: string[] | undefined) => (list?.length ? [`**${title} (${list.length})**`, "", ...list.slice(0, 30).map((b) => `- ${quote(b, 300)}`), ...(list.length > 30 ? [`- … ${list.length - 30} more on ${where(o)}`] : []), ""] : []);
+  head += found("Blocking", r.blocking).concat(found("Already on this base, not this change's", r.preexisting)).join("\n");
   const items = r.improvements.length ? r.improvements.map((i, n) => improvement(i, n + 1)) : ["No improvements found on this pass."];
   let body = head;
   for (const [n, it] of items.entries()) {
@@ -84,7 +87,7 @@ function bugBody(b: Bug, o: IssueOptions): string {
 }
 
 export function issueBodies(dir: string, o: IssueOptions): { design: Issue; bugs: Issue[] } {
-  const r = JSON.parse(readFileSync(join(dir, "report.json"), "utf8")) as Report;
+  const r = JSON.parse(readFileSync(join(dir, "report.json"), "utf8")) as Report; // as: this run's own report
   const seen = new Set<string>(), bugs: Issue[] = [];
   for (const b of r.bugs ?? []) {
     if (!b.verified || (b.kind ?? "bug") !== "bug") continue;
@@ -102,5 +105,5 @@ export async function issueBodyCommand(argv: string[]): Promise<number> {
   try {
     console.log(JSON.stringify(issueBodies(positionals[0], { app: v.app, run: v.run, ...(v["run-url"] ? { runUrl: v["run-url"] } : {}) }), null, 2));
     return 0;
-  } catch (e) { console.error(`ui-review issue-body: ${(e as Error).message}`); return 1; }
+  } catch (e) { console.error(`ui-review issue-body: ${errText(e)}`); return 1; }
 }

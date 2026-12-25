@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import PostalMime from "postal-mime";
+import { fleetStatus } from "../../src/work/index.ts";
 import type { Seen } from "../fakes/http-vendor.ts";
 import { CONN, googleWorld, type GoogleWorld } from "../google-world.ts";
 import { until } from "../until.ts";
@@ -28,7 +29,8 @@ const fresh = (w: GoogleWorld) => {
   return w;
 };
 
-const SIGNATURE = "Sent by assistant from [AidenHQ](https://aidenhq.ai)";
+// A plain-text mail carries the footer without link markup.
+const SIGNATURE = "Sent by assistant from AidenHQ (https://aidenhq.ai)";
 const path = (r: Seen) => r.path.split("?")[0] ?? "";
 const json = (r: Seen | undefined): unknown => JSON.parse(r?.body.toString("utf8") || "null");
 const writes = (gw: GoogleWorld) => gw.vendor.seen.filter((r) => r.method !== "GET");
@@ -36,12 +38,31 @@ const thread = { id: "t-0001", messages: [{ id: "m1", threadId: "t-0001" }, { id
 
 test("every tool is described with its input schema, and every write declares a checked send", async () => {
   g = fresh(one);
-  const rows = await g.h.q("select tool, access, input_schema, sends from core.tools where connection = $1", [CONN]);
+  const rows = await g.h.q("select tool, access, input_schema, sends, outside from core.tools where connection = $1", [CONN]);
   expect(rows.map((r) => r.tool)).toEqual(expect.arrayContaining(["gmail_search", "gmail_send"]));
   for (const r of rows) {
-    expect(Object.keys((r.input_schema as { properties?: object }).properties ?? {})).toContain("account");
+    // A service capability (`outside`) acts on the account its policy is bound to: no caller picks another.
+    if (r.outside === null) expect(Object.keys((r.input_schema as { properties?: object }).properties ?? {})).toContain("account");
     if (r.access !== "read") expect((r.sends as { verify?: unknown }).verify).toBeDefined();
   }
+}, 60_000);
+
+test("gmail_label removing an absent label is a delivered no-op with no Google write or dead event", async () => {
+  g = fresh(one);
+  g.vendor.state.answer = (r) => {
+    if (r.method === "GET" && path(r).endsWith("/labels")) return { status: 200, body: { labels: [{ id: "INBOX", name: "Inbox", type: "system" }, { id: "Label_1", name: "Clients", type: "user" }] } };
+    return { status: 500, body: { error: "unexpected request" } };
+  };
+  const deadEvents = async () => (await g.h.tx((x) => fleetStatus(x.tx, x.ws, new Date()))).dead_events.items.filter((e) => e.why.includes("gmail_label"));
+  const before = await deadEvents();
+  const r = await g.call("gmail_label", { thread_id: "t-0001", remove: ["Aiden"] });
+  expect(r).toEqual({ kind: "ok", result: null });
+  expect(writes(g)).toEqual([]);
+  expect(g.vendor.seen.map((x) => `${x.method} ${path(x)}`)).toEqual(["GET /gmail/v1/users/me/labels"]);
+  const [row] = await g.h.q("select state, rendered from core.writes where connection = $1 and tool = 'gmail_label' order by created_at desc limit 1", [CONN]);
+  expect(row).toMatchObject({ state: "delivered", rendered: { requests: [] } });
+  expect(await g.h.q("select 1 from core.writes where connection = $1 and tool = 'gmail_label' and state = 'refused'", [CONN])).toEqual([]);
+  expect(await deadEvents()).toEqual(before);
 }, 60_000);
 
 test("a search with no account runs in every account with its own credential; one lapsed account is a labelled error", async () => {
@@ -49,6 +70,7 @@ test("a search with no account runs in every account with its own credential; on
   g.vendor.state.answer = (r) => {
     if (r.headers.authorization !== "Bearer token-work") return { status: 401, body: { error: "expired" } };
     if (path(r).endsWith("/messages")) return { status: 200, body: { messages: [{ id: "m1", threadId: "t-0001" }] } };
+    if (path(r).endsWith("/profile")) return { status: 200, body: { emailAddress: "work@corp.com", historyId: "1" } };
     return { status: 200, body: { id: "m1", threadId: "t-0001", snippet: "lunch?", payload: { headers: [{ name: "Subject", value: "Lunch" }] } } };
   };
   const r = await g.call("gmail_search", { query: "in:inbox" });
@@ -118,6 +140,57 @@ test("archive acts on exactly the messages read, and a thread that changed since
   expect(writes(g)).toHaveLength(1);
 }, 60_000);
 
+// Gmail's batchModify answers 204 either way; `labels` is what each moved message holds when read back (null leaves it unreadable).
+function trashFake(labels: Record<string, string[] | null>) {
+  const w = fresh(one);
+  w.vendor.state.answer = (r) => {
+    if (r.method === "GET" && path(r) === "/gmail/v1/users/me/messages") return { status: 200, body: { messages: thread.messages } };
+    if (r.method === "GET" && path(r) === "/gmail/v1/users/me/threads/t-0001") return { status: 200, body: thread };
+    const id = /^\/gmail\/v1\/users\/me\/messages\/(m\d+)$/.exec(path(r))?.[1];
+    if (r.method === "GET" && id) {
+      const held = labels[id] ?? ["INBOX"];
+      return held === null ? { status: 200, body: "not json" } : { status: 200, body: { id, labelIds: held } };
+    }
+    if (r.method === "POST" && path(r) === "/gmail/v1/users/me/messages/batchModify") return { status: 204 };
+    return { status: 500, body: { error: "unexpected request" } };
+  };
+  return w;
+}
+
+test("gmail_trash fails when Gmail's 204 left every targeted message in the Inbox", async () => {
+  g = trashFake({ m1: ["INBOX", "UNREAD"], m2: ["INBOX", "UNREAD"] });
+  expect(await g.call("gmail_trash", { thread_id: "t-0001", message_ids: ["m1", "m2"] })).toMatchObject({ kind: "failed", error: expect.stringContaining("Gmail did not move the thread to Trash") });
+}, 60_000);
+
+test("gmail_trash stays unknown when the read-back shows only part of the move", async () => {
+  for (const labels of [
+    { m1: ["TRASH", "INBOX"], m2: ["TRASH", "INBOX"] },
+    { m1: ["UNREAD"], m2: ["UNREAD"] },
+    { m1: ["TRASH"], m2: ["INBOX", "UNREAD"] },
+  ]) {
+    g = trashFake(labels);
+    expect(await g.call("gmail_trash", { thread_id: "t-0001", message_ids: ["m1", "m2"] })).toEqual({ kind: "unknown" });
+  }
+}, 60_000);
+
+test("gmail_trash succeeds only when every targeted message reads back with TRASH and no INBOX", async () => {
+  g = trashFake({ m1: ["TRASH"], m2: ["TRASH"] });
+  expect(await g.call("gmail_trash", { thread_id: "t-0001", message_ids: ["m1", "m2"] })).toMatchObject({ kind: "ok" });
+  const seen = g.vendor.seen;
+  const modify = seen.findIndex((r) => r.method === "POST" && path(r) === "/gmail/v1/users/me/messages/batchModify");
+  for (const id of ["m1", "m2"]) {
+    const read = seen.findIndex((r, i) => i > modify && r.method === "GET" && path(r) === `/gmail/v1/users/me/messages/${id}`);
+    expect(read).toBeGreaterThan(modify);
+    expect(seen[read]?.path).toContain("format=minimal");
+  }
+  expect(writes(g).map(json)).toEqual([{ ids: ["m1", "m2"], addLabelIds: ["TRASH"], removeLabelIds: ["INBOX"] }]);
+}, 60_000);
+
+test("gmail_trash stays unknown when its read-back is unreadable", async () => {
+  g = trashFake({ m1: ["TRASH"], m2: null });
+  expect(await g.call("gmail_trash", { thread_id: "t-0001", message_ids: ["m1", "m2"] })).toEqual({ kind: "unknown" });
+}, 60_000);
+
 test("restore-to-Inbox adds INBOX to exactly the messages read, reads one of them back, and only a message gone since is refused", async () => {
   g = fresh(one);
   let current = thread;
@@ -168,9 +241,9 @@ test("untrash restores exactly the messages read; a reply that arrived since ref
   expect(writes(g)).toHaveLength(1);
 }, 60_000);
 
-test("a batch restore verifies each thread: one left archived fails naming that thread, not the batch's first id", async () => {
+// Two threads of one message each; `labels` is what each message holds after the write (Gmail's batchModify reports 200 either way).
+function twoThreads(labels: Record<string, string[]>) {
   g = fresh(one);
-  // Two archived threads. Gmail's batchModify reports 200, but only t-a's message is back in the Inbox; t-b's is still archived.
   const threads: Record<string, { id: string; messages: { id: string; threadId: string }[] }> = {
     "t-aaa": { id: "t-aaa", messages: [{ id: "ma1", threadId: "t-aaa" }] },
     "t-bbb": { id: "t-bbb", messages: [{ id: "mb1", threadId: "t-bbb" }] },
@@ -179,13 +252,18 @@ test("a batch restore verifies each thread: one left archived fails naming that 
     const thread = decodeURIComponent(new URL(r.path, "http://x").searchParams.get("q") ?? "").replace(/^thread:/, "");
     if (path(r).endsWith("/messages") && r.method === "GET") return { status: 200, body: { messages: threads[thread]?.messages ?? [] } };
     const one = /\/messages\/(m[ab]1)$/.exec(path(r))?.[1];
-    if (r.method === "GET" && one) return { status: 200, body: { id: one, labelIds: one === "ma1" ? ["INBOX"] : ["UNREAD"] } };
+    if (r.method === "GET" && one) return { status: 200, body: { id: one, labelIds: labels[one] } };
     const resource = /\/threads\/([^/]+)$/.exec(path(r))?.[1];
     if (r.method === "GET" && resource) return { status: 200, body: threads[resource] ?? { id: resource, messages: [] } };
     if (r.method === "GET") return { status: 200, body: { messages: [] } };
     return { status: 204 };
   };
-  const r = await g.call("gmail_restore_to_inbox", { threads: [{ thread_id: "t-aaa", message_ids: ["ma1"] }, { thread_id: "t-bbb", message_ids: ["mb1"] }] });
+  return g;
+}
+
+test("a batch restore verifies each thread: one left archived fails naming that thread, not the batch's first id", async () => {
+  const w = twoThreads({ ma1: ["INBOX"], mb1: ["UNREAD"] });
+  const r = await w.call("gmail_restore_to_inbox", { threads: [{ thread_id: "t-aaa", message_ids: ["ma1"] }, { thread_id: "t-bbb", message_ids: ["mb1"] }] });
   expect(r.kind).toBe("failed");
   // The failure names the thread Gmail left archived, so a success never hides it.
   expect(JSON.stringify(r)).toContain("t-bbb");
@@ -193,27 +271,14 @@ test("a batch restore verifies each thread: one left archived fails naming that 
 }, 60_000);
 
 test("a batch restore leaves out a thread that lost a message you read and says so in its result; the rest is restored", async () => {
-  g = fresh(one);
-  const threads: Record<string, { id: string; messages: { id: string; threadId: string }[] }> = {
-    "t-aaa": { id: "t-aaa", messages: [{ id: "ma1", threadId: "t-aaa" }] },
-    "t-bbb": { id: "t-bbb", messages: [{ id: "mb1", threadId: "t-bbb" }] },
-  };
-  g.vendor.state.answer = (r) => {
-    const thread = decodeURIComponent(new URL(r.path, "http://x").searchParams.get("q") ?? "").replace(/^thread:/, "");
-    if (path(r).endsWith("/messages") && r.method === "GET") return { status: 200, body: { messages: threads[thread]?.messages ?? [] } };
-    const one = /\/messages\/(m[ab]1)$/.exec(path(r))?.[1];
-    if (r.method === "GET" && one) return { status: 200, body: { id: one, labelIds: ["INBOX"] } };
-    const resource = /\/threads\/([^/]+)$/.exec(path(r))?.[1];
-    if (r.method === "GET" && resource) return { status: 200, body: threads[resource] ?? { id: resource, messages: [] } };
-    return { status: 204 };
-  };
+  const w = twoThreads({ ma1: ["INBOX"], mb1: ["INBOX"] });
   // t-bbb lost mb2, which the caller read: it is reported, never a refusal of the batch.
-  const r = await g.call("gmail_untrash", { threads: [{ thread_id: "t-aaa", message_ids: ["ma1"] }, { thread_id: "t-bbb", message_ids: ["mb1", "mb2"] }] });
+  const r = await w.call("gmail_untrash", { threads: [{ thread_id: "t-aaa", message_ids: ["ma1"] }, { thread_id: "t-bbb", message_ids: ["mb1", "mb2"] }] });
   expect(r).toMatchObject({ kind: "ok", result: { untrashed: ["t-aaa"], failed: [{ thread_id: "t-bbb", reason: expect.stringContaining("gone from the thread") }] } });
-  expect(writes(g).map(json)).toEqual([{ ids: ["ma1"], removeLabelIds: ["TRASH"], addLabelIds: ["INBOX"] }]);
+  expect(writes(w).map(json)).toEqual([{ ids: ["ma1"], removeLabelIds: ["TRASH"], addLabelIds: ["INBOX"] }]);
   // Every thread failing is refused, naming each.
-  expect(await g.call("gmail_restore_to_inbox", { threads: [{ thread_id: "t-bbb", message_ids: ["mb1", "mb2"] }] })).toMatchObject({ kind: "refused", why: expect.stringContaining("nothing was restored: t-bbb could not be restored") });
-  expect(writes(g)).toHaveLength(1);
+  expect(await w.call("gmail_restore_to_inbox", { threads: [{ thread_id: "t-bbb", message_ids: ["mb1", "mb2"] }] })).toMatchObject({ kind: "refused", why: expect.stringContaining("nothing was restored: t-bbb could not be restored") });
+  expect(writes(w)).toHaveLength(1);
 }, 60_000);
 
 test("restore-to-Inbox fails when Gmail's 200 left the thread archived, never reporting success", async () => {
@@ -262,7 +327,7 @@ test("without the optional drive scope both comment writes refuse before sending
     const why = r.kind === "failed" ? r.error : "";
     expect(why).toContain("Full Drive access");
     expect(why).toContain(DRIVE);
-    expect(why).toContain("https://board.example/#/settings/connections?connect=google_workspace");
+    expect(why).toContain("https://board.example/#/connections?connect=google_workspace");
     expect(why).toContain("Docs AidenHQ created or uploaded work without it");
   }
   expect(g.vendor.seen).toHaveLength(0);

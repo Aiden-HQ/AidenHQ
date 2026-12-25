@@ -5,11 +5,11 @@ import { useMates } from "../../ChatPane";
 import { AppsView } from "./Apps";
 import { HireStudio } from "./HireStudio";
 
-export function AppsPage({ sub, onSignIn, mobile, go, toast }: { sub?: string; onSignIn: () => void; mobile: boolean; go: (h: string) => void; toast: (t: string) => void }) {
-  const mates = useMates(onSignIn);
-  const thread = { mobile, mates, go, toast };
+export function AppsPage({ sub }: { sub?: string }) {
+  const mates = useMates();
+  const thread = { mates };
   const hire = /^hire\/([a-z0-9-]{1,64})$/.exec(sub ?? "");
-  if (hire) return <HireStudio key={hire[1]} name={hire[1]!} onSignIn={onSignIn} {...thread} />;
+  if (hire) return <HireStudio key={hire[1]} name={hire[1]!} {...thread} />;
   const app = /^[a-z0-9-]{1,40}$/.exec(sub ?? "");
-  return <AppsView key={app?.[0] ?? ""} {...(app ? { app: app[0] } : {})} onSignIn={onSignIn} {...thread} />;
+  return <AppsView key={app?.[0] ?? ""} {...(app ? { app: app[0] } : {})} {...thread} />;
 }

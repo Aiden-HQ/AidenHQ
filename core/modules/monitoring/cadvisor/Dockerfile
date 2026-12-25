@@ -3,6 +3,8 @@ FROM ghcr.io/google/cadvisor:v0.61.1@sha256:4929b70e82079d001d0028b85d6a4dd25ad4
 
 FROM alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 ARG SECURITY_REFRESH=unset
+# Keyed to the version the apk layers must install: Docker reuses an unchanged `RUN apk upgrade` (and the `apk add` below it) from an earlier build.
+RUN echo 'krb5-libs runtime: 1.22.4-r0'
 # Its own plain RUN step: image-scan's alpine exception matches the leading words of one step.
 RUN apk upgrade --no-cache
 

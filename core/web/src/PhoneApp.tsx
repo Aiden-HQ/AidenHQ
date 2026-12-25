@@ -1,18 +1,19 @@
 // Settings' Phone app card: install AidenHQ on a phone or desktop, turn on its notifications, and see which devices get them.
 import { useCallback, useEffect, useState } from "react";
-import { SignInRequired } from "./kernel";
 import { pushApi, type PushDevice } from "./kernel-push";
+import { readAgain } from "./cache";
+import { channelsQuery } from "./queries";
 import { hereId, platformOf, preparePush, pushSupported, removeDevice, standalone, subscribeHere, type Prepared } from "./phone";
-import { agoLabel } from "./util";
+import { agoLabel, errText } from "./util";
 import { Button, FieldRow, Input, StatusDot } from "./ui";
 
-const INSTALL = {
+export const INSTALL = {
   ios: "Open this page in Safari, tap Share, then Add to Home Screen. Open AidenHQ from the Home Screen to turn on notifications.",
   android: "In Chrome, open the menu and tap Install app (or Add to Home screen).",
   desktop: "In Chrome or Edge, click the install icon in the address bar. Safari: File, Add to Dock.",
 } as const;
 
-export function PhoneApp({ owner, onSignIn }: { owner: boolean; onSignIn: () => void }) {
+export function PhoneApp({ owner }: { owner: boolean }) {
   const platform = platformOf();
   const app = standalone();
   const [prepared, setPrepared] = useState<Prepared | null>(null);
@@ -24,9 +25,9 @@ export function PhoneApp({ owner, onSignIn }: { owner: boolean; onSignIn: () => 
   // iOS subscribes only from an installed app.
   const needsInstall = platform === "ios" && !app;
 
-  const fail = useCallback((e: unknown) => (e instanceof SignInRequired ? onSignIn() : setNote((e as Error).message)), [onSignIn]);
+  const fail = useCallback((e: unknown) => setNote(errText(e)), []);
   // The worker and the key load now, so the tap below can subscribe at once (iOS needs the subscribe call to come from the tap).
-  const refused = useCallback((e: unknown) => (e instanceof SignInRequired ? onSignIn() : setOff((e as Error).message)), [onSignIn]);
+  const refused = useCallback((e: unknown) => setOff(errText(e)), []);
   useEffect(() => {
     if (!owner) return;
     // Any browser lists the enrolled devices; only one that can subscribe loads the worker for the tap.
@@ -34,7 +35,8 @@ export function PhoneApp({ owner, onSignIn }: { owner: boolean; onSignIn: () => 
     preparePush().then((p) => (setPrepared(p), setDevices(p.devices)), refused);
   }, [owner, supported, needsInstall, refused]);
 
-  const reload = () => pushApi.list().then((l) => setDevices(l.devices), fail);
+  // A device added or removed changes whether push can reach the owner: the channel dots below read it again.
+  const reload = () => (void readAgain(channelsQuery.key), pushApi.list().then((l) => setDevices(l.devices), fail));
   const turnOn = () => {
     if (!prepared || busy) return;
     setBusy(true);
@@ -67,13 +69,13 @@ export function PhoneApp({ owner, onSignIn }: { owner: boolean; onSignIn: () => 
     <div className="st-card-wrap">
       <header className="st-group-head">
         <h2>Phone app</h2>
-        <span className="st-group-hint">Install AidenHQ, get notified when something needs you, and approve requests from your phone.</span>
+        <span className="st-group-hint">Install AidenHQ, get notified when something needs you, and tap a notification to open the decision.</span>
       </header>
       <div className="st-card">
         <FieldRow title="Install" help={INSTALL[platform]}>
           {app && <StatusDot tone="ok">Installed</StatusDot>}
         </FieldRow>
-        <FieldRow title="Notifications" help={state || "Approvals arrive with Approve and Reject buttons where your phone shows them."}>
+        <FieldRow title="Notifications" help={state || "Tap a notification to open the decision. Some phones also show Approve and Reject on it."}>
           {!state && (onHere ? <StatusDot tone="ok">On for this device</StatusDot> : <Button variant="primary" disabled={!prepared || busy} onClick={turnOn}>Turn on notifications</Button>)}
         </FieldRow>
         {devices?.map((d) => (

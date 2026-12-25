@@ -2,7 +2,7 @@ import { test } from "bun:test";
 import assert from "node:assert/strict";
 import { discover } from "../src/discover.ts";
 
-// Ship's repair plan discovered on the target branch (legacy ship `discover.ts`, now the code host's `pr_repair_plan`).
+// Ship's repair plan discovered on the target branch (the code host's `pr_repair_plan`).
 
 test("discover: generated paths from .gitattributes and lockfiles only; the generator from a CI job, else the build files", () => {
   const d = discover({

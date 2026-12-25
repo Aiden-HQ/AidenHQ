@@ -18,9 +18,7 @@ A signed-in pass signs in with `ui-review login`, which writes a Playwright `sta
    non-admin one; create one through the app when the repo shows how. Write its password to a file and
    `ui-review login form --url <login url> --user <user> --password-file <f> [--totp-file <f>] --out /tmp/signin/state.json`. When the repo
    offers only an admin, say so in the notes and keep the pass read-only.
-4. **Sign up**: `ui-review login signup --url <signup url> --out /tmp/signin/state.json` (its mail goes to Mailpit). It stops at a CAPTCHA or a
-   phone step; go on to the next rung.
-5. **An auth patch**, last, on a local build of the owner's repo only: a throwaway change that signs a fixed user in, never
+4. **An auth patch**, last, on a local build of the owner's repo only: a throwaway change that signs a fixed user in, never
    committed or pushed.
 
 The engine notices a session that ended mid-run and signs in again the same way (once; then the rest is `failed: session ended`).

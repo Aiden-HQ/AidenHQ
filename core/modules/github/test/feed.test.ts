@@ -1,6 +1,9 @@
-import { z, type HostApi, type Page } from "@aidenhq/core-sdk";
+import { z, type HostApi, type HttpRequest, type HttpResponse, type Page } from "@aidenhq/core-sdk";
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { reposAt } from "../../../src/settings/index.ts";
+import { client } from "../src/api.ts";
+import { Rates } from "../src/rate.ts";
 import { sourceOp } from "../src/source-op.ts";
 import { githubSource } from "../src/source.ts";
 import { config, fakeGithub, pr, scopeDriver } from "./fake-github.ts";
@@ -104,6 +107,22 @@ test("a transition across a 304 is detected once", async () => {
   expect(kinds(await s.scope.pass())).toEqual([]);
 });
 
+test("a pull request's reopen is no issue event: only an issue's is `issues.reopened`", async () => {
+  const s = setup();
+  s.gh.quietRepo(s.repo, { pulls: [pr(1)] });
+  s.gh.head(s.repo, "b".repeat(40), 1);
+  s.gh.head(s.repo, "a".repeat(40), 0);
+  await s.scope.pass();
+  s.clock.now += 60_000;
+  const at = new Date(s.clock.now - 5_000).toISOString().replace(/\.\d{3}Z$/, "Z");
+  s.gh.set(`/repos/${s.repo}/issues/events`, [
+    { id: 20, event: "reopened", created_at: at, actor: { login: "dev" }, issue: { number: 1, pull_request: {}, html_url: "https://github.com/o/r/pull/1" } },
+    { id: 21, event: "reopened", created_at: at, actor: { login: "dev" }, issue: { number: 2, html_url: "https://github.com/o/r/issues/2" } },
+  ]);
+  const reopened = events(await s.scope.pass()).filter((e) => e.kind === "issues.reopened");
+  expect(reopened).toEqual([expect.objectContaining({ data: expect.objectContaining({ number: 2 }) })]);
+});
+
 test("one close stamped twice is one event", async () => {
   const s = setup();
   s.gh.quietRepo(s.repo, { pulls: [pr(1)] });
@@ -123,6 +142,62 @@ test("one close stamped twice is one event", async () => {
   expect(closes[0]?.id).toBe(`${s.repo}#1:closed:${prClosed}`);
 });
 
+test("a pull request closed and reopened between polls says both, in order, and a close a few seconds before a later merge is its own close", async () => {
+  const s = setup();
+  s.gh.quietRepo(s.repo, { pulls: [pr(1)] });
+  s.gh.head(s.repo, "b".repeat(40), 1);
+  s.gh.head(s.repo, "a".repeat(40), 0);
+  await s.scope.pass();
+  s.clock.now += 60_000;
+  const stamp = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
+  const issue = { number: 1, pull_request: {}, html_url: "https://github.com/o/r/pull/1" };
+  const [c1, r1] = [stamp(s.clock.now - 30_000), stamp(s.clock.now - 20_000)];
+  // The PR is open in the list again: only the issue events (newest first) know it closed and reopened.
+  s.gh.set(`/repos/${s.repo}/pulls/1`, { ...pr(1), state: "open" });
+  s.gh.set(`/repos/${s.repo}/issues/events`, [
+    { id: 32, event: "reopened", created_at: r1, actor: { login: "dev" }, issue },
+    { id: 31, event: "closed", created_at: c1, actor: { login: "dev" }, issue },
+  ]);
+  const both = events(await s.scope.pass()).filter((e) => e.kind.startsWith("pull_request.c") || e.kind === "pull_request.reopened");
+  expect(both.map((e) => e.kind)).toEqual(["pull_request.closed", "pull_request.reopened"]);
+  // A reopen the diff announced itself (the list showed the PR gone, then back) is not announced again by its event.
+  s.clock.now += 60_000;
+  expect(events(await s.scope.pass()).filter((e) => e.kind === "pull_request.reopened")).toEqual([]);
+  // Closed, reopened, then merged 4 seconds after the first close: two closes, the earlier one never the merge; the reopen is not announced for a PR that has left that state.
+  s.clock.now += 60_000;
+  const base = s.clock.now;
+  const [a, b, c] = [stamp(base - 40_000), stamp(base - 38_000), stamp(base - 36_000)];
+  s.gh.quietRepo(s.repo, { pulls: [] });
+  s.gh.set(`/repos/${s.repo}/pulls/1`, { ...pr(1), state: "closed", merged_at: c, merge_commit_sha: "f".repeat(40), closed_at: c });
+  s.gh.set(`/repos/${s.repo}/issues/events`, [
+    { id: 35, event: "closed", created_at: c, actor: { login: "dev" }, issue },
+    { id: 34, event: "reopened", created_at: b, actor: { login: "dev" }, issue },
+    { id: 33, event: "closed", created_at: a, actor: { login: "dev" }, issue },
+  ]);
+  const later = events(await s.scope.pass()).filter((e) => e.kind.startsWith("pull_request.c") || e.kind === "pull_request.reopened");
+  // In order: the earlier close, then the merge as the PR's last word.
+  expect(later.map((e) => e.id)).toEqual([`${s.repo}#1:closed:${a}`, `${s.repo}#1:merged:${"f".repeat(40)}`]);
+  expect(later.find((e) => e.id.includes(":closed:"))?.data).toMatchObject({ merged: false });
+});
+
+test("a close the open list showed and a reopen the events show after it are said in that order, and the PR ends open", async () => {
+  const s = setup();
+  s.gh.quietRepo(s.repo, { pulls: [pr(1)] });
+  s.gh.head(s.repo, "b".repeat(40), 1);
+  s.gh.head(s.repo, "a".repeat(40), 0);
+  await s.scope.pass();
+  s.clock.now += 60_000;
+  const stamp = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
+  const issue = { number: 1, pull_request: {}, html_url: "https://github.com/o/r/pull/1" };
+  // The list is read without the PR; the PR is open again by the time its events are read.
+  s.gh.quietRepo(s.repo, { pulls: [] });
+  let reads = 0;
+  s.gh.serve(`/repos/${s.repo}/pulls/1`, () => ({ ...pr(1), state: ++reads === 1 ? "closed" : "open", merged_at: null, closed_at: stamp(s.clock.now - 20_000) }));
+  s.gh.set(`/repos/${s.repo}/issues/events`, [{ id: 42, event: "reopened", created_at: stamp(s.clock.now - 10_000), actor: { login: "dev" }, issue }]);
+  const said = events(await s.scope.pass()).filter((e) => e.kind.startsWith("pull_request.c") || e.kind === "pull_request.reopened").map((e) => e.kind);
+  expect(said).toEqual(["pull_request.closed", "pull_request.reopened"]);
+});
+
 test("the feed's events match the legacy feed's on three reads of one repo", async () => {
   const s = setup(REPO);
   const golden: { id: string }[][] = JSON.parse(readFileSync(new URL("./tapes/feed.legacy.json", import.meta.url), "utf8"));
@@ -132,15 +207,15 @@ test("the feed's events match the legacy feed's on three reads of one repo", asy
     s.clock.now = at(i);
     step(s.gh);
     const got = events(await s.scope.pass()).map((e) => ({ ...e }));
-    // Beyond legacy, the first read's resync names the PRs open at the baseline (none of them announced as opened).
+    // Not in the golden events: the first read's resync names the PRs open at the baseline (none of them announced as opened).
     const resync = got.find((e) => e.kind === "github.resync");
     if (resync) {
       expect(resync.data).toEqual({ open: expect.arrayContaining([expect.objectContaining({ number: expect.any(Number), author: expect.any(String), draft: expect.any(Boolean) })]) });
       delete resync.data;
     }
-    // Beyond legacy, an edit says what changed (title or base).
+    // Not in the golden events: an edit says what changed (title or base).
     for (const e of got) if (e.kind === "pull_request.edited" && e.data) delete e.data.changed, delete e.data.base_ref_before;
-    // Beyond legacy, a push lists the commits the branch's move brought (a commit wait ends on any of them).
+    // Not in the golden events: a push lists the commits the branch's move brought (a commit wait ends on any of them).
     const push = got.find((e) => e.kind === "push");
     if (push?.data) {
       expect(push.data.commits).toEqual(["c".repeat(40), "e".repeat(40)]);
@@ -212,35 +287,54 @@ test("merge queue: a group commit is announced once with every entry up to it, a
   expect(rebuilt.filter((e) => e.kind === "merge_group.closed")).toHaveLength(130);
 });
 
-test("the feed also reads the repos approval-carry enabled, so the module receives their events", async () => {
-  const settings: Record<string, unknown> = { github_repos: ["o/r"], approval_carry: { repos: { "o/enabled": { enabled: true, mode: "observe" }, "o/off": { enabled: false } } } };
-  const ctx = { http: { fetch: fakeGithub().http }, host: async (fn: string, a: { keys: string[] }) => (fn === "codehost.deploy_branches" ? [] : Object.fromEntries(a.keys.map((k) => [k, { value: settings[k] ?? [], rev: 0 }]))) } as unknown as HostApi;
-  const scopes = z.array(z.object({ scope: z.string(), requiredBy: z.array(z.string()).optional() })).parse(await sourceOp("github.scopes", { account: "a" }, ctx));
-  expect(scopes.map((s) => s.scope).sort()).toEqual(["feed:o/enabled", "feed:o/r"]);
-  expect(scopes.every((s) => s.requiredBy?.includes("approval-carry"))).toBe(true);
-  // The chief of staff's github_wait ends on the feed, so the feed runs while it is on.
-  expect(scopes.every((s) => s.requiredBy?.includes("chief-of-staff"))).toBe(true);
-});
-
-test("with no github_repos, the feed reads the repos code review, Ship and the Maintainer list and the product repo, as legacy watched them", async () => {
-  // A migrated install: its features carry their repo lists, github_repos is unset. A setting whose module is not installed is
-  // refused to the github module and reads as nothing.
-  const settings: Record<string, unknown> = {
-    github_product_repo: "Acme/Product",
-    maintainer_repos: { repos: ["acme/maintained", { repo: "Acme/Product", triage: "new" }] },
-    code_review: { repos: [{ repo: "Acme/Reviewed", by_tier: {} }] },
-    ship: { defaults: "full", repos: { "Acme/Shipped": { preset: "full" } } },
-  };
+// The feeds a connection's settings name, through the module's own source op (what to watch comes from settings.read; a setting
+// whose module is not installed is refused to this one and reads as nothing).
+type Scope = { scope: string; requiredBy?: string[] | undefined };
+const FEED_REPOS = { github_product_repo: "", maintainer_repos: "/repos", code_review: "/repos", ship: "/repos" };
+async function scopesOf(settings: Record<string, unknown>, o: { refuse?: string; gh?: ReturnType<typeof fakeGithub> } = {}): Promise<Scope[]> {
   const ctx = {
-    http: { fetch: fakeGithub().http },
+    http: { fetch: (o.gh ?? fakeGithub()).http },
     host: async (fn: string, a: { keys: string[] }) => {
       if (fn === "codehost.deploy_branches") return [];
-      if (a.keys.includes("approval_carry")) throw new Error("module github reads only its own settings, not approval_carry");
-      return Object.fromEntries(a.keys.map((k) => [k, { value: settings[k] ?? (k.startsWith("github_") ? [] : undefined), rev: 0 }]));
+      // What the host answers: the repos each consumer's setting lists, where its manifest's `feed_repos` points.
+      if (fn === "settings.feed_repos") return [...new Set(Object.entries(FEED_REPOS).flatMap(([key, at]) => reposAt(settings[key], at)))];
+      if (o.refuse && a.keys.includes(o.refuse)) throw new Error(`module github reads only its own settings, not ${o.refuse}`);
+      return Object.fromEntries(a.keys.map((k) => [k, { value: settings[k] ?? (k === "github_fleet_org" ? "" : k.startsWith("github_") || k === "ship_fleet" ? [] : undefined), rev: 0 }]));
     },
   } as unknown as HostApi;
-  const scopes = z.array(z.object({ scope: z.string() })).parse(await sourceOp("github.scopes", { account: "a" }, ctx));
-  expect(scopes.map((s) => s.scope).sort()).toEqual(["feed:acme/maintained", "feed:acme/product", "feed:acme/reviewed", "feed:acme/shipped"]);
+  return z.array(z.object({ scope: z.string(), requiredBy: z.array(z.string()).optional() })).parse(await sourceOp("github.scopes", { account: "a" }, ctx));
+}
+const feeds = (scopes: Scope[]) => scopes.map((s) => s.scope).filter((s) => s.startsWith("feed:")).sort();
+
+test("the feed also reads the repos approval-carry enabled, so the module receives their events", async () => {
+  const scopes = await scopesOf({ github_repos: ["o/r"], approval_carry: { repos: { "o/enabled": { enabled: true, mode: "observe" }, "o/off": { enabled: false } } } });
+  expect(feeds(scopes)).toEqual(["feed:o/enabled", "feed:o/r"]);
+  // Any consumer's `feeds` runs the feed: no module is named.
+  expect(scopes.every((s) => s.requiredBy?.join() === "@feeds")).toBe(true);
+});
+
+test("with no github_repos, the feed reads the repos the consumers list and the product repo, as legacy watched them", async () => {
+  // A migrated install: its features carry their repo lists, github_repos is unset.
+  const scopes = await scopesOf(
+    {
+      github_product_repo: "Acme/Product",
+      maintainer_repos: { repos: ["acme/maintained", { repo: "Acme/Product", triage: "new" }] },
+      code_review: { repos: [{ repo: "Acme/Reviewed", by_tier: {} }] },
+      ship: { defaults: "full", repos: { "Acme/Shipped": { preset: "full" } } },
+    },
+    { refuse: "approval_carry" },
+  );
+  expect(feeds(scopes)).toEqual(["feed:acme/maintained", "feed:acme/product", "feed:acme/reviewed", "feed:acme/shipped"]);
+});
+
+test("Ship's fleet entries are watched: an exact repo, and every live repo of an `org/*`; a `*/…` entry names nobody", async () => {
+  const gh = fakeGithub();
+  gh.set("/users/fleet", { type: "Organization" });
+  gh.set("/orgs/fleet/repos?type=all", [{ full_name: "fleet/one" }, { full_name: "fleet/fork", fork: true }]);
+  const settings = { github_repos: ["o/r"], ship_fleet: ["Acme/Exact", "fleet/*", "*/anything"] };
+  expect(feeds(await scopesOf(settings, { gh }))).toEqual(["feed:acme/exact", "feed:fleet/one", "feed:o/r"]);
+  // A refused read (a Ship install older than its `read_by`) is exactly what `one()` expects: the other feeds stay.
+  expect(feeds(await scopesOf(settings, { gh, refuse: "ship_fleet" }))).toEqual(["feed:o/r"]);
 });
 
 test("a push lists every commit the move brought, page by page", async () => {
@@ -289,6 +383,47 @@ test("a PR opened by the install's own App is the agent's (never an outsider), b
   gh.head("o/r", human.head.sha, 3);
   gh.head("o/r", "a".repeat(40), 0);
   expect((await scope.pass()).items.length).toBe(1);
+});
+
+test("a bot whose App identity can't be read is never the owner's, however much it may write: its PR and issue wait for a pass that can tell", async () => {
+  const gh = fakeGithub();
+  const clock = { now: T0 };
+  const login = { fail: true };
+  const scope = scopeDriver(githubSource({ http: gh.http, now: () => clock.now, config: config({ repos: ["o/r"] }), appLogin: async () => (login.fail ? Promise.reject(new Error("GitHub 500")) : "Acme-Fleet[bot]") }), "feed:o/r");
+  gh.quietRepo("o/r");
+  gh.head("o/r", "a".repeat(40), 0);
+  await scope.pass();
+  // The App can write to the repo, so membership alone would call its text the owner's.
+  const bots = { ...pr(1, { user: "acme-fleet[bot]" }), author_association: "MEMBER" };
+  gh.set("/repos/o/r/collaborators/acme-fleet%5Bbot%5D/permission", { permission: "write" });
+  clock.now += 60_000;
+  gh.quietRepo("o/r", { pulls: [bots] });
+  gh.head("o/r", bots.head.sha, 1);
+  gh.set("/repos/o/r/issues?state=all&sort=created&direction=desc", [{ id: 99, node_id: "I_kw20", number: 20, title: "Bug", body: "It broke.", user: { login: "acme-fleet[bot]" }, author_association: "MEMBER", created_at: "2026-12-01T12:00:30Z", html_url: "https://github.com/o/r/issues/20", labels: [], state: "open" }]);
+  const page = await scope.pass();
+  expect(events(page)).toEqual([]);
+  // Still tracked meanwhile: its head's checks name it, and the level snapshot lists it.
+  expect((levels(page)[0]?.data?.prs as { number: number }[]).map((x) => x.number)).toEqual([1]);
+  login.fail = false;
+  clock.now += 60_000;
+  expect(events(await scope.pass()).map((e) => [e.kind, e.data?.author_kind])).toEqual([["pull_request.opened", "agent"], ["issues.opened", "agent"]]);
+});
+
+test("a PR open at the baseline whose App identity can't be read is in the resync, and its author is corrected by an edit, never a new opening", async () => {
+  const gh = fakeGithub();
+  const clock = { now: T0 };
+  const login = { fail: true };
+  const scope = scopeDriver(githubSource({ http: gh.http, now: () => clock.now, config: config({ repos: ["o/r"] }), appLogin: async () => (login.fail ? Promise.reject(new Error("GitHub 500")) : "Acme-Fleet[bot]") }), "feed:o/r");
+  const bots = { ...pr(1, { user: "acme-fleet[bot]" }), author_association: "MEMBER" };
+  gh.set("/repos/o/r/collaborators/acme-fleet%5Bbot%5D/permission", { permission: "write" });
+  gh.quietRepo("o/r", { pulls: [bots] });
+  gh.head("o/r", bots.head.sha, 1);
+  gh.head("o/r", "a".repeat(40), 0);
+  const resync = all(await scope.pass()).find((e) => e.kind === "github.resync");
+  expect((resync?.data?.open as { number: number; author_kind: string }[]).map((x) => [x.number, x.author_kind])).toEqual([[1, "outside"]]);
+  login.fail = false;
+  clock.now += 60_000;
+  expect(events(await scope.pass()).map((e) => [e.kind, e.data?.author_kind])).toEqual([["pull_request.edited", "agent"]]);
 });
 
 test("a comment carries the App bot's mark only on the install's own login", async () => {
@@ -485,20 +620,6 @@ test("an author judged outside on a failed permission read is judged again, not 
   expect(kinds(await s.scope.pass())).toEqual([]);
 });
 
-test("Ship's fleet entries are watched: an exact repo, and every live repo of an `org/*`; a `*/…` entry names nobody", async () => {
-  const gh = fakeGithub();
-  gh.set("/users/fleet", { type: "Organization" });
-  gh.set("/orgs/fleet/repos?type=all", [{ full_name: "fleet/one" }, { full_name: "fleet/fork", fork: true }]);
-  const settings: Record<string, unknown> = { github_repos: ["o/r"], ship_fleet: ["Acme/Exact", "fleet/*", "*/anything"] };
-  const host = async (fn: string, a: { keys: string[] }) => (fn === "codehost.deploy_branches" ? [] : Object.fromEntries(a.keys.map((k) => [k, { value: settings[k] ?? (k === "github_fleet_org" ? "" : []), rev: 0 }])));
-  const ctx = { http: { fetch: gh.http }, host } as unknown as HostApi;
-  const scopes = z.array(z.object({ scope: z.string() })).parse(await sourceOp("github.scopes", { account: "a" }, ctx));
-  expect(scopes.map((s) => s.scope).filter((s) => s.startsWith("feed:")).sort()).toEqual(["feed:acme/exact", "feed:fleet/one", "feed:o/r"]);
-  // A refused read (a Ship install older than its `read_by`) is exactly what `one()` expects: the other feeds stay.
-  const refused = { ...ctx, host: async (fn: string, a: { keys: string[] }) => (a.keys?.includes("ship_fleet") ? Promise.reject(new Error("module github reads only its own settings, not ship_fleet")) : host(fn, a)) } as unknown as HostApi;
-  expect(z.array(z.object({ scope: z.string() })).parse(await sourceOp("github.scopes", { account: "a" }, refused)).map((s) => s.scope)).toEqual(["feed:o/r"]);
-});
-
 test("a 403 or 404 on a permission read is asked again hourly (the sign-in may later see collaborators), an outage after 5 minutes", async () => {
   const s = setup();
   s.gh.quietRepo(s.repo, { pulls: [] });
@@ -521,6 +642,244 @@ test("a 403 or 404 on a permission read is asked again hourly (the sign-in may l
   refused = false;
   s.clock.now += 40 * 60_000;
   expect(events(await s.scope.pass()).map((e) => [e.data?.changed, e.data?.author_kind])).toEqual([["author", "owner"]]);
+});
+
+// Authorship (owner, 2026-12-11): only the install's App is the agent; text anyone else wrote that carries an AidenHQ signature
+// is outside, never the owner's, since nothing tells the fleet posting through the owner's sign-in from a copied signature.
+const KERNEL_SIG = "\n\nSent by engineer from [AidenHQ](https://aidenhq.ai)";
+const LEGACY_SIG = "\n\n🤖 Generated by Engineer with [AidenHQ](https://aidenhq.ai)";
+// `receipts`: the kernel's write receipts as `writes.echo` reads them: a delivered write's target and text, and the texts still being sent.
+function authorship(signature = "— {agent}, via AidenHQ") {
+  const gh = fakeGithub();
+  const clock = { now: T0 };
+  const settings = { signature };
+  const receipts = { delivered: new Map<string, string>(), sending: new Set<string>(), asked: 0 };
+  const echo = async (target: string, text: string) => {
+    receipts.asked++;
+    return receipts.delivered.get(target) === text ? ("own" as const) : receipts.sending.has(text) ? ("pending" as const) : ("none" as const);
+  };
+  const scope = scopeDriver(githubSource({ http: gh.http, now: () => clock.now, config: { ...config({ repos: ["o/r"] }), signature: async () => settings.signature }, appLogin: async () => "Acme-Fleet[bot]", echo }), "feed:o/r");
+  gh.set("/user", { login: "owner" });
+  gh.set("/repos/o/r/collaborators/acme-fleet%5Bbot%5D/permission", { permission: "none" });
+  return { gh, clock, scope, settings, receipts };
+}
+const kindsByNumber = (p: Page, kind: string) => Object.fromEntries(events(p).filter((e) => e.kind === kind).map((e) => [(e.data as { number: number }).number, (e.data as { author_kind: string }).author_kind]));
+
+test("authorship: the App is agent, signed text by anyone else is outside, the owner's unsigned text is owner", async () => {
+  const s = authorship();
+  s.gh.quietRepo("o/r");
+  s.gh.head("o/r", "a".repeat(40), 0);
+  await s.scope.pass();
+  const mine = (n: number, body: string) => ({ ...pr(n, { user: "owner", head: String(n).repeat(40) }), author_association: "OWNER", body });
+  const pulls = [
+    { ...pr(1, { user: "acme-fleet[bot]", head: "1".repeat(40) }), author_association: "NONE", body: `Fix.${KERNEL_SIG}` },
+    mine(2, `Adds the export.${LEGACY_SIG}`),
+    mine(3, `Adds the export.${KERNEL_SIG}`),
+    mine(4, "Adds the export."),
+    mine(5, `${"x".repeat(3000)}${KERNEL_SIG}`),
+    mine(6, "Adds the export.\n\n— Engineer, via AidenHQ"),
+    mine(7, `Adds the export.${KERNEL_SIG}\n\n<!-- marker -->`),
+    mine(8, `Quoting it:\n\n> Sent by engineer from [AidenHQ](https://aidenhq.ai)\n\nmy own words`),
+  ];
+  s.clock.now += 60_000;
+  s.gh.quietRepo("o/r", { pulls });
+  for (const p of pulls) s.gh.head("o/r", p.head.sha, p.number);
+  const comment = (id: number, user: string, association: string, body: string) => ({ id, issue_url: "https://api.github.com/repos/o/r/issues/4", html_url: `https://github.com/o/r/pull/4#issuecomment-${id}`, user: { login: user }, author_association: association, body, created_at: "2026-12-01T12:00:30Z" });
+  s.gh.set("/repos/o/r/issues/comments?sort=created&direction=desc", [
+    comment(10, "acme-fleet[bot]", "NONE", `Done.${KERNEL_SIG}`),
+    // An echo of the fleet's own write through the owner's sign-in, with no receipt to match it to.
+    comment(11, "owner", "OWNER", `Done.${KERNEL_SIG}`),
+    comment(12, "owner", "OWNER", "/ship"),
+    comment(13, "other-app[bot]", "NONE", `Done.${KERNEL_SIG}`),
+  ]);
+  s.gh.set("/repos/o/r/collaborators/other-app%5Bbot%5D/permission", { permission: "write" });
+  s.gh.set("/repos/o/r/issues?state=all&sort=created&direction=desc", [{ id: 99, number: 20, title: "Bug", body: `It broke.${LEGACY_SIG}`, user: { login: "owner" }, author_association: "OWNER", created_at: "2026-12-01T12:00:30Z", html_url: "https://github.com/o/r/issues/20", labels: [], state: "open" }]);
+  const p = await s.scope.pass();
+  expect(kindsByNumber(p, "pull_request.opened")).toEqual({ 1: "agent", 2: "outside", 3: "outside", 4: "owner", 5: "outside", 6: "outside", 7: "outside", 8: "owner" });
+  expect(Object.fromEntries(events(p).filter((e) => e.kind === "issue_comment.created").map((e) => [e.id, e.data?.author_kind]))).toEqual({ "comment:10": "agent", "comment:11": "outside", "comment:12": "owner", "comment:13": "outside" });
+  expect(kindsByNumber(p, "issues.opened")).toEqual({ 20: "outside" });
+
+  // Edits are judged again on the full body: a signature added to the owner's PR makes it outside; agent text someone edited
+  // keeps its signature and stays outside; a signature taken out leaves the owner's text.
+  s.clock.now += 60_000;
+  s.gh.set("/repos/o/r/pulls?state=open", pulls.map((x) => (x.number === 4 ? { ...x, body: `Adds the export.${KERNEL_SIG}` } : x.number === 3 ? { ...x, body: `Adds the export, edited.${KERNEL_SIG}` } : x.number === 2 ? { ...x, body: "Adds the export." } : x)));
+  const edits = events(await s.scope.pass()).filter((e) => e.kind === "pull_request.edited");
+  expect(edits.map((e) => [e.data?.number, e.data?.changed, e.data?.author_kind, e.data?.author_kind_before])).toEqual([[2, "author", "owner", "outside"], [4, "author", "outside", "owner"]]);
+});
+
+test("authorship: a verdict stored before the rule (signed owner text judged owner) is judged again once after deploy", async () => {
+  const s = authorship();
+  const signed = { ...pr(1, { user: "owner" }), author_association: "OWNER", body: `${"x".repeat(3000)}${KERNEL_SIG}` };
+  s.gh.quietRepo("o/r", { pulls: [signed] });
+  s.gh.head("o/r", signed.head.sha, 1);
+  s.gh.head("o/r", "a".repeat(40), 0);
+  await s.scope.pass();
+  // The state as the old rule left it: judged owner for sure, and nothing kept of the signature (the cached page included,
+  // which GitHub answers 304).
+  const feed = s.scope.state()["feed"] as { sigs?: string[]; prs: Record<string, Record<string, unknown>>; pages: Record<string, { items: Record<string, unknown>[] }> };
+  delete feed.sigs;
+  Object.assign(feed.prs["1"]!, { author_kind: "owner", kind_sure: true });
+  delete feed.prs["1"]!["signed"];
+  for (const [url, page] of Object.entries(feed.pages)) if (url.startsWith("/repos/o/r/pulls?state=open")) for (const item of page.items) delete item["signed"];
+  s.clock.now += 60_000;
+  const edits = events(await s.scope.pass()).filter((e) => e.kind === "pull_request.edited");
+  expect(edits.map((e) => [e.data?.changed, e.data?.author_kind, e.data?.author_kind_before])).toEqual([["author", "outside", "owner"]]);
+  s.clock.now += 60_000;
+  expect(events(await s.scope.pass())).toEqual([]);
+});
+
+test("authorship: signed text is the agent's when a write receipt names its node with the same text, else outside", async () => {
+  const s = authorship();
+  s.gh.quietRepo("o/r");
+  s.gh.head("o/r", "a".repeat(40), 0);
+  await s.scope.pass();
+  const fleet = (n: number, body: string) => ({ ...pr(n, { user: "owner", head: String(n).repeat(40) }), node_id: `PR_kw${n}`, author_association: "OWNER", body });
+  const sent = `Adds the export.${KERNEL_SIG}`;
+  const pulls = [fleet(1, sent), fleet(2, `Adds the export, edited.${KERNEL_SIG}`), fleet(3, sent), { ...fleet(4, sent), node_id: "MDExOlB1bGxSZXF1ZXN0NA==" }, fleet(5, `Adds the import.${KERNEL_SIG}`), fleet(6, "Adds the export."), { ...fleet(7, sent), user: { login: "dev" }, author_association: "MEMBER" }];
+  // PR 1 is the fleet's write as sent; PR 2's was edited since; PR 3 carries text the fleet sent to another PR; PR 4's old-style
+  // node id matches no write; PR 5's write is still being sent; PR 6 is the owner's own, unsigned; PR 7 was opened by someone
+  // else and its text written by the fleet (a fix task's description): the receipt is about the text, not who opened it.
+  for (const n of [1, 2, 4, 7]) s.receipts.delivered.set(n === 4 ? "MDExOlB1bGxSZXF1ZXN0NA==" : `PR_kw${n}`, sent);
+  s.receipts.delivered.set("PR_kw9", sent);
+  s.receipts.sending.add(`Adds the import.${KERNEL_SIG}`);
+  const comment = (id: number, body: string) => ({ id, node_id: `IC_kw${id}`, issue_url: "https://api.github.com/repos/o/r/issues/6", html_url: `https://github.com/o/r/pull/6#issuecomment-${id}`, user: { login: "owner" }, author_association: "OWNER", body, created_at: "2026-12-01T12:00:30Z" });
+  const reply = `Done.${KERNEL_SIG}`;
+  s.receipts.delivered.set("IC_kw10", reply);
+  s.receipts.sending.add(`On it.${KERNEL_SIG}`);
+  const issue = { id: 99, node_id: "I_kw20", number: 20, title: "Bug", body: `It broke.${KERNEL_SIG}`, user: { login: "owner" }, author_association: "OWNER", created_at: "2026-12-01T12:00:30Z", html_url: "https://github.com/o/r/issues/20", labels: [], state: "open" };
+  s.receipts.sending.add(issue.body);
+  s.clock.now += 60_000;
+  s.gh.quietRepo("o/r", { pulls });
+  for (const p of pulls) s.gh.head("o/r", p.head.sha, p.number);
+  // Comment 12 carries the text of comment 10's write, at another node.
+  s.gh.set("/repos/o/r/issues/comments?sort=created&direction=desc", [comment(10, reply), comment(11, `On it.${KERNEL_SIG}`), comment(12, reply)]);
+  s.gh.set("/repos/o/r/issues?state=all&sort=created&direction=desc", [issue]);
+  const p = await s.scope.pass();
+  // PR 5 is not announced until its receipt settles.
+  expect(kindsByNumber(p, "pull_request.opened")).toEqual({ 1: "agent", 2: "outside", 3: "outside", 4: "outside", 6: "owner", 7: "outside" });
+  // A comment or issue whose write is still being sent waits for a pass that can tell.
+  expect(Object.fromEntries(events(p).filter((e) => e.kind === "issue_comment.created").map((e) => [e.id, e.data?.author_kind]))).toEqual({ "comment:10": "agent", "comment:12": "outside" });
+  expect(kindsByNumber(p, "issues.opened")).toEqual({});
+
+  // The writes still being sent are delivered: the PR, the comment and the issue are announced (GitHub's lists unchanged).
+  for (const [target, text] of [["PR_kw5", `Adds the import.${KERNEL_SIG}`], ["IC_kw11", `On it.${KERNEL_SIG}`], ["I_kw20", issue.body]] as const) s.receipts.delivered.set(target, text);
+  s.receipts.sending.clear();
+  s.clock.now += 60_000;
+  const q = await s.scope.pass();
+  expect(events(q).map((e) => [e.kind, e.id.startsWith("o/r#") ? e.data?.number : e.id, e.data?.author_kind])).toEqual([
+    ["pull_request.opened", 5, "agent"],
+    ["issues.opened", 20, "agent"],
+    ["issue_comment.created", "comment:11", "agent"],
+  ]);
+
+  // A settled receipt is not asked again while the text holds; an edit that keeps the signature is judged again on the new text.
+  s.receipts.asked = 0;
+  s.clock.now += 60_000;
+  expect(events(await s.scope.pass())).toEqual([]);
+  expect(s.receipts.asked).toBe(0);
+  s.clock.now += 60_000;
+  s.gh.set("/repos/o/r/pulls?state=open", pulls.map((x) => (x.number === 1 ? { ...x, body: `Adds the export, and more.${KERNEL_SIG}` } : x)));
+  const edits = events(await s.scope.pass()).filter((e) => e.kind === "pull_request.edited");
+  expect(edits.map((e) => [e.data?.number, e.data?.author_kind, e.data?.author_kind_before])).toEqual([[1, "outside", "agent"]]);
+});
+
+test("authorship: the sign-in's unsigned text is the agent's when a write receipt matches it (a repo listed in github_human_repos), else the owner's", async () => {
+  const s = authorship();
+  s.gh.quietRepo("o/r");
+  s.gh.head("o/r", "a".repeat(40), 0);
+  await s.scope.pass();
+  const mine = (n: number, body: string) => ({ ...pr(n, { user: "owner", head: String(n).repeat(40) }), node_id: `PR_kw${n}`, author_association: "OWNER", body });
+  const pulls = [mine(1, "Adds the export."), mine(2, "Adds the export."), mine(3, "Adds the import.")];
+  // PR 1 is the fleet's write as sent through the owner's sign-in, unsigned; PR 2 the owner's own words; PR 3's write is still being sent.
+  s.receipts.delivered.set("PR_kw1", "Adds the export.");
+  s.receipts.sending.add("Adds the import.");
+  s.clock.now += 60_000;
+  s.gh.quietRepo("o/r", { pulls });
+  for (const p of pulls) s.gh.head("o/r", p.head.sha, p.number);
+  expect(kindsByNumber(await s.scope.pass(), "pull_request.opened")).toEqual({ 1: "agent", 2: "owner" });
+});
+
+test("authorship: a PR opened and closed unseen while its write is still being sent is announced once the receipt settles", async () => {
+  const s = authorship();
+  s.gh.quietRepo("o/r");
+  s.gh.head("o/r", "a".repeat(40), 0);
+  await s.scope.pass();
+  const body = `Adds the export.${KERNEL_SIG}`;
+  const gone = { ...pr(9, { user: "owner", created: "2026-12-01T12:00:20Z" }), node_id: "PR_kw9", author_association: "OWNER", body, state: "closed", closed_at: "2026-12-01T12:00:40Z", merged_at: null };
+  s.gh.set("/repos/o/r/pulls/9", gone);
+  s.gh.set("/repos/o/r/issues/events", [{ id: 77, event: "closed", created_at: "2026-12-01T12:00:40Z", actor: { login: "owner" }, issue: { number: 9, pull_request: {}, html_url: "https://github.com/o/r/pull/9" } }]);
+  s.receipts.sending.add(body);
+  s.clock.now += 60_000;
+  expect(events(await s.scope.pass())).toEqual([]);
+  s.receipts.sending.clear();
+  s.receipts.delivered.set("PR_kw9", body);
+  s.clock.now += 60_000;
+  expect(events(await s.scope.pass()).map((e) => [e.kind, e.data?.author_kind])).toEqual([["pull_request.opened", "agent"], ["pull_request.closed", "agent"]]);
+});
+
+test("authorship: PRs kept before receipts were read are judged again once, so the fleet's open PRs read as its own", async () => {
+  const s = authorship();
+  const body = `Adds the export.${KERNEL_SIG}`;
+  const mine = { ...pr(1, { user: "owner" }), node_id: "PR_kw1", author_association: "OWNER", body };
+  s.gh.quietRepo("o/r", { pulls: [mine] });
+  s.gh.head("o/r", mine.head.sha, 1);
+  s.gh.head("o/r", "a".repeat(40), 0);
+  await s.scope.pass();
+  s.receipts.delivered.set("PR_kw1", body);
+  // The state as the previous rule left it: judged outside for sure, nothing kept of the body's hash (the cached page included).
+  const feed = s.scope.state()["feed"] as { prs: Record<string, Record<string, unknown>>; pages: Record<string, { items: Record<string, unknown>[] }> };
+  Object.assign(feed.prs["1"]!, { author_kind: "outside", kind_sure: true });
+  delete feed.prs["1"]!["sum"];
+  delete feed.prs["1"]!["receipt"];
+  for (const [url, page] of Object.entries(feed.pages)) if (url.startsWith("/repos/o/r/pulls?state=open")) for (const item of page.items) delete item["sum"];
+  s.clock.now += 60_000;
+  const edits = events(await s.scope.pass()).filter((e) => e.kind === "pull_request.edited");
+  expect(edits.map((e) => [e.data?.changed, e.data?.author_kind, e.data?.author_kind_before])).toEqual([["author", "agent", "outside"]]);
+  s.clock.now += 60_000;
+  expect(events(await s.scope.pass())).toEqual([]);
+});
+
+test("authorship: a new signature template judges cached PRs again, quoted or over several lines", async () => {
+  const s = authorship("> {agent}\n> via AidenHQ");
+  const body = "Adds the export.\n\n— Engineer, for the owner";
+  const quoted = { ...pr(2, { user: "owner", head: "2".repeat(40) }), author_association: "OWNER", body: "Fix.\n\n> Engineer\n> via AidenHQ" };
+  const mine = { ...pr(1, { user: "owner" }), author_association: "OWNER", body };
+  s.gh.quietRepo("o/r", { pulls: [mine, quoted] });
+  s.gh.head("o/r", mine.head.sha, 1);
+  s.gh.head("o/r", quoted.head.sha, 2);
+  s.gh.head("o/r", "a".repeat(40), 0);
+  const base = levels(await s.scope.pass())[0]?.data?.prs as { number: number; author_kind: string }[];
+  expect(base.map((p) => [p.number, p.author_kind])).toEqual([[1, "owner"], [2, "outside"]]);
+  // The owner sets a signature this PR's text already carries; GitHub answers 304 for the unchanged list.
+  s.settings.signature = "— {agent}, for the owner";
+  s.clock.now += 60_000;
+  const edits = events(await s.scope.pass()).filter((e) => e.kind === "pull_request.edited");
+  // PR 2's text, signed under the earlier template, stays signed.
+  expect(edits.map((e) => [e.data?.number, e.data?.author_kind, e.data?.author_kind_before])).toEqual([[1, "outside", "owner"]]);
+});
+
+test("authorship: a template that is only the agent's name leaves no text the owner's", async () => {
+  const s = authorship("{agent}");
+  const mine = { ...pr(1, { user: "owner" }), author_association: "OWNER", body: "Adds the export.\n\nEngineer" };
+  s.gh.quietRepo("o/r", { pulls: [mine] });
+  s.gh.head("o/r", mine.head.sha, 1);
+  s.gh.head("o/r", "a".repeat(40), 0);
+  expect((levels(await s.scope.pass())[0]?.data?.prs as { author_kind: string }[])[0]?.author_kind).toBe("outside");
+});
+
+test("authorship: a template opening with the name skips quoted copies; CRLF bodies match a template over several lines", async () => {
+  for (const [signature, body, kind] of [
+    ["{agent} — AidenHQ", "Thanks!\n\n> Engineer — AidenHQ\n\nmy words", "owner"],
+    ["{agent} — AidenHQ", "Done.\n\nEngineer — AidenHQ", "outside"],
+    ["--\n{agent}, via AidenHQ", "Done.\r\n\r\n--\r\nEngineer, via AidenHQ\r\n", "outside"],
+  ] as const) {
+    const s = authorship(signature);
+    const mine = { ...pr(1, { user: "owner" }), author_association: "OWNER", body };
+    s.gh.quietRepo("o/r", { pulls: [mine] });
+    s.gh.head("o/r", mine.head.sha, 1);
+    s.gh.head("o/r", "a".repeat(40), 0);
+    expect((levels(await s.scope.pass())[0]?.data?.prs as { author_kind: string }[])[0]?.author_kind).toBe(kind);
+  }
 });
 
 test("text Postgres can't store (a NUL, half an emoji from a clip) is made storable, so the pass's other events commit with it", async () => {
@@ -550,4 +909,71 @@ test("whether the feed watches one repo fails loudly when its org can't be liste
   const c = client({ http: gh.http, now: () => T0 }, new Rates(), "call");
   expect(await watchedRepos(c, cfg, undefined, "o/r")).toEqual(["o/r"]);
   await expect(watchedRepos(c, cfg, undefined, "fleet/x")).rejects.toThrow();
+});
+
+// Behaviours the feed and client must hold.
+const HEAD = "b".repeat(40);
+const stamp = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
+// The default branch's tip has its own check lists.
+const tip = (s: ReturnType<typeof setup>) => s.gh.head(s.repo, "a".repeat(40), 0);
+
+// A feed that jumps to the newest item never triages issues GitHub lists late.
+test("an issue GitHub lists late is announced once", async () => {
+  const s = setup();
+  s.gh.quietRepo(s.repo);
+  tip(s);
+  await s.scope.pass();
+  s.clock.now += 60_000;
+  expect(all(await s.scope.pass())).toEqual([]);
+  // Created before the last pass, listed only now.
+  s.clock.now += 60_000;
+  const issue = { id: 90, number: 90, created_at: stamp(T0 + 30_000), user: { login: "rep" }, author_association: "NONE", title: "late", body: "", labels: [], state: "open", html_url: `https://github.com/${s.repo}/issues/90` };
+  s.gh.set(`/repos/${s.repo}/issues?state=all&sort=created&direction=desc`, [issue]);
+  s.gh.set(`/repos/${s.repo}/collaborators/rep/permission`, { permission: "read" });
+  expect(all(await s.scope.pass()).map((e) => [e.kind, e.data?.["number"]])).toEqual([["issues.opened", 90]]);
+  s.clock.now += 60_000;
+  expect(all(await s.scope.pass())).toEqual([]);
+});
+
+// A check run and a commit status are both news for the PR at that head.
+test("a check run and a commit status at a PR head both reach its PR", async () => {
+  const s = setup();
+  s.gh.quietRepo(s.repo, { pulls: [pr(1, { head: HEAD })] });
+  s.gh.head(s.repo, HEAD, 1);
+  tip(s);
+  await s.scope.pass();
+  s.clock.now += 60_000;
+  const at = stamp(s.clock.now - 5_000);
+  s.gh.head(s.repo, HEAD, 1, {
+    runs: [{ id: 5, name: "ci-required", check_suite: { id: 1 }, status: "completed", conclusion: "success", started_at: at, completed_at: at }],
+    statuses: [{ id: 6, context: "aidenhq/review", state: "success", created_at: at }],
+  });
+  const got = all(await s.scope.pass()).filter((e) => e.kind === "check_run.completed" || e.kind === "status");
+  expect(got.map((e) => [e.kind, e.data?.["head"], e.data?.["prs"]])).toEqual([
+    ["check_run.completed", HEAD, [1]],
+    ["status", HEAD, [1]],
+  ]);
+});
+
+// One 502 from GitHub's edge once cut a whole pass.
+test("a read GitHub's edge fails is sent again, a bounded number of times", async () => {
+  const answers = (statuses: number[]) => {
+    const sent: HttpRequest[] = [];
+    const http = async (req: HttpRequest): Promise<HttpResponse> => {
+      sent.push(req);
+      const status = statuses[Math.min(sent.length - 1, statuses.length - 1)] ?? 200;
+      return { status, headers: {}, body: status === 200 ? JSON.stringify({ data: { ok: true } }) : "" };
+    };
+    return { sent, gh: client({ http, now: () => T0 }, new Rates(), "bulk") };
+  };
+  const once = answers([502, 504, 200]);
+  expect(await once.gh.graphql("q", {})).toEqual({ data: { ok: true }, errors: [] });
+  expect(once.sent).toHaveLength(3);
+  const down = answers([502]);
+  await expect(down.gh.graphql("q", {})).rejects.toThrow("502");
+  expect(down.sent).toHaveLength(3);
+  // A refusal is an answer, never sent again.
+  const refused = answers([404]);
+  expect((await refused.gh.read("/repos/o/r")).status).toBe(404);
+  expect(refused.sent).toHaveLength(1);
 });

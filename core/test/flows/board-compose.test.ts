@@ -7,7 +7,7 @@ import { z } from "zod";
 import { join } from "node:path";
 import { netPolicy } from "../../src/modhost/index.ts";
 import { fakeMcp } from "../fakes/mcp-server.ts";
-import { boardPart, boardEventOf, firstRunRoutes, issueSetupLink } from "../../src/board/index.ts";
+import { boardPart, firstRunRoutes, issueSetupLink } from "../../src/board/index.ts";
 import { createModels, createOpenRouter } from "../../src/models/index.ts";
 import { fakeServer, listed } from "../fake-openrouter.ts";
 import { world } from "../fixture.ts";
@@ -43,7 +43,7 @@ test("startCore with the board serves sign-in, the session, Home, Settings and t
   expect(await session.json()).toMatchObject({ role: "owner", ready: true, login: "password" });
   const home = await at("/api/home", { headers: { cookie } });
   expect(home.status).toBe(200);
-  expect(await home.json()).toMatchObject({ since: { clamped: false }, needs: { total: 0 } });
+  expect(await home.json()).toMatchObject({ needs: { total: 0 } });
   expect((await at("/api/settings", { headers: { cookie } })).status).toBe(200);
   // Get started finishes once, through the work module's after_setup runner.
   const finish = () => at("/api/get-started", { method: "POST", headers: { cookie, origin: http.url, "content-type": "application/json" }, body: "{}" });
@@ -62,7 +62,7 @@ test("startCore with the board serves sign-in, the session, Home, Settings and t
   ac.abort();
   await reader.cancel().catch(() => undefined);
   // Nothing the Board doesn't serve is answered by it as a page.
-  expect((await at("/c/glean/auth/status", { headers: { cookie } })).status).toBe(404);
+  expect((await at("/c/glean/nothing", { headers: { cookie } })).status).toBe(404);
   // The owner MCP is mounted behind its bearer gate; the session cookie never opens it.
   const mcp = await at("/mcp", { method: "POST", headers: { cookie, origin: http.url, "content-type": "application/json" }, body: "{}" });
   expect([mcp.status, mcp.headers.get("www-authenticate")?.startsWith("Bearer ")]).toEqual([401, true]);
@@ -144,7 +144,7 @@ test("an added connection's key stays out of every read and log, its grants save
   expect(list).not.toContain("NEVER-STORED");
   expect(await h.q("select 1 from core.added_connections where def::text like '%NEVER-STORED%'")).toEqual([]);
   expect(await h.q("select 1 from events.log where body::text like '%NEVER-STORED%'")).toEqual([]);
-  expect((await h.host.credentials.headers({ connection: "vault", account: "default" }))?.authorization).toBe(KEY);
+  expect((await h.host.credentials.headers({ connection: "vault", account: "default" }))?.headers.authorization).toBe(KEY);
 
   // Grants are settings saves on each agent's revision: the agent's page lists the new connection's tools before any grant.
   const Access = z.object({ agents: z.array(z.object({ id: z.string(), rev: z.number(), tools: z.array(z.object({ name: z.string(), class: z.string(), granted: z.boolean() })) })) });
@@ -168,7 +168,7 @@ test("an added connection's key stays out of every read and log, its grants save
   const replaced = await post("/api/connections/added", { ...def, label: "Vault", revision: first });
   expect(replaced.status).toBe(200);
   const second = z.object({ revision: z.number() }).parse(await replaced.json()).revision;
-  expect((await h.host.credentials.headers({ connection: "vault", account: "default" }))?.authorization).toBe(KEY);
+  expect((await h.host.credentials.headers({ connection: "vault", account: "default" }))?.headers.authorization).toBe(KEY);
   expect((await post("/api/connections/added", { ...def, revision: first })).status).toBe(409);
   expect((await post("/api/connections/added/vault/remove", { revision: first })).status).toBe(409);
 
@@ -210,17 +210,17 @@ test("a module's setup flow and a pasted secret go through the mounted Board to 
     join(root, "kit", "manifest.yaml"),
     `protocol: 2
 version: 1.0.0
-core: ^2.0.0
+core: ^3.0.0
 name: kit
 title: Kit
 description: A setup flow written by a test.
 worker: { entry: src/main.ts }
 connections:
   kit_api:
-    transport: { kind: mcp, url: "https://kit.example.test/mcp", auth: { oauth: { register: preregistered, client: { id_secret: kit_client_id }, scopes: { always: ["kit.read", "kit.write"] } } } }
+    transport: { kind: mcp, url: "https://kit.example.test/mcp", auth: { kind: oauth, register: preregistered, client: { id_secret: kit_client_id }, scopes: { always: ["kit.read", "kit.write"] } } }
     tools: { read: [] }
   kit_bot:
-    transport: { kind: http, base: "https://kit.example.test", auth: { header: authorization, secret: kit_bot_token, prefix: "Bearer " } }
+    transport: { kind: http, base: "https://kit.example.test", auth: { kind: header, header: authorization, secret: kit_bot_token, prefix: "Bearer " } }
     tools: { read: [] }
 signins:
   - { id: kit, label: Kit, connection: kit_api, route: {}, missing: Kit is not connected., stopped: Kit stopped. }
@@ -235,9 +235,11 @@ setup_flows:
         title: Register the app
         text: "1. {#client} Register this redirect: \`{redirect_url}\`, with the scopes {scopes}. When allowed, {callback_note}"
       - { id: forget, kind: action, op: "setup:app.forget", forget: [kit_client_id] }
+      - { id: kit_bot_token, kind: paste, secret: kit_bot_token, title: Bot token, text: Paste the bot token. }
+      - { id: forget_bot, kind: action, op: "setup:app.forget_bot", forget: [kit_bot_token] }
 `,
   );
-  writeFileSync(join(root, "kit", "src", "main.ts"), `import { defineModule } from "@aidenhq/core-sdk";\nexport default defineModule({ setup: { app: { way: (input) => ({ chose: input.way }), forget: () => ({ forgot: true }) } } });\n`);
+  writeFileSync(join(root, "kit", "src", "main.ts"), `import { defineModule } from "@aidenhq/core-sdk";\nexport default defineModule({ setup: { app: { way: (input) => ({ chose: input.way }), forget: () => ({ forgot: true }), forget_bot: () => ({ forgot: true }) } }, hooks: { validate: (input) => (input.secret?.name === \"kit_client_id\" && input.secret.op === \"clear\" ? { ok: false, errors: [{ field: \"kit_client_id\", message: \"the app still uses it\" }] } : { ok: true }) } });\n`);
   const h = await hostWorld({ parts: { board: boardPart }, withBoard: true, dirs: { official: root }, livenessMs: 10_000 });
   cleanups.push(() => h.close());
   const http = h.core.http;
@@ -258,6 +260,8 @@ setup_flows:
           { id: "way", kind: "choose", values: ["own", "org"] },
           { id: "kit_client_id", kind: "paste", title: "Register the app", text: expect.stringMatching(/^1\. \{#client\} Register this redirect: `http:\/\/localhost:3121\/kit\/callback`, with the scopes `kit\.read`\n   `kit\.write`\. When allowed, the tab comes back to this board and connects by itself/), secret: "kit_client_id" },
           { id: "forget", kind: "action" },
+          { id: "kit_bot_token", kind: "paste", title: "Bot token", text: "Paste the bot token.", secret: "kit_bot_token" },
+          { id: "forget_bot", kind: "action" },
         ],
       },
     ],
@@ -276,7 +280,7 @@ setup_flows:
   // A pasted token a connection signs with makes that connection usable and connected; an empty value clears it.
   expect((await post("/api/secrets", { module: "kit", secret: "kit_bot_token", value: "bot-token-NEVER-RETURNED" })).status).toBe(200);
   expect((await h.host.credentials.get("kit_bot"))?.value).toBe("bot-token-NEVER-RETURNED");
-  expect(await h.host.credentials.headers({ connection: "kit_bot", account: "default" })).toEqual({ authorization: "Bearer bot-token-NEVER-RETURNED" });
+  expect((await h.host.credentials.headers({ connection: "kit_bot", account: "default" }))?.headers).toEqual({ authorization: "Bearer bot-token-NEVER-RETURNED" });
   expect((await h.q("select status from core.connections where name = 'kit_bot'"))[0]).toEqual({ status: "connected" });
   expect((await post("/api/secrets", { module: "kit", secret: "kit_bot_token", value: "" })).status).toBe(200);
   expect(await h.host.credentials.get("kit_bot")).toBeUndefined();
@@ -297,27 +301,30 @@ setup_flows:
 
   // An organisation's shared value goes over the owner's own and gives it back; a refused share writes nothing.
   const own = () => h.vault.vault.get("secrets/kit/kit_client_id");
-  expect(await h.host.shareSecrets([{ module: "kit", secret: "kit_client_id", value: "org-a" }, { module: "kit", secret: "undeclared", value: "x" }], [])).toMatchObject({ code: "not_found" });
+  expect(await h.host.secrets.shareSet([{ module: "kit", secret: "kit_client_id", value: "org-a" }, { module: "kit", secret: "undeclared", value: "x" }], [])).toMatchObject({ code: "not_found" });
   expect(own()).toBe("client-pasted-NEVER-RETURNED");
-  expect(await h.host.shareSecrets([{ module: "kit", secret: "kit_client_id", value: "org-a" }], [])).toEqual({ ok: true });
+  expect(await h.host.secrets.shareSet([{ module: "kit", secret: "kit_client_id", value: "org-a" }], [])).toEqual({ ok: true });
   expect(own()).toBe("org-a");
-  expect(await h.host.shareSecrets([{ module: "kit", secret: "kit_client_id", value: "org-b" }], [])).toEqual({ ok: true });
-  expect(await h.host.shareSecrets([], [{ module: "kit", secret: "kit_client_id" }])).toEqual({ ok: true });
+  expect(await h.host.secrets.shareSet([{ module: "kit", secret: "kit_client_id", value: "org-b" }], [])).toEqual({ ok: true });
+  expect(await h.host.secrets.shareSet([], [{ module: "kit", secret: "kit_client_id" }])).toEqual({ ok: true });
   expect(own()).toBe("client-pasted-NEVER-RETURNED");
   // A value the owner pastes while an organisation is chosen is theirs, and stays on the way back.
-  await h.host.shareSecrets([{ module: "kit", secret: "kit_client_id", value: "org-a" }], []);
+  await h.host.secrets.shareSet([{ module: "kit", secret: "kit_client_id", value: "org-a" }], []);
   expect((await post("/api/secrets", { module: "kit", secret: "kit_client_id", value: "mine-later" })).status).toBe(200);
-  await h.host.shareSecrets([], [{ module: "kit", secret: "kit_client_id" }]);
+  await h.host.secrets.shareSet([], [{ module: "kit", secret: "kit_client_id" }]);
   expect(own()).toBe("mine-later");
-  // An action's `forget` clears a secret the identity it replaced made stale, so its paste step asks again.
+  // An action's `forget` clears secrets through the module's check, as /api/secrets does: the one its validate refuses stays, the other goes.
+  expect((await post("/api/secrets", { module: "kit", secret: "kit_bot_token", value: "bot-token-again-123" })).status).toBe(200);
   const forgot = await post("/api/connections/setup/kit", { flow: "app", step: "forget", input: {} });
   expect(await forgot.json()).toEqual({ result: { forgot: true } });
-  expect(own()).toBeUndefined();
+  expect(own()).toBe("mine-later");
+  expect(await (await post("/api/connections/setup/kit", { flow: "app", step: "forget_bot", input: {} })).json()).toEqual({ result: { forgot: true } });
+  expect(h.vault.vault.get("secrets/kit/kit_bot_token")).toBeUndefined();
 }, 60_000);
 
 test("first run is mounted on the Board's listener: a setup link makes the owner, a session and the vault key", async () => {
   const vault = new Map<string, string>();
-  const w = await world({ parts: { board: boardPart }, board: { listen: { port: 0, hostname: "127.0.0.1" }, routes: (p) => firstRunRoutes({ store: p.store, identity: p.identity, ws: p.ws, vault: { put: (n, v) => void vault.set(n, v), get: (n) => vault.get(n) } }) } });
+  const w = await world({ parts: { board: boardPart }, board: { listen: { port: 0, hostname: "127.0.0.1" }, routes: (p) => firstRunRoutes({ store: p.store, identity: p.identity, ws: p.ws, vault: { get: (n) => vault.get(n) }, setKey: async (key) => (vault.set("openrouter_key", key), { connected: true as const }) }) } });
   cleanups.push(() => w.close());
   const http = w.core.http;
   if (!http) throw new Error("the board option starts the listener");
@@ -369,16 +376,22 @@ test("Get started reads reach from a loaded owner channel and the model step fro
     join(root, "chan", "manifest.yaml"),
     `protocol: 2
 version: 1.0.0
-core: ^2.0.0
+core: ^3.0.0
 name: chan
 title: Owner channel
 description: Tells the owner things.
 connections:
   chan_bot:
-    transport: { kind: http, base: "https://chan.example.com", auth: none }
+    transport: { kind: http, base: "https://chan.example.com", auth: { kind: none } }
     tools: { read: [], write: [send_notice] }
     sends: { send_notice: { none: notices to the owner } }
     channel: { send: send_notice }
+    attests: true
+setup_flows:
+  - id: chat
+    label: Chat
+    steps:
+      - { id: pair, kind: wait, pairs: chan_bot, title: Pair, text: Send the code. }
 `,
   );
   const h = await hostWorld({ parts: { board: boardPart }, withBoard: true, dirs: { official: root } });
@@ -398,7 +411,10 @@ connections:
   };
   const connect = (name: string) => h.db.owner.tx((tx) => tx.query("update core.connections set status = 'connected' where workspace_id = $1 and name = $2", [h.ws, name]));
 
-  expect(await started()).toMatchObject({ steps: { reach: "done" }, reach: { set: true, transports: ["chan_bot"] } });
+  // Connected, but its setup pairs the owner and nobody has: there is no one to send to yet.
+  expect(await started()).toMatchObject({ steps: { reach: "todo" }, reach: { set: false, transports: [] } });
+  await h.db.owner.tx((tx) => tx.query("insert into core.connection_owners (workspace_id, connection, identity) values ($1, 'chan_bot', 'me')", [h.ws]));
+  expect(await started()).toMatchObject({ steps: { reach: "done" }, reach: { set: true, transports: ["chan_bot"], channels: [{ connection: "chan_bot", title: "Owner channel" }] } });
   // Another provider connected is not the one the agents run on (openrouter, the default).
   await connect("claude");
   expect((await started()).steps.model).toBe("todo");
@@ -439,13 +455,13 @@ test("the Agents sidebar lists an enabled module's pages, and a module turned of
     join(root, "paged", "manifest.yaml"),
     `protocol: 2
 version: 1.0.0
-core: ^2.0.0
+core: ^3.0.0
 name: paged
 title: Paged
 description: A module with one page.
 connections:
   paged:
-    transport: { kind: http, base: "https://paged.example.com", auth: none }
+    transport: { kind: http, base: "https://paged.example.com", auth: { kind: none } }
     tools: { read: [look] }
 pages:
   paged: { title: Paged view, icon: list, order: 30, connection: paged, tools: [look] }
@@ -465,14 +481,13 @@ pages:
   const cookie = signed.headers.getSetCookie().map((c) => c.split(";")[0]).filter((c) => c && !c.endsWith("=")).join("; ");
   const pages = async () => ((await (await fetch(`${http.url}/api/pages`, { headers: { cookie } })).json()) as { pages: unknown[] }).pages;
 
-  expect(await pages()).toEqual([{ id: "paged", title: "Paged view", icon: "list", order: 30, module: "paged" }]);
+  expect(await pages()).toEqual([{ id: "paged", title: "Paged view", icon: "list", order: 30, module: "paged", ready: true }]);
   const subject = { kind: "module" as const, module: "paged" };
   const cur = (await h.core.settings.read(h.ws, [subject]))[0];
   expect(await h.core.settings.ownerSave(h.ws, user, [{ subject, value: { on: false }, base: cur?.rev ?? 0 }], "board")).toMatchObject({ revision: expect.any(String) });
   await until("the module's page leaves the sidebar", async () => (await pages()).length === 0);
   // Open tabs refetch: the host says so once the module stopped, as a fleet view event.
   await until("the stop reaches the live view", async () => (await h.q("select body from events.log where workspace_id = $1 and kind = 'module.live'", [h.ws])).some((r) => JSON.stringify(r.body).includes("paged")));
-  expect(boardEventOf("module.live")).toContain("fleet");
 });
 
 test("an added connection listing a tool twice is refused, whatever the order of its classes", async () => {

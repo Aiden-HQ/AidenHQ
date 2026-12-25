@@ -1,9 +1,11 @@
+import { signedPaths } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import type { WorkspaceId } from "../../kinds/index.ts";
 import type { Store, Tx } from "../../store/index.ts";
-import { DecisionRow, DecisionState, type Explanation, WriteState } from "../contract.ts";
+import { DecisionRow, DecisionState, type Explanation, type WriteCard, WriteState } from "../contract.ts";
 import { cachedSummary, summaryFor, summaryState, type SummaryDeps } from "./summary.ts";
 import { identifier, iso } from "./common.ts";
+import { writeCard } from "./write-card.ts";
 
 const Row = z.object({
   id: z.string(),
@@ -30,7 +32,7 @@ type Row = z.infer<typeof Row>;
 
 // A write's task is its decision's when it has one: a detached decision waits on its own self-task, not the write's.
 const SELECT = `select w.id, w.state, w.connection, w.tool, w.created_at, w.outcome, w.rules, t.id as task_id, t.number, t.title, g.key as agent_key, g.name as agent_name,
-    d.id as d_id, d.state as d_state, d.digest as d_digest, d.expires_at as d_expires, d.via as d_via, d.reason as d_reason, d.stale as d_stale
+    d.id as d_id, case when d.state = 'pending' and d.expires_at <= now() then 'expired' else d.state end as d_state, d.digest as d_digest, d.expires_at as d_expires, d.via as d_via, d.reason as d_reason, d.stale as d_stale
   from core.writes w
   left join core.decisions d on d.workspace_id = w.workspace_id and d.write_id = w.id
   left join core.tasks t on t.workspace_id = w.workspace_id and t.id = coalesce(d.task_id, w.task_id)
@@ -89,7 +91,36 @@ export async function decisionRows(tx: Tx, ws: WorkspaceId, o: { task?: string; 
   return rows.map((r) => rowOf(Row.parse(r)));
 }
 
+const Pointed = z.object({ arg: z.string() });
+// A tool's stored send declaration and signed fields: which argument is the text, and which name who receives it.
+const Sends = z.object({ verify: z.object({ content: Pointed.optional(), recipient: z.union([Pointed, z.array(Pointed)]).optional() }).optional() });
+function sendFacts(sends: unknown, signs: string | null): { content: string | undefined; recipients: string[] } {
+  const v = Sends.safeParse(sends).data?.verify;
+  return { content: v?.content?.arg ?? (signs ? signedPaths(signs)[0] : undefined), recipients: [v?.recipient ?? []].flat().map((p) => p.arg) };
+}
+
+const Carded = z.object({ id: z.string(), connection: z.string(), tool: z.string(), account: z.string().nullable(), args: z.unknown(), rendered: z.unknown(), sends: z.unknown(), signs: z.string().nullable() });
+const cardOf = (r: z.infer<typeof Carded>) => writeCard({ connection: r.connection, tool: r.tool, account: r.account, args: r.args, rendered: r.rendered, send: sendFacts(r.sends, r.signs) });
+const TOOL_JOIN = "left join core.tools tool on tool.workspace_id = w.workspace_id and tool.connection = w.connection and tool.tool = w.tool";
+
+/** The cards of these writes, by write id. */
+export async function writeCards(tx: Tx, ws: WorkspaceId, ids: string[]): Promise<Map<string, WriteCard>> {
+  if (!ids.length) return new Map();
+  const { rows } = await tx.query(`select w.id, w.connection, w.tool, w.account, w.args, w.rendered, tool.sends, tool.signs from core.writes w ${TOOL_JOIN} where w.workspace_id = $1 and w.id = any($2::uuid[])`, [ws, ids]);
+  return new Map(rows.map((r) => Carded.parse(r)).map((r) => [r.id, cardOf(r)]));
+}
+
 const fence = (text: string, untrusted: boolean) => ({ text, untrusted });
+
+/** Why each of these writes waits for the owner, as the newest opening of its decision said; `concern`: a reviewer's, not the autonomy setting's. */
+export async function reviewNotes(tx: Tx, ws: WorkspaceId, ids: string[]): Promise<Map<string, { note: string; concern: boolean }>> {
+  if (!ids.length) return new Map();
+  const { rows } = await tx.query("select distinct on (body->>'write') body->>'write' as write, body from events.log where workspace_id = $1 and kind = 'decision.opened' and body->>'write' = any($2) order by body->>'write', position desc", [ws, ids]);
+  return new Map(rows.flatMap((r) => {
+    const x = z.object({ write: z.string(), body: z.object({ reason: z.string(), by: z.string().optional() }) }).safeParse(r).data;
+    return x && x.body.reason ? [[x.write, { note: x.body.reason, concern: x.body.by !== "autonomy" }]] : [];
+  }));
+}
 
 // Characters of each part of the request shown before `full` is asked for.
 const PREVIEW = 2000;
@@ -99,14 +130,13 @@ const PREVIEW = 2000;
  * the digest covers; a part longer than the preview is cut and marked `partial` unless `full` is asked for.
  */
 export async function explain(tx: Tx, ws: WorkspaceId, id: string, full = false): Promise<Explanation | undefined> {
-  const { rows } = await tx.query(`${SELECT.replace("w.outcome,", "w.outcome, w.args, w.rendered, w.account, w.digest, w.origin, w.summary, w.task_id as origin_task,")} where w.workspace_id = $1 and w.id = $2`, [ws, id]);
+  const { rows } = await tx.query(`${SELECT.replace("w.outcome,", "w.outcome, w.args, w.rendered, w.account, w.digest, w.origin, w.summary, w.task_id as origin_task, tool.sends, tool.signs,").replace("left join core.tasks t", `${TOOL_JOIN}\n  left join core.tasks t`)} where w.workspace_id = $1 and w.id = $2`, [ws, id]);
   if (!rows[0]) return undefined;
-  const r = Row.extend({ args: z.unknown(), rendered: z.unknown(), account: z.string().nullable(), digest: z.string(), origin: z.object({ kind: z.string() }).nullable(), summary: z.unknown(), origin_task: z.string().nullable() }).parse(rows[0]);
+  const r = Row.extend({ args: z.unknown(), rendered: z.unknown(), account: z.string().nullable(), digest: z.string(), origin: z.object({ kind: z.string() }).nullable(), summary: z.unknown(), origin_task: z.string().nullable(), sends: z.unknown(), signs: z.string().nullable() }).parse(rows[0]);
   const row = rowOf(r);
   const who = decider(r);
   const kind = r.d_state === "pending" ? "pending-owner" : (who ?? "none");
-  const opened = await tx.query("select body from events.log where workspace_id = $1 and kind = 'decision.opened' and body->>'write' = $2 order by position desc limit 1", [ws, id]);
-  const note = z.object({ reason: z.string().optional() }).safeParse(opened.rows[0]?.body);
+  const note = (await reviewNotes(tx, ws, [id])).get(id);
   const asked = r.origin_task ? await tx.query("select body, created_authority, created_by->>'kind' as by_kind from core.tasks where workspace_id = $1 and id = $2", [ws, r.origin_task]) : undefined;
   const path = [`${r.agent_name ?? "An agent"} asked to ${r.tool} on ${r.connection}`];
   if (who === "code") path.push("It ran at once: nothing about it needs a person");
@@ -115,6 +145,7 @@ export async function explain(tx: Tx, ws: WorkspaceId, id: string, full = false)
   const refusedWhy = r.state === "refused" && !r.d_state ? z.string().optional().catch(undefined).parse(r.outcome) : undefined;
   if (r.state === "refused" && !r.d_state) path.push("It was refused before it ran");
   if (r.d_state === "pending") path.push("It waits for you");
+  if (r.d_state === "expired") path.push("It expired before anyone decided it");
   if (r.d_stale) path.push(`It was cleared as a stale or duplicate card, not refused${r.d_via ? ` (${r.d_via})` : ""}`);
   else if (r.d_state === "approved" || r.d_state === "rejected") path.push(`You ${r.d_state === "approved" ? "approved" : "rejected"} it${r.d_via ? ` (${r.d_via})` : ""}`);
   if (row.outcome) path.push(row.outcome);
@@ -125,11 +156,12 @@ export async function explain(tx: Tx, ws: WorkspaceId, id: string, full = false)
   const cut = (t: string) => (full ? t : t.slice(0, PREVIEW));
   return {
     id,
+    card: cardOf(r),
     sentence: `${r.agent_name ?? "An agent"} wants to ${r.tool} on ${r.connection}`,
     summary: cachedSummary(r.summary, summaryState(kind, r.d_state, r.state)),
     decider: { kind, words: who === "owner" ? "You" : who === "reviewer" ? "The AI reviewer" : who === "code" ? "Code, with no review" : r.d_state === "pending" ? "You, when you decide" : "No one" },
     path,
-    review: refusedWhy ? { note: refusedWhy } : note.success && note.data.reason ? { note: note.data.reason } : null,
+    review: refusedWhy ? { note: refusedWhy, concern: true } : (note ?? null),
     ownerReason: r.d_reason,
     asked: text.success && text.data.body ? fence(text.data.body.slice(0, 2000), !(text.data.by_kind === "user" && text.data.created_authority === "owner")) : null,
     request: {

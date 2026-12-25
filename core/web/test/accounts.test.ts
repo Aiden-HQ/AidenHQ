@@ -1,23 +1,13 @@
 // Settings › Accounts and devices on the kernel's Board API: the people list, adding a member, the password change, and
 // "This browser" kept off the sign-out buttons. Under a company sign-in neither adding nor the password shows.
-import { afterEach, describe, expect, it, vi } from "bun:test";
+import { describe, expect, it, vi } from "bun:test";
 import { act, createElement } from "react";
-import { createRoot, type Root } from "react-dom/client";
 import { AccountsView } from "../src/Accounts";
-import { stubGlobal, unstubAllGlobals } from "./stubs";
-
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-
-let root: Root | undefined;
-afterEach(() => {
-  act(() => root?.unmount());
-  root = undefined;
-  document.body.innerHTML = "";
-  unstubAllGlobals();
-});
+import { stubGlobal } from "./stubs";
+import { mountNode, typeInto } from "./render";
 
 type Sent = { path: string; method: string; body: any };
-const session = (login: "password" | "oidc" = "password") => ({ user: "u1", name: "Alex", role: "owner" as const, ready: true, login, build: "" });
+const session = (login: "password" | "oidc" = "password") => ({ user: "u1", name: "Alex", role: "owner" as const, ready: true, login, build: "", recoveryNeeded: false });
 const people = [
   { id: "u1", email: "alex@example.com", name: "Alex", role: "owner", disabled: false, enrolled: true },
   { id: "u2", email: "sam@example.com", name: "Sam", role: "member", disabled: true, enrolled: true },
@@ -47,16 +37,13 @@ function kernel(answers: Record<string, [number, unknown]> = {}): Sent[] {
 }
 const settle = async (n = 6) => { for (let i = 0; i < n; i++) await act(async () => void (await new Promise((r) => setTimeout(r, 5)))); };
 async function mount(login: "password" | "oidc" = "password") {
-  const el = document.createElement("div");
-  document.body.append(el);
-  root = createRoot(el);
-  await act(async () => root!.render(createElement(AccountsView, { session: session(login), onSignIn: () => {} })));
+  const el = await mountNode(createElement(AccountsView, { session: session(login) }));
   await settle();
   return el;
 }
 const fill = async (el: Element, label: string, v: string) => {
   const i = el.querySelector(`input[aria-label="${label}"]`) as HTMLInputElement;
-  await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(i, v); i.dispatchEvent(new Event("input", { bubbles: true })); });
+  await typeInto(i, v);
 };
 const button = (el: Element, word: string, nth = 0) => [...el.querySelectorAll("button")].filter((b) => b.textContent === word)[nth] as HTMLButtonElement;
 const press = async (b: HTMLButtonElement) => { await act(async () => b.click()); await settle(); };
@@ -143,4 +130,34 @@ describe("Accounts and devices", () => {
     expect(button(el, "Copy link")).toBeDefined();
   });
 
+  it("under a company sign-in, the owner makes a new recovery code: shown once, saved only once typed back", async () => {
+    const sent = kernel({
+      "POST /api/recovery-code": [200, { code: "ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YZ23-4567" }],
+      "POST /api/recovery-code/confirm": [422, { code: "wrong_code", why: "that is not the code shown" }],
+    });
+    const el = await mount("oidc");
+    await press(button(el, "New recovery code"));
+    expect(el.querySelector(".recovery-code code")?.textContent).toBe("ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YZ23-4567");
+    expect(sent.filter((x) => x.path === "/api/recovery-code")).toHaveLength(1);
+    await typeInto(el.querySelector(".recovery-form input") as HTMLInputElement, "ABCD-0000");
+    await act(async () => (el.querySelector(".recovery-form") as HTMLFormElement).requestSubmit());
+    await settle();
+    expect(el.textContent).toContain("doesn't match the code above");
+    // Another tab may have replaced it: a new code is one click away.
+    const again = kernel({ "POST /api/recovery-code": [200, { code: "ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YZ23-4567" }], "POST /api/recovery-code/confirm": [200, { ok: true }] });
+    await press(button(el, "Show a new code"));
+    expect(again.filter((x) => x.path === "/api/recovery-code")).toHaveLength(1);
+    expect((el.querySelector(".recovery-form input") as HTMLInputElement).value).toBe("");
+    await typeInto(el.querySelector(".recovery-form input") as HTMLInputElement, "abcd efgh ijkl mnop qrst uvwx yz23 4567");
+    await act(async () => (el.querySelector(".recovery-form") as HTMLFormElement).requestSubmit());
+    await settle();
+    expect(el.textContent).toContain("Your new recovery code is saved");
+    expect(el.querySelector(".recovery-form")).toBeNull();
+  });
+
+  it("a password owner has no recovery code to make", async () => {
+    kernel();
+    const el = await mount("password");
+    expect(button(el, "New recovery code")).toBeUndefined();
+  });
 });

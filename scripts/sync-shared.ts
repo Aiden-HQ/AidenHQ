@@ -10,19 +10,23 @@ export const repo = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 /** The canonicals and their copies, relative to the checkout. */
 export const SHARED: Record<string, string[]> = {
-  // The new core's check recipes run from their own folder alone (no imports across modules, no node_modules): the approval judge's
-  // and Ship's repair's copies of code review's Responses reader and provider words sit beside their recipes.
-  ...Object.fromEntries(["responses.ts", "provider.ts"].map((f) => [`core/modules/code-review/recipe/${f}`, [`core/modules/approval-carry/recipe/${f}`, `core/modules/ship/recipe/${f}`]])),
-  // The version picker (canonical in the app CI template, with the supply-chain checks): the engineering skill runs the same file.
-  "core/modules/ci/template/.github/supply-chain/best-version.ts": ["core/modules/engineering/skills/supply-chain/best-version.ts"],
-  // The engineering rules every agent reads, in the standards skill (agents in other repositories have no product checkout). The
-  // only copies of rule text outside docs/conventions-*.md; the rule-ids check skips them. write-code carries the code and design
-  // rules too: an agent granted write-code only through an instance override still gets the rules it cites.
-  ...Object.fromEntries(["code", "design"].map((p) => [`docs/conventions-${p}.md`, ["engineering-standards", "write-code"].map((s) => `core/modules/engineering/skills/${s}/references/conventions-${p}.md`)])),
-  "docs/conventions-core.md": ["core/modules/engineering/skills/engineering-standards/references/conventions-core.md"],
+  // The new core's check recipes run from their own folder alone (no imports across modules, no node_modules): Ship's repair's copy
+  // of the approval judge's Responses reader sits beside its recipe; the computer image's ui-review (its own build context) holds one too.
+  "core/modules/approval-carry/recipe/responses.ts": ["core/modules/ship/recipe/responses.ts", "core/image/ui-review/responses.ts"],
+  // The product's engineering rules, in the `aidenhq-product` skill (an agent working on the product elsewhere than its checkout reads
+  // them there; every other repository follows its own). The only copies of rule text outside docs/conventions-*.md; the rule-ids check skips them.
+  ...Object.fromEntries(["code", "design", "web", "core-store", "core-runtime", "core-modules", "core-sandbox"].map((p) => [`docs/conventions-${p}.md`, [`core/modules/engineering/skills/aidenhq-product/references/conventions-${p}.md`]])),
   // A stored login's bounded vocabulary (spellings, unwrapping): the kernel's session check reads it by path, and the sign-in
   // job's request guard ships in the computer image (its own build context, so it holds a copy).
   "core/src/text/hidden.ts": ["core/image/ui-review/hidden.ts"],
+  // What design_evidence_put takes: the design module's store and the box's `ui-review put` read one copy.
+  "core/modules/design/src/evidence-limits.ts": ["core/image/ui-review/evidence-limits.ts"],
+  // The live-app write rule: the apps gate's test door and the ui-review guard (its own build context) read one copy.
+  "core/src/text/live-mode.ts": ["core/image/ui-review/live-mode.ts", "core/modules/apps-platform/gate/src/live-mode.ts"],
+  // A person's id: the apps gate signs it into every app's identity, and the self-hosted Primer seeds the owner's row with it.
+  "core/sdk/src/person-id.ts": ["core/modules/apps-platform/gate/src/person-id.ts", "core/modules/primer/server/person-id.ts"],
+  // The app CI template installs Bun the way the product does: the same checksummed download (no copy of the pin or the sums elsewhere).
+  "ops/lib/bun.sh": ["core/modules/ci/template/.github/supply-chain/bun.sh"],
 };
 const SKIP = new Set(["node_modules", "dist"]);
 

@@ -1,9 +1,17 @@
 // The link's session leaves gap markers; the history reader serves a range from what was retained, in its original routing, and is done only
 // once the session's offline sync is; a deleted message replays as a revoke, never as lost; rows from before the original update was kept are lost.
+import { adapterGuard, effectLedger } from "@aidenhq/core-sdk/adapter";
+import { generateKeyPairSync } from "node:crypto";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, test } from "bun:test";
+import { createAuth } from "../src/auth.js";
 import { historyPage, type HistoryPage } from "../src/history.js";
+import { sender } from "../src/send.js";
+import { buildServer } from "../src/server.js";
 import { openStore } from "../src/store.js";
-import { message, NOW_S, setup, tmp } from "./helpers.js";
+import { connect, log, ME, message, NOW_S, setup, tmp } from "./helpers.js";
 const tmpPath = () => tmp("c.sqlite");
 
 const CHAT = "5551@s.whatsapp.net";
@@ -11,6 +19,61 @@ const GROUP = "1203-1@g.us";
 const updates = (s: ReturnType<typeof setup>) => s.feed.page(0, 100).updates as Record<string, any>[]; // as: the queue holds what events pushed
 const range = (page?: string) => ({ since: new Date((NOW_S - 3600) * 1000).toISOString(), until: new Date(NOW_S * 1000).toISOString(), ...(page === undefined ? {} : { page }) });
 const read = (s: ReturnType<typeof setup>, page?: string): HistoryPage => historyPage({ store: s.store, revoked: s.handle.revoked, synced: s.handle.synced, args: range(page) });
+const NOT_CONNECTED = "WhatsApp isn't connected: link it from its setup page";
+
+/** The adapter's MCP server as main.ts wires it: auth over the scripted client, events over the store, and the history reader. */
+async function historyServer(o: { store?: ReturnType<typeof openStore>; hasSession?: boolean } = {}) {
+  const s = setup({ ...(o.store ? { store: o.store } : {}), answers: { me: () => ME } });
+  const auth = createAuth({ open: () => s.wa.client, hasSession: () => o.hasSession ?? true, dispatch: async (e) => void s.handle(e), store: s.store, dataDir: mkdtempSync(join(tmpdir(), "wa-data-")), log, exit: () => undefined });
+  const keys = generateKeyPairSync("ed25519");
+  const guard = adapterGuard({ workspace: "w", connection: "whatsapp_account", publicKey: keys.publicKey, ledger: effectLedger(tmp("e.sqlite")), account: () => (auth.status().state === "ok" && auth.me() ? `whatsapp:${ME.phone}` : undefined) });
+  const send = sender({ wa: () => auth.wa(), store: s.store, aliases: s.names, excluded: s.excluded, me: () => auth.me() });
+  const client = await connect(buildServer({ auth, guard, send, store: s.store, aliases: s.names, excluded: s.excluded, feed: s.feed, history: (args) => historyPage({ store: s.store, revoked: s.handle.revoked, synced: s.handle.synced, args }) }));
+  const call = async (args: Record<string, unknown> = range()) => {
+    const r = (await client.callTool({ name: "whatsapp_history", arguments: args })) as { isError?: boolean; content: { text: string }[] };
+    return { error: r.isError === true, text: r.content[0]!.text };
+  };
+  return { ...s, auth, call };
+}
+
+test("a carried session reconnecting yields history until its offline sync, then serves the retained range; idle and halted still refuse", async () => {
+  const path = tmpPath();
+  const before = setup({ store: openStore(path) });
+  before.handle({ event: "offline_sync", data: { done: true } });
+  before.handle(message(CHAT, { id: "A1" }));
+  before.store.db.close();
+
+  const w = await historyServer({ store: openStore(path) });
+  await w.auth.resume();
+  expect(w.auth.deviceState()).toEqual({ state: "reconnecting" });
+  const waiting = await w.call();
+  expect(waiting.error).toBe(false);
+  const yielded = JSON.parse(waiting.text) as HistoryPage;
+  expect(yielded.updates).toEqual([]);
+  expect(yielded.yield_ms).toBeGreaterThan(0);
+  expect(yielded.next_page).toBeDefined();
+
+  await w.wa.emit({ event: "connected", data: {} });
+  await w.wa.emit({ event: "offline_sync", data: { done: true } });
+  const served = await w.call(range(yielded.next_page));
+  expect(served.error).toBe(false);
+  const done = JSON.parse(served.text) as HistoryPage;
+  expect(done.updates.filter((u) => u.kind === "message").map((u) => (u as { message_id: string }).message_id)).toContain("A1");
+  expect(done.yield_ms).toBeUndefined();
+
+  await w.wa.emit({ event: "banned" });
+  expect(w.auth.status().state).toBe("expired");
+  const halted = await w.call();
+  expect(halted.error).toBe(true);
+  expect(halted.text).toContain(NOT_CONNECTED);
+
+  const none = await historyServer({ hasSession: false });
+  await none.auth.resume();
+  expect(none.auth.deviceState()).toEqual({ state: "idle" });
+  const unlinked = await none.call();
+  expect(unlinked.error).toBe(true);
+  expect(unlinked.text).toContain(NOT_CONNECTED);
+});
 
 test("a session start and a dropped link each leave a gap marker, the second naming when the link was last alive", () => {
   const s = setup();

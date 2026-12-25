@@ -1,11 +1,9 @@
+import { automatedMail, SEND_HEADER } from "@aidenhq/core-sdk";
 import { header, messageText, type GmailMessage, type GmailPart } from "./mail.ts";
 
-// What a Gmail message becomes as an event: the pure mapping half of the mail source, ported unchanged from the legacy
-// mail feed (mailfeed.ts, reach.ts, inbox.ts). Message shapes and body text are the tools' (`mail.ts`); no state, no calls.
+// What a Gmail message becomes as an event: the pure mapping half of the mail source. Message shapes and body text are the tools' (`mail.ts`); no state, no calls.
 
 export type GmailRef = { id: string; threadId: string; labelIds?: string[] | undefined };
-
-const NO_REPLY = /^(?:.*[-_.+])?(?:no-?reply|do-?not-?reply|mailer-daemon|postmaster|bounces?|notifications?|notify|alerts?)(?:[-_.+].*)?$/i;
 
 const CATEGORIES: Record<string, string> = {
   CATEGORY_PROMOTIONS: "category:promotions",
@@ -19,15 +17,10 @@ export function category(labelIds: readonly string[] | undefined): string | unde
   return undefined;
 }
 
-export function automated(h: (name: string) => string | undefined, keepLists = false): "list" | "bulk" | "auto" | "no-reply" | undefined {
-  // keepLists: a group delivery to an agent's own address (reach.ts) carries list headers and `Precedence: list`: kept, as the person-to-group mail it is.
-  if (!keepLists && (h("List-Unsubscribe") || h("List-Id"))) return "list";
-  if (new RegExp(`^\\s*(bulk|${keepLists ? "" : "list|"}junk)\\b`, "i").test(h("Precedence") ?? "")) return "bulk";
-  const auto = h("Auto-Submitted");
-  if (auto && !/^\s*no\b/i.test(auto)) return "auto";
+/** Why a message is automated, from its headers and its `From` (`keepLists`: see `automatedMail`). */
+export function automated(h: (name: string) => string | undefined, keepLists = false) {
   const addr = /<([^>]+)>/.exec(h("From") ?? "")?.[1] ?? h("From") ?? "";
-  if (NO_REPLY.test(addr.split("@")[0]!.trim())) return "no-reply";
-  return undefined;
+  return automatedMail(h, addr, keepLists);
 }
 
 export const addresses = (s: string | undefined) => new Set((s ?? "").toLowerCase().match(/[^\s<>,;:"']+@[^\s<>,;:"']+/g) ?? []);
@@ -36,9 +29,6 @@ export function ccOnly(me: string, to: string | undefined, cc: string | undefine
   const m = me.toLowerCase();
   return addresses(cc).has(m) && !addresses(to).has(m);
 }
-
-/** The header every agent send carries (reach.ts SendLedger): its token, durable provenance that a message is an agent's own. */
-export const SEND_HEADER = "X-AidenHQ-Token";
 
 export const EMAIL = /^[^\s<>,;:"'()\\]+@[^\s<>,;:"'()\\]+\.[^\s<>,;:"'()\\]+$/;
 export const isEmail = (v: string) => v.length <= 320 && EMAIL.test(v);
@@ -130,6 +120,12 @@ export function parseAddresses(raw: unknown): Address[] {
   return out;
 }
 
+/** Where `address` first appears in the message's To, then Cc, then Delivered-To headers (the order its alias events go in). */
+export const addressOrder = (m: GmailMessage, address: string) => {
+  const all = ["To", "Cc", "Delivered-To"].flatMap((h) => mailboxesIn(header(m, h)));
+  const at = all.indexOf(address);
+  return at < 0 ? all.length : at;
+};
 /** Whether an address header names `address` (To, Cc or Delivered-To: a group or alias delivery). */
 export const addressedTo = (m: GmailMessage, address: string) => ["To", "Cc", "Delivered-To"].some((h) => mailboxesIn(header(m, h)).includes(address));
 
@@ -148,6 +144,8 @@ const reachId = (account: string, message: string, address: string) => `${accoun
 const EVENT_TEXT = 2000;
 
 /** The event for mail to or cc an agent's address (`to_agent`, `entry`); nothing for a draft, an echo or automated mail. */
+/** A thread's own address in the mailbox `account` (its email address), whichever account the browser is on. */
+export const gmailLink = (thread: string, account: string) => `https://mail.google.com/mail/?authuser=${encodeURIComponent(account)}#all/${encodeURIComponent(thread)}`;
 export function reachEvent(m: GmailMessage, account: string, a: Address, link: (thread: string, account: string) => string) {
   const labels = m.labelIds ?? [];
   if (labels.includes("DRAFT") || agentSend(m)) return undefined;
@@ -158,7 +156,8 @@ export function reachEvent(m: GmailMessage, account: string, a: Address, link: (
   const mine = fromOwner(m);
   const text = mine ? words : `Subject: ${subject}\n\n${words}`;
   return {
-    resource: `${account}:${a.address}`, id: reachId(account, m.id, a.address), kind: "message", author: who.address, ...(who.name ? { author_name: who.name } : {}),
+    // `object`: the one message every address's event names, so the kernel takes it as one ask, owned by the first address.
+    resource: `${account}:${a.address}`, id: reachId(account, m.id, a.address), object: `${account}:${m.id}`, kind: "message", author: who.address, ...(who.name ? { author_name: who.name } : {}),
     text: text.slice(0, EVENT_TEXT), ...(text.length > EVENT_TEXT ? { truncated: true } : {}), bot: false, url: link(m.threadId, account), thread: m.threadId,
     from_owner: mine, data: { subject }, to_agent: a.agent, entry: `gmail:${account}:${a.address}`,
   };

@@ -54,7 +54,6 @@ export function fakeHost(i: { simulate?: string; estimate?: string; audit?: stri
     "sudo -n lslocks -n -r -o PATH": { out: i.aptLock ? "/run/systemd/x\n/var/lib/dpkg/lock-frontend\n" : "/run/systemd/x\n" },
   };
   const prefixes: [string, { out: string; code?: number; err?: string }][] = [
-    ["apt-cache policy", { out: g("apt-cache policy") }],
     ["systemctl list-units", { out: i.units ?? g("systemctl list-units --type=service --state=running --no-legend --plain") }],
     ["sudo -n env DEBIAN_FRONTEND=noninteractive apt-get -s install", { out: i.simulate ?? g("apt-get -s install --only-upgrade libc6=2.39-0ubuntu8.5 openssl=3.0.13-0ubuntu3.4") }],
     // The estimate is its own `--print-uris` read: the fixture's is real apt 2.8.4 output. `null` proves the refusal path.
@@ -65,7 +64,7 @@ export function fakeHost(i: { simulate?: string; estimate?: string; audit?: stri
     ["systemctl show", { out: "Sun 2026-11-23 04:31:02 UTC" }],
   ];
   const log: { cmd: string; key: boolean }[] = [];
-  let installedReads = 0;
+  let installedReads = 0, rebootNeeded = true;
   const out = (text: string) => ({ code: 0, stdout: text.endsWith("\n") ? text : `${text}\n`, stderr: "" });
   const fail = (code: number, stderr: string) => ({ code, stdout: "", stderr: `${stderr}\n` });
   // The stand-in ssh, in process: the same answers a recorded host gives, every command on record, no process per command.
@@ -79,6 +78,8 @@ export function fakeHost(i: { simulate?: string; estimate?: string; audit?: stri
     log.push({ cmd: raw, key: args.includes("-i") });
     // The install has run once the log holds its command: a read of the units after that fails, as a dropped connection would.
     if (i.unitsFailAfterInstall && cmd.startsWith("systemctl list-units") && log.some((c) => c.cmd.includes("apt-get install"))) return fail(255, "Connection reset by peer");
+    if (!rebootNeeded && cmd === "test -f /var/run/reboot-required") return fail(1, "");
+    if (!rebootNeeded && cmd === "cat /var/run/reboot-required.pkgs") return out("");
     if (i.noBootDisk && cmd === "df -Pk /boot") return fail(1, "df: /boot: No such file or directory");
     if (i.dropAfterOpen && cmd !== "true" && !cmd.includes("os-release")) return fail(255, "Connection reset by peer");
     if (i.lockBusy && raw.startsWith("sudo -n flock --verbose -n -x /var/lib/dpkg/lock-frontend ")) return fail(1, "flock: failed to get lock");
@@ -95,6 +96,6 @@ export function fakeHost(i: { simulate?: string; estimate?: string; audit?: stri
   const run = (bin: "ssh" | "ssh-keygen", args: string[]) => (bin === "ssh" ? ssh(args) : keygen(args));
   const read = () => [...log];
   const reset = () => { log.length = 0; installedReads = 0; };
-  return { root, read, reset, transport: { config: { stateDir: join(root, "state"), tmpDir: join(root, "tmp"), env: {} }, run } };
+  return { root, read, reset, setRebootNeeded: (needed: boolean) => { rebootNeeded = needed; }, transport: { config: { stateDir: join(root, "state"), tmpDir: join(root, "tmp"), env: {} }, run } };
 }
 

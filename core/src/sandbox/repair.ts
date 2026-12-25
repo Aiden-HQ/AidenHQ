@@ -1,8 +1,9 @@
+import { HostFns } from "@aidenhq/core-sdk";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 
-// A conflict repair's merge, made in the kernel's git cache (legacy github `repairPr`): git's own merge of a PR's head with
+// A conflict repair's merge, made in the kernel's git cache: git's own merge of a PR's head with
 // its base, with the files a repair check kept laid over it. The check box ran the repo's generators, which are the PR's own
 // code, and a model resolved its text conflicts, so what it kept is untrusted: its files are taken only on generated paths
 // (`globs`) and on paths git couldn't merge, as regular files or symlinks, never under `.github/` unless they are the base's
@@ -25,12 +26,7 @@ const generatedPath = (globs: string[]) => {
   return (p: string) => on.some((re) => re.test(p)) && !off.some((re) => re.test(p));
 };
 // A path the check kept, the mode and blob it ends as (null: removed) and its bytes when the base lacks that blob.
-export const KeptEntry = z.strictObject({
-  path: z.string().min(1).max(4096),
-  mode: z.string().regex(/^[0-7]{6}$/),
-  sha: z.string().regex(SHA).nullable(),
-  content: z.string().regex(/^[A-Za-z0-9+/]*={0,2}$/).optional(),
-});
+export const KeptEntry = HostFns["codehost.repair_merge"].args.shape.entries.element;
 export type KeptEntry = z.infer<typeof KeptEntry>;
 
 export type RepairAsk = { head: string; base: string; entries: KeptEntry[]; globs: string[]; ciRegenerates: boolean };

@@ -9,16 +9,17 @@ import { twoFactor } from "better-auth/plugins";
 import type pg from "pg";
 import { z } from "zod";
 
-// The session of an owner the OIDC provider vouched for: Better Auth makes and signs the cookie; server-only, no HTTP path.
-const oidcSession = () => ({
-  id: "aidenhq-oidc-session",
+// A session for a user the core has already authenticated (an owner the OIDC provider vouched for, a password just changed):
+// Better Auth makes and signs the cookie; server-only, no HTTP path.
+const newSession = () => ({
+  id: "aidenhq-new-session",
   endpoints: {
-    oidcSession: createAuthEndpoint.serverOnly({ method: "POST", body: z.object({ user: z.uuid() }) }, async (ctx) => {
+    newSession: createAuthEndpoint.serverOnly({ method: "POST", body: z.object({ user: z.uuid() }) }, async (ctx) => {
       const user = await ctx.context.internalAdapter.findUserById(ctx.body.user);
-      if (!user) return ctx.json({ ok: false });
+      if (!user) return ctx.json({ ok: false, session: null });
       const session = await ctx.context.internalAdapter.createSession(user.id);
       await setSessionCookie(ctx, { session, user });
-      return ctx.json({ ok: true });
+      return ctx.json({ ok: true, session: session.id });
     }),
   },
 });
@@ -26,6 +27,9 @@ const oidcSession = () => ({
 // Tables are placed by schema-qualified model names (ADR 0011); the DDL is checked in, never generated at runtime.
 // Over https every cookie is `__Host-` prefixed (Secure, Path=/, no Domain), so a cookie an app on a sibling host sets for the
 // parent domain is never the session; plain http (loopback) keeps `better-auth.` names. Never Better Auth's `__Secure-`, which allows a Domain.
+// A session ends after a year without use; each use extends it, at most once a day (`updateAge`), and the cookie is re-sent
+// then. Under Chrome's 400-day cap on a cookie's Max-Age.
+export const SESSION_S = 365 * 86_400;
 const cookiePrefix = (https: boolean) => (https ? "__Host-better-auth" : "better-auth");
 function options(pool: pg.Pool, secret: string, https: boolean) {
   return {
@@ -37,11 +41,11 @@ function options(pool: pg.Pool, secret: string, https: boolean) {
       enabled: true,
       disableSignUp: true,
       autoSignIn: false,
-      // An owner imported from the legacy kernel keeps its argon2id hash until the next password change; new hashes stay
+      // An owner with an imported argon2id hash keeps it until the next password change; new hashes stay
       // Better Auth's own.
       password: { verify: ({ hash, password }: { hash: string; password: string }) => (hash.startsWith("$argon2id$") ? Bun.password.verify(password, hash, "argon2id") : verifyPassword({ hash, password })) },
     },
-    session: { modelName: "auth.session", expiresIn: 30 * 86_400, updateAge: 86_400 },
+    session: { modelName: "auth.session", expiresIn: SESSION_S, updateAge: 86_400 },
     account: { modelName: "auth.account" },
     verification: { modelName: "auth.verification" },
     user: {
@@ -64,7 +68,7 @@ const twoFactorPlugin = () =>
   });
 
 export function makeAuth(pool: pg.Pool, secret: string, https = false) {
-  return betterAuth({ ...options(pool, secret, https), plugins: [twoFactorPlugin(), oidcSession()] });
+  return betterAuth({ ...options(pool, secret, https), plugins: [twoFactorPlugin(), newSession()] });
 }
 
 const OAUTH_SCHEMA = {

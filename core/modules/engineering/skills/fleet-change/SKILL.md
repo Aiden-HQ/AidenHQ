@@ -5,7 +5,7 @@ description: "Changes the fleet's own setup (settings, agent rules, grants, sche
 
 # Changing the fleet and the product
 
-A product change goes on a branch `fleet/<short-description>` from current `main` in the repo your task names (cloned in
+A product change goes on a branch `agent/<task-number>/<topic>` from current `main` in the repo your task names (cloned in
 your workspace); commits and a product PR's title are conventional (`fix(kernel): …`, checked by `pr-title`); the
 description says why. A clean-up you spot goes in your report.
 
@@ -22,15 +22,15 @@ and what it affects. Rollback is the previous value, changed the same way.
 - A rule you add to an agent's handbook is general guidance about the agent's job, never a special case; the owner's own
   instructions for a module agent go in its instance rules. `owner/profile.md` changes only through the chief of staff.
 - A local module's files (the instance repository's `modules/<name>/`: its agents, skills, routines, code and an app's entry; the
-  same schema as an official module's, a `manifest.yaml` and no grants you were not asked for) land as legacy's apply did.
-  `aidenhq clone <instance repo>`, work on a branch from its current `main`, commit, then `aidenhq apply <instance repo> <branch>`:
+  same schema as an official module's, a `manifest.yaml` and no grants you were not asked for) land through `aidenhq apply`.
+  `aidenhq clone <instance repo>`, work on a branch from its current `main`, commit, simplify as `publish` step 1 says, then `aidenhq apply <instance repo> <branch>`:
   one module's folder per apply (settings, grants, schedules and module switches are the tools above, never files). The AI
   reviewer reads the module's files first; on approval the commit lands on the instance's `main` and the module is pinned at it,
   and the answer says so. A refusal names why: a branch behind `main` is `aidenhq clone <instance repo>`, merge `origin/main`
   in, apply again; the files of an official module are a product PR. Rollback of an update is a revert commit applied the same way, with the module's `PLAN.md` (apply writes it) restored to
   `origin/main`'s version first (`git checkout origin/main -- modules/<name>/PLAN.md`), which apply refuses to change; a
   module you just added cannot be reverted that way (a revert deletes its folder, which apply refuses): the owner removes or disables it
-  on the board's Modules page. Your own
+  on the board's Add page, under Installed. Your own
   skills and routines are `library_change`.
 - The product pin (`product:`) is the updater's: a release is installed by the nightly update (`auto_update`) or the owner's
   Update now, so there is no pin to bump.
@@ -71,3 +71,5 @@ product text (a module handbook, skill or shared section); new agents go to the 
 - An app's entry (its sources, its connection calls and actions, its owner settings) is a local module's file: it lands with
   `aidenhq apply` like any local module (above). An app's owner settings change only when the owner asked for that exact change.
 - Every agent searches and reads the web (`web.search`, `web.fetch`) unless its definition says `web_search: disabled`, which an agent reading untrusted outside text keeps.
+
+A write refused for sign-in or permission gets one attempt, then a report: `publish`, "After publishing".

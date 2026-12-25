@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { WorkspaceId } from "../kinds/index.ts";
+import { WorkspaceId, log } from "../kinds/index.ts";
 import { validZone } from "../schedule/index.ts";
 import type { Limits } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
@@ -49,12 +49,20 @@ export async function startSettingsView(store: Store, catalogOf: (ws: WorkspaceI
     }
     for (const [ws, keys] of changed) for (const fn of listeners) fn(ws, keys);
   };
-  const reloading = new Set<Promise<void>>();
-  const reload = (only?: WorkspaceId) => {
-    const p = load(only)
-      .catch((err: unknown) => console.error("settings: reload failed", err))
-      .finally(() => reloading.delete(p));
-    reloading.add(p);
+  // Reloads run one at a time; notifications that arrive during a load coalesce into one follow-up, so an older snapshot
+  // can never overwrite a newer one and the last change is always read.
+  let dirty = false;
+  let running: Promise<void> | undefined;
+  const drain = async () => {
+    while (dirty) {
+      dirty = false;
+      await load().catch((err: unknown) => log("error", "settings", "reload failed", err));
+    }
+    running = undefined;
+  };
+  const reload = () => {
+    dirty = true;
+    if (!running) running = drain();
   };
   await load();
   // A setting whose `when` is unmet reads as its default; its saved value is kept for when the condition holds again.
@@ -68,10 +76,10 @@ export async function startSettingsView(store: Store, catalogOf: (ws: WorkspaceI
     return snap.get(ws)?.has(key) ? snap.get(ws)?.get(key) : d?.default;
   };
   const sub = await store.listen("core_settings", {
-    notify: (p) => reload(WorkspaceId.safeParse(p).data),
+    notify: () => reload(),
     reconnected: () => reload(),
   });
-  const timer = setInterval(() => reload(), o.backstopMs ?? 30_000);
+  const timer = setInterval(reload, o.backstopMs ?? 30_000);
   return {
     get,
     onChange(fn) {
@@ -81,7 +89,7 @@ export async function startSettingsView(store: Store, catalogOf: (ws: WorkspaceI
     async close() {
       clearInterval(timer);
       await sub.close();
-      await Promise.all(reloading);
+      await running;
     },
   };
 }
@@ -104,14 +112,13 @@ export async function limitsIn(tx: Tx, ws: WorkspaceId, catalog: Catalog): Promi
   const { rows } = await tx.query(
     `select (select min(coalesce((s.value #>> '{}')::numeric, $2)) from core.workspaces w left join core.settings s on s.workspace_id = w.id and s.key = 'spend_day_usd')::float8 as day,
             (select min(coalesce((s.value #>> '{}')::numeric, $3)) from core.workspaces w left join core.settings s on s.workspace_id = w.id and s.key = 'spend_month_usd')::float8 as month,
-            coalesce((select (value #>> '{}')::numeric from core.settings where workspace_id = $1 and key = 'task_usd'), $4)::float8 as task`,
+            coalesce((select (value #>> '{}')::numeric from core.settings where workspace_id = $1 and key = 'task_usd'), $4)::float8 as task,
+            -- The owner's day: midnight in the install's timezone (its first workspace's, as the caps are install-wide) starts the next day's spend, whichever workspace is reserving.
+            (select s.value from core.workspaces w left join core.settings s on s.workspace_id = w.id and s.key = 'timezone' order by w.created_at, w.id limit 1) as timezone`,
     [ws, dflt("spend_day_usd"), dflt("spend_month_usd"), dflt("task_usd")],
   );
   const r = z.object({ day: Usd, month: Usd, task: Usd }).parse(rows[0]);
-  // The owner's day: midnight in the install's timezone (its first workspace's, as the caps are install-wide) starts the
-  // next day's spend, whichever workspace is reserving.
-  const first = await tx.query("select s.value from core.workspaces w left join core.settings s on s.workspace_id = w.id and s.key = 'timezone' order by w.created_at, w.id limit 1");
-  const tz = z.string().refine(validZone).optional().catch(undefined).parse(first.rows[0]?.value ?? undefined);
+  const tz = z.string().refine(validZone).optional().catch(undefined).parse(rows[0]?.timezone ?? undefined);
   return { dayUsd: r.day, monthUsd: r.month, taskUsd: r.task, ...(tz ? { timezone: tz } : {}) };
 }
 

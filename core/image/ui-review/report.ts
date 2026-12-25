@@ -1,15 +1,15 @@
 // report.json (version-2 Report) and report.md (read first) for a capture folder; `review` adds to the same files. Blocking findings are split against the baseline's: one the base also had is listed under "Already on this base" and doesn't fail the run; with no baseline report every finding blocks. No scores. Page text is quoted, never followed.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Capture, Improvement, Page, Report, ShotDiff } from "./types.ts";
+import type { Capture, Improvement, Page, Report, ShotDiff, State, Theme } from "./types.ts";
 
 // A shot counts as changed at this share (%) of differing pixels, or at least CHANGED_PX (on a 2560px shot 0.1% is a whole paragraph).
 export const CHANGED_PCT = 0.1, CHANGED_PX = 1000;
 
-export const readReport = (dir: string): Report | null => existsSync(join(dir, "report.json")) ? (JSON.parse(readFileSync(join(dir, "report.json"), "utf8")) as Report) : null;
+export const readReport = (dir: string): Report | null => existsSync(join(dir, "report.json")) ? (JSON.parse(readFileSync(join(dir, "report.json"), "utf8")) as Report) : null; // as: written by this engine's own capture, read back
 
-type RunInfo = { base: string; commit?: string; tree?: string; frozenAt: string; pages: Page[]; widths: number[]; themes: string[]; states: string[]; baseline?: string };
-export const readRun = (dir: string): RunInfo | null => existsSync(join(dir, "run.json")) ? (JSON.parse(readFileSync(join(dir, "run.json"), "utf8")) as RunInfo) : null;
+type RunInfo = { base: string; commit?: string; frozenAt: string; pages: Page[]; widths: number[]; themes: Theme[]; states: State[]; baseline?: string };
+export const readRun = (dir: string): RunInfo | null => existsSync(join(dir, "run.json")) ? (JSON.parse(readFileSync(join(dir, "run.json"), "utf8")) as RunInfo) : null; // as: written by this engine's own capture, read back
 
 export function splitPreexisting(found: string[], baseFound?: string[]) {
   const left = new Map<string, number>();
@@ -63,10 +63,23 @@ function improvement(i: Improvement): string {
   return lines.join("\n");
 }
 
+/** The sections both the full review and the route check end their findings with, as lines: what blocks, what was already on the base, the guard's refusals (each counted once) and the notes. */
+export function findingsSections(r: Report) {
+  const introduced = r.blocking ?? [], preexisting = r.preexisting ?? [];
+  const by = new Map<string, number>();
+  for (const b of r.blocked ?? []) { const k = `${b.method} ${b.origin}${b.path} (from \`${b.page}\`)`; by.set(k, (by.get(k) ?? 0) + 1); }
+  return {
+    blocking: [introduced.length ? `## Blocking (${introduced.length})` : "## Blocking: none found by the automated checks", "", ...introduced.map((b) => `- ${b}`), ""],
+    preexisting: preexisting.length ? [`## Already on this base (${preexisting.length}): not this change's`, "", ...preexisting.map((b) => `- ${b}`), ""] : [],
+    blocked: by.size ? [`## Blocked requests (${r.blocked!.length})`, "", "The live-app guard refused these (the app's mode doesn't allow them).", "", ...[...by].map(([k, n]) => `- ${k}${n > 1 ? ` x${n}` : ""}`), ""] : [],
+    notes: r.notes.length ? [`## Notes (${r.notes.length}): not failures`, "", ...r.notes.map((n) => `- ${n}`), ""] : [],
+  };
+}
+
 export function saveReport(out: string, r: Report): void {
   writeFileSync(join(out, "report.json"), JSON.stringify(r, null, 2));
-  const o = readRun(out) ?? { widths: [], themes: [], states: [], pages: [] as Page[], baseline: undefined };
-  const cv = r.coverage, introduced = r.blocking ?? [], preexisting = r.preexisting ?? [];
+  const o: Pick<RunInfo, "widths" | "themes" | "states" | "pages" | "baseline"> = readRun(out) ?? { widths: [], themes: [], states: [], pages: [], baseline: undefined };
+  const cv = r.coverage, f = findingsSections(r);
   const lines = [`# UI review of ${r.target}`, "", `${r.frozenAt} (the pages' clock) · widths ${o.widths.join("/")} · themes ${o.themes.join("/")} · states ${o.states.join("/")}${o.baseline ? ` · baseline ${o.baseline}` : ""}${r.commit ? ` · commit ${r.commit}` : ""}${r.model ? ` · model ${r.model}, $${r.cost_usd.toFixed(2)}` : ""}`, "",
     `Coverage: ${cv.done} of ${cv.total} captures done${cv.failed ? `, ${cv.failed} failed` : ""}${cv.deferred ? `, ${cv.deferred} deferred (run again with --resume to take the next pages)` : ""}.`, ""];
   if (o.baseline) {
@@ -77,18 +90,12 @@ export function saveReport(out: string, r: Report): void {
   }
   if (r.model) lines.push("## Improvements", "", ...(r.improvements.length ? r.improvements.flatMap((i) => [improvement(i), ""]) : ["None found.", ""]));
   if (r.motion.length) lines.push("## Motion", "", "| Where | Before | After | Why |", "| --- | --- | --- | --- |", ...r.motion.map((m) => `| ${cell(m.where)} | ${cell(m.before)} | ${cell(m.after)} | ${cell(m.why)} |`), "");
-  lines.push(introduced.length ? `## Blocking (${introduced.length})` : "## Blocking: none found by the automated checks", "", ...introduced.map((b) => `- ${b}`), "");
-  if (preexisting.length) lines.push(`## Already on this base (${preexisting.length}): not this change's`, "", ...preexisting.map((b) => `- ${b}`), "");
+  lines.push(...f.blocking, ...f.preexisting);
   if (r.bugs.length) lines.push("## Bugs", "", ...r.bugs.map((b) => `- ${b.title} (\`${b.page}\`, ${b.width}px ${b.theme}${b.verified ? ", verified" : ""}): ${b.evidence}`), "");
   if (r.session) lines.push("## Session", "", `Signed in (${r.session.rung})${r.session.relogins ? `, signed in again ${r.session.relogins} time${r.session.relogins > 1 ? "s" : ""} after the session ended` : ""}.`, "");
-  if (r.blocked?.length) {
-    const by = new Map<string, number>();
-    for (const b of r.blocked) { const k = `${b.method} ${b.origin}${b.path} (from \`${b.page}\`)`; by.set(k, (by.get(k) ?? 0) + 1); }
-    lines.push(`## Blocked requests (${r.blocked.length})`, "", "The live-app guard refused these (the app's mode doesn't allow them); each page was captured as it stood.", "", ...[...by].map(([k, n]) => `- ${k}${n > 1 ? ` x${n}` : ""}`), "");
-  }
-  if (r.notes.length) lines.push(`## Notes (${r.notes.length}): not failures`, "", ...r.notes.map((n) => `- ${n}`), "");
+  lines.push(...f.blocked, ...f.notes);
   lines.push("## Pages", "");
-  const shows = new Map(o.pages.filter((p) => p.shows).map((p) => [p.path, p.shows as string]));
+  const shows = new Map(o.pages.flatMap((p): [string, string][] => (p.shows ? [[p.path, p.shows]] : [])));
   for (const p of [...new Set(r.captures.map((c) => c.page))]) {
     lines.push(`### ${p}${shows.has(p) ? ` — ${shows.get(p)}` : ""}`, "", "Screenshots (open each one):", ...r.captures.filter((c) => c.page === p).flatMap((c) => c.shots.map((s) => `- ${s}${c.settled || c.state === "loading" ? "" : " (not settled)"}`)), "");
   }

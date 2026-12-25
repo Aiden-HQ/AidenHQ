@@ -1,46 +1,25 @@
 import { expect, test } from "bun:test";
-import { cpSync, mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AppPort, AppStatus } from "../../launcher/protocol.ts";
-import { keptPort } from "../fakes/app-port.ts";
 import { GATE_HEADER, gateSecret } from "../../src/modhost/index.ts";
 import { appsPart } from "../../src/apps/index.ts";
-import type { AppImages } from "../../src/apps/index.ts";
-import type { JobOutcome, JobPort, JobRun } from "../../src/sandbox/index.ts";
+import type { JobPort } from "../../src/sandbox/index.ts";
 import { until } from "../until.ts";
 import { fixtures, hostWorld } from "../modhost-world.ts";
 import { eventsBase, sharedWorld } from "../shared-world.ts";
+import { appsImages, appsOfficial, appsPort } from "../apps-world.ts";
 
-// app_page_canary (legacy apps-mcp canary.ts, kernel test-session.ts): the kernel mints a test-user session for the calling
+type JobRun = Parameters<JobPort["run"]>[0];
+type JobOutcome = Awaited<ReturnType<JobPort["run"]>>;
+
+// app_page_canary: the kernel mints a test-user session for the calling
 // agent's own open task, runs its own renderer on the canary's network with the one-time handoff code only in the job's
 // input, and revokes the session after, whatever happened. The fake job plays the browser against the kernel's own gate
-// routes, as the gate's test door would: the handoff, the session check and the page's feedback signal.
+// routes, as the gate's pass door would: the handoff, the session check and the page's feedback signal.
 
-const MODULES = join(import.meta.dir, "../../modules");
-const RUN = join(fixtures, "apps-run");
 const RENDER = join(fixtures, "apps-render");
 const IMAGE = "example.test/computer@sha256:" + "c".repeat(64);
 const HOST = "site.apps.example.test";
 const EMAIL = "canary@aidenhq.test";
-
-function fakePort(): AppPort {
-  const now = new Map<string, AppStatus>();
-  return keptPort({
-    async start(name, gen, spec) {
-      const s: AppStatus = { gen, state: "running", healthy: true, restarts: 0, exitCode: null, oom: false, address: `10.232.0.8:${spec.port}`, startedAt: new Date().toISOString() };
-      now.set(name, s);
-      return s;
-    },
-    async stop() {},
-    async status(name) {
-      return now.get(name) ?? null;
-    },
-    async logs() {
-      return "";
-    },
-  }, now);
-}
 
 type Browser = (job: JobRun, input: Record<string, unknown>) => Promise<{ output: unknown; log?: string }>;
 function fakeJobs() {
@@ -59,12 +38,10 @@ function fakeJobs() {
 }
 
 async function makeWorld() {
-  const official = mkdtempSync(join(tmpdir(), "ahq-apps-canary-"));
-  cpSync(join(RUN, "official"), official, { recursive: true });
-  cpSync(join(MODULES, "apps-platform"), join(official, "apps-platform"), { recursive: true });
+  const official = appsOfficial();
   const fake = fakeJobs();
-  const images: AppImages = { state: async () => ({ state: "missing" as const }), keep: async () => undefined, commit: async (_app, sha) => sha ?? "a".repeat(40), image: async (_app, sha) => ({ image: `example.test/site@sha256:${"1".repeat(64)}`, sha: sha ?? "a".repeat(40) }) };
-  const w = await hostWorld({ http: true, livenessMs: 30_000, dirs: { official, local: join(RENDER, "local") }, parts: { apps: appsPart }, apps: { port: fakePort(), images, toolsUrl: "http://gate:3131/apps/v1", jobs: fake.jobs, renderImage: IMAGE } });
+  const images = appsImages(async (_app, sha) => ({ image: `example.test/site@sha256:${"1".repeat(64)}`, sha: sha ?? "a".repeat(40) }));
+  const w = await hostWorld({ http: true, livenessMs: 30_000, dirs: { official, local: join(RENDER, "local") }, parts: { apps: appsPart }, apps: { port: appsPort().port, images, toolsUrl: "http://gate:3131/apps/v1", jobs: fake.jobs, renderImage: IMAGE } });
   const refused = [...w.host.registry.refused.entries()];
   if (refused.length) throw new Error(`refused: ${JSON.stringify(refused)}`);
   const deployed = await w.core.writes.moduleWrite(w.ws, { module: "apps-platform", agent: "app-maintainer", authority: "external", key: "deploy-site", connection: "apps", tool: "app_deploy", args: { name: "site" } });
@@ -75,7 +52,7 @@ async function makeWorld() {
   const http = w.core.http;
   if (!http) throw new Error("no listener");
   const secret = gateSecret(w.vault.vault);
-  // The gate's calls to the kernel, as the test door makes them.
+  // The gate's calls to the kernel, as the pass door makes them.
   const gate = async (path: string, body: unknown) => {
     const r = await fetch(`${http.url}${path}`, { method: "POST", headers: { "content-type": "application/json", [GATE_HEADER]: secret }, body: JSON.stringify(body) });
     return { status: r.status, body: await r.json().catch(() => undefined) };
@@ -115,7 +92,7 @@ async function makeWorld() {
 }
 const world = sharedWorld(makeWorld, (w) => w.reset());
 
-// The browser as the test door drives it: the handoff (spent once), a session check per request, and the page's feedback signal.
+// The browser as the pass door drives it: the handoff (spent once), a session check per request, and the page's feedback signal.
 const honestBrowser = (w: Awaited<ReturnType<typeof makeWorld>>, seen: { token?: string; code?: string; state?: string } = {}): Browser => async (_job, input) => {
   const code = String(input.code), state = String(input.state);
   Object.assign(seen, { code, state });
@@ -140,18 +117,28 @@ test("a canary signs in for its own task, submits through the page, proves the s
   const seen: { token?: string; code?: string; state?: string } = {};
   w.fake.browser(honestBrowser(w, seen));
   const logs: string[] = [];
-  const log = console.log;
-  console.log = (...a: unknown[]) => void logs.push(a.map(String).join(" "));
+  const info = console.info;
+  console.info = (...a: unknown[]) => void logs.push(a.map(String).join(" "));
   let r;
   try {
     r = await w.canary(await w.held("scout"), { name: "site", action: "send-feedback", text: "The roadmap is out of date", path: "/?intake=feedback" });
   } finally {
-    console.log = log;
+    console.info = info;
   }
   if (!("ok" in r)) throw new Error(JSON.stringify(r));
   const run = w.fake.runs[0];
+  const script = String(run?.command[2]);
   // The kernel's own renderer, on the canary's own network; the code and state are only in the job's input.
   expect(run).toMatchObject({ image: IMAGE, network: { canary: "site" }, command: ["node", "-e", expect.stringContaining("--host-resolver-rules=MAP *.canary.localhost")] });
+  // The renderer is built by string concatenation, so only running it shows a stray quote: it must parse, and it submits nothing
+  // before a feedback field and a submit control are found.
+  expect(() => new Function(script)).not.toThrow();
+  const clickAt = script.indexOf('await ab("click", "[data-aidenhq-canary-submit]")');
+  expect(clickAt).toBeGreaterThan(-1);
+  for (const guard of ['if (!field) return out({ error: "no feedback field on the page"', 'if (!submit) return out({ error: "no submit control in the feedback form', 'if (!marked.result) return out({ error: "no submit control in the feedback form']) {
+    expect(script.indexOf(guard)).toBeGreaterThan(-1);
+    expect(script.indexOf(guard)).toBeLessThan(clickAt);
+  }
   expect(JSON.parse(run?.input ?? "{}")).toMatchObject({ listener: "http://site.canary.localhost:3132", path: "/?intake=feedback", text: "The roadmap is out of date", width: 1280 });
   expect(r.value).toMatchObject({ app: "site", ok: true, status: 201, notify: "fired", notifyStatus: 200, reference: "FB-17", session: { revoked: true } });
   const text = JSON.stringify(r.value);
@@ -187,7 +174,8 @@ test("a canary is refused without the setting, outside its apps, on an unshared 
   expect(await w.canary(await w.held("scout"), { name: "site", action: "send-feedback", text: "hi" })).toMatchObject({ why: expect.stringContaining("isn't a shared app") });
   // Another tool's call never mints, even inside an attempt.
   expect(await w.host.workers.invoke("apps-platform", "tool:apps.app_view", { name: "site" }, 10_000, { ref: (await w.held("scout")) as never })).toBeDefined();
-  expect(w.fake.runs.filter((r) => r.network !== "boxes" && "canary" in r.network)).toHaveLength(0);
+  // (app_view renders on a gate-only network too: the canary is the run whose input carries a test sign-in.)
+  expect(w.fake.runs.filter((r) => "listener" in JSON.parse(r.input))).toHaveLength(0);
   expect(await w.sessions()).toEqual([]);
 }, 60_000);
 

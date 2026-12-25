@@ -1,13 +1,13 @@
 protocol: 2
 version: 1.0.0
-core: ^2.0.0
+core: ^3.0.0
 name: lister
 title: Lister
 description: A test source that lists a vendor's items over the kernel's HTTP, page by page, for the tape replay tests.
 worker: { entry: src/main.ts }
 connections:
   lister:
-    transport: { kind: http, base: "https://vendor.test/api", auth: { header: authorization, secret: token, prefix: "Bearer " } }
+    transport: { kind: http, base: "https://vendor.test/api", auth: { kind: header, header: authorization, secret: token, prefix: "Bearer " } }
     tools: { read: [items] }
 sources:
   listed: { connection: lister }

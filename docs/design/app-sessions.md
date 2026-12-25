@@ -31,13 +31,14 @@ exactly as for a visitor at its front door.
    redirect within the app is followed in the handler (a page's through a meta refresh); the token never goes to another origin.
    Service workers are blocked so the route sees every request. curl and fetch send the same header to `relay` + the app's path.
 3. **Relay.** The board's `/mcp/apps/<app>/<path>` (bearer-like: the header is the credential, no board cookie is read) goes to the
-   gate as host `<app>.app-session.internal`, dropping the board's credentials and every other `x-aidenhq-*` header.
+   gate's pass door (:3132) as host `<app>.app-session.internal`, dropping the board's credentials and every other `x-aidenhq-*`
+   header.
 4. **Gate.** For that host the gate asks the kernel (`POST /v1/gate/app-session`, with its own secret) who the token names for this
    app. The check re-reads the owner's account: disabled or no longer the owner, and the session ends. The app's upstream comes from
-   the kernel's route table (every enabled app's address). The gate then does what it does for any visitor: its own `/.aidenhq/*`
-   paths (the intake included), header stripping (the token never reaches the app), and an identity token (`idp: app-session`, the
-   session's role) per request. Writes, upgrades and the intake carry the made-up origin or none (a script); any other Origin is
-   refused. App cookies are host-only. `/.auth/*` is a 404.
+   the kernel's route table (every enabled app's address). The gate then strips headers (the token never reaches the app), answers
+   its own `/.aidenhq/*` and `/.auth/*` paths 404, and signs an identity token (`idp: app-session`, the session's role) per
+   request. Writes, upgrades and the intake carry the made-up origin or none (a script); any other Origin is
+   refused. App cookies are host-only.
 
 ## Security
 

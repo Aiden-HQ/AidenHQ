@@ -1,15 +1,16 @@
-// Approve several cards at once, without lowering the single approve's floor: the sheet lists each selected card's whole
-// request (GET /api/writes/:id?full=true), and "Approve all" turns on only once every request has loaded whole with the
-// digest its decision covers. Each decision is its own POST; a refused one stays listed with why.
+// Approve several cards at once, without lowering the single approve's floor: the sheet lists each selected card's content
+// (GET /api/writes/:id?full=true), and "Approve all" turns on only once every request has been shown whole (on its card, or
+// opened in full) with the digest its decision covers. Each decision is its own POST; a refused one stays listed with why.
 import { useCallback, useState } from "react";
-import { ExplainPanel, asks } from "./ApprovalCard";
-import { SignInRequired } from "./kernel";
+import { ExplainPanel } from "./ApprovalCard";
 import { homeApi, type NeedRow } from "./kernel-home";
+import { SignInRequired } from "./kernel";
 import { Button, Dialog } from "./ui";
+import { errText } from "./util.js";
 
 export type CardRow = NeedRow & { kind: "approval" };
 
-export function BatchReview({ rows, onClose, onDecided, onSignIn }: { rows: CardRow[]; onClose: () => void; onDecided: (row: CardRow, as: "approve" | "reject") => void; onSignIn: () => void }) {
+export function BatchReview({ rows, onClose, onDecided }: { rows: CardRow[]; onClose: () => void; onDecided: (row: CardRow, as: "approve" | "reject") => void }) {
   // The digest each request was shown whole with, by write id.
   const [shown, setShown] = useState<Record<string, string>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -30,8 +31,9 @@ export function BatchReview({ rows, onClose, onDecided, onSignIn }: { rows: Card
         setDone((s) => new Set(s).add(r.decision.id));
         onDecided(r, "approve");
       } catch (e) {
-        if (e instanceof SignInRequired) return (setBusy(false), onSignIn());
-        setErrors((x) => ({ ...x, [r.decision.id]: (e as Error).message }));
+        setErrors((x) => ({ ...x, [r.decision.id]: errText(e) }));
+        // Signed out: the rest are not sent.
+        if (e instanceof SignInRequired) break;
       }
     }
     setBusy(false);
@@ -45,7 +47,7 @@ export function BatchReview({ rows, onClose, onDecided, onSignIn }: { rows: Card
       actions={
         <>
           <Button variant="quiet" onClick={onClose} disabled={busy}>Cancel</Button>
-          <Button variant="primary" onClick={() => void approveAll()} disabled={!ready || busy} title={ready ? undefined : "Approve once every whole request shows"}>
+          <Button variant="primary" onClick={() => void approveAll()} disabled={!ready || busy} title={ready ? undefined : "Open each full request that is not shown whole"}>
             {busy ? "Approving…" : `Approve all ${open.length}`}
           </Button>
         </>
@@ -53,9 +55,9 @@ export function BatchReview({ rows, onClose, onDecided, onSignIn }: { rows: Card
     >
       <div className="home-batch-list">
         {open.map((r) => (
-          <section key={r.decision.id} className="home-batch-item" aria-label={asks(r.decision)}>
-            <h3>{r.agent ? `${r.agent.name}: ` : ""}{asks(r.decision)}</h3>
-            <Whole write={r.decision.id} mark={mark} onSignIn={onSignIn} />
+          <section key={r.decision.id} className="home-batch-item" aria-label={r.title}>
+            <h3>{r.agent ? `${r.agent.name}: ` : ""}{r.title}</h3>
+            <Whole write={r.decision.id} mark={mark} />
             {errors[r.decision.id] && <p className="decide-error" role="alert">{errors[r.decision.id]}</p>}
           </section>
         ))}
@@ -65,7 +67,7 @@ export function BatchReview({ rows, onClose, onDecided, onSignIn }: { rows: Card
 }
 
 /** One request, read whole; `onShown` is stable so the read runs once. */
-function Whole({ write, mark, onSignIn }: { write: string; mark: (write: string, digest: string) => void; onSignIn: () => void }) {
+function Whole({ write, mark }: { write: string; mark: (write: string, digest: string) => void }) {
   const shown = useCallback((digest: string) => mark(write, digest), [write, mark]);
-  return <ExplainPanel write={write} onSignIn={onSignIn} onShown={shown} />;
+  return <ExplainPanel write={write} onShown={shown} />;
 }

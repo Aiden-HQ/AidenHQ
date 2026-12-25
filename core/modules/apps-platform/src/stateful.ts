@@ -2,7 +2,7 @@ import type { HostApi } from "@aidenhq/core-sdk";
 import { z } from "@aidenhq/core-sdk";
 import { AppName } from "./util.ts";
 
-// A stateful app's deploy (legacy apps-mcp executor.ts `plan`): `app_deploy_stateful` is a destructive write, so the AI reviewer decides
+// A stateful app's deploy: `app_deploy_stateful` is a destructive write, so the AI reviewer decides
 // it, and this module's `hook:args` pins what it reads: the exact commit and the change since the one running now. A change that touches
 // a migration or schema file says so. The rest is the same deploy (`deploy.ts`), told it is the reviewed one.
 
@@ -14,14 +14,17 @@ const oneLine = (s: string, max: number) => s.replace(/[\p{Cc}\p{Cf}]/gu, " ").r
 /** A diff that touches a migration, .sql or schema file (file names from `diff --git` headers only, which a hunk can't forge). */
 const touchesMigrations = (diff: string) => diff.split("\n").some((l) => l.startsWith("diff --git ") && /migrat|\.sql\b|schema/i.test(l));
 
-/** The commit running now: the serving generation's, else the newest healthy one's. */
-async function running(ctx: HostApi, name: string): Promise<{ sha: string | null; healthy: boolean }> {
+/** What runs now, as a review reads the change from it: the serving generation (`gen` 0: none) and the commit to diff from (its own,
+ *  else the newest healthy one's: a digest-pinned image has none). A reviewed deploy runs only while `gen` is still the same (deploy.ts). */
+export async function running(ctx: HostApi, name: string): Promise<{ gen: number; sha: string | null; healthy: boolean }> {
   const s = await ctx.host("apps.status", { name }).catch(() => null);
-  const gen = z.object({ gen: z.number(), healthy: z.boolean().optional() }).safeParse(s);
-  const serving = gen.success ? (await ctx.db.query("select sha from deploys where app = $1 and gen = $2", [name, gen.data.gen])).rows[0] : undefined;
-  if (serving && typeof serving.sha === "string") return { sha: serving.sha, healthy: gen.success && gen.data.healthy === true };
+  const now = z.object({ gen: z.number(), healthy: z.boolean().optional() }).safeParse(s);
+  const serving = now.success ? (await ctx.db.query("select sha from deploys where app = $1 and gen = $2", [name, now.data.gen])).rows[0] : undefined;
+  const healthy = (await ctx.db.query("select gen, sha from deploys where app = $1 and state = 'healthy' order by gen desc limit 1", [name])).rows[0];
+  const gen = now.success && serving ? now.data.gen : healthy ? Number(healthy.gen) : 0;
+  if (now.success && typeof serving?.sha === "string") return { gen, sha: serving.sha, healthy: now.data.healthy === true };
   const last = (await ctx.db.query("select sha from deploys where app = $1 and state = 'healthy' and sha is not null order by gen desc limit 1", [name])).rows[0];
-  return { sha: typeof last?.sha === "string" ? last.sha : null, healthy: false };
+  return { gen, sha: typeof last?.sha === "string" ? last.sha : null, healthy: false };
 }
 
 export async function statefulArgs(input: unknown, ctx: HostApi): Promise<{ refuse: string } | { args: unknown } | undefined> {
@@ -43,6 +46,7 @@ export async function statefulArgs(input: unknown, ctx: HostApi): Promise<{ refu
         sha: got.sha,
         migration: touchesMigrations(got.diff),
         changes_since: now.sha ?? null,
+        reviewed_from_generation: now.gen,
         diff: got.diff || "(none in the app's directory: a redeploy of its last healthy commit, or a commit that changed only other files)",
         commit_subject_written_by_the_app_author: oneLine(got.subject, 120),
       },

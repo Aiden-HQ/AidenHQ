@@ -2,16 +2,16 @@
 // ui-review: the UI review engine. Captures, measures and asks the model with the prompts it ships; decides nothing about taste. Contract: types.ts.
 
 const COMMANDS: Record<string, string> = {
-  capture: "capture <url> --out <dir> [--map f | --pages-file f | --paths /,/x] [--widths ..] [--themes ..] [--states ..] [--resume] [--baseline <dir>] [--commit sha] [--workers 4] [--palettes a,b] [--wait-text t] [--mode read|test-write|any] [--session state.json]",
+  capture: "capture <url> --out <dir> [--map f | --pages-file f | --paths /,/x] [--widths ..] [--themes ..] [--states ..] [--resume] [--baseline <dir>] [--commit sha] [--workers 4] [--mode read|test-write|any] [--session state.json]",
   pages: "pages <url> --out <dir> [--map feature-map.json] [--pages-file f]",
   routes: "routes <url> --out <dir> [--map f | --pages-file f | --paths /,/x] [--baseline <dir>] [--mode read|test-write|any] [--session state.json]",
-  refs: "refs <refs.json> --out <dir> [--measure]",
-  review: "review <capture dir> [--model id] [--effort low|medium|high] [--taste file] [--refs refs.json] [--top 10] [--brand file] [--max-usd n (stops starting calls once reached)]",
-  flows: "flows <capture dir> --out flows.md [--personas file]",
+  refs: "refs <refs.json> --out <dir>",
+  review: "review <capture dir> [--model id] [--effort low|medium|high] [--taste file] [--refs refs.json] [--brand file] [--max-usd n (stops starting calls once reached)]",
+  flows: "flows <capture dir> --out flows.md",
   bugs: "bugs <capture dir> [--model id]   (candidate bugs into candidates.json: leads, never reported)",
   repro: "repro <clicks.json> --out <dir> [--url u] [--session state.json] [--mode read|test-write|any] [--model id] [--max-usd n]",
   "fix-check": "fix-check <before.png> <after.png> --width <w> [--model id] [--taste file]",
-  login: "login supplied --app <app> --out state.json | form --url <u> --user <u> --password-file <f> [--totp-file <f>] --out state.json | signup --url <u> --out state.json | aidenhq --app <app> --out state.json   (supplied and aidenhq: the kernel signs in; the box gets only the session)",
+  login: "login supplied --app <app> --out state.json | form --url <u> --user <u> --password-file <f> [--totp-file <f>] --out state.json | aidenhq --app <app> --out state.json   (supplied and aidenhq: the kernel signs in; the box gets only the session)",
   browser: "browser start [--url u] [--mode read|test-write|any] [--session state.json] [--out dir] [--record dir]   (the signed-in, guarded Chrome the clicking pass attaches to: prints the CDP port; runs until SIGTERM; --record: a webm per flow) | browser flow [--out dir] \"<title>\"   (the next flow starts: a recording cuts its clip)",
   "issue-body": "issue-body <dir> --app <app> --run <id> [--run-url <url>]   (the design issue and one per verified bug, as JSON: marker, title, body)",
   put: "put --run <id> <file>[=<name>]...   (files onto this task's design run: job tool evidence-put, 8 MB per call, a recording alone)",

@@ -1,4 +1,4 @@
-// The `meetings` source: every published meeting, whole, in src_meetings (the legacy warehouse.ts writer). It reads the
+// The `meetings` source: every published meeting, whole, in src_meetings. It reads the
 // module's own store, so its cursor is the meetings revision it last committed: a publish, a correction, a rename or a
 // tombstone bumps `rev`, and the next pass carries the row. Each publication announces `meeting_published` once, as an
 // event-only item of its own, which the module's filer consumes.

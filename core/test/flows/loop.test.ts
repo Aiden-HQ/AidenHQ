@@ -1,15 +1,14 @@
 import { expect, test } from "bun:test";
 import { SandboxId, TaskId } from "../../src/kinds/index.ts";
-import { OPENROUTER_PICKS } from "../../src/models/index.ts";
-import { AgentPage, boardRoutes, isRaw } from "../../src/board/index.ts";
+import { OPENROUTER_PICKS } from "../fake-openrouter.ts";
 import { sandboxCaller } from "../../src/sandbox/index.ts";
 import { assign, comment, createTask, resumeWait } from "../../src/work/index.ts";
 import { channelChat } from "../chat-fixture.ts";
 import { answer, calls, fnCall, loopWorld, type LoopWorld } from "../loop-world.ts";
-import { raiseNoComputers } from "../../src/loop/index.ts";
 import { sharedWorld } from "../shared-world.ts";
 import { until } from "../until.ts";
 import type { Executor, ToolResult } from "../../src/writes/index.ts";
+import { boardWorld } from "../board-world.ts";
 
 // An agent's run (a Codex turn in its computer, ADR 0024) as the work a run does: its tools through the kernel's MCP, what it
 // posts, who it tells, and what the task's own settings decide. Each box is scripted (loop-world.ts): its calls are made through
@@ -105,22 +104,27 @@ test("a call missing an argument its tool needs is refused by the tool's schema,
   expect(made[0]?.isError).toBe(true);
   expect(made[0]?.text).toMatch(/^error: schema: .*body/s);
   expect(made[1]?.isError).toBe(false);
-  expect((await w.comments(task)).map((c) => c.body)).toEqual(["now with words", "done"]);
+  // A comment on its own task is part of the run's one post.
+  expect((await w.comments(task)).map((c) => c.body)).toEqual(["now with words\n\ndone"]);
 });
 
-test("a run that closes its task with a note and ends with a reply posts the reply once", async () => {
+// What a run's last words post, with or without a close note: a reply posts once, NO_REPLY posts nothing, and words ending in a
+// NO_REPLY line are the run's note (posted on the task in place of the close note, relayed to no one).
+test.each<[string, boolean, string | undefined, string, string[][]]>([
+  ["a close note and a reply: the reply posts once", true, '{"status":"done","note":"Check-in: nothing to catch up."}', "Check-in done: nothing to catch up.", [["comment", "Check-in done: nothing to catch up."]]],
+  ["a close note and NO_REPLY: the note is the record", true, '{"status":"done","note":"Nothing to catch up."}', "NO_REPLY", [["comment", "Nothing to catch up."]]],
+  ["words ending in a NO_REPLY line", true, '{"status":"done","note":"Closed."}', "Checked the PR: merged.\nNO_REPLY", [["notice", "Checked the PR: merged."]]],
+  ["NO_REPLY alone posts nothing", false, undefined, "NO_REPLY", []],
+])("a run's last words: %s", async (_name, closes, closeArgs, words, posted) => {
   const w = await shared();
   const agent = await w.agent("a");
-  await grant(w, agent, "task_close");
-  w.replyAs(agent, { events: calls(fnCall("x1", "core__task_close", '{"status":"done","note":"Check-in: nothing to catch up."}')) }, { events: answer("Check-in done: nothing to catch up.") });
+  if (closes) await grant(w, agent, "task_close");
+  w.replyAs(agent, ...(closeArgs ? [{ events: calls(fnCall("x1", "core__task_close", closeArgs)) }] : []), { events: answer(words) });
   const t = await w.task(agent, { title: "check in" });
   await w.settled(t);
-  expect((await w.comments(t)).filter((c) => c.author.kind === "agent").map((c) => c.body)).toEqual(["Check-in done: nothing to catch up."]);
-  // With no reply, the note is the record.
-  w.replyAs(agent, { events: calls(fnCall("x2", "core__task_close", '{"status":"done","note":"Nothing to catch up."}')) }, { events: answer("NO_REPLY") });
-  const quiet = await w.task(agent, { title: "check in again" });
-  await w.settled(quiet);
-  expect((await w.comments(quiet)).filter((c) => c.author.kind === "agent").map((c) => c.body)).toEqual(["Nothing to catch up."]);
+  expect((await w.comments(t)).filter((c) => c.author.kind === "agent").map((c) => [c.kind, c.body])).toEqual(posted);
+  if (!posted.length) expect(await w.comments(t)).toEqual([]);
+  expect((await w.attempts(t))[0]?.state).toBe("done");
 });
 
 test("a scheduled run that changed nothing closes on a note that lists what it read; one that changed something keeps its note", async () => {
@@ -164,26 +168,6 @@ test("a scheduled run that changed nothing closes on a note that lists what it r
   const plain = await w.task(agent, { title: "plain" });
   await w.settled(plain);
   expect(await said(plain)).toEqual(["Nothing to catch up."]);
-});
-
-test("NO_REPLY posts nothing", async () => {
-  const w = await shared();
-  const agent = await w.agent("a");
-  w.replyAs(agent, { events: answer("NO_REPLY") });
-  const task = await w.task(agent);
-  await w.settled(task);
-  expect(await w.comments(task)).toEqual([]);
-  expect((await w.attempts(task))[0]?.state).toBe("done");
-});
-
-test("words ending in a NO_REPLY line are the run's note: posted on the task in place of the close note, relayed to no one", async () => {
-  const w = await shared();
-  const agent = await w.agent("a");
-  await grant(w, agent, "task_close");
-  w.replyAs(agent, { events: calls(fnCall("x1", "core__task_close", '{"status":"done","note":"Closed."}')) }, { events: answer("Checked the PR: merged.\nNO_REPLY") });
-  const t = await w.task(agent, { title: "check" });
-  await w.settled(t);
-  expect((await w.comments(t)).filter((c) => c.author.kind === "agent").map((c) => [c.kind, c.body])).toEqual([["notice", "Checked the PR: merged."]]);
 });
 
 test("refused calls are answered and never fail the run", async () => {
@@ -286,9 +270,11 @@ test("a routine run that found nothing is left out of the agent's Activity; a ru
   await run("quiet", true);
   await run("told the owner", true, calls(fnCall("n", "core__notify", '{"kind":"alert","text":"Prod is down."}'), fnCall("f", "core__task_close", '{"status":"done"}')));
   await run("not a routine", false);
-  const route = boardRoutes({ store: x.core.store, settings: x.core.settings, writes: x.core.writes, work: { engine: x.core.engine, now: () => new Date(), attests: () => false } }).find((r) => !isRaw(r) && r.method === "GET" && r.path === "/api/agents/:key");
-  if (!route || isRaw(route)) throw new Error("no agent page route");
-  const page = AgentPage.parse(JSON.parse(JSON.stringify(await route.handle({ ws: x.ws, user: x.ownerId, via: "board", input: {}, params: { key: "scout" }, req: new Request("http://board.test/") }))));
+  // The Board, started on the same database as the one the agent page reads from.
+  const board = await boardWorld({ restart: { db: x.db, ws: x.ws, ownerId: x.ownerId } });
+  const res = await board.call("GET", "/api/agents/:key", { params: { key: "scout" } }).finally(() => board.stop());
+  expect(res.status).toBe(200);
+  const page = res.body as { runs: { task: { title: string }; state: string; durationMs: number | null; usd: number }[] };
   const shown = [...new Set(page.runs.map((r) => r.task.title))].sort();
   expect(shown).toEqual(["not a routine", "told the owner"]);
   expect(page.runs.every((r) => r.state === "done" && r.durationMs !== null && r.usd >= 0)).toBe(true);
@@ -356,7 +342,7 @@ test("superseded attempt publishes nothing", async () => {
 
 test("the first agent run of a kernel with computers closes the owner's task about them", async () => {
   const w = await firstRun();
-  await w.tx((x) => raiseNoComputers(x));
+  await w.tx((x) => createTask(x, { title: "Agent runs need agent computers", assignee: { user: w.ownerId }, markers: ["core:no-computers"], by: { kind: "system" }, authority: "external" }));
   const agent = await w.agent("worker");
   w.replyAs(agent, { events: answer("Done.") });
   const task = await w.task(agent, { title: "do it" });
@@ -369,6 +355,8 @@ test("a kernel with no agent computers holds each run with its work owed, and te
   const agent = await w.agent("worker");
   const tasks = [await w.task(agent, { title: "do it" }), await w.task(agent, { title: "and this" })];
   for (const task of tasks) await until("the run waits", async () => (await w?.q("select 1 from core.attempts where task_id = $1 and state = 'running' and waiting->>'kind' = 'timer'", [task]))?.length || undefined);
+  // One durable sleep an hour, not a step and a sleep every five minutes.
+  for (const task of tasks) expect((await w.q("select (waiting->>'expires_at')::timestamptz > now() + interval '50 minutes' as hourly from core.attempts where task_id = $1 and state = 'running'", [task]))[0]).toEqual({ hourly: true });
   // The work is still owed: nothing was acked, and nothing failed.
   for (const task of tasks) expect((await w.q("select fails, acked < revision as owed from core.pending where task_id = $1", [task]))[0]).toEqual({ fails: 0, owed: true });
   const told = await w.q("select t.title, t.status, t.labels, t.assignee_user_id from core.task_markers m join core.tasks t on t.id = m.task_id where m.marker = 'core:no-computers'");

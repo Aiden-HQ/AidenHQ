@@ -1,12 +1,13 @@
-import type { FetchResult, HostApi, HttpRequest, HttpResponse } from "@aidenhq/core-sdk";
-import { expect, test } from "bun:test";
+import { retryAtOf, type FetchResult, type HostApi, type HttpRequest, type HttpResponse } from "@aidenhq/core-sdk";
+import { expect, setSystemTime, test } from "bun:test";
 import { client as toolClient, GITHUB } from "../src/client.ts";
 import { codehostReads } from "../src/codehost.ts";
-import { Rates } from "../src/rate.ts";
+import { RateLimited, client as sourceClient } from "../src/api.ts";
+import { RateLimitedRead, Rates } from "../src/rate.ts";
 import { githubSource } from "../src/source.ts";
 import { config, fakeGithub } from "./fake-github.ts";
 
-// In legacy the warehouse backfill spent the owner's budget each hour, and Ship's merge decision waited out the reset
+// A warehouse backfill that spent the owner's budget each hour made Ship's merge decision wait out the reset
 // under its 60 s timeout (about 400 failed passes a day, green PRs unmerged for hours). Here the decision's read is the
 // owner's GraphQL `merge_state`, which the velocity walk's documents share.
 
@@ -36,7 +37,7 @@ test("a decision whose read meets an exhausted owner budget is refused at once a
   const { sent, ctx } = toolCtx(async () => ({ status: 200, headers: budget(0), body: JSON.stringify(MERGE_STATE) }), Date.now() + 50_000);
   const began = Date.now();
   const err = await decision(ctx, rates).catch((e: unknown) => e);
-  expect(String(err)).toMatch(new RegExp(`^Error: rate_limited: .*resets at ${RESET_AT}$`));
+  expect(String(err)).toMatch(new RegExp(`^RetryAt: rate_limited: .*resets at ${RESET_AT}$`));
   expect(Date.now() - began).toBeLessThan(1_000);
   expect(sent).toHaveLength(0);
 });
@@ -128,4 +129,74 @@ test("a GraphQL RATE_LIMITED that carries Retry-After waits that long, not for t
   const http = async (req: HttpRequest) => ({ ...(await gh.http(req)), headers: { ...budget(4000), "retry-after": "30" } });
   const source = githubSource({ http, now: () => NOW, config: config(), rates: new Rates() });
   expect(await source.fetch("velocity:acme/api", { since: "2025-12-07T10:00:00Z", until: "2026-12-07T10:00:00Z" }, "history", {})).toMatchObject({ rateLimited: { retryAfterMs: 30_000 } });
+});
+
+// Both faces over one table of GitHub's answers: how each reads a refusal for the rate limit, when it may send again (ms from
+// now, to the second), and what it does with every other answer.
+test("the tool and source faces read GitHub's answers alike", async () => {
+  setSystemTime(new Date(NOW));
+  const at = (s: number) => String(NOW / 1000 + s);
+  const json = (b: unknown) => JSON.stringify(b);
+  const rows: [string, HttpResponse[], boolean][] = [
+    ["429", [{ status: 429, headers: {}, body: "" }], false],
+    ["429 retry-after", [{ status: 429, headers: { "retry-after": "30" }, body: "" }], false],
+    ["429 retry-after 0", [{ status: 429, headers: { "retry-after": "0" }, body: "" }], false],
+    ["403 spent", [{ status: 403, headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": at(1800) }, body: json({ message: "API rate limit exceeded" }) }], false],
+    ["403 retry-after date", [{ status: 403, headers: { "retry-after": new Date(NOW + 90_000).toUTCString() }, body: "{}" }], false],
+    ["403 abuse", [{ status: 403, headers: {}, body: json({ message: "You have triggered an abuse detection mechanism." }) }], false],
+    ["403 text", [{ status: 403, headers: {}, body: "API rate limit exceeded for 192.0.2.1" }], false],
+    ["403 plain", [{ status: 403, headers: {}, body: json({ message: "Resource not accessible by integration" }) }], false],
+    ["502 then 200", [{ status: 502, headers: {}, body: "" }, { status: 200, headers: {}, body: json({ ok: 1 }) }], false],
+    ["gql 502 spent then 200", [{ status: 502, headers: { "x-ratelimit-limit": "5000", "x-ratelimit-remaining": "0", "x-ratelimit-reset": at(1800), "x-ratelimit-resource": "graphql" }, body: "" }, { status: 200, headers: {}, body: json({ data: {} }) }], true],
+    ["gql spent", [{ status: 200, headers: { "x-ratelimit-limit": "5000", "x-ratelimit-remaining": "0", "x-ratelimit-reset": at(1800) }, body: json({ errors: [{ type: "RATE_LIMITED", message: "limit" }] }) }], true],
+    ["gql retry-after", [{ status: 200, headers: { "retry-after": "40" }, body: json({ errors: [{ type: "RATE_LIMITED", message: "secondary" }] }) }], true],
+    ["gql bare", [{ status: 200, headers: {}, body: json({ errors: [{ type: "RATE_LIMITED", message: "limit" }] }) }], true],
+  ];
+  const secs = (t: number) => `${t / 1000}s`;
+  const outcome = async (run: () => Promise<unknown>) => {
+    try {
+      await run();
+      return "ok";
+    } catch (e) {
+      if (e instanceof RateLimitedRead) return `rate_limited ${secs(e.resetAt - Date.now())}`;
+      if (e instanceof RateLimited) return `rate_limited ${e.retryAfterMs === undefined ? "unnamed" : secs(e.retryAfterMs)}`;
+      return `failed: ${String(e).slice(0, 60)}`;
+    }
+  };
+  const seen: Record<string, [string, string]> = {};
+  try {
+    for (const [name, answers, graphql] of rows) {
+      const serve = (queue: HttpResponse[]) => async () => queue.shift() ?? { status: 200, headers: {}, body: "{}" };
+      const { ctx } = toolCtx(serve([...answers]), Date.now() + 50_000);
+      const tool = toolClient(ctx, GITHUB, new Rates());
+      const source = sourceClient({ http: serve([...answers]), now: () => Date.now() }, new Rates(), "call");
+      seen[name] = graphql
+        ? [await outcome(() => tool.graphql("q", {})), await outcome(() => source.graphql("q", {}))]
+        : [await outcome(() => tool.get("/repos/acme/api")), await outcome(() => source.get("/repos/acme/api"))];
+    }
+  } finally {
+    setSystemTime();
+  }
+  const failed = (s: string) => expect.stringMatching(new RegExp(`^failed: ${s}`));
+  expect(seen).toEqual({
+    "429": ["rate_limited 60s", "rate_limited unnamed"],
+    "429 retry-after": ["rate_limited 30s", "rate_limited 30s"],
+    "429 retry-after 0": ["rate_limited 0s", "rate_limited 0s"],
+    "403 spent": ["rate_limited 1800s", "rate_limited 1800s"],
+    "403 retry-after date": ["rate_limited 90s", "rate_limited 90s"],
+    "403 abuse": ["rate_limited 60s", "rate_limited unnamed"],
+    "403 text": ["rate_limited 60s", "rate_limited unnamed"],
+    "403 plain": [failed("Error: GitHub 403 for GET"), failed("Error: GitHub GET /repos/acme/api: 403 Resource not accessib")],
+    "502 then 200": ["ok", "ok"],
+    "gql 502 spent then 200": ["rate_limited 1800s", "ok"],
+    "gql spent": ["rate_limited 1800s", "rate_limited 1800s"],
+    "gql retry-after": ["rate_limited 40s", "rate_limited 40s"],
+    "gql bare": ["rate_limited 60s", "rate_limited unnamed"],
+  });
+});
+
+test("a refused read carries its reset structurally, as the RetryAt a tool answer reports", () => {
+  const err = new RateLimitedRead(Date.parse("2030-01-01T00:00:00.000Z"), "used up");
+  expect(retryAtOf(err)).toBe(Date.parse("2030-01-01T00:00:00.000Z"));
+  expect(err.message).toBe("rate_limited: used up; GitHub's rate limit resets at 2030-01-01T00:00:00.000Z");
 });

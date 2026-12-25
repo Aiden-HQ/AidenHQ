@@ -11,7 +11,7 @@
 // Usage: node .github/supply-chain/npm-age.ts <base-ref> <head-ref>   (GITHUB_TOKEN for the advisory lookups)
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { readExceptions } from "./best-version.ts";
+import { errText, readExceptions } from "./best-version.ts";
 import type { Exception } from "./best-version.ts";
 
 export const MIN_AGE_MS = 7 * 24 * 3600 * 1000;
@@ -25,8 +25,10 @@ interface LockEntry { name?: string; version?: string; resolved?: string; integr
 interface LockDep { resolved?: string; dependencies?: Record<string, LockDep> }
 interface Lock { lockfileVersion?: number; packages?: Record<string, LockEntry>; dependencies?: Record<string, LockDep> }
 interface Change { name: string; version: string; resolved?: string; integrity?: string; bad?: string }
-// Registry JSON is untyped, so the result is any.
-type GetJson = (url: string) => Promise<any>;
+// Registry JSON is untyped: each reader marks the shape it expects.
+type GetJson = (url: string) => Promise<unknown>;
+interface Packument { time?: Record<string, string>; versions?: Record<string, { dist?: { integrity?: string } }> }
+interface Advisory { vulnerabilities?: { package?: { ecosystem?: string; name?: string }; first_patched_version?: string }[] }
 
 // bun.lock is JSON with trailing commas (Bun's JSONC, which it writes without comments). Commas before a closing bracket
 // are dropped outside strings; a comment or anything else JSON.parse refuses throws, so a lockfile the check can't read fails.
@@ -85,6 +87,7 @@ const keyParent = (key: string) => {
   const n = parts.length >= 2 && parts[parts.length - 2]!.startsWith("@") ? 2 : 1;
   return parts.length > n ? parts.slice(0, -n).join("/") : null;
 };
+const asObject = (v: unknown): object => (typeof v === "object" && v ? v : {});
 const isRegistry = (e: unknown): e is [string, string, Record<string, unknown>, string] => Array.isArray(e) && e.length === 4
   && typeof e[0] === "string" && e[1] === "" && !!e[2] && typeof e[2] === "object" && !Array.isArray(e[2]) && typeof e[3] === "string";
 
@@ -103,7 +106,8 @@ export function changedEntries(prev: BunLock | null | undefined, next: BunLock |
     if (!changed(key)) continue;
     const id = Array.isArray(e) && typeof e[0] === "string" ? splitId(e[0]) : null;
     const name = id?.name || key;
-    const integrity = Array.isArray(e) && typeof e.at(-1) === "string" ? e.at(-1) as string : undefined;
+    const last: unknown = Array.isArray(e) ? e.at(-1) : undefined;
+    const integrity = typeof last === "string" ? last : undefined;
     const bad = (why: string) => out.push({ name, version: id?.spec || "?", resolved: id?.spec, integrity, bad: `${key}: ${why}` });
     if (!id) { bad("not a [<name>@<version>, …] entry"); continue; }
     const local = /^(workspace|link):(.*)$/.exec(id.spec);
@@ -117,7 +121,7 @@ export function changedEntries(prev: BunLock | null | undefined, next: BunLock |
     // its parent is a registry package that depends on it and is checked here (changed). A top-level entry is never bundled.
     if (e[2].bundled === true && e[3] === "") {
       const at = keyParent(key), parent = at ? pk[at] : undefined;
-      const deps = isRegistry(parent) ? { ...(parent[2].dependencies as object), ...(parent[2].optionalDependencies as object) } : {};
+      const deps = isRegistry(parent) ? { ...asObject(parent[2].dependencies), ...asObject(parent[2].optionalDependencies) } : {};
       if (at && isRegistry(parent) && !parent[2].bundled && SHA512.test(parent[3]) && Object.hasOwn(deps, key.slice(at.length + 1)) && changed(at)) continue;
       bad("bundled, but its parent is not a changed registry package that depends on it"); continue;
     }
@@ -232,7 +236,7 @@ const ownerHolds = (ex: Exception, now: number) => ex.owner === "approved" && no
 
 // Does this exception hold up? The advisory must exist, name the package, and be patched at or below the version.
 async function exceptionHolds(ex: Exception, getJson: GetJson) {
-  const adv: { vulnerabilities?: { package?: { ecosystem?: string; name?: string }; first_patched_version?: string }[] } = await getJson(`https://api.github.com/advisories/${encodeURIComponent(ex.advisory!)}`);
+  const adv = await getJson(`https://api.github.com/advisories/${encodeURIComponent(ex.advisory!)}`) as Advisory; // as: GitHub's advisory reply
   const hit = (adv.vulnerabilities || []).find((v) => v.package?.ecosystem === "npm" && v.package?.name === ex.package
     && v.first_patched_version && cmp(v.first_patched_version, ex.version!) <= 0);
   return Boolean(hit);
@@ -243,9 +247,9 @@ async function exceptionHolds(ex: Exception, getJson: GetJson) {
 // lockfile's (so the default registry can't be swapped for another source) and it is 7+ days old or excepted.
 export async function check({ changes, exceptions = [], getJson, now = Date.now() }: { changes: Change[]; exceptions?: Exception[]; getJson: GetJson; now?: number }): Promise<string[]> {
   const unique = [...new Map(changes.map((c) => [JSON.stringify([c.name, c.version, c.bad, c.resolved, c.integrity]), c])).values()];
-  const packuments = new Map<string, Promise<{ time?: Record<string, string>; versions?: Record<string, { dist?: { integrity?: string } }> }>>();
+  const packuments = new Map<string, Promise<Packument>>();
   const packument = (name: string) => {
-    if (!packuments.has(name)) packuments.set(name, getJson(`https://registry.npmjs.org/${name.replace("/", "%2f")}`));
+    if (!packuments.has(name)) packuments.set(name, getJson(`https://registry.npmjs.org/${name.replace("/", "%2f")}`) as Promise<Packument>); // as: the registry's packument
     return packuments.get(name)!;
   };
   const one = async ({ name, version, bad, resolved, integrity }: Change): Promise<string | undefined> => {
@@ -275,7 +279,7 @@ export async function check({ changes, exceptions = [], getJson, now = Date.now(
       if (!(await exceptionHolds(ex, getJson))) return `${id}: exception ${ex.advisory} does not name this package with a patched version at or below it`;
       return undefined;
     } catch (e) {
-      return `${id}: lookup failed: ${(e as Error).message}`;
+      return `${id}: lookup failed: ${errText(e)}`;
     }
   };
   const results: (string | undefined)[] = new Array(unique.length);
@@ -286,7 +290,7 @@ export async function check({ changes, exceptions = [], getJson, now = Date.now(
   return results.filter((p): p is string => !!p);
 }
 
-async function getJsonWithRetry(url: string): Promise<any> {
+async function getJsonWithRetry(url: string): Promise<unknown> {
   const headers: Record<string, string> = { accept: "application/json" };
   if (url.startsWith("https://api.github.com/") && process.env.GITHUB_TOKEN) headers.authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
   let err: unknown;
@@ -322,7 +326,8 @@ const registryDeps = (text: string | undefined) => {
 };
 // Whether `rel` (a package dir relative to a workspace root) is one of the root's `workspaces` globs (`*` one segment, `**` any).
 const member = (workspaces: unknown, rel: string) => {
-  const globs = Array.isArray(workspaces) ? workspaces : Array.isArray((workspaces as { packages?: unknown })?.packages) ? (workspaces as { packages: unknown[] }).packages : [];
+  const packages: unknown = typeof workspaces === "object" && workspaces ? Reflect.get(workspaces, "packages") : undefined;
+  const globs: unknown[] = Array.isArray(workspaces) ? workspaces : Array.isArray(packages) ? packages : [];
   return globs.some((g) => typeof g === "string" && new RegExp(`^${g.replace(/^\.\//, "").replace(/\/+$/, "").split("/").map((p) => (p === "**" ? ".*" : p.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*"))).join("/")}$`).test(rel));
 };
 

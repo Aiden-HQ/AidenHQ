@@ -71,6 +71,9 @@ test("a notice goes to the paired chat, as plain text with its questions numbere
   expect(sent?.method).toBe("POST");
   expect(sent?.path).toBe(`/bot${TOKEN}/sendMessage`);
   expect(JSON.parse(sent?.body.toString("utf8") ?? "null")).toEqual({ chat_id: "4242", text: "🚨 Needs you now\nThe deploy is stuck\n1. Retry it?\n2. Roll back?", disable_web_page_preview: true });
+  expect(await notice({ kind: "done", text: "See [the run](https://ci.example.com/1)" })).toMatchObject({ kind: "ok" });
+  const linked = v.seen.filter((r) => r.path.endsWith("/sendMessage")).at(-1);
+  expect(JSON.parse(linked?.body.toString("utf8") ?? "null")).toEqual({ chat_id: "4242", text: "See the run", entities: [{ type: "text_link", offset: 4, length: 7, url: "https://ci.example.com/1" }], disable_web_page_preview: true });
   // Options about a task are one-tap answers on the notice (the numbered list still carries them as words).
   const task = "11111111-2222-4333-8444-555555555555";
   expect(await notice({ kind: "decision", text: "Retry the deploy?", task, questions: ["Retry (recommended)", "Roll back"] })).toMatchObject({ kind: "ok" });
@@ -137,7 +140,7 @@ test("the owner's Telegram message reaches the agent's chat, the answer goes bac
   // Asked on the Board, the agent asks back, and the owner answers on Telegram: the final answer goes to Telegram.
   w.bodies.set(aiden, async (a) => {
     const said = await a.ask("which", "Staging or production?");
-    return { reply: said === "expired" ? "No answer." : `Deploying to ${said.reply}.` };
+    return { reply: said === "expired" || "kind" in said ? "No answer." : `Deploying to ${said.reply}.` };
   });
   await w.tx((x) => comment(x, chat, { body: "Deploy it.", by: w.owner }));
   await until("the agent asks", async () => (await w.core.pass(), (await w.q("select status from core.tasks where id = $1", [chat]))[0]?.status === "waiting_owner"), 20_000);
@@ -186,7 +189,7 @@ test("a reply to one of the bot's notices goes to that notice's task and answers
   const worker = await w.agent("worker");
   w.bodies.set(worker, async (a) => {
     const said = await a.ask("which", "Staging or production?");
-    return { reply: said === "expired" ? "none" : `Chose ${said.reply}` };
+    return { reply: said === "expired" || "kind" in said ? "none" : `Chose ${said.reply}` };
   });
   const task = await w.task(worker, { title: "Deploy" });
   await until("the task asks", async () => (await w.core.pass(), (await w.q("select status from core.tasks where id = $1", [task]))[0]?.status === "waiting_owner"), 20_000);

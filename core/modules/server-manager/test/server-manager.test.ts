@@ -3,7 +3,6 @@
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { parseManifest } from "@aidenhq/core-sdk";
-import { parse } from "yaml";
 import type { AgentId, TaskId } from "../../../src/kinds/index.ts";
 import type { ToolResult } from "../../../src/writes/index.ts";
 import type { HostWorld } from "../../../test/modhost-world.ts";
@@ -31,7 +30,7 @@ afterAll(async () => {
 });
 /** The module's tables emptied, the host's record cleared and the machines set: what a test starts from. */
 async function reset(machines: Record<string, unknown>[] = [VM]) {
-  await rows(x.h, "truncate sm.status, sm.seen, sm.slots, sm.reboots, sm.runs, sm.deliveries");
+  await rows(x.h, "truncate sm.machines, sm.slots, sm.runs");
   x.host.reset();
   x.seen.length = 0;
   x.setMachines(machines);
@@ -72,7 +71,7 @@ const reads = (s: ServersWorld) => s.seen.filter((c) => c.path !== "/keys").leng
 const writesOf = (w: HostWorld, task: TaskId) => w.q("select * from core.writes where task_id = $1", [task]);
 const installs = (s: ServersWorld) => s.host.read().filter((c) => /apt-get install /.test(c.cmd));
 const FIXED = [
-  /^true$/, /^cat \/etc\/os-release$/, /^apt-get -s upgrade$/, /^apt-cache policy /, /^apt-mark showhold$/, /^df -Pk \/(boot)?$/, /^cat \/proc\/sys\/kernel\/random\/boot_id$/, /^test -f \/var\/run\/reboot-required$/,
+  /^true$/, /^cat \/etc\/os-release$/, /^apt-get -s upgrade$/, /^apt-mark showhold$/, /^df -Pk \/(boot)?$/, /^cat \/proc\/sys\/kernel\/random\/boot_id$/, /^test -f \/var\/run\/reboot-required$/,
   /^cat \/var\/run\/reboot-required\.pkgs$/, /^ubuntu-security-status /, /^systemctl (list-units|is-enabled|is-active|show) /, /^apt-config dump$/, /^uname -r$/, /^dpkg-query -W$/, /^dpkg --audit$/,
   /^sudo -n (flock -w 600 -x \/var\/lib\/dpkg\/lock-frontend )?(env (LC_ALL=C LANG=C LANGUAGE=C )?DEBIAN_FRONTEND=noninteractive apt-get|apt-get update)/, /^sudo -n lslocks /,
 ];
@@ -109,7 +108,7 @@ test("a maintenance run runs only fixed steps, and asks once when the owner chos
   expect(sent).toHaveLength(1);
   expect(sent[0]?.fields.sort()).toEqual(["action", "fingerprint", "hash", "id", "machine", "mode", "windowed"]);
   expect(await rows(w, "select action, mode, state, outcome->>'ok' as ok from sm.runs order by started_at")).toEqual([{ action: "patch", mode: "security", state: "done", ok: "true" }]);
-  expect(await rows(w, "select pending is not null as pending from sm.reboots")).toEqual([{ pending: true }]);
+  expect(await rows(w, "select pending is not null as pending from sm.machines where pending is not null")).toEqual([{ pending: true }]);
 
   // A free-form command is refused before the service is reached.
   const before = reads(x);
@@ -142,11 +141,12 @@ test("scheduling: a due slot is offered once and a stale one again, upkeep files
     // A fresh machine is not due at the moment it is first seen (quiet start).
     const first = await call(w, agent, "server_manager_due", {});
     expect(first.result).toMatchObject({ kind: "ok", result: { due: [] } });
-    expect(await rows(w, "select count(*)::int as n from sm.seen")).toEqual([{ n: 1 }]);
+    expect(await rows(w, "select count(*)::int as n from sm.machines where seen_at is not null")).toEqual([{ n: 1 }]);
     // Seen three hours ago, its current slot is due: checked once, offered with the hash and host key the check showed, and recorded.
-    await rows(w, "update sm.seen set at = now() - interval '3 hours'");
+    await rows(w, "update sm.machines set seen_at = now() - interval '3 hours'");
     const second = (await call(w, agent, "server_manager_due", {})).result as { result: Due["result"] };
-    const items = second.result.due;
+    // The stand-in host also has a reboot pending, which its own flow offers beside the patch.
+    const items = second.result.due.filter((i) => i.run.action === "patch");
     expect(items).toHaveLength(1);
     const slotKey = String(items[0]?.run.slot);
     expect(items[0]?.run).toMatchObject({ machine: "vm-one", action: "patch", mode: "security", hash: expect.stringMatching(/^[0-9a-f]{64}$/), fingerprint: expect.stringMatching(/^SHA256:/), slot: expect.stringMatching(/^security\|/) });
@@ -166,6 +166,20 @@ test("scheduling: a due slot is offered once and a stale one again, upkeep files
     expect(await owned()).not.toMatchObject({ why: expect.stringContaining("the owner's") });
     const status = await call(w, agent, "server_manager_status", {});
     expect(status.result).toMatchObject({ kind: "ok", result: { servers: [{ name: "vm-one", state: "ok", pending: 3 }] } });
+  });
+
+  await step("a machine removed and added again starts quiet, and every due machine's refresh gets its full bound", async () => {
+    const six = ["a", "b", "c", "d", "e", "f"].map((n) => ({ name: `vm-${n}`, address: "vm-one", user: "user", key: "vm-one-key", quiet_start: "00:00", quiet_end: "00:00", security_minutes: 15, ...ahead() }));
+    const { w, agent } = await setup(six);
+    await call(w, agent, "server_manager_due", {});
+    await rows(w, "update sm.machines set seen_at = now() - interval '3 hours'");
+    const offered = (await call(w, agent, "server_manager_due", {})).result as { result: Due["result"] };
+    expect(offered.result.due.filter((i) => i.run.action === "patch").map((i) => i.run.machine).sort()).toEqual(six.map((m) => m.name));
+    // Dropped from the settings, a machine's row (its readout, first-seen time and pending reboot) goes with it, so added again it is first seen anew and its quiet start applies.
+    await rows(w, "update sm.machines set pending = 'p', pending_fingerprint = $1, noted_at = now() where machine = 'vm-a'", [PIN]);
+    x.setMachines([six[1] as Record<string, unknown>]);
+    await call(w, agent, "server_manager_status", {});
+    expect(await rows(w, "select machine from sm.machines order by machine")).toEqual([{ machine: "vm-b" }]);
   });
 
   await step("the Servers page's draft is judged against the saved setting, not the running service", async () => {
@@ -217,23 +231,24 @@ test("scheduling: a due slot is offered once and a stale one again, upkeep files
     // First seen now: nothing due, no row, so no task and no model run.
     expect((await fetch()).filter((i) => i.row)).toEqual([]);
     // Seen three hours ago: its slot is due, one row with the exact run.
-    await rows(w, "update sm.seen set at = now() - interval '3 hours'");
+    await rows(w, "update sm.machines set seen_at = now() - interval '3 hours'");
     const page = await fetch();
     const row = page.find((i) => i.row)?.row as { id: string; due: { run: Record<string, unknown> }[]; notes: string[] };
     expect(page).toContainEqual(expect.objectContaining({ table: "pass" }));
-    expect(row.due).toHaveLength(1);
-    expect(row.due[0]?.run).toMatchObject({ machine: "vm-one", action: "patch", mode: "security" });
+    const patches = row.due.filter((i) => i.run.action === "patch");
+    expect(patches).toHaveLength(1);
+    expect(patches[0]?.run).toMatchObject({ machine: "vm-one", action: "patch", mode: "security" });
     // Its announcement files one task for the Server Manager naming that run; a batch delivered again files nothing new.
     const event = { position: "77", source: "server-manager", connection: "server_manager", kind: "server_manager.due", actor: { kind: "connector", connection: "server_manager", externalId: "", attestedOwner: false }, body: { resource: row.id, kind: "server_manager.due", data: row } };
     const first = (await op("subscriber:server-manager.on_due", { events: [event] }, false)) as Record<string, unknown>[];
-    expect(first).toEqual([expect.objectContaining({ kind: "create_task", agent: "server-manager", markers: [`due:${row.id}`], body: expect.stringContaining(JSON.stringify(row.due[0]?.run)) })]);
+    expect(first).toEqual([expect.objectContaining({ kind: "create_task", agent: "server-manager", markers: [`due:${row.id}`], body: expect.stringContaining(JSON.stringify(patches[0]?.run)) })]);
     expect(await op("subscriber:server-manager.on_due", { events: [event] }, false)).toEqual(first);
   });
 
   await step("a security slot checked while the window is shut waits, is not checked again, and stays due", async () => {
     const at = (plus: number) => { const t = new Date(Date.now() + plus * 60_000); return `${String(t.getUTCHours()).padStart(2, "0")}:${String(t.getUTCMinutes()).padStart(2, "0")}`; };
     const { w, agent, x } = await setup([{ name: "vm-one", address: "vm-one", user: "user", key: "vm-one-key", quiet_start: at(120), quiet_end: at(180), security_minutes: 15, ...ahead() }]);
-    await rows(w, "insert into sm.seen (machine, at) values ('vm-one', now() - interval '3 hours')");
+    await rows(w, "insert into sm.machines (machine, seen_at) values ('vm-one', now() - interval '3 hours')");
     const checks = () => x.seen.filter((s) => s.path === "/check").length;
     expect(((await call(w, agent, "server_manager_due", {})).result as { result: Due["result"] }).result.due).toEqual([]);
     expect(checks()).toBe(1);
@@ -262,8 +277,54 @@ test("run records and reboot guards: a submitted run is read as cut off only whe
     const pending = pendingId(REBOOT_STATE);
     const run = await call(w, agent, "maintenance_run", { machine: "vm-one", action: "reboot", pending_id: pending, fingerprint: PIN });
     expect(run.result).toMatchObject({ kind: "ok", result: { refused: "deferred" } });
-    expect(await rows(w, "select pending, fingerprint, offered_at from sm.reboots")).toEqual([{ pending, fingerprint: PIN, offered_at: null }]);
+    expect(await rows(w, "select pending, pending_fingerprint as fingerprint, offered_at from sm.machines where pending is not null")).toEqual([{ pending, fingerprint: PIN, offered_at: null }]);
     expect(await rows(w, "select state from sm.runs")).toEqual([{ state: "done" }]);
+  });
+
+  await step("a reboot a check finds already pending enters the machine's flow once: offered in the window, or told once on a machine that asks", async () => {
+    const { w, agent } = await setup([{ ...VM, name: "vm-auto" }, { ...VM, name: "vm-ask", reboot_policy: "ask" }]);
+    const pending = pendingId(REBOOT_STATE);
+    await call(w, agent, "server_manager_check", {});
+    expect(await rows(w, "select machine, pending, pending_fingerprint as fingerprint from sm.machines where pending is not null order by machine")).toEqual([
+      { machine: "vm-ask", pending, fingerprint: PIN },
+      { machine: "vm-auto", pending, fingerprint: PIN },
+    ]);
+    await call(w, agent, "server_manager_check", {});
+    expect(await rows(w, "select count(*)::int as n from sm.machines where pending is not null and offered_at is null")).toEqual([{ n: 2 }]);
+    const due = (await call(w, agent, "server_manager_due", {})).result as { result: { due: { run: Record<string, unknown> }[]; notes: string[] } };
+    expect(due.result.due.map((i) => i.run)).toEqual([{ machine: "vm-auto", action: "reboot", pending_id: pending, fingerprint: PIN }]);
+    expect(due.result.notes.filter((n) => n.startsWith("vm-ask: a reboot is pending"))).toHaveLength(1);
+    const again = (await call(w, agent, "server_manager_due", {})).result as { result: { due: unknown[]; notes: string[] } };
+    expect(again.result.due).toEqual([]);
+    expect(again.result.notes.filter((n) => n.includes("a reboot is pending"))).toEqual([]);
+  });
+
+  await step("a reboot retired after 12 hours is reported once and not revived by the next check", async () => {
+    const { w, agent } = await setup([{ ...VM }]);
+    await call(w, agent, "server_manager_check", {});
+    await rows(w, "update sm.machines set noted_at = now() - interval '13 hours'");
+    const first = (await call(w, agent, "server_manager_due", {})).result as { result: { due: unknown[]; notes: string[] } };
+    expect(first.result.due).toEqual([]);
+    expect(first.result.notes.filter((n) => n.includes("older than 12 hours"))).toHaveLength(1);
+    await call(w, agent, "server_manager_check", {});
+    const next = (await call(w, agent, "server_manager_due", {})).result as { result: { due: unknown[]; notes: string[] } };
+    expect(next.result.due).toEqual([]);
+    expect(next.result.notes.filter((n) => n.includes("reboot"))).toEqual([]);
+    expect(await rows(w, "select noted_at < now() - interval '12 hours' as old, offered_at is not null as offered from sm.machines where pending is not null")).toEqual([{ old: true, offered: true }]);
+  });
+
+  await step("a deferred patch frees its slot for the next window, and a check that finds no reboot needed clears a queued one", async () => {
+    const at = (plus: number) => { const t = new Date(Date.now() + plus * 60_000); return `${String(t.getUTCHours()).padStart(2, "0")}:${String(t.getUTCMinutes()).padStart(2, "0")}`; };
+    const { w, agent, x } = await setup([{ name: "vm-one", address: "vm-one", user: "user", key: "vm-one-key", quiet_start: at(120), quiet_end: at(180) }]);
+    await rows(w, "insert into sm.slots (machine, kind, slot) values ('vm-one', 'full', '2026-12-14@03:00')");
+    const deferred = await call(w, agent, "maintenance_run", { machine: "vm-one", action: "patch", mode: "full", hash: "a".repeat(64), fingerprint: PIN, slot: "full|2026-12-14@03:00" });
+    expect(deferred.result).toMatchObject({ kind: "ok", result: { refused: "deferred" } });
+    expect(await rows(w, "select count(*)::int as n from sm.slots")).toEqual([{ n: 0 }]);
+    await call(w, agent, "server_manager_check", {});
+    expect(await rows(w, "select count(*)::int as n from sm.machines where pending is not null")).toEqual([{ n: 1 }]);
+    x.host.setRebootNeeded(false);
+    await call(w, agent, "server_manager_check", {});
+    expect(await rows(w, "select count(*)::int as n from sm.machines where pending is not null")).toEqual([{ n: 0 }]);
   });
 
   await step("a machine that asks before it reboots reboots only from the owner's own press", async () => {

@@ -1,63 +1,28 @@
-// Module pages and Agents › Modules on the kernel's Board API: a page's proposal shows in a bar outside the frame and Save sends only
+// Module pages and Add › Installed on the kernel's Board API: a page's proposal shows in a bar outside the frame and Save sends only
 // its keys; the frame is bridged for its own document only; a module switch is live with Undo; Sign-ins set and clear one key.
-import { afterEach, describe, expect, it, vi } from "bun:test";
+import { afterEach, describe, expect, it } from "bun:test";
 import { act, createElement } from "react";
-import { createRoot, type Root } from "react-dom/client";
 import { clearCache } from "../src/cache";
 import { ModulePage } from "../src/ModulePage";
 import { ModuleView } from "../src/ModuleView";
 import { ModuleSettings } from "../src/module-settings";
-import { ModulesView } from "../src/Modules";
-import { LibraryView } from "../src/Library";
+import { AddView } from "../src/Add";
+import { AddInstalled } from "../src/AddInstalled";
 import type { PageRow } from "../src/kernel-modules";
-import { stubGlobal, unstubAllGlobals } from "./stubs";
+import { answer, button, mountNode, type Sent, settle, stubApi, stubKernel, typeInto } from "./render";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-
-let root: Root | undefined;
 afterEach(() => {
-  act(() => root?.unmount());
-  root = undefined;
-  document.body.innerHTML = "";
-  clearCache();
-  unstubAllGlobals();
   settingsNow = settingsRead;
 });
 
-type Sent = { path: string; method: string; body: any };
-/** A raw response with a status; a route that returns a plain value answers 200 with it as the body. */
-class Raw {
-  constructor(readonly status: number, readonly body: unknown) {}
-}
-const answer = (body: unknown, status = 200) => new Raw(status, body);
-const settle = async (n = 8) => {
-  for (let i = 0; i < n; i++) await act(async () => void (await new Promise((r) => setTimeout(r, 5))));
-};
-/** Stubs fetch: `route` answers first (undefined falls through to an empty 404), every call is recorded. */
-function kernel(route: (path: string, method: string, body: any) => unknown): Sent[] {
-  const sent: Sent[] = [];
-  stubGlobal("fetch", vi.fn(async (path: string, init?: { method?: string; body?: string }) => {
-    const method = init?.method ?? "GET";
-    const body = init?.body ? JSON.parse(init.body) : undefined;
-    sent.push({ path, method, body });
-    const r = route(path, method, body);
-    const raw = r === undefined ? new Raw(404, { code: "not_found", why: `unexpected ${method} ${path}` }) : r instanceof Raw ? r : new Raw(200, r);
-    return { ok: raw.status < 400, status: raw.status, text: async () => JSON.stringify(raw.body) };
-  }));
-  return sent;
-}
 async function mount(node: ReturnType<typeof createElement>) {
-  const el = document.createElement("div");
-  document.body.append(el);
-  root = createRoot(el);
-  await act(async () => root!.render(node));
+  const el = await mountNode(node);
   return el;
 }
-const button = (el: Element, word: string, nth = 0) => [...el.querySelectorAll("button")].filter((b) => b.textContent === word)[nth] as HTMLButtonElement;
 
 // ------------------------------------------------------------------ the frame, its bar and Save
 
-const page: PageRow = { id: "m-test", title: "Maintainer", icon: "modules", order: 0, module: "maintainer" };
+const page: PageRow = { id: "m-test", title: "Maintainer", icon: "modules", order: 0, module: "maintainer", ready: true };
 const row = (key: string, rev: number, title: string) => ({ subject: { kind: "setting", key }, key: `setting:${key}`, value: 1, rev, overridden: true, active: true, decl: { title } });
 const settingsRead = { rows: [row("acme|no_reply_days", 4, "Days without a reply"), row("other", 9, "Other")], revisions: [] };
 const proposed = (value: number) => ({ result: { content: [], structuredContent: { _aidenhq: { settings_change: [{ kind: "setting", key: "acme|no_reply_days", value }] } } }, proposal: [{ kind: "setting", key: "acme|no_reply_days", value }] });
@@ -70,13 +35,13 @@ function fakeFrame() {
 }
 let settingsNow = settingsRead;
 async function mountView(route: (path: string, method: string, body: any) => unknown, props: { sub?: string } = {}) {
-  const sent = kernel((p, m, b) => {
+  const sent = stubKernel((p, m, b) => {
     if (p === "/api/agents") return { roster: [], attention: { failed: [], idle: [], behind: [] } };
     if (p.startsWith("/api/settings?")) return settingsNow;
     if (p === "/api/pages/m-test/secret-maps") return { maps: [] };
     return route(p, m, b);
   });
-  const el = await mount(createElement(ModuleView, { page, onSignIn: () => {}, ...props }));
+  const el = await mount(createElement(ModuleView, { page, ...props }));
   const frame = el.querySelector("iframe") as HTMLIFrameElement;
   const fake = fakeFrame();
   Object.defineProperty(frame, "contentWindow", { configurable: true, get: () => fake.win });
@@ -105,6 +70,20 @@ describe("module page", () => {
     expect(save.body).toEqual({ changes: [{ subject: { kind: "setting", key: "acme|no_reply_days" }, value: 14, base: 4 }], page: "m-test" });
     expect(el.textContent).toContain("Saved");
     expect(el.querySelector(".mv-proposal")).toBeNull();
+  });
+
+  it("reads the settings revisions again at Save when the read made at the start failed", async () => {
+    const { el, fromFrame, sent } = await mountView((p, m) => (p === "/api/pages/m-test/tools/maintainer_configure" ? proposed(14) : p === "/api/settings" && m === "POST" ? { revision: "r1", rev: {} } : undefined));
+    // The read the page makes when it starts is refused; the one at Save answers.
+    settingsNow = answer({ code: "boom", why: "down" }, 500) as never;
+    await act(async () => fromFrame({ jsonrpc: "2.0", id: 1, method: "ui/initialize", params: {} }));
+    await settle();
+    settingsNow = settingsRead;
+    await act(async () => fromFrame(call("t1", 14)));
+    await settle();
+    await act(async () => button(el, "Save").click());
+    await settle(12);
+    expect(sent.find((s) => s.path === "/api/settings" && s.method === "POST")?.body).toMatchObject({ changes: [{ value: 14, base: 4 }] });
   });
 
   it("answers the frame's tool call as the MCP result its kit reads: the kernel's structured answer as structuredContent", async () => {
@@ -161,25 +140,25 @@ describe("module page", () => {
     await act(async () => button(el, "Save").click());
     await settle(12);
     const save = sent.find((s) => s.path === "/api/settings" && s.method === "POST")!;
-    expect(save.body.changes[0].value).toBe(14);
+    expect(save.body).toMatchObject({ changes: [{ value: 14 }] });
   });
 
 });
 
 // ------------------------------------------------------------------ Modules
 
-const mod = (name: string, over: Record<string, unknown> = {}) => ({ name, title: name.toUpperCase(), description: `${name} module`, tier: "official", on: true, running: true, why: null, source: null, rev: 3, requires: [], neededBy: [], advisories: [], newer: null, ...over });
+const mod = (name: string, over: Record<string, unknown> = {}) => ({ name, title: name.toUpperCase(), description: `${name} module`, tier: "official", on: true, running: true, why: null, source: null, rev: 3, requires: [], neededBy: [], advisories: [], newer: null, brings: "agents", ...over });
 
-describe("Agents › Modules", () => {
+describe("Add › Installed", () => {
   it("turns a module on at once with Undo, and asks before turning one off", async () => {
-    const sent = kernel((p, m, b) => {
+    const sent = stubKernel((p, m, b) => {
       if (p === "/api/modules") return { modules: [mod("github"), mod("slack", { on: false, running: false })], library: [], problems: [] };
       if (p === "/api/settings" && m === "POST") return { revision: "rev-1", rev: {} };
       if (p === "/api/settings/undo") return { revision: "rev-2", rev: {} };
       void b;
       return undefined;
     });
-    const el = await mount(createElement(ModulesView, { onSignIn: () => {} }));
+    const el = await mount(createElement(AddView, { view: "installed" }));
     await settle();
     expect(el.textContent).toContain("GITHUB");
     // Turning on files at once, on the revision the row carried.
@@ -187,7 +166,7 @@ describe("Agents › Modules", () => {
     await act(async () => slack.click());
     await settle();
     const on = sent.find((s) => s.path === "/api/settings" && s.method === "POST")!;
-    expect(on.body.changes).toEqual([{ subject: { kind: "module", module: "slack" }, value: { on: true }, base: 3 }]);
+    expect(on.body).toMatchObject({ changes: [{ subject: { kind: "module", module: "slack" }, value: { on: true }, base: 3 }] });
     expect(el.textContent).toContain("Saved");
     await act(async () => button(el, "Undo").click());
     await settle();
@@ -199,23 +178,95 @@ describe("Agents › Modules", () => {
     expect(document.body.textContent).toContain("Turn off GITHUB?");
   });
 
+  it("Browse asks with the module's note before Add turns it on", async () => {
+    const sent = stubKernel((p, m) => {
+      if (p === "/api/modules") return { modules: [mod("browser", { brings: "apps", on: false, running: false, turnOnNote: "About 0.5 GB to download." })], library: [], problems: [] };
+      if (p === "/api/settings" && m === "POST") return { revision: "rev-1", rev: {} };
+      if (p === "/api/marketplaces") return { marketplaces: [] };
+      if (p === "/api/connections") return { tiles: [], added: [], groups: [] };
+      return undefined;
+    });
+    const el = await mount(createElement(AddView, {}));
+    await settle();
+    await act(async () => button(el, "Add").click());
+    await settle();
+    expect(document.body.textContent).toContain("About 0.5 GB to download.");
+    expect(sent.filter((s) => s.path === "/api/settings" && s.method === "POST")).toHaveLength(0);
+    await act(async () => button(document.body, "Turn on").click());
+    await settle();
+    expect(sent.find((s) => s.path === "/api/settings" && s.method === "POST")!.body).toMatchObject({ changes: [{ subject: { kind: "module", module: "browser" }, value: { on: true }, base: 3 }] });
+  });
+
 });
 
-describe("Library readiness", () => {
-  it("counts a connection the owner added as connected", async () => {
-    const sha = "a".repeat(40);
-    const listing = { name: "recipe", marketplace: "acme", title: "Recipe", description: "d", sha, from: { url: "https://github.com/acme/m", path: "recipe" }, consent: { lines: [], needs: ["mine"], settings: [], sample: "", recipe: true } };
-    const tile = { name: "mine", module: "local", title: "Mine", view: { state: "connected" } };
-    kernel((p) => (p === "/api/modules" ? { modules: [], library: [listing], problems: [] } : p === "/api/marketplaces" ? { marketplaces: [] } : p === "/api/connections" ? { tiles: [], added: [tile], groups: [] } : undefined));
-    const el = await mount(createElement(LibraryView, { onSignIn: () => {} }));
+describe("Add: what is listed", () => {
+  const modules = [mod("helpdesk"), mod("kanban", { brings: "apps", on: false, running: false }), mod("digest", { brings: "repeats", on: false, running: false }), mod("inbox_link", { brings: "connections", on: false, running: false }), mod("memory", { brings: "system" })];
+  const routes = (p: string) => (p === "/api/modules" ? { modules, library: [], problems: [] } : p === "/api/marketplaces" ? { marketplaces: [] } : p === "/api/connections" ? { tiles: [], added: [], groups: [] } : undefined);
+
+  it("names what each thing is, and leaves connections and system parts out", async () => {
+    stubKernel(routes);
+    const el = await mount(createElement(AddView, {}));
     await settle();
-    const need = () => [...el.querySelectorAll(".lib-needs *")].map((n) => n.textContent);
-    // The listing shows its need, and the added connection settles it: not "not connected".
-    expect(need()).toEqual(["mine"]);
+    const text = el.textContent ?? "";
+    expect(text).toContain("KANBAN");
+    expect(text).toContain("DIGEST");
+    expect(text).toContain("Repeating tasks");
+    expect(text).not.toContain("INBOX_LINK");
+    expect(text).not.toContain("MEMORY");
+  });
+
+  it("keeps a system part off Installed and lists it under Settings, where it still turns off", async () => {
+    stubKernel(routes);
+    const installed = await mount(createElement(AddView, { view: "installed" }));
+    await settle();
+    expect(installed.querySelector("[aria-label='MEMORY: on']")).toBeNull();
+    const system = await mount(createElement(AddInstalled, { system: true }));
+    await settle();
+    expect(system.querySelector("[aria-label='MEMORY: on']")).not.toBeNull();
+    expect(system.textContent).not.toContain("HELPDESK");
   });
 });
 
-describe("Library sources", () => {
+describe("Add: readiness", () => {
+  it("counts a connection the owner added as connected", async () => {
+    const sha = "a".repeat(40);
+    const listing = { name: "recipe", marketplace: "acme", title: "Recipe", description: "d", sha, from: { url: "https://github.com/acme/m", path: "recipe" }, consent: { lines: [], needs: ["mine"], settings: [], sample: "", recipe: true, brings: "repeats" } };
+    const tile = { name: "mine", module: "local", title: "Mine", view: { state: "connected" } };
+    stubKernel((p) => (p === "/api/modules" ? { modules: [], library: [listing], problems: [] } : p === "/api/marketplaces" ? { marketplaces: [] } : p === "/api/connections" ? { tiles: [], added: [tile], groups: [] } : undefined));
+    const el = await mount(createElement(AddView, { entry: "recipe" }));
+    await settle();
+    // The card names what it needs, and the added connection settles it: nothing is left to connect.
+    expect(el.textContent).toContain("Needs Mine");
+    expect(document.body.textContent).not.toContain("Needs Mine connected.");
+  });
+});
+
+describe("Add: install", () => {
+  it("says adding it runs its code, shows what it hands out here, and adds it with exactly that", async () => {
+    const sha = "a".repeat(40);
+    const listing = { name: "chaser", marketplace: "acme", title: "Chaser", description: "d", sha, from: { url: "https://github.com/acme/m", path: "chaser" }, consent: { lines: [{ text: "Chaser can read and change slack", class: "serious" }], needs: [], settings: [], sample: "", recipe: false, brings: "agents" } };
+    const effective = { chaser: ["slack.slack_read_channel:read"] };
+    const sent = stubKernel((p, m) => {
+      if (p === "/api/modules") return { modules: [], library: [listing], problems: [] };
+      if (p === "/api/marketplaces") return { marketplaces: [] };
+      if (p === "/api/connections") return { tiles: [], added: [], groups: [] };
+      if (p === "/api/library/consent" && m === "POST") return { consent: { lines: [{ text: "Chaser can read slack", class: "notable" }], needs: [], settings: [], sample: "", recipe: false, brings: "agents" }, effective, added: [] };
+      if (p === "/api/library/install" && m === "POST") return { revision: "rev-i", rev: {} };
+      return undefined;
+    });
+    const el = await mount(createElement(AddView, { entry: "chaser" }));
+    await settle();
+    expect(sent.find((s) => s.path === "/api/library/consent")!.body).toEqual({ marketplace: "acme", name: "chaser", pin: { url: listing.from.url, path: "chaser", sha } });
+    expect(document.body.textContent).toContain("Adding it runs its code on this server");
+    expect(document.body.textContent).toContain("Chaser can read slack");
+    expect(document.body.textContent).not.toContain("Chaser can read and change slack");
+    await act(async () => button(document.querySelector<HTMLElement>("dialog")!, "Add").click());
+    await settle();
+    expect(sent.find((s) => s.path === "/api/library/install")!.body).toEqual({ marketplace: "acme", name: "chaser", pin: { url: listing.from.url, path: "chaser", sha }, consent: effective, also: [] });
+  });
+});
+
+describe("Add: sources", () => {
   const sha = "a".repeat(40);
   const market = { name: "acme-market", url: "https://github.com/acme/mods", sha, rev: 3, usedBy: ["extra"] };
   const route = (marketplaces: unknown[]) => (p: string) => {
@@ -227,13 +278,14 @@ describe("Library sources", () => {
   };
   const fill = async (el: Element, label: string, v: string) => {
     const i = el.querySelector(`input[aria-label="${label}"]`) as HTMLInputElement;
-    await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(i, v); i.dispatchEvent(new Event("input", { bubbles: true })); });
+    await typeInto(i, v);
   };
 
   it("lists the saved sources with what runs from them, and adds one on the revision the kernel names for it", async () => {
-    const sent = kernel(route([market]));
-    const el = await mount(createElement(LibraryView, { onSignIn: () => {} }));
+    const sent = stubKernel(route([market]));
+    const el = await mount(createElement(AddView, {}));
     await settle();
+    await act(async () => button(el, "Manage sources").click());
     expect(el.textContent).toContain("github.com/acme/mods");
     expect(el.textContent).toContain("aaaaaaaaaa");
     expect(el.textContent).toContain("In use by extra");
@@ -253,45 +305,84 @@ describe("Library sources", () => {
 
 });
 
+describe("Add: sources, Cancel", () => {
+  it("drops a lookup that is cancelled, so its answer saves nothing", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const sent = stubApi((p, m) => {
+      if (p === "/api/modules") return answer({ modules: [], library: [], problems: [] });
+      if (p === "/api/marketplaces" && m === "GET") return answer({ marketplaces: [] });
+      if (p === "/api/marketplaces/resolve") return gate.then(() => answer({ sha: "b".repeat(40), date: "2026-12-01T00:00:00Z", rev: 3 }));
+      if (p === "/api/settings") return answer({ revision: "rev-3", rev: {} });
+      return undefined;
+    });
+    const el = await mount(createElement(AddView, {}));
+    await settle();
+    await act(async () => button(el, "Manage sources").click());
+    await act(async () => button(el, "Add a source").click());
+    const fill = (label: string, v: string) => typeInto(el.querySelector(`input[aria-label="${label}"]`) as HTMLInputElement, v);
+    await fill("Source name", "other");
+    await fill("Source address", "https://github.com/acme/other");
+    await act(async () => button(el, "Add source").click());
+    await act(async () => button(el, "Cancel").click());
+    await act(async () => button(el, "Add a source").click());
+    await fill("Source name", "second");
+    await act(async () => (release(), await settle()));
+    expect(sent.some((s) => s.path === "/api/settings" && s.method === "POST")).toBe(false);
+    expect((el.querySelector('input[aria-label="Source name"]') as HTMLInputElement).value).toBe("second");
+  });
+});
+
 describe("module page Contents", () => {
   it("lists its connections and README, and pauses a routine on its revision", async () => {
     const routine = { id: "s-1", key: "digest", title: "Morning digest", agent: { key: "iris", name: "Iris" }, cron: "0 8 * * *", tz: "Asia/Dubai", paused: false, nextRunAt: null, waiting: [], revs: { paused: 5, cron: 1, tz: 1 } };
-    const sent = kernel((p, m) => {
+    const sent = stubKernel((p, m) => {
       if (p === "/api/modules") return { modules: [mod("github")], library: [], problems: [] };
       if (p === "/api/pages") return { pages: [] };
       if (p === "/api/modules/github/contents") return { connections: [{ name: "github", status: "needs_connect", problem: null }], routines: [routine], agents: [{ key: "watcher", name: "Watcher", on: true }], readme: "# GitHub\nWatches your repos." };
       if (p === "/api/settings" && m === "POST") return { revision: "rev-r", rev: {} };
       return undefined;
     });
-    const el = await mount(createElement(ModulePage, { name: "github", tab: "contents", onSignIn: () => {} }));
-    expect(el.textContent).toContain("Needs connecting");
+    const el = await mount(createElement(ModulePage, { name: "github", tab: "contents" }));
+    expect(el.textContent).toContain("Not connected");
     expect(el.textContent).toContain("Watches your repos.");
     await act(async () => button(el, "Pause").click());
     await settle();
-    expect(sent.find((s) => s.path === "/api/settings" && s.method === "POST")!.body.changes).toEqual([{ subject: { kind: "schedule", schedule: "s-1", field: "paused" }, value: true, base: 5 }]);
+    expect(sent.find((s) => s.path === "/api/settings" && s.method === "POST")!.body).toMatchObject({ changes: [{ subject: { kind: "schedule", schedule: "s-1", field: "paused" }, value: true, base: 5 }] });
   });
 });
 
 describe("module page update", () => {
-  it("offers the update the marketplace lists, names the commit it shows, and says when the listing moved meanwhile", async () => {
+  it("reads what the update hands out on this server, marks what is new, and updates with exactly that; a moved listing is read again", async () => {
     const from = { marketplace: "acme", url: "https://github.com/acme/mods", path: "gadget", sha: "a".repeat(40) };
     const newer = { url: from.url, path: from.path, sha: "b".repeat(40) };
+    const effective = { gadget: ["slack.post:write"] };
     let calls = 0;
-    const sent = kernel((p, m) => {
+    const sent = stubKernel((p, m) => {
       if (p === "/api/modules") return { modules: [mod("gadget", { tier: "third-party", source: from, newer })], library: [], problems: [] };
       if (p === "/api/pages") return { pages: [] };
-      if (p === "/api/modules/gadget/update" && m === "POST") return calls++ === 0 ? answer({ code: "moved", why: "gadget changed while you were reading: its marketplace now lists another version. Read the update again." }, 409) : { revision: "rev-u", rev: {} };
+      if (p === "/api/modules/gadget/consent" && m === "POST")
+        return calls++ === 0
+          ? answer({ code: "moved", why: "gadget changed while you were reading: its marketplace now lists another version. Read the update again." }, 409)
+          : { consent: { lines: [{ text: "Gadget can read and change slack", class: "serious" }], needs: [], settings: [], sample: "", recipe: false, brings: "agents" }, effective, added: ["Gadget can read and change slack"] };
+      if (p === "/api/modules/gadget/update" && m === "POST") return { revision: "rev-u", rev: {} };
       return undefined;
     });
-    const el = await mount(createElement(ModulePage, { name: "gadget", tab: "overview", onSignIn: () => {} }));
+    const el = await mount(createElement(ModulePage, { name: "gadget", tab: "overview" }));
     expect(el.textContent).toContain(`at commit ${"b".repeat(10)}`);
     await act(async () => button(el, "Update").click());
     await settle();
-    expect(sent.find((s) => s.path === "/api/modules/gadget/update")!.body).toEqual({ pin: newer });
+    expect(sent.find((s) => s.path === "/api/modules/gadget/consent")!.body).toEqual({ pin: newer });
     expect(el.textContent).toContain("changed while you were reading");
+    expect(sent.some((s) => s.path === "/api/modules/gadget/update")).toBe(false);
     await act(async () => button(el, "Update").click());
     await settle();
-    expect(sent.filter((s) => s.method === "POST").map((s) => s.path)).toEqual(["/api/modules/gadget/update", "/api/modules/gadget/update"]);
+    expect(el.textContent).toContain("Gadget can read and change slack");
+    expect(el.textContent).toContain("New");
+    const confirm = [...el.querySelectorAll("dialog button")].find((b) => b.textContent === "Update") as HTMLButtonElement;
+    await act(async () => confirm.click());
+    await settle();
+    expect(sent.find((s) => s.path === "/api/modules/gadget/update")!.body).toEqual({ pin: newer, consent: effective });
   });
 });
 
@@ -302,15 +393,11 @@ describe("module settings", () => {
     rows: [{ subject: { kind: "setting", key: "days" }, key: "setting:days", value: 3, rev: 5, overridden: false, active: true, decl: { title: "Days", type: "number", min: 1, max: 30, whole: true, ...over } }],
     revisions: [],
   });
-  const type = async (el: Element, value: string) => act(async () => {
-    const i = el.querySelector("input") as HTMLInputElement;
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(i, value);
-    i.dispatchEvent(new Event("input", { bubbles: true }));
-  });
+  const type = (el: Element, value: string) => typeInto(el.querySelector("input")!, value);
 
   it("checks a number's bounds before Save, saves on the shown revision, and offers Undo", async () => {
-    const sent = kernel((p, m) => (p.startsWith("/api/settings?") ? rows() : p === "/api/settings" && m === "POST" ? { revision: "rev-4", rev: {} } : undefined));
-    const el = await mount(createElement(ModuleSettings, { scope: "acme", onSignIn: () => {} }));
+    const sent = stubKernel((p, m) => (p.startsWith("/api/settings?") ? rows() : p === "/api/settings" && m === "POST" ? { revision: "rev-4", rev: {} } : undefined));
+    const el = await mount(createElement(ModuleSettings, { scope: "acme" }));
     await settle();
     await type(el, "99");
     expect(el.textContent).toContain("1 to 30");
@@ -322,6 +409,20 @@ describe("module settings", () => {
     expect(el.textContent).toContain("Saved");
   });
 
+  it("edits a map as JSON, refuses before Save what the kernel refuses, and saves the parsed map", async () => {
+    const row = { subject: { kind: "setting", key: "limits" }, key: "setting:limits", value: { a: 1 }, rev: 2, overridden: false, active: true, decl: { title: "Limits", type: "object" } };
+    const sent = stubKernel((p, m) => (p.startsWith("/api/settings?") ? { rows: [row], revisions: [] } : p === "/api/settings" && m === "POST" ? { revision: "rev-5", rev: {} } : undefined));
+    const el = await mount(createElement(ModuleSettings, { scope: "acme" }));
+    await settle();
+    const area = () => el.querySelector("textarea")!;
+    await typeInto(area(), '{ "bad key": 1 }');
+    expect(el.textContent).toContain("Needs bad key isn't a key");
+    expect(button(el, "Save").disabled).toBe(true);
+    await typeInto(area(), '{ "a": 2, "b": [true] }');
+    await act(async () => button(el, "Save").click());
+    await settle();
+    expect(sent.find((s) => s.method === "POST")!.body).toEqual({ changes: [{ subject: { kind: "setting", key: "limits" }, value: { a: 2, b: [true] }, base: 2 }] });
+  });
 });
 
 // ------------------------------------------------------------------ Sign-ins

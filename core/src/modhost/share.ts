@@ -1,14 +1,15 @@
+import { HostFns, parseManifest, withLegacyLocalHeader } from "@aidenhq/core-sdk";
 import { z } from "zod";
-import type { TreeEntry, WorkspaceId } from "../kinds/index.ts";
+import { isMap, type TreeEntry, type WorkspaceId } from "../kinds/index.ts";
 import { SECRET_SHAPES } from "../memory/index.ts";
 import type { Store } from "../store/index.ts";
 import type { Vault } from "./moddb.ts";
-import { AGENT_KEY } from "./fetch.ts";
+import { ruleKeys } from "./fetch.ts";
 import { treeDigest, type LoadedModule } from "./registry.ts";
 import { HostRefused, type HostFn, type LiveCall } from "./workers.ts";
 import { errText } from "../kinds/index.ts";
 
-// Sharing a local module (ported from kernel/src/module-share.ts): its protocol 2 package at the commit the install
+// Sharing a local module: its protocol 2 package at the commit the install
 // pins, read and scanned here in the kernel, so no file reaches a worker before the scan has passed it. Memory, the owner
 // profile, secrets and setting values are not module files; the scan is the backstop for text that copied one in.
 
@@ -42,7 +43,7 @@ type Exported = { findings: Finding[] } | { files: { path: string; text: string 
 // cuts at 16,000 characters, so both are bounded. READ_MAX is the most read from git into memory to find that out, past which
 // nothing is loaded and the folder is too big.
 const SHARE_MAX = { files: 200, total: 800_000 };
-const READ_MAX = SHARE_MAX.total * 4;
+export const READ_MAX = SHARE_MAX.total * 4;
 const NAMES = "(file names)";
 // The key a saved marketplace's values are scanned under (no setting key has a space).
 const MARKETPLACE = "saved marketplace";
@@ -90,16 +91,6 @@ function inside(s: string): [string, string][] {
     });
   }
 }
-
-const Named = z.looseObject({ skills: z.array(z.string()).optional(), reports_to: z.string().optional() });
-const ManifestRefs = z.looseObject({
-  protocol: z.number().optional(),
-  version: z.string().optional(),
-  core: z.string().optional(),
-  name: z.string().optional(),
-  agents: z.record(z.string(), Named).optional(),
-  routines: z.record(z.string(), z.looseObject({ agent: z.string().optional() })).optional(),
-});
 
 /** The protocol 2 package of `module` from its folder's entries, or every reason it can't be shared. */
 function exportTree(module: string, entries: TreeEntry[], s: Sensitive): Exported {
@@ -166,20 +157,27 @@ function exportTree(module: string, entries: TreeEntry[], s: Sensitive): Exporte
     } catch {
       raw = undefined;
     }
-    const m = ManifestRefs.safeParse(raw);
+    // Read as the loader reads a local module; the raw `version` and `core` are what the share itself carries.
+    const parsed = parseManifest(withLegacyLocalHeader(raw), "local");
+    const m = parsed.ok ? parsed.manifest : undefined;
+    const header = isMap(raw) ? raw : {};
     const ownerOf = (agent: string) => s.others.find((o) => o.agents.includes(agent))?.name;
     // Fixed text: a manifest value may itself hold a secret, so none is repeated here.
     const local = (what: string, other: string | undefined) => {
       if (other) findings.push({ file: "manifest.yaml", rule: "local-reference", detail: `${what} from another of this instance's local modules: share it inside this module, or drop it` });
     };
-    if (m.data?.name !== module) findings.push({ file: "manifest.yaml", rule: "not-portable", detail: `its name is not ${module}` });
+    if (!m) findings.push({ file: "manifest.yaml", rule: "not-portable", detail: "its manifest does not load as a module: fix it before sharing" });
+    else if (m.name !== module) findings.push({ file: "manifest.yaml", rule: "not-portable", detail: `its name is not ${module}` });
+    // A share loads as third-party where it lands: what that tier refuses (owner identity, isolation) blocks it here, by key.
+    const there = m ? parseManifest(withLegacyLocalHeader(raw), "third-party") : undefined;
+    if (there && !there.ok) for (const e of there.errors) findings.push({ file: "manifest.yaml", rule: "not-portable", detail: `as a third-party module: ${e.slice(0, 300)}` });
     // A share is third-party on the install it reaches, where the local module API's version window does not apply.
-    if (m.data?.protocol === 2 && (m.data.version === undefined || m.data.core === undefined)) findings.push({ file: "manifest.yaml", rule: "not-portable", detail: "it names no version or core: add both before sharing, as a shared module loads as third-party, where they are required" });
-    for (const a of Object.values(m.data?.agents ?? {})) {
+    if (m && (header.version === undefined || header.core === undefined)) findings.push({ file: "manifest.yaml", rule: "not-portable", detail: "it names no version or core: add both before sharing, as a shared module loads as third-party, where they are required" });
+    for (const a of Object.values(m?.agents ?? {})) {
       for (const skill of a.skills ?? []) local("an agent uses a skill", s.others.find((o) => skill.startsWith(`${o.name}.`))?.name);
       if (a.reports_to) local("an agent reports to an agent", ownerOf(a.reports_to));
     }
-    for (const r of Object.values(m.data?.routines ?? {})) if (r.agent) local("a routine runs as an agent", ownerOf(r.agent));
+    for (const r of Object.values(m?.routines ?? {})) local("a routine runs as an agent", ownerOf(r.agent));
   }
   for (const f of files) findings.push(...scan(f.path, f.text));
   const unique = [...new Map(findings.map((f) => [`${f.file}|${f.rule}|${f.detail}`, f])).values()];
@@ -188,7 +186,6 @@ function exportTree(module: string, entries: TreeEntry[], s: Sensitive): Exporte
 }
 
 const SHA = z.string().regex(/^[0-9a-f]{40}$/);
-const NAME = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,62}$/);
 const LocalSource = z.looseObject({ repo: z.string(), path: z.string(), sha: SHA, digest: z.string() });
 const MarketSource = z.looseObject({ marketplace: z.string(), sha: SHA });
 const refuse = (why: string): never => {
@@ -232,7 +229,7 @@ async function pinDigest(repos: RepoTrees, repo: string, sha: string, entries: T
   } catch {
     raw = undefined;
   }
-  const keys = Object.keys(ManifestRefs.safeParse(raw).data?.agents ?? {}).filter((k) => AGENT_KEY.test(k));
+  const keys = ruleKeys(raw);
   const rules = keys.length ? ((await repos.tree(repo, sha, "agents", READ_MAX)) ?? []) : [];
   for (const key of keys) {
     const rule = rules.find((e) => e.path === `${key}.md`);
@@ -247,10 +244,10 @@ async function pinDigest(repos: RepoTrees, repo: string, sha: string, entries: T
 export function shareFns(d: ShareDeps): Map<string, HostFn> {
   const fns = new Map<string, HostFn>();
   const add = <S extends z.ZodType>(name: string, args: S, run: (call: LiveCall, a: z.infer<S>) => Promise<unknown>) =>
-    fns.set(name, { args, declared: (m: LoadedModule) => m.manifest.hub === true, run: (call, a) => run(call, args.parse(a)) });
+    fns.set(name, { args, declared: (m: LoadedModule) => m.manifest.powers?.includes("hub") === true, run: (call, a) => run(call, args.parse(a)) });
 
   // A local module's package at the commit the install pins (never a commit the worker names), or the scan's findings.
-  add("share.export", z.strictObject({ module: NAME, sha: SHA.optional() }), async (_call, a) => {
+  add("share.export", HostFns["share.export"].args, async (_call, a) => {
     const { rows } = await d.store.pool.query("select tier, source from core.modules where workspace_id = $1 and name = $2", [d.ws, a.module]);
     if (rows[0]?.tier !== "local") refuse(`${a.module} is not a local module: only the instance's own modules are shared`);
     const pin = LocalSource.safeParse(rows[0]?.source);
@@ -267,7 +264,7 @@ export function shareFns(d: ShareDeps): Map<string, HostFn> {
 
   // Each marketplace the owner saved, with the modules installed from it at their pins and its head's advisories file:
   // `absent` when it has none, `unread` when the head can't be read, so a failed read never shows as clear.
-  add("advisories.read", z.strictObject({}), async () => {
+  add("advisories.read", HostFns["advisories.read"].args, async () => {
     const markets = (await d.store.pool.query("select name, url from core.marketplaces where workspace_id = $1 order by name", [d.ws])).rows;
     const mods = (await d.store.pool.query("select name, source from core.modules where workspace_id = $1 and tier = 'third-party' and enabled", [d.ws])).rows;
     const out = [];
@@ -291,7 +288,7 @@ export function shareFns(d: ShareDeps): Map<string, HostFn> {
     return out;
   });
 
-  add("marketplace.ancestor", z.strictObject({ marketplace: NAME, commit: SHA, of: SHA }), async (_call, a) => {
+  add("marketplace.ancestor", HostFns["marketplace.ancestor"].args, async (_call, a) => {
     const { rows } = await d.store.pool.query("select url from core.marketplaces where workspace_id = $1 and name = $2", [d.ws, a.marketplace]);
     const url = rows[0]?.url ?? refuse(`no marketplace ${a.marketplace}`);
     const heads = d.marketplaces ?? refuse("marketplace heads are not readable on this install yet");

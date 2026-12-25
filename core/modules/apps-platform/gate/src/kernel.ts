@@ -35,10 +35,11 @@ const Refused = z.object({ why: z.string() }).catch({ why: "forbidden" });
 type WhoAnswer = Who | { status: 401 | 403; why: string };
 const Mine = z.object({ email: z.string(), name: z.string(), apps: z.array(z.object({ host: z.string(), app: z.string(), role: z.string() })) });
 export type Mine = z.infer<typeof Mine>;
-// The owner's own Claude (a person and role, signed here), or a box's read-only session (`read_only`: the identity the kernel signed).
+// A pass's holder: the owner's own Claude (a person and role), or an agent that may only read (a box's browser, a page render),
+// signed here with the apps key. `address`: the one generation a render looks at, when the kernel names it.
 const AppSession = z.union([
-  z.object({ email: z.string(), name: z.string(), role: z.string(), origin: z.string(), until: z.number() }),
-  z.object({ identity: z.string().min(1).max(4000), origin: z.string(), until: z.number(), read_only: z.literal(true) }),
+  z.object({ app: z.string(), email: z.string(), name: z.string(), role: z.string(), origin: z.string(), until: z.number() }),
+  z.object({ app: z.string(), agent: z.string().regex(/^[a-z0-9][a-z0-9_-]*$/), origin: z.string(), until: z.number(), read_only: z.literal(true), address: z.string().optional() }),
 ]);
 export type AppSession = z.infer<typeof AppSession>;
 // A canary's test-user session: what it may do on the live app (`read` or `test-write`), and until when.
@@ -137,7 +138,7 @@ export function kernelClient(o: { url: string; secret: () => string; fetch?: typ
       return { status: r.status, body: await r.json().catch(() => ({})) };
     },
     /**
-     * The test user's session behind a canary cookie, for `app` (test-door.ts). Never cached: a revoke counts on the next
+     * The test user's session behind a canary cookie, for `app` (pass-door.ts). Never cached: a revoke counts on the next
      * request. `other-app` is a live session for another app; `down` is no answer (a retryable 503, never "sign in").
      */
     async testSession(q: { token: string; app: string }): Promise<TestSession | "other-app" | "down" | undefined> {
@@ -156,8 +157,8 @@ export function kernelClient(o: { url: string; secret: () => string; fetch?: typ
       const t = z.object({ token: z.string(), expires: z.string() }).safeParse(await r.json().catch(() => undefined));
       return t.success ? t.data : undefined;
     },
-    /** An app session of the owner's own Claude for `app`; undefined when it is unknown, ended or another app's. */
-    async appSession(q: { token: string; app: string }): Promise<AppSession | undefined> {
+    /** The pass behind a token (for `app` when the host names one); undefined when it is unknown, ended or another app's. */
+    async appSession(q: { token: string; app?: string }): Promise<AppSession | undefined> {
       const r = await call("POST", "/v1/gate/app-session", q);
       if (r.status >= 400 && r.status < 500) return undefined;
       if (!r.ok) throw new KernelUnavailable(`app-session answered ${r.status}`);

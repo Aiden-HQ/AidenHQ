@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 
-// The text agents read (core prompts, and each module's prompts, skills, handbooks and manifest): it names core tools only (a legacy
+// The text agents read (core prompts, and each module's prompts, skills, handbooks and manifest): it names core tools only (a retired
 // tool name costs a refused call or a guess). The Steward's library skills (fleet-check, agent-review, handbook-prune) are among them.
 
 const LEGACY = [
@@ -24,7 +24,7 @@ const LEGACY = [
   "fleet_detector",
   "handbook_read",
   "handbook_list",
-  // The rest of the legacy tools core serves under another name or not at all (the tool audit, 2026-12-08).
+  // The rest of the retired tools core serves under another name or not at all (the tool audit, 2026-12-08).
   "task_route",
   "task_relay_owner_words",
   "task_amend_rubric",

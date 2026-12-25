@@ -1,37 +1,30 @@
 // aidenhq-updater: the host program outside the kernel that verifies releases and runs each upgrade as a locked, resumable
 // state machine (plan p7 Tasks 2-6). It imports only zod and core/src/kinds (`updater-standalone`).
-export { CoreManifest, untrustedImage, FORMAT, NIGHT_RETRIES, NIGHT_WINDOW, Phase, RETRY_BACKOFF_MS, Retries, UpdaterState, chooseRelease, compareCore, dumpDue, inNightWindow, next, nightFiling, runningOf, phaseSeconds, preflight, pullOnlyFailure, resumeAction, retryDue, settled, type Retry, type Sizes, type StepResult } from "./decide.ts";
-export { Channel, RateLimited, Refused, fetchPublished, github, readChannel, verifyManifest, type ReleaseSource, type VerifyCtx } from "./manifest.ts";
-export { EXIT_RESTART, Restart, Uncertain, archKey, repair, replaceBinary, resume, runUpgrade, unfinished, withSettled, type Host, type RunOpts } from "./run.ts";
-export { Alert, Busy, STATE_DIR, cutoverStore, fileStore, withLock, withLockWait, type Fs, type Incident, type StateStore } from "./state.ts";
-export { HEADER, INTERNAL_NETWORK, PROJECT, Paths, UID, masterKeyFile, adaptersOf, appSitePort, appsNodeSites, originOf, provisionPlan, renderCompose, withoutFront, type AppPort, type Exposure, type Front } from "./compose.ts";
-export { renderFrontCaddy } from "./caddy.ts";
-export { adapterLine, adapterPlans, type AdapterFacts, type AdapterPlan } from "./adapters-plan.ts";
-export { CI_NET_ENV, CommandFailed, buildCachePruneFile, dockerHost, exec, failure, readBuildCachePrune, readSecretsCutover, reason, restorableRoles, ROLES_SQL, secretsCutoverFile, type BuildCachePrune, type DockerHostOpts, type Exec, type Result, type SecretsCutoverState } from "./host.ts";
-export { buildCacheCeilingGb, mergeDaemon } from "./daemon.ts";
-export { ancestorSshSession, applyExposure, applyRoutes, chooseDefault, exposureStore, recoverExposure, sshTunnel, switchExposure, syncFirewall, type ExposureOps, type Switch } from "./exposure.ts";
-export { checked, publicIPv4Problem, renderCaddy, renderCloudflared, tunnelHosts } from "./caddy.ts";
-export { verifyRoute, type Probe, type Reply } from "./route.ts";
-export { Kept, carriedAddresses, carryExposure, keptStore, serveOff, servedRules, withKept, type LegacyAddresses, type Served } from "./kept-addresses.ts";
-export { Config, createApi, RestartUnknown, serveSocket, type Available, type ApiDeps, type ConfigResult } from "./api.ts";
-export { applyConfig, configStore, DEFAULTS } from "./config.ts";
-export { BLOCKED_MS, REBOOT_DRAIN_MS, createReboot, decideReboot, flagSince, inWindow, kernelRebootTried, newerKernel, packageLocked, type RebootDeps } from "./reboot.ts";
-export { composeServices, createHealth, publicPing, startHealth, type HealthDeps } from "./health.ts";
-export { diskUsage, ONEOFF_LABEL, ONEOFF_STOPPED_MS, inspected, reclaimDocker, readReclaim, renderReclaim, stoppedFor, type Inspected, type ReclaimDeps, type ReclaimOutcome, type ReclaimState } from "./reclaim.ts";
-export { GRAFANA_TOKEN_MS, ensureGrafanaToken, startGrafanaToken, type GrafanaTokenDeps } from "./grafana-token.ts";
-export { DOCKER_DF_TIMEOUT_MS, HOST_METRICS_MS, TEXTFILE_VOLUME, refreshDockerDf, renderContainers, renderUnits, startDockerDf, startHostMetrics, textfileDir, writeAtomic, writeHostMetrics, type ContainerExit, type ContainerExits, type DockerDfState, type HostMetricsDeps } from "./host-metrics.ts";
-export { Connections, CutoverPhase, CutoverState, KEPT_UNITS, LEGACY_UNITS, checkedProblems, checkpointRefusal, cutoverResume, cutoverSettled, cutoverStep, isLegacyUnit, unknownUnits, ciRunnerCounts, ciRunnersValue, type CutoverResult, type LegacyContainer, type LegacyUnit, type Resume } from "./decide-cutover.ts";
-export { CLAIMED_MS, DRAIN_MS, afterGood, cutover, cutoverCli, cutoverDryRun, type CutoverDeps, type CutoverOpts } from "./cutover.ts";
-export { LAYOUT_MARK, cutoverCore, cutoverPaths, type CoreSide, type CoreSideDeps, type CutoverPaths } from "./cutover-core.ts";
-export { FreezeStatus, OPEN_SQL, PC_RESET_SH, QUIESCE_SQL, RESET_SQL, TERMINATE_SQL, WRITABLE_SESSION, hasWarehouse, isWarehouse, legacyHost, type LegacyHost, type LegacyMounts, type Leftovers, type LegacyRecord, type WarehouseAccess } from "./legacy-host.ts";
-export { LegacyReclaim, ROLLBACK_WINDOW_MS, decideLegacyReclaim, planLegacyReclaim, reclaimLegacy, windowEnd, type LegacyReclaimDeps, type LegacyReclaimStep } from "./legacy-reclaim.ts";
-export { appendInstallLog, INSTALL_LOG, install, type InstallDeps, type InstallFlags } from "./install.ts";
+export { CoreManifest, untrustedImage, FORMAT, Retries, UpdaterState, compareCore, runningOf, retryAfter, settled } from "./decide.ts";
+export { InFlight } from "./decide.ts"; // test seam: the telemetry contract's in-flight phases are pinned equal to the updater's
+export { Refused } from "./manifest.ts";
+export { github, readChannel, RateLimited } from "./manifest.ts"; // test seam: updater tests drive the GitHub source's deadlines, retries and rate limits with a fake fetch
+export { verifySigned, SIGSTORE_ROOT, SIGNER_ISSUER, SIGNER_SAN, type Trust } from "./signed.ts"; // test seam: signed.test.ts drives the Sigstore check on a real bundle with its own identity policy
+export { installedUpdater } from "./dev-build.ts"; // test seam: dev-deploy tests resolve the installed updater against fake signed and plain distro files
+export { KEEP, POINTER, adopt, generationIn, listGenerations, newGeneration, publish, retained, sweep } from "./dumps.ts"; // test seam: dump-generations.test.ts drives the generation list on plain folders
+export { Restart, archKey, repair, rerunPath, rerunSelf, resume, runUpgrade, type Host } from "./run.ts";
+export { AppsStopped } from "./run.ts"; // test seam: updater tests drive a package failure that leaves app boxes stopped through runUpgrade
+export { Alert, Busy, STATE_DIR, fileStore, withLock, type Incident, type StateStore } from "./state.ts";
+export { chainStore } from "./state.ts"; // test seam: the update-chain flows give the in-process updater its chain.json over the test's files
+export { Paths, masterKeyFile, provisionPlan } from "./compose.ts";
+export { renderCompose, type Exposure } from "./compose.ts"; // test seam: the real-Docker worker-boundary test needs a custom compose project and launcher: false, which wire() does not offer
+export { renderCaddy } from "./caddy.ts"; // test seam: updater tests render Caddyfiles directly
+export { restorableRoles, ROLES_SQL } from "./host.ts";
+export { dockerHost, exec, type Exec } from "./host.ts"; // test seam: real-Docker worker-boundary test and the updater tests drive the host and exec directly
+export { Config, RestartUnknown, createApi, type ConfigResult } from "./api.ts";
+export { type Available } from "./api.ts"; // test seam: updater API tests name the availability port
+export { install } from "./install.ts";
 export { SelfUpdated, wire } from "./wire.ts";
-export { seedFiles } from "./seed.ts";
-export { moduleVolume, volumeOwners } from "./module-services.ts";
-export { carryServices, serviceLine, servicePlans, type ServicePlan } from "./services-carry.ts";
-export { hostSetup } from "./setup.ts";
-export { TRUSTED_WEB, freeTailscalePort, trustedOf, type TrustedWeb } from "./trusted-web.ts";
-export { checkPhases, routeWatch } from "./overdue.ts";
-export { APPS_NODE_UNIT, appsNodeUnit, appsServeConfig, legacyAppsNode, loopbackProblem, startAppsNode, type LegacyAppsNode } from "./apps-node.ts";
-export { planCompose, type ComposeDoc, type ComposeOpts, type Service } from "./plan.ts";
+export { pendingSelfUpdateStore, resumePending } from "./pending.ts"; // test seam: the self-update resume flow drives its durable record through the real state machine with a fake host
+export { neededImages, volumeOwners } from "./module-services.ts";
+export { planCompose, type ComposeDoc, type Service } from "./compose.ts";
+export { ownerVerb } from "./verbs.ts";
+export { hostHealth } from "./telemetry-host.ts"; // test seam: host health tests drive the hourly probe with fake Docker and disk readings
+export { containerHealth } from "./host-metrics.ts"; // test seam: host health tests read Docker's inspect output directly
+export { inFlight } from "./overdue.ts"; // test seam: host health tests judge a stalled phase directly
+export { launcherRules, syncLauncherRules } from "./launcher-firewall.ts"; // test seam: the ufw rules for the launcher's listeners are checked against a fake ufw

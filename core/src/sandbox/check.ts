@@ -4,10 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { CheckResult } from "../../launcher/protocol.ts";
-import { SandboxId, type WorkspaceId } from "../kinds/index.ts";
+import { isRepo, Repo, SandboxId, type WorkspaceId } from "../kinds/index.ts";
 import { CHECK_SPEC_KINDS, type CheckSpecKind } from "@aidenhq/core-sdk";
 import { append } from "../events/index.ts";
-import { envelopeUsd, reserveEnvelope, type LimitsOf } from "../policy/index.ts";
+import { reserveEnvelope, type LimitsOf } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { queuedExpiryMs } from "./decide.ts";
 import { SHA } from "./git.ts";
@@ -22,7 +22,7 @@ import { Receipt } from "./receipts.ts";
 // read, and `images` is an official module's power (the box then reads an SBOM of every running image). The receipt signs
 // what this records, so it is only as true as these.
 
-// How each spec field is written (legacy `checkjobs.ts` KINDS); `merge_base` is a commit of the repo, or a branch whose tip the
+// How each spec field is written; `merge_base` is a commit of the repo, or a branch whose tip the
 // kernel reads from the code host when it lays the check, and the kernel lays its merge base with the head.
 // A branch name as git's ref rules take it (check-ref-format): no space, control character or ~^:?*[\\, no `..`, `@{`, `//` or
 // `/.`, not starting with `-`, `/` or `.`, not ending with `/` or `.`, no component ending `.lock`.
@@ -38,7 +38,7 @@ const isObject = (v: string) => {
 const SPEC_KINDS: Record<CheckSpecKind, (v: string) => boolean> = {
   sha: (v) => SHA.test(v),
   merge_base: (v) => SHA.test(v) || BRANCH.test(v),
-  slug: (v) => /^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(v),
+  slug: isRepo,
   policy: (v) => /^[0-9a-f]{7,64}$/.test(v),
   dir: (v) => /^(\.|(?!.*(^|\/)\.\.(\/|$))[\w.-]+(\/[\w.-]+)*)$/.test(v),
   int: (v) => /^[1-9][0-9]{0,9}$/.test(v),
@@ -52,9 +52,11 @@ const Recipe = z
     command: z.array(z.string()).min(1),
     timeoutMs: z.number().int().positive(),
     readOnly: z.boolean(),
-    // The recipe and its files, as legacy hashes them: the receipt binds it.
+    // The recipe and its files: the receipt binds it.
     hash: z.string().min(1),
     images: z.literal(true).optional(),
+    // The shared check cache volume at /aidenhq-cache, for a check whose manifest opts in (`cache: true`).
+    cache: z.literal(true).optional(),
     // A model credential for this check alone, billed to the check's own envelope.
     model: z.literal(true).optional(),
     // Each spec field's kind, as the recipe declares it; the box reads the values at $AIDENHQ_SPEC.
@@ -67,7 +69,7 @@ export const CheckSpec = z
   .object({
     module: z.string().min(1),
     recipe: Recipe,
-    repo: z.string().regex(/^[\w.-]{1,100}\/[\w.-]{1,100}$/, "owner/name"),
+    repo: Repo,
     sha: z.string().regex(SHA, "a full commit sha"),
     run: z.string().min(1).max(100),
     judge: z.string().min(1).nullable(),
@@ -125,7 +127,7 @@ export async function runCheck(store: Store, b: CheckRequest, o: { now?: Date; l
     if (!added.rows.length) return;
     if (spec.recipe.model) {
       if (!o.limits) throw new Error("a model check needs the install's spend limits");
-      const env = await reserveEnvelope(tx, { ws: b.ws, check: id }, `check:${spec.run}`, envelopeUsd, await o.limits(tx, b.ws));
+      const env = await reserveEnvelope(tx, { ws: b.ws, check: id }, `check:${spec.run}`, await o.limits(tx, b.ws));
       if ("kind" in env) throw new Error(`the check can't start: ${env.why}`);
       await tx.query("update core.sandboxes set envelope = $3 where workspace_id = $1 and id = $2", [b.ws, id, env.id]);
     }

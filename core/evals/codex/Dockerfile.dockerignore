@@ -4,6 +4,7 @@
 !core/image/runtime/bunfig.toml
 !core/launcher/protocol.ts
 !core/image/runner
+!core/image/codex-model-catalog.json
 !core/image/preamble.md
 !core/image/gitconfig
 !core/image/hooks

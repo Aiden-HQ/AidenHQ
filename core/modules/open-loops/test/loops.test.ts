@@ -2,13 +2,17 @@
 // ones to the agent under a claim, and the agent's judgment moves the schedule or closes the task by key; a loop that cannot be
 // chased says why; a missed event is repaired from the open tasks.
 import { afterEach, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { PassCut, type HostApi } from "@aidenhq/core-sdk";
 import { append } from "../../../src/events/index.ts";
 import { AgentId, type TaskId } from "../../../src/kinds/index.ts";
+import { consumerGate } from "../../../src/runtime/index.ts";
 import type { ToolResult } from "../../../src/writes/index.ts";
-import { close, comment, createTask } from "../../../src/work/index.ts";
-import { attachFiling, attachFilingToTask } from "../../../src/work/tasks.ts";
+import { attachFiling, attachFilingToTask, close, comment, createTask, fleetStatus, reopen } from "../../../src/work/index.ts";
 import type { HostWorld } from "../../../test/modhost-world.ts";
+import { moduleDb, strictModuleApi } from "../../../test/module-strict.ts";
 import { until } from "../../../test/until.ts";
+import { handle } from "../src/subscriber.ts";
 import { loopsWorld, rows, scriptLoops } from "./world.ts";
 
 let h: HostWorld | undefined;
@@ -19,16 +23,40 @@ afterEach(async () => {
 
 type Dict = Record<string, unknown>;
 const ORIGIN = { connection: "slack", account: "", conversation: "slack:C1:1700000000.000100", thread: "1700000000.000100", at: "2026-12-01T09:00:00Z" };
+const GMAIL_ORIGIN = { connection: "google_workspace", account: "owner@example.test", conversation: "gmail:t-1", thread: "t-1", at: "2026-12-01T09:00:00Z" };
 const filing = (n: string, evidence: Dict = { origin: ORIGIN, counterparty: { name: "Sam", address: "u-sam" } }) => ({ key: `test:${n}`, filer: "test", evidence });
 const waitingOn = (x: HostWorld, n: string, evidence?: Dict) =>
   x.tx((w) => createTask(w, { title: `Sam: quote ${n}`, assignee: { user: x.ownerId }, by: { kind: "system" }, authority: "external", labels: ["waiting-on"], file: filing(n, evidence) }));
 const tick = (x: HostWorld, slot: string) => x.tx((w) => append(w.tx, w.ws, { source: "open-loops", sourceId: `tick:work:${slot}`, kind: "open-loops.tick", actor: { kind: "system" }, body: { name: "work", slot } }));
+let itemPos = 900_000;
+/** An item event handed to `on_item`, then the work pass its `open-loops.due` asks for (the live kernel delivers that pass). */
+async function deliveredItem(x: HostWorld, e: Record<string, unknown>): Promise<void> {
+  const first = await x.host.workers.invoke("open-loops", "subscriber:open-loops.on_item", { events: [{ ...e, position: String(itemPos++) }] }, 20_000);
+  if (!("ok" in first)) throw new Error(first.why);
+  const effects = Array.isArray(first.value) ? first.value : [];
+  const asksAgain = (out: unknown[]) => out.some((o) => typeof o === "object" && o !== null && "kind" in o && o.kind === "emit");
+  if (!asksAgain(effects)) return;
+  // A pass out of time (a busy machine) asks for another, which the kernel gives it; so does one that left the item to another pass.
+  await until("the item is worked", async () => {
+    const due = await x.host.workers.invoke("open-loops", "subscriber:open-loops.own", { events: [{ position: String(itemPos++), source: "open-loops", kind: "open-loops.due", actor: { kind: "system" }, body: {} }] }, 20_000);
+    if (!("ok" in due)) throw new Error(due.why);
+    return !asksAgain(Array.isArray(due.value) ? due.value : []) && !(await rows(x, "select 1 from mod_open_loops.inbox limit 1")).length;
+  });
+}
 const settled = (x: HostWorld, what: string, check: () => Promise<boolean>) =>
   until(what, async () => {
     await x.core.pass();
     return check();
   });
 const obligation = async (x: HostWorld, key: string) => (await rows(x, "select * from mod_open_loops.obligations where key = $1", [key]))[0];
+/** The loop once a pass has claimed it: the kernel's own pass may be the one that does, and commit after `deliveredItem` returns. */
+const claimed = (x: HostWorld, key: string) =>
+  until(`${key} is claimed`, async () => {
+    const row = await obligation(x, key);
+    return row?.claim ? row : undefined;
+  });
+const laterIso = () => new Date(Date.now() + 60_000).toISOString();
+const futureOrigin = () => ({ ...ORIGIN, at: new Date(Date.now() + 30 * 86_400_000).toISOString() });
 
 let step = 0;
 async function asAgent(x: HostWorld, calls: { tool: string; args: unknown; connection?: string }[]): Promise<Dict[]> {
@@ -74,6 +102,328 @@ test("a waiting-on task is a loop; its due check hands the agent the claim, the 
   const after = await obligation(x, "test:a");
   expect(after.claim).toBeNull();
   expect(new Date(after.next_at).getTime()).toBeGreaterThan(Date.now());
+}, 180_000);
+
+test("a claimed loop waits for its lease before becoming owed again, and the detector does not count it while claimed", async () => {
+  h = await loopsWorld();
+  const x = h;
+  await waitingOn(x, "claim", { origin: futureOrigin(), counterparty: { name: "Sam", address: "u-sam" } });
+  await settled(x, "the loop row exists", async () => Boolean(await obligation(x, "test:claim")));
+  const claim = await handOff(x, "test:claim", "claim-1");
+  const row = await obligation(x, "test:claim");
+  expect(row.claim).toBe(claim);
+  // A live attempt is not a failed ask: the claim leaves the counter at zero.
+  expect(Number(row.fails)).toBe(0);
+  const claimUntil = Date.parse(String(row.claim_until));
+  expect(Date.parse(String(row.next_at))).toBeGreaterThanOrEqual(claimUntil);
+  const stale = async (now: Date) =>
+    (await x.tx((w) => fleetStatus(w.tx, w.ws, now, 0, { gate: consumerGate(x.host) }))).stale_worklist.items.find((i) => i.module === "open-loops");
+  // Twenty minutes into the claim the old one-minute retry would be past its grace; the live lease must keep it out.
+  expect(await stale(new Date(claimUntil - 10 * 60_000))).toBeUndefined();
+  // Once next_at and the detector's ten-minute grace have passed, the row is owed again.
+  expect(await stale(new Date(claimUntil + 11 * 60_000))).toMatchObject({ module: "open-loops", table: "obligations", owed: 1, failing: 0 });
+}, 180_000);
+
+test("the stale worklist flags a loop after five failed asks even while its next check is in the future", async () => {
+  h = await loopsWorld();
+  const x = h;
+  await waitingOn(x, "failing", { origin: futureOrigin(), counterparty: { name: "Sam", address: "u-sam" } });
+  await settled(x, "the loop row exists", async () => Boolean(await obligation(x, "test:failing")));
+  await rows(x, "update mod_open_loops.obligations set fails = 5, next_at = now() + interval '1 hour', claim = null, claim_until = null where key = $1", ["test:failing"]);
+  const item = (await x.tx((w) => fleetStatus(w.tx, w.ws, new Date(), 0, { gate: consumerGate(x.host) }))).stale_worklist.items.find((i) => i.module === "open-loops");
+  expect(item).toMatchObject({ module: "open-loops", table: "obligations", owed: 0, failing: 1 });
+}, 180_000);
+
+test("the worklist counts an ask as failed only after its claim has expired, not while the attempt is live", async () => {
+  h = await loopsWorld();
+  const x = h;
+  await waitingOn(x, "fifth", { origin: futureOrigin(), counterparty: { name: "Sam", address: "u-sam" } });
+  await settled(x, "the loop row exists", async () => Boolean(await obligation(x, "test:fifth")));
+  // Four earlier attempts expired without a judgment; the fifth is due to be claimed now.
+  await rows(x, "update mod_open_loops.obligations set fails = 4, next_at = now(), claim = null, claim_until = null where key = $1", ["test:fifth"]);
+  await tick(x, "five-1");
+  await settled(x, "the fifth attempt is claimed", async () => Boolean((await obligation(x, "test:fifth"))?.claim));
+  expect(Number((await obligation(x, "test:fifth")).fails)).toBe(4);
+  const stale = async () => (await x.tx((w) => fleetStatus(w.tx, w.ws, new Date(), 0, { gate: consumerGate(x.host) }))).stale_worklist.items.find((i) => i.module === "open-loops");
+  // While the fifth attempt runs, the loop is not owed (its next check is the lease) and not failing: it may still succeed.
+  expect(await stale()).toBeUndefined();
+  // The claim expires without a judgment: the next claim counts that failed ask.
+  await rows(x, "update mod_open_loops.obligations set claim_until = now() - interval '1 minute', next_at = now() where key = $1", ["test:fifth"]);
+  await tick(x, "five-2");
+  await settled(x, "the expired attempt is counted when the row is claimed again", async () => Number((await obligation(x, "test:fifth")).fails) === 5);
+  expect(await stale()).toMatchObject({ module: "open-loops", table: "obligations", owed: 0, failing: 1 });
+}, 180_000);
+
+test("reopening a closed loop resets its failures, while refiling an open loop keeps them", async () => {
+  h = await loopsWorld();
+  const x = h;
+  const origin = futureOrigin();
+  const party = { name: "Sam", address: "u-sam" };
+  const id = await waitingOn(x, "reopen", { origin, counterparty: party });
+  await settled(x, "the loop row exists", async () => Boolean(await obligation(x, "test:reopen")));
+  await rows(x, "update mod_open_loops.obligations set fails = 5 where key = $1", ["test:reopen"]);
+  await x.tx((w) => close(w, id, "done", { kind: "system" }));
+  await settled(x, "the closed task closes the loop", async () => Boolean((await obligation(x, "test:reopen")).closed_at));
+  await x.tx((w) => reopen(w, id, { by: x.owner, authority: "owner" }));
+  await settled(x, "the reopened row starts again at zero failures", async () => {
+    const row = await obligation(x, "test:reopen");
+    return row.closed_at == null && Number(row.fails) === 0;
+  });
+  const reopened = await obligation(x, "test:reopen");
+  await rows(x, "update mod_open_loops.obligations set fails = 4 where key = $1", ["test:reopen"]);
+  const refile = (evidence: Dict) =>
+    x.tx((w) =>
+      createTask(w, {
+        title: "Sam: quote reopen",
+        assignee: { user: x.ownerId },
+        by: { kind: "system" },
+        authority: "external",
+        labels: ["waiting-on"],
+        file: { key: "test:reopen", filer: "test", closed: true, reconcile: true, evidence },
+      }),
+    );
+  expect(await refile({ origin, counterparty: party, due: "2026-12-02" })).toBe(id);
+  await settled(x, "the open row's deadline refreshes", async () => new Date((await obligation(x, "test:reopen")).due_at).toISOString() === "2026-12-02T00:00:00.000Z");
+  const after = await obligation(x, "test:reopen");
+  expect(after.fails).toBe(4);
+  expect(new Date(after.next_at).getTime()).toBe(new Date(reopened.next_at).getTime());
+}, 180_000);
+
+test("a chased loop keeps its draft reference through new evidence, exposes delete only where contributed, and a newer chase replaces it", async () => {
+  h = await loopsWorld();
+  const x = h;
+  await waitingOn(x, "draft-gmail", { origin: GMAIL_ORIGIN, counterparty: { name: "Sam", address: "sam@example.test" } });
+  await waitingOn(x, "draft-slack");
+  await settled(x, "both loop rows exist", async () => Boolean(await obligation(x, "test:draft-gmail")) && Boolean(await obligation(x, "test:draft-slack")));
+  // Keep both off the dispatcher until each is handed over on its own.
+  await rows(x, "update mod_open_loops.obligations set next_at = now() + interval '2 days', claim = null, claim_until = null where key in ('test:draft-gmail', 'test:draft-slack')");
+  expect(await rows(x, "select 1 from core.grants g join core.agents a on a.id = g.agent_id where a.workspace_id = $1 and a.key = 'open-loops' and g.connection = 'google_workspace' and g.tool = 'gmail_draft_delete'", [x.ws])).toHaveLength(1);
+
+  // Gmail contributes a delete tool, so the loop names both its draft and delete tools.
+  const gmailClaim = await handOff(x, "test:draft-gmail", "draft-g1");
+  const [gmailDue] = await asAgent(x, [{ tool: "loops_due", args: { claim: gmailClaim } }]);
+  const gmailLoop = (gmailDue?.loops as Dict[])[0] as Dict;
+  expect(gmailLoop).toMatchObject({ key: "test:draft-gmail", chase_with: "gmail_draft", draft: null });
+  expect(gmailLoop.chase_delete_with).toBeUndefined();
+  const [gmailChased] = await asAgent(x, [{ tool: "loop_decide", args: { claim: gmailClaim, rev: gmailLoop.rev, key: "test:draft-gmail", outcome: "chased", draft: "d-gmail-1" } }]);
+  expect(gmailChased?.settled).toBe(true);
+  expect((await obligation(x, "test:draft-gmail")).draft).toBe("d-gmail-1");
+
+  const later = new Date(Date.now() + 60_000).toISOString();
+  await deliveredItem(x, { source: "google_workspace", connection: "google_workspace", kind: "message", at: later, body: { thread: "t-1", id: "m-2", author: "sam@example.test", text: "Sent it this morning." } });
+  const gmailAfter = await claimed(x, "test:draft-gmail");
+  expect(Number(gmailAfter.rev)).toBe(Number(gmailLoop.rev) + 1);
+  const [gmailAgain] = await asAgent(x, [{ tool: "loops_due", args: { claim: String(gmailAfter.claim) } }]);
+  const reread = (gmailAgain?.loops as Dict[])[0] as Dict;
+  expect(reread).toMatchObject({
+    key: "test:draft-gmail",
+    origin: { account: "owner@example.test" },
+    draft: "d-gmail-1",
+    chase_delete_with: "gmail_draft_delete",
+    new_evidence: [expect.objectContaining({ kind: "reply", item: "m-2" })],
+  });
+  const [rechased] = await asAgent(x, [{ tool: "loop_decide", args: { claim: String(gmailAfter.claim), rev: reread.rev, key: "test:draft-gmail", outcome: "chased", draft: "d-gmail-2" } }]);
+  expect(rechased?.settled).toBe(true);
+  expect((await obligation(x, "test:draft-gmail")).draft).toBe("d-gmail-2");
+
+  // Slack contributes no delete tool; the stored draft still comes back with new evidence, and waiting stays unchanged.
+  const slackClaim = await handOff(x, "test:draft-slack", "draft-s1");
+  const [slackDue] = await asAgent(x, [{ tool: "loops_due", args: { claim: slackClaim } }]);
+  const slackLoop = (slackDue?.loops as Dict[])[0] as Dict;
+  expect(slackLoop).toMatchObject({ key: "test:draft-slack", chase_with: "slack_send_message_draft", draft: null });
+  expect(slackLoop.chase_delete_with).toBeUndefined();
+  const [slackChased] = await asAgent(x, [{ tool: "loop_decide", args: { claim: slackClaim, rev: slackLoop.rev, key: "test:draft-slack", outcome: "chased", draft: "d-slack-1" } }]);
+  expect(slackChased?.settled).toBe(true);
+  await deliveredItem(x, { source: "slack", connection: "slack", kind: "message", at: later, body: { resource: "C1", id: "C1:1700000000.000900", thread: "1700000000.000100", author: "u-sam", text: "Sending it now." } });
+  const slackAfter = await claimed(x, "test:draft-slack");
+  const [slackAgain] = await asAgent(x, [{ tool: "loops_due", args: { claim: String(slackAfter.claim) } }]);
+  const slackReread = (slackAgain?.loops as Dict[])[0] as Dict;
+  expect(slackReread).toMatchObject({ key: "test:draft-slack", draft: "d-slack-1", new_evidence: [expect.objectContaining({ kind: "reply" })] });
+  expect(slackReread.chase_delete_with).toBeUndefined();
+  const [waited] = await asAgent(x, [{ tool: "loop_decide", args: { claim: String(slackAfter.claim), rev: slackReread.rev, key: "test:draft-slack", outcome: "waiting" } }]);
+  expect(waited?.settled).toBe(true);
+  const slackWaiting = await obligation(x, "test:draft-slack");
+  expect(slackWaiting.claim).toBeNull();
+  expect(Date.parse(String(slackWaiting.next_at))).toBeGreaterThan(Date.now());
+}, 180_000);
+
+test("withdrawing a chased loop's draft clears its stored reference only when told, so it is not handled twice", async () => {
+  h = await loopsWorld();
+  const x = h;
+  await waitingOn(x, "withdraw", { origin: GMAIL_ORIGIN, counterparty: { name: "Sam", address: "sam@example.test" } });
+  await settled(x, "the loop row exists", async () => Boolean(await obligation(x, "test:withdraw")));
+  await rows(x, "update mod_open_loops.obligations set next_at = now() + interval '2 days', claim = null, claim_until = null where key = $1", ["test:withdraw"]);
+
+  const first = await handOff(x, "test:withdraw", "withdraw-1");
+  const [due1] = await asAgent(x, [{ tool: "loops_due", args: { claim: first } }]);
+  const loop1 = (due1?.loops as Dict[])[0] as Dict;
+  expect(loop1).toMatchObject({ key: "test:withdraw", draft: null, chase_with: "gmail_draft" });
+  const [chased] = await asAgent(x, [{ tool: "loop_decide", args: { claim: first, rev: loop1.rev, key: "test:withdraw", outcome: "chased", draft: "d-w1" } }]);
+  expect(chased?.settled).toBe(true);
+
+  // New activity brings the loop back with the stored draft and the delete tool.
+  const later = new Date(Date.now() + 60_000).toISOString();
+  await deliveredItem(x, { source: "google_workspace", connection: "google_workspace", kind: "message", at: later, body: { thread: "t-1", id: "m-withdraw-1", author: "sam@example.test", text: "Sending it now." } });
+  const before = await claimed(x, "test:withdraw");
+  const [due2] = await asAgent(x, [{ tool: "loops_due", args: { claim: String(before.claim) } }]);
+  const loop2 = (due2?.loops as Dict[])[0] as Dict;
+  expect(loop2).toMatchObject({ key: "test:withdraw", draft: "d-w1", chase_delete_with: "gmail_draft_delete" });
+
+  // A still-valid draft stays stored when the decision does not say it was withdrawn.
+  const [kept] = await asAgent(x, [{ tool: "loop_decide", args: { claim: String(before.claim), rev: loop2.rev, key: "test:withdraw", outcome: "waiting" } }]);
+  expect(kept?.settled).toBe(true);
+  expect(await obligation(x, "test:withdraw")).toMatchObject({ draft: "d-w1" });
+  expect((await obligation(x, "test:withdraw")).chased_at).toBeTruthy();
+
+  const second = await handOff(x, "test:withdraw", "withdraw-2");
+  const [due3] = await asAgent(x, [{ tool: "loops_due", args: { claim: second } }]);
+  const loop3 = (due3?.loops as Dict[])[0] as Dict;
+  expect(loop3).toMatchObject({ key: "test:withdraw", draft: "d-w1", chase_delete_with: "gmail_draft_delete" });
+
+  // Withdrawing clears the stored reference, so a later check does not present it again.
+  const [withdrawn] = await asAgent(x, [{ tool: "loop_decide", args: { claim: second, rev: loop3.rev, key: "test:withdraw", outcome: "waiting", draft_withdrawn: true } }]);
+  expect(withdrawn?.settled).toBe(true);
+  expect(await obligation(x, "test:withdraw")).toMatchObject({ draft: null, chased_at: null });
+
+  const third = await handOff(x, "test:withdraw", "withdraw-3");
+  const [due4] = await asAgent(x, [{ tool: "loops_due", args: { claim: third } }]);
+  const loop4 = (due4?.loops as Dict[])[0] as Dict;
+  expect(loop4).toMatchObject({ key: "test:withdraw", draft: null });
+  expect(loop4.chase_delete_with).toBeUndefined();
+  expect(loop4.draft_untracked).toBeUndefined();
+  const [done] = await asAgent(x, [{ tool: "loop_decide", args: { claim: third, rev: loop4.rev, key: "test:withdraw", outcome: "waiting" } }]);
+  expect(done?.settled).toBe(true);
+}, 180_000);
+
+test("withdrawing a shared draft clears and re-chases the other open loops in that conversation, leaving other conversations alone", async () => {
+  h = await loopsWorld();
+  const x = h;
+  const shared = { ...GMAIL_ORIGIN, conversation: "gmail:t-shared", thread: "t-shared" };
+  const other = { ...GMAIL_ORIGIN, conversation: "gmail:t-other", thread: "t-other" };
+  const idA = await waitingOn(x, "shared-a", { origin: shared, counterparty: { name: "Sam", address: "sam@example.test" } });
+  await waitingOn(x, "shared-b", { origin: shared, counterparty: { name: "Sam", address: "sam@example.test" } });
+  await waitingOn(x, "shared-c", { origin: other, counterparty: { name: "Sam", address: "sam@example.test" } });
+  await settled(x, "all three rows exist", async () => Boolean(await obligation(x, "test:shared-a")) && Boolean(await obligation(x, "test:shared-b")) && Boolean(await obligation(x, "test:shared-c")));
+  await rows(x, "update mod_open_loops.obligations set next_at = now() + interval '2 days', claim = null, claim_until = null where key in ('test:shared-a', 'test:shared-b', 'test:shared-c')");
+
+  // Each loop records the same draft reference; C is in another conversation so must be left alone.
+  for (const [key, slot] of [["test:shared-a", "shared-1"], ["test:shared-b", "shared-2"], ["test:shared-c", "shared-3"]] as const) {
+    const claim = await handOff(x, key, slot);
+    const [due] = await asAgent(x, [{ tool: "loops_due", args: { claim } }]);
+    const loop = (due?.loops as Dict[])[0] as Dict;
+    const [done] = await asAgent(x, [{ tool: "loop_decide", args: { claim, rev: loop.rev, key, outcome: "chased", draft: "d-shared" } }]);
+    expect(done?.settled).toBe(true);
+  }
+  const beforeB = await obligation(x, "test:shared-b");
+  const beforeC = await obligation(x, "test:shared-c");
+
+  // Only A comes back (owner note on its task); B stays quiet with the shared reference.
+  await x.tx((w) => comment(w, idA, { body: "Sam delivered it.", by: { kind: "user", user: x.ownerId } }));
+  await settled(x, "the owner's note makes A due", async () => Number((await obligation(x, "test:shared-a")).rev) > 0);
+  const aClaim = await handOff(x, "test:shared-a", "shared-a2");
+  const [dueA] = await asAgent(x, [{ tool: "loops_due", args: { claim: aClaim } }]);
+  const loopA = (dueA?.loops as Dict[])[0] as Dict;
+  expect(loopA).toMatchObject({ key: "test:shared-a", draft: "d-shared", chase_delete_with: "gmail_draft_delete" });
+  const [delivered] = await asAgent(x, [{ tool: "loop_decide", args: { claim: aClaim, rev: loopA.rev, key: "test:shared-a", outcome: "delivered", note: "https://example.test/delivered", draft_withdrawn: true } }]);
+  expect(delivered?.settled).toBe(true);
+
+  const bAfter = await obligation(x, "test:shared-b");
+  expect(bAfter).toMatchObject({ draft: null, chased_at: null, decision: null });
+  expect(Number(bAfter.rev)).toBe(Number(beforeB.rev) + 1);
+  expect((await rows(x, "select claim is not null or next_at <= now() as due from mod_open_loops.obligations where key = 'test:shared-b'"))[0]?.due).toBe(true);
+  const cAfter = await obligation(x, "test:shared-c");
+  expect(cAfter).toMatchObject({ draft: "d-shared", rev: beforeC.rev });
+  expect(cAfter.chased_at).toBeTruthy();
+
+  // B comes back with no stored draft and is chased afresh.
+  const bClaim = await handOff(x, "test:shared-b", "shared-b2");
+  const [dueB] = await asAgent(x, [{ tool: "loops_due", args: { claim: bClaim } }]);
+  const loopB = (dueB?.loops as Dict[])[0] as Dict;
+  expect(loopB).toMatchObject({ key: "test:shared-b", draft: null });
+  expect(loopB.chase_delete_with).toBeUndefined();
+  const [rechased] = await asAgent(x, [{ tool: "loop_decide", args: { claim: bClaim, rev: loopB.rev, key: "test:shared-b", outcome: "chased", draft: "d-shared-b" } }]);
+  expect(rechased?.settled).toBe(true);
+  expect((await obligation(x, "test:shared-b")).draft).toBe("d-shared-b");
+
+  // Two loops in one claim share the draft: the sibling keeps its rev so this run can still decide it.
+  const same = { ...GMAIL_ORIGIN, conversation: "gmail:t-same", thread: "t-same" };
+  await waitingOn(x, "same-a", { origin: same, counterparty: { name: "Sam", address: "sam@example.test" } });
+  await waitingOn(x, "same-b", { origin: same, counterparty: { name: "Sam", address: "sam@example.test" } });
+  await settled(x, "the same-claim rows exist", async () => Boolean(await obligation(x, "test:same-a")) && Boolean(await obligation(x, "test:same-b")));
+  await rows(x, "update mod_open_loops.obligations set next_at = now(), claim = null, claim_until = null where key in ('test:same-a', 'test:same-b')");
+  await tick(x, "same-1");
+  await settled(x, "both loops share one claim", async () => Boolean((await obligation(x, "test:same-a")).claim) && (await obligation(x, "test:same-a")).claim === (await obligation(x, "test:same-b")).claim);
+  const sameClaim = String((await obligation(x, "test:same-a")).claim);
+  const [sameDue] = await asAgent(x, [{ tool: "loops_due", args: { claim: sameClaim } }]);
+  const chaseLoops = (sameDue?.loops as Dict[]).sort((a, b) => String(a.key).localeCompare(String(b.key)));
+  for (const loop of chaseLoops) {
+    const [done] = await asAgent(x, [{ tool: "loop_decide", args: { claim: sameClaim, rev: loop.rev, key: loop.key, outcome: "chased", draft: "d-same" } }]);
+    expect(done?.settled).toBe(true);
+  }
+  await deliveredItem(x, { source: "google_workspace", connection: "google_workspace", kind: "message", at: laterIso(), body: { thread: "t-same", id: "m-same-1", author: "sam@example.test", text: "Sending it now." } });
+  const claimAgain = String((await claimed(x, "test:same-a")).claim);
+  expect((await obligation(x, "test:same-b")).claim).toBe(claimAgain);
+  const [sameAgain] = await asAgent(x, [{ tool: "loops_due", args: { claim: claimAgain } }]);
+  const rereadLoops = (sameAgain?.loops as Dict[]).sort((a, b) => String(a.key).localeCompare(String(b.key)));
+  const rereadA = rereadLoops[0] as Dict;
+  const rereadB = rereadLoops[1] as Dict;
+  expect(rereadA).toMatchObject({ key: "test:same-a", draft: "d-same" });
+  const [sameDelivered] = await asAgent(x, [{ tool: "loop_decide", args: { claim: claimAgain, rev: rereadA.rev, key: "test:same-a", outcome: "delivered", note: "https://example.test/delivered", draft_withdrawn: true } }]);
+  expect(sameDelivered?.settled).toBe(true);
+  const bSame = await obligation(x, "test:same-b");
+  expect(bSame).toMatchObject({ draft: null, chased_at: null, rev: rereadB.rev, claim: claimAgain });
+  const [sameWaited] = await asAgent(x, [{ tool: "loop_decide", args: { claim: claimAgain, rev: rereadB.rev, key: "test:same-b", outcome: "waiting" } }]);
+  expect(sameWaited?.settled).toBe(true);
+}, 180_000);
+
+test("an upgraded loop chased before draft references were stored reports its draft as untracked until handled", async () => {
+  h = await loopsWorld();
+  const x = h;
+  await waitingOn(x, "legacy", { origin: GMAIL_ORIGIN, counterparty: { name: "Sam", address: "sam@example.test" } });
+  await settled(x, "the loop row exists", async () => Boolean(await obligation(x, "test:legacy")));
+  // Before 0003_draft.sql there was no draft column: an existing chased row comes across with chased_at set and no reference.
+  await rows(x, "alter table mod_open_loops.obligations drop column draft");
+  const migration = readFileSync(new URL("../migrations/0003_draft.sql", import.meta.url), "utf8");
+  const client = await x.db.owner.pool.connect();
+  try {
+    await client.query("begin");
+    await client.query("set local search_path = mod_open_loops");
+    await client.query(migration);
+    await client.query("commit");
+  } finally {
+    client.release();
+  }
+  await rows(x, "update mod_open_loops.obligations set chased_at = now() - interval '3 days', draft = null, next_at = now(), claim = null, claim_until = null where key = 'test:legacy'");
+
+  const claim = await handOff(x, "test:legacy", "legacy-1");
+  const [due] = await asAgent(x, [{ tool: "loops_due", args: { claim } }]);
+  const loop = (due?.loops as Dict[])[0] as Dict;
+  expect(loop).toMatchObject({ key: "test:legacy", draft: null, draft_untracked: true });
+  expect(loop.chase_delete_with).toBeUndefined();
+  expect(loop.chased_at).toBeTruthy();
+
+  // A still-valid untracked draft keeps the warning for the next check.
+  const [waiting] = await asAgent(x, [{ tool: "loop_decide", args: { claim, rev: loop.rev, key: "test:legacy", outcome: "waiting" } }]);
+  expect(waiting?.settled).toBe(true);
+  expect((await obligation(x, "test:legacy")).chased_at).toBeTruthy();
+
+  const second = await handOff(x, "test:legacy", "legacy-2");
+  const [again] = await asAgent(x, [{ tool: "loops_due", args: { claim: second } }]);
+  const reread = (again?.loops as Dict[])[0] as Dict;
+  expect(reread.draft_untracked).toBe(true);
+
+  // Flagging the untracked draft clears the warning.
+  const [handled] = await asAgent(x, [{ tool: "loop_decide", args: { claim: second, rev: reread.rev, key: "test:legacy", outcome: "waiting", draft_withdrawn: true } }]);
+  expect(handled?.settled).toBe(true);
+  expect(await obligation(x, "test:legacy")).toMatchObject({ draft: null, chased_at: null });
+
+  const third = await handOff(x, "test:legacy", "legacy-3");
+  const [clear] = await asAgent(x, [{ tool: "loops_due", args: { claim: third } }]);
+  const loop3 = (clear?.loops as Dict[])[0] as Dict;
+  expect(loop3.draft_untracked).toBeUndefined();
+  expect(loop3.draft).toBeNull();
+  const [finish] = await asAgent(x, [{ tool: "loop_decide", args: { claim: third, rev: loop3.rev, key: "test:legacy", outcome: "waiting" } }]);
+  expect(finish?.settled).toBe(true);
 }, 180_000);
 
 test("a Slack DM loop is read with message_ts: the thread comes back and the judgment is accepted", async () => {
@@ -139,7 +489,7 @@ test("a loop with no conversation (a meeting commitment) cannot be chased and sa
   expect((await x.q("select 1 from core.comments where task_id = $1 and body like '%cannot chase%'", [id])).length).toBe(1);
 }, 180_000);
 
-test("a conversation that cannot be read keeps the loop owed and forbids a chase", async () => {
+test("a conversation that cannot be read keeps the loop owed, backs off for a day and forbids a chase", async () => {
   h = await loopsWorld();
   const x = h;
   await waitingOn(x, "e", { origin: { ...ORIGIN, conversation: "slack:CFAIL:1700000000.000100", thread: "1700000000.000100" }, counterparty: { name: "Sam" } });
@@ -148,6 +498,10 @@ test("a conversation that cannot be read keeps the loop owed and forbids a chase
   const [due] = await asAgent(x, [{ tool: "loops_due", args: { claim } }]);
   const loop = (due?.loops as Dict[])[0] as Dict;
   expect(String(loop.read_failed)).toContain("channel_not_found");
+  const failed = await obligation(x, "test:e");
+  expect(failed.read_failed).toContain("channel_not_found");
+  // The failed read pushes the next look a day out instead of leaving the claim query's 30–60 minute cadence.
+  expect(Date.parse(String(failed.next_at)) - Date.now()).toBeGreaterThan(23 * 60 * 60 * 1000);
   const [refused] = await asAgent(x, [{ tool: "loop_decide", args: { claim, rev: loop.rev, key: "test:e", outcome: "chased", draft: "x" } }]);
   expect(String(refused?.refused)).toContain("could not be read");
   // No outcome is accepted on a read that failed: not delivered, and not a wait that would postpone the retry.
@@ -155,6 +509,42 @@ test("a conversation that cannot be read keeps the loop owed and forbids a chase
     const [r] = await asAgent(x, [{ tool: "loop_decide", args: { claim, rev: loop.rev, key: "test:e", outcome } }]);
     expect(String(r?.refused)).toContain("could not be read");
   }
+  // The claim's 30-minute lease lapsing does not wake another run for the same failed read.
+  await rows(x, "update mod_open_loops.obligations set claim_until = now() - interval '1 minute' where key = $1", ["test:e"]);
+  await tick(x, "5b");
+  const at = (await rows(x, "select position from events.log where source = 'open-loops' and source_id = $1", ["tick:work:5b"]))[0];
+  expect(at?.position).toBeTruthy();
+  await until("the dispatcher runs the tick", async () => {
+    await x.core.pass();
+    const own = (await rows(x, "select position from core.subscriptions where workspace_id = $1 and owner_kind = 'module' and module = 'open-loops' and handler = 'own'", [x.ws]))[0];
+    return own && at && Number(own.position) >= Number(at.position);
+  }, 20_000);
+  const waiting = await obligation(x, "test:e");
+  expect(waiting.claim).toBe(claim);
+  expect(waiting.fails).toBe(failed.fails);
+  // Restore the lease so a background work pass cannot reclaim the row once the reread makes it due.
+  await rows(x, "update mod_open_loops.obligations set claim_until = now() + interval '30 minutes' where key = $1", ["test:e"]);
+  // A successful reread under the same claim clears the failure and restores the normal retry schedule.
+  await rows(x, "update mod_open_loops.obligations set resource = 'C1' where key = $1", ["test:e"]);
+  const [recovered] = await asAgent(x, [{ tool: "loops_due", args: { claim } }]);
+  const readable = (recovered?.loops as Dict[])[0] as Dict;
+  expect(readable.read_failed).toBeUndefined();
+  expect(JSON.stringify(readable.thread)).toContain("(C1:1700000000.000100)");
+  const recoveredRow = await obligation(x, "test:e");
+  expect(recoveredRow.read_failed).toBeNull();
+  expect(Date.parse(String(recoveredRow.next_at))).toBeLessThanOrEqual(Date.now() + 60_000);
+  // A fresh claim after the lease then lets a normal judgment settle the loop and resume its schedule.
+  await rows(x, "update mod_open_loops.obligations set claim = null, claim_until = null where key = $1", ["test:e"]);
+  const retry = await handOff(x, "test:e", "5c");
+  const [again] = await asAgent(x, [{ tool: "loops_due", args: { claim: retry } }]);
+  const reread = (again?.loops as Dict[])[0] as Dict;
+  expect(reread.read_failed).toBeUndefined();
+  const [accepted] = await asAgent(x, [{ tool: "loop_decide", args: { claim: retry, rev: reread.rev, key: "test:e", outcome: "waiting" } }]);
+  expect(accepted?.settled).toBe(true);
+  const resumed = await obligation(x, "test:e");
+  expect(resumed.claim).toBeNull();
+  expect(resumed.read_failed).toBeNull();
+  expect(Date.parse(String(resumed.next_at))).toBeGreaterThan(Date.now());
 }, 180_000);
 
 test("an ordinary message in the chat, with no thread root, is evidence for the open ask in that chat", async () => {
@@ -162,13 +552,12 @@ test("an ordinary message in the chat, with no thread root, is evidence for the 
   const x = h;
   await waitingOn(x, "h");
   await settled(x, "the row exists", async () => Boolean(await obligation(x, "test:h")));
-  const item = (id: string, author: string, at: string) => ({ position: "9", source: "slack", connection: "slack", kind: "message", at, body: { resource: "C1", id, object: id, author, text: "sent" } });
-  const invoke = (e: unknown) => x.host.workers.invoke("open-loops", "subscriber:open-loops.on_item", { events: [e] }, 20_000);
+  const item = (id: string, author: string, at: string) => ({ source: "slack", connection: "slack", kind: "message", at, body: { resource: "C1", id, object: id, author, text: "sent" } });
   // Someone else in the chat, or before the ask, changes nothing; the counterparty answering with a plain message does.
-  await invoke(item("C1:1700000900.000100", "u-other", "2026-12-02T09:00:00Z"));
-  await invoke(item("C1:1700000900.000200", "u-sam", "2026-11-01T09:00:00Z"));
+  await deliveredItem(x, item("C1:1700000900.000100", "u-other", "2026-12-02T09:00:00Z"));
+  await deliveredItem(x, item("C1:1700000900.000200", "u-sam", "2026-11-01T09:00:00Z"));
   expect((await obligation(x, "test:h")).rev).toBe(0);
-  await invoke(item("C1:1700000900.000300", "u-sam", "2026-12-02T09:00:00Z"));
+  await deliveredItem(x, item("C1:1700000900.000300", "u-sam", "2026-12-02T09:00:00Z"));
   const row = await obligation(x, "test:h");
   expect(row.rev).toBe(1);
   expect(row.evidence).toMatchObject([{ by: "u-sam", kind: "reply" }]);
@@ -235,8 +624,8 @@ test("the same promise restated elsewhere joins the loop: its origin is evidence
   const x = h;
   await waitingOn(x, "s");
   await settled(x, "the task becomes a row", async () => Boolean(await obligation(x, "test:s")));
-  // Judged once: not due until the quiet days pass.
-  await rows(x, "update mod_open_loops.obligations set judged_at = now(), next_at = now() + interval '2 days' where key = $1", ["test:s"]);
+  // Judged once: not due until the quiet days pass; drop any claim a background pass took right after adoption.
+  await rows(x, "update mod_open_loops.obligations set judged_at = now(), next_at = now() + interval '2 days', claim = null, claim_until = null where key = $1", ["test:s"]);
   const before = await obligation(x, "test:s");
   // A producer's `same` decision: an evidence filing on the open obligation, with the later message's origin as the vendor gives it.
   const origin = { connection: "google_workspace", account: "owner@example.com", resource: "owner@example.com", thread: "t9", message: "owner@example.com:m9", url: "https://mail.example/t9", at: "2026-12-02T09:00:00Z" };
@@ -264,12 +653,11 @@ test("only a message answers an ask: a label change in its conversation does not
   const x = h;
   await waitingOn(x, "i");
   await settled(x, "the row exists", async () => Boolean(await obligation(x, "test:i")));
-  const item = (kind: string, id: string) => ({ position: "9", source: "slack", connection: "slack", kind, at: "2026-12-02T09:00:00Z", body: { resource: "C1", id, object: id, thread: "1700000000.000100", author: "u-sam", text: "x" } });
-  const invoke = (e: unknown) => x.host.workers.invoke("open-loops", "subscriber:open-loops.on_item", { events: [e] }, 20_000);
-  await invoke(item("label_change", "C1:1700000000.000100:label:1"));
-  await invoke(item("reaction_added", "C1:1700000000.000100:reaction:1"));
+  const item = (kind: string, id: string) => ({ source: "slack", connection: "slack", kind, at: "2026-12-02T09:00:00Z", body: { resource: "C1", id, object: id, thread: "1700000000.000100", author: "u-sam", text: "x" } });
+  await deliveredItem(x, item("label_added", "C1:1700000000.000100:label:1"));
+  await deliveredItem(x, item("reaction_added", "C1:1700000000.000100:reaction:1"));
   expect((await obligation(x, "test:i")).rev).toBe(0);
-  await invoke(item("message", "C1:1700000000.000200"));
+  await deliveredItem(x, item("message", "C1:1700000000.000200"));
   expect((await obligation(x, "test:i")).rev).toBe(1);
 }, 180_000);
 
@@ -279,7 +667,7 @@ test("a filing's raw origin (resource and thread, no conversation) is read first
   await waitingOn(x, "j", { origin: { connection: "slack", account: "", resource: "C1", thread: "abc=def+1", at: "2026-12-01T09:00:00Z" }, counterparty: { name: "Sam", address: "u-sam" } });
   await settled(x, "the row exists", async () => Boolean(await obligation(x, "test:j")));
   expect(await obligation(x, "test:j")).toMatchObject({ thread: "abc=def+1", resource: "C1", conv: "slack:C1:abc-def-1" });
-  await x.host.workers.invoke("open-loops", "subscriber:open-loops.on_item", { events: [{ position: "9", source: "slack", connection: "slack", kind: "message", at: "2026-12-02T09:00:00Z", body: { resource: "C1", id: "C1:1700000000.000200", thread: "abc=def+1", author: "u-sam", text: "x" } }] }, 20_000);
+  await deliveredItem(x, { source: "slack", connection: "slack", kind: "message", at: "2026-12-02T09:00:00Z", body: { resource: "C1", id: "C1:1700000000.000200", thread: "abc=def+1", author: "u-sam", text: "x" } });
   expect((await obligation(x, "test:j")).rev).toBe(1);
 }, 180_000);
 
@@ -294,3 +682,112 @@ test("a workspace-qualified Slack channel in the origin's conversation keeps its
   const [due] = await asAgent(x, [{ tool: "loops_due", args: { claim } }]);
   expect(JSON.stringify((due?.loops as Dict[])[0]?.thread)).toContain("(C9:1700000000.000100)");
 }, 180_000);
+
+test("a date-only due date is that day on the owner's clock, an explicit offset keeps its instant", async () => {
+  h = await loopsWorld();
+  const x = h;
+  await x.q("insert into core.settings (workspace_id, key, value) values ($1, 'timezone', to_jsonb($2::text)) on conflict (workspace_id, key) do update set value = excluded.value", [x.ws, "America/Los_Angeles"]);
+  const origin = { ...ORIGIN, at: "2026-12-01T09:00:00Z" };
+  await waitingOn(x, "dated", { origin, counterparty: { name: "Sam", address: "u-sam" }, due: "2026-12-02" });
+  await waitingOn(x, "stamped", { origin, counterparty: { name: "Sam", address: "u-sam" }, due: "2026-12-02T09:00:00+04:00" });
+  await settled(x, "both are rows", async () => Boolean((await obligation(x, "test:dated")) && (await obligation(x, "test:stamped"))));
+  // Midnight of 2 December in Los Angeles is 08:00 UTC, not 00:00 UTC (the evening of the 1st there).
+  expect(new Date((await obligation(x, "test:dated")).due_at).toISOString()).toBe("2026-12-02T08:00:00.000Z");
+  expect(new Date((await obligation(x, "test:stamped")).due_at).toISOString()).toBe("2026-12-02T05:00:00.000Z");
+}, 60_000);
+
+test("re-filing a waiting-on task with a corrected deadline refreshes or clears the loop's due date", async () => {
+  h = await loopsWorld();
+  const x = h;
+  const origin = { ...ORIGIN, at: "2026-12-01T09:00:00Z" };
+  const party = { name: "Sam", address: "u-sam" };
+  const task = await waitingOn(x, "due-fix", { origin, counterparty: party, due: "2026-12-02" });
+  await settled(x, "the loop is adopted", async () => Boolean(await obligation(x, "test:due-fix")));
+  expect(new Date((await obligation(x, "test:due-fix")).due_at).toISOString()).toBe("2026-12-02T00:00:00.000Z");
+  const refile = (evidence: Dict) =>
+    x.tx((w) =>
+      createTask(w, {
+        title: "Sam: quote due-fix",
+        assignee: { user: x.ownerId },
+        by: { kind: "system" },
+        authority: "external",
+        labels: ["waiting-on"],
+        file: { key: "test:due-fix", filer: "test", closed: true, reconcile: true, evidence },
+      }),
+    );
+  expect(await refile({ origin, counterparty: party, due: "2026-12-09" })).toBe(task);
+  await settled(x, "the loop's due date refreshes", async () => {
+    const due = (await obligation(x, "test:due-fix")).due_at;
+    return due != null && new Date(due).toISOString() === "2026-12-09T00:00:00.000Z";
+  });
+  expect(await refile({ origin, counterparty: party })).toBe(task);
+  await settled(x, "the loop's due date clears", async () => (await obligation(x, "test:due-fix")).due_at == null);
+  expect(await rows(x, "select count(*)::int as n from mod_open_loops.obligations where key = 'test:due-fix'")).toEqual([{ n: 1 }]);
+}, 180_000);
+
+test("event handlers make no host calls: on_task and on_item queue the event and ask for the work pass", async () => {
+  h = await loopsWorld();
+  const x = h;
+  const { ctx, hostCalls } = strictModuleApi(x, "open-loops", 5_000);
+  const item = { position: "950000", source: "slack", connection: "slack", kind: "message", at: "2026-12-02T09:00:00Z", body: { resource: "C1", id: "C1:host-free", object: "C1:host-free", thread: "1700000000.000100", author: "u-sam", text: "x" } };
+  expect(await handle("on_item", { events: [item] }, ctx)).toEqual([{ position: "950000", kind: "emit", event: "open-loops.due", body: {} }]);
+  const task = { position: "950001", source: "core", kind: "task.created", taskId: "t-host-free", body: {} };
+  expect(await handle("on_task", { events: [task] }, ctx)).toEqual([{ position: "950001", kind: "emit", event: "open-loops.due", body: {} }]);
+  expect(hostCalls).toEqual([]);
+  expect(await rows(x, "select handler from mod_open_loops.inbox order by position")).toEqual([{ handler: "on_item" }, { handler: "on_task" }]);
+}, 60_000);
+
+test("a work pass without room leaves its queued event and asks for the next pass", async () => {
+  h = await loopsWorld();
+  const x = h;
+  const event = { position: "960001", source: "core", kind: "task.created", taskId: "t-roomless", body: {} };
+  await rows(x, "insert into mod_open_loops.inbox (position, handler, event) values ('960001', 'on_task', $1)", [JSON.stringify(event)]);
+  const r = await x.host.workers.invoke("open-loops", "subscriber:open-loops.own", { events: [{ position: "960002", source: "open-loops", kind: "open-loops.due", actor: { kind: "system" }, body: {} }] }, 4_500);
+  if (!("ok" in r)) throw new Error(r.why);
+  expect(r.value).toEqual([{ position: "960002", kind: "emit", event: "open-loops.due", body: {} }]);
+  expect(await rows(x, "select position from mod_open_loops.inbox")).toEqual([{ position: "960001" }]);
+}, 60_000);
+
+test("a work pass cut mid-inbox commits the rows it settled, keeps their effects, and the next pass continues", async () => {
+  h = await loopsWorld();
+  const x = h;
+  const first = { position: "970001", source: "core", kind: "task.filed", taskId: "t-loop-1", body: {} };
+  const second = { position: "970002", source: "core", kind: "task.filed", taskId: "t-loop-2", body: {} };
+  await rows(x, "insert into mod_open_loops.inbox (position, handler, event) values ('970001', 'on_task', $1), ('970002', 'on_task', $2)", [JSON.stringify(first), JSON.stringify(second)]);
+  let cut = false;
+  const host = async (fn: string, args: Record<string, unknown>) => {
+    if (fn === "points.read" || fn === "agents.directory") return [];
+    if (fn === "settings.read") return { open_loops_quiet_days: { value: 2 }, timezone: { value: "UTC" } };
+    if (fn === "tasks.find") {
+      if (args["task"] === "t-loop-1") return { tasks: [{ task: "t-loop-1", number: 1, status: "open", labels: ["waiting-on"], filings: [], created_at: "2026-12-01T09:00:00Z" }] };
+      if (!cut) {
+        cut = true;
+        throw new PassCut("the page cut");
+      }
+      return { tasks: [] };
+    }
+    throw new Error(`unexpected host call ${fn}`);
+  };
+  const ctx = {
+    call: { id: "own-cut", signal: new AbortController().signal, deadline: () => Date.now() + 20_000 },
+    db: moduleDb(x, "open-loops"),
+    host,
+    events: { append: () => Promise.reject(new Error("unexpected append")) },
+    http: { fetch: () => Promise.reject(new Error("unexpected http")) },
+    tools: { call: () => Promise.reject(new Error("unexpected tool")) },
+  } as unknown as HostApi;
+  const wake = (position: string) => handle("own", { events: [{ position, source: "open-loops", kind: "open-loops.due", actor: { kind: "system" }, body: {} }] }, ctx);
+  const one = await wake("970100");
+  // The adoption settled before the cut; its effect and a continuation survive, and the cut row waits.
+  expect(one).toEqual([
+    expect.objectContaining({ position: "970100", kind: "create_task", owner: true, key: "open-loops:adopted:t-loop-1" }),
+    { position: "970100", kind: "emit", event: "open-loops.due", body: {} },
+  ]);
+  expect(await rows(x, "select position from mod_open_loops.inbox order by position::bigint")).toEqual([{ position: "970002" }]);
+  expect(await rows(x, "select position from mod_open_loops.deliveries where position like 'own-inbox|%'")).toEqual([]);
+  expect(await rows(x, "select position from mod_open_loops.deliveries where position = 'own|970100'")).toEqual([{ position: "own|970100" }]);
+  // The next pass settles the rest.
+  const two = await wake("970101");
+  expect(two).toEqual([]);
+  expect(await rows(x, "select position from mod_open_loops.inbox")).toEqual([]);
+}, 60_000);

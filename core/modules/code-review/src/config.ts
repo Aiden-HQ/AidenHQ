@@ -1,25 +1,16 @@
 // settings.code_review as the module reads it: the watched repos, each with its class, risk-tier rules and the combos each
 // tier runs at each moment (a preset with by_tier over it). A repo that does not validate is dropped loudly (its error is
-// listed), never half-used. Ported from the legacy service's config.ts; the model-provider fitting and the catalog options
-// went with the service (core's model roles resolve a combo's model at run time).
+// listed), never half-used. A combo's model resolves at run time through core's model roles.
 import { createHash } from "node:crypto";
 import { authorKind, DEFAULT_RULES, parseRules, REPO_CLASSES, TIERS, type AuthorKind, type RepoClass, type Rule, type Tier } from "../recipe/tiers.ts";
 import { isMap, REPO_NAME, text } from "@aidenhq/core-sdk";
+import { ENGINE_NAMES, ENGINES, isEngine, MODEL, type Engine } from "../recipe/engine-types.ts";
 
-export const ENGINES = {
-  codex: { efforts: ["minimal", "low", "medium", "high", "xhigh"] },
-  "claude-code": { efforts: ["low", "medium", "high", "xhigh", "max"] },
-  codegenie: { efforts: ["low", "medium", "high", "xhigh", "max"] },
-  "codex-native": { efforts: ["minimal", "low", "medium", "high", "xhigh"] },
-} as const;
-export type Engine = keyof typeof ENGINES;
-/** What a run can be made by: a combo's engine, or deepsec, which only a repository audit runs (it sets a repo up and scans it; never a PR's reviewer). */
-export type RunEngine = Engine | "deepsec";
-/** The efforts each run engine takes, as the recipe checks them (recipe/engines.ts ENGINES): deepsec has no `max`. */
-export const RUN_EFFORTS: Record<RunEngine, readonly string[]> = { codex: ENGINES.codex.efforts, "claude-code": ENGINES["claude-code"].efforts, codegenie: ENGINES.codegenie.efforts, "codex-native": ENGINES["codex-native"].efforts, deepsec: ["minimal", "low", "medium", "high", "xhigh"] };
+/** The efforts each engine a combo may name takes, as the board and the tools list them. */
+export const comboEfforts = (): Record<string, readonly string[]> => Object.fromEntries(ENGINE_NAMES.map((e) => [e, ENGINES[e].efforts]));
 
 /** One review run's reviewer. A mandatory combo's review gates the repo's merges. */
-export type Combo = { engine: Engine; model: string; effort: string; mandatory: boolean; harness?: string };
+export type Combo = { engine: Engine; model: string; effort: string; mandatory: boolean };
 const MOMENTS = ["on_open", "on_push"] as const;
 export type Moment = "open" | "push";
 export type TierCfg = {
@@ -42,8 +33,11 @@ export type Entry = {
   /** A hash of the repo class and rules: with the author kind, `tierStamp` keys a stored tier. */
   hash: string;
 };
-/** `fleet`: the fleet's GitHub org (lower case, or ""): a repo in it is reviewed with the default entry unless the setting lists it (legacy). */
-export type Config = { repos: Entry[]; errors: string[]; fleet: string; named: string[] };
+/** `fleet`: the fleet's GitHub org (lower case, or ""): a repo of it the setting doesn't name yet is added to it (`awaitsAdd`). `named`: every repo the setting names, stopped ones (`off`) included. */
+export type Config = { repos: Entry[]; errors: string[]; fleet: string; named: string[]; notices: string[] };
+
+/** Whether the module reviews a head by itself: a draft only when the entry reviews drafts, a fork only when it reviews forks automatically. */
+export const reviewsItself = (entry: Entry, p: { draft: boolean; fork: boolean }): boolean => !(p.draft && !entry.drafts) && !(p.fork && entry.forks === "manual");
 
 /** The author kind a stored PR row was classified with, from the facts the row keeps. */
 export const rowAuthorKind = (r: { author?: unknown; association?: unknown; own?: unknown; fork?: unknown }): AuthorKind =>
@@ -52,15 +46,22 @@ export const rowAuthorKind = (r: { author?: unknown; association?: unknown; own?
 /** A stored tier's cache key: the entry hash (repo class and rules) and the author kind it was classified with. */
 export const tierStamp = (entry: Entry, author: AuthorKind): string => `${entry.hash}:${author}`;
 
-/** The repo's entry: the one the setting lists, else the default entry for a repo of the fleet's org, else none (not watched). */
+/** The tier a PR row stored for `head`, when it was read under the entry's present rules (and, unless `author` says otherwise, the row's own author kind). */
+export function storedTier(entry: Entry, row: Record<string, unknown> | undefined, head: string, author: AuthorKind = rowAuthorKind(row ?? {})): { name: Tier; cfg: TierCfg } | undefined {
+  return row?.tier_head === head && row.tier_config === tierStamp(entry, author) ? tierOf(entry, text(row.tier)) : undefined;
+}
+
+/** The repo's entry in the setting, or none (not reviewed). */
 export function entryOf(cfg: Config, repo: string): Entry | undefined {
   const name = repo.toLowerCase();
-  const listed = cfg.repos.find((r) => r.repo === name);
-  // A repo the setting names (even with an entry it refuses) is the setting's: only a repo it never names takes the fleet default.
-  if (listed || cfg.named.includes(name) || !cfg.fleet || !name.startsWith(`${cfg.fleet}/`)) return listed;
-  const made = entry({ repo: name });
-  return "error" in made ? undefined : made;
+  return cfg.repos.find((r) => r.repo === name);
 }
+
+/** A repo of the fleet's org the setting doesn't name yet, neither listed nor stopped: the module adds it (settings.ts `addFleetRepos`). */
+export const awaitsAdd = (cfg: Config, repo: string): boolean => {
+  const name = repo.toLowerCase();
+  return Boolean(cfg.fleet) && name.startsWith(`${cfg.fleet}/`) && REPO_NAME.test(name) && !cfg.named.includes(name);
+};
 
 export const DEFAULT_MODEL = "~deepseek/deepseek-flash-latest";
 const TERRA = "~openai/gpt-terra-latest";
@@ -74,24 +75,23 @@ export const PRESETS = {
     skip: NONE,
     trivial: { on_open: [m("codex", DEFAULT_MODEL, "low")], on_push: [], push_rounds: 0 },
     standard: { on_open: [m("codex", DEFAULT_MODEL, "medium")], on_push: [], push_rounds: 0 },
-    sensitive: { on_open: [m("codex-native", TERRA, "medium")], on_push: [m("codex-native", TERRA, "low")], push_rounds: 1 },
+    sensitive: { on_open: [m("codex", TERRA, "medium")], on_push: [m("codex", TERRA, "low")], push_rounds: 1 },
   },
   standard: {
     skip: NONE,
-    trivial: { on_open: [m("codex-native", LUNA, "medium")], on_push: [], push_rounds: 0 },
-    standard: { on_open: [m("codex-native", TERRA, "medium")], on_push: [m("claude-code", HAIKU, "low")], push_rounds: 1 },
-    sensitive: { on_open: [m("codex-native", TERRA, "medium")], on_push: [m("claude-code", HAIKU, "low")], push_rounds: 2 },
+    trivial: { on_open: [m("codex", LUNA, "medium")], on_push: [], push_rounds: 0 },
+    standard: { on_open: [m("codex", TERRA, "medium")], on_push: [m("claude-code", HAIKU, "low")], push_rounds: 1 },
+    sensitive: { on_open: [m("codex", TERRA, "medium")], on_push: [m("claude-code", HAIKU, "low")], push_rounds: 2 },
   },
   thorough: {
     skip: NONE,
-    trivial: { on_open: [m("codex", DEFAULT_MODEL, "medium")], on_push: [m("codex-native", TERRA, "low")], push_rounds: 1 },
-    standard: { on_open: [m("codex-native", TERRA, "medium"), m("codex", DEFAULT_MODEL, "medium")], on_push: [m("codex-native", TERRA, "low")], push_rounds: 2 },
-    sensitive: { on_open: [m("codex-native", TERRA, "high"), m("claude-code", "anthropic/claude-sonnet-5.5", "high")], on_push: [m("codex-native", TERRA, "medium")], push_rounds: 3 },
+    trivial: { on_open: [m("codex", DEFAULT_MODEL, "medium")], on_push: [m("codex", TERRA, "low")], push_rounds: 1 },
+    standard: { on_open: [m("codex", TERRA, "medium"), m("codex", DEFAULT_MODEL, "medium")], on_push: [m("codex", TERRA, "low")], push_rounds: 2 },
+    sensitive: { on_open: [m("codex", TERRA, "high"), m("claude-code", "anthropic/claude-sonnet-5.5", "high")], on_push: [m("codex", TERRA, "medium")], push_rounds: 3 },
   },
 } satisfies Record<string, Record<Tier, TierCfg>>;
 export type Preset = keyof typeof PRESETS;
 
-const isEngine = (v: unknown): v is Engine => typeof v === "string" && Object.hasOwn(ENGINES, v);
 const isPreset = (v: unknown): v is Preset => typeof v === "string" && Object.hasOwn(PRESETS, v);
 const isClass = (v: unknown): v is RepoClass => REPO_CLASSES.some((c) => c === v);
 const isTier = (v: unknown): v is Tier => TIERS.some((t) => t === v);
@@ -109,15 +109,34 @@ export const gatesAny = (e: Entry) => TIERS.some((t) => gated(e.tiers[t]));
 export const label = (c: { engine: string; model: string; effort: string }) => `${c.engine} · ${c.model} · ${c.effort}`;
 export const sameCombo = (a: Pick<Combo, "engine" | "model" | "effort">, b: Pick<Combo, "engine" | "model" | "effort">) => a.engine === b.engine && a.model === b.model && a.effort === b.effort;
 
-// An OpenRouter id (vendor/name, or a ~alias), a role (`role:checker`), or a bare id.
-export const MODEL = /^(~?[\w.-]+\/[\w.:~-]+|role:(default|checker|advisor)|[\w.:-]{1,100})$/;
 const MAX_COMBOS = 4;
 
-export function combo(raw: unknown): Combo | { error: string } {
-  if (!isMap(raw)) return { error: "a combo is { engine, model, effort }" };
+/** The engine's old name, renamed `codex` (2026-12-12). A file we can't edit may still name it: it reads as `codex`, with a notice from readConfig. */
+const RENAMED_ENGINE = "codex-native";
+
+/** The setting with every reviewer combo's old engine name renamed (what a save writes); `renamed` says whether any was. Reads only the by_tier combos `entry` reads. */
+export function canonicalSetting(doc: unknown): { value: unknown; renamed: boolean } {
+  let renamed = false;
+  const fix = (v: unknown): unknown => {
+    if (!isMap(v) || v.engine !== RENAMED_ENGINE) return v;
+    renamed = true;
+    return { ...v, engine: "codex" };
+  };
+  if (!isMap(doc) || !Array.isArray(doc.repos)) return { value: doc, renamed };
+  const repos = doc.repos.map((r) => {
+    if (!isMap(r) || !isMap(r.by_tier)) return r;
+    const by = Object.fromEntries(Object.entries(r.by_tier).map(([t, v]) => [t, !isMap(v) ? v : Object.fromEntries(Object.entries(v).map(([k, c]) => [k, Array.isArray(c) ? c.map(fix) : c]))]));
+    return { ...r, by_tier: by };
+  });
+  return { value: { ...doc, repos }, renamed };
+}
+
+export function combo(given: unknown): Combo | { error: string } {
+  if (!isMap(given)) return { error: "a combo is { engine, model, effort }" };
+  const raw = given.engine === RENAMED_ENGINE ? { ...given, engine: "codex" } : given;
   const extra = Object.keys(raw).filter((k) => !["engine", "model", "effort", "mandatory"].includes(k));
   if (extra.length) return { error: `unknown field ${extra.join(", ")} (a combo is engine, model, effort and optionally mandatory)` };
-  if (!isEngine(raw.engine)) return { error: `engine is one of ${Object.keys(ENGINES).join(", ")}` };
+  if (!isEngine(raw.engine)) return { error: `engine is one of ${ENGINE_NAMES.join(", ")}` };
   if (typeof raw.model !== "string" || !MODEL.test(raw.model)) return { error: "model is a model id such as ~deepseek/deepseek-flash-latest, or a role (role:checker)" };
   const efforts: readonly string[] = ENGINES[raw.engine].efforts;
   if (typeof raw.effort !== "string" || !efforts.includes(raw.effort)) return { error: `effort for ${raw.engine} is one of ${efforts.join(", ")}` };
@@ -201,7 +220,7 @@ export function readConfig(raw: unknown, fleet = ""): Config {
   const errors: string[] = [];
   const repos: Entry[] = [];
   const doc = raw === undefined || raw === null || raw === "" ? {} : raw;
-  if (!isMap(doc)) return { repos, errors: ["settings.code_review is a map"], fleet: fleet.toLowerCase(), named: [] };
+  if (!isMap(doc)) return { repos, errors: ["settings.code_review is a map"], fleet: fleet.toLowerCase(), named: [], notices: [] };
   if (doc.repos !== undefined && !Array.isArray(doc.repos)) errors.push("settings.code_review.repos is a list of { repo: owner/name, … }");
   const given = Array.isArray(doc.repos) ? doc.repos : [];
   // A repo listed twice is refused whole: which entry counts would be a guess.
@@ -213,5 +232,11 @@ export function readConfig(raw: unknown, fleet = ""): Config {
     else if (twice.has(v.repo)) errors.push(`repos[${i}]: ${v.repo} is listed more than once`);
     else repos.push(v);
   }
-  return { repos, errors, fleet: fleet.toLowerCase(), named: names.filter(Boolean) };
+  // `off`: the repos the owner stopped reviewing, kept so the fleet's org's repos are not added again.
+  const off = doc.off ?? [];
+  if (!Array.isArray(off) || !off.every((r): r is string => typeof r === "string" && REPO_NAME.test(r))) errors.push("settings.code_review.off is a list of owner/name");
+  const stopped = Array.isArray(off) ? off.filter((r): r is string => typeof r === "string").map((r) => r.toLowerCase()) : [];
+  for (const r of stopped.filter((r) => names.includes(r))) errors.push(`${r} is both reviewed and stopped`);
+  const notices = canonicalSetting(doc).renamed ? [`The reviewer engine "${RENAMED_ENGINE}" is now called "codex"; the setting is read that way. Save the setting to use the new name.`] : [];
+  return { repos, errors, fleet: fleet.toLowerCase(), named: [...names.filter(Boolean), ...stopped], notices };
 }

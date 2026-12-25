@@ -24,6 +24,9 @@ export function exec(cmd: string, args: string[], o: { timeoutMs?: number; max?:
 
 export const docker = (args: string[], o: { timeoutMs?: number; max?: number; stdin?: number } = {}) => exec("docker", args, o);
 
+// A `docker run` may pull its image first.
+export const RUN_MS = 10 * 60_000;
+
 /** An image Docker has, pulled first when it doesn't; a failed pull is `onFail`'s error, given Docker's stderr. */
 export async function ensureImage(image: string, timeoutMs: number, onFail: (stderr: string) => Error): Promise<void> {
   if ((await docker(["image", "inspect", image])).exitCode === 0) return;
@@ -37,14 +40,14 @@ export async function ensureImage(image: string, timeoutMs: number, onFail: (std
  *  CLI says "failed to connect to the docker API", older ones "Cannot connect to the Docker daemon". */
 export const daemonGone = (err: unknown): boolean => /Cannot connect to the Docker daemon|failed to connect to the docker API/i.test(err instanceof Error ? err.message : String(err));
 
-// The label names the launcher adds beside protocol.ts's: when a check or build must be killed, and what a build tags.
+// The label names the launcher adds beside protocol.ts's: `deadline` is when a check or job must be killed.
 // `app` marks an app's own network (appnet.ts); `port` and `health` are where an app's health is probed.
 // `config` and `image` are a runner's: the plan it was started under and the runner image it runs.
 // An app's other services carry `service` (their name); its main container `services` (its own first, then theirs, so a
 // missing one is seen), and
 // `health-port` / `health-service` when its health is probed elsewhere than its serving port. `order`: an app container's
 // place in its generation's start order; `oneshot`: a service another waits on to finish, so its clean exit is done, not down.
-export const EXTRA = { deadline: "aidenhq.deadline", tag: "aidenhq.tag", app: "aidenhq.app", port: "aidenhq.port", health: "aidenhq.health", canary: "aidenhq.canary", config: "aidenhq.config", image: "aidenhq.image", service: "aidenhq.service", services: "aidenhq.services", healthPort: "aidenhq.health-port", healthService: "aidenhq.health-service", order: "aidenhq.order", oneshot: "aidenhq.oneshot" } as const;
+export const EXTRA = { deadline: "aidenhq.deadline", app: "aidenhq.app", port: "aidenhq.port", health: "aidenhq.health", canary: "aidenhq.canary", config: "aidenhq.config", image: "aidenhq.image", service: "aidenhq.service", services: "aidenhq.services", healthPort: "aidenhq.health-port", healthService: "aidenhq.health-service", order: "aidenhq.order", oneshot: "aidenhq.oneshot" } as const;
 
 const Inspect = z.array(
   z.object({
@@ -52,6 +55,7 @@ const Inspect = z.array(
     Name: z.string(),
     RestartCount: z.number(),
     Config: z.object({ Labels: z.record(z.string(), z.string()).nullable() }),
+    HostConfig: z.object({ Memory: z.number() }),
     State: z.object({ Status: z.string(), ExitCode: z.number(), OOMKilled: z.boolean(), StartedAt: z.string(), FinishedAt: z.string() }),
   }),
 );
@@ -87,13 +91,13 @@ export async function boxes(sandbox?: string): Promise<Box[]> {
         gen,
         kind: l[LABEL.kind] ?? "",
         deadline: l[EXTRA.deadline] ? Number(l[EXTRA.deadline]) : null,
-        tag: l[EXTRA.tag] ?? null,
         config: l[EXTRA.config] ?? null,
         image: l[EXTRA.image] ?? null,
         service: l[EXTRA.service] ?? null,
         state: created ? "created" : running ? "running" : "exited",
         exitCode: running || created ? null : x.State.ExitCode,
         oom: x.State.OOMKilled,
+        memoryMb: x.HostConfig.Memory > 0 ? Math.round(x.HostConfig.Memory / 1024 / 1024) : null,
         restarts: x.RestartCount,
         startedAt: stamp(x.State.StartedAt),
         finishedAt: running || created ? null : stamp(x.State.FinishedAt),
@@ -210,7 +214,7 @@ export function dockerRuntime(o: { runtimeClass: string; state: string; startMs:
       }
       return out;
     },
-    // A reference pulled only when missing here (compose's own pull policy, legacy's), answered by its repository's digest.
+    // A reference pulled only when missing here (compose's own pull policy), answered by its repository's digest.
     async resolveDigest(ref) {
       let r = await docker(["image", "inspect", "-f", "{{json .RepoDigests}}", ref]);
       if (r.exitCode !== 0) {
@@ -253,10 +257,6 @@ export function dockerRuntime(o: { runtimeClass: string; state: string; startMs:
       return r.stdout.split("\n").filter((x) => x && !x.includes("<none>"));
     },
     async ensureImage(ref, x) {
-      if (!x.pull) {
-        if ((await docker(["image", "inspect", ref])).exitCode !== 0) throw new RuntimeFailed(`${ref} is not in Docker`);
-        return;
-      }
       await ensureImage(ref, x.timeoutMs, (e) => new RuntimeFailed(e));
     },
   };

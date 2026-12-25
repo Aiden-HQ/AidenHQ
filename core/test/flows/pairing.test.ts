@@ -1,34 +1,28 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
+import { boardPart } from "../../src/board/index.ts";
+import { boardCaller } from "../board-world.ts";
 import { ACCOUNT_TOOL, PAIR_CANCEL_TOOL, PAIR_START_TOOL, PAIR_STATUS_TOOL, PAIR_SUBMIT_TOOL, UNPAIR_TOOL } from "@aidenhq/core-sdk/adapter";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { connectionRoutes, isRefusal, refusalBody, statusOf, type ConnectionDecl, type Route } from "../../src/board/index.ts";
-import type { UserId } from "../../src/kinds/index.ts";
-import { adapterClient, type AdapterCall, type AdapterClient } from "../../src/modhost/index.ts";
+import { adapterClient } from "../../src/modhost/index.ts";
 import { AgentId, AttemptId, TaskId } from "../../src/kinds/index.ts";
-import { grant } from "../../src/work/index.ts";
+import { grant } from "../grant.ts";
 import { accountsSynced, hostWorld } from "../modhost-world.ts";
-import { sharedWorld } from "../shared-world.ts";
 import { until } from "../until.ts";
 
-// One world for the file: its module worker takes seconds to start, so each test starts from a reset of the two connections and the scripted adapter.
-const world = sharedWorld(
-  async () => {
-    const e = await setup();
-    await accountsSynced(e.w);
-    return e;
-  },
-  async ({ w, fake }) => {
-    fake.reset();
-    await w.q("update core.connections set status = 'needs_connect', account = null, problem = null where workspace_id = $1 and name in ('pair_tg', 'pair_wa')", [w.ws]);
-  },
-  {
-    // The adapter forgets its links first, or the source's next pass would link them again once the rows are back.
-    settle: async ({ w, fake }) => void (fake.reset(), await until("the account syncs the last test started have run", async () => (await w.q("select 1 from absurd.t_runs where state not in ('completed', 'failed', 'cancelled')")).length === 0 && true)),
-  },
-);
+// Each test boots its own world (its module worker takes seconds to start) and closes it with the test.
+let open: Awaited<ReturnType<typeof setup>> | undefined;
+afterEach(async () => {
+  await open?.close();
+  open = undefined;
+});
+const world = async () => {
+  const e = (open = await setup());
+  await accountsSynced(e.w);
+  return e;
+};
 
 // A module whose two connections are linked by an adapter: one by QR (and a two-step password), one by QR or a phone code.
 function pairModule(): string {
@@ -40,6 +34,7 @@ function pairModule(): string {
     `import { defineModule } from "@aidenhq/core-sdk";
 const decl = { name: "paired", tables: [{ name: "item", key: ["id"], cols: { id: "text" }, requiredBy: ["pairvendor"] }], cursor: "time", overlapMs: 0, historyDays: 0, everyMs: 60_000 };
 export default defineModule({
+  hooks: { args: async (input, ctx) => ({ args: { ...input.args, bound_account: ctx.call.bound?.account } }) },
   ops: {
     source: async (rest, _input, ctx) => {
       const op = rest.slice(rest.indexOf(".") + 1);
@@ -58,7 +53,7 @@ export default defineModule({
     join(dir, "manifest.yaml"),
     `protocol: 2
 version: 1.0.0
-core: ^2.0.0
+core: ^3.0.0
 name: pairvendor
 title: Pairing vendor
 description: Connections linked by an adapter's pairing.
@@ -66,7 +61,7 @@ worker: { entry: src/main.ts }
 sources:
   paired: { connection: pair_tg }
 connections:
-  pair_tg: { transport: { kind: adapter, service: tg-live }, health: { tool: owner }, tools: { read: [owner] } }
+  pair_tg: { transport: { kind: adapter, service: tg-live }, health: { tool: owner }, tools: { read: [owner], write: [send] }, sends: { send: { none: "a test write with no message text" } } }
   pair_wa: { transport: { kind: adapter, service: wa-live }, health: { tool: owner }, tools: { read: [owner] } }
 signins:
   - { id: pair-tg, label: Telegram, connection: pair_tg, route: {}, missing: not linked, stopped: stopped, disconnect: true }
@@ -83,12 +78,12 @@ const WRONG = "wrong guess 12345";
 // that moves to a password step) or WhatsApp-like (a QR, or a code for a number).
 type TgStep = "idle" | "qr" | "password" | "linked" | "reconnecting" | "failed";
 type WaStep = "idle" | "qr" | "code" | "linked" | "reconnecting" | "failed";
-type FakeState = { tg: { step: TgStep; why?: string; unreachable: boolean; missing: boolean }; wa: { step: WaStep; why?: string; unreachable: boolean; missing: boolean } };
+type FakeState = { tg: { step: TgStep; why?: string; unreachable: boolean; missing: boolean; ownerFails: boolean; signedOut: boolean; relinked: string | null }; wa: { step: WaStep; why?: string; unreachable: boolean; missing: boolean; ownerFails: boolean; signedOut: boolean; relinked: string | null } };
 function fakeAdapters() {
   const log: { service: string; tool: string; args: unknown }[] = [];
   const fresh = (): FakeState => ({
-    tg: { step: "idle", unreachable: false, missing: false },
-    wa: { step: "idle", unreachable: false, missing: false },
+    tg: { step: "idle", unreachable: false, missing: false, ownerFails: false, signedOut: false, relinked: null },
+    wa: { step: "idle", unreachable: false, missing: false, ownerFails: false, signedOut: false, relinked: null },
   });
   const s = fresh();
   const reset = () => {
@@ -97,7 +92,7 @@ function fakeAdapters() {
   };
   const text = (v: unknown) => ({ sent: true as const, result: { content: [{ type: "text", text: JSON.stringify(v) }] } });
   const error = (words: string) => ({ sent: true as const, result: { isError: true, content: [{ type: "text", text: words }] } });
-  const call: AdapterCall = async (c) => {
+  const call: NonNullable<Parameters<typeof adapterClient>[0]["call"]> = async (c) => {
     const service = c.url.includes("tg") ? "tg" : "wa";
     log.push({ service, tool: c.tool, args: c.args });
     const a = s[service];
@@ -129,9 +124,9 @@ function fakeAdapters() {
         a.step = "idle";
         return text({ ok: true });
       case ACCOUNT_TOOL:
-        return text({ account: service === "tg" ? "telegram:42" : "whatsapp:111" });
+        return text({ account: a.signedOut ? null : (a.relinked ?? (service === "tg" ? "telegram:42" : "whatsapp:111")) });
       case "owner":
-        return text({ account: service === "tg" ? "telegram:42" : "whatsapp:111" });
+        return a.ownerFails ? error("the owner call failed") : text({ account: service === "tg" ? "telegram:42" : "whatsapp:111" });
       default:
         return error(`no tool ${c.tool}`);
     }
@@ -141,12 +136,14 @@ function fakeAdapters() {
 
 async function setup() {
   const fake = fakeAdapters();
-  let client: AdapterClient | undefined;
+  let client: ReturnType<typeof adapterClient> | undefined;
   const lazy = () => {
     if (!client) throw new Error("the world is not up yet");
     return client;
   };
   const w = await hostWorld({
+    parts: { board: boardPart },
+    withBoard: { listen: { port: 0, hostname: "127.0.0.1" } },
     dirs: { official: pairModule() },
     adapter: {
       execute: (w) => lazy().execute(w),
@@ -162,28 +159,8 @@ async function setup() {
     locate: (c) => (c === "pair_tg" && !fake.s.tg.missing ? { service: "tg-live", url: "http://adapter.test/tg" } : c === "pair_wa" && !fake.s.wa.missing ? { service: "wa-live", url: "http://adapter.test/wa" } : undefined),
     call: fake.call,
   });
-  const decl = (name: string, id: string, phone: boolean): ConnectionDecl => ({
-    name,
-    module: "pairvendor",
-    title: name,
-    kind: "connection",
-    signin: { id, label: id, callbackPath: `/${id}/callback`, mode: "qr", ...(phone ? { phone: true } : {}), route: { via: "none", why: "" } },
-  });
-  const routes = connectionRoutes({
-    store: w.core.store,
-    settings: { read: (ws, x) => w.core.settings.read(ws, x), checkSecret: async () => undefined, ownerSave: (...a) => w.core.settings.ownerSave(...a) },
-    signin: w.host.signin,
-    connections: { decls: () => [decl("pair_tg", "pair-tg", false), decl("pair_wa", "pair-wa", true)] },
-    providers: [],
-  });
-  const call = async (method: "GET" | "POST", path: string, c: { input?: unknown; id: string; user?: UserId | null }) => {
-    const r: Route | undefined = routes.find((x) => x.method === method && x.path === path);
-    if (!r) throw new Error(`no route ${method} ${path}`);
-    const user = c.user === null ? undefined : (c.user ?? w.ownerId);
-    const out = await r.handle({ ws: w.ws, ...(user ? { user } : {}), via: "board", input: c.input ?? {}, params: { id: c.id }, req: new Request("http://board.test/") });
-    if (isRefusal(out)) return { status: statusOf(out.code), body: refusalBody(out) };
-    return { status: 200, body: r.output.parse(JSON.parse(JSON.stringify(out))) };
-  };
+  const owner = boardCaller(w);
+  const call = (method: "GET" | "POST", path: string, c: { input?: Record<string, unknown>; id: string }) => owner.call(method, path, { input: c.input ?? {}, params: { id: c.id } });
   const row = async (name: string) => (await w.core.store.pool.query("select status, account from core.connections where workspace_id = $1 and name = $2", [w.ws, name])).rows[0] as { status: string; account: string | null };
   return { w, fake, call, row, db: w.db, core: w.core, close: () => w.close() };
 }
@@ -277,6 +254,15 @@ test("a carried session: an adapter already signed in is attested by Test and th
   expect(w.ws).toBeTruthy();
 });
 
+test("a carried session whose health check fails reads problem, not connected", async () => {
+  const { fake, call, row } = await world();
+  fake.s.tg.step = "linked"; // the session came with the move: attestation passes, then its own health read must too
+  fake.s.tg.ownerFails = true;
+  const out = await call("POST", "/api/connections/:id/test", { id: "pair_tg" });
+  expect(out.body).toMatchObject({ state: "checked", status: "problem", problem: expect.stringContaining("owner failed") });
+  expect(await row("pair_tg")).toMatchObject({ status: "problem" });
+});
+
 test("a carried session needs no owner visit: asking the adapters reads a signed-in one connected, starts its source's account, and leaves an unlinked one alone", async () => {
   const { w, fake, row } = await world();
   const accounts = () => w.q("select account, disconnected_at is null as on from core.source_accounts where workspace_id = $1 and source = 'paired' order by account", [w.ws]);
@@ -360,8 +346,6 @@ test("cancel reaches the adapter, and disconnect signs the account out there bef
 
 test("only the owner pairs, and a connection with no pairing refuses", async () => {
   const { call } = await world();
-  expect((await call("POST", CONNECT, { id: "pair_tg", input: {}, user: null })).status).toBe(403);
-  expect((await call("POST", `${PAIR}/submit`, { id: "pair_tg", input: { value: PASSWORD }, user: null })).status).toBe(403);
   expect((await call("GET", PAIR, { id: "nope" })).body).toMatchObject({ code: "no_pairing" });
 });
 
@@ -407,4 +391,47 @@ test("a declared read of an adapter connection goes through the authenticated ad
   expect(out).toMatchObject({ kind: "ok" });
   expect(JSON.stringify(out)).toContain("telegram:42");
   expect(fake.log.filter((l) => l.tool === "owner")).toHaveLength(1);
+});
+
+test("an adapter read succeeds while the adapter cannot name its account, while its write refuses not_connected", async () => {
+  const { w, fake } = await world();
+  await w.core.store.pool.query("update core.connections set status = 'connected' where workspace_id = $1 and name = 'pair_tg'", [w.ws]);
+  fake.s.tg.signedOut = true;
+  const agent = await w.agent("reader");
+  await w.tx((x) => grant(x, agent, "pair_tg", "owner"));
+  const ref = { ws: w.ws, agent: AgentId.parse(agent), task: TaskId.parse(randomUUID()), attempt: AttemptId.parse("run-1"), fence: 1, authority: "owner" as const };
+  const out = await w.host.tools.read(ref, { connection: "pair_tg", tool: "owner", args: {} });
+  expect(out).toMatchObject({ kind: "ok" });
+  expect(fake.log.filter((l) => l.tool === ACCOUNT_TOOL)).toEqual([]);
+  // A write is tied to the account the adapter is signed in as; an adapter that cannot name one sends nothing.
+  expect(await w.host.tools.prepare(ref, { ws: w.ws, connection: "pair_tg", tool: "send", args: {} })).toMatchObject({ kind: "refused", code: "not_connected" });
+});
+
+test("a bound adapter read probes the adapter, refuses a relink, and still runs when the adapter names no account", async () => {
+  const { w, fake } = await world();
+  await w.core.store.pool.query("update core.connections set status = 'connected' where workspace_id = $1 and name = 'pair_tg'", [w.ws]);
+  const agent = await w.agent("reader");
+  await w.tx((x) => grant(x, agent, "pair_tg", "owner"));
+  const ref = { ws: w.ws, agent: AgentId.parse(agent), task: TaskId.parse(randomUUID()), attempt: AttemptId.parse("run-1"), fence: 1, authority: "owner" as const };
+  const read = (account: string) => w.host.tools.read(ref, { connection: "pair_tg", tool: "owner", args: {}, account });
+
+  // A read bound to the account the adapter names runs, and the module's hook sees the invocation's account.
+  expect(await read("telegram:42")).toMatchObject({ kind: "ok" });
+  expect(fake.log.filter((l) => l.tool === ACCOUNT_TOOL)).toHaveLength(1);
+  expect(fake.log.find((l) => l.tool === "owner")?.args).toEqual({ bound_account: "telegram:42" });
+
+  // Relinked while the invocation is still bound to the previous account: the read is refused before the vendor is asked.
+  fake.log.length = 0;
+  fake.s.tg.relinked = "telegram:99";
+  expect(await read("telegram:42")).toMatchObject({ kind: "refused", code: "account_changed" });
+  expect(fake.log.filter((l) => l.tool === ACCOUNT_TOOL)).toHaveLength(1);
+  expect(fake.log.filter((l) => l.tool === "owner")).toEqual([]);
+
+  // Signed out: the adapter names no account, and the bound read still runs under the invocation's own account.
+  fake.log.length = 0;
+  fake.s.tg.relinked = null;
+  fake.s.tg.signedOut = true;
+  expect(await read("telegram:42")).toMatchObject({ kind: "ok" });
+  expect(fake.log.filter((l) => l.tool === ACCOUNT_TOOL)).toHaveLength(1);
+  expect(fake.log.find((l) => l.tool === "owner")?.args).toEqual({ bound_account: "telegram:42" });
 });

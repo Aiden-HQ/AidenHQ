@@ -1,5 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
-import { OPENROUTER_PICKS } from "../../src/models/index.ts";
+import type { AgentId } from "../../src/kinds/index.ts";
+import { createTask } from "../../src/work/index.ts";
+import { OPENROUTER_PICKS } from "../fake-openrouter.ts";
 import { answer, loopWorld, type LoopWorld } from "../loop-world.ts";
 import { until } from "../until.ts";
 
@@ -9,8 +11,7 @@ afterEach(async () => {
   w = undefined;
 });
 
-// An agent's manifest `model` and `effort` (core.agents.model/effort) run its tasks where it has no pick of its own, as
-// legacy's admission ran them; a routine's role on the task resolves the same way.
+// An agent's manifest `model` and `effort` (core.agents.model/effort) run its tasks where it has no pick of its own; a routine's role on the task resolves the same way.
 test("an agent's declared model and effort run its tasks; its own pick and the task's model still win", async () => {
   w = await loopWorld();
   const reviewer = await w.agent("ui-reviewer");
@@ -42,4 +43,28 @@ test("a routine's own model runs its tasks", async () => {
   const task = await until("the routine's run", async () => (await w!.q("select id from core.tasks where title = 'sweep'"))[0]?.id);
   await w.settled(task);
   expect((await w.specs(agent)).at(-1)?.model).toBe(OPENROUTER_PICKS.checker.model);
+});
+
+test("a task's own model runs where its agent's pick is no longer listed; an effort alone still needs the agent's model", async () => {
+  w = await loopWorld();
+  const l = w;
+  const agent = await l.agent("stale");
+  await l.q("update core.agents set models = $2 where id = $1", [agent, JSON.stringify({ openrouter: { model: "gone/retired-model", effort: "high" } })]);
+  // A task the owner set a model or an effort on, from its first run.
+  const task = (title: string, executor: object) =>
+    l.tx(async (x) => {
+      const t = await createTask(x, { title, body: "Do the work.", assignee: { agent: agent as AgentId }, by: l.owner, authority: "owner" });
+      await x.tx.query("update core.tasks set executor = $2 where id = $1", [t, JSON.stringify(executor)]);
+      return t;
+    });
+  l.replyAs(agent, { events: answer("Done on the task's model.") });
+  const own = await task("its own model", { model: OPENROUTER_PICKS.checker.model, provider: "openrouter" });
+  await l.settled(own);
+  expect((await l.specs(agent)).at(-1)).toMatchObject({ model: OPENROUTER_PICKS.checker.model, effort: "high" });
+  const boxes = (await l.specs(agent)).length;
+
+  const effort = await task("only an effort", { effort: "low" });
+  await l.settled(effort);
+  expect(await l.attempts(effort)).toMatchObject([{ state: "failed", why: expect.stringContaining("gone/retired-model") }]);
+  expect(await l.specs(agent)).toHaveLength(boxes);
 });

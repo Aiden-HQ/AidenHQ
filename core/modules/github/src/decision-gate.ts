@@ -1,12 +1,12 @@
 import { z, type HostApi } from "@aidenhq/core-sdk";
-import { Refused, type GitHub } from "./client.ts";
+import { MEMBERS, Refused, type GitHub } from "./client.ts";
 import { RateLimitedRead } from "./rate.ts";
 
 // The one gate every needs-decision escalation passes (the label tool and the decision verdict), so the owner is asked only
-// for what is theirs: authority that is real (money, a credential, a security trade-off), or a change that reverses a decision
-// they recorded. Everything else is the fleet's call, or the repo's own maintainers'.
+// for what is theirs: authority that is real (money, a credential, a security trade-off), a change that reverses a decision
+// they recorded (user_visible, cited), or a fix that changes a default every agent or install uses (large_impact, evidence
+// only). Everything else is the fleet's call, or the repo's own maintainers'.
 
-const MEMBERS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 const NAME = "[A-Za-z0-9_.-]{1,100}";
 const ISSUE_URL = new RegExp(`^https://github\\.com/(${NAME})/(${NAME})/(?:issues|pull)/(\\d{1,10})(?:[#?/].*)?$`);
 const ISSUE_REF = new RegExp(`^(${NAME})/(${NAME})#(\\d{1,10})$`);
@@ -51,19 +51,31 @@ function cited(ref: string): { kind: "thread"; repo: string; number: number } | 
   return DOC.test(t) || MEMORY.test(t) ? { kind: "text" } : undefined;
 }
 
-/** A cited thread must exist, be another one than the issue itself, and hold a member's word (the author's, or a comment). */
+const THREAD_PAGES = 10;
+
+/** Whether any record `path` lists (a page of 100 at a time, at most THREAD_PAGES) carries a member's word. */
+async function memberWord(gh: GitHub, path: string): Promise<boolean> {
+  for (let page = 1; page <= THREAD_PAGES; page++) {
+    const batch = z.array(z.object({ author_association: z.string().optional(), state: z.string().optional() })).parse(await gh.get(path, { per_page: 100, page }));
+    // A pending review is its author's draft, not yet anyone's word.
+    if (batch.some((c) => c.state !== "PENDING" && MEMBERS.has(String(c.author_association ?? "")))) return true;
+    if (batch.length < 100) return false;
+  }
+  return false;
+}
+
+/** A cited thread must exist, be another one than the issue itself, and hold a member's word (the author's, a comment, or a submitted review of a pull request). */
 async function threadProblem(gh: GitHub, t: { repo: string; number: number }, self: Target, number: number): Promise<string | undefined> {
   if (t.repo.toLowerCase() === self.repo.toLowerCase() && t.number === number) return "decision_ref is this issue itself: cite the earlier decision it reverses";
   const base = `/repos/${t.repo}/issues/${t.number}`;
-  let issue: { author_association?: string | undefined };
-  let comments: { author_association?: string | undefined }[];
+  let member: boolean;
   try {
-    issue = await gh.get(base);
-    comments = z.array(z.object({ author_association: z.string().optional() })).parse(await gh.get(`${base}/comments`, { per_page: 100 }));
+    const issue = z.object({ author_association: z.string().optional(), pull_request: z.unknown().optional() }).parse(await gh.get(base));
+    member = MEMBERS.has(String(issue.author_association ?? "")) || (await memberWord(gh, `${base}/comments`)) || (issue.pull_request !== undefined && (await memberWord(gh, `/repos/${t.repo}/pulls/${t.number}/reviews`)));
   } catch (err) {
     return `decision_ref ${t.repo}#${t.number} can't be read (${err instanceof Error ? err.message.slice(0, 120) : String(err)}): cite a thread this install can read`;
   }
-  return [issue, ...comments].some((c) => MEMBERS.has(String(c.author_association ?? ""))) ? undefined : `decision_ref ${t.repo}#${t.number} holds no word of a member of ${t.repo}: cite where the owner decided`;
+  return member ? undefined : `decision_ref ${t.repo}#${t.number} holds no word of a member of ${t.repo}: cite where the owner decided`;
 }
 
 /** Where a trusted collaborator (a person, never an App's cleanup) already took needs-decision off this issue: the answer is on it, so it is never asked again. */

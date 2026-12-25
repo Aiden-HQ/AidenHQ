@@ -16,8 +16,6 @@
 //                 `# apt-source: https://repo.example/apt stable main` (a repository: url, suite, component), repeated for
 //                 more. A pin with no declaration fails with the line to add; an unpinned install in a command that declares
 //                 a repository fails too.
-//   host pins     ops/vm/pins.json (read by ops/vm/setup.sh): `apt` for every release, `releases.<codename>.apt` for one;
-//                 each dated from the file's `repos` as that release reads them, then its distro's pockets.
 // Dated (only pins a change adds or alters, against the base): images, actions, npm, PyPI, apt pins, GitHub release
 // downloads, and digest-pinned image strings in code. Each must be 7+ days old or be a security exception in
 // .github/supply-chain-exceptions.yaml read from the head, so a fix and its exception land in one PR and the code review
@@ -26,8 +24,8 @@
 // source lists) is a printed warning, not a failure (the gates fail open); a pin the registry contradicts (an action's tag is another commit) fails.
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { DAY, fetchRetry, parseImage, publishedAt, readExceptions } from "./best-version.ts";
-import type { Exception, FetchError } from "./best-version.ts";
+import { DAY, errText, fetchError, fetchRetry, parseImage, publishedAt, readExceptions } from "./best-version.ts";
+import type { Exception } from "./best-version.ts";
 
 export interface Pin { kind: string; name: string; package: string; version?: string; digest?: string; sha?: string; at: string; sources?: string[]; release?: string }
 // What the `# apt-source:` lines above the next apt install hold: `sources` are the repositories (`url suite component`) its
@@ -43,14 +41,9 @@ const COMPOSE = /(^|\/)(docker-)?compose[^/]*\.ya?ml$/;
 const WORKFLOW = /(^|\/)\.github\/(workflows\/[^/]+|actions\/[^/]+\/action)\.ya?ml$/;
 const SHELL = /\.sh$/;
 const CODE = /\.(m?js|ts)$/;
-const HOST_PINS = /(^|\/)ops\/vm\/pins\.json$/;
 const MODULE = /^modules\/[^/]+\/module\.yaml$/;
 const SKIP = /(^|\/)(node_modules|test\/fixtures)\//;
 const DIGEST = /@sha256:[0-9a-f]{64}$/;
-const DEFAULT_RELEASE = "noble"; // a host file that names no release: Ubuntu 24.04 (hosts are amd64)
-// A repository line as the host reads it on that release ($codename, $(. /etc/os-release …), $arch; pins.json's {distro}
-// and {codename}).
-const onRelease = (s: string, release: string, distro = "ubuntu") => s.replace(/\{(distro|codename)\}/g, (x: string, k: string) => (k === "distro" ? distro : release)).replace(/\$\{?(\w+)\}?/g, (x: string, k: string) => (({ codename: release, VERSION_CODENAME: release, arch: "amd64" }) as Record<string, string>)[k] ?? x).replace(/"?\$\(\.\s*\/etc\/os-release.*$/, release);
 // The release's own repositories, tried after any the file adds: where a pinned distro package (fail2ban=…) is dated.
 // A suite deb.debian.org no longer carries (`DEBIAN_ARCHIVE`) is read from archive.debian.org instead.
 // Debian's point releases fold some fixes into the release suite, while the rest live in its -updates pocket and in the
@@ -92,7 +85,7 @@ const suggestion = (from?: string) => {
   const suite = from?.split(/[:@-]/).find((p) => SUITES[p]);
   return `# apt-source: ${suite ? `${SUITES[suite]} ${suite}` : "<debian|ubuntu> <suite>"}`;
 };
-export const wanted = (path: string) => !SKIP.test(path) && (DOCKERFILE.test(path) || COMPOSE.test(path) || WORKFLOW.test(path) || SHELL.test(path) || CODE.test(path) || HOST_PINS.test(path) || MODULE.test(path));
+export const wanted = (path: string) => !SKIP.test(path) && (DOCKERFILE.test(path) || COMPOSE.test(path) || WORKFLOW.test(path) || SHELL.test(path) || CODE.test(path) || MODULE.test(path));
 
 // The delimiter of the first here-document a line opens, with quoted text as data: `echo 'a << b'` opens none, and
 // `<<'EOF'` names EOF. `<<<` is a here-string, not a here-document, and so is `<<` with no word after it (a redirection of
@@ -205,7 +198,7 @@ function commands(text: string, at: string, state: State, pins: Pin[], problems:
     let undeclared = false;
     installs = true;
     for (const a of args.filter((x) => !x.startsWith("-") && !x.startsWith("./") && !x.startsWith("/") && !x.startsWith("$"))) {
-      const [pkg, ver] = a.split("=") as [string, string | undefined];
+      const [pkg = "", ver] = a.split("=");
       if (!ver) { if (state.repo || state.added || m.index! > added) state.apt.push(`${at}: apt install ${pkg} after an apt repository is declared or added: pin it (${pkg}=<version>) or install it before the repository`); }
       else if (!state.sources.length) {
         // One report per line: every pin on it needs the same declaration.
@@ -325,35 +318,14 @@ function modulePins(path: string, text: string): { pins: Pin[]; problems: string
 }
 
 /**
- * ops/vm/pins.json: one apt pin per package and release, with the file's repositories as that release reads them. A file
- * with no releases dates its top-level `apt` for DEFAULT_RELEASE (as scanFile does for a host script naming none); an `apt`
- * block no release can read (not an object of pins, or under a release that isn't an object) is a problem, never skipped.
- */
-function hostPins(path: string, text: string): { pins: Pin[]; problems: string[] } {
-  const j = JSON.parse(text);
-  const at = `${path}:${text.split("\n").findIndex((l) => /"apt"\s*:/.test(l)) + 1}`;
-  const lineOf = (name: string, version: string) => text.split("\n").findIndex((l) => l.includes(`"${name}": "${version}"`)) + 1;
-  const obj = (x: unknown) => x !== null && typeof x === "object" && !Array.isArray(x);
-  const problems: string[] = [];
-  if (j.apt !== undefined && !obj(j.apt)) problems.push(`${at}: \`apt\` is not an object of package pins`);
-  if (j.releases !== undefined && !obj(j.releases)) problems.push(`${path}: \`releases\` is not an object of releases: its apt pins can't be dated`);
-  const releases: Record<string, any> = obj(j.releases) && Object.keys(j.releases).length ? j.releases : { [DEFAULT_RELEASE]: { distro: "ubuntu" } };
-  const pins = Object.entries(releases).flatMap(([release, r]) => {
-    if (!obj(r) || (r.apt !== undefined && !obj(r.apt))) { problems.push(`${path}: release ${release} is not an object with an \`apt\` object: its pins can't be dated`); return []; }
-    const sources = [...Object.values((j.repos ?? {}) as Record<string, string>).map((s) => onRelease(s, release, r.distro)), ...distroSources(release, r.distro)];
-    return Object.entries({ ...(obj(j.apt) ? j.apt : {}), ...(r.apt ?? {}) } as Record<string, string>).map(([name, version]) =>
-      ({ kind: "apt", name, package: name, version, sources, release, at: `${path}:${lineOf(name, version)}` }));
-  });
-  return { pins, problems };
-}
-
-/**
  * One file's pins and its unpinned problems. `apt` are the apt problems (a pin that declares no source, a declaration that can't be
  * read, an unpinned install beside a repository): CI fails on them, while a module's image build (which also runs this) judges
  * digests, not apt sources.
  */
 export function scanFile(path: string, text: string): { pins: Pin[]; problems: string[]; apt: string[] } {
-  if (HOST_PINS.test(path)) return { ...hostPins(path, text), apt: [] };
+  // A release download whose tag names a variable the file sets on a line of its own (`V=1.2.3` ... `releases/download/v$V/`) is the pin of that value.
+  const vars = new Map([...text.matchAll(/^([A-Z][A-Z0-9_]*)=([\w.-]+)$/gm)].map((m) => [m[1]!, m[2]!]));
+  if (vars.size) text = text.replace(/(releases\/download\/)([^/\s"']+)/g, (_, dir: string, tag: string) => dir + tag.replace(/\$\{?([A-Z][A-Z0-9_]*)\}?/g, (v, k: string) => vars.get(k) ?? v));
   if (MODULE.test(path)) return { ...modulePins(path, text), apt: [] };
   const pins: Pin[] = [], problems: string[] = [];
   const apt: string[] = [];
@@ -393,7 +365,7 @@ export function scanFile(path: string, text: string): { pins: Pin[]; problems: s
           const ref = uses[1]!.slice(9);
           DIGEST.test(ref) ? pins.push(imagePin(ref, at(i + 1))) : problems.push(`${at(i + 1)}: ${uses[1]} has no digest`);
         } else {
-          const [action, ref] = uses[1]!.split("@") as [string, string | undefined];
+          const [action = "", ref] = uses[1]!.split("@");
           if (!/^[0-9a-f]{40}$/.test(ref || "")) problems.push(`${at(i + 1)}: ${uses[1]} is not pinned to a commit SHA`);
           else if (!uses[2]) problems.push(`${at(i + 1)}: ${uses[1]} has no version comment (# v1.2.3)`);
           else pins.push({ kind: "github-action", name: action.split("/").slice(0, 2).join("/"), package: action.split("/").slice(0, 2).join("/"), version: uses[2], sha: ref, at: at(i + 1) });
@@ -426,6 +398,21 @@ export function scanFile(path: string, text: string): { pins: Pin[]; problems: s
 }
 // An apt pin's sources are part of it: the same version from another repository is dated again.
 const key = (p: Pin) => JSON.stringify([p.kind, p.name, p.version, p.digest, p.sha, p.release, p.sources]);
+// A declared apt source is the distro's own only on these hosts: every other `# apt-source:` URL is a third-party registry.
+const DISTRO_APT_HOSTS = new Set(["archive.ubuntu.com", "security.ubuntu.com", "ports.ubuntu.com", "old-releases.ubuntu.com", "deb.debian.org", "security.debian.org", "archive.debian.org"]);
+const sourceHost = (source: string): string | undefined => {
+  try { return new URL(source.split(/\s+/)[0]!).hostname.toLowerCase(); } catch { return undefined; }
+};
+/** A source-exceptions record approval of exactly this package and declared source. */
+const sourceApproved = (p: Pin, source: string, exceptions: Exception[]): boolean =>
+  exceptions.some((e) => e.ecosystem === "apt" && e.package === p.package && e.to === source && e.approved_by === "owner");
+/** Why a declared source is not acceptable: an unreadable URL, or a third-party repository with no base-branch record. */
+const sourceProblem = (p: Pin, source: string, exceptions: Exception[]): string | undefined => {
+  const host = sourceHost(source);
+  if (host === undefined) return `${p.at}: \`# apt-source: ${source}\` is not a valid repository URL`;
+  if (DISTRO_APT_HOSTS.has(host) || sourceApproved(p, source, exceptions)) return undefined;
+  return `${p.at}: ${p.name}${p.version ? ` ${p.version}` : ""} is a new or changed pin from a third-party apt source (${source}): add \`- { ecosystem: apt, package: ${p.name}, to: "${source}", approved_by: owner }\` to .github/supply-chain-source-exceptions.yaml on the base branch first`;
+};
 // An advisory exception covers the pin's ecosystem/package/version and advisory; its digest or sha, when given, scopes it
 // to that exact image build.
 const exceptionFor = (p: Pin, exceptions: Exception[]) => exceptions.find((e) => e.ecosystem === p.kind && e.package === p.package && e.version === p.version && e.advisory
@@ -436,11 +423,28 @@ const ownerApproved = (p: Pin, exceptions: Exception[], now: number) => exceptio
   && now < Date.parse(e.expires!) && Date.parse(e.expires!) - now <= 14 * DAY && e.digest === p.digest && e.sha === p.sha);
 
 /** Date each new or changed pin; the problems, one line each. `date(pin)` returns {published, via} or throws (then `warn`s). */
-export async function checkAges({ pins, basePins = [], exceptions = [], date = datePin, now = Date.now(), warn = console.warn }: { pins: Pin[]; basePins?: Pin[]; exceptions?: Exception[]; date?: (p: Pin) => Promise<{ published: string; via: string }>; now?: number; warn?: (line: string) => void }): Promise<string[]> {
+export async function checkAges({ pins, basePins = [], exceptions = [], sourceExceptions = [], date = datePin, now = Date.now(), warn = console.warn }: { pins: Pin[]; basePins?: Pin[]; exceptions?: Exception[]; sourceExceptions?: Exception[]; date?: (p: Pin) => Promise<{ published: string; via: string }>; now?: number; warn?: (line: string) => void }): Promise<string[]> {
   const old = new Set(basePins.map(key));
   const seen = new Set<string>();
+  // A pin occurrence is the base's own while its file has no more instances of that pin than the base does: lines inserted
+  // above it change only the line in `at`, while an added install of the same pin raises the count and is checked.
+  const fileOf = (p: Pin) => p.at.replace(/:\d+$/, "");
+  const group = (p: Pin) => `${fileOf(p)}\n${key(p)}`;
+  const baseCount = new Map<string, number>();
+  for (const b of basePins) baseCount.set(group(b), (baseCount.get(group(b)) ?? 0) + 1);
+  const headCount = new Map<string, number>();
   const problems: string[] = [];
   for (const p of pins) {
+    const g = group(p);
+    const occurrence = (headCount.get(g) ?? 0) + 1;
+    headCount.set(g, occurrence);
+    // A new or changed apt pin from a third-party repository is a source change: its record must already be on the base branch, never this PR's.
+    if (p.kind === "apt" && occurrence > (baseCount.get(g) ?? 0)) {
+      for (const source of p.sources ?? []) {
+        const problem = sourceProblem(p, source, sourceExceptions);
+        if (problem) problems.push(problem);
+      }
+    }
     if (old.has(key(p)) || seen.has(key(p))) continue;
     seen.add(key(p));
     const label = `${p.at}: ${p.name}${p.version && p.kind !== "docker" ? ` ${p.version}` : ""}${p.digest ? `@${p.digest.slice(0, 19)}…` : ""}${p.release ? ` (${p.release})` : ""}`;
@@ -452,8 +456,8 @@ export async function checkAges({ pins, basePins = [], exceptions = [], date = d
       problems.push(`${label} was published ${(age / DAY).toFixed(1)} days ago (${via}, under 7): use an older version (best-version.ts), or add a security exception`);
     } catch (e) {
       // Only a pin that can't be dated is let through; one the registry contradicts (an action's tag is another commit) fails.
-      if ((e as FetchError).mismatch) { problems.push(`${label}: ${(e as Error).message}`); continue; }
-      warn(`warning: ${label}: could not be dated, not checked: ${(e as Error).message}`);
+      if (fetchError(e).mismatch) { problems.push(`${label}: ${errText(e)}`); continue; }
+      warn(`warning: ${label}: could not be dated, not checked: ${errText(e)}`);
     }
   }
   return problems;
@@ -475,7 +479,8 @@ export async function dateApt(p: Pin, lookup: typeof publishedAt = publishedAt) 
       return await lookup("apt", p.name, { version: p.version, source });
     } catch (e) {
       // A 404 index is a suite the host doesn't carry; a 403 or any other failure is an unreadable source, which fails.
-      if (!(e as FetchError).notListed && !((e as FetchError).noIndex && (e as FetchError).status === 404)) throw e;
+      const err = fetchError(e);
+      if (!err.notListed && !(err.noIndex && err.status === 404)) throw e;
     }
   }
   throw new Error(`${p.name}=${p.version}: no declared apt source lists it`);
@@ -517,7 +522,10 @@ async function main() {
   const now = scanRef(head);
   let exText = "";
   try { exText = git("show", `${head}:.github/supply-chain-exceptions.yaml`); } catch { /* ignore: none yet */ }
-  const ages = await checkAges({ pins: now.pins, basePins: scanRef(base).pins, exceptions: readExceptions(exText) });
+  // Source records are read from the base: a PR may only use an approval that landed before it, never record its own.
+  let srcText = "";
+  try { srcText = git("show", `${base}:.github/supply-chain-source-exceptions.yaml`); } catch { /* ignore: none yet */ }
+  const ages = await checkAges({ pins: now.pins, basePins: scanRef(base).pins, exceptions: readExceptions(exText), sourceExceptions: readExceptions(srcText) });
   const problems = [...now.problems, ...ages];
   console.log(`${now.pins.length} pins; ${now.problems.length} unpinned; ${ages.length} too new`);
   if (problems.length) { console.error(problems.join("\n")); process.exit(1); }

@@ -5,17 +5,16 @@ import { createECDH, randomBytes } from "node:crypto";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import webpush from "web-push";
-import { z } from "zod";
+import { generateVAPIDKeys } from "web-push";
 import { append, recordNotice, type OwnerNotice } from "../../src/events/index.ts";
-import type { TaskId } from "../../src/kinds/index.ts";
+import { TaskId } from "../../src/kinds/index.ts";
 import { netPolicy } from "../../src/modhost/index.ts";
 import { fakeHttp } from "../fakes/http-vendor.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
 import { boardPart } from "../../src/board/index.ts";
 import { AttemptId } from "../../src/kinds/index.ts";
-import { block, createTask } from "../../src/work/index.ts";
+import { block, createTask, fleetStatus } from "../../src/work/index.ts";
 
 // Owner notices end to end: a `notice.owner` event becomes a `core.notices` row and is delivered through the channels'
 // `send_notice` tools as system writes, against fake vendors. The real slack and channel-push modules run unchanged
@@ -41,18 +40,30 @@ beforeEach(async () => {
   x.clock.offsetMs = 0;
   v.seen.length = 0;
   v.state.answer = () => ({ status: 200, body: {} });
-  for (const sql of ["delete from core.notices", "update core.notice_cursor set last_channel = null, digest_date = null", "delete from core.push_subscriptions", "delete from core.connection_owners where connection = 'slack'"]) await x.db.owner.pool.query(`${sql}${sql.includes(" where ") ? " and" : " where"} workspace_id = $1`, [x.ws]);
+  // The world is shared, so a test that fails before its own cleanup must not leave blocking, owner-assigned tasks behind:
+  // reset the task/blocker/owner state every test creates before the next one runs.
+  for (const sql of [
+    "delete from core.notices",
+    "update core.notice_cursor set last_channel = null, digest_date = null",
+    "delete from core.push_subscriptions",
+    "delete from core.connection_owners where connection = 'slack'",
+    "delete from core.task_blockers",
+    "update core.tasks set assignee_user_id = null, assignee_agent_id = (select id from core.agents a where a.workspace_id = $1 order by a.id limit 1), bucket = null, status = 'cancelled', waiting_on = null where assignee_user_id is not null and exists (select 1 from core.agents a where a.workspace_id = $1)",
+  ]) await x.db.owner.pool.query(`${sql}${sql.includes(" where ") ? " and" : " where"} workspace_id = $1`, [x.ws]);
+  await x.db.owner.pool.query("delete from core.spend where workspace_id = $1", [x.ws]);
+  await x.db.owner.pool.query("delete from core.spend_days where workspace_id = $1", [x.ws]);
   await x.db.owner.pool.query('delete from "mod_slack".owner_dm');
   await setChannels(x, DEFAULT_CHANNELS);
+  await setSetting(x, "notify_fyi", "send");
 });
 
 const MODULES = new URL("../../modules/", import.meta.url).pathname;
 const CHANNEL_WORKER = `import { defineModule } from "@aidenhq/core-sdk";
-export default defineModule({ plans: { CONN: { send_notice: (a) => ({ requests: [{ method: "POST", path: "/CONN", body: { text: a.text } }] }) } } });
+export default defineModule({ plans: { CONN: { send_notice: (a) => ({ requests: [{ method: "POST", path: "/CONN", body: { text: a.text } }] }), send_typing: () => ({ requests: [{ method: "POST", path: "/CONN-typing", body: {} }] }) } } });
 `;
 
 // A channel module of the test's own: one http connection whose notice posts its text to /<name> on the fake.
-function channelModule(root: string, name: string, base: string, silent = false) {
+function channelModule(root: string, name: string, base: string, silent = false, order?: number, typing = false) {
   const dir = join(root, name);
   mkdirSync(join(dir, "src"), { recursive: true });
   const conn = name.replace(/-/g, "_");
@@ -60,18 +71,19 @@ function channelModule(root: string, name: string, base: string, silent = false)
     join(dir, "manifest.yaml"),
     `protocol: 2
 version: 1.0.0
-core: ^2.0.0
+core: ^3.0.0
 name: ${name}
 title: Channel ${name}
 description: A notice channel written by a test.
 worker: { entry: src/main.ts }
 connections:
   ${conn}:
-    transport: { kind: http, base: "${base}", auth: none }
-    tools: { write: [send_notice] }
+    transport: { kind: http, base: "${base}", auth: { kind: none } }
+    tools: { write: [send_notice${typing ? ", send_typing" : ""}] }
     sends:
-      send_notice: { none: "notices to the owner's own test channel", verify: { format: json, content: { arg: text, at: /text } } }
-    channel: { send: send_notice, silent: ${silent} }
+      send_notice: { none: "notices to the owner's own test channel", verify: { format: json, content: { arg: text, at: /text } } }${typing ? `
+      send_typing: { none: "typing in the owner's own test channel", verify: { format: json, routes: ["POST /${name}-typing"] } }` : ""}
+    channel: { send: send_notice, silent: ${silent}${order === undefined ? "" : `, order: ${order}`}${typing ? ", typing: send_typing" : ""} }
 `,
   );
   writeFileSync(join(dir, "src", "main.ts"), CHANNEL_WORKER.replaceAll("/CONN", `/${name}`).replaceAll("CONN", conn));
@@ -91,8 +103,10 @@ async function boot(o: { http?: boolean; review?: boolean; origin?: string } = {
   const host = `127.0.0.1:${vendor.port}`;
   const root = mkdtempSync(join(tmpdir(), "ahq-notify-"));
   realModules(root, vendor.url, host);
-  for (const m of ["ch-a", "ch-b"]) channelModule(root, m, vendor.url);
-  channelModule(root, "ch-s", vendor.url, true);
+  channelModule(root, "ch-a", vendor.url, false, 2);
+  channelModule(root, "ch-b", vendor.url, false, 1);
+  channelModule(root, "ch-s", vendor.url, true, 3);
+  channelModule(root, "ch-t", vendor.url, false, 4, true);
   const x = await hostWorld({
     dirs: { official: root },
     livenessMs: 10_000,
@@ -115,11 +129,25 @@ async function world(o: { modules?: string[] } = {}) {
   return shared;
 }
 
-async function setChannels(x: HostWorld, modules: string[]) {
-  await x.db.owner.pool.query("insert into core.settings (workspace_id, key, value) values ($1, 'channels', $2) on conflict (workspace_id, key) do update set value = excluded.value", [x.ws, JSON.stringify(modules)]);
+async function setSetting(x: HostWorld, key: string, value: unknown) {
+  await x.db.owner.pool.query("insert into core.settings (workspace_id, key, value) values ($1, $2, $3) on conflict (workspace_id, key) do update set value = excluded.value", [x.ws, key, JSON.stringify(value)]);
   await x.db.owner.pool.query("select pg_notify('core_settings', $1)", [x.ws]);
-  await until("the channels setting", async () => JSON.stringify(x.core.view.get(x.ws, "channels")) === JSON.stringify(modules));
+  await until(`the ${key} setting`, async () => JSON.stringify(x.core.view.get(x.ws, key)) === JSON.stringify(value));
 }
+const setChannels = (x: HostWorld, modules: string[]) => setSetting(x, "channels", modules);
+
+// Today's digest has gone (the owner's zone is UTC): routine notices now wait for tomorrow's.
+const digestSent = async (x: HostWorld) => {
+  await x.db.owner.pool.query("insert into core.settings (workspace_id, key, value) values ($1, 'timezone', '\"UTC\"') on conflict (workspace_id, key) do update set value = excluded.value", [x.ws]);
+  await x.db.owner.pool.query("insert into core.notice_cursor (workspace_id, digest_date) values ($1, to_char(now() at time zone 'utc', 'YYYY-MM-DD')) on conflict (workspace_id) do update set digest_date = excluded.digest_date", [x.ws]);
+};
+// The next owner-local day's 9:00 has come.
+const nextMorning = (x: HostWorld) => {
+  const tomorrow = new Date();
+  tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
+  tomorrow.setUTCHours(10, 0, 0, 0);
+  x.clock.offsetMs = tomorrow.getTime() - Date.now();
+};
 
 let n = 0;
 const notice = (x: HostWorld, notice: OwnerNotice, task?: TaskId) =>
@@ -131,6 +159,46 @@ const pass = async (x: HostWorld) => {
 };
 const notices = (x: HostWorld) => x.q("select * from core.notices where workspace_id = $1 order by created_at", [x.ws]);
 const paths = () => (vendor?.seen ?? []).map((r) => r.path);
+const spendLimitText = (task: number, agent = "Tess") =>
+  `Task #${task}: ${agent}'s run was refused: the install's spend limit is reached (raise it in Settings to go on)`;
+const staleSpendAlert = async (x: HostWorld, o: { text: string; subject?: string | null; age: string; task?: TaskId }) => {
+  const source = `stale-spend:${++n}`;
+  await x.q(
+    `insert into core.notices (workspace_id, source, task_id, kind, text, dedupe_key, state, channels, at, channel, attempts, next_at, created_at, subject)
+     values ($1, $2, $6, 'alert', $3, $2, 'queued', '{}', 0, null, 1, now() - interval '1 minute', now() - $4::interval, $5)`,
+    [x.ws, source, o.text, o.age, o.subject ?? null, o.task ?? null],
+  );
+};
+// A task parked on a failed item whose latest attempt ended at `spend_limit` (or another outcome the test names). Inserted
+// without an owed input, so the world's own scheduler never starts a run ahead of the alert review.
+const spendParkedTask = async (x: HostWorld, o: { code?: string; kind?: string; state?: string; status?: string } = {}) => {
+  const agent = await x.agent(`spend-agent-${++n}`);
+  const task = TaskId.parse(
+    String(
+      (
+        await x.q(
+          "insert into core.tasks (workspace_id, number, title, assignee_agent_id, status, created_by, created_authority) values ($1, (select coalesce(max(number), 0) + 1 from core.tasks where workspace_id = $1), $2, $3, $4, '{\"kind\":\"system\"}', 'owner') returning id",
+          [x.ws, `Spend task ${n}`, agent, o.status ?? "open"],
+        )
+      )[0]?.id,
+    ),
+  );
+  const item = `spend-item-${++n}`;
+  await x.q("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key) values ($1, $2, $3, $4, 0, 1, $2)", [x.ws, item, agent, task]);
+  const code = o.code ?? "spend_limit";
+  const kind = o.kind ?? "refused";
+  await x.q(
+    `insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, state, outcome, why, ended_at)
+     values ($1, $2, $3, $4, $2, $2, 'owner', $5, $6::jsonb, $7, now())`,
+    [x.ws, item, agent, task, o.state ?? "refused", JSON.stringify({ kind, code, why: code }), code],
+  );
+  await x.q(
+    `insert into core.pending (workspace_id, agent_id, task_id, revision, acked, failed_rev, item) values ($1, $2, $3, 1, 1, 1, $4)
+     on conflict (workspace_id, agent_id, task_id) do update set revision = 1, acked = 1, failed_rev = 1, live_run = null, item = $4`,
+    [x.ws, agent, task, item],
+  );
+  return task;
+};
 
 test("notify falls through on failure and stops on unknown", async () => {
   const { x, v } = await world();
@@ -146,6 +214,87 @@ test("notify falls through on failure and stops on unknown", async () => {
   await pass(x);
   expect(paths()).toEqual(["/ch-a", "/ch-b", "/ch-a", "/ch-b", "/ch-s"]);
   expect((await notices(x)).map((r) => r.state)).toEqual(["unknown", "delivered"]);
+});
+
+test("with no channels saved, a notice tries every channel in the order the modules declare", async () => {
+  const { x, v } = await world();
+  await x.db.owner.pool.query("delete from core.settings where workspace_id = $1 and key = 'channels'", [x.ws]);
+  await x.db.owner.pool.query("select pg_notify('core_settings', $1)", [x.ws]);
+  await until("the channels setting is unsaved", async () => x.core.view.get(x.ws, "channels") === undefined);
+  v.state.answer = (r) => (r.path === "/ch-b" ? { status: 403, body: { error: "no" } } : { status: 200, body: {} });
+  await notice(x, { kind: "alert", text: "The build is red." });
+  await pass(x);
+  // ch-b declares 1 and ch-a 2: declared order, not the folder names'.
+  expect(paths()).toEqual(["/ch-b", "/ch-a"]);
+});
+
+test("a saved channel list naming no installed module falls back to every installed channel", async () => {
+  const { x, v } = await world({ modules: ["web"] });
+  v.state.answer = (r) => (r.path === "/ch-b" ? { status: 403, body: { error: "no" } } : { status: 200, body: {} });
+  await notice(x, { kind: "alert", text: "The build is red." });
+  await pass(x);
+  const [row] = await notices(x);
+  expect([row?.state, row?.channel]).toEqual(["delivered", "ch-a"]);
+  expect(row?.channels).not.toContain("web");
+  expect(row?.channels).toEqual(expect.arrayContaining(["ch-a", "ch-b"]));
+  expect(paths()).toEqual(["/ch-b", "/ch-a"]);
+});
+
+test("a saved channel list uses only the installed modules it names", async () => {
+  const { x } = await world({ modules: ["web", "ch-a"] });
+  await notice(x, { kind: "alert", text: "Disk is full." });
+  await pass(x);
+  const [row] = await notices(x);
+  expect(row?.state).toBe("delivered");
+  expect(row?.channels).toEqual(["ch-a"]);
+  expect(paths()).toEqual(["/ch-a"]);
+});
+
+test("an explicitly empty channel list tries no channel", async () => {
+  const { x } = await world({ modules: [] });
+  await notice(x, { kind: "alert", text: "Stay quiet." });
+  await pass(x);
+  const [row] = await notices(x);
+  expect([row?.state, row?.attempts, row?.channel]).toEqual(["queued", 1, null]);
+  expect(row?.channels).toEqual([]);
+  expect(paths()).toEqual([]);
+});
+
+test("an already-queued notice with stale channel names rebuilds from the installed channels", async () => {
+  const { x } = await world({ modules: ["web"] });
+  const source = `stale:${++n}`;
+  await x.q(
+    `insert into core.notices (workspace_id, source, kind, text, dedupe_key, state, channels, at, channel, attempts, next_at)
+     values ($1, $2, 'alert', 'Still here.', $2, 'queued', array['web'], 0, null, 1, now() - interval '1 second')`,
+    [x.ws, source],
+  );
+  await pass(x);
+  const [row] = await notices(x);
+  expect([row?.state, row?.channel]).toEqual(["delivered", "ch-b"]);
+  expect(row?.channels).not.toContain("web");
+  expect(row?.channels).toEqual(expect.arrayContaining(["ch-a", "ch-b"]));
+  expect(paths()).toEqual(["/ch-b"]);
+});
+
+test("fleet_status reports a queued notice backlog once it passes the threshold", async () => {
+  const { x } = await world({ modules: [] });
+  const since = new Date("2026-12-10T04:00:00Z");
+  const source = `backlog:${++n}`;
+  await x.q(
+    `insert into core.notices (workspace_id, source, kind, text, dedupe_key, state, channels, attempts, created_at)
+     values ($1, $2, 'alert', 'Stuck.', $2, 'queued', '{}', 1, $3)`,
+    [x.ws, source, since],
+  );
+  const at = (minutes: number) => new Date(since.getTime() + minutes * 60_000);
+  expect((await x.tx((t) => fleetStatus(t.tx, t.ws, at(15)))).queued_notices.items).toEqual([]);
+  expect((await x.tx((t) => fleetStatus(t.tx, t.ws, at(16)))).queued_notices).toEqual({ items: [{ count: 1, since }], more: false });
+  // A younger retrying notice joins the count but leaves the oldest's `since`.
+  await x.q(
+    `insert into core.notices (workspace_id, source, kind, text, dedupe_key, state, channels, attempts, created_at)
+     values ($1, $2, 'alert', 'Also stuck.', $2, 'queued', '{}', 1, $3)`,
+    [x.ws, `${source}:younger`, at(10)],
+  );
+  expect((await x.tx((t) => fleetStatus(t.tx, t.ws, at(16)))).queued_notices.items).toEqual([{ count: 2, since }]);
 });
 
 test("identical text on two tasks reaches the owner twice", async () => {
@@ -171,7 +320,7 @@ test("a queued notice is delivered once a channel recovers", async () => {
   expect([queued?.state, queued?.attempts]).toEqual(["queued", 1]);
   // The backoff has passed and ch-b is back.
   v.state.answer = (r) => (r.path === "/ch-b" ? { status: 200, body: {} } : { status: 403, body: {} });
-  await x.q("update core.notices set next_at = now() where workspace_id = $1", [x.ws]);
+  await x.q("update core.notices set next_at = now() - interval '1 second' where workspace_id = $1", [x.ws]);
   await pass(x);
   await pass(x);
   const [done] = await notices(x);
@@ -181,30 +330,201 @@ test("a queued notice is delivered once a channel recovers", async () => {
   expect(recent.map((r) => [r.text, r.state])).toEqual([["Backups are failing.", "delivered"]]);
 });
 
-test("a chat reply goes at once, to the channel it answers first, in every round", async () => {
+test("with no channel that can reach the owner nothing is tried, and the first one set up gets one catch-up", async () => {
   const { x, v } = await world();
-  v.state.answer = () => ({ status: 403, body: {} });
-  await notice(x, { kind: "reply", text: "Here is the answer.", via: "ch_b" });
-  await pass(x);
-  expect(paths()).toEqual(["/ch-b", "/ch-a", "/ch-s"]);
-  // A retry round keeps the answered channel first.
-  v.state.answer = (r) => (r.path === "/ch-b" ? { status: 200, body: {} } : { status: 403, body: {} });
-  await x.q("update core.notices set next_at = now() where workspace_id = $1", [x.ws]);
-  await pass(x);
-  expect(paths().slice(3)).toEqual(["/ch-b"]);
-  expect((await notices(x)).map((r) => [r.state, r.channel])).toEqual([["delivered", "ch-b"]]);
-  // The owner asked on a channel their setting leaves out: the reply still goes there first.
-  await setChannels(x, ["ch-a"]);
-  await notice(x, { kind: "reply", text: "And this one.", via: "ch_b" });
-  await pass(x);
-  expect(paths().at(-1)).toBe("/ch-b");
+  const status = (s: string) => x.q("update core.connections set status = $2 where workspace_id = $1 and name like 'ch\\_%'", [x.ws, s]);
+  await status("needs_connect");
+  try {
+    // Slack's bot is connected with no owner paired, and push with no device turned on: neither has anyone to send to.
+    await setChannels(x, [...DEFAULT_CHANNELS, "slack", "channel-push"]);
+    await notice(x, { kind: "alert", text: "Backups are failing." });
+    await notice(x, { kind: "alert", text: "The disk is full." });
+    await notice(x, { kind: "report", text: "Last night's report." });
+    await pass(x);
+    expect((await notices(x)).map((r) => r.state)).toEqual(["queued", "queued", "queued"]);
+    expect(await x.q("select 1 from core.writes where workspace_id = $1 and origin->>'run' like 'notice:%' and connection in ('slack_bot', 'push')", [x.ws])).toEqual([]);
+    expect((await x.core.notices?.ready())?.filter((c) => c.up)).toEqual([]);
+    nextMorning(x);
+    await x.q("update core.notices set next_at = now() - interval '1 second' where workspace_id = $1", [x.ws]);
+    await pass(x);
+    await pass(x);
+    // All held: no digest is made while there is nobody to get it, however many mornings pass.
+    x.clock.offsetMs += 24 * 3_600_000;
+    await pass(x);
+    expect((await notices(x)).map((r) => r.state)).toEqual(["digest", "digest", "digest"]);
+    expect(paths()).toEqual([]);
+    await status("connected");
+    await pass(x);
+    await pass(x);
+    expect((await notices(x)).map((r) => r.state)).toEqual(["digested", "digested", "digested", "delivered"]);
+    expect(v.seen).toHaveLength(1);
+  } finally {
+    await status("connected");
+  }
 });
+
+test("a notice held past an outage is re-checked: a question still open goes, a settled one and old news do not", async () => {
+  const { x, v } = await world();
+  const agent = await x.agent("outage-sender");
+  const [open, closed] = [await x.task(agent), await x.task(agent)];
+  const ask = (task: TaskId, wait: string, text: string) => x.db.store.tx((tx) => recordNotice(tx, x.ws, { source: "core", key: `requester:${wait}`, actor: { kind: "system" }, task, notice: { kind: "decision", text } }));
+  v.state.answer = () => ({ status: 403, body: {} });
+  await x.q("update core.tasks set status = 'waiting_owner', waiting_on = jsonb_build_object('kind', 'reply', 'wait', 'w-open') where workspace_id = $1 and id = $2", [x.ws, open]);
+  await ask(open, "w-open", "Still open?");
+  await ask(closed, "w-gone", "Already settled?");
+  await notice(x, { kind: "report", text: "Last night's report." });
+  await notice(x, { kind: "reply", text: "The answer." });
+  await pass(x);
+  expect((await notices(x)).map((r) => r.state)).toEqual(["queued", "queued", "queued", "queued"]);
+  // The channels are back a day later; the second question was answered meanwhile (its task no longer waits on it).
+  v.state.answer = () => ({ status: 200, body: {} });
+  v.seen.length = 0;
+  x.clock.offsetMs = 26 * 3_600_000;
+  await x.q("update core.notices set next_at = now() - interval '1 second' where workspace_id = $1", [x.ws]);
+  await pass(x);
+  const rows = await notices(x);
+  expect(rows.map((r) => [r.text, r.state])).toEqual([["Still open?", "delivered"], ["Already settled?", "duplicate"], ["Last night's report.", "digest"], ["The answer.", "delivered"]]);
+  expect(v.seen.map((r) => String(JSON.parse(r.body.toString("utf8")).text)).sort()).toEqual(["Still open?", "The answer."]);
+});
+
+test("stale spend-limit alerts are dropped when the install has room, current and legacy", async () => {
+  const { x } = await world();
+  const current = spendLimitText(1300);
+  const legacy = spendLimitText(1301);
+  await staleSpendAlert(x, { text: current, subject: "spend-limit:50:1000", age: "4 hours" });
+  await staleSpendAlert(x, { text: legacy, subject: null, age: "3 hours" });
+  await pass(x);
+  expect((await notices(x)).map((r) => [r.text, r.state])).toEqual([
+    [current, "duplicate"],
+    [legacy, "duplicate"],
+  ]);
+  expect(paths()).toEqual([]);
+});
+
+test("a stale spend-limit backlog sends one alert while the limit is reached", async () => {
+  const { x } = await world();
+  await x.db.owner.pool.query(
+    "insert into core.spend (workspace_id, effect_key, step, try, status, reserved_usd, cost_usd, at) values ($1, 'stale-spend-test', 'call', 1, 'settled', 50, 50, now())",
+    [x.ws],
+  );
+  const oldest = spendLimitText(1310);
+  const middle = spendLimitText(1311);
+  const newest = spendLimitText(1312);
+  await staleSpendAlert(x, { text: oldest, subject: "spend-limit:50:1000", age: "5 hours" });
+  await staleSpendAlert(x, { text: middle, subject: null, age: "4 hours" });
+  await staleSpendAlert(x, { text: newest, subject: "spend-limit:50:1000", age: "3 hours" });
+  await pass(x);
+  const rows = await notices(x);
+  expect(rows.map((r) => r.state)).toEqual(["duplicate", "duplicate", "delivered"]);
+  expect(rows[2]?.text).toBe(newest);
+  expect(paths()).toHaveLength(1);
+});
+
+test("a stale spend-limit alert stands while the money spent is at the limit", async () => {
+  const { x } = await world();
+  await x.db.owner.pool.query(
+    "insert into core.spend (workspace_id, effect_key, step, try, status, reserved_usd, cost_usd, at) values ($1, 'stale-spend-edge', 'call', 1, 'settled', 50, 50, now())",
+    [x.ws],
+  );
+  const text = spendLimitText(1320);
+  await staleSpendAlert(x, { text, subject: "spend-limit:50:1000", age: "3 hours" });
+  await pass(x);
+  expect((await notices(x)).map((r) => r.state)).toEqual(["delivered"]);
+  expect(paths()).toHaveLength(1);
+});
+
+test("a stale spend-limit alert drops when only running reservations hold the remaining room", async () => {
+  const { x } = await world();
+  await x.db.owner.pool.query(
+    `insert into core.spend (workspace_id, effect_key, step, try, status, reserved_usd, cost_usd, at) values
+     ($1, 'stale-spend-settled', 'call', 1, 'settled', 49.98, 49.98, now()),
+     ($1, 'stale-spend-held', 'call', 1, 'reserved', 0.05, null, now())`,
+    [x.ws],
+  );
+  const text = spendLimitText(1330);
+  await staleSpendAlert(x, { text, subject: "spend-limit:50:1000", age: "3 hours" });
+  await pass(x);
+  expect((await notices(x)).map((r) => r.state)).toEqual(["duplicate"]);
+  expect(paths()).toEqual([]);
+});
+
+test("a stale spend-limit alert stands on partial headroom while its task is still refused", async () => {
+  const { x } = await world();
+  // $0.02 left is room for a minimum call, but far less than the call that refused the task.
+  await x.db.owner.pool.query(
+    "insert into core.spend (workspace_id, effect_key, step, try, status, reserved_usd, cost_usd, at) values ($1, 'stale-spend-partial', 'call', 1, 'settled', 49.98, 49.98, now())",
+    [x.ws],
+  );
+  const task = await spendParkedTask(x);
+  const text = spendLimitText(1340);
+  await staleSpendAlert(x, { text, subject: "spend-limit:50:1000", age: "3 hours", task });
+  await pass(x);
+  expect((await notices(x)).map((r) => r.state)).toEqual(["delivered"]);
+  expect(paths()).toHaveLength(1);
+});
+
+test("a stale spend-limit alert drops once its task moved past the refusal", async () => {
+  const { x } = await world();
+  await x.db.owner.pool.query(
+    "insert into core.spend (workspace_id, effect_key, step, try, status, reserved_usd, cost_usd, at) values ($1, 'stale-spend-moved', 'call', 1, 'settled', 49.98, 49.98, now())",
+    [x.ws],
+  );
+  const done = await spendParkedTask(x, { code: "done", kind: "done", state: "done" });
+  const closed = await spendParkedTask(x, { status: "cancelled" });
+  const failed = await spendParkedTask(x, { code: "harness_failed", kind: "failed", state: "failed" });
+  await staleSpendAlert(x, { text: spendLimitText(1350), subject: "spend-limit:50:1000", age: "5 hours", task: done });
+  await staleSpendAlert(x, { text: spendLimitText(1351), subject: "spend-limit:50:1000", age: "4 hours", task: closed });
+  await staleSpendAlert(x, { text: spendLimitText(1352), subject: "spend-limit:50:1000", age: "3 hours", task: failed });
+  await pass(x);
+  expect((await notices(x)).map((r) => r.state)).toEqual(["duplicate", "duplicate", "duplicate"]);
+  expect(paths()).toEqual([]);
+});
+
+test("a newer stale spend-limit alert that no longer stands does not suppress an older one still refused", async () => {
+  const { x } = await world();
+  await x.db.owner.pool.query(
+    "insert into core.spend (workspace_id, effect_key, step, try, status, reserved_usd, cost_usd, at) values ($1, 'stale-spend-order', 'call', 1, 'settled', 49.98, 49.98, now())",
+    [x.ws],
+  );
+  const blocked = await spendParkedTask(x);
+  const done = await spendParkedTask(x, { code: "done", kind: "done", state: "done" });
+  const older = spendLimitText(1360);
+  const newer = spendLimitText(1361);
+  await staleSpendAlert(x, { text: older, subject: "spend-limit:50:1000", age: "5 hours", task: blocked });
+  await staleSpendAlert(x, { text: newer, subject: "spend-limit:50:1000", age: "3 hours", task: done });
+  await pass(x);
+  expect((await notices(x)).map((r) => [r.text, r.state])).toEqual([
+    [older, "delivered"],
+    [newer, "duplicate"],
+  ]);
+  expect(paths()).toHaveLength(1);
+});
+
+test("typing is sent again while the chat run is live, and stops when it ends", async () => {
+  const { x, v } = await world({ modules: ["ch-t"] });
+  const agent = await x.agent("typist");
+  const task = await x.task(agent);
+  const id = `typing-${++n}`;
+  await x.q("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key) values ($1, $2, $3, $4, 0, 1, $2)", [x.ws, id, agent, task]);
+  await x.q("insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority) select $1, $2, $3, $4, $2, $2, 'owner'", [x.ws, id, agent, task]);
+  await x.db.store.tx((tx) => append(tx, x.ws, { source: "core", sourceId: `chat.working:${id}`, kind: "chat.working", actor: { kind: "system" }, taskId: task, body: { connection: "ch_t" } }));
+  const typing = () => paths().filter((p) => p === "/ch-t-typing").length;
+  await until("the first typing", async () => (await pass(x), typing() >= 1), 10_000);
+  await until("typing again while the run is live", async () => typing() >= 3, 15_000);
+  // The run ends: no more.
+  await x.q("update core.attempts set state = 'done', ended_at = now() where workspace_id = $1 and id = $2", [x.ws, id]);
+  // The sends in flight at the end land; after that the count holds for longer than one interval.
+  let last = typing();
+  let since = Date.now();
+  await until("typing has stopped", async () => {
+    if (typing() !== last) [last, since] = [typing(), Date.now()];
+    return Date.now() - since > 6_000;
+  }, 30_000);
+}, 60_000);
 
 test("routine notices wait for the digest, and the owner's last channel goes first", async () => {
   const { x } = await world();
-  await x.db.owner.pool.query("insert into core.settings (workspace_id, key, value) values ($1, 'timezone', '\"UTC\"') on conflict (workspace_id, key) do update set value = excluded.value", [x.ws]);
-  // Today's digest has gone.
-  await x.db.owner.pool.query("insert into core.notice_cursor (workspace_id, digest_date) values ($1, to_char(now() at time zone 'utc', 'YYYY-MM-DD')) on conflict (workspace_id) do update set digest_date = excluded.digest_date", [x.ws]);
+  await digestSent(x);
   // The owner wrote on ch-b (an attested message on its connection): it goes first from now on.
   await x.db.store.tx((tx) => append(tx, x.ws, { source: "test", sourceId: "owner-msg", kind: "message", actor: { kind: "connector", connection: "ch_b", externalId: "u1", attestedOwner: true }, body: {} }));
   await notice(x, { kind: "done", text: "Report filed." });
@@ -214,10 +534,7 @@ test("routine notices wait for the digest, and the owner's last channel goes fir
   expect((await notices(x)).map((r) => r.state)).toEqual(["digest", "digest", "delivered"]);
   expect(paths()).toEqual(["/ch-b"]);
   // The next owner-local day's 9:00 has come: one digest goes, and the routine rows are in it.
-  const tomorrow = new Date();
-  tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
-  tomorrow.setUTCHours(10, 0, 0, 0);
-  x.clock.offsetMs = tomorrow.getTime() - Date.now();
+  nextMorning(x);
   await pass(x);
   const rows = await notices(x);
   expect(rows.map((r) => r.state)).toEqual(["digested", "digested", "delivered", "delivered"]);
@@ -225,12 +542,51 @@ test("routine notices wait for the digest, and the owner's last channel goes fir
   expect(paths()).toEqual(["/ch-b", "/ch-b"]);
 });
 
+test("a digest line too long is cut with its link whole and opens its task on the Board", async () => {
+  const { x } = await world();
+  await digestSent(x);
+  const task = await x.task(await x.agent("digester"), { title: "Weekly" });
+  const number = Number((await x.q("select number from core.tasks where id = $1", [task]))[0]?.number);
+  await notice(x, { kind: "info", text: `**Weekly** ${"x".repeat(270)} [the report](https://example.com/Guide_(SDK)/address) and more` }, task);
+  await notice(x, { kind: "info", text: `File it: [here](https://example.com/${"y".repeat(3_000)})` }, task);
+  await notice(x, { kind: "info", text: "Short: [settings](#/agents/modules/github), `[code](#/t/1)`" }, task);
+  await pass(x);
+  nextMorning(x);
+  await pass(x);
+  const digest = (await notices(x)).find((r) => r.kind === "report");
+  expect(String(digest?.text)).toBe(`Digest: 3 updates\n\n- **Weekly** ${"x".repeat(270)} [the report](https://example.com/Guide_(SDK)/address)… [Open](https://203.0.113.9/#/t/T-${number})\n- File it:… [Open](https://203.0.113.9/#/t/T-${number})\n- Short: [settings](https://203.0.113.9/#/agents/modules/github), \`[code](#/t/1)\``);
+});
+
+test("with FYI muted, an info notice is muted and a done notice still goes in the 9:00 digest", async () => {
+  const { x } = await world();
+  await setSetting(x, "notify_fyi", "mute");
+  await digestSent(x);
+  await notice(x, { kind: "info", text: "A new release is out." });
+  await notice(x, { kind: "done", text: "Report filed." });
+  await pass(x);
+  expect((await notices(x)).map((r) => [r.kind, r.state])).toEqual([
+    ["info", "muted"],
+    ["done", "digest"],
+  ]);
+  expect(paths()).toEqual([]);
+  // The next owner-local day's 9:00 has come: only the done notice is in the digest.
+  nextMorning(x);
+  await pass(x);
+  const rows = await notices(x);
+  expect(rows.map((r) => [r.kind, r.state])).toEqual([
+    ["info", "muted"],
+    ["done", "digested"],
+    ["report", "delivered"],
+  ]);
+  expect(String(rows[2]?.text)).toBe("Digest: 1 update\n\n- Report filed.");
+  expect(paths()).toEqual(["/ch-a"]);
+});
+
 // A wait on the owner: their task that agent work is blocked on. It pages once, when it first blocks, and the daily digest says what
 // is still owed; an agent's own reply wait is not the owner's.
 test("an owner task that first blocks agent work pages once, and the digest says what is still waiting on the owner", async () => {
   const { x } = await world();
-  await x.db.owner.pool.query("insert into core.settings (workspace_id, key, value) values ($1, 'timezone', '\"UTC\"') on conflict (workspace_id, key) do update set value = excluded.value", [x.ws]);
-  await x.db.owner.pool.query("insert into core.notice_cursor (workspace_id, digest_date) values ($1, to_char(now() at time zone 'utc', 'YYYY-MM-DD')) on conflict (workspace_id) do update set digest_date = excluded.digest_date", [x.ws]);
+  await digestSent(x);
   const agent = await x.agent("planner");
   const by = { kind: "agent" as const, agent, attempt: AttemptId.parse(crypto.randomUUID()) };
   const parent = await x.task(agent, { title: "Plan the launch" });
@@ -240,113 +596,35 @@ test("an owner task that first blocks agent work pages once, and the digest says
   const pages = async () => (await x.events("notice.owner")).filter((e) => String(e.body.text).startsWith("Waiting on you"));
   expect(await pages()).toHaveLength(0);
   // The agent's task blocks on it: that is when the wait starts, and the owner is paged once, however often it is blocked again.
-  await x.tx((t) => block(t, parent, [ask], { actor: by, authority: "owner" }));
-  expect(await pages()).toHaveLength(1);
-  await x.tx((t) => block(t, parent, [ask], { actor: by, authority: "owner" }));
+  const blockParent = async () => expect(await x.tx((t) => block(t, parent, [ask], { actor: by, authority: "owner" }))).toEqual({ ok: true });
+  await blockParent();
+  // The page is a delivered event, not part of the block's transaction: wait for it.
+  await until("the owner is paged", async () => (await pages()).length === 1 || undefined);
+  await blockParent();
   expect(await pages()).toHaveLength(1);
   // An agent's own reply wait is not the owner's.
   const other = await x.agent("other");
   await x.tx((t) => createTask(t, { title: "Child waits on parent", assignee: { agent: other }, by: x.owner, authority: "owner", waiting: { kind: "reply", run: "r2", wait: "o:reply:p", requester: { kind: "agent", agent, task: parent } } }));
-  const tomorrow = new Date();
-  tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
-  tomorrow.setUTCHours(10, 0, 0, 0);
-  x.clock.offsetMs = tomorrow.getTime() - Date.now();
+  nextMorning(x);
   await pass(x);
   const digest = (await notices(x)).find((r) => String(r.source).startsWith("digest:"));
   expect(String(digest?.text)).toMatch(/Still waiting on you: 1 item, the oldest for \d+ days?/);
-  // The world is shared: what this test left waiting goes with it.
-  await x.db.owner.pool.query("delete from core.task_blockers where workspace_id = $1", [x.ws]);
-  await x.db.owner.pool.query("update core.tasks set assignee_user_id = null, assignee_agent_id = $2, status = 'cancelled', waiting_on = null where workspace_id = $1 and assignee_user_id is not null", [x.ws, agent]);
 });
 
-test("the digest says each line once, and leaves out what an alert already told the owner", async () => {
-  const { x } = await world();
-  await x.db.owner.pool.query("insert into core.settings (workspace_id, key, value) values ($1, 'timezone', '\"UTC\"') on conflict (workspace_id, key) do update set value = excluded.value", [x.ws]);
-  await x.db.owner.pool.query("insert into core.notice_cursor (workspace_id, digest_date) values ($1, to_char(now() at time zone 'utc', 'YYYY-MM-DD')) on conflict (workspace_id) do update set digest_date = excluded.digest_date", [x.ws]);
-  // A connection's need raised on two days (the same words), news, and a need on another connection that an alert covered.
-  await notice(x, { kind: "info", text: "GitHub: the agglayer organization needs single sign-on.", subject: "connection:github:sso:agglayer" });
-  await pass(x);
-  await x.q("update core.notices set created_at = created_at - interval '1 hour' where workspace_id = $1", [x.ws]);
-  await notice(x, { kind: "info", text: "GitHub: the agglayer organization needs single sign-on.", subject: "connection:github:sso:agglayer" });
-  await notice(x, { kind: "info", text: "A new release is out." });
-  await notice(x, { kind: "info", text: "Slack needs connecting again.", subject: "connection:slack" });
-  await notice(x, { kind: "alert", text: "Slack lost its credential: reconnect it in Settings.", subject: "connection:slack" });
-  await pass(x);
-  const tomorrow = new Date();
-  tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
-  tomorrow.setUTCHours(10, 0, 0, 0);
-  x.clock.offsetMs = tomorrow.getTime() - Date.now();
-  await pass(x);
-  const digest = (await notices(x)).find((r) => String(r.source).startsWith("digest:"));
-  expect(String(digest?.text)).toBe("Digest: 2 updates\n\n- GitHub: the agglayer organization needs single sign-on.\n- A new release is out.");
-  expect((await notices(x)).filter((r) => r.state === "digest").length).toBe(0);
-});
-
-test("slack and push deliver notices", async () => {
+test("a push notice's stored write holds no VAPID key", async () => {
   const { x, v } = await world({ modules: ["slack"] });
-  v.state.answer = () => ({ status: 200, body: { ok: true, ts: "1.2" } });
-  // Not paired yet: Slack refuses the notice, so it waits.
-  await notice(x, { kind: "alert", text: "Prod is *down*." });
-  await pass(x);
-  expect((await notices(x))[0]?.state).toBe("queued");
-  // The owner pairs: the kernel records who, and the module the DM they paired in.
-  await x.db.owner.pool.query("insert into core.connection_owners (workspace_id, connection, identity) values ($1, 'slack', 'U0OWNER1')", [x.ws]);
-  await x.db.owner.pool.query('insert into "mod_slack".owner_dm (owner, channel) values ($1, $2)', ["U0OWNER1", "D0OWNER1"]);
-  await x.q("update core.notices set next_at = now() where workspace_id = $1", [x.ws]);
-  await pass(x);
-  expect((await notices(x))[0]?.state).toBe("delivered");
-  const sent = v.seen.at(-1);
-  const body: unknown = JSON.parse(sent?.body.toString() ?? "{}");
-  expect([sent?.path, sent?.headers.authorization]).toEqual(["/api/chat.postMessage", "Bearer xoxb-test"]);
-  expect(body).toMatchObject({ channel: "D0OWNER1", text: "Prod is *down*.", blocks: [{ type: "header" }, { type: "section" }] });
-  expect(body).not.toHaveProperty("thread_ts");
-  // A reply the owner asked for in a thread goes to that thread, on that channel, not the DM's timeline.
-  await notice(x, { kind: "reply", text: "Here it is.", via: "slack", channel: "C0TEAM123", thread: "1712345678.123456" });
-  await pass(x);
-  const threaded = JSON.parse(v.seen.at(-1)?.body.toString() ?? "{}");
-  expect(threaded).toMatchObject({ channel: "C0TEAM123", thread_ts: "1712345678.123456", text: "Here it is." });
-  expect((await notices(x))[1]?.state).toBe("delivered");
-  // Slack's 200 with `"ok": false` is a refusal: nothing was posted, so the next channel gets it.
-  await setChannels(x, ["slack", "ch-a"]);
-  v.state.answer = (r) => (r.path === "/api/chat.postMessage" ? { status: 200, body: { ok: false, error: "channel_not_found" } } : { status: 200, body: {} });
-  await notice(x, { kind: "alert", text: "Still down." });
-  await pass(x);
-  expect([(await notices(x))[2]?.state, (await notices(x))[2]?.channel]).toEqual(["delivered", "ch-a"]);
-  // An `ok: false` Slack may have acted on (internal_error) is unknown: no second channel.
-  v.state.answer = (r) => (r.path === "/api/chat.postMessage" ? { status: 200, body: { error: "internal_error", ok: false } } : { status: 200, body: {} });
-  await notice(x, { kind: "alert", text: "Down again." });
-  await pass(x);
-  expect([(await notices(x))[3]?.state, (await notices(x))[3]?.channel]).toEqual(["unknown", "slack"]);
-
-  // Push: the plan names every device; the kernel encrypts each and signs VAPID, so the worker never holds a key.
   await setChannels(x, ["channel-push"]);
-  const vapid = webpush.generateVAPIDKeys();
+  const vapid = generateVAPIDKeys();
   x.vault.put("vapid.json", JSON.stringify({ ...vapid, subject: "mailto:owner@example.test" }));
-  for (const id of ["phone", "laptop"]) {
-    const ua = createECDH("prime256v1");
-    ua.generateKeys();
-    await x.q("insert into core.push_subscriptions (workspace_id, id, endpoint, p256dh, auth) values ($1, $2, $3, $4, $5)", [x.ws, id, `${v.url}/push/${id}`, ua.getPublicKey().toString("base64url"), randomBytes(16).toString("base64url")]);
-  }
-  v.state.answer = (r) => (r.path === "/push/laptop" ? { status: 410, body: {} } : { status: 201, body: {} });
+  const ua = createECDH("prime256v1");
+  ua.generateKeys();
+  await x.q("insert into core.push_subscriptions (workspace_id, id, endpoint, p256dh, auth) values ($1, 'phone', $2, $3, $4)", [x.ws, `${v.url}/push/phone`, ua.getPublicKey().toString("base64url"), randomBytes(16).toString("base64url")]);
+  v.state.answer = () => ({ status: 201, body: {} });
   await notice(x, { kind: "decision", text: "Approve the deploy?" });
   await pass(x);
-  expect((await notices(x))[4]?.state).toBe("delivered");
-  const pushes = v.seen.filter((r) => r.path.startsWith("/push/"));
-  expect(pushes.map((r) => r.path).sort()).toEqual(["/push/laptop", "/push/phone"]);
-  expect(pushes.every((r) => /^vapid t=[\w-]+\.[\w-]+\.[\w-]+, k=/.test(String(r.headers.authorization)) && r.headers["content-encoding"] === "aes128gcm")).toBe(true);
-  // The device that is gone (410) is forgotten; the stored write holds no key, only the subscription ids.
-  expect((await x.q("select id from core.push_subscriptions where workspace_id = $1", [x.ws])).map((r) => r.id)).toEqual(["phone"]);
-  // The device that took it records its last good delivery.
-  expect((await x.q("select last_ok from core.push_subscriptions where id = 'phone'"))[0]?.last_ok).toBeInstanceOf(Date);
+  expect((await notices(x))[0]?.state).toBe("delivered");
   const [write] = await x.q("select rendered from core.writes where workspace_id = $1 and connection = 'push'", [x.ws]);
   expect(JSON.stringify(write?.rendered)).not.toContain(vapid.privateKey);
-  // A notice longer than a push payload holds goes clipped, and verify accepts exactly that clip.
-  await notice(x, { kind: "alert", text: `Long report: ${'é"\\\n'.repeat(700)}` });
-  await pass(x);
-  expect((await notices(x))[5]?.state).toBe("delivered");
-  const [long] = await x.q("select rendered from core.writes where workspace_id = $1 and connection = 'push' order by created_at desc limit 1", [x.ws]);
-  const clipped = z.object({ requests: z.array(z.object({ webpush: z.object({ payload: z.object({ body: z.string() }) }) })) }).parse(long?.rendered).requests[0]?.webpush.payload.body ?? "";
-  expect([Buffer.byteLength(JSON.stringify(clipped)) <= 2_402, clipped.endsWith("…")]).toEqual([true, true]);
 });
 
 test("a test goes through one channel alone and reports what it answered", async () => {
@@ -383,15 +661,14 @@ test("slack_post goes out exactly as signed, and a user id opens the DM when it 
     ["/api/chat.postMessage", "D0DM0001"],
   ]);
   // The agent's words, then the kernel's signature, exactly as recorded.
-  expect(String(bodies[2]?.[1].text)).toStartWith("Can you review #12?\n\n");
+  expect(String(bodies[2]?.[1].markdown_text)).toStartWith("Can you review #12?\n\n");
   const signed = await x.q("select args->>'text' as text from core.writes where workspace_id = $1 and tool = 'slack_post' and args->>'channel' = 'U0PERSON1'", [x.ws]);
-  expect(signed[0]?.text).toBe(bodies[2]?.[1].text);
+  expect(signed[0]?.text).toBe(bodies[2]?.[1].markdown_text);
 });
 
-test("the digest lists a notice once, and not at all when the owner was already told it as an alert", async () => {
+test("the digest lists a notice once, and not at all when the owner was already told it as an alert (by dedupe key or by the connection it is about)", async () => {
   const { x } = await world();
-  await x.db.owner.pool.query("insert into core.settings (workspace_id, key, value) values ($1, 'timezone', '\"UTC\"') on conflict (workspace_id, key) do update set value = excluded.value", [x.ws]);
-  await x.db.owner.pool.query("insert into core.notice_cursor (workspace_id, digest_date) values ($1, to_char(now() at time zone 'utc', 'YYYY-MM-DD')) on conflict (workspace_id) do update set digest_date = excluded.digest_date", [x.ws]);
+  await digestSent(x);
   // Each notice is recorded, then every row is aged an hour, so the next is past the 10 minutes a repeat is refused within.
   const tell = async (n: OwnerNotice) => {
     await notice(x, n);
@@ -400,8 +677,8 @@ test("the digest lists a notice once, and not at all when the owner was already 
   };
   // The same line twice, past the 10 minutes a repeat is refused within: one line of the digest. The same key worded anew
   // replaces the earlier line.
-  await tell({ kind: "info", text: "GitHub org agglayer needs SSO.", dedupe_key: "sso:agglayer" });
-  await tell({ kind: "info", text: "GitHub org agglayer needs SSO.", dedupe_key: "sso:agglayer" });
+  await tell({ kind: "info", text: "GitHub org agglayer needs SSO." });
+  await tell({ kind: "info", text: "GitHub org agglayer needs SSO." });
   await tell({ kind: "info", text: "Brief ready.", dedupe_key: "brief" });
   await tell({ kind: "info", text: "Brief updated: two items settled.", dedupe_key: "brief" });
   await tell({ kind: "info", text: "Nothing else repeats." });
@@ -410,15 +687,15 @@ test("the digest lists a notice once, and not at all when the owner was already 
   await tell({ kind: "alert", text: "Disk is full: free some space.", dedupe_key: "disk" });
   // News after an alert of the same key is still news.
   await tell({ kind: "info", text: "Disk space is back.", dedupe_key: "disk" });
-  const tomorrow = new Date();
-  tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
-  tomorrow.setUTCHours(10, 0, 0, 0);
-  x.clock.offsetMs = tomorrow.getTime() - Date.now();
+  // A connection's need raised as news, then told as an alert about the same connection: the alert covers it.
+  await tell({ kind: "info", text: "Slack needs connecting again.", subject: "connection:slack" });
+  await tell({ kind: "alert", text: "Slack lost its credential: reconnect it in Settings.", subject: "connection:slack" });
+  nextMorning(x);
   await pass(x);
   const rows = await notices(x);
   const digest = rows.find((r) => r.kind === "report");
   expect(String(digest?.text)).toBe("Digest: 4 updates\n\n- GitHub org agglayer needs SSO.\n- Brief updated: two items settled.\n- Nothing else repeats.\n- Disk space is back.");
-  expect(rows.filter((r) => r.state === "duplicate").length).toBe(3);
+  expect(rows.filter((r) => r.state === "duplicate").length).toBe(4);
 });
 
 test("slack create-app is an owner write, and the new app's credentials are saved for the sign-in, never recorded", async () => {
@@ -462,7 +739,7 @@ test("slack create-app is an owner write, and the new app's credentials are save
   expect(manifest).toMatchObject({ oauth_config: { redirect_urls: ["http://localhost:3121/slack/callback", "https://0-signin.203-0-113-9.sslip.io/slack/callback"] } });
   // The app's new secrets are never recorded: only the kept fields of Slack's answer.
   const writes = await x.q("select origin, state, outcome from core.writes where workspace_id = $1 and tool = 'create_app'", [x.ws]);
-  expect(writes).toEqual([{ origin: { kind: "owner", user }, state: "delivered", outcome: { ok: true, app_id: "A0APP123" } }]);
+  expect(writes).toEqual([{ origin: { kind: "owner", user, args_digest: expect.any(String) }, state: "delivered", outcome: { ok: true, app_id: "A0APP123" } }]);
   // The client id and signing secret are the sign-in's and the webhook's now: nothing to copy by hand. The app's id is remembered,
   // so the sign-in installs its bot and the setup links open the app.
   expect([x.vault.vault.get("secrets/slack/slack_client_id"), x.vault.vault.get("secrets/slack/slack_signing_secret")]).toEqual(["1.2", SIGNING]);

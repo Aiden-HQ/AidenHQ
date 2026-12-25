@@ -23,6 +23,8 @@ export type World = {
   log: string[];
   db: { up: boolean; schema: number; opened: string | null };
   vault: Map<string, string>;
+  /** The host's data folder (`dumps/` is the dump pod's `/dumps`). */
+  root: string;
   /** Throw Killed when this step starts: a command name, `pod dump`, or `phase <p>` right after that phase is recorded. */
   killAt: string | null;
   /** The next host: same API and store, maybe another node or release. */
@@ -69,8 +71,10 @@ export function world(o: { desired?: CoreManifest; selfImage?: string; node?: st
   // The kernel answers from what runs: held until its release's reopen row exists.
   const kernel = Bun.serve({
     port: 0,
-    fetch: () => {
+    fetch: (req) => {
       if (replicas("kernel") < 1) return new Response("down", { status: 503 });
+      // Idle: the updater's drain stops at once instead of waiting out DRAIN_MS on an unreadable count.
+      if (new URL(req.url).pathname === "/v1/busy") return Response.json({ busy: 0 });
       const release = env("kernel", "AIDENHQ_RELEASE") ?? "";
       return db.opened === release ? new Response(`aidenhq-ready ${release}`) : new Response(`aidenhq-held prepared ${release}`, { status: 503 });
     },
@@ -122,7 +126,7 @@ export function world(o: { desired?: CoreManifest; selfImage?: string; node?: st
   const rec = hosted({ host: wrapped, store, desired: want });
   const api = hostApi({ k, store, host: wrapped, rec, desired: want, key: () => "updater-key", opsKey: () => "ops", disk: async () => ({ free: 1e11, total: 2e11 }) });
   const w: World = {
-    k, store, host: wrapped, rec, api, log, db, vault,
+    k, store, host: wrapped, rec, api, log, db, vault, root,
     get killAt() {
       return self.killAt;
     },

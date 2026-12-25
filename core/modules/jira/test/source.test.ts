@@ -1,15 +1,14 @@
 import { expect, test } from "bun:test";
-import { readGolden } from "../../../test/fixtures/compare-mappers.ts";
-import { portSuite, withWorld, type PortSuite } from "../../../test/fixtures/port-suite.ts";
-import relations from "./tapes/relations.legacy.json" with { type: "json" };
+import { jira as expected } from "../../../test/fixtures/expected-jira.ts";
+import { sourceSuite, withWorld, type SourceSuite } from "../../../test/fixtures/source-suite.ts";
+import { until } from "../../../test/until.ts";
 
 import { jira } from "../src/source.ts";
 import { jiraVendor, T0 } from "./vendor.ts";
 
-const golden = readGolden(new URL("./tapes/scenario.legacy.json", import.meta.url).pathname);
 const MIN = 60_000;
 const DAY = 24 * 60 * MIN;
-const suite: PortSuite<ReturnType<typeof jiraVendor>> = {
+const suite: SourceSuite<ReturnType<typeof jiraVendor>> = {
   module: "jira",
   connection: "jira",
   impl: (now) => jira({ now, paceMs: 0 }),
@@ -25,11 +24,10 @@ const suite: PortSuite<ReturnType<typeof jiraVendor>> = {
     v.later();
     await w.advance(8 * DAY);
   },
-  golden,
-  relations,
+  expected,
 };
 
-portSuite(suite);
+sourceSuite(suite);
 
 test("a listed project's history is read once, over 365 days, and never runs again", () =>
   withWorld(suite, async (w) => {
@@ -96,8 +94,11 @@ test("a site the account cannot reach fails loudly", () =>
   withWorld({ ...suite, settings: { ...suite.settings, jira_url: "https://nowhere.atlassian.net" } }, async (w) => {
     await w.connect();
     await w.advance(0, { failures: true }).catch(() => undefined);
-    await Bun.sleep(300);
-    expect((await w.scopes()).find((s) => s.scope === "issues")?.last_error).toContain("can't reach https://nowhere.atlassian.net");
+    const error = await until("the issues scope records its failure", async () => {
+      const e = (await w.scopes()).find((s) => s.scope === "issues")?.last_error;
+      return typeof e === "string" && e;
+    });
+    expect(error).toContain("can't reach https://nowhere.atlassian.net");
     expect(await w.rows("issue")).toEqual([]);
   }), 120_000);
 
@@ -119,6 +120,37 @@ test("an issue whose changelog failed is read again by the next pass", () => {
         if (tool === "listJiraIssueChangelogs" && args.issueIdOrKey === "BULK-2" && !failed) {
           failed = true;
           throw new Error("rate limited");
+        }
+        return vendor(tool, args);
+      },
+    },
+  );
+}, 120_000);
+
+test("a rejected nextPageToken restarts the walk with no gap or duplicate", () => {
+  let refusedJql: string | undefined;
+  // The refused walk's own next search: a restart from its checkpoint sends the same query with no page token.
+  let after: Record<string, unknown> | undefined;
+  return withWorld(
+    suite,
+    async (w, v) => {
+      v.fill(120);
+      await w.connect();
+      await w.settle();
+      expect(refusedJql).toBeDefined();
+      expect(after).toBeDefined();
+      expect(after?.nextPageToken).toBeUndefined();
+      expect((await w.rows("issue")).length).toBe(120);
+    },
+    {
+      pin: true,
+      wrap: (vendor) => (tool, args) => {
+        if (tool === "searchJiraIssuesUsingJql") {
+          if (refusedJql === undefined && args.nextPageToken !== undefined && args.view === "full" && typeof args.jql === "string") {
+            refusedJql = args.jql;
+            throw new Error("The nextPageToken is invalid or has expired");
+          }
+          if (refusedJql !== undefined && after === undefined && args.jql === refusedJql) after = args;
         }
         return vendor(tool, args);
       },

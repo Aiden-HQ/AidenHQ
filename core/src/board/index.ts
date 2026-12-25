@@ -1,29 +1,8 @@
-export { InputError, isRaw, isRefusal, refusalBody, route, statusOf, type AnyRoute, type Ctx, type Method, type RawRoute, type Route, type Via } from "./route.ts";
-export { boardRoutes } from "./routes.ts";
-export { laneOf } from "./reads/tasks.ts";
-export { costLedger } from "./reads/ledger.ts";
-export type { AfterSetupPort, BoardDeps, BoardPorts, ModelsPort, PageKeysPort, RegistryPort, SourcesPort, StatusFacts, StatusPort, TodayPort } from "./ports.ts";
-export { boardEventOf, sseRoutes, startHub, type StreamBus } from "./sse.ts";
-export { authRoutes } from "./auth-routes.ts";
-export { DEVICE_HEADER, type Gate } from "./http.ts";
-export { boardListen, buildIdOf, mountBoard, type BoardMountDeps } from "./serve.ts";
-export { indexTask, queryVector, search, startSearchIndexer, type Embedded, type SearchPorts } from "./search.ts";
-export { AgentPage, Agents, Board, ModuleContents, Scorecard, SearchResult, Teammates, type WhyHit } from "./contract.ts";
-export { appsOwnerTools } from "./apps-tools.ts";
-export { buildKit } from "./build-kit.ts";
-export { appAccessRoutes } from "./app-access.ts";
-export { auditRoutes } from "./audit.ts";
-export { pushRoutes, type PushDeps } from "./push.ts";
-export { reachRoutes } from "./reach.ts";
-export { allowedKeysOf, declaredPages, mcpPagesPort, pageRoutes, type PageDecl, type PagesPort, type SecretsPort } from "./pages.ts";
-export { OWNER_TOOLS, ownerMcp, ownerTool, type AppSessionsPort, type McpPagesPort, type McpPorts, type ModuleRow } from "./mcp.ts";
-export { bannerRows, connectionRoutes, connectionStatusPort, connectionView, listed, providerReadiness, setupGuide, type ConnectionDecl, type ProviderInfo, type ProviderSignin, type SetupPort } from "./connections.ts";
-export { keyCheck, providerSignin } from "./provider-signin.ts";
-export { AddedTried, Connections, SigninRoutes } from "./contract.ts";
-export { moduleRoutes, type LibraryPort, type SharePort } from "./modules.ts";
-export { firstRunRoutes, hashToken, issueSetupLink, type FirstRunDeps } from "./firstrun.ts";
-export { declsOf, setupArgs, setupFlows, startBoard, type BoardOpts, type OwnerUpdates } from "./start.ts";
-export { todayPort } from "./today.ts";
-export { sharePort } from "./share-port.ts";
-export { publishAppCode, type OwnerWrite } from "./app-publish.ts";
+export { modelHasWorked, providerReadiness } from "./connections.ts";
+export { firstRunRoutes, issueSetupLink } from "./firstrun.ts";
+export { declsOf, setupArgs, setupFlows } from "./setup.ts";
+export { type BoardOpts, type OwnerUpdates } from "./start.ts";
+export { todayPort } from "./today.ts"; // test seam: the Today pass has no clock or tick seam in production (60 s timer, Date.now); its refresh and day-end tests inject both
+export { publishAppCode, type OwnerWrite } from "./app-publish.ts"; // test seam: the real route needs a github module, a vendor fake and a code host that opens pull requests
 export { boardPart, type BoardPart } from "./part.ts";
+export { guideText } from "./apps-tools.ts"; // test seam: the guide's sources are read from the product's own files, so the test reads the real ones

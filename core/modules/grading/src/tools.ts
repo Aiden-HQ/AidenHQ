@@ -15,14 +15,19 @@ export async function gradingLine(input: unknown, ctx: HostApi): Promise<{ text:
   return { text: `${met ? "Met" : "Not met"}: ${String(r.reason)}`, tone: met ? "ok" : "bad", verdict: String(r.verdict), reason: String(r.reason), at: new Date(String(r.at)).toISOString() };
 }
 
+/** Puts a task's grade unless it has one: the first grade wins. */
+async function record(ctx: HostApi, task: number, verdict: string, reason: string, agent: string): Promise<boolean> {
+  const r = await ctx.db.query("insert into grades (task, verdict, reason, agent) values ($1, $2, $3, $4) on conflict (task) do nothing", [task, verdict, reason, agent]);
+  return r.rowCount > 0;
+}
+
 /** One grade per task: the first call wins, so a replayed run (effect key `grade:<task>`) records nothing new. */
 export async function gradingRecord(input: unknown, ctx: HostApi): Promise<{ task: number; recorded: boolean }> {
   const a = isMap(input) ? input : {};
   const n = task(a.task);
   if (a.verdict !== "met" && a.verdict !== "unmet") throw new Error("verdict is met or unmet");
   if (typeof a.reason !== "string" || !a.reason.trim() || a.reason.length > 500) throw new Error("reason is one sentence of at most 500 characters");
-  const r = await ctx.db.query("insert into grades (task, verdict, reason, agent) values ($1, $2, $3, $4) on conflict (task) do nothing", [n, a.verdict, a.reason.trim(), ctx.call.ref?.agent ?? "unknown"]);
-  return { task: n, recorded: r.rowCount > 0 };
+  return { task: n, recorded: await record(ctx, n, a.verdict, a.reason.trim(), ctx.call.ref?.agent ?? "unknown") };
 }
 
 /**
@@ -37,7 +42,7 @@ export async function onUnfinished(input: unknown, ctx: HostApi): Promise<[]> {
     if (typeof body.number !== "number" || facts.last_run !== "failed") continue;
     const why = typeof facts.last_why === "string" && facts.last_why.trim() ? facts.last_why.trim() : "no reason recorded";
     const reason = `The agent's last run on it did not finish: ${why}`.slice(0, 500);
-    await ctx.db.query("insert into grades (task, verdict, reason, agent) values ($1, 'unmet', $2, 'core') on conflict (task) do nothing", [body.number, reason]);
+    await record(ctx, body.number, "unmet", reason, "core");
   }
   return [];
 }

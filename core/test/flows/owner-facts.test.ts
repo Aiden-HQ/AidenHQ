@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { kernelFacts } from "../../src/lifecycle/index.ts";
-import { fitResult, fitText, resultText } from "../../src/tool-text/index.ts";
-import { close, namedTasks } from "../../src/work/index.ts";
+import { fitText, resultText } from "../../src/tool-text/index.ts";
+import { close } from "../../src/work/index.ts";
 import { answer, calls, fnCall, loopWorld, type LoopWorld } from "../loop-world.ts";
 
 // What the owner reads: the owner's name and clock in every prompt, tool answers cut at whole rows, and published text that
@@ -24,22 +24,27 @@ test("the facts every prompt carries are the owner's saved name, timezone and ti
 });
 
 test("a result over the cap keeps whole rows and says how many were left out", () => {
-  const events = Array.from({ length: 40 }, (_, i) => ({ id: `e${i}`, title: `Meeting number ${i}`, start: "2026-12-09T08:30:00Z" }));
-  const text = fitResult(events, 1_000);
-  expect(text.length).toBeLessThanOrEqual(1_000);
+  // What the model reads of a tool's answer: capped at 16,000 characters.
+  const CAP = 16_000;
+  const fitResult = (result: unknown) => resultText({ kind: "ok", result }, { connection: "calendar", tool: "events", fenced: false });
+  const events = Array.from({ length: 800 }, (_, i) => ({ id: `e${i}`, title: `Meeting number ${i}`, start: "2026-12-09T08:30:00Z" }));
+  const text = fitResult(events);
+  expect(text.length).toBeLessThanOrEqual(CAP);
   const out = JSON.parse(text) as { items: { id: string }[]; output_truncated: { shown: number; omitted: number; total: number; how: string } };
   expect(out.items.length).toBe(out.output_truncated.shown);
-  expect(out.output_truncated).toMatchObject({ total: 40, omitted: 40 - out.items.length });
+  expect(out.output_truncated).toMatchObject({ total: 800, omitted: 800 - out.items.length });
   expect(out.items.at(-1)?.id).toBe(`e${out.items.length - 1}`);
   expect(out.output_truncated.how).toContain("narrower range");
 
   // An object with one big list keeps its other fields and the list's whole leading rows.
-  const wrapped = JSON.parse(fitResult({ account: "work", events }, 1_000)) as { account: string; events: unknown[]; output_truncated: { shown: number } };
+  const wrapped = JSON.parse(fitResult({ account: "work", events })) as { account: string; events: unknown[]; output_truncated: { shown: number } };
   expect(wrapped.account).toBe("work");
   expect(wrapped.events.length).toBe(wrapped.output_truncated.shown);
+  // One row over the cap: its other fields (a cursor) stay whole and the row is said omitted, never cut as text.
+  expect(JSON.parse(fitResult({ rows: [{ t: "z".repeat(20_000) }], more: "call again with cursor 1" }))).toMatchObject({ rows: [], more: "call again with cursor 1", output_truncated: { omitted: 1 } });
 
   // Within the cap nothing changes.
-  expect(fitResult(events.slice(0, 2), 1_000)).toBe(JSON.stringify(events.slice(0, 2)));
+  expect(fitResult(events.slice(0, 2))).toBe(JSON.stringify(events.slice(0, 2)));
 });
 
 test("text over the cap is cut after a whole line and counts the lines left out", () => {
@@ -58,10 +63,6 @@ test("a module tool's result over the cap reaches the agent cut at a row, fenced
   expect(text).not.toMatch(/\(cut \d+ chars\)/);
 });
 
-test("every task a text names is found, except another system's number", () => {
-  expect(namedTasks("- #22970 and T-7\n- PR #3656, issue #12, #5 (done), #8.")).toEqual([22970, 7, 5, 8]);
-});
-
 let w: LoopWorld | undefined;
 afterEach(async () => {
   await w?.close();
@@ -69,7 +70,7 @@ afterEach(async () => {
 });
 const call = (id: string, name: string, args: unknown) => fnCall(id, name, JSON.stringify(args));
 
-test("a notice or an owner task that names a closed task carries its status; open tasks and other numbers are left as written", async () => {
+test("a notice or an owner task that names a closed task carries its status, and a link to a task opens it on the Board, a guessed Board address included; open tasks and other numbers are left as written", async () => {
   w = await loopWorld();
   const agent = await w.agent("briefer");
   const old = await w.task(agent, { title: "Old decision" });
@@ -84,15 +85,16 @@ test("a notice or an owner task that names a closed task carries its status; ope
       events: calls(
         call("n1", "core__notify", { kind: "info", text: `Waiting on you: #${number}, and #${openNumber}; see PR #${number}` }),
         call("n3", "core__notify", { kind: "info", text: `Reopened: #${openNumber} (done)` }),
+        call("n5", "core__notify", { kind: "info", text: `[#${number}](https://board.aidenhq.ai/#/tasks/${number}), \`[code](#/t/${number})\`, [open](#/t/${openNumber}), [PR #${number}](https://github.com/o/r/pull/${number}), [app](https://app.aidenhq.ai/tasks/${number}), [other](https://tracker.example/#/t/${number})` }),
         call("n4", "core__notify", { kind: "decision", text: "Pick", questions: [{ question: `Should #${number} stay open?`, options: ["Yes", "No"] }] }),
-        call("n2", "core__task_create", { title: `Brief for #${number}`, body: `- #${number} still waiting on your decision` }),
+        call("n2", "core__task_create", { title: `Brief for #${number}`, body: `- #${number} still waiting on your decision, as T-${number}` }),
       ),
     },
     { events: answer("NO_REPLY") },
   );
   const task = await w.task(agent, { title: "brief" });
   await w.settled(task);
-  expect((await w.events("notice.owner")).map((e) => (e.body as { text: string }).text)).toEqual([`Waiting on you: #${number} (done), and #${openNumber}; see PR #${number}`, `Reopened: #${openNumber}`, expect.stringContaining(`Should #${number} (done) stay open?`)]);
+  expect((await w.events("notice.owner")).map((e) => (e.body as { text: string }).text)).toEqual([`Waiting on you: #${number} (done), and #${openNumber}; see PR #${number}`, `Reopened: #${openNumber}`, `[#${number} (done)](#/t/T-${number}), \`[code](#/t/${number})\`, [open](#/t/T-${openNumber}), [PR #${number}](https://github.com/o/r/pull/${number}), [app](#/t/T-${number}), [other](https://tracker.example/#/t/${number})`, expect.stringContaining(`Should #${number} (done) stay open?`)]);
   const brief = await w.q("select title, body from core.tasks where title like 'Brief for%'");
-  expect(brief).toEqual([{ title: `Brief for #${number} (done)`, body: `- #${number} (done) still waiting on your decision` }]);
+  expect(brief).toEqual([{ title: `Brief for #${number} (done)`, body: `- #${number} (done) still waiting on your decision, as T-${number} (done)` }]);
 });

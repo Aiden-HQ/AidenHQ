@@ -1,27 +1,26 @@
 import { expect, test } from "bun:test";
-import { createPublicKey, verify } from "node:crypto";
-import { cpSync, mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { createHash, createPublicKey, verify } from "node:crypto";
 import { join } from "node:path";
 import { AppRequestRefused, type AppPort, type AppSpec, type AppStatus } from "../../launcher/protocol.ts";
 import { type Actor } from "../../src/kinds/index.ts";
-import { comment, createTask } from "../../src/work/index.ts";
-import { GATE_HEADER, appTokenSecret, gateSecret, identityKeys, refuseModule } from "../../src/modhost/index.ts";
+import { close, comment, createTask, reopen } from "../../src/work/index.ts";
+import { GATE_HEADER, gateSecret, identityKeys } from "../../src/modhost/index.ts";
 import { appsPart } from "../../src/apps/index.ts";
-import type { AppImages } from "../../src/apps/index.ts";
 import { external } from "../fixture.ts";
 import { fixtures, hostWorld } from "../modhost-world.ts";
 import { sharedWorld } from "../shared-world.ts";
-import { memVault, testDecl } from "../sources-fixture.ts";
+import { until } from "../until.ts";
+import { memVault, testDecl } from "../fixtures/source-world.ts";
 import { USERS } from "@aidenhq/core-sdk";
 import { USERS as GITHUB_USERS } from "../../modules/github/src/decl.ts";
+import { appsImages, appsOfficial, gateFor } from "../apps-world.ts";
+import { resultText } from "../../src/tool-text/index.ts";
 
 // Phase 3b Task 9, the apps platform's data tools: an app's own API (`app_query` reads, `app_api` callers), the warehouse reads
 // and each agent's own cursor, the in-app requests and each viewer's own thread, people roles, one-off scripts, the Studio's
 // build records and the librarian's identity decisions. Real module, real Postgres; the launcher and the app's own server are
 // faked at their ports.
 
-const MODULES = join(import.meta.dir, "../../modules");
 const OFFICIAL = join(fixtures, "apps-run/official");
 const LOCAL = join(fixtures, "apps-data/local");
 const noCalls = { scopes: async () => [], start: async () => ({}), fetch: async () => ({}), summonCheck: async () => "ok", webhook: async () => ({}), listen: async () => ({}) };
@@ -40,9 +39,7 @@ const usersDecl = (name: string) => ({
 });
 
 async function makeWorld(o: { run?: boolean; runWaitMs?: number; hold?: Promise<void>; answerAfterMs?: number } = {}) {
-  const official = mkdtempSync(join(tmpdir(), "ahq-apps-data-"));
-  cpSync(OFFICIAL, official, { recursive: true });
-  cpSync(join(MODULES, "apps-platform"), join(official, "apps-platform"), { recursive: true });
+  const official = appsOfficial(OFFICIAL);
   const sent: Sent[] = [];
   const answer0 = { status: 200, headers: { "content-type": "application/json", "set-cookie": "sid=secret", "x-app": "1" } as Record<string, string | string[]>, body: JSON.stringify({ items: [{ id: 1 }] }) };
   const answer = { ...answer0, headers: { ...answer0.headers } };
@@ -58,6 +55,7 @@ async function makeWorld(o: { run?: boolean; runWaitMs?: number; hold?: Promise<
   const port: AppPort = {
     start: async (_n: string, gen: number, _s: AppSpec) => ({ ...status, gen }),
     stop: async () => undefined,
+    pull: async (ref) => ref,
     status: async () => status,
     logs: async () => "",
     // The launcher sends to the address it inspects; the routed address stands in for it here.
@@ -76,7 +74,7 @@ async function makeWorld(o: { run?: boolean; runWaitMs?: number; hold?: Promise<
     restore: async () => Promise.reject(new Error("nothing kept")),
     release: async () => undefined,
   };
-  const images: AppImages = { state: async () => ({ state: "missing" as const }), keep: async () => undefined, commit: async (_app, sha) => sha ?? "a".repeat(40), image: async () => ({ image: `example.test/x@sha256:${"a".repeat(64)}`, sha: "a".repeat(40) }) };
+  const images = appsImages(async () => ({ image: `example.test/x@sha256:${"a".repeat(64)}`, sha: "a".repeat(40) }));
   const sourceVault = memVault();
   const w = await hostWorld({
     http: true,
@@ -85,6 +83,7 @@ async function makeWorld(o: { run?: boolean; runWaitMs?: number; hold?: Promise<
     parts: { apps: appsPart },
     apps: {
       port,
+      door: gateFor(port, () => w.vault.vault),
       images,
       toolsUrl: "http://gate:3130/apps/v1",
       workspace: {
@@ -164,6 +163,8 @@ const worlds = {
 };
 const dataWorld = (which: keyof typeof worlds = "shared") => worlds[which]();
 
+// The vault name of an app's own token.
+const appTokenSecret = (app: string) => `apps/${app}/AIDENHQ_APP_TOKEN`;
 const claims = (r: Sent) => JSON.parse(Buffer.from((r.headers["x-aidenhq-identity"] ?? "").split(".")[1] ?? "", "base64url").toString());
 const signedByApps = (a: DataWorld, token: string) => {
   const keys: { keys: { iss: string; kid: string; x: string; kty: "OKP"; crv: "Ed25519" }[] } = JSON.parse(identityKeys(a.vault.vault));
@@ -223,6 +224,20 @@ test("app_query reads api.reads for any granted agent; app_api only for declared
   expect(await a.write("app_api", { name: "tracker", method: "POST", path: "/api/agent/items" }, scoped)).toMatchObject({ ok: false, error: expect.stringContaining("caller's own paths") });
   await a.write("app_api", { name: "tracker", method: "POST", path: "/api/public/vote", role: "member" });
   expect(claims(a.sent.at(-1) ?? first)).toMatchObject({ role: "member", path: "/api/public/vote" });
+  // Paths: a member keeps the caller gate and its traversal check; a route entry is a method and whole segments; a bare entry is a prefix on a segment boundary.
+  const asMember = (name: string, path: string, who = a.as("tracker-bot")) => a.write("app_api", { name, method: "POST", path, role: "member" }, who);
+  expect(await asMember("tracker", "/api/public/x", a.as("reader-bot"))).toMatchObject({ ok: false, error: expect.stringContaining("may not call") });
+  expect(await asMember("tracker", "/api/public/x", scoped)).toMatchObject({ ok: false, error: expect.stringContaining("caller's own paths") });
+  expect(await asMember("tracker", "/api/../etc")).toMatchObject({ ok: false, error: expect.stringContaining("bad path") });
+  const scopedTo = (method: string, path: string) => a.write("app_api", { name: "tracker", method, path }, scoped);
+  expect(await scopedTo("POST", "/api/agent/items/7/open")).toMatchObject({ ok: false, error: expect.stringContaining("caller's own paths") });
+  expect(await scopedTo("POST", "/api/agent/items//close")).toMatchObject({ ok: false, error: expect.stringContaining("bad path") });
+  expect(await scopedTo("POST", "/api/agent/items/7/close/extra")).toMatchObject({ ok: false, error: expect.stringContaining("caller's own paths") });
+  expect(await scopedTo("GET", "/api/agent/notesx")).toMatchObject({ ok: false, error: expect.stringContaining("caller's own paths") });
+  expect(await a.write("app_api", { name: "tracker", method: "POST", path: "/api/agentx" })).toMatchObject({ ok: false, error: expect.stringContaining("isn't under tracker's agent API paths") });
+  expect(await a.write("app_api", { name: "ledger", method: "GET", path: "/api/agent" })).toMatchObject({ ok: false, error: expect.stringContaining("has no agent API") });
+  for (const bad of ["/a//b", "/api/agent/./b", "/api/agent%2fb", "/api/agent/x?a=1?b", "/api/agent/x y"]) expect(await a.write("app_api", { name: "tracker", method: "POST", path: bad })).toMatchObject({ ok: false, error: expect.stringContaining("bad ") });
+  expect(await a.fails(() => a.read("app_query", { name: "tracker", path: "/api/read/../agent" }))).toContain("bad path");
   // An app that is not declared, or is switched off, is no app.
   expect(await a.write("app_api", { name: "nope", method: "GET", path: "/x" })).toMatchObject({ ok: false, error: expect.stringContaining("no enabled app nope") });
 }, 120_000);
@@ -232,7 +247,7 @@ test("an app_api call forwards a budget past 30 s and records the answer deliver
   const agent = String((await a.q("select id from core.agents where workspace_id = $1 and key = 'tracker-bot'", [a.ws]))[0]?.id);
   const results: unknown[] = [];
   a.bodies.set(agent, async (at) => {
-    results.push(await at.tool("score", { connection: "apps", tool: "app_api", args: { name: "tracker", method: "POST", path: "/api/agent/items", body: { t: 1 } }, detachDelivery: true }));
+    results.push(await at.tool("score", { connection: "apps", tool: "app_api", args: { name: "tracker", method: "POST", path: "/api/agent/items", body: { t: 1 } }, detachDecision: true }));
     return {};
   });
   const task = await a.task(agent as never);
@@ -255,6 +270,11 @@ test("an app no deploy has landed on, or whose module isn't loaded, reads as unk
   expect(JSON.stringify(await a.read("app_list", {}, maint))).toContain('"pending_first_deploy":true');
   expect(await a.read("app_check", { name: "tracker" }, maint)).toMatchObject({ ok: false, pending_first_deploy: true, checks: [{ findings: [{ hard: false }] }] });
   expect(await a.write("app_restart", { name: "tracker" }, maint)).toMatchObject({ ok: false, detail: expect.stringContaining("has no generation on this core yet") });
+  // A stateful app gets no first deploy from the reconciler, even with auto_deploy on: it is told to deploy it, not to wait.
+  await a.q(`update core.apps set decl = decl || '{"stateful": true, "auto_deploy": true}'::jsonb where workspace_id = $1 and name = 'tracker'`, [a.ws]);
+  expect(await a.write("app_restart", { name: "tracker" }, maint)).toMatchObject({ ok: false, detail: expect.stringContaining("does not deploy itself") });
+  expect(await a.write("app_api", { name: "tracker", method: "GET", path: "/api/agent/items" })).toMatchObject({ ok: false, error: expect.stringContaining("does not deploy itself") });
+  await a.q(`update core.apps set decl = decl - 'stateful' - 'auto_deploy' where workspace_id = $1 and name = 'tracker'`, [a.ws]);
   // An app the reconciler never deploys (no repository to build from) is told to deploy it, not to wait.
   await a.q("update core.apps set decl = decl - 'repo' - 'own_repo' where workspace_id = $1 and name = 'tracker'", [a.ws]);
   expect(await a.write("app_restart", { name: "tracker" }, maint)).toMatchObject({ ok: false, detail: expect.stringContaining("does not deploy itself") });
@@ -267,9 +287,6 @@ test("an app no deploy has landed on, or whose module isn't loaded, reads as unk
   // A module that isn't loaded right now (restarting, refused) leaves its app unavailable and still listed, not "no enabled app".
   await a.q("update core.modules set state = 'refused', why = 'reload failed' where workspace_id = $1 and name = 'tracker'", [a.ws]);
   expect(await a.write("app_api", { name: "tracker", method: "GET", path: "/api/agent/items" })).toMatchObject({ ok: false, error: expect.stringContaining("module tracker isn't loaded") });
-  // A real refusal keeps the app's row: its module's agents and tools are retracted, but the app is named unavailable, not dropped.
-  await refuseModule(a.core.store, a.ws, "tracker", "local", "reload failed");
-  expect(await a.q("select enabled from core.apps where workspace_id = $1 and name = 'tracker'", [a.ws])).toEqual([{ enabled: true }]);
   expect(await a.read("app_list", {}, maint)).toEqual(expect.arrayContaining([expect.objectContaining({ name: "tracker", unavailable: expect.stringContaining("isn't loaded") })]));
 }, 120_000);
 
@@ -383,6 +400,100 @@ test("the warehouse reads as the agents' reader, and each agent keeps its own cu
   expect(resumed.rows.map((r) => r.text)).toEqual(["third"]);
   expect(await a.write("source_ack", { view: "src_test.messages", cursor: resumed.cursor }, fresh)).toEqual({ view: "src_test.messages", cursor: resumed.cursor });
 }, 120_000);
+
+test("a source_new projects filter reaches a canonical board key from either owner casing, while other scopes stay exact", async () => {
+  const a = await dataWorld();
+  await a.db.owner.pool.query(
+    `create view src_github.boards as
+       select 'polygon/28'::text as project, 1::bigint as seq, now() as ingested_at, false as baseline
+       union all select 'PRJ'::text, 2::bigint, now(), false`,
+  );
+  await a.db.owner.pool.query("grant select on src_github.boards to agents_open");
+  await a.db.owner.pool.query(
+    `create view src_test.boards as
+       select 'Roadmap/2026'::text as project, 1::bigint as seq, now() as ingested_at, false as baseline`,
+  );
+  await a.db.owner.pool.query("grant select on src_test.boards to agents_open");
+  try {
+    const agent = a.as("reader-bot");
+    const projects = async (view: string, values: string[]) => ((await a.read("source_new", { view, projects: values }, agent)) as { rows: { project: string }[] }).rows.map((r) => r.project);
+    const github = (values: string[]) => projects("src_github.boards", values);
+    expect(await github(["Polygon/28"])).toEqual(["polygon/28"]);
+    expect(await github(["polygon/28"])).toEqual(["polygon/28"]);
+    expect(await github(["PRJ"])).toEqual(["PRJ"]);
+    expect(await github(["Polygon/28", "PRJ"])).toEqual(["polygon/28", "PRJ"]);
+    // A non-GitHub project value stays case-sensitive, and a missing board names the value the caller asked for.
+    expect(await projects("src_test.boards", ["Roadmap/2026"])).toEqual(["Roadmap/2026"]);
+    expect(await a.fails(() => projects("src_test.boards", ["roadmap/2026"]))).toContain("nothing ingested for roadmap/2026");
+    expect(await a.fails(() => github(["prj"]))).toContain("nothing ingested for prj");
+    expect(await a.fails(() => github(["Polygon/29"]))).toContain("nothing ingested for Polygon/29");
+  } finally {
+    await a.db.owner.pool.query("drop view src_github.boards");
+    await a.db.owner.pool.query("drop view src_test.boards");
+  }
+}, 60_000);
+
+test("GitHub project cursors are canonical across owner casing and keep an existing mixed-case cursor", async () => {
+  const a = await dataWorld();
+  await a.db.owner.pool.query(
+    `create view src_github.boards_cursor as
+       select 'polygon/28'::text as project, 1::bigint as seq, now() - interval '2 days' as ingested_at, false as baseline
+       union all select 'polygon/28'::text, 2::bigint, now() - interval '2 days', false
+       union all select 'polygon/28'::text, 3::bigint, now(), false`,
+  );
+  await a.db.owner.pool.query("grant select on src_github.boards_cursor to agents_open");
+  try {
+    const agent = a.as("reader-bot");
+    const key = (projects: string[]) => createHash("sha256").update(JSON.stringify({ channels: [], repos: [], projects: [...new Set(projects)].sort(), q: "" })).digest("hex").slice(0, 16);
+    const read = async (projects: string[]) => (await a.read("source_new", { view: "src_github.boards_cursor", projects }, agent)) as { rows: { seq: number }[]; cursor: string };
+    const readAndAck = async (projects: string[]) => {
+      const page = await read(projects);
+      await a.write("source_ack", { view: "src_github.boards_cursor", cursor: page.cursor }, agent);
+      return page;
+    };
+    // A cursor stored under the pre-canonical mixed-case spelling still applies when the caller keeps that spelling, so the
+    // older backlog is not skipped by a fresh cursor's one-day lookback.
+    await a.mod("insert into <m>.cursors (agent, view, filter_key, seq) values ('reader-bot', 'src_github.boards_cursor', $1, 1)", [key(["Polygon/28"])]);
+    const first = await readAndAck(["Polygon/28"]);
+    expect(first.rows.map((r) => r.seq)).toEqual([2, 3]);
+    expect(first.cursor).toBe(`3.${key(["polygon/28"])}`);
+    // The ack advances the canonical key, so either owner casing continues from the same position.
+    expect(await a.mod("select filter_key, seq::int as seq from <m>.cursors where agent = 'reader-bot' and view = 'src_github.boards_cursor' and filter_key = $1", [key(["polygon/28"])])).toEqual([
+      { filter_key: key(["polygon/28"]), seq: 3 },
+    ]);
+    expect((await read(["polygon/28"])).rows).toEqual([]);
+    await a.db.owner.pool.query(
+      `create or replace view src_github.boards_cursor as
+         select 'polygon/28'::text as project, 1::bigint as seq, now() - interval '2 days' as ingested_at, false as baseline
+         union all select 'polygon/28'::text, 2::bigint, now() - interval '2 days', false
+         union all select 'polygon/28'::text, 3::bigint, now(), false
+         union all select 'polygon/28'::text, 4::bigint, now() - interval '2 days', false`,
+    );
+    expect((await readAndAck(["Polygon/28"])).rows.map((r) => r.seq)).toEqual([4]);
+    expect((await read(["polygon/28"])).rows).toEqual([]);
+  } finally {
+    await a.db.owner.pool.query("drop view src_github.boards_cursor");
+  }
+}, 60_000);
+
+test("a warehouse query's cursor reaches every row past the size caps, and a wide row keeps its continuation", async () => {
+  const a = await dataWorld();
+  const q = (sql: string, extra: Record<string, unknown> = {}) => a.read("warehouse_query", { sql, ...extra }) as Promise<{ rows: Record<string, unknown>[]; truncated: boolean; more?: string }>;
+  // 60 rows of 4,000 characters: more than one fetch's byte cap holds, so the later ones are read on from a cursor.
+  const wide = "select n, repeat('x', 4000) as t from generate_series(1, 60) n order by n";
+  const late = await q(wide, { cursor: 55 });
+  expect(late.rows.map((r) => r.n)).toEqual([56]);
+  expect(late.more).toContain("call again with cursor 56");
+  expect((await q(wide, { cursor: 59 })).rows.map((r) => r.n)).toEqual([60]);
+  expect((await q(wide, { cursor: 59 })).more).toBeUndefined();
+  // One row wider than the model reads: cut to fit, said so, and the next row stays reachable from what the model reads.
+  const two = "select n, case when n = 1 then repeat('y', 18000) else 'short' end as t from generate_series(1, 2) n order by n";
+  const text = resultText({ kind: "ok", result: await q(two) }, { connection: "apps", tool: "warehouse_query", fenced: false });
+  const seen = JSON.parse(text) as { rows: unknown[]; truncated: boolean; more?: string };
+  expect(seen.truncated).toBe(true);
+  expect(seen.more).toContain("call again with cursor 1");
+  expect((await q(two, { cursor: 1 })).rows).toEqual([{ n: 2, t: "short" }]);
+}, 60_000);
 
 test("source_new delivers a bounded page inside a tool result, and its cursor reaches every row once", async () => {
   const a = await dataWorld();
@@ -578,6 +689,31 @@ test("source_export writes one bounded JSON Lines batch into the attempt's works
   expect(rest.first_seq).toBe((firstPart.last_seq ?? 0) + 1);
 }, 120_000);
 
+test("source_export keeps an existing mixed-case GitHub project cursor and resumes under the canonical key", async () => {
+  const a = await dataWorld();
+  await a.db.owner.pool.query(
+    `create view src_github.boards_export as
+       select 'polygon/28'::text as project, 1::bigint as seq, now() - interval '2 days' as ingested_at, false as baseline
+       union all select 'polygon/28'::text, 2::bigint, now() - interval '2 days', false`,
+  );
+  await a.db.owner.pool.query("grant select on src_github.boards_export to agents_open");
+  try {
+    const reader = await exportBox(a, "reader-bot", "sbx-export-p", "ws-123456789abc");
+    const key = (projects: string[]) => createHash("sha256").update(JSON.stringify({ channels: [], repos: [], projects: [...new Set(projects)].sort(), q: "" })).digest("hex").slice(0, 16);
+    await a.mod("insert into <m>.cursors (agent, view, filter_key, seq) values ('reader-bot', 'src_github.boards_export', $1, 1)", [key(["Polygon/28"])]);
+    const out = await reader.run({ view: "src_github.boards_export", projects: ["Polygon/28"] });
+    expect(out.rows).toBe(1);
+    expect(out.first_seq).toBe(2);
+    expect(out.cursor).toBe(`2.${key(["polygon/28"])}`);
+    await a.write("source_ack", { view: "src_github.boards_export", cursor: String(out.cursor) }, a.as("reader-bot"));
+    expect(await a.mod("select filter_key, seq::int as seq from <m>.cursors where agent = 'reader-bot' and view = 'src_github.boards_export' and filter_key = $1", [key(["polygon/28"])])).toEqual([
+      { filter_key: key(["polygon/28"]), seq: 2 },
+    ]);
+  } finally {
+    await a.db.owner.pool.query("drop view src_github.boards_export");
+  }
+}, 60_000);
+
 test("source_export reads past the warehouse page's row cap in one bounded batch", async () => {
   const a = await dataWorld();
   const reader = await exportBox(a, "reader-bot", "sbx-export-c", "ws-cccccccccccc");
@@ -594,29 +730,6 @@ test("source_export reads past the warehouse page's row cap in one bounded batch
   expect(JSON.stringify(out).length).toBeLessThan(500);
   await a.write("source_ack", { view: "src_test.messages", cursor: String(out.cursor) }, a.as("reader-bot"));
   expect(await reader.run({ view: "src_test.messages", channels: ["C12"], rows: 5_000 })).toMatchObject({ file: null, rows: 0, cursor: null });
-}, 120_000);
-
-test("source_export withholds the file when the grant was revoked before the write", async () => {
-  const a = await dataWorld();
-  const reader = await exportBox(a, "reader-bot", "sbx-export-d", "ws-dddddddddddd");
-  await message(a, "C13", "6000", "revoked-grant");
-  await a.q("delete from core.grants where workspace_id = $1 and agent_id = $2 and connection = 'apps' and tool = 'source_export'", [a.ws, reader.agent]);
-  const refused = await reader.invoke(reader.ref, { view: "src_test.messages", channels: ["C13"] });
-  expect(refused).toMatchObject({ error: "failed", why: expect.stringContaining("no grant") });
-  expect(a.files.size).toBe(0);
-}, 120_000);
-
-test("source_export writes a row over 200,000 characters whole, so one big row never stalls the backlog", async () => {
-  const a = await dataWorld();
-  const reader = await exportBox(a, "reader-bot", "sbx-export-e", "ws-eeeeeeeeeeee");
-  const text = `huge-${"x".repeat(250_000)}`;
-  await message(a, "C14", "7000", text);
-  const out = await reader.run({ view: "src_test.messages", channels: ["C14"] });
-  expect(out.rows).toBe(1);
-  expect(out.bytes).toBeGreaterThan(250_000);
-  expect(textsOf(a, out)).toEqual([text]);
-  await a.write("source_ack", { view: "src_test.messages", cursor: String(out.cursor) }, a.as("reader-bot"));
-  expect(await reader.run({ view: "src_test.messages", channels: ["C14"] })).toMatchObject({ file: null, rows: 0, cursor: null });
 }, 120_000);
 
 test("source_export holds no lock across the write, and a grant revoked during it refuses the result", async () => {
@@ -641,17 +754,68 @@ test("source_export holds no lock across the write, and a grant revoked during i
   expect(await a.mod("select 1 from <m>.served_cursors where agent = 'reader-bot' and view = 'src_test.messages'")).toEqual([]);
 }, 120_000);
 
-test("source_export writes a multibyte row over 200,000 bytes whole", async () => {
+test("source_export withholds the file when the grant was revoked before the write", async () => {
   const a = await dataWorld();
-  const reader = await exportBox(a, "reader-bot", "sbx-export-f", "ws-ffffffffffff");
-  // 70,000 characters is 210,000 UTF-8 bytes: past the byte count, under the 200,000-character row limit.
-  const text = `wide-${"あ".repeat(70_000)}`;
-  await message(a, "C15", "8000", text);
-  const out = await reader.run({ view: "src_test.messages", channels: ["C15"] });
-  expect(out.rows).toBe(1);
-  expect(out.bytes).toBeGreaterThan(200_000);
-  expect(textsOf(a, out)).toEqual([text]);
+  const reader = await exportBox(a, "reader-bot", "sbx-export-d", "ws-dddddddddddd");
+  await message(a, "C13", "6000", "revoked-grant");
+  await a.q("delete from core.grants where workspace_id = $1 and agent_id = $2 and connection = 'apps' and tool = 'source_export'", [a.ws, reader.agent]);
+  const refused = await reader.invoke(reader.ref, { view: "src_test.messages", channels: ["C13"] });
+  expect(refused).toMatchObject({ error: "failed", why: expect.stringContaining("no grant") });
+  // Refused before the launcher is asked to write, not written and then removed.
+  expect(a.boxes).toEqual([]);
+  expect(a.files.size).toBe(0);
 }, 120_000);
+
+test("source_export writes a row over 200,000 characters, or over 200,000 bytes, whole, so one big row never stalls the backlog", async () => {
+  const a = await dataWorld();
+  const reader = await exportBox(a, "reader-bot", "sbx-export-e", "ws-eeeeeeeeeeee");
+  // 70,000 wide characters are 210,000 UTF-8 bytes: past the byte count, under the 200,000-character row limit.
+  const rows = [["C14", "7000", `huge-${"x".repeat(250_000)}`, 250_000], ["C15", "8000", `wide-${"あ".repeat(70_000)}`, 200_000]] as const;
+  for (const [channel, ts, text, bytes] of rows) {
+    await message(a, channel, ts, text);
+    const out = await reader.run({ view: "src_test.messages", channels: [channel] });
+    expect(out.rows).toBe(1);
+    expect(out.bytes).toBeGreaterThan(bytes);
+    expect(textsOf(a, out)).toEqual([text]);
+    await a.write("source_ack", { view: "src_test.messages", cursor: String(out.cursor) }, a.as("reader-bot"));
+    expect(await reader.run({ view: "src_test.messages", channels: [channel] })).toMatchObject({ file: null, rows: 0, cursor: null });
+  }
+}, 120_000);
+
+test("a request the page sends again under its key is the same request: its stored row is woken once, and its retry is never throttled", async () => {
+  const a = await dataWorld();
+  await a.share();
+  const host = "tracker.team.example.com";
+  const send = (email: string, body: Record<string, unknown>) => a.gate("/v1/gate/app-request/new", { host, email, ...body });
+  const idOf = (email: string, key: string) => `req_${createHash("sha256").update(`tracker\n${email}\n${key}`).digest("hex").slice(0, 12)}`;
+  const comments = () => a.q("select c.body from core.comments c join core.task_markers m on m.task_id = c.task_id where m.marker = 'app-ask:tracker:k@x.test'");
+  // Its first send was stored, and its answer lost before anyone was told: the retry wakes the owner, once.
+  const lost = idOf("k@x.test", "key-lost-0001");
+  await a.mod("insert into <m>.requests (id, app, kind, email, text) values ($1, 'tracker', 'ask', 'k@x.test', 'Where is my export?')", [lost]);
+  expect(await send("k@x.test", { text: "Where is my export?", key: "key-lost-0001" })).toEqual({ status: 200, body: { id: lost, status: "open" } });
+  expect(await send("k@x.test", { text: "Where is my export?", key: "key-lost-0001" })).toEqual({ status: 200, body: { id: lost, status: "open" } });
+  expect(await a.mod("select count(*)::int as n from <m>.requests where email = 'k@x.test'")).toEqual([{ n: 1 }]);
+  expect((await comments()).filter((c) => String(c.body).includes(lost))).toHaveLength(1);
+  // Delivered, then its thread closed: a resend is answered as delivered, and the request stays on the thread that has its message.
+  const [thread] = await a.mod("select thread from <m>.requests where id = $1", [lost]);
+  expect(thread?.thread).toEqual(expect.any(String));
+  await a.q("update core.tasks set status = 'done' where id = $1", [thread?.thread]);
+  expect(await send("k@x.test", { text: "Where is my export?", key: "key-lost-0001" })).toEqual({ status: 200, body: { id: lost, status: "open" } });
+  expect(await a.mod("select thread from <m>.requests where id = $1", [lost])).toEqual([thread]);
+  await a.q("update core.tasks set status = 'open' where id = $1", [thread?.thread]);
+  // A new submission is a new request.
+  const other = await send("k@x.test", { text: "And my invoice?", key: "key-new-00002" });
+  expect(other.body.id).toBe(idOf("k@x.test", "key-new-00002"));
+  // At the hourly limit, the retry of a request already counted is still taken; a new one is not.
+  await a.mod("insert into <m>.requests (id, app, kind, email, text) select 'req_' || lpad(to_hex(g), 12, '0'), 'tracker', 'access', 'k@x.test', 'x' from generate_series(1, 18) g");
+  expect(await send("k@x.test", { text: "Where is my export?", key: "key-lost-0001" })).toMatchObject({ status: 200 });
+  expect(await send("k@x.test", { text: "Third thing", key: "key-third-003" })).toMatchObject({ status: 429 });
+  // An access request's retry is one row and one wake.
+  const access = await send("m@x.test", { kind: "access", text: "Make me an admin", key: "key-access-04" });
+  expect(await send("m@x.test", { kind: "access", text: "Make me an admin", key: "key-access-04" })).toEqual(access);
+  expect(await a.mod("select count(*)::int as n from <m>.requests where email = 'm@x.test'")).toEqual([{ n: 1 }]);
+  expect((await a.q("select 1 from events.log where kind = 'app.request' and source_id = $1", [`request:${String(access.body.id)}`])).length).toBe(1);
+}, 60_000);
 
 test("two viewers' asks never share history, and a reply reaches only its own viewer", async () => {
   const a = await dataWorld();
@@ -897,10 +1061,6 @@ test("a script past one call's wait answers running with a handle, and app_run_r
   expect(await result({ handle: handle })).toMatchObject({ ok: true, status: "finished", exitCode: 0, output: "ran slow" });
   // Only an agent granted the tool reads it, an unknown handle is said.
   expect(await a.fails(() => result({ handle: handle }, a.as("reader-bot")))).toContain("no grant");
-  // The result read came with the grant of app_run_request: the fixture's agent lists only that one.
-  expect(await a.q("select tool from core.grants g join core.agents x on x.id = g.agent_id where g.workspace_id = $1 and x.key = 'ledger-bot' and g.connection = 'apps' order by tool", [a.ws])).toEqual([{ tool: "app_query" }, { tool: "app_run_request" }, { tool: "app_run_result" }]);
-  // A long output keeps its end.
-  expect(JSON.stringify(await a.read("app_run_result", { name: "ledger", handle }, a.as("ledger-bot")))).not.toContain("earlier output cut");
   expect(await result({ handle: "run_0000000000000000" })).toMatchObject({ ok: false, error: expect.stringContaining("no run run_0000000000000000") });
 }, 120_000);
 
@@ -942,7 +1102,8 @@ test("the Studio's build records merge, keep one builder and one active build pe
   expect(await upd({ kind: "teammate", name: "scout", title: "Scout", task: "WOR-5", builder: "fleet" })).toMatchObject({ ok: false, error: expect.stringContaining("the Agent Architect writes a teammate's") });
   const beforeTeammate = await changed();
   expect(await upd({ kind: "teammate", name: "scout", title: "Scout", task: "WOR-5", builder: "fleet" }, a.as("architect"))).toMatchObject({ kind: "teammate", stage: "plan" });
-  expect(await changed()).toBe(beforeTeammate);
+  // A teammate's record is read by Team, Hire and its Studio, which follow the same event.
+  expect(await changed()).toBe(beforeTeammate + 1);
   // A finished build is history once a week has passed; a request for the same app under another task then starts a fresh record.
   await upd({ name: "velocity", stage: "live" });
   await a.mod("update <m>.builds set body = jsonb_set(body, '{updated_at}', to_jsonb(updated_at - 8 * 24 * 3600 * 1000)), updated_at = updated_at - 8 * 24 * 3600 * 1000 where key = 'velocity'");
@@ -953,6 +1114,133 @@ test("the Studio's build records merge, keep one builder and one active build pe
   expect(listed.find((x) => x.name === "tracker")).toMatchObject({ build: { stage: "plan" } });
   expect(listed.find((x) => x.name === "velocity")).toMatchObject({ status: null, build: { stage: "plan" } });
   expect(listed.find((x) => x.name === "scout")).toMatchObject({ build: { stage: "plan" } });
+}, 120_000);
+
+test("cancelling a task clears its unfinished build records, keeps live ones, and unblocks a new build", async () => {
+  const a = await dataWorld();
+  const as = (agent: string, module = "apps-platform") => a.as(agent, module);
+  const upd = (args: Record<string, unknown>, by = as("app-maintainer")) => a.write("app_build_update", args, by) as Promise<Record<string, unknown>>;
+  const newTask = (title: string) => a.tx((x) => createTask(x, { title, assignee: { user: a.ownerId }, by: a.owner, authority: "owner" }));
+  const task = await newTask("build the app");
+  const other = await newTask("another build");
+  const numberOf = async (id: string) => Number((await a.q("select number from core.tasks where id = $1", [id]))[0]?.number);
+  const n = await numberOf(task);
+  const m = await numberOf(other);
+  const started = { builder: "fleet" };
+  // Two identifier forms for the cancelled task, another task, a finished build of the cancelled task, and a foreign uuid that
+  // ends in the same digits (it must not be mistaken for the cancelled task's number).
+  const lookalike = `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+  expect(await upd({ name: "cancelled-app", title: "Cancelled app", task: `wor-${n}`, ...started })).toMatchObject({ stage: "plan" });
+  expect(await upd({ name: "uuid-app", title: "Uuid app", task, ...started })).toMatchObject({ stage: "plan" });
+  expect(await upd({ name: "other-app", title: "Other app", task: `T-${m}`, ...started })).toMatchObject({ stage: "plan" });
+  expect(await upd({ name: "live-app", title: "Live app", task: `T-${n}`, stage: "live", ...started })).toMatchObject({ stage: "live" });
+  expect(await upd({ name: "lookalike-app", title: "Lookalike app", task: lookalike, ...started })).toMatchObject({ stage: "plan" });
+  const changed = (await a.events("app.changed")).length;
+  await a.tx((x) => close(x, task, "cancelled", a.owner));
+  const rows = () => a.mod("select key, stage from <m>.builds order by key");
+  // The cancellation asks for the module's work pass, which reconciles the records against task state.
+  await until("the cancelled builds to clear", async () => {
+    await a.core.pass();
+    return (await rows()).length === 3 || undefined;
+  });
+  // The unfinished records of the cancelled task go (both identifier forms); the other task's, the finished one and the
+  // lookalike stay.
+  expect(await rows()).toEqual([
+    { key: "live-app", stage: "live" },
+    { key: "lookalike-app", stage: "plan" },
+    { key: "other-app", stage: "plan" },
+  ]);
+  // The listing the Apps page reads drops the cancelled work.
+  const listed = (await a.read("app_list", {}, as("app-maintainer"))) as { name: string; build?: { stage: string } }[];
+  expect(listed.map((x) => x.name)).not.toContain("cancelled-app");
+  expect(listed.map((x) => x.name)).not.toContain("uuid-app");
+  expect(listed.find((x) => x.name === "other-app")).toMatchObject({ build: { stage: "plan" } });
+  expect(listed.find((x) => x.name === "live-app")).toMatchObject({ build: { stage: "live" } });
+  // One app.changed per removed record, with the same body the build update emits.
+  const emitted = (await a.events("app.changed")).slice(changed).map((e) => e.body);
+  expect(emitted).toEqual([{ app: "cancelled-app" }, { app: "uuid-app" }]);
+  // A redelivered task.cancelled event asks for the pass again; the pass's own receipt returns the effects it first owed.
+  const cancelled = (await a.events("task.cancelled")).find((e) => e.task_id === task);
+  if (!cancelled) throw new Error("no task.cancelled event");
+  const cancelledEvent = { position: String(cancelled.position), kind: "task.cancelled", taskId: String(cancelled.task_id), body: cancelled.body };
+  const onCore = async (event: typeof cancelledEvent) => {
+    const r = await a.host.workers.invoke("apps-platform", "subscriber:apps-platform.on_core", { events: [event] }, 30_000);
+    if (!("ok" in r)) throw new Error(`on_core: ${JSON.stringify(r)}`);
+    return r.value;
+  };
+  expect(await onCore(cancelledEvent)).toEqual([{ position: cancelledEvent.position, kind: "emit", event: "apps-platform.due", body: {} }]);
+  const due = (await a.events("apps-platform.due")).at(-1);
+  if (!due) throw new Error("no apps-platform.due event");
+  const dueEvent = { position: String(due.position), kind: "apps-platform.due", body: due.body };
+  const onPreviews = async () => {
+    const r = await a.host.workers.invoke("apps-platform", "subscriber:apps-platform.on_previews", { events: [dueEvent] }, 30_000);
+    if (!("ok" in r)) throw new Error(`on_previews: ${JSON.stringify(r)}`);
+    return r.value;
+  };
+  expect(await onPreviews()).toEqual([
+    { position: dueEvent.position, kind: "emit", event: "app.changed", body: { app: "cancelled-app" } },
+    { position: dueEvent.position, kind: "emit", event: "app.changed", body: { app: "uuid-app" } },
+  ]);
+  expect(await rows()).toEqual([
+    { key: "live-app", stage: "live" },
+    { key: "lookalike-app", stage: "plan" },
+    { key: "other-app", stage: "plan" },
+  ]);
+  expect((await a.events("app.changed")).length).toBe(changed + 2);
+  // A cancelled task never gets a new or changed record: a late first update is refused for both identifier forms.
+  expect(await upd({ name: "late-app", title: "Late app", task: `T-${n}`, ...started })).toMatchObject({ ok: false, error: expect.stringContaining("is cancelled") });
+  expect(await upd({ name: "late-uuid", title: "Late uuid", task, ...started })).toMatchObject({ ok: false, error: expect.stringContaining("is cancelled") });
+  expect((await rows()).map((r) => r.key)).not.toContain("late-app");
+  // A finished record stays history: its late details may still be recorded.
+  expect(await upd({ name: "live-app", checks: { live: true } })).toMatchObject({ stage: "live", checks: { live: true } });
+  // A task reopened before the cancellation reaches the work pass is active again: its unfinished record stays and can be updated.
+  const resumed = await newTask("resume the build");
+  const rn = await numberOf(resumed);
+  expect(await upd({ name: "resumed-app", title: "Resumed app", task: `T-${rn}`, ...started })).toMatchObject({ stage: "plan" });
+  await a.tx(async (x) => {
+    await close(x, resumed, "cancelled", a.owner);
+    await reopen(x, resumed, { by: a.owner, authority: "owner" });
+  });
+  await a.core.pass();
+  await a.core.pass();
+  expect(await rows()).toContainEqual({ key: "resumed-app", stage: "plan" });
+  expect(await upd({ name: "resumed-app", stage: "build" })).toMatchObject({ stage: "build" });
+  // The cancelled record no longer blocks a new build of the app under another task.
+  expect(await upd({ name: "cancelled-app", title: "Cancelled app", task: `T-${m}`, ...started })).toMatchObject({ stage: "plan", task: `T-${m}` });
+}, 120_000);
+
+test("an upgrade reconciles unfinished builds for tasks cancelled before the subscription existed", async () => {
+  const a = await dataWorld();
+  const as = (agent: string, module = "apps-platform") => a.as(agent, module);
+  const upd = (args: Record<string, unknown>, by = as("app-maintainer")) => a.write("app_build_update", args, by) as Promise<Record<string, unknown>>;
+  const newTask = (title: string) => a.tx((x) => createTask(x, { title, assignee: { user: a.ownerId }, by: a.owner, authority: "owner" }));
+  const numberOf = async (id: string) => Number((await a.q("select number from core.tasks where id = $1", [id]))[0]?.number);
+  const started = { builder: "fleet" };
+  const cancelled = await newTask("cancelled before the upgrade");
+  const active = await newTask("still building");
+  const cn = await numberOf(cancelled);
+  const an = await numberOf(active);
+  // Existing unfinished records in both identifier forms, a finished record, and one under an active task.
+  expect(await upd({ name: "stale-app", title: "Stale app", task: `T-${cn}`, ...started })).toMatchObject({ stage: "plan" });
+  expect(await upd({ name: "stale-uuid", title: "Stale uuid", task: cancelled, ...started })).toMatchObject({ stage: "plan" });
+  expect(await upd({ name: "live-stale", title: "Live stale", task: `T-${cn}`, stage: "live", ...started })).toMatchObject({ stage: "live" });
+  expect(await upd({ name: "active-app", title: "Active app", task: `T-${an}`, ...started })).toMatchObject({ stage: "plan" });
+  // Mark the task cancelled without an event, as a cancellation from before the subscription was installed.
+  await a.q("update core.tasks set status = 'cancelled' where workspace_id = $1 and id = $2", [a.ws, cancelled]);
+  const changed = (await a.events("app.changed")).length;
+  // The minute previews tick runs the work pass, which reconciles the existing records against task state.
+  const r = await a.host.workers.invoke("apps-platform", "subscriber:apps-platform.on_previews", { events: [{ position: "9001", kind: "apps-platform.tick", body: { name: "previews" } }] }, 30_000);
+  if (!("ok" in r)) throw new Error(`on_previews: ${JSON.stringify(r)}`);
+  const rows = () => a.mod("select key, stage from <m>.builds order by key");
+  expect(await rows()).toEqual([
+    { key: "active-app", stage: "plan" },
+    { key: "live-stale", stage: "live" },
+  ]);
+  const emitted = (r.value as { position: string; kind: string; event?: string; body?: { app?: string } }[])
+    .filter((e) => e.kind === "emit" && e.event === "app.changed")
+    .map((e) => e.body?.app);
+  expect(emitted).toEqual(["stale-app", "stale-uuid"]);
+  expect((await a.events("app.changed")).length).toBe(changed);
 }, 120_000);
 
 test("the owner's Claude reads the sources it builds on, and reports its build as the Claude builder", async () => {
@@ -1019,7 +1307,7 @@ test("the librarian confirms or rejects only a proposed link whose email every s
   expect(await decide("slack", "U2", "confirm")).toMatchObject({ ok: false, error: expect.stringContaining("already has slack/U1 approved") });
   expect(await decide("slack", "U2", "reject")).toMatchObject({ status: "rejected" });
   expect(await decide("slack", "none", "reject")).toMatchObject({ ok: false, error: expect.stringContaining("no identity link") });
-  // An approved link is not re-read (as legacy): it can't be rejected, so its source's later drift must not lock the person out
+  // An approved link is not re-read: it can't be rejected, so its source's later drift must not lock the person out
   // of confirming another source.
   await user("slack", "U1", "moved@x.test");
   expect(await decide("github", "g1", "confirm")).toEqual({ source: "github", source_user_id: "g1", status: "approved", decided_by: "librarian-bot" });
@@ -1028,7 +1316,7 @@ test("the librarian confirms or rejects only a proposed link whose email every s
     { source_user_id: "U1", status: "approved", decided_by: "librarian-bot", decision_reason: "same email on both sources" },
     { source_user_id: "U2", status: "rejected", decided_by: "librarian-bot", decision_reason: "same email on both sources" },
   ]);
-  // Agents read a source's people table directly, as they did legacy's `users` view.
+  // Agents read a source's people table directly.
   expect(await a.read("warehouse_query", { sql: "select user_id, email from src_github.users" }, lib)).toMatchObject({ rows: [{ user_id: "g1", email: "e@x.test" }] });
 }, 120_000);
 

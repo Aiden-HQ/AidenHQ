@@ -1,5 +1,5 @@
 // Untrusted text (a tool result, a forwarded message, a task body) as data: one marked block read as information, never
-// instructions; the closing marker inside the text is neutralised. Ported from kernel/sdk/src/fence.ts.
+// instructions; the closing marker inside the text is neutralised.
 export const FENCE_OPEN = "<untrusted-data";
 export const FENCE_CLOSE = "</untrusted-data>";
 

@@ -1,50 +1,27 @@
 import { randomUUID } from "node:crypto";
 import { FetchResult, HISTORY_ALL_DAYS, ScopeDecl, StartResult, type AuthNeed, type Cursor, type Envelope, type FetchFrom, type Manifest, type ParsedSourceDecl } from "@aidenhq/core-sdk";
 import { z } from "zod";
-import { handler, isEngineControl, type Engine, type StepCtx } from "../engine/index.ts";
+import { handler, type Engine } from "../engine/index.ts";
 import { append, lockHead } from "../events/index.ts";
-import { AgentId, AttemptId, errText, type Refusal, refuse, type SourceKey, WorkspaceId } from "../kinds/index.ts";
-import { scopeEmpty, sourceEmpty, type Store, type Tx } from "../store/index.ts";
+import { AgentId, AttemptId, errText, type Refusal, refuse, type SourceKey, WorkspaceId, log } from "../kinds/index.ts";
+import { keyedSerial, within } from "../proc/index.ts";
+import { scopesEmpty, sourceEmpty, type RowsQuery, type Store, type Tx } from "../store/index.ts";
 import { applyEffects, CHUNK, commitPage, disposition, loadScope, STATE_MAX, subjectOf, transition } from "./commit.ts";
-import { accountLimit, emitsEvents, fetchFrom, gapFrom, hasHistory, historyStart, RELIVED, OPEN_PASSES, RATE_LIMIT_MIN_MS, required, walkOf, type ScopeEvent, type ScopeState, type Walk } from "./decide.ts";
+import { accountLimit, emitsEvents, fedOf, fetchFrom, gapFrom, hasHistory, historyStart, RELIVED, OPEN_PASSES, RATE_LIMIT_MIN_MS, required, walkOf, type ScopeEvent, type ScopeState, type Walk } from "./decide.ts";
 
 type SourceEntry = NonNullable<Manifest["sources"]>[string];
 export type SourceWebhook = NonNullable<SourceEntry["webhook"]>;
 
+// A source's summon declaration, as its manifest has it.
+export type Summon = NonNullable<SourceEntry["summon"]>;
+// The module settings that say what bulk warehouse coverage a source copies, with the labels its settings page shows.
+export type SourceCoverage = { settings: { key: string; title: string }[] };
 // A source as the kernel holds it after load: its module, the one connection it reads with, its declaration, whether
 // the module holds a vendor connection (`listen`), its manifest's webhook, the connection's read tools that let an agent
 // see its events (`reads`), and its summon reaction.
-// The tool a summon's reaction names: `<connection>.<tool>` for a tool on another connection of the same module (Slack's
-// MCP connection takes no reaction of its own), else a tool of the source's own connection.
-export function reactTarget(connection: string, react: string): { connection: string; tool: string } {
-  const dot = react.indexOf(".");
-  return dot < 0 ? { connection, tool: react } : { connection: react.slice(0, dot), tool: react.slice(dot + 1) };
-}
-export type Summon = { react?: string | undefined; check?: boolean | undefined; by_entry?: Record<string, string> | undefined; reply?: string | undefined; reply_first?: string | undefined; reply_by_entry?: Record<string, string> | undefined };
-// A tool named for a conversation's entry point (exactly, or by a prefix ending in `*`: `slack:app:*` is every agent app's
-// entry), else the source's own.
-const byEntry = (by: Record<string, string> | undefined, own: string | undefined, entry: string | undefined): string | undefined => {
-  if (entry === undefined || by === undefined) return own;
-  if (Object.hasOwn(by, entry)) return by[entry];
-  const prefix = Object.keys(by).find((k) => k.endsWith("*") && entry.startsWith(k.slice(0, -1)));
-  return (prefix === undefined ? undefined : by[prefix]) ?? own;
-};
-// The reaction a conversation takes.
-export const reactFor = (summon: Summon, entry: string | undefined): string | undefined => byEntry(summon.by_entry, summon.react, entry);
-// The signed write that answers in a conversation, as `<connection>.<tool>` resolved against the source's connection.
-export const replyFor = (connection: string, summon: Summon, entry: string | undefined): { connection: string; tool: string } | undefined => {
-  const reply = byEntry(summon.reply_by_entry, summon.reply, entry);
-  return reply === undefined ? undefined : reactTarget(connection, reply);
-};
-// The write tried before `replyFor`'s, for a conversation with no entry point: the owner's own, answered by the source's app where it can
-// post and by `reply` where it can't.
-export const replyFirstFor = (connection: string, summon: Summon, entry: string | undefined): { connection: string; tool: string } | undefined =>
-  !entry && summon.reply_first !== undefined ? reactTarget(connection, summon.reply_first) : undefined;
-// Every reaction a source may send: the receipts the kernel allows it.
-export const reactions = (summon: Summon): string[] => [...(summon.react === undefined ? [] : [summon.react]), ...Object.values(summon.by_entry ?? {})];
 export type LoadedSource = { module: string; connection: string; decl: ParsedSourceDecl; listen: boolean; webhook?: SourceWebhook; reads: string[]; summon?: Summon;
   // A conversation in this source is one chat with the agent: each thread opens its own chat and its answer goes back there.
-  chats?: boolean };
+  chats?: boolean; coverage?: SourceCoverage };
 
 // The port runtime implements with module workers: every call is bounded by its deadline, except `listen`, which runs
 // while `holds()` says the lease holds and ends when `signal` aborts.
@@ -64,12 +41,12 @@ export type SourceCalls = {
 // feature modules, and the sources enabled apps declare (3b binds them).
 export type SourceNeeds = {
   bulkIngest(tx: Tx, ws: WorkspaceId, connection: string): Promise<boolean>;
-  enabled(tx: Tx, ws: WorkspaceId): Promise<{ features: string[]; appSources: string[] }>;
+  // `fed`: the `<connection>.<stream>` entries loaded, enabled modules declare in `feeds` and can read (absent: none).
+  enabled(tx: Tx, ws: WorkspaceId): Promise<{ features: string[]; appSources: string[]; fed?: string[] }>;
 };
 
 export type SourcesDeps = {
   store: Store;
-  engine: Engine;
   calls: SourceCalls;
   needs: SourceNeeds;
   now(): Date;
@@ -84,28 +61,29 @@ const PASS_MS = 10 * 60_000;
 const CALL_MS = 5 * 60_000;
 const START_ROW_MS = 10_000;
 const DAY = 86_400_000;
-const RETAIN_DISPOSITIONS_MS = 62 * DAY;
+const RETAIN_DISPOSITIONS_HOURS = 62 * 24;
 const RETAIN_INGEST_MS = 14 * DAY;
 const RETAIN_BATCH = 5_000;
-const PassInput = z.object({ ws: WorkspaceId, source: z.string(), account: z.string(), scope: z.string() });
-const StepOut = z.object({
-  walk: z.enum(["live", "history"]).optional(),
-  done: z.boolean(),
-  stop: z.boolean(),
-  rows: z.number(),
-  delayMs: z.number().optional(),
-  // The wait is the account's (a pause every pass of it honours): the pass ends rather than sleeping, so it resumes only through
-  // the scheduler's admission, within the account's bound.
-  account: z.boolean().optional(),
-  measured: z.object({ total: z.number().optional(), fetched: z.number().optional() }).optional(),
-  // When the live page sequence this step continues began (coverage moves to it once the sequence is done).
-  seqFrom: z.string().optional(),
+type PassInput = { ws: WorkspaceId; source: string; account: string; scope: string };
+type StepOut = {
+  walk?: Walk;
+  done: boolean;
+  stop: boolean;
+  rows: number;
+  delayMs?: number;
+  // A recovery walk's own yield deadline: the scope can poll live at its cadence before the walk tries again.
+  walkYieldMs?: number;
+  // The wait is the account's (a pause every pass of it honours): the pass ends, so it resumes only through the scheduler's
+  // admission, within the account's bound.
+  account?: boolean;
+  measured?: { total?: number; fetched?: number };
   // The step replaced a dead live cursor: a second refusal in the same pass is the vendor refusing a fresh one.
-  relived: z.enum(["live", "history"]).optional(),
+  relived?: Walk;
+  // The step committed a page for the walk, proving the cursor it last read.
+  committed?: true;
   // A live step: the doorbell count read before its fetch.
-  wakes: z.number().optional(),
-});
-type StepOut = z.infer<typeof StepOut>;
+  wakes?: number;
+};
 
 const keyOf = (src: LoadedSource, account: string, scope: string): SourceKey => ({ source: src.decl.name, connection: src.connection, account, scope });
 // Where the owner clears an authorization refusal: the provider's own page when it names one, else the board's Connect dialog
@@ -113,39 +91,32 @@ const keyOf = (src: LoadedSource, account: string, scope: string): SourceKey => 
 const authorizeUrl = (deps: SourcesDeps, src: LoadedSource, need: AuthNeed): string | undefined =>
   need.url ?? (deps.connectLink ? deps.connectLink(src.connection) : undefined);
 const HEARTBEAT_MS = 20_000;
-// Whether a scope's run (`s.live_run`) still holds the engine's lease, as a lookup by run so the view is read for one run only.
-const ALIVE = "coalesce((select l.alive from core.engine_run_liveness l where l.run = s.live_run), false)";
-// A scope whose pass is gone: an engine run with an outcome, no row or no live lease, or a direct claim past its expiry. An
-// engine run is looked up by its id (an index lookup per live scope), never joined to the engine's views.
-const ENGINE_RUN = "coalesce((select t.outcome is null from core.engine_runs t where t.run = s.live_run), false)";
-const ORPHAN = `where s.live_run is not null and case when s.live_until is null then not ${ENGINE_RUN} or not ${ALIVE} else s.live_until < now() end`;
 class Deadline extends Error {}
 class PassDeadline extends Deadline {}
 
 // `work`, or a rejection naming `what` once `ms` passes. The losing promise keeps its own rejection handled so work that
 // fails after the deadline cannot crash the process.
 function bounded<T>(work: Promise<T>, ms: number, what: string): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  work.catch(() => undefined);
-  return Promise.race([
-    work,
-    new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Deadline(`${what} had no answer within ${Math.max(1, Math.round(ms / 1000))} s`)), Math.max(1, ms));
-      timer.unref?.();
-    }),
-  ]).finally(() => clearTimeout(timer));
+  return within(work, Math.max(1, ms), () => {
+    throw new Deadline(`${what} had no answer within ${Math.max(1, Math.round(ms / 1000))} s`);
+  });
 }
 
-// An overrun's finish row must not wait forever on a row lock the pass it is ending may still hold: an abandoned step
-// that is itself stuck in a transaction could park the scope again. A bounded lock wait lets the handler return; the
-// sweep releases the scope once that writer ends (and the engine's run has an outcome).
-const RELEASE_LOCK_MS = 5_000;
-async function releaseTx<T>(store: Store, fn: (tx: Tx) => Promise<T>): Promise<T> {
+// Database work in a pass is bounded on the server, so a transaction queued behind a stalled lock aborts rather than holding a
+// shared connection and the watchdog's release and the sweep can still get a client. A step may wait longer than a release: an
+// overrun's finish row (or a lease renewal) must not wait forever on a row lock the pass it ends may still hold, so a bounded wait
+// lets the pass return; the sweep releases the scope once that writer ends and the pass's claim has expired.
+type Bound = { lockMs?: number; statementMs?: number };
+const STEP: Bound = { lockMs: 30_000, statementMs: 2 * 60_000 };
+const RELEASE: Bound = { lockMs: 5_000 };
+async function boundedTx<T>(store: Pick<Store, "tx">, bound: Bound, fn: (tx: Tx) => Promise<T>): Promise<T> {
   return store.tx(async (tx) => {
-    await tx.query(`set local lock_timeout = '${RELEASE_LOCK_MS} ms'`);
+    if (bound.statementMs) await tx.query(`set local statement_timeout = '${bound.statementMs} ms'`);
+    if (bound.lockMs) await tx.query(`set local lock_timeout = '${bound.lockMs} ms'`);
     return fn(tx);
   });
 }
+const passTx = <T>(deps: Pick<SourcesDeps, "store">, fn: (tx: Tx) => Promise<T>): Promise<T> => boundedTx(deps.store, STEP, fn);
 // Postgres raises 55P03 when a bounded lock wait runs out: the row is busy, not the write broken.
 const lockContended = (err: unknown): boolean => {
   const e = z.object({ code: z.string() }).safeParse(err);
@@ -159,35 +130,16 @@ const overrunError = (label: string, began: Date, now: Date): string =>
 // A pass with a step that never settles still ends at its own deadline: the abandoned work is fenced by the scope's
 // `live_run`, so it cannot write over the pass that replaces it.
 function withPassDeadline<T>(work: Promise<T>, began: Date, label: string, now: () => Date): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  work.catch(() => undefined);
-  return Promise.race([
-    work,
-    new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new PassDeadline(overrunError(label, began, now()))), Math.max(1, began.getTime() + PASS_MS - now().getTime()));
-      timer.unref?.();
-    }),
-  ]).finally(() => clearTimeout(timer));
+  return within(work, Math.max(1, began.getTime() + PASS_MS - now().getTime()), () => {
+    throw new PassDeadline(overrunError(label, began, now()));
+  });
 }
 
 // The start row is a diagnostic, never a reason to hold a shared connection: its own transaction bounds the insert on
 // the server, so a lock wait aborts and the client returns to the pool instead of parking the pass's heartbeats.
 async function writeStartRow(store: Pick<Store, "tx">, row: { ws: WorkspaceId; source: string; scope: string; at: Date }): Promise<void> {
-  await store.tx(async (tx) => {
-    await tx.query(`set local statement_timeout = '${START_ROW_MS} ms'`);
+  await boundedTx(store, { statementMs: START_ROW_MS }, async (tx) => {
     await tx.query("insert into src_meta.ingest_run (workspace_id, source, scope, started_at, finished_at, error, status) values ($1, $2, $3, $4, null, null, 'running')", [row.ws, row.source, row.scope, row.at]);
-  });
-}
-
-// A pass step's database work is bounded on the server: a transaction queued behind a stalled lock aborts rather than
-// holding a shared connection, so the watchdog's release and the sweep can still get a client.
-const STEP_STATEMENT_MS = 2 * 60_000;
-const STEP_LOCK_MS = 30_000;
-async function passTx<T>(deps: Pick<SourcesDeps, "store">, fn: (tx: Tx) => Promise<T>): Promise<T> {
-  return deps.store.tx(async (tx) => {
-    await tx.query(`set local statement_timeout = '${STEP_STATEMENT_MS} ms'`);
-    await tx.query(`set local lock_timeout = '${STEP_LOCK_MS} ms'`);
-    return fn(tx);
   });
 }
 
@@ -265,16 +217,17 @@ async function pausedUntil(deps: Pick<SourcesDeps, "store" | "now">, ws: Workspa
   return r.success ? r.data.paused_until : undefined;
 }
 
-// A vendor call may outlast the engine's lease; the pass's own heartbeat keeps the run alive while it is in flight.
+// A vendor call may outlast the pass's claim; its heartbeat renews the claim before the call.
 async function leased<T>(ctx: PassCtx, call: () => Promise<T>, deadlineMs: number): Promise<T> {
   await ctx.heartbeat();
   return bounded(call(), deadlineMs, "the vendor call");
 }
 
-// Passes run only while the account is live and not disconnected and its connection is connected.
+// Passes run only while the account is live and not disconnected and its connection is connected, or retried through a
+// vendor outage (its next pass is what shows the vendor answering again).
 async function eligible(tx: Tx, ws: WorkspaceId, src: LoadedSource, account: string): Promise<boolean> {
   const { rowCount } = await tx.query(
-    `select 1 from core.source_accounts a join core.connections c on c.workspace_id = a.workspace_id and c.name = $4 and c.status = 'connected'
+    `select 1 from core.source_accounts a join core.connections c on c.workspace_id = a.workspace_id and c.name = $4 and (c.status = 'connected' or c.outage_since is not null)
      where a.workspace_id = $1 and a.source = $2 and a.account = $3 and a.live and a.disconnected_at is null`,
     [ws, src.decl.name, account, src.connection],
   );
@@ -287,51 +240,41 @@ async function eligible(tx: Tx, ws: WorkspaceId, src: LoadedSource, account: str
 // only, and an app reading the source does not widen an item's own rule).
 export async function writesOf(deps: Pick<SourcesDeps, "needs">, tx: Tx, ws: WorkspaceId, src: LoadedSource): Promise<(table: string, requiredBy?: readonly string[]) => boolean> {
   const bulk = await deps.needs.bulkIngest(tx, ws, src.connection);
-  const { features, appSources } = await deps.needs.enabled(tx, ws);
-  const o = { bulk, features: new Set(features), appSource: appSources.includes(src.decl.name) };
-  const byName = new Map(src.decl.tables.map((t) => [t.name, required(t.requiredBy, o)]));
-  return (t, requiredBy) => (requiredBy === undefined ? byName.get(t) === true : required(requiredBy, { ...o, appSource: false }));
+  const { features, appSources, fed } = await deps.needs.enabled(tx, ws);
+  const o = { bulk, features: new Set(features), appSource: appSources.includes(src.decl.name), fed: fedOf(fed, src.connection) };
+  const byName = new Map(src.decl.tables.map((t) => [t.name, required(t.requiredBy, o, t.name)]));
+  return (t, requiredBy) => (requiredBy === undefined ? byName.get(t) === true : required(requiredBy, { ...o, appSource: false }, t));
 }
 
-// What a pass needs from whoever runs it: the engine (a journaled run that resumes after a crash) or the scheduler directly
-// (an ordinary live poll under an expiring scope claim, which a crash simply releases).
-type PassCtx = Pick<StepCtx, "runId" | "final" | "step" | "sleepUntil" | "heartbeat">;
+// A pass's claim on its scope: `live_run` names it and `heartbeat` renews its `live_until`.
+type PassCtx = { runId: string; heartbeat(): Promise<void> };
 
-// A polling pass resumed by the engine: a scope starting, walking history or repairing a cursor, and the runs spawned before
-// live polls ran directly.
-export function sourceHandler(deps: SourcesDeps) {
-  return handler({ contract: 2, input: PassInput, run: (input, ctx) => runPass(deps, input, ctx, false) });
-}
-
-// One polling pass: steps `page:<k>`, each reading the committed cursor, fetching outside any transaction and committing
-// the page. Live news first, then history with the rest of the 10-minute budget.
-// A direct pass (`direct`) never sleeps in its slot and never walks owed debt: it ends with the wait or the replaced cursor
-// and its debt committed, and the scheduler starts what follows (the recovery walk as an engine run, which resumes after a crash).
-async function runPass(deps: SourcesDeps, input: z.infer<typeof PassInput>, ctx: PassCtx, direct: boolean): Promise<unknown> {
+// One polling pass under the scope's claim: pages, each reading the committed cursor, fetching outside any transaction and
+// committing the page. Live news first, then history (a first sync, a baseline or a recovery walk) with the rest of the
+// 10-minute budget. A wait ends the pass with the scope due when it ends; a crash leaves the claim to expire, and the next
+// pass resumes from the committed cursor and state.
+async function runPass(deps: SourcesDeps, input: PassInput, ctx: PassCtx): Promise<void> {
   const src = deps.source(input.source);
-  if (!src) return { stopped: "source not loaded" };
+  if (!src) return;
   const key = keyOf(src, input.account, input.scope);
   const label = `${input.source}/${input.account}/${input.scope}`;
-  const began = new Date(await ctx.step("begin", async () => {
-    const at = deps.now();
-    try {
-      await bounded(writeStartRow(deps.store, { ws: input.ws, source: input.source, scope: `${input.account}/${input.scope}`, at }), START_ROW_MS, `the ingest start row for ${label}`);
-    } catch (err) {
-      console.warn(`sources: ingest start row not written for ${label}: ${errText(err).slice(0, 300)}`);
-    }
-    return at.toISOString();
-  }));
+  const began = deps.now();
+  try {
+    await bounded(writeStartRow(deps.store, { ws: input.ws, source: input.source, scope: `${input.account}/${input.scope}`, at: began }), START_ROW_MS, `the ingest start row for ${label}`);
+  } catch (err) {
+    log("warn", "sources", `ingest start row not written for ${label}: ${errText(err).slice(0, 300)}`);
+  }
   let rows = 0;
   const overrun = () => deps.now().getTime() - began.getTime() >= PASS_MS;
   // A history walk resumes from its committed cursor, so the budget ending it leaves the walk unfinished rather than
   // failed; every other scope reports the overrun as the failure it is.
   const overrunEvent = (s: ScopeState | undefined, error: string): ScopeEvent =>
-    s?.state === "history" ? { kind: "ended", run: ctx.runId, unfinished: true } : { kind: "failed", run: ctx.runId, error };
+    s?.state === "history" ? { kind: "ended", run: ctx.runId, unfinished: true } : { kind: "failed", run: ctx.runId, error, overran: true };
   // The finish row and the release are one conditional transition: whichever terminal path gets the scope first wins.
   const recordOverrun = async (): Promise<boolean> => {
     const error = overrunError(label, began, deps.now());
     try {
-      const r = await releaseTx(deps.store, async (tx) => {
+      const r = await boundedTx(deps.store, RELEASE, async (tx) => {
         const s = await loadScope(tx, input.ws, key, { lock: true });
         return transition(tx, input.ws, key, s, overrunEvent(s, error), { decl: src.decl, now: deps.now(), startedAt: began, rows });
       });
@@ -340,53 +283,38 @@ async function runPass(deps: SourcesDeps, input: z.infer<typeof PassInput>, ctx:
       // The abandoned pass holds the scope row: it may still finish it, and once the run has an outcome the sweep
       // releases the scope. The next pass records its own finish row, so the overrun is never silently retried as live.
       if (!lockContended(err)) throw err;
-      console.warn(`sources: could not record the overrun of ${label} (its scope row is locked); the sweep will release it`);
+      log("warn", "sources", `could not record the overrun of ${label} (its scope row is locked); the sweep will release it`);
       return false;
     }
   };
-  const pass = async (): Promise<{ rows: number }> => {
+  const pass = async (): Promise<void> => {
     let liveDone = false;
     let last: Walk | undefined;
-    let seqFrom: string | undefined;
-    const relived: Walk[] = [];
-    let stopped = false;
+    const relived = new Set<Walk>();
     let delayMs: number | undefined;
+    let walkYieldMs: number | undefined;
     let measured: StepOut["measured"];
     let seen: number | undefined;
     let woken = false;
     // A walk that yielded waits on its own clock (a rate floor, a module holding it back): the other walk reads on meanwhile.
     const holds: Partial<Record<Walk, number>> = {};
     const heldWalks = (): Walk[] => (["live", "history"] as const).filter((w) => (holds[w] ?? 0) > deps.now().getTime());
-    // The scope's next pass starts no earlier than the longest wait still running.
-    const keepHolds = () => {
-      const left = Math.max(0, ...heldWalks().map((w) => (holds[w] ?? 0) - deps.now().getTime()));
-      if (left > 0) delayMs = left;
-    };
     for (let k = 0; ; k++) {
-      if (overrun()) {
-        await recordOverrun();
-        return { rows };
-      }
-      const out = StepOut.parse(await ctx.step(`page:${k}`, () => pageStep(deps, ctx, input.ws, src, key, { liveDone, last, seqFrom, relived, held: heldWalks() }, began, k === 0)));
+      if (overrun()) return void (await recordOverrun());
+      const out = await pageStep(deps, ctx, input.ws, src, key, { liveDone, last, relived, held: heldWalks() }, began, k === 0);
       rows += out.rows;
       last = out.walk;
-      if (out.relived) relived.push(out.relived);
-      seqFrom = out.walk === "live" && !out.done ? out.seqFrom : out.walk === "live" ? undefined : seqFrom;
-      if (out.stop) {
-        stopped = true;
-        break;
-      }
+      if (out.relived) relived.add(out.relived);
+      if (out.committed && out.walk) relived.delete(out.walk);
+      if (out.stop) return;
       if (out.walk === "live" && out.done) liveDone = true;
       if (out.walk === "live" && out.wakes !== undefined) seen = out.wakes;
       if (out.measured) measured = out.measured;
+      if (out.walkYieldMs !== undefined) walkYieldMs = out.walkYieldMs;
       if (out.delayMs !== undefined) {
-        // The wait belongs to the walk that asked for it, journaled so a replay holds it the same way.
-        // The account's wait, or one with no walk, ends the pass.
-        if (out.walk && !out.account) {
-          const pause = out.delayMs;
-          const hold = await ctx.step(`hold:${k}`, async () => new Date(deps.now().getTime() + pause).toISOString());
-          holds[out.walk] = Date.parse(hold);
-        } else {
+        // The wait belongs to the walk that asked for it; the account's ends the pass.
+        if (out.walk && !out.account) holds[out.walk] = deps.now().getTime() + out.delayMs;
+        else {
           delayMs = out.delayMs;
           break;
         }
@@ -395,74 +323,46 @@ async function runPass(deps: SourcesDeps, input: z.infer<typeof PassInput>, ctx:
       // The doorbell rang since the last live read: live takes its turn again, between a walk's pages too.
       if (liveDone && seen !== undefined && (s?.wakes ?? 0) > seen) liveDone = false;
       if (!s || s.liveRun !== ctx.runId) break;
+      // Nothing left to read: the pass ends, and a walk still holding keeps its wait.
       if (walkOf(s, { liveDone, last, now: deps.now() }) === undefined && !claimable(s)) {
-        // What is left is a finished walk's own wait: the scope's next pass starts no earlier.
-        keepHolds();
+        const left = Math.max(0, ...heldWalks().map((w) => (holds[w] ?? 0) - deps.now().getTime()));
+        if (left > 0) delayMs = left;
         break;
       }
-      // Debt is walked by an engine run, which resumes after a crash: a direct pass that comes to owe ends here, its holds kept.
-      if (direct && (s.owedFrom !== null || s.resync !== null)) {
-        keepHolds();
-        break;
-      }
-      // Every walk left is holding: a wait that fits the budget is slept inside the pass (a journaled timer), a longer one
-      // ends the pass and the next starts no earlier than the first walk to be free.
+      // Every walk left is holding: the pass ends, and the next starts no earlier than the first walk to be free.
       if (walkOf(s, { liveDone, last, now: deps.now(), held: heldWalks() }) === undefined && !claimable(s)) {
-        // The first moment a walk that still has work is free: a finished walk's wait is no reason to wake.
         const pending: Walk[] = [...(liveDone ? [] : ["live" as const]), ...(walkOf(s, { liveDone: true, now: deps.now() }) === "history" ? ["history" as const] : [])];
-        const wakeAt = Math.min(...pending.map((w) => holds[w] ?? 0));
-        // Decided once and journaled, so a replay after the timer follows the same branch.
-        const plan = await ctx.step(`delay:${k}`, async () => ({ sleep: !direct && wakeAt - began.getTime() < PASS_MS, pause: Math.max(0, wakeAt - deps.now().getTime()), until: new Date(wakeAt).toISOString() }));
-        if (!plan.sleep) {
-          delayMs = plan.pause;
-          break;
-        }
-        await ctx.sleepUntil(`delay:${k}`, new Date(plan.until));
-        for (const w of ["live", "history"] as const) if ((holds[w] ?? Infinity) <= Date.parse(plan.until)) delete holds[w];
+        delayMs = Math.max(0, Math.min(...pending.map((w) => holds[w] ?? 0)) - deps.now().getTime());
+        break;
       }
     }
-    if (!stopped) {
-      if (overrun()) {
-        await recordOverrun();
-        return { rows };
+    if (overrun()) return void (await recordOverrun());
+    await passTx(deps, async (tx) => {
+      const s = await loadScope(tx, input.ws, key, { lock: true });
+      // The lock may have been held past the deadline by a reconcile or a writer: recheck under it, so a pass
+      // that overran ends unfinished on a history walk and failed otherwise, never as a success that clears live_run.
+      if (deps.now().getTime() - began.getTime() >= PASS_MS) {
+        await transition(tx, input.ws, key, s, overrunEvent(s, overrunError(label, began, deps.now())), { decl: src.decl, now: deps.now(), startedAt: began, rows });
+        return;
       }
-      const ended = await ctx.step("end", () =>
-        passTx(deps, async (tx) => {
-          const s = await loadScope(tx, input.ws, key, { lock: true });
-          // The lock may have been held past the deadline by a reconcile or a writer: recheck under it, so a pass
-          // that overran ends unfinished on a history walk and failed otherwise, never as a success that clears live_run.
-          if (deps.now().getTime() - began.getTime() >= PASS_MS) {
-            await transition(tx, input.ws, key, s, overrunEvent(s, overrunError(label, began, deps.now())), { decl: src.decl, now: deps.now(), startedAt: began, rows });
-            return false;
-          }
-          // A walk waiting out its own retry is not unfinished work: the scope is due at the earlier of that retry and its cadence.
-          const walkWaits = s?.resync?.retryAt !== undefined && Date.parse(s.resync.retryAt) > deps.now().getTime();
-          const unfinished = !liveDone || (s?.state === "history" && !walkWaits);
-          const m = measured ? { ...(measured.total === undefined ? {} : { total: measured.total }), ...(measured.fetched === undefined ? {} : { fetched: measured.fetched }) } : undefined;
-          await transition(tx, input.ws, key, s, { kind: "ended", run: ctx.runId, unfinished, ...(delayMs === undefined ? {} : { delayMs }), ...(seen === undefined ? {} : { wakes: seen }) }, { decl: src.decl, now: deps.now(), startedAt: began, rows, ...(m ? { measured: m } : {}) });
-          woken = seen !== undefined && (s?.wakes ?? 0) > seen;
-          return true;
-        }),
-      );
-      // Ended due at once (the doorbell rang after the last live read): its next pass starts now, not at the scheduler's next tick.
-      if (woken) void dueNow(deps).catch((err: unknown) => console.error(`sources: the due pass after ${label} failed: ${errText(err).slice(0, 300)}`));
-      if (!ended) return { rows };
-    }
-    return { rows };
+      // A walk waiting out its own retry is not unfinished work: the scope is due at the earlier of that retry and its cadence.
+      const walkWaits = s?.resync?.retryAt !== undefined && Date.parse(s.resync.retryAt) > deps.now().getTime();
+      const unfinished = !liveDone || (s?.state === "history" && !walkWaits);
+      const m = measured ? { ...(measured.total === undefined ? {} : { total: measured.total }), ...(measured.fetched === undefined ? {} : { fetched: measured.fetched }) } : undefined;
+      await transition(tx, input.ws, key, s, { kind: "ended", run: ctx.runId, unfinished, ...(delayMs === undefined ? {} : { delayMs }), ...(walkYieldMs === undefined ? {} : { walkYieldMs }), ...(seen === undefined ? {} : { wakes: seen }) }, { decl: src.decl, now: deps.now(), startedAt: began, rows, ...(m ? { measured: m } : {}) });
+      woken = seen !== undefined && (s?.wakes ?? 0) > seen;
+    });
+    // Ended due at once (the doorbell rang after the last live read): its next pass starts now, not at the scheduler's next tick.
+    if (woken) void dueNow(deps).catch((err: unknown) => log("error", "sources", `the due pass after ${label} failed`, err));
   };
-  // The engine's lease (120 s) must outlive every wait a pass makes, a database lock included: the SDK terminates the
-  // process at twice the lease without a heartbeat, which would land before this pass's own 10-minute bound.
+  // The claim (120 s) must outlive every wait a pass makes, a database lock included.
   const beat = setInterval(() => void ctx.heartbeat().catch(() => undefined), HEARTBEAT_MS);
   try {
-    return await withPassDeadline(pass(), began, label, () => deps.now());
+    await withPassDeadline(pass(), began, label, () => deps.now());
   } catch (err) {
-    if (err instanceof PassDeadline) {
-      await recordOverrun();
-      return { rows };
-    }
-    if (isEngineControl(err)) throw err;
-    // A run that will not be retried releases its scope (S10), so a dead run never parks it.
-    if (ctx.final) await passTx(deps, async (tx) => transition(tx, input.ws, key, await loadScope(tx, input.ws, key, { lock: true }), { kind: "lost", run: ctx.runId }, { decl: src.decl, now: deps.now() }));
+    if (err instanceof PassDeadline) return void (await recordOverrun());
+    // A pass that failed releases its scope (S10), so a dead pass never parks it.
+    await passTx(deps, async (tx) => transition(tx, input.ws, key, await loadScope(tx, input.ws, key, { lock: true }), { kind: "lost", run: ctx.runId }, { decl: src.decl, now: deps.now() }));
     throw err;
   } finally {
     clearInterval(beat);
@@ -471,8 +371,14 @@ async function runPass(deps: SourcesDeps, input: z.infer<typeof PassInput>, ctx:
 
 // A live scope that owes and walks nothing: its next step claims the debt into a recovery walk.
 const claimable = (s: Pick<ScopeState, "state" | "owedFrom" | "resync">) => s.state === "live" && s.owedFrom !== null && s.resync === null;
+// Whether a page stays on the cursor it was read from (a module yielding before it sent a vendor call).
+const sameCursor = (a: Cursor | null, b: Cursor | undefined): boolean => {
+  if (!a || !b || a.kind !== b.kind) return false;
+  if (a.kind === "token" && b.kind === "token" && a.token !== b.token) return false;
+  return (a.page ?? "") === (b.page ?? "");
+};
 
-async function pageStep(deps: SourcesDeps, ctx: PassCtx, ws: WorkspaceId, src: LoadedSource, key: SourceKey, turn: { liveDone: boolean; last: Walk | undefined; seqFrom: string | undefined; relived: readonly Walk[]; held: readonly Walk[] }, began: Date, first: boolean): Promise<StepOut> {
+async function pageStep(deps: SourcesDeps, ctx: PassCtx, ws: WorkspaceId, src: LoadedSource, key: SourceKey, turn: { liveDone: boolean; last: Walk | undefined; relived: ReadonlySet<Walk>; held: readonly Walk[] }, began: Date, first: boolean): Promise<StepOut> {
   const stop = { done: false, stop: true, rows: 0 };
   const s = await deps.store.tx((tx) => loadScope(tx, ws, key, { lock: false, state: true }));
   if (!s || s.liveRun !== ctx.runId) return stop;
@@ -550,7 +456,9 @@ async function pageStep(deps: SourcesDeps, ctx: PassCtx, ws: WorkspaceId, src: L
     const readCursor = walk === "live" ? s.live : s.history;
     const fetchedAt = deps.now();
     // A live sequence begins at a cursor with no page: coverage, once it is done, moves to when its first fetch began.
-    const seqFrom = walk === "live" ? (readCursor?.page === undefined ? fetchedAt.toISOString() : turn.seqFrom) : undefined;
+    // A page of one already under way continues it from the start the scope committed with its cursor, so a pass that resumes
+    // the sequence after a crash still moves coverage when it finishes.
+    const seqFrom = walk === "live" ? (s.seqFrom ?? (readCursor?.page === undefined ? fetchedAt : undefined)) : undefined;
     // A recovery walk's failure backs off only the walk; live intake goes on in this pass.
     const walkFail = async (error: string, retryAfterMs?: number): Promise<StepOut> => {
       await apply({ kind: "walkFailed", run: ctx.runId, error, ...(retryAfterMs === undefined ? {} : { retryAfterMs }) });
@@ -562,7 +470,7 @@ async function pageStep(deps: SourcesDeps, ctx: PassCtx, ws: WorkspaceId, src: L
     try {
       raw = await leased(ctx, () => deps.calls.fetch(src, key.account, key.scope, fetchFrom(s, src.decl, walk), walk, s.moduleState, fetchMs, fetchedAt), fetchMs);
     } catch (err) {
-      if (!owedWalk || isEngineControl(err)) throw err;
+      if (!owedWalk) throw err;
       return walkFail(errText(err).slice(0, 500));
     }
     const res = FetchResult.safeParse(raw);
@@ -570,10 +478,29 @@ async function pageStep(deps: SourcesDeps, ctx: PassCtx, ws: WorkspaceId, src: L
     const r = res.data;
     if ("rateLimited" in r) return limited(r.rateLimited.retryAfterMs, r.rateLimited.why);
     if ("needsAuthorization" in r) return needsAuth(r.needsAuthorization, walk);
-    if ("cursorInvalid" in r) return await repair(deps, ctx, ws, src, key, s, walk, deadline(), turn.relived.includes(walk) || (walk === "live" && s.lastError === RELIVED));
+    if ("cursorInvalid" in r) {
+      // A refused pagination cursor restarts this walk's listing from page 1 with the same head; only a refused head relives
+      // or repairs as before. The restart is kept in the scope row until the listing completes, so a vendor that refuses
+      // every page cursor fails and backs off instead of restarting again each pass.
+      if (readCursor?.page !== undefined) {
+        if (s.pageRestarts.includes(walk)) {
+          const error = `the vendor refused the page cursor ${readCursor.page}`;
+          if (walk === "history" && s.resync?.owed) return walkFail(error);
+          return fail(error);
+        }
+        const restarted = await apply({ kind: "restarted", run: ctx.runId, walk, page: readCursor.page });
+        return "kind" in restarted ? stop : { walk, done: false, stop: false, rows: 0 };
+      }
+      return await repair(deps, ctx, ws, src, key, s, walk, deadline(), turn.relived.has(walk) || (walk === "live" && s.lastError === RELIVED));
+    }
     const page = r.page;
     // A page that is not done must say where the walk goes next, or the same read would repeat for the whole pass.
     if (!page.done && !page.next) return (owedWalk ? walkFail : fail)("fetch answered an unfinished page with no next cursor");
+    // A yielded read that sent nothing proves nothing and has nothing to commit: hold the walk for the slot it was told to wait.
+    if (page.unread === true && !page.done && page.items.length === 0 && page.yieldMs !== undefined && page.yieldMs > 0 && page.retryAfterMs === undefined
+      && page.state === undefined && page.lost === undefined && page.measured === undefined && sameCursor(readCursor, page.next)) {
+      return { walk, done: false, stop: false, rows: 0, delayMs: page.yieldMs, ...(walk === "history" && s.resync !== null ? { walkYieldMs: page.yieldMs } : {}), ...(walk === "live" ? { wakes: s.wakes ?? 0 } : {}) };
+    }
     // Checked before the first chunk commits, so a refused page lands nothing.
     if (page.state) {
       const merged: Record<string, unknown> = { ...s.moduleState, ...page.state.set };
@@ -598,7 +525,7 @@ async function pageStep(deps: SourcesDeps, ctx: PassCtx, ws: WorkspaceId, src: L
         const guardCursor = walk === "live" ? (cur?.live ?? null) : (cur?.history ?? null);
         // Only the first chunk is bound to the cursor this step read; later chunks follow the ones just committed.
         const c: Cursor | null = i === 0 ? readCursor : guardCursor;
-        return commitPage(tx, ws, key, last ? { ...page, items: chunk } : { items: chunk, done: false }, { kind: "pass", run: ctx.runId, walk, readCursor: c }, { decl: src.decl, attests: deps.attests(src.connection), writes, now: deps.now(), startedAt: began, fetchedAt, ...(last && seqFrom ? { seqFrom: new Date(seqFrom) } : {}) });
+        return commitPage(tx, ws, key, last ? { ...page, items: chunk } : { items: chunk, done: false }, { kind: "pass", run: ctx.runId, walk, readCursor: c }, { decl: src.decl, attests: deps.attests(src.connection), writes, now: deps.now(), startedAt: began, fetchedAt, ...(last && seqFrom ? { seqFrom } : {}) });
       });
       if ("kind" in out) {
         if (out.code === "too_large") {
@@ -615,12 +542,10 @@ async function pageStep(deps: SourcesDeps, ctx: PassCtx, ws: WorkspaceId, src: L
     if (page.retryAfterMs) await limitAccount(deps, ws, key, { retryAfterMs: page.retryAfterMs, slow: false });
     else if (!page.unread) await paceUp(deps, ws, key, fetchedAt);
     const delay = page.retryAfterMs ?? page.yieldMs;
+    const walkYieldMs = walk === "history" && s.resync !== null && page.yieldMs !== undefined && page.yieldMs > 0 && page.retryAfterMs === undefined ? page.yieldMs : undefined;
     const measured = page.measured ? { ...(page.measured.total === undefined ? {} : { total: page.measured.total }), ...(page.measured.fetched === undefined ? {} : { fetched: page.measured.fetched }) } : undefined;
-    // A recovery walk that yields waits on its own clock, never in the pass, so live reads go on.
-    if (owedWalk && page.yieldMs !== undefined && !page.retryAfterMs) return walkFail("the source held its walk back", page.yieldMs);
-    return { walk, done: page.done, stop: false, rows, ...(walk === "live" ? { wakes: s.wakes ?? 0 } : {}), ...(delay === undefined ? {} : { delayMs: delay }), ...(page.retryAfterMs ? { account: true } : {}), ...(measured ? { measured } : {}), ...(seqFrom ? { seqFrom } : {}) };
+    return { walk, committed: true, done: page.done, stop: false, rows, ...(walk === "live" ? { wakes: s.wakes ?? 0 } : {}), ...(delay === undefined ? {} : { delayMs: delay }), ...(walkYieldMs === undefined ? {} : { walkYieldMs }), ...(page.retryAfterMs ? { account: true } : {}), ...(measured ? { measured } : {}) };
   } catch (err) {
-    if (isEngineControl(err)) throw err;
     if (err instanceof StartNeedsAuthorization) return needsAuth(err.need, "live");
     return fail(errText(err).slice(0, 500));
   }
@@ -672,36 +597,26 @@ async function startCursor(deps: SourcesDeps, src: LoadedSource, key: SourceKey,
   return r;
 }
 
-// A direct pass's claim on its scope: `live_run` names it and `live_until` (database time) expires it unless its heartbeat
-// renews it, so a kernel that dies mid-pass leaves the scope to the sweep within the claim. An engine run has no `live_until`.
+// A pass's claim on its scope: `live_run` names it and `live_until` (database time) expires it unless its heartbeat renews
+// it, so a kernel that dies mid-pass leaves the scope to the sweep within the claim.
 const CLAIM_SECONDS = 120;
-// Direct passes in flight per kernel, beside the engine's own workers; a due scope past the bound waits for the next tick.
-const DIRECT_PASSES = 16;
-const DIRECT_RESERVE = 32;
 const passes = new WeakMap<SourcesDeps, Set<Promise<void>>>();
 
-// A renewal waits at most RENEW_LOCK_MS on the scope row (the pass itself may hold it), and one at a time, so renewals never
+// A renewal waits only a release's bound on the scope row (the pass itself may hold it), and one at a time, so renewals never
 // pile up on the shared pool; a missed one is retried by the next beat, well inside the claim.
-const RENEW_LOCK_MS = 2_000;
-function directCtx(deps: SourcesDeps, input: z.infer<typeof PassInput>, id: string): PassCtx {
+function claimCtx(deps: SourcesDeps, input: PassInput, id: string): PassCtx {
   let renewing: Promise<void> | undefined;
   const renew = () =>
-    deps.store
-      .tx(async (tx) => {
-        await tx.query(`set local lock_timeout = '${RENEW_LOCK_MS} ms'`);
-        await tx.query(
-          "update core.source_scopes set live_until = now() + make_interval(secs => $6) where workspace_id = $1 and source = $2 and account = $3 and scope = $4 and live_run = $5",
-          [input.ws, input.source, input.account, input.scope, id, CLAIM_SECONDS],
-        );
-      })
-      .catch((err: unknown) => {
-        if (!lockContended(err)) throw err;
-      });
+    boundedTx(deps.store, RELEASE, async (tx) => {
+      await tx.query(
+        "update core.source_scopes set live_until = now() + make_interval(secs => $6) where workspace_id = $1 and source = $2 and account = $3 and scope = $4 and live_run = $5",
+        [input.ws, input.source, input.account, input.scope, id, CLAIM_SECONDS],
+      );
+    }).catch((err: unknown) => {
+      if (!lockContended(err)) throw err;
+    });
   return {
     runId: id,
-    final: true,
-    step: (_name, fn) => fn(),
-    sleepUntil: (_name, at) => new Promise((resolve) => setTimeout(resolve, Math.max(0, at.getTime() - Date.now()))),
     heartbeat() {
       renewing ??= renew().finally(() => {
         renewing = undefined;
@@ -711,25 +626,25 @@ function directCtx(deps: SourcesDeps, input: z.infer<typeof PassInput>, id: stri
   };
 }
 
-// Runs a claimed live poll outside the scheduler's tick; a failure is logged, and the pass has already released its scope.
-function launch(deps: SourcesDeps, input: z.infer<typeof PassInput>, id: string) {
+// Runs a claimed pass outside the scheduler's tick; a failure is logged, and the pass has already released its scope.
+function launch(deps: SourcesDeps, input: PassInput, id: string) {
   const running = passes.get(deps) ?? new Set<Promise<void>>();
   passes.set(deps, running);
-  const p: Promise<void> = runPass(deps, input, directCtx(deps, input, id), true)
+  const p: Promise<void> = runPass(deps, input, claimCtx(deps, input, id))
     .then(
       () => undefined,
-      (err: unknown) => console.error(`sources: pass ${input.source}/${input.account}/${input.scope} failed: ${errText(err).slice(0, 300)}`),
+      (err: unknown) => log("error", "sources", `pass ${input.source}/${input.account}/${input.scope} failed`, err),
     )
     .finally(() => running.delete(p));
   running.add(p);
 }
 
 const paused = new WeakSet<SourcesDeps>();
-/** Stops starting direct passes (a drain); `drainPasses` waits for those in flight. */
+/** Stops starting passes (a drain); `drainPasses` waits for those in flight. */
 export function pausePasses(deps: SourcesDeps): void {
   paused.add(deps);
 }
-/** Waits for the direct passes in flight, for a kernel that is closing. */
+/** Waits for the passes in flight, for a kernel that is closing. */
 export async function drainPasses(deps: SourcesDeps): Promise<void> {
   pausePasses(deps);
   await Promise.all([...(passes.get(deps) ?? [])]);
@@ -764,7 +679,7 @@ export async function wake(deps: SourcesDeps, ws: WorkspaceId, source: string, a
     `update core.source_scopes s set wakes = s.wakes + 1,
        next_at = case when s.live_run is null and s.state in ('live', 'history') and s.fails = 0 and s.auth is null then least(coalesce(s.next_at, $4), $4) else s.next_at end
      where s.workspace_id = $1 and s.source = $2 and s.account = $3 and s.state <> 'retired'
-       and exists (select 1 from core.source_accounts a where a.workspace_id = s.workspace_id and a.source = s.source and a.account = s.account and a.lease_holder = $5 and a.lease_until > $4 and a.live and a.disconnected_at is null)`,
+       and exists (select 1 from core.source_accounts a where a.workspace_id = s.workspace_id and a.source = s.source and a.account = s.account and a.lease_holder = $5 and a.live and a.disconnected_at is null)`,
     [ws, source, account, deps.now(), holder],
   );
   if (!r.rowCount) return false;
@@ -773,47 +688,36 @@ export async function wake(deps: SourcesDeps, ws: WorkspaceId, source: string, a
 }
 
 // The scheduler's due pass: one pass per due scope, claimed in the transaction that sets `live_run`, so a scope never has
-// two passes and there is no second poller loop. An ordinary live poll runs here directly; a scope starting, walking history,
-// waiting on authorization or owing a recovery walk is an engine run, which resumes where it was after a crash. Passes that died
-// without ending release their scope.
-export async function dueSources(deps: SourcesDeps): Promise<void> {
+// two passes and there is no second poller loop. Passes that died without ending release their scope once their claim expires.
+async function dueSources(deps: SourcesDeps): Promise<void> {
   const now = deps.now();
   // Only loaded sources on connected connections are candidates, so ineligible rows never crowd the batch. A paused account's
-  // scopes wait for the pause, and a paced one's start only up to its room (its bound less its passes in flight), oldest due
-  // first: one account's backlog never fills the batch while another's scopes are due.
+  // scopes wait for the pause, and an account's start only up to its room (its bound less its passes in flight), oldest due first.
   const loaded = deps.loaded();
-  const running = passes.get(deps) ?? new Set<Promise<void>>();
-  passes.set(deps, running);
   const { rows } = await deps.store.pool.query(
     `with running as (
-       select r.workspace_id, r.source, r.account, count(*) as n from core.source_scopes r
-       join core.source_accounts p using (workspace_id, source, account)
-       where p.max_passes is not null and r.live_run is not null group by 1, 2, 3),
+       select workspace_id, source, account, count(*) as n from core.source_scopes where live_run is not null group by 1, 2, 3),
      due as (
-       select s.workspace_id, s.source, s.account, s.scope, s.next_at, a.max_passes - coalesce(f.n, 0) as room, s.state = 'live' and s.owed_from is null and s.resync is null as direct,
-         row_number() over (partition by s.workspace_id, s.source, s.account, s.state = 'live' and s.owed_from is null and s.resync is null order by s.next_at, s.scope) as n
+       select s.workspace_id, s.source, s.account, s.scope, s.next_at, least(a.max_passes, $4::int) - coalesce(f.n, 0) as room,
+         row_number() over (partition by s.workspace_id, s.source, s.account order by s.next_at, s.scope) as n
        from core.source_scopes s
        join core.source_accounts a using (workspace_id, source, account)
        left join running f using (workspace_id, source, account)
        join unnest($2::text[], $3::text[]) as l(source, connection) on l.source = s.source
-       join core.connections c on c.workspace_id = s.workspace_id and c.name = l.connection and c.status = 'connected'
+       join core.connections c on c.workspace_id = s.workspace_id and c.name = l.connection and (c.status = 'connected' or c.outage_since is not null)
        where s.state in ('starting', 'history', 'live', 'needs_authorization') and s.live_run is null and s.next_at <= $1 and a.live and a.disconnected_at is null
          and (a.paused_until is null or a.paused_until <= $1))
-     -- Engine and direct passes take their own budgets and their own turns at an account's room (the claim rechecks the bound),
-     -- so a backlog of live polls never holds back a first sync or a walk.
-     (select workspace_id, source, account, scope from due where (room is null or n <= room) and not direct order by next_at, scope limit 500)
-     union all
-     (select workspace_id, source, account, scope from due where (room is null or n <= room) and direct order by next_at, scope limit $4)`,
-    // A reserve past the free slots, so a locked or no longer due candidate does not leave a slot idle this tick.
-    [now, loaded.map((l) => l.decl.name), loaded.map((l) => l.connection), paused.has(deps) || running.size >= DIRECT_PASSES ? 0 : DIRECT_PASSES - running.size + DIRECT_RESERVE],
+     select workspace_id, source, account, scope from due where n <= room order by next_at, scope`,
+    [now, loaded.map((l) => l.decl.name), loaded.map((l) => l.connection), OPEN_PASSES],
   );
   const Due = z.object({ workspace_id: WorkspaceId, source: z.string(), account: z.string(), scope: z.string() });
   for (const r of rows.map((x) => Due.parse(x))) {
     const src = deps.source(r.source);
     if (!src) continue;
+    if (paused.has(deps)) break;
     const claimed = await deps.store.tx(async (tx) => {
       const locked = await tx.query(
-        `select runs, state = 'live' and owed_from is null and resync is null as direct from core.source_scopes where workspace_id = $1 and source = $2 and account = $3 and scope = $4
+        `select runs from core.source_scopes where workspace_id = $1 and source = $2 and account = $3 and scope = $4
            and state in ('starting', 'history', 'live', 'needs_authorization') and live_run is null and next_at <= $5
            -- The account as it is now, not as the batch read it: a pause or a narrower bound set since stops the claim.
            and exists (select 1 from core.source_accounts a where a.workspace_id = $1 and a.source = $2 and a.account = $3 and (a.paused_until is null or a.paused_until <= $5)
@@ -821,66 +725,53 @@ export async function dueSources(deps: SourcesDeps): Promise<void> {
            for update skip locked`,
         [r.workspace_id, r.source, r.account, r.scope, now],
       );
-      const row = z.object({ runs: z.coerce.number(), direct: z.boolean() }).safeParse(locked.rows[0]);
+      const row = z.object({ runs: z.coerce.number() }).safeParse(locked.rows[0]);
       if (!row.success) return undefined;
-      const n = row.data.runs + 1;
-      const input = { ws: r.workspace_id, source: r.source, account: r.account, scope: r.scope };
-      if (row.data.direct) {
-        if (running.size >= DIRECT_PASSES || paused.has(deps)) return undefined;
-        const id = `direct:${randomUUID()}`;
-        await tx.query(
-          "update core.source_scopes set live_run = $5, runs = $6, live_until = now() + make_interval(secs => $7) where workspace_id = $1 and source = $2 and account = $3 and scope = $4",
-          [r.workspace_id, r.source, r.account, r.scope, id, n, CLAIM_SECONDS],
-        );
-        return { input, id };
-      }
-      const runKey = `source:${[r.workspace_id, r.source, r.account, r.scope].map(encodeURIComponent).join(":")}:${n}`;
-      const id = await deps.engine.spawn(tx, { kind: "source", key: runKey, input, contract: 2 });
-      await tx.query("update core.source_scopes set live_run = $5, runs = $6, live_until = null where workspace_id = $1 and source = $2 and account = $3 and scope = $4", [r.workspace_id, r.source, r.account, r.scope, id, n]);
-      return undefined;
+      const id = randomUUID();
+      await tx.query(
+        "update core.source_scopes set live_run = $5, runs = $6, live_until = now() + make_interval(secs => $7) where workspace_id = $1 and source = $2 and account = $3 and scope = $4",
+        [r.workspace_id, r.source, r.account, r.scope, id, row.data.runs + 1, CLAIM_SECONDS],
+      );
+      return { input: { ws: r.workspace_id, source: r.source, account: r.account, scope: r.scope }, id };
     });
     // Launched once the claim has committed, so the pass reads a scope that is its own; a drain begun meanwhile gives it back.
     if (claimed && paused.has(deps)) await passTx(deps, (tx) => transitionLocked(tx, r.workspace_id, keyOf(src, r.account, r.scope), { kind: "released", run: claimed.id }, { decl: src.decl, now: deps.now() }));
     else if (claimed) launch(deps, claimed.input, claimed.id);
   }
-  // S10: a run killed without ending its pass never reaches its handler's catch, and one whose lease lapsed without an
-  // outcome is no longer alive: the engine's lease is the liveness signal, a queued or parked run is still the engine's,
-  // and a missing run row is gone too. A direct pass is gone once its claim expired.
-  const orphans = await deps.store.pool.query(`select s.workspace_id, s.source, s.account, s.scope, s.live_run from core.source_scopes s ${ORPHAN} limit 500`);
+  // S10: a pass killed without ending (its kernel died) stops renewing its claim; once the claim expires the scope is released.
+  const orphans = await deps.store.pool.query("select s.workspace_id, s.source, s.account, s.scope, s.live_run from core.source_scopes s where s.live_run is not null and s.live_until < now() limit 500");
   for (const o of orphans.rows.map((x) => Due.extend({ live_run: z.string() }).parse(x))) {
     const src = deps.source(o.source);
     if (!src) continue;
     const key = keyOf(src, o.account, o.scope);
     try {
       // Never wait on a scope a pass is still writing: skip it and let the next pass release it, so one busy row cannot
-      // hold up the scheduler's spawns. Re-reading under the lock only narrows the window: cancelling the task in this
-      // transaction closes it, so a retry the engine queues for the run cannot claim the scope behind the release.
+      // hold up the scheduler's claims.
       const free = await deps.store.tx(async (tx) => {
         const locked = await tx.query(
-          `select (s.live_until is null and ${ENGINE_RUN}) as retryable from core.source_scopes s ${ORPHAN}
-              and s.workspace_id = $1 and s.source = $2 and s.account = $3 and s.scope = $4 and s.live_run = $5
-            for update of s skip locked`,
+          `select 1 from core.source_scopes where workspace_id = $1 and source = $2 and account = $3 and scope = $4 and live_run = $5 and live_until < now()
+            for update skip locked`,
           [o.workspace_id, o.source, o.account, o.scope, o.live_run],
         );
         if (!locked.rowCount) return false;
-        if (locked.rows[0]?.retryable === true) await deps.engine.cancel(tx, o.live_run);
         await transition(tx, o.workspace_id, key, await loadScope(tx, o.workspace_id, key, { lock: true }), { kind: "lost", run: o.live_run }, { decl: src.decl, now });
         return true;
       });
-      if (!free) console.warn(`sources: ${o.source}/${o.account}/${o.scope} is busy; releasing it next pass`);
+      if (!free) log("warn", "sources", `${o.source}/${o.account}/${o.scope} is busy; releasing it next pass`);
     } catch (err) {
-      console.warn(`sources: could not release ${o.source}/${o.account}/${o.scope}: ${errText(err).slice(0, 300)}`);
+      log("warn", "sources", `could not release ${o.source}/${o.account}/${o.scope}: ${errText(err).slice(0, 300)}`);
     }
   }
 }
 
 // Hourly upkeep beside the due pass. Dispositions keep 62 days, except an unresolved uncovered range (the owner's resync
-// still needs it), a subscriber's open refusal of a connection it was never granted (one per pair), and a scope's retirement (its reason and whether bulk ingest dropped it stay readable until it is declared
+// still needs it), an event the router withheld (its replay copies from it), a subscriber's open refusal of a connection it was never granted (one per pair), and a scope's retirement (its reason and whether bulk ingest dropped it stay readable until it is declared
 // again, which is what the board and the owner's resync read).
 // The ingest log keeps 14 days, bar each scope's newest row, newest pass and newest retirement; a start marker whose pass never ended ages from
 // its start and goes once any later row of its scope exists. Deleted in batches, so one hour's backlog never holds a long transaction.
 export async function sourcesRetention(deps: Pick<SourcesDeps, "store" | "now">, batch = RETAIN_BATCH): Promise<void> {
-  await deps.store.pool.query("delete from core.dispositions where at < $1 and outcome <> 'retired' and not (outcome = 'window_expired' and resolved_at is null) and not (outcome = 'refused' and resolved_at is null and subject_kind = 'subscription' and detail ? 'connection')", [new Date(deps.now().getTime() - RETAIN_DISPOSITIONS_MS)]);
+  // By the database's clock, which stamps `at`.
+  await deps.store.pool.query("delete from core.dispositions where at < now() - make_interval(hours => $1) and outcome <> 'retired' and not (outcome = 'window_expired' and resolved_at is null) and not (outcome = 'withheld' and resolved_at is null) and not (outcome = 'refused' and resolved_at is null and subject_kind = 'subscription' and detail ? 'connection')", [RETAIN_DISPOSITIONS_HOURS]);
   const cutoff = new Date(deps.now().getTime() - RETAIN_INGEST_MS);
   for (;;) {
     const { rowCount } = await deps.store.pool.query(
@@ -907,7 +798,35 @@ export async function sourcesRetention(deps: Pick<SourcesDeps, "store" | "now">,
 // one declared again, S8 for one no longer declared. With bulk ingest off only scopes an enabled feature requires are
 // kept; a scope dropped by that rule stops with its rows kept. A disconnect reconciles with no scopes. Reconcile never
 // spawns runs (the scheduler does) and never writes the account's `live` flag (the cutover's alone).
-export async function reconcileScopes(deps: SourcesDeps, ws: WorkspaceId, source: string, account: string, o: { disconnect?: boolean; first?: boolean } = {}): Promise<void | Refusal> {
+// Reconciling listings of one account run one at a time: an older listing committing while a newer one is reading moves the
+// epoch under it and leaves the newer listing stale, so the policy it carried (a bulk toggle, a declaration) waits a whole
+// cycle. A connect, reconnect or disconnect is never queued behind a listing: it must take effect at once, and a listing
+// taken before it sees the moved epoch and leaves its declarations alone. Requests already waiting share one follow-up, so
+// a burst of deferred pushes costs one listing rather than one each.
+const reconciling = keyedSerial<string>();
+const queuedReconciles = new Map<string, Promise<void | Refusal>>();
+export function reconcileScopes(
+  deps: Pick<SourcesDeps, "store" | "calls" | "needs" | "now" | "source">,
+  ws: WorkspaceId,
+  source: string,
+  account: string,
+  o: { disconnect?: boolean; connect?: boolean; first?: boolean; claim?: Claim; scope?: string } = {},
+): Promise<void | Refusal> {
+  if (o.disconnect || o.connect) return reconcileScopesNow(deps, ws, source, account, o);
+  const key = `${ws}:${source}:${account}`;
+  // A scoped resync declares one scope: it must not coalesce with an account-wide or other-scope listing.
+  const entry = `${key}:${o.first === true ? "first" : ""}:${o.scope === undefined ? "" : `scope=${o.scope}`}`;
+  // A claimed reconcile never joins an unclaimed one in flight: its own claim must be checked in the transaction that acts.
+  const pending = o.claim ? undefined : queuedReconciles.get(entry);
+  if (pending) return pending;
+  const p = reconciling(key, () => {
+    queuedReconciles.delete(entry);
+    return reconcileScopesNow(deps, ws, source, account, o);
+  });
+  if (!o.claim) queuedReconciles.set(entry, p);
+  return p;
+}
+async function reconcileScopesNow(deps: Pick<SourcesDeps, "store" | "calls" | "needs" | "now" | "source">, ws: WorkspaceId, source: string, account: string, o: { disconnect?: boolean; connect?: boolean; first?: boolean; claim?: Claim; scope?: string }): Promise<void | Refusal> {
   const src = deps.source(source);
   if (!src) {
     // A source that isn't loaded has no scopes to retire here: its account is still marked disconnected.
@@ -930,18 +849,26 @@ export async function reconcileScopes(deps: SourcesDeps, ws: WorkspaceId, source
     if (!o.disconnect && acct.rows[0]?.disconnected_at != null) return refuse("disconnected", "the account was disconnected");
     const fresh = o.disconnect || Number(acct.rows[0]?.epoch ?? 0) === epoch0;
     const activation = acct.rows[0]?.live_since instanceof Date ? acct.rows[0].live_since : null;
+    const refused = o.claim ? await o.claim(tx) : undefined;
+    if (refused) return refused;
     await tx.query("update core.source_accounts set epoch = epoch + 1 where workspace_id = $1 and source = $2 and account = $3", [ws, source, account]);
     // A disconnect commits with its scopes' retirement: one that fails leaves the account connected, so the sync's retry finds it again.
     if (o.disconnect) await tx.query("update core.source_accounts set disconnected_at = $4 where workspace_id = $1 and source = $2 and account = $3", [ws, source, account, deps.now()]);
     const bulk = await deps.needs.bulkIngest(tx, ws, src.connection);
-    const { features, appSources } = await deps.needs.enabled(tx, ws);
-    const rule = { bulk, features: new Set(features), appSource: appSources.includes(source) };
-    const kept = declared.filter((d) => required(d.requiredBy, rule));
+    const { features, appSources, fed } = await deps.needs.enabled(tx, ws);
+    const rule = { bulk, features: new Set(features), appSource: appSources.includes(source), fed: fedOf(fed, src.connection) };
+    // A resync of one absent scope declares that scope alone: reconciling the whole account could retire and purge
+    // other scopes the owner did not ask to touch.
+    const scoped = o.scope !== undefined && !o.disconnect;
+    const only = scoped ? declared.filter((d) => d.scope === o.scope) : declared;
+    const kept = only.filter((d) => required(d.requiredBy, rule, d.scope.split(":")[0]));
     const keptNames = new Set(kept.map((d) => d.scope));
-    const declaredNames = new Set(declared.map((d) => d.scope));
+    const declaredNames = new Set(only.map((d) => d.scope));
     const now = deps.now();
     // The account's scope rows are locked up front in scope order, the one order every holder of several takes.
-    const { rows } = await tx.query("select scope from core.source_scopes where workspace_id = $1 and source = $2 and account = $3 and state <> 'retired' order by scope for update", [ws, source, account]);
+    const { rows } = scoped
+      ? await tx.query("select scope from core.source_scopes where workspace_id = $1 and source = $2 and account = $3 and scope = $4 and state <> 'retired' order by scope for update", [ws, source, account, o.scope])
+      : await tx.query("select scope from core.source_scopes where workspace_id = $1 and source = $2 and account = $3 and state <> 'retired' order by scope for update", [ws, source, account]);
     for (const d of kept.toSorted((x, y) => (x.scope < y.scope ? -1 : x.scope > y.scope ? 1 : 0))) {
       const key = keyOf(src, account, d.scope);
       const s = await loadScope(tx, ws, key, { lock: true });
@@ -954,6 +881,7 @@ export async function reconcileScopes(deps: SourcesDeps, ws: WorkspaceId, source
       const owed = historyDays !== HISTORY_ALL_DAYS && o.first && activation && historyDays > 0 ? new Date(activation.getTime() - historyDays * DAY) : !s && created && activation && created > activation ? created : undefined;
       await transition(tx, ws, key, s, { kind: "declared", retire: d.retire, historyDays, everyMs: d.everyMs ?? src.decl.everyMs, ...(owed ? { owe: owed } : {}) }, { decl: src.decl, now });
     }
+    if (scoped) return undefined;
     // A stale listing applies what it declares and retires nothing.
     for (const scope of rows.map((r) => String(r.scope)).filter((sc) => fresh && !keptNames.has(sc))) {
       const key = keyOf(src, account, scope);
@@ -994,7 +922,7 @@ export async function reconcileAll(deps: SourcesDeps): Promise<void> {
   const { rows } = await deps.store.pool.query("select workspace_id, source, account from core.source_accounts where live and disconnected_at is null");
   for (const r of rows.map((x) => z.object({ workspace_id: WorkspaceId, source: z.string(), account: z.string() }).parse(x))) {
     if (!deps.source(r.source)) continue;
-    await reconcileScopes(deps, r.workspace_id, r.source, r.account).catch((err: unknown) => console.error(`sources: reconcile of ${r.source}/${r.account} failed`, errText(err).slice(0, 500)));
+    await reconcileScopes(deps, r.workspace_id, r.source, r.account).catch((err: unknown) => log("error", "sources", `reconcile of ${r.source}/${r.account} failed`, err));
   }
 }
 
@@ -1004,27 +932,16 @@ export async function reconcileAll(deps: SourcesDeps): Promise<void> {
 // `signedIn` is undefined for a connection that signs nobody in (no credentials), whose accounts come from `connect`.
 // A connect that fails is undone and the sync throws, so the run that asked for it is retried.
 export type SignedIn = (connection: string) => Promise<string[] | undefined>;
-const syncing = new Map<string, Promise<void>>();
+const syncing = keyedSerial<string>();
 // `reconnected` names the accounts a `connection.account` event reported signed in: only those clear an authorization
 // backoff (a fresh credential is the owner's own fix). A start-up sync, or another account's sign-in, is not one.
-export async function syncAccounts(deps: SourcesDeps, ws: WorkspaceId, signedIn: SignedIn, only?: string, reconnected: readonly string[] = []): Promise<void> {
+async function connectAccountScopes(deps: SourcesDeps, ws: WorkspaceId, signedIn: SignedIn, only?: string, reconnected: readonly string[] = []): Promise<void> {
   const failed: string[] = [];
   for (const src of deps.loaded().filter((l) => only === undefined || l.connection === only)) {
     // One sync per source at a time, so an older one never disconnects an account a newer sign-in brought back. Queued in
     // process (the kernel holding the lease runs them all), never by holding a pooled connection across the sync's own
     // queries and vendor calls.
-    const key = `${ws}:${src.decl.name}`;
-    const run = (syncing.get(key) ?? Promise.resolve()).then(() => syncSource(deps, ws, src, signedIn, reconnected));
-    const settled = run.then(
-      () => undefined,
-      () => undefined,
-    );
-    syncing.set(key, settled);
-    try {
-      failed.push(...(await run));
-    } finally {
-      if (syncing.get(key) === settled) syncing.delete(key);
-    }
+    failed.push(...(await syncing(`${ws}:${src.decl.name}`, () => syncSource(deps, ws, src, signedIn, reconnected))));
   }
   if (failed.length) throw new Error(`sources: account sync failed for ${failed.join("; ")}`);
 }
@@ -1042,7 +959,7 @@ async function syncSource(deps: SourcesDeps, ws: WorkspaceId, src: LoadedSource,
       // credential is the owner's own fix) without restarting its `live_since` or its cursors. Only the account the event
       // named counts: the start-up sync of every account, or another account's sign-in, is not proof its credential changed.
       if (have.has(account)) {
-        if (reconnected.includes(account)) await resumeAuthorized(deps, ws, source, account);
+        if (reconnected.includes(account)) await clearAuthWait(deps, ws, source, account);
         continue;
       }
       const r = await connectAccount(deps, ws, source, account).catch((err: unknown) => refuse("failed", errText(err).slice(0, 500)));
@@ -1077,7 +994,7 @@ export function accountsHandler(deps: SourcesDeps, signedIn: SignedIn) {
     input: AccountsInput,
     async run(input, ctx) {
       await ctx.step("sync", async () => {
-        await syncAccounts(deps, input.ws, signedIn, input.connection, input.account === undefined ? [] : [input.account]);
+        await connectAccountScopes(deps, input.ws, signedIn, input.connection, input.account === undefined ? [] : [input.account]);
         return true;
       });
       return { synced: input.connection };
@@ -1101,15 +1018,20 @@ export async function connectAccount(deps: SourcesDeps, ws: WorkspaceId, source:
     [ws, source, account, deps.now()],
   );
   // A reconnect is the owner clearing an authorization refusal: the account's scopes stop waiting and poll again now.
-  await resumeAuthorized(deps, ws, source, account);
-  return reconcileScopes(deps, ws, source, account, { first: rows[0]?.first === true });
+  await clearAuthWait(deps, ws, source, account);
+  return reconcileScopes(deps, ws, source, account, { connect: true, first: rows[0]?.first === true });
 }
+
+// An owner action's transaction (the settler's resync rechecks its authority): the claim first, so a refused one leaves
+// nothing of the action behind.
+type Claim = (tx: Tx) => Promise<void | Refusal>;
+const claimedTx = <T>(deps: Pick<SourcesDeps, "store">, claim: Claim | undefined, fn: (tx: Tx) => Promise<T>): Promise<T | Refusal> =>
+  deps.store.tx(async (tx) => (claim ? await claim(tx) : undefined) ?? fn(tx));
 
 // An owner's connect, reconnect or explicit reset clears a scope's authorization and failure backoff: it runs at its normal cadence
 // again at once (its cursors and rows are untouched; an account pause is separate and stays). One account's scopes, or the one scope a resync names. Through the state machine, so a
 // scope partway through a history walk stays constraint-valid.
-type Claim = (tx: Tx) => Promise<void | Refusal>;
-async function resumeAuthorized(deps: SourcesDeps, ws: WorkspaceId, source: string, account: string, scope?: string, claim?: Claim): Promise<void | Refusal> {
+async function clearAuthWait(deps: SourcesDeps, ws: WorkspaceId, source: string, account: string, scope?: string, claim?: Claim): Promise<void | Refusal> {
   const src = deps.source(source);
   if (!src) return;
   const { rows } = await deps.store.pool.query(
@@ -1119,11 +1041,7 @@ async function resumeAuthorized(deps: SourcesDeps, ws: WorkspaceId, source: stri
   );
   for (const r of rows) {
     const key = keyOf(src, account, String(r.scope));
-    const done = await deps.store.tx(async (tx) => {
-      const refused = claim ? await claim(tx) : undefined;
-      if (refused) return refused;
-      return transition(tx, ws, key, await loadScope(tx, ws, key, { lock: true }), { kind: "resume" }, { decl: src.decl, now: deps.now() });
-    });
+    const done = await claimedTx(deps, claim, async (tx) => transition(tx, ws, key, await loadScope(tx, ws, key, { lock: true }), { kind: "resume" }, { decl: src.decl, now: deps.now() }));
     if ("kind" in done) return done;
   }
 }
@@ -1138,9 +1056,7 @@ export async function owe(deps: Pick<SourcesDeps, "store" | "now" | "source">, w
   const names = scopes ?? (await deps.store.pool.query("select scope from core.source_scopes where workspace_id = $1 and source = $2 and account = $3 order by scope", [ws, source, account])).rows.map((r) => String(r.scope));
   for (const scope of [...names].sort()) {
     const key = keyOf(src, account, scope);
-    const refused = await deps.store.tx(async (tx) => {
-      const held = o.claim ? await o.claim(tx) : undefined;
-      if (held) return held;
+    const refused = await claimedTx(deps, o.claim, async (tx) => {
       // A resync's bulk restore commits with the debt it belongs to: it takes the connection row first, as the toggle and
       // reportStatus do, and a claim that failed leaves neither the restore nor the debt behind.
       if (o.restore) await o.restore(tx);
@@ -1148,7 +1064,7 @@ export async function owe(deps: Pick<SourcesDeps, "store" | "now" | "source">, w
       const s = await loadScope(tx, ws, key, { lock: true });
       if (!s) return;
       const gap = gapFrom(s, src.decl.overlapMs);
-      const point = o.at ?? (o.from && gap && o.from < gap ? o.from : gap);
+      const point = o.at ?? (gap && o.from ? (o.from < gap ? o.from : gap) : (gap ?? o.from));
       if (!point) return;
       await transition(tx, ws, key, s, { kind: "owe", from: point }, { decl: src.decl, now: deps.now() });
     });
@@ -1176,21 +1092,48 @@ export async function disconnectAccount(deps: SourcesDeps, ws: WorkspaceId, sour
   return reconcileScopes(deps, ws, source, account, { disconnect: true });
 }
 
-// S7: an owner's resync. From `from` (default: the open gap's start) the range is owed and a recovery walk reads it back,
-// announcing what it owes. A retired scope (the bulk rule left it out) or one whose source tables hold no rows re-baselines
-// instead: its own cursor when it has one, and the source's silent history walk.
-export async function resync(deps: SourcesDeps, ws: WorkspaceId, source: string, account: string, scope: string, at?: string, o: { claim?: Claim; scopeAware?: boolean } = {}): Promise<void | Refusal> {
+/** Which of a source's scopes have lost their own rows: what Resync and the Board's offer of it both ask (a source with no loaded declaration answers for the whole source). */
+export async function scopesRowsGone(deps: SourcesDeps, q: RowsQuery, ws: WorkspaceId, source: string, scopes: readonly string[]): Promise<Map<string, boolean>> {
+  const src = deps.source(source);
+  if (src) return (await scopesEmpty(q, ws, source, scopes, src.decl.tables)).empty;
+  const whole = (await sourceEmpty(q, ws, source)).empty;
+  return new Map(scopes.map((s) => [s, whole]));
+}
+
+/** whether the connection's "Keep a saved copy" switch is on, from its stored row. */
+export async function bulkIngestOn(deps: Pick<SourcesDeps, "store">, ws: WorkspaceId, connection: string): Promise<boolean> {
+  const { rows } = await deps.store.pool.query("select bulk_ingest from core.connections where workspace_id = $1 and name = $2", [ws, connection]);
+  return rows[0]?.bulk_ingest === true;
+}
+
+/** Why a scope the owner asked to resync is still absent: the connection's bulk switch, else the source's current settings. */
+export function scopeAbsentRefusal(src: LoadedSource, account: string, scope: string, bulk: boolean): Refusal {
+  const settings = src.coverage?.settings ?? [];
+  const changes = settings.length ? `set ${settings.map((s) => `${s.key} "${s.title}"`).join(" and ")} in ${src.module}'s settings (#/agents/modules/${src.module}/settings)` : "";
+  if (!bulk) return refuse("unknown_scope", `no scope ${scope} for ${src.decl.name}/${account}: bulk ingest ("Keep a saved copy") is off for the ${src.connection} connection; turn it on${changes ? `, and ${changes}` : ""}`);
+  return refuse("unknown_scope", `no scope ${scope} for ${src.decl.name}/${account}: the source declares no such scope under its current settings${changes ? `; ${changes}` : ""}`);
+}
+
+// S7: an owner's resync, in one of three arms: a scope waiting on authorization clears the wait (`clearAuthWait`); one with an
+// uncovered range (an explicit `at`, else an unresolved `window_expired`) owes it, and a recovery walk reads it back
+// announcing it (`oweGap`); a retired scope (the bulk rule left it out), a new one still `starting` or one whose source
+// tables hold no rows re-baselines (`rebaseline`). An absent scope is reconciled first, so settings saved since the hourly
+// listing declare it and resync it at once.
+export async function resync(deps: SourcesDeps, ws: WorkspaceId, source: string, account: string, scope: string, at?: string, o: { claim?: Claim } = {}): Promise<void | Refusal> {
   const src = deps.source(source);
   if (!src) return refuse("unknown_source", `source ${source} is not loaded`);
   const key = keyOf(src, account, scope);
-  const s = await deps.store.tx((tx) => loadScope(tx, ws, key, { lock: false }));
-  if (!s) return refuse("unknown_scope", "no such scope");
+  let s = await deps.store.tx((tx) => loadScope(tx, ws, key, { lock: false }));
+  if (!s) {
+    const listed = await reconcileScopes(deps, ws, source, account, { ...(o.claim ? { claim: o.claim } : {}), scope }).catch((err: unknown) => refuse("failed", `could not list ${source}'s scopes: ${errText(err).slice(0, 300)}`));
+    if (listed) return listed;
+    s = await deps.store.tx((tx) => loadScope(tx, ws, key, { lock: false }));
+    if (!s) return scopeAbsentRefusal(src, account, scope, await bulkIngestOn(deps, ws, src.connection));
+  }
   // An explicit reset of a scope with a stored run of refusals: it polls again at its normal cadence, nothing else. The run
   // may be under the bound (state still `live`) or backed off, so the wait, not the state, decides; leaving a short run behind
   // would count the next refusal after the owner's fix as the bound.
-  if (at === undefined && s.auth !== null) {
-    return resumeAuthorized(deps, ws, source, account, scope, o.claim);
-  }
+  if (at === undefined && s.auth !== null) return clearAuthWait(deps, ws, source, account, scope, o.claim);
   const open = await deps.store.pool.query(
     "select detail from core.dispositions where workspace_id = $1 and source = $2 and account = $3 and scope = $4 and outcome = 'window_expired' and resolved_at is null order by at desc limit 1",
     [ws, key.source, key.account, key.scope],
@@ -1199,44 +1142,58 @@ export async function resync(deps: SourcesDeps, ws: WorkspaceId, source: string,
   // A retired scope cannot take the gap transition; an empty one still walks an unresolved gap first, because the range is
   // the one thing the vendor already said it can no longer list.
   const retired = s.state === "retired";
-  // The fleet op authorizes an emptied scope by its own rows: another scope's rows in the same source (or its shared tables)
-  // must not make a scope that lost its history look caught up. The Board's route keeps the source-wide probe it always had.
-  const empty = !retired && (s.state === "live" || s.state === "history") ? (o.scopeAware ? await scopeEmpty(deps.store.pool, ws, source, scope, src.decl.tables) : await sourceEmpty(deps.store.pool, ws, source)).empty : false;
-  // An empty scope that walks history needs bulk writes whether it re-baselines or walks a gap first.
-  let restoreBulk = empty && hasHistory(s.historyDays);
-  // The bulk intent is restored in the same transaction as the resync, taking the connection row before the event head:
-  // the order reportStatus and the ingest toggle take them, so a status write cannot deadlock it.
-  const Connection = z.object({ module: z.string(), bulk_ingest: z.boolean() });
-  const lockConnection = async (tx: Tx) => {
-    if (!restoreBulk) return undefined;
-    const { rows } = await tx.query("select module, bulk_ingest from core.connections where workspace_id = $1 and name = $2 for update", [ws, src.connection]);
-    return rows[0] ? Connection.parse(rows[0]) : undefined;
-  };
-  const restoreBulkIntent = async (tx: Tx, conn: z.infer<typeof Connection> | undefined) => {
-    if (!conn || conn.bulk_ingest === true) return;
-    await tx.query("update core.connections set bulk_ingest = true where workspace_id = $1 and name = $2", [ws, src.connection]);
-    await append(tx, ws, { source: "connections", sourceId: `${src.connection}:ingest:${randomUUID()}`, kind: "connection.status", actor: { kind: "system" }, body: { connection: src.connection, module: conn.module, bulkIngest: true } });
-  };
+  // A starting scope has no rows yet; an emptied one is authorized by its own rows, since another scope's rows in the same
+  // source (or its shared tables) must not make a scope that lost its history look caught up.
+  const empty = !retired && (s.state === "starting" || ((s.state === "live" || s.state === "history") && (await scopesRowsGone(deps, deps.store.pool, ws, source, [scope])).get(scope) === true));
+  // An empty scope that walks history needs bulk writes whether it re-baselines or walks a gap first: its tables declared
+  // none of the enabled features, so the walk would read rows `writesOf` discards.
+  const restoreBulk = empty && hasHistory(s.historyDays);
   const owedAt = at ?? (range.success ? range.data.from : undefined);
-  if (!retired && owedAt !== undefined) {
-    const t = new Date(owedAt);
-    if (Number.isNaN(t.getTime()) || t >= deps.now()) return refuse("bad_args", "from is an ISO 8601 instant before now");
-    return owe(deps, ws, source, account, [scope], {
-      at: t,
-      ...(o.claim ? { claim: o.claim } : {}),
-      ...(restoreBulk ? { restore: async (tx: Tx) => restoreBulkIntent(tx, await lockConnection(tx)) } : {}),
-    });
-  }
+  if (!retired && owedAt !== undefined) return oweGap(deps, ws, src, key, owedAt, { restoreBulk, ...(o.claim ? { claim: o.claim } : {}) });
   if (!retired && !empty) return refuse("nothing_to_resync", "the scope has no uncovered range and its tables hold rows");
-  // Pressing Resync on a retired scope is the owner asking to read it again, so the ingestion intent the bulk rule dropped
-  // is restored with it; otherwise the next reconcile would retire it at once.
-  // An empty scope that walks history needs those writes too: its tables declared none of the enabled features, so the
-  // history walk would read rows `writesOf` discards.
-  if (retired) {
+  return rebaseline(deps, ws, src, key, s, { retired, restoreBulk, ...(o.claim ? { claim: o.claim } : {}) });
+}
+
+// The bulk intent a resync restores, in its own transaction: the connection row is taken before the event head, the order
+// reportStatus and the ingest toggle take them, so a status write cannot deadlock it. `restore` runs once the resync's own
+// write is in, and tells the Connections page as the toggle does, so the "Keep a saved copy" switch does not stay off.
+function bulkIntent(ws: WorkspaceId, connection: string) {
+  const Connection = z.object({ module: z.string(), bulk_ingest: z.boolean() });
+  return {
+    async lock(tx: Tx) {
+      const { rows } = await tx.query("select module, bulk_ingest from core.connections where workspace_id = $1 and name = $2 for update", [ws, connection]);
+      return rows[0] ? Connection.parse(rows[0]) : undefined;
+    },
+    async restore(tx: Tx, conn: z.infer<typeof Connection> | undefined) {
+      if (!conn || conn.bulk_ingest === true) return;
+      await tx.query("update core.connections set bulk_ingest = true where workspace_id = $1 and name = $2", [ws, connection]);
+      await append(tx, ws, { source: "connections", sourceId: `${connection}:ingest:${randomUUID()}`, kind: "connection.status", actor: { kind: "system" }, body: { connection, module: conn.module, bulkIngest: true } });
+    },
+  };
+}
+
+// The gap arm: the range from `owedAt` is owed, with the bulk intent it needs restored under the same claim.
+async function oweGap(deps: SourcesDeps, ws: WorkspaceId, src: LoadedSource, key: SourceKey, owedAt: string, o: { restoreBulk: boolean; claim?: Claim }): Promise<void | Refusal> {
+  const t = new Date(owedAt);
+  if (Number.isNaN(t.getTime()) || t >= deps.now()) return refuse("bad_args", "from is an ISO 8601 instant before now");
+  const bulk = bulkIntent(ws, src.connection);
+  return owe(deps, ws, key.source, key.account, [key.scope], {
+    at: t,
+    ...(o.claim ? { claim: o.claim } : {}),
+    ...(o.restoreBulk ? { restore: async (tx: Tx) => bulk.restore(tx, await bulk.lock(tx)) } : {}),
+  });
+}
+
+// The rebuild arm: a fresh history walk over the scope's window, keeping its live position when it has one. Pressing Resync
+// on a retired scope is the owner asking to read it again, so the ingestion intent the bulk rule dropped is restored with it;
+// otherwise the next reconcile would retire it at once.
+async function rebaseline(deps: SourcesDeps, ws: WorkspaceId, src: LoadedSource, key: SourceKey, s: ScopeState, o: { retired: boolean; restoreBulk: boolean; claim?: Claim }): Promise<void | Refusal> {
+  let restoreBulk = o.restoreBulk;
+  if (o.retired) {
     // A scope the source no longer declares has nothing to rebuild: the Board still lists it from its old retirement record,
     // and reviving it would let the scheduler read a repository the owner removed from coverage.
-    const declared = z.array(ScopeDecl).parse(await deps.calls.scopes(src, account, CALL_MS));
-    if (!declared.some((d) => d.scope === scope)) return refuse("not_declared", `the source no longer declares ${scope}: it stays retired`);
+    const declared = z.array(ScopeDecl).parse(await deps.calls.scopes(src, key.account, CALL_MS));
+    if (!declared.some((d) => d.scope === key.scope)) return refuse("not_declared", `the source no longer declares ${key.scope}: it stays retired`);
     const why = await deps.store.pool.query(
       "select detail->>'bulk' as bulk from core.dispositions where workspace_id = $1 and source = $2 and account = $3 and scope = $4 and outcome = 'retired' order by at desc limit 1",
       [ws, key.source, key.account, key.scope],
@@ -1260,10 +1217,9 @@ export async function resync(deps: SourcesDeps, ws: WorkspaceId, source: string,
     if (Date.parse(from) >= now.getTime()) return refuse("window_expired", `the vendor can list only from ${from}, after now`);
     history = started;
   }
-  const r = await deps.store.tx(async (tx) => {
-    const refused = o.claim ? await o.claim(tx) : undefined;
-    if (refused) return refused;
-    const conn = await lockConnection(tx);
+  const bulk = bulkIntent(ws, src.connection);
+  const r = await claimedTx(deps, o.claim, async (tx) => {
+    const conn = restoreBulk ? await bulk.lock(tx) : undefined;
     if (restoreBulk) await lockHead(tx, ws);
     // Keep the scope's own live position when it has one: the history walk fills the window, and a fresh cursor from now
     // would silently skip anything that arrived since the last poll. Its `liveSince` and module state go with it, or that
@@ -1271,17 +1227,16 @@ export async function resync(deps: SourcesDeps, ws: WorkspaceId, source: string,
     const locked = await loadScope(tx, ws, key, { lock: true });
     // A reconcile may have retired the scope while the vendor calls ran: only a resync that began on a retired scope revives it.
     if (!locked) return refuse("superseded", "the scope was removed while the resync ran");
-    if (!retired && locked.state === "retired") return refuse("superseded", "the scope was retired while the resync ran");
+    if (!o.retired && locked.state === "retired") return refuse("superseded", "the scope was retired while the resync ran");
     if (locked.liveRun !== null) return refuse("superseded", "a pass is running on the scope: resync after it ends");
     const kept = locked.live !== null;
     const live = locked.live ?? s.live ?? fresh;
-    if (!live) throw new Error(`resync ${source}/${account}/${scope}: no live cursor to rebuild from`);
+    if (!live) throw new Error(`resync ${key.source}/${key.account}/${key.scope}: no live cursor to rebuild from`);
     const liveSince = kept ? (locked.liveSince ?? now) : now;
     const step = await transition(tx, ws, key, locked, { kind: "rebuild", live, history, liveSince, from, to: now.toISOString(), kept }, { decl: src.decl, now, ...(kept ? {} : { moduleState: {} }) });
     if ("kind" in step || !restoreBulk) return step;
-    // The rebuild committed in this transaction: only now restore the bulk intent, and tell the Connections page as its own
-    // toggle does, so the "Ingest everything" switch does not stay off while the connection is ingesting.
-    await restoreBulkIntent(tx, conn);
+    // The rebuild committed in this transaction: only now restore the bulk intent.
+    await bulk.restore(tx, conn);
     return step;
   });
   if ("kind" in r) return r;

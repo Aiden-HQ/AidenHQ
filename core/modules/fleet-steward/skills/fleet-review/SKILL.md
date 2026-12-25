@@ -16,7 +16,7 @@ tools: [ core.fleet_status, core.task_search, core.task_get, core.task_create, c
 4. **Dependabot stragglers:** when Ship is installed, read the product repo's `dependabot` setting with `ship_status`; `off`
    or a failed read: skip and say so. Else `task_create` for `engineer` (marker `dependabot:<date>`, title "Dependabot
    stragglers"): the product repo's Dependabot PRs open over 3 days (only failing ones when it is `failing`), each listed.
-5. **Summarize:** `task_search` marker `fleet-review:<date>`; one exists: stop. Else `task_create` "Fleet review — <date>"
-   for the owner, that marker, with the causes, proposals and matched fixes; one `notify` (`kind: info`) with a two-line
-   headline and its number.
+5. **Summarize:** `task_search` marker `fleet-review:<date>`; one exists: stop. Else call `task_create` for the owner,
+   passing `report: true`, with title "Fleet review — <date>", that marker, the causes, proposals and matched fixes; one
+   `notify` (`kind: info`) with a two-line headline and its number.
 6. `task_close` your run task with one line.

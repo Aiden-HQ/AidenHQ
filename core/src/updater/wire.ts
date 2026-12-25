@@ -1,72 +1,120 @@
 // The updater on a real machine: every dependency the verbs, the install and the service loops take, bound to Docker, the vault
 // files, GitHub and the host's own tools. Tested by the fake-host install tests and, for the real thing, on a throwaway server.
-import { createHash } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { z } from "zod";
-import { spawnSync } from "node:child_process";
-import { chownSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
-import { hostname, release } from "node:os";
+import { chownSync, existsSync, mkdirSync, readFileSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
+import { hostname } from "node:os";
 import { join } from "node:path";
-import { reserveBytes, type ModuleServiceSpec } from "../kinds/index.ts";
+import { errText, reserveBytes, type ModuleServiceSpec } from "../kinds/index.ts";
 import { type Exposure, type Front, PROJECT, Paths, UID, keyFingerprint, masterKeyFile } from "./compose.ts";
-import { CoreManifest, chooseRelease, compareCore, runningOf, settled } from "./decide.ts";
-import { applyConfig, configStore } from "./config.ts";
+import { CoreManifest, compareCore, isDev, runningOf, settled } from "./decide.ts";
+import { devOnto, forward, holdsRelease, installedUpdater, reached, skippedStop } from "./dev-build.ts";
+import { applyConfig, applyHost, configStore, hostStore, recoverHost, type Applied, type HostDeps } from "./config.ts";
 import { trustedOf } from "./trusted-web.ts";
-import { ancestorSshSession, applyExposure, applyRoutes, chooseDefault, exposureStore, sshTunnel, switchExposure, syncFirewall, type ExposureOps, type HostFacts } from "./exposure.ts";
+import { ancestorSshSession, chooseDefault, exposureStore, frontAnswers, joinWithVaultKey, sshTunnel, syncFirewall, tailscaleUp, withKeptPort, type ExposureOps, type HostFacts } from "./exposure.ts";
 import { publicIPv4Problem } from "./caddy.ts";
 import type { Secrets } from "./grafana-token.ts";
 import { composeServices, createHealth, publicPing } from "./health.ts";
-import { createReboot, flagSince, kernelRebootTried, newerKernel, packageLocked } from "./reboot.ts";
-import { routeWatch } from "./overdue.ts";
-import { startDockerDf, textfileDir, writeAtomic, writeHostMetrics, type ContainerExits, type DockerDfState } from "./host-metrics.ts";
-import { CommandFailed, buildCachePruneFile, dockerHost, exec, readBuildCachePrune, readSecretsCutover, rolesOf, secretsCutoverFile, writeWhole } from "./host.ts";
-import { launcherPreparing, releaseDigests } from "./images.ts";
+import { createReboot, flagSince, installedKernel, packageLocked } from "./reboot.ts";
+import { checkPhases, routeWatch } from "./overdue.ts";
+import { ensureGrafanaToken } from "./grafana-token.ts";
+import { textfileDir, writeTextfile, writeHostMetrics, type ContainerExits } from "./host-metrics.ts";
+import { CommandFailed, dockerHost, exec as realExec, writeWhole, type Exec, type Statfs } from "./host.ts";
+import { launcherPreparing, releaseDigests, rollbackManifests } from "./images.ts";
 import type { InstallDeps } from "./install.ts";
-import { Refused, fetchPublished, github, readChannel, verifyManifest, type ReleaseSource } from "./manifest.ts";
-import { diskUsage, reclaimDocker, readReclaim, type ReclaimState } from "./reclaim.ts";
-import { EXIT_RESTART, Restart, SelfUpdated, archKey, replaceBinary, unfinished, withSettled } from "./run.ts";
+import { Refused, github, readChannel, releaseChoice, type ReleaseSource } from "./manifest.ts";
+import type { verifySigned } from "./signed.ts";
+import { pendingSelfUpdateStore, resumePending } from "./pending.ts";
+import { diskUsage, reclaim } from "./reclaim.ts";
+import { EXIT_RESTART, Restart, SelfUpdated, archKey, replaceBinary, resume, withSettled } from "./run.ts";
 export { SelfUpdated } from "./run.ts";
-import { hostSetup } from "./setup.ts";
-import { Busy, STATE_DIR, cutoverStore, fileStore } from "./state.ts";
-import { legacyHost } from "./legacy-host.ts";
+import { hostSetup, type Roots } from "./setup.ts";
+import { Busy, STATE_DIR, chainStore, cutoverStore, fileStore, type StateStore } from "./state.ts";
+import { productTelemetry } from "./telemetry.ts";
+import { syncLauncherRules } from "./launcher-firewall.ts";
+import { hostHealth } from "./telemetry-host.ts";
+import { legacyLeftovers } from "./legacy-host.ts";
 import { reclaimLegacy } from "./legacy-reclaim.ts";
 import { hostProbe, verifyRoute } from "./route.ts";
-import { keptStore, withKept } from "./kept-addresses.ts";
-import { RestartUnknown, type ApiDeps, type Available, type Config, type ConfigResult } from "./api.ts";
+import type { ApiDeps, Available, Config, ConfigResult } from "./api.ts";
+import { RESTART_MS, serviceRestart } from "./module-restart.ts";
 
-const RESTART_MS = 5 * 60_000;
+/** How long a background job waits for its turn at the updater lock. */
+const TURN_MS = 60_000;
 /** The kernel asks for these restarts (restarting it would kill the caller), and the launcher owns live session computers: neither is restartable. */
 const NOT_RESTARTABLE = new Set(["kernel", "launcher"]);
-/** Where the Docker reclaim records its last run, which `reclaim.prom` reads. */
-const reclaimStateFile = (dir: string) => join(dir, "reclaim.json");
-/** The last success a failed run keeps: a failed run never erases when it last worked. */
-async function reclaimState(dir: string): Promise<ReclaimState | null> {
-  return readReclaim(await Bun.file(reclaimStateFile(dir)).text().catch(() => null));
-}
 
 export const BIN = "/usr/local/lib/aidenhq/aidenhq-updater";
 const LOCAL: Exposure = { mode: "local", lan: false };
-/** sha256 hex of a file, streamed (a dump can be large). */
-export async function sha256File(path: string): Promise<string> {
-  const h = createHash("sha256");
-  for await (const chunk of Bun.file(path).stream()) h.update(chunk);
-  return h.digest("hex");
-}
+export { sha256File } from "./dumps.ts";
 const good = (r: { status: number } | { error: string }) => "status" in r && r.status === 200;
-const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const envValue = (file: string, key: string): string | undefined => (existsSync(file) ? new RegExp(`^${key}=(.*)$`, "m").exec(readFileSync(file, "utf8"))?.[1] : undefined);
 
-export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: string): void; dir?: string } = {}) {
+/** What product telemetry reads from this process and host; tests pass their own (the test preload turns the real one off). */
+type TelemetryOpts = { env?: Record<string, string | undefined>; readFile?: (path: string) => string | null; url?: string; timeoutMs?: number; arch?: string };
+const readHostFile = (path: string): string | null => {
+  try {
+    return readFileSync(path, "utf8");
+  } catch {
+    return null;
+  }
+};
+
+export function wire(o: { telemetry?: TelemetryOpts; paths?: Paths; source?: ReleaseSource; verify?: typeof verifySigned; say?(line: string): void; dir?: string; exec?: Exec; now?: () => number; sleep?: (ms: number) => Promise<void>; fetch?: typeof fetch; roots?: Roots; statfs?: Statfs; bin?: string; stream?: (argv: string[], cwd: string) => Promise<number>; lookup?: (host: string) => Promise<string[]>; rebootFlag?: () => number | null; bootId?: () => string; kernels?: NonNullable<Parameters<typeof installedKernel>[0]>["kernels"] } = {}) {
+  const exec = o.exec ?? realExec;
+  const bin = o.bin ?? BIN;
+  const now = o.now ?? (() => Date.now());
+  const sleep = o.sleep ?? ((ms: number) => Bun.sleep(ms));
+  const doFetch = o.fetch ?? fetch;
+  const statfs = o.statfs ?? statfsSync;
   const paths = o.paths ?? Paths;
   const dir = o.dir ?? STATE_DIR;
+  const pending = pendingSelfUpdateStore(dir);
   const say = o.say ?? ((l: string) => console.log(l));
-  const source = o.source ?? github();
-  const store = fileStore(dir);
+  const stream = o.stream ?? ((argv: string[], cwd: string) => Bun.spawn(argv, { cwd, stdout: "inherit", stderr: "inherit" }).exited);
+  const source = o.source ?? github(doFetch, { sleep, verify: o.verify });
+  // Every settled run, whichever process drives it, journals its outcome for product telemetry.
+  const store: StateStore = { ...fileStore(dir), settled: (s) => telemetry.record(s), problem: (check, episode) => telemetry.problem(check, episode) };
   const expo = exposureStore(dir);
   const cfg = configStore(dir);
-  const kept = keptStore(dir);
+  const telemetry = productTelemetry({
+    dir,
+    env: o.telemetry?.env ?? process.env,
+    now,
+    fetch: doFetch,
+    ...(o.telemetry?.url ? { url: o.telemetry.url } : {}),
+    ...(o.telemetry?.timeoutMs ? { timeoutMs: o.telemetry.timeoutMs } : {}),
+    readFile: o.telemetry?.readFile ?? readHostFile,
+    arch: o.telemetry?.arch ?? process.arch,
+    docker: async () => {
+      const r = await exec(["docker", "version", "--format", "{{.Server.Version}}"], { timeoutMs: 10_000 });
+      return r.code === 0 ? r.out.trim() : null;
+    },
+    exposure: () => {
+      try {
+        return expo.read().mode;
+      } catch {
+        return null;
+      }
+    },
+    settings: () => cfg.read(),
+    state: () => store.read(),
+    retryPending: async () => Object.keys(await store.retries()).length > 0,
+    available: () => available?.release ?? null,
+    // The health jobs' own last disk reading and /live probe: nothing is measured twice.
+    hostHealth: () => hostHealth({ now, disk: () => health.diskNow(), live: () => healthDeps.live(), state: () => store.read(), run: exec, readFile: o.telemetry?.readFile ?? readHostFile }),
+  });
   const compose = ["docker", "compose", "-p", PROJECT, "-f", join(paths.opt, "compose.yaml")];
-  const probe = () => hostProbe(exec, (k => (k ? { probeKey: k } : {}))(envValue(join(paths.opt, "kernel.env"), "AIDENHQ_PROBE_KEY")));
+  // The host facts a route check reads (`ss`, `tailscale`, `ufw`) are bounded: a hung one fails the check, never holds the health tick.
+  const probe = () => {
+    const probeKey = envValue(join(paths.opt, "kernel.env"), "AIDENHQ_PROBE_KEY");
+    return hostProbe(async (argv) => {
+      const r = await exec(argv, { timeoutMs: 30_000 });
+      // Unknown, never a fact: a `ufw status` cut off must not read as no firewall.
+      if (r.timedOut) throw new Error(`${argv.join(" ")} did not answer within 30 s`);
+      return r;
+    }, { fetch: doFetch, now, sleep, ...(probeKey ? { probeKey } : {}) });
+  };
   const shipsGate = () => {
     try {
       return Boolean(CoreManifest.parse(JSON.parse(readFileSync(join(paths.opt, "manifest.json"), "utf8"))).images.gate);
@@ -74,18 +122,9 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       return false;
     }
   };
-  // The current and previous releases the updater keeps the rollback images for; the previous manifest is absent on a
-  // first install, and a manifest that exists but does not parse is an error its callers report.
-  const releases = (): CoreManifest[] =>
-    ["manifest.json", "manifest.prev.json"].flatMap((f) => {
-      const p = join(paths.opt, f);
-      return existsSync(p) ? [CoreManifest.parse(JSON.parse(readFileSync(p, "utf8")))] : [];
-    });
+  const releases = () => rollbackManifests(paths.opt);
   const verifyExposure = (e: Exposure) => verifyRoute(e, probe(), { gate: shipsGate() });
 
-  // The foreign set and the front door a settings push is applying: an exposure switch in the same push renders them too, never the old ones.
-  let staged: { enabled: string[]; env: Record<string, Record<string, string>>; services: ModuleServiceSpec[]; door: boolean } | undefined;
-  let stagedFront: { front: Front | null } | undefined;
   // One vault secret through the kernel image's `aidenhq secret`, a one-off from the kernel's own definition (so it runs whether or not
   // the kernel is up): the updater holds no master key and no database password. A read is written to a root-only file on a folder the
   // kernel mounts, never stdout (every container logs to the journal), and never argv; an error carries only stderr.
@@ -121,48 +160,83 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   const host = dockerHost({
     paths,
     exec,
+    now,
+    sleep,
+    statfs,
+    fetch: doFetch,
     disabled: (module, service, reason) => store.alert(`module-service:${module}/${service}`, `The ${module} module's ${service} service is not running: ${reason}.`),
     told: (id, text) => store.alert(id, text),
     state: async () => {
-      const front = stagedFront ? stagedFront.front : cfg.read().front;
-      return { exposure: expo.read(), launcher: true, foreignEnabled: staged?.enabled ?? cfg.read().foreign_enabled, foreignEnv: staged?.env ?? cfg.read().foreign_env, moduleServices: staged?.services ?? cfg.read().module_services, moduleDoor: staged?.door ?? cfg.read().module_door, ...(front ? { front } : {}) };
+      const c = cfg.read();
+      return { exposure: expo.read(), launcher: true, foreignEnabled: c.foreign_enabled, foreignEnv: c.foreign_env, moduleServices: c.module_services, moduleDoor: c.module_door, ...(c.front ? { front: c.front } : {}) };
     },
     verifyRoute: async () => {
       const r = await verifyExposure(expo.read());
       return r.ok ? { ok: true } : { ok: false, hop: r.hop };
     },
-    selfReplace: (release, sha256) => replaceBinary({ source, release, sha256, bin: BIN, stateDir: dir }),
+    // An update converges the release's pins too, but never adds tailscale this install was told to leave out.
+    packages: async () => {
+      const setup = hostSetup({ run: exec, paths, ...(o.roots ? { roots: o.roots } : {}), log: say, tailscale: (await exec(["sh", "-c", "command -v tailscale || command -v tailscaled"])).code === 0 });
+      // The install restarts Docker; rewrite a unit that still requires it before systemd can stop this run mid-apt.
+      await setup.unit(bin, false);
+      const requires = await exec(["systemctl", "show", "-p", "Requires", "--value", "aidenhq-updater.service"]);
+      if (requires.code === 0 && requires.out.split(/\s+/).includes("docker.service")) throw new Error("the updater unit still requires docker.service: the package step would be stopped when Docker restarts");
+      await setup.packages({ base: false });
+    },
+    selfReplace: (release, sha256) => replaceBinary({ source, release, sha256, bin, stateDir: dir, devBuilds: join(paths.data, "dev-builds") }),
+    // The update's drain reads the kernel's work only: a CI runner's job (the idle reboot counts those) outlives the update.
+    drain: (timeoutMs) => kernelDrain(timeoutMs),
+    busy: (timeoutMs) => kernelBusy(timeoutMs),
+    // The dump remembers which release it is the database of: `restore-dump` records that release, never a guess.
+    // And the master key's fingerprint (`key`), so a restore refuses another install's key before it changes anything.
+    recordOf: async (of) => {
+      const s = await store.read();
+      // During an update the database is the running release's (`from`); a backup between updates is the settled one's.
+      const from = of ?? (s && settled(s) ? runningOf(s) : (s?.from ?? null));
+      const keyFile = masterKeyFile(paths);
+      return { from, key: existsSync(keyFile) ? keyFingerprint(readFileSync(keyFile, "utf8")) : undefined };
+    },
+    // A release can publish a port the last one did not (a module's own web service): the host firewall follows every start, not only a settings push.
+    afterUp: () => syncFirewall(ops, expo.read()).catch((e: unknown) => console.error("updater: syncing the firewall after the start failed", e)),
   });
-  // The dump remembers which release it is the database of: `restore-dump` records that release, never a guess.
-  const baseDump = host.dump.bind(host);
-  // Its roles file too (`roles`), so a dump restored on another server comes with the roles it was made with.
-  // And the master key's fingerprint (`key`), so a restore refuses another install's key before it changes anything.
-  host.dump = async (of) => {
-    const s = await store.read();
-    await baseDump();
-    // During an update the database is the running release's (`from`); a backup between updates is the settled one's.
-    const from = of ?? (s && settled(s) ? runningOf(s) : (s?.from ?? null));
-    const keyFile = masterKeyFile(paths);
-    const key = existsSync(keyFile) ? keyFingerprint(readFileSync(keyFile, "utf8")) : undefined;
-    // Whole or absent: a record cut short would make every restore refuse a dump that is whole.
-    writeWhole(join(paths.dumps, "pre-upgrade.dump.release"), `${JSON.stringify({ from, sha256: await sha256File(join(paths.dumps, "pre-upgrade.dump")), roles: await sha256File(rolesOf(paths)), key })}\n`, 0o600);
-  };
   const ops: ExposureOps = {
     paths,
     run: exec,
-    compose,
-    rerender: (e) => host.rerender(e),
-    door: () => staged?.door ?? cfg.read().module_door,
-    enabled: () => staged?.enabled ?? cfg.read().foreign_enabled,
+    door: () => cfg.read().module_door,
+    enabled: () => cfg.read().foreign_enabled,
     published: () => host.published(),
-    vault: (name) => secrets.get(name),
   };
-
-  // A release can publish a port the last one did not (a module's own web service): the host firewall follows every start, not only a settings push.
-  const baseUp = host.up.bind(host);
-  host.up = async (release, x) => {
-    await baseUp(release, x);
-    await syncFirewall(ops, expo.read()).catch((e: unknown) => console.error("updater: syncing the firewall after the start failed", e));
+  // The settings' host state, applied as one desired state: rendered from the stores, brought up, the firewall and the kernel's
+  // module networks following it (an `up` may have recreated the kernel, which starts without them).
+  let launcherHeld = false;
+  const hostDeps: HostDeps = {
+    store: hostStore(dir, expo, cfg),
+    up: async () => {
+      await host.rerender(expo.read());
+      // A launcher stopped because its computers' firewall could not load (serve) stays stopped: every other service comes up.
+      let only: string[] = [];
+      if (launcherHeld) {
+        const listed = await exec([...compose, "config", "--services"]);
+        only = listed.out.split("\n").map((l) => l.trim()).filter((n) => n && n !== "launcher");
+        if (listed.code !== 0 || !only.length) throw new Error(`listing the compose services failed (exit ${listed.code}): ${(listed.err || listed.out).trim().slice(0, 300)}`);
+      }
+      // The front door's own Caddy first: a port the old one holds may be one the board's Caddy now publishes.
+      if (cfg.read().front) {
+        const f = await exec([...compose, "up", "-d", "--no-deps", "front"]);
+        if (f.code !== 0) throw new Error(`starting the front door's listener failed (exit ${f.code}): ${(f.err || f.out).trim().slice(0, 300)}`);
+      }
+      const r = await exec([...compose, "up", "-d", "--remove-orphans", ...only]);
+      if (r.code !== 0) throw new Error(`applying the new compose file failed (exit ${r.code}): ${(r.err || r.out).trim().slice(0, 300)}`);
+      await syncFirewall(ops, expo.read());
+      await host.joinModuleNetworks();
+    },
+    verify: verifyExposure,
+    frontAnswers: (f) => frontAnswers(f, doFetch, { now, sleep }),
+  };
+  /** The installer's exposure switch: the same apply, with only the route changed. */
+  const switchTo = (previous: Exposure, next: Exposure): Promise<Applied> => {
+    const now = hostDeps.store.read();
+    return applyHost(hostDeps, { ...now, exposure: previous }, { ...now, exposure: next });
   };
 
   async function facts(): Promise<HostFacts> {
@@ -172,12 +246,11 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     const ip = /src (\d+\.\d+\.\d+\.\d+)/.exec(r.out)?.[1] ?? null;
     return { tailnet, publicIPv4: ip && publicIPv4Problem(ip) === null ? ip : null };
   }
-  /** The Exposure for a mode on this host, with the addresses a migrated install kept there (kept-addresses.ts). A front door's
-   * ports are not silently freed here: a settings push refuses one that would move the board's kept origin (config.ts). */
-  async function resolve(mode: string, domain: string | undefined): Promise<Exposure> {
-    return withKept(await resolveFresh(mode, domain), kept.read());
+  /** The Exposure for a mode on this host, with the board port a cut-over install kept there. */
+  async function resolve(mode: string): Promise<Exposure> {
+    return withKeptPort(await resolveFresh(mode), dir);
   }
-  async function resolveFresh(mode: string, domain: string | undefined): Promise<Exposure> {
+  async function resolveFresh(mode: string): Promise<Exposure> {
     const f = await facts();
     switch (mode) {
       case "local":
@@ -185,12 +258,13 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       case "public":
         if (!f.publicIPv4) throw new Error("this host has no public IPv4 address to serve HTTPS on");
         return { mode: "public", ip: f.publicIPv4 };
-      case "tailscale":
-        if (!f.tailnet) throw new Error("this host is not on a tailnet: run `tailscale up` first");
-        return { mode: "tailscale", name: f.tailnet.name, ip: f.tailnet.ip };
-      case "cloudflare":
-        if (!domain) throw new Error("cloudflare needs a domain");
-        return { mode: "cloudflare", domain };
+      case "tailscale": {
+        // A host installed with --no-tailscale gets the pinned package first, from its pinned repository, and nothing else.
+        const install = () => hostSetup({ run: exec, paths, ...(o.roots ? { roots: o.roots } : {}), log: (l) => console.error(`updater: ${l}`) }).tailscale();
+        const tailnet = f.tailnet ?? ((await joinWithVaultKey({ run: exec, vault: (name) => secrets.get(name), dir: join(paths.run, "updater"), install })) ? await probe().tailnet() : null);
+        if (!tailnet) throw new Error("this host is not on a tailnet: run `tailscale up` first, or put a tailnet auth key in the vault as tailscale_authkey");
+        return { mode: "tailscale", name: tailnet.name, ip: tailnet.ip };
+      }
       default:
         throw new Error(`${mode} is not an exposure this host can serve`);
     }
@@ -200,107 +274,39 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     const s = await store.read();
     return s ? runningOf(s) : null;
   };
-  /** A release, checked end to end (the owner's own authority for the root CLI and a named release). */
-  async function verified(release: string, selfUpdate = false) {
-    const { raw, sha256 } = await fetchPublished(source, release);
-    const v = verifyManifest(raw, { assetSha256: sha256, running: (await running())?.release ?? null, origin: "cli", review: null });
-    if ("needsSelfUpdate" in v) {
-      // A release in a newer format than this binary reads: only the owner's own root command replaces the updater (never a check, a
-      // dry run, or a request whose review has not been matched yet).
-      if (!selfUpdate) throw new Refused(`${release} needs a newer updater: run \`aidenhq-updater update ${release}\` as root`);
-      await replaceBinary({ source, release: v.release, sha256: v.updater[archKey()], bin: BIN, stateDir: dir });
-      // The caller runs the same command again, by the binary that can read this release, once its own lock is released.
-      throw new SelfUpdated(`the updater replaced itself for ${release}`);
-    }
-    return { manifest: v, sha256 };
-  }
-  /** The stable channel's releases (its newest and its stops) that verify, newer than the running one unless `all`: each costs a
-   * download, so an up-to-date host reads none. A refused one is skipped. */
-  async function promoted(all: boolean) {
-    const run = await running();
-    const c = await readChannel(source);
-    const names = [...new Set([...(c.newest ? [c.newest] : []), ...c.stops])].filter((n) => all || !run || compareCore(n, run.release) > 0);
-    const ok: { manifest: CoreManifest; sha256: string }[] = [];
-    for (const n of names) {
-      try {
-        ok.push(await verified(n));
-      } catch (e) {
-        if (!(e instanceof Refused)) throw e;
-      }
-    }
-    return { run, ok, stops: c.stops };
-  }
-  /** The release an update takes (null: none), or the one a fresh install takes. */
-  async function choose(forInstall: boolean) {
-    const { run, ok: listed, stops } = await promoted(forInstall);
-    // A host takes every listed stop on its way, whatever a later release's own `min_from` says.
-    const ok = run ? listed.filter((x) => !stops.some((s) => compareCore(s, run.release) > 0 && compareCore(s, x.manifest.release) < 0)) : listed;
-    // A fresh host installs the newest verified release: an upgrade prerequisite (`min_from`) is about a running release it does not have.
-    const fresh = forInstall && !run ? [...ok].sort((a, b) => compareCore(b.manifest.release, a.manifest.release))[0]?.manifest : undefined;
-    const pick = fresh ?? chooseRelease(ok.map((x) => x.manifest), run ?? { release: "core-0" });
-    const m = pick && "manual" in pick ? pick.manual : pick;
-    const found = ok.find((x) => x.manifest.release === m?.release);
-    if (found || !forInstall || !run) return found ?? null;
-    // The installer rerun with nothing newer stays on (and repairs) its release, listed or named by the owner.
-    return ok.find((x) => x.manifest.release === run.release) ?? (await verified(run.release));
-  }
-  async function newest(forInstall = false): Promise<{ manifest: CoreManifest; sha256: string }> {
-    const found = await choose(forInstall);
-    if (!found) throw new Refused("no promoted core release is newer than this one: name one with --release");
-    return found;
-  }
-
-  const applyOnce = (f: (c: Config) => Promise<ConfigResult>) => async (c: Config) => {
-    try {
-      return await f(c);
-    } finally {
-      staged = undefined;
-      stagedFront = undefined;
-      // An exposure switch (or any `up`) may have recreated the kernel, which starts without its module networks.
-      await host.joinModuleNetworks().catch((e: unknown) => console.error("updater: joining the kernel to the module networks failed", e));
-    }
+  // Replaces the updater binary for a newer-format release; the caller restarts the service (or, on the socket, exits) into it.
+  const selfUpdate = async (release: string, sha256: string) => {
+    await replaceBinary({ source, release, sha256, bin, stateDir: dir, devBuilds: join(paths.data, "dev-builds") });
+    throw new SelfUpdated(`the updater replaced itself for ${release}`);
   };
+  const { verified, choose, newest } = releaseChoice({ source, running, arch: archKey(), selfUpdate });
+
+  /** A named release for a host on a dev build: it must contain the dev commit (dev-build.ts `forward`) and jump no stop the dev
+   *  commit lacks, checked from the published manifest's kernel before verifying it may replace the updater. `reached` is what
+   *  stands for the dev build in the release's `min_from` (runUpgrade). */
+  const forwardVerified = async (release: string, selfUpdate: boolean): Promise<{ manifest: CoreManifest; sha256: string; reached?: string }> => {
+    const run = await running();
+    if (!run || !isDev(run.release)) return verified(release, selfUpdate);
+    let at: string | undefined;
+    const got = await verified(release, selfUpdate, async (kernel) => {
+      await forward(doFetch, run, { release, kernel });
+      const { stops } = await readChannel(source);
+      // Only a stop before the release can be jumped or be its `min_from`: a later one is never looked up.
+      at = await reached(run, stops.filter((s) => compareCore(s, release) < 0), (sha, r) => holdsRelease(doFetch, sha, r, source));
+      const stop = skippedStop(at, stops, release);
+      if (stop) throw new Refused(`the release line's required stop ${stop} comes before ${release}, and ${run.release} does not contain it: ${stop} has to be installed first, so the update stays pending`);
+    });
+    return at ? { ...got, reached: at } : got;
+  };
+
   let available: Available | null = null;
   let listing: Promise<string[]> | undefined;
-  // A compose recreate keeps only the networks the compose file declares; the launcher attaches app networks (and the gate's
-  // canary networks) by hand and rejoins them on its sweep.
-  const networksOf = async (service: string): Promise<string[] | null> => {
-    const ps = await exec([...compose, "ps", "-q", service], { timeoutMs: 30_000 });
-    if (ps.code !== 0) return null;
-    const id = ps.out.trim().split("\n")[0] ?? "";
-    if (!id) return [];
-    const r = await exec(["docker", "inspect", "--format", "{{json .NetworkSettings.Networks}}", id], { timeoutMs: 30_000 });
-    if (r.code !== 0) return null;
-    let raw: unknown;
-    try {
-      raw = JSON.parse(r.out || "{}");
-    } catch {
-      return null;
-    }
-    const parsed = z.record(z.string(), z.unknown()).nullable().safeParse(raw);
-    return parsed.success ? Object.keys(parsed.data ?? {}) : null;
-  };
-  // The kernel records the restart as done when this returns, so the service is only back once the launcher's sweep has
-  // rejoined the networks it held. A network whose run ended during the recreate is gone on purpose.
-  const rejoin = async (service: string, before: string[], at: number): Promise<void> => {
-    for (;;) {
-      const networks = await networksOf(service);
-      if (!networks) throw new RestartUnknown(`restarting ${service} may have happened, but the networks it holds could not be read`);
-      const now = new Set(networks);
-      const missing = before.filter((network) => !now.has(network));
-      const gone = new Set<string>();
-      for (const network of missing) {
-        const r = await exec(["docker", "network", "inspect", network], { timeoutMs: 10_000 });
-        if (r.code !== 0 && /no such network/i.test(r.err)) gone.add(network);
-      }
-      if (!missing.some((network) => !gone.has(network))) return;
-      if (performance.now() - at >= RESTART_MS) throw new RestartUnknown(`restarting ${service} took over ${RESTART_MS / 60_000} minutes to rejoin its networks: it may have restarted`);
-      await Bun.sleep(1_000);
-    }
-  };
   const apiDeps: ApiDeps = {
     store,
-    verify: async (release) => (release ? verified(release) : newest()),
+    verify: async (release, review) => (release ? verified(release, true, undefined, review?.manifest_sha256) : newest()),
+    selfUpdate,
+    pendingSelfUpdate: pending,
+    chain: chainStore(dir),
     lock: () =>
       new Promise((resolveLock) => {
         let free!: () => void;
@@ -313,7 +319,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     upgrade: async (m, x) => {
       const { runUpgrade } = await import("./run.ts");
       try {
-        return await runUpgrade(host, store, m, { origin: "kernel", manifestSha256: x.sha256, force: x.force, nightly: x.nightly ?? true });
+        return await runUpgrade(host, store, m, { origin: "kernel", manifestSha256: x.sha256, force: x.force, nightly: x.nightly });
       } catch (e) {
         if (e instanceof Restart) process.exit(EXIT_RESTART);
         throw e;
@@ -323,49 +329,24 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       available = null;
       // Only a host that runs a release has an update; a fresh one installs through the installer.
       const got = (await running()) ? await choose(false) : null;
-      if (got) available = { release: got.manifest.release, kernel: got.manifest.kernel, manifest_sha256: got.sha256, upgrade: got.manifest.upgrade, notes: got.manifest.notes, manifest: z.record(z.string(), z.unknown()).parse(JSON.parse(JSON.stringify(got.manifest))) };
+      if (got && "self" in got) {
+        // A newer format this binary cannot read: the review needs its raw manifest, and its stable fields are all it can trust.
+        available = { release: got.release, kernel: got.kernel, manifest_sha256: got.sha256, upgrade: got.raw.upgrade === "manual" ? "manual" : "auto", notes: Array.isArray(got.raw.notes) ? got.raw.notes.filter((n): n is string => typeof n === "string") : [], manifest: got.raw };
+      } else if (got) {
+        available = { release: got.manifest.release, kernel: got.manifest.kernel, manifest_sha256: got.sha256, upgrade: got.manifest.upgrade, notes: got.manifest.notes, manifest: z.record(z.string(), z.unknown()).parse(JSON.parse(JSON.stringify(got.manifest))) };
+      }
       return available;
     },
     available: () => available,
-    config: applyOnce(applyConfig({
+    settings: async () => cfg.read(),
+    config: applyConfig({
       config: cfg,
-      exposure: expo,
-      ops,
-      verify: verifyExposure,
+      store: hostDeps.store,
+      apply: (previous, next, commit) => applyHost(hostDeps, previous, next, commit),
+      recover: () => recoverHost(hostDeps),
       resolve,
-      routes: (e) => applyRoutes(ops, e),
-      foreign: async (enabled, env, services, door) => {
-        const was = staged?.door ?? cfg.read().module_door;
-        const wasEnabled = staged?.enabled ?? cfg.read().foreign_enabled;
-        staged = { enabled, env, services, door };
-        await host.rerender(expo.read(), enabled, env, services);
-        const r = await exec([...compose, "up", "-d", "--remove-orphans"]);
-        if (r.code !== 0) throw new Error(`starting the foreign modules failed: ${(r.err || r.out).trim().slice(0, 300)}`);
-        // 8447 opens and closes with the door, and a trusted web service's port with its module: compose republished Caddy's ports above, and the host firewall follows.
-        if (door !== was || JSON.stringify(trustedOf(enabled)) !== JSON.stringify(trustedOf(wasEnabled))) await syncFirewall(ops, expo.read());
-      },
-      front: async (front) => {
-        stagedFront = { front };
-        await host.rerender(expo.read());
-        // The front door's own Caddy: created, recreated for a new address, or removed when unset.
-        const f = await exec([...compose, "up", "-d", "--remove-orphans"]);
-        if (f.code !== 0) throw new Error(`starting the front door's listener failed: ${(f.err || f.out).trim().slice(0, 300)}`);
-        // A front door on a trusted service's port takes that site down (and gives it back): the firewall follows what was published.
-        await syncFirewall(ops, expo.read());
-        if (!front) return;
-        // Up only once the gate answers through it, on the address the front door uses.
-        const url = `http://${front.address}:${front.port}/.aidenhq/live`;
-        const end = Date.now() + 30_000;
-        for (;;) {
-          // The gate's own answer, never whatever else might hold that address and port.
-          const ok = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(3000) }).then(async (x) => x.status === 200 && (await x.text()).includes("aidenhq-gate"), () => false);
-          if (ok) return;
-          if (Date.now() > end) throw new Error(`the gate did not answer at ${url}`);
-          await Bun.sleep(1000);
-        }
-      },
       alert: (id, text) => store.alert(id, text),
-    })),
+    }),
     usedBy: () => health.usedBy(),
     disk: async () => {
       const d = await host.disk();
@@ -379,112 +360,93 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
         if (r.code !== 0) throw new Error(`listing the compose services failed: ${(r.err || r.out).trim().slice(0, 300)}`);
         return r.out.split("\n").map((l) => l.trim()).filter((n) => n && !NOT_RESTARTABLE.has(n));
       })().finally(() => (listing = undefined))),
+    telemetry: { host: () => telemetry.host(), consent: (on, cut) => telemetry.consent(on, cut) },
     // A deadline, so a hung Docker daemon never keeps the lock; a recreate cut off by it may have happened.
-    restart: async (service) => {
-      // A monotonic clock: a host clock step never turns a cut-off recreate into a refusal.
-      const at = performance.now();
-      const before = await networksOf(service);
-      if (!before) throw new Refused(`restarting ${service} failed: the networks it holds could not be read`);
-      // Raced on its own timer too: a Compose plugin that outlives the killed CLI and holds its pipes never keeps the lock.
-      const r = await Promise.race([exec([...compose, "up", "-d", "--force-recreate", "--no-deps", service], { timeoutMs: RESTART_MS }), Bun.sleep(RESTART_MS + 5_000).then(() => null)]);
-      if (r?.code === 0) {
-        // Readiness gets its own window: a slow recreate must not leave it less than the launcher's sweep needs.
-        const ready = performance.now();
-        await rejoin(service, before, ready);
-        // The kernel writes its result to Postgres as soon as this returns: a postgres recreate must accept connections first.
-        if (service === "postgres") {
-          for (;;) {
-            if ((await exec([...compose, "exec", "-T", "postgres", "pg_isready", "-h", "127.0.0.1"], { timeoutMs: 10_000 })).code === 0) return;
-            if (performance.now() - ready >= RESTART_MS) throw new RestartUnknown(`restarting postgres took over ${RESTART_MS / 60_000} minutes to accept connections: it may have restarted`);
-            await Bun.sleep(1_000);
-          }
-        }
-        return;
-      }
-      if (!r || performance.now() - at >= RESTART_MS) throw new RestartUnknown(`restarting ${service} took over ${RESTART_MS / 60_000} minutes and was cut off: it may have restarted`);
-      throw new Refused(`restarting ${service} failed: ${(r.err || r.out).trim().slice(0, 300)}`);
-    },
+    restart: serviceRestart({ exec, compose, joinModuleNetworks: () => host.joinModuleNetworks(), before: (service) => host.beforeRestart(service), ...(o.now ? { now: o.now } : {}), ...(o.sleep ? { sleep: o.sleep } : {}) }),
   };
 
   const probeKey = () => envValue(join(paths.opt, "kernel.env"), "AIDENHQ_PROBE_KEY");
-  const kernelCall = (path: string, method: "GET" | "POST") => fetch(`http://127.0.0.1:3121${path}`, { method, redirect: "manual", signal: AbortSignal.timeout(10_000), headers: probeKey() ? { "x-aidenhq-probe": probeKey() ?? "" } : {} });
+  const kernelCall = (path: string, method: "GET" | "POST", timeoutMs = 10_000) => doFetch(`http://127.0.0.1:3121${path}`, { method, redirect: "manual", signal: AbortSignal.timeout(timeoutMs), headers: probeKey() ? { "x-aidenhq-probe": probeKey() ?? "" } : {} });
+  // The kernel's own probes, shared by the update's `draining` and the idle reboot.
+  const kernelDrain = async (timeoutMs?: number) => {
+    const r = await kernelCall("/v1/drain", "POST", timeoutMs);
+    if (r.status !== 200) throw new Error(`the kernel answered ${r.status}`);
+  };
+  const kernelBusy = async (timeoutMs?: number) => {
+    const r = await kernelCall("/v1/busy", "GET", timeoutMs).catch(() => undefined);
+    return r?.status === 200 ? z.object({ busy: z.number() }).parse(await r.json()).busy : undefined;
+  };
   const bootId = (): string => {
+    if (o.bootId) return o.bootId();
     try {
       return readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
     } catch {
       return "";
     }
   };
-  const kernelTried = join(dir, "reboot-kernel");
-  let triedKernel: { running: string; newest: string } | null = null;
-  // A Debian or Ubuntu kernel install leaves no reboot flag: the newest installed kernel newer than the running one is the signal.
-  const kernelSince = (): number | null => {
-    let names: string[];
+  // The background jobs that take the updater lock take turns in this process: on their own timers they would otherwise find each
+  // other holding it and skip their turn every round. One waits a minute at most (a long sweep never holds back the low-disk alert),
+  // then is Busy; so is any holder outside the jobs (an update, a kernel verb).
+  let busy = false;
+  // Those waiting, first come first served; one that gives up leaves the line.
+  const waiting = new Set<() => void>();
+  const inTurn = async <T>(fn: () => Promise<T>): Promise<T> => {
+    if (busy) {
+      const handed = await new Promise<boolean>((resolve) => {
+        const wake = () => {
+          clearTimeout(timer);
+          resolve(true);
+        };
+        const timer = setTimeout(() => {
+          waiting.delete(wake);
+          resolve(false);
+        }, TURN_MS);
+        waiting.add(wake);
+      });
+      if (!handed) throw new Busy("another of the updater's jobs holds the lock");
+    }
+    busy = true;
     try {
-      names = readdirSync("/boot").filter((name) => name.startsWith("vmlinuz-"));
-    } catch {
-      return null;
+      return await fn();
+    } finally {
+      // Handed straight to the next in line, so none can slip in between.
+      const next = waiting.values().next().value;
+      if (next) {
+        waiting.delete(next);
+        next();
+      } else busy = false;
     }
-    const installed = names.map((name) => {
-      const version = name.slice("vmlinuz-".length);
-      let since = Date.now();
-      try {
-        since = statSync(`/var/lib/dpkg/info/linux-image-${version}.list`).mtimeMs;
-      } catch {
-        try {
-          since = statSync(join("/boot", name)).mtimeMs;
-        } catch {
-          // Keep "now": the package's build time would make a just-installed kernel look a day old and force a drain.
-        }
-      }
-      return { version, since };
-    });
-    // dpkg's own ordering, so kernel names compare as the distro compares them: the newest installed one wins.
-    const compare = (a: string, b: string): number => {
-      for (const [op, result] of [["gt", 1], ["eq", 0]] as const) {
-        const r = spawnSync("dpkg", ["--compare-versions", a, op, b], { encoding: "utf8", timeout: 5_000 });
-        if (r.status === 0) return result;
-      }
-      return -1;
-    };
-    const running = release();
-    const newer = newerKernel(running, installed, compare);
-    triedKernel = newer === null ? null : { running, newest: newer.version };
-    if (triedKernel !== null) {
-      try {
-        if (kernelRebootTried(triedKernel.running, triedKernel.newest, readFileSync(kernelTried, "utf8"))) {
-          // Stop the nightly reboot without going silent: the fleet must hear that the fix is installed but not running.
-          void store
-            .alert(
-              `reboot:kernel:${triedKernel.running}:${triedKernel.newest}`,
-              `The host rebooted to apply kernel ${triedKernel.newest} but came back running ${triedKernel.running}: the bootloader still selects the older kernel, which may carry the security holes the update fixed. Select the new kernel (update-grub / GRUB_DEFAULT) and reboot, or install it again; the updater will not reboot for it again until the running or installed kernel changes.`,
-            )
-            .catch((e: unknown) => console.error(`updater: reporting the kernel that did not take failed: ${String(e)}`));
-          return null;
-        }
-      } catch {
-        // No record yet: this is the first reboot for this kernel pair.
-      }
-    }
-    return newer?.since ?? null;
   };
+  const settledJob = <T>(fn: () => Promise<T>): Promise<T> => inTurn(() => withSettled(dir, store, fn));
+  // A package convergence the update deferred (sandbox work was live) runs once no work is running, under the same lock a
+  // settings push takes: the daemon restart then stops no check, build or session.
+  const convergePackages = () =>
+    settledJob(async () => {
+      if (!host.packagesPending()) return;
+      await host.packages();
+      if (!host.packagesPending()) say("updater: converged the host's Docker packages to this release's pins");
+    }).catch((e: unknown) => {
+      if (!(e instanceof Busy)) console.error("updater: converging deferred host packages failed:", errText(e));
+    });
+
+  const kernelTried = join(dir, "reboot-kernel");
+  const newKernel = installedKernel({ store, tried: kernelTried, ...(o.kernels ? { kernels: o.kernels } : {}) });
   const reboot = createReboot({
     store,
-    now: () => Date.now(),
+    now,
     zone: () => cfg.read().timezone,
     needed: () => {
-      const flag = flagSince();
-      const kernel = kernelSince();
-      if (flag === null) return kernel;
-      if (kernel === null) return flag;
-      return Math.min(flag, kernel);
+      const flag = (o.rebootFlag ?? flagSince)();
+      const since = newKernel.since();
+      if (flag === null) return since;
+      if (since === null) return flag;
+      return Math.min(flag, since);
     },
     // The kernel's running work, and the self-hosted CI runners holding a job (the launcher's own test: only a job starts Runner.Worker;
     // a runner Docker cannot read counts as busy). The kernel unreadable is unknown, never idle.
     busy: async () => {
-      const r = await kernelCall("/v1/busy", "GET").catch(() => undefined);
-      if (r?.status !== 200) return undefined;
-      const work = z.object({ busy: z.number() }).parse(await r.json()).busy;
+      const work = await kernelBusy();
+      if (work === undefined) return undefined;
       const ps = await exec(["docker", "ps", "--filter", "label=aidenhq.kind=runner", "--format", "{{.ID}}"], { timeoutMs: 15_000 });
       if (ps.code !== 0) return undefined;
       let jobs = 0;
@@ -522,18 +484,15 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
         const [at, boot = ""] = text.split(/\s+/);
         return at !== undefined && /^\d+$/.test(at) ? { at: Number(at), boot } : null;
       },
-      write: (at) => (at === null ? rmSync(join(dir, "reboot-drain"), { force: true }) : writeWhole(join(dir, "reboot-drain"), `${at} ${bootId()}\n`, 0o600)),
+      write: (at) => (at === null ? rmSync(join(dir, "reboot-drain"), { force: true }) : writeWhole(join(dir, "reboot-drain"), `${at} ${bootId()}\n`, { mode: 0o600 })),
     },
     // Held for the minutes the queued shutdown takes to arrive: an update never starts under it.
-    hold: () => Bun.sleep(5 * 60_000),
-    drain: async () => {
-      const r = await kernelCall("/v1/drain", "POST");
-      if (r.status !== 200) throw new Error(`the kernel answered ${r.status}`);
-    },
+    hold: () => sleep(5 * 60_000),
+    drain: () => kernelDrain(),
     // An update or an apply holds the lock for its whole run: the reboot never starts under one, and nothing starts under it.
     locked: async (fn) => {
       try {
-        await withSettled(dir, store, fn);
+        await settledJob(fn);
         return "ran";
       } catch (e) {
         if (e instanceof Busy) return "busy";
@@ -543,16 +502,17 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     reboot: async () => {
       // Remember which kernel this reboot was for: if the machine comes back on the same one, the bootloader is not selecting
       // the newer image, and another reboot would not apply it. A failed reboot clears the note so it is tried again.
-      if (triedKernel !== null) {
+      const tried = newKernel.pending();
+      if (tried !== null) {
         try {
-          writeWhole(kernelTried, `${triedKernel.running} ${triedKernel.newest}\n`, 0o600);
+          writeWhole(kernelTried, `${tried.running} ${tried.newest}\n`, { mode: 0o600 });
         } catch (e) {
           console.error(`updater: recording the kernel reboot failed: ${String(e)}`);
         }
       }
       const r = await exec(["systemctl", "reboot"]);
       if (r.code !== 0) {
-        if (triedKernel !== null) rmSync(kernelTried, { force: true });
+        if (tried !== null) rmSync(kernelTried, { force: true });
         throw new Error((r.err || r.out).trim().slice(0, 300));
       }
     },
@@ -561,78 +521,61 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     log: (m) => console.error(`updater: ${m}`),
   });
 
-  const health = createHealth({
-    reboot: () => reboot.step(),
+  // The ladder's routine (every four hours) and tight (the disk alert's condition) rungs. Under the lock as the reserve prune is: an
+  // upgrade's freshly pulled image is not yet in a container, so a busy lock skips the round rather than race the upgrade's pulls.
+  const record = join(dir, "legacy-reclaim.json");
+  const reclaimRung = async (level: "routine" | "tight") => {
+    await settledJob(async () => {
+      // Read under the lock an upgrade swaps the manifests under. Unreadable, the keep set is unknown: every image stays rather
+      // than the rollback targets going (reclaim reports it).
+      let keep: string[] | undefined;
+      try {
+        keep = releaseDigests(releases());
+      } catch (e) {
+        console.error("updater: reading the release images failed, so the reclaim keeps every image:", errText(e));
+      }
+      const out = await reclaim(level, { run: exec, now, preparing: launcherPreparing(paths.data), ...(keep ? { keep } : {}) });
+      for (const p of out.problems) console.error(`updater: reclaiming Docker (${level}) failed:`, p);
+      if (out.removedContainers || out.removedImages) console.error(`updater: reclaiming Docker (${level}) removed ${out.removedContainers} one-off containers and ${out.removedImages} images`);
+    }).catch((e: unknown) => {
+      if (!(e instanceof Busy)) throw e;
+    });
+    // The old install's leftovers on the routine rung only: the tight one runs on the low-disk alert's path, which a cleanup that measures
+    // and removes tens of GB must not hold. Outside the lock: a settled `good` cutover never changes again.
+    if (level !== "routine") return;
+    await reclaimLegacy({
+      run: exec,
+      cutover: () => cutoverStore(dir).read(),
+      read: () => (existsSync(record) ? readFileSync(record, "utf8") : null),
+      write: (text) => writeWhole(record, text, { mode: 0o600 }),
+      leftovers: (root) => legacyLeftovers({ root, exec }),
+      protect: Object.values(paths),
+      alert: (id, text, kind) => store.alert(id, text, kind),
+      // cutover.ts `finish`: a local module whose archive failed is told as `cutover:<attempt>:archive:<module>`.
+      unarchived: async (attempt) => (await store.alerts()).flatMap((a) => (a.id.startsWith(`cutover:${attempt}:archive:`) ? [a.id.slice(`cutover:${attempt}:archive:`.length)] : [])),
+      now: () => new Date(now()),
+    }).catch((e: unknown) => console.error("updater: removing legacy's leftover data:", errText(e)));
+  };
+
+  const healthDeps = {
     store,
-    now: () => Date.now(),
-    route: routeWatch(store, () => host.verifyRoute()),
+    now,
     disk: apiDeps.disk,
     usage: () => {
-      const s = statfsSync(paths.data);
+      const s = statfs(paths.data);
       const folders = { "launcher run folders": join(paths.data, "launcher", "runs"), Postgres: join(paths.data, "postgres"), dumps: paths.dumps };
       return diskUsage(exec, folders, (s.blocks - s.bfree) * s.bsize, statSync(paths.data).dev);
     },
     prune: async () => {
       // Never while an upgrade or a settings push holds the lock: a busy lock skips this round.
-      await withSettled(dir, store, () => host.prune(releases())).catch((e: unknown) => {
+      await settledJob(() => host.prune(releases())).catch((e: unknown) => {
         if (!(e instanceof Busy)) throw e;
       });
     },
-    cache: async (tight?: boolean) => {
-      await withSettled(dir, store, () => host.capBuildCache(tight)).catch((e: unknown) => {
-        if (!(e instanceof Busy)) throw e;
-      });
-    },
-    // The one-off containers and old images legacy's unit reclaimed every four hours, or with no age window while the disk
-    // alert's condition holds; the build cache stays `cache`'s step above. Under the lock as `prune` is: an upgrade's freshly
-    // pulled image is not yet in a container, so a busy lock skips the round rather than race the upgrade's pulls. Written
-    // beside state.json for the reclaim textfile.
-    reclaim: async (tight?: boolean) => {
-      await withSettled(dir, store, async () => {
-        // Read under the lock an upgrade swaps the manifests under. Unreadable, the keep set is unknown: every image stays rather
-        // than the rollback targets going (reclaimDocker reports it).
-        let keep: string[] | undefined;
-        try {
-          keep = existsSync(join(paths.opt, "manifest.json")) ? releaseDigests(releases()) : undefined;
-        } catch (e) {
-          console.error("updater: reading the release images failed, so the reclaim keeps every image:", errText(e));
-        }
-        const out = await reclaimDocker({ run: exec, now: Date.now, preparing: launcherPreparing(paths.data), ...(tight ? { tight: true } : {}), ...(keep ? { keep } : {}) });
-        const next: ReclaimState = { last_run: out.last_run, last_success: out.last_success ?? (await reclaimState(dir))?.last_success ?? null, removed_containers: out.removed_containers, removed_images: out.removed_images, reclaimed_bytes: out.reclaimed_bytes };
-        writeWhole(reclaimStateFile(dir), `${JSON.stringify(next)}\n`);
-      }).catch((e: unknown) => {
-        if (!(e instanceof Busy)) throw e;
-      });
-      // Outside the lock: removing tens of GB takes minutes, and a settled `good` cutover never changes again.
-      const record = join(dir, "legacy-reclaim.json");
-      await reclaimLegacy({
-        run: exec,
-        cutover: () => cutoverStore(dir).read(),
-        read: () => (existsSync(record) ? readFileSync(record, "utf8") : null),
-        write: (text) => writeWhole(record, text, 0o600),
-        leftovers: (root) => legacyHost({ root, exec }).leftovers(),
-        protect: Object.values(paths),
-        alert: (id, text, kind) => store.alert(id, text, kind),
-        // cutover.ts `finish`: a local module whose archive failed is told as `cutover:<attempt>:archive:<module>`.
-        unarchived: async (attempt) => (await store.alerts()).flatMap((a) => (a.id.startsWith(`cutover:${attempt}:archive:`) ? [a.id.slice(`cutover:${attempt}:archive:`.length)] : [])),
-        now: () => new Date(),
-      }).catch((e: unknown) => console.error("updater: removing legacy's leftover data:", errText(e)));
-    },
+    tight: () => reclaimRung("tight"),
     live: async () => good(await probe().get("http://127.0.0.1:3121/live")),
     ready: async () => good(await probe().get("http://127.0.0.1:3121/ready")),
     deadman: async () => cfg.read().deadman_url,
-    // Every minute: services placed without runsc are placed again once the host has it, and a kernel the compose file recreated
-    // (a new release, an exposure switch) joins its module networks again. Under the lock: a busy one skips the round.
-    networks: () =>
-      withSettled(dir, store, async () => {
-        // A placement that failed does not keep the kernel from its networks; it is still told.
-        let failed: unknown;
-        await host.reconcilePlacement().catch((e: unknown) => void (failed = e));
-        await host.joinModuleNetworks().catch((e: unknown) => void (failed ??= e));
-        if (failed) throw failed;
-      }).catch((e: unknown) => {
-        if (!(e instanceof Busy)) throw e;
-      }),
     services: async () => {
       const r = await exec([...compose, "ps", "--all", "--format", "json"]);
       if (r.code !== 0) throw new Error((r.err || r.out).trim().slice(0, 300));
@@ -640,7 +583,26 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       if (configured.code !== 0) throw new Error((configured.err || configured.out).trim().slice(0, 300));
       return composeServices(r.out, configured.out.split("\n").map((l) => l.trim()).filter(Boolean));
     },
-    ping: publicPing({ lookup: async (h) => (await lookup(h, { family: 4, all: true })).map((a) => a.address), get: (url, init) => fetch(url, init) }),
+    ping: publicPing({ lookup: o.lookup ?? (async (h) => (await lookup(h, { family: 4, all: true })).map((a) => a.address)), get: (url, init) => doFetch(url, init) }),
+  };
+  const health = createHealth(healthDeps);
+  // Every minute: services placed without runsc are placed again once the host has it, and a kernel the compose file recreated
+  // (a new release, an exposure switch) joins its module networks again. Under the lock: a busy one skips the round.
+  const networks = () =>
+    settledJob(async () => {
+      // A placement that failed does not keep the kernel from its networks; it is still told.
+      let failed: unknown;
+      await host.reconcilePlacement().catch((e: unknown) => void (failed = e));
+      await host.superviseIsolated().catch((e: unknown) => void (failed ??= e));
+      await host.joinModuleNetworks().catch((e: unknown) => void (failed ??= e));
+      if (failed) throw failed;
+    }).catch((e: unknown) => {
+      if (!(e instanceof Busy)) throw e;
+    });
+  // One look with no wait for a certificate (the two-failure rule is the patience): a failing hop never holds the job.
+  const route = routeWatch(store, async () => {
+    const r = await verifyRoute(expo.read(), probe(), { gate: shipsGate(), waitMs: 0 });
+    return r.ok ? { ok: true } : { ok: false, hop: r.hop };
   });
 
   const kernel = async (args: string[]) => {
@@ -650,36 +612,68 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     return r.out;
   };
 
-  const setup = hostSetup({ run: exec, paths, log: say });
+  const setup = hostSetup({ run: exec, paths, ...(o.roots ? { roots: o.roots } : {}), log: say });
   // A host that is not on a tailnet joins it with the install's auth key (read from a root-only file, never argv). A failure is told, and
-  // the install carries on with the mode that works (`tailscale` is then refused by resolve, naming the sign-in step).
+  // the install carries on with the mode that works (`tailscale` is then refused by resolve, naming the sign-in step, unless the
+  // vault's `tailscale_authkey` joins it).
   let joined = false;
   const joinTailnet = async (f: { tailscale?: boolean; tsKeyFile?: string }) => {
     if (joined || f.tailscale === false || !f.tsKeyFile) return;
     joined = true;
     if (await probe().tailnet()) return;
-    const r = await exec(["tailscale", "up", `--auth-key=file:${f.tsKeyFile}`], { timeoutMs: 120_000 });
-    if (r.code !== 0) say(`joining the tailnet with TS_AUTHKEY failed: ${(r.err || r.out).trim().slice(0, 300)}`);
+    await tailscaleUp(exec, f.tsKeyFile).catch((e: unknown) => say(`${errText(e)} (TS_AUTHKEY)`));
   };
+  /** The install runs in the Mac's Linux VM: the installer says so, and a later command reads what it recorded. */
+  const macVm = () => (process.env.AIDENHQ_HOST_KIND?.trim() || telemetry.hostKind()) === "mac-vm";
   const installDeps = (f: { release?: string; openrouterKey?: string; tailscale?: boolean; tsKeyFile?: string }): InstallDeps => ({
     say,
-    tty: process.stdout.isTTY === true,
     store,
+    telemetry,
     host,
-    manifest: (release, x) => (release ? verified(release, x.selfUpdate) : newest(true)),
-    setup: { packages: () => hostSetup({ run: exec, paths, log: say, tailscale: f.tailscale !== false }).packages(), dirs: setup.dirs, unit: (start) => setup.unit(BIN, start), removeUnit: setup.removeUnit },
+    manifest: async (release, x) => {
+      let s = await store.read();
+      if (![s?.to, s?.from].some((m) => m && isDev(m.release))) return release ? verified(release, x.selfUpdate) : newest(true);
+      // Around a dev build the target is chosen from what runs once an unfinished update has settled (the installer holds the
+      // lock): a resumed run that rolled back is never retried, and a run the installer itself started carries on.
+      if (s && !settled(s) && x.selfUpdate) {
+        await resume(host, store);
+        s = await store.read();
+        // A resumed run that failed is this command's outcome: never a second attempt in the same command.
+        if (s?.phase.startsWith("failed")) throw new Refused(`the resumed update to ${s.to.release} ended ${s.phase} (${s.why}); ${runningOf(s)?.release ?? "nothing"} runs: see \`aidenhq-updater status\`, then run the command again`);
+        // Finished: a rerun stays on what it just resumed.
+        if (s && (!release || s.to.release === release)) return { manifest: s.to, sha256: s.manifestSha256 };
+      }
+      const run = s && settled(s) ? runningOf(s) : null;
+      // A named release moves forward only (checked before it may replace the updater); a re-run takes the installed updater.
+      if (release) return forwardVerified(release, x.selfUpdate);
+      const picked = await newest(true);
+      const digest = await host.selfDigest();
+      // After a rollback the installed binary can be the failed target's, which the channel may no longer list.
+      const recorded = run && s && s.to.release !== run.release ? s.to : undefined;
+      if (!run || !isDev(picked.manifest.release)) return picked;
+      // The re-run takes the installed updater, which compiles nothing: its source must be known to be recorded.
+      const from = await installedUpdater(source, run, digest, archKey(), recorded);
+      if (!from) throw new Refused(`cannot tell which product commit the installed updater was built from (${digest}): \`aidenhq-updater update --build <sha>\` installs the updater built from that commit`);
+      return { ...picked, manifest: { ...devOnto(picked.manifest, run, digest, archKey()), updater_kernel: from } };
+    },
+    setup: { packages: () => hostSetup({ run: exec, paths, ...(o.roots ? { roots: o.roots } : {}), log: say, tailscale: f.tailscale !== false }).packages(), dirs: setup.dirs, unit: (start) => setup.unit(bin, start), removeUnit: setup.removeUnit },
     daemon: async (runsc) => void (await host.applyDaemonConfig(runsc)),
     seed: async (o) => {
       const { seedFiles } = await import("./seed.ts");
-      const key = seedFiles(paths, f.openrouterKey, { firstRun: o.firstRun });
-      return key ? { key, file: masterKeyFile(paths) } : null;
+      seedFiles(paths, f.openrouterKey, { firstRun: o.firstRun });
     },
-    exposure: { read: () => expo.read(), facts: async () => (await joinTailnet(f), facts()), resolve: async (mode, domain) => (await joinTailnet(f), resolve(mode, domain)), switch: (prev, next) => switchExposure(ops, verifyExposure, expo, prev, next), verify: async (e) => (e.mode === "tailscale" && (await joinTailnet(f)), verifyExposure(e)) },
+    exposure: { recover: async () => {
+        const r = await recoverHost(hostDeps);
+        if (r && !r.restored) throw new Error(`a settings change (exposure ${r.undone}) the updater was making was cut short and could not be undone: fix what failed first`);
+      }, read: () => expo.read(), facts: async () => (await joinTailnet(f), facts()), resolve: async (mode) => (await joinTailnet(f), resolve(mode)), switch: switchTo, verify: async (e) => (e.mode === "tailscale" && (await joinTailnet(f)), verifyExposure(e)) },
     kernel,
     down: async () => {
       const r = await exec([...compose, "down"]);
       if (r.code !== 0) throw new Error(`docker compose down failed (exit ${r.code}): ${(r.err || r.out).trim().slice(0, 300)}`);
+      // The uninstall takes back the ufw rules it made for the launcher; one it can't is said, and the uninstall goes on.
+      await syncLauncherRules(exec, []).catch((e: unknown) => console.error(`updater: removing the launcher's ufw rules failed (${errText(e)}); remove the rules marked aidenhq-launcher by hand`));
     },
+    macVm: macVm(),
     sshTunnel: async () => {
       // sudo drops SSH_CONNECTION: the bootstrap passes the operator's own as AIDENHQ_SSH_CONNECTION, and a direct `sudo aidenhq-updater
       // link` finds it on the sudo's ancestor shell.
@@ -690,21 +684,18 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     },
   });
 
-  // The host metrics monitoring's rules join on (host-metrics.ts): one round, run every 30 s by `serve`, and `docker system df` read
-  // on its own slower loop so a large Docker store never holds the round.
-  const dockerDf: DockerDfState = {};
+  // The host metrics monitoring's rules join on (host-metrics.ts): one round, run every 30 s by `serve`.
   const containerExits: ContainerExits = new Map();
-  const hostMetrics = () => writeHostMetrics({ run: exec, dir: textfileDir(exec), write: writeAtomic, cache: dockerDf, containerExits, prune: () => readBuildCachePrune(buildCachePruneFile(paths)), reclaim: () => reclaimState(dir),
-    cutover: () => readSecretsCutover(secretsCutoverFile(paths)),
-    // The kernel's route timings, behind the probe key like the canary.
-    timings: async () => {
-      const key = envValue(join(paths.opt, "kernel.env"), "AIDENHQ_PROBE_KEY");
-      const r = await probe().get("http://127.0.0.1:3121/v1/http-timings", key ? { "x-aidenhq-probe": key } : undefined);
-      return "status" in r && r.status === 200 ? r.body : null;
-    } });
-  const dockerDfReader = () => startDockerDf({ run: exec, state: dockerDf, enabled: async () => (await textfileDir(exec)()) !== null });
+  const hostMetrics = () => writeHostMetrics({ run: exec, dir: textfileDir(exec), write: writeTextfile, containerExits });
 
-  return { paths, dir, store, expo, cfg, kept, resolve, host, ops, api: apiDeps, health, hostMetrics, dockerDfReader, kernel, installDeps, facts, newest, verified, running, verifyExposure, compose, secrets };
+  // Grafana's Viewer token, whole under the updater's lock and only while no update is unfinished: it writes the vault through the kernel
+  // image, a database writer an update's quiesce does not see. A busy lock skips the round.
+  const grafana = { secrets, run: exec, fetch: doFetch, now: () => new Date(now()), alert: (id: string, text: string) => store.alert(id, text), refused: {}, held: {} };
+  const grafanaToken = () => settledJob(() => ensureGrafanaToken(grafana)).catch((e: unknown) => {
+    if (e instanceof Busy) return null;
+    throw e;
+  });
+  return { telemetry, grafanaToken, phases: () => checkPhases(store, now()), exec, now, sleep, fetch: doFetch, statfs, stream, source, paths, dir, store, expo, cfg, resolve, host, ops, hostDeps, holdLauncher: () => void (launcherHeld = true), api: apiDeps, health, reclaim: reclaimRung, networks, route, reboot, hostMetrics, inTurn, settledJob, convergePackages, kernel, installDeps, facts, macVm, newest, verified, forwardVerified, running, verifyExposure, compose, secrets, resumePending: () => resumePending({ store, pending, verify: (release, sha256) => verified(release, true, undefined, sha256), upgrade: apiDeps.upgrade, selfUpdate }) };
 }
 
-export { applyExposure, chooseDefault };
+export { chooseDefault };

@@ -1,25 +1,25 @@
 // The host half of `aidenhq-updater install` (plan p7 Task 6): packages from their vendors' apt repositories at the exact versions in
-// host-pins.json (each signing key trusted only when the downloaded file holds exactly the pinned fingerprint), Docker's daemon
+// host-pins.json, the distro's base tools at or above their pinned floor (each signing key trusted only when the downloaded file holds exactly the pinned fingerprint), Docker's daemon
 // caps, runsc and the systemd units. Every step is idempotent and throws on failure; a rerun converges.
 import { chmodSync, chownSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { buildCacheCeilingGb, dataRootOf, diskBytesAt, mergeCaps } from "./daemon.ts";
 import { Paths, UID } from "./compose.ts";
-import { failure, type Exec } from "./host.ts";
+import { failure, reason, type Exec, type Result } from "./host.ts";
 import pins from "./host-pins.json" with { type: "json" };
 import kernelUpdatesScript from "./kernel-updates.sh" with { type: "text" };
-import { APPS_NODE_UNIT } from "./apps-node.ts";
 
-const PIN_KEYS = ["docker", "tailscale", "gvisor"] as const;
+const PIN_KEYS = ["docker", "tailscale", "gvisor", "nodesource"] as const;
 /** Where the setup writes: `etc` for /etc (tests point it at a temp dir). */
-type Roots = { etc: string };
-const ROOTS: Roots = { etc: "/etc" };
+export type Roots = { etc: string; usr: string };
+const ROOTS: Roots = { etc: "/etc", usr: "/usr" };
 
 const UPDATER_UNIT = (bin: string) => `# The host program that installs, verifies and updates AidenHQ.
 [Unit]
 Description=AidenHQ updater
 After=docker.service
-Requires=docker.service
+# The package step restarts Docker; the updater must survive it.
+Wants=docker.service
 
 [Service]
 Type=simple
@@ -31,8 +31,7 @@ RestartSec=5
 WantedBy=multi-user.target
 `;
 
-// Kernel packages from the distro's -updates pocket, daily, and the kernels they supersede pruned (kernel-updates.sh, a copy of
-// legacy's ops/vm one, says why a timer and not unattended-upgrades). The reboot itself is the updater's (reboot.ts: when idle, in the quiet window).
+// Kernel packages from the distro's -updates pocket, daily, and the kernels they supersede pruned (kernel-updates.sh says why a timer and not unattended-upgrades). The reboot itself is the updater's (reboot.ts: when idle, in the quiet window).
 const KERNEL_UPDATES_SERVICE = (script: string) => `[Unit]
 Description=AidenHQ kernel updates: installed linux* packages from the distro's -updates pocket, then prune superseded kernels
 Wants=network-online.target
@@ -66,16 +65,28 @@ const kernelPins = (distro: string, codename: string) =>
 const releases: Record<string, { distro: string; apt: Record<string, string>; base?: Record<string, string> }> = pins.releases;
 export type Setup = ReturnType<typeof hostSetup>;
 
+const APT = (...args: string[]) => ["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "-y", "-o", "DPkg::Lock::Timeout=600", ...args];
+const APT_TIMEOUT_MS = 15 * 60_000;
+
+/** A failed refresh is a warning, not fatal: a stale third-party source the host already had (an unrelated vendor repo) makes apt-get update exit 100, and the install fails only when a package AidenHQ needs cannot be installed. */
+async function aptUpdate(run: Exec, log: (line: string) => void): Promise<Result> {
+  const r = await run(APT("update"), { timeoutMs: APT_TIMEOUT_MS });
+  if (r.code !== 0) log(`apt-get update failed (exit ${r.code}, timedOut=${r.timedOut === true}): ${reason(r)}`);
+  return r;
+}
+
 export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void; tailscale?: boolean; roots?: Roots }) {
   const paths = o.paths ?? Paths;
   const roots = o.roots ?? ROOTS;
+  // The vendor repositories and keys live at fixed host paths; a test points the roots at a temp folder.
+  const rooted = (p: string) => (p.startsWith("/etc/") ? join(roots.etc, p.slice(5)) : p.startsWith("/usr/") ? join(roots.usr, p.slice(5)) : p);
   const unitDir = join(roots.etc, "systemd", "system");
   const ok = async (argv: string[], what: string, x: { stdinFile?: string } = {}) => {
-    const r = await o.run(argv, { timeoutMs: 15 * 60_000, ...x });
+    const r = await o.run(argv, { timeoutMs: APT_TIMEOUT_MS, ...x });
     if (r.code !== 0) throw failure(what, r);
     return r;
   };
-  const apt = (...args: string[]) => ok(["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "-y", ...args], `apt-get ${args[0] ?? ""}`);
+  const apt = (...args: string[]) => ok(APT(...args), `apt-get ${args[0] ?? ""}`);
   // needrestart restarts services after a library upgrade (an unattended one included): a user's systemd manager is never restarted.
   const noRestarts = () => {
     mkdirSync(join(roots.etc, "needrestart", "conf.d"), { recursive: true });
@@ -83,10 +94,9 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
   };
 
   async function codename(): Promise<{ codename: string; arch: string }> {
-    const osr = readFileSync("/etc/os-release", "utf8");
+    const osr = readFileSync(join(roots.etc, "os-release"), "utf8");
     const get = (k: string) => new RegExp(`^${k}="?([^"\\n]*)`, "m").exec(osr)?.[1] ?? "";
     const name = get("UBUNTU_CODENAME") || get("VERSION_CODENAME");
-    if (name !== "noble") throw new Error(`'${name || "unknown"}' is not supported by this installer: it supports Ubuntu 24.04 (noble)`);
     if (!(name in pins.releases)) throw new Error(`'${name || "unknown"}' is not supported: AidenHQ's host setup supports ${Object.keys(pins.releases).join(", ")}`);
     const dpkg = await ok(["dpkg", "--print-architecture"], "reading the architecture");
     const arch = dpkg.out.trim();
@@ -97,7 +107,9 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
   // A vendor key is trusted only when the file holds exactly one primary key, the pinned fingerprint.
   async function vendorKey(name: (typeof PIN_KEYS)[number], url: string, dest: string, dearmor: boolean) {
     const tmp = join(paths.opt, `.key-${name}`);
-    mkdirSync(dirname(dest), { recursive: true });
+    const file = rooted(dest);
+    mkdirSync(dirname(file), { recursive: true });
+    mkdirSync(paths.opt, { recursive: true });
     await ok(["curl", "-fsSL", url, "-o", tmp], `downloading the ${name} key`);
     const shown = await ok(["gpg", "--batch", "--show-keys", "--with-colons", tmp], `reading the ${name} key`);
     const fprs: string[] = [];
@@ -114,39 +126,90 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
       rmSync(tmp, { force: true });
       throw new Error(`the ${name} signing key at ${url} is not exactly the pinned key ${pins.keys[name]} (found ${fprs.join(" ") || "none"}); refusing to trust it`);
     }
-    if (dearmor) await ok(["gpg", "--batch", "--yes", "--dearmor", "-o", dest, tmp], `preparing the ${name} key`);
-    else writeFileSync(dest, readFileSync(tmp));
-    chmodSync(dest, 0o644);
+    if (dearmor) await ok(["gpg", "--batch", "--yes", "--dearmor", "-o", file, tmp], `preparing the ${name} key`);
+    else writeFileSync(file, readFileSync(tmp));
+    chmodSync(file, 0o644);
     rmSync(tmp, { force: true });
   }
 
+  const sourceList = (path: string, text: string) => {
+    mkdirSync(dirname(rooted(path)), { recursive: true });
+    writeFileSync(rooted(path), text);
+  };
+
+  async function tailscaleRepo(distro: string, cn: string) {
+    await vendorKey("tailscale", `https://pkgs.tailscale.com/stable/${distro}/${cn}.noarmor.gpg`, "/usr/share/keyrings/tailscale-archive-keyring.gpg", false);
+    sourceList("/etc/apt/sources.list.d/tailscale.list", `deb [signed-by=/usr/share/keyrings/tailscale-archive-keyring.gpg] ${pins.repos.tailscale.replace("{distro}", distro).replace("{codename}", cn)}\n`);
+  }
+
   return {
-    /** Docker, the compose plugin, runsc and the base tools, from the pinned repositories; returns runsc's path. */
-    async packages(): Promise<string> {
+    /** Tailscale alone, at its pin from its pinned repository: a host installed without it that later switches to the tailnet. */
+    async tailscale(): Promise<void> {
+      const { codename: cn } = await codename();
+      const rel = releases[cn];
+      if (!rel) throw new Error(`no pins for ${cn}`);
+      await tailscaleRepo(rel.distro, cn);
+      await aptUpdate(o.run, (line) => o.log(line));
+      await apt("install", "--allow-downgrades", "--allow-change-held-packages", `tailscale=${pins.apt.tailscale}`);
+      await ok(["apt-mark", "hold", "tailscale"], "holding the tailscale pin");
+    },
+
+    /** Docker, the compose plugin, runsc and the base tools, from the pinned repositories; returns runsc's path. `base: false`
+     * leaves the host's own base packages alone, so an upgrade never downgrades one the host has since updated. */
+    async packages(x: { base?: boolean } = {}): Promise<string> {
       const { codename: cn, arch } = await codename();
       const rel = releases[cn];
       if (!rel) throw new Error(`no pins for ${cn}`);
+      if (x.base !== false && !rel.base) throw new Error(`no base package pins for ${cn}`);
       const repo = (k: keyof typeof pins.repos) => pins.repos[k].replace("{distro}", rel.distro).replace("{codename}", cn);
       mkdirSync(paths.opt, { recursive: true });
       noRestarts();
-      await apt("update");
-      // The base tools at the exact versions the archive offered when they were pinned (host-pins.json), like Docker and runsc below.
-      if (!rel.base) throw new Error(`no base package pins for ${cn}`);
-      await apt("install", "--allow-downgrades", ...Object.entries(rel.base).map(([k, v]) => `${k}=${v}`));
-      await vendorKey("docker", `https://download.docker.com/linux/${rel.distro}/gpg`, "/etc/apt/keyrings/docker.asc", false);
-      writeFileSync("/etc/apt/sources.list.d/docker.list", `deb [arch=${arch} signed-by=/etc/apt/keyrings/docker.asc] ${repo("docker")}\n`);
-      await vendorKey("gvisor", "https://gvisor.dev/archive.key", "/usr/share/keyrings/gvisor-archive-keyring.gpg", true);
-      writeFileSync("/etc/apt/sources.list.d/gvisor.list", `deb [arch=${arch} signed-by=/usr/share/keyrings/gvisor-archive-keyring.gpg] ${repo("gvisor")}\n`);
-      if (o.tailscale !== false) {
-        await vendorKey("tailscale", `https://pkgs.tailscale.com/stable/${rel.distro}/${cn}.noarmor.gpg`, "/usr/share/keyrings/tailscale-archive-keyring.gpg", false);
-        writeFileSync("/etc/apt/sources.list.d/tailscale.list", `deb [signed-by=/usr/share/keyrings/tailscale-archive-keyring.gpg] ${repo("tailscale")}\n`);
+      await aptUpdate(o.run, (line) => o.log(line));
+      // The base tools are the distro's own packages, whose pockets move past any pin and drop superseded versions from the index,
+      // so the pin is a floor: a package at or above it is left alone, and a missing or older one is installed at apt's candidate,
+      // which must itself reach the floor.
+      if (x.base !== false && rel.base) {
+        const adopt: string[] = [];
+        const keep: string[] = [];
+        const ge = async (a: string, b: string) => (await o.run(["dpkg", "--compare-versions", a, "ge", b])).code === 0;
+        for (const [name, floor] of Object.entries(rel.base)) {
+          const q = await o.run(["dpkg-query", "-W", "-f=${db:Status-Abbrev}|${Version}", name]);
+          const [status = "", have = ""] = q.code === 0 ? q.out.trim().split("|") : [];
+          if (/^[hi]i/.test(status) && (await ge(have, floor))) {
+            keep.push(name);
+            continue;
+          }
+          const policy = await ok(["env", "LC_ALL=C", "apt-cache", "policy", name], `reading ${name}'s candidate`);
+          const candidate = /^\s*Candidate:\s*(\S+)/m.exec(policy.out)?.[1] ?? "(none)";
+          if (candidate === "(none)") throw new Error(`base package ${name} is not available from this host's apt sources (AidenHQ needs ${floor} or newer)`);
+          if (!(await ge(candidate, floor))) throw new Error(`base package ${name} ${candidate} is older than AidenHQ's floor ${floor}: the host's apt sources are behind (run apt-get update, check the -updates and -security pockets)`);
+          adopt.push(`${name}=${candidate}`);
+        }
+        if (adopt.length > 0) await apt("install", ...adopt);
+        // An explicit install marks a package manual; the kept ones get the same, so the daily autoremove never takes a tool the updater uses.
+        if (keep.length > 0) await ok(["apt-mark", "manual", ...keep], "marking the base tools manual");
       }
-      await apt("update");
+      await vendorKey("docker", `https://download.docker.com/linux/${rel.distro}/gpg`, "/etc/apt/keyrings/docker.asc", false);
+      sourceList("/etc/apt/sources.list.d/docker.list", `deb [arch=${arch} signed-by=/etc/apt/keyrings/docker.asc] ${repo("docker")}\n`);
+      await vendorKey("gvisor", "https://gvisor.dev/archive.key", "/usr/share/keyrings/gvisor-archive-keyring.gpg", true);
+      sourceList("/etc/apt/sources.list.d/gvisor.list", `deb [arch=${arch} signed-by=/usr/share/keyrings/gvisor-archive-keyring.gpg] ${repo("gvisor")}\n`);
+      await vendorKey("nodesource", "https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key", "/etc/apt/keyrings/nodesource.gpg", true);
+      // NodeSource's own setup script writes a deb822 source with another keyring; apt refuses two Signed-By values for one URI.
+      rmSync(rooted("/etc/apt/sources.list.d/nodesource.sources"), { force: true });
+      sourceList("/etc/apt/sources.list.d/nodesource.list", `deb [arch=${arch} signed-by=/etc/apt/keyrings/nodesource.gpg] ${pins.repos.nodesource}\n`);
+      if (o.tailscale !== false) await tailscaleRepo(rel.distro, cn);
+      await aptUpdate(o.run, (line) => o.log(line));
       // live-restore before the install that may restart dockerd, so a converged host keeps its containers.
       await this.dockerCaps();
-      const exact = [...Object.entries(rel.apt).map(([k, v]) => `${k}=${v}`), `runsc=${pins.apt.runsc}`, ...(o.tailscale !== false ? [`tailscale=${pins.apt.tailscale}`] : [])];
+      // A host may carry its own newer Node (an independently managed install); the pin never downgrades it. A missing, older or
+      // legacy NodeSource nodejs converges, dpkg's ordering deciding as reboot.ts does for kernels.
+      const node = await o.run(["dpkg-query", "-W", "-f=${Version}", "nodejs"]);
+      const installedNode = node.code === 0 ? node.out.trim() : "";
+      const newerNode = installedNode !== "" && (await o.run(["dpkg", "--compare-versions", installedNode, "gt", pins.apt.nodejs])).code === 0;
+      if (newerNode) o.log(`host nodejs ${installedNode} is newer than the pin ${pins.apt.nodejs}: leaving the host's own Node alone`);
+      const exact = [...Object.entries(rel.apt).map(([k, v]) => `${k}=${v}`), `runsc=${pins.apt.runsc}`, ...(newerNode ? [] : [`nodejs=${pins.apt.nodejs}`]), ...(o.tailscale !== false ? [`tailscale=${pins.apt.tailscale}`] : [])];
       await apt("install", "--allow-downgrades", "--allow-change-held-packages", ...exact);
-      await ok(["apt-mark", "hold", ...Object.keys(rel.apt), "runsc", ...(o.tailscale !== false ? ["tailscale"] : [])], "holding the pinned packages");
+      await ok(["apt-mark", "hold", ...Object.keys(rel.apt), "runsc", ...(newerNode ? [] : ["nodejs"]), ...(o.tailscale !== false ? ["tailscale"] : [])], "holding the pinned packages");
       await this.autoUpdates(rel.distro, cn);
       const which = await ok(["sh", "-c", "command -v runsc"], "finding runsc");
       return which.out.trim();
@@ -219,11 +282,8 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
     },
 
     async removeUnit(): Promise<void> {
-      // A migrated tailnet install's apps node (apps-node.ts) goes with it: it only redirects to this install's app doors.
-      for (const unit of ["aidenhq-updater.service", APPS_NODE_UNIT]) {
-        await o.run(["systemctl", "disable", "--now", unit]);
-        rmSync(join(unitDir, unit), { force: true });
-      }
+      await o.run(["systemctl", "disable", "--now", "aidenhq-updater.service"]);
+      rmSync(join(unitDir, "aidenhq-updater.service"), { force: true });
       await o.run(["systemctl", "daemon-reload"]);
     },
   };

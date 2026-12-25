@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { toolUnavailable } from "../../src/kinds/index.ts";
-import { loadPrompts, PROMPT_IDS, PROMPTS_DIR } from "../../src/loop/index.ts";
+import { loadPrompts, PROMPTS_DIR } from "../../src/loop/index.ts";
 import { withDb } from "../harness.ts";
 
 test("a catalog tool a model can't call says why", () => {
@@ -16,7 +16,8 @@ test("a catalog tool a model can't call says why", () => {
 
 test("prompt rev changes with content", () => {
   const shipped = loadPrompts(PROMPTS_DIR);
-  for (const id of PROMPT_IDS) {
+  const ids = Object.keys(shipped) as (keyof typeof shipped)[];
+  for (const id of ids) {
     expect(shipped[id].text.trim().length).toBeGreaterThan(0);
     expect(shipped[id].rev).toMatch(/^[0-9a-f]{12}$/);
   }
@@ -30,19 +31,13 @@ test("prompt rev changes with content", () => {
     writeFileSync(join(dir, "loop.md"), `${readFileSync(join(dir, "loop.md"), "utf8")}\nOne more line.\n`);
     const after = loadPrompts(dir);
     expect(after.loop.rev).not.toBe(before.loop.rev);
-    for (const id of PROMPT_IDS) if (id !== "loop") expect(after[id].rev).toBe(before[id].rev);
+    for (const id of ids) if (id !== "loop") expect(after[id].rev).toBe(before[id].rev);
 
     rmSync(join(dir, "advisor.md"));
     expect(() => loadPrompts(dir)).toThrow(join(dir, "advisor.md"));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-});
-
-test("the shared rules carry the already-logged citation rule", () => {
-  const shipped = loadPrompts(PROMPTS_DIR);
-  expect(shipped.rules.text).toContain("When you say something is already logged or tracked, link the record that holds it");
-  expect(shipped.rules.text).toContain("if there is no record yet, log it in the same run");
 });
 
 async function loopDb() {

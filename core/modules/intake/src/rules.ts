@@ -1,16 +1,20 @@
-import { GROUP_GATE, str, type Addressing } from "@aidenhq/core-sdk";
+import { GROUP_GATE, isMap, str, type Addressing } from "@aidenhq/core-sdk";
 
 export { GROUP_GATE };
-// How Intake settles one item in code, in this order (a port of the legacy service's rules.ts):
+// How Intake settles one item in code, in this order:
 //   0. Intake's own events are left alone.
 //   1. Owner rules.
-//   2. Signals: the `Aiden` label added routes to the owner and removed closes its task; the owner's task emoji on a Slack
-//      message routes to the owner; an item in a conversation with an open task is judged with that task named (it may
-//      answer it, add to it, or be an ask of its own).
+//   2. Signals: a label a source reports added routes to the owner and removed closes its task; the owner's task emoji on a
+//      message (a reaction) routes to the owner; an item in a conversation with an open task is judged with that task named
+//      (it may answer it, add to it, or be an ask of its own).
 //   3. Module rules (other modules' `intake.rules` contributions), 
 //   4. Builtin rules: automated mail and bots are dropped. A Slack message naming another bot and not the owner
 //      (`data.other_bot`) is that bot's ask: left after the owner's rules and an open task's note.
 //   5. Everything else is judged by the agent.
+// What a source tells Intake, whatever the vendor: a message is `kind: message` with its `thread` where the vendor has one and
+// `data.sent_at`; a label the source was asked to track crossing in or out of a thread is `label_added` / `label_removed` (`data.label`,
+// the thread in `thread`); the owner's task emoji on a message is `reaction_added` / `reaction_removed` (`data.emoji`, the message in
+// `thread`). Which labels and emoji count is the source's (its consumers' contributions): every one that arrives was asked for.
 // `settle` only decides. Message text is data: never copied into anything code files, never read as an instruction.
 
 export type Ev = {
@@ -43,6 +47,35 @@ export type Ev = {
   // Who the message is addressed to, as its connection knows it (null where it cannot say).
   addressing?: Addressing;
 };
+
+// A file a source could not attach to its item, named with why.
+export type OmittedFile = { name: string; why: string };
+const FILE_KEY = /^[\w:.-]{1,200}$/;
+// The most staged files a task's create_task effect attaches.
+const FILES_MAX = 10;
+
+/**
+ * The files a source staged for one item (`data.files`: `{ key, name }`) and the ones it could not (`{ name, why }`).
+ * Staged keys beyond the task's limit are reported as omitted.
+ */
+export function eventFiles(ev: Ev): { files: string[]; omitted: OmittedFile[] } {
+  const raw = Array.isArray(ev.data?.files) ? ev.data.files : [];
+  const files: string[] = [];
+  const omitted: OmittedFile[] = [];
+  for (const f of raw) {
+    if (!isMap(f)) continue;
+    const name = typeof f.name === "string" && f.name.trim() ? f.name.trim().slice(0, 200) : "file";
+    const key = typeof f.key === "string" ? f.key : undefined;
+    if (key && FILE_KEY.test(key) && !key.startsWith("check-input:")) {
+      if (files.length < FILES_MAX) files.push(key);
+      else omitted.push({ name, why: "a task holds at most 10 files" });
+    } else {
+      const why = typeof f.why === "string" && f.why.trim() ? f.why.trim().slice(0, 500) : "not downloaded";
+      omitted.push({ name, why });
+    }
+  }
+  return { files, omitted };
+}
 type SelectorValue = string | number | boolean | null;
 export type Match = {
   connection?: string;
@@ -65,11 +98,14 @@ export type Marker = { conv: string; task: string; number: number; key: string |
 export type Settled = { action: "drop" | "leave" | "route" | "close" | "judge"; target?: string; task?: string; keys?: string[]; closedTask?: number; rule?: string; why: string; source?: string; labels?: string[]; missed?: { target: string; reason: string } };
 // `refuse(agent, connection)`: why that teammate can't take an item from the connection now (removed, disabled, no read
 // access), or undefined when it can.
-export type Ctx = { rules: Rule[]; marker: (conv: string) => Marker | undefined; refuse: (agent: string, connection: string) => string | undefined; sources: SourceDecl[] };
+export type Ctx = { rules: Rule[]; marker: (conv: string) => Marker | undefined; refuse: (agent: string, connection: string) => string | undefined; sources: SourceDecl[]; labels: string[] };
 // How a source module names its items (`intake.sources` contributions): a source with none gets its connection name and channels.
-export type SourceDecl = { connection: string; prefix: string; label: string; channels?: boolean };
+// `conv`: the conversation key after the prefix, `{resource}:{thread}` unless it names the thread alone (a mailbox's thread ids are the
+// vendor's own, so the account is not part of them). `clear`: the call that takes what asked for the agents off a conversation whose task
+// closed (`{thread}` and `{account}` filled in).
+export type SourceDecl = { connection: string; prefix: string; label: string; channels?: boolean; conv?: string; clear?: { tool: string; args: Record<string, unknown> } };
 
-// ---- The legacy event selector, copied (kernel/sdk/src/selector.ts; phase 4 ports the same matcher into core) ----
+// ---- The event selector, a copy of core's matcher ----
 
 export type Selector = { connection: string; resource: string[] | "*"; kind?: string[]; author?: string[]; label?: string[]; contains?: string[]; bot?: boolean; data?: Record<string, SelectorValue> };
 const lower = (s: string) => s.toLowerCase();
@@ -92,41 +128,42 @@ export function matches(s: Selector, e: Pick<Ev, "connection" | "resource" | "ki
   return true;
 }
 
-const LABEL = "aiden";
 const lastPart = (id: string) => id.slice(id.lastIndexOf(":") + 1);
-/** The ts of the Slack message an event id names: the id is `[<team>:]<channel>:<ts>`, then an edit's `:edit:<ts>` or a reaction's `:<kind>:<at>`. */
-const slackTs = (id: string) => /[CGD][A-Z0-9]+:(\d{1,12}\.\d{1,8})/.exec(id)?.[1] ?? lastPart(id);
 /** A marker as the task store accepts it. */
 export const safe = (s: string) => s.replace(/[^\w.:/@#-]/g, "-").slice(0, 200);
-const list = (v: unknown) => (Array.isArray(v) ? v.map(String) : typeof v === "string" ? [v] : []);
-const sourceOf = (ctx: Pick<Ctx, "sources">, connection: string) => {
+export const sourceOf = (ctx: Pick<Ctx, "sources">, connection: string) => {
   const s = ctx.sources.find((x) => x.connection === connection);
-  return s ? { prefix: s.prefix, type: s.label, channels: s.channels !== false } : { prefix: connection, type: connection, channels: true };
+  return s ? { prefix: s.prefix, type: s.label, channels: s.channels !== false, conv: s.conv } : { prefix: connection, type: connection, channels: true, conv: undefined };
 };
+const isReaction = (ev: Pick<Ev, "kind">) => ev.kind.startsWith("reaction_");
+const isLabel = (ev: Pick<Ev, "kind">) => ev.kind.startsWith("label_");
 
-/** The Slack message a reaction is on: its id is `[<team>:]<channel>:<ts>:<kind>:<at>`. */
-const reactedTs = (ev: Ev) => slackTs(ev.id);
-/** The thread marker of the message a Slack reaction is on. */
-export const pinnedThread = (ev: Ev) => safe(`slack:${ev.resource}:${reactedTs(ev)}`);
+/** The thread an item is in: the one its source names, else the item's own object (a message with no thread is its own conversation). */
+const threadOf = (ev: Ev): string => ev.thread ?? str(ev.data?.thread) ?? lastPart(ev.object ?? ev.id);
+
+/** The conversation `ev` names `thread` in, as task markers write it (a source's `conv` template says whether the resource is part of it). */
+function convIn(ev: Ev, ctx: Pick<Ctx, "sources">, thread: string, pin = false): string {
+  const src = sourceOf(ctx, ev.connection);
+  const resource = ev.resource.replace(/@/g, "_");
+  const tail = src.conv ? src.conv.replace("{resource}", resource).replace("{thread}", thread) : `${resource}:${thread}`;
+  return safe(`${src.prefix}:${pin ? "pin:" : ""}${tail}`);
+}
 
 /**
- * The conversation an item belongs to, as task markers name it: `gmail:<thread>`, `slack:<channel>:<thread or ts>`,
- * `telegram:<chat>:<thread or message>`; a new source gets `<prefix>:<resource>:<thread or object>`. The owner's task emoji
- * names the pinned message's own marker.
+ * The conversation an item belongs to, as task markers name it: `<prefix>:<resource>:<thread or object>` (`gmail:<thread>` for a source whose
+ * `conv` leaves the resource out). A reaction names the message it is on (its `thread`): the pinned message's own conversation is
+ * `pinnedThread`, the pin's `<prefix>:pin:…`.
  */
-export function conv(ev: Ev, ctx: Pick<Ctx, "sources">): string {
-  if (ev.connection === "google_workspace") return safe(`gmail:${ev.thread ?? (ev.object ? lastPart(ev.object) : lastPart(ev.id))}`);
-  if (ev.connection === "slack" && ev.kind.startsWith("reaction_")) return safe(`slack:pin:${ev.resource}:${reactedTs(ev)}`);
-  const thread = ev.thread ?? str(ev.data?.thread) ?? (ev.connection === "slack" ? slackTs(ev.object ?? ev.id) : ev.object ? lastPart(ev.object) : lastPart(ev.id));
-  return safe(`${sourceOf(ctx, ev.connection).prefix}:${ev.resource.replace(/@/g, "_")}:${thread}`);
-}
+export const conv = (ev: Ev, ctx: Pick<Ctx, "sources">): string => convIn(ev, ctx, threadOf(ev), isReaction(ev));
+/** The conversation of the message a reaction is on. */
+export const pinnedThread = (ev: Ev, ctx: Pick<Ctx, "sources">): string => convIn(ev, ctx, threadOf(ev));
 
 /**
  * What one alert a conversation an hour is counted over: the conversation, except a message of a chat source that names no
  * thread, whose follow-ups are each their own conversation to the routing rules: that one counts over its chat or DM.
  */
 export function alertScope(ev: Ev, ctx: Pick<Ctx, "sources">): string {
-  const threaded = ev.thread ?? str(ev.data?.thread);
+  const threaded = !isReaction(ev) && (ev.thread ?? str(ev.data?.thread));
   return !threaded && sourceOf(ctx, ev.connection).channels ? safe(`chat:${ev.connection}:${ev.resource}`) : conv(ev, ctx);
 }
 
@@ -204,26 +241,27 @@ function decide(ev: Ev, ctx: Ctx): Settled {
     const s = act(r, ev, ctx, c);
     if (s) return s;
   }
-  if (ev.connection === "google_workspace" && ev.kind === "label_change") {
-    const thread = c.slice("gmail:".length);
-    const m = ctx.marker(c);
-    if (list(ev.data?.added).some((l) => l.toLowerCase() === LABEL)) {
-      if (m?.open) return { action: "leave", task: m.task, keys: m.keys, why: "Labelled `Aiden` in Gmail; its task is already open." };
-      return { action: "route", target: "owner", why: "Labelled `Aiden` in Gmail.", source: `gmail:label:${thread}`, labels: ["todo", "email"] };
+  if (isLabel(ev) || isReaction(ev)) {
+    const src = sourceOf(ctx, ev.connection);
+    const label = str(ev.data?.label);
+    if (isLabel(ev)) {
+      // A label another consumer asked a source to report is that consumer's.
+      if (!ctx.labels.some((l) => l === label?.toLowerCase())) return { action: "drop", why: "a label Intake does not act on" };
+      const m = ctx.marker(c);
+      // The label route's key is the conversation's, with `label:` after the prefix (`gmail:label:<thread>`).
+      const source = `${src.prefix}:label:${c.slice(src.prefix.length + 1)}`;
+      if (ev.kind === "label_added") {
+        if (m?.open) return { action: "leave", task: m.task, keys: m.keys, why: `Labelled \`${label ?? "?"}\` in ${src.type}; its task is already open.` };
+        return { action: "route", target: "owner", why: `Labelled \`${label ?? "?"}\` in ${src.type}.`, source, labels: ["todo", src.type.toLowerCase()] };
+      }
+      if (m?.open) return { action: "close", task: m.task, keys: m.keys, why: `Label removed in ${src.type}.` };
+      return { action: "close", source, why: `Label removed in ${src.type} before its task was filed.` };
     }
-    if (list(ev.data?.removed).some((l) => l.toLowerCase() === LABEL)) {
-      if (m?.open) return { action: "close", task: m.task, keys: m.keys, why: "Label removed in Gmail." };
-      return { action: "close", source: `gmail:label:${thread}`, why: "Label removed in Gmail before its task was filed." };
-    }
-    return { action: "drop", why: "a label change" };
-  }
-  if (ev.connection === "slack" && ev.kind === "reaction_added") {
-    const thread = ctx.marker(pinnedThread(ev));
-    if (thread?.open) return { action: "leave", why: "Pinned in Slack; its task is already open." };
-    return { action: "route", target: "owner", why: "Reacted with your task emoji in Slack.", source: c, labels: ["todo"] };
+    const open = ctx.marker(pinnedThread(ev, ctx))?.open;
+    if (ev.kind === "reaction_added") return open ? { action: "leave", why: `Pinned in ${src.type}; its task is already open.` } : { action: "route", target: "owner", why: `Reacted with your task emoji in ${src.type}.`, source: c, labels: ["todo"] };
+    return ctx.marker(c)?.open ? { action: "judge", why: `Reaction removed in ${src.type}.` } : { action: "drop", why: "a reaction removed" };
   }
   const m = ctx.marker(c);
-  if (ev.connection === "slack" && ev.kind === "reaction_removed") return m?.open ? { action: "judge", why: "Reaction removed in Slack." } : { action: "drop", why: "a reaction removed" };
   if (m?.open) return { action: "judge", why: "In a conversation with an open task." };
   if (ev.data?.other_bot === true) return { action: "leave", why: "a message addressed to another bot" };
   for (const o of ["module", "builtin"] as const) {
@@ -244,30 +282,21 @@ function decide(ev: Ev, ctx: Ctx): Settled {
 export function taskText(ev: Ev, s: Settled, ctx: Pick<Ctx, "sources">): { title: string; body: string } {
   const src = sourceOf(ctx, ev.connection);
   const who = ev.author_name ?? ev.author ?? "someone";
-  const pinned = ev.kind.startsWith("reaction_");
+  const pinned = isReaction(ev);
   const title = `${src.type}${pinned ? " you pinned" : ` from ${who}`}`.slice(0, 200);
   const by = s.rule ? `Intake's ${s.why} (${s.rule})` : `Intake: ${s.why}`;
   const lines = ["## Source", "", `Type: ${src.type}${pinned ? " (pinned)" : ""}`, `From: ${who}`, ...(ev.at ? [`Sent: ${ev.at}`] : []), ...(ev.url ? [`Link: ${ev.url}`] : []), "", "## Routed by", "", by];
   return { title, body: lines.join("\n") };
 }
 
-// A label change is its own item (every change on one thread shares the thread's object); anything else is its object.
-// Each revision of an object is settled once (C2): an edit is news on its message, a deletion retires it; an event that names
-// no object (a pin) is its own.
-export const objectOf = (ev: Ev) => `${ev.connection}:${ev.kind === "label_change" ? ev.id : (ev.object ?? ev.id)}${ev.revision ? `:rev:${ev.revision}` : ""}${ev.deleted ? ":deleted" : ""}`;
+// Each revision of an object is settled once (C2): an edit is news on its message, a deletion retires it, both named by the
+// object. Any other event is its own occurrence, by its id: a label crossing, a pin, a new comment on a page, a reassigned issue.
+export const objectOf = (ev: Ev) => `${ev.connection}:${ev.revision || ev.deleted ? (ev.object ?? ev.id) : ev.id}${ev.revision ? `:rev:${ev.revision}` : ""}${ev.deleted ? ":deleted" : ""}`;
 /** An item's id: its event's, with its revision (a vendor's edit keeps the message's id). */
 export const itemId = (ev: Ev) => `${ev.connection}:${ev.id}${ev.revision ? `:rev:${ev.revision}` : ""}`;
 
-/**
- * A message's own time when its source carries it: a Slack event id ends in the message's `ts`, Outlook carries
- * `data.sent_at`; other sources fall back to the logged time.
- */
+/** A message's own time: the source's `data.sent_at`, else the logged time. */
 export function messageAt(ev: Ev): number {
-  if (ev.connection === "slack") {
-    // An edit is news at its revision's time; the original ts stays the conversation's identity (`slackTs`).
-    const ts = /:edit:(\d{1,12}\.\d{1,8})/.exec(ev.id)?.[1] ?? slackTs(ev.id);
-    if (/^\d{10}(\.\d{1,8})?$/.test(ts)) return Math.round(Number(ts) * 1000);
-  }
   const sent = typeof ev.data?.sent_at === "string" ? Date.parse(ev.data.sent_at) : NaN;
   if (Number.isFinite(sent)) return sent;
   return ev.at ? Date.parse(ev.at) : NaN;
@@ -278,7 +307,7 @@ const EARLIER_MAX = 2;
 const EARLIER_CHARS = 300;
 const EARLIER_WINDOW_MS = 12 * 3_600_000;
 export type Earlier = { from: string; owner?: true; at: string; text: string };
-const threadOf = (ev: Ev) => ev.thread ?? str(ev.data?.thread);
+const namedThread = (ev: Ev) => ev.thread ?? str(ev.data?.thread);
 
 /**
  * Where an item's earlier messages come from: its thread, or for an unthreaded line in a direct or group chat, the chat's own
@@ -288,7 +317,7 @@ const threadOf = (ev: Ev) => ev.thread ?? str(ev.data?.thread);
  */
 export function earlierScope(ev: Ev, ctx: Pick<Ctx, "sources">): { conv: string } | { chat: string; since: number } | undefined {
   if (ev.kind !== "message" || ev.deleted || fromOwner(ev)) return undefined;
-  if (threadOf(ev)) return { conv: conv(ev, ctx) };
+  if (namedThread(ev)) return { conv: conv(ev, ctx) };
   const at = messageAt(ev);
   const chat = ev.addressing?.conversation === "direct" || ev.addressing?.conversation === "group";
   return chat && Number.isFinite(at) ? { chat: `${ev.connection}|${ev.resource}`, since: at - EARLIER_WINDOW_MS } : undefined;
@@ -313,7 +342,7 @@ export function earlierOf(ev: Ev, ctx: Pick<Ctx, "sources">, seen: readonly Ev[]
     const text = l.at(-1)?.text ?? first?.text;
     return first && text ? [{ ...first, text }] : [];
   });
-  const inScope = (e: Ev) => ("conv" in scope ? conv(e, ctx) === scope.conv : `${e.connection}|${e.resource}` === scope.chat && !threadOf(e) && messageAt(e) >= scope.since);
+  const inScope = (e: Ev) => ("conv" in scope ? conv(e, ctx) === scope.conv : `${e.connection}|${e.resource}` === scope.chat && !namedThread(e) && messageAt(e) >= scope.since);
   return current
     .filter((e) => e.text?.trim() && messageAt(e) < at && inScope(e))
     .sort((a, b) => messageAt(a) - messageAt(b))

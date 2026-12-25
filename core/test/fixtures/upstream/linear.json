@@ -136,6 +136,66 @@
       }
     },
     {
+      "name": "ListIssues",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "ListComments",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "ListProjects",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "ListTeams",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "ListUsers",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "ListCycles",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "GetUser",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "GetCurrentUser",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "RetrieveEntities",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
+      "name": "SearchEntities",
+      "inputSchema": {
+        "type": "object"
+      }
+    },
+    {
       "name": "get_notifications",
       "inputSchema": {
         "type": "object"

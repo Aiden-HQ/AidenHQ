@@ -4,10 +4,9 @@ import { createOTP } from "@better-auth/utils/otp";
 import { mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parse, stringify } from "yaml";
 import { z } from "zod";
 import { createIdentity } from "../../src/identity/index.ts";
-import { netPolicy, SIGNIN_LOOPBACK } from "../../src/modhost/index.ts";
+import { netPolicy } from "../../src/modhost/index.ts";
 import { oauthServer } from "../fakes/oauth-server.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
@@ -57,14 +56,14 @@ function withoutPairing(flows: unknown): unknown {
 }
 
 function realModule(name: string, base: string): { root: string; connections: string[]; secrets: string[]; manifest: Obj; revocable: boolean } {
-  const real = obj(parse(readFileSync(join(modules, name, "manifest.yaml"), "utf8")));
+  const real = obj(Bun.YAML.parse(readFileSync(join(modules, name, "manifest.yaml"), "utf8")));
   const connections: Obj = {};
   const secrets: string[] = [];
   // A provider with fixed endpoints is revocable only if it declares `revoke`; one found by discovery, if its metadata says so (the fake's does).
   let revocable = true;
   for (const [c, def] of Object.entries(obj(real.connections))) {
     const auth = obj(obj(obj(def).transport).auth);
-    const oauth = obj(auth.oauth);
+    const oauth = auth.kind === "oauth" ? auth : {};
     if (!Object.keys(oauth).length && !auth.credential) continue;
     if (Object.keys(oauth).length) {
       const client = obj(oauth.client);
@@ -79,10 +78,10 @@ function realModule(name: string, base: string): { root: string; connections: st
     }
     connections[c] = { transport: { kind: "mcp", url: `${base}/mcp`, auth }, accounts: obj(def).accounts ?? "one", tools: { read: ["ping"] } };
   }
-  const manifest = { protocol: 2, version: "1.0.0", core: "^2.0.0", name, title: name, description: `The real ${name} sign-in declaration.`, connections, signins: real.signins, settings: real.settings, ...(real.secrets ? { secrets: real.secrets } : {}), setup_flows: withoutPairing(real.setup_flows) };
+  const manifest = { protocol: 2, version: "1.0.0", core: "^3.0.0", name, title: name, description: `The real ${name} sign-in declaration.`, connections, signins: real.signins, settings: real.settings, ...(real.secrets ? { secrets: real.secrets } : {}), setup_flows: withoutPairing(real.setup_flows) };
   const root = mkdtempSync(join(tmpdir(), "ahq-p5signin-"));
   mkdirSync(join(root, name));
-  writeFileSync(join(root, name, "manifest.yaml"), stringify(manifest));
+  writeFileSync(join(root, name, "manifest.yaml"), Bun.YAML.stringify(manifest));
   return { root, connections: Object.keys(connections), secrets, manifest, revocable };
 }
 
@@ -102,9 +101,9 @@ async function ownerCookie(w: HostWorld): Promise<string> {
 
 async function setup(p: (typeof providers)[number], o: { expiresIn?: number; seed?: boolean } = {}) {
   // The fake's address is needed to build the module, and the module's declaration decides whether the fake advertises revocation.
-  const declared = obj(parse(readFileSync(join(modules, p.module, "manifest.yaml"), "utf8")));
+  const declared = obj(Bun.YAML.parse(readFileSync(join(modules, p.module, "manifest.yaml"), "utf8")));
   const fixedWithoutRevoke = Object.values(obj(declared.connections)).some((d) => {
-    const e = obj(obj(obj(obj(obj(d).transport).auth).oauth).endpoints);
+    const e = obj(obj(obj(obj(d).transport).auth).endpoints);
     return Object.keys(e).length > 0 && !("revoke" in e);
   });
   vendor = oauthServer({ ...(o.expiresIn ? { expiresIn: o.expiresIn } : {}), ...(p.nested ? { nested: true } : {}), ...(fixedWithoutRevoke ? { noRevoke: true } : {}) });
@@ -152,13 +151,13 @@ const sign = (m: Obj) => {
   return { id: String(first.id), connection: String(first.connection), callbackPath: typeof first.callback_path === "string" ? first.callback_path : undefined };
 };
 const scopesOf = (m: Obj, connection: string): string[] => {
-  const scopes = obj(obj(obj(obj(obj(obj(m.connections)[connection]).transport).auth).oauth).scopes);
+  const scopes = obj(obj(obj(obj(obj(m.connections)[connection]).transport).auth).scopes);
   return Array.isArray(scopes.always) ? (scopes.always as string[]) : [];
 };
 
 for (const p of providers) {
-  const real = obj(parse(readFileSync(join(modules, p.module, "manifest.yaml"), "utf8")));
-  const mode = p.device ? "device" : Object.values(obj(real.connections)).some((d) => obj(obj(obj(obj(obj(d).transport).auth).oauth)).register === "preregistered") ? "preregistered" : "dynamic";
+  const real = obj(Bun.YAML.parse(readFileSync(join(modules, p.module, "manifest.yaml"), "utf8")));
+  const mode = p.device ? "device" : Object.values(obj(real.connections)).some((d) => obj(obj(obj(d).transport).auth).register === "preregistered") ? "preregistered" : "dynamic";
 
   test(`${p.module} (${mode}): redirect, exchange, refresh, and a dead grant asks to reconnect`, async () => {
     const s = await setup(p, { expiresIn: 30 });
@@ -173,7 +172,7 @@ for (const p of providers) {
       // Redirect: the authorize URL the owner is sent to.
       const started = await s.authorize(connection);
       const { start, back } = started;
-      const want = `${SIGNIN_LOOPBACK}${callbackPath ?? `/${id}/callback`}`;
+      const want = `http://localhost:3121${callbackPath ?? `/${id}/callback`}`;
       expect(start.searchParams.get("redirect_uri")).toBe(want);
       expect(start.searchParams.get("response_type")).toBe("code");
       expect(start.searchParams.get("code_challenge_method")).toBe("S256");
@@ -181,7 +180,7 @@ for (const p of providers) {
       expect(start.searchParams.get("state")).toBeTruthy();
       expect(start.searchParams.get("client_id")).toBe(mode === "preregistered" ? `${(s.mod.secrets[0] ?? "")}-value` : "client-1");
       // Every scope the real manifest always asks for is on the URL (in the vendor's own separator).
-      const param = obj(obj(obj(obj(obj(s.mod.manifest.connections)[connection]).transport).auth).oauth).scope_param;
+      const param = obj(obj(obj(obj(s.mod.manifest.connections)[connection]).transport).auth).scope_param;
       const asked = (start.searchParams.get(typeof param === "string" ? param : "scope") ?? "").split(/[ ,]/);
       for (const sc of scopesOf(s.mod.manifest, connection)) expect(asked).toContain(sc);
       // Exchange: the callback redeems the code with the PKCE verifier and saves the token.
@@ -269,9 +268,9 @@ test("a paste step that declares a shape rejects a malformed value and stores a 
   const root = mkdtempSync(join(tmpdir(), "ahq-p5paste-"));
   mkdirSync(join(root, "pasty"));
   const secrets = { tok: { header: "authorization", prefix: "Bearer ", hosts: ["example.test"], shape: { pattern: "^tok-[a-z]{8}$" } } };
-  const connections = { pasty: { transport: { kind: "http", base: "https://example.test", auth: { header: "authorization", secret: "tok", prefix: "Bearer " } }, tools: { read: [] } } };
+  const connections = { pasty: { transport: { kind: "http", base: "https://example.test", auth: { kind: "header", header: "authorization", secret: "tok", prefix: "Bearer " } }, tools: { read: [] } } };
   const setup_flows = [{ id: "pasty", label: "Pasty", steps: [{ id: "tok", kind: "paste", secret: "tok" }] }];
-  writeFileSync(join(root, "pasty", "manifest.yaml"), stringify({ protocol: 2, version: "1.0.0", core: "^2.0.0", name: "pasty", title: "Pasty", description: "A paste-only fixture.", connections, secrets, setup_flows }));
+  writeFileSync(join(root, "pasty", "manifest.yaml"), Bun.YAML.stringify({ protocol: 2, version: "1.0.0", core: "^3.0.0", name: "pasty", title: "Pasty", description: "A paste-only fixture.", connections, secrets, setup_flows }));
   h = await hostWorld({ parts: { board: boardPart }, withBoard: true, dirs: { official: root } });
   const w = h;
   const http = w.core.http;
@@ -283,7 +282,7 @@ test("a paste step that declares a shape rejects a malformed value and stores a 
   expect(w.vault.vault.get("secrets/pasty/tok")).toBeUndefined();
   expect((await step("tok-abcdefgh")).status).toBe(200);
   expect(w.vault.vault.get("secrets/pasty/tok")).toBe("tok-abcdefgh");
-  expect(await w.host.credentials.headers({ connection: "pasty", account: "default" })).toEqual({ authorization: "Bearer tok-abcdefgh" });
+  expect((await w.host.credentials.headers({ connection: "pasty", account: "default" }))?.headers).toEqual({ authorization: "Bearer tok-abcdefgh" });
 });
 
 test("POST /api/secrets takes no secret without an owner session", async () => {

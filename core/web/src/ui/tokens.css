@@ -37,6 +37,8 @@
   --on-working: #04210d; /* text on the working green: white gives 3.45:1 in light and 1.97:1 in dark */
   --ok-text: light-dark(#237a35, #5ce58a);
   --warn: light-dark(#e8a400, #ffb81f);
+  --logo-bg: #fff;
+  --logo-ink: #111;
   --warn-text: light-dark(#8a5d00, #ffd060);
   --needs-text: var(--warn-text);
   --urgent: light-dark(#e03131, #ff5757);
@@ -73,7 +75,7 @@
   --tone-6-bg: light-dark(#e7defc, #33275a); --tone-6-fg: light-dark(#46238f, #dacdfc);
   --tone-7-bg: light-dark(#e2e6ea, #2b333c); --tone-7-fg: light-dark(#2f3a45, #d2d9e0);
 
-  /* The owner's own avatar (styles.css .avatar-me). */
+  /* The owner's own avatar. */
   --who-me: #495057;
 
   /* Costs chart series (Costs.tsx). */

@@ -1,0 +1,19 @@
+{
+  "title": "intake.signals: a label the owner puts on a thread to ask the agents to take it. Intake acts only on the labels it lists here; a source reports a label's crossings for every consumer that asked.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "label"
+  ],
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "label": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100,
+      "description": "the label's name, matched without case"
+    }
+  }
+}

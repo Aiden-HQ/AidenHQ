@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { closeEnvelope, reserveEnvelope } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
-import { errText, isMap, type WorkspaceId } from "../kinds/index.ts";
+import { isMap, type WorkspaceId } from "../kinds/index.ts";
 import { emitted, forwardModel, type BoxProvider, type GatewayDeps, type ModelRoute } from "./gateway.ts";
 
 // The post-update model canary: one minimal request per configured model, a second only after a refused probe, sent through
@@ -11,9 +11,9 @@ import { emitted, forwardModel, type BoxProvider, type GatewayDeps, type ModelRo
 // endpoint refusing the request: a problem. Anything else (a limit, a 5xx, a timeout, a stream that failed after output) says
 // nothing about the release and is not one.
 
-export type CanaryProblem = { model: string; provider: BoxProvider; route: ModelRoute; status: number; error: string };
-/** A review combo's engine and the harness a `skill:` combo runs under, as the code-review module exports it. */
-export type ReviewTarget = { engine: string; model: string; harness?: string | undefined; route: ModelRoute };
+type CanaryProblem = { model: string; provider: BoxProvider; route: ModelRoute; status: number; error: string };
+/** A review combo's engine and model, as the code-review module exports it, and the route its engine calls. */
+export type ReviewTarget = { engine: string; model: string; route: ModelRoute };
 /** A model, the provider whose gateway path calls it and, for code review, the engine's route: agents' picks go through the provider in use, code review's through OpenRouter. */
 export type CanaryTarget = { model: string; provider: BoxProvider; engine?: string; route?: ModelRoute };
 /** `ok`: the targets whose probe the model answered with output (the recovery evidence for a model an earlier canary named). */
@@ -45,7 +45,6 @@ const CHAT_BODY = {
   stream: true,
 };
 const PATH: Record<ModelRoute, string> = { responses: "/v1/responses", "chat/completions": "/v1/chat/completions", messages: "/v1/messages" };
-const ENVELOPE_USD = 0.5;
 // How long a probe's upstream may stay silent before the gateway cuts it; a probe still open after twice that is given up on.
 const PROBE_IDLE_MS = 60_000;
 const MESSAGE_MAX = 300;
@@ -98,7 +97,7 @@ const safeJson = (text: string): unknown => {
   }
 };
 
-export type CanaryDeps = {
+type CanaryDeps = {
   store: Store;
   ws: WorkspaceId;
   gateway: GatewayDeps;
@@ -119,7 +118,7 @@ export async function runCanary(d: CanaryDeps, targets: CanaryTarget[]): Promise
   const distinct = [...new Map(targets.map((t) => [`${t.provider}:${t.route ?? "responses"}:${t.model}`, t])).values()];
   if (!distinct.length) return { release: d.release, problems: [], ok: [], checked: 0, costUsd: 0 };
   const check = `canary:${d.release}:${crypto.randomUUID()}`;
-  const env = await d.store.tx(async (tx) => reserveEnvelope(tx, { ws: d.ws, check }, "canary", ENVELOPE_USD, await d.gateway.limits(tx, d.ws)));
+  const env = await d.store.tx(async (tx) => reserveEnvelope(tx, { ws: d.ws, check }, "canary", await d.gateway.limits(tx, d.ws)));
   if ("kind" in env) {
     d.log("model canary: skipped, no room under the spend limits", { why: env.why });
     return { release: d.release, problems: [], ok: [], checked: 0, costUsd: 0 };
@@ -145,7 +144,7 @@ export async function runCanary(d: CanaryDeps, targets: CanaryTarget[]): Promise
       return await Promise.race([asked, new Promise<"skipped">((r) => (timer = setTimeout(() => (stop.abort(), r("skipped")), 2 * gateway.idleMs)))]);
     } catch (e) {
       // A stream cut off, or a call that could not run: nothing to say about the model.
-      d.log("model canary: the probe failed to run", { model, err: errText(e).slice(0, 200) });
+      d.log("model canary: the probe failed to run", { model, err: e });
       return "skipped";
     } finally {
       clearTimeout(timer);

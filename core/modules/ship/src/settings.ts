@@ -1,7 +1,7 @@
 // Ship's per-repo settings (the one `ship` setting): presets, a repo's effective settings, validation, and what a change
-// loosens. Every knob is per repo with no floor in code; a `null` cap is unlimited. Ported from the legacy service's
-// settings.ts. Not carried over: the repo's own workflow `actions` and the caps `same_check_heads`, `usd` and `requeue_on_timeout`; a saved value is read without them.
-import { z, isMap, REPO_NAME } from "@aidenhq/core-sdk";
+// loosens. Every knob is per repo with no floor in code; a `null` cap is unlimited.
+// A saved value's workflow `actions` and caps `same_check_heads`, `usd` and `requeue_on_timeout` are ignored.
+import { z, isMap, REPO_NAME, type HostApi } from "@aidenhq/core-sdk";
 
 export const CAP_KEYS = ["wakes_per_head", "ci_rounds", "rounds"] as const;
 const RETIRED_CAPS = ["same_check_heads", "usd", "requeue_on_timeout"];
@@ -10,6 +10,8 @@ export const FIX = ["conflicts", "ci", "review"] as const;
 const HANDOFF = ["none", "label", "all"] as const;
 const REBASE = ["conflict", "behind"] as const;
 const MERGE = ["off", "ready"] as const;
+/** The repo's stop label, or `ship:stop` (the hold `pr_hold` puts on): GitHub treats label names as one whatever their case, as the code host's merge rule does. */
+export const isStopLabel = (name: string, s: { stop_label: string }): boolean => ["ship:stop", s.stop_label].some((l) => name.toLowerCase() === l.toLowerCase());
 export const APPROVE = ["off", "observe", "on"] as const;
 const DEPENDABOT = ["off", "failing", "all"] as const;
 const WORKFLOW = /^[\w.-]{1,100}\.ya?ml$/;
@@ -201,3 +203,24 @@ export function presetOf(raw: unknown, repo: string): "cautious" | "full" {
   const d = entryOf(r.defaults).preset ?? "cautious";
   return (key ? entryOf(r.repos?.[key]).preset : undefined) ?? d;
 }
+
+const Value = z.object({ value: z.unknown(), rev: z.number().optional() }).optional();
+/** Ship's settings from one read: the values, the revisions they are at (a change computed from them is pinned to those), and each
+ *  repo's effective settings (`of`), resolved once a read. */
+export async function readConfig(ctx: HostApi): Promise<{ raw: unknown; paused: boolean; codeAgent: string; fleet: string[]; revs: Record<string, number>; of: (repo: string) => Settings | null }> {
+  const got = z.record(z.string(), Value).parse(await ctx.host("settings.read", { keys: ["ship", "ship_paused", "ship_fleet", "github_fleet_org", "code_agent"] }));
+  // The fleet's own repos are Ship's with no entry: the agents org (the github module's `github_fleet_org`, whose repos the change feed watches), and what the owner lists.
+  const text = (key: string) => z.string().trim().min(1).catch("").parse(got[key]?.value);
+  const own = text("github_fleet_org") ? [`${text("github_fleet_org")}/*`] : [];
+  const raw = got.ship?.value;
+  const fleet = [...z.array(z.string()).catch([]).parse(got.ship_fleet?.value), ...own];
+  const known = new Map<string, Settings | null>();
+  const of = (repo: string) => {
+    const k = lower(repo);
+    if (!known.has(k)) known.set(k, effective(raw, k, fleet));
+    return known.get(k) ?? null;
+  };
+  // The agent that takes code work (the core setting `code_agent`): read each pass, so a change files new work to the new agent at once.
+  return { raw, paused: got.ship_paused?.value === true, codeAgent: z.string().min(1).parse(got.code_agent?.value), fleet, revs: Object.fromEntries(Object.entries(got).map(([k, v]) => [k, v?.rev ?? 0])), of };
+}
+export type Cfg = Awaited<ReturnType<typeof readConfig>>;

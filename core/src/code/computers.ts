@@ -1,29 +1,29 @@
 // The agent computers in the release kernel: the launcher's control address and key, the code host the install has (GitHub through the
 // App's vault files, plus the local bare repos), and the model price and key the box gateway uses. Absent a computer image in the
-// release, none of it is wired and `code_session` refuses `not_wired`.
+// release, none of it is wired and the code tools refuse `not_wired`.
 import { z } from "zod";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { codeHostFor, githubCodeHost, localCodeHost, type CodeHost, type GatewayDeps, type PublishFacts, type PushScope, type SessionHarness } from "../sandbox/index.ts";
-import type { WorkspaceId } from "../kinds/index.ts";
-import type { AppMints, Vault } from "../modhost/index.ts";
+import { codeHostFor, githubCodeHost, localCodeHost, type CodeHost, type GatewayDeps, type PublishFacts, type PushScope } from "../sandbox/index.ts";
+import { reposAt } from "../settings/index.ts";
+import { isRepo, secretValues, type WorkspaceId } from "../kinds/index.ts";
+import { moduleSecretName, type AppMint, type AppMints, type Vault } from "../modhost/index.ts";
 import type { Models } from "../models/index.ts";
 import type { ModuleHost } from "../modhost/index.ts";
-import { secretValues } from "../sources/index.ts";
 
 type Env = Record<string, string | undefined>;
-// The coding computers: the launcher, the code host the install has, and legacy's repo scope. The box routes mount on the
+// The coding computers: the launcher, the code host the install has, and the repo scope. The box routes mount on the
 // kernel listener (`http`), and the reconciler starts with the engine.
 export type SandboxOpts = {
   launcher: { url: string; key(): string; boxUrl: string };
   codeHost: CodeHost;
-  // The bare repos of org `local` (the local code host's), whose change requests a module declaring `local_repos` serves.
+  // The bare repos of org `local` (the local code host's), whose change requests a module holding the `local_repos` power serves.
   localRepos?: string;
   // The kernel's git cache lives here.
   dataDir: string;
   // The repos sessions may reach (the agents orgs, the product repo, the Maintainer's and Ship's listed repos, `local/*`;
-  // never the instance repo) and the agents orgs. Default deny. `clone`: the repos a run's computer may also READ (legacy's
-  // dispatch clone grant: the same, and the instance repo); absent, the same as `listed`.
+  // never the instance repo) and the agents orgs. Default deny. `clone`: the repos a run's computer may also READ (the same, and
+  // the instance repo); absent, the same as `listed`.
   scope: Pick<PushScope, "listed" | "agentsOrgs"> & { clone?(repo: string): boolean };
   // The publish rules' facts: the product and instance repos, the platform role and where security fixes open PRs.
   // Absent, sessions run and nothing is pushed: pushes need the install's protected repos named.
@@ -47,23 +47,21 @@ export type SandboxOpts = {
   classify?: GatewayDeps["classify"];
   image(): string;
   skillDir?(ws: WorkspaceId, id: string): string | undefined;
-  harness?(agent: { models: unknown }, plan: boolean): SessionHarness;
-  // Phase 5's live `computers_max`; absent, the settings view's value, else the host's memory and usable vCPUs within 4..64.
+  // Phase 5's live `computers_max`; absent, the settings view's value, else the host's memory and usable vCPUs within 1..64.
   computersMax?(ws: WorkspaceId): number;
   upstream?: string;
   backstopMs?: number;
-  // How long an agent box may show no progress before it is stopped (default legacy's 35 minutes; a test shortens it).
+  // How long an agent box may show no progress before it is stopped (default 35 minutes; a test shortens it).
   stallMs?: number;
-  prebuildEveryMs?: number;
   // GitHub's API address for the CI runners' registration tokens (tests: a stub); unset, api.github.com.
   githubApi?: string;
 };
 
-// The install's GitHub Apps as connections' account `app` (the code host's own, and the checker's): wired whether or not computers run, so writes go as them too.
-// `api`: where GitHub lives (a test points it at its fake).
-export const installApps = (vault: Vault, o: { api?: string } = {}): AppMints => ({
-  install: githubCodeHost((name) => vault.get(name), o).app,
-  checker: githubCodeHost((name) => vault.get(name), { ...o, names: { id: "secrets/github/github_checker_app_id", key: "secrets/github/github_checker_app_key", label: "GitHub checker App" } }).app,
+// The install's GitHub Apps as connections' account `app` (the code host's own `install`, built once by the kernel and shared with the code host, and the checker's):
+// wired whether or not computers run, so writes go as them too. `api`: where GitHub lives (a test points it at its fake).
+export const installApps = (install: AppMint, vault: Vault, o: { api?: string } = {}): AppMints => ({
+  install,
+  checker: githubCodeHost((name) => vault.get(name), { ...o, names: { id: moduleSecretName("github", "github_checker_app_id"), key: moduleSecretName("github", "github_checker_app_key"), label: "GitHub checker App" } }).app,
 });
 
 /**
@@ -72,26 +70,23 @@ export const installApps = (vault: Vault, o: { api?: string } = {}): AppMints =>
  */
 export function repoSettings(get: (key: string) => unknown): { agentsOrgs(): string[]; instanceRepo(): string | undefined; productRepo(): string | undefined } {
   const text = (key: string) => String(get(key) ?? "").trim() || undefined;
-  // The fleet org, then `local`: the local code host's repositories are an agents org of every install (legacy's `@agents` with codehost-local on).
+  // The fleet org, then `local`: the local code host's repositories are an agents org of every install.
   return { agentsOrgs: () => [text("github_fleet_org"), "local"].filter((o): o is string => Boolean(o)), instanceRepo: () => text("instance_repo"), productRepo: () => text("github_product_repo") };
 }
 
 /**
- * The repositories the loaded official modules list (legacy's `listed_repos`, the Maintainer's and Ship's): each setting that declares
+ * The repositories the loaded modules list: each setting that declares
  * `repos`, a JSON pointer into its value, where an array holds `owner/name` strings or `{ repo }` objects and an object is keyed by
- * `owner/name`. Only an official module's declaration counts: a repository joins the fleet's reach by the owner's own listing.
+ * `owner/name`. A repository joins the fleet's reach by the owner's own listing, whatever module declares the setting.
  */
 export function listedRepos(host: Pick<ModuleHost, "registry" | "loaded">, value: (key: string) => unknown): string[] {
   const out = new Map<string, string>();
   const loaded = new Set(host.loaded());
   for (const [name, m] of host.registry.modules) {
-    if (m.tier !== "official" || !loaded.has(name)) continue;
+    if (!loaded.has(name)) continue;
     for (const [key, decl] of Object.entries(m.manifest.settings ?? {})) {
       if (decl.repos === undefined || (decl.repos_while !== undefined && !loaded.has(decl.repos_while))) continue;
-      let at: unknown = value(key);
-      for (const part of decl.repos.split("/").slice(1)) at = z.record(z.string(), z.unknown()).safeParse(at).data?.[part.replace(/~1/g, "/").replace(/~0/g, "~")];
-      const names = Array.isArray(at) ? at.map((e) => (typeof e === "object" && e !== null && "repo" in e ? e.repo : e)) : typeof at === "object" && at !== null ? Object.keys(at) : [];
-      for (const r of names) if (typeof r === "string" && /^[\w.-]+\/[\w.-]+$/.test(r) && !/^local\//i.test(r)) out.set(r.toLowerCase(), r);
+      for (const r of reposAt(value(key), decl.repos)) if (isRepo(r) && !/^local\//i.test(r)) out.set(r.toLowerCase(), r);
     }
   }
   return [...out.values()];
@@ -107,7 +102,7 @@ const roleModel = (models: Models) => (id: string): string => {
   }
 };
 
-export function computersOpts(env: Env, o: { vault: Vault; models: Models; dataDir: string; /** The owner's own GitHub sign-in token (the github connection's default account), once the module host is up: the code host's credential where the App is not installed. */ owner?: () => Promise<string | undefined>; /** The repos the loaded modules list (`listedRepos`), once the module host is up. */ listed?: () => string[]; /** The ChatGPT plan's provider. */ chatgpt?: GatewayDeps["chatgpt"]; /** The Claude plan's provider. */ claude?: GatewayDeps["claude"]; /** How each provider reads a refusal. */ classify?: GatewayDeps["classify"] } & ReturnType<typeof repoSettings>): SandboxOpts | undefined {
+export function computersOpts(env: Env, o: { vault: Vault; models: Models; dataDir: string; /** The install's one GitHub code host (`githubCodeHost`, which the kernel also hands `installApps`). */ github: CodeHost; /** The repos the loaded modules list (`listedRepos`), once the module host is up. */ listed?: () => string[]; /** The ChatGPT plan's provider. */ chatgpt?: GatewayDeps["chatgpt"]; /** The Claude plan's provider. */ claude?: GatewayDeps["claude"]; /** How each provider reads a refusal. */ classify?: GatewayDeps["classify"] } & ReturnType<typeof repoSettings>): SandboxOpts | undefined {
   const image = env.AIDENHQ_COMPUTER_IMAGE;
   const url = env.AIDENHQ_LAUNCHER_URL;
   const boxUrl = env.AIDENHQ_LAUNCHER_BOX_URL;
@@ -121,10 +116,10 @@ export function computersOpts(env: Env, o: { vault: Vault; models: Models; dataD
   };
   return {
     launcher: { url, boxUrl, key: () => readFileSync(keyFile, "utf8").trim() },
-    codeHost: codeHostFor({ local: localCodeHost(join(o.dataDir, "codehost-local")), github: githubCodeHost((name) => o.vault.get(name), o.owner ? { owner: o.owner } : {}) }),
+    codeHost: codeHostFor({ local: localCodeHost(join(o.dataDir, "codehost-local")), github: o.github }),
     localRepos: join(o.dataDir, "codehost-local"),
     dataDir: o.dataDir,
-    // Legacy's `reach` (what a job's git token and the merge rules cover) and its dispatch clone grant (the same, and `@instance`).
+    // `listed` is what a job's git token and the merge rules cover; `clone` adds the instance repo.
     scope: { listed, clone: (repo) => repo.toLowerCase() === o.instanceRepo()?.toLowerCase() || listed(repo), agentsOrgs: o.agentsOrgs },
     price: (model, provider = "openrouter") => {
       // The box gateway prices a call on the provider its session launched on: OpenRouter, or an agent run's ChatGPT plan

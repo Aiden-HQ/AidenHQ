@@ -1,8 +1,8 @@
-import { HOUR_MS, type SourceDecl, type Table } from "@aidenhq/core-sdk";
+import { type SourceDecl, type Table } from "@aidenhq/core-sdk";
+import { OVERLAP_MS } from "./api.ts";
 import { VIEWS } from "./views.ts";
 
-// src_github's tables, as the legacy DDL declares them (modules/github/connections/github-mcp/src/{sources,velocity}.ts at
-// df9722227): the same names, columns and types. The host adds workspace_id, baseline, first_seen_at, ingested_at, seq and
+// src_github's tables, with these names, columns and types. The host adds workspace_id, baseline, first_seen_at, ingested_at, seq and
 // the `change` table; the per-schema `scope` table is gone (cursors live in core.source_scopes).
 const t = (name: string, key: string[], cols: Record<string, string>, more: Partial<Table> = {}): Table => ({ name, key, cols, tracked: [], ...more });
 
@@ -69,7 +69,7 @@ const COVERAGE = t("coverage_repo", ["repo"], {
   details_done: "boolean", runs_through: "timestamptz", prs_read: "text", commits_read: "text",
 });
 
-export const TABLES: Table[] = [ISSUE, PROJECT, ITEM, USERS, PR_STAT, PR_REVIEW, PR_EVENT, CI_CHECK, RELEASE, DEPLOYMENT, COMMIT, PR_COMMENT, PR_THREAD, PR_FILE, WF_RUN, WF_JOB, COVERAGE];
+const TABLES: Table[] = [ISSUE, PROJECT, ITEM, USERS, PR_STAT, PR_REVIEW, PR_EVENT, CI_CHECK, RELEASE, DEPLOYMENT, COMMIT, PR_COMMENT, PR_THREAD, PR_FILE, WF_RUN, WF_JOB, COVERAGE];
 
 // Org syncs and velocity walks are time cursors that re-read two hours behind their newest item (search and list endpoints
 // show an item late); the feed's scopes carry token cursors of ETags.
@@ -81,10 +81,20 @@ export const DECL: SourceDecl = {
   tables: TABLES,
   views: VIEWS,
   cursor: "time",
-  overlapMs: 2 * HOUR_MS,
+  overlapMs: OVERLAP_MS,
   historyDays: 30,
   everyMs: 15 * 60_000,
   reads: {
+    // Each covered repo's last activity, by the newest time on anything the warehouse holds of it, and whether its first baseline is
+    // in: the cadence its scope is declared at (source.ts `cadenceOf`).
+    activity: `SELECT c.repo, coalesce(c.baselined, false) AS baselined, greatest(i.t, p.t, k.t, r.t, d.t, w.t) AS last_at FROM src_github.coverage_repo c
+      LEFT JOIN (SELECT lower(repo) AS repo, max(source_updated_at) AS t FROM src_github.issue WHERE workspace_id = $1 GROUP BY 1) i ON i.repo = lower(c.repo)
+      LEFT JOIN (SELECT lower(repo) AS repo, max(source_updated_at) AS t FROM src_github.pr_stat WHERE workspace_id = $1 GROUP BY 1) p ON p.repo = lower(c.repo)
+      LEFT JOIN (SELECT lower(repo) AS repo, max(committed_at) AS t FROM src_github.repo_commit WHERE workspace_id = $1 GROUP BY 1) k ON k.repo = lower(c.repo)
+      LEFT JOIN (SELECT lower(repo) AS repo, max(greatest(created_at_src, published_at)) AS t FROM src_github.gh_release WHERE workspace_id = $1 GROUP BY 1) r ON r.repo = lower(c.repo)
+      LEFT JOIN (SELECT lower(repo) AS repo, max(greatest(created_at_src, state_at)) AS t FROM src_github.deployment WHERE workspace_id = $1 GROUP BY 1) d ON d.repo = lower(c.repo)
+      LEFT JOIN (SELECT lower(repo) AS repo, max(greatest(run_started_at, updated_at_src)) AS t FROM src_github.wf_run WHERE workspace_id = $1 GROUP BY 1) w ON w.repo = lower(c.repo)
+      WHERE c.workspace_id = $1`,
     // The `emails` scope's next batch (emails.ts).
     no_email: `SELECT user_id, handle FROM src_github.users WHERE workspace_id = $1 AND email IS NULL AND NOT coalesce(is_bot, false) AND handle IS NOT NULL AND user_id ~ '^[0-9]+$' AND user_id::bigint > $2::bigint ORDER BY user_id::bigint LIMIT ${EMAILS_BATCH}`,
     // The attempt whose jobs are stored, of each listed run (velocity.ts reads a completed attempt's jobs once).

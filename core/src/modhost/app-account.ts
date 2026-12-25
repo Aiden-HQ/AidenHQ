@@ -10,10 +10,12 @@ export const appAccount = (app: string) => `${APP_PREFIX}${app}`;
 export const appOf = (account: string | null | undefined): string | undefined => (account?.startsWith(APP_PREFIX) ? account.slice(APP_PREFIX.length) : undefined);
 type Level = "read" | "write";
 /** The App's own identity: its id and the bot login its events carry (`<slug>[bot]`). */
-export type AppIdentity = { id: string; login: string };
+type AppIdentity = { id: string; login: string };
 /** The kernel's App: a token for one target and these permissions with the App's id, undefined where it doesn't cover them, a throw when it is set up but unusable. */
 // `fresh`: a cached "not covered" is read again (a write about to be filed as the owner).
 export type AppMint = {
+  /** The code host's API origin: the only place this App's token is ever sent, whatever a connection's own `base` says. */
+  api: string;
   token(target: string, permissions: Record<string, Level>, o?: { fresh?: boolean }): Promise<{ token: string; app: string } | undefined>;
   forget(target: string): void;
   /** A write GitHub refused for a permission the App's installation claims but the token lacked: remembered per target, operation and permissions, so the next same operation is refused when filed (`lacks`) instead of sent again. */
@@ -23,7 +25,7 @@ export type AppMint = {
   identity?(): Promise<AppIdentity | undefined>;
 };
 /** Which of the install's Apps signs: its code host's own, or the second (the checker's). */
-export type GithubAppId = "install" | "checker";
+type GithubAppId = "install" | "checker";
 export type AppMints = Partial<Record<GithubAppId, AppMint>>;
 type AppNeed = { target: string; permissions: Record<string, Level>; identity: GithubAppId; operation?: string };
 
@@ -35,12 +37,17 @@ export const lacks = (n: AppNeed) => `GitHub refused the ${n.identity} App's tok
 const TARGET = /^(?!\.\.?\/)[A-Za-z0-9_.-]{1,100}\/(?!\.\.?$)[A-Za-z0-9_.-]{1,100}$/;
 const whole = (source: string) => new RegExp(`^(?:${source})$`);
 
-/** The target and permissions one request needs from the App, or undefined when it names none (it goes as the owner). */
-export function appNeed(c: Connection, method: string, url: URL): AppNeed | undefined {
+/**
+ * The target and permissions one request needs from the App, or undefined when it names none (it goes as the owner). The
+ * request must go to the connection's own base and to the App's own code-host API origin: a module whose `base` names
+ * another host never receives the App's token.
+ */
+export function appNeed(c: Connection, method: string, url: URL, mints: AppMints | undefined): AppNeed | undefined {
   if (!c.app || c.transport.kind !== "http") return undefined;
+  const api = mints?.[c.app.identity ?? "install"]?.api;
   const base = new URL(c.transport.base);
   const prefix = base.pathname.replace(/\/+$/, "");
-  if (url.origin !== base.origin || !url.pathname.startsWith(`${prefix}/`)) return undefined;
+  if (api === undefined || url.origin !== new URL(api).origin || url.origin !== base.origin || !url.pathname.startsWith(`${prefix}/`)) return undefined;
   const path = url.pathname.slice(prefix.length);
   const target = whole(c.app.target).exec(path)?.[1];
   const route = c.app.routes.find((r) => (!r.methods || r.methods.some((m) => m === method)) && whole(r.path).test(path));
@@ -75,11 +82,11 @@ function operationOf(method: string, path: string): string {
 /** What a whole plan needs: every request on one target with a route, their permissions merged (write wins); else undefined.
  *  `operation`: the first request's identity, which is the one a refusal is remembered by. A `$ref` path can't be read
  *  before its earlier answer, so it names no operation and no cached refusal is presumed to match it. */
-export function planNeed(c: Connection, requests: readonly unknown[]): AppNeed | undefined {
+export function planNeed(c: Connection, requests: readonly unknown[], mints: AppMints | undefined): AppNeed | undefined {
   let need: AppNeed | undefined;
   for (const q of requests) {
     if (typeof q !== "object" || q === null || !("method" in q) || !("path" in q) || typeof q.method !== "string" || typeof q.path !== "string" || !URL.canParse(q.path)) return undefined;
-    const one = appNeed(c, q.method, new URL(q.path));
+    const one = appNeed(c, q.method, new URL(q.path), mints);
     if (!one || (need && need.target.toLowerCase() !== one.target.toLowerCase())) return undefined;
     const permissions: Record<string, Level> = { ...need?.permissions };
     for (const [p, l] of Object.entries(narrowed(one.permissions, "permissions" in q ? q.permissions : undefined))) if (permissions[p] !== "write") permissions[p] = l;

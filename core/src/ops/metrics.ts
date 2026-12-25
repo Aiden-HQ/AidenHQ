@@ -1,8 +1,9 @@
 import { timingSafeEqual } from "node:crypto";
 import { STATES, type AgentRow } from "./agents.ts";
+import { log } from "../kinds/index.ts";
 
 /** Prometheus text of the agents: the opaque key, an enumerated state and error code, run counts and spend, nothing a person wrote. */
-export function metricsText(agents: AgentRow[]): string {
+function metricsText(agents: AgentRow[]): string {
   const out: string[] = [];
   const family = (name: string, help: string, lines: string[]) => out.push(`# HELP ${name} ${help}`, `# TYPE ${name} gauge`, ...lines);
   family("aidenhq_agent_state", "1 for the state an agent is in.", agents.flatMap((a) => STATES.map((s) => `aidenhq_agent_state{agent="${a.key}",state="${s}"} ${a.state === s ? 1 : 0}`)));
@@ -37,7 +38,7 @@ export function startMetrics(o: { port: number; hostname?: string; key: () => st
       try {
         return new Response(metricsText(await o.read()), { headers: { "content-type": "text/plain; version=0.0.4", "cache-control": "no-store" } });
       } catch (err) {
-        console.error("metrics: reading the agents failed", err);
+        log("error", "metrics", "reading the agents failed", err);
         return new Response("unavailable", { status: 503 });
       }
     },

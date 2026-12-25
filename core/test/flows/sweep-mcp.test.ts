@@ -29,13 +29,13 @@ async function setup() {
     join(root, "chat", "manifest.yaml"),
     `protocol: 2
 version: 1.0.0
-core: ^2.0.0
+core: ^3.0.0
 name: chat
 title: Chat
 description: A vendor MCP search per workspace, written by a test.
 connections:
   chat:
-    transport: { kind: mcp, url: "${v.url}", auth: { oauth: { register: dynamic, scopes: { always: [] } } } }
+    transport: { kind: mcp, url: "${v.url}", auth: { kind: oauth, register: dynamic, scopes: { always: [] } } }
     accounts: many
     tools: { read: [search], sweep: [search] }
 `,

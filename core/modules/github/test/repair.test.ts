@@ -22,9 +22,11 @@ const sent = (w: GithubWorld) => w.vendor.seen.filter((r) => r.method !== "GET" 
 
 let once: ReturnType<typeof conflicted> | undefined;
 const fixture = () => (once ??= conflicted());
+let absorbedOnce: ReturnType<typeof conflicted> | undefined;
+const absorbedFixture = () => (absorbedOnce ??= conflicted(true));
 
 /** A repo whose PR branch `feature` conflicts with `main` only on the generated `gen/out.txt` (src/*.txt concatenated). */
-function conflicted() {
+function conflicted(absorbed = false) {
   const root = mkdtempSync(join(tmpdir(), "ahq-repair-"));
   const origin = join(root, "origin");
   // Fixed dates: the same repository has the same commits every time, so a stub that names them is the same stub.
@@ -49,6 +51,8 @@ function conflicted() {
   git("checkout", "-q", "main");
   put("src/a.txt", "a2\n");
   put("gen/out.txt", "a2\n");
+  // Absorbed: the base already holds the PR's own change, so the repair's tree is the base's tree.
+  if (absorbed) put("src/b.txt", "b\n");
   git("add", "-A");
   git("commit", "-qm", "a2");
   const base = git("rev-parse", "HEAD");
@@ -59,7 +63,7 @@ function conflicted() {
   } catch {
     // ignore: the generated file conflicts, as the PR does on GitHub
   }
-  put("gen/out.txt", "a2\nb\n");
+  put("gen/out.txt", absorbed ? "a2\n" : "a2\nb\n");
   git("add", "-A");
   const tree = git("write-tree");
   git("merge", "--abort");
@@ -82,8 +86,8 @@ const keptOf = (r: ReturnType<typeof conflicted>, extra: { path: string; mode: s
 
 // A module that repairs from its own code (Ship): `pr_apply_repair` is the code host's gated write, made with no agent run.
 const repairer = (listed: boolean, args: unknown) => ({
-  manifest: `calls:\n  as: repairer\n${listed ? "  github: [pr_apply_repair]\n" : ""}agents:\n  repairer:\n    name: repairer\n    connections:\n      github: [pr_apply_repair]\nworker: { entry: src/main.ts }\nsubscribes:\n  core:\n    handler: on_task\n    filter:\n      kind: [task.created]`,
-  main: `export default { ops: { subscriber: (_rest, input) => input.events.map((e) => ({ position: e.position, kind: "call", connection: "github", tool: "pr_apply_repair", args: ${JSON.stringify(args)} })) } };`,
+  manifest: `calls:\n  as: repairer\n${listed ? "  tools:\n    github: [pr_apply_repair]\n" : ""}agents:\n  repairer:\n    name: repairer\n    connections:\n      github: [pr_apply_repair]\nworker: { entry: src/main.ts }\nevents:\n  kinds: [repairer.go]\nsubscribes:\n  core:\n    handler: on_task\n    filter:\n      kind: [task.created]\n  repairer:\n    handler: on_go\n    filter:\n      kind: [repairer.go]`,
+  main: `export default { ops: { subscriber: (_rest, input) => input.events.map((e) => e.kind === "task.created" ? { position: e.position, kind: "emit", event: "repairer.go", body: {} } : ({ position: e.position, kind: "call", connection: "github", tool: "pr_apply_repair", args: ${JSON.stringify(args)} })) } };`,
   agent: "repairer",
 });
 
@@ -102,7 +106,8 @@ async function repairFrom(r: ReturnType<typeof conflicted>, o: { listed?: boolea
       return { status: 200, body: { state: pr.state ?? "open", head: { sha: pr.head, ref: "feature", repo: { full_name: pr.fork ? "someone/api" : "local/api" } }, base: { ref: "main" } } };
     }
     if (p === "/repos/local/api/git/blobs" && req.method === "POST") return { status: 201, body: { sha: "1".repeat(40) } };
-    if (p === "/repos/local/api/git/trees" && req.method === "POST") return { status: 201, body: { sha: r.tree } };
+    // GitHub refuses a tree request with no entries.
+    if (p === "/repos/local/api/git/trees" && req.method === "POST") return (json(req)["tree"] as unknown[]).length ? { status: 201, body: { sha: r.tree } } : { status: 422, body: { message: "Invalid tree info" } };
     if (p === "/repos/local/api/git/commits" && req.method === "POST") return { status: 201, body: { sha: "c".repeat(40) } };
     if (p === "/repos/local/api/git/refs/heads/feature" && req.method === "PATCH") return { status: 200, body: { object: { sha: "c".repeat(40) } } };
     return { status: 404, body: { message: "Not Found" } };
@@ -144,10 +149,19 @@ test("the gated repair lands one merge commit of the head and the base's tip, wi
   await until("the write to be delivered", async () => ((await x.w.h.q("select state from core.writes where tool = 'pr_apply_repair' order by created_at desc"))[0]?.state === "delivered" ? true : undefined), 20_000);
 }, 120_000);
 
+test("a repair whose merge is the base's own tree lands as a merge commit with no tree request", async () => {
+  const r = absorbedFixture();
+  const x = await repairFrom(r, { key: "absorbed", pr: () => ({ head: r.head }), entries: [{ path: "gen/out.txt", mode: "100644", sha: r.baseBlob("gen/out.txt") }] });
+  await until("the branch to move", async () => (sent(x.w).some((q) => q.method === "PATCH") ? true : undefined), 30_000);
+  const writes = sent(x.w);
+  expect(writes.map((q) => `${q.method} ${path(q)}`)).toEqual(["POST /repos/local/api/git/commits", "PATCH /repos/local/api/git/refs/heads/feature"]);
+  expect(json(writes[0])).toMatchObject({ tree: execFileSync("git", ["--git-dir", join(r.repos, "api.git"), "rev-parse", `${r.base}^{tree}`], { encoding: "utf8" }).trim(), parents: [r.head, r.base] });
+}, 120_000);
+
 test("the repair is checked again right before sending: a head that moved after intent gets nothing written", async () => {
   const r = fixture();
   const x = await repairFrom(r, { key: "moves", pr: (n) => ({ head: n === 1 ? r.head : "f".repeat(40) }) });
-  const row = await until("the repair write to settle", async () => (await x.w.h.q("select state from core.writes where tool = 'pr_apply_repair' and state <> 'sending'"))[0], 30_000);
+  const row = await until("the repair write to settle", async () => (await x.w.h.q("select state from core.writes where tool = 'pr_apply_repair' and state not in ('intent', 'sending')"))[0], 30_000);
   expect(x.reads()).toBeGreaterThan(1);
   expect(row?.state).not.toBe("delivered");
   expect(sent(x.w)).toHaveLength(0);
@@ -175,13 +189,12 @@ test("a module that doesn't list the gated repair under its calls can't make it"
   expect(x.reviews()).toBe(0);
 }, 120_000);
 
-test("a module from outside the product can't make the gated repair with no review, even listing it", async () => {
+test("a local module that lists the gated repair makes it like an official one: the same check, no review", async () => {
   const r = fixture();
   const x = await repairFrom(r, { key: "local", local: true, pr: () => ({ head: r.head }) });
   expect(x.w.h.host.registry.modules.get("repairer")?.tier).toBe("local");
-  await Bun.sleep(1_000);
-  // Refused before its check ran: GitHub was never even read.
-  expect(x.reads()).toBe(0);
-  expect(sent(x.w)).toHaveLength(0);
-  expect(await x.w.h.q("select 1 from core.writes where tool = 'pr_apply_repair' and state = 'delivered'")).toEqual([]);
+  await until("the branch to move", async () => (sent(x.w).some((q) => q.method === "PATCH") ? true : undefined), 30_000);
+  expect(x.reads()).toBeGreaterThan(0);
+  expect(x.reviews()).toBe(0);
+  await until("the write to be delivered", async () => ((await x.w.h.q("select state from core.writes where tool = 'pr_apply_repair' order by created_at desc"))[0]?.state === "delivered" ? true : undefined), 20_000);
 }, 120_000);

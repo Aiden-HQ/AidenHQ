@@ -12,7 +12,7 @@ import { codeHostFor, localCodeHost } from "../src/sandbox/index.ts";
 
 // The Codex runtime in a replay (`--runtime codex`, ADR 0024): each case's world runs its agent as a Codex turn in a box on
 // the real launcher, its model calls through the box gateway to OpenRouter on the eval key. Those calls are real spend: the
-// eval's answer cache never sees them. The box is the eval's own image (codex/Dockerfile), whose shell answers from the tape.
+// eval's answer cache never sees them. The box is the eval's own image (codex/Dockerfile); its shell runs in the box.
 // A launcher serves one kernel address, and a world is one case's kernel, so each world gets a launcher of its own on one
 // shared box network.
 

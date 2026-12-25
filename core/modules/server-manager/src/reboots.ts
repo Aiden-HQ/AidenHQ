@@ -1,9 +1,9 @@
 // A pending reboot's life: noted when a patch needs one (or a reboot found its window shut), offered once while the quiet window is
-// open, and dropped after 12 hours. An "ask me first" machine's reboot is never offered: the owner asks for it.
+// open, and retired after 12 hours (kept until a check shows another reboot state or none). An "ask me first" machine's reboot is never offered: the owner asks for it.
 import { inWindow } from "../service/src/clock.ts";
 import type { Machine } from "../service/src/config.ts";
 
-/** A pending reboot lasts 12 hours from when it was noted; after that it is dropped and reported, never held. */
+/** A pending reboot lasts 12 hours from when it was noted; after that it is reported once and no longer offered. */
 export const PENDING_MS = 12 * 60 * 60 * 1000;
 
 export interface PendingReboot {

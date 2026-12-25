@@ -1,5 +1,4 @@
-// Copied from modules/meetings/connections/ops-mcp/src/render/extraction.ts (both copies take any fix until phase 9). The
-// Zod schema became the `meeting_publish` input schema in worker.ts, which the kernel checks before the worker runs.
+// The Zod schema is the `meeting_publish` input schema in worker.ts, which the kernel checks before the worker runs.
 import { createHash } from "node:crypto";
 
 // `mine`: the extractor's judgment that the owner is this action's owner; `due`: the deadline as an ISO date resolved against the
@@ -46,8 +45,28 @@ export function stubExtraction(summary = NO_CONTENT_SUMMARY): Extraction {
   return { summary: summary || NO_CONTENT_SUMMARY, decisions: [], actions: [], open_questions: [], context: [], people: [], topics: [] };
 }
 
+// Gemini's notes documents carry these three headings even when it generated nothing, and say in the notice below them which
+// sections it left empty. A sentence counts as that notice only when it is nothing but it (plus its reason), never when real
+// content follows the notice.
+const HEADING_ONLY = /^(?:summary|details|next steps)\s*:?\s*$/i;
+const HEADING_PREFIX = /^(?:summary|details|next steps)\s*:\s*/i;
+const NOTICE = /^(?:(?:no|there (?:was|were) no)\s+(?:summary|details|next steps)(?:\s*(?:,\s*(?:and|or)?|and|or|\/|&)\s*(?:summary|details|next steps))*\s+(?:was|were|could be|is|are)\s+(?:(?:not|never)\s+)?(?:generated|produced|created|recorded|available|possible)\b|(?:summary|details|next steps)\s+(?:was|were|could|can|did|is|are)\s+not\s+(?:be\s+)?(?:generated|produced|created|recorded|available|possible)\b|nothing\s+(?:was|were|has been|have been)\s+(?:generated|produced|created|recorded|available|possible)\b)(?:\s*(?:,|;)?\s*(?:because|since|due to)\s+(?:there (?:was|were)\s+)?not enough conversation in a supported language\b)?[.!?]?$/i;
+const REASON_ONLY = /^(?:there (?:was|were) )?not enough conversation in a supported language\b(?:\s+to\s+(?:generate|produce|create)\s+(?:a\s+|the\s+)?(?:summary|details|next steps|notes))?[.!?]?$/i;
+
+/** The headings, and only a notice that every section (or everything) was left empty: the document captured no content. */
+function generatedNotesBoilerplateOnly(text: string): boolean {
+  const content = text
+    .split(/\r?\n/)
+    .map((line) => line.replace(HEADING_ONLY, "").replace(HEADING_PREFIX, "").trim())
+    .filter(Boolean)
+    .join(" ");
+  if (content.length === 0) return true;
+  return content.split(/(?<=[.!?])\s+/).every((sentence) => NOTICE.test(sentence) || REASON_ONLY.test(sentence));
+}
+
 export function hasUsableText(text: string | undefined): boolean {
-  return (text ?? "").trim().length > 0;
+  const content = (text ?? "").trim();
+  return content.length > 0 && !generatedNotesBoilerplateOnly(content);
 }
 
 const normalized = (a: Action): string => `${(a.owner ?? "").trim().toLowerCase()}|${a.action.toLowerCase().replace(/\s+/g, " ").trim()}`;

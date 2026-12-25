@@ -1,4 +1,5 @@
-// Every theme preset, as generated from src/styles/presets.json, meets WCAG AA in light and dark over the tokens it doesn't set.
+// Every palette (the neutral default and each preset, generated from src/styles/presets.json) meets WCAG AA in light and dark,
+// over the tokens it doesn't set. Colours are written once as light-dark(light, dark), so one pass reads both modes.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -10,29 +11,32 @@ const lum = (h) => {
 };
 const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
 
-/** Every rule block's hex custom properties, keyed by selector (media-wrapped blocks included). */
+/** Each rule block's hex colours as `[light, dark]` per custom property, keyed by selector. */
 function blocks(css) {
   const out = {};
-  for (const m of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
-    const sel = m[1].trim().split("\n").pop().trim();
-    for (const [, k, v] of m[2].matchAll(/(--[\w-]+):\s*(#[0-9a-f]{6})/g)) (out[sel] ??= {})[k] = v;
+  for (const m of css.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    const sel = m[1].trim().split("\n").map((l) => l.trim()).join(" ");
+    for (const [, k, v] of m[2].matchAll(/(--[\w-]+):\s*([^;]+);/g)) {
+      const pair = /^light-dark\((#[0-9a-f]{6}), (#[0-9a-f]{6})\)$/.exec(v.trim()) ?? /^(#[0-9a-f]{6})$/.exec(v.trim());
+      if (pair) (out[sel] ??= {})[k] = [pair[1], pair[2] ?? pair[1]];
+    }
   }
   return out;
 }
 
 const base = blocks(readFileSync(new URL("../src/styles/tokens.css", import.meta.url), "utf8"));
-const presets = Object.entries(readPresets());
+const neutralOnly = base[':root:not([data-palette]), :root[data-palette="neutral"]'];
+const palettes = [["neutral", { ...base[":root"], ...neutralOnly }]];
+for (const [name, p] of Object.entries(readPresets())) palettes.push([name, { ...base[":root"], ...blocks(presetCss(name, p))[`:root[data-palette="${name}"]`] }]);
 
-test("every preset passes AA in light and dark, over the tokens it doesn't set", () => {
-  for (const [name, p] of presets) {
-    const b = blocks(presetCss(name, p));
-    const sel = `:root[data-palette="${name}"]`;
-    // Loaded after tokens.css: the preset's light block overrides the base dark one, and its dark blocks override both.
-    for (const [mode, t] of [
-      ["light", { ...base[":root"], ...b[sel] }],
-      ["dark", { ...base[":root"], ...base[':root[data-theme="dark"]'], ...b[sel], ...b[`${sel}[data-theme="dark"]`] }],
-      ["dark (system)", { ...base[":root"], ...base[':root:not([data-theme="light"])'], ...b[sel], ...b[`${sel}:not([data-theme="light"])`] }],
-    ]) {
+test("the data holds every palette: neutral and the thirteen presets", () => {
+  assert.equal(palettes.length, 14);
+});
+
+test("every palette passes AA in light and dark, over the tokens it doesn't set", () => {
+  for (const [name, pairs] of palettes) {
+    for (const [mode, i] of [["light", 0], ["dark", 1]]) {
+      const t = Object.fromEntries(Object.entries(pairs).map(([k, v]) => [k, v[i]]));
       const need = (fg, bg, min) => {
         assert.ok(t[fg] && t[bg], `${name} ${mode}: ${fg} or ${bg} is missing`);
         const r = ratio(t[fg], t[bg]);

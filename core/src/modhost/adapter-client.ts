@@ -8,9 +8,11 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { ACCOUNT_TOOL, AccountAnswer, argsDigest, AUTH_META, PAIR_CANCEL_TOOL, PAIR_START_TOOL, PAIR_STATUS_TOOL, PAIR_SUBMIT_TOOL, PairStarted, PairStatus, SEND_AUTH_TTL_MS, SendAnswer, signSendAuth, STATUS_TOOL, StatusAnswer, UNPAIR_TOOL, writeDigest } from "@aidenhq/core-sdk/adapter";
 import { z } from "zod";
 import { errText, type Refusal, refuse, type WorkspaceId } from "../kinds/index.ts";
+import { within } from "../proc/index.ts";
 import type { Store } from "../store/index.ts";
 import type { Executor } from "../writes/index.ts";
 import type { Vault } from "./moddb.ts";
+import { ListPage, type Listed } from "./tool-list.ts";
 
 /** Where a connection's adapter listens; the updater places adapters in phase 7, tests and the dev host pass their own. */
 export type AdapterAt = { service: string; url: string };
@@ -18,7 +20,7 @@ export type AdapterAt = { service: string; url: string };
  * One MCP `tools/call` to an adapter. `sent: false` means the request provably never left (the session could not be
  * opened); any failure after that is `sent: true` with an `error`, because the adapter may have acted.
  */
-export type AdapterCall = (c: { url: string; bearer: string; tool: string; args: unknown; meta?: Record<string, unknown>; timeoutMs: number }) => Promise<
+type AdapterCall = (c: { url: string; bearer: string; tool: string; args: unknown; meta?: Record<string, unknown>; timeoutMs: number }) => Promise<
   { sent: false; error: string } | { sent: true; error: string } | { sent: true; result: unknown }
 >;
 type AdapterClientOpts = {
@@ -43,13 +45,15 @@ export type AdapterPairing = {
   /** Signs the account out at the vendor and forgets the session. */
   unpair(connection: string): Promise<{ ok: true } | Refusal>;
 };
-export type AdapterClient = Executor & {
+type AdapterClient = Executor & {
   pair: AdapterPairing;
   /** The account the adapter is signed in as now, or undefined when it is signed out or cannot be reached. */
   account(connection: string): Promise<string | undefined>;
   status: NonNullable<Executor["status"]>;
   /** One read tool of an adapter connection, over MCP with the adapter's own bearer; an adapter that cannot be reached is a failure, never a retry. */
   read(connection: string, tool: string, args: unknown, timeoutMs?: number): Promise<{ ok: true; result: unknown } | { ok: false; error: string }>;
+  /** The adapter's complete tools/list, or undefined when it can't be had whole; never a partial list. */
+  list(connection: string, timeoutMs?: number): Promise<Listed[] | undefined>;
   /** The files an adapter for `service` is given (phase 7 mounts them read-only); created at first use. */
   keys(service: string): { publicKey: string; bearer: string };
 };
@@ -64,6 +68,10 @@ const READ_MS = 30_000;
 const PAIR_READ_MS = 15_000;
 const PAIR_START_MS = 60_000;
 const SETTLE_POLL_MS = 1_000;
+
+function adapterTransport(url: string, bearer: string): StreamableHTTPClientTransport {
+  return new StreamableHTTPClientTransport(new URL(url), { requestInit: { headers: { authorization: `Bearer ${bearer}` } } });
+}
 
 const WriteRow = z.object({
   connection: z.string(),
@@ -81,20 +89,18 @@ const WriteRow = z.object({
 
 
 /** The MCP client call: a fresh stateless session per call, so a failed session is never re-used and nothing is replayed. */
-export const mcpCall: AdapterCall = async (c) => {
+const mcpCall: AdapterCall = async (c) => {
   const args = z.record(z.string(), z.unknown()).safeParse(c.args);
   if (!args.success) return { sent: false, error: "a tool call's arguments must be an object" };
   const client = new Client({ name: "aidenhq-kernel", version: "1" });
   // Opening the session is bounded by the same deadline; it sends no tool call, so a failure here sent nothing.
-  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const expired = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error("timed out opening the session")), c.timeoutMs)));
-    await Promise.race([client.connect(new StreamableHTTPClientTransport(new URL(c.url), { requestInit: { headers: { authorization: `Bearer ${c.bearer}` } } })), expired]);
+    await within(client.connect(adapterTransport(c.url, c.bearer)), c.timeoutMs, () => {
+      throw new Error("timed out opening the session");
+    });
   } catch (err) {
     await client.close().catch(() => undefined);
     return { sent: false, error: `the adapter could not be reached: ${errText(err)}` };
-  } finally {
-    clearTimeout(timer);
   }
   try {
     return { sent: true, result: await client.callTool({ name: c.tool, arguments: args.data, ...(c.meta ? { _meta: c.meta } : {}) }, undefined, { timeout: c.timeoutMs }) };
@@ -194,6 +200,7 @@ export function adapterClient(o: AdapterClientOpts): AdapterClient {
 
   // The answer was lost, or the adapter is still sending: its ledger settles the outcome. Asking never resends; it asks
   // again only while the ledger says the send is in flight, until the call's deadline. Anything else unproved is `unknown`.
+  // The ledger lives in the adapter's own process and tells no one when a send settles: asking again is the only signal.
   async function settle(w: { connection: string; effectKey: string }, why: string): Promise<Awaited<ReturnType<Executor["execute"]>>> {
     const until = now() + timeoutMs;
     for (let left = timeoutMs; left > 0; left = until - now()) {
@@ -212,6 +219,37 @@ export function adapterClient(o: AdapterClientOpts): AdapterClient {
       [o.ws, writeId],
     );
     return rows[0] === undefined ? undefined : WriteRow.parse(rows[0]);
+  }
+
+  // The adapter's complete tools/list, page by page (at most 50), with the adapter's own bearer. Any failure returns
+  // undefined, so an unreachable or partial list never reaches the catalog.
+  async function list(connection: string, timeoutMs = READ_MS): Promise<Listed[] | undefined> {
+    const at = o.locate(connection);
+    if (!at) return undefined;
+    const deadline = now() + timeoutMs;
+    if (deadline <= now()) return undefined;
+    const client = new Client({ name: "aidenhq-kernel", version: "1" });
+    try {
+      await within(client.connect(adapterTransport(at.url, bearer(at.service))), deadline - now(), () => {
+        throw new Error("timed out opening the session");
+      });
+      const tools: Listed[] = [];
+      let cursor: string | undefined;
+      for (let page = 0; ; page++) {
+        if (page >= 50) return undefined;
+        const left = deadline - now();
+        if (left <= 0) return undefined;
+        const result = await client.request({ method: "tools/list", params: cursor ? { cursor } : {} }, ListPage, { timeout: left });
+        tools.push(...result.tools);
+        cursor = result.nextCursor;
+        if (!cursor) return tools;
+      }
+    } catch {
+      return undefined;
+    } finally {
+      // ignore: closing the session cannot change the list's outcome
+      await client.close().catch(() => undefined);
+    }
   }
 
   // One pairing call. The adapter's tool error is words made for the owner; a call that could not be made says so.
@@ -251,6 +289,8 @@ export function adapterClient(o: AdapterClientOpts): AdapterClient {
       const r = await call({ url: at.url, bearer: bearer(at.service), tool, args, timeoutMs: timeout ?? READ_MS });
       return "result" in r ? { ok: true, result: r.result } : { ok: false, error: r.error };
     },
+
+    list,
 
     async execute(w) {
       const p = await prepare(w).catch((err: unknown) => ({ error: `the send could not be prepared: ${errText(err)}` }));

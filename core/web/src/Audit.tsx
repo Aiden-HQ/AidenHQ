@@ -2,10 +2,9 @@
 // The page is the owner's alone (the board's gate admits no other role); an operator's action has no board account.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { auditApi, type AuditRead, type AuditRow } from "./kernel-audit";
-import { SignInRequired } from "./kernel";
 import { Page } from "./settings-ui";
 import { Banner, Button } from "./ui";
-import { agoLabel, stamp, when } from "./util";
+import { agoLabel, stamp, when, errText } from "./util";
 import "./settings.css";
 
 const LIMIT = 100;
@@ -18,6 +17,7 @@ const ACTION_NAMES: Record<string, string> = {
   "account.authenticator_reset": "Authenticator reset",
   "account.password_link": "Password link made",
   "account.password_changed": "Password changed",
+  "account.recovery_code": "Recovery code saved",
   "account.session_revoked": "Session revoked",
   "account.mcp_client_revoked": "MCP client access revoked",
   "connection.connect_started": "Connect started",
@@ -35,7 +35,6 @@ const ACTION_NAMES: Record<string, string> = {
 
 const actionLabel = (kind: string) => ACTION_NAMES[kind] ?? kind.replace(/[._]/g, " ").replace(/^\w/, (c) => c.toUpperCase());
 const personLabel = (r: AuditRow) => (r.action === "ops.audit" ? "Operator" : r.person ? r.person.name : "—");
-const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 // The date inputs are the viewer's own days; the API compares instants, so send each day's local boundaries.
 const dayStart = (d: string) => new Date(`${d}T00:00:00`).toISOString();
 const dayEnd = (d: string) => {
@@ -44,7 +43,7 @@ const dayEnd = (d: string) => {
   return next.toISOString();
 };
 
-export function AuditView({ onSignIn }: { onSignIn: () => void }) {
+export function AuditView() {
   const [data, setData] = useState<AuditRead | null>(null);
   const [rows, setRows] = useState<AuditRow[]>([]);
   const [person, setPerson] = useState("");
@@ -76,13 +75,12 @@ export function AuditView({ onSignIn }: { onSignIn: () => void }) {
         setError("");
       } catch (e) {
         if (mine !== seq.current) return;
-        if (e instanceof SignInRequired) onSignIn();
-        else setError(message(e));
+        setError(errText(e));
       } finally {
         if (mine === seq.current) setLoading(false);
       }
     },
-    [person, action, from, to, onSignIn],
+    [person, action, from, to],
   );
 
   useEffect(() => void load(), [load]);

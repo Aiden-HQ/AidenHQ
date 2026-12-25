@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
+import { lockAppRole } from "../store/index.ts";
 
 // People's roles on a shared app, in one place for every writer: the Board (the owner), the Access page on the My apps host (an
 // app's admins) and the maintaining agent. Each change is logged with who made it, for the Access page's Changes list.
@@ -13,11 +14,10 @@ const ROLE_MEANING: Record<string, string> = {
 };
 
 /** Serialises every writer of one subject (a person's role, or `(default)`) until the transaction ends, so what each reads as "before" is the last write. */
-export const lockRole = (tx: Q, ws: WorkspaceId, app: string, subject: string) => tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [`app-role:${ws}:${app}:${subject}`]);
 
 /** One assignment set (`role`) or removed (null), logged; → the role before. `by` is who changed it, `asked` the admin an agent acted for. */
 export async function setRole(tx: Q, ws: WorkspaceId, app: string, email: string, role: string | null, by: string, asked?: { by: string; request?: string }): Promise<string | null> {
-  await lockRole(tx, ws, app, email);
+  await lockAppRole(tx, ws, app, email);
   const before = (await tx.query("select role from core.app_roles where workspace_id = $1 and app = $2 and email = $3", [ws, app, email])).rows[0]?.role;
   if (role === null) await tx.query("delete from core.app_roles where workspace_id = $1 and app = $2 and email = $3", [ws, app, email]);
   else
@@ -33,7 +33,7 @@ export async function setRole(tx: Q, ws: WorkspaceId, app: string, email: string
 
 /** The app's default role set, logged; → the role before. */
 export async function setDefault(tx: Q, ws: WorkspaceId, app: string, role: string, by: string): Promise<string> {
-  await lockRole(tx, ws, app, "(default)");
+  await lockAppRole(tx, ws, app, "(default)");
   const before = String((await tx.query("select default_role from core.app_access where workspace_id = $1 and app = $2", [ws, app])).rows[0]?.default_role ?? "blocked");
   await tx.query(
     `insert into core.app_access (workspace_id, app, default_role) values ($1, $2, $3)

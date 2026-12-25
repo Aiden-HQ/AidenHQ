@@ -10,7 +10,7 @@ from. Only MIT or Apache-2.0 sources; no paid or "pro" templates.
 | `src/components/blocks/tracker.tsx`, `kpi.tsx` (after Tremor's Tracker and KPI cards; code written here, no Tremor code) | Tremor, https://github.com/tremorlabs/tremor | Apache-2.0 |
 | `src/components/blocks/stepper.tsx`, `timeline.tsx` (after Origin UI's stepper and timeline; code written here) | Origin UI (legacy, MIT), https://originui.com | MIT |
 | `src/styles/presets.json` entries `slate`, `minimal`, `graphite` (colours adapted from tweakcn's Clean Slate, Modern Minimal and Graphite presets, changed to pass AA) | tweakcn, https://github.com/jnsahaj/tweakcn | Apache-2.0 |
-| `src/styles/tokens.css` colour steps | Radix Colors, https://github.com/radix-ui/colors | MIT, Copyright (c) 2021 Radix |
+| `src/styles/tokens.css` colour steps and the `warm`, `contrast` and `data` entries of `src/styles/presets.json` | Radix Colors, https://github.com/radix-ui/colors | MIT, Copyright (c) 2021 Radix |
 
 npm dependencies the components use: `radix-ui` (MIT), `cmdk` 1.1.1 (MIT; Command), `react-day-picker` 10.0.2 (MIT;
 Calendar, with `date-fns` underneath), `lucide-react` (ISC), `class-variance-authority`, `clsx`, `tailwind-merge`

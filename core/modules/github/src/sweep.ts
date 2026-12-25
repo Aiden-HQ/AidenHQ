@@ -1,7 +1,7 @@
 import { z } from "@aidenhq/core-sdk";
 import { Refused, type GitHub } from "./client.ts";
 
-// The branch sweep (ported from legacy branch-sweep.ts): a closed or merged PR's head branch may go only when all hold:
+// The branch sweep: a closed or merged PR's head branch may go only when all hold:
 //   1. the repo's "Automatically delete head branches" (deleteBranchOnMerge) is on;
 //   2. it is in this repo (not a fork's) and not the default branch;
 //   3. no open PR uses it as a head (same repo) or as a base (deleting a base closes its children);

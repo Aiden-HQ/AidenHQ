@@ -1,6 +1,8 @@
 import DOMPurify from "dompurify";
+import { NEEDS_YOU } from "../../sdk/src/state-names";
 import { Marked, marked } from "marked";
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import type { Output } from "./kernel";
 import { slackAppLink } from "./slack";
 
 let appHosts: Record<string, Record<string, string>> = {};
@@ -108,7 +110,7 @@ function renderMarkdown(md: string, prefix: string, plainHtml: boolean): string 
 // ------------------------------------------------------------ task references show their status
 
 type Ref = { status: "open" | "waiting_owner" | "done" | "cancelled"; title: string };
-const STATUS_WORD: Record<Ref["status"], string> = { open: "Open", waiting_owner: "Waiting for you", done: "Done", cancelled: "Stopped" };
+const STATUS_WORD: Record<Ref["status"], string> = { open: "Open", waiting_owner: NEEDS_YOU, done: "Done", cancelled: "Stopped" };
 const refs = new Map<string, { at: number; ref: Ref | null }>();
 
 /** Status and title for task identifiers, from a short client cache or one /api/refs call. */
@@ -121,9 +123,10 @@ async function lookup(ids: string[]): Promise<void> {
   // The route reads 100 ids and 2,000 characters at a time: a miss is cached only for a batch that was answered.
   for (let i = 0; i < missing.length; i += 50) {
     const batch = missing.slice(i, i + 50);
+    // Best effort, outside `api`: a decoration never waits out a restart or holds up the Board's Reconnecting line.
     const res = await fetch(`/api/refs?ids=${encodeURIComponent(batch.join(","))}`);
     if (!res.ok) continue;
-    const found = (await res.json()) as Record<string, Ref>;
+    const found: Output<"GET /api/refs"> = await res.json();
     for (const id of batch) refs.set(id, { at: Date.now(), ref: found[id] ?? null });
   }
 }

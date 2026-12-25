@@ -1,7 +1,8 @@
 import type { ModuleHost } from "../modhost/index.ts";
 import { setupGuide } from "./connections.ts";
 import { boardListen } from "./serve.ts";
-import { declsOf, setupFlows, startBoard } from "./start.ts";
+import { declsOf, setupFlows } from "./setup.ts";
+import { startBoard } from "./start.ts";
 
 /** The Board as the kernel composes it (`startCore`'s `parts.board`): its listener, and the chat's setup guide over the loaded modules. */
 export const boardPart = {

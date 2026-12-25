@@ -30,7 +30,7 @@ function asMatch(v: unknown): Match {
   return m;
 }
 
-/** A logged item's legacy source-event fields; anything without a connection, resource, id and kind is not an item. */
+/** A logged item's source-event fields; anything without a connection, resource, id and kind is not an item. */
 export function asEv(v: unknown): Ev | undefined {
   if (!isMap(v)) return undefined;
   const connection = s(v.connection), resource = s(v.resource), id = s(v.id), kind = s(v.kind);
@@ -78,8 +78,16 @@ export async function sourceDecls(host: HostApi["host"]): Promise<SourceDecl[]> 
   return entries(await host("points.read", { point: "sources" })).flatMap((e) => {
     if (!isMap(e.entry)) return [];
     const connection = s(e.entry.connection), prefix = s(e.entry.prefix), label = s(e.entry.label);
-    return connection && prefix && label ? [{ connection, prefix, label, ...(e.entry.channels === false ? { channels: false } : {}) }] : [];
+    if (!connection || !prefix || !label) return [];
+    const conv = s(e.entry.conv);
+    const clear = isMap(e.entry.clear) && s(e.entry.clear.tool) && isMap(e.entry.clear.args) ? { tool: String(e.entry.clear.tool), args: { ...e.entry.clear.args } } : undefined;
+    return [{ connection, prefix, label, ...(e.entry.channels === false ? { channels: false } : {}), ...(conv ? { conv } : {}), ...(clear ? { clear } : {}) }];
   });
+}
+
+/** The labels Intake acts on, lower case (its `signals` point: the manifest's own contribution). */
+async function signalLabels(host: HostApi["host"]): Promise<string[]> {
+  return entries(await host("points.read", { point: "signals" })).flatMap((e) => (isMap(e.entry) && s(e.entry.label) ? [String(e.entry.label).toLowerCase()] : []));
 }
 
 /** A core task as `tasks.find` tells it: its filings carry the producer's key and (for Intake's own) evidence. */
@@ -89,8 +97,8 @@ const asFound = (v: unknown): Found[] =>
     ? v.tasks.flatMap((t) => (isMap(t) && typeof t.task === "string" && typeof t.status === "string" ? [{ task: t.task, number: Number(t.number), title: s(t.title) ?? "", created_at: s(t.created_at) ?? null, status: t.status, assignee: s(t.assignee) ?? null, filings: Array.isArray(t.filings) ? t.filings.filter(isMap).map((f) => ({ key: String(f.key), filer: String(f.filer), role: String(f.role), evidence: isMap(f.evidence) ? f.evidence : null })) : [] }] : []))
     : [];
 
-/** The core's tasks carrying any of `markers` (conversation markers), or of the filing `keys`, or the one task `task`, newest first. */
-export async function find(host: HostApi["host"], by: { markers: string[] } | { keys: string[] } | { task: string } | { counterparty: string }, o: { since?: number } = {}): Promise<Found[]> {
+/** The core's tasks carrying any of `markers` (conversation markers), or of the filing `keys`, carrying an open `label`, or the one task `task`, newest first. */
+export async function find(host: HostApi["host"], by: { markers: string[] } | { keys: string[] } | { task: string } | { label: string } | { counterparty: string }, o: { since?: number } = {}): Promise<Found[]> {
   if ("markers" in by && !by.markers.length) return [];
   if ("keys" in by && !by.keys.length) return [];
   const out: Found[] = [];
@@ -109,6 +117,56 @@ export async function find(host: HostApi["host"], by: { markers: string[] } | { 
 export const isOpen = (t: Pick<Found, "status">) => t.status === "open" || t.status === "waiting_owner";
 /** Intake's own filings on a task (its route, judged, or carried conversation keys), with their evidence. */
 export const ownFilings = (t: Found) => t.filings.filter((f) => f.filer === "intake" && f.role === "owner");
+// `tasks.find` takes at most 100 markers or keys a call.
+const FIND_MAX = 100;
+
+/** Every task matching a `tasks.find` query over at most 100 values a call, newest first and once per task. */
+async function findAll(host: HostApi["host"], list: string[], by: (part: string[]) => { keys: string[] } | { markers: string[] }): Promise<Found[]> {
+  const found = new Map<string, Found>();
+  for (let i = 0; i < list.length; i += FIND_MAX) {
+    for (const t of await find(host, by(list.slice(i, i + FIND_MAX)))) found.set(t.task, t);
+  }
+  return [...found.values()].sort((a, b) => b.number - a.number);
+}
+
+/** Tasks carrying any of these filing keys, grouped per key, from one `tasks.find` (paginated). Each returned task's filings name the keys it matched. */
+export async function findByKeys(host: HostApi["host"], keys: string[]): Promise<Map<string, Found[]>> {
+  const list = [...new Set(keys)];
+  const out = new Map<string, Found[]>();
+  if (!list.length) return out;
+  const wanted = new Set(list);
+  for (const t of await findAll(host, list, (part) => ({ keys: part }))) {
+    for (const f of t.filings) {
+      if (!wanted.has(f.key)) continue;
+      const group = out.get(f.key);
+      if (group) group.push(t);
+      else out.set(f.key, [t]);
+    }
+  }
+  return out;
+}
+
+/**
+ * Tasks carrying any of these conversation markers (`source:<conv>`), grouped per conversation. One `tasks.find` answers a page
+ * whose conversations have no tasks at all (a backfill burst). The core's answer does not say which plain marker matched a
+ * task, and a task can carry markers its filings do not name, so a page with any matching task reads each conversation exactly.
+ */
+export async function findByConvs(host: HostApi["host"], convs: string[]): Promise<Map<string, Found[]>> {
+  const list = [...new Set(convs)];
+  const out = new Map<string, Found[]>();
+  if (!list.length) return out;
+  let any = false;
+  for (let i = 0; i < list.length && !any; i += FIND_MAX) {
+    const r = await host("tasks.find", { markers: list.slice(i, i + FIND_MAX).map((c) => `source:${c}`) });
+    any = isMap(r) && Array.isArray(r.tasks) && r.tasks.length > 0;
+  }
+  if (!any) return out;
+  for (let i = 0; i < list.length; i += FIND_MAX) {
+    const got = await Promise.all(list.slice(i, i + FIND_MAX).map(async (c) => [c, await find(host, { markers: [`source:${c}`] })] as const));
+    for (const [c, tasks] of got) if (tasks.length) out.set(c, tasks);
+  }
+  return out;
+}
 
 /**
  * The conversation markers of these conversations, as the rules read them: the conversation's task (the open one first, then the
@@ -117,14 +175,19 @@ export const ownFilings = (t: Found) => t.filings.filter((f) => f.filer === "int
 export async function markers(host: HostApi["host"], convs: string[]): Promise<Map<string, Marker>> {
   const out = new Map<string, Marker>();
   for (const conv of [...new Set(convs)]) {
-    const found = await find(host, { markers: [`source:${conv}`] });
-    const t = found.find(isOpen) ?? found[0];
-    if (!t) continue;
-    const own = ownFilings(t);
-    const ev = own.map((f) => f.evidence).find((e) => e && (typeof e.author === "string" || typeof e.key === "string"));
-    out.set(conv, { conv, task: t.task, number: t.number, key: s(ev?.key) ?? null, author: s(ev?.author) ?? null, open: isOpen(t), keys: own.map((f) => f.key) });
+    const m = markerOf(conv, await find(host, { markers: [`source:${conv}`] }));
+    if (m) out.set(conv, m);
   }
   return out;
+}
+
+/** The marker record one conversation's chosen task gives (the open one first, then the newest). */
+export function markerOf(conv: string, found: Found[]): Marker | undefined {
+  const t = found.find(isOpen) ?? found[0];
+  if (!t) return undefined;
+  const own = ownFilings(t);
+  const ev = own.map((f) => f.evidence).find((e) => e && (typeof e.author === "string" || typeof e.key === "string"));
+  return { conv, task: t.task, number: t.number, key: s(ev?.key) ?? null, author: s(ev?.author) ?? null, open: isOpen(t), keys: own.map((f) => f.key) };
 }
 
 type Member = { key: string; enabled: boolean; reads: string[] };
@@ -157,6 +220,6 @@ export async function teammateGap(host: HostApi["host"]): Promise<(agent: string
 export type Base = Omit<Ctx, "marker">;
 /** The rules in their order (owner, module, builtin), the source names and the directory for the connections. */
 export async function base(ctx: HostApi, q: Query, connections: string[] = []): Promise<Base> {
-  const [stored, mod, sources, refuse] = await Promise.all([storedRules(q), moduleRules(ctx.host), sourceDecls(ctx.host), refuser(ctx.host, connections)]);
-  return { rules: [...stored, ...mod, ...BUILTIN], refuse, sources };
+  const [stored, mod, sources, refuse, labels] = await Promise.all([storedRules(q), moduleRules(ctx.host), sourceDecls(ctx.host), refuser(ctx.host, connections), signalLabels(ctx.host)]);
+  return { rules: [...stored, ...mod, ...BUILTIN], refuse, sources, labels };
 }

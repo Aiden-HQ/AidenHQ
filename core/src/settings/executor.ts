@@ -1,18 +1,21 @@
 import { z } from "zod";
-import { Actor, AgentId, Authority, inputSchema, refuse, type AttemptRef, type Refusal, type WorkspaceId } from "../kinds/index.ts";
+import type { ToolRow } from "../tool-rows/index.ts";
+import { Actor, AgentId, Authority, inputSchema, refuse, type AttemptRef, type Refusal, type WorkspaceId, ownerSaid } from "../kinds/index.ts";
 import { holds } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { canonicalJson } from "@aidenhq/core-sdk";
 import { FENCE_CLOSE, FENCE_OPEN } from "@aidenhq/core-sdk/fence";
+import { COMPILER_SECTIONS, compilerCatalog, compilerSuffixStart, findCompilerLabel, findCompilerSection, type CompilerCatalog } from "../loop/index.ts";
 import type { Executor, ToolCall, ToolPorts } from "../writes/index.ts";
-import { ownerSet, rate, validateSettings } from "./authority.ts";
-import { Subject, SubjectIn, subjectKey, withDecision } from "./decide.ts";
-import type { SettingsPorts } from "./kinds.ts";
-import { ctxOf, read, save, type SaveRefusal } from "./revisions.ts";
+import { lastRevision, ownerSet, rate, validateSettings } from "./authority.ts";
+import { ModuleValue, Subject, SubjectIn, subjectKey, withDecision } from "./decide.ts";
+import { kindOf, type KindCtx, type SettingsPorts } from "./kinds.ts";
+import { ctxOf, parseChanges, read, save } from "./revisions.ts";
 
 // The `core` connection: settings changes an agent makes through the write record, so they share its review, its
 // owner decisions and its effect keys with every other write.
 export const CORE_CONNECTION = "core";
+const takesBase = (tool: string) => tool === "change_settings" || tool === "change_authority";
 
 const ChangeIn = z.object({
   subject: SubjectIn.describe("what changes: a setting by key, an agent field, a grant, a schedule field, a module or a marketplace"),
@@ -55,22 +58,40 @@ function badShape(e: z.ZodError): Refusal {
 
 const STALE_VALUE_CHARS = 400;
 
+/** A self_change payload that begins with the compiler's editable-section label sends only the contents under it. */
+function stripOwnLabel(text: string, label: string): string {
+  const trimmed = text.trimStart();
+  if (!trimmed.startsWith(label)) return text;
+  const rest = trimmed.slice(label.length);
+  if (rest !== "" && rest[0] !== "\n" && rest[0] !== "\r") return text;
+  return rest.replace(/^(?:[ \t]*\r?\n)+/, "");
+}
+
 /**
  * A change whose base is not the subject's revision now, in the words the caller can act on: the current revision to send
  * and the current value, or that the subject already holds what was asked (the other writer did the same change).
  */
-function staleWords(key: string, sent: number, now: { rev: number; value: unknown }, wanted: unknown): string {
+type Stale = { text: string; retryable: boolean };
+type StaleFailure = { error: string; retryable?: true };
+
+function staleWords(key: string, sent: number, now: { rev: number; value: unknown }, same: boolean): Stale {
   const shown = JSON.stringify(now.value ?? null) ?? "null";
-  const same = wanted !== null && canonicalJson(now.value ?? null) === canonicalJson(wanted);
   const tail = same ? "it already holds the value you asked for: nothing to change" : `send base ${now.rev} if the change still stands`;
-  return `${key} is at revision ${now.rev} now, not ${sent} (its value: ${shown.length > STALE_VALUE_CHARS ? `${shown.slice(0, STALE_VALUE_CHARS)}…` : shown}): ${tail}`;
+  return { text: `${key} is at revision ${now.rev} now, not ${sent} (its value: ${shown.length > STALE_VALUE_CHARS ? `${shown.slice(0, STALE_VALUE_CHARS)}…` : shown}): ${tail}`, retryable: !same };
 }
 
-/** The first refusal of a save that lost to a newer revision, with the current revision and value, for the failed write's error. */
-function staleFailure(saved: SaveRefusal, changes: Changes["changes"]): string | undefined {
-  if (saved.code !== "stale_base" || saved.subject === undefined || saved.rev === undefined) return undefined;
-  const c = changes.find((x) => subjectKey(x.subject) === saved.subject);
-  return c ? `stale_base: ${staleWords(saved.subject, c.base, { rev: saved.rev, value: saved.value }, c.value)}` : undefined;
+/** An execute-time stale_base failure, retryable only when the tool takes a base and every moved subject still needs the change. */
+function staleError(stale: Stale[], canRetry: boolean): StaleFailure {
+  return { error: `stale_base: ${stale.map((s) => s.text).join("; ")}`, ...(canRetry && stale.every((s) => s.retryable) ? { retryable: true as const } : {}) };
+}
+
+/** Whether a reset (`value: null`) is already in effect: not explicitly overridden, and holding its seeded or blank value. */
+function resetAlready(row: { subject: Subject; value: unknown; default?: unknown }, unoverridden: boolean): boolean {
+  if (!unoverridden) return false;
+  if (row.subject.kind === "setting") return canonicalJson(row.value ?? null) === canonicalJson(row.default ?? null);
+  if (row.default !== undefined) return canonicalJson(row.value ?? null) === canonicalJson(row.default);
+  const blank = kindOf(row.subject).blank?.(row.subject);
+  return blank !== undefined && canonicalJson(row.value ?? null) === canonicalJson(blank.value ?? null);
 }
 
 // Compared with runs of white space ignored, so a quote survives the model's re-spacing but never its rewording or recasing
@@ -163,7 +184,7 @@ const namesIn = (quote: string, ns: string[]) => ns.some((n) => wording(n).lengt
  * self-task under its own task, contain `quote`: a standing decision rests on what the owner said in that run's input. The
  * decision tool never inherits: the words it records must be this run's. The answer is the newest matching input's time, so a
  * change can refuse words older than the owner's latest setting of that subject. Their operator's post counts: it comes in as
- * the owner's own account, labelled in code from how it came in (owner, 2026-12-07). Text carrying an `aidenhq-` marker (a
+ * the owner's own account, labelled in code from how it came in. Text carrying an `aidenhq-` marker (a
  * passed-on or relayed comment, or a typed-in label) and a forwarded message are never theirs, and text they quote or fence (a
  * blockquote, a code block, fenced data) is not their prose.
  */
@@ -205,7 +226,7 @@ async function ownerSaidAt(tx: Tx, ref: AttemptRef, quote: string, inherited = f
   let latest: Date | undefined;
   for (const r of rows) {
     const from = Actor.safeParse(r.sender);
-    const owner = from.success && (from.data.kind === "user" || (from.data.kind === "connector" && from.data.attestedOwner));
+    const owner = from.success && ownerSaid(from.data);
     const text = typeof r.text === "string" ? r.text : "";
     if (!owner || /<!--\s*aidenhq-/.test(text) || /^\[\w+\] Forwarded from /m.test(text)) continue;
     if (!items(prose(text)).some((part) => said(plain(part), want))) continue;
@@ -218,7 +239,7 @@ async function ownerSaidAt(tx: Tx, ref: AttemptRef, quote: string, inherited = f
 
 /** The core tools' rows; the loader writes them like any connection's tools. */
 const CORE_TOOLS = [
-  { tool: "change_settings", access: "write", needsOwner: false, description: `Change settings, agents, grants, schedules or modules where the change widens no authority. Applies at once with Undo. A schedule's \`cron\` is a five-field cron line (minute hour day month weekday): write it from the owner's words. To pause a schedule, send ${EXAMPLE_JSON} with the schedule's full id and its \`paused_rev\` from fleet_status as \`base\`.`, inputSchema: changesSchema },
+  { tool: "change_settings", access: "write", needsOwner: false, description: `Change settings, agents, grants, schedules or modules where the change widens no authority. Applies at once with Undo. A module's value \`{ "on": false }\` turns it off and keeps its source. A schedule's \`cron\` is a five-field cron line (minute hour day month weekday): write it from the owner's words. To pause a schedule, send ${EXAMPLE_JSON} with the schedule's full id and its \`paused_rev\` from fleet_status as \`base\`.`, inputSchema: changesSchema },
   {
     tool: "change_authority",
     access: "destructive",
@@ -233,7 +254,7 @@ const CORE_TOOLS = [
     // An agent's own rules come from its own work and the owner's words, never from the call's sender: nothing here widens authority.
     needsOwner: false,
     description:
-      "Change yourself: `changes` is [{ kind: \"rules\", text }], your own rules, whole (an agent from a module: the instance rules added to its module handbook, at most 20,000 characters; an agent of your own making: its whole handbook, at most 120,000), and `why` one line naming the evidence. It applies at once with Undo. A change to another agent is not a change this tool takes; skills, skill lists and routines are code.library_change.",
+      `Change yourself: \`changes\` is [{ kind: "rules", text }], the whole file of your own stored content only (an agent from a module: the contents under \`${COMPILER_SECTIONS.storedRules}\`, not its \`${COMPILER_SECTIONS.moduleHandbook}\` or the shared sections, at most 20,000 characters; an agent of your own making: the contents under \`${COMPILER_SECTIONS.storedHandbook}\`, at most 120,000), and \`why\` one line naming the evidence. Never copy compiler-appended sections (shared sections, Owner decisions and memory) into the payload. It applies at once with Undo. A change to another agent is not a change this tool takes; skills, skill lists and routines are code.library_change.`,
     inputSchema: {
       type: "object",
       required: ["changes", "why"],
@@ -255,25 +276,18 @@ const CORE_TOOLS = [
   },
 ] as const;
 
-/** Writes the core tools' rows for every workspace (idempotent): the runtime runs it at each start, so a changed row is current. */
-export async function installCoreTools(tx: Tx): Promise<void> {
-  for (const t of CORE_TOOLS) {
-    await tx.query(
-      `insert into core.tools (workspace_id, connection, tool, access, needs_owner, description, input_schema, fenced, review, sends)
-       select w.id, $1, $2, $3, $4, $5, $6, false, 'ai', $7 from core.workspaces w
-       on conflict (workspace_id, connection, tool) do update set access = excluded.access, needs_owner = excluded.needs_owner, description = excluded.description,
-         input_schema = excluded.input_schema, fenced = false, review = 'ai', sends = excluded.sends`,
-      [CORE_CONNECTION, t.tool, t.access, t.needsOwner, t.description, JSON.stringify(t.inputSchema), JSON.stringify({ none: "settings revision; recorded with Undo" })],
-    );
-  }
-}
+/** The core tools' rows (written at each start, so a changed row is current). */
+export const coreToolRows = (): ToolRow[] =>
+  CORE_TOOLS.map((t) => ({ connection: CORE_CONNECTION, tool: t.tool, access: t.access, needsOwner: t.needsOwner, description: t.description, schema: t.inputSchema, fenced: false, review: "ai", sends: { none: "settings revision; recorded with Undo" } }));
 
-/** The changes with each agent the caller named by its key read to its id; an agent that does not exist is refused by name. */
+/** The changes with each agent the caller named by its key read to its id (one that does not exist is refused by name), and a module switched by `{ on }` alone keeping the source it runs from. */
 async function withAgentIds(tx: Tx, ws: WorkspaceId, args: z.infer<typeof ChangesIn>): Promise<Changes | Refusal> {
   const changes: Changes["changes"] = [];
   for (const c of args.changes) {
     if (c.subject.kind !== "agent" && c.subject.kind !== "grant") {
-      changes.push({ ...c, subject: c.subject });
+      const v = c.subject.kind === "module" ? ModuleValue.safeParse(c.value).data : undefined;
+      const source = v && !v.source && c.subject.kind === "module" ? (await tx.query("select source from core.modules where workspace_id = $1 and name = $2", [ws, c.subject.module])).rows[0]?.source : undefined;
+      changes.push({ ...c, subject: c.subject, ...(v && source ? { value: { ...v, source } } : {}) });
       continue;
     }
     const named = c.subject.agent;
@@ -307,19 +321,33 @@ export function coreTools(store: Store, ports: SettingsPorts, now: () => Date) {
     const a = SelfIn.safeParse(args);
     if (!a.success) return refuse("bad_args", "pass { changes: [{ kind: \"rules\", text }], why }");
     const change = a.data.changes[0];
-    const me = z.object({ key: z.string(), module: z.string().nullable() }).parse((await tx.query("select key, module from core.agents where workspace_id = $1 and id = $2", [ref.ws, ref.agent])).rows[0]);
+    const me = z
+      .object({ key: z.string(), module: z.string().nullable(), handbook: z.string() })
+      .parse((await tx.query("select key, module, handbook from core.agents where workspace_id = $1 and id = $2", [ref.ws, ref.agent])).rows[0]);
     if (change?.agent !== undefined && change.agent !== "" && change.agent !== me.key) return refuse("not_yourself", `self_change changes only yourself (${me.key}), not ${change.agent.slice(0, 60)}`);
     const field = me.module === null ? ("handbook" as const) : ("rules" as const);
-    const text = change?.text ?? "";
+    const ownLabel = field === "rules" ? COMPILER_SECTIONS.storedRules : COMPILER_SECTIONS.storedHandbook;
+    const text = stripOwnLabel(change?.text ?? "", ownLabel);
     if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text)) return refuse("bad_args", "text must be without control characters");
     if (field === "handbook" && (!text.trim() || /^---\s*\n/.test(text))) return refuse("bad_args", "a handbook is plain Markdown with no frontmatter, and not empty");
     if (field === "rules" && text.length > 20_000) return refuse("bad_args", "text must be at most 20,000 characters");
+    const prompts = z
+      .array(z.object({ module: z.string(), id: z.string(), text: z.string(), first: z.boolean() }))
+      .parse((await tx.query("select module, id, text, first from core.module_prompts where workspace_id = $1", [ref.ws])).rows);
+    const catalog: CompilerCatalog = compilerCatalog(prompts, me.module === null ? {} : { moduleHandbook: me.handbook });
+    const label = findCompilerLabel(text, catalog);
+    if (label) return refuse("bad_args", `send your own stored rules only; the text carries the compiler's ${label.name} label (the compiler adds it at runtime)`);
+    const copied = findCompilerSection(text, catalog);
+    if (copied) return refuse("bad_args", `send your own stored rules only; the text carries compiler-appended ${copied.name}, never copy it into the payload`);
     const subject = { kind: "agent" as const, agent: ref.agent, field };
     const [row] = await read(tx, ref.ws, [subject], ctxOf(ref.ws, ports, now()));
     // The change is the whole file: a fragment would silently drop the rest of it (the safeguards included). A module agent's blank text is the explicit clear of its instance rules (a clear, not a fragment).
     const was = z.string().nullable().catch(null).parse(row?.value ?? null) ?? "";
-    if (!(field === "rules" && !text.trim()) && text.length * 2 < was.length)
-      return refuse("bad_args", `the text is under half your current ${field === "rules" ? "rules" : "handbook"}'s ${was.length.toLocaleString("en-US")} characters: a rules change sends the whole file with the one line changed, never only the new section`);
+    // A file that already ends in a verified copied compiler tail can be cleaned without padding; a legitimate heading never shortens it.
+    const cut = compilerSuffixStart(was, catalog);
+    const wasOwn = cut === undefined ? was : was.slice(0, cut).trimEnd();
+    if (!(field === "rules" && !text.trim()) && text.length * 2 < wasOwn.length)
+      return refuse("bad_args", `the text is under half your current ${field === "rules" ? "rules" : "handbook"}'s ${wasOwn.length.toLocaleString("en-US")} characters: a rules change sends the whole file with the one line changed, never only the new section`);
     return { changes: [{ subject, value: field === "rules" && !text.trim() ? null : text, base: row?.rev ?? 0 }], ...(a.data.quote !== undefined ? { quote: a.data.quote } : {}) };
   }
 
@@ -348,17 +376,36 @@ export function coreTools(store: Store, ports: SettingsPorts, now: () => Date) {
     // A base that is not the subject's revision now is refused here, before the reviewer reads the change (every other refusal
     // that would apply comes first): the answer names each such subject's current revision and value, and the same locks `save`
     // compares under decide it again when the change applies.
-    if (c.tool === "change_settings" || c.tool === "change_authority") {
-      const stale = await store.tx(async (tx) => {
-        const now = new Map((await read(tx, ref.ws, changes.map((x) => x.subject), ctx)).map((r) => [r.key, r]));
-        return changes.flatMap((x) => {
-          const r = now.get(subjectKey(x.subject));
-          return r && r.rev !== x.base ? [staleWords(r.key, x.base, r, x.value)] : [];
-        });
-      });
-      if (stale.length) return refuse("stale_base", stale.join("; "));
+    if (takesBase(c.tool)) {
+      const stale = await store.tx((tx) => staleOf(tx, ref.ws, changes, ctx));
+      if (stale.length) return refuse("stale_base", stale.map((s) => s.text).join("; "));
     }
     return out;
+  }
+
+  // What each change's base no longer matches: the subject's current revision and value, in words.
+  async function staleOf(tx: Tx, ws: WorkspaceId, changes: Changes["changes"], ctx: KindCtx, resetAware = false): Promise<Stale[]> {
+    // Compare the value the save would store (grant tools sort, repository settings canonicalise), not the caller's spelling.
+    const parsed = parseChanges(changes, ctx);
+    const wanted = "kind" in parsed ? changes : parsed.changes;
+    const now = new Map((await read(tx, ws, wanted.map((x) => x.subject), ctx)).map((r) => [r.key, r]));
+    const overrides =
+      resetAware && changes.some((x) => x.value === null)
+        ? new Map(
+            z
+              .object({ subject_key: z.string(), overridden: z.boolean() })
+              .array()
+              .parse((await tx.query("select subject_key, overridden from core.subject_revs where workspace_id = $1 and subject_key = any($2)", [ws, changes.map((x) => subjectKey(x.subject))])).rows)
+              .map((r) => [r.subject_key, r.overridden]),
+          )
+        : undefined;
+    return wanted.flatMap((x) => {
+      const key = subjectKey(x.subject);
+      const r = now.get(key);
+      if (!r || r.rev === x.base) return [];
+      const same = x.value === null ? resetAware && resetAlready(r, !(overrides?.get(key) ?? false)) : canonicalJson(r.value ?? null) === canonicalJson(x.value);
+      return [staleWords(r.key, x.base, r, same)];
+    });
   }
 
   // The rating rules per tool: change_settings only for plain changes; record_decision only for the owner profile.
@@ -380,12 +427,11 @@ export function coreTools(store: Store, ports: SettingsPorts, now: () => Date) {
     return r;
   }
 
-  // An agent's settings change never pauses the chief of staff (the agent holding core.fleet_control, legacy's kernel.fleet-admin role) or
+  // An agent's settings change never pauses the chief of staff (the agent holding core.fleet_control) or
   // the fleet's settler, however it is filed: the owner's own save is not this path. Read under the same locks at prepare and execute.
-  // [legacy fleet-ops UNPAUSABLE]
   async function pausesUnpausable(tx: Tx, ws: WorkspaceId, effective: { key: string; before: unknown; after: unknown }[]): Promise<Refusal | undefined> {
     for (const e of effective) {
-      // The chief's role is its grant, so an agent never drops it (legacy roles were not an agent's to change).
+      // The chief's role is its grant, so an agent never drops it.
       const g = new RegExp(`^grant:[^:]+:${CORE_CONNECTION}$`).test(e.key);
       if (g && Array.isArray(e.before) && e.before.includes("fleet_control") && !(Array.isArray(e.after) && e.after.includes("fleet_control")))
         return refuse("never_paused", "the chief of staff keeps core.fleet_control: only the owner changes it");
@@ -401,18 +447,14 @@ export function coreTools(store: Store, ports: SettingsPorts, now: () => Date) {
   }
 
   // The fleet's settler resumes only a pause it made itself: a schedule or an agent it finds paused by anyone else (the owner, another agent,
-  // a seed) stays paused. Read under the subject locks the rating took, so the same check holds at prepare and again at execute. [legacy fleet_pauses]
+  // a seed) stays paused. Read under the subject locks the rating took, so the same check holds at prepare and again at execute.
   async function foreignResume(tx: Tx, ws: WorkspaceId, agent: AgentId, effective: { key: string; before: unknown; after: unknown }[]): Promise<Refusal | undefined> {
     const settles = await tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and settler and enabled", [ws, agent]);
     if (!settles.rowCount) return undefined;
     for (const e of effective) {
       const paused = /^schedule:[^:]+:paused$/.test(e.key) ? e.before === true && e.after === false : /^agent:[^:]+:enabled$/.test(e.key) ? e.before === false && e.after === true : false;
       if (!paused) continue;
-      const { rows } = await tx.query(
-        "select r.by, c.after from core.revision_changes c join core.revisions r on r.workspace_id = c.workspace_id and r.id = c.revision_id where c.workspace_id = $1 and c.subject_key = $2 order by c.rev desc limit 1",
-        [ws, e.key],
-      );
-      const last = z.object({ by: Actor, after: z.unknown() }).safeParse(rows[0]);
+      const last = await lastRevision(tx, ws, e.key);
       if (!last.success || last.data.by.kind !== "agent" || last.data.by.agent !== agent || last.data.after !== e.before)
         return refuse("not_your_pause", `${e.key} was not paused by you: you resume only your own pauses; resuming another's is the owner's`);
     }
@@ -456,11 +498,8 @@ const Claimant = z.object({ agent_id: AgentId, task_id: z.uuid().brand<"TaskId">
           if ("kind" in now$) return { outcome: "failed" as const, error: `${now$.code}: ${now$.why}` };
           if (now$.rating !== args.bound.rating || canonicalJson(now$.effective) !== canonicalJson(args.bound.effective)) {
             // A subject that moved on since the caller read it is the likelier cause: say so, with what to send.
-            const moved = (await read(tx, ws, args.changes.map((x) => x.subject), ctxOf(ws, ports, now()))).flatMap((r) => {
-              const x = args.changes.find((c) => subjectKey(c.subject) === r.key);
-              return x && r.rev !== x.base ? [staleWords(r.key, x.base, r, x.value)] : [];
-            });
-            if (moved.length) return { outcome: "failed" as const, error: `stale_base: ${moved.join("; ")}` };
+            const moved = await staleOf(tx, ws, args.changes, ctxOf(ws, ports, now()), true);
+            if (moved.length) return { outcome: "failed" as const, ...staleError(moved, takesBase(w.tool)) };
             return { outcome: "failed" as const, error: `rating_changed: ${args.changes.map((ch) => JSON.stringify(ch.subject)).join(", ")} changed since it was reviewed (now ${now$.rating}): file the change again` };
           }
           const saved = await save(
@@ -469,11 +508,20 @@ const Claimant = z.object({ agent_id: AgentId, task_id: z.uuid().brand<"TaskId">
             { changes: args.changes, by: { kind: "agent", agent: row.agent_id, attempt: z.string().min(1).brand<"AttemptId">().parse(row.attempt_id) }, authority: row.authority, via: "agent", effectKey: w.effectKey },
             ctxOf(ws, ports, now()),
           );
-          if ("kind" in saved) throw new SaveFailed(staleFailure(saved, args.changes) ?? `${saved.code}: ${saved.why}`);
+          if ("kind" in saved) {
+            if (saved.code === "stale_base") {
+              const moved = await staleOf(tx, ws, args.changes, ctxOf(ws, ports, now()), true);
+              if (moved.length) {
+                const failure = staleError(moved, takesBase(w.tool));
+                throw new SaveFailed(failure.error, failure.retryable === true);
+              }
+            }
+            throw new SaveFailed(`${saved.code}: ${saved.why}`, false);
+          }
           return { outcome: "delivered" as const, result: saved };
         });
       } catch (err) {
-        if (err instanceof SaveFailed) return { outcome: "failed", error: err.message };
+        if (err instanceof SaveFailed) return { outcome: "failed", error: err.message, ...(err.retryable ? { retryable: true as const } : {}) };
         throw err;
       }
     },
@@ -487,4 +535,11 @@ const Claimant = z.object({ agent_id: AgentId, task_id: z.uuid().brand<"TaskId">
 }
 
 // A refused save after the locks rolls its transaction back (the placeholder counters included) and fails the write.
-class SaveFailed extends Error {}
+class SaveFailed extends Error {
+  readonly retryable: boolean;
+
+  constructor(message: string, retryable: boolean) {
+    super(message);
+    this.retryable = retryable;
+  }
+}

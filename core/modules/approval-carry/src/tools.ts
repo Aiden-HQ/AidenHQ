@@ -2,7 +2,8 @@
 // `approval_carry_dismiss` is the module's one action: it records the request, and the module's own subscriber dismisses.
 import { RepoInput, repoNumberArgs, text, z, type HostApi } from "@aidenhq/core-sdk";
 import * as gh from "./checker.ts";
-import { bindingOf, waitingForApp } from "./evaluate.ts";
+import { waitingForApp } from "./queue.ts";
+import { bindingOf } from "./verdict.ts";
 import { allRepos, DEFAULT_MODEL, readSetting, repoSetting, validate } from "./settings.ts";
 
 const PrShape = { repo: z.string(), number: z.number().int().positive().optional() };
@@ -82,23 +83,29 @@ async function overview(_input: unknown, ctx: HostApi) {
   return { repos, problems: validate(setting.value) };
 }
 
-const Configure = z.strictObject({ repo: RepoInput, enabled: z.boolean().optional(), mode: z.enum(["observe", "enforce"]).optional(), model: z.string().optional(), remove: z.literal(true).optional() });
+const Edit = z.strictObject({ repo: RepoInput, enabled: z.boolean().optional(), mode: z.enum(["observe", "enforce"]).optional(), model: z.string().optional(), remove: z.literal(true).optional() });
+const Configure = z.strictObject({ edits: z.array(Edit).min(1) });
 
-/** The one change to `settings.approval_carry`. The owner's page only proposes it (the Board's Save applies it); an agent never changes it. */
+/** The one change to `settings.approval_carry`: every edit applied together to the saved setting at its revision. The owner's page only proposes it (the Board's Save applies it); an agent never changes it. */
 async function configure(input: unknown, ctx: HostApi) {
   if (ctx.call.ref) throw new Error("only the owner changes approval carry-forward, on its page");
-  const a = Configure.parse(input);
+  const { edits } = Configure.parse(input);
   const { value, rev } = await readSetting(ctx);
   const raw = typeof value === "object" && value !== null && !Array.isArray(value) ? value : {};
   const repos = { ...allRepos(raw) };
-  const name = own(a.repo);
-  if (a.remove) delete repos[name];
-  else repos[name] = { enabled: a.enabled ?? repos[name]?.enabled ?? true, mode: a.mode ?? repos[name]?.mode ?? "observe", model: a.model ?? repos[name]?.model ?? DEFAULT_MODEL };
+  const changes: string[] = [];
+  for (const a of edits) {
+    const name = own(a.repo);
+    const before = JSON.stringify(repos[name]);
+    if (a.remove) delete repos[name];
+    else repos[name] = { enabled: a.enabled ?? repos[name]?.enabled ?? true, mode: a.mode ?? repos[name]?.mode ?? "observe", model: a.model ?? repos[name]?.model ?? DEFAULT_MODEL };
+    if (JSON.stringify(repos[name]) !== before) changes.push(`${a.remove ? "stop" : "set"} ${name}`);
+  }
   const next = { repos };
   const bad = validate(next);
   if (bad.length) throw new Error(`that wouldn't work: ${bad.join("; ")}`);
   const same = JSON.stringify(next) === JSON.stringify({ repos: allRepos(raw) });
-  return { changes: same ? ["no changes"] : [`${a.remove ? "stop" : "set"} ${name}`], _aidenhq: { settings_change: same ? [] : [{ kind: "setting", key: "approval_carry", value: next, base: rev }] } };
+  return { changes: same ? ["no changes"] : changes, _aidenhq: { settings_change: same ? [] : [{ kind: "setting", key: "approval_carry", value: next, base: rev }] } };
 }
 
 export const approvalCarryTools = { approval_carry_status: status, approval_carry_verify: verify, approval_carry_dismiss: dismiss, approval_carry_overview: overview, approval_carry_configure: configure };
@@ -110,7 +117,7 @@ export const DECLARED = {
     approval_carry_status: { description: "A pull request's current approval verdict: pass or fail, why, and how each approval stands against the current head.", input_schema: obj(PR, ["repo"]) },
     approval_carry_verify: { description: "Whether the pull request's approval check passes for exactly this head as it stands now (read right before a merge or an enqueue). A check that no longer matches the pull request answers false and is judged again.", input_schema: obj({ ...PR, head: { type: "string" } }, ["repo", "head"]) },
     approval_carry_dismiss: { description: "Dismiss the approvals the failing check could not carry to this head and ask their reviewers again; GitHub's own approval and code-owner rules then ask for a fresh review. Enforce mode only, and only while the check fails for approvals it could not carry.", input_schema: obj({ ...PR, head: { type: "string" } }, ["repo", "head"]) },
-    approval_carry_configure: { description: "Turn approval carry-forward on or off for a repository, switch it between observe and enforce, or set its model: { repo, enabled?, mode?, model?, remove? }. The owner's page only proposes it: Save applies it. Agents never change it.", input_schema: obj({ repo: { type: "string", description: "owner/name or the repository's GitHub address" }, enabled: { type: "boolean" }, mode: { enum: ["observe", "enforce"] }, model: { type: "string" }, remove: { type: "boolean" } }, ["repo"]) },
+    approval_carry_configure: { description: "Turn approval carry-forward on or off for repositories, switch them between observe and enforce, or set their models, several repositories in one call: { edits: [{ repo, enabled?, mode?, model?, remove? }] }. The owner's page only proposes it: Save applies it. Agents never change it.", input_schema: obj({ edits: { type: "array", minItems: 1, items: obj({ repo: { type: "string", description: "owner/name or the repository's GitHub address" }, enabled: { type: "boolean" }, mode: { enum: ["observe", "enforce"] }, model: { type: "string" }, remove: { type: "boolean" } }, ["repo"]) } }, ["edits"]) },
     approval_carry_overview: { description: "The board page's view: each enabled repository's mode, model and open pull requests with their verdicts.", input_schema: obj({}) },
   },
 };

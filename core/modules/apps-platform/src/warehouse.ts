@@ -3,7 +3,7 @@ import { z, isMap } from "@aidenhq/core-sdk";
 import { createHash } from "node:crypto";
 import { Refused, pageRows, parse, who } from "./util.ts";
 
-// The warehouse tools (ported from apps-mcp sources.ts): every source view is readable by every agent granted them, as the
+// The warehouse tools: every source view is readable by every agent granted them, as the
 // agents' reader login (the kernel's `warehouse.read`), whose grants are the real control. `source_new` and `source_ack` keep
 // each agent's own cursor over a view (`seq` allocated in commit order, so `seq > cursor` never misses a late commit).
 
@@ -17,7 +17,8 @@ const BYTES = 200_000;
 const SOURCE_BYTES = 40_000;
 const SOURCE_ROW_CHARS = 3_000;
 const PAGE_CHARS = 12_000;
-const ROW_CHARS = 20_000;
+// A warehouse_query row's JSON is cut here, so one row (escaped, if cut) and its continuation always fit what the model reads.
+const ROW_CHARS = 6_000;
 const VIEW = /^(src_[a-z0-9_]+)\.([a-z_][a-z0-9_]*)$/;
 const ident = (s: string) => `"${s.replaceAll('"', '""')}"`;
 const rowText = (alias: string, chars = ROW_CHARS) => `left((to_jsonb(${alias}) - 'tsv')::text, ${chars})`;
@@ -54,17 +55,20 @@ function parseRows(rows: { r?: unknown }[]): { rows: Record<string, unknown>[]; 
 
 const Query = z.strictObject({ sql: z.string().min(1).max(20_000), limit: z.number().int().min(1).max(500).optional(), cursor: z.number().int().min(0).optional() });
 
-/** One read-only SELECT on the shared warehouse: 15 s, at most 200 rows, whole rows up to about 4k characters a reply. */
+/** One read-only SELECT on the shared warehouse: 15 s, whole rows up to about 4k characters a reply, from `cursor` on. */
 export async function warehouseQuery(input: unknown, ctx: HostApi): Promise<unknown> {
   const a = parse(Query, input, "warehouse_query");
   const body = a.sql.trim().replace(/;\s*$/, "");
   if (!body) throw new Refused("empty query");
-  const inner = `SELECT row_number() OVER () AS n, ${rowText("_q")} AS r FROM (${body}\n) _q LIMIT ${ROWS + 1}`;
-  const raw = await read(ctx, capped(inner, BYTES), [], [await ownSchema(ctx), "src_meta"]);
+  // The cursor is applied before the row and byte caps, so every row of the result is reachable; the first row always comes.
+  const from = a.cursor ?? 0;
+  const inner = `SELECT row_number() OVER () AS n, ${rowText("_q")} AS r FROM (${body}\n) _q OFFSET ${from} LIMIT ${ROWS + 1}`;
+  const raw = await read(ctx, capped(inner, BYTES, true), [], [await ownSchema(ctx), "src_meta"]);
   const got = parseRows(raw.slice(0, ROWS));
-  const truncated = got.cut || raw.length > ROWS || got.rows.some((x) => "_truncated_row" in x);
-  const page = pageRows(got.rows, { ...(a.cursor !== undefined ? { offset: a.cursor } : {}), ...(a.limit ? { limit: a.limit } : {}) });
-  return { rows: page.rows, truncated, ...(page.more ? { more: page.more } : {}) };
+  const page = pageRows(got.rows, { ...(a.limit ? { limit: a.limit } : {}) });
+  const next = from + page.rows.length;
+  const more = page.rows.length < got.rows.length || got.cut || raw.length > ROWS;
+  return { rows: page.rows, truncated: page.rows.some((x) => "_truncated_row" in x), ...(more ? { more: `more rows: call again with cursor ${next}` } : {}) };
 }
 
 // ---- Source streams ----
@@ -113,12 +117,39 @@ const columnOf = (s: Stream, candidates: readonly string[]) => candidates.find((
 // The column a first read looks back a day on.
 const timeOf = (s: Stream) => ["ingested_at", "observed_at", "updated_at"].find((c) => s.cols.has(c));
 
-/** The cursor a read keeps: '' unfiltered, else a hash of its scopes and words (include_baseline only adds rows, so it is no part of it). */
-export function filterKey(f: Filter): string {
-  const list = (x?: string[]) => [...new Set(x ?? [])].sort();
-  const n = { channels: list(f.channels), repos: list(f.repos), projects: list(f.projects), q: f.q?.trim() ?? "" };
+// A GitHub board key (`owner/number`) has a case-insensitive owner and a numeric board number: match a filter on the
+// canonical stored key whichever casing the caller uses. Other project-like values (a Jira key, a space key) stay exact.
+const canonicalProject = (v: string): string => {
+  const at = v.indexOf("/");
+  return at > 0 && /^\d+$/.test(v.slice(at + 1)) ? `${v.slice(0, at).toLowerCase()}${v.slice(at)}` : v;
+};
+const filterValues = (s: Stream, k: (typeof FILTERS)[number][0], list: readonly string[] | undefined): string[] => {
+  const values = [...(list ?? [])];
+  return k === "projects" && s.schema === "src_github" ? values.map(canonicalProject) : values;
+};
+
+const hashFilter = (n: { channels: string[]; repos: string[]; projects: string[]; q: string }): string => {
   if (!n.channels.length && !n.repos.length && !n.projects.length && !n.q) return "";
   return createHash("sha256").update(JSON.stringify(n)).digest("hex").slice(0, 16);
+};
+
+/** The cursor a read keeps: '' unfiltered, else a hash of its scopes and words (include_baseline only adds rows, so it is no part of it). GitHub project scopes hash their canonical key, so either owner casing is one cursor. */
+function filterKey(s: Stream, f: Filter): string {
+  const list = (k: (typeof FILTERS)[number][0], x?: string[]) => [...new Set(filterValues(s, k, x))].sort();
+  return hashFilter({ channels: list("channels", f.channels), repos: list("repos", f.repos), projects: list("projects", f.projects), q: f.q?.trim() ?? "" });
+}
+
+/** The key a GitHub project filter kept before canonicalization, so an existing mixed-case cursor still applies. */
+const rawFilterKey = (f: Filter): string => {
+  const list = (x?: string[]) => [...new Set(x ?? [])].sort();
+  return hashFilter({ channels: list(f.channels), repos: list(f.repos), projects: list(f.projects), q: f.q?.trim() ?? "" });
+};
+
+/** The filter's cursor key and every key a read starts from: its own, the pre-canonical spelling when it differs, and the unfiltered one. */
+export function cursorKeys(s: Stream, f: Filter): { key: string; keys: string[] } {
+  const key = filterKey(s, f);
+  const raw = s.schema === "src_github" && (f.projects ?? []).some((v) => canonicalProject(v) !== v) ? rawFilterKey(f) : key;
+  return { key, keys: [...new Set(["", key, raw])] };
 }
 const TOKEN = /^(\d{1,18})(?:\.([0-9a-f]{16}))?$/;
 
@@ -134,7 +165,7 @@ function whereOf(s: Stream, f: Filter, cursor: number | null, p: (x: unknown) =>
     if (!list?.length) continue;
     const col = columnOf(s, candidates);
     if (!col) throw new Refused(`${s.schema}.${s.view} has no ${k} filter (it needs a ${candidates.join(", ")} column)`);
-    where.push(`${ident(col)} = ANY(${p(list)}::text[])`);
+    where.push(`${ident(col)} = ANY(${p(filterValues(s, k, list))}::text[])`);
   }
   if (f.q) {
     if (!s.cols.has("tsv")) throw new Refused(`${s.schema}.${s.view} has no full-text column; q works on views with a tsv column`);
@@ -170,10 +201,10 @@ export function exportRowsSql(o: { s: Stream; f: Filter; cursor: number | null; 
   return { text: capped(inner, bytes, true), values };
 }
 
-/** The position a read of `view` under `key` starts after, and the view's newest seq: the later of the filter's own cursor and the unfiltered one, unless a stored one is past the newest row (a seq reset). */
-export async function readCursor(ctx: HostApi, o: { agent: string; s: Stream; view: string; key: string }): Promise<{ cursor: number | null; newest: number | null }> {
-  const { agent, s, view, key } = o;
-  const cur = await ctx.db.query("select seq from cursors where agent = $1 and view = $2 and filter_key in ('', $3)", [agent, view, key]);
+/** The position a read of `view` under `keys` starts after, and the view's newest seq: the later of the filter's own cursors and the unfiltered one, unless a stored one is past the newest row (a seq reset). */
+export async function readCursor(ctx: HostApi, o: { agent: string; s: Stream; view: string; keys: string[] }): Promise<{ cursor: number | null; newest: number | null }> {
+  const { agent, s, view, keys } = o;
+  const cur = await ctx.db.query("select seq from cursors where agent = $1 and view = $2 and filter_key = ANY($3::text[])", [agent, view, keys]);
   const top = await read(ctx, `SELECT max(seq) AS seq FROM ${ident(s.schema)}.${ident(s.view)}`);
   const newest = top[0]?.seq == null ? null : Number(top[0].seq);
   const stored = cur.rows.length ? Math.max(...cur.rows.map((r) => Number(r.seq))) : null;
@@ -197,17 +228,19 @@ export async function checkScopes(ctx: HostApi, s: Stream, f: Filter, siblings: 
   for (const [k, candidates] of FILTERS) {
     const want = [...new Set(f[k] ?? [])];
     if (!want.length) continue;
+    const match = filterValues(s, k, want);
     // A changes view has rows only for changed entities, so every view of the same source counts.
     const homes = [...siblings.values()].flatMap((x) => {
       const col = columnOf(x, candidates);
       return col ? [{ ...x, col }] : [];
     });
     const exists = (u: string) => homes.map((h) => `EXISTS (SELECT 1 FROM ${ident(h.schema)}.${ident(h.view)} WHERE ${ident(h.col)} = ${u})`).join(" OR ");
-    const missing = homes.length ? await read(ctx, `SELECT u FROM unnest($1::text[]) u WHERE NOT (${exists("u")})`, [want]) : want.map((u) => ({ u }));
+    const missing = homes.length ? await read(ctx, `SELECT u FROM unnest($1::text[]) u WHERE NOT (${exists("u")})`, [match]) : match.map((u) => ({ u }));
     const every = homes.map((h) => `SELECT ${ident(h.col)} AS s FROM ${ident(h.schema)}.${ident(h.view)}`).join(" UNION ");
     for (const m of missing.slice(0, 5)) {
-      const u = z.string().parse(m.u);
-      const like = `%${(u.split("/").pop() ?? u).toLowerCase().replace(/[\\%_]/g, "\\$&")}%`;
+      const key = z.string().parse(m.u);
+      const u = want.find((v) => filterValues(s, k, [v])[0] === key) ?? key;
+      const like = `%${(key.split("/").pop() ?? key).toLowerCase().replace(/[\\%_]/g, "\\$&")}%`;
       const near = every ? await read(ctx, `SELECT s FROM (${every}) x WHERE s ILIKE $1 ORDER BY s LIMIT 6`, [like]) : [];
       const some = near.length ? near : every ? await read(ctx, `SELECT s FROM (${every}) x WHERE s IS NOT NULL ORDER BY s LIMIT 10`) : [];
       bad.push(`${u} (${near.length ? "did you mean" : "some that exist:"} ${some.map((r) => String(r.s)).join(", ")})`);
@@ -225,13 +258,13 @@ export async function sourceNew(input: unknown, ctx: HostApi): Promise<unknown> 
   const limit = asked ?? 100;
   const agent = (await who(ctx)).key;
   const { stream: s, siblings } = await pick(ctx, view);
-  const key = filterKey(filter);
+  const { key, keys } = cursorKeys(s, filter);
   newRowsSql(s, filter, null, limit);
   // A view may keep a null tsv column only so views over it keep working (it has rows, none searchable): q on it would read nothing and say nothing.
   if (filter.q && (await read(ctx, `SELECT EXISTS (SELECT 1 FROM ${ident(s.schema)}.${ident(s.view)}) AND NOT EXISTS (SELECT 1 FROM ${ident(s.schema)}.${ident(s.view)} WHERE tsv IS NOT NULL) AS never`))[0]?.never) throw new Refused(`${s.schema}.${s.view} has no full-text column; q works on views with a tsv column`);
   await checkScopes(ctx, s, filter, siblings);
   // A filtered read starts after the later of its own cursor and the unfiltered one (whose reads covered every scope), or a day back.
-  const cur = await ctx.db.query("select seq from cursors where agent = $1 and view = $2 and filter_key in ('', $3)", [agent, view, key]);
+  const cur = await ctx.db.query("select seq from cursors where agent = $1 and view = $2 and filter_key = ANY($3::text[])", [agent, view, keys]);
   // A view's rows are never deleted, so its seq only grows: a stored cursor past the newest seq cannot be a read position
   // in this view, and would keep `seq > cursor` false forever.
   const top = await read(ctx, `SELECT max(seq) AS seq FROM ${ident(s.schema)}.${ident(s.view)}`);
@@ -320,7 +353,7 @@ export async function sourceAck(input: unknown, ctx: HostApi): Promise<{ view: s
 
 // ---- The owner's Claude's look at the sources (the owner MCP's source_sample) ----
 
-// Small: the owner MCP fences every string of the reply on its own, which adds to its size (legacy apps-mcp sources.ts).
+// Small: the owner MCP fences every string of the reply on its own, which adds to its size.
 const SAMPLE = { rows: 10, field: 200, bytes: 3000 };
 const Ident = z.string().regex(/^[a-z_][a-z0-9_]{0,62}$/);
 const SampleArgs = z.strictObject({ source: Ident.optional(), view: Ident.optional(), limit: z.number().int().min(1).max(SAMPLE.rows).optional() });

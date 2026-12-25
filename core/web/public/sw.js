@@ -3,6 +3,7 @@
 // A decision's Approve and Reject decide as this browser's paired device: its key, stored in IndexedDB when the Board
 // turned notifications on (phone.ts), goes in a header, never in the address. The buttons show only where the browser
 // shows two actions and the key is held; a refused tap (decided, changed, the device removed) opens the card instead.
+// A module's question is answered the same way, on buttons that name its options; where they don't all fit, a tap opens the chat.
 
 const KEY = { db: "aidenhq-push", store: "device", name: "key" };
 const deviceKey = () =>
@@ -31,6 +32,7 @@ const BUTTONS = [
   { action: "approve", title: "Approve" },
   { action: "reject", title: "Reject" },
 ];
+const questionOf = (p) => (p && typeof p.id === "string" && Array.isArray(p.options) && p.options.length > 0 && p.options.every((o) => typeof o === "string") ? { id: p.id, options: p.options } : null);
 const decisionOf = (p) => (p && typeof p.id === "string" && typeof p.digest === "string" ? { id: p.id, digest: p.digest } : null);
 
 self.addEventListener("install", () => self.skipWaiting());
@@ -43,17 +45,20 @@ self.addEventListener("push", (event) => {
   // ignore: a push with no JSON data shows the default
   } catch {}
   const decision = decisionOf(p.decision);
+  const question = decision ? null : questionOf(p.question);
   event.waitUntil(
     (async () => {
-      // The buttons are the worker's own: a push names only the decision, never what a button says or does.
-      const actions = decision && (self.Notification?.maxActions ?? 0) >= 2 && (await deviceKey()) ? BUTTONS : [];
+      // The buttons are the worker's own: a push names only the decision, or a question and its options, never
+      // what a button does.
+      const wanted = decision ? BUTTONS : question ? question.options.map((title, i) => ({ action: `option:${i}`, title })) : [];
+      const actions = wanted.length && (self.Notification?.maxActions ?? 0) >= wanted.length && (await deviceKey()) ? wanted : [];
       // A notification with the buttons carries the worker's own headline too: the kernel checks the body it shows.
-      await self.registration.showNotification(actions.length ? "Approval needed" : p.title || "AidenHQ", {
+      await self.registration.showNotification(actions.length ? (decision ? "Approval needed" : "Needs your answer") : p.title || "AidenHQ", {
         body: p.body || "",
         tag: p.tag,
         silent: Boolean(p.silent),
         icon: "/icon-192.png",
-        data: { url: p.url || "/#/", decision: actions.length ? decision : null },
+        data: { url: p.url || "/#/", decision: actions.length ? decision : null, question: actions.length ? question : null },
         actions,
       });
       try {
@@ -79,26 +84,34 @@ const open = async (url) => {
 
 self.addEventListener("notificationclick", (event) => {
   const n = event.notification;
-  const { url, decision } = n.data || {};
+  const { url, decision, question } = n.data || {};
   const d = decisionOf(decision);
-  if (!d || (event.action !== "approve" && event.action !== "reject")) {
+  const q = questionOf(question);
+  const option = q && /^option:[0-2]$/.test(event.action) ? Number(event.action.slice(7)) : null;
+  // The text it was made under goes with it: the kernel takes a tap only beneath its own words for this decision or question.
+  const tap =
+    d && (event.action === "approve" || event.action === "reject")
+      ? { path: `/api/decisions/${encodeURIComponent(d.id)}`, body: { digest: d.digest, decision: event.action, shown: n.body } }
+      : option !== null
+        ? { path: `/api/questions/${encodeURIComponent(q.id)}`, body: { option, label: q.options[option], shown: n.body } }
+        : null;
+  if (!tap) {
     n.close();
     event.waitUntil(open(url || "/#/"));
     return;
   }
-  // Approve or Reject: exactly the revision this notification showed, decided once. Done closes the notification;
-  // anything else opens the card, which shows how it stands.
+  // Exactly what this notification showed, decided or answered once. Done closes the notification; anything else opens the
+  // card or chat, which shows how it stands.
   event.waitUntil(
     (async () => {
       const key = await deviceKey();
       const ok =
         key &&
-        (await fetch(`/api/decisions/${encodeURIComponent(d.id)}`, {
+        (await fetch(tap.path, {
           method: "POST",
           credentials: "omit",
           headers: { "content-type": "application/json", "x-aidenhq-device": key },
-          // The text it was made under: the kernel decides only beneath its own words for this decision.
-          body: JSON.stringify({ digest: d.digest, decision: event.action, shown: n.body }),
+          body: JSON.stringify(tap.body),
         }).then(
           (r) => r.ok,
           () => false,

@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { Banner, Button } from "../../ui";
 import "./build-in-claude.css";
+import { errText } from "../../util.js";
 
 // Build in Claude (docs/design/build-in-claude.md): copies a short prompt the owner pastes into Claude Code or Codex. The template is
 // this file's (the one place the words live); it is filled with what the owner typed, the connect commands (the ones Settings,
@@ -25,7 +26,7 @@ export const claudeCodeConnect = (origin: string) => `claude mcp add -s user --t
 export const codexConnect = (origin: string) => `codex mcp add aidenhq --url ${origin}/mcp`;
 
 /** The template with its brackets filled. The owner's text goes in last and with its closing fence line made harmless, so it can't end its own fence or fill another bracket. */
-export function buildPrompt(template: string, o: { kind: "app" | "teammate"; description: string; origin: string }): string {
+function buildPrompt(template: string, o: { kind: "app" | "teammate"; description: string; origin: string }): string {
   const connect = `   Claude Code: ${claudeCodeConnect(o.origin)}, then /mcp, choose aidenhq, Authenticate.\n   Codex CLI: ${codexConnect(o.origin)}`;
   const words = o.description.trim().slice(0, 4000).replaceAll(">>>", "> > >");
   return template.replaceAll("{{kind}}", o.kind).replaceAll("{{connect}}", connect).replace("{{description}}", () => words);
@@ -42,10 +43,10 @@ export function useBuildInClaude(kind: "app" | "teammate") {
       const copied = (await navigator.clipboard?.writeText(text).then(() => true, () => false)) ?? false;
       setDone({ text, copied });
     } catch (e) {
-      setError(`Couldn't prepare the prompt: ${(e as Error).message}`);
+      setError(`Couldn't prepare the prompt: ${errText(e)}`);
     }
   }
-  const lands = kind === "app" ? "Claude posts its plan and each step here; the app shows on this page." : "Claude posts its plan and each step; the teammate shows on Team.";
+  const lands = kind === "app" ? "Claude posts its plan and each step here; the app shows on this page." : "Claude posts its plan and each step; the agent shows on Team.";
   const panel: ReactNode = error ? (
     <Banner tone="danger">{error}</Banner>
   ) : done ? (

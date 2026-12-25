@@ -1,4 +1,4 @@
-// Once a cutover is final the updater removes what legacy left behind (`LegacyHost.leftovers`): its runtime and scratch data at once,
+// Once a cutover is final the updater removes what legacy left behind (`legacyLeftovers`): its runtime and scratch data at once,
 // and the stores a rollback to legacy would need once the rollback window ends. The list is resolved once and recorded in
 // legacy-reclaim.json beside cutover.json, with each item's size measured before anything goes, so each stage runs once, a crash
 // resumes it, and the owner's notice still carries the sizes. Only listed paths under the legacy user's home or checkout are removed,
@@ -12,22 +12,22 @@ import type { Result } from "./host.ts";
 import type { Leftovers } from "./legacy-host.ts";
 
 /** How long legacy's databases stay after the cutover settled `good`: the new core's 5-day soak plus two days' margin. */
-export const ROLLBACK_WINDOW_MS = 7 * 24 * 60 * 60_000;
+const ROLLBACK_WINDOW_MS = 7 * 24 * 60 * 60_000;
 
 const Stage = z.enum(["final", "window"]);
 type Stage = z.infer<typeof Stage>;
 /** `bytes`: measured before any removal; absent until then, null when it could not be read. `link`: the path is a link (it goes, its target stays). */
 const Item = z.object({ kind: z.enum(["path", "volume", "image"]), ref: z.string(), stage: Stage, base: z.string().nullable(), baseReal: z.string().nullable(), bytes: z.number().nullable().optional(), link: z.boolean().optional() });
 type Item = z.infer<typeof Item>;
-export const LegacyReclaim = z.object({
+const LegacyReclaim = z.object({
   attempt: z.string(),
   items: z.array(Item),
   kept: z.array(z.object({ ref: z.string(), stage: Stage, why: z.string() })),
   done: z.object({ final: z.string().nullable(), window: z.string().nullable() }),
 });
-export type LegacyReclaim = z.infer<typeof LegacyReclaim>;
+type LegacyReclaim = z.infer<typeof LegacyReclaim>;
 
-export type LegacyReclaimStep =
+type LegacyReclaimStep =
   | { kind: "none" }
   | { kind: "refused"; why: string }
   | { kind: "resolve" }
@@ -38,7 +38,7 @@ export type LegacyReclaimStep =
 export const windowEnd = (cut: CutoverState): Date => new Date(Date.parse(cut.at) + ROLLBACK_WINDOW_MS);
 
 /** What to do now, given the cutover's record and this file's. */
-export function decideLegacyReclaim(cut: CutoverState | null, rec: LegacyReclaim | null, now: Date): LegacyReclaimStep {
+function decideLegacyReclaim(cut: CutoverState | null, rec: LegacyReclaim | null, now: Date): LegacyReclaimStep {
   if (!cut) return { kind: "none" };
   if (cut.phase !== "good" || !cut.settled) return { kind: "refused", why: `the cutover is ${cut.phase}${cut.settled ? "" : " and not settled"}, so legacy may still need its data` };
   if (!Number.isFinite(Date.parse(cut.at))) return { kind: "refused", why: "the cutover recorded no time it settled" };
@@ -62,7 +62,7 @@ export type DiskView = { real(p: string): string | null; children(p: string): st
  * checkout, the checkout or home themselves, or anything inside a path the new core keeps (`protect`, by its name and by where it
  * really is). A folder holding a kept path goes entry by entry around it, and scratch holding rollback data waits for the window.
  */
-export function planLegacyReclaim(left: Leftovers, protect: string[], attempt: string, disk: DiskView): LegacyReclaim {
+function planLegacyReclaim(left: Leftovers, protect: string[], attempt: string, disk: DiskView): LegacyReclaim {
   const items: Item[] = [];
   const kept: LegacyReclaim["kept"] = [];
   const unresolved = left.protect.filter((p) => !isAbsolute(p) || p.includes("$"));
@@ -98,7 +98,7 @@ export function planLegacyReclaim(left: Leftovers, protect: string[], attempt: s
 
 type Run = (argv: string[], o?: { timeoutMs?: number }) => Promise<Result>;
 
-export type LegacyReclaimDeps = {
+type LegacyReclaimDeps = {
   run: Run;
   cutover(): Promise<CutoverState | null>;
   /** legacy-reclaim.json's text, or null when absent. */

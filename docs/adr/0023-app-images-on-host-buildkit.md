@@ -14,7 +14,8 @@ what deploys. A build outlasting its tool call is handed to the kernel, which fi
 
 ## Consequences
 Builds share the daemon's cache and image store, as legacy's did, and reach the default bridge network. Third-party modules'
-apps build nowhere. The updater caps the build cache every 4 hours.
+apps build nowhere: they deploy digest-pinned images only, and the kernel refuses a build or preview of one (owner,
+2026-12-11). The updater caps the build cache every 4 hours.
 
 ## Supersedes
 none

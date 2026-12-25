@@ -1,5 +1,5 @@
 // The owner MCP's apps tools. `apps` lists the apps and the builds under way, read through the apps platform's own page tool
-// (the owner's Board route, so the module's grants and checks apply). `build_guide` serves the process the owner's own Claude
+// (the owner's Board route, so the module's grants and checks apply). `build_guide` serves the process the owner's own coding agent
 // follows to build an app or a teammate: the product's text, in pages, then this instance's facts. The files hold every rule
 // (the guide is assembled from them, never copied), so it always matches the version that runs.
 import { existsSync, readFileSync } from "node:fs";
@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { z } from "zod";
 import { refuse, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
 import type { ToolResult } from "../writes/index.ts";
-import { isRefusal } from "./route.ts";
+import { isRefusal, refusalOf } from "./route.ts";
 import { ownerTool, type OwnerTool, type ToolCtx } from "./mcp.ts";
 
 const fail = (r: unknown): r is Refusal => isRefusal(r);
@@ -22,10 +22,9 @@ type AppsToolsDeps = {
   base?(): Promise<string | null>;
   /**
    * One of the apps platform's own tools as the owner (the module acts for the owner, never for an agent): a read through the
-   * module host's read path, or, given the action's `key`, a write as the owner's own action on the write record. Absent, the
-   * tools that need it refuse.
+   * module host's read path, or, given the action's `key`, a write as the owner's own action on the write record.
    */
-  tool?(ws: WorkspaceId, user: UserId, c: { tool: string; args: Record<string, unknown>; key?: string }): Promise<ToolResult>;
+  tool(ws: WorkspaceId, user: UserId, c: { tool: string; args: Record<string, unknown>; key?: string }): Promise<ToolResult>;
 };
 
 type Source = { title: string; file: string; heading?: string };
@@ -33,8 +32,8 @@ type Source = { title: string; file: string; heading?: string };
 const MATERIAL: Record<"app" | "teammate", Source[]> = {
   app: [
     { title: "tasks/skills/look-first/SKILL.md", file: "tasks/skills/look-first/SKILL.md" },
-    { title: "apps-platform/agents/app-maintainer/AGENTS.md#A new app", file: "apps-platform/agents/app-maintainer/AGENTS.md", heading: "A new app" },
-    { title: "engineering/skills/write-code/references/apps.md", file: "engineering/skills/write-code/references/apps.md" },
+    { title: "apps-platform/skills/new-app/SKILL.md#A new app", file: "apps-platform/skills/new-app/SKILL.md", heading: "A new app" },
+    { title: "apps-platform/skills/new-app/references/apps.md", file: "apps-platform/skills/new-app/references/apps.md" },
     { title: "apps-platform/design-system/guidelines.md", file: "apps-platform/design-system/guidelines.md" },
     { title: "apps-platform/design-system/review-checklist.md", file: "apps-platform/design-system/review-checklist.md" },
   ],
@@ -77,7 +76,7 @@ function paged(text: string, size = GUIDE_PAGE): string[] {
 }
 
 /** The guide's text for a kind: its process, then each piece of material under its source path. A file the product lacks is named, never skipped. */
-function guideText(root: string, kind: "app" | "teammate"): { text: string } | { missing: string[] } {
+export function guideText(root: string, kind: "app" | "teammate"): { text: string } | { missing: string[] } {
   const file = (rel: string) => (existsSync(join(root, rel)) ? readFileSync(join(root, rel), "utf8") : undefined);
   const guide = file(GUIDE);
   const material = MATERIAL[kind].map((s) => ({ s, text: file(s.file) }));
@@ -105,8 +104,6 @@ const Listed = z.array(z.unknown()).transform((rows): { apps: unknown[]; builds:
   const obj = rows.filter((r): r is Record<string, unknown> => typeof r === "object" && r !== null && !Array.isArray(r));
   return { apps: obj.filter((r) => r.build_only !== true), builds: obj.flatMap((r) => (r.build ? [r.build] : [])) };
 });
-const AppsAnswer = z.object({ result: z.unknown() });
-const Teammates = z.object({ rows: z.array(z.object({ name: z.string(), job: z.string(), onTeam: z.boolean() }).loose()).default([]) }).loose();
 const ConnRows = z.array(z.object({ connection: z.string(), tool: z.string(), access: z.string() }));
 
 export function appsOwnerTools(d: AppsToolsDeps): OwnerTool[] {
@@ -116,20 +113,17 @@ export function appsOwnerTools(d: AppsToolsDeps): OwnerTool[] {
   };
   // The apps platform's app_list as the owner's page route answers it: the app rows (each with its build record, if any).
   const list = async (call: ToolCtx["call"]): Promise<z.infer<typeof Listed> | Refusal> => {
-    const r = await call("POST", "/api/pages/:id/tools/:tool", { params: { id: "apps", tool: "app_list" }, input: { arguments: {} } });
+    const r = await call("POST /api/pages/:id/tools/:tool", { params: { id: "apps", tool: "app_list" }, input: { arguments: {} } });
     if (fail(r)) return r;
-    const parsed = Listed.safeParse(AppsAnswer.parse(r).result);
+    const parsed = Listed.safeParse(r.result);
     return parsed.success ? parsed.data : refuse("tool_failed", "the apps platform answered no list of apps");
   };
 
   // The module's answer, or its refusal: a tool that refuses before changing anything answers `{ ok: false, error }`.
   const own = async (c: ToolCtx, tool: string, args: Record<string, unknown>, write: boolean): Promise<Record<string, unknown> | Refusal> => {
-    if (!d.tool) return refuse("not_wired", "the apps platform is not running");
     // Each write is its own action (a fresh key): a repeated stage update is a new update, never a stale replay.
     const r = await d.tool(c.ws, c.user, { tool, args, ...(write ? { key: `mcp:${tool}:${crypto.randomUUID()}` } : {}) });
-    if (r.kind === "refused") return refuse(r.code, r.why);
-    if (r.kind === "failed") return refuse("tool_failed", r.error.slice(0, 300));
-    if (r.kind === "unknown") return refuse("delivery_unknown", "the apps platform may or may not have acted: call apps to see");
+    if (r.kind !== "ok") return refusalOf(r, "the apps platform may or may not have acted: call apps to see");
     const out = Obj.safeParse(r.result);
     if (!out.success) return refuse("tool_failed", "the apps platform answered no object");
     if (out.data.ok === false) return refuse("invalid_input", String(out.data.error ?? "refused").slice(0, 500));
@@ -155,10 +149,10 @@ export function appsOwnerTools(d: AppsToolsDeps): OwnerTool[] {
     ownerTool({
       name: "app_build_update",
       description:
-        "Report an app (or, with kind teammate, a teammate) you are building in Claude Code to the Apps page's Studio: create or update its build record (send only what changed; the first call needs name, title and task: create_task makes one). Stages: plan (set plan_url once the plan is published in Primer), design, build (pr, checks), live.",
+        "Report an app (or, with kind teammate, an agent) you are building in Claude Code to the Apps page's Studio: create or update its build record (send only what changed; the first call needs name, title and task: create_task makes one). Stages: plan (set plan_url once the plan is published in Primer), design, build (pr, checks), live.",
       input: z.object({
         kind: z.enum(["app", "teammate"]).optional().describe("app (the default) or teammate"),
-        name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/).describe("the app's name (kebab) or the teammate's agent key, the same on every call"),
+        name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/).describe("the app's name (kebab) or the agent's key, the same on every call"),
         title: z.string().min(1).max(80).optional(),
         does: z.string().max(200).optional(),
         task: z.string().min(1).max(64).optional().describe("the task that tracks this build (identifier, e.g. WOR-123)"),
@@ -178,7 +172,7 @@ export function appsOwnerTools(d: AppsToolsDeps): OwnerTool[] {
     }),
     ownerTool({
       name: "apps",
-      description: "The apps this instance runs (name, title, what it does, owner, whether it is healthy and its newest deploy) and the builds under way (an app or teammate being designed, built or going live). Start here before building, to see whether an app already does it.",
+      description: "The apps this instance runs (name, title, what it does, owner, whether it is healthy and its newest deploy) and the builds under way (an app or agent being designed, built or going live). Start here before building, to see whether an app already does it.",
       input: z.object({}),
       access: "read",
       async run(c) {
@@ -190,7 +184,7 @@ export function appsOwnerTools(d: AppsToolsDeps): OwnerTool[] {
     ownerTool({
       name: "build_guide",
       description:
-        "Start here to build an app or teammate with your own Claude: the current, official process for this instance, in pages (read each next_cursor to the end). The first pages are the product's own text; the last are this instance's facts (connection tools read/write, existing apps and teammates, design tokens). It ends with propose_module.",
+        "Start here to build an app or agent with your own Claude: the current, official process for this instance, in pages (read each next_cursor to the end). The first pages are the product's own text; the last are this instance's facts (connection tools read/write, existing apps and teammates, design tokens). It ends with propose_module.",
       input: z.object({ kind: z.enum(["app", "teammate"]), cursor: z.string().regex(/^\d{1,9}$/).optional().describe("next_cursor from the previous page") }),
       access: "read",
       async run(c, a) {
@@ -201,7 +195,7 @@ export function appsOwnerTools(d: AppsToolsDeps): OwnerTool[] {
         const text = paged(guide.text);
         // The instance's facts, one short line each; every string is fenced as the data it is.
         const apps = await list(c.call);
-        const team = Teammates.safeParse(await c.call("GET", "/api/teammates"));
+        const team = await c.call("GET /api/teammates");
         const tools = ConnRows.parse((await c.store.pool.query("select connection, tool, access from core.tools where workspace_id = $1 order by connection, tool", [c.ws])).rows);
         const byConn = new Map<string, { read: string[]; write: string[] }>();
         for (const t of tools) {
@@ -214,7 +208,7 @@ export function appsOwnerTools(d: AppsToolsDeps): OwnerTool[] {
         const facts: { title: string; data: string[] }[] = [
           ...chunks([...byConn].map(([n, t]) => `${n}: read [${t.read.join(", ")}]; write [${t.write.join(", ")}]`)).map((data) => ({ title: "connection tools (read, write)", data })),
           ...(fail(apps) ? [] : chunks(apps.apps.map((x) => `${String(row(x).name)} (owner ${String(row(x).owner ?? "none")})`))).map((data) => ({ title: "existing apps (look first)", data })),
-          ...(team.success ? chunks(team.data.rows.map((t) => `${t.name}: ${t.job}${t.onTeam ? " (on the team)" : ""}`)) : []).map((data) => ({ title: "existing teammates (look first)", data })),
+          ...(fail(team) ? [] : chunks(team.rows.map((t) => `${t.name}: ${t.job}${t.onTeam ? " (on the team)" : ""}`))).map((data) => ({ title: "existing agents (look first)", data })),
           ...(a.kind === "app" ? chunks([tokens(dir).join(" ")]).map((data) => ({ title: "design tokens", data })) : []),
         ].filter((f) => f.data.some(Boolean));
         const n = text.length + facts.length;

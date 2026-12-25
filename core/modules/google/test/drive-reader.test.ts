@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { authNeedOf, sourceOps, type HttpRequest, type HttpResponse } from "@aidenhq/core-sdk";
+import { authNeedOf, sourceOps, type HttpRequest, type HttpResponse, type Json, type Page } from "@aidenhq/core-sdk";
 import { sourceWorld, type SourceWorld } from "../../../test/fixtures/source-world.ts";
 import { until } from "../../../test/until.ts";
 import { docsSource } from "../src/source.ts";
@@ -14,39 +14,62 @@ const file = (id: string, extra: Record<string, unknown> = {}) => ({ id, name: `
 
 type Script = {
   drives: string[];
-  list: Record<string, { files: unknown[]; incomplete?: boolean }>;
+  drivePages?: Record<string, { drives: string[]; nextPageToken?: string }>;
+  driveTokens: string[];
+  list: Record<string, ListPage & { pages?: Record<string, ListPage> }>;
   changes: unknown[];
   left?: string[];
   badToken?: string;
   get: Record<string, number | unknown>;
   listed: string[];
+  driveLists?: number;
+  gets?: number;
   queries?: string[];
+  newStartPageToken?: string;
+  timeouts?: (number | undefined)[];
+  failOnce?: { corpus: string; status: number };
   // Every request answers this status, as a refused sign-in does.
   refuse?: { status: number; reasons: string[]; headers?: Record<string, string> };
 };
+type ListPage = { files: unknown[]; incomplete?: boolean; nextPageToken?: string };
 let file_specific = false;
 function drive(script: Script) {
   const j = (status: number, body: unknown, headers: Record<string, string> = {}): HttpResponse => ({ status, headers, body: JSON.stringify(body) });
   return async (req: HttpRequest): Promise<HttpResponse> => {
+    script.timeouts?.push(req.timeout_ms);
     const u = new URL(req.url);
     const p = u.pathname.replace("/drive/v3", "");
     if (script.refuse) return j(script.refuse.status, { error: { code: script.refuse.status, message: "refused", errors: script.refuse.reasons.map((reason) => ({ reason })) } }, script.refuse.headers);
     if (p === "/changes/startPageToken") return j(200, { startPageToken: "10" });
     if (p === "/about") return j(200, { user: { emailAddress: MAIL } });
-    if (p === "/drives") return j(200, { drives: script.drives.map((id) => ({ id })) });
+    if (p === "/drives") {
+      script.driveLists = (script.driveLists ?? 0) + 1;
+      const token = u.searchParams.get("pageToken") ?? "";
+      script.driveTokens.push(token);
+      if (script.badToken && token === script.badToken) return j(400, { error: { code: 400, message: "Invalid Value", errors: [{ reason: "invalid" }] } });
+      const page = script.drivePages ? script.drivePages[token] : { drives: script.drives };
+      return j(200, { drives: (page?.drives ?? []).map((id) => ({ id })), ...(page?.nextPageToken === undefined ? {} : { nextPageToken: page.nextPageToken }) });
+    }
     if (p === "/files") {
       const q = u.searchParams.get("q") ?? "";
       const corpus = u.searchParams.get("corpora") === "drive" ? u.searchParams.get("driveId")! : q.includes("sharedWithMe") ? "shared" : "user";
       script.listed.push(corpus);
       script.queries?.push(q);
+      if (script.failOnce?.corpus === corpus) {
+        const status = script.failOnce.status;
+        delete script.failOnce;
+        return j(status, { error: { code: status, message: "failed" } });
+      }
       if (script.badToken && u.searchParams.get("pageToken") === script.badToken) return j(400, { error: { code: 400, message: "Invalid Value", errors: [{ reason: "invalid" }] } });
       if (script.left?.includes(corpus)) return j(404, { error: { code: 404, message: "Shared drive not found", errors: [{ reason: "notFound" }] } });
       const l = script.list[corpus] ?? { files: [] };
-      return j(200, { files: l.files, ...(l.incomplete ? { incompleteSearch: true } : {}) });
+      const page = l.pages ? l.pages[u.searchParams.get("pageToken") ?? ""] : l;
+      return j(200, { files: page?.files ?? [], ...(page?.incomplete ? { incompleteSearch: true } : {}), ...(page?.nextPageToken === undefined ? {} : { nextPageToken: page.nextPageToken }) });
     }
-    if (p === "/changes") return j(200, { changes: script.changes.splice(0), newStartPageToken: "11" });
+    if (p === "/changes") return j(200, { changes: script.changes.splice(0), newStartPageToken: script.newStartPageToken ?? "11" });
     const one = /^\/files\/(.+)$/.exec(p);
     if (one) {
+      script.gets = (script.gets ?? 0) + 1;
       const r = script.get[one[1]!];
       if (r === undefined) return j(404, { error: { code: 404, message: "gone", errors: [{ reason: "notFound" }] } });
       return typeof r === "number" ? j(r, { error: { code: r, message: "gone", errors: r === 404 ? [{ reason: "notFound" }] : r === 403 && file_specific ? [{ reason: "dailyLimit" }, { reason: "insufficientFilePermissions" }] : [{ reason: r === 403 ? "insufficientPermissions" : "authError" }] } }) : j(200, r);
@@ -54,7 +77,7 @@ function drive(script: Script) {
     return j(404, { error: { code: 404, message: `unscripted ${p}` } });
   };
 }
-const script = (o: Partial<Script> = {}): Script => ({ drives: [], list: {}, changes: [], get: {}, listed: [], queries: [], ...o });
+const script = (o: Partial<Script> = {}): Script => ({ drives: [], list: {}, changes: [], get: {}, listed: [], queries: [], driveTokens: [], ...o });
 
 async function world(s: Script, fn: (s: SourceWorld) => Promise<void>) {
   const w = await sourceWorld({ module: "google", connection: "google_workspace", impl: (now) => docsSource({ now }), http: drive(s), at: AT, pin: true, features: ["meetings"], bulk: true });
@@ -66,6 +89,7 @@ async function world(s: Script, fn: (s: SourceWorld) => Promise<void>) {
 }
 const rows = async (s: SourceWorld) => (await s.w.q("select account, doc_id, trashed from src_docs.doc order by account, doc_id")).map((r) => `${r.account}:${r.doc_id}${r.trashed ? "!" : ""}`);
 const ids = async (s: SourceWorld) => (await s.w.q("select doc_id, trashed from src_docs.doc where account = 'acct' order by doc_id")).map((r) => `${r.doc_id}${r.trashed ? "!" : ""}`);
+const driveState = async (s: SourceWorld) => ((await s.w.q("select module_state from core.source_scopes where scope = 'drive'"))[0]?.module_state ?? {}) as Record<string, unknown>;
 // The announcements by their receipts (`drive/<file>/<revision>`), and the events the log holds for them.
 const keys = async (s: SourceWorld) => (await s.w.q("select source_id from events.keys where source = 'google_workspace' order by source_id")).map((r) => String(r.source_id));
 const events = (s: SourceWorld) => s.w.q("select body from events.log where source = 'google_workspace' order by position").then((r) => r.map((x) => x.body as Record<string, unknown>));
@@ -80,7 +104,7 @@ test("the reader lists the user corpus, what was shared with the account, and ea
     await s.connect();
     await s.settle();
     expect(await ids(s)).toEqual(["a1", "b1", "u1"]);
-    expect(sc.listed.slice(0, 4)).toEqual(["user", "shared", "d1", "d2"]);
+    expect(sc.listed.filter((corpus, i, all) => all.indexOf(corpus) === i).slice(0, 4)).toEqual(["user", "shared", "d1", "d2"]);
   });
 }, 60_000);
 
@@ -145,6 +169,358 @@ test("a relist Drive calls incomplete is owed: the recovery walk reads it again,
   });
 }, 90_000);
 
+test("a periodic relist commits one page per live fetch, resumes from its frozen window, and keeps live Changes flowing", async () => {
+  const sc = script({ drives: ["d1"], list: { user: { files: [file("base")] }, d1: { files: [] } } });
+  await world(sc, async (s) => {
+    await s.connect();
+    await s.settle();
+    const initial = await driveState(s);
+    sc.driveLists = 0;
+    const at = s.now().getTime() + 16 * 60_000;
+    const since = new Date(at - 2 * 3_600_000).toISOString();
+    sc.list.user = {
+      files: [],
+      pages: {
+        "": { files: [file("r1", { modifiedTime: "2030-05-31T23:30:00.000Z", version: "1" })], nextPageToken: "p2" },
+        p2: { files: [file("r2", { modifiedTime: "2030-05-31T23:30:00.000Z", version: "2" })] },
+      },
+    };
+    sc.list.d1 = { files: [file("r1", { modifiedTime: "2030-05-31T23:30:00.000Z", version: "1" }), file("s1", { modifiedTime: "2030-05-31T23:30:00.000Z", version: "1" })] };
+    sc.changes.push({ fileId: "r1", file: file("r1", { modifiedTime: "2030-05-31T23:30:00.000Z", version: "2", trashed: true }) });
+    sc.failOnce = { corpus: "shared", status: 500 };
+    await s.advance(16 * 60_000, { failures: true });
+    const first = await driveState(s);
+    expect(first.relistedAt).toBe(initial.relistedAt);
+    expect(first.relist).toMatchObject({ since, page: "shared|", seen: ["r1"] });
+    expect(sc.driveLists).toBe(0);
+    expect(await ids(s)).toEqual(expect.arrayContaining(["r1!", "r2"]));
+
+    sc.changes.push({ fileId: "live2", file: file("live2", { modifiedTime: "2030-05-31T23:40:00.000Z", version: "1" }) });
+    await s.advance(60_000);
+    const second = await driveState(s);
+    expect(second.relist).toBeUndefined();
+    expect(second.relistedAt).toBe(s.now().toISOString());
+    expect(sc.driveLists).toBe(1);
+    expect(await ids(s)).toEqual(expect.arrayContaining(["live2", "r1!", "r2", "s1"]));
+  });
+}, 90_000);
+
+test("a stalled Drive request fails through its request timeout inside the source call budget", async () => {
+  await world(script(), async (s) => {
+    let seen: HttpRequest | undefined;
+    const deadline = Date.now() + 300_000;
+    const ctx = {
+      ...s.ctx,
+      call: { ...s.ctx.call, deadline: () => deadline },
+      http: {
+        fetch: async (req: HttpRequest) => {
+          seen = req;
+          throw new Error("Drive request timed out");
+        },
+      },
+    };
+    await expect(s.impl.fetch({ account: "acct", scope: "drive" }, { token: "10" }, "live", { email: MAIL, relistedAt: s.now().toISOString() }, ctx)).rejects.toThrow("Drive request timed out");
+    expect(Date.now()).toBeLessThan(deadline);
+    expect(seen?.timeout_ms).toBeGreaterThanOrEqual(30_000);
+    expect(seen?.timeout_ms).toBeLessThanOrEqual(60_000);
+  });
+}, 60_000);
+
+test("a pending relist carries the completed Changes token forward", async () => {
+  const sc = script({ newStartPageToken: "12", list: { user: { files: [], pages: { "": { files: [], nextPageToken: "p2" } } } } });
+  await world(sc, async (s) => {
+    const state = { email: MAIL, relistedAt: new Date(s.now().getTime() - 16 * 60_000).toISOString() };
+    const page = await s.impl.fetch({ account: "acct", scope: "drive" }, { token: "10" }, "live", state, s.ctx);
+    expect(page).toMatchObject({ done: false });
+    expect(page.next).toEqual({ kind: "token", token: "12" });
+  });
+}, 60_000);
+
+test("a pending relist abandons its exclusion set instead of growing past the checkpoint", async () => {
+  const seen = Array.from({ length: 10_001 }, (_, i) => `old-${i}`);
+  const sc = script({ list: { shared: { files: [], nextPageToken: "p2" } }, changes: [{ fileId: "overflow", file: file("overflow") }] });
+  await world(sc, async (s) => {
+    const since = new Date(s.now().getTime() - 2 * 3_600_000).toISOString();
+    const state = {
+      email: MAIL,
+      relistedAt: new Date(s.now().getTime() - 16 * 60_000).toISOString(),
+      relist: { since, page: "shared|", seen },
+    };
+    const page = await s.impl.fetch({ account: "acct", scope: "drive" }, { token: "10" }, "live", state, s.ctx);
+    expect(page.state?.del).toContain("relist");
+    expect(page.state?.set?.relistSkippedAt).toBe(s.now().toISOString());
+    expect(page.state?.set?.relistRecoverSince).toBe(since);
+    expect(page.state?.set?.relist).toBeUndefined();
+  });
+}, 60_000);
+
+test("a relist abandoned past the checkpoint recovers its original window start", async () => {
+  const sc = script({ list: { user: { files: [], pages: { "": { files: [], nextPageToken: "p2" } } } } });
+  await world(sc, async (s) => {
+    const abandonedSince = new Date(s.now().getTime() - 3 * 3_600_000).toISOString();
+    const state = {
+      email: MAIL,
+      relistedAt: new Date(s.now().getTime() - 40 * 60_000).toISOString(),
+      relistSkippedAt: new Date(s.now().getTime() - 20 * 60_000).toISOString(),
+      relistRecoverSince: abandonedSince,
+    };
+    const page = await s.impl.fetch({ account: "acct", scope: "drive" }, { token: "10" }, "live", state, s.ctx);
+    expect(page.state?.set?.relist).toMatchObject({ since: abandonedSince, page: "user|p2" });
+    expect(page.state?.del).toContain("relistRecoverSince");
+    expect(page.state?.set?.relistRecoverSince).toBeUndefined();
+  });
+}, 60_000);
+
+test("a sweep overflow keeps the abandoned relist window for recovery", async () => {
+  const seen = Array.from({ length: 10_000 }, (_, i) => `old-${i}`);
+  const sc = script({ list: { user: { files: [file("lost")] } } });
+  await world(sc, async (s) => {
+    await s.connect();
+    await s.settle();
+    expect(await ids(s)).toEqual(["lost"]);
+    await s.w.q("update src_docs.doc set listed_at = $1", [new Date(s.now().getTime() - 60_000).toISOString()]);
+    const since = new Date(s.now().getTime() - 2 * 3_600_000).toISOString();
+    const state = { email: MAIL, relist: { since, page: "shared|", seen } };
+    const page = await s.impl.fetch({ account: "acct", scope: "drive" }, { since, until: AT.toISOString(), page: "sweep|" }, "history", state, s.ctx);
+    expect(page.state?.del).toContain("relist");
+    expect(page.state?.set?.relistSkippedAt).toBe(s.now().toISOString());
+    expect(page.state?.set?.relistRecoverSince).toBe(since);
+    expect(page.state?.set?.relist).toBeUndefined();
+  });
+}, 60_000);
+
+test("a Changes removal scan stops at the call budget and resumes the same page", async () => {
+  const changes = [{ fileId: "g1", removed: true }, { fileId: "g2", removed: true }];
+  const sc = script({ changes: [...changes], get: { g1: 404, g2: 404 } });
+  await world(sc, async (s) => {
+    let deadline = Date.now() + 60_000;
+    const answer = drive(sc);
+    const ctx = {
+      ...s.ctx,
+      call: { ...s.ctx.call, deadline: () => deadline },
+      http: {
+        fetch: async (req: HttpRequest) => {
+          const res = await answer(req);
+          if (new URL(req.url).pathname.endsWith("/files/g1")) deadline = Date.now() + 10_000;
+          return res;
+        },
+      },
+    };
+    const state = { email: MAIL, relistedAt: s.now().toISOString() };
+    const first = await s.impl.fetch({ account: "acct", scope: "drive" }, { token: "10" }, "live", state, ctx);
+    expect(first).toMatchObject({ done: false, yieldMs: 60_000, next: { token: "10", page: "10" } });
+    expect(first.items).toHaveLength(1);
+    expect(sc.gets).toBe(1);
+
+    sc.changes.push(...changes);
+    deadline = Date.now() + 300_000;
+    const continued = { ...state, ...(first.state?.set ?? {}) };
+    const second = await s.impl.fetch({ account: "acct", scope: "drive" }, { token: "10", page: "10" }, "live", continued, ctx);
+    expect(second).toMatchObject({ done: true, next: { token: "11" } });
+    expect(second.items).toHaveLength(1);
+    expect(sc.gets).toBe(2);
+  });
+}, 60_000);
+
+test("shared-drive enumeration checkpoints its page and collected ids across calls", async () => {
+  const sc = script({
+    drivePages: { "": { drives: ["d1"], nextPageToken: "next" }, next: { drives: ["d2"] } },
+    list: { shared: { files: [] }, d1: { files: [] }, d2: { files: [] } },
+  });
+  await world(sc, async (s) => {
+    let deadline = Date.now() + 60_000;
+    const answer = drive(sc);
+    const ctx = {
+      ...s.ctx,
+      call: { ...s.ctx.call, deadline: () => deadline },
+      http: {
+        fetch: async (req: HttpRequest) => {
+          const res = await answer(req);
+          if (new URL(req.url).pathname.endsWith("/drives")) deadline = Date.now() + 10_000;
+          return res;
+        },
+      },
+    };
+    const state = { email: MAIL };
+    const first = await s.impl.fetch({ account: "acct", scope: "drive" }, { since: AT.toISOString(), until: AT.toISOString(), page: "shared|" }, "history", state, ctx);
+    expect(first).toMatchObject({ done: false, next: { page: "shared|" }, state: { set: { historyDrives: { ids: ["d1"], page: "next", complete: false, listed: true } } } });
+    expect(sc.driveLists).toBe(1);
+    expect(sc.listed).toEqual(["shared"]);
+
+    deadline = Date.now() + 300_000;
+    const continued = { ...state, ...(first.state?.set ?? {}) };
+    const second = await s.impl.fetch({ account: "acct", scope: "drive" }, { since: AT.toISOString(), until: AT.toISOString(), page: "shared|" }, "history", continued, ctx);
+    expect(second).toMatchObject({ done: false, next: { page: "d1|" }, state: { set: { historyDrives: { ids: ["d1", "d2"], complete: true } } } });
+    expect(sc.driveLists).toBe(2);
+    expect(sc.listed).toEqual(["shared"]);
+  });
+}, 60_000);
+
+const applyState = (state: Record<string, Json>, page: Page): Record<string, Json> => {
+  const merged = { ...state, ...(page.state?.set ?? {}) };
+  for (const key of page.state?.del ?? []) delete merged[key];
+  return merged;
+};
+
+test("a new history window ignores a stale listed shared-drive checkpoint", async () => {
+  const sc = script({
+    drivePages: { "": { drives: ["d1"] }, old: { drives: ["stale"] } },
+    list: { user: { files: [file("u1")] }, shared: { files: [file("s1")] }, d1: { files: [file("a1")] } },
+  });
+  await world(sc, async (s) => {
+    const window = { since: AT.toISOString(), until: AT.toISOString() };
+    const stale: Record<string, Json> = { email: MAIL, historyDrives: { ids: ["stale"], page: "old", complete: false, listed: true } };
+    const tight = { ...s.ctx, call: { ...s.ctx.call, deadline: () => Date.now() + 10_000 } };
+    const yielded = await s.impl.fetch({ account: "acct", scope: "drive" }, window, "history", stale, tight);
+    expect(yielded).toMatchObject({ unread: true, done: false, yieldMs: 60_000 });
+    expect(yielded.state).toBeUndefined();
+    expect(sc.listed).toEqual([]);
+
+    const first = await s.impl.fetch({ account: "acct", scope: "drive" }, window, "history", stale, s.ctx);
+    expect(first.next).toMatchObject({ page: "shared|" });
+    expect(first.state?.del).toContain("historyDrives");
+    expect(sc.listed).toEqual(["user"]);
+    expect(sc.driveTokens).toEqual([]);
+
+    const second = await s.impl.fetch({ account: "acct", scope: "drive" }, { ...window, page: "shared|" }, "history", applyState(stale, first), s.ctx);
+    expect(second).toMatchObject({ done: false, next: { page: "d1|" }, state: { set: { historyDrives: { ids: ["d1"], complete: true } } } });
+    expect(sc.listed).toEqual(["user", "shared"]);
+    expect(sc.driveTokens).toEqual([""]);
+  });
+}, 60_000);
+
+test("a new history window re-enumerates shared drives instead of reusing a complete checkpoint", async () => {
+  const sc = script({
+    drivePages: { "": { drives: ["d1"] }, old: { drives: ["stale"] } },
+    list: { user: { files: [] }, shared: { files: [] }, d1: { files: [file("a1")] } },
+  });
+  await world(sc, async (s) => {
+    const window = { since: AT.toISOString(), until: AT.toISOString() };
+    const stale: Record<string, Json> = { email: MAIL, historyDrives: { ids: ["stale"], complete: true } };
+    const first = await s.impl.fetch({ account: "acct", scope: "drive" }, window, "history", stale, s.ctx);
+    expect(first.next).toMatchObject({ page: "shared|" });
+    expect(first.state?.del).toContain("historyDrives");
+
+    const second = await s.impl.fetch({ account: "acct", scope: "drive" }, { ...window, page: "shared|" }, "history", applyState(stale, first), s.ctx);
+    expect(second).toMatchObject({ done: false, next: { page: "d1|" }, state: { set: { historyDrives: { ids: ["d1"], complete: true } } } });
+    expect(sc.listed).toEqual(["user", "shared"]);
+    expect(sc.driveTokens).toEqual([""]);
+  });
+}, 60_000);
+
+test("a shared-drive page token Drive rejects restarts the enumeration from its first page", async () => {
+  const sc = script({ drivePages: { "": { drives: ["d2", "d1"] } }, badToken: "expired", list: { shared: { files: [] } } });
+  await world(sc, async (s) => {
+    const state = { email: MAIL, historyDrives: { ids: ["d1"], page: "expired", complete: false, listed: true } };
+    const page = await s.impl.fetch({ account: "acct", scope: "drive" }, { since: AT.toISOString(), until: AT.toISOString(), page: "shared|" }, "history", state, s.ctx);
+    expect(sc.driveLists).toBe(2);
+    expect(sc.listed).toEqual([]);
+    expect(page).toMatchObject({ done: false, next: { page: "d1|" }, state: { set: { historyDrives: { ids: ["d1", "d2"], complete: true } } } });
+    expect(page.state?.set?.historyDrives).not.toHaveProperty("restarted");
+  });
+}, 60_000);
+
+test("a shared-drive token rejected again after the restart stops the enumeration", async () => {
+  const sc = script({ drivePages: { "": { drives: ["d1"], nextPageToken: "stale" } }, badToken: "stale", list: { shared: { files: [] } } });
+  await world(sc, async (s) => {
+    const state = { email: MAIL, historyDrives: { ids: [], page: "stale", complete: false, listed: true } };
+    await expect(s.impl.fetch({ account: "acct", scope: "drive" }, { since: AT.toISOString(), until: AT.toISOString(), page: "shared|" }, "history", state, s.ctx)).rejects.toThrow("Google API 400");
+    expect(sc.driveLists).toBe(3);
+  });
+}, 60_000);
+
+test("the shared-drive restart limit survives a history checkpoint after a rejected page token", async () => {
+  const sc = script({ drivePages: { "": { drives: ["d1"], nextPageToken: "stale" } }, badToken: "stale", list: { shared: { files: [] } } });
+  await world(sc, async (s) => {
+    let deadline = Date.now() + 60_000;
+    const answer = drive(sc);
+    const ctx = {
+      ...s.ctx,
+      call: { ...s.ctx.call, deadline: () => deadline },
+      http: {
+        fetch: async (req: HttpRequest) => {
+          const res = await answer(req);
+          // Stop the pass after the restarted first page hands out the next token.
+          if (res.status === 200 && new URL(req.url).pathname.endsWith("/drives")) deadline = Date.now() + 10_000;
+          return res;
+        },
+      },
+    };
+    const state = { email: MAIL, historyDrives: { ids: ["d1"], page: "stale", complete: false, listed: true } };
+    const first = await s.impl.fetch({ account: "acct", scope: "drive" }, { since: AT.toISOString(), until: AT.toISOString(), page: "shared|" }, "history", state, ctx);
+    expect(sc.driveLists).toBe(2);
+    expect(first).toMatchObject({ done: false, next: { page: "shared|" }, state: { set: { historyDrives: { ids: ["d1"], page: "stale", complete: false, listed: true, restarted: true } } } });
+
+    const continued = { ...state, ...(first.state?.set ?? {}) };
+    await expect(s.impl.fetch({ account: "acct", scope: "drive" }, { since: AT.toISOString(), until: AT.toISOString(), page: "shared|" }, "history", continued, s.ctx)).rejects.toThrow("Google API 400");
+    expect(sc.driveLists).toBe(3);
+  });
+}, 60_000);
+
+test("the shared-drive restart limit survives a relist checkpoint after a rejected page token", async () => {
+  const sc = script({ drivePages: { "": { drives: ["d1"], nextPageToken: "stale" } }, badToken: "stale", list: { shared: { files: [] } } });
+  await world(sc, async (s) => {
+    let deadline = Date.now() + 60_000;
+    const answer = drive(sc);
+    const ctx = {
+      ...s.ctx,
+      call: { ...s.ctx.call, deadline: () => deadline },
+      http: {
+        fetch: async (req: HttpRequest) => {
+          const res = await answer(req);
+          if (res.status === 200 && new URL(req.url).pathname.endsWith("/drives")) deadline = Date.now() + 10_000;
+          return res;
+        },
+      },
+    };
+    const since = new Date(s.now().getTime() - 2 * 3_600_000).toISOString();
+    const state = {
+      email: MAIL,
+      relistedAt: new Date(s.now().getTime() - 16 * 60_000).toISOString(),
+      relist: { since, page: "shared|", scan: { ids: ["d1"], page: "stale", listed: true } },
+    };
+    const first = await s.impl.fetch({ account: "acct", scope: "drive" }, { token: "10" }, "live", state, ctx);
+    expect(sc.driveLists).toBe(2);
+    expect(first).toMatchObject({ done: false, unread: true, yieldMs: 60_000, state: { set: { relist: { since, page: "shared|", scan: { ids: ["d1"], page: "stale", listed: true, restarted: true } } } } });
+
+    const continued = { ...state, ...(first.state?.set ?? {}) };
+    await expect(s.impl.fetch({ account: "acct", scope: "drive" }, { token: "10" }, "live", continued, s.ctx)).rejects.toThrow("Google API 400");
+    expect(sc.driveLists).toBe(3);
+  });
+}, 60_000);
+
+test("a pending relist resumes shared-drive enumeration without relisting the shared files page", async () => {
+  const sc = script({ drives: ["d1"], drivePages: { next: { drives: ["d2"] } }, list: { shared: { files: [] } } });
+  await world(sc, async (s) => {
+    const since = new Date(s.now().getTime() - 2 * 3_600_000).toISOString();
+    const state = {
+      email: MAIL,
+      relistedAt: new Date(s.now().getTime() - 16 * 60_000).toISOString(),
+      relist: { since, page: "shared|", scan: { ids: ["d1"], page: "next", listed: true } },
+    };
+    const page = await s.impl.fetch({ account: "acct", scope: "drive" }, { token: "10" }, "live", state, s.ctx);
+    expect(sc.listed).toEqual([]);
+    expect(sc.driveLists).toBe(1);
+    expect(page).toMatchObject({ done: false, state: { set: { relist: { since, page: "d1|", drives: ["d1", "d2"] } } } });
+  });
+}, 60_000);
+
+test("a resumed listed scan with no page token starts shared-drive enumeration at the first drive", async () => {
+  const sc = script({ drivePages: { next: { drives: ["d2"] } }, list: { d1: { files: [file("a1")] }, d2: { files: [file("b1")] } } });
+  await world(sc, async (s) => {
+    const since = new Date(s.now().getTime() - 2 * 3_600_000).toISOString();
+    const state = {
+      email: MAIL,
+      relistedAt: new Date(s.now().getTime() - 16 * 60_000).toISOString(),
+      relist: { since, scan: { ids: ["d1"], page: "next", listed: true } },
+    };
+    const page = await s.impl.fetch({ account: "acct", scope: "drive" }, { token: "10" }, "live", state, s.ctx);
+    expect(sc.listed).toEqual([]);
+    expect(sc.driveLists).toBe(1);
+    expect(page).toMatchObject({ done: false, state: { set: { relist: { since, page: "d1|", drives: ["d1", "d2"] } } } });
+  });
+}, 60_000);
+
 test("an account-wide 403 while checking a removal is not a removal", async () => {
   const sc = script({ changes: [{ fileId: "w1", removed: true }], get: { w1: 403 } });
   await world(sc, async (s) => {
@@ -159,6 +535,8 @@ test("a listing cursor saved before the partitioned reader starts that listing o
   await world(script({ list: { user: { files: [file("p1")] } } }), async (s) => {
     const page = await s.impl.fetch({ account: "acct", scope: "drive" }, { since: "2030-05-01T00:00:00Z", page: "oldbaretoken" }, "history", {}, s.ctx);
     expect(page.items).toHaveLength(1);
+    // The listing started over in today's form: its answer names the next corpus.
+    expect(page.next).toMatchObject({ page: "shared|" });
   });
 }, 60_000);
 

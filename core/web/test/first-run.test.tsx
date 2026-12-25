@@ -1,25 +1,13 @@
-// The first-run page (web/src/FirstRun.tsx): account, authenticator, model key, then hello; a reload resumes at the first unfinished
+// The first-run page (web/src/FirstRun.tsx): account, authenticator, then Aiden's chat; a reload resumes at the first unfinished
 // step; a used link says so; a wrong code goes back to the code and keeps the link.
-import { afterEach, beforeEach, expect, it } from "bun:test";
+import { expect, it } from "bun:test";
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
 import { FirstRun } from "../src/FirstRun";
-import { stubGlobal, unstubAllGlobals } from "./stubs";
-
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+import { stubGlobal } from "./stubs";
+import { mountNode, settle, typeInto, unmount } from "./render";
 
 const TOKEN = "t".repeat(43);
-let root: Root | undefined;
 let el: HTMLElement;
-beforeEach(() => {
-  el = document.createElement("div");
-  document.body.append(el);
-});
-afterEach(async () => {
-  await act(async () => root?.unmount());
-  el.remove();
-  unstubAllGlobals();
-});
 
 type Call = { path: string; body: unknown };
 function server(o: { state?: { status: number; body: unknown }; finish?: { status: number; body: unknown } } = {}) {
@@ -36,16 +24,12 @@ function server(o: { state?: { status: number; body: unknown }; finish?: { statu
   return calls;
 }
 const mount = async () => {
-  root = createRoot(el);
-  await act(async () => root!.render(<FirstRun token={TOKEN} />));
-  await act(async () => new Promise((r) => setTimeout(r, 5)));
+  el = await mountNode(<FirstRun token={TOKEN} />);
+  await settle(1, 5);
 };
 const type = async (label: string, value: string) => {
   const input = [...el.querySelectorAll("label")].find((l) => l.textContent === label)?.control as HTMLInputElement;
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-  });
+  await typeInto(input, value);
 };
 const submit = async () => {
   await act(async () => el.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
@@ -63,24 +47,7 @@ it("starts the Name field with the name given at install, which can still be cha
   expect(calls.find((c) => c.path === "/v1/firstrun/account")?.body).toMatchObject({ email: "me@example.com", name: "Alex D." });
 });
 
-it("walks the account, the authenticator and the model key, with one primary button each", async () => {
-  const calls = server();
-  await mount();
-  expect(el.textContent).toContain("Step 1 of 4 · Your account");
-  expect(el.querySelectorAll(".btn.primary")).toHaveLength(1);
-  await type("Email", "me@example.com");
-  await type("Your name", "Me");
-  await type("Password", "correct horse battery");
-  await submit();
-  expect(el.textContent).toContain("Step 2 of 4 · Your authenticator");
-  expect(el.querySelector(".firstrun-qr svg")).toBeTruthy();
-  expect(calls.find((c) => c.path === "/v1/firstrun/account")?.body).toMatchObject({ email: "me@example.com", name: "Me" });
-  await type("6-digit code", "123456");
-  await submit();
-  expect(el.textContent).toContain("Step 3 of 4 · A model key");
-  await type("OpenRouter key", "fake-openrouter-key");
-  expect(el.querySelector(".btn.primary")?.textContent).toBe("Say hello to Aiden");
-  expect(el.textContent).not.toContain("sk-or-test-key");
+const finishing = async () => {
   let landed = "";
   const original = location.assign.bind(location);
   Object.defineProperty(location, "assign", { configurable: true, value: (u: string) => void (landed = u) });
@@ -89,39 +56,46 @@ it("walks the account, the authenticator and the model key, with one primary but
   } finally {
     Object.defineProperty(location, "assign", { configurable: true, value: original });
   }
-  expect(calls.at(-1)).toMatchObject({ path: "/v1/firstrun/finish", body: { password: "correct horse battery", totp_code: "123456", openrouter_key: "fake-openrouter-key" } });
-  expect(landed).toBe("/#/");
-});
+  return landed;
+};
 
-it("resumes at the model key after a reload that follows the authenticator, asking for the password and a code there", async () => {
-  sessionStorage.clear();
-  server();
+it("walks the account and the authenticator with one primary button each, asks for no model, and lands on Aiden's chat", async () => {
+  const calls = server();
   await mount();
+  expect(el.textContent).toContain("Step 1 of 3 · Your account");
+  expect(el.querySelectorAll(".btn.primary")).toHaveLength(1);
   await type("Email", "me@example.com");
   await type("Your name", "Me");
   await type("Password", "correct horse battery");
   await submit();
+  expect(el.textContent).toContain("Step 2 of 3 · Your authenticator");
+  expect(el.querySelector("svg.firstrun-qr[role=img]")).toBeTruthy();
+  expect(calls.find((c) => c.path === "/v1/firstrun/account")?.body).toMatchObject({ email: "me@example.com", name: "Me" });
+  expect(el.querySelector(".btn.primary")?.textContent).toBe("Say hello to Aiden");
   await type("6-digit code", "123456");
-  await submit();
-  expect(el.textContent).toContain("Step 3 of 4 · A model key");
-  // The tab reloads: the server still says the authenticator is unfinished, the tab remembers it got past it.
-  await act(async () => root?.unmount());
-  server({ state: { status: 200, body: { step: "totp", email: "me@example.com" } } });
+  expect(await finishing()).toBe("/#/agents/t/chief-of-staff");
+  expect(calls.at(-1)).toEqual({ path: "/v1/firstrun/finish", body: { token: TOKEN, password: "correct horse battery", totp_code: "123456" } });
+});
+
+it("finishes after a reload that follows a confirmed authenticator with the password and a code", async () => {
+  const calls = server({ state: { status: 200, body: { step: "finish", email: "me@example.com" } } });
   await mount();
-  expect(el.textContent).toContain("Step 3 of 4 · A model key");
-  expect([...el.querySelectorAll("label")].map((l) => l.textContent)).toEqual(["OpenRouter key", "Password", "6-digit code"]);
-  sessionStorage.clear();
+  expect([...el.querySelectorAll("label")].map((l) => l.textContent)).toEqual(["Password", "6-digit code"]);
+  await type("Password", "correct horse battery");
+  await type("6-digit code", "123456");
+  expect(await finishing()).toBe("/#/agents/t/chief-of-staff");
+  expect(calls.at(-1)?.path).toBe("/v1/firstrun/finish");
 });
 
 it("shows a bound email fixed, and resumes at the authenticator after a reload (asking for the password again)", async () => {
   server({ state: { status: 200, body: { step: "totp", email: "me@example.com" } } });
   await mount();
-  expect(el.textContent).toContain("Step 2 of 4 · Your authenticator");
+  expect(el.textContent).toContain("Step 2 of 3 · Your authenticator");
   expect(el.querySelector(".firstrun-qr")).toBeNull();
   expect([...el.querySelectorAll("label")].map((l) => l.textContent)).toEqual(["Password"]);
 });
 
-it("a wrong code keeps the finish step with an empty code field and the reason, keeping the link", async () => {
+it("a wrong code stays on the authenticator with an empty code field and the reason, keeping the link", async () => {
   server({ finish: { status: 401, body: { code: "invalid_credentials", why: "no" } } });
   await mount();
   await type("Email", "me@example.com");
@@ -130,11 +104,63 @@ it("a wrong code keeps the finish step with an empty code field and the reason, 
   await submit();
   await type("6-digit code", "000000");
   await submit();
-  await type("OpenRouter key", "fake-openrouter-key");
-  await submit();
-  expect(el.textContent).toContain("Step 3 of 4");
+  expect(el.textContent).toContain("Step 2 of 3");
   expect(el.textContent).toContain("That code or password was not right");
-  // The code field is back for the next code (a resumed setup types its first digit without the field vanishing).
-  expect(el.textContent).toContain("6-digit code");
+  expect(el.querySelector(".firstrun-qr")).toBeTruthy();
+  expect([...el.querySelectorAll("label")].find((l) => l.textContent === "6-digit code")?.control).toHaveProperty("value", "");
   expect(el.textContent).not.toContain("no longer valid");
+});
+
+it("offers a retry when the status read fails, and a valid link then resumes", async () => {
+  let down = true;
+  stubGlobal("fetch", async (url: string) => {
+    if (String(url).startsWith("/v1/firstrun/state")) return down ? new Response("{}", { status: 503 }) : new Response(JSON.stringify({ step: "account", email: null }), { status: 200 });
+    return new Response("{}", { status: 404 });
+  });
+  await mount();
+  expect(el.textContent).toContain("Couldn't check this setup link");
+  expect(el.textContent).not.toContain("no longer valid");
+  down = false;
+  await act(async () => [...el.querySelectorAll("button")].find((b) => b.textContent === "Try again")!.click());
+  await settle(1, 5);
+  expect(el.textContent).toContain("Step 1 of 3 · Your account");
+});
+
+it("says a used or expired link is no longer valid, with no retry and the command for a new one", async () => {
+  server({ state: { status: 410, body: { code: "setup_link_used", why: "used" } } });
+  await mount();
+  expect(el.textContent).toContain("no longer valid");
+  expect(el.querySelector("code")?.textContent).toBe("curl -fsSL https://get.aidenhq.ai | sh -s -- --link");
+  expect([...el.querySelectorAll("button")].some((b) => b.textContent === "Try again")).toBe(false);
+});
+
+it("says a dropped setup request failed, keeping what was typed", async () => {
+  server();
+  const answered = globalThis.fetch;
+  stubGlobal("fetch", async (url: string, init?: { method?: string; body?: string }) => {
+    if (String(url) === "/v1/firstrun/account") throw new TypeError("network down");
+    return answered(url as never, init as never);
+  });
+  await mount();
+  await type("Email", "me@example.com");
+  await type("Your name", "Me");
+  await type("Password", "correct horse battery");
+  await submit();
+  expect(el.textContent).toContain("Couldn't reach the server");
+  expect([...el.querySelectorAll("label")].find((l) => l.textContent === "Password")?.control).toHaveProperty("value", "correct horse battery");
+});
+
+it("waits while the server is still starting, then carries on by itself", async () => {
+  const o = { state: { status: 503, body: { code: "setup_starting", why: "AidenHQ is still starting" } } as { status: number; body: unknown } };
+  server(o);
+  const every: (() => void)[] = [];
+  const original = globalThis.setTimeout;
+  stubGlobal("setTimeout", (f: () => void, ms: number) => (ms === 3_000 ? (every.push(f), 0) : original(f, ms)));
+  await mount();
+  expect(el.textContent).toContain("AidenHQ is still starting. This page continues by itself.");
+  expect(el.textContent).not.toContain("no longer valid");
+  o.state = { status: 200, body: { step: "account", email: null } };
+  await act(async () => every.at(-1)!());
+  await settle(1, 5);
+  expect(el.textContent).toContain("Step 1 of 3 · Your account");
 });

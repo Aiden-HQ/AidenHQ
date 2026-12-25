@@ -78,6 +78,12 @@ test("/ready is held, then held prepared, then ready", async () => {
   // Every other door answers 503 while held, whatever it would have said.
   expect(await status("/webhook", "POST")).toEqual([503, "aidenhq-held"]);
   expect(await status("/nope")).toEqual([503, "aidenhq-held"]);
+  // A browser navigation gets the updating page; the Board's own calls get the refusal shape; both say when to come back.
+  const page = await fetch(`${http.url}/agents`, { headers: { accept: "text/html" } });
+  expect([page.status, page.headers.get("content-type"), page.headers.get("retry-after")]).toEqual([503, "text/html; charset=utf-8", "3"]);
+  expect(await page.text()).toContain("AidenHQ is updating");
+  const api = await fetch(`${http.url}/api/x`, { headers: { accept: "application/json" } });
+  expect([api.status, await api.json()]).toEqual([503, { code: "updating", why: "AidenHQ is updating" }]);
   await recordOpen(d.owner, "r1");
   void lc.whenOpen();
   await until("open", async () => lc.isOpen() || undefined, 2_000);
@@ -85,6 +91,38 @@ test("/ready is held, then held prepared, then ready", async () => {
   expect(await status("/ready")).toEqual([200, "aidenhq-ready r1 install-1"]);
   expect(await probeReady(http.url, "ready")).toBe(true);
   expect(await status("/webhook", "POST")).toEqual([200, '{"ok":true}']);
+});
+
+test("an open kernel whose database does not answer is not ready; a held one answers without reading it", async () => {
+  const d = await db();
+  let dead = false;
+  let asked = 0;
+  // The kernel's pool, cut off on demand: a query then never settles, as on a wedged pool.
+  const pool = new Proxy(d.store.pool, { get: (t, k) => (k === "query" ? (...a: Parameters<typeof t.query>) => (dead && JSON.stringify(a[0]).includes('"select 1"') ? (asked++, new Promise(() => {})) : t.query(...a)) : Reflect.get(t, k)) });
+  const lc = createLifecycle({ ...d.store, pool }, "r1", { backstopMs: 50 });
+  stops.push(() => lc.close());
+  const http = startHttp({ port: 0 });
+  stops.push(() => http.stop());
+  mountLifecycle(http, lc, { install: "install-1" });
+  const ready = async () => {
+    const r = await fetch(`${http.url}/ready`);
+    return [r.status, await r.text()] as const;
+  };
+  dead = true;
+  lc.markPrepared();
+  expect(await ready()).toEqual([503, "aidenhq-held prepared r1"]);
+  expect(asked).toBe(0);
+  dead = false;
+  await recordOpen(d.owner, "r1");
+  void lc.whenOpen();
+  await until("open", async () => lc.isOpen() || undefined, 2_000);
+  dead = true;
+  expect(await ready()).toEqual([503, "aidenhq-db-down r1"]);
+  expect(await probeReady(http.url, "prepared")).toBe(false);
+  // The answer is kept for 5 s, and the hung query is the only one: no request starts another.
+  expect(await ready()).toEqual([503, "aidenhq-db-down r1"]);
+  expect(asked).toBe(1);
+  expect((await fetch(`${http.url}/live`)).status).toBe(200);
 });
 
 test("the packaged schema is the migration count, with no database", async () => {
@@ -96,8 +134,40 @@ test("the packaged schema is the migration count, with no database", async () =>
   const extra = new URL("../restart/migrations-extra/", import.meta.url);
   const merged = migrationsDir({ AIDENHQ_MIGRATIONS_EXTRA: extra.pathname });
   expect(packagedSchema(merged)).toBe(count + 1);
-  expect(readdirSync(merged).length).toBe(readdirSync(dir).filter((f) => f.endsWith(".sql")).length + 1);
+  const isMigration = (f: string) => f.endsWith(".sql") || (f.endsWith(".accepted") && f.slice(0, -".accepted".length).endsWith(".sql"));
+  expect(readdirSync(merged).sort()).toEqual([...readdirSync(dir).filter(isMigration), ...readdirSync(extra).filter(isMigration)].sort());
+  for (const sidecar of readdirSync(dir).filter((f) => f.endsWith(".sql.accepted"))) {
+    expect(readFileSync(new URL(sidecar, merged), "utf8")).toBe(readFileSync(new URL(sidecar, dir), "utf8"));
+  }
+  const extraOnly = mkdtempSync(join(tmpdir(), "aidenhq-migrations-extra-"));
+  try {
+    const files = readdirSync(dir);
+    const base = files.find((f) => f.endsWith(".sql") && !files.includes(`${f}.accepted`))!;
+    const sidecar = `${base}.accepted`;
+    writeFileSync(join(extraOnly, sidecar), `${"a".repeat(64)}\n${"b".repeat(64)}\n`);
+    const withSidecar = migrationsDir({ AIDENHQ_MIGRATIONS_EXTRA: extraOnly });
+    expect(readFileSync(new URL(sidecar, withSidecar), "utf8")).toBe(`${"a".repeat(64)}\n${"b".repeat(64)}\n`);
+  } finally {
+    rmSync(extraOnly, { recursive: true, force: true });
+  }
   expect(readFileSync(new URL("0100_upgrade_probe.sql", merged), "utf8")).toContain("upgrade_probe");
+});
+
+test("a module manifest that is an alias bomb is refused, not expanded", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-modules-"));
+  try {
+    // Nine anchors each listing the one before nine times: 9^9 nodes once expanded.
+    let bomb = "a: &a [x,x,x,x,x,x,x,x,x]\n";
+    for (let i = 0; i < 9; i++) {
+      const prev = String.fromCharCode(97 + i);
+      bomb += `${String.fromCharCode(98 + i)}: &${String.fromCharCode(98 + i)} [${Array(9).fill(`*${prev}`).join(",")}]\n`;
+    }
+    mkdirSync(join(dir, "m"), { recursive: true });
+    writeFileSync(join(dir, "m", "manifest.yaml"), bomb);
+    expect(() => moduleMigrations(dir)).toThrow();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("a module's migrations flag is part of the migration fingerprint", () => {

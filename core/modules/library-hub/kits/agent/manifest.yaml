@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^2.0.0
+core: ^3.12.0
 name: "kit"
 title: Kit agent
 description: An agent with its own handbook, a skill and a routine it runs each weekday.
@@ -13,6 +13,7 @@ routines:
   kit-daily:
     title: Kit daily summary
     agent: kit-bot
+    catch_up: latest
     description: Today is {{date}}. Read the owner's open tasks and send one short summary with notify.
     schedules:
       - { schedule: "0 9 * * 1-5", timezone: "${settings.timezone}" }

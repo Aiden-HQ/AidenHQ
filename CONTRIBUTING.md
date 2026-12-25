@@ -63,7 +63,7 @@ Tests are end-to-end flows with almost no unit tests ([R:code.seam-tests]); they
 | Nightly, a PR or main push touching their paths, every release cut | sandbox, release image, restart, bench | `cd core && bun run test:sandbox` / `test:image` / `test:restart` / `bench` |
 | Board web changes | its own package | `cd core/web && bun run typecheck && bun run lint && bun run test` |
 
-- **Static checks.** `bun run lint` (Oxlint, project rules, dead exports, rule ids, boundaries) and `bun run typecheck`
+- **Static checks.** `bun run lint` (Oxlint, project rules, dead exports, rule ids, boundaries) and each package's `typecheck` (`bun run aidenhq:fast-check` runs both for what your diff touches)
   carry what unit tests used to; a repeated review correction becomes one of them ([R:code.corrections-become-checks]).
 - **Shared code.** After editing a file `scripts/sync-shared.ts` lists, run `node scripts/sync-shared.ts`; a test fails if
   the copies drift (`ci-local.ts` syncs for you).
@@ -73,13 +73,13 @@ Tests are end-to-end flows with almost no unit tests ([R:code.seam-tests]); they
 
 ## What a good change looks like
 
-Read [CLAUDE.md](CLAUDE.md) and the conventions ([code](docs/conventions-code.md), [design](docs/conventions-design.md), [safety and delivery](docs/conventions-safety-delivery.md)) first; they are also the guide coding agents follow. In short:
+Read [CLAUDE.md](CLAUDE.md) and the conventions (`docs/conventions-*.md`; [code](docs/conventions-code.md) first) before you start; they are also the guide coding agents follow. Each rule is MUST or SHOULD and cited by id. In short:
 
 - **Generic core** (`[R:design.generic-core]`).
 - **Gates in code.** Writes, approvals and access checks are enforced below the model. Don't move a gate into a
   prompt. Changes to gate files (`core/src/`, `core/modules/github/`, `core/modules/apps-platform/`, `ops/`, `.github/`, as
   `.github/CODEOWNERS` lists them) get extra review.
-- **Minimal tests** (`[R:code.seam-tests]`) and **simple** code (`[R:design.simplest]`, `[R:design.one-way]`).
+- **Minimal tests** (`[R:code.seam-tests]`), **simple** code (`[R:design.simplest]`, `[R:design.one-way]`), **deep modules** (`[R:design.deep-modules]`) and a **pin** before a refactor (`[R:code.refactor-pin]`).
 - **Commits** (`[R:delivery.commits]`): one focused change per PR, titled as a Conventional Commit.
 
 ## No secrets, no personal data
@@ -90,37 +90,7 @@ neutral examples.
 
 ## Supply chain
 
-The rule is `[R:safety.supply-chain]`; the working detail:
-
-Pin everything: lockfiles, images by digest (`name:tag@sha256:…`, the tag kept for reading), GitHub Actions by commit
-SHA with the tag in a comment, apt packages from vendor repos as `name=version` (held), `npm i -g name@1.2.3`,
-`pip install name==1.2.3`, downloads by checksum, never `curl … | sh`. Pick a version with
-`node core/modules/ci/template/.github/supply-chain/best-version.ts <npm|pypi|docker|github-action|github-release|apt|apt-gvisor> <name>`: the
-newest one 7+ days old (or the security fix, below), with the digest or SHA to pin.
-Dependabot waits 7 days before proposing a version. CI (`core/modules/ci/template/.github/supply-chain/npm-age.ts` and `pins.ts`) fails anything
-unpinned, and any lockfile entry, image, action, apt or global package a change adds or alters that is under 7 days old.
-Images are dated by the registry's own record (Docker Hub's push time, ghcr.io's GitHub Packages publish time), never by
-the image's `created` field, which its author sets; a pin no record dates (a Debian package, an image with no push record) is a printed warning, not a failure. A security
-fix is the one exception: add `{ecosystem, package, version, advisory, reason}` to `.github/supply-chain-exceptions.yaml`
-in the PR that needs it (CI reads it from the head); for npm, CI checks the advisory patches that version; the owner's review
-of the file is the approval. An owner-approved entry (`owner: approved, expires: YYYY-MM-DD`, exact version, expiring within 14 days, no
-advisory) is for when waiting would block a release of code already running elsewhere in the product. CI also scans new commits for secrets (gitleaks); fake values in tests go in `.gitleaks.toml` by exact
-value.
-
-A fix that needs a **new registry, URL or git source** (a vendor's apt repository, say, because the distro's package is too
-old) is the owner's call. A base image from Docker Hub's official-images repository (`library/<name>`) is the default
-registry and not a new source, however that repository is named: as the bare `<name>`, as `docker.io/library/<name>` (or
-another host under `docker.io`), or from the pull-through mirror `mirror.gcr.io/library/<name>` (Google's cache of that
-same repository, served at the same digest). It needs no record in `.github/supply-chain-source-exceptions.yaml`, and it is a
-pin only at a version and digest, as any image is. A record is for a package moved to some other vendor's registry, URL
-or apt/git source: any other host is that other vendor's registry whatever it calls itself and whatever image it serves
-under that name, and the same repository copied onto such a host is still a new source. When they approve one for one package and one source, record it in
-`.github/supply-chain-source-exceptions.yaml`, in the same flow style, in a PR of its own:
-`- { ecosystem: apt, package: gh, from: "Debian sid main", to: "https://cli.github.com/packages stable main", version: 2.104.0, approved_by: owner, reference: "where the owner said so", reason: "CVE-…" }`.
-The AI reviewer reads that file from the base branch, and a change to the file itself goes alone (the platform check refuses
-it bundled with other files), so no PR can record or edit its own approval. The reviewer
-treats a record that names the diff's package and its new source as satisfying its new-source rule; without one, a new
-source is still rejected. The record approves that one package and source, nothing else.
+The pinning, age and source rules are in [docs/operations/supply-chain.md](docs/operations/supply-chain.md).
 
 ## For agent contributors
 
@@ -158,14 +128,9 @@ checks.
 
 ### How community PRs are reviewed
 
-`.github/workflows/community.yml` checks the CLA box on every fork PR (a plain `pull_request` run with no write token), and
-`.github/workflows/community-triage.yml` reconciles every open PR that does not come from a maintainer
-branch or a bot, after each CLA run (it never checks out PR code). Triage labels the
-PR `community` and posts one triage comment (updated in place) listing facts: Conventional Commit title, CLA box,
-origin, evidence, why, and whether gate or CI files are touched. It never approves or merges anything. Our own AI
-reviewer, which runs on the maintainer's instance and not in CI, picks up open PRs labelled `community`, reads them
-through read-only GitHub tools and comments with findings; it never approves a merge either. The maintainer reviews and
-squash-merges separately.
+`.github/workflows/community.yml` checks the CLA box on every fork PR (a plain `pull_request` run with no write token). Our own AI
+reviewer, which runs on the maintainer's instance and not in CI, reads open community PRs through read-only GitHub tools
+and comments with findings; it never approves a merge. The maintainer reviews and squash-merges separately.
 
 ## Questions and bugs
 

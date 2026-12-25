@@ -1,6 +1,6 @@
 import { afterAll, expect, test } from "bun:test";
-import { type RawRoute } from "../../src/board/index.ts";
-import { closeBoards, nextPing, setup } from "../board-auth-world.ts";
+import type { BoardOpts } from "../../src/board/index.ts";
+import { closeBoards, nextPing, setup } from "../board-world.ts";
 
 afterAll(closeBoards);
 
@@ -15,17 +15,18 @@ test("the listener's idle cut ends neither a quiet event stream nor a slow page 
     expect(await nextPing(res)).toBe("ping");
   };
   const slowRoute = async () => {
-    const slow: RawRoute = {
+    const slow: ReturnType<NonNullable<BoardOpts["routes"]>>[number] = {
       method: "GET",
-      path: "/api/pages/:id/frame",
+      path: "/api/probe/slow",
       auth: "none",
+      seconds: 320,
       raw: async () => {
         await Bun.sleep(5000);
         return Response.json({ ok: true });
       },
     };
-    const b = await setup({ idleTimeout: 1, routes: [slow] });
-    const r = await b.at("/api/pages/slow/frame");
+    const b = await setup({ idleTimeout: 1, routes: () => [slow] });
+    const r = await b.at("/api/probe/slow");
     expect([r.status, await r.json()]).toEqual([200, { ok: true }]);
   };
   await Promise.all([stream(), slowRoute()]);

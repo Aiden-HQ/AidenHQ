@@ -1,5 +1,5 @@
 // The decision core of approval carry-forward: who approved, whether each approval still covers the PR's head, and what the
-// `aidenhq/approval-holds` check says. Pure: the shell (evaluate.ts) reads GitHub and the judge's result and passes them in.
+// `aidenhq/approval-holds` check says. Pure: the shell (verdict.ts) reads GitHub and the judge's result and passes them in.
 
 export type Rating = "trivial" | "same_intent" | "different";
 export type Review = { id: number; reviewer: string; state: "APPROVED" | "CHANGES_REQUESTED" | "COMMENTED" | "DISMISSED"; commit: string; at: string; writer: boolean };

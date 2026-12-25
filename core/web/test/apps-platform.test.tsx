@@ -1,21 +1,16 @@
 // The Apps pages over the apps platform's tools (src/modules/apps-platform): app_list's rows read into the pages' rows, a tool
 // that is missing answers an error the page shows, and the sharing and run controls send exactly the owner's writes.
-import { afterEach, describe, expect, it, vi } from "bun:test";
+import { describe, expect, it, vi } from "bun:test";
 import { act, createElement } from "react";
-import { createRoot, type Root } from "react-dom/client";
 import { appsApi } from "../src/modules/apps-platform/apps-api";
 import { RunControls } from "../src/modules/apps-platform/RunControls";
 import { Sharing } from "../src/modules/apps-platform/Sharing";
-import { stubGlobal, unstubAllGlobals } from "./stubs";
+import { stubGlobal } from "./stubs";
+import { useQuery } from "../src/cache";
+import { APP_QUERIES } from "../src/modules/apps-platform/hooks";
+import { until } from "../../test/until";
+import { fakeEvents, mountNode, toastTexts, unmount } from "./render";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-
-let root: Root | undefined;
-afterEach(() => {
-  act(() => root?.unmount());
-  root = undefined;
-  unstubAllGlobals();
-});
 const flush = async () => {
   for (let i = 0; i < 6; i++) await act(async () => void (await Promise.resolve()));
 };
@@ -50,21 +45,34 @@ describe("the page's tool calls", () => {
   });
 });
 
+describe("teammate builds", () => {
+  it("are read again on an apps event, never on a timer", async () => {
+    let stage = "plan";
+    const row = () => ({ name: "scout", kind: "teammate", title: "Scout", task: "WOR-5", builder: "fleet", stage, updated_at: 1 });
+    stubGlobal("fetch", vi.fn(async (path: string) => (path.endsWith("/app_list") ? ok({ result: [{ name: "scout", build_only: true, build: row() }] }) : failed(404, {}))));
+    const events = fakeEvents();
+    const Probe = () => createElement("p", null, useQuery(APP_QUERIES.teammateBuilds).data?.builds[0]?.stage ?? "none");
+    const el = await mountNode(createElement(Probe));
+    await flush();
+    expect(el.textContent).toBe("plan");
+    stage = "live";
+    await events.emit("apps");
+    // Events settle into one read after a quiet moment.
+    await until("the build read again", async () => (await flush(), el.textContent === "live"));
+  });
+});
+
 describe("the run controls", () => {
   it("restarts with one write and its own request id, and a rollback asks twice", async () => {
     const sent: { path: string; body: { request?: string } }[] = [];
     stubGlobal("fetch", vi.fn(async (path: string, init?: { body?: string }) => (sent.push({ path, body: JSON.parse(init?.body ?? "{}") }), ok({ result: { ok: true, app: "alpha", gen: 4 } }))));
-    const toasts: string[] = [];
-    const el = document.createElement("div");
-    document.body.append(el);
-    root = createRoot(el);
-    await act(async () => root!.render(createElement(RunControls, { name: "alpha", toast: (t: string) => toasts.push(t), onDone: async () => undefined })));
+    const el = await mountNode(createElement(RunControls, { name: "alpha", onDone: async () => undefined }));
     const button = (word: string) => [...el.querySelectorAll("button")].find((b) => b.textContent?.startsWith(word))!;
     await act(async () => button("Restart").click());
     await flush();
     expect(sent.map((s) => s.path)).toEqual(["/api/pages/apps/tools/app_restart"]);
     expect(sent[0]?.body.request).toMatch(/^[A-Za-z0-9_-]{8,64}$/);
-    expect(toasts).toEqual(["Restarted alpha"]);
+    expect(toastTexts()).toEqual(["Restarted alpha"]);
     await act(async () => button("Roll back").click());
     await flush();
     expect(sent.map((s) => s.path)).toEqual(["/api/pages/apps/tools/app_restart", "/api/pages/apps/tools/app_rollback"]);
@@ -84,11 +92,7 @@ describe("the sharing controls", () => {
         return ok(path === "/api/app-access" ? { apps: [state] } : state);
       }),
     );
-    const toasts: string[] = [];
-    const el = document.createElement("div");
-    document.body.append(el);
-    root = createRoot(el);
-    await act(async () => root!.render(createElement(Sharing, { app: "alpha", access: state, toast: (t: string) => toasts.push(t) })));
+    const el = await mountNode(createElement(Sharing, { app: "alpha", access: state }));
     expect(el.textContent).toContain("not shared: only you open it");
     await act(async () => [...el.querySelectorAll("button")].find((b) => b.textContent === "Change who can open it")!.click());
     const set = (input: HTMLInputElement | HTMLSelectElement, value: string) => {
@@ -101,7 +105,7 @@ describe("the sharing controls", () => {
     await act(async () => el.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
     await flush();
     expect(sent[0]).toEqual({ path: "/api/apps/alpha/access", body: { host: "alpha.team.example.com", default_role: "member" } });
-    expect(toasts).toContain("Sharing saved");
+    expect(toastTexts()).toContain("Sharing saved");
     // A person is added through the roles route and cleared with null.
     await act(async () => [...el.querySelectorAll("button")].find((b) => b.textContent === "Change who can open it")!.click());
     await act(async () => set(el.querySelector<HTMLInputElement>('input[type="email"]')!, " Bo@Example.COM "));
@@ -116,10 +120,7 @@ describe("the sharing controls", () => {
   });
 
   it("keeps the share form closed until the stored access has loaded, so Save cannot unshare the app", async () => {
-    const el = document.createElement("div");
-    document.body.append(el);
-    root = createRoot(el);
-    await act(async () => root!.render(createElement(Sharing, { app: "alpha", toast: () => {} })));
+    const el = await mountNode(createElement(Sharing, { app: "alpha" }));
     expect(Array.from(el.querySelectorAll("button")).find((b) => b.textContent === "Change who can open it")?.disabled).toBe(true);
   });
 });
@@ -131,19 +132,53 @@ describe("the Studio's Plan pane", () => {
     const was = Object.getOwnPropertyDescriptor(globalThis, "location");
     Object.defineProperty(globalThis, "location", { configurable: true, value: { hostname: host, origin: `https://${host}`, protocol: "https:" } });
     const show = async (url: string) => {
-      const el = document.createElement("div");
-      document.body.append(el);
-      root = createRoot(el);
-      await act(async () => root?.render(createElement(PlanPane, { build: { name: "dash", title: "Dash", plan_url: url } as never, kind: "app" })));
+      const el = await mountNode(createElement(PlanPane, { build: { name: "dash", title: "Dash", plan_url: url } as never, kind: "app" }));
       await flush();
       const frame = el.querySelector("iframe")?.getAttribute("src") ?? null;
-      act(() => root?.unmount());
-      root = undefined;
+      unmount();
       el.remove();
       return frame;
     };
     expect(await show(`https://${host}:8447/docs/1`)).toBe(`https://${host}:8447/docs/1`);
     expect(await show("https://primer.example.org/docs/1")).toBeNull();
     if (was) Object.defineProperty(globalThis, "location", was);
+  });
+});
+
+describe("the Studio's first request", () => {
+  it("resumes at the failed attachment on retry instead of filing a second request", async () => {
+    const { Studio } = await import("../src/modules/apps-platform/Studio");
+    const calls: string[] = [];
+    let uploads = 0;
+    stubGlobal(
+      "fetch",
+      vi.fn(async (path: string, init?: { method?: string; body?: string }) => {
+        calls.push(`${init?.method ?? "GET"} ${path}`);
+        if (path === "/api/agents") return ok({ roster: [{ key: "app-maintainer", name: "App builder", teammate: null }], attention: { failed: [], idle: [], behind: [] } });
+        if (path === "/api/chats") return ok({ identifier: "WOR-1", task: "t-1" });
+        if (path === "/api/tasks/t-1/attachments") return ++uploads === 1 ? failed(422, { code: "upload_failed", why: "upload refused" }) : ok({ id: "f1" });
+        return failed(404, {});
+      }),
+    );
+    const data = { apps: [{ name: "alpha", title: "Alpha" } as never], builds: [] };
+    const el = await mountNode(createElement(Studio, { name: "alpha", data, error: "", mates: [] }));
+    await flush();
+    const input = el.querySelector<HTMLInputElement>('input[type="file"]')!;
+    Object.defineProperty(input, "files", { value: [new File(["log"], "build.log", { type: "text/plain" })], configurable: true });
+    await act(async () => input.dispatchEvent(new Event("change", { bubbles: true })));
+    const box = el.querySelector<HTMLTextAreaElement>("textarea")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, "make it blue");
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const send = async () => {
+      await act(async () => box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+      await flush();
+    };
+    await send();
+    await send();
+    expect(calls.filter((c) => c === "POST /api/chats")).toHaveLength(1);
+    expect(calls.filter((c) => c === "POST /api/tasks/t-1/attachments")).toHaveLength(2);
+    expect(calls.some((c) => c.includes("/api/tasks/t-2"))).toBe(false);
   });
 });

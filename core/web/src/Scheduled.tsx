@@ -1,56 +1,88 @@
-// Tasks › Scheduled (#/tasks/scheduled): everything that runs on its own, one row per schedule. Each row: what runs and who
-// runs it, its time in words, the next and last run, Run now (the schedule doesn't move), Change time (one English field) and
-// Pause. Rows are the board read's `schedules`; saves are live revisions of the schedule's fields.
+// Tasks › Repeats (#/tasks/scheduled): every task that repeats, the owner's and the ones that come with AidenHQ alike, and
+// AidenHQ's own upkeep folded away at the end. One line a task: what runs and who runs it, its time in words, the next run,
+// how the last one went, under column names. The time is the button that changes it (one English field). Run now (the time doesn't
+// move) and Pause on the row; Stop repeating, for a task the owner made, under "…". Rows are the board read's `schedules`; saves are live revisions of the schedule's fields.
 import { useState } from "react";
-import { HttpStatusError, SignInRequired } from "./kernel";
-import { uuid } from "./kernel-chat";
+import { HttpStatusError } from "./kernel";
 import { opsApi, type ScheduledRow } from "./kernel-ops";
-import { QUERIES, useQuery } from "./queries";
+import { scheduleChange, settingsApi } from "./kernel-settings";
+import { QUERIES } from "./queries";
+import { useQuery } from "./cache";
 import { QueryPage } from "./QueryPage";
-import { useEvents } from "./events";
 import { SkeletonLines } from "./Skeleton";
 import { cronText } from "./settings-format";
-import { agoLabel, runTime } from "./util";
-import { EmptyState, PageHeader, Tag } from "./ui";
+import { tasksApi } from "./kernel-tasks";
+import { WORK_STATE } from "../../sdk/src/state-names";
+import { agoLabel, clockOpts, errText, inZone, todayIn } from "./util";
+import { Button, Disclosure, EmptyState, Menu } from "./ui";
 import { ScheduleField, readSchedule } from "./ScheduleField";
 import { cap } from "./format";
-import { displayName } from "./connection-groups";
+import { andList, productNames } from "./shared/library-title";
 import "./settings.css";
 import "./modules.css";
 import "./library.css";
 
-/** The run's time in the schedule's own zone; a zone this browser doesn't know shows as UTC, labelled. */
-const inZone = (iso: string, tz: string) => {
-  try {
-    return runTime(iso, tz);
-  } catch {
-    return `${runTime(iso, "UTC")} UTC`;
-  }
-};
 const message = (e: unknown) =>
-  e instanceof HttpStatusError && e.code === "stale_base" ? "This schedule changed elsewhere. It now shows the latest." : e instanceof Error ? e.message : String(e);
+  e instanceof HttpStatusError && e.code === "stale_base" ? "This schedule changed elsewhere. It now shows the latest." : errText(e);
 
-export function ScheduledView({ onSignIn }: { onSignIn: () => void }) {
-  const q = useQuery(QUERIES.board, onSignIn);
-  useEvents(["tasks", "settings"], q.reload);
-  const header = <PageHeader title="Scheduled" sub="Everything that runs on its own. Times are in each schedule's time zone." actions={<a className="btn" href="#/agents/library">Browse the library</a>} />;
-  const loading = <div className="sched-rows">{[0, 1, 2].map((i) => <div key={i} className="sched-row"><SkeletonLines lines={2} /></div>)}</div>;
+/** The next run as the owner says it: "Tomorrow 9:00 AM", "Fri 4:00 PM", further off the date. */
+function nextWords(iso: string, tz: string): string {
+  try {
+    const at = new Date(iso);
+    const days = Math.round((Date.parse(todayIn(tz, at)) - Date.parse(todayIn(tz))) / 86_400_000);
+    const clock = at.toLocaleTimeString(undefined, { ...clockOpts(), timeZone: tz });
+    if (days === 0) return `Today ${clock}`;
+    if (days === 1) return `Tomorrow ${clock}`;
+    if (days > 1 && days < 7) return `${at.toLocaleDateString(undefined, { weekday: "short", timeZone: tz })} ${clock}`;
+    return `${at.toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: tz })}, ${clock}`;
+  } catch {
+    return inZone(iso, tz);
+  }
+}
+
+export function RepeatsView() {
+  const q = useQuery(QUERIES.board);
+  const conns = useQuery(QUERIES.connections).data;
+  const tiles = conns ? [...conns.tiles, ...conns.added] : [];
+  const loading = <div className="sched-rows">{[0, 1, 2].map((i) => <div key={i} className="sched-row"><SkeletonLines lines={1} /></div>)}</div>;
+  const more = <a className="quiet-link" href="#/agents/add">Add more</a>;
   return (
-    <QueryPage q={q} what="what's scheduled" label="Scheduled" className="mods lib" header={header} skeleton={loading}>
-      {({ schedules: rows }) =>
-        rows.length === 0 ? (
-          <EmptyState action={<a className="btn primary" href="#/agents/library">Browse the library</a>}>
-            <strong>Nothing is scheduled yet.</strong> Install a recipe, or ask Aiden in your own words: "Every weekday at 9, list my overdue tasks."
-          </EmptyState>
-        ) : (
-          <div className="sched-rows">{rows.map((r) => <ScheduleRow key={r.id} r={r} stale={q.stale} reload={q.reload} onSignIn={onSignIn} />)}</div>
-        )
-      }
+    <QueryPage q={q} what="what repeats" label="Repeats" className="mods lib" header={null} skeleton={loading}>
+      {({ schedules: rows }) => {
+        if (!rows.length)
+          return (
+            <EmptyState action={<a className="btn primary" href="#/agents/add">Add one</a>}>
+              <strong>Nothing repeats yet.</strong> Ask Aiden in your own words: "Every weekday at 9, list my overdue tasks."
+            </EmptyState>
+          );
+        // One zone for everything is said once; one in another zone says its own.
+        const zones = [...new Set(rows.map((r) => r.tz))];
+        const zone = zones.length === 1 ? zones[0] : undefined;
+        const yours = rows.filter((r) => !r.maintenance);
+        const upkeep = rows.filter((r) => r.maintenance);
+        const list = (of: ScheduledRow[]) => of.map((r) => <ScheduleRow key={r.id} r={r} waiting={andList(productNames(r.waiting, tiles))} zone={zone} stale={q.stale} reload={q.reload} />);
+        return (
+          <>
+            <div className="sched-rows">
+              <div className="rep-head">
+                <span className="rep-col">Task</span>
+                <span className="rep-col">Agent</span>
+                <span className="rep-col">Repeats</span>
+                <span className="rep-col">Next</span>
+                <span className="rep-col">Last run</span>
+                <span className="rep-tools">{zone && <span>Times in {zone}</span>}{more}</span>
+              </div>
+              {yours.length ? list(yours) : <p className="rep-none">Nothing of yours repeats. Ask Aiden to do something every week.</p>}
+            </div>
+            {upkeep.length > 0 && <Disclosure summary={`Upkeep AidenHQ does for itself (${upkeep.length})`}><div className="sched-rows">{list(upkeep)}</div></Disclosure>}
+          </>
+        );
+      }}
     </QueryPage>
   );
 }
 
-function ScheduleRow({ r, stale, reload, onSignIn }: { r: ScheduledRow; stale: boolean; reload: () => Promise<void>; onSignIn: () => void }) {
+function ScheduleRow({ r, waiting, zone, stale, reload }: { r: ScheduledRow; waiting: string; zone: string | undefined; stale: boolean; reload: () => Promise<void> }) {
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
   const [problem, setProblem] = useState("");
@@ -58,8 +90,6 @@ function ScheduleRow({ r, stale, reload, onSignIn }: { r: ScheduledRow; stale: b
   const [text, setText] = useState("");
   // The cron revision the row showed when editing began: a change saved elsewhere since refreshes the row but not this base.
   const [base, setBase] = useState(0);
-  // One id per Run now press, kept until it succeeds, so a retry after a dropped answer starts the same single task.
-  const [request, setRequest] = useState<string | null>(null);
   const act = async (f: () => Promise<string | void>) => {
     setBusy(true);
     setProblem("");
@@ -69,8 +99,7 @@ function ScheduleRow({ r, stale, reload, onSignIn }: { r: ScheduledRow; stale: b
       if (done) setNote(done);
       await reload();
     } catch (e) {
-      if (e instanceof SignInRequired) onSignIn();
-      else {
+      {
         setProblem(message(e));
         if (e instanceof HttpStatusError && e.code === "stale_base") await reload();
       }
@@ -80,53 +109,59 @@ function ScheduleRow({ r, stale, reload, onSignIn }: { r: ScheduledRow; stale: b
   };
   const run = () =>
     act(async () => {
-      const id = request ?? uuid();
-      setRequest(id);
-      await opsApi.runNow(r.id, id);
-      setRequest(null);
+      await opsApi.runNow(r.id);
       return "Started. The result arrives as a message.";
     });
-  const pause = () => act(async () => void (await opsApi.saveSchedule(r.id, "paused", !r.paused, r.revs.paused)));
+  const save = (field: "paused" | "cron", value: unknown, base: number) => settingsApi.save([scheduleChange(r.id, field, value, base)]);
+  const pause = () => act(async () => void (await save("paused", !r.paused, r.revs.paused)));
   const change = () =>
     act(async () => {
       const read = readSchedule(text);
       if (!read.ok) throw new Error(`${read.error}. Try "${read.examples[0]}".`);
       const cron = read.cron;
       // The save rides the revision captured when editing began, so a change made elsewhere since is a conflict, not overwritten.
-      await opsApi.saveSchedule(r.id, "cron", cron, base);
+      await save("cron", cron, base);
       setEditing(false);
       return "Saved. The next run follows the new time.";
     });
+  const stop = (definition: string) => act(async () => void (await tasksApi.stopRecurring(definition)));
   const failedLast = r.last?.state === "failed" || r.last?.state === "refused";
   return (
     <article className={`sched-row${r.paused ? " paused" : ""}${failedLast ? " failed" : ""}`}>
-      <div className="sched-main">
-        <h3 className="sched-title">
-          {r.task ? <a href={`#/t/${r.task}`}>{r.title}</a> : r.title}
-          <Tag>{r.agent.name}</Tag>
-          {r.paused && <Tag tone="needs">Paused</Tag>}
-        </h3>
-        <span className="sched-when">{cap(cronText(r.cron))} · {r.tz}</span>
-        {r.waiting.length > 0 && <span className="sched-waiting">Waiting for {r.waiting.map(displayName).join(", ")}: it skips each slot until then. <a href="#/connections">Connect</a></span>}
-        <span className="sched-next">{r.paused ? "Paused: it won't run until you resume it." : r.nextRunAt ? `Next run ${inZone(r.nextRunAt, r.tz)}` : "No run scheduled"}</span>
+      <div className="sched-name">
+        <div className="sched-main">
+          <h3 className="sched-title">{r.task ? <a href={`#/t/${r.task}`} title={r.title}>{r.title}</a> : <span title={r.title}>{r.title}</span>}</h3>
+          {r.builtIn && !r.maintenance && <span className="sched-own">Comes with AidenHQ</span>}
+        </div>
+        {failedLast && !r.paused && r.last?.why && <p className="sched-why">{r.last.why.text.slice(0, 160)}</p>}
       </div>
-      <div className="sched-last" aria-label="Last due">
-        {r.lastRunAt ? <span className="sched-last-at" title="The last time this schedule came due. A paused schedule skips its slots.">Last due {agoLabel(r.lastRunAt)}</span> : <span className="none">Hasn't come due yet</span>}
-        {r.last && (
-          <span className={`sched-result${failedLast ? " bad" : ""}`}>
-            {failedLast ? "Failed" : r.last.state === "done" ? "Worked" : r.last.state}
-            {failedLast && r.last.why ? `: ${r.last.why.text.slice(0, 120)}` : ""} · <a href={`#/r/${r.last.run}`}>{failedLast ? "See why" : "Open run"}</a>
-          </span>
-        )}
+      <div className="sched-facts">
+        <span className="sched-agent">{r.agent.name}</span>
+        <span>
+          <button type="button" className="sched-time" title="Change time" disabled={busy} aria-expanded={editing} aria-label={`Change time: ${cap(cronText(r.cron))}, ${r.title}`} onClick={() => (setText(r.cron), setBase(r.revs.cron), setEditing(!editing))}>
+            {cap(cronText(r.cron))}{r.tz !== zone && ` · ${r.tz}`}
+          </button>
+        </span>
+        <span className="sched-next" title={r.nextRunAt && !r.paused ? inZone(r.nextRunAt, r.tz) : undefined}>{!r.paused && (r.nextRunAt ? nextWords(r.nextRunAt, r.tz) : "No next run")}</span>
       </div>
+      <span className={`sched-state${failedLast && !r.paused ? " bad" : ""}`}>
+        {r.paused ? "Paused"
+        : r.waiting.length > 0 ? <><span title={`It skips each slot until ${waiting} is connected.`}>Waiting for {waiting}</span> · <a href="#/connections">Connect</a></>
+        : r.last ? (
+          <a href={`#/r/${r.last.run}`} title={failedLast ? "See why" : "Open the run"}>
+            {failedLast ? WORK_STATE.failed : r.last.state === "done" ? "Worked" : r.last.state}
+            {r.lastRunAt && ` ${agoLabel(r.lastRunAt)}`}
+          </a>
+        ) : "Not run yet"}
+      </span>
       <div className="sched-actions">
-        <button className="btn sm" disabled={busy || r.paused || stale} onClick={() => void run()}>Run now</button>
-        <button className="btn sm" disabled={busy} onClick={() => (setText(r.cron), setBase(r.revs.cron), setEditing(!editing))}>Change time</button>
-        <button className="btn sm" disabled={busy} onClick={() => void pause()}>{r.paused ? "Resume" : "Pause"}</button>
+        <Button size="sm" variant="quiet" disabled={busy || r.paused || stale || r.waiting.length > 0} onClick={() => void run()}>Run now</Button>
+        <Button size="sm" variant="quiet" disabled={busy} onClick={() => void pause()}>{r.paused ? "Resume" : "Pause"}</Button>
+        <span className="sched-more">{r.definition && <Menu label={`More for ${r.title}`} items={[{ label: "Stop repeating", danger: true, onSelect: () => void (busy || stale ? undefined : stop(r.definition!)) }]} />}</span>
       </div>
       {editing && (
         <form className="sched-change" onSubmit={(e) => (e.preventDefault(), readSchedule(text).ok && void change())}>
-          <ScheduleField value={text} onChange={setText} zone={r.tz} />
+          <ScheduleField value={text} onChange={setText} zone={r.tz} disabled={busy} />
           <div className="sched-change-actions">
             <button className="btn sm" type="button" onClick={() => setEditing(false)}>Cancel</button>
             <button className="btn sm primary" disabled={busy || !readSchedule(text).ok}>Save</button>

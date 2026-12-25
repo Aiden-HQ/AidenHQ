@@ -1,24 +1,9 @@
-# Alerts. Alertmanager holds them and the monitoring module raises each as the fleet's incident (a critical one also tells the owner once);
+# Alerts. Prometheus fires them and the monitoring module raises each as the fleet's incident (a critical one also tells the owner once);
 # it closes only once Prometheus, scraping every target and evaluating every group, no longer fires it.
-# Disk is never critical: the kernel's disk sweep tightens itself over 80% and Aiden works the rest. Names are identifiers (the board shows no other).
+# The data disk is the updater's: its own check sweeps, tightens and alerts, so no disk rule is here. Names are identifiers (the board shows no other).
 groups:
   - name: host
     rules:
-      - alert: DiskSpaceLow
-        expr: |
-          (1 - node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|fuse.*"} / node_filesystem_size_bytes) > 0.80
-          or (predict_linear(node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|fuse.*"}[6h], 24 * 3600) < 0
-              and node_filesystem_avail_bytes / node_filesystem_size_bytes < 0.5)
-        for: 15m
-        labels: { severity: warning }
-        annotations:
-          summary: "filesystem {{ $labels.mountpoint }} is over 80% full or on course to fill within 24 hours ({{ $value | humanize }}); inspect that mount (du -x), and for the data disk /var/lib/aidenhq fleet_status deploy.disk_used_by says where it goes"
-      - alert: DiskNearlyFull
-        expr: (1 - node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|fuse.*"} / node_filesystem_size_bytes) > 0.95
-        for: 5m
-        labels: { severity: warning }
-        annotations:
-          summary: "filesystem {{ $labels.mountpoint }} is over 95% full; inspect that mount (du -x), and for the data disk /var/lib/aidenhq fleet_status deploy.disk_used_by says where it goes"
       - alert: MemoryPressure
         expr: |
           node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes < 0.10
@@ -37,7 +22,7 @@ groups:
         for: 5m
         labels: { severity: warning }
         annotations:
-          summary: "textfile {{ $labels.file }} not rewritten for over 5 minutes (the updater writes units.prom and containers.prom, the kernel its own)"
+          summary: "textfile {{ $labels.file }} not rewritten for over 5 minutes (the updater writes every textfile here)"
       # units.prom and containers.prom are the updater's (src/updater/host-metrics.ts, every 30 s). A stopped service is the updater's health
       # loop's own incident (it sees the container stopped and running again, with Prometheus down too), so no rule here repeats it; a
       # missing or stale textfile is the monitoring worker's pipeline check, which also holds every alert open until it passes.
@@ -53,22 +38,24 @@ groups:
             )
             and on(id) aidenhq_container_running == 1
           )
-          * on(id) group_left(exit_code, signal, oom_killed, finished, tail) aidenhq_container_last_exit
+          * on(id) group_left() aidenhq_container_last_exit
         for: 5m
         labels: { severity: warning }
+        # The exit facts change with every exit, so they stay out of the alert's labels (its identity) and are read here at firing time.
         annotations:
-          summary: "container {{ $labels.name }} ({{ $labels.project }}/{{ $labels.service }}) is restarting or unhealthy; {{ if $labels.finished }}{{ if $labels.exit_code }}last exit {{ $labels.exit_code }} (signal {{ $labels.signal }}), OOMKilled {{ $labels.oom_killed }}, finished {{ $labels.finished }}{{ else }}last exit at {{ $labels.finished }} (exit code not captured){{ end }}{{ else }}no exit recorded{{ end }}{{ if $labels.tail }}; log tail: {{ $labels.tail }}{{ end }}"
+          summary: >-
+            container {{ $labels.name }} ({{ $labels.project }}/{{ $labels.service }}) is restarting or unhealthy;
+            {{ with query (printf `aidenhq_container_last_exit{id=%q}` $labels.id) }}{{ with index . 0 }}{{ if .Labels.finished }}{{ if .Labels.exit_code }}last exit {{ .Labels.exit_code }} (signal {{ .Labels.signal }}), OOMKilled {{ .Labels.oom_killed }}, finished {{ .Labels.finished }}{{ else }}last exit at {{ .Labels.finished }} (exit code not captured){{ end }}{{ else }}no exit recorded{{ end }}{{ if .Labels.tail }}; log tail: {{ .Labels.tail }}{{ end }}{{ end }}{{ else }}no exit recorded{{ end }}
       - alert: UnitFailed
         expr: |
           aidenhq_unit_failed == 1
           and on() (time() - node_textfile_mtime_seconds{file=~".*/units\\.prom"} < 180)
         for: 5m
-        labels: { severity: warning }
+        labels: { severity: warning, scope: system } # scope keeps the incident's identity (its fingerprint) from before the series dropped the label
         annotations:
-          summary: "systemd unit {{ $labels.unit }} ({{ $labels.scope }}) has failed (CI runners, aidenhq-ci-net, timers)"
+          summary: "systemd unit {{ $labels.unit }} has failed (a kernel-updates run or timer, the apps node); it cannot report the updater itself, which writes this file"
       # The CI runners (the ci module's containers, placed by the launcher on the aidenhq-ci network) are launcher boxes, not compose services:
-      # the kernel's runner reconciler raises the incident for an org whose runners are down or cannot register (legacy's CiRunnersDown,
-      # CiRunnerRestartLooping and CiRunnerBackoff), ten minutes in.
+      # the kernel's runner reconciler raises the incident for an org whose runners are down or cannot register, ten minutes in.
   - name: fleet
     rules:
       # An app container's own cgroup waits over 20% while the host waits over 15% (an app at its own CPU limit alone does not fire).

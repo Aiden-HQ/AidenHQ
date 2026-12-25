@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { HEADER, INTERNAL_NETWORK, Paths, provisionPlan, renderCaddy, renderCompose, type Exposure } from "../../src/updater/index.ts";
+import { Paths, provisionPlan, renderCaddy, renderCompose, type Exposure } from "../../src/updater/index.ts";
 import { h, manifest } from "./world.ts";
 
 const exposures: Record<string, Exposure> = {
@@ -10,12 +10,15 @@ const exposures: Record<string, Exposure> = {
   lan: { mode: "local", lan: true, ip: "192.168.1.20" },
   public: { mode: "public", ip: "203.0.113.7" },
   tailscale: { mode: "tailscale", name: "host.tailnet.ts.net", ip: "100.64.0.7" },
-  cloudflare: { mode: "cloudflare", domain: "example.test" },
 };
 type Svc = { image: string; networks?: unknown; environment?: Record<string, string>; ports?: string[]; volumes?: string[]; security_opt?: string[]; cap_add?: string[]; restart?: string; stop_grace_period?: string; network_mode?: string; init?: boolean };
+// The file opens with a comment line saying it is generated; the rest is JSON.
+const body = (text: string) => {
+  expect(text.startsWith("#")).toBe(true);
+  return text.slice(text.indexOf("\n") + 1);
+};
 const parse = (text: string) => {
-  expect(text.startsWith(HEADER)).toBe(true);
-  return JSON.parse(text.slice(HEADER.length)) as { services: Record<string, Svc>; networks: unknown };
+  return JSON.parse(body(text)) as { services: Record<string, Svc>; networks: unknown };
 };
 const m = manifest();
 const render = (e: Exposure, launcher = false, foreignEnabled: string[] = [], moduleDoor = true) => parse(renderCompose(m, e, { launcher, foreignEnabled, moduleDoor }));
@@ -49,7 +52,7 @@ test("a foreign-runtime module's service is added only when enabled, with named 
   });
   expect(parse(renderCompose(withVoice, exposures.local!, { launcher: false })).services.voice).toBeUndefined();
   const text = renderCompose(withVoice, exposures.local!, { launcher: false, foreignEnabled: ["voice"] });
-  const doc = JSON.parse(text.slice(HEADER.length)) as { services: Record<string, Svc>; volumes: Record<string, unknown> };
+  const doc = JSON.parse(body(text)) as { services: Record<string, Svc>; volumes: Record<string, unknown> };
   expect(doc.services.voice?.image).toBe(`ghcr.io/aiden-hq/voice-whisper@sha256:${h("7")}`);
   expect(doc.services.voice?.volumes).toEqual(["voice-models:/models", "voice-cache:/cache:ro"]);
   expect(Object.keys(doc.volumes)).toEqual(["voice-models", "voice-cache"]);
@@ -78,6 +81,16 @@ test("a release with a gate image gets the apps gate: no privilege, no socket, t
   expect(JSON.stringify(gate)).not.toContain("docker.sock");
   // A release that ships no gate image has no apps.
   expect(render(exposures.local!).services.gate).toBeUndefined();
+});
+
+test("the gate holds the apps platform's key once its release provisioned it, and never the kernel's own keys", () => {
+  const withGate = manifest({ images: gateImages });
+  const gate = parse(renderCompose(withGate, exposures.local!, { launcher: true, appsKey: true }, Paths)).services.gate as unknown as { environment: Record<string, string>; volumes: string[] };
+  expect(gate.environment).toMatchObject({ GATE_KEY_FILE: "/run/secrets/gate_key", GATE_APPS_KEY_FILE: "/run/secrets/apps_key" });
+  expect(gate.volumes).toContain(`${Paths.secrets}/identity/apps.pem:/run/secrets/apps_key:ro`);
+  // The gate's whole config: its own key, the apps key and the gate secret; agent and kernel tokens' key is the kernel's alone.
+  expect(gate.volumes.map((v) => v.split(":")[0])).toEqual([`${Paths.secrets}/gate/secret`, `${Paths.secrets}/identity/gate.pem`, `${Paths.secrets}/identity/apps.pem`]);
+  for (const kernelOnly of ["agent_token_key", "receipt_secret", "auth_secret"]) expect(JSON.stringify(gate)).not.toContain(kernelOnly);
 });
 
 test("an adapter module gets its workspace id and only its own secret files, under its transport service's name", () => {
@@ -122,13 +135,20 @@ test("the module door has one origin per exposure, handed to the kernel and (wit
     lan: undefined,
     public: "https://203.0.113.7:8447",
     tailscale: "https://host.tailnet.ts.net:8447",
-    cloudflare: "https://door.example.test",
   });
   expect(renderCaddy(exposures.public!, true)).toContain("https://203.0.113.7:8447 {");
   expect(renderCaddy(exposures.tailscale!, true)).toContain("https://host.tailnet.ts.net:8447 {\n\timport gate_outside");
-  for (const k of ["local", "cloudflare"] as const) expect(renderCaddy(exposures[k]!, true)).not.toContain("8447");
+  expect(renderCaddy(exposures.local!, true)).not.toContain("8447");
   // No door, no 8447 site.
   for (const k of ["public", "tailscale"] as const) expect(renderCaddy(exposures[k]!)).not.toContain("8447");
+});
+
+test("the hosted gateway names the board, the door and every app under its domain, and publishes nothing of its own", () => {
+  const gateway: Parameters<typeof renderCompose>[1] = { mode: "gateway", domain: "example.test" };
+  const { services } = parse(renderCompose(m, gateway, { launcher: false, moduleDoor: true }));
+  expect(services.kernel?.environment).toMatchObject({ AIDENHQ_BOARD_ORIGIN: "https://board.example.test", AIDENHQ_DOOR_ORIGIN: "https://door.example.test", AIDENHQ_APP_ORIGIN: "https://{app}.example.test" });
+  expect(services.caddy?.ports).toEqual(["127.0.0.1:3121:3121", "127.0.0.1:3130:3130"]);
+  expect(services.cloudflared).toBeUndefined();
 });
 
 test("every app has a host of its own in every mode: on a LAN or tailnet address, one http name per app on port 3130 through the gate", () => {
@@ -138,7 +158,6 @@ test("every app has a host of its own in every mode: on a LAN or tailnet address
     lan: "http://{app}.192-168-1-20.sslip.io:3130",
     public: "https://{app}.203-0-113-7.sslip.io",
     tailscale: "http://{app}.100-64-0-7.sslip.io:3130",
-    cloudflare: "https://{app}.example.test",
   });
   // Published on the private address only, into Caddy's outside gate listener (the loopback 3130 stays the gate's own).
   expect(render(exposures.lan!).services.caddy?.ports).toContain("192.168.1.20:3130:3132");
@@ -148,7 +167,7 @@ test("every app has a host of its own in every mode: on a LAN or tailnet address
 });
 
 test("postgres follows the host's RAM (pgtune's mixed profile) and keeps its query statistics; logs outlive a recreate", () => {
-  const pg = (memoryBytes?: number, dataBytes?: number) => (JSON.parse(renderCompose(m, exposures.local!, { launcher: false, ...(memoryBytes ? { memoryBytes } : {}), ...(dataBytes ? { dataBytes } : {}) }).slice(HEADER.length)) as { services: Record<string, { command: string[]; logging: { driver: string } }> }).services.postgres;
+  const pg = (memoryBytes?: number, dataBytes?: number) => (JSON.parse(body(renderCompose(m, exposures.local!, { launcher: false, ...(memoryBytes ? { memoryBytes } : {}), ...(dataBytes ? { dataBytes } : {}) }))) as { services: Record<string, { command: string[]; logging: { driver: string } }> }).services.postgres;
   expect(pg(64 * 2 ** 30)?.command).toEqual(["postgres", "-c", "shared_preload_libraries=pg_stat_statements", "-c", "shared_buffers=16384MB", "-c", "effective_cache_size=49152MB", "-c", "maintenance_work_mem=2048MB", "-c", "work_mem=75MB", "-c", "jit=off", "-c", "wal_compression=lz4", "-c", "track_io_timing=on"]);
   // A small host never goes below Postgres's own defaults.
   expect(pg(2 * 2 ** 30)?.command).toEqual(["postgres", "-c", "shared_preload_libraries=pg_stat_statements", "-c", "shared_buffers=512MB", "-c", "effective_cache_size=1536MB", "-c", "maintenance_work_mem=128MB", "-c", "work_mem=4MB", "-c", "jit=off", "-c", "wal_compression=lz4", "-c", "track_io_timing=on"]);
@@ -157,7 +176,7 @@ test("postgres follows the host's RAM (pgtune's mixed profile) and keeps its que
 });
 
 test("postgres's WAL limits follow the size of the data disk and never its free space", () => {
-  const pg = (dataBytes: number) => (JSON.parse(renderCompose(m, exposures.local!, { launcher: false, memoryBytes: 8 * 2 ** 30, dataBytes }).slice(HEADER.length)) as { services: Record<string, { command: string[] }> }).services.postgres?.command ?? [];
+  const pg = (dataBytes: number) => (JSON.parse(body(renderCompose(m, exposures.local!, { launcher: false, memoryBytes: 8 * 2 ** 30, dataBytes }))) as { services: Record<string, { command: string[] }> }).services.postgres?.command ?? [];
   const wal = (c: string[]) => Object.fromEntries(c.flatMap((a, i) => (c[i - 1] === "-c" && /^(max_wal_size|checkpoint_timeout)=/.test(a) ? [a.split("=") as [string, string]] : [])));
   // A big disk: capped at 8 GiB.
   expect(wal(pg(450 * 2 ** 30))).toEqual({ max_wal_size: "8192MB", checkpoint_timeout: "15min" });

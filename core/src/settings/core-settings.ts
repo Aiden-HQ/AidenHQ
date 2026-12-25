@@ -1,4 +1,5 @@
-import { NOTICE_CHANNELS } from "../kinds/index.ts";
+import { CODE_AGENT_DEFAULT } from "../kinds/index.ts";
+import { PROVIDER_IDS } from "../models/index.ts";
 import type { SettingDecl } from "./decide.ts";
 
 /** The core's own settings, kept from the kernel's settings.json (company_name, backup_repository and admin_hostname are retired). */
@@ -10,8 +11,7 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
   },
   owner_email: {
     title: "Board sign-in email",
-    doc: "The owner's board account (the only one setup creates, ops/setup.sh).",
-    // The AI reviewer reads an agent's change (owner, 2026-12-07: owner cards only for autonomy, spend, access and the signature).
+    doc: "The owner's board account (the only one install creates).",
     authority: true,
     required: true,
   },
@@ -47,15 +47,29 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
   },
   autonomy: {
     title: "Autonomy",
-    doc: "Tiered approvals: \"off\" = every write is the owner's card, the AI reviewer reading Tier 1 first (its reject is final; also the pause switch); \"tier0\" = Tier 0 runs at once and the AI reviewer only comments on Tier 1; \"full\" = the reviewer decides Tier 1. A new install starts at full (ops/setup.sh writes it).",
+    doc: "Tiered approvals: \"off\" = every write is the owner's card, the AI reviewer reading Tier 1 first (its reject is final; also the pause switch); \"tier0\" = Tier 0 runs at once and the AI reviewer only comments on Tier 1; \"full\" = the reviewer decides Tier 1. A new install starts at full.",
     default: "full",
     values: ["off", "tier0", "full"],
     writers: ["owner"],
   },
+  speech: {
+    title: "Speech",
+    doc: "Where the board turns speech into text and reads replies aloud. openrouter (default): Whisper large v3 turbo and the picked voice on OpenRouter, only at providers that keep nothing. server: dictation runs on this server (Voice notes: about 2 GB of memory and 8 GB of disk) and reading aloud is off, as no on-server voice ships yet. Telegram voice notes are always turned into text on this server.",
+    default: "openrouter",
+    values: ["openrouter", "server"],
+    writers: ["owner"],
+  },
+  voice: {
+    title: "Voice",
+    doc: "The voice that reads replies aloud and speaks in calls, on OpenRouter at a provider that keeps nothing. inworld (default) = Inworld TTS-2 Flash, the quickest ($15 per million characters); elevenlabs = ElevenLabs v4 Turbo ($40); voxtral = Mistral Voxtral 3.1 ($13); kokoro = Kokoro, the cheapest ($1) and several seconds slower to start. An hour of speech is about 50,000 characters. Not used while Speech is on this server.",
+    default: "inworld",
+    values: ["inworld", "elevenlabs", "voxtral", "kokoro"],
+    writers: ["owner"],
+  },
   exposure: {
     title: "Board access",
-    doc: "How the board is reached, and so what the host firewall opens on the public interface: public = HTTPS on 443 (tcp 22, 443); tailscale = the tailnet (tcp 22, udp 41641); cloudflare = a Cloudflare tunnel on the owner's domain (tcp 22), local = loopback through an SSH tunnel (tcp 22 only); gateway = a hosted instance behind its platform's ingress (the gate is its one target). Unset = tailscale. The updater applies a change to the firewall.",
-    values: ["public", "tailscale", "cloudflare", "local", "gateway"],
+    doc: "How the board is reached, and so what the host firewall opens on the public interface: public = HTTPS on 443 (tcp 22, 443); tailscale = the tailnet (tcp 22, udp 41641); local = loopback through an SSH tunnel (tcp 22 only); gateway = a hosted instance behind its platform's ingress (the gate is its one target). Unset: an install keeps its current route; a first install takes the updater's choice (tailnet if the host is on one, else its public IPv4, else local). The updater applies a change to the firewall.",
+    values: ["public", "tailscale", "local", "gateway"],
     writers: ["owner"],
     apply: "host",
   },
@@ -108,13 +122,6 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
     writers: ["owner"],
     install: true,
   },
-  domain: {
-    title: "Domain",
-    doc: "Exposure cloudflare only: the zone on the owner's Cloudflare account everything is served under, one label deep (ops/setup.sh --exposure cloudflare --domain writes it, with the board at board.<domain>, sign-in at signin.<domain>, app_login password and the tunnel in edge). scripts/edge.ts adds the module door at door.<domain> and every app's door at <app>.<domain> through one *.<domain> rule to the gate.",
-    writers: ["owner"],
-    install: true,
-    apply: "host",
-  },
   app_login: {
     title: "App sign-in",
     doc: "How people other than the owner sign in to a shared app (its host on the Board's apps page): password = an AidenHQ account, handed over from the board's sign-in; access = Cloudflare Access (access_team, and each host's audience tag); header-jwt = a front door's signed identity header (app_identity, and each host's audience). The owner opens every app, and an app's door, by the board's sign-in.",
@@ -140,7 +147,6 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
     doc: "The shared host that lists the apps a signed-in person can open, as { host, aud? } (host: a lowercase DNS name, such as aidenhq-apps.app.example.com; aud: its audience under Cloudflare Access or the front door, needed with app_login access or header-jwt). Signing in is the same as on an app's host. Unset: no My apps page.",
     type: "object",
     writers: ["owner"],
-    apply: "host",
   },
   app_previews: {
     title: "Pull request previews",
@@ -148,33 +154,39 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
     type: "boolean",
     default: false,
     writers: ["owner"],
-    apply: "host",
   },
   test_user: {
     title: "Test user",
-    doc: "The one non-owner identity app_page_canary signs in as, and the shared apps it may open, as { email, apps } (email: an address no account has, e.g. canary@aidenhq.test; apps: shared apps by name). Only an agent granted app_page_canary, on its own open task, signs it in, for 15 minutes, at one of these apps, through the gate's test door alone: it is a member of that app, never an admin, never on the Board. Unset: the canary is off.",
+    doc: "The one non-owner identity app_page_canary signs in as, and the shared apps it may open, as { email, apps } (email: an address no account has, e.g. canary@aidenhq.test; apps: shared apps by name). Only an agent granted app_page_canary, on its own open task, signs it in, for 15 minutes, at one of these apps, through the gate's pass door alone: it is a member of that app, never an admin, never on the Board. Unset: the canary is off.",
     type: "object",
     writers: ["owner"],
   },
   app_front: {
     title: "Front door address",
-    doc: "app_login header-jwt: where the front door reaches the apps gate, as <tailnet IPv4>:<port> (such as 100.64.0.1:8445). The server listens there, on its tailnet address only, in every exposure mode; the front door sends each shared host's name and its signed identity header (app_identity). Unset: no front door listener.",
-    pattern: "^100\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}:\\d{4,5}$",
+    doc: "app_login header-jwt: where the front door reaches the apps gate, as <private IPv4>:<port>: a tailnet address (such as 100.64.0.1:8445) or a private network's (10.x, 172.16-31.x, 192.168.x). The server listens there, on that private address only, in every exposure mode; the front door sends each shared host's name and its signed identity header (app_identity). Unset: no front door listener.",
+    pattern: "^\\d{1,3}(\\.\\d{1,3}){3}:\\d{4,5}$",
     writers: ["owner"],
     apply: "host",
   },
   computers_max: {
-    title: "Computers for agent jobs",
-    doc: "How many computers agent jobs run at once, 1 to 64: the kernel's job admission reads it (config/computers.json max). Unset: the smaller of the host's RAM in GB divided by 1.5 and one computer per usable vCPU, within 4 to 64, worked out when the config is compiled.",
+    title: "Computers for agent tasks",
+    doc: "How many computers agent tasks run at once, 1 to 64: the kernel's job admission reads it (config/computers.json max). Unset: the smaller of the host's RAM in GB beyond the first (kept for the kernel and Postgres) divided by 1.5 and one computer per usable vCPU, within 1 to 64, worked out when the config is compiled.",
     min: 1,
     max: 64,
     whole: true,
   },
   summon: {
     title: "Summon agents",
-    doc: "Summon a teammate from your own chats: \"cc Aria\", \"@Aria\" or \"Aria@AidenHQ\" in a message you write on a connected account (Slack, Telegram, or an email you send from your connected Gmail, in your own words above any quoted history) gives that teammate the message and the conversation as a task, and it answers there from your account, signed as itself (agent_signature; in email, a reply-all in the thread). Off: those messages go to triage like any other. docs/superpowers/specs/2026-11-28-summon-agents-design.md.",
+    doc: "Summon an agent from your own chats: \"cc Aria\", \"@Aria\" or \"Aria@AidenHQ\" in a message you write on a connected account (Slack, Telegram, or an email you send from your connected Gmail, in your own words above any quoted history) gives that teammate the message and the conversation as a task, and it answers there from your account, signed as itself (agent_signature; in email, a reply-all in the thread). Off: those messages go to triage like any other. docs/superpowers/specs/2026-11-28-summon-agents-design.md.",
     default: "on",
     values: ["on", "off"],
+  },
+  represent: {
+    title: "Answer for me when I'm tagged",
+    doc: "When a colleague tags you or messages you directly, Aiden (your chief of staff) may answer in your place, signed as Aiden, but only when it has a confident, useful answer from what it is allowed to share; otherwise the message stays yours, as it does with this off. Off by default: it never answers for you until you turn it on. Tagging an agent yourself or by name is a separate thing and always works. It needs Summon agents on (Notifications).",
+    default: "off",
+    values: ["on", "off"],
+    writers: ["owner"],
   },
   agent_skills_all: {
     title: "Skills every agent gets",
@@ -185,17 +197,24 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
   },
   agent_signature: {
     title: "Agent signature",
-    doc: "The line every message an agent sends to people ends with: an email, a Slack or Telegram message from your account, a summoned teammate's reply ({agent} is its name; markdown links render in each chat's own markup). Code appends it; drafts and what you send yourself carry none. Never empty: it tells the other person an AI wrote it, and it keeps a teammate from reading its own reply as a new summons.",
+    doc: "The line every message an agent sends to people ends with: an email, a Slack or Telegram message from your account, a summoned agent's reply ({agent} is its name; markdown links render in each chat's own markup). Code appends it; drafts and what you send yourself carry none. Never empty: it tells the other person an AI wrote it, and it keeps a teammate from reading its own reply as a new summons.",
     default: "Sent by {agent} from [AidenHQ](https://aidenhq.ai)",
     writers: ["owner"],
   },
   auto_update: {
     title: "Install updates automatically",
-    doc: "Release installs only (instance.yaml release: from the official distro repo): on, a newer release is verified and installed at night (02:00-05:00, settings.timezone), and rolled back if its health check fails; off, the owner is only told and installs it with Update now (Settings > Instance). An instance that pins product by hand never updates itself.",
+    doc: "Release installs only (instance.yaml release: from the official distro repo): on, a newer release is verified and installed at night (starting 02:00-05:00, settings.timezone; every waiting release in turn until the newest), and rolled back if its health check fails; off, the owner is only told and installs it with Update now (Settings > Instance). An instance that pins product by hand never updates itself.",
     default: "on",
     values: ["on", "off"],
-    // The AI reviewer reads an agent's change (owner, 2026-12-07: owner cards only for autonomy, spend, access and the signature).
     authority: true,
+    apply: "host",
+  },
+  telemetry: {
+    title: "Product telemetry",
+    doc: "Sends health, update and usage counts to the AidenHQ team under a random install id, plus the owner email when it is a polygon.technology address (never content, other names or secrets), so we can find and fix bugs. off: nothing is sent and anything waiting is dropped. A server started with DO_NOT_TRACK=1 or AIDENHQ_TELEMETRY=off sends nothing whatever this says.",
+    default: "on",
+    values: ["on", "off"],
+    writers: ["owner"],
     apply: "host",
   },
   spend_day_usd: {
@@ -218,7 +237,7 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
   },
   task_usd: {
     title: "Per-task spend limit",
-    doc: "The most an agent's model calls on one task may spend, USD (a chat or routine task: per owner's day). Past it the task's calls are refused and whoever asked for the task is told. Raising it is the owner's.",
+    doc: "The most an agent's model calls on one task may spend, USD (a chat or repeating task: per owner's day). Past it the task's calls are refused and whoever asked for the task is told. Raising it is the owner's.",
     default: 20,
     min: 0,
     max: 100000,
@@ -237,31 +256,28 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
     title: "Dead-man check URL",
     doc: "A https:// address the host pings while healthy, so an outside monitor can alert when it stops.",
     type: "url",
-    // The AI reviewer reads an agent's change (owner, 2026-12-07: owner cards only for autonomy, spend, access and the signature).
     authority: true,
     apply: "host",
   },
   organisation: {
     title: "Organisation",
-    doc: "The organisation whose shared sign-in apps the connections use (an organisation id from the marketplace); empty = your own apps.",
+    doc: "The organisation whose shared sign-in apps the connections use (an organisation id from the vendor's marketplace); empty = your own apps.",
     default: "",
-    // The AI reviewer reads an agent's change; every change swaps the sign-in clients' secrets (owner, 2026-12-07: owner cards only for autonomy, spend, access and the signature).
+    // Every change swaps the sign-in clients' secrets.
     authority: true,
   },
   model_provider: {
     title: "Model provider",
-    doc: "Which provider runs the agents: openrouter, chatgpt or claude.",
+    doc: `Which provider runs the agents: ${PROVIDER_IDS.join(", ")}.`,
     default: "openrouter",
-    values: ["openrouter", "chatgpt", "claude"],
-    // The AI reviewer reads an agent's change (owner, 2026-12-07: owner cards only for autonomy, spend, access and the signature).
+    values: [...PROVIDER_IDS],
     authority: true,
   },
   channels: {
     title: "Message channels",
-    doc: "The channel modules a notice to the owner tries, in order: the first connected one that delivers it gets it, and the one the owner last wrote from goes first. Unconnected ones are skipped; a silent channel (one that never rings, like WhatsApp on the owner's own account) goes last for decisions and alerts.",
-    default: [...NOTICE_CHANNELS],
+    doc: "The channel modules a notice to the owner tries, in order: the first connected one that delivers it gets it, and the one the owner last wrote from goes first. Unset: every channel module, in the order the modules declare (Slack, Telegram, the Board's push, WhatsApp). Unconnected ones are skipped; a silent channel (one that never rings, like WhatsApp on the owner's own account) goes last for decisions and alerts.",
+    type: "array",
     pattern: "^[a-z][a-z0-9-]{0,62}$",
-    // The AI reviewer reads an agent's change (owner, 2026-12-07: owner cards only for autonomy, spend, access and the signature).
     authority: true,
   },
   notify_fyi: {
@@ -281,26 +297,43 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
     doc: "Teams of agents: each `<name>: { template: <module>.<agent>, members: { <key>: { name, repos?, model?, reasoning_effort?, max_parallel?, handbook?, title?, description? } }, defaults?, routing?: { weights: { repo, continuity, load } } }`. Every member is an agent copied from the template; work given to the template goes to the member whose repos match, then the one that worked on the same parent or repo lately, then the least loaded.",
     type: "object",
     default: {},
-    // The AI reviewer reads an agent's change (owner, 2026-12-07: owner cards only for autonomy, spend, access and the signature).
     authority: true,
+  },
+  agent_offers: {
+    title: "Agent services",
+    doc: "What the owner narrowed of the services an agent offers people outside the team: `{ <agent key>: { <service>: { on?: false to switch it off, to?: team | anyone, uses?: { <connection.tool>: off | team | anyone } } } }`. A module declares each service and its widest audience; this only narrows it, and a value wider than the module is refused. Saving ends the conversations that service is already giving. The agent's page edits it.",
+    type: "object",
+    default: {},
+    writers: ["owner"],
   },
   push_decide: {
     title: "Phone approvals",
     doc: "What Approve and Reject on a phone notification may decide: all; standard (everything but changes to settings, modules and agents); none (the notification only opens the card). A paired device deciding any other way is held to it too.",
     default: "all",
     values: ["all", "standard", "none"],
-    // The AI reviewer reads an agent's change (owner, 2026-12-07: owner cards only for autonomy, spend, access and the signature).
     authority: true,
+  },
+  team_identity: {
+    title: "Team identity source",
+    doc: "The connection that says who is on your team (e.g. slack): a non-guest member of your own organisation there, as that connection verifies it, may use the services your agents offer to your team. Empty: the one paired connection that can verify people. Nobody is team while none can. Mail never makes anyone team.",
+    default: "",
+    pattern: "^([a-z0-9][a-z0-9_-]{0,62})?$",
+    writers: ["owner"],
+    // Who counts as team widens what outsiders' requests may reach: an agent's change to it is an authority change.
+    authority: true,
+  },
+  code_agent: {
+    title: "Agent that takes code work",
+    doc: "The key of the agent that writes code: pull-request fixes (Ship), issue fixes (Maintainer) and code the owner or another agent asks for go to it. The fleet catalog names it for the agents that delegate. A change takes effect for new work at once; work already filed stays with the agent it was filed to until it is reassigned.",
+    default: CODE_AGENT_DEFAULT,
+    pattern: "^[a-z0-9][a-z0-9_-]{0,62}$",
+    writers: ["owner"],
   },
   model_picks: {
     title: "Model picks",
     doc: "Per-provider model overrides: a map keyed by provider, each with optional default, checker, advisor, vision and chat.",
     type: "object",
     default: {},
-    // The AI reviewer reads an agent's change (owner, 2026-12-07: owner cards only for autonomy, spend, access and the signature).
     authority: true,
   },
 };
-
-/** The core's own writer tools, named in a setting's `writers`. */
-export const CORE_WRITE_TOOLS = ["core.record_decision"];

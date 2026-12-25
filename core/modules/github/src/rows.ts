@@ -2,11 +2,14 @@ import { capText, type Json } from "@aidenhq/core-sdk";
 import { aiTools } from "./ai-markers.ts";
 import { dig, flag, isRec, list, lower, numOrNull, sorted, str, strOrNull, type Row } from "./json.ts";
 
-// The legacy mapping functions (github-mcp sources.ts and velocity.ts at df9722227), read through typed accessors instead
-// of `any`: the same columns from the same fields. A row names its table.
+// The mapping functions, read through typed accessors instead
+// of `any`. A row names its table.
 export type Out = { table: string; row: Row };
 
 const logins = (xs: unknown): string[] => sorted(list(xs).flatMap((u) => (str(dig(u, "login")) ? [str(dig(u, "login"))] : [])));
+
+// A board's canonical key: GitHub org logins ignore case, the board number keeps its own.
+export const projectKey = (org: string, number: number | string): string => `${org.toLowerCase()}/${number}`;
 
 // An issue or pull request as the REST search lists it.
 export function issueRow(i: unknown): Row {

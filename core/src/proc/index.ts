@@ -1,5 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 
+export { keyedSerial, observeSteps, serialLane, serialPass, singleFlight, steps, within } from "./pass.ts";
+
 export type Supervised = {
   pid(): number | undefined;
   send(msg: unknown): void;
@@ -32,14 +34,16 @@ const STEADY_MS = 60_000;
 // Every live supervised child's process group, killed when this process exits: `detached: true` puts each child in its
 // own group, so the terminal's SIGINT/SIGTERM no longer reaches it and nothing else would stop an orphan.
 const liveGroups = new Set<number>();
-const killLiveGroups = () => {
-  for (const pid of liveGroups) {
-    try {
-      process.kill(-pid, "SIGKILL");
-    } catch {
-      // ignore: the group is already gone.
-    }
+// SIGKILL to a whole group; a group already gone is no error. The leader, when given, is killed alone instead.
+function killGroup(pid: number, leader?: ChildProcess): void {
+  try {
+    process.kill(-pid, "SIGKILL");
+  } catch {
+    leader?.kill("SIGKILL");
   }
+}
+const killLiveGroups = () => {
+  for (const pid of liveGroups) killGroup(pid);
   liveGroups.clear();
 };
 let shutdownHooked = false;
@@ -67,7 +71,13 @@ export function supervise(spec: SuperviseSpec): Supervised {
   type Listener = (why: string, code?: number | null) => void;
   const listeners = { up: new Set<Listener>(), down: new Set<Listener>() };
   let child: ChildProcess | undefined;
-  let lastSeen = Date.now();
+  let lastSeen = performance.now();
+  // One fresh interval per silence, granted when this process was blocked itself (the timer below); an answer renews it.
+  let granted = false;
+  const seen = () => {
+    lastSeen = performance.now();
+    granted = false;
+  };
   let stopped = false;
   let delay = spec.backoff.firstMs;
   let restart: ReturnType<typeof setTimeout> | undefined;
@@ -77,18 +87,12 @@ export function supervise(spec: SuperviseSpec): Supervised {
   const emit = (ev: "up" | "down", why: string, code?: number | null) => {
     for (const f of listeners[ev]) f(why, code);
   };
-  const killGroup = (c: ChildProcess) => {
-    if (c.pid === undefined || c.exitCode !== null || c.signalCode !== null) return;
-    try {
-      process.kill(-c.pid, "SIGKILL");
-    } catch {
-      // ignore: the group is gone; kill the leader alone in case it never made one.
-      c.kill("SIGKILL");
-    }
+  const killLive = (c: ChildProcess) => {
+    if (c.pid !== undefined && c.exitCode === null && c.signalCode === null) killGroup(c.pid, c);
   };
   const again = (startedAt: number) => {
     if (stopped) return;
-    if (Date.now() - startedAt > STEADY_MS) delay = spec.backoff.firstMs;
+    if (performance.now() - startedAt > STEADY_MS) delay = spec.backoff.firstMs;
     restart = setTimeout(() => {
       restart = undefined;
       if (!stopped) start();
@@ -96,8 +100,8 @@ export function supervise(spec: SuperviseSpec): Supervised {
     delay = Math.min(delay * 2, spec.backoff.maxMs);
   };
   const start = () => {
-    lastSeen = Date.now();
-    const startedAt = Date.now();
+    seen();
+    const startedAt = performance.now();
     let c: ChildProcess;
     try {
       const argv = typeof spec.argv === "function" ? spec.argv() : spec.argv;
@@ -124,7 +128,7 @@ export function supervise(spec: SuperviseSpec): Supervised {
       c.once("exit", () => liveGroups.delete(pid));
     }
     c.on("message", () => {
-      if (child === c) lastSeen = Date.now();
+      if (child === c) seen();
     });
     // One way down for every end: an exit, or a spawn that failed (no exit follows a missing binary or cwd).
     let ended = false;
@@ -132,13 +136,7 @@ export function supervise(spec: SuperviseSpec): Supervised {
       if (ended) return;
       ended = true;
       // The group may hold grandchildren after the leader exits.
-      if (c.pid !== undefined) {
-        try {
-          process.kill(-c.pid, "SIGKILL");
-        } catch {
-          // ignore: the group is already gone.
-        }
-      }
+      if (c.pid !== undefined) killGroup(c.pid);
       exits.get(c)?.();
       if (child !== c) return;
       child = undefined;
@@ -160,23 +158,31 @@ export function supervise(spec: SuperviseSpec): Supervised {
     const c = child;
     if (!c) return;
     reason ??= why;
-    killGroup(c);
+    killLive(c);
   };
+  const everyMs = Math.min(100, spec.livenessMs);
+  let looked = performance.now();
   const timer = setInterval(() => {
-    if (child && Date.now() - lastSeen > 2 * spec.livenessMs) {
-      lastSeen = Date.now();
+    const at = performance.now();
+    // A look this late means this process was blocked itself, unable to ask or to read an answer: the child gets one interval to
+    // give one, and no second one until it does, so a hung child is still caught however often this process blocks.
+    if (at - looked > spec.livenessMs && !granted) {
+      granted = true;
+      lastSeen = Math.max(lastSeen, at - spec.livenessMs);
+    }
+    looked = at;
+    if (child && at - lastSeen > 2 * spec.livenessMs) {
+      lastSeen = at;
       kill(SILENT);
     }
-  }, Math.min(100, spec.livenessMs));
+  }, everyMs);
   start();
   return {
     pid: () => child?.pid,
     send(msg) {
       if (child?.connected) child.send(JSON.stringify(msg));
     },
-    alive() {
-      lastSeen = Date.now();
-    },
+    alive: seen,
     kill,
     on(ev, f) {
       listeners[ev].add(f);
@@ -191,7 +197,7 @@ export function supervise(spec: SuperviseSpec): Supervised {
         const exited = new Promise<void>((resolve) => exits.set(c, resolve));
         reason = "stopped";
         c.kill("SIGTERM");
-        const hard = setTimeout(() => killGroup(c), spec.drainMs ?? 5_000);
+        const hard = setTimeout(() => killLive(c), spec.drainMs ?? 5_000);
         await exited;
         clearTimeout(hard);
       })();

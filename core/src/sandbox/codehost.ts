@@ -3,12 +3,9 @@ import { existsSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 
-// Where a session's repos come from: the install's GitHub App (the kernel's own mint, ported from legacy
-// `codehost.ts` appToken and `github-app.ts`), or the bare repos of org `local` for installs without GitHub. Bundles and
+// Where a session's repos come from: the install's GitHub App (the kernel's own mint), or the bare repos of org `local` for installs without GitHub. Bundles and
 // pushes are made here, never in a box; a box's `gh` is handed only a read token (`pulls`), per call, by the kernel's `/sandbox/git-token`.
 export type CodeHost = {
-  // `fresh`: the installation is looked up again (a repository just created may not have been covered when it was last asked about).
-  reach(repo: string, o?: { fresh?: boolean }): Promise<boolean>;
   defaultBranch(repo: string): Promise<string>;
   token(repo: string, access: Access): Promise<{ token: string; expiresAt: Date }>;
   remote(repo: string): string;
@@ -16,7 +13,7 @@ export type CodeHost = {
   // fork network: a number is unique only there); none for org `local`.
   openPulls(repo: string, branch: string): Promise<OpenPull[]>;
   /**
-   * The install's own credential for `access` on `repo`, for the kernel's git and API calls (legacy's `actorFor`): the App where it
+   * The install's own credential for `access` on `repo`, for the kernel's git and API calls: the App where it
    * is installed with the permissions the request needs, else the owner's own GitHub sign-in, else, for a read, none (a public repository
    * needs no credential). Never handed to a box: the box paths use `token`, the App's alone.
    */
@@ -24,9 +21,19 @@ export type CodeHost = {
   as(repo: string, access: Access, o?: { owner?: boolean }): Promise<{ token: string; as: "app" | "owner" | "anonymous" }>;
   /** Whether the install can reach `repo` as itself: the App is installed, or the owner's sign-in sees it (with `write`, may push to it). */
   reachable(repo: string, o?: { fresh?: boolean; write?: boolean }): Promise<boolean>;
+  /** Whether `repo` is publicly readable (unauthenticated on GitHub); false when private, missing or the lookup fails. */
+  isPublic(repo: string): Promise<boolean>;
+  /**
+   * One commit GitHub makes and signs on `branch` as the owner's own sign-in, never the App (`createCommitOnBranch`, which takes
+   * no author: the token's account is it): `files` written and `deletions` removed on `expected`, the branch's tip. `create`: the
+   * branch does not exist yet and is first made at `expected`. No sign-in refuses before anything is sent; `unanswered`: no
+   * definite answer. Only a host that can sign as the owner has it.
+   */
+  ownerCommit?(repo: string, c: OwnerCommit): Promise<{ sha: string } | { refused: string } | { unanswered: string }>;
 };
+type OwnerCommit = { branch: string; expected: string; create: boolean; message: string; files: Record<string, Buffer>; deletions: string[] };
 // The one way a caller asks for a credential: an access kind, mapped here to the installation token's `permissions` (the
-// local arm needs none). A new caller (the GitHub module's issue, PR and actions writes) adds its kind to this map; there
+// local arm needs none). A new caller (the GitHub add-on's issue, PR and actions writes) adds its kind to this map; there
 // is no second token path. `workflows`: a push that changes `.github/workflows/` (GitHub refuses it with contents alone);
 // `pulls`: reading PRs; `pulls_write`: opening and closing them.
 export type OpenPull = { number: number; repo: string };
@@ -49,6 +56,8 @@ export function repoParts(repo: string): [string, string] {
 }
 
 const API = "https://api.github.com";
+const OWNER_COMMIT = "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }";
+const OwnerCommitAnswer = z.looseObject({ data: z.looseObject({ createCommitOnBranch: z.looseObject({ commit: z.looseObject({ oid: z.string() }).nullish() }).nullish() }).nullish(), errors: z.array(z.looseObject({ message: z.string().optional() })).optional() });
 const LOOKUP_MS = 10 * 60_000;
 // A "not there" answer (no installation, or a sign-in that can't see or push) is kept only this long: an owner who installs the App or
 // gets access is served within it.
@@ -94,6 +103,8 @@ const OpenPulls = z.looseObject({
 // `fresh`: a cached "not covered" is read again, for a write about to be filed as the owner.
 export type AppIdentity = { id: string; login: string };
 export type AppMint = {
+  /** The code host's API origin: the only place this App's token is sent. */
+  api: string;
   token(repo: string, permissions: Record<string, "read" | "write">, o?: { fresh?: boolean }): Promise<{ token: string; app: string } | undefined>;
   forget(repo: string): void;
   /** A write GitHub refused for a permission the token lacked, and whether that same operation was (until REFUSAL_MS passes): the module host files the next one as refused. */
@@ -128,10 +139,17 @@ export function githubCodeHost(secret: (name: string) => string | undefined, o: 
   const fetchImpl = o.fetchImpl ?? fetch;
   const now = o.now ?? Date.now;
   const api = o.api ?? API;
-  const installs = new Map<string, { id: number | null; permissions: Record<string, string>; at: number }>();
+  type Install = { id: number | null; permissions: Record<string, string>; at: number };
+  const installs = new Map<string, Install>();
+  const installsPending = new Map<string, Promise<Install>>();
   const tokens = new Map<string, { token: string; expiresAt: Date }>();
+  const tokensPending = new Map<string, Promise<{ token: string; expiresAt: Date } | undefined>>();
   // What the owner's sign-in sees of a repository (`null`: not at all; else whether it may push), by sign-in and repository.
   const seen = new Map<string, { push: boolean | null; at: number }>();
+  // Whether a repository is public, by repository: an unauthenticated lookup, kept so repeated asks for one upstream repo
+  // don't spend GitHub's shared rate limit.
+  const publics = new Map<string, { public: boolean; at: number }>();
+  const publicsPending = new Map<string, Promise<boolean>>();
   // Writes GitHub refused for a permission the token lacked, by App, repository, operation and permissions: told once, not retried until REFUSAL_MS passes.
   const refusals = new Map<string, number>();
   const refusalKey = (repo: string, permissions: Record<string, string>, operation: string) =>
@@ -144,15 +162,24 @@ export function githubCodeHost(secret: (name: string) => string | undefined, o: 
     if (!id || !/^[0-9]{1,12}$/.test(id) || !key?.includes("PRIVATE KEY")) throw new AppGap("broken", `the ${names.label}'s id or key in the vault is not usable`);
     return { id, key: wholePem(key) };
   };
+  const headers = (auth?: string, body?: unknown) => ({ ...(auth ? { authorization: `Bearer ${auth}` } : {}), accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28", "user-agent": "aidenhq", ...(body ? { "content-type": "application/json" } : {}) });
   const call = async (method: string, path: string, auth: string | undefined, body?: unknown) => {
     const res = await fetchImpl(`${api}${path}`, {
       method,
-      headers: { ...(auth ? { authorization: `Bearer ${auth}` } : {}), accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28", "user-agent": "aidenhq", ...(body ? { "content-type": "application/json" } : {}) },
+      headers: headers(auth, body),
       ...(body ? { body: JSON.stringify(body) } : {}),
       signal: AbortSignal.timeout(20_000),
     });
     const json: unknown = await res.json().catch(() => ({}));
     return { status: res.status, json };
+  };
+  // Concurrent asks for the same credential share one GitHub call instead of each minting its own.
+  const single = <T>(pending: Map<string, Promise<T>>, k: string, make: () => Promise<T>): Promise<T> => {
+    const hit = pending.get(k);
+    if (hit) return hit;
+    const p = make().finally(() => pending.delete(k));
+    pending.set(k, p);
+    return p;
   };
   // One App's credentials for a lookup and its mint, so a token is never labelled with an App that didn't make it.
   type Creds = ReturnType<typeof creds>;
@@ -162,14 +189,16 @@ export function githubCodeHost(secret: (name: string) => string | undefined, o: 
     const k = `${c.id}:${repo.toLowerCase()}`;
     const hit = installs.get(k);
     if (hit && now() - hit.at < (hit.id === null ? MISS_MS : LOOKUP_MS)) return hit;
-    const r = await call("GET", `/repos/${owner}/${name}/installation`, appJwt(c.id, c.key, now()));
-    // GitHub refuses the App's own JWT: the id and key don't make a working App (deleted on GitHub, or a key it revoked).
-    if (r.status === 401) throw new AppGap("broken", `GitHub refused the ${names.label}'s key (it said 401): it may have been deleted or its key revoked`);
-    if (r.status !== 200 && r.status !== 404) throw new Error(`the GitHub App could not look up ${repo}'s installation (GitHub said ${r.status})`);
-    const got = r.status === 200 ? Installation.parse(r.json) : undefined;
-    const found = { id: got?.id ?? null, permissions: got?.permissions ?? {}, at: now() };
-    installs.set(k, found);
-    return found;
+    return single(installsPending, k, async () => {
+      const r = await call("GET", `/repos/${owner}/${name}/installation`, appJwt(c.id, c.key, now()));
+      // GitHub refuses the App's own JWT: the id and key don't make a working App (deleted on GitHub, or a key it revoked).
+      if (r.status === 401) throw new AppGap("broken", `GitHub refused the ${names.label}'s key (it said 401): it may have been deleted or its key revoked`);
+      if (r.status !== 200 && r.status !== 404) throw new Error(`the GitHub App could not look up ${repo}'s installation (GitHub said ${r.status})`);
+      const got = r.status === 200 ? Installation.parse(r.json) : undefined;
+      const found = { id: got?.id ?? null, permissions: got?.permissions ?? {}, at: now() };
+      installs.set(k, found);
+      return found;
+    });
   };
   // A token narrowed to this one repository and these permissions; undefined where the installation is gone or GitHub
   // says it does not grant them (the cached lookup is dropped, so the next one reads it again).
@@ -180,20 +209,22 @@ export function githubCodeHost(secret: (name: string) => string | undefined, o: 
     const k = `${c.id}:${repo.toLowerCase()}:${JSON.stringify(Object.entries(permissions).sort())}`;
     const hit = tokens.get(k);
     if (hit && hit.expiresAt.getTime() - now() > TOKEN_SLACK_MS) return hit;
-    const r = await call("POST", `/app/installations/${id}/access_tokens`, appJwt(c.id, c.key, now()), { repositories: [name], permissions });
-    // A gone installation is a definite no; any other refusal (a 422 may be abuse protection) says nothing about coverage.
-    if (r.status === 404) {
-      forget(repo);
-      return undefined;
-    }
-    if (r.status !== 201) {
-      forget(repo);
-      throw new Error(`the GitHub App could not mint a token for ${repo} (GitHub said ${r.status})`);
-    }
-    const t = Token.parse(r.json);
-    const minted = { token: t.token, expiresAt: new Date(Date.parse(t.expires_at) || now() + 3_600_000) };
-    tokens.set(k, minted);
-    return minted;
+    return single(tokensPending, k, async () => {
+      const r = await call("POST", `/app/installations/${id}/access_tokens`, appJwt(c.id, c.key, now()), { repositories: [name], permissions });
+      // A gone installation is a definite no; any other refusal (a 422 may be abuse protection) says nothing about coverage.
+      if (r.status === 404) {
+        forget(repo);
+        return undefined;
+      }
+      if (r.status !== 201) {
+        forget(repo);
+        throw new Error(`the GitHub App could not mint a token for ${repo} (GitHub said ${r.status})`);
+      }
+      const t = Token.parse(r.json);
+      const minted = { token: t.token, expiresAt: new Date(Date.parse(t.expires_at) || now() + 3_600_000) };
+      tokens.set(k, minted);
+      return minted;
+    });
   };
   const LEVEL: Record<string, number> = { read: 1, write: 2, admin: 3 };
   const forget = (repo: string) => {
@@ -236,6 +267,7 @@ export function githubCodeHost(secret: (name: string) => string | undefined, o: 
     }
   };
   const app: AppMint = {
+    api: new URL(api).origin,
     identity,
     async token(repo, permissions, o = {}) {
       try {
@@ -283,10 +315,6 @@ export function githubCodeHost(secret: (name: string) => string | undefined, o: 
       if (r.status !== 200) throw new Error(`GitHub could not list the ${names.label}'s installations (it said ${r.status})`);
       return Installations.parse(r.json).flatMap((i) => (i.account ? [{ login: i.account.login, permissions: i.permissions ?? {} }] : []));
     },
-    reach: async (repo, o) => {
-      if (o?.fresh) forget(repo);
-      return (await installation(repo)).id !== null;
-    },
     async reachable(repo, o = {}) {
       if (o.fresh) forget(repo);
       try {
@@ -313,8 +341,60 @@ export function githubCodeHost(secret: (name: string) => string | undefined, o: 
       }
       return push !== null && (!o.write || push);
     },
+    async isPublic(repo) {
+      const k = repo.toLowerCase();
+      const hit = publics.get(k);
+      if (hit && now() - hit.at < (hit.public ? LOOKUP_MS : MISS_MS)) return hit.public;
+      return single(publicsPending, k, async () => {
+        try {
+          const [owner, name] = repoParts(repo);
+          // Unauthenticated: a private repository answers 404 as a missing one does.
+          const r = await fetchImpl(`${api}/repos/${owner}/${name}`, { headers: headers(), signal: AbortSignal.timeout(5_000) });
+          const open = r.status === 200;
+          publics.set(k, { public: open, at: now() });
+          return open;
+        } catch {
+          return false;
+        }
+      });
+    },
     as,
     token,
+    async ownerCommit(repo, c) {
+      const token = await signedIn();
+      if (!token) return { refused: "GitHub is not signed in, so nothing was sent" };
+      const [owner, name] = repoParts(repo);
+      const said = (r: { status: number; json: unknown }) => z.looseObject({ message: z.string().optional() }).safeParse(r.json).data?.message ?? `HTTP ${r.status}`;
+      if (c.create) {
+        const r = await call("POST", `/repos/${owner}/${name}/git/refs`, token, { ref: `refs/heads/${c.branch}`, sha: c.expected }).catch((e: unknown) => ({ status: 0, json: { message: String(e) } }));
+        // A branch made with nothing on it yet changes no work: any failure here is a refusal.
+        if (r.status !== 201) return { refused: `GitHub did not create \`${c.branch}\` (${said(r).slice(0, 200)})` };
+      }
+      const lines = c.message.split("\n");
+      const input = {
+        branch: { repositoryNameWithOwner: `${owner}/${name}`, branchName: c.branch },
+        expectedHeadOid: c.expected,
+        message: { headline: (lines[0] ?? "").trim().slice(0, 250) || "Update", body: lines.slice(1).join("\n").trim() },
+        fileChanges: {
+          additions: Object.entries(c.files).sort(([a], [b]) => (a < b ? -1 : 1)).map(([path, bytes]) => ({ path, contents: bytes.toString("base64") })),
+          deletions: [...c.deletions].sort().map((path) => ({ path })),
+        },
+      };
+      let r: { status: number; json: unknown };
+      try {
+        r = await call("POST", "/graphql", token, { query: OWNER_COMMIT, variables: { input } });
+      } catch (e) {
+        return { unanswered: String(e).slice(0, 200) };
+      }
+      const got = OwnerCommitAnswer.safeParse(r.json);
+      const made = got.success ? got.data.data?.createCommitOnBranch?.commit?.oid : undefined;
+      const errors = got.success ? (got.data.errors ?? []) : [];
+      if (r.status < 300 && made && !errors.length) return { sha: made };
+      const why = errors.map((e) => e.message ?? "").filter(Boolean).join("; ") || said(r);
+      // A 5xx, a rate limit, or an answer with neither a commit nor an error says nothing about what GitHub did.
+      if (r.status >= 500 || r.status === 429 || /rate limit/i.test(why) || (r.status < 300 && !errors.length)) return { unanswered: why.slice(0, 200) };
+      return { refused: why.slice(0, 300) };
+    },
     async defaultBranch(repo) {
       const [owner, name] = repoParts(repo);
       const r = await call("GET", `/repos/${owner}/${name}`, (await as(repo, "read")).token || undefined);
@@ -351,13 +431,6 @@ export function localCodeHost(dir: string): CodeHost {
     return out.trim();
   };
   return {
-    reach: async (repo) => {
-      try {
-        return statSync(path(repo)).isDirectory() && existsSync(join(path(repo), "HEAD"));
-      } catch {
-        return false;
-      }
-    },
     async defaultBranch(repo) {
       const head = await git(repo, ["symbolic-ref", "HEAD"]);
       if (!head.startsWith("refs/heads/")) throw new Error(`${repo}'s HEAD names no branch`);
@@ -372,6 +445,7 @@ export function localCodeHost(dir: string): CodeHost {
         return false;
       }
     },
+    isPublic: async () => false,
     remote: path,
     // Change requests on this server are 3b's codehost-local; until it binds publish facts, none is open.
     openPulls: async () => [],
@@ -386,24 +460,28 @@ export function codeHostFor(o: { local: CodeHost; github?: CodeHost }): CodeHost
     return o.github;
   };
   return {
-    reach: async (repo, ro) => (repoParts(repo)[0] === "local" || o.github ? pick(repo).reach(repo, ro) : false),
     defaultBranch: (repo) => pick(repo).defaultBranch(repo),
     token: (repo, access) => pick(repo).token(repo, access),
     as: (repo, access, ao) => pick(repo).as(repo, access, ao),
     reachable: async (repo, ro) => (repoParts(repo)[0] === "local" || o.github ? pick(repo).reachable(repo, ro) : false),
+    isPublic: async (repo) => (repoParts(repo)[0] === "local" || o.github ? pick(repo).isPublic(repo) : false),
     remote: (repo) => pick(repo).remote(repo),
     openPulls: (repo, branch) => pick(repo).openPulls(repo, branch),
+    ownerCommit: async (repo, c) => {
+      const h = pick(repo);
+      return h.ownerCommit ? h.ownerCommit(repo, c) : { refused: `${repo}'s code host can't make a commit as the owner` };
+    },
   };
 }
 
 // Where an agent's work may go is the owner's listing, and the install must be able to reach the repo as itself: the App where
-// installed, else the owner's own GitHub sign-in (`reachable`; `write` for a publish). Listing alone grants nothing: legacy's scope
-// (`jobtools.ts` gitToken: the agents orgs, the product repo, the repos the owner listed for the Maintainer or Ship, and `local/*`;
-// never the instance repo, wherever it lives).
+// installed, else the owner's own GitHub sign-in (`reachable`; `write` for a publish). Listing alone grants nothing: the scope
+// is the agents orgs, the product repo, the repos the owner listed for the Maintainer or Ship, and `local/*`;
+// never the instance repo, wherever it lives.
 /** `gap`: the App itself is what fails (GitHub refuses its key), which only the owner fixes. */
 type ScopeRefusal = { code: "out_of_scope" | "no_access" | "unavailable"; why: string; gap?: AppGapKind };
 /** Where the owner lists the repositories agents work on, as words with the Board link to it. */
-export const SCOPE_SETTING = "the GitHub module's settings (Fleet's GitHub org, or the Maintainer's or Ship's repositories) at #/agents/modules/github";
+const SCOPE_SETTING = "the GitHub settings (Fleet's GitHub org, or the Maintainer's or Ship's repositories) at #/agents/modules/github";
 export async function scopeRefusal(repo: string, d: { codeHost: CodeHost; listed(repo: string): boolean }, o: { write?: boolean } = {}): Promise<ScopeRefusal | undefined> {
   try {
     repoParts(repo);

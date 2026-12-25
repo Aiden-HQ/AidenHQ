@@ -14,6 +14,10 @@ things to you. You rarely need to open anything else.
 when the instance uses `login: oidc`.
 See [design/access.md](design/access.md#exposure-modes).
 
+**Your first visit:** finishing setup opens your chat with Aiden, with three starters: which messages need your reply
+(Aiden helps you connect your mail first), what your team can do, and planning your week. If no
+model is connected yet, **Connect a model** there takes you to Settings and back to your message.
+
 ## A day
 
 - **Morning:** the brief arrives as a push (weekdays 08:30 in your timezone). It says what needs you and what is handled.
@@ -31,6 +35,19 @@ See [design/access.md](design/access.md#exposure-modes).
 - **Chase drafts** (the Open Loops module, from the catalog): when someone owes you something and goes quiet, its agent
   drafts a nudge and asks "Send this chaser?". Say "send" and it becomes a Slack draft in your DMs that you send yourself.
 
+## Talking instead of typing
+
+The microphone in the chat box records until you press it again (up to five minutes); the words land in the box for you to
+edit and send. **Listen** under a reply reads it aloud. Both use OpenRouter with zero data retention by default. Under
+Settings › Model and provider, set **Speech** to On this server to keep audio on your server: dictation only, using the
+Voice notes (about 2 GB of memory, 8 GB of disk), with no reading aloud yet. The microphone needs the board on
+https:// or localhost.
+
+## Bringing over another assistant's memory
+
+Ask Aiden to import what ChatGPT, Claude or another assistant knows about you. He gives you one prompt to paste there; send
+back its answer, and he lists the facts he would keep and saves the ones you confirm.
+
 ## Running the fleet (by asking Aiden)
 
 - "What's stuck?" / "What did the agents spend this week?" / "Status of everything"
@@ -39,13 +56,16 @@ See [design/access.md](design/access.md#exposure-modes).
 - **Changing the fleet:** "make the brief shorter", "add a Friday check on X", "use a cheaper model for the scout". A
   setting change is saved as a revision (undo is the previous one) and applies at once, within the review and approval your
   autonomy setting calls for (see [concepts](concepts.md)); a change to a local module's code is a reviewed change to your
-  instance repo that an Engineer makes.
+  instance repo that the code agent makes.
+- **Repeating tasks** are listed under Tasks › Repeats, yours and the ones that come with AidenHQ: run one now, pick when it
+  runs, pause it, or stop one you made. **Add** offers agents, repeating tasks and apps; a connection is added under
+  Connections, and what AidenHQ itself runs on is under Settings › System parts.
 - **"Install X"** means turn on module X: its settings are saved on the board, and a module that needs a sign-in waits for
-  its Connect. Turning one off pauses the module's agents and routines; nothing is deleted.
+  its Connect. Turning one off pauses the module's agents and repeating tasks; nothing is deleted.
 - **Upgrading the product** is the updater's job: it checks for a release hourly and installs it at night, or at once from
   Update now in the board's Settings ([core releases](design/core-releases.md)).
-- **New agents:** ask the Agent Architect for one; it designs the agent (a local module of your instance repo) and hands
-  the change to an Engineer. A new agent starts with its designed grants once its change has passed that review and approval.
+- **New agents:** ask Aiden for one in a sentence. One that reads and reports is made at once, as a local module of your instance
+  repo. For one that changes things, or needs code or an app, the Agent Architect designs it with you and hands the change to the code agent. A new agent starts with its designed grants once its change has passed that review and approval.
 - **Product code or a module's handbook** is not instance config: a fix there is a product issue (Aiden or the Maintainer
   files it), never an edit to your instance.
 
@@ -64,8 +84,11 @@ See [design/access.md](design/access.md#exposure-modes).
 
 ## Secrets
 
-Secrets live in the install's database, each sealed under one master key (`/var/lib/aidenhq/master.key`). Keep that key in a
-password manager: without it a restored database has no usable secrets. See [restore](operations/restore.md).
+Secrets live in the install's database, each sealed under one data key that the server's master key opens at boot. A backup
+opens with your password (or the recovery code an identity-provider owner saves once): there is no key to keep. See
+[restore](operations/restore.md). Rotating one and a lost key are in [secrets](operations/secrets.md).
+
+Locked out, or an update stuck: [owner lockout](operations/owner-lockout.md) and [updates](operations/updates.md).
 
 ## Connect Jira
 
@@ -84,12 +107,16 @@ OAuth sign-in is the supported path. When the sign-in expires, the banner return
 
 ## Let an agent post to Slack
 
-Agents post from the instance's Slack bot (never your account), each message headed "*<Agent>* (AI agent)", with no
-@channel or @here. The channels you list are the ones a post needs no further note for: a post anywhere else, a DM
-included, is raised on its card for the AI reviewer. Two steps, both reviewed like any change:
+Every module agent posts with one tool, `slack_live.post`, which it holds by default (a third-party module's agent too,
+as its install showed). The instance's Slack bot posts where Slack lets it, under the agent's name; where Slack turns the bot away (a
+private channel or group DM it isn't in, a DM it can't open, a bot token Slack says is dead (revoked, expired or invalid, or the app uninstalled), or no bot connected), your own account posts the same words.
+Every post is signed as the agent in code and read by the AI reviewer, and none pages @channel or @here. A post refused by
+the reviewer, held for you, or with an unknown delivery is never sent again from your account.
 
-1. Add the channel ids to the Slack module's `slack_post_channels` setting (for example `C0123ABCD`).
-2. Grant the agent the tool: `slack_bot: [slack_post]`.
+- Posting as you needs **Post and reply as you** ticked under **Change access** on the Slack connection; without it the
+  bot's posts still go and a post only your account could make is refused with that hint.
+- The channels in the Slack module's `slack_post_channels` setting need no further note: a post anywhere else is raised on
+  its card for the AI reviewer.
 
 Replies in the thread are read with the Slack read tools, using the post's `ts`. A DM reply is not among those reads.
 

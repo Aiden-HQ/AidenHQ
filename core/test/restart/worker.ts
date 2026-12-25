@@ -1,15 +1,16 @@
+import { mkdtempSync } from "node:fs";
+import { join } from "node:path";
 import pg from "pg";
 import { z } from "zod";
-import { loadConfig } from "../../src/config/index.ts";
 import { pingParent } from "../../src/proc/index.ts";
 import { UserId, WorkspaceId } from "../../src/kinds/index.ts";
 import { adapterClient } from "../../src/modhost/index.ts";
-import { cutoverPart } from "../../src/cutover/index.ts";
 import { startCore } from "../../src/runtime/index.ts";
-import { codeHostFor, localCodeHost } from "../../src/sandbox/index.ts";
+import { codeHostFor, localCodeHost, type AgentCalls, type AgentRuns } from "../../src/sandbox/index.ts";
+import { SandboxId } from "../../src/kinds/index.ts";
 import type { AttemptBody } from "../../src/work/index.ts";
 import { createLifecycle, drain, migrationsDir, mountLifecycle } from "../../src/lifecycle/index.ts";
-import { createReviewer, loadPrompts, PROMPTS_DIR } from "../../src/loop/index.ts";
+import { createLoop, loadPrompts, PROMPTS_DIR } from "../../src/loop/index.ts";
 import { createModels, createOpenRouter } from "../../src/models/index.ts";
 import { openStore } from "../../src/store/index.ts";
 import type { Executor, ReviewHook, ToolPorts } from "../../src/writes/index.ts";
@@ -51,8 +52,12 @@ const env = z
     SANDBOX_UPSTREAM: z.string().default(""),
     SANDBOX_MODEL: z.string().default(""),
     SANDBOX_BACKSTOP_MS: z.coerce.number().default(300),
-    // Set, the owner's notices run with two channels on connection `t` (modules t and t2, tools send and send_b).
+    // Set, the owner's notices run beside a module host with two channel modules: t (connection t, tool send) and t2 (tool send_b).
     NOTICES: z.enum(["", "1"]).default(""),
+    // Where a notice worker keeps its module host's run and vault folders (the gate removes it).
+    NOTICE_DIR: z.string().default(""),
+    // The worker's clock runs this far ahead (a restart long after a kill, when every claim it held has run out).
+    NOW_OFFSET_MS: z.coerce.number().default(0),
   })
   .parse(process.env);
 const pool = new pg.Pool({ connectionString: env.DATABASE_URL, max: 4 });
@@ -66,7 +71,7 @@ const Args = z.object({ step: z.string() });
 
 const adapter = env.ADAPTER_URL
   ? adapterClient({
-      store: openStore(loadConfig({ DATABASE_URL: env.DATABASE_URL })),
+      store: openStore(env.DATABASE_URL),
       ws: WorkspaceId.parse(env.WS),
       vault: fileVault(env.VAULT_DIR),
       locate: (c) => (c === "t" ? { service: "fake", url: env.ADAPTER_URL } : undefined),
@@ -99,6 +104,12 @@ const tools: ToolPorts = {
     return { kind: "ok", result: null };
   },
 };
+
+// The kernel's agent runs, bound when the core starts; a box's MCP serves no tools here (the gate's runs call none).
+let runs: AgentRuns | undefined;
+const noTools: AgentCalls = { tools: async () => [], listed: async () => {}, released: async () => {}, unrecorded: async () => {}, offers: async () => false, call: async () => ({ text: "no tools here", isError: true }) };
+const Launched = z.union([z.object({ id: SandboxId, deadline: z.string() }), z.object({ kind: z.literal("refused"), code: z.string(), why: z.string() })]);
+const Exited = z.object({ exited: z.literal(true) });
 
 const scripts: Record<string, AttemptBody> = {
   async steps5(a) {
@@ -163,22 +174,24 @@ const scripts: Record<string, AttemptBody> = {
     await a.createTask("after", { title: "after the block", assignee: { user: UserId.parse(process.env.OWNER) } });
     return {};
   },
-  // The sessions listed under the task's second word, in order, each pushed when it asks; every result is kept by name.
-  async code(a) {
-    const { rows } = await pool.query("select c.calls::text as calls, t.number from core.tasks t join public.test_code c on c.name = split_part(t.title, ' ', 2) where t.id = $1", [a.task]);
-    // `{n}`: the task's number, so each session's branch is in its task's namespace (agent/<n>/...).
-    const raw = rows[0] ? String(rows[0].calls).replaceAll("{n}", String(rows[0].number)) : "[]";
-    const calls = z.array(z.object({ name: z.string(), args: z.record(z.string(), z.unknown()), push: z.boolean().optional() })).parse(JSON.parse(raw));
-    const code = core.sandbox?.code;
-    if (!code) throw new Error("no sandbox wired");
-    for (const c of calls) {
-      const r = await code.run(a, c.name, c.args);
-      await pool.query("insert into public.test_results (task, name, result) values ($1, $2, $3) on conflict (task, name) do update set result = $3", [a.task, c.name, JSON.stringify(r)]);
-      if (c.push && "session" in r) {
-        const p = await a.tool(`push:${c.name}`, { connection: "code", tool: "push", args: { session: r.session } });
-        await pool.query("insert into public.test_results (task, name, result) values ($1, $2, $3) on conflict (task, name) do update set result = $3", [a.task, `push:${c.name}`, JSON.stringify(p)]);
-      }
+  // An agent run (ADR 0024) in a real computer: the prompt kept under the task's second word, launched, waited on and collected
+  // as the loop's Codex body does it (codex-body.ts); how it ended is kept under that name.
+  async box(a) {
+    const r = runs;
+    if (!r) throw new Error("no sandbox wired");
+    const { rows } = await pool.query("select c.name, c.prompt, c.repos from core.tasks t join public.test_boxes c on c.name = split_part(t.title, ' ', 2) where t.id = $1", [a.task]);
+    const { name, prompt, repos } = z.object({ name: z.string(), prompt: z.string(), repos: z.array(z.string()) }).parse(rows[0]);
+    const ask = { prompt, fullPrompt: prompt, handbook: "# Gate\n", prefixRev: "test", model: env.SANDBOX_MODEL, effort: "high", skills: [], repos, notes: [], tools: [], catalog: { all: [], core: [] }, web: false, agentName: "Gate", provider: "openrouter" as const };
+    const keep = (result: unknown) => pool.query("insert into public.test_results (task, name, result) values ($1, $2, $3) on conflict (task, name) do update set result = $3", [a.task, name, JSON.stringify(result)]);
+    const step = a.gen ? `box@${a.gen}` : "box";
+    const launched = Launched.parse(await a.step(`${step}:launch`, () => r.launch(a, ask, step)));
+    if ("kind" in launched) return (await keep(launched), {});
+    const deadline = Date.parse(launched.deadline);
+    const first = await a.waitOn(launched.id, { kind: "sandbox", expiresAt: new Date(deadline + r.lateMs), schema: Exited });
+    if (first === "expired" && z.boolean().parse(await a.step(`${step}:deadline`, () => r.late(a, launched.id)))) {
+      await a.waitOn(`${launched.id}:late`, { kind: "sandbox", expiresAt: new Date(deadline + r.lateMs + r.stopWaitMs), schema: Exited });
     }
+    await keep(await a.step(`${step}:collect`, () => r.collect(a, launched.id)));
     return {};
   },
   async intake(a) {
@@ -191,6 +204,8 @@ const scripts: Record<string, AttemptBody> = {
 };
 
 const body: AttemptBody = async (a) => {
+  // A run woken to settle a write its checks could not confirm only looks: no script runs again.
+  if (a.inputs.some((n) => z.object({ kind: z.literal("write.unresolved") }).safeParse(n.body).success)) return {};
   const { rows } = await pool.query("select title from core.tasks where id = $1", [a.task]);
   const script = scripts[z.string().parse(rows[0]?.title).split(" ")[0] ?? ""];
   return script ? script(a) : {};
@@ -201,7 +216,7 @@ const models = env.OPENROUTER_URL ? createModels({ providers: [createOpenRouter(
 await models?.refresh();
 const reviewer: ReviewHook = (r) => {
   if (!models) throw new Error("the vet tool needs OPENROUTER_URL");
-  return createReviewer({ store: core.store, models, prompts: loadPrompts(PROMPTS_DIR), billedCall: core.billing.billedCall, dayStart: (now) => new Date(now.toISOString().slice(0, 10)), now: () => new Date() })(r);
+  return createLoop({ models, prompts: loadPrompts(PROMPTS_DIR), skills: () => new Map(), guides: () => new Map(), facts: () => ({ ownerName: "Owner", timezone: "UTC", timeFormat: "12h", agentsOrgs: [] }), modules: () => [], now: () => new Date(), log: () => undefined }).build({ store: core.store, billing: core.billing, attests: () => false }).review(r);
 };
 
 const sandbox = env.SANDBOX_LAUNCHER
@@ -220,20 +235,19 @@ const sandbox = env.SANDBOX_LAUNCHER
   : undefined;
 
 const stopPing = pingParent();
-const lifecycle = env.AIDENHQ_RELEASE ? createLifecycle(openStore(loadConfig({ DATABASE_URL: env.DATABASE_URL })), env.AIDENHQ_RELEASE, { backstopMs: 200 }) : undefined;
-const core = await startCore(loadConfig({ DATABASE_URL: env.DATABASE_URL }), {
+const lifecycle = env.AIDENHQ_RELEASE ? createLifecycle(openStore(env.DATABASE_URL), env.AIDENHQ_RELEASE, { backstopMs: 200 }) : undefined;
+const core = await startCore(env.DATABASE_URL, {
   // A kernel restart resumes carried (imported) work, as the kernel does.
-  parts: { cutover: cutoverPart, ...(sandbox ? { code: codePart } : {}) },
-  body,
+  parts: { ...(sandbox ? { code: codePart } : {}) },
+  loop: (x) => ((runs = x.runs), { body, agentCalls: () => noTools }),
   ...(models ? { trueUp: (gen: string) => models.trueUp(gen) } : {}),
   secret: () => "test-secret-0123456789-0123456789-0123456789",
   leaseSeconds: env.LEASE_SECONDS,
   retry: { attempts: 20, baseSeconds: 0 },
   limits: () => ({ dayUsd: 100, monthUsd: 1000 }),
   executor,
-  ...(env.NOTICES
-    ? { notices: { ws: WorkspaceId.parse(env.WS), leaseMs: 500, channels: [{ module: "t", connection: "t", tool: "send", silent: false }, { module: "t2", connection: "t", tool: "send_b", silent: false }] } }
-    : {}),
+  ...(env.NOTICES ? { modules: { ws: WorkspaceId.parse(env.WS), dirs: { official: new URL("../fixtures/modules/notices/", import.meta.url).pathname }, runDir: mkdtempSync(join(env.NOTICE_DIR, "run-")), vault: fileVault(mkdtempSync(join(env.NOTICE_DIR, "vault-"))) } } : {}),
+  ...(env.NOW_OFFSET_MS ? { now: () => new Date(Date.now() + env.NOW_OFFSET_MS) } : {}),
   // The `judge` tool's reviewer pays for its own call through `billedCall`, then waits at a latch before its step ends;
   // the `vet` tool gets the real reviewer against OPENROUTER_URL, with the same latch after it settles.
   async review(r) {

@@ -3,11 +3,11 @@ import { createHash, createPrivateKey, createPublicKey } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parse as parseYaml } from "yaml";
+import { whenHolds, type ServiceWhen } from "@aidenhq/core-sdk";
 import { serviceName } from "../../src/kinds/index.ts";
 import { runProvision } from "../../src/lifecycle/index.ts";
-import { vaultWorld } from "../vault-world.ts";
-import { HEADER, Paths, provisionPlan, renderCompose, volumeOwners, type CoreManifest, type Exposure } from "../../src/updater/index.ts";
+import { vaultWorld } from "../file-vault.ts";
+import { Paths, provisionPlan, renderCompose, volumeOwners, type CoreManifest, type Exposure } from "../../src/updater/index.ts";
 import { manifest } from "./world.ts";
 
 type Pins = { images: Record<string, string>; foreign: Record<string, { services?: Record<string, { image: string; env?: Record<string, string>; when?: Record<string, string> }> }> };
@@ -16,14 +16,14 @@ type Doc = { services: Record<string, Svc>; volumes?: Record<string, unknown>; n
 
 const pins = JSON.parse(readFileSync(new URL("../../release-pins.json", import.meta.url), "utf8")) as Pins;
 // The images the release workflow builds itself (aidenhq-distro's release-core.yml), which the pins may not name.
-const BUILT = new Set(["telegram-adapter", "whatsapp-adapter", "gate", "computer", "monitoring-prometheus", "monitoring-alertmanager", "monitoring-grafana", "server-manager-ssh", "primer-server", "voice-whisper", "primer-db"]);
+const BUILT = new Set(["telegram-adapter", "whatsapp-adapter", "gate", "computer", "monitoring-prometheus", "monitoring-grafana", "server-manager-ssh", "primer-server", "voice-whisper", "primer-db", "browser"]);
 const DIGEST = `sha256:${"9".repeat(64)}`;
 // The release as the workflow writes it: the pins, plus a digest for each image it builds.
 const release: CoreManifest = manifest({ images: { ...manifest().images, ...pins.images, ...Object.fromEntries([...BUILT].map((b) => [b, `ghcr.io/aiden-hq/${b}@${DIGEST}`])) }, foreign: pins.foreign });
 const local: Exposure = { mode: "local", lan: false };
 const doc = (text: string) => {
-  expect(text.startsWith(HEADER)).toBe(true);
-  return JSON.parse(text.slice(HEADER.length)) as Doc;
+  expect(text.startsWith("#")).toBe(true);
+  return JSON.parse(text.slice(text.indexOf("\n") + 1)) as Doc;
 };
 
 // Every official module whose manifest declares `services:`, with what it declares.
@@ -34,7 +34,7 @@ const declaring = readdirSync(modulesDir)
     const file = join(modulesDir, m, "manifest.yaml");
     const y = (() => {
       try {
-        return parseYaml(readFileSync(file, "utf8")) as { services?: Record<string, { image: string; port: number; env?: Record<string, string>; when?: Record<string, string> }> };
+        return Bun.YAML.parse(readFileSync(file, "utf8")) as { services?: Record<string, { image: string; port: number; env?: Record<string, string>; when?: ServiceWhen }> };
       } catch {
         return undefined;
       }
@@ -44,7 +44,7 @@ const declaring = readdirSync(modulesDir)
 const SELF_HOST = { primer: { primer_mode: "self-host", owner_email: "ada@example.com", owner_name: "Ada" }, monitoring: { grafana_root_url: "https://host.tailnet.ts.net:8444" }, voice: { connected_telegram_bot: "true" } };
 
 test("the release pins every service of every official module that declares one, with the manifest's image and settings", () => {
-  expect(declaring.map((d) => d.module).sort()).toEqual(["monitoring", "primer", "server-manager", "voice"]);
+  expect(declaring.map((d) => d.module).sort()).toEqual(["browser", "calls", "monitoring", "primer", "server-manager", "voice"]);
   for (const { module, services } of declaring) {
     const entry = pins.foreign[module]?.services;
     expect([module, Object.keys(entry ?? {}).sort()]).toEqual([module, Object.keys(services).sort()]);
@@ -56,9 +56,18 @@ test("the release pins every service of every official module that declares one,
       else expect([at, pins.images[pinned?.image ?? ""]]).toEqual([at, s.image]);
       // Every variable the manifest sets, the release sets to the same value; the release adds only what a manifest can't say.
       for (const [k, v] of Object.entries(s.env ?? {})) expect([at, k, pinned?.env?.[k]]).toEqual([at, k, v]);
-      expect([at, pinned?.when]).toEqual([at, s.when]);
+      expect<unknown>([at, pinned?.when]).toEqual([at, s.when]);
     }
   }
+});
+
+test("Whisper is placed for a connected bot or for speech on this server, and keeps its memory free otherwise", () => {
+  const when = pins.foreign["voice"]?.services?.["whisper"]?.when;
+  const placed = (settings: Record<string, string>) => whenHolds(when, (k) => settings[k]);
+  expect(placed({ connected_telegram_bot: "false", speech: "server" })).toBe(true);
+  expect(placed({ connected_telegram_bot: "true", speech: "openrouter" })).toBe(true);
+  expect(placed({ connected_telegram_bot: "false", speech: "openrouter" })).toBe(false);
+  expect(placed({})).toBe(false);
 });
 
 // A cutover runs the held kernel beside legacy in the one compose project `aidenhq`, and compose (5.x) matches a project's networks by

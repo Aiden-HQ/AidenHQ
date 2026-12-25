@@ -1,27 +1,26 @@
-// Agents › All agents (#/agents/all): every agent as an org tree, where it stands, what it is on now, its next scheduled run and its
-// last result; a row opens in place to the rest. Above it, what needs attention: failed work, work with nothing to wake it and
-// subscriptions that fell behind (Resync). "Pause every agent" is one save with Undo.
-import { useEffect, useState, type CSSProperties, type MouseEvent } from "react";
-import { useLive } from "./events";
-import { agentChange, agentsApi, enabledRev, takesChat, type BehindRow, type RosterAgent, type Scorecard, type TaskRef } from "./kernel-agents";
-import { SignInRequired } from "./kernel";
-import { SavedReceipt, useLiveSave } from "./live-save";
-import { QUERIES, useQuery, useHome } from "./queries";
-import { FleetSkeleton, Updating } from "./Skeleton";
-import { useBuildInClaude } from "./modules/apps-platform/build-in-claude";
+// The helpers behind the team, on the Team page under "Behind the scenes": every agent that isn't a teammate as an org tree,
+// where it stands, what it is on now, its next scheduled run and its last result; a row opens in place to the rest, and says what
+// is wrong with it (failed work, work with nothing to wake it, updates missed). "Pause every agent" is one save with Undo.
+import { needAgents } from "./needs";
+import { useEffect, useState, type MouseEvent, type ReactNode } from "react";
+import { QUIET_WHY, WORK_STATE } from "../../sdk/src/state-names";
+import { agentChange, agentsApi, enabledRev, isTeammate, takesChat, type Attention, type RosterAgent, type Scorecard, type TaskRef } from "./kernel-agents";
+import type { useLiveSave } from "./live-save";
+import { tasksApi } from "./kernel-tasks";
+import { useHome } from "./queries";
 import { usdShort } from "./format";
-import { Button, Dialog, Face, LinkButton, ListRow, ListRows, StatusDot, faceStateOf, type StatusTone } from "./ui";
+import { Button, Dialog, Face, faceProps, faceStateOf, StatusDot, type StatusTone } from "./ui";
 import { titleOf } from "./shared/library-title";
-import { ago, elapsed, runAt as when } from "./util";
+import { ago, elapsed, runAt as when, cssVars, closestTo, errText } from "./util";
 import "./agent-work.css";
 
 const OUTCOME: Record<string, { text: string; tone: "ok" | "bad" | "meh" }> = {
-  succeeded: { text: "Done", tone: "ok" },
-  done: { text: "Done", tone: "ok" },
-  failed: { text: "Failed", tone: "bad" },
-  error: { text: "Failed", tone: "bad" },
+  succeeded: { text: WORK_STATE.done, tone: "ok" },
+  done: { text: WORK_STATE.done, tone: "ok" },
+  failed: { text: WORK_STATE.failed, tone: "bad" },
+  error: { text: WORK_STATE.failed, tone: "bad" },
   timed_out: { text: "Timed out", tone: "bad" },
-  cancelled: { text: "Stopped", tone: "meh" },
+  cancelled: { text: WORK_STATE.stopped, tone: "meh" },
   interrupted: { text: "Interrupted", tone: "meh" },
 };
 const outcome = (status: string) => OUTCOME[status] ?? { text: status.replace(/_/g, " "), tone: "meh" as const };
@@ -47,15 +46,14 @@ function orgTree(agents: RosterAgent[]): { a: RosterAgent; depth: number }[] {
   return out;
 }
 
-/** Where the agent stands, from its jobs: working, queued, waiting, idle, failing or paused by the owner. */
+/** Where the agent stands, from its jobs: working, queued, ready, failed or paused by the owner. */
 function standing(a: RosterAgent, now: number): { text: string; tone: StatusTone } {
   switch (a.state) {
-    case "working": return { text: a.workingSince ? `Working ${elapsed(a.workingSince, now)}` : "Working", tone: "working" };
-    case "paused": return { text: "Paused", tone: "needs" };
-    case "failing": return { text: "Failing", tone: "failed" };
-    case "queued": return { text: "Queued", tone: "idle" };
-    case "waiting": return { text: "Waiting", tone: "idle" };
-    default: return { text: "Idle", tone: "idle" };
+    case "working": return { text: a.workingSince ? `${WORK_STATE.working} ${elapsed(a.workingSince, now)}` : WORK_STATE.working, tone: "working" };
+    case "paused": return { text: WORK_STATE.paused, tone: "needs" };
+    case "failing": return { text: WORK_STATE.failed, tone: "failed" };
+    case "queued": return { text: WORK_STATE.queued, tone: "idle" };
+    default: return { text: WORK_STATE.ready, tone: "idle" };
   }
 }
 
@@ -64,149 +62,128 @@ const nextRun = (a: RosterAgent) => a.schedules.filter((r) => !r.paused && r.nex
 
 /** A click on the row's background opens it; links and buttons inside keep their own clicks. */
 const fromRow = (e: MouseEvent, f: () => void) => {
-  if (!(e.target as HTMLElement).closest("a, button")) f();
+  if (!closestTo(e.target, "a, button")) f();
 };
 
-export function CrewView({ onSignIn }: { onSignIn: () => void }) {
-  const q = useQuery(QUERIES.roster, onSignIn);
-  useLive(["fleet", "tasks", "settings"], q.reload);
-  const live = useLiveSave(q.reload, onSignIn);
+type Flag = { word: string; tone: StatusTone; line: ReactNode; action?: { label: string; run: () => Promise<unknown> } };
+
+/** What is wrong with a helper, most pressing first. */
+function flagOf(a: RosterAgent, attention: Attention): Flag | undefined {
+  const failed = attention.failed.find((r) => r.agent.key === a.key);
+  if (failed) return { word: WORK_STATE.failed, tone: "failed", line: <a href={`#/t/${failed.task.id}`}>{failed.task.title}{failed.why ? `: ${failed.why.text}` : ""}</a>, action: { label: "Try again", run: () => tasksApi.retry(failed.task.id) } };
+  const behind = attention.behind.find((r) => r.agent.key === a.key);
+  if (behind) return { word: "Missed updates", tone: "needs", line: `Missed updates from ${behind.sources.join(", ") || behind.kinds.join(", ") || "what it listens for"}.`, action: { label: "Catch up", run: () => agentsApi.resync(behind.id) } };
+  const quiet = attention.idle.find((r) => r.agent.key === a.key);
+  if (quiet) return { word: WORK_STATE.quiet, tone: "needs", line: <><a href={`#/t/${quiet.task.id}`}>{quiet.task.title}</a>: {QUIET_WHY.toLowerCase()}</> };
+  return undefined;
+}
+
+/** The closed section's one line: how many helpers need a look. */
+const summaryOf = (flags: Flag[]) =>
+  [...new Set(flags.map((f) => f.word))].map((w) => { const n = flags.filter((f) => f.word === w).length; return `${n} ${n === 1 ? "has" : "have"} ${w === "Missed updates" ? "missed updates" : `${w.toLowerCase()} work`}`; }).join(", ");
+
+export function BehindTheScenes({ roster, attention, reload }: { roster: RosterAgent[]; attention: Attention; reload: () => unknown }) {
   const [open, setOpen] = useState<Set<string>>(new Set());
-  const [ask, setAsk] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const home = useHome(onSignIn).data;
-  const claude = useBuildInClaude("teammate");
-  const roster = q.data?.roster;
-  const header = (sub: string) => (
-    <header className="page-head">
-      <div>
-        <h1>All agents</h1>
-        <p className="page-sub">{sub}<Updating on={q.stale} /></p>
-      </div>
-      <span className="spacer" />
-      <SavedReceipt live={live} />
-      {roster?.some((a) => a.state !== "paused") && <Button variant="quiet" onClick={() => setAsk(true)}>Pause every agent</Button>}
-      <Button variant="quiet" title="Copies a prompt for your own Claude Code or Codex session; the agent lands here when it is done" onClick={() => void claude.start()}>Build in Claude</Button>
-      <LinkButton variant="primary" href="#/agents/hire">New agent</LinkButton>
-    </header>
-  );
-  if (!roster)
-    return (
-      <main className="page wide">
-        {header(q.error ? "" : "Loading your agents…")}
-        {q.error ? <div className="offline">Couldn't load your agents: {q.error}. Retrying…</div> : <FleetSkeleton />}
-      </main>
-    );
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const home = useHome().data;
+  const helpers = roster.filter((a) => !isTeammate(a));
+  if (!helpers.length) return null;
   const now = Date.now();
-  const working = roster.filter((a) => a.state === "working").length;
-  const needing = roster.filter((a) => a.state === "paused" || a.state === "failing").length;
   const toggle = (id: string) => setOpen((o) => (o.delete(id) ? new Set(o) : new Set(o).add(id)));
-  // One revision for every agent still enabled, each on the revision its own page showed, so Undo puts them all back.
+  const flags = new Map(helpers.flatMap((a) => { const f = flagOf(a, attention); return f ? [[a.id, f] as const] : []; }));
+  const needsOf = (key: string) => home?.needs.rows.filter((n) => needAgents(n).includes(key)) ?? [];
+  // Home carries only the newest Needs-you rows: an agent's count from them is a floor, and none found proves nothing.
+  const needsPartial = !home || home.needs.asks > home.needs.rows.filter((r) => r.group === "ask").length;
+  const act = async (id: string, f: () => Promise<unknown>) => {
+    setBusy(id);
+    setError("");
+    try {
+      await f();
+      await reload();
+    } catch (e) {
+      setError(errText(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+  const table = (label: string, agents: RosterAgent[]) =>
+    agents.length > 0 && (
+      <section className="fleet-section" aria-label={label}>
+        <h2 className="fleet-section-head">{label}</h2>
+        <ul className="fleet" role="list" aria-label={label}>
+          <li className="fleet-cols" aria-hidden="true">
+            <span>Agent</span>
+            <span>State</span>
+            <span>Now</span>
+            <span>Next run</span>
+            <span>Last result</span>
+            <span />
+          </li>
+          {orgTree(agents).map(({ a, depth }) => {
+            const flag = flags.get(a.id);
+            return (
+              <AgentRow key={a.id} a={a} depth={depth} now={now} open={open.has(a.id)} toggle={() => toggle(a.id)} needs={needsOf(a.key)} partial={needsPartial} flag={flag && (
+                <div className="helper-flag">
+                  <StatusDot tone={flag.tone}>{flag.word}</StatusDot>
+                  <span>{flag.line}</span>
+                  {flag.action && <Button size="sm" disabled={busy === a.id} onClick={() => void act(a.id, flag.action!.run)}>{flag.action.label}</Button>}
+                </div>
+              )} />
+            );
+          })}
+        </ul>
+      </section>
+    );
+  return (
+    <details className="behind-box">
+      <summary>
+        Behind the scenes <span>They help the agents above</span>
+        {flags.size > 0 && <StatusDot tone="needs">{summaryOf([...flags.values()])}</StatusDot>}
+      </summary>
+      <div className="behind-body">
+        {error && <p className="offline" role="alert">{error}</p>}
+        {table("Came with AidenHQ", helpers.filter((a) => !a.own))}
+        {table("Made by you", helpers.filter((a) => a.own))}
+      </div>
+    </details>
+  );
+}
+
+/** One save that pauses every agent still enabled, each on the revision its own page showed, so Undo puts them all back. */
+export function PauseEveryone({ open, onClose, roster, live }: { open: boolean; onClose: () => void; roster: RosterAgent[]; live: ReturnType<typeof useLiveSave> }) {
+  const [busy, setBusy] = useState(false);
   const pauseAll = async () => {
     setBusy(true);
     try {
       await live.save(roster.filter((a) => a.state !== "paused").map((a) => agentChange(a.id, "enabled", false, enabledRev(a))));
     } catch (e) {
-      if (e instanceof SignInRequired) onSignIn();
-      else live.fail(e);
+      live.fail(e);
     } finally {
       setBusy(false);
-      setAsk(false);
-    }
-  };
-  const needsOf = (key: string) => home?.needs.rows.filter((n) => n.agent?.key === key) ?? [];
-  // Home carries only the newest Needs-you rows: an agent's count from them is a floor, and none found proves nothing.
-  const needsPartial = !home || home.needs.total > home.needs.rows.length;
-  const platform = roster.filter((a) => !a.own);
-  const mine = roster.filter((a) => a.own);
-  const table = (label: string, agents: RosterAgent[]) => (
-    <section className="fleet-section" aria-label={label}>
-      <h2 className="fleet-section-head">{label}</h2>
-      <ul className="fleet" role="list" aria-label={label}>
-        <li className="fleet-cols" aria-hidden="true">
-          <span>Agent</span>
-          <span>Status</span>
-          <span>Now</span>
-          <span>Next run</span>
-          <span>Last result</span>
-          <span />
-        </li>
-        {orgTree(agents).map(({ a, depth }) => <AgentRow key={a.id} a={a} depth={depth} now={now} open={open.has(a.id)} toggle={() => toggle(a.id)} needs={needsOf(a.key)} partial={needsPartial} />)}
-      </ul>
-    </section>
-  );
-  return (
-    <main className="page wide">
-      {header(`${roster.length} agents, ${working ? `${working} working now` : "none working now"}${needing ? `, ${needing} need${needing === 1 ? "s" : ""} you` : ""}`)}
-      {claude.panel}
-      <FleetAttention attention={q.data!.attention} onChange={q.reload} onSignIn={onSignIn} />
-      {platform.length > 0 && table("Platform agents", platform)}
-      {mine.length > 0 ? (
-        table("Your agents", mine)
-      ) : (
-        <section className="fleet-section" aria-label="Your agents">
-          <h2 className="fleet-section-head">Your agents</h2>
-          <p className="empty-state">Agents you add show here. Use New agent to describe one; the Agent Architect designs it with you.</p>
-        </section>
-      )}
-      <Dialog
-        open={ask}
-        onClose={() => setAsk(false)}
-        title="Pause every agent?"
-        actions={
-          <>
-            <Button variant="quiet" onClick={() => setAsk(false)}>Cancel</Button>
-            <Button variant="primary" disabled={busy} onClick={() => void pauseAll()}>{busy ? "Pausing…" : "Pause every agent"}</Button>
-          </>
-        }
-      >
-        <p>No agent takes new work until you resume it. Work already running finishes. You can undo this for 30 seconds.</p>
-      </Dialog>
-    </main>
-  );
-}
-
-/** Failed work, work with nothing to wake it, and subscriptions behind the log's retention (Resync starts one again). */
-function FleetAttention({ attention, onChange, onSignIn }: { attention: { failed: { task: { id: string; identifier: string; title: string }; agent: { name: string }; since: string; why: { text: string } | null }[]; idle: { task: { id: string; identifier: string; title: string }; agent: { name: string }; since: string }[]; behind: BehindRow[] }; onChange: () => unknown; onSignIn: () => void }) {
-  const { failed, idle, behind } = attention;
-  const [syncing, setSyncing] = useState<string | null>(null);
-  const [error, setError] = useState("");
-  if (!failed.length && !idle.length && !behind.length) return null;
-  const resync = async (b: BehindRow) => {
-    setSyncing(b.id);
-    setError("");
-    try {
-      await agentsApi.resync(b.id);
-      await onChange();
-    } catch (e) {
-      if (e instanceof SignInRequired) onSignIn();
-      else setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setSyncing(null);
+      onClose();
     }
   };
   return (
-    <section className="attn" aria-label="What needs attention">
-      <div className="attn-head"><b className="attn-title">Needs attention</b></div>
-      <ListRows>
-        {failed.map((r) => <ListRow key={`f${r.task.id}`} status={<StatusDot tone="failed">Failed</StatusDot>} href={`#/t/${r.task.id}`} title={r.task.title} id={r.agent.name} note={r.why?.text} time={ago(r.since)} />)}
-        {idle.map((r) => <ListRow key={`i${r.task.id}`} status={<StatusDot tone="needs">Quiet</StatusDot>} href={`#/t/${r.task.id}`} title={r.task.title} id={r.agent.name} note="Nothing will wake it" time={ago(r.since)} />)}
-      </ListRows>
-      {behind.map((b) => (
-        <div key={b.id} className="attn-behind">
-          <StatusDot tone="needs">Behind</StatusDot>
-          <span>{b.agent.name} fell behind on {b.kinds.join(", ") || "what it listens for"}{b.sources.length ? ` from ${b.sources.join(", ")}` : ""}. Resync starts it again from now.</span>
-          <Button size="sm" disabled={syncing === b.id} onClick={() => void resync(b)}>{syncing === b.id ? "Resyncing…" : "Resync"}</Button>
-        </div>
-      ))}
-      {error && <p className="offline" role="alert">{error}</p>}
-    </section>
+    <Dialog
+      open={open}
+      onClose={onClose}
+      title="Pause every agent?"
+      actions={
+        <>
+          <Button variant="quiet" onClick={onClose}>Cancel</Button>
+          <Button variant="primary" disabled={busy} onClick={() => void pauseAll()}>{busy ? "Pausing…" : "Pause every agent"}</Button>
+        </>
+      }
+    >
+      <p>No agent takes new work until you resume it. Work already running finishes. You can undo this for 30 seconds.</p>
+    </Dialog>
   );
 }
 
 const taskLink = (t: TaskRef) => <a key={t.id} href={`#/t/${t.id}`} title={t.title}>{t.identifier} {t.title}</a>;
 
-function AgentRow({ a, depth, now, open, toggle, needs, partial }: { a: RosterAgent; depth: number; now: number; open: boolean; toggle: () => void; needs: { task: TaskRef | null }[]; partial: boolean }) {
+function AgentRow({ a, depth, now, open, toggle, needs, partial, flag: problem }: { a: RosterAgent; depth: number; now: number; open: boolean; toggle: () => void; needs: { task: TaskRef | null }[]; partial: boolean; flag?: ReactNode }) {
   const st = standing(a, now);
   const next = nextRun(a);
   const last = a.lastRunStatus ? outcome(a.lastRunStatus) : null;
@@ -214,17 +191,17 @@ function AgentRow({ a, depth, now, open, toggle, needs, partial }: { a: RosterAg
   const flag = st.tone === "needs" || st.tone === "failed" ? " flag" : last?.tone === "bad" ? " flag-bad" : "";
   const busy = a.running > 0 || a.queued > 0;
   return (
-    <li style={depth ? ({ "--depth": depth } as CSSProperties) : undefined} className={`fleet-row${a.running ? " busy" : ""}${open ? " open" : ""}${flag}${depth ? " nested" : ""}`}>
+    <li style={depth ? (cssVars({ "--depth": depth })) : undefined} className={`fleet-row${a.running ? " busy" : ""}${open ? " open" : ""}${flag}${depth ? " nested" : ""}`}>
       <div className="fleet-main" onClick={(e) => fromRow(e, toggle)}>
         <div className="fleet-who">
-          <span className="crew-portrait"><Face seed={a.key} state={faceStateOf(a)} size={36} label={a.name} /></span>
+          <span className="crew-portrait"><Face seed={a.key} {...faceProps(a.teammate?.face)} state={faceStateOf(a)} size={36} label={a.name} /></span>
           <div className="fleet-name">
             <h3><span className="fleet-name-text">{a.name}</span></h3>
             {(a.key === "chief-of-staff" ? "Your chief of staff" : a.title || a.teammate?.job) && <p title={a.description || undefined}>{a.key === "chief-of-staff" ? "Your chief of staff" : a.title || a.teammate?.job}</p>}
           </div>
         </div>
         <div className="fleet-status">
-          <span className="fleet-sr">Status</span>
+          <span className="fleet-sr">State</span>
           <StatusDot tone={st.tone} title={a.stateNote}>{st.text}</StatusDot>
         </div>
         <div className={`fleet-now${busy ? "" : " is-empty"}`}>
@@ -259,22 +236,23 @@ function AgentRow({ a, depth, now, open, toggle, needs, partial }: { a: RosterAg
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="M6 9l6 6 6-6" /></svg>
         </button>
       </div>
+      {problem}
       {open && (
         <div className="fleet-detail" id={detail}>
           <section>
             <h4>About</h4>
             <dl className="fleet-facts">
               <dt>From</dt>
-              <dd>{a.module ? `${titleOf(a.module)} module` : "Your agent"}</dd>
+              <dd>{a.module ? titleOf(a.module) : "You"}</dd>
               <dt>Today</dt>
               <dd><TodaySpend id={a.key} /></dd>
               <dt>Model</dt>
               <dd title={a.model}>{a.model || "the default"}</dd>
-              <dt>Parallel jobs</dt>
+              <dt>Tasks at once</dt>
               <dd>{a.maxParallel}</dd>
               {a.schedules.length > 0 && (
                 <>
-                  <dt>Routines</dt>
+                  <dt>Repeating tasks</dt>
                   <dd>{a.schedules.map((s) => `${s.title}${s.paused ? " (paused)" : ""}`).join(", ")}</dd>
                 </>
               )}

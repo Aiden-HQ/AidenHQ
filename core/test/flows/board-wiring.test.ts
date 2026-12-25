@@ -9,12 +9,10 @@ import { append, prune } from "../../src/events/index.ts";
 import { WriteId } from "../../src/kinds/index.ts";
 import { libraryCredential, libraryFetch } from "../../src/lifecycle/index.ts";
 import { syncModuleSubscriptions } from "../../src/work/index.ts";
-import { boardWorld } from "../board-fixture.ts";
-import { client, signIn } from "../board-signin.ts";
-import { world } from "../fixture.ts";
-import { hostWorld } from "../modhost-world.ts";
+import { boardWorld, client, signIn } from "../board-world.ts";
+import { fixtures, hostWorld } from "../modhost-world.ts";
 import { fakeVendor } from "../fixtures/fake-source.ts";
-import { memVault, testDecl } from "../sources-fixture.ts";
+import { memVault } from "../fixtures/source-world.ts";
 import { until } from "../until.ts";
 import { boardPart } from "../../src/board/index.ts";
 
@@ -41,10 +39,12 @@ test("Why, Replay and a subscription's Resync answer through the mounted Board, 
   let broken = true;
   const handled: number[] = [];
   const base = fakeVendor({ cursor: "time", overlapMs: 0, pageSize: 10, now: () => new Date() });
-  const w = await world({
+  // The Board runs beside a module host; `pusher` (a fixture module) declares the connection the event arrives on.
+  const w = await hostWorld({
     parts: { board: boardPart },
-    board: { listen: { port: 0, hostname: "127.0.0.1" } },
-    sources: { loaded: [{ module: "watcher", connection: "attesting", decl: testDecl(), reads: ["history"] }], calls: base.calls, vault: memVault() },
+    withBoard: { listen: { port: 0, hostname: "127.0.0.1" } },
+    dirs: { official: join(fixtures, "sources") },
+    sources: { loaded: [], calls: base.calls, vault: memVault() },
     consumer: {
       subscribers: {
         handle: async (_m, _h, events) => {
@@ -61,9 +61,9 @@ test("Why, Replay and a subscription's Resync answer through the mounted Board, 
   if (!http) throw new Error("the board option starts the listener");
   const c = client(http.url, await signIn(w, http.url));
 
-  await w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "watcher", [{ handler: "on_chat", filter: { connection: "attesting", resource: "*" } }]));
-  const sub = z.string().parse((await w.q("select id from core.subscriptions where module = 'watcher'"))[0]?.id);
-  await w.tx((x) => append(x.tx, x.ws, { source: "attesting", sourceId: "p1", kind: "message", actor: { kind: "connector", connection: "attesting", externalId: "U9", attestedOwner: false }, body: { id: "p1", kind: "message", resource: "C1", text: "p1", author: "U9", connection: "attesting" } }));
+  await w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "pusher", [{ handler: "on_chat", filter: { connection: "pusher", resource: "*" } }]));
+  const sub = z.string().parse((await w.q("select id from core.subscriptions where module = 'pusher'"))[0]?.id);
+  await w.tx((x) => append(x.tx, x.ws, { source: "pusher", sourceId: "p1", kind: "message", actor: { kind: "connector", connection: "pusher", externalId: "U9", attestedOwner: false }, body: { id: "p1", kind: "message", resource: "C1", text: "p1", author: "U9", connection: "pusher" } }));
   await until("the poison is recorded", async () => (await w.q("select 1 from core.dispositions where outcome = 'poison'")).length === 1);
 
   // Why: the disposition, as the Board's contract reads it.
@@ -116,7 +116,7 @@ test("Flow counts the window's attempts, not every attempt the task ever had", a
   expect(await failed(1)).toMatchObject({ attempts: 0, failed: 1 });
 });
 
-test("an imported write opens by the legacy record's id as well as its own", async () => {
+test("an imported write opens by its own id only; its legacy record's id is not found", async () => {
   const x = await boardWorld();
   cleanups.push(() => x.close());
   const agent = await x.agent("mailer");
@@ -124,12 +124,14 @@ test("an imported write opens by the legacy record's id as well as its own", asy
   await x.settled(task);
   const id = WriteId.parse(randomUUID());
   const args = { text: "hello" };
-  await x.tx((w) => x.core.writes.importWrite(w.tx, w.ws, { id, legacy: "pc-write-7", agent, task, request: { kind: "request", call: { connection: "chat", tool: "send", args }, account: undefined, args, rendered: undefined, digest: writeDigest({ connection: "chat", tool: "send", account: undefined, args }), signed: null }, effectKey: "k1", authority: "owner", state: "delivered", outcome: "sent", at: new Date() }));
+  await x.q(
+    `insert into core.writes (id, workspace_id, task_id, agent_id, origin, connection, tool, args, digest, effect_key, authority, state, outcome)
+     values ($1, $2, $3, $4, '{"kind":"import","legacy":"pc-write-7"}', 'chat', 'send', $5, $6, 'k1', 'owner', 'delivered', '"sent"')`,
+    [id, x.ws, task, agent, JSON.stringify(args), writeDigest({ connection: "chat", tool: "send", account: undefined, args })],
+  );
   const own = await x.call("GET", "/api/writes/:id", { params: { id } });
   expect(own.status).toBe(200);
-  const legacy = await x.call("GET", "/api/writes/:id", { params: { id: "pc-write-7" } });
-  expect(legacy).toEqual(own);
-  expect((await x.call("GET", "/api/writes/:id", { params: { id: "pc-write-8" } })).status).toBe(404);
+  expect((await x.call("GET", "/api/writes/:id", { params: { id: "pc-write-7" } })).status).toBe(404);
 });
 
 test("a reassignment answers who held the task and where it sat, so Undo needs no earlier read", async () => {

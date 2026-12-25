@@ -8,6 +8,7 @@ import { assignable, filerOf, personOf, progressOf, shortName, sourceOf, waiting
 import { Button, Monogram, Segmented, Tag } from "./ui";
 import { hueClass } from "./ui/hue";
 import { Icon } from "./ui/icons";
+import { startCardDrag, useDropTargets } from "./task-drag";
 import { ago } from "./util";
 
 type LayoutMode = "list" | "board";
@@ -60,6 +61,12 @@ export function BoardCard({ c, board, active, onOpen, onAssign, assigning, onRet
         {queuedBadge && c.lane === "queued" && <Tag>Queued</Tag>}
         {c.failed && <Button size="sm" className="aw-retry" onClick={(e) => (stop(e), onRetry())}>Try again</Button>}
       </div>
+      <div className="aw-foot">
+        {who && assignable(c) ? <AssignTrigger who={who} open={assigning === c.id} label={`Reassign ${c.title}, now ${shortName(who)}`} onOpen={(a) => onAssign(c, a)} /> : who && <><Monogram name={who.name} size={18} /><span className="aw-who">{shortName(who)}</span></>}
+        <span className="aw-sp" />
+        {/* A working card's status already says for how long. */}
+        {!(c.lane === "working" && c.working?.since && !c.failed) && <span className="aw-age" title={done ? "Closed" : "Last activity"}>{ago(c.closedAt ?? c.activityAt)}</span>}
+      </div>
       {(at?.approval || at?.run || at?.blocker || parent) && (
         <div className="aw-links">
           {at?.approval && <a href={`#/approvals/${at.approval}`} onClick={stop}>Review the card</a>}
@@ -68,11 +75,6 @@ export function BoardCard({ c, board, active, onOpen, onAssign, assigning, onRet
           {parent && <a href={`#/t/${parent.identifier}`} title={parent.title} onClick={stop}>Part of {parent.title}</a>}
         </div>
       )}
-      <div className="aw-foot">
-        {who && assignable(c) ? <AssignTrigger who={who} open={assigning === c.id} label={`Reassign ${c.title}, now ${shortName(who)}`} onOpen={(a) => onAssign(c, a)} /> : who && <><Monogram name={who.name} size={18} /><span className="aw-who">{shortName(who)}</span></>}
-        <span className="aw-sp" />
-        <span className="aw-age" title={c.lane === "working" ? "Running for" : done ? "Closed" : "Last activity"}>{ago(c.working?.since ?? c.closedAt ?? c.activityAt)}</span>
-      </div>
     </article>
   );
 }
@@ -89,7 +91,7 @@ export function MineCard({ c, board, active, onOpen, onAssign, assigning, onDone
       data-row={c.id}
       title={c.identifier}
       draggable={open}
-      onDragStart={(e) => (e.dataTransfer.setData("text/plain", c.id), (e.dataTransfer.effectAllowed = "move"))}
+      onDragStart={startCardDrag(c.id)}
       onClick={onOpen}
     >
       {(c.projectId || c.carried) && (
@@ -128,19 +130,6 @@ export function MineCard({ c, board, active, onOpen, onAssign, assigning, onDone
 
 export type Column<C> = { id: string; name: string; cards: C[]; hint?: string; /** Quick add, under the header. */ add?: React.ReactNode; /** Above the cards (Today's carried-over bar). */ note?: React.ReactNode };
 
-/** Where a dragged card would land among a column's cards: before the first card whose middle is below the pointer, or last (null); `keep` while the pointer is on the marker itself. */
-const placeIn = (e: React.DragEvent<HTMLElement>, keep: string | null | undefined): string | null | undefined => {
-  const target = e.target as HTMLElement;
-  if (target.closest(".aw-gap")) return keep;
-  const lane = target.closest(".aw-lane");
-  const rows = lane ? [...lane.querySelectorAll<HTMLElement>("[data-row]")] : [];
-  const below = rows.find((r) => {
-    const b = r.getBoundingClientRect();
-    return e.clientY < b.top + b.height / 2;
-  });
-  return below?.dataset.row ?? null;
-};
-
 /** A view's sections as columns, in the list's order (one at a time on a phone, picked from the tabs). `onDrop` lets cards be dragged between them
  * and, in a column `ranks` names, to a place among its cards. */
 export function BoardColumns<C extends Card>({ columns, phone, onPhone, narrowed, expanded, onFlip, limit, card, onDrop, droppable, ranks }: {
@@ -162,9 +151,7 @@ export function BoardColumns<C extends Card>({ columns, phone, onPhone, narrowed
   ranks?: (column: string) => boolean;
 }) {
   const on = columns.some((c) => c.id === phone) ? phone : columns[0]?.id;
-  const [over, setOver] = useState<string | null>(null);
-  // The gap a drag is over in a ranked column: before this card, or at the end (null).
-  const [gap, setGap] = useState<string | null | undefined>(undefined);
+  const drag = useDropTargets(onDrop, ".aw-lane-h", { canRank: (id) => !!ranks?.(id), ...(droppable ? { droppable } : {}) });
   return (
     <>
       <nav className="aw-phone-tabs" role="tablist" aria-label="Columns">
@@ -178,15 +165,12 @@ export function BoardColumns<C extends Card>({ columns, phone, onPhone, narrowed
       <div className="aw-lanes">
         {columns.map(({ id, name, cards, hint, add, note }) => {
           const cut = !expanded.has(id) && !narrowed && cards.length > limit;
-          const drops = onDrop && (!droppable || droppable(id)) ? onDrop : undefined;
           return (
             <section
               key={id}
-              className={`aw-lane l-${id}${id === on ? " on" : ""}${over === id ? " over" : ""}`}
+              className={`aw-lane l-${id}${id === on ? " on" : ""}${drag.over === id ? " over" : ""}`}
               aria-label={name}
-              onDragOver={drops && ((e) => (e.preventDefault(), setOver(id), setGap((g) => (ranks?.(id) ? placeIn(e, g) : undefined))))}
-              onDragLeave={drops && ((e) => !e.currentTarget.contains(e.relatedTarget as Node) && (setOver(null), setGap(undefined)))}
-              onDrop={drops && ((e) => (e.preventDefault(), setOver(null), setGap(undefined), drops(e.dataTransfer.getData("text/plain"), id, e.currentTarget.querySelector<HTMLElement>(".aw-lane-h")!, ranks?.(id) ? placeIn(e, gap) : undefined)))}
+              {...drag.target(id)}
             >
               <header className="aw-lane-h">
                 <h2>{name}</h2>
@@ -200,11 +184,11 @@ export function BoardColumns<C extends Card>({ columns, phone, onPhone, narrowed
                   <>
                     {(cut ? cards.slice(0, limit) : cards).map((c) => (
                       <Fragment key={c.id}>
-                        {over === id && gap === c.id && <div className="aw-gap" aria-hidden />}
+                        {drag.over === id && drag.gap === c.id && <div className="aw-gap" aria-hidden />}
                         {card(c)}
                       </Fragment>
                     ))}
-                    {over === id && gap === null && <div className="aw-gap" aria-hidden />}
+                    {drag.over === id && drag.gap === null && <div className="aw-gap" aria-hidden />}
                   </>
                 ) : (
                   <p className="aw-empty-lane">{narrowed ? "No matches." : "Nothing here."}</p>

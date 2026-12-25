@@ -20,10 +20,16 @@ function fake(answers: Record<string, unknown> = {}, stored: Record<string, unkn
       return { rows: [], rowCount: 1 };
     }
     if (sql.startsWith("delete from preview_owed")) return { rows: owed.splice(0), rowCount: owed.length };
+    if (sql.startsWith("select position, effects, more from preview_deliveries")) {
+      const positions = Array.isArray(args[0]) ? args[0].map(String) : [];
+      const rows = positions.flatMap((position) => (stored[position] ? [{ position, effects: stored[position], more: false }] : []));
+      return { rows, rowCount: rows.length };
+    }
     const effects = sql.startsWith("select effects from preview_deliveries") ? stored[String(args[0])] : undefined;
-    return effects ? { rows: [{ effects }], rowCount: 1 } : { rows: [], rowCount: 0 };
+    return effects ? { rows: [{ effects, more: false }], rowCount: 1 } : { rows: [], rowCount: 0 };
   };
   const ctx = {
+    call: { deadline: () => Date.now() + 30_000, signal: new AbortController().signal },
     db: { query, tx: async (fn: (q: { query: typeof query }) => Promise<unknown>) => fn({ query }) },
     host: async (fn: string) => {
       calls.push(fn);
@@ -50,9 +56,9 @@ test("a PR event is recorded and asks for the pass; no preview is started or rem
 
 test("the due ask runs the preview pass; a health tick alone does not", async () => {
   const { ctx, calls } = fake({ "apps.previewable": { apps: [] }, "apps.previews": { previews: [] } });
-  expect(await onPreviews({ events: [{ position: "1", kind: "apps-platform.tick", body: { name: "health" } }] }, ctx)).toEqual([]);
+  expect(await onPreviews({ events: [{ position: "1", kind: "apps-platform.tick", body: { name: "health" } }] }, ctx)).toEqual({ effects: [], more: false });
   expect(calls).toEqual([]);
-  expect(await onPreviews({ events: [{ position: "2", kind: "apps-platform.due", body: null }] }, ctx)).toEqual([]);
+  expect(await onPreviews({ events: [{ position: "2", kind: "apps-platform.due", body: null }] }, ctx)).toEqual({ effects: [], more: false });
   expect(calls).toEqual(["apps.previewable", "apps.previews"]);
 });
 

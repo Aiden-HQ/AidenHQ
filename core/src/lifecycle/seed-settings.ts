@@ -2,11 +2,29 @@
 // install's authority. Each is saved on its own against revision 0, so a setting anyone has saved since (the owner's later edit)
 // is kept, never overwritten. The official modules' declarations come from the image's own manifests (a module's setting such as
 // `primer_platform_domain` is seeded before the kernel ever loads it); a key nobody declares fails loudly.
-import { loadConfig } from "../config/index.ts";
-import { bundledManifests, modulesDir } from "../cutover/index.ts";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { parseManifest, type Manifest } from "@aidenhq/core-sdk";
 import { WorkspaceId } from "../kinds/index.ts";
-import { createSettings, NO_MODULES, type ModuleFacts } from "../settings/index.ts";
+import { createSettings, manifestFacts, NO_MODULES, type ModuleFacts } from "../settings/index.ts";
 import { openStore } from "../store/index.ts";
+
+/** The release's bundled module directory (the kernel's own default when the topology names none). */
+export const modulesDir = (env: Record<string, string | undefined>): string => env.AIDENHQ_MODULES_DIR ?? new URL("../../modules/", import.meta.url).pathname;
+
+/** Every bundled module's manifest, by name; one that does not parse is named in `refused`. */
+export function bundledManifests(dir: string): { manifests: Map<string, Manifest>; refused: string[] } {
+  const manifests = new Map<string, Manifest>();
+  const refused: string[] = [];
+  for (const name of existsSync(dir) ? readdirSync(dir).sort() : []) {
+    const file = join(dir, name, "manifest.yaml");
+    if (!existsSync(file)) continue;
+    const p = parseManifest(Bun.YAML.parse(readFileSync(file, "utf8")), "official");
+    if (p.ok) manifests.set(p.manifest.name, p.manifest);
+    else refused.push(`${name}: ${p.errors.join("; ")}`);
+  }
+  return { manifests, refused };
+}
 
 type Env = Record<string, string | undefined>;
 
@@ -15,10 +33,7 @@ function officialFacts(env: Env): ModuleFacts[] {
   return [...bundledManifests(modulesDir(env)).manifests.values()].map((m) => ({
     name: m.name,
     tier: "official",
-    requires: m.requires ?? [],
-    settings: m.settings ?? {},
-    writeTools: Object.entries(m.connections ?? {}).flatMap(([c, d]) => [...d.tools.write, ...(d.tools.destructive ?? [])].map((t) => `${c}.${t}`)),
-    safeguard: m.provides !== undefined,
+    ...manifestFacts(m),
     foreign: false,
     validates: false,
     secrets: {},
@@ -27,7 +42,7 @@ function officialFacts(env: Env): ModuleFacts[] {
 
 /** Returns each key and whether it was `saved` now or `kept` (saved before). */
 export async function seedSettings(env: Env, values: Record<string, unknown>): Promise<Record<string, "saved" | "kept">> {
-  const store = openStore(loadConfig(env), { role: "owner" });
+  const store = openStore(env.DATABASE_URL ?? "", { role: "owner" });
   try {
     const row = (await store.pool.query("select id from core.workspaces order by created_at limit 1")).rows[0];
     if (!row) throw new Error("this install has no workspace yet: run `aidenhq migrate` first");

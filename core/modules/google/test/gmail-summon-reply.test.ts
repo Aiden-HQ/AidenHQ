@@ -1,12 +1,11 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { parseManifest, type HostApi } from "@aidenhq/core-sdk";
-import { parse } from "yaml";
+import { parseManifest, SEND_HEADER, SEND_PROVENANCE, type HostApi } from "@aidenhq/core-sdk";
 import { checkPlan } from "../../../src/modhost/index.ts";
 import { type Api, GoogleApiError, type Google, GOOGLE } from "../src/client.ts";
-import { gmailWrites } from "../src/gmail-writes.ts";
-import { agentSend, SEND_HEADER } from "../src/mail-map.ts";
+import { gmailWrites, summonReads } from "../src/gmail-writes.ts";
+import { agentSend } from "../src/mail-map.ts";
 
 // A summoned agent's answer by email: a reply-all to the message that summoned it, in its thread, with the recipients frozen from that
 // message by the args hook (never the caller's), from the agent's own address for mail that reached one and from the account otherwise.
@@ -47,7 +46,7 @@ function setup(o: { addresses?: unknown; sendAs?: { sendAsEmail: string; isPrima
     getText: async () => ({ text: "", truncated: false }),
     readPost: async () => ({}) as never,
   };
-  const host: HostApi["host"] = async (fn) => {
+  const host: HostApi["host"] = async (fn: string) => {
     if (fn === "agent.key") return { key: o.agent ?? "ada", name: "Ada" };
     if (fn === "task.conversation") return { channel: null, thread: null, conversations: o.conversations ?? [] };
     if (fn === "settings.read") return { google_agent_addresses: { value: o.addresses ?? [{ agent: "ada", address: "ada@aidenhq.example" }] } };
@@ -77,10 +76,10 @@ test("a conversation at the agent's address: the hook freezes a reply-all from t
   expect(Buffer.from(text.split("\r\n\r\n")[1]!, "base64").toString("utf8")).toBe(a.text);
   expect((plan as { requests: { body: { threadId: string } }[] }).requests[0]!.body.threadId).toBe("t1");
   // The manifest's own verify accepts what the hook filled and the plan sent, and refuses a recipient the hook did not.
-  const parsed = parseManifest(parse(readFileSync(join(import.meta.dir, "..", "manifest.yaml"), "utf8")), "official");
+  const parsed = parseManifest(Bun.YAML.parse(readFileSync(join(import.meta.dir, "..", "manifest.yaml"), "utf8")), "official");
   if (!parsed.ok) throw new Error(parsed.errors.join("; "));
   const sends = parsed.manifest.connections?.google_workspace?.sends?.gmail_summon_reply;
-  const c = { transport: { kind: "http" as const, base: api.gmail, auth: "none" as const }, tools: { read: [], write: [], destructive: ["gmail_summon_reply"] }, sends: {} } as never;
+  const c = { transport: { kind: "http" as const, base: api.gmail, auth: { kind: "none" as const } }, tools: { read: [], write: [], destructive: ["gmail_summon_reply"] }, sends: {} } as never;
   const spec = { signs: sends!.signs!, verify: sends!.verify! };
   expect(await checkPlan(c, { tool: spec, plan: plan as never, args: filled, allowHttp: true })).toBeUndefined();
   expect(await checkPlan(c, { tool: spec, plan: plan as never, args: { ...filled, to: ["other@ext.com"] }, allowHttp: true })).toContain("To");
@@ -107,8 +106,8 @@ test("a reply carries the agent-send mark, so even one too long to keep its sign
   const a = { ...AT_ADDRESS("m1"), text: `${"word ".repeat(1200)}\n\nSent by Ada` };
   const { ctx } = setup({ conversations: [a.conversation] });
   const text = rawOf(await tool.plan(await tool.args!(a, ctx), ctx));
-  const header = new RegExp(`${SEND_HEADER}: ([0-9a-f]{32})\\r\\n`).exec(text)?.[1];
-  expect(header).toBeDefined();
+  const header = new RegExp(`${SEND_HEADER}: ([^\\r\\n]+)\\r\\n`).exec(text)?.[1];
+  expect(header).toBe(SEND_PROVENANCE);
   // As the mailbox's own sent copy, the mail feed's own test reads it as an agent's send.
   expect(agentSend({ id: "s1", threadId: "t1", labelIds: ["SENT"], payload: { headers: [{ name: SEND_HEADER, value: header! }] } })).toBe(true);
   // The same reply planned again is the same mail (a retried intent hashes the same).
@@ -156,4 +155,15 @@ test("right before the send only the sending identity is read again: the recipie
 test("a reply without the code host's recipients is not planned", async () => {
   const a = AT_ADDRESS("m1");
   await expect(tool.plan(a, setup({ conversations: [a.conversation] }).ctx)).rejects.toThrow(/recipients are filled in by the code host/);
+});
+
+test("a summoned conversation's audience is the people the reply-all goes to, each a person of mail only, never the thread's whole readership", async () => {
+  const a = AT_ADDRESS("m1");
+  const { ctx } = setup();
+  const out = await summonReads.gmail_summon_audience!.run({ conversation: a.conversation, message: a.message }, ctx);
+  const person = (subject: string) => ({ subject, agent: false, member: false, guest: false, org: null, email: null, ns: "work" });
+  // Dana (the sender) and Lee (Cc), nobody twice; never the agent's address or the account's own.
+  expect(out).toEqual({ members: [person("dana@ext.com"), person("lee@ext.com")], complete: true, whole: false });
+  // Another account's conversation is not this mailbox's to describe.
+  await expect(summonReads.gmail_summon_audience!.run({ conversation: a.conversation, message: a.message }, setup({ owner: "other@corp.com" }).ctx)).rejects.toThrow(/another Google account/);
 });

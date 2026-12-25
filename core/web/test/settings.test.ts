@@ -1,34 +1,13 @@
 // Settings on the kernel's revision API (SettingsView and its cards): a draft saves once on each row's revision, with a
 // receipt and Undo; a stale base shows what is there now and keeps the draft; a host setting says Applying until it is
 // applied; autonomy and the model provider save and undo the same way. The kernel is a small fake with real revisions.
-import { afterEach, describe, expect, it, vi } from "bun:test";
+import { describe, expect, it, vi } from "bun:test";
 import { act, createElement } from "react";
-import { createRoot, type Root } from "react-dom/client";
 import { clearCache } from "../src/cache";
 import { resetEventsForTest } from "../src/events";
 import { SettingsView } from "../src/Settings";
-import { stubGlobal, unstubAllGlobals } from "./stubs";
-
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-
-class FakeEventSource {
-  static last: FakeEventSource | undefined;
-  static readonly CLOSED = 2;
-  readyState = 1;
-  onerror: (() => void) | null = null;
-  readonly listeners = new Map<string, Set<(e: { data: string }) => void>>();
-  constructor(readonly url: string) {
-    FakeEventSource.last = this;
-  }
-  addEventListener(name: string, h: (e: { data: string }) => void) {
-    if (!this.listeners.has(name)) this.listeners.set(name, new Set());
-    this.listeners.get(name)!.add(h);
-  }
-  emit(name: string) {
-    for (const h of this.listeners.get(name) ?? []) h({ data: "{}" });
-  }
-  close() {}
-}
+import { stubGlobal } from "./stubs";
+import { fakeEvents, mountNode, typeInto } from "./render";
 
 type Decl = Record<string, unknown>;
 interface Row { key: string; subject: { kind: "setting"; key: string }; value: unknown; default?: unknown; rev: number; overridden: boolean; decl: Decl; active: boolean; host?: string }
@@ -48,7 +27,7 @@ const status = (o: Partial<Status>): Status => ({ running: "core-2026.12.01", av
 const updater: { status: Status } = { status: status({}) };
 
 /** The kernel: settings rows with revisions (stale bases refused, Undo restoring), the session, the board and the connections. */
-function kernel(initial: Row[], opts: { providers?: ReturnType<typeof provider>[] } = {}) {
+function kernel(initial: Row[], opts: { providers?: ReturnType<typeof provider>[]; worked?: boolean } = {}) {
   const rows = new Map(initial.map((r) => [r.key, structuredClone(r)]));
   const history: { id: string; changes: { key: string; before: unknown }[] }[] = [];
   const sent: { path: string; method: string; body: any }[] = [];
@@ -88,37 +67,22 @@ function kernel(initial: Row[], opts: { providers?: ReturnType<typeof provider>[
     if (path === "/api/notify/channels") return body({ channels: [{ module: "slack", up: true }, { module: "channel-telegram", up: false }] });
     if (path === "/api/session") return body({ user: "u1", name: "Alex", role: "owner", ready: true, login: "password" });
     if (path === "/api/board") return body({ assignees: [{ key: "iris", kind: "agent", name: "Iris", model: "deepseek/flash" }], timezone: "UTC", spend: { day: { spent: 3.42, cap: 50 }, month: { spent: 80, cap: 1000 }, task: { cap: 20, tasks: SPEND_TASKS } } });
-    if (path === "/api/connections") return body({ tiles: [], added: [], organisations: [], model: { active: String(rows.get("setting:model_provider")?.value ?? "openrouter"), providers: opts.providers ?? [] } });
+    if (path === "/api/connections") return body({ tiles: [], added: [], organisations: [], model: { active: String(rows.get("setting:model_provider")?.value ?? "openrouter"), worked: opts.worked ?? true, providers: opts.providers ?? [] } });
     return body({ code: "not_found", why: "no route" }, 404);
   });
   return { rows, sent, fetch, touch, posts: () => sent.filter((s) => s.method === "POST" && s.path === "/api/settings") };
 }
 
-let root: Root | undefined;
-afterEach(() => {
-  act(() => root?.unmount());
-  root = undefined;
-  document.body.innerHTML = "";
-  resetEventsForTest();
-  unstubAllGlobals();
-  clearCache();
-});
 const wait = (ms = 25) => act(async () => void (await new Promise((r) => setTimeout(r, ms))));
 const settle = async (n = 6) => { for (let i = 0; i < n; i++) await wait(); };
 
 async function mount(k: ReturnType<typeof kernel>, cat: string) {
   stubGlobal("fetch", k.fetch);
-  stubGlobal("EventSource", FakeEventSource);
-  const el = document.createElement("div");
-  document.body.append(el);
-  root = createRoot(el);
-  await act(async () => root!.render(createElement(SettingsView, { cat: cat as never, mobile: false, go: () => {}, onSignIn: () => {} })));
+  fakeEvents();
+  const el = await mountNode(createElement(SettingsView, { cat: cat as never }));
   await settle();
   return el;
 }
-const typeInto = async (input: HTMLInputElement, v: string) => {
-  await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, v); input.dispatchEvent(new Event("input", { bubbles: true })); });
-};
 const button = (el: HTMLElement, text: string | RegExp) => [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => (typeof text === "string" ? b.textContent === text : text.test(b.textContent ?? "")));
 const click = async (b: HTMLButtonElement | undefined) => { expect(b).toBeDefined(); await act(async () => void b!.click()); await settle(3); };
 
@@ -132,11 +96,11 @@ describe("Settings", () => {
   it("shows what has been used beside each limit, and refuses a number outside its bounds before Save", async () => {
     const el = await mount(kernel(SPEND), "spend");
     expect(el.textContent).toContain("$3.42 spent today");
-    expect(el.textContent).toContain("$80 spent this month");
+    expect(el.textContent).toContain("$80.00 spent this month");
     // The per-task limit lists the open tasks that spent most toward it, each against the cap.
     expect(el.querySelectorAll("[aria-label='Open tasks by spend'] li")).toHaveLength(2);
     expect(el.textContent).toContain("Rebuild the digest");
-    expect(el.textContent).toContain("$18.50 of $20");
+    expect(el.textContent).toContain("$18.50 of $20.00");
     expect(el.querySelector("a[href='#/t/t-1']")).not.toBeNull();
     expect(el.querySelector("[role=meter][aria-label^='Triage the inbox']")).not.toBeNull();
     const day = el.querySelector<HTMLInputElement>("input[aria-label='Daily spend limit']")!;
@@ -249,6 +213,27 @@ describe("Model and provider", () => {
     expect(claude.querySelector("button")?.textContent).toBe("Connect");
   });
 
+  it("until a provider has worked, shows what each needs, one primary Connect, and no model picks", async () => {
+    const none = PROVIDERS.map((t) => provider(t.id, t.label, "not_connected", t.terms, { kind: "connect", label: "Connect" }));
+    const el = await mount(kernel(MODEL, { providers: none, worked: false }), "model");
+    expect(el.textContent).toContain("Needs an API key; you pay for what you use.");
+    expect(el.textContent).toContain("Sign in with your Claude plan.");
+    expect(el.textContent).not.toContain("In use");
+    expect(el.textContent).not.toContain("Models on");
+    const connects = [...el.querySelectorAll("button")].filter((b) => b.textContent === "Connect");
+    expect(connects).toHaveLength(3);
+    expect(connects.filter((b) => b.className.includes("primary"))).toEqual([connects[0]!]);
+  });
+
+  it("keeps Disconnect off the provider the workspace still runs on, whatever is picked but unsaved", async () => {
+    const running = [row("model_provider", "chatgpt", { title: "Model provider", values: ["openrouter", "chatgpt", "claude"] }, { default: "openrouter" }), MODEL[1]!];
+    const el = await mount(kernel(running, { providers: PROVIDERS }), "model");
+    const chatgpt = () => [...el.querySelectorAll(".mp-provider")].find((li) => li.textContent?.includes("ChatGPT"))!;
+    expect([...chatgpt().querySelectorAll("button")].some((b) => b.textContent === "Disconnect")).toBe(false);
+    await click(el.querySelector<HTMLButtonElement>("[aria-label='Use OpenRouter']") ?? undefined);
+    expect([...chatgpt().querySelectorAll("button")].some((b) => b.textContent === "Disconnect")).toBe(false);
+  });
+
   it("saves the OpenRouter key through the provider's key route and reads the connections again", async () => {
     const k = kernel(MODEL, { providers: PROVIDERS });
     const el = await mount(k, "model");
@@ -273,5 +258,30 @@ describe("Model and provider", () => {
     await settle(3);
     await click(button(el, "Save"));
     expect(k.posts()[0]!.body.changes).toEqual([{ subject: { kind: "setting", key: "model_picks" }, value: { openrouter: { vision: { model: "or-model" } } }, base: 1 }]);
+  });
+});
+
+describe("a map setting edited as text", () => {
+  it("refuses Save while the text is not valid JSON, and sends the text once it is", async () => {
+    const { SettingsCard } = await import("../src/SettingsForm");
+    const r = row("labels_map", { a: "1" }, { title: "Label map", type: "object" });
+    const posts: unknown[] = [];
+    stubGlobal("fetch", vi.fn(async (_path: string, init?: RequestInit) => {
+      if (init?.method === "POST") posts.push(JSON.parse(String(init.body)));
+      return body({ revision: "r1", rev: {} });
+    }));
+    stubGlobal("EventSource", class { addEventListener() {} close() {} });
+    const el = await mountNode(createElement(SettingsCard, { rows: [r as never], reload: async () => {} }));
+    const box = el.querySelector<HTMLTextAreaElement>("textarea[aria-label='Label map']")!;
+    const save = () => [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Save")!;
+    await typeInto(box, '{"a": "2"}');
+    expect(save().disabled).toBe(false);
+    await typeInto(box, '{"a": "2"');
+    expect(save().disabled).toBe(true);
+    expect(el.textContent).toContain("Needs valid JSON");
+    await typeInto(box, '{"a": "3"}');
+    await act(async () => save().click());
+    await settle();
+    expect(posts).toEqual([{ changes: [{ subject: { kind: "setting", key: "labels_map" }, value: { a: "3" }, base: 1 }] }]);
   });
 });

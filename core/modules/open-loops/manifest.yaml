@@ -4,7 +4,7 @@
 # connection contributes an `open-loops.chase?` entry.
 protocol: 2
 version: 1.0.0
-core: ^2.1.0
+core: ^3.21.0
 name: open-loops
 title: Open loops
 description: Tracks what others owe you and drafts the follow-ups.
@@ -19,14 +19,18 @@ connections:
       loops_due: { none: "reads the conversations the loops came from and records what was found; nothing leaves the workspace" }
       loop_decide: { none: "records the judgment on a loop in Open Loops' own store; nothing leaves the workspace" }
 migrations: true
+# Event receipts: the log keeps 14 days, so receipts age out after 21.
+retention:
+  - { table: deliveries, time_column: at, days: 21 }
 worker: { entry: src/worker.ts }
 # `loops_due` reads each loop's conversation through the connection's own read tool, as the calling agent.
 calls:
   as: open-loops
-  slack: [slack_read_thread]
-  google_workspace: [gmail_read_thread]
-  microsoft_365: [outlook_read_thread]
-  telegram_account: [telegram_read_chat]
+  tools:
+    slack: [slack_read_thread]
+    google_workspace: [gmail_read_thread]
+    microsoft_365: [outlook_read_thread]
+    telegram_account: [telegram_read_chat]
 # Another module's drafts and reads, contributed by each connection module for its own conversations.
 points:
   chase: { schema: schemas/chase.json }
@@ -54,7 +58,7 @@ ticks:
   work: { schedule: "*/5 * * * *" }
 # Loops owed work past ten minutes show in Fleet status: a wedged dispatcher is visible even when nothing else says so.
 worklist:
-  - { table: obligations, due: next_at }
+  - { table: obligations, due: next_at, fails: fails }
 agents:
   open-loops:
     name: Tess
@@ -65,7 +69,7 @@ agents:
       - tasks.delegate-work
       - tasks.owner-triage
     connections:
-      open-loops: [loops_due, loop_decide]
+      open-loops: write
       apps?:
         - web_view
         - app_view
@@ -92,6 +96,7 @@ agents:
         - gmail_search
         - gmail_read_thread
         - gmail_draft
+        - gmail_draft_delete
       microsoft_365?:
         - outlook_search
         - outlook_read_thread
@@ -106,6 +111,7 @@ agents:
         - telegram_save_draft
     teammate:
       job: Follow-up chaser
+      does: Tracks what people owe you and drafts the follow-ups.
       sample: Jonas Weber still owes you the signed contract (5 days). Chaser drafted for you to send.
       face:
         hair: long
@@ -121,10 +127,9 @@ routines:
   open-loops-work:
     title: Open loops
     agent: open-loops
-    wake: live
     concurrency: skip_if_active
     description: |
-      Today is {{date}}, now {{timestamp}}. Open loops are due. Follow your instructions with the claim your input names, then
+      Open loops are due. Follow your instructions with the claim your input names, then
       end your turn with a count summary (this task stays open for the next ones).
     event: { connection: open-loops, resource: "*", kind: [work] }
 labels:

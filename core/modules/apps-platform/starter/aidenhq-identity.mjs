@@ -1,6 +1,6 @@
 // AidenHQ app identity (docs/design/app-identity.md). Copy this file into an app unchanged; no dependencies.
 // Every request from the gate (people) or apps-mcp (agents) carries X-AidenHQ-Identity: a short-lived Ed25519 JWT for this
-// app. identify(req) → { sub, email, name, role, kind } (or null: a token-less caller on a tailnet-only app), else throws with
+// app. identify(req) → { sub, email, name, role, kind }, else throws with
 // .status 401/403/503. protect(handler, { health }) wraps the app's whole request handler (and use it on upgrades too): every
 // path but the exact health path needs a valid identity, set as req.user. Key the app's own rules on user.sub and user.role.
 import { createPublicKey, verify } from "node:crypto";
@@ -11,7 +11,7 @@ const fail = (status, msg) => Object.assign(new Error(msg), { status });
 const part = (s) => JSON.parse(Buffer.from(s, "base64url").toString("utf8"));
 const int = (n) => Number.isSafeInteger(n);
 
-export function createIdentity({ app = process.env.AIDENHQ_APP, keysFile = "/run/secrets/AIDENHQ_IDENTITY_KEYS", anonymous = process.env.AIDENHQ_ANONYMOUS === "tailnet", now = () => Date.now() / 1000 } = {}) {
+export function createIdentity({ app = process.env.AIDENHQ_APP, keysFile = "/run/secrets/AIDENHQ_IDENTITY_KEYS", now = () => Date.now() / 1000 } = {}) {
   if (!app) throw new Error("AIDENHQ_APP is not set (the platform sets it to the app's name)");
   let keys = new Map(), mtime = -1;
   const keyFor = (kid) => {
@@ -23,9 +23,6 @@ export function createIdentity({ app = process.env.AIDENHQ_APP, keysFile = "/run
   };
   const identify = (req) => {
     const token = req.headers["x-aidenhq-identity"];
-    // Tailnet-only apps (set by the platform): a token-less request is an anonymous caller, who gets only what the app
-    // gives anyone (reads, a public form); a request with a token must still carry a valid one.
-    if (!token && anonymous) return null;
     const p = String(token ?? "").split(".");
     if (p.length !== 3) throw fail(401, "no identity");
     let h, c;

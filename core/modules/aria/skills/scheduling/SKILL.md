@@ -97,9 +97,7 @@ Your task starts from a conversation holding the owner's ask. Their words are th
 - **Important people** are whoever the owner's preferences name ("Dana is important"): book first; if nothing fits, move one
   of the owner's own team meetings, **one occurrence, never a series**, then book.
 - **The team** is the owner's own organisation (attendees on `owner_team_domain`): their calendars are readable, so never chase
-  them for answers. A colleague asking for meetings that leave the owner out gets "I schedule for the owner".
-- **Everyone else:** a stranger asking for the owner's time gets working hours, below the owner's best times, unless the owner
-  brought you in.
+  them for answers.
 
 ## Declines, double bookings, time away, holds, setting up
 

@@ -1,8 +1,7 @@
 {
   "images": {
     "postgres": "docker.io/pgvector/pgvector@sha256:63e9cea029fb69c2afb405eadc3e39e40d0619028d7745d203c04fd3352d3f2d",
-    "caddy": "docker.io/library/caddy@sha256:4851e54a46b206517c574821bb5cc67f170d2156041e9fbc4c9193b45e84a75b",
-    "cloudflared": "docker.io/cloudflare/cloudflared@sha256:4955524aeaa379e154023d5a027c250f7b35041a2e7e950cf13f144bc9b9c5ba",
+    "caddy": "docker.io/library/caddy@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7",
     "monitoring-node-exporter": "ghcr.io/aiden-hq/monitoring-node-exporter@sha256:c64813deb96799a16c747330ff24280733d12f30166ab76f4a22edfe24493f80",
     "monitoring-cadvisor": "ghcr.io/aiden-hq/monitoring-cadvisor@sha256:dd6539635934799a0a4e6e3039286b8079d2ac5cd2465a7046cab7d08e28f9da",
     "monitoring-mcp-grafana": "ghcr.io/aiden-hq/monitoring-mcp-grafana@sha256:c7bcffd3b75b8e48c356981135d0b3f19183695a84872e3bbf9e006fe53547d9"
@@ -63,21 +62,6 @@
           "limits": {
             "memory": "512m",
             "cpus": 1
-          }
-        },
-        "alertmanager": {
-          "image": "monitoring-alertmanager",
-          "command": [
-            "--config.file=/etc/alertmanager/alertmanager.yml",
-            "--storage.path=/alertmanager",
-            "--cluster.listen-address="
-          ],
-          "volumes": [
-            "alertmanager:/alertmanager"
-          ],
-          "limits": {
-            "memory": "128m",
-            "cpus": 0.5
           }
         },
         "grafana": {
@@ -221,16 +205,6 @@
       "owners": {
         "blobs": "1000:1000",
         "db": "999:999"
-      },
-      "legacy": {
-        "volumes": {
-          "db": "modules/primer/db",
-          "blobs": "modules/primer/blobs"
-        },
-        "secrets": [
-          "primer_db_password",
-          "primer_connector_token"
-        ]
       }
     },
     "server-manager": {
@@ -253,11 +227,6 @@
       },
       "owners": {
         "state": "1000:1000"
-      },
-      "legacy": {
-        "volumes": {
-          "state": "modules/server-manager/state"
-        }
       }
     },
     "telegram": {
@@ -273,13 +242,7 @@
         ],
         "env": [
           "TELEGRAM_EXCLUDE_CHATS"
-        ],
-        "legacy": {
-          "dir": "modules/telegram/telegram-live",
-          "copy": [
-            "tdlib"
-          ]
-        }
+        ]
       },
       "service": {}
     },
@@ -287,9 +250,10 @@
       "services": {
         "whisper": {
           "image": "voice-whisper",
-          "when": {
-            "connected_telegram_bot": "true"
-          },
+          "when": [
+           { "connected_telegram_bot": "true" },
+           { "speech": "server" }
+          ],
           "read_only": false,
           "env": {
             "HOME": "/data/whisper",
@@ -317,15 +281,83 @@
         "generated": [],
         "env": [
           "WHATSAPP_EXCLUDE_CHATS"
-        ],
-        "legacy": {
-          "dir": "modules/whatsapp/whatsapp-live",
-          "copy": [
-            "wa"
-          ]
-        }
+        ]
       },
       "service": {}
+    },
+    "browser": {
+      "services": {
+        "browser": {
+          "image": "browser",
+          "isolated": {
+            "bridge": "ahq-browser",
+            "subnet": "10.231.11.0/24"
+          },
+          "credential": true,
+          "volumes": [
+            "profile:/data"
+          ],
+          "tmp": "512m",
+          "shm": "512m",
+          "healthcheck": {
+            "test": [
+              "CMD",
+              "bun",
+              "/app/browser/service/src/health.ts"
+            ],
+            "interval": "10s",
+            "timeout": "8s",
+            "retries": 6
+          },
+          "limits": {
+            "memory": "2g",
+            "cpus": 2,
+            "pids": 512
+          }
+        }
+      },
+      "owners": {
+        "profile": "1000:1000"
+      }
+    },
+    "calls": {
+      "owners": {
+        "profile": "1000:1000"
+      },
+      "services": {
+        "meet": {
+          "image": "browser",
+          "command": [
+            "bun",
+            "/app/calls/service/src/main.ts"
+          ],
+          "isolated": {
+            "bridge": "ahq-calls",
+            "subnet": "10.231.12.0/24"
+          },
+          "credential": true,
+          "volumes": [
+            "profile:/data"
+          ],
+          "tmp": "512m",
+          "shm": "512m",
+          "healthcheck": {
+            "test": [
+              "CMD",
+              "bun",
+              "/app/browser/service/src/health.ts",
+              "/status"
+            ],
+            "interval": "10s",
+            "timeout": "8s",
+            "retries": 6
+          },
+          "limits": {
+            "memory": "4g",
+            "pids": 1024
+          }
+        }
+      }
     }
   }
 }

@@ -11,7 +11,7 @@ References (read 2026-11-30):
 - OpenClaw: `packages/ai/src/providers/openai-chatgpt-request-headers.ts` and `openai-chatgpt-responses.ts`.
 - Codex CLI: `codex-rs/login/src/device_code_auth.rs` and `server.rs`.
 
-## Sign-in (`core/src/board/provider-signin.ts`)
+## Sign-in (`core/src/models/providers/chatgpt-signin.ts`)
 
 1. `begin`: POST `https://auth.openai.com/api/accounts/deviceauth/usercode` with JSON `{client_id}`, where `client_id` is
    `app_EMoamEEZ73f0CkXaXp7hrann`. The answer is `{device_auth_id, user_code, interval}`. A 404 means device login is

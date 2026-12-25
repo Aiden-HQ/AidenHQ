@@ -1,3 +1,4 @@
+import { HostFns } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
@@ -12,14 +13,14 @@ import { HostRefused, type HostFn } from "./workers.ts";
 // channel where the owner answers by quoting (WhatsApp's group) decides on that very notification (`exact`: a button names its question and gets it back even when the task waits on another, so
 // the kernel refuses that press and tells the owner).
 
-const Pointer = z.string().regex(/^(\/[A-Za-z0-9_]{1,64}){1,6}$/);
-const Answered = z.strictObject({ connection: z.string().min(1), exact: z.literal(true).optional(), match: z.record(Pointer, z.string().min(1).max(200)).refine((m) => Object.keys(m).length > 0 && Object.keys(m).length <= 4, "one to four pointers") });
+const Answered = HostFns["notices.answered"].args;
 const REQUESTER = "core:requester:";
 const Waiting = z.object({ kind: z.string(), wait: z.string(), requester: z.object({ kind: z.string() }).optional() }).nullable();
 
 export function answerFns(d: { store: Store; ws: WorkspaceId }): Record<string, HostFn> {
   return {
     "notices.answered": {
+      db: true,
       args: Answered,
       declared: (m) => Object.values(m.manifest.connections ?? {}).some((c) => c.channel !== undefined),
       async run(call, args) {

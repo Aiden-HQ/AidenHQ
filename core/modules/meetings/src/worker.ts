@@ -1,5 +1,4 @@
 import { defineModule, objectSchema } from "@aidenhq/core-sdk";
-import legacyImport from "./legacy-import.ts";
 import { sourceOps } from "./source.ts";
 import { handle } from "./subscriber.ts";
 import { meetingsTools } from "./tools.ts";
@@ -29,7 +28,7 @@ const event = objectSchema(
   },
   ["id", "title", "start", "end", "attendees", "attachments"],
 );
-// The legacy ExtractionSchema's caps (render/extraction.ts), now checked by the kernel before the worker runs.
+// The extraction schema's caps, checked by the kernel before the worker runs.
 const extraction = objectSchema(
   {
     summary: text(4000),
@@ -52,7 +51,7 @@ export const DECLARED = {
   meetings: {
     meetings_scan: {
       description:
-        "The meeting sources waiting for work, oldest first, each with its next_step: a Drive revision to match (fetch calendar events in its calendar_window as its drive_account, then meeting_match), a matched one to publish, or one waiting on the owner's choice. Page with after = next.",
+        "The meeting sources waiting for work, oldest first, each with its next_step: a Drive revision to match (fetch calendar events in its calendar_window as its drive_account, then meeting_match), a matched one to publish, an unmatched one to read and resolve off-calendar, or one waiting on the owner's choice. A work run's claim also lists the Drive files it was handed (file_id, account, title, listed_revision, listed_at): register each with source_register_drive_document, or set aside one deliberately left without a note with source_set_aside_file. Page with after = next.",
       input_schema: objectSchema({ after: { type: "integer", minimum: 0 }, claim: text(100) }),
     },
     source_register_drive_document: {
@@ -66,11 +65,12 @@ export const DECLARED = {
     },
     meeting_match: {
       description:
-        "Match a source to its calendar occurrence. Pass the events you listed in its calendar_window (calendar_status unavailable if the calendar could not be read: the source stays pending). Code scores and decides: matched, needs_review with numbered candidates for the owner, or unmatched. Optional hints: other title guesses and people named in the text.",
+        "Match a source to its calendar occurrence. Pass the events you listed in its calendar_window (calendar_status unavailable if the calendar could not be read: the source stays pending). calendar_complete: true only when those events cover the whole window — calendar_list_events caps its reply and does not flag truncation, so list a long window in chunks and combine them. A late carry beyond the first-write window is refused without a complete calendar. Code scores and decides: matched, needs_review with numbered candidates for the owner, or unmatched when no candidate is corroborated beyond temporal proximity (then read the source and resolve a real meeting note with choice off_calendar; an incomplete calendar must be completed first). Optional hints: other title guesses and people named in the text.",
       input_schema: objectSchema(
         {
           source_id: id,
           calendar_status: { enum: ["ok", "unavailable"] },
+          calendar_complete: { type: "boolean" },
           events: { type: "array", maxItems: 200, items: event },
           hints: objectSchema({ title_guesses: texts(10, 300), people: texts(50, 200) }),
         },
@@ -79,12 +79,12 @@ export const DECLARED = {
     },
     meeting_resolve: {
       description:
-        "Record the owner's answer for a source that needs review: `pick <n>` (or a candidate's event id), `ignore`, or `unscheduled` with note = who it was with and what it was about, in the owner's words.",
+        "Record a resolution for a source. For a needs_review source: the owner's answer `pick <n>` (or a candidate's event id), `ignore`, or `unscheduled` with note = who it was with and what it was about, in the owner's words. For an unmatched source that is a real meeting note matching no calendar event or attachment: `off_calendar` (no note), which links it off-calendar under its document title for reading and publishing; it is refused unless the match saw a complete calendar. The owner can also `unscheduled` with a note for an unmatched source, or `apply <meeting_id>` to link a later revision or duplicate to an existing published note for updating.",
       input_schema: objectSchema({ source_id: id, choice: text(300), note: text(1000) }, ["source_id", "choice"]),
     },
     meeting_publish: {
       description:
-        "Publish a matched source's meeting note from your extraction (summary, decisions, actions with owner and deadline, open questions, context, people, topics). Leave extraction out only for a document with no usable text (a stub note), to re-render the stored one, or when source_read says `draft_kept` (publishes the extraction already kept for this revision). An off-calendar meeting takes a short title. Publishing again replaces the note; each action keeps its key for the life of the meeting. Per action: `mine` true when the owner is its owner, `owed_to_owner` true when the owner is due its deliverable or asked for it or agreed to track it, `asked_by_owner` true when the owner is the one who gave the instruction, `due` its deadline as an ISO date (against the meeting's date), and `same_as` the key of a known_action it restates (a later document of the same meeting). Pass `known_rev` from the source's `known_rev`: the publish is refused when the meeting was published since.",
+        "Publish a matched source's meeting note from your extraction (summary, decisions, actions with owner and deadline, open questions, context, people, topics). Leave extraction out only for a document with no usable text (a stub note), to re-render the stored one, or when source_read says `draft_kept` (publishes the extraction already kept for this revision). An off-calendar meeting takes a short title, defaulting to its document title. Publishing again replaces the note; each action keeps its key for the life of the meeting. Per action: `mine` true when the owner is its owner, `owed_to_owner` true when the owner is due its deliverable or asked for it or agreed to track it, `asked_by_owner` true when the owner is the one who gave the instruction, `due` its deadline as an ISO date (against the meeting's date), and `same_as` the key of a known_action it restates (a later document of the same meeting). Pass `known_rev` from the source's `known_rev`: the publish is refused when the meeting was published since.",
       input_schema: objectSchema({ source_id: id, extraction, title: text(120), known_rev: { type: "integer", minimum: 0 } }, ["source_id"]),
     },
     meeting_note_correct: {
@@ -97,8 +97,21 @@ export const DECLARED = {
     },
     source_set_aside: {
       description:
-        "Set aside an unmatched source revision as deliberately left without a note: reason required. It is never handed again; a changed revision of the same file is still processed.",
+        "Set aside a pending, matched or unmatched source revision as deliberately left without a note: reason required. A matched revision is unlinked from its meeting; the decision is kept as the agent's. It is never handed again; a changed revision of the same file is still processed. Refused for needs_review (including a pending revision holding a needs_review decision: the owner answers that) and settled revisions (processed, superseded, ignored, failed).",
       input_schema: objectSchema({ source_id: id, reason: { type: "string", minLength: 1, maxLength: 500 } }, ["source_id", "reason"]),
+    },
+    source_set_aside_file: {
+      description:
+        "Set aside a due Drive file as deliberately left without a note, without reading it from Drive: pass its file_id, the listed_revision and listed_at from meetings_scan and a short reason. Refused if no announced file exists or the file changed since the scan (scan again). A later announcement of a newer revision, or of a newer modified time when the file has no revision, is due again. A file announced with neither a revision nor a modified time must be registered to settle it.",
+      input_schema: objectSchema(
+        {
+          file_id: id,
+          listed_revision: { type: ["string", "null"], maxLength: 300 },
+          listed_at: { type: ["string", "null"], maxLength: 40 },
+          reason: { type: "string", minLength: 1, maxLength: 500 },
+        },
+        ["file_id", "listed_revision", "reason"],
+      ),
     },
     meeting_notes_search: {
       description: "Search published meeting notes by words in their title or text, newest first: each with its id and an excerpt.",
@@ -120,7 +133,6 @@ export default defineModule({
   hooks: { tools: () => DECLARED },
   ops: {
     ...sourceOps,
-    legacy_import: legacyImport,
     // `subscriber:meetings.<handler>`, the handler each `subscribes` entry names.
     subscriber: (rest, input, ctx) => handle(rest.startsWith("meetings.") ? rest.slice("meetings.".length) : rest, input, ctx),
   },

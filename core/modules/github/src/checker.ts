@@ -1,5 +1,5 @@
 import { RepoInput, z } from "@aidenhq/core-sdk";
-import { HttpError, Refused, request, splitRepo, type GitHub } from "./client.ts";
+import { HttpError, Refused, request, SHA, splitRepo, type GitHub } from "./client.ts";
 import { dig, list, str } from "./json.ts";
 import { read, write, type Read, type Write } from "./tool.ts";
 
@@ -9,7 +9,6 @@ import { read, write, type Read, type Write } from "./tool.ts";
 
 const repoArg = RepoInput.describe("owner/repo, or the repository's GitHub address");
 const number = z.number().int().min(1).max(9_999_999_999);
-const SHA = /^[0-9a-f]{40}$/;
 const PAGE_MAX = 100;
 const WRITE_LEVELS = new Set(["admin", "maintain", "write"]);
 /** The words on a dismissal, fixed in code. */

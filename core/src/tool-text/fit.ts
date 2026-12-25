@@ -26,7 +26,7 @@ function pageOf(result: unknown): { rest: Record<string, unknown>; key: string; 
   const fields = Object.entries(result);
   let best: { key: string; rows: unknown[]; size: number } | undefined;
   for (const [key, v] of fields) {
-    if (!Array.isArray(v) || v.length < 2) continue;
+    if (!Array.isArray(v) || !v.length) continue;
     const size = json(v).length;
     if (!best || size > best.size) best = { key, rows: v, size };
   }

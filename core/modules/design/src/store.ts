@@ -1,13 +1,12 @@
-// Runs, evidence and issue notes in mod_design (ported from modules/design/service/src/store.ts: SQLite and a volume became tables).
+// Runs, evidence and issue notes in mod_design.
 import { randomBytes } from "node:crypto";
 import type { HostApi } from "@aidenhq/core-sdk";
 import { isMap, repoArg } from "@aidenhq/core-sdk";
+import { NAME, PUT_MAX } from "./evidence-limits.ts";
 
 type Query = HostApi["db"]["query"];
 export const PASS_MS = 2 * 3_600_000;
 const RETENTION_DAYS = 30;
-const MAX_PUT_BYTES = 8 * 1024 * 1024;
-const NAME = /^[\w-][\w.-]{0,119}\.(png|jpg|webp|json|md|diff|webm)$/;
 const TYPES: Record<string, string> = { png: "image/png", jpg: "image/jpeg", webp: "image/webp", json: "application/json", md: "text/markdown", diff: "text/x-diff", webm: "video/webm" };
 const MARKER = /^aidenhq-ui:(design:([a-z][a-z0-9-]{1,30})|bug:([a-z][a-z0-9-]{1,30}):[0-9a-f]{12})$/;
 const KINDS = ["review", "scan", "pass"];
@@ -46,7 +45,7 @@ export async function putEvidence(q: Query, run: string, agent: string, files: {
     if (!NAME.test(f.name)) throw new Error(`file name ${f.name.slice(0, 60)} isn't allowed (letters, digits, . _ -, ending .png .jpg .webp .json .md .diff or .webm)`);
     return { name: f.name, bytes: Buffer.from(f.data, "base64") };
   });
-  if (decoded.reduce((n, f) => n + f.bytes.length, 0) > MAX_PUT_BYTES) throw new Error("a call takes at most 8 MB; put fewer files per call");
+  if (decoded.reduce((n, f) => n + f.bytes.length, 0) > PUT_MAX) throw new Error("a call takes at most 8 MB; put fewer files per call");
   for (const f of decoded) await q("insert into evidence (run, name, data) values ($1,$2,$3) on conflict (run, name) do update set data = excluded.data", [run, f.name, f.bytes.toString("base64")]);
   return { stored: decoded.length };
 }
@@ -102,17 +101,27 @@ export async function noteIssue(q: Query, i: { app: string; marker: string; repo
   return { app: i.app, repo, marker: i.marker, number: i.number };
 }
 
-/** The pass holding an app's slot, if any. A pass past PASS_MS no longer holds it. */
+/** What an app's passes of the last 24 hours cost. */
+export async function spentToday(q: Query, app: string): Promise<number> {
+  return Number((await q("select coalesce(sum(cost_usd), 0) as usd from runs where kind = 'pass' and app = $1 and started > now() - interval '1 day'", [app])).rows[0]?.usd ?? 0);
+}
+
+/** The pass holding an app's slot, if any: one past PASS_MS no longer holds it, though a view (`stale`) still shows it until a claim clears it. */
+export async function activePass(q: Query, app: string, stale = false): Promise<{ id: string; started: string } | undefined> {
+  const r = (await q(`select id, started from runs where kind = 'pass' and slot = 1 and app = $1${stale ? "" : " and started > now() - ($2 || ' milliseconds')::interval"}`, stale ? [app] : [app, String(PASS_MS)])).rows[0];
+  return r ? { id: String(r.id), started: new Date(String(r.started)).toISOString() } : undefined;
+}
+
+/** Claims an app's pass slot. */
 export async function claimPass(q: Query, a: { app: string; target: string; model: string; depth: string; mode: string; trigger: string; capUsd: number }): Promise<{ run: string } | { running: string } | { capped: number }> {
   await q("update runs set status = 'failed', why = 'it ran past two hours', ended = now(), slot = null where kind = 'pass' and slot = 1 and started < now() - ($1 || ' milliseconds')::interval", [String(PASS_MS)]);
   // The app's day cap: what its passes of the last 24 hours cost; a cap of 0 runs none.
-  const spent = Number((await q("select coalesce(sum(cost_usd), 0) as usd from runs where kind = 'pass' and app = $1 and started > now() - interval '1 day'", [a.app])).rows[0]?.usd ?? 0);
+  const spent = await spentToday(q, a.app);
   if (a.capUsd <= 0 || spent >= a.capUsd) return { capped: spent };
   const id = newId();
   const r = await q("insert into runs (id, target, kind, app, model, status, depth, mode, trigger, slot) values ($1,$2,'pass',$3,$4,'running',$5,$6,$7,1) on conflict (app) where kind = 'pass' and slot = 1 do nothing returning id", [id, a.target, a.app, a.model, a.depth, a.mode, a.trigger]);
   if (r.rowCount) return { run: id };
-  const active = (await q("select id from runs where kind = 'pass' and slot = 1 and app = $1", [a.app])).rows[0];
-  return { running: String(active?.id) };
+  return { running: String((await activePass(q, a.app))?.id) };
 }
 
 /** Frees an app's pass slot: a stop. Returns the run, or undefined when none holds it. */

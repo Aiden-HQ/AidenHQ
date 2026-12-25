@@ -1,6 +1,6 @@
 import { readSetting, z, type HostApi } from "@aidenhq/core-sdk";
 import { instanceAppId } from "./agents.ts";
-import { botCall, botIdentity, HOLD_SECONDS } from "./live.ts";
+import { APP_VAULT_NAME, botCall, botIdentity, HOLD_SECONDS } from "./live.ts";
 import { isObj, str } from "./map.ts";
 
 // What the setup page shows while the owner pairs with the bot: the link that opens the bot's DM, and, once a code has gone a minute
@@ -29,7 +29,6 @@ export async function pairLink(_input: unknown, ctx: HostApi): Promise<{ link: s
   return { link: `https://slack.com/app_redirect?${new URLSearchParams({ app, team: bot.team, tab: "messages" })}`, label: handle ? `Open the DM with @${handle}` : "Open the bot's DM" };
 }
 
-const APP_VAULT_NAME = "slack_live_app_token";
 const Since = z.object({ since: z.string().refine((s) => !Number.isNaN(Date.parse(s))) });
 // A listen that holds the workspace's sockets renews its claim every half minute; a flag whose holder went quiet is stale.
 const HELD = `exists (select 1 from socket_holder h where h.beat_at > now() - interval '${HOLD_SECONDS} seconds')`;

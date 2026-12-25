@@ -13,9 +13,8 @@ through the same gates; both passed, and the decision rule chose Absurd.
 - Engine: `absurd-sdk` 0.5.1 (Apache-2.0) with its SQL vendored byte for byte as `0004_engine_vendor.sql`:
   upstream `sql/absurd.sql` at tag `0.5.1`, commit `201a1ef4b5a05f98219e4c784df93ad0320a7fde`, SHA-256
   `9119e6ae8cee54e3aca5d98bb3279bded79e44cc82d02fdff83bbc95d6c7d0dc`. Since ADR 0031 it is part of
-  `core/migrations/0000_baseline.sql` (the original stays in `core/test/fixtures/squashed-migrations/`), and a flow test
-  checks `absurd.get_schema_version()`. It is excluded
-  from migration line counts. An upgrade is a new migration with upstream's own SQL migration, never an edit of `0004`.
+  `core/migrations/0000_baseline.sql`, and a flow test checks `absurd.get_schema_version()`. It is excluded from
+  migration line counts. An upgrade is a new migration with upstream's own SQL migration, never an edit of `0004`.
 - One unpartitioned queue, `runs`, created in `0005`. The app role operates it (Absurd's functions run as the caller);
   queue DDL and partition upkeep stay on the owner role.
 - `core/src/engine` is the only code that imports Absurd. It exposes `spawn`, `signal` and `cancel` that join the

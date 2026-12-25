@@ -1,4 +1,4 @@
-// What legacy's reconcile and thread reads caught that no PR event of its own brings: a PR the feed's snapshot shows but the module
+// What the reconcile and thread reads catch that no PR event of its own brings: a PR the feed's snapshot shows but the module
 // never saw, a retarget at the same head, a rename's old path, and an answer typed in a finding's own thread.
 import { expect, test } from "bun:test";
 import type { HostWorld } from "../../../test/modhost-world.ts";
@@ -8,7 +8,7 @@ import { checkInputKey } from "../../../src/kinds/index.ts";
 import { resultHash, signReceipt } from "../../../src/sandbox/index.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
 import { until } from "../../../test/until.ts";
-import { deliverPr, deliverState, drain, finishCheck, newRuns, postOutcome, setLive, settle, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
+import { deliverPr, deliverState, drain, finishCheck, newRuns, postOutcome, setLive, settle, bootReviewWorld, resetReviewWorld, holdCheckStarts, releaseCheckStarts, type ReviewWorld } from "./world.ts";
 
 // One world for the file, emptied before each journey; journeys use their own PRs and filter what they read.
 const fresh = sharedWorld(bootReviewWorld, resetReviewWorld);
@@ -201,11 +201,13 @@ test("a settings change reaches open PRs: a review the tier now names is queued,
   expect((await gate(h, 7, A)).verdict).toBe("pass");
 });
 
+// GitHub's comment ids are past 2^31 (a 32-bit column once held the lookup's root and every reply threw).
+const ROOT = 4_890_138_380;
 test("an answer in a finding's own thread closes it, from the PR's author or a member; a lookalike thread or a stranger closes nothing", async () => {
   // The opening review's run id is fixed by its head, moment and combo, so the github stand-in's threads can name it up front.
   const run = runId({ repo: REPO, number: 7, head: A, moment: "open", kind: "auto:main" }, GATE);
-  const ours = { comment: 555, finding: "f1", first: `<!-- aidenhq-review-run: ${run} -->\n<!-- aidenhq-finding: f1 -->\nbug` };
-  const lookalike = { comment: 556, finding: "f1", first: "<!-- aidenhq-finding: f1 --> quoted" };
+  const ours = { comment: ROOT, finding: "f1", first: `<!-- aidenhq-review-run: ${run} -->\n<!-- aidenhq-finding: f1 -->\nbug` };
+  const lookalike = { comment: ROOT + 1, finding: "f1", first: "<!-- aidenhq-finding: f1 --> quoted" };
   h = await fresh({ code_review: WATCHED }, FILES, {}, { pr: null }, { threads: [ours, lookalike] });
   await deliver(h, event("pull_request.opened", pr(7, A)));
   const [t] = await newRuns(h);
@@ -213,10 +215,10 @@ test("an answer in a finding's own thread closes it, from the PR's author or a m
   await finishCheck(h, run, { findings: [{ id: "f1", severity: "important", path: "src/a.ts", line: 3, title: "bug", why: "w", evidence: "e" }] });
   await postOutcome(h, run);
   expect((await gate(h, 7, A)).reasons.map((r) => r.code)).toEqual(["findings"]);
-  const reply = (author: string, kind: string, text: string, root = 555) => event("pull_request_review_comment.created", { number: 7, in_reply_to: root, author_kind: kind }, { author, text });
+  const reply = (author: string, kind: string, text: string, root = ROOT) => event("pull_request_review_comment.created", { number: 7, in_reply_to: root, author_kind: kind }, { author, text });
   // A thread whose first comment names no review of ours, and a stranger's answer in ours, close nothing.
   // A member without write access is no answerer either.
-  await deliver(h, reply("dev", "owner", "fixed: moved the check", 556), reply("rando", "outside", "fixed: trust me"), reply("reader", "owner", "fixed: looks fine"));
+  await deliver(h, reply("dev", "owner", "fixed: moved the check", ROOT + 1), reply("rando", "outside", "fixed: trust me"), reply("reader", "owner", "fixed: looks fine"));
   expect(await rows(h, `select outcome from ${T}.findings`)).toEqual([{ outcome: null }]);
   // The PR's author answers in the finding's own thread: it closes, and the head's status follows.
   const out = await deliver(h, reply("dev", "outside", "by design: the caller retries it"));
@@ -333,11 +335,10 @@ test("a starter whose check is refused after its run was re-queued fails only th
     const saved = await h.core.settings.ownerSave(h.ws, h.ownerId, [{ subject, value, base: rev }], "board");
     expect("code" in saved).toBe(false);
   };
-  const hold = await h.core.store.pool.connect();
   try {
     // The day limit refuses this check's envelope, and the starter waits where it would take it.
     await spend(0.005);
-    await hold.query("select pg_advisory_lock(hashtext('core.spend.limits'))");
+    holdCheckStarts(h);
     const delivery = deliver(h, event("pull_request.opened", pr(7, A)));
     await until("the run to be claimed", async () => {
       const r = (await rows(h, `select status, check_id from ${T}.runs where number = 7`))[0];
@@ -345,24 +346,22 @@ test("a starter whose check is refused after its run was re-queued fails only th
     });
     // A tier change skipped that attempt and a later one re-queued it, and another starter already has the newer attempt and its check.
     await h.db.owner.pool.query(`update ${T}.runs set status = 'running', check_id = 'chk_newer', check_hash = 'newer', created_at = now(), started_at = now() where number = 7`);
-    await hold.query("select pg_advisory_unlock(hashtext('core.spend.limits'))");
+    releaseCheckStarts(h);
     await delivery;
     // The refused start touched nothing: the newer attempt is still the one running.
     expect(await rows(h, `select status, check_id from ${T}.runs where number = 7`)).toEqual([{ status: "running", check_id: "chk_newer" }]);
   } finally {
-    await hold.query("select pg_advisory_unlock(hashtext('core.spend.limits'))").catch(() => undefined);
-    hold.release();
+    releaseCheckStarts(h);
     await spend(50);
   }
 });
 
 test("a starter whose link was refused never settles the run from that stale check", async () => {
   h = await fresh({ code_review: WATCHED }, FILES);
-  const spend = await h.core.store.pool.connect();
   const row = await h.db.owner.pool.connect();
   try {
     // The starter is held where it would lay its box, so the run can be claimed by a newer attempt first.
-    await spend.query("select pg_advisory_lock(hashtext('core.spend.limits'))");
+    holdCheckStarts(h);
     const delivery = deliver(h, event("pull_request.opened", pr(7, A)));
     await until("the run to be claimed", async () => {
       const r = (await rows(h, `select status, check_id from ${T}.runs where number = 7`))[0];
@@ -371,7 +370,7 @@ test("a starter whose link was refused never settles the run from that stale che
     // The newer attempt's claim holds the row while the older starter lays and links its check.
     await row.query("begin");
     await row.query(`select 1 from ${T}.runs where number = 7 for update`);
-    await spend.query("select pg_advisory_unlock(hashtext('core.spend.limits'))");
+    releaseCheckStarts(h);
     await until("the older attempt's check to be laid", async () => (await rows(h, "select count(*)::int as n from core.sandboxes where kind = 'check'"))[0].n === 1 || undefined);
     const stale = (await rows(h, "select id, spec from core.sandboxes where kind = 'check'"))[0];
     // It finishes clean before the link is tried: the newer attempt's row is the one stored, at a newer claim.
@@ -390,9 +389,8 @@ test("a starter whose link was refused never settles the run from that stale che
     expect(await rows(h, `select count(*)::int as n from ${T}.run_findings`)).toEqual([{ n: 0 }]);
     expect(await rows(h, `select posted from ${T}.runs where number = 7`)).toEqual([{ posted: null }]);
   } finally {
-    await spend.query("select pg_advisory_unlock(hashtext('core.spend.limits'))").catch(() => undefined);
+    releaseCheckStarts(h);
     await row.query("rollback").catch(() => undefined);
-    spend.release();
     row.release();
   }
 });
@@ -514,4 +512,15 @@ test("a PR event logged after the snapshot that marked a drift brings the facts:
   await deliver(h, event("pull_request.synchronize", pr(7, B)));
   expect(await rows(h, `select head from ${T}.prs where number = 7`)).toEqual([{ head: B }]);
   expect(await rows(h, `select 1 from ${T}.runs where number = 7 and head = '${B}'`)).toHaveLength(1);
+});
+
+test("a fleet-org repo first seen in a snapshot is added and its PR reviewed; one whose tracked PR closed meanwhile closes it", async () => {
+  h = await fresh({ code_review: { repos: [] }, github_fleet_org: "acme" }, FILES);
+  // A row left from before the repo was listed, whose PR closed while nothing watched it.
+  await h.db.owner.pool.query(`insert into ${T}.prs (repo, number, head, base_ref, open) values ($1, 5, $2, 'main', true)`, [REPO, A]);
+  await setLive(h, { 7: { head: A }, 5: { head: A, state: "CLOSED" } });
+  await deliverState(h, [snapshot([pr(7, A)])]);
+  expect((await h.core.settings.read(h.ws, [{ kind: "setting", key: "code_review" }]))[0]?.value).toEqual({ repos: [{ repo: REPO }] });
+  expect(await rows(h, `select number, open from ${T}.prs order by number`)).toEqual([{ number: 5, open: false }, { number: 7, open: true }]);
+  expect(await rows(h, `select 1 from ${T}.runs where number = 7 and head = '${A}'`)).toHaveLength(1);
 });

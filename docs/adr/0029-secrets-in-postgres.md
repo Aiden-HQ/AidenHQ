@@ -20,7 +20,8 @@ together, and the sealed password tied them to one machine. Owner, 2026-12-09: t
 
 ## Consequences
 
-- gocryptfs, FUSE and systemd-creds are gone from the host. Losing the key loses every secret, so the key is all there is to keep safe.
+- gocryptfs, FUSE and systemd-creds are gone from the host. Losing the key loses every secret, so the key is all there is to keep safe
+  (superseded by [ADR 0035](0035-master-key-wraps.md): the key wraps a data key, and a backup opens with the owner's password).
 - A container's mounted secret sits in plaintext on the host's disk, as the master key does.
 - A key version on each row lets a later key re-seal rows one at a time.
 

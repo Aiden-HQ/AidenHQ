@@ -1,6 +1,23 @@
 export { clockOpts, setTimeFormat, stampOpts } from "./time-format.js";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import { clockOpts, stampOpts } from "./time-format.js";
+
+/** A caught value's message (a thrown string or object prints as itself). */
+export const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
+/** An inline style that sets CSS custom properties (React's `CSSProperties` knows no `--x` keys); `style` carries any ordinary properties. */
+export const cssVars = (vars: Record<`--${string}`, string | number | undefined>, style: CSSProperties = {}): CSSProperties => ({ ...style, ...vars });
+
+export const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** The text of a server-sent frame (an event with no data reads as empty, which no JSON parse accepts). */
+export const frameOf = (e: Event): string => (e instanceof MessageEvent ? String(e.data) : "");
+
+/** An event target as a node, or null: what `contains` takes. */
+export const nodeOf = (t: EventTarget | null): Node | null => (t instanceof Node ? t : null);
+
+/** The closest ancestor-or-self of an event target that matches `selector`, or null. */
+export const closestTo = (t: EventTarget | null, selector: string): Element | null => (t instanceof Element ? t.closest(selector) : null);
 
 export function ago(iso: string, now = Date.now()): string {
   const s = Math.max(0, (now - Date.parse(iso)) / 1000);
@@ -63,6 +80,15 @@ export function runTime(iso: string, timeZone: string): string {
   return new Date(iso).toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", ...clockOpts(), timeZone });
 }
 
+/** `runTime` for a schedule's own zone; a zone this browser doesn't know shows as UTC, labelled. */
+export function inZone(iso: string, tz: string): string {
+  try {
+    return runTime(iso, tz);
+  } catch {
+    return `${runTime(iso, "UTC")} UTC`;
+  }
+}
+
 /** The date `n` days after a YYYY-MM-DD date. */
 export function addDays(d: string, n: number): string {
   const t = new Date(`${d}T00:00:00Z`);
@@ -115,7 +141,7 @@ export const runAt = (iso: string, zone?: string) => {
 };
 
 /** A media query, live: the phone layout is CSS, and the keys must know which column is in view. */
-export function useMedia(query: string) {
+function useMedia(query: string) {
   const [on, setOn] = useState(() => matchMedia(query).matches);
   useEffect(() => {
     const m = matchMedia(query);
@@ -125,3 +151,6 @@ export function useMedia(query: string) {
   }, [query]);
   return on;
 }
+
+/** A phone-sized window: the board's phone layout (shell.css's 860px breakpoint). */
+export const useMobile = () => useMedia("(max-width: 860px)");

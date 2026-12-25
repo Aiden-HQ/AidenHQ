@@ -1,13 +1,24 @@
 import { z } from "zod";
-import { TaskId, UserId, refuse, type Actor, type Refusal } from "../kinds/index.ts";
-import { maskSecrets } from "../text/index.ts";
-import { authorityFor, close, emit, type W } from "./tasks.ts";
+import { maskOwnerText, TaskId, UserId, refuse, type Actor, type Refusal } from "../kinds/index.ts";
+import { dayIn, zoneOr } from "../schedule/index.ts";
+import { operatorAskOf } from "./chats.ts";
+import { authorityFor, close, emit, lockQuestions, type W } from "./tasks.ts";
+import { lockHead } from "../events/index.ts";
+import { lockBlockers } from "../store/index.ts";
 
 // What the Board keeps on a task and per user. Each entry validates under the task locks and returns a Refusal before
 // its first write, so a refusal leaves nothing behind.
 
 export const BUCKETS = ["triage", "today", "tomorrow", "later", "backlog"] as const;
 export type Bucket = (typeof BUCKETS)[number];
+/** A task's owner Board bucket: agent tasks have none; an elapsed planned date is Today; otherwise its column, New when unset. */
+export const taskBucket = (r: { assignee_user_id: string | null; plan_on: string | null; bucket: Bucket | null }, today: string): Bucket | null =>
+  r.assignee_user_id ? (r.plan_on && r.plan_on <= today ? "today" : (r.bucket ?? "triage")) : null;
+/** The Board bucket rule over SQL aliases, for task_list's filter and displayed bucket. */
+export const taskBucketSql = (t: string | undefined, today: string): string => {
+  const col = (name: string) => (t ? `${t}.${name}` : name);
+  return `(case when ${col("assignee_user_id")} is null then null when ${col("plan_on")} is not null and ${col("plan_on")} <= ${today}::date then 'today' else coalesce(${col("bucket")}, 'triage') end)`;
+};
 export const PRIORITIES = ["none", "low", "medium", "high", "urgent"] as const;
 export type Priority = (typeof PRIORITIES)[number];
 // `since`: the day a moved task entered its bucket (YYYY-MM-DD); absent, the owner's today. Undo passes the old one back,
@@ -34,13 +45,7 @@ const isDay = (s: string) => z.iso.date().safeParse(s).success;
 // The owner's calendar day, as the Board reads it: the `timezone` setting, UTC when unset or unknown.
 async function ownerToday(w: W): Promise<string> {
   const { rows } = await w.tx.query("select value #>> '{}' as tz from core.settings where workspace_id = $1 and key = 'timezone'", [w.ws]);
-  const tz = z.string().catch("UTC").parse(rows[0]?.tz);
-  const fmt = (zone: string) => new Intl.DateTimeFormat("en-CA", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit" }).format(w.now());
-  try {
-    return fmt(tz);
-  } catch {
-    return fmt("UTC");
-  }
+  return dayIn(zoneOr(rows[0]?.tz), w.now());
 }
 
 async function lockTasks(w: W, ids: string[]) {
@@ -113,10 +118,14 @@ export async function order(w: W, ids: TaskId[], by: Actor, move?: { task: TaskI
 export async function edit(w: W, task: TaskId, b: { title?: string; body?: string; project?: string | null; executor?: { model?: string | undefined; effort?: string | undefined; provider?: string | undefined } | null }, by: Actor): Promise<{ ok: true } | Refusal> {
   const [t] = await lockTasks(w, [task]);
   if (!t) return refuse("not_found", "no such task");
+  if ((b.title !== undefined || b.body !== undefined) && by.kind === "agent") {
+    const filing = await operatorAskOf(w, task, b.title);
+    if (filing && filing.settler !== by.agent) return refuse("not_operator_ask", "an Operator ask's title and body are the Fleet Steward's to set");
+  }
   if (b.title !== undefined && (b.title.trim().length < 1 || b.title.length > 200)) return refuse("bad_title", "a title is 1 to 200 characters");
   if (b.executor && ((b.executor.model !== undefined && (b.executor.model.trim().length < 1 || b.executor.model.length > 200)) || (b.executor.effort !== undefined && !/^[a-z]{1,20}$/.test(b.executor.effort)))) return refuse("bad_executor", "a model id and an effort level such as low, medium or high");
   // The owner's own typed words are masked, as when a task is made or commented on; an agent's edit is not the owner's.
-  if (by.kind === "user" || by.kind === "connector") b = { ...b, ...(b.title === undefined ? {} : { title: maskSecrets(b.title) }), ...(b.body === undefined ? {} : { body: maskSecrets(b.body) }) };
+  if (by.kind === "user" || by.kind === "connector") b = { ...b, ...(b.title === undefined ? {} : { title: maskOwnerText(b.title) }), ...(b.body === undefined ? {} : { body: maskOwnerText(b.body) }) };
   let project: string | null | undefined;
   if (b.project !== undefined && b.project !== null) {
     const { rows } = await w.tx.query("select id from core.projects where workspace_id = $1 and name = $2", [w.ws, b.project]);
@@ -149,8 +158,30 @@ export async function merge(w: W, from: TaskId, into: TaskId, by: Actor): Promis
     w.tx.query("insert into core.comments (workspace_id, task_id, author, authority, body, kind) values ($1, $2, $3, $4, $5, 'notice')", [w.ws, task, JSON.stringify(by), authority, body]);
   await note(into, `Merged #${f.number} into this task: its comments and attachments are here.`);
   await note(from, `Merged into #${i.number}: its comments and attachments moved there.`);
-  await close(w, from, "cancelled", by);
+  // The children a close expires (task rows first, as every task transition takes them), the graph lock block() takes, the head, then edges.
+  await lockQuestions(w, from);
+  await lockBlockers(w.tx, w.ws);
+  await lockHead(w.tx, w.ws);
+  // Merged before the close, so the dependents it releases hear where the work went.
   await w.tx.query("update core.tasks set merged_into = $3 where workspace_id = $1 and id = $2", [w.ws, from, into]);
+  // The work goes on in `into`: what waited on `from` waits on `into` now, unless it already does, or `into` waits on it (a cycle).
+  // A closed `into`, and each skipped edge, releases through the close below with where the work went.
+  if (i.status !== "done" && i.status !== "cancelled") {
+    const reach = (
+      await w.tx.query(
+        `with recursive up(id) as (select blocker_id from core.task_blockers where workspace_id = $1 and task_id = $2
+           union select b.blocker_id from core.task_blockers b join up on b.workspace_id = $1 and b.task_id = up.id)
+         select id from up`,
+        [w.ws, into],
+      )
+    ).rows.map((r) => TaskId.parse(r.id));
+    await w.tx.query(
+      `update core.task_blockers b set blocker_id = $3 where b.workspace_id = $1 and b.blocker_id = $2 and b.task_id <> $3 and b.task_id <> all($4::uuid[])
+         and not exists (select 1 from core.task_blockers x where x.workspace_id = $1 and x.task_id = b.task_id and x.blocker_id = $3)`,
+      [w.ws, from, into, reach],
+    );
+  }
+  await close(w, from, "cancelled", by);
   await emit(w, "task.merged", { actor: by, task: into, body: { from } });
   return { ok: true };
 }
@@ -169,10 +200,10 @@ export async function markRead(w: W, user: UserId, task: TaskId): Promise<{ ok: 
   return { ok: true };
 }
 
-const Ref = /^(task|decision):[0-9a-f-]{36}$/;
+const Ref = /^(task|decision|write|question):[0-9a-f-]{36}$/;
 // `until: null` wakes it again at once.
 export async function snooze(w: W, user: UserId, ref: string, until: Date | null): Promise<{ ok: true } | Refusal> {
-  if (!Ref.test(ref)) return refuse("bad_ref", "a snooze names task:<id> or decision:<id>");
+  if (!Ref.test(ref)) return refuse("bad_ref", "a snooze names task:<id>, decision:<id>, write:<id> or question:<id>");
   if (until && !(until.getTime() > w.now().getTime())) return refuse("bad_until", "a snooze ends in the future");
   if (!(await ownUser(w, user))) return refuse("not_found", "no such user");
   if (!until) await w.tx.query("delete from core.snoozes where workspace_id = $1 and user_id = $2 and ref = $3", [w.ws, user, ref]);
@@ -182,18 +213,6 @@ export async function snooze(w: W, user: UserId, ref: string, until: Date | null
       [w.ws, user, ref, until],
     );
   }
-  return { ok: true };
-}
-
-// The position only moves forward.
-export async function seen(w: W, user: UserId, position: bigint): Promise<{ ok: true } | Refusal> {
-  if (position < 0n) return refuse("bad_position", "a position is not negative");
-  if (!(await ownUser(w, user))) return refuse("not_found", "no such user");
-  await w.tx.query(
-    `insert into core.user_seen (workspace_id, user_id, position) values ($1, $2, $3)
-     on conflict (workspace_id, user_id) do update set position = greatest(core.user_seen.position, excluded.position)`,
-    [w.ws, user, position.toString()],
-  );
   return { ok: true };
 }
 

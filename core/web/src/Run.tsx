@@ -1,9 +1,8 @@
 import { useEffect, useState } from "react";
-import { SignInRequired } from "./kernel";
 import { opsApi, type RunTrace } from "./kernel-ops";
 import { SkeletonLines } from "./Skeleton";
 import { StatusDot, type StatusTone } from "./ui/StatusDot";
-import { ago, clockOpts, stampOpts } from "./util";
+import { ago, clockOpts, stampOpts, errText } from "./util";
 import { duration as dur, usdMin as usd } from "./format";
 
 const tok = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n));
@@ -14,17 +13,17 @@ const time = (iso: string) => new Date(iso).toLocaleTimeString(undefined, { ...c
  * One attempt as a trace (a drawer at #/r/<attempt id>): the task it worked on, what it wrote out step by step, the writes
  * it asked for, why it ended, and its model calls with cost. Everything the agent produced is plain text (never markdown).
  */
-export function RunPage({ id, onClose, onSignIn }: { id: string; onClose: () => void; onSignIn: () => void }) {
+export function RunPage({ id, onClose }: { id: string; onClose: () => void }) {
   const [run, setRun] = useState<RunTrace | null>(null);
   const [error, setError] = useState("");
   useEffect(() => {
     let live = true;
     opsApi.trace(id).then(
       (r) => live && setRun(r),
-      (e) => (e instanceof SignInRequired ? onSignIn() : live && setError(e instanceof Error ? e.message : String(e))),
+      (e) => live && setError(errText(e)),
     );
     return () => void (live = false);
-  }, [id, onSignIn]);
+  }, [id]);
   const tokens = run?.ledger.reduce((t, r) => ({ input: t.input + r.input, cached: t.cached + r.cached, output: t.output + r.output }), { input: 0, cached: 0, output: 0 });
   return (
     <div className="drawer-backdrop" onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
@@ -84,7 +83,7 @@ export function RunPage({ id, onClose, onSignIn }: { id: string; onClose: () => 
                     <tbody>
                       {run.ledger.map((r, i) => (
                         <tr key={i} className={r.status !== "ok" ? "bad" : ""}>
-                          <td>{r.step}</td><td>{r.model?.split("/").pop() ?? ""}</td><td>{tok(r.input + r.cached)} in</td><td>{tok(r.output)} out</td><td>{usd(r.usd)}</td><td>{r.status !== "ok" ? r.status : ""}</td>
+                          <td>{r.step}</td><td>{r.model?.split("/").pop() ?? ""}</td><td>{tok(r.input + r.cached)} in</td><td>{tok(r.output)} out</td><td>{usd(r.usd)}</td><td>{r.status === "estimated" ? "estimate, not counted" : r.status !== "ok" ? r.status : ""}</td>
                         </tr>
                       ))}
                     </tbody>

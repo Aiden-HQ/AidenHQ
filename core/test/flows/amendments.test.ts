@@ -1,10 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { loadConfig } from "../../src/config/index.ts";
 import { effectKey } from "../../src/engine/index.ts";
 import { AgentId, AttemptId, TaskId, WorkspaceId, type AttemptRef } from "../../src/kinds/index.ts";
-import { billedCall, PolicyRefused, releaseUnstarted, reserveKeyed, settleKeyed, stampGeneration, type BillingDeps, type Limits } from "../../src/policy/index.ts";
+import { billedCall, PolicyRefused, releaseUnstarted, reserveKeyed, settle, stampGeneration, type Limits } from "../../src/policy/index.ts";
 import { openStore, type Store } from "../../src/store/index.ts";
 import { assign, close, comment, createTask, retry, startScheduler, type AttemptCtx } from "../../src/work/index.ts";
 import type { Executor, ReviewHook, SendGate, ToolResult } from "../../src/writes/index.ts";
@@ -48,7 +47,7 @@ async function spendFixture(store: Store, tasks = 1) {
   });
   return { ws, refs };
 }
-const deps = (store: Store, limits: Limits = { dayUsd: 1, monthUsd: 100 }): BillingDeps => ({ store, limits: () => limits, effectKey });
+const deps = (store: Store, limits: Limits = { dayUsd: 1, monthUsd: 100 }): Parameters<typeof billedCall>[3] => ({ store, limits: () => limits, effectKey });
 const paid = (usd: number, onCall: () => void = () => {}) => async () => (onCall(), { value: { say: "hi" }, receipt: { model: "m", costUsd: usd, tokens: {} } });
 const spendDb = async () => {
   const db = await withDb();
@@ -60,8 +59,8 @@ const settledRows = async (store: Store, ws: WorkspaceId) =>
 
 test("billedCall reserves and settles like ModelStep", async () => {
   const db = await spendDb();
-  const a = openStore(loadConfig({ DATABASE_URL: db.url }));
-  const b = openStore(loadConfig({ DATABASE_URL: db.url }));
+  const a = openStore(db.url);
+  const b = openStore(db.url);
   cleanups.push(() => Promise.all([a.close(), b.close()]));
   const f = await spendFixture(db.store);
   const ref = f.refs[0];
@@ -90,12 +89,12 @@ test("task cap refuses past task_usd", async () => {
   if (!mine || !other) throw new Error("no attempts");
   const limits = { dayUsd: 100, monthUsd: 1000, taskUsd: 0.05 };
   await db.store.tx((tx) =>
-    tx.query("insert into core.spend (workspace_id, attempt_id, effect_key, step, status, cost_usd, at) values ($1, $2, 'old', 'old', 'settled', 0.04, now() - interval '1 day')", [f.ws, mine.attempt]),
+    tx.query("insert into core.spend (workspace_id, attempt_id, effect_key, step, status, cost_usd, at) values ($1, $2, 'old', 'old', 'settled', 0.05, now() - interval '1 day')", [f.ws, mine.attempt]),
   );
   let calls = 0;
   const call = paid(0.02, () => calls++);
   const refused = billedCall(mine, "model#1", { schema: Out, estimateUsd: 0.02, call }, deps(db.store, limits));
-  await expect(refused).rejects.toMatchObject({ code: "task_limit", message: expect.stringContaining("come to $0.04 of $0.05 (settings.task_usd)") });
+  await expect(refused).rejects.toMatchObject({ code: "task_limit", message: expect.stringContaining("has spent $0.05 of $0.05 (settings.task_usd)") });
   expect(calls).toBe(0);
   // Another task in the same workspace has its own cap.
   expect(await billedCall(other, "model#1", { schema: Out, estimateUsd: 0.02, call }, deps(db.store, limits))).toEqual({ say: "hi" });
@@ -112,6 +111,7 @@ test("the task cap fails the attempt and parks it: the owner's own task lists it
   let calls = 0;
   w.bodies.set(a, async (ctx) => {
     await ctx.model("model#1", { schema: Out, estimateUsd: 0.06, call: paid(0.06, () => calls++) });
+    await ctx.model("model#2", { schema: Out, estimateUsd: 0.06, call: paid(0.06, () => calls++) });
     return { reply: "never" };
   });
   const task = await w.task(a);
@@ -119,7 +119,7 @@ test("the task cap fails the attempt and parks it: the owner's own task lists it
   const [run] = await w.attempts(task);
   expect(run?.state).toBe("failed");
   expect(run?.why).toContain("Task spend cap reached");
-  expect(calls).toBe(0);
+  expect(calls).toBe(1);
   expect((await w.events("notice.owner")).filter((e) => e.task_id === task)).toHaveLength(0);
   expect((await w.pending(a, task)).failed_rev).toBe("1");
 });
@@ -131,7 +131,6 @@ test("keyed reservation bills once", async () => {
   if (!ref) throw new Error("no attempt");
   const limits = { dayUsd: 1, monthUsd: 100 };
   const keyed = (key: string, usd: number) => db.store.tx((tx) => reserveKeyed(tx, f.ws, { key, component: "search", estimateUsd: usd }, limits));
-  expect(await keyed("embed:big", 1.5)).toMatchObject({ kind: "refused", code: "spend_limit" });
   // Only the fresh claimant calls the provider; a racing or later caller gets the recorded row.
   let provider = 0;
   const embed = async (key: string) => {
@@ -143,13 +142,14 @@ test("keyed reservation bills once", async () => {
   const [first, second] = await Promise.all([go.promise.then(() => embed("embed:q:1")), go.promise.then(() => embed("embed:q:1")), go.resolve()]);
   expect(provider).toBe(1);
   expect(second && "id" in second && first && "id" in first && second.id === first.id).toBe(true);
-  await db.store.tx((tx) => settleKeyed(tx, f.ws, "embed:q:1", { model: "e", costUsd: 0.05, tokens: {} }));
-  await db.store.tx((tx) => settleKeyed(tx, f.ws, "embed:q:1", { model: "e", costUsd: 0.07, tokens: {} }));
+  if (!first || !("id" in first)) throw new Error("no reservation");
+  await db.store.tx((tx) => settle(tx, { ws: f.ws, id: first.id }, { model: "e", costUsd: 0.05, tokens: {} }));
+  await db.store.tx((tx) => settle(tx, { ws: f.ws, id: first.id }, { model: "e", costUsd: 0.07, tokens: {} }));
   expect(await settledRows(db.store, f.ws)).toEqual([{ status: "settled", usd: 0.05, attempt_id: null }]);
   expect(await embed("embed:q:1")).toMatchObject({ fresh: false, status: "settled" });
   expect(provider).toBe(1);
-  // The keyed path and a model call race for the last room. The cap is approximate (no lock, ADR 0032):
-  // at least one gets through, and the overshoot is at most the other's estimate.
+  // The keyed path and a model call start while there is room. The limit counts money spent (ADR 0032), so both
+  // run, and what they settle at is the overshoot.
   await db.store.tx((tx) => tx.query("insert into core.spend (workspace_id, effect_key, step, status, cost_usd) values ($1, 'old', 'old', 'settled', 0.75)", [f.ws]));
   let calls = 0;
   const gate = latch();
@@ -159,15 +159,10 @@ test("keyed reservation bills once", async () => {
   ]);
   gate.resolve();
   const [k, m] = await both;
-  const keyedWon = k?.status === "fulfilled" && "fresh" in k.value && k.value.fresh;
-  const through = [keyedWon, m?.status === "fulfilled"].filter(Boolean).length;
-  expect(through).toBeGreaterThanOrEqual(1);
-  expect(calls).toBe(m?.status === "fulfilled" ? 1 : 0);
-  const held = await db.store.pool.query<{ usd: number }>(
-    "select coalesce(sum(case when status = 'reserved' then reserved_usd when status = 'estimated' then 0 else cost_usd end), 0)::float8 usd from core.spend where workspace_id = $1",
-    [f.ws],
-  );
-  expect(held.rows[0]?.usd ?? 0).toBeLessThanOrEqual(limits.dayUsd + 0.15 + 1e-9);
+  expect([k?.status, m?.status, calls]).toEqual(["fulfilled", "fulfilled", 1]);
+  if (k?.status !== "fulfilled" || !("id" in k.value)) throw new Error("no reservation");
+  const won = k.value.id;
+  await db.store.tx((tx) => settle(tx, { ws: f.ws, id: won }, { model: "e", costUsd: 0.15, tokens: {} }));
   // Once the race is over, the shared cap binds both paths.
   expect(await keyed("embed:q:3", 0.15)).toMatchObject({ kind: "refused", code: "spend_limit" });
   await expect(billedCall(ref, "model#2", { schema: Out, estimateUsd: 0.15, call: paid(0.15) }, deps(db.store, limits))).rejects.toMatchObject({ code: "spend_limit" });
@@ -180,7 +175,7 @@ test("the spend limit is one cap across workspaces", async () => {
   const [r1, r2] = [one.refs[0], two.refs[0]];
   if (!r1 || !r2) throw new Error("no attempts");
   const limits = { dayUsd: 1, monthUsd: 100 };
-  expect(await billedCall(r1, "model#1", { schema: Out, estimateUsd: 0.6, call: paid(0.6) }, deps(db.store, limits))).toEqual({ say: "hi" });
+  expect(await billedCall(r1, "model#1", { schema: Out, estimateUsd: 0.6, call: paid(1) }, deps(db.store, limits))).toEqual({ say: "hi" });
   await expect(billedCall(r2, "model#1", { schema: Out, estimateUsd: 0.6, call: paid(0.6) }, deps(db.store, limits))).rejects.toMatchObject({ code: "spend_limit" });
 });
 
@@ -194,14 +189,14 @@ test("an unstarted call costs nothing; a stamp names only its own try", async ()
   // A refused call before any generation: its reservation settles at 0, and the retry still fits the whole limit.
   const refusedCall = async (_s: AbortSignal, _k: string, id: string): Promise<never> => {
     first = id;
-    await db.store.tx((tx) => releaseUnstarted(tx, f.ws, id));
+    await db.store.tx((tx) => releaseUnstarted(tx, { ws: f.ws, id }));
     throw new Error("402 payment required");
   };
   await expect(billedCall(ref, "model#1", { schema: Out, estimateUsd: 0.9, call: refusedCall }, d)).rejects.toThrow("402");
   const ok = async (_s: AbortSignal, _k: string, id: string) => {
     // A late callback from the abandoned try stamps nothing on this try's row.
-    await db.store.tx((tx) => stampGeneration(tx, f.ws, first, "gen-old"));
-    await db.store.tx((tx) => stampGeneration(tx, f.ws, id, "gen-new"));
+    await db.store.tx((tx) => stampGeneration(tx, { ws: f.ws, id: first }, "gen-old"));
+    await db.store.tx((tx) => stampGeneration(tx, { ws: f.ws, id }, "gen-new"));
     return { value: { say: "hi" }, receipt: { model: "m", costUsd: 0.9, generationId: "gen-new", tokens: {} } };
   };
   expect(await billedCall(ref, "model#1", { schema: Out, estimateUsd: 0.9, call: ok }, d)).toEqual({ say: "hi" });
@@ -227,7 +222,7 @@ test("finish commits reply, notice and close together", async () => {
     return {};
   });
   const gate = latch();
-  const replies: Record<string, { reply?: string; close?: "done"; unfinished?: { why: string; cause: "failed" } }> = { "child work": { reply: "answer", close: "done" }, second: { reply: "late", close: "done" } };
+  const replies: Record<string, { reply?: string; close?: "done"; unfinished?: { why: string; code: "failed"; cause: "failed" } }> = { "child work": { reply: "answer", close: "done" }, second: { reply: "late", close: "done" } };
   w.bodies.set(child, async (ctx) => {
     const title = z.string().parse((await w?.q("select title from core.tasks where id = $1", [ctx.task]))?.[0]?.title);
     if (title === "second") await gate.promise;
@@ -257,7 +252,7 @@ test("finish commits reply, notice and close together", async () => {
   expect((await inputsOf(parent, ptask)).filter((r) => r.body.kind === "child.done")).toHaveLength(1);
 
   // A child that stops without finishing tells its requester it failed, even when it posted nothing.
-  replies.fourth = { unfinished: { why: "its box timed out", cause: "failed" } };
+  replies.fourth = { unfinished: { why: "its box timed out", code: "failed" as const, cause: "failed" } };
   const kid4 = await w.tx((x) => createTask(x, { title: "fourth", assignee: { agent: child }, parent: ptask, by: { kind: "agent", agent: parent, attempt: AttemptId.parse("x") }, authority: "owner" }));
   await w.settled(kid4);
   const failed = (await inputsOf(parent, ptask)).filter((r) => r.body.kind === "child.failed");
@@ -265,112 +260,104 @@ test("finish commits reply, notice and close together", async () => {
   expect((await inputsOf(parent, ptask)).filter((r) => r.body.kind === "child.done")).toHaveLength(1);
 });
 
-test("a child's progress replies wake its requester once, when it closes", async () => {
-  w = await world();
-  const parent = await w.agent("parent");
-  const child = await w.agent("child");
+// A parent's task files a child for `first`; each row scripts the child's runs and what the parent is told.
+type ChildRow = { name: string; attempts?: number; script: (a: { first: AgentId; second: AgentId }) => void; drive: (kid: TaskId, ptask: TaskId, second: AgentId, parent: AgentId) => Promise<void>; told: (kid: TaskId, ptask: TaskId, parent: AgentId, seen: unknown[][]) => Promise<void> };
+const drive = (kid: TaskId, n: number) => async () => {
+  await w?.tx((x) => comment(x, kid, { body: "go on", by: w?.owner ?? { kind: "system" } }));
+  await w?.settled(kid, n);
+};
+const childRows: ChildRow[] = [
+  {
+    name: "progress replies wake the requester once, when the child closes, carrying the earlier ones",
+    script: ({ first }) => {
+      let runs = 0;
+      w?.bodies.set(first, async () => (++runs < 4 ? { reply: `progress ${runs}` } : { reply: "final", close: "done" }));
+    },
+    drive: async (kid, ptask) => {
+      for (const n of [2, 3]) await drive(kid, n)();
+      // Three progress replies, and the scheduler's sweep starts nothing for them.
+      await w?.core.pass();
+      expect((await w?.attempts(ptask))?.length).toBe(1);
+      await w?.tx((x) => comment(x, kid, { body: "finish", by: w?.owner ?? { kind: "system" } }));
+      await w?.settled(ptask, 2);
+      await w?.core.pass();
+      expect((await w?.attempts(ptask))?.length).toBe(2);
+    },
+    told: async (kid, _ptask, _parent, seen) => {
+      const told = seen[1]?.filter((b) => z.object({ child: z.literal(kid) }).safeParse(b).success);
+      expect(told).toEqual([{ kind: "child.done", child: kid, number: expect.any(Number), status: "done", reply: "final", earlier: ["progress 1", "progress 2", "progress 3"] }]);
+    },
+  },
+  {
+    name: "earlier replies reach the requester when the next run fails, once for the whole parked episode",
+    attempts: 1,
+    script: ({ first }) => {
+      let runs = 0;
+      w?.bodies.set(first, async () => {
+        if (++runs === 1) return { reply: "the answer so far" };
+        if (runs === 2) return { unfinished: { why: "its box timed out", code: "failed" as const, cause: "failed" as const } };
+        throw new Error("boom");
+      });
+    },
+    drive: async (kid, ptask, _second, parent) => {
+      await drive(kid, 2)();
+      // The failure and the answer posted while the child stayed open reach the requester at once.
+      const told = (await inputsOf(parent, ptask)).filter((r) => r.body.kind === "child.failed");
+      expect(told.map((r) => r.body)).toMatchObject([{ child: kid, why: "its box timed out", earlier: ["the answer so far"] }]);
+      // New input runs the same parked item again; it fails again (through `end`, its body threw): the episode was already told.
+      await drive(kid, 3)();
+    },
+    told: async (kid, ptask, parent) => {
+      const failed = (await inputsOf(parent, ptask)).filter((r) => r.body.kind === "child.failed");
+      expect(failed.map((r) => r.body)).toMatchObject([{ kind: "child.failed", child: kid, why: "its box timed out", earlier: ["the answer so far"] }]);
+      expect((await w?.attempts(kid))?.at(-1)).toMatchObject({ state: "failed", why: "boom" });
+    },
+  },
+  {
+    name: "silent notes reach the requester with the close",
+    script: ({ first }) => {
+      let runs = 0;
+      w?.bodies.set(first, async () => (++runs === 1 ? { note: "a silent note" } : { reply: "final", close: "done" }));
+    },
+    drive: async (kid) => drive(kid, 2)(),
+    told: async (kid, ptask, parent) => {
+      const told = (await inputsOf(parent, ptask)).filter((r) => r.body.kind === "child.done");
+      expect(told.at(-1)?.body).toMatchObject({ kind: "child.done", child: kid, reply: "final", earlier: ["a silent note"] });
+    },
+  },
+  {
+    name: "a close carries a previous assignee's replies",
+    script: ({ first, second }) => {
+      w?.bodies.set(first, async () => ({ reply: "first answer" }));
+      w?.bodies.set(second, async () => ({ reply: "second answer", close: "done" }));
+    },
+    drive: async (kid, _ptask, second) => {
+      await w?.tx((x) => assign(x, kid, { to: { agent: second }, by: w?.owner ?? { kind: "system" }, authority: "owner" }));
+      await w?.settled(kid, 2);
+    },
+    told: async (kid, ptask, parent) => {
+      const told = (await inputsOf(parent, ptask)).filter((r) => r.body.kind === "child.done");
+      expect(told.at(-1)?.body).toMatchObject({ kind: "child.done", child: kid, reply: "second answer", earlier: ["first answer"] });
+    },
+  },
+];
+
+test.each(childRows)("child reply routing: $name", async (row) => {
+  w = await world(row.attempts ? { attempts: row.attempts } : {});
+  const [parent, first, second] = [await w.agent("parent"), await w.agent("first"), await w.agent("second")];
   const kids: TaskId[] = [];
   const seen: unknown[][] = [];
   w.bodies.set(parent, async (ctx) => {
     seen.push(ctx.inputs.map((n) => n.body));
-    if (ctx.inputs.some((n) => z.object({ kind: z.literal("assigned") }).safeParse(n.body).success)) kids.push(await ctx.createTask("kid", { title: "watch it", assignee: { agent: child } }));
+    if (ctx.inputs.some((n) => z.object({ kind: z.literal("assigned") }).safeParse(n.body).success)) kids.push(await ctx.createTask("kid", { title: "watch it", assignee: { agent: first } }));
     return {};
   });
-  let runs = 0;
-  w.bodies.set(child, async () => (++runs < 4 ? { reply: `progress ${runs}` } : { reply: "final", close: "done" }));
+  row.script({ first, second });
   const ptask = await w.task(parent);
   const kid = await until("the child task", async () => kids[0]);
   await w.settled(kid);
-  for (let n = 2; n <= 3; n++) {
-    await w.tx((x) => comment(x, kid, { body: "go on", by: w?.owner ?? { kind: "system" } }));
-    await w.settled(kid, n);
-  }
-  // Three progress replies, and the scheduler's sweep starts nothing for them.
-  await w.core.pass();
-  expect((await w.attempts(ptask)).length).toBe(1);
-  await w.tx((x) => comment(x, kid, { body: "finish", by: w?.owner ?? { kind: "system" } }));
-  await w.settled(ptask, 2);
-  await w.core.pass();
-  expect((await w.attempts(ptask)).length).toBe(2);
-  const told = seen[1]?.filter((b) => z.object({ child: z.literal(kid) }).safeParse(b).success);
-  expect(told).toEqual([{ kind: "child.done", child: kid, number: expect.any(Number), status: "done", reply: "final", earlier: ["progress 1", "progress 2", "progress 3"] }]);
-});
-
-test("a child's earlier replies reach its requester when its next run fails, once for the whole parked episode", async () => {
-  w = await world({ attempts: 1 });
-  const parent = await w.agent("parent");
-  const child = await w.agent("child");
-  const kids: TaskId[] = [];
-  w.bodies.set(parent, async (ctx) => {
-    if (ctx.inputs.some((n) => z.object({ kind: z.literal("assigned") }).safeParse(n.body).success)) kids.push(await ctx.createTask("kid", { title: "watch it", assignee: { agent: child } }));
-    return {};
-  });
-  let runs = 0;
-  w.bodies.set(child, async () => {
-    runs++;
-    if (runs === 1) return { reply: "the answer so far" };
-    if (runs === 2) return { unfinished: { why: "its box timed out", cause: "failed" as const } };
-    throw new Error("boom");
-  });
-  const ptask = await w.task(parent);
-  const kid = await until("the child task", async () => kids[0]);
-  await w.settled(kid);
-
-  // The next run fails at finish: the failure carries the answer the child posted while it stayed open.
-  await w.tx((x) => comment(x, kid, { body: "go on", by: w?.owner ?? { kind: "system" } }));
-  await w.settled(kid, 2);
-  let failed = (await inputsOf(parent, ptask)).filter((r) => r.body.kind === "child.failed");
-  expect(failed.at(-1)?.body).toMatchObject({ kind: "child.failed", child: kid, why: "its box timed out", earlier: ["the answer so far"] });
-
-  // New input runs the same parked item again; it fails again (through `end`, its body threw): the episode was already told.
-  await w.tx((x) => comment(x, kid, { body: "again", by: w?.owner ?? { kind: "system" } }));
-  await w.settled(kid, 3);
-  failed = (await inputsOf(parent, ptask)).filter((r) => r.body.kind === "child.failed");
-  expect(failed).toHaveLength(1);
-  expect((await w.attempts(kid)).at(-1)).toMatchObject({ state: "failed", why: "boom" });
-});
-
-test("a child's silent notes reach its requester with its close", async () => {
-  w = await world();
-  const parent = await w.agent("parent");
-  const child = await w.agent("child");
-  const kids: TaskId[] = [];
-  w.bodies.set(parent, async (ctx) => {
-    if (ctx.inputs.some((n) => z.object({ kind: z.literal("assigned") }).safeParse(n.body).success)) kids.push(await ctx.createTask("kid", { title: "watch it", assignee: { agent: child } }));
-    return {};
-  });
-  let runs = 0;
-  w.bodies.set(child, async () => (++runs === 1 ? { note: "a silent note" } : { reply: "final", close: "done" }));
-  const ptask = await w.task(parent);
-  const kid = await until("the child task", async () => kids[0]);
-  await w.settled(kid);
-
-  await w.tx((x) => comment(x, kid, { body: "go on", by: w?.owner ?? { kind: "system" } }));
-  await w.settled(kid, 2);
-  const told = (await inputsOf(parent, ptask)).filter((r) => r.body.kind === "child.done");
-  expect(told.at(-1)?.body).toMatchObject({ kind: "child.done", child: kid, reply: "final", earlier: ["a silent note"] });
-});
-
-test("a close carries a previous assignee's replies", async () => {
-  w = await world();
-  const parent = await w.agent("parent");
-  const first = await w.agent("first");
-  const second = await w.agent("second");
-  const kids: TaskId[] = [];
-  w.bodies.set(parent, async (ctx) => {
-    if (ctx.inputs.some((n) => z.object({ kind: z.literal("assigned") }).safeParse(n.body).success)) kids.push(await ctx.createTask("kid", { title: "hand over", assignee: { agent: first } }));
-    return {};
-  });
-  w.bodies.set(first, async () => ({ reply: "first answer" }));
-  w.bodies.set(second, async () => ({ reply: "second answer", close: "done" }));
-  const ptask = await w.task(parent);
-  const kid = await until("the child task", async () => kids[0]);
-  await w.settled(kid);
-
-  await w.tx((x) => assign(x, kid, { to: { agent: second }, by: w?.owner ?? { kind: "system" }, authority: "owner" }));
-  await w.settled(kid, 2);
-  const told = (await inputsOf(parent, ptask)).filter((r) => r.body.kind === "child.done");
-  expect(told.at(-1)?.body).toMatchObject({ kind: "child.done", child: kid, reply: "second answer", earlier: ["first answer"] });
+  await row.drive(kid, ptask, second, parent);
+  await row.told(kid, ptask, parent, seen);
 });
 
 test("failed reply only after the last retry", async () => {
@@ -522,7 +509,9 @@ test("a detached call's unknown delivery keeps the write, makes no confirm task 
   const { agent, calls, world: x } = await writer({ access: "write", answer: { outcome: "unknown", why: "socket hang up" } });
   const results: ToolResult[] = [];
   x.bodies.set(agent, async (ctx) => {
-    results.push(await ctx.tool("send", { connection: "chat", tool: "send", args: { text: "hi" }, detachDelivery: true }));
+    // A run woken to settle the write its checks could not confirm only looks: it never sends again.
+    if (ctx.inputs.some((i) => z.object({ kind: z.literal("write.unresolved") }).safeParse(i.body).success)) return {};
+    results.push(await ctx.tool("send", { connection: "chat", tool: "send", args: { text: "hi" }, detachDecision: true }));
     return { reply: "told the owner" };
   });
   const task = await x.task(agent);
@@ -577,7 +566,7 @@ test("gate escalates before sending", async () => {
   x.bodies.set(agent, async (ctx) => {
     const title = (await x.q("select title from core.tasks where id = $1", [ctx.task]))[0].title;
     const call = title === "unreviewed" ? { tool: "send", args: { text: "a" } } : title === "detached" ? { tool: "send", args: { text: "b" } } : title === "owner" ? { tool: "drop", args: { owner: true } } : { tool: "drop", args: {} };
-    results.set(title, await ctx.tool("w", { connection: "chat", ...call, detachDelivery: title === "detached" }));
+    results.set(title, await ctx.tool("w", { connection: "chat", ...call, detachDecision: title === "detached" }));
     return {};
   });
   const pendingDecision = (task: TaskId) => until("a pending decision", async () => (await x.q("select * from core.decisions where state = 'pending' and write_id in (select id from core.writes where task_id = $1)", [task]))[0]);
@@ -632,7 +621,7 @@ test("max_parallel holds spawns", async () => {
   // Every held body is released however the test ends, so teardown never waits on one.
   try {
     const x = w;
-    const stores = [0, 1, 2].map(() => openStore(loadConfig({ DATABASE_URL: x.db.url })));
+    const stores = [0, 1, 2].map(() => openStore(x.db.url));
     cleanups.push(() => Promise.all(stores.map((s) => s.close())));
     const go = latch();
     const filed = stores.map((s, i) =>
@@ -706,7 +695,8 @@ test("an owner comment's input names its comment", async () => {
 
 test("retention keeps a write whose delivery is unknown", async () => {
   const { agent, world: x } = await writer({ access: "write", answer: { outcome: "unknown", why: "socket hang up" } });
-  x.bodies.set(agent, async (ctx) => (await ctx.tool("send", { connection: "chat", tool: "send", args: { text: "hi" } }), {}));
+  // A run woken to settle the write only looks: it never sends again.
+  x.bodies.set(agent, async (ctx) => (ctx.inputs.some((i) => z.object({ kind: z.literal("write.unresolved") }).safeParse(i.body).success) ? {} : (await ctx.tool("send", { connection: "chat", tool: "send", args: { text: "hi" } }), {})));
   const task = await x.task(agent);
   const write = await until("an unknown write", async () => (await x.q("select * from core.writes where task_id = $1 and state = 'unknown'", [task]))[0]);
   await x.tx((t) => close(t, task, "cancelled", x.owner));
@@ -717,6 +707,33 @@ test("retention keeps a write whose delivery is unknown", async () => {
   expect((await x.q("select state from core.writes where id = $1", [write.id]))[0]?.state).toBe("unknown");
   expect(await x.q("select 1 from core.attempts where id = $1", [write.attempt_id])).toHaveLength(1);
   expect(await x.tx((t) => x.core.writes.resolveUnknown(t.tx, t.ws, write.id, "failed", { user: x.ownerId }))).toEqual({ id: write.id });
+});
+
+test("the hourly retention runs beside the scheduler's passes, and a close waits for it", async () => {
+  w = await world();
+  const x = w;
+  const started = latch();
+  const gate = latch();
+  let passes = 0;
+  const s = startScheduler(
+    x.core.store,
+    { engine: x.core.engine, now: () => new Date(), attests: () => false },
+    { ticks: false, backstopMs: 20, due: async () => void passes++, retain: async () => (started.resolve(), gate.promise) },
+  );
+  let closed = false;
+  let closing: Promise<void> | undefined;
+  try {
+    await started.promise;
+    const before = passes;
+    await until("passes go on while retention runs", async () => passes > before + 2);
+    closing = s.close().then(() => void (closed = true));
+    // A whole core pass is far longer than a close that didn't wait for retention would take.
+    await x.core.pass();
+    expect(closed).toBe(false);
+  } finally {
+    gate.resolve();
+    await (closing ?? s.close());
+  }
 });
 
 test("retention drops a finished item's model outputs after 30 days and keeps the rest of its record to 62", async () => {
@@ -774,7 +791,7 @@ test("a held decision: its self-task sends after approval, it outlives the paren
       return {};
     }
     const title = (await x.q("select title from core.tasks where id = $1", [ctx.task]))[0].title;
-    results.set(title, await ctx.tool("w", { connection: "chat", tool: "send", args: { text: title }, detachDelivery: true }));
+    results.set(title, await ctx.tool("w", { connection: "chat", tool: "send", args: { text: title }, detachDecision: true }));
     return {};
   });
   const other = await x.agent("other");
@@ -807,7 +824,7 @@ test("a held decision: its self-task sends after approval, it outlives the paren
 test("a destructive chat write the reviewer escalates is held, never parks the chat", async () => {
   const { agent, calls, world: x } = await writer({ access: "write", review: async () => ({ decision: "escalate", reason: "deletes data" }) });
   const results: ToolResult[] = [];
-  x.bodies.set(agent, async (ctx) => (results.push(await ctx.tool("drop", { connection: "chat", tool: "drop", args: {}, detachDelivery: true })), {}));
+  x.bodies.set(agent, async (ctx) => (results.push(await ctx.tool("drop", { connection: "chat", tool: "drop", args: {}, detachDecision: true })), {}));
   const task = await x.task(agent);
   await x.settled(task);
   expect((await x.attempts(task))[0]?.state).toBe("done");
@@ -829,7 +846,7 @@ test("resume holds a held write to the rules it was recorded under and to the se
       return d.success ? [d.data.write] : [];
     })[0];
     if (made) resumed.push(await ctx.tool("resume", { resume: z.uuid().brand<"WriteId">().parse(made) }));
-    else await ctx.tool("w", { connection: "chat", tool: "send", args: { text: "x" }, detachDelivery: true });
+    else await ctx.tool("w", { connection: "chat", tool: "send", args: { text: "x" }, detachDecision: true });
     return {};
   });
   const approve = async (task: TaskId) => {
@@ -864,7 +881,7 @@ test("a self-task's resume while the owner has not decided sends nothing and say
   x.bodies.set(agent, async (ctx) => {
     const [held] = await x.q("select id from core.writes where wait_task = $1", [ctx.task]);
     if (held) resumed.push(await ctx.tool("resume", { resume: z.uuid().brand<"WriteId">().parse(held.id) }));
-    else await ctx.tool("w", { connection: "chat", tool: "send", args: { text: "x" }, detachDelivery: true });
+    else await ctx.tool("w", { connection: "chat", tool: "send", args: { text: "x" }, detachDecision: true });
     return {};
   });
   const task = await x.task(agent, { title: "chat" });
@@ -885,7 +902,7 @@ test("a task's cap counts the spend retention pruned", async () => {
   const x = w;
   let calls = 0;
   w.bodies.set(a, async (ctx) => {
-    await ctx.model(`model#${ctx.inputs.length}-${calls}`, { schema: Out, estimateUsd: 0.03, call: paid(0.03, () => calls++) });
+    await ctx.model(`model#${ctx.inputs.length}-${calls}`, { schema: Out, estimateUsd: 0.05, call: paid(0.05, () => calls++) });
     return {};
   });
   const task = await x.task(a);
@@ -894,8 +911,8 @@ test("a task's cap counts the spend retention pruned", async () => {
   await s.retention();
   await s.close();
   expect(await x.q("select 1 from core.spend where attempt_id is not null")).toEqual([]);
-  expect((await x.q("select usd::float8 as usd from core.task_spend_pruned where task_id = $1", [task]))[0].usd).toBe(0.03);
-  // $0.03 pruned plus a $0.03 estimate is past the $0.05 cap only if the pruned spend still counts.
+  expect((await x.q("select usd::float8 as usd from core.task_spend_pruned where task_id = $1", [task]))[0].usd).toBe(0.05);
+  // The cap is spent only if the pruned spend still counts.
   await x.tx((t) => comment(t, task, { body: "once more", by: x.owner }));
   // Retention removed the first attempt's row, so the new one is the only attempt left.
   await x.settled(task, 1);

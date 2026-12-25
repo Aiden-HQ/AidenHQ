@@ -1,9 +1,10 @@
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { randomBytes } from "node:crypto";
+import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WorkspaceId } from "../../src/kinds/index.ts";
-import { newMasterKey, openVault, readMasterKey } from "../../src/modhost/index.ts";
+import { openVault, readMasterKey } from "../../src/modhost/index.ts";
 import { withDb } from "../harness.ts";
 import { until } from "../until.ts";
 
@@ -14,8 +15,13 @@ beforeAll(async () => {
   ws = WorkspaceId.parse((await db.owner.pool.query("insert into core.workspaces (id) values (gen_random_uuid()) returning id")).rows[0].id);
 });
 afterAll(() => db.drop());
+// Each test is its own install: its own master key, so its own data key.
+beforeEach(async () => {
+  await db.owner.pool.query("delete from core.secrets");
+  await db.owner.pool.query("delete from core.key_wraps");
+});
 
-const keyOf = () => Buffer.from(newMasterKey(), "base64");
+const keyOf = () => Buffer.from(randomBytes(32).toString("base64"), "base64");
 const dir = () => mkdtempSync(join(tmpdir(), "ahq-vault-files-"));
 
 test("secrets are sealed rows: read back under the key, never under another, and nothing in the table is plaintext", async () => {
@@ -29,7 +35,7 @@ test("secrets are sealed rows: read back under the key, never under another, and
   expect(v.list()).toEqual(["auth_secret", "connections/x/a.json"]);
   await v.close();
   const rows = (await db.owner.pool.query<{ name: string; key_version: number; box: Buffer }>("select name, key_version, box from core.secrets where workspace_id = $1 order by name", [ws])).rows;
-  expect(rows.map((r) => [r.name, r.key_version])).toEqual([["auth_secret", 1], ["connections/x/a.json", 1]]);
+  expect(rows.map((r) => [r.name, r.key_version])).toEqual([["auth_secret", 2], ["connections/x/a.json", 2]]);
   for (const r of rows as { box: Buffer }[]) expect(r.box.toString("latin1")).not.toContain("tok-a");
   expect(rows[0]?.box.toString("latin1")).not.toContain("the-auth-secret");
 
@@ -38,7 +44,7 @@ test("secrets are sealed rows: read back under the key, never under another, and
   await again.close();
   // Another key fails the open itself, before a file is taken in: the table stays as it was.
   writeFileSync(join(files, "newcomer"), "a file to take in");
-  await expect(openVault({ store: db.store, ws, key: keyOf(), dir: files })).rejects.toThrow("does not decrypt under this master key");
+  await expect(openVault({ store: db.store, ws, key: keyOf(), dir: files })).rejects.toThrow("the master key does not open this install's data key");
   expect((await db.owner.pool.query("select name from core.secrets where workspace_id = $1 order by name", [ws])).rows.map((r) => r.name)).toEqual(["auth_secret", "connections/x/a.json"]);
   // A row moved to another name does not open either (the name is bound into the seal).
   await db.owner.pool.query("update core.secrets set name = 'moved' where workspace_id = $1 and name = 'auth_secret'", [ws]);
@@ -56,10 +62,8 @@ test("a file with no row is taken in at open, a row is never replaced by a file,
   writeFileSync(join(files, "kept"), "a stale file");
   writeFileSync(join(files, "auth_secret"), "from-the-installer\n");
   writeFileSync(join(files, "secrets/telegram/telegram_api_id"), "");
-  mkdirSync(join(files, "cutover-legacy"));
-  writeFileSync(join(files, "cutover-legacy/slack_bot_token"), "legacy");
   const v = await openVault({ store: db.store, ws, key, dir: files });
-  expect([v.get("auth_secret"), v.get("kept"), v.get("secrets/telegram/telegram_api_id"), v.get("cutover-legacy/slack_bot_token")]).toEqual(["from-the-installer", "from-the-vault", undefined, undefined]);
+  expect([v.get("auth_secret"), v.get("kept"), v.get("secrets/telegram/telegram_api_id")]).toEqual(["from-the-installer", "from-the-vault", undefined]);
   // A container's file: written in place on a put, emptied (kept for its mount) when unset, made by `project`.
   const ino = statSync(join(files, "secrets/telegram/telegram_api_id")).ino;
   await v.put("secrets/telegram/telegram_api_id", "12345");
@@ -157,7 +161,7 @@ test.skipIf(process.getuid?.() === 0)("a value saved whose file cannot be writte
 
 test("the master key file must hold exactly 32 bytes of base64", () => {
   const d = dir();
-  writeFileSync(join(d, "good"), `${newMasterKey()}\n`);
+  writeFileSync(join(d, "good"), `${randomBytes(32).toString("base64")}\n`);
   writeFileSync(join(d, "short"), Buffer.alloc(16).toString("base64"));
   writeFileSync(join(d, "junk"), "not base64 at all!");
   expect(readMasterKey(join(d, "good"))).toHaveLength(32);

@@ -1,5 +1,6 @@
-import type { Json } from "../../sdk/src/module.ts";
-import { HISTORY_ALL_DAYS, type AuthNeed, type Cursor, type FetchFrom, type Item, type Row, type SourceEvent, type Table } from "../../sdk/src/source.ts";
+import { HISTORY_ALL_DAYS, type AuthNeed, type Cursor, type FetchFrom, type Item, type Json, type Row, type SourceEvent, type Table } from "../../sdk/src/source.ts";
+import { backoff as doubling } from "../../sdk/src/backoff.ts";
+import type { IngestFailure } from "../kinds/telemetry.ts";
 
 // The source runner's pure rules: news or history, derived events, which cursor a pass reads and from where, backoff,
 // which streams bulk-off keeps, and the scope lifecycle (S1-S11). The shells load rows, call these and apply the result.
@@ -19,17 +20,20 @@ export const historyStart = (historyDays: number, since: Date): Date => (history
 export type Owed = { from: Date; to: Date };
 
 // A silent page (a re-baseline walk) announces nothing and writes baseline. Otherwise an item is news iff its vendor time is
-// at or after `liveSince`, or it lies in the owed range a recovery walk reads. News announces its explicit transitions always
-// (two of them can map to identical row columns), a derived event only when its row moved, and inside an owed range every
-// item: the receipt (`events.keys`) decides, so whichever walk commits an item first, it is announced once.
+// at or after `liveSince`; an owed recovery walk announces every item in its range, but a historical item it re-reads stays
+// baseline so `source_new` does not present history as news. A recovered item's news is dated from the account's activation
+// (`activation`), because a scope discovered later owes items from its creation, which can predate the scope's `liveSince`
+// and are still news. News announces its explicit transitions always (two of them can map to identical row columns), a
+// derived event only when its row moved, and inside an owed range every item: the receipt (`events.keys`) decides, so
+// whichever walk commits an item first, it is announced once.
 // `late`: the item is a feature-required row on a live read (not a first backfill or a replay): a row first seen then is
 // news even when its vendor time is before `liveSince` (a thread reply whose thread became relevant after it was posted).
-export function classify(item: Pick<Item, "at" | "events">, up: Up, liveSince: Date, o: { silent: boolean; owed?: Owed | undefined; late?: boolean }): { baseline: boolean; announce: boolean; recovered: boolean } {
+export function classify(item: Pick<Item, "at" | "events">, up: Up, liveSince: Date, o: { silent: boolean; owed?: Owed | undefined; late?: boolean; activation?: Date | undefined }): { baseline: boolean; announce: boolean; recovered: boolean } {
   if (o.silent) return { baseline: true, announce: false, recovered: false };
   const at = Date.parse(item.at);
   const recovered = o.owed !== undefined && at >= o.owed.from.getTime() && at <= o.owed.to.getTime();
-  const news = recovered || at >= liveSince.getTime() || (o.late === true && up === "new");
-  return { baseline: !news, announce: news && (recovered || (item.events?.length ?? 0) > 0 || up === "new" || up === "changed"), recovered };
+  const news = at >= (recovered && o.activation !== undefined ? o.activation.getTime() : liveSince.getTime()) || (o.late === true && up === "new");
+  return { baseline: !news, announce: recovered || (news && ((item.events?.length ?? 0) > 0 || up === "new" || up === "changed")), recovered };
 }
 
 // One event per news row of a table that declares `announce`: a new row by its id, a changed one by its id and the item's
@@ -49,18 +53,27 @@ export function deriveEvent(table: Table, row: Row, at: string, up: Up): SourceE
   };
 }
 
-// A stream is written with bulk ingest off only when an enabled feature needs it, or an enabled app declares its source.
-export function required(requiredBy: readonly string[] | undefined, o: { bulk: boolean; features: ReadonlySet<string>; appSource: boolean }): boolean {
-  return o.bulk || o.appSource || (requiredBy ?? []).some((f) => o.features.has(f));
+/** The reserved `requiredBy` entry that follows consumers' declared demand (a manifest's `feeds`): `@feeds` is the item's own stream (a table name, or a scope's name before `:`), `@feeds:<stream>` a named one. */
+export const FEEDS = "@feeds";
+
+// A stream is written with bulk ingest off only when an enabled feature needs it, an enabled app declares its source, or a loaded
+// module's `feeds` names it (`fed`: the stream names of this source's connection; `stream`: the item's own).
+export function required(requiredBy: readonly string[] | undefined, o: { bulk: boolean; features: ReadonlySet<string>; appSource: boolean; fed?: ReadonlySet<string> | undefined }, stream?: string): boolean {
+  const demanded = (f: string) => (f === FEEDS ? stream !== undefined && o.fed?.has(stream) === true : f.startsWith(`${FEEDS}:`) ? o.fed?.has(f.slice(FEEDS.length + 1)) === true : o.features.has(f));
+  return o.bulk || o.appSource || (requiredBy ?? []).some(demanded);
 }
+
+/** The streams of `connection` that `fed` (`<connection>.<stream>` entries) names. */
+export const fedOf = (fed: readonly string[] | undefined, connection: string): Set<string> => new Set((fed ?? []).filter((f) => f.startsWith(`${connection}.`)).map((f) => f.slice(connection.length + 1)));
 
 /** The shortest wait after a rate limit, whatever the vendor said. */
 export const RATE_LIMIT_MIN_MS = 1000;
 
 /** The account's wait after a limit whose vendor named none: 30 s, doubling per limit in a row, to an hour. */
 const LIMIT_BACKOFF_MS = 30_000;
-/** Once an account's bound on passes in flight grows past this, it is lifted. */
-export const OPEN_PASSES = 32;
+/** The most passes an account has in flight; a rate limit narrows it until good pages widen it back. Per account, never shared, so one
+ * account's backlog cannot hold up another's. */
+export const OPEN_PASSES = 8;
 
 // `limitedUntil`: the end of the vendor's pause, whichever answer asked for it (a refused read or a good page's Retry-After).
 type AccountPace = { pausedUntil: Date | null; limitedUntil: Date | null; limits: number; maxPasses: number | null };
@@ -76,7 +89,7 @@ export function accountLimit(a: AccountPace, o: { now: Date; retryAfterMs: numbe
   const counts = o.slow && (a.limits === 0 || fresh);
   const limits = counts ? a.limits + 1 : a.limits;
   // Without the vendor's word, only the limit that counts sets a wait; one met inside the pause leaves it as it is.
-  const wait = o.retryAfterMs ?? (counts ? Math.min(LIMIT_BACKOFF_MS * 2 ** Math.max(0, limits - 1), HOUR) : 0);
+  const wait = o.retryAfterMs ?? (counts ? doubling(Math.max(0, limits - 1), { firstMs: LIMIT_BACKOFF_MS, maxMs: HOUR }) : 0);
   const until = new Date(o.now.getTime() + Math.max(wait, RATE_LIMIT_MIN_MS));
   const pausedUntil = a.pausedUntil && a.pausedUntil > until ? a.pausedUntil : until;
   // Never above half the open bound, so reopening always takes good pages.
@@ -87,7 +100,7 @@ export function accountLimit(a: AccountPace, o: { now: Date; retryAfterMs: numbe
 }
 
 export function backoff(fails: number, everyMs: number, retryAfterMs?: number): number {
-  const exp = Math.min(Math.max(everyMs, 1000) * 2 ** Math.max(0, fails - 1), HOUR);
+  const exp = doubling(Math.max(0, fails - 1), { firstMs: Math.max(everyMs, 1000), maxMs: HOUR });
   return Math.max(retryAfterMs ?? 0, exp);
 }
 
@@ -99,7 +112,7 @@ export const AUTH_FAILS = 3;
 const AUTH_BACKOFF_MS = 30 * 60_000;
 const AUTH_MAX_BACKOFF_MS = 24 * HOUR;
 function authBackoff(fails: number): number {
-  return fails < AUTH_FAILS ? 0 : Math.min(AUTH_BACKOFF_MS * 2 ** (fails - AUTH_FAILS), AUTH_MAX_BACKOFF_MS);
+  return fails < AUTH_FAILS ? 0 : doubling(fails - AUTH_FAILS, { firstMs: AUTH_BACKOFF_MS, maxMs: AUTH_MAX_BACKOFF_MS });
 }
 
 // What a scope holds while the vendor refuses it for authorization: the provider's own words and the page that fixes it, with
@@ -110,7 +123,7 @@ type AuthState = AuthNeed & { fails: number; walk: Walk };
 // A history walk's frozen range. With `owed`, a recovery walk: it announces, its claim is fenced by `id`, it keeps the
 // ranges its reads could not serve (`lost`) and its own retry clock (`retryAt`, `fails`), so a failing walk never holds up
 // live intake. Without it, the silent re-baseline of a retired or empty scope (or the first-connect history window).
-type WalkRange = { from: string; to: string; id?: string | undefined; owed?: true | undefined; lost?: { from: string; to: string }[] | undefined; retryAt?: string | undefined; fails?: number | undefined };
+type WalkRange = { from: string; to: string; id?: string | undefined; owed?: true | undefined; lost?: { from: string; to: string }[] | undefined; startedAt?: string | undefined; retryAt?: string | undefined; fails?: number | undefined };
 
 export type ScopeState = {
   state: "starting" | "history" | "live" | "needs_authorization" | "retired";
@@ -122,9 +135,13 @@ export type ScopeState = {
   highCommitted: Date | null;
   // Verified coverage (C1): where a complete, read live page sequence began, the last time one committed.
   coveredTo: Date | null;
+  // Where the live page sequence under way began, committed with its paged cursor.
+  seqFrom: Date | null;
   // Owed (C1): the earliest unproven point not yet claimed by a walk; one merged range to now.
   owedFrom: Date | null;
   historyDays: number;
+  // Walks whose listing already restarted from page 1 after a refused pagination cursor: one restart per listing.
+  pageRestarts: Walk[];
   // Where the baseline walk started (1970 for all history); kept after the walk ends.
   baselineFrom: Date | null;
   // A silent baseline's last page, kept while its scope is retired, so a reconnect resumes the walk instead of losing it.
@@ -183,7 +200,8 @@ export type Disposition = { outcome: "window_expired" | "repaired" | "retired" |
 export type ScopeEffect =
   | { kind: "disposition"; d: Disposition }
   | { kind: "event"; event: "source.resync_needed" | "source.resynced"; body: Record<string, Json> }
-  | { kind: "ingest_run"; status: "gap" | "retired" | null; detail?: string; error?: string; finished?: boolean }
+  // `failure`: why a pass failed, as decided here (product telemetry counts it; the error text stays local).
+  | { kind: "ingest_run"; status: "gap" | "retired" | null; detail?: string; error?: string; failure?: IngestFailure; finished?: boolean }
   | { kind: "purge" }
   // Resolves the scope's open `window_expired` rows inside `from`..`to` that overlap none of `except` (what the walk could not serve).
   | { kind: "resolve_window"; from: string; to: string; except: { from: string; to: string }[] };
@@ -199,6 +217,8 @@ export type ScopeEvent =
   | { kind: "committed"; run: string; walk: Walk; next: Cursor | undefined; done: boolean; high: Date | null; fetchedAt: Date; seqFrom?: Date | undefined; lost?: { from: string; to: string; why?: string | undefined }[]; unread?: true }
   // S4: the history listing was refused; its page restarts inside the same frozen range.
   | { kind: "repaired"; run: string; cursor: Cursor }
+  // S4: a walk's page cursor was refused; its listing restarts from page 1 with the same head and no gap.
+  | { kind: "restarted"; run: string; walk: Walk; page: string }
   // S4: the live cursor was refused; `live` is a fresh one from now, and everything since the last proven boundary is owed.
   | { kind: "relived"; run: string; live: Cursor; gap: Date | null }
   // A gap (C1): a reconnect, a pause, a connector's signal, an owner's or agent's replay "from T". Widens the owed range.
@@ -209,7 +229,7 @@ export type ScopeEvent =
   | { kind: "walkFailed"; run: string; error: string; retryAfterMs?: number | undefined }
   // S5: an error, a rate limit or a deadline. A rate limit is the vendor's pacing, not a fault: it waits exactly what the vendor asked
   // and is not a failure in a row (`fails`), so a first backfill over thousands of scopes is not backed off for hours by its own pace.
-  | { kind: "failed"; run: string; error: string; retryAfterMs?: number; rateLimited?: true }
+  | { kind: "failed"; run: string; error: string; retryAfterMs?: number; rateLimited?: true; overran?: true }
   // S5b: the vendor refused for authorization only; `url` is where the owner fixes it (the provider's page, or the board's
   // connect page the kernel fills in when the provider names none), and `walk` which read it refused.
   | { kind: "auth"; run: string; need: AuthNeed & { url: string }; walk: Walk }
@@ -225,7 +245,8 @@ export type ScopeEvent =
   | { kind: "retired"; purge: boolean; why?: string; bulk?: boolean; gap?: Date | null }
   // S9: the pass ended; `unfinished` when a walk stopped before `done`.
   // `wakes`: the doorbell count the pass saw before its last live read.
-  | { kind: "ended"; run: string; unfinished: boolean; delayMs?: number; wakes?: number }
+  // `walkYieldMs`: a recovery walk yielded for its own clock, leaving live polling on its cadence.
+  | { kind: "ended"; run: string; unfinished: boolean; delayMs?: number; walkYieldMs?: number; wakes?: number }
   // S10: the run died without ending the pass.
   | { kind: "lost"; run: string }
   // A run that found its account paused before reading anything gives the scope back: no pass happened, so none is recorded,
@@ -256,14 +277,17 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
       // wait is due by the new one. A failing or refused scope keeps its backoff.
       const due = new Date(now.getTime() + e.everyMs);
       const sooner = e.everyMs > 0 && (s.everyMs === 0 || e.everyMs < s.everyMs) && (s.state === "live" || s.state === "history") && s.liveRun === null && s.fails === 0 && s.auth === null && (s.nextAt === null || s.nextAt > due);
-      return { state: { ...s, retire: e.retire, historyDays: e.historyDays, everyMs: e.everyMs, ...(sooner ? { nextAt: due } : {}) }, effects: [] };
+      // A first connect whose scopes an ordinary listing declared first still owes its Day-0 window: fold the debt in and
+      // make a healthy idle scope walk it now.
+      const owed = e.owe ? { owedFrom: minDate(s.owedFrom, e.owe), baselineFrom: s.baselineFrom ?? e.owe, ...(s.liveRun === null && s.fails === 0 && s.auth === null ? { nextAt: minDate(s.nextAt, now) } : {}) } : {};
+      return { state: { ...s, retire: e.retire, historyDays: e.historyDays, everyMs: e.everyMs, ...(sooner ? { nextAt: due } : {}), ...owed }, effects: [] };
     }
     // A scope back from a disconnect keeps its activation, coverage and debt; any other restart is a fresh activation.
     const back = s && s.owedFrom !== null;
     return {
       state: {
-        state: "starting", retire: e.retire, liveSince: back ? s.liveSince : null, live: null, history: null, highCommitted: null, coveredTo: back ? s.coveredTo : null,
-        owedFrom: minDate(back ? s.owedFrom : null, e.owe), historyDays: e.historyDays, baselineFrom: back ? s.baselineFrom : (e.owe ?? null), baselineCursor: back ? s.baselineCursor : null, everyMs: e.everyMs, resync: null, nextAt: now, liveRun: null, fails: 0,
+        state: "starting", retire: e.retire, liveSince: back ? s.liveSince : null, live: null, history: null, highCommitted: null, coveredTo: back ? s.coveredTo : null, seqFrom: null,
+        owedFrom: minDate(back ? s.owedFrom : null, e.owe), historyDays: e.historyDays, pageRestarts: [], baselineFrom: back ? s.baselineFrom : (e.owe ?? null), baselineCursor: back ? s.baselineCursor : null, everyMs: e.everyMs, resync: null, nextAt: now, liveRun: null, fails: 0,
         lastError: null, auth: null, retiredAt: null,
       },
       effects: [],
@@ -282,7 +306,7 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
       const resume = hasHistory(s.historyDays) && s.baselineFrom?.getTime() === historyStart(s.historyDays, start).getTime() ? s.baselineCursor : null;
       const history = resume ?? (hasHistory(s.historyDays) && s.liveSince === null && s.owedFrom === null ? e.history : null);
       // `liveSince` is the instant before the live cursor was taken, so anything the cursor reads forward is news.
-      return { state: { ...s, state: history ? "history" : "live", live: e.live, history, baselineCursor: null, baselineFrom: resume ? s.baselineFrom : history ? historyStart(s.historyDays, s.liveSince ?? e.liveSince) : s.baselineFrom, liveSince: s.liveSince ?? e.liveSince, fails: 0, lastError: null, auth: null }, effects: [] };
+      return { state: { ...s, state: history ? "history" : "live", live: e.live, seqFrom: null, history, pageRestarts: [], baselineCursor: null, baselineFrom: resume ? s.baselineFrom : history ? historyStart(s.historyDays, s.liveSince ?? e.liveSince) : s.baselineFrom, liveSince: s.liveSince ?? e.liveSince, fails: 0, lastError: null, auth: null }, effects: [] };
     }
     case "committed": {
       if (!mine || !running(s)) return { refused: "superseded" };
@@ -292,15 +316,16 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
       // and a page the module read nothing for is no answer at all.
       const clear = s.auth === null || (s.auth.walk === e.walk && !e.unread);
       // Only a live page proves a replaced live cursor; a walk's page leaves that mark.
-      let next: ScopeState = { ...s, fails: 0, lastError: e.walk === "history" && s.lastError === RELIVED ? RELIVED : null, ...(clear ? { auth: null } : {}), ...(s.state === "needs_authorization" && clear ? { state: "live" as const } : {}) };
+      let next: ScopeState = { ...s, fails: 0, lastError: e.walk === "history" && s.lastError === RELIVED ? RELIVED : null, pageRestarts: e.done ? withoutRestart(s.pageRestarts, e.walk) : s.pageRestarts, ...(clear ? { auth: null } : {}), ...(s.state === "needs_authorization" && clear ? { state: "live" as const } : {}) };
       const lost = e.lost ?? [];
       if (e.walk === "live") {
         const cursor = e.next ?? (s.live && e.done ? dropPage(s.live) : s.live);
         // Coverage moves only when a read sequence finished, to where it began.
         const covered = e.done && !e.unread && e.seqFrom ? maxDate(s.coveredTo, e.seqFrom) : s.coveredTo;
-        next = { ...next, live: cursor, highCommitted: maxDate(s.highCommitted, e.high), coveredTo: covered };
+        next = { ...next, live: cursor, highCommitted: maxDate(s.highCommitted, e.high), coveredTo: covered, seqFrom: e.done ? null : (e.seqFrom ?? s.seqFrom) };
       } else if (e.done) {
-        if (s.resync) {
+        // A walk that read nothing cannot claim the range was resynced; it ends the walk and leaves any open gap for Resync.
+        if (s.resync && !e.unread) {
           const except = [...(s.resync.lost ?? []), ...lost];
           effects.push({ kind: "event", event: "source.resynced", body: { from: s.resync.from, to: s.resync.to } }, { kind: "resolve_window", from: s.resync.from, to: s.resync.to, except });
           effects.push({ kind: "disposition", d: { outcome: "resynced", why: `resynced ${s.resync.from} to ${s.resync.to}`, detail: { from: s.resync.from, to: s.resync.to } } });
@@ -320,18 +345,28 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
       if (!mine || s.state !== "history") return { refused: "superseded" };
       // The walk keeps its id and frozen range; only its page restarts.
       return {
-        state: { ...s, history: e.cursor },
+        state: { ...s, history: e.cursor, pageRestarts: withoutRestart(s.pageRestarts, "history") },
         effects: [
           { kind: "disposition", d: { outcome: "repaired", why: "the history cursor was refused; its walk restarts its page", detail: { walk: "history" } } },
           { kind: "ingest_run", status: "gap", detail: "history cursor refused; re-reading the walk's range from its start" },
         ],
       };
     }
+    case "restarted": {
+      if (!mine || !running(s)) return { refused: "superseded" };
+      const cursor = e.walk === "live" ? s.live : s.history;
+      if (!cursor) return { refused: "no cursor to restart" };
+      // A pagination cursor is not the head: the head keeps its position and the listing restarts from page 1 in place.
+      return {
+        state: { ...s, [e.walk === "live" ? "live" : "history"]: dropPage(cursor), pageRestarts: [...withoutRestart(s.pageRestarts, e.walk), e.walk] },
+        effects: [{ kind: "disposition", d: { outcome: "repaired", why: `the ${e.walk} page cursor was refused; its listing restarts from its first page`, detail: { walk: e.walk, page: e.page } } }],
+      };
+    }
     case "relived": {
       if (!mine || !running(s)) return { refused: "superseded" };
       // The replacement reads forward from now; what the dead cursor had not proven is owed and read back by a walk.
       return {
-        state: { ...s, live: e.live, owedFrom: minDate(s.owedFrom, e.gap), lastError: RELIVED },
+        state: { ...s, live: e.live, seqFrom: null, owedFrom: minDate(s.owedFrom, e.gap), lastError: RELIVED, pageRestarts: withoutRestart(s.pageRestarts, "live") },
         effects: [
           { kind: "disposition", d: { outcome: "repaired", why: "the live cursor was refused and replaced; its gap is owed", detail: { walk: "live" } } },
           { kind: "ingest_run", status: "gap", detail: "live cursor refused; reading on from now and recovering the gap" },
@@ -348,18 +383,18 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
     case "claim": {
       if (!mine || s.state !== "live" || s.owedFrom === null || s.resync !== null) return { refused: "nothing to claim" };
       const from = s.owedFrom.toISOString();
-      return { state: { ...s, state: "history", history: { kind: "time", high: from }, resync: { from, to: e.to.toISOString(), id: e.id, owed: true, lost: [] }, owedFrom: null }, effects: [] };
+      return { state: { ...s, state: "history", history: { kind: "time", high: from }, resync: { from, to: e.to.toISOString(), id: e.id, owed: true, lost: [], startedAt: now.toISOString() }, owedFrom: null }, effects: [] };
     }
     case "walkFailed": {
       if (!mine || s.state !== "history" || !s.resync) return { refused: "superseded" };
       const fails = (s.resync.fails ?? 0) + 1;
       const retryAt = new Date(now.getTime() + backoff(fails, s.everyMs, e.retryAfterMs)).toISOString();
-      return { state: { ...s, resync: { ...s.resync, fails, retryAt }, lastError: e.error.slice(0, 500) }, effects: [{ kind: "ingest_run", status: null, error: `history walk: ${e.error.slice(0, 480)}` }] };
+      return { state: { ...s, resync: { ...s.resync, fails, retryAt }, lastError: e.error.slice(0, 500) }, effects: [{ kind: "ingest_run", status: null, error: `history walk: ${e.error.slice(0, 480)}`, failure: "walk" }] };
     }
     case "failed": {
       if (!mine || !running(s)) return { refused: "superseded" };
       const fails = e.rateLimited ? s.fails : s.fails + 1;
-      const effects: ScopeEffect[] = [{ kind: "ingest_run", status: null, error: e.error.slice(0, 500) }];
+      const effects: ScopeEffect[] = [{ kind: "ingest_run", status: null, error: e.error.slice(0, 500), failure: e.rateLimited ? "rate_limited" : e.overran ? "overran" : "error" }];
       // A transient failure (a timeout, a 5xx, a rate limit) never starts or deepens an authorization backoff: a scope already
       // waiting for the owner keeps that state and its next try, and one that is healthy backs off as it always has.
       const retry = new Date(now.getTime() + (e.rateLimited ? Math.max(e.retryAfterMs ?? 0, RATE_LIMIT_MIN_MS) : backoff(fails, s.everyMs, e.retryAfterMs)));
@@ -385,7 +420,7 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
       const state = wait > 0 && s.state !== "starting" ? (s.history !== null ? "history" : "needs_authorization") : s.state;
       return {
         state: { ...s, state, liveRun: null, fails: s.fails + 1, lastError: message, auth: { ...e.need, message, fails, walk: e.walk }, nextAt: new Date(now.getTime() + (wait || s.everyMs)) },
-        effects: [{ kind: "ingest_run", status: null, error: message }],
+        effects: [{ kind: "ingest_run", status: null, error: message, failure: "auth" }],
       };
     }
     case "resume": {
@@ -399,13 +434,13 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
       // The scope polls at its normal cadence now. A history walk it was partway through is dropped (the live cursor is still
       // good, so no range is lost).
       const state = s.state === "needs_authorization" ? "live" : s.state;
-      return { state: { ...s, state, auth: null, fails: 0, lastError: null, history: state === "history" ? s.history : null, resync: state === "history" ? s.resync : null, nextAt: now }, effects: [] };
+      return { state: { ...s, state, auth: null, fails: 0, lastError: null, history: state === "history" ? s.history : null, resync: state === "history" ? s.resync : null, pageRestarts: state === "history" ? s.pageRestarts : withoutRestart(s.pageRestarts, "history"), nextAt: now }, effects: [] };
     }
     case "expired": {
       if (!mine || !running(s) || !s.live) return { refused: "superseded" };
       // What the vendor no longer lists is recorded with its bounds; the scope reads on.
       return {
-        state: { ...s, state: s.state === "history" ? "live" : s.state, liveRun: null, nextAt: now, history: null, resync: null },
+        state: { ...s, state: s.state === "history" ? "live" : s.state, liveRun: null, nextAt: now, history: null, resync: null, pageRestarts: withoutRestart(s.pageRestarts, "history") },
         effects: [
           { kind: "disposition", d: { outcome: "window_expired", why: e.why, detail: { from: e.from, to: e.to } } },
           { kind: "event", event: "source.resync_needed", body: { from: e.from, to: e.to } },
@@ -416,7 +451,9 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
       // A retired scope or one whose source tables hold no rows: keep its live position (a fresh one from now when it has
       // none) and walk history when the source keeps one. A source with no history (a feed) just reads forward from it.
       // A kept cursor keeps its checkpoints.
-      return { state: { ...s, state: e.history ? "history" : "live", liveSince: e.liveSince, live: e.live, history: e.history, baselineCursor: null, baselineFrom: e.history ? new Date(e.from) : s.baselineFrom, resync: e.history ? { from: e.from, to: e.to } : null, nextAt: now, liveRun: null, highCommitted: e.kept ? s.highCommitted : null, coveredTo: e.kept ? s.coveredTo : null, owedFrom: e.kept ? s.owedFrom : null, fails: 0, lastError: null, auth: null, retiredAt: null }, effects: [] };
+      // A starting scope keeps any range it already owes (Day 0, or created after activation): its rebuild is a silent
+      // baseline, and the recovery walk reads the debt afterward.
+      return { state: { ...s, state: e.history ? "history" : "live", liveSince: e.liveSince, live: e.live, seqFrom: e.kept ? s.seqFrom : null, history: e.history, pageRestarts: [], baselineCursor: null, baselineFrom: e.history ? new Date(e.from) : s.baselineFrom, resync: e.history ? { from: e.from, to: e.to, startedAt: now.toISOString() } : null, nextAt: now, liveRun: null, highCommitted: e.kept ? s.highCommitted : null, coveredTo: e.kept ? s.coveredTo : null, owedFrom: e.kept || s.state === "starting" ? s.owedFrom : null, fails: 0, lastError: null, auth: null, retiredAt: null }, effects: [] };
     }
     case "retired": {
       if (s.state === "retired") return { refused: "already retired" };
@@ -430,10 +467,24 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
       // A silent baseline in flight (no owed walk) keeps its cursor while the scope is retired: its return resumes the
       // walk, so the records it had not reached are still read. A purge forgets it with the rows.
       const baselineCursor = e.gap !== undefined && !e.purge && s.resync === null ? s.history : null;
-      return { state: { ...s, state: "retired", retiredAt: now, liveRun: null, nextAt: null, history: null, resync: null, baselineCursor, auth: null, owedFrom }, effects };
+      return { state: { ...s, state: "retired", retiredAt: now, liveRun: null, nextAt: null, history: null, resync: null, pageRestarts: [], baselineCursor, auth: null, owedFrom }, effects };
     }
     case "ended": {
       if (!mine) return { refused: "superseded" };
+      if (s.state === "history" && s.resync !== null && e.walkYieldMs !== undefined) {
+        const until = new Date(now.getTime() + e.walkYieldMs);
+        const cadence = s.everyMs === 0 ? null : new Date(now.getTime() + s.everyMs);
+        const woken = e.wakes !== undefined && (s.wakes ?? 0) > e.wakes ? now : null;
+        // A live read unfinished beside the walk yields sooner than the walk's own clock.
+        const pending = e.delayMs !== undefined && Number.isFinite(e.delayMs) ? new Date(now.getTime() + Math.max(1, e.delayMs)) : null;
+        const next = minDate(cadence, until, woken, pending);
+        const held = s.nextAt && s.nextAt > now ? s.nextAt.getTime() : 0;
+        const nextAt = next ? new Date(Math.max(next.getTime(), held)) : next;
+        return {
+          state: { ...s, resync: { ...s.resync, retryAt: until.toISOString() }, liveRun: null, nextAt },
+          effects: [{ kind: "ingest_run", status: null, finished: !e.unfinished }],
+        };
+      }
       const cadence = e.unfinished ? now : s.everyMs === 0 ? null : new Date(now.getTime() + s.everyMs);
       // Owed work with no walk in flight is due now (a walk to claim); a walk waiting out its own retry is due when that ends,
       // and debt that came meanwhile waits for it (the walk's end claims it).
@@ -467,79 +518,5 @@ const dropPage = (c: Cursor): Cursor => {
   const { page: _page, ...rest } = c;
   return rest;
 };
+const withoutRestart = (restarts: readonly Walk[], walk: Walk): Walk[] => restarts.filter((w) => w !== walk);
 const maxDate = (a: Date | null, b: Date | null) => (a && b ? (a > b ? a : b) : (a ?? b));
-
-// Routing (Task 5): what the router does with one logged event, in this order (rule 0 first). The shell loads the inputs.
-export type Teammate = { id: string; key: string; name: string };
-export type OpenClaim = { id: string; agent: string; state: "pending" | "filed"; message: string; taskOpen: boolean };
-export type RouteInput = {
-  // A copy the settle run appended (its `summon_releases` row exists): a host fact, never a worker field.
-  released: boolean;
-  attests: boolean;
-  // The event's source declares a summon reaction and the event is a person's message.
-  summonable: boolean;
-  // The owner's `summon` setting, read in the router's transaction: off opens no new claim (existing ones still hold their lines).
-  on: boolean;
-  // The agent's own reply coming back (a sent message's id, or the owner's text ending with the signature).
-  echo: boolean;
-  // `owner`: the logged sender is the owner as the attesting connection verified it (the actor, never the body).
-  owner: boolean;
-  fields: { from_owner?: unknown; to_agent?: unknown; entry?: unknown; text?: string };
-  claims: OpenClaim[];
-  roster: Teammate[];
-};
-export type Route =
-  | { route: "released" }
-  // `declined`: summons are off and this message would have opened a claim.
-  | { route: "deliver"; strip: boolean; close: string[]; declined?: true }
-  | { route: "echo"; strip: boolean }
-  // `ack`: the message names a teammate who already holds the conversation; its line goes to that claim, and it still takes its own 👀.
-  | { route: "pending"; strip: boolean; attach: string[]; open: Teammate[]; filed: string[]; close: string[]; declined?: true; ack?: true }
-  | { route: "held"; strip: boolean; filed: string[]; close: string[]; declined?: true; ack?: true };
-
-const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
-// The teammates a message summons, by key: `cc <Name>`, `cc: <Name>`, `@<Name>` (each optionally `@AidenHQ` after the
-// name) or a bare `<Name>@AidenHQ`, case-insensitive and word-bounded. With `vocative` (the owner's own words only), a message
-// that opens by calling the teammate by name also summons it: `<Name>, …` or `<Name>: …` (after an optional "hey" or "hi").
-// A plain mention of a name never summons.
-export function matchSummons(text: string, roster: readonly Pick<Teammate, "key" | "name">[], o: { vocative?: boolean } = {}): string[] {
-  const out: string[] = [];
-  for (const t of roster) {
-    const names = [...new Set([t.name.trim(), t.name.replace(/\s+/g, "")])].filter(Boolean).map((n) => esc(n).replace(/ +/g, "\\s+"));
-    if (!names.length) continue;
-    const n = `(?:${names.join("|")})`;
-    const end = "(?![\\w@-]|\\.\\w)";
-    const re = new RegExp(`(?:^|[^\\w@.])(?:cc(?:\\s*:\\s*|\\s+)@?${n}(?:@aidenhq)?|@${n}(?:@aidenhq)?|${n}@aidenhq)${end}`, "iu");
-    const called = o.vocative === true && new RegExp(`^\\s*(?:(?:hey|hi)\\s+)?${n}\\s*[,:]`, "iu").test(text);
-    if ((called || re.test(text)) && !out.includes(t.key)) out.push(t.key);
-  }
-  return out;
-}
-
-export function route(i: RouteInput): Route {
-  if (i.released) return { route: "released" };
-  const f = i.fields;
-  // Owner fields from a connection that does not attest are dropped (and recorded); routing goes on without them.
-  const strip = !i.attests && (f.from_owner !== undefined || f.to_agent !== undefined || f.entry !== undefined);
-  const owner = i.attests && i.owner;
-  const reach = i.attests && typeof f.to_agent === "string" && f.to_agent ? f.to_agent : undefined;
-  if (i.echo) return { route: "echo", strip };
-  if (!i.summonable) return { route: "deliver", strip, close: [] };
-  // A filed claim whose task closed no longer holds its conversation.
-  const close = i.claims.filter((c) => c.state === "filed" && !c.taskOpen).map((c) => c.id);
-  const open = i.claims.filter((c) => !close.includes(c.id));
-  const busy = new Set(open.map((c) => c.agent));
-  const named = owner && !reach ? matchSummons(f.text ?? "", i.roster, { vocative: true }) : reach === "*" ? matchSummons(f.text ?? "", i.roster, { vocative: owner }) : [];
-  const keys = reach && reach !== "*" ? [reach] : named;
-  const wanted = i.roster.filter((t) => keys.includes(t.key) && !busy.has(t.id));
-  const opens = i.on ? wanted : [];
-  // A line reaches every teammate holding the conversation: attached to each pending claim, a comment on each filed task.
-  const pending = open.filter((c) => c.state === "pending").map((c) => c.id);
-  const filed = open.filter((c) => c.state === "filed").map((c) => c.id);
-  const declined = wanted.length && !i.on ? { declined: true as const } : {};
-  const ack = i.on && i.roster.some((t) => keys.includes(t.key) && busy.has(t.id)) ? { ack: true as const } : {};
-  if (opens.length || pending.length) return { route: "pending", strip, attach: pending, open: opens, filed, close, ...declined, ...ack };
-  if (filed.length) return { route: "held", strip, filed, close, ...declined, ...ack };
-  return { route: "deliver", strip, close, ...declined };
-}

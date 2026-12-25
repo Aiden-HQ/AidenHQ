@@ -1,6 +1,7 @@
 // The read tools. They read the adapter's own session store (WhatsApp keeps no server-side history, and nothing marks anything read);
 // every message text and name is fenced as untrusted data. The kernel reaches them with the adapter's bearer alone: a read needs no
 // signed authorization.
+import { fail, json } from "@aidenhq/core-sdk/adapter-serve";
 import { fence } from "@aidenhq/core-sdk/fence";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
@@ -8,8 +9,6 @@ import { kindOf, type Aliases, type Excluded, type Me } from "./filter.js";
 import type { Store } from "./store.js";
 
 export const NOT_CONNECTED = "WhatsApp isn't connected: pair it from its setup page";
-export const json = (v: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(v) }] });
-export const fail = (text: string) => ({ isError: true, content: [{ type: "text" as const, text }] });
 export const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 // A chat id is its canonical form: no dot (whatsmeow reads `123.0@...` as the same recipient as `123@...`, which would slip past a chat exclusion).

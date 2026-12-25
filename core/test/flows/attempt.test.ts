@@ -3,7 +3,8 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { AttemptId, type Actor, type AgentId, type TaskId } from "../../src/kinds/index.ts";
 import { engineUpkeep } from "../../src/engine/index.ts";
-import { assign, comment, createTask, fleetStatus, ONE_RUN, retry, startScheduler, type AttemptCtx } from "../../src/work/index.ts";
+import { recordNotice } from "../../src/events/index.ts";
+import { assign, comment, createTask, fleetStatus, ONE_RUN, reopen, retry, startScheduler, stop, type AttemptCtx } from "../../src/work/index.ts";
 import { external, world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
 
@@ -147,6 +148,54 @@ test("an unanswered question expires once, for every replay", async () => {
   await say(task, "late answer");
   await w.settled(task, 2);
   expect((await w.pending(a, task)).revision).toBe(String(BigInt(before) + 1n));
+});
+
+// A run's end clears only the task's wait on that run: one naming it, or (a Stop) a predecessor no live run can answer.
+test("a run's end releases the wait it held and nothing else", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  const gate = latch();
+  const waitOn = (run: string | undefined) => JSON.stringify({ kind: "decision", ...(run ? { run } : {}), wait: `o:decision:${randomUUID()}`, decision: randomUUID() });
+  const park = (task: TaskId, run: string | undefined) => w.q("update core.tasks set status = 'waiting_owner', waiting_on = $2 where id = $1", [task, waitOn(run)]);
+  const row = async (task: TaskId) => (await w.q("select status, waiting_on is null as clear, updated_at from core.tasks where id = $1", [task]))[0];
+  w.bodies.set(a, async (ctx) => {
+    if (said(ctx).includes("fail")) {
+      await park(ctx.task, ctx.attempt);
+      throw new Error("boom");
+    }
+    if (said(ctx).includes("hold")) await gate.promise;
+    return {};
+  });
+
+  const failing = await w.task(a, { title: "fails while waiting" });
+  await say(failing, "fail");
+  await until("the failed run", async () => (await w.attempts(failing)).some((r) => r.state === "failed"));
+  expect(await row(failing)).toMatchObject({ status: "open", clear: true });
+
+  // A detached wait (no run) outlives a failed run, and the row is left untouched.
+  const detached = await w.task(a, { title: "detached wait" });
+  await w.settled(detached);
+  await park(detached, undefined);
+  let before: unknown;
+  w.bodies.set(a, async (ctx) => {
+    before = await row(ctx.task);
+    throw new Error("boom");
+  });
+  await say(detached, "again");
+  await until("the failed run", async () => (await w.attempts(detached)).some((r) => r.state === "failed"));
+  expect(await row(detached)).toEqual(before);
+  expect(before).toMatchObject({ status: "waiting_owner", clear: false });
+
+  // A Stop also ends a wait an engine replacement left naming the stopped run's predecessor.
+  w.bodies.set(a, async (ctx) => (said(ctx).includes("hold") ? await gate.promise : undefined, {}));
+  const held = await w.task(a, { title: "held" });
+  await w.settled(held);
+  await say(held, "hold");
+  await until("the held run", async () => (await w.attempts(held)).some((r) => r.state === "running"));
+  await park(held, randomUUID());
+  expect(await w.tx((x) => stop(x, held, w.owner))).toBe(true);
+  expect(await row(held)).toMatchObject({ status: "open", clear: true });
+  gate.resolve();
 });
 
 test("a retry starts with the authority a reply lowered", async () => {
@@ -317,6 +366,22 @@ test("a replayed ask finds the stored answer", async () => {
   expect((await w.q("select 1 from core.inputs where body->>'kind' = 'child.needs'")).length).toBe(1);
 });
 
+test("an ask is refused while a question notice waits on the owner", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  let answer: unknown;
+  w.bodies.set(a, async (ctx) => {
+    if (!assigned(ctx)) return {};
+    await w.tx((x) => recordNotice(x.tx, x.ws, { source: "core", key: "pending-question", actor: { kind: "system" }, task: ctx.task, notice: { kind: "decision", text: "Which vendor?" } }));
+    answer = await ctx.ask("q", "Which vendor?");
+    return {};
+  });
+  const task = await w.task(a);
+  await w.settled(task);
+  expect(answer).toEqual({ kind: "refused", code: "notify_limit", why: expect.stringContaining("A question is already waiting for the owner's answer on this task.") });
+  expect((await w.q("select 1 from core.comments where task_id = $1", [task])).length).toBe(0);
+});
+
 test("a refused run is an authority decision: its agent still holds the task, and the owner is told nothing", async () => {
   w = await world();
   const a = await w.agent("a");
@@ -376,7 +441,8 @@ test("reassignment immediately before finish refuses the outcome", async () => {
   await w.settled(task2, 2);
   const runs = await w.attempts(task2);
   expect(runs.map((r) => [r.agent_id, r.state])).toEqual([[a, "superseded"], [b, "done"]]);
-  expect((await w.pending(b, task2)).acked).toBe("1");
+  // The new agent acked the work it took over and its own assignment.
+  expect((await w.pending(b, task2)).acked).toBe("2");
 });
 
 // Puts a finished engine task back in the queue, as a crash before its last checkpoint would.
@@ -501,8 +567,10 @@ test("missed schedule slots fire once", async () => {
     `select s.id, s.last_slot,
        (select coalesce(array_agg(i.key order by i.key), '{}') from core.inputs i where i.key like 'schedule:%') as keys,
        (select count(*)::int from core.tasks t where t.title = 'daily') as tasks,
-       (select count(*)::int from core.tasks t where t.title = 'daily' and t.schedule_id = s.id) as linked
+       (select count(*)::int from core.tasks t where t.title = 'daily' and t.schedule_id = s.id) as linked,
+       (select count(*)::int from core.tasks t where t.title = 'daily' and $1 = any(t.labels)) as labelled
      from core.schedules s`,
+    [ONE_RUN],
   );
   const last = new Date(snap.last_slot).getTime();
   // The cursor stops at the current real minute: a slot filed early would move it past.
@@ -512,6 +580,114 @@ test("missed schedule slots fire once", async () => {
   expect(snap.keys).toEqual(slots.map((slot) => `schedule:${snap.id}:${slot}`).sort());
   expect(snap.tasks).toBe(slots.length);
   expect(snap.linked).toBe(slots.length);
+  expect(snap.labelled).toBe(slots.length);
+});
+
+test("a scheduled fire that ends done without closing closes its task, while one that files a child stays open", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  const b = await w.agent("b");
+  // A fire whose body files an open child has something armed on its task; a plain fire ends with nothing armed and closes.
+  w.bodies.set(a, async (ctx) => {
+    if ((await w.q("select title from core.tasks where id = $1", [ctx.task]))[0]?.title === "holds") {
+      await w.tx((x) => createTask(x, { title: "child", body: "Help.", assignee: { agent: b }, parent: ctx.task, by: w.owner, authority: "owner" }));
+    }
+    return {};
+  });
+  w.bodies.set(b, async () => ({}));
+  // An hour ahead, so the world's own scheduler (on the real clock) never sees these slots as due.
+  const at = new Date(Math.floor(Date.now() / 60_000) * 60_000 + 3_600_000);
+  const add = (title: string) =>
+    w.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at) values ($1, $2, $3, '* * * * *', 'UTC', $4)", [w!.ws, a, JSON.stringify({ title }), at]);
+  await add("closes");
+  await add("holds");
+  const s = startScheduler(w.core.store, { engine: w.core.engine, now: () => at, attests: () => false });
+  try {
+    // The schedule lane files in parallel with the due lane, and the agent runs one at a time: pass until both have run.
+    await until(
+      "both scheduled fires to finish",
+      async () => {
+        await s.pass();
+        const [r] = await w.q("select count(*)::int as n from core.attempts a join core.tasks t on t.id = a.task_id where t.title in ('closes', 'holds') and a.state <> 'running'");
+        return r.n === 2;
+      },
+      20_000,
+    );
+  } finally {
+    await s.close();
+  }
+  const idOf = async (title: string) => {
+    const row = (await w.q("select id, labels from core.tasks where title = $1", [title]))[0];
+    return row as { id: TaskId; labels: string[] } | undefined;
+  };
+  const attemptOf = async (title: string) => (await w.q("select a.state from core.attempts a join core.tasks t on t.id = a.task_id where t.title = $1 order by a.started_at desc limit 1", [title]))[0]?.state;
+  const closes = (await until("the closing fire's task", () => idOf("closes")))!.id;
+  const holds = (await until("the holding fire's task", () => idOf("holds")))!.id;
+  expect(await attemptOf("closes")).toBe("done");
+  expect(await attemptOf("holds")).toBe("done");
+  expect(await status(closes)).toBe("done");
+  expect(await status(holds)).toBe("open");
+  expect((await idOf("closes"))!.labels).toContain(ONE_RUN);
+  expect((await idOf("holds"))!.labels).toContain(ONE_RUN);
+  expect(await w.q("select 1 from core.tasks where title = 'child'")).toHaveLength(1);
+});
+
+test("a one-run task with a requester stays open when its run ends done, so its close cannot race a later wait", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  const b = await w.agent("b");
+  w.bodies.set(a, async () => ({}));
+  w.bodies.set(b, async () => ({}));
+  const parent = await w.task(b, { title: "asks" });
+  const child = await w.tx((x) => createTask(x, { title: "child", assignee: { agent: a }, parent, by: w.owner, authority: "owner", labels: [ONE_RUN] }));
+  await w.settled(child);
+  expect(await status(child)).toBe("open");
+  expect(await w.q("select 1 from core.effects where effect_key = $1", [`one-run-close:${child}`])).toHaveLength(0);
+});
+
+test("a module wait's system comment on a one-run task its run auto-closed reopens it, while an unrelated system comment does not", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  const gate = latch();
+  let runs = 0;
+  w.bodies.set(a, async () => {
+    runs++;
+    if (runs === 2) await gate.promise;
+    return {};
+  });
+  const task = await w.tx((x) => createTask(x, { title: "fires", assignee: { agent: a }, by: w.owner, authority: "owner", labels: [ONE_RUN] }));
+  await w.settled(task);
+  expect(await status(task)).toBe("done");
+  // Ship's merge note on a task that never armed a wait is not a wake: the task stays closed.
+  await w.tx((x) => comment(x, task, { body: "the PR merged", by: { kind: "system" } }));
+  expect(await status(task)).toBe("done");
+  // A module's wait ending can land after the one-run close: it reopens the task and is owed as its next input.
+  await w.tx((x) => comment(x, task, { body: "the waited-on PR merged", by: { kind: "system" }, wake: true }));
+  expect(await status(task)).toBe("open");
+  await until("the reopened run", async () => runs === 2);
+  gate.resolve();
+  await w.settled(task, 2);
+});
+
+test("an explicit reopen clears the one-run close marker, so the next finished run closes the task again", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  let runs = 0;
+  w.bodies.set(a, async () => {
+    runs++;
+    return {};
+  });
+  const task = await w.tx((x) => createTask(x, { title: "reopened", assignee: { agent: a }, by: w.owner, authority: "owner", labels: [ONE_RUN] }));
+  await w.settled(task);
+  expect(await status(task)).toBe("done");
+  expect(await w.q("select 1 from core.effects where effect_key = $1", [`one-run-close:${task}`])).toHaveLength(1);
+  await w.tx((x) => reopen(x, task, { by: w.owner, authority: "owner" }));
+  expect(await status(task)).toBe("open");
+  expect(await w.q("select 1 from core.effects where effect_key = $1", [`one-run-close:${task}`])).toHaveLength(0);
+  await w.settled(task, 2);
+  expect(await status(task)).toBe("done");
+  expect(await w.q("select 1 from core.effects where effect_key = $1", [`one-run-close:${task}`])).toHaveLength(1);
+  expect(runs).toBe(2);
 });
 
 test("a wedged earlier step never holds a due routine: its lane files and starts it, and steps record their duration", async () => {
@@ -630,31 +806,107 @@ test("skip_if_active: an overlapping slot is skipped and recorded, a slot after 
   }
   let at = new Date(minute);
   const s = startScheduler(w.core.store, { engine: w.core.engine, now: () => at, attests: () => false });
-  await s.pass();
-  const titles = async () => (await w.q("select id from core.tasks where title = 'daily'")).map((r) => r.id as TaskId);
-  // Three slots were due: the first filed, the others found it running.
-  expect(await titles()).toHaveLength(1);
-  expect(await w.events("schedule.skipped")).toHaveLength(2);
-  await entered.promise;
-  at = new Date(minute + 60_000);
-  await s.pass();
-  expect(await titles()).toHaveLength(1);
-  expect(await w.events("schedule.skipped")).toHaveLength(4);
-  const second = latch();
-  w.bodies.set(a, async () => {
-    await second.promise;
+  try {
+    const titles = async () => (await w.q("select id from core.tasks where title = 'daily'")).map((r) => r.id as TaskId);
+    const skipped = async () => (await w.events("schedule.skipped")).length;
+    // A slot whose routine a delivery is working defers to the next pass: pass until the expected state is reached.
+    const passUntil = (what: string, done: () => Promise<boolean>) =>
+      until(what, async () => {
+        await s.pass();
+        return await done();
+      });
+    // Three slots were due: the first filed, the others found it running.
+    await passUntil("the first slot files and the others skip", async () => (await titles()).length === 1 && (await skipped()) === 2);
+    await entered.promise;
+    at = new Date(minute + 60_000);
+    await passUntil("the next slots skip", async () => (await skipped()) === 4);
+    expect(await titles()).toHaveLength(1);
+    const second = latch();
+    w.bodies.set(a, async () => {
+      await second.promise;
+      return {};
+    });
+    gate.resolve();
+    const [first] = await titles();
+    await w.settled(first as TaskId);
+    at = new Date(minute + 120_000);
+    // Both lines are due again: one files, the other sees it running.
+    await passUntil("one line files and the other skips", async () => (await titles()).length === 2 && (await skipped()) === 5);
+    second.resolve();
+  } finally {
+    await s.close();
+  }
+});
+
+test("skip_if_active: a routine's subscription standing task holds its cron slot, which files once that run ends", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  // The standing task's run holds the gate; a cron run (schedule_id set) ends at once.
+  const entered = latch();
+  const gate = latch();
+  w.bodies.set(a, async (ctx) => {
+    const [row] = await w.q("select schedule_id from core.tasks where id = $1", [ctx.task]);
+    if (row?.schedule_id == null) {
+      entered.resolve();
+      await gate.promise;
+    }
     return {};
   });
-  gate.resolve();
-  const [first] = await titles();
-  await w.settled(first as TaskId);
-  at = new Date(minute + 120_000);
-  await s.pass();
-  second.resolve();
-  await s.close();
-  // Both lines are due again: one files, the other sees it running.
-  expect(await titles()).toHaveLength(2);
-  expect(await w.events("schedule.skipped")).toHaveLength(5);
+  // An hour on, so the world's own scheduler (on the real clock) never sees the slot as due.
+  const minute = Math.floor((Date.now() + 3_600_000) / 60_000) * 60_000;
+  const schedule = z.object({ id: z.string() }).parse(
+    (
+      await w.q(
+        `insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at, module, key)
+         values ($1, $2, '{"title": "daily", "body": "events", "concurrency": "skip_if_active"}', '* * * * *', 'UTC', $3, 't', 't.daily') returning id`,
+        [w.ws, a, new Date(minute)],
+      )
+    )[0],
+  );
+  // The routine's event subscription, held by a standing task of its own (no schedule_id), with no events of its own to read.
+  const filter = JSON.stringify({ connection: "t.none", resource: "*" });
+  const ws = w.ws;
+  const standing = await w.tx(async (x) => {
+    const id = await createTask(x, { title: "daily", body: "events", assignee: { agent: a }, by: { kind: "schedule", schedule: schedule.id, standing: true }, authority: "owner" });
+    await x.tx.query(
+      `insert into core.subscriptions (workspace_id, owner_kind, agent_id, routine, schedule_id, task_id, filter, position, kinds)
+       values ($1, 'agent', $2, 't.daily', $3, $4, $5, (select coalesce(max(position), 0) from events.log where workspace_id = $1), '{t.none}')`,
+      [ws, a, schedule.id, id, filter],
+    );
+    return id;
+  });
+  await entered.promise;
+  let at = new Date(minute);
+  const s = startScheduler(w.core.store, { engine: w.core.engine, now: () => at, attests: () => false });
+  try {
+    const cronRuns = async () => (await w.q("select id from core.tasks where title = 'daily' and schedule_id is not null")).map((r) => r.id as TaskId);
+    // A slot whose routine a delivery is working defers to the next pass: pass until the expected state is reached.
+    const passUntil = (what: string, done: () => Promise<boolean>) =>
+      until(what, async () => {
+        await s.pass();
+        return await done();
+      });
+    // The cron slot found the standing task live: it filed nothing and said why.
+    await passUntil("the cron slot skips", async () => (await w.events("schedule.skipped")).length === 1);
+    expect(await cronRuns()).toHaveLength(0);
+    // Once the standing run ends and answers its input, the next slot files a run of its own.
+    gate.resolve();
+    // The run's finish transaction also answers its input; wait for the run to end, or the next slot can still see it live.
+    await w.settled(standing);
+    await until(
+      "the standing run answers its input",
+      async () => {
+        const p = await w.pending(a, standing);
+        return p !== undefined && BigInt(p.revision) === BigInt(p.acked);
+      },
+      5_000,
+    );
+    at = new Date(minute + 60_000);
+    await passUntil("the next slot files a run", async () => (await cronRuns()).length === 1);
+    expect(await w.events("schedule.skipped")).toHaveLength(1);
+  } finally {
+    await s.close();
+  }
 });
 
 test("only_if open_work: a slot passes unrun, with its reason, until the agent has an open task of its own", async () => {
@@ -839,7 +1091,7 @@ test("the kernel heartbeat writes a suspend mark for a host sleep and a boot mar
     dateNow.mockReturnValue(ms);
     await sched.pass();
   };
-  const beatRow = async () => (await w.q("select at, boot, uptime_ms, events from core.kernel_heartbeat where workspace_id = $1", [w.ws]))[0];
+  const beatRow = async () => (await w.q("select at, boot, writers_at, uptime_ms, events from core.kernel_heartbeat where workspace_id = $1", [w.ws]))[0];
   const marks = async () => ((await beatRow()).events as { kind: string }[]).map((e) => e.kind);
   const count = async (kind: string) => (await marks()).filter((k) => k === kind).length;
   // Boot marks written after a given instant (the row's first write already carries one for this process's start).
@@ -850,14 +1102,22 @@ test("the kernel heartbeat writes a suspend mark for a host sleep and a boot mar
   await pass(base + 120_000);
   const first = await beatRow();
   expect(await count("boot")).toBe(1);
+  // `writers_at` is when writers opened, kept apart from the process boot backing the heartbeat's evidence.
+  expect(new Date(first.writers_at).getTime()).toBe(base);
+  expect(new Date(first.boot).getTime()).toBe(base - 100_000);
 
   // A host sleep: wall time jumps 20 minutes while the monotonic clock does not move. The process start (`boot`) does not
   // move, a suspend mark is written, and no boot mark is added (that would name a restart that did not happen).
   await pass(base + 20 * 60_000);
   const slept = await beatRow();
   expect(new Date(slept.boot).getTime()).toBe(new Date(first.boot).getTime());
+  expect(new Date(slept.writers_at).getTime()).toBe(base);
   expect(await count("suspend")).toBe(1);
   expect(await bootsAfter(new Date(first.at))).toBe(0);
+  // The suspend mark records how long the host slept so delivery lag can exclude it.
+  const suspend = ((await beatRow()).events as { kind: string; ms?: number; prev_at?: string }[]).find((e) => e.kind === "suspend");
+  expect(suspend?.ms).toBe(1_080_000);
+  expect(new Date(suspend?.prev_at ?? 0).getTime()).toBe(new Date(first.at).getTime());
 
   // A restart: the process's own uptime goes back down (a new process), so a boot mark is added. The wall clock is only two
   // minutes on, so no second suspend fires.
@@ -866,7 +1126,24 @@ test("the kernel heartbeat writes a suspend mark for a host sleep and a boot mar
   expect(Number((await beatRow()).uptime_ms)).toBe(5000);
   // The boot mark is the point: it is written when the process restarted (uptime dropped).
   expect(await bootsAfter(new Date(first.at))).toBeGreaterThanOrEqual(1);
+  // The gap since the last beat before the restart is recorded on the boot mark: the host may have slept through it.
+  const reboot = ((await beatRow()).events as { kind: string; at: string; ms?: number }[]).filter((e) => e.kind === "boot" && new Date(e.at) > new Date(first.at)).at(-1);
+  expect(reboot?.ms).toBe(2 * 60_000);
+  expect(await count("suspend")).toBe(1);
+  await sched.close();
+  // A quick restart whose new process has a higher uptime than the old one: the new writers' open is what names the
+  // restart, so it still writes only a boot mark, never a bogus suspend.
+  const restarted = base + 23 * 60_000;
+  uptimeS = 10;
+  at = new Date(restarted);
+  dateNow.mockReturnValue(restarted);
+  const sched2 = startScheduler(w.core.store, { engine: w.core.engine, now: () => at, attests: () => false });
+  await sched2.pass();
+  expect(await bootsAfter(new Date(first.at))).toBeGreaterThanOrEqual(2);
+  const quick = ((await beatRow()).events as { kind: string; at: string; ms?: number }[]).filter((e) => e.kind === "boot" && new Date(e.at) > new Date(first.at)).at(-1);
+  expect(quick?.ms).toBe(60_000);
+  expect(await count("suspend")).toBe(1);
+  await sched2.close();
   uptime.mockRestore();
   dateNow.mockRestore();
-  await sched.close();
 }, 30_000);

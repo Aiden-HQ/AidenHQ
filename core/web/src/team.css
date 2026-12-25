@@ -1,30 +1,97 @@
-/* Team (Team.tsx) and a teammate's page (Teammate.tsx): layout only; the kit draws the parts. */
+/* Team (Team.tsx), Add (Add.tsx) and the agent page's Chat tab (AgentChat.tsx): layout only; the kit draws the parts. */
 .team-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 20rem), 1fr)); gap: 12px; }
 .team-grid > .enter { display: grid; min-width: 0; }
-.team-grid .ui-tile-desc { min-height: 0; }
-.team-grid .ui-tile-title { white-space: normal; }
-.team-bar { min-height: 1.25rem; }
+.mate-tile { position: relative; gap: 10px; box-shadow: none; }
+.mate-tile .ui-tile-title { white-space: normal; display: grid; }
+.mate-tile .job { font-size: var(--text-sm); font-weight: 400; color: var(--muted); }
+.mate-tile .ui-menu { position: relative; z-index: 2; }
+.mate-tile .ui-menu > .btn { border-color: transparent; background: transparent; box-shadow: none; }
+/* Team's own tiles (.team-mates; Browse shares the rules above): two lines beside the face, who (name and job), then what they
+ * are doing, what is wrong and the press that sorts it. */
+.team-mates { grid-template-columns: repeat(auto-fill, minmax(min(100%, 29rem), 1fr)); gap: 8px; }
+.team-mates .mate-tile { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-content: center; gap: 0 12px; padding: 8px 10px 8px 12px; }
+.team-mates .ui-tile-head { display: contents; }
+.team-mates .ui-tile-head > :first-child { grid-row: 1 / span 2; align-self: center; }
+.team-mates .ui-tile-title { display: flex; flex-wrap: wrap; align-items: baseline; align-self: center; gap: 0 8px; overflow-wrap: anywhere; }
+.mate-line { grid-column: 2 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 0 10px; min-width: 0; min-height: 28px; font-size: var(--text-sm); color: var(--muted); }
+.mate-line > span { min-width: 0; overflow-wrap: anywhere; }
+.mate-line .ui-status { font-size: var(--text-sm); }
+/* The problem's words and its press, the press at the tile's right edge; a long one takes its own line. */
+.mate-problem { flex: 1 1 auto; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 2px 10px; min-width: 0; color: var(--text); }
+.mate-problem > span { min-width: 0; overflow-wrap: anywhere; }
+.mate-problem a, .mate-problem .btn { position: relative; z-index: 1; }
+.mate-problem > .btn { margin-left: auto; white-space: normal; }
+/* The save receipt beside the header's buttons can be a long error. */
+.ui-page.team .ui-head-actions { flex-shrink: 1; min-width: 0; }
+@media (min-width: 641px) { .ui-page.team .ui-head-actions { justify-content: flex-end; } }
+.behind-box { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.behind-box > summary { cursor: pointer; padding: 12px 16px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; font-weight: 650; font-size: var(--text-lg); }
+.behind-box > summary > span:not(.ui-status) { font-weight: 400; font-size: var(--text-sm); color: var(--muted); }
+.behind-box > summary .ui-status { margin-left: auto; font-size: var(--text-sm); font-weight: 550; }
+.behind-body { display: grid; gap: var(--stack); padding: 0 12px 12px; }
+.helper-flag { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 0 16px 10px; font-size: var(--text-sm); }
 
-/* The teammate's page: its header, then the chat beside a side column (stacked under 1100px). */
-.mate-back { justify-self: start; font-size: var(--text-md); font-weight: 600; text-decoration: none; }
-.mate-back:hover { text-decoration: underline; }
-.mate-head { display: flex; align-items: center; gap: clamp(14px, 1.5vw, 24px); flex-wrap: wrap; }
-.mate-who { flex: 1; min-width: min(100%, 18rem); display: grid; gap: 4px; }
-.mate-name { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
-.mate-name h1 { margin: 0; font-size: var(--text-3xl); font-weight: 700; letter-spacing: -0.025em; }
-.mate-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+/* Add: the describe card, the tools row, a card's foot, the receipt and the installed rows. */
+.describe { display: grid; gap: 10px; }
+.describe-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; }
+.describe label { font-weight: 650; font-size: var(--text-lg); }
+.describe p { margin: 0; color: var(--muted); font-size: var(--text-sm); }
+.describe p a { white-space: normal; }
+.describe-row { display: flex; gap: 8px 10px; flex-wrap: wrap; align-items: center; }
+.describe-row > .ui-input { flex: 1 1 22rem; }
+/* One line for a sentence; it grows with a longer ask. */
+.describe textarea { field-sizing: content; resize: none; max-height: 14rem; line-height: 1.45; }
+.tools-row { display: flex; gap: 10px 12px; align-items: center; flex-wrap: wrap; }
+.tools-row > .ui-input, .tools-row > .mods-search { max-width: 26rem; flex: 1 1 16rem; }
+.tools-row.one .src { margin-left: auto; }
+.tools-row.one .src .ui-select { width: 11rem; }
+.tools-row .ui-seg { max-width: 100%; }
+.add-tile { gap: 8px; padding: 12px 14px; align-content: start; }
+.add-tile .ui-tile-desc { -webkit-line-clamp: 3; line-clamp: 3; min-height: 0; }
+.add-tile .job { margin-left: 4px; }
+.add-facts { display: inline-block; color: var(--text); }
+.add-tile .ui-tile-title button { position: relative; z-index: 1; }
+.add-note { margin: 0; font-size: var(--text-sm); color: var(--muted); }
+.add-foot-line { font-size: var(--text-sm); }
+.receipt { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; padding: 12px 16px; border-radius: var(--radius); border: 1px solid color-mix(in srgb, var(--working) 45%, var(--border)); background: color-mix(in srgb, var(--working) 7%, var(--surface)); font-size: var(--text-md); }
+.receipt > span:not(.describe-row):not(.ui-face) { flex: 1 1 18rem; }
+.list-card { list-style: none; margin: 0; padding: 0; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow); }
+.list-card > li { display: flex; gap: 12px; align-items: center; padding: 10px 16px; min-width: 0; }
+.list-card > li + li { border-top: 1px solid var(--border); }
+.li-text { flex: 1; min-width: 0; display: grid; gap: 1px; color: var(--text); }
+.li-text b { font-weight: 600; font-size: var(--text-row); overflow-wrap: anywhere; }
+.li-text > span { font-size: var(--text-sm); color: var(--muted); line-height: 1.45; overflow-wrap: anywhere; }
+.li-acts { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
+.row-link { color: var(--text); font-weight: 600; text-decoration: none; }
+.row-link:hover { text-decoration: underline; }
+.quiet-link { font-weight: 600; font-size: var(--text-sm); text-decoration: none; white-space: nowrap; }
+/* Installed: one line a row where the width allows it; the whole description is on the row's own page. */
+@media (min-width: 1100px) {
+  .list-card.installed > li { padding-block: 8px; }
+  .installed .li-text { display: flex; gap: 16px; align-items: baseline; }
+  .installed .li-text b { flex: 0 0 15rem; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .installed .li-text > span { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .installed .li-acts { flex-wrap: nowrap; }
+}
+@media (max-width: 860px) {
+  .installed .li-text > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+  .tools-row > .ui-input, .tools-row > .mods-search { max-width: none; }
+  /* Search and source share a line; the kinds sit under them. */
+  .tools-row.one > .ui-input { flex: 1 1 10rem; }
+  .tools-row.one .src .ui-select { width: 9rem; }
+  .tools-row.one .ui-seg { order: 1; }
+  .describe-row > .ui-input { flex-basis: 100%; }
+  /* The switch stays on the row; a row with a state or a button gives them their own line. */
+  .list-card.installed > li:has(.li-acts > * + *) { flex-wrap: wrap; }
+  .list-card.installed > li:has(.li-acts > * + *) > .li-acts { width: 100%; justify-content: flex-start; padding-left: 44px; }
+}
+
+/* The Chat tab: the chat beside a side column (stacked under 1100px). */
 .mate-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--stack); align-items: start; }
 @media (min-width: 1100px) { .mate-grid { grid-template-columns: minmax(0, 1fr) minmax(18rem, 24rem); } }
 .mate-side { display: grid; gap: var(--stack); align-content: start; min-width: 0; }
 .mate-chat { display: flex; flex-direction: column; height: min(76vh, 860px); min-height: 420px; }
 .mate-chat > .ui-sc-flush { flex: 1; min-height: 0; }
-/* The thread scrolls above its composer. */
-.mate-p { margin: 0; font-size: var(--text-md); line-height: 1.5; color: var(--muted); }
-.mate-work { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
-.mate-work li { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: var(--text-base); }
-.mate-work a { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); text-decoration: none; }
-.mate-work a:hover { text-decoration: underline; }
-.mate-work time { flex: none; font-size: var(--text-sm); color: var(--faint); }
 .mate-staff { display: grid; gap: 6px; }
 
 /* How to reach (TeammateReach.tsx): an icon chip in the row's tone, its name and state, what it does, one link. */
@@ -38,4 +105,36 @@
 .reach-top .ui-status { font-size: var(--text-sm); }
 .reach-detail { font-size: var(--text-sm); line-height: 1.4; color: var(--muted); overflow-wrap: anywhere; }
 .reach-detail.off { color: var(--faint); }
-.mate-job { font-size: var(--text-xl); color: var(--muted); }
+
+/* Aiden's first chat (AgentPage.tsx): one centred column, its header, the thread and the composer right under it. */
+.first-chat { display: flex; flex-direction: column; max-width: calc(var(--conv-w) + 2 * var(--gutter)); margin-inline: auto; }
+.first-head { display: flex; align-items: center; gap: 12px; padding: 0 var(--gutter) 12px; border-bottom: 1px solid var(--border); }
+.first-head h1 { margin: 0; font-size: var(--text-lg); }
+.first-head > :last-child { margin-left: auto; }
+.first-chat .mate-chat { height: calc(100dvh - 170px); max-height: none; }
+.first-chat .conv-head { display: none; }
+.first-chat .ui-sc { border: 0; background: none; box-shadow: none; }
+.first-chat .ws-main { background: none; --conv-w: 46rem; }
+/* No side column beside it: the section's sidebar comes back with the tabs. */
+.app:has(.first-chat) .subnav, .app.mobile:has(.first-chat) .phone-sub { display: none; }
+.first-chat.page.wide { padding-bottom: 0; }
+.first-chat .ws-composer, .first-chat .composer { background: none; }
+@media (min-width: 641px) { .first-chat .conv-scroll { flex: 0 1 auto; } }
+@media (max-width: 640px) { .first-chat .mate-chat { height: calc(100dvh - 215px); } .first-chat .msg-time, .first-chat .msg.owner:not(.pending) .msg-meta { display: none; } }
+
+/* A phone's chat is the whole screen: one header (back, who, search, "…"), then the thread. */
+.page.wide.agp.phone-chat { display: flex; flex-direction: column; flex: 1; min-height: 0; gap: 0; padding: 0; max-width: none; }
+.phone-chat > .ui-sc, .phone-chat > .ui-sc > .ui-sc-flush, .phone-chat .mate-chat { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+/* The agent page lays its sections out as grids; the conversation keeps its own column, so only the thread scrolls. */
+.phone-chat .ws-main { display: flex; gap: 0; }
+.phone-chat > .ui-sc { border: 0; border-radius: 0; box-shadow: none; }
+.phone-chat .mate-chat, .phone-chat.first-chat .mate-chat { height: auto; }
+.phone-head { display: flex; align-items: center; gap: 8px; flex: none; padding: 6px 8px; padding-top: max(6px, env(safe-area-inset-top)); border-bottom: 1px solid var(--border); }
+.phone-head .icon-btn, .phone-head .ui-menu-btn { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 44px; height: 44px; padding: 0; }
+.phone-head-who { display: grid; flex: 1; min-width: 0; }
+.phone-head-who h1 { margin: 0; font-size: var(--text-lg); line-height: 1.25; }
+.phone-head-who h1, .phone-head-who span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.phone-head-who span { color: var(--muted); font-size: var(--text-base); }
+.phone-head .ui-menu-list { width: max-content; max-width: calc(100vw - 16px); max-height: calc(100dvh - 140px); overflow-y: auto; }
+.phone-head .ui-menu-list button { min-height: 44px; padding-inline: 14px; }
+.phone-chats { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }

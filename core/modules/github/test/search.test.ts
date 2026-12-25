@@ -30,6 +30,11 @@ test("an unscoped search covers the watched owners, a scoped one is sent as aske
   expect(scoped).toMatchObject({ kind: "ok", result: { total: 0 } });
   expect(JSON.stringify(scoped)).not.toContain("scope");
   expect(asked).toEqual(["repo:other/x is:pr"]);
+  // A search GitHub timed out is marked incomplete, never passed as complete.
+  const answer = w.vendor.state.answer;
+  w.vendor.state.answer = (r, n) => (q(r) === "repo:other/x is:pr is:open" ? { status: 200, body: { total_count: 3, incomplete_results: true, items: [] } } : answer(r, n));
+  expect(await w.call("github_search_issues", { query: "repo:other/x is:pr is:open" })).toMatchObject({ kind: "ok", result: { total: 3, incomplete_results: true, items: [] } });
+  w.vendor.state.answer = answer;
   // With only the blocked owner watched, nothing is searched, and never all of GitHub.
   await w.setting("github_orgs", []);
   await w.setting("github_repos", ["beta/api"]);

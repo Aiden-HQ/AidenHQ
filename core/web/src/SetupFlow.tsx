@@ -2,40 +2,47 @@
 // (`GET/POST /api/connections/setup/:module`). A step is a value to paste (saved as the module's secret), a choice, an action,
 // or a wait for the sign-in to land: the `connections` event for this module's connection finishes it.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { HttpStatusError, SignInRequired } from "./kernel";
+import { hashQuery, useHash } from "./route";
+import { HttpStatusError } from "./kernel";
 import { connectionsApi, type SetupFlows } from "./kernel-connections";
 import { uuid } from "./kernel-chat";
 import { subscribe } from "./events";
-import { ConnectButton, QrCode, type Connectable } from "./Connect";
+import { ConnectButton, type Connectable } from "./Connect";
+import { QrCode } from "./qr";
+import { ClientFileDrop } from "./ClientFileDrop";
 import { Markdown } from "./markdown";
-import { QUERIES, useQuery } from "./queries";
+import { QUERIES } from "./queries";
+import { useQuery } from "./cache";
 import { Banner, Button, Field, Input, PageHeader, Segmented } from "./ui";
 import "./settings.css";
 import "./setup-flow.css";
+import { errText } from "./util";
 
 type Flow = SetupFlows["flows"][number];
 type StepDecl = Flow["steps"][number];
 
-const requestedStep = () => new URLSearchParams(location.hash.split("?")[1] ?? "").get("step");
+const requestedStep = () => hashQuery(location.hash).get("step");
 /** A link that names the way (`?flow=slack-app-update`, from Aiden's chat walk-through) opens that way. */
-const requestedFlow = () => new URLSearchParams(location.hash.split("?")[1] ?? "").get("flow");
+const requestedFlow = () => hashQuery(location.hash).get("flow");
 /** A redirect step's return (`?done=create_app`, or `?error=` when the vendor's answer was refused). */
-const returned = () => new URLSearchParams(location.hash.split("?")[1] ?? "");
+const returned = () => hashQuery(location.hash);
 /** Whether a step's instructions hold the list item a link or an error named (`{#id}`): it stays readable once the step is done. */
 const names = (step: StepDecl, id: string | null) => id !== null && step.text?.includes(`{#${id}}`) === true;
 const words = (id: string) => id.replace(/[_-]+/g, " ").replace(/^./, (c) => c.toUpperCase());
-const message = (e: unknown) => (e instanceof HttpStatusError ? e.body.why : e instanceof Error ? e.message : String(e));
+const message = (e: unknown) => (e instanceof HttpStatusError ? e.body.why : errText(e));
 
 /**
  * `inline`: inside a host page (onboarding, hiring) that shows its own title: no overlay and no page header.
  * `onDone`: where Done returns.
  */
-export function SetupFlow({ module, inline, onDone, onSignIn }: { module: string; inline?: boolean; onDone: () => void; onSignIn: () => void }) {
+export function SetupFlow({ module, inline, onDone }: { module: string; inline?: boolean; onDone: () => void }) {
   const [flows, setFlows] = useState<Flow[] | null | undefined>(undefined);
   const [error, setError] = useState("");
+  // The address this board's sign-in returns to: a dropped client file must list it.
+  const [redirect, setRedirect] = useState<string>();
   // A press may save a later step's secret (Slack's Create saves the client id): each finished press reads the steps again.
   const [pressed, setPressed] = useState(0);
-  const tiles = useQuery(QUERIES.connections, onSignIn);
+  const tiles = useQuery(QUERIES.connections);
   const tile = tiles.data;
   const mine = [...(tile?.tiles ?? []), ...(tile?.added ?? [])].find((t) => t.module === module);
   // The module's one sign-in: a step that waits for it offers its Connect right there, so the setup page stays open meanwhile
@@ -46,18 +53,18 @@ export function SetupFlow({ module, inline, onDone, onSignIn }: { module: string
     let live = true;
     const load = () =>
       connectionsApi.flows(module).then(
-        (r) => live && setFlows(r.flows),
-        (e) => live && (e instanceof SignInRequired ? onSignIn() : e instanceof HttpStatusError && e.code === "unknown_module" ? setFlows(null) : setError(message(e))),
+        (r) => live && (setFlows(r.flows), setRedirect(r.redirect?.url)),
+        (e) => live && (e instanceof HttpStatusError && e.code === "unknown_module" ? setFlows(null) : setError(message(e))),
       );
     void load();
     // A sign-in may save a step's secret too (Slack's Allow saves the bot token): read the steps again when a connection changes.
     const off = subscribe(["connections"], () => void load());
     return () => ((live = false), off());
-  }, [module, onSignIn, pressed]);
+  }, [module, pressed]);
   const body = !flows || !tile ? (
-    <p className="setup-hint" role="status">{error || tiles.error ? `Couldn't load setup: ${error || tiles.error}` : flows === null ? "This module has no setup." : "Loading…"}</p>
+    <p className="setup-hint" role="status">{error || tiles.error ? `Couldn't load setup: ${error || tiles.error}` : flows === null ? "There is no setup." : "Loading…"}</p>
   ) : (
-    <Ways module={module} flows={flows} connect={signin ? { id: signin.name, label: signin.title, signin: signin.signin } : undefined} onPressed={() => setPressed((n) => n + 1)} onDone={onDone} onSignIn={onSignIn} done={mine?.setup?.done === true} pairings={[...tile.tiles, ...tile.added].flatMap((t) => (t.module === module && t.pairing ? [t.pairing] : []))} inline={inline} />
+    <Ways module={module} flows={flows} redirect={redirect} connect={signin ? { id: signin.name, label: signin.title, signin: signin.signin } : undefined} onPressed={() => setPressed((n) => n + 1)} onDone={onDone} done={mine?.setup?.done === true} pairings={[...tile.tiles, ...tile.added].flatMap((t) => (t.module === module && t.pairing ? [t.pairing] : []))} inline={inline} />
   );
   if (inline) return body;
   return (
@@ -71,9 +78,10 @@ export function SetupFlow({ module, inline, onDone, onSignIn }: { module: string
   );
 }
 
-function Ways({ module, flows, connect, onPressed, done, pairings, inline, onDone, onSignIn }: { module: string; flows: Flow[]; connect?: Connectable; onPressed: () => void; done: boolean; pairings: { paired: boolean; connection: string }[]; inline?: boolean; onDone: () => void; onSignIn: () => void }) {
+function Ways({ module, flows, redirect, connect, onPressed, done, pairings, inline, onDone }: { module: string; flows: Flow[]; redirect?: string; connect?: Connectable; onPressed: () => void; done: boolean; pairings: { paired: boolean; connection: string }[]; inline?: boolean; onDone: () => void }) {
   // `?pair=<connection>` ("Pair again", "Finish pairing") names the pairing to open; the module's only unpaired one stands in for it.
-  const asked = new URLSearchParams(location.hash.split("?")[1] ?? "").get("pair");
+  const hash = useHash();
+  const asked = hashQuery(hash).get("pair");
   const pairing = pairings.find((p) => p.connection === asked) ?? (asked === null ? pairings.find((p) => !p.paired) : undefined) ?? pairings[0];
   const wantsPair = asked !== null || pairing?.paired === false;
   // A link or an error that names a step (`?step=audience`) opens the way whose instructions hold it; a pairing link opens a way that pairs
@@ -82,18 +90,15 @@ function Ways({ module, flows, connect, onPressed, done, pairings, inline, onDon
   const [way, setWay] = useState((flows.find((f) => f.id === requestedFlow()) ?? flows.find((f) => f.steps.some((s) => names(s, requestedStep()))) ?? (wantsPair ? (pairingWays.find((f) => f.steps.every((s) => s.kind !== "paste" || s.saved)) ?? pairingWays[0]) : undefined) ?? flows[0])?.id ?? "");
   const flow = flows.find((f) => f.id === way) ?? flows[0];
   // A recovery link inside the page (`?step=audience`) keeps this page mounted: it switches to the way holding the step and shows it.
-  const [, jumped] = useState(0);
+  const shown = useRef(hash);
   useEffect(() => {
-    const go = () => {
-      const id = requestedStep();
-      // A link that names the way opens it; one that names a step opens the way holding it.
-      const to = flows.find((f) => f.id === requestedFlow()) ?? flows.find((f) => f.id === way && f.steps.some((s) => names(s, id))) ?? flows.find((f) => f.steps.some((s) => names(s, id)));
-      if (to) setWay(to.id);
-      jumped((n) => n + 1);
-    };
-    addEventListener("hashchange", go);
-    return () => removeEventListener("hashchange", go);
-  }, [flows, way]);
+    if (shown.current === hash) return;
+    shown.current = hash;
+    const id = requestedStep();
+    // A link that names the way opens it; one that names a step opens the way holding it.
+    const to = flows.find((f) => f.id === requestedFlow()) ?? flows.find((f) => f.id === way && f.steps.some((s) => names(s, id))) ?? flows.find((f) => f.steps.some((s) => names(s, id)));
+    if (to) setWay(to.id);
+  }, [hash, flows, way]);
   // The connection works, so the page opens at its pairing step (to finish pairing, or to pair again), or at the first secret still
   // to be saved after the last one saved before it: an earlier one-off left unsaved (Slack's 12-hour setup token) is behind the owner.
   const resume = (f: Flow) => {
@@ -138,22 +143,29 @@ function Ways({ module, flows, connect, onPressed, done, pairings, inline, onDon
       await connectionsApi.skipSetup(module);
       onDone();
     } catch (e) {
-      if (e instanceof SignInRequired) onSignIn();
-      else setSkipError(message(e));
+      setSkipError(message(e));
     } finally {
       setSkipping(false);
     }
   };
-  if (!flow) return <p className="setup-hint">This module has no setup.</p>;
+  // Done steps fold to one line, so only the current one asks for anything.
+  const [showDone, setShownDone] = useState(false);
+  if (!flow) return <p className="setup-hint">There is no setup.</p>;
   const complete = done || n >= flow.steps.length;
   return (
     <div className="setup-ways">
-      {done && new URLSearchParams(location.hash.split("?")[1] ?? "").get("change") === "1" && <Banner>Changing setup: your current choices are shown. Pasting a secret replaces the saved one (its value is never shown).</Banner>}
+      {done && returned().get("change") === "1" && <Banner>Changing setup: your current choices are shown. Pasting a secret replaces the saved one (its value is never shown).</Banner>}
       {saveWarning && <Banner tone="danger">{saveWarning}</Banner>}
       {vendorError && <Banner tone="danger">{vendorError}</Banner>}
       {flows.length > 1 && <Segmented label="Way to set up" options={flows.map((f) => [f.id, f.label] as const)} value={way} onChange={setWay} />}
-      {flow.steps.map((s, i) => (
-        <StepCard key={`${flow.id}:${s.id}`} module={module} flow={flow.id} step={s} connect={connect} onPressed={onPressed} onUnsaved={warn} n={i + 1} state={complete || i < n ? "done" : i === n ? "open" : "wait"} onSignIn={onSignIn} onDone={() => pass(s.id, i)} />
+      {n > 1 && !complete && (
+        <p className="setup-card setup-done-fold"><span>{n} steps done</span> <Button size="sm" variant="quiet" onClick={() => setShownDone((v) => !v)}>{showDone ? "Hide" : "Show"}</Button></p>
+      )}
+      {flow.steps.map((s, i) => (i < n && n > 1 && !complete && !showDone && !names(s, requestedStep()) ? null :
+        <StepCard key={`${flow.id}:${s.id}`} module={module} flow={flow.id} step={s} connect={connect} onPressed={onPressed} onUnsaved={warn} n={i + 1} state={complete || i < n ? "done" : i === n ? "open" : "wait"} onDone={() => pass(s.id, i)} redirect={redirect} secretStep={flow.steps.find((x) => x.secret !== undefined && x.secret === s.client_file)} onFile={() => {
+          const at = flow.steps.findIndex((x) => x.secret === s.client_file);
+          pass(flow.steps[at]?.id ?? s.id, Math.max(at, i));
+        }} />
       ))}
       {complete && !inline && (
         <footer className="setup-foot">
@@ -164,7 +176,7 @@ function Ways({ module, flows, connect, onPressed, done, pairings, inline, onDon
       {complete && inline && <p className="setup-ok-line">Set up.</p>}
       {!complete && !inline && (
         <footer className="setup-foot">
-          <span className="setup-hint">Not now? Skip it and finish later from <a href="#/agents/modules">Modules</a>.</span>
+          <span className="setup-hint">Not now? Skip it and finish later from <a href="#/agents/add?view=installed">Add › Installed</a>.</span>
           <Button disabled={skipping} onClick={() => void skip()}>Skip this step</Button>
           {skipError && <span className="setup-error" role="alert">{skipError}</span>}
         </footer>
@@ -186,7 +198,7 @@ function Step({ n, title, state, children }: { n: number; title: string; state: 
   );
 }
 
-function StepCard({ module, flow, step, connect, onPressed, onUnsaved, n, state, onDone, onSignIn }: { module: string; flow: string; step: StepDecl; connect?: Connectable; onPressed: () => void; onUnsaved: (unsaved: { secret: string; why: string }[]) => void; n: number; state: "open" | "done" | "wait"; onDone: () => void; onSignIn: () => void }) {
+function StepCard({ module, flow, step, connect, onPressed, onUnsaved, n, state, onDone, redirect, secretStep, onFile }: { redirect?: string; secretStep?: StepDecl; onFile: () => void; module: string; flow: string; step: StepDecl; connect?: Connectable; onPressed: () => void; onUnsaved: (unsaved: { secret: string; why: string }[]) => void; n: number; state: "open" | "done" | "wait"; onDone: () => void }) {
   const [value, setValue] = useState("");
   const [asked, setAsked] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
@@ -214,36 +226,64 @@ function StepCard({ module, flow, step, connect, onPressed, onUnsaved, n, state,
       } catch (e) {
         // A refusal is a definite answer, so the next press is a new one; a lost, proxied, failed-server or unknown answer keeps the id, and a retry runs once.
         if (e instanceof HttpStatusError && e.status >= 400 && e.status < 500 && e.code !== "unknown" && e.code !== "in_flight" && e.code !== "http_error") press.current = undefined;
-        if (e instanceof SignInRequired) onSignIn();
-        else setError(message(e));
+        setError(message(e));
       } finally {
         setBusy(false);
       }
     },
-    [module, flow, step, onDone, onPressed, onUnsaved, onSignIn],
+    [module, flow, step, onDone, onPressed, onUnsaved],
   );
   // The wait is over once this module's own sign-in reads connected after a `connections` event naming that connection
-  // (a burst keeps only its last one; a problem, a pasted key or another connection's change must not end it).
+  // (a burst keeps only its last one; a problem, a pasted key or another connection's change must not end it). The parent makes
+  // a new `onDone` each render: the subscription must not start over for it, or a re-render drops the event it was settling.
+  const finish = useRef(onDone);
+  finish.current = onDone;
   useEffect(() => {
     // A pairing step ends when its own pairing lands: a connection event (the token just saved) must not end it.
     if (step.kind !== "wait" || step.pairs || step.confirm || state !== "open") return;
     const connection = connect?.id;
     return subscribe(["connections"], (_task, info) => {
       if (connection !== undefined && info?.connection !== connection) return;
-      void connectionsApi.list().then((c) => c.tiles.some((t) => (connection !== undefined ? t.name === connection : t.module === module && t.signin) && t.view.state === "connected") && onDone(), () => {});
+      void connectionsApi.list().then((c) => c.tiles.some((t) => (connection !== undefined ? t.name === connection : t.module === module && t.signin) && t.view.state === "connected") && finish.current(), () => {});
     });
-  }, [step.kind, step.pairs, step.confirm, state, module, connect?.id, onDone]);
+  }, [step.kind, step.pairs, step.confirm, state, module, connect?.id]);
+  // The file's two values go to their own steps: the id to this one, the secret to the step that takes it. A half that fails says
+  // which was saved; adding the file again saves both.
+  const saveFile = async (id: string, secret: string) => {
+    if (!secretStep) return;
+    // Held like a press, so the typed fields can't save over half of the pair meanwhile.
+    setBusy(true);
+    try {
+      await connectionsApi.step(module, flow, step.id, { value: id }).catch((e) => Promise.reject(new Error(message(e))));
+      await connectionsApi.step(module, flow, secretStep.id, { value: secret }).catch((e) => Promise.reject(new Error(`The client ID was saved, but the secret was not: ${message(e)}. Add the file again.`)));
+      onPressed();
+      onFile();
+    } finally {
+      setBusy(false);
+    }
+  };
+  const typed = (
+    <>
+      <Field label={words(step.secret ?? step.id)} error={error}>
+        {(id, d) => <Input id={id} aria-describedby={d} type="password" autoComplete="off" value={value} onChange={(e) => setValue(e.target.value)} />}
+      </Field>
+      <Button variant="primary" disabled={!value || busy} onClick={() => void run({ value })}>Save</Button>
+    </>
+  );
   return (
     <Step n={n} title={step.title ?? words(step.id)} state={state}>
       {step.text && (state === "open" || names(step, requestedStep())) && <Steps text={step.text} />}
-      {state === "open" && step.kind === "paste" && (
+      {state === "open" && step.kind === "paste" && secretStep && (
         <>
-          <Field label={words(step.secret ?? step.id)} error={error}>
-            {(id, d) => <Input id={id} aria-describedby={d} type="password" autoComplete="off" value={value} onChange={(e) => setValue(e.target.value)} />}
-          </Field>
-          <Button variant="primary" disabled={!value || busy} onClick={() => void run({ value })}>Save</Button>
+          <ClientFileDrop redirect={redirect} save={saveFile} />
+          <details className="setup-typed">
+            <summary>Type the client ID and secret instead</summary>
+            <p className="muted">Paste the client ID here. The secret is the next step.</p>
+            {typed}
+          </details>
         </>
       )}
+      {state === "open" && step.kind === "paste" && !secretStep && typed}
       {state === "open" && step.kind === "choose" && (
         <div className="setup-actions">
           {(step.values ?? []).map((v) => (
@@ -392,9 +432,10 @@ function OwnerPairing({ connection, check, onDone }: { connection: string; check
 
 /** Copy `text`; on a plain-http address (no clipboard API) select it so the person can copy it themselves. */
 function copy(el: HTMLElement, text: string, button: HTMLButtonElement) {
+  const label = button.classList.contains("setup-copy-all") ? "Copy all" : "Copy";
   const done = () => {
     button.textContent = "Copied";
-    setTimeout(() => (button.textContent = "Copy"), 1500);
+    setTimeout(() => (button.textContent = label), 1500);
   };
   const select = () => {
     const range = document.createRange();
@@ -408,7 +449,7 @@ function copy(el: HTMLElement, text: string, button: HTMLButtonElement) {
 }
 
 
-/** Scrolls to the step a link or an error named (`#/setup/<module>?step=<id>`) and marks it until the next one. */
+/** Scrolls to the step a link or an error named (`#/connections/setup/<module>?step=<id>`) and marks it until the next one. */
 function focusStep() {
   const id = requestedStep();
   document.querySelector(".setup-hit")?.classList.remove("setup-hit");
@@ -440,6 +481,17 @@ export function Steps({ text }: { text: string }) {
       if (link?.href.startsWith("https://")) link.className = "btn setup-link-btn";
     }
     focusStep();
+    // A block of values (the scopes) is copied whole, one per line.
+    for (const code of root.querySelectorAll<HTMLElement>("pre > code")) {
+      if (code.parentElement!.querySelector("button")) continue;
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "setup-copy setup-copy-all";
+      b.textContent = "Copy all";
+      const value = (code.textContent ?? "").trim();
+      b.onclick = () => copy(code, value, b);
+      code.after(b);
+    }
     for (const code of root.querySelectorAll<HTMLElement>(":not(pre) > code")) {
       if (code.parentElement?.classList.contains("setup-chip")) continue;
       // A placeholder isn't a value: Copy would put the word itself on the clipboard, and the person would paste `@handle`.

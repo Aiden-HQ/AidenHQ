@@ -1,13 +1,10 @@
 // Every address the board's own text links to (a `#/…` literal in web/src) opens a page: a link to a page the port never
 // built (or moved) falls to Home silently, which is how a dropped page goes unnoticed. [R:code.seam-tests]
-import { afterEach, describe, expect, it } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import { Glob } from "bun";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { parseRoute } from "../src/App";
-import { unmountApp } from "./app-fixture";
-
-afterEach(unmountApp);
+import { parseRoute } from "../src/pages";
 
 // A `#/` literal opening a string; a ${…} template expression inside counts as one piece.
 const LINK = /["'`]#\/((?:\$\{[^}]*\}|[^"'`\s<>)\\])*)/g;
@@ -24,7 +21,8 @@ function links(): Map<string, string> {
       const raw = m[1]!;
       // A link built by a template: each ${…} stands for a key, an id or a name.
       const typed = IDS.find(([prefix]) => raw.startsWith(`${prefix}\${`));
-      const path = raw.replace(/(\$\{[^}]*\})+/g, typed?.[1] ?? SAMPLE);
+      // One right after a word ("flow${…}") is an optional suffix of that page's own address, not a key.
+      const path = raw.replace(/(?<=[a-z])(\$\{[^}]*\})+/g, "").replace(/(\$\{[^}]*\})+/g, typed?.[1] ?? SAMPLE);
       // A bare prefix ("#/agents/" + key) or a bare placeholder says nothing about the page.
       // A category or sub-path made only of placeholders names no page to check; "…" is prose.
       if (path.includes("…") || path === `settings/${SAMPLE}`) continue;

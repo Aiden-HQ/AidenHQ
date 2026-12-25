@@ -1,7 +1,7 @@
 import type { FakeGithub } from "./fake-github.ts";
 import { pr } from "./fake-github.ts";
 
-// Three reads of one repo, written once for the legacy feed (which produced the golden events) and the ported one.
+// Three reads of one repo, written once to produce the golden events.
 export const REPO = "o/r";
 export const T0 = Date.parse("2026-12-01T12:00:00Z");
 export const at = (i: number) => T0 + i * 60_000;
@@ -37,7 +37,7 @@ export const STEPS: ((gh: FakeGithub) => void)[] = [
       statuses: [{ id: 71, context: "ci/legacy", state: "success", created_at: stamp(at(0) + 16_000) }],
       reviews: [{ id: 81, state: "APPROVED", commit_id: H1, submitted_at: stamp(at(0) + 50_000), user: { login: "lead" }, html_url: "https://github.com/o/r/pull/1#review-81" }],
     });
-    // The outside author's access, which the ported feed reads where the legacy one asked its code host.
+    // The outside author's access.
     gh.set(`/repos/${REPO}/collaborators/ext/permission`, { permission: "read" });
     gh.head(REPO, H2, 2);
     gh.head(REPO, H3, 3);

@@ -10,6 +10,8 @@ export type Update =
   | { kind: "edit"; chat: Chat; message_id: string; text: string | null; media: Media | null; edit_date: string; /** edit time and a hash of the text */ revision: string }
   | { kind: "edited"; chat: Chat; message_id: string; at: string }
   | { kind: "delete"; chat: Chat; message_ids: string[] }
+  /** The conversation was deleted for both sides: tombstone every message of it the source stored, not only the ids TDLib still holds. */
+  | { kind: "purge"; chat: Chat }
   | { kind: "reaction"; chat: Chat; message_id: string; reactions: Reaction[] }
   | { kind: "chat"; chat: Chat }
   /** What the feed could not prove is owed: the source tells core, which owes the range from `from` (the last moment TDLib was alive) or its own coverage point. */

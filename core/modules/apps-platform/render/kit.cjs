@@ -36,6 +36,13 @@ async function devtools() {
   const send = (method, params = {}, sessionId) => new Promise((ok, no) => { const id = ++n; pending.set(id, { ok, no }); ws.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) })); });
   return { send, on };
 }
+// A render of one of the apps goes to the gate's pass door (`gate`, the job's one host entry on a network with no DNS): Chrome
+// is handed its address rather than left to resolve the name. Before the launch.
+async function reach(url) {
+  if (new URL(url).hostname !== "gate") return;
+  const { address } = await require("node:dns").promises.lookup("gate", { family: 4 });
+  process.env.AGENT_BROWSER_ARGS += "\n--host-resolver-rules=MAP gate " + address;
+}
 // Reads only: a non-GET/HEAD request is failed (the page never writes); the headers go to the page's own origin alone, per
 // request (redirects and subresources included). Browser-wide, before the first navigation.
 async function guard(dt, headers, own) {

@@ -28,13 +28,21 @@ const CODES: readonly string[] = ERROR_CODES.filter((c) => c !== "none" && c !==
 /** Every agent with its state, today's spend and the last day's runs and failures. A key that is not a plain identifier reads as the agent's id. */
 export async function readAgents(store: Store, ws: WorkspaceId): Promise<AgentRow[]> {
   const { rows } = await store.pool.query(
-    `select a.id::text as id, a.key, a.module, a.enabled,
-            (select count(*) from core.attempts t where t.workspace_id = a.workspace_id and t.agent_id = a.id and t.state = 'running' and t.waiting is null)::int as running,
-            (select count(*) from core.attempts t where t.workspace_id = a.workspace_id and t.agent_id = a.id and t.started_at > now() - interval '24 hours')::int as runs,
-            (select count(*) from core.attempts t where t.workspace_id = a.workspace_id and t.agent_id = a.id and t.state in ('failed', 'refused') and t.started_at > now() - interval '24 hours')::int as errors,
-            (select case when t.why = any($2) then t.why else t.state end from core.attempts t where t.workspace_id = a.workspace_id and t.agent_id = a.id and t.state in ('failed', 'refused') and t.started_at > now() - interval '24 hours' order by t.started_at desc limit 1) as last_error,
-            coalesce((select sum(l.usd) from core.ledger l join core.attempts t on t.workspace_id = l.workspace_id and t.id = l.attempt_id where t.workspace_id = a.workspace_id and t.agent_id = a.id and l.day = current_date), 0) as spend
-       from core.agents a where a.workspace_id = $1 order by a.key`,
+    `with spend as (
+        select t.agent_id, sum(l.usd) as usd from core.ledger l join core.attempts t on t.workspace_id = l.workspace_id and t.id = l.attempt_id
+         where l.workspace_id = $1 and l.day = current_date group by t.agent_id)
+     select a.id::text as id, a.key, a.module, a.enabled,
+            count(t.id) filter (where t.state = 'running' and t.waiting is null)::int as running,
+            count(t.id) filter (where t.started_at > now() - interval '24 hours')::int as runs,
+            count(t.id) filter (where t.state in ('failed', 'refused') and t.started_at > now() - interval '24 hours')::int as errors,
+            (array_agg(case when t.why = any($2) then t.why else t.state end order by t.started_at desc)
+              filter (where t.state in ('failed', 'refused') and t.started_at > now() - interval '24 hours'))[1] as last_error,
+            coalesce(max(spend.usd), 0) as spend
+       from core.agents a
+       left join core.attempts t on t.workspace_id = a.workspace_id and t.agent_id = a.id
+              and (t.started_at > now() - interval '24 hours' or (t.state = 'running' and t.waiting is null))
+       left join spend on spend.agent_id = a.id
+      where a.workspace_id = $1 group by a.id, a.key, a.module, a.enabled order by a.key`,
     [ws, CODES],
   );
   return rows.map((r) => {

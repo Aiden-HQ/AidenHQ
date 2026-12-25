@@ -6,7 +6,6 @@
 #
 # One entry per line, in this flow style (other lines are refused):
 #   - { image: <name without tag or digest>, path: /<dir>/<dir or file>[/…], when: <condition>, reason: "…" }
-#   - { image: <name>, vulnerability: <GHSA-…, CVE-… or GO-…>, expires: <YYYY-MM-DD, at most 90 days ahead>, reason: "…" }
 # `when` is checked against every Dockerfile using the image, and the path is scanned again as soon as one fails it
 # (nothing may be RUN --mount'ed from the image either way):
 #   build-stage     no final image is built on this image, and every COPY out of it names explicit paths that can't
@@ -27,7 +26,7 @@ exceptions:
   - { image: docker, path: /lib/apk/db/installed, when: build-stage, reason: "only the docker CLI and compose binaries are copied out of the docker stage (modules/apps-platform/apps-mcp); its Alpine packages never ship" }
   - { image: docker, path: /usr/local/libexec/docker/cli-plugins/docker-buildx, when: build-stage, reason: "buildx is never copied out of the docker stage" }
   - { image: ghcr.io/google/cadvisor, path: /lib/apk/db/installed, when: build-stage, reason: "only libpfm's three files, the cadvisor binary and its entrypoint/healthcheck scripts are copied out of the cadvisor stage (modules/monitoring/cadvisor); its Alpine 3.23 packages never ship" }
-  - { image: swaggerapi/swagger-ui, path: /lib/apk/db/installed, when: build-stage, reason: "only swagger-ui's CSS and JS files are copied out (core/modules/voice/whisper, and the legacy copy); its Alpine packages never ship" }
+  - { image: swaggerapi/swagger-ui, path: /lib/apk/db/installed, when: build-stage, reason: "only swagger-ui's CSS and JS files are copied out (core/modules/voice/whisper); its Alpine packages never ship" }
   # The CI runner (modules/ci/runner/Dockerfile) deletes what its jobs never run and what carries known vulnerabilities.
   - { image: ghcr.io/actions/actions-runner, path: /home/runner/externals/node20/**, when: "RUN rm -rf /home/runner/externals/node20", reason: "Node 20 (end of life) and its npm: deleted" }
   - { image: ghcr.io/actions/actions-runner, path: /home/runner/externals/node20_alpine/**, when: "RUN rm -rf /home/runner/externals/node20_alpine", reason: "Node 20 for Alpine: deleted" }
@@ -40,15 +39,9 @@ exceptions:
   - { image: ghcr.io/actions/actions-runner, path: /usr/local/lib/docker/**, when: "RUN rm -rf /usr/local/lib/docker", reason: "the runner gets no Docker (buildx and its plugins): deleted" }
   - { image: alpine, path: /lib/apk/db/installed, when: "RUN apk upgrade", reason: "cadvisor's pinned alpine:3.24 base predates the openssl 3.5.9-r1 and zlib 1.4-r0 rebuilds; the Dockerfile upgrades every installed package from the v3.24 repositories, so the base's package DB never ships" }
   - { image: grafana/grafana, path: /lib/apk/db/installed, when: "RUN apk upgrade", reason: "grafana 13.3.2's Alpine 3.24.4 base predates the openssl 3.5.9-r1 and zlib 1.4-r0 rebuilds; the Dockerfile upgrades every installed package from the v3.24 repositories, so the base's package DB never ships" }
+  - { image: grafana/grafana, path: /usr/share/grafana/data/plugins-bundled/tempo/**, when: "RUN rm -rf /usr/share/grafana/data/plugins-bundled/tempo", reason: "Grafana's bundled Tempo datasource plugin carries github.com/grafana/tempo <2.10.3 (GHSA-p4r4-xvrq-gvmc, GHSA-ffqx-q65f-36jf); monitoring provisions only Prometheus and never uses Tempo, so the Dockerfile deletes it" }
   - { image: caddy, path: /lib/apk/db/installed, when: "RUN apk upgrade", reason: "caddy 2.11.9's base predates the openssl 3.5.9-r1 and zlib 1.4-r0 rebuilds; the Dockerfile upgrades every installed package from its repositories, so the base's package DB never ships" }
   - { image: postgres, path: /var/lib/dpkg/status, when: "RUN apt-get install -y --no-install-recommends zlib1g", reason: "the trixie base predates DSA-6613-1; this step installs the fixed zlib1g +deb13u1 (CVE-2026-85091), so the base's package DB never ships" }
   - { image: postgres, path: /var/lib/dpkg/status, when: "RUN apt-get upgrade", reason: "the trixie base lags trixie-security; the Dockerfile takes the distro's security upgrade for every installed package, so the base's package list never ships" }
   - { image: pgvector/pgvector, path: /var/lib/dpkg/status, when: "RUN apt-get upgrade", reason: "the trixie base lags trixie-security; the Dockerfile takes the distro's security upgrade for every installed package, so the base's package list never ships" }
   - { image: postgres, path: /usr/local/bin/gosu, when: "RUN gosu --version", reason: "the Dockerfile replaces the upstream prebuilt gosu 1.20 (go1.24.6) with one built from its source by Go 1.26.9" }
-  # Accepted findings with no fixed release yet, each until a date at most 90 days ahead (then scanned again).
-  - { image: ghcr.io/actions/actions-runner, vulnerability: GHSA-x33c-w48q-qrgc, expires: 2027-02-26, reason: "Microsoft.AspNetCore.WebUtilities 8.0.25 in the runner's own Runner.Worker: fixed only by an actions/runner release shipping 8.0.34+, none as of 2026-11-28 (newest release 2.338.2, 2026-10-26); accepted when #48 merged" }
-  - { image: docker, vulnerability: GO-2026-6612, expires: 2027-01-15, reason: "golang.org/x/net 0.58.0 (critical) in the docker CLI and compose binaries apps-mcp copies from docker:29.9.2-cli, the newest -cli release (2026-10-22); they talk only to the local Docker socket. Rescanned once a fixed docker CLI is out" }
-  - { image: docker, vulnerability: GO-2026-6603, expires: 2027-01-15, reason: "golang.org/x/net 0.58.0 in the docker CLI and compose binaries apps-mcp copies from docker:29.9.2-cli, the newest -cli release (2026-10-22); they talk only to the local Docker socket. Rescanned once a fixed docker CLI is out" }
-  - { image: docker, vulnerability: GO-2026-6611, expires: 2027-01-15, reason: "golang.org/x/net 0.58.0 in the docker CLI and compose binaries apps-mcp copies from docker:29.9.2-cli, the newest -cli release (2026-10-22); they talk only to the local Docker socket. Rescanned once a fixed docker CLI is out" }
-  - { image: docker, vulnerability: GO-2026-6617, expires: 2027-01-15, reason: "golang.org/x/net 0.58.0 in the docker CLI and compose binaries apps-mcp copies from docker:29.9.2-cli, the newest -cli release (2026-10-22); they talk only to the local Docker socket. Rescanned once a fixed docker CLI is out" }
-  - { image: docker, vulnerability: GO-2026-6865, expires: 2027-01-15, reason: "github.com/klauspost/compress 1.20.0 in the docker CLI and compose binaries apps-mcp copies from docker:29.9.2-cli, the newest -cli release (2026-10-22); they talk only to the local Docker socket. Rescanned once a fixed docker CLI is out" }

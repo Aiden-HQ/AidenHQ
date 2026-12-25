@@ -5,11 +5,12 @@ import type { AppPort, AppResponse, AppStatus } from "../../launcher/protocol.ts
  * `restore` brings it back at its own address. `answer`: what the app answers a request (default: its identity middleware's 401 to a
  * request without a valid identity). `now`: the fake's own status map, which its `start` writes.
  */
-export function keptPort(base: Omit<AppPort, "restore" | "release" | "request"> & Partial<Pick<AppPort, "request">>, now: Map<string, AppStatus>, o: { answer?: (name: string, gen: number, path: string, forged: boolean) => number; restoreAs?: (name: string, gen: number) => Partial<AppStatus> } = {}): AppPort & { kept: Map<string, AppStatus> } {
+export function keptPort(base: Omit<AppPort, "restore" | "release" | "request" | "pull"> & Partial<Pick<AppPort, "request" | "pull">>, now: Map<string, AppStatus>, o: { answer?: (name: string, gen: number, path: string, forged: boolean) => number; restoreAs?: (name: string, gen: number) => Partial<AppStatus> } = {}): AppPort & { kept: Map<string, AppStatus> } {
   const kept = new Map<string, AppStatus>();
   return {
     ...base,
     kept,
+    pull: base.pull ?? (async (ref) => ref),
     async start(name, gen, spec) {
       const before = now.get(name);
       const s = await base.start(name, gen, spec);

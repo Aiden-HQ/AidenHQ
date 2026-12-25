@@ -9,7 +9,7 @@ install's exposure:
 | `local` with a LAN board | Caddy on the host's LAN address, port 3130, to the gate, plain http | `http://<app>.<lan-ip-with-dashes>.sslip.io:3130` | the board |
 | `tailscale` | Caddy on the host's tailnet address, port 3130, to the gate, plain http (the tailnet carries it encrypted) | `http://<app>.<tailnet-ip-with-dashes>.sslip.io:3130` | the board |
 | `public` (Caddy on the IP) | Caddy to the gate | `https://<app>.<ip-with-dashes>.sslip.io` | the board |
-| `cloudflare` (setup's `--domain`) | the tunnel's `*.<domain>` rule to the gate | `https://<app>.<domain>` | the board |
+| `gateway` (hosted) | the platform's ingress to the gate | `https://<app>.<handle>.<domain>` | the board |
 | a shared app (`share.host`) | the gate's shared host, behind the exposure's front door | `https://<share.host>` | per `app_login` (the board's account, Cloudflare Access or a front door's identity header) |
 
 Every door is one gate that tells apps apart by name: each app has a host name of its own in every mode, never a shared origin.
@@ -51,7 +51,7 @@ is not published. The board's Apps tab and panel links show the `url` or the rea
 A module service that declares `share: true` (official modules only; Primer's server) is the module door, one per install,
 served by the same gate as the app doors. The updater derives the door's origin from the exposure (`doorOriginOf`,
 `core/src/updater/compose.ts`): `http://localhost:3130` (local; none on a LAN board), `https://<ip>:8447` (public),
-`https://<tailnet name>:8447` (tailscale), `https://door.<domain>` (cloudflare, already a tunnel route). It hands the origin to the
+`https://<tailnet name>:8447` (tailscale), `https://door.<handle>.<domain>` (hosted). It hands the origin to the
 kernel (`AIDENHQ_DOOR_ORIGIN`) and to the service (`${settings.door_url}`, Primer's `AIDENHQ_APP_URL`; on a LAN board, which has no door, the board's own origin: Primer starts and the agents'
 connector works, but its document links don't open there). 8447 exists only while a door does: the kernel's host push carries `module_door` (the gate's own
 predicate, `doorService`, on the settings as of that revision), and only then does Caddy get the 8447 site, compose publish 8447 and ufw

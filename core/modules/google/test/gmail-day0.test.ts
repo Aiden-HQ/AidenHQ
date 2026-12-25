@@ -3,7 +3,7 @@ import { sourceWorld } from "../../../test/fixtures/source-world.ts";
 import { gmailSource } from "../src/source.ts";
 import { FakeGmail } from "./fake-gmail.ts";
 
-// Day 0 for mail: a first connect reads the window before activation back, announcing it as recovered, as the legacy Intake did.
+// Day 0 for mail: a first connect reads the window before activation back, announcing it as recovered.
 const AT = new Date("2030-06-01T00:00:00Z");
 const DAY = 86_400_000;
 

@@ -1,17 +1,11 @@
+import { HostFns } from "@aidenhq/core-sdk";
 import { randomUUID } from "node:crypto";
-import { z } from "zod";
 import { append } from "../events/index.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 import { HostRefused, type HostFn } from "./workers.ts";
 
-const HOST = /^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$/;
-const Identify = z
-  .strictObject({
-    identity: z.string().min(1).max(200).optional(),
-    hosts: z.record(z.string().regex(HOST), z.string().regex(/^[A-Za-z0-9]{1,64}$/)).refine((h) => Object.keys(h).length <= 20, "at most 20 hosts").optional(),
-  })
-  .refine((a) => a.identity !== undefined || a.hosts !== undefined, "name an identity or hosts");
+const Identify = HostFns["account.identify"].args;
 
 /**
  * `account.identify`: a module reports the vendor's own name for the account its live call is bound to (a GitHub login, read

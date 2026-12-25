@@ -3,10 +3,10 @@
 // a dialog, its steps over time; Timeline draws each piece of work's events along the period. "Why didn't it arrive?" looks a name up in what the sources
 // dropped or skipped, with Replay on a poisoned event and Resync on a subscription that fell behind.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { SignInRequired } from "./kernel";
 import { agentsApi, type Churn, type FlowRead, type FlowTotals, type Journey, type Lifecycle, type WhyHit } from "./kernel-agents";
 import { Banner, Button, Dialog, EmptyState, Input, Page, PageHeader, Section, Segmented, StatBlock, StatusDot, Tabs, Tag, type StatusTone } from "./ui";
-import { agoLabel } from "./util";
+import { agoLabel, errText } from "./util";
+import { useHash } from "./route";
 import "./flow.css";
 
 const PERIODS = [["1", "1d"], ["3", "3d"], ["7", "7d"], ["14", "14d"]] as const;
@@ -26,7 +26,7 @@ export function dur(ms: number): string {
   return h % 24 ? `${Math.floor(h / 24)}d ${h % 24}h` : `${Math.floor(h / 24)}d`;
 }
 type Row = Lifecycle["rows"][number];
-const AUTHOR = { agent: "Agent", bot: "Bot", human: "Person" } as const;
+const AUTHOR = { agent: "Agent", bot: "Automation", human: "Person" } as const;
 const ms = (iso: string) => Date.parse(iso);
 const endOf = (iso: string | null) => (iso ? ms(iso) : Date.now());
 /** The wait a row is in now, if any. */
@@ -34,23 +34,18 @@ const waitingOn = (r: Row) => (r.endedAt ? undefined : r.waits.findLast((w) => !
 const stepNow = (r: Row) => (r.endedAt ? undefined : r.steps.findLast((s) => !s.endedAt));
 const span = (j: Journey) => Date.parse(j.lastAt) - Date.parse(j.startedAt);
 const words = (kind: string) => kind.replace(/[._-]+/g, " ").replace(/^./, (c) => c.toUpperCase());
-const tabOf = (): Tab => (TABS.find(([k]) => k === /^#\/?agents\/flow\/([a-z]+)/.exec(location.hash)?.[1])?.[0] ?? "overview");
+const tabOf = (hash: string): Tab => (TABS.find(([k]) => k === /^#\/?agents\/flow\/([a-z]+)/.exec(hash)?.[1])?.[0] ?? "overview");
 
-export function FlowView({ onSignIn }: { onSignIn: () => void }) {
-  const [tab, setTab] = useState<Tab>(tabOf);
+export function FlowView() {
+  const tab = tabOf(useHash("agents/flow"));
   const [days, setDays] = useState<Period>("7");
   // The read with the period it was made for: a late answer for an earlier period never shows under this one.
   const [got, setGot] = useState<{ days: Period; data: FlowRead } | null>(null);
   const data = got?.days === days ? got.data : null;
   const [error, setError] = useState("");
-  useEffect(() => {
-    const on = () => location.hash.startsWith("#/agents/flow") && setTab(tabOf());
-    window.addEventListener("hashchange", on);
-    return () => window.removeEventListener("hashchange", on);
-  }, []);
   const load = useCallback(
-    () => agentsApi.flow(Number(days)).then((d) => void (days === want.current && (setGot({ days, data: d }), setError(""))), (e) => days !== want.current ? undefined : (e instanceof SignInRequired ? onSignIn() : setError(e instanceof Error ? e.message : String(e)))),
-    [days, onSignIn],
+    () => agentsApi.flow(Number(days)).then((d) => void (days === want.current && (setGot({ days, data: d }), setError(""))), (e) => days !== want.current ? undefined : (setError(errText(e)))),
+    [days],
   );
   const want = useRef(days);
   want.current = days;
@@ -61,7 +56,7 @@ export function FlowView({ onSignIn }: { onSignIn: () => void }) {
       <Tabs<Tab> label="View" value={tab} tabs={TABS} href={(k) => `#/agents/flow${k === "overview" ? "" : `/${k}`}`} />
       {error && <Banner tone="danger" action={<Button size="sm" onClick={() => void load()}>Try again</Button>}>Couldn't load flow: {error}</Banner>}
       {!data ? (error ? null : <p className="cost-empty" role="status">Loading flow…</p>) : tab === "overview" ? <Overview journeys={data.journeys} totals={data.totals} lifecycles={data.lifecycles} churn={data.churn} /> : <Timeline journeys={data.journeys} lifecycles={data.lifecycles} days={Number(days)} />}
-      {tab === "overview" && <Why onSignIn={onSignIn} />}
+      {tab === "overview" && <Why />}
     </Page>
   );
 }
@@ -75,7 +70,7 @@ function Lifecycles({ lifecycles }: { lifecycles: Lifecycle[] }) {
         const slow = [...l.steps].filter((x) => x.medianMs !== null).sort((a, b) => b.medianMs! - a.medianMs!)[0];
         const idle = [...l.idle].filter((x) => x.medianMs !== null).sort((a, b) => b.medianMs! - a.medianMs!)[0];
         return (
-          <Section key={`${l.module}/${l.name}`} title={l.label} info="Counted from the events the module records: it starts at one kind of event and ends at another.">
+          <Section key={`${l.module}/${l.name}`} title={l.label} info="Counted from recorded events: it starts at one kind of event and ends at another.">
             <p className="flow-note">{l.open} in progress{l.waiting ? ` (${l.waiting} waiting)` : ""} · {l.finished} finished{l.medianMs !== null ? ` · typically ${dur(l.medianMs)} to finish` : ""}</p>
             {(slow || idle) && (
               <p className="flow-note">
@@ -253,12 +248,12 @@ function Timeline({ journeys, lifecycles, days }: { journeys: Journey[]; lifecyc
 }
 
 /** "Why didn't it arrive?": what the sources did with a name, with the fix where there is one. */
-function Why({ onSignIn }: { onSignIn: () => void }) {
+function Why() {
   const [q, setQ] = useState("");
   const [hits, setHits] = useState<WhyHit[] | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState("");
-  const fail = (e: unknown) => (e instanceof SignInRequired ? onSignIn() : setError(e instanceof Error ? e.message : String(e)));
+  const fail = (e: unknown) => (setError(errText(e)));
   const look = async () => {
     if (!q.trim()) return;
     setBusy("search");

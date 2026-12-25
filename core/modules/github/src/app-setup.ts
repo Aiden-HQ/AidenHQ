@@ -9,7 +9,7 @@ import { Refused } from "./client.ts";
 const ORG = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/;
 
 /**
- * The App's manifest, as legacy made it: public (any org may install it on its repositories), no webhook and no user sign-in. It asks
+ * The App's manifest: public (any org may install it on its repositories), no webhook and no user sign-in. It asks
  * for the writes the fleet makes (contents and workflows, pull requests, issues, commit statuses, actions, organization projects) and
  * reads checks and metadata; never administration or self-hosted runners, which stay the owner's.
  */

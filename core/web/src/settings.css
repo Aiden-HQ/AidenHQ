@@ -51,7 +51,6 @@
 /* Rows go two to a line once each can be 600px wide: hairlines on each row's right and bottom, the outer ones clipped. */
 .st-rows { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 600px), 1fr)); align-items: start; }
 .st-rows > * { box-shadow: 1px 0 0 var(--border), 0 1px 0 var(--border); }
-.st-row { position: relative; align-self: stretch; }
 
 /* ------------------------------------------------------------ small parts: pills, chips, facts, values */
 @keyframes st-pulse { 50% { opacity: 0.3; transform: scale(0.8); } }
@@ -138,10 +137,14 @@
 .st-readonly { color: var(--muted); font-size: var(--text-base); text-align: right; overflow-wrap: anywhere; }
 .muted { color: var(--muted); }
 
-.st-order { display: grid; gap: 8px; max-width: 640px; }
+.st-order { display: grid; gap: 8px; max-width: 760px; }
 .st-order ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
-.st-order li { display: grid; grid-template-columns: 1.25rem minmax(0, 1fr) 7.5rem repeat(3, 26px) 7rem; align-items: center; column-gap: 8px; padding: 4px 4px 4px 10px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-2); font-size: var(--text-base); }
-.st-order-send { grid-column: 7; justify-self: end; }
+.st-order li { display: grid; grid-template-columns: 1.25rem minmax(0, 1fr) 7.5rem 3.5rem repeat(3, 26px) 7rem; align-items: center; column-gap: 8px; padding: 4px 4px 4px 10px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-2); font-size: var(--text-base); }
+.st-order li > a { grid-column: 4; white-space: nowrap; }
+.st-order-btn:nth-of-type(1) { grid-column: 5; }
+.st-order-btn:nth-of-type(2) { grid-column: 6; }
+.st-order-btn:nth-of-type(3) { grid-column: 7; }
+.st-order-send { grid-column: 8; justify-self: end; }
 .st-order-n { color: var(--faint); font-variant-numeric: tabular-nums; }
 .st-order-test { grid-column: 2 / -1; padding: 2px 0 4px; font-size: var(--text-base); color: var(--muted); }
 .st-order-name { min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
@@ -151,7 +154,7 @@
 .st-order .ui-status { min-width: 0; }
 /* Narrow card: the test button drops to its own line under the name, the other columns stay put. */
 @container (max-width: 520px) {
-  .st-order li { grid-template-columns: 1.25rem minmax(0, 1fr) 6.5rem repeat(3, 26px); }
+  .st-order li { grid-template-columns: 1.25rem minmax(0, 1fr) 6.5rem 3.5rem repeat(3, 26px); }
   .st-order-send { grid-column: 2 / -1; grid-row: 2; justify-self: start; }
   .st-order-test { grid-row: 3; }
 }
@@ -159,11 +162,12 @@
 @container (max-width: 400px) {
   .st-order li { grid-template-columns: 1.25rem minmax(0, 1fr) repeat(3, 26px); }
   .st-order li > .ui-status { grid-column: 2; grid-row: 2; }
+  .st-order li > a { grid-column: 2; grid-row: 3; }
   .st-order-btn:nth-of-type(1) { grid-column: 3; }
   .st-order-btn:nth-of-type(2) { grid-column: 4; }
   .st-order-btn:nth-of-type(3) { grid-column: 5; }
-  .st-order-send { grid-row: 3; }
-  .st-order-test { grid-row: 4; }
+  .st-order-send { grid-row: 4; }
+  .st-order-test { grid-row: 5; }
 }
 .st-order-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
@@ -221,3 +225,17 @@
 @media (max-width: 760px) {
   .st-audit-filter { flex: 1 1 140px; min-width: 0; }
 }
+
+/* The tailnet key row: a status, the key and its one button on a line, wrapping at phone width. */
+.st-key-row { display: grid; gap: 10px; padding: 14px 16px; }
+.st-key-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.st-key-form .ui-input { flex: 1 1 220px; min-width: 0; }
+
+/* Privacy: the state line and the next batch, under the switch. The JSON scrolls inside its block, never the page. */
+.st-privacy { display: grid; gap: 12px; min-width: 0; }
+.st-privacy-state { margin: 0; font-size: var(--text-base); color: var(--text); }
+.st-privacy-json { margin: 8px 0 0; padding: 12px; max-height: 24rem; overflow: auto; max-width: 100%; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--surface-2); color: var(--text); font: var(--text-sm) / 1.5 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre; }
+.st-report-note { resize: vertical; font: inherit; }
+.st-report-included { font-size: var(--text-sm); color: var(--muted); }
+.st-report-included p { margin: 0 0 4px; font-weight: 600; color: var(--text); }
+.st-report-included ul { margin: 0; padding-left: 18px; line-height: 1.6; }

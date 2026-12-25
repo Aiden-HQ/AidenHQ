@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { EMBEDDING_MODEL, createModels, createOpenRouter, type Models } from "../../src/models/index.ts";
-import { SearchResult, queryVector, search, startSearchIndexer, type SearchPorts } from "../../src/board/index.ts";
-import { close, comment, createAgent, createTask, importHistory, reopen } from "../../src/work/index.ts";
-import { indexTask } from "../../src/board/index.ts";
-import { AttemptId } from "../../src/kinds/index.ts";
+import { indexTask, search, searchTasks, startSearchIndexer, type SearchPorts } from "../../src/search/index.ts";
+import { block, close, comment, createAgent, createTask, reopen } from "../../src/work/index.ts";
+import { AttemptId, log, onErrorReport, type ErrorReport } from "../../src/kinds/index.ts";
+import { errorRow } from "../../src/lifecycle/index.ts";
 import { world, type World } from "../fixture.ts";
 
 let w: World;
@@ -13,14 +13,6 @@ afterEach(async () => {
   await w?.close();
 });
 
-const waitFor = async (ok: () => Promise<boolean>, ms = 2000) => {
-  const until = Date.now() + ms;
-  while (Date.now() < until) {
-    if (await ok()) return;
-    await new Promise((r) => setTimeout(r, 20));
-  }
-  expect(await ok()).toBe(true);
-};
 
 // A scripted OpenRouter embeddings endpoint: a text's vector points along the axis of the concept its words name.
 const CONCEPTS = [/invoice|billing|statement|payment/i, /deploy|release|rollout/i];
@@ -59,17 +51,19 @@ function fakeEmbeddings() {
 async function setup(o: { limits?: { dayUsd: number; monthUsd: number }; embeddings?: boolean; summaries?: SearchPorts["summaries"]; ready?: SearchPorts["ready"] } = {}) {
   const fake = fakeEmbeddings();
   w = await world(o.limits ? { limits: o.limits } : {});
-  const models = createModels({ providers: [createOpenRouter({ secret: { secret: () => "sk-test" }, upstream: fake.url })], active: () => undefined, log: () => undefined });
+  const models = createModels({ providers: [createOpenRouter({ secret: { secret: () => "sk-test" }, upstream: fake.url })], // The gateway's lines are wired as the kernel wires them: as errors.
+    active: () => undefined, log: (m, f) => log("error", "lifecycle", m, f ?? "") });
   closers.push(() => models.close());
   const ports: SearchPorts = { model: EMBEDDING_MODEL, billing: w.core.billing, ...(o.embeddings === false ? {} : { embed: (texts, x) => models.embed(texts, x) }), ...(o.summaries ? { summaries: o.summaries } : {}), ...(o.ready ? { ready: o.ready } : {}) };
   const indexer = startSearchIndexer(w.core.store, ports, { backstopMs: 3_600_000 });
   closers.push(() => indexer.close());
   const task = (title: string, body = "") => w.tx((x) => createTask(x, { title, body, assignee: { user: w.ownerId }, by: w.owner, authority: "owner" }));
-  const find = async (q: string, requestId = crypto.randomUUID()) => {
-    const vector = await queryVector(w.core.store, ports, w.ws, q, requestId);
-    return w.core.store.tx((tx) => search(tx, w.ws, q, { limit: 20, vector, model: EMBEDDING_MODEL }));
+  const find = async (q: string, requestId: string = crypto.randomUUID()) => {
+    return searchTasks(w.core.store, ports, w.ws, q, { limit: 20, requestId });
   };
-  return { fake, ports, indexer, task, find };
+  // Whether a query's own embedding was bought and used, under that request id.
+  const embedded = async (q: string, requestId: string) => (await find(q, requestId)).semantic;
+  return { fake, ports, indexer, task, find, embedded };
 }
 
 test("FTS finds a task by a word in a comment", async () => {
@@ -86,13 +80,34 @@ test("FTS finds a task by a word in a comment", async () => {
   expect((await s.find("T-1")).rows[0]?.id).toBe(t);
 });
 
+test("the project, label and agent filters apply before the page is cut, so an older match is never dropped", async () => {
+  const s = await setup({ embeddings: false });
+  const agent = await w.agent("coder");
+  const [project] = (await w.q("insert into core.projects (workspace_id, name) values ($1, 'Site') returning id", [w.ws])) as { id: string }[];
+  const old = await s.task("ledger audit old");
+  await w.q("update core.tasks set project_id = $2, labels = '{finance}', assignee_agent_id = $3, assignee_user_id = null where id = $1", [old, project!.id, agent]);
+  // Newer, better matches that the chips exclude; with a one-row page they would hide the old one.
+  const mine = await s.task("ledger audit");
+  const other = await s.task("ledger audit audit");
+  await w.q("update core.tasks set labels = '{ops}' where id = $1", [other]);
+  await s.indexer.pass();
+  const ids = async (filter: { project?: string[]; label?: string[]; agent?: string[] }) => (await w.core.store.tx((tx) => search(tx, w.ws, "ledger audit", { limit: 1, model: EMBEDDING_MODEL, filter }))).rows.map((r) => r.id);
+  // The live route reads through searchTasks, which must carry the chips too.
+  expect((await searchTasks(w.core.store, s.ports, w.ws, "ledger audit", { limit: 1, filter: { label: ["finance"] }, requestId: crypto.randomUUID() })).rows.map((r) => r.id)).toEqual([old]);
+  expect(await ids({ project: [project!.id] })).toEqual([old]);
+  expect(await ids({ label: ["finance"] })).toEqual([old]);
+  expect(await ids({ agent: [agent] })).toEqual([old]);
+  expect(await ids({ project: ["none"], label: ["ops"] })).toEqual([other]);
+  expect(await ids({ agent: ["me"], label: ["finance"] })).toEqual([]);
+  expect(await ids({ agent: ["me"] })).toHaveLength(1);
+  expect([mine, other]).toContain((await ids({ agent: ["me"] }))[0]!);
+});
 test("meaning finds a task with no shared word", async () => {
   const s = await setup();
   const t = await s.task("Invoice reconciliation");
   await s.task("Release rollout checklist");
   await s.indexer.pass();
   const r = await s.find("billing statement");
-  expect(SearchResult.parse({ ...r, rows: r.rows })).toEqual(r);
   expect(r.semantic).toBe(true);
   expect(r.rows.map((x) => x.id)).toEqual([t]);
   expect(s.fake.requests.every((q) => q.model === EMBEDDING_MODEL && q.zdr === true)).toBe(true);
@@ -130,26 +145,46 @@ test("a not-yet-embedded task is found by keyword, marked keyword-only", async (
   const r = await s.find("ledger");
   expect(r.rows.map((x) => x.id)).toEqual([t]);
   expect(r.semantic).toBe(false);
-  expect((await w.q("select embedding is null as none, embed_hash is distinct from content_hash as pending, embed_tries as tries from core.task_search"))[0]).toEqual({ none: true, pending: true, tries: 1 });
+  expect((await w.q("select embedding is null as none, embedded_hash is distinct from doc_hash as pending, embed_tries as tries from core.task_search"))[0]).toEqual({ none: true, pending: true, tries: 1 });
   // Inside the backoff nothing is tried; after it, with the model back, the row gets its vector under a new spend key.
   s.fake.state.fail = false;
   await s.indexer.pass();
   expect((await w.q("select embedding is null as none from core.task_search"))[0]).toEqual({ none: true });
   await w.q("update core.task_search set embed_after = now() - interval '1 second'");
   await s.indexer.pass();
-  expect((await w.q("select embedding is not null as has, embed_hash = content_hash as settled from core.task_search"))[0]).toEqual({ has: true, settled: true });
+  expect((await w.q("select embedding is not null as has, embedded_hash = doc_hash as settled from core.task_search"))[0]).toEqual({ has: true, settled: true });
   expect((await w.q("select effect_key from core.spend where effect_key like '%:1'")).length).toBe(1);
 });
 
-test("the embedder bills the ledger", async () => {
+test("a failed embedding is counted as one error with its cause, and its spend row names the model and provider", async () => {
+  const s = await setup();
+  s.fake.state.fail = true;
+  const reports: ErrorReport[] = [];
+  onErrorReport((r) => reports.push(r));
+  closers.push(() => onErrorReport(undefined));
+  await s.task("Invoice reconciliation");
+  await s.indexer.pass();
+  // The fake lists no models, so the price refresh fails on its own (a plain Error); only the embedding's lines are judged.
+  const rows = reports.map((r) => errorRow(r, { files: new Set(), assets: new Set() })).filter((r) => r.name !== "Error");
+  expect(rows).toMatchObject([{ component: "search", name: "ModelError", status: 500 }]);
+  expect(await w.q("select model, provider from core.spend")).toEqual([{ model: EMBEDDING_MODEL, provider: "openrouter" }]);
+});
+
+test("the embedder bills the ledger, and an unchanged text keeps its vector through a status change", async () => {
   const s = await setup();
   const t = await s.task("Invoice reconciliation");
   await s.indexer.pass();
-  const spend = await w.q("select effect_key, component, status, cost_usd::float as cost, attempt_id, model from core.spend");
+  const spend = await w.q("select effect_key, component, status, cost_usd::float as cost, attempt_id, model, outcome, http_status, provider from core.spend");
   expect(spend).toHaveLength(1);
-  const hash = (await w.q("select content_hash from core.task_search"))[0].content_hash;
-  expect(spend[0]).toEqual({ effect_key: `embed:${t}:${hash}`, component: "search", status: "settled", cost: 0.00001, attempt_id: null, model: EMBEDDING_MODEL });
+  const hash = (await w.q("select doc_hash from core.task_search"))[0].doc_hash;
+  // A model call like any other: its outcome, HTTP status and the provider that served it are on its row.
+  expect(spend[0]).toEqual({ effect_key: `embed:${t}:${EMBEDDING_MODEL}:${hash}`, component: "search", status: "settled", cost: 0.00001, attempt_id: null, model: EMBEDDING_MODEL, outcome: "ok", http_status: 200, provider: "openrouter" });
   expect((await w.q("select embedding is not null as has, model from core.task_search"))[0]).toEqual({ has: true, model: EMBEDDING_MODEL });
+  // "an unchanged text keeps its vector, and a status change asks for no new one" (same setup): a close asks for nothing more.
+  await w.tx((x) => close(x, t, "done", w.owner));
+  await s.indexer.pass();
+  expect(s.fake.requests).toHaveLength(1);
+  expect((await s.find("done")).rows.map((x) => x.id)).toEqual([t]);
 });
 
 test("the embedder stops at the spend limit and the row stays keyword-only", async () => {
@@ -158,7 +193,7 @@ test("the embedder stops at the spend limit and the row stays keyword-only", asy
   await s.indexer.pass();
   expect(s.fake.requests).toHaveLength(0);
   expect(await w.q("select 1 from core.spend")).toHaveLength(0);
-  expect((await w.q("select embedding is null as none, embed_hash is null as stale from core.task_search"))[0]).toEqual({ none: true, stale: true });
+  expect((await w.q("select embedding is null as none, embedded_hash is null as stale from core.task_search"))[0]).toEqual({ none: true, stale: true });
   const r = await s.find("invoice");
   expect(r.rows.map((x) => x.id)).toEqual([t]);
   expect(r.semantic).toBe(false);
@@ -170,41 +205,31 @@ test("a retried embed key bills once", async () => {
   await s.indexer.pass();
   expect(s.fake.requests).toHaveLength(1);
   // The vector is lost (a restored backup): the same key is held, so nothing is bought again.
-  await w.q("update core.task_search set embedding = null, embed_hash = null, model = null");
+  await w.q("update core.task_search set embedding = null, embedded_hash = null, model = null");
   await s.indexer.pass();
   expect(s.fake.requests).toHaveLength(1);
   expect(await w.q("select 1 from core.spend")).toHaveLength(1);
   // A query retried under one request id is embedded and billed once.
-  expect(await queryVector(w.core.store, s.ports, w.ws, "billing", "req-1")).not.toBeNull();
-  expect(await queryVector(w.core.store, s.ports, w.ws, "billing", "req-1")).toBeNull();
+  expect(await s.embedded("billing", "req-1")).toBe(true);
+  expect(await s.embedded("billing", "req-1")).toBe(false);
   expect(s.fake.requests).toHaveLength(2);
   expect((await w.q("select effect_key from core.spend where effect_key like 'embed:q:%'")).map((r) => r.effect_key)).toEqual(["embed:q:req-1"]);
 });
 
-test("an unchanged text keeps its vector, and a status change asks for no new one", async () => {
-  const s = await setup();
-  const t = await s.task("Invoice reconciliation");
-  await s.indexer.pass();
-  await w.tx((x) => close(x, t, "done", w.owner));
-  await s.indexer.pass();
-  expect(s.fake.requests).toHaveLength(1);
-  expect((await s.find("done")).rows.map((x) => x.id)).toEqual([t]);
-});
-
 test("an embedding whose cost is unknown keeps its estimate; one never sent costs nothing", async () => {
   const s = await setup();
-  const spend = async (like: string) => (await w.q("select status, cost_usd::float as cost, reserved_usd::float as reserved from core.spend where effect_key like $1", [like]))[0];
+  const spend = async (like: string) => (await w.q("select status, cost_usd::float as cost, reserved_usd::float as reserved, outcome from core.spend where effect_key like $1", [like]))[0];
   s.fake.state.refused = true;
-  expect(await queryVector(w.core.store, s.ports, w.ws, "invoice", "unsent")).toBeNull();
-  expect(await spend("embed:q:unsent")).toMatchObject({ status: "settled", cost: 0 });
+  expect(await s.embedded("invoice", "unsent")).toBe(false);
+  expect(await spend("embed:q:unsent")).toMatchObject({ status: "settled", cost: 0, outcome: "request" });
   s.fake.state.refused = false;
   // A 5xx with no generation id may have been processed: its estimate stands.
   s.fake.state.fail = true;
-  expect(await queryVector(w.core.store, s.ports, w.ws, "invoice", "ambiguous")).toBeNull();
-  expect(await spend("embed:q:ambiguous")).toMatchObject({ status: "reserved", cost: null });
+  expect(await s.embedded("invoice", "ambiguous")).toBe(false);
+  expect(await spend("embed:q:ambiguous")).toMatchObject({ status: "reserved", cost: null, outcome: expect.any(String) });
   s.fake.state.fail = false;
   s.fake.state.charged = true;
-  expect(await queryVector(w.core.store, s.ports, w.ws, "invoice", "charged")).toBeNull();
+  expect(await s.embedded("invoice", "charged")).toBe(false);
   expect(await spend("embed:q:charged")).toMatchObject({ status: "reserved", cost: null });
   s.fake.state.charged = false;
   s.fake.state.bare = true;
@@ -262,45 +287,86 @@ test("a renamed agent's tasks are found by the new name", async () => {
   expect((await s.find("Scout")).rows).toEqual([]);
 });
 
-test("a change of embedding model re-embeds every row through the same pass", async () => {
+// The model is in no hash: a row is stale when its text moved or its vector is another model's, and each model's embedding
+// is its own spend key. A database from before the upgrade (hashes carried the model) is rehashed by its migration, so
+// nothing is embedded or billed again for text and model that did not change.
+test("a change of embedding model re-embeds each row once, under the new model's spend key, and clears a backoff earned under the old one", async () => {
   const s = await setup();
   const t = await s.task("Invoice reconciliation");
   await s.indexer.pass();
   await s.indexer.close();
-  // The install now embeds with another model: the next pass hashes the row again for it and embeds it anew.
+  const old = (await w.q("select doc_hash from core.task_search where task_id = $1", [t]))[0].doc_hash;
+  const next = async (model: string, embedded: string[]) => {
+    const embed = s.ports.embed;
+    if (!embed) throw new Error("the setup embeds");
+    const idx = startSearchIndexer(w.core.store, { ...s.ports, model, embed: (texts, x) => (embedded.push(...texts), embed(texts, x)) }, { backstopMs: 3_600_000 });
+    closers.push(() => idx.close());
+    return idx;
+  };
+  // The same model again: nothing to embed.
+  const same: string[] = [];
+  await (await next(EMBEDDING_MODEL, same)).pass();
+  expect(same).toHaveLength(0);
+  // Another model: the vector is replaced once, charged under the new model's key.
   const embedded: string[] = [];
-  const embed = s.ports.embed;
-  if (!embed) throw new Error("the setup embeds");
-  const next = startSearchIndexer(w.core.store, { ...s.ports, model: "next/embedder", embed: (texts, x) => (embedded.push(...texts), embed(texts, x)) }, { backstopMs: 3_600_000 });
-  closers.push(() => next.close());
   const before = s.fake.requests.length;
-  await next.pass();
-  // The replacement embedder made the vector, under a spend key of the new model's hash.
+  const idx = await next("next/embedder", embedded);
+  await idx.pass();
   expect(embedded).toHaveLength(1);
   expect(s.fake.requests.length).toBe(before + 1);
-  expect((await w.q("select count(*)::int as n from core.spend where component = 'search'"))[0].n).toBe(2);
-  expect((await w.q("select model, embed_hash = content_hash as settled from core.task_search where task_id = $1", [t]))[0]).toEqual({ model: "next/embedder", settled: true });
-  // Unchanged rows of the current model are left alone.
-  await next.pass();
+  const row = (await w.q("select doc_hash, model, embedded_hash = doc_hash as settled from core.task_search where task_id = $1", [t]))[0];
+  expect(row).toEqual({ doc_hash: old, model: "next/embedder", settled: true });
+  expect((await w.q("select effect_key from core.spend where status = 'settled' and component = 'search' order by effect_key")).map((r) => r.effect_key)).toEqual([`embed:${t}:${EMBEDDING_MODEL}:${old}`, `embed:${t}:next/embedder:${old}`].sort());
+  await idx.pass();
   expect(s.fake.requests.length).toBe(before + 1);
+  // A backoff earned under that model does not hold another one back: the row waits an hour, and the next model embeds it now.
+  await w.q("update core.task_search set embedded_hash = null, model = null, embedding = null, embed_tries = 3, embed_after = now() + interval '1 hour', embed_model = 'next/embedder'");
+  const third: string[] = [];
+  await (await next("third/embedder", third)).pass();
+  expect(third).toHaveLength(1);
 });
 
-test("a row still waiting to embed takes the new model's hash before it is billed", async () => {
+test("a database made before the upgrade is rehashed by its migration: unchanged text and model embed zero times, a switch embeds each row once", async () => {
+  const s = await setup();
+  const t = await s.task("Invoice reconciliation");
+  await s.indexer.pass();
+  await s.indexer.close();
+  const row = (await w.q("select doc, doc_hash from core.task_search where task_id = $1", [t]))[0];
+  // The row as the old code left it: the hash carried the model, the new columns did not exist.
+  const legacy = new Bun.CryptoHasher("sha256").update(`${EMBEDDING_MODEL}\n${row.doc}`).digest("hex");
+  await w.q("update core.task_search set content_hash = $2, embed_hash = $2, doc_hash = null, embedded_hash = null, embed_model = null where task_id = $1", [t, legacy]);
+  const migration = await Bun.file(new URL("../fixtures/squashed-migrations/202612121500_task_search_model_free.sql", import.meta.url)).text();
+  await w.q(/update core\.task_search[^;]*;/.exec(migration)?.[0] ?? "");
+  expect((await w.q("select doc_hash, embedded_hash from core.task_search where task_id = $1", [t]))[0]).toEqual({ doc_hash: row.doc_hash, embedded_hash: row.doc_hash });
+  const embed = s.ports.embed;
+  if (!embed) throw new Error("the setup embeds");
+  const calls: string[] = [];
+  const run = async (model: string) => {
+    const idx = startSearchIndexer(w.core.store, { ...s.ports, model, embed: (texts, x) => (calls.push(model), embed(texts, x)) }, { backstopMs: 3_600_000 });
+    closers.push(() => idx.close());
+    await idx.pass();
+  };
+  await run(EMBEDDING_MODEL);
+  expect(calls).toEqual([]);
+  await run("next/embedder");
+  expect(calls).toEqual(["next/embedder"]);
+});
+
+test("a backoff from before the upgrade holds the current model, and a row embedded under no recorded backoff is untouched", async () => {
   const s = await setup();
   const t = await s.task("Invoice reconciliation");
   s.fake.state.fail = true;
   await s.indexer.pass();
   await s.indexer.close();
   s.fake.state.fail = false;
-  // Still inside the old embedder's backoff: the switch clears it.
-  const old = (await w.q("select content_hash from core.task_search where task_id = $1", [t]))[0].content_hash;
-  const next = startSearchIndexer(w.core.store, { ...s.ports, model: "next/embedder" }, { backstopMs: 3_600_000 });
-  closers.push(() => next.close());
-  await next.pass();
-  const row = (await w.q("select content_hash, embed_hash, model from core.task_search where task_id = $1", [t]))[0];
-  expect(row.content_hash).not.toBe(old);
-  expect(row).toMatchObject({ embed_hash: row.content_hash, model: "next/embedder" });
-  expect((await w.q("select effect_key from core.spend where status = 'settled' and component = 'search'")).map((r) => r.effect_key)).toEqual([`embed:${t}:${row.content_hash}`]);
+  // The backoff as an upgraded database holds it: no model recorded.
+  await w.q("update core.task_search set embed_model = null");
+  const idx = startSearchIndexer(w.core.store, s.ports, { backstopMs: 3_600_000 });
+  closers.push(() => idx.close());
+  const before = s.fake.requests.length;
+  await idx.pass();
+  expect(s.fake.requests.length).toBe(before);
+  expect((await w.q("select embedded_hash is distinct from doc_hash as pending from core.task_search where task_id = $1", [t]))[0]).toEqual({ pending: true });
 });
 
 // A scripted chat model: every task it is asked about gets the same summary, or the call fails.
@@ -324,7 +390,7 @@ function summarizer(state: { on: boolean; fail: boolean; mandatory?: boolean }) 
   const models: Models = {
     resolve: () => ({ model: "cheap/model", effort: "low" }),
     provider: () => "openrouter",
-    estimateUsd: () => ({ usd: 0.001, maxOutput: 600 }),
+    estimateUsd: () => ({ usd: 0.001, maxOutput: 600, provider: "openrouter" as const }),
     turn: async (r) => {
       asked.push(JSON.stringify(r.input));
       efforts.push(r.effort);
@@ -403,6 +469,20 @@ test("a row indexed before summaries existed is summarised once they are on, and
   expect(Number((await w.q("select coalesce(sum(cost_usd), 0) as c from core.spend where component = 'search' and cost_usd >= 0.5"))[0].c)).toBeGreaterThanOrEqual(0.5);
 });
 
+// What a summary call bought commits with its charge: a summary that cannot be stored leaves the charge reserved for the
+// reconciler, never settled with nothing to show for it.
+test("a summary's charge settles in the transaction that stores it", async () => {
+  const state = { on: true, fail: false };
+  const m = summarizer(state);
+  const s = await setup({ embeddings: false, summaries: m.summaries });
+  const t = await s.task("Ledger close");
+  // Postgres refuses a NUL in text, so the summary's write fails after the answer came back.
+  m.summaries.models.turn = async () => ({ value: { kind: "final", text: JSON.stringify({ summary: "bad\u0000byte" }), output: [] }, receipt: { model: "cheap/model", tokens: { input: 1, cached: 0, output: 1 }, costUsd: 0.5 } });
+  await s.indexer.pass().catch(() => undefined);
+  expect((await w.q("select summary from core.task_search where task_id = $1", [t]))[0]).toEqual({ summary: null });
+  expect(await w.q("select status from core.spend where component = 'search' and effect_key like 'summary:%'")).toEqual([{ status: "reserved" }]);
+});
+
 test("a task no event named is indexed, and hidden text never reaches the index or a model", async () => {
   const state = { on: true, fail: false };
   const m = summarizer(state);
@@ -421,34 +501,6 @@ test("a task no event named is indexed, and hidden text never reaches the index 
   expect(m.asked.join()).not.toContain("hunter2");
   // (The query the test typed is embedded too: only the task documents count.)
   expect(s.fake.requests.flatMap((q) => q.input).filter((x) => x.startsWith("T-1 ")).join()).not.toContain("hunter2");
-});
-
-test("a task imported after the bootstrap scan is indexed", async () => {
-  const s = await setup({ embeddings: false });
-  await s.task("Existing task");
-  await s.indexer.pass();
-  // The cutover's import emits no event, so nothing in the log names this task; the import's notice re-runs the scan.
-  const at = new Date("2026-01-02T03:04:05Z");
-  const imported = await w.tx((x) =>
-    importHistory(x.tx, w.ws, {
-      number: 901,
-      title: "Zeppelin archive",
-      body: "",
-      assignee: { user: w.ownerId },
-      createdBy: w.owner,
-      createdAuthority: "owner",
-      createdAt: at,
-      updatedAt: at,
-      comments: [],
-      status: "done",
-    }),
-  );
-  let hits: string[] = [];
-  await waitFor(async () => {
-    hits = (await s.find("zeppelin")).rows.map((x) => x.id);
-    return hits.length === 1 && hits[0] === imported.task;
-  });
-  expect(hits).toEqual([imported.task]);
 });
 
 test("while the embedder is not ready nothing is reserved, sent or marked failed", async () => {
@@ -470,7 +522,7 @@ test("a rebuild that finds nothing changed writes nothing, and a change writes t
   await s.indexer.pass();
   const version = async () => (await w.q("select xmin::text as v, updated_at from core.task_search where task_id = $1", [t]))[0];
   const before = await version();
-  await w.core.store.tx((tx) => indexTask(tx, w.ws, t, EMBEDDING_MODEL));
+  await w.core.store.tx((tx) => indexTask(tx, w.ws, t));
   await s.indexer.pass();
   expect(await version()).toEqual(before);
   await w.tx((x) => comment(x, t, { body: "paid in full", by: w.owner }));
@@ -522,7 +574,7 @@ test("a rebuild drops a summary written for older words, even when the task is o
   expect((await s.find("paid")).rows.map((x) => x.id)).toEqual([t]);
 });
 
-test("a task's close time is set on close, cleared on reopen and kept by an import", async () => {
+test("a task's close time is set on close and cleared on reopen", async () => {
   const s = await setup({ embeddings: false });
   const t = await s.task("Closing task");
   const closedAt = async () => (await w.q("select closed_at from core.tasks where id = $1", [t]))[0]?.closed_at;
@@ -531,7 +583,36 @@ test("a task's close time is set on close, cleared on reopen and kept by an impo
   expect(await closedAt()).toBeInstanceOf(Date);
   await w.tx((x) => reopen(x, t, { by: w.owner, authority: "owner" }));
   expect(await closedAt()).toBeNull();
-  const at = new Date("2026-01-02T03:04:05Z");
-  const imported = await w.tx((x) => importHistory(x.tx, w.ws, { number: 900, title: "Old", body: "", assignee: { user: w.ownerId }, createdBy: w.owner, createdAuthority: "owner", createdAt: at, updatedAt: at, comments: [], attachments: [], status: "done" }));
-  expect((await w.q("select closed_at from core.tasks where id = $1", [imported.task]))[0]?.closed_at).toEqual(at);
+});
+
+test("the blocked keyword finds an open task while a blocker is open and stops matching once the last one closes", async () => {
+  const s = await setup({ embeddings: false });
+  const waiting = await s.task("quarterly planning");
+  const first = await s.task("first prerequisite");
+  const second = await s.task("second prerequisite");
+  await s.indexer.pass();
+  expect((await s.find("blocked")).rows).toEqual([]);
+  expect(await w.tx((x) => block(x, waiting, [first, second], { actor: w.owner, authority: "owner" }))).toEqual({ ok: true });
+  await s.indexer.pass();
+  expect((await s.find("blocked")).rows.map((r) => r.id)).toEqual([waiting]);
+  await w.tx((x) => close(x, first, "done", w.owner));
+  await s.indexer.pass();
+  expect((await s.find("blocked")).rows.map((r) => r.id)).toEqual([waiting]);
+  await w.tx((x) => close(x, second, "done", w.owner));
+  await s.indexer.pass();
+  expect((await s.find("blocked")).rows).toEqual([]);
+});
+
+test("a task blocked before the keyword existed gets it when the indexer starts", async () => {
+  const s = await setup({ embeddings: false });
+  const waiting = await s.task("quarterly planning");
+  const first = await s.task("prerequisite");
+  await w.tx((x) => block(x, waiting, [first], { actor: w.owner, authority: "owner" }));
+  await s.indexer.pass();
+  await w.q("update core.task_search set tsv = to_tsvector('simple', 'quarterly planning') where task_id = $1", [waiting]);
+  expect((await s.find("blocked")).rows).toEqual([]);
+  const later = startSearchIndexer(w.core.store, s.ports, { backstopMs: 3_600_000 });
+  closers.push(() => later.close());
+  await later.pass();
+  expect((await s.find("blocked")).rows.map((r) => r.id)).toEqual([waiting]);
 });

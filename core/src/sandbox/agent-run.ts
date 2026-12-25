@@ -1,27 +1,26 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { AGENT_REPO, AGENT_REPOS_MAX, AgentSessionSpec, SessionResult, ToolCatalog } from "../../launcher/protocol.ts";
+import { AGENT_REPO, AGENT_REPOS_MAX, AgentSessionSpec, MemoryMb, SessionResult, ToolCatalog } from "../../launcher/protocol.ts";
 import { append } from "../events/index.ts";
-import { refuse, SandboxId, TaskId, type AttemptRef, type Refusal, type WorkspaceId } from "../kinds/index.ts";
-import { closeEnvelope, envelopeUsd, holds, reserveEnvelope, type LimitsOf, type TrueUp } from "../policy/index.ts";
-import { MASK, maskSecrets, maskValues, secretValues } from "../sources/index.ts";
-import type { Store, Tx } from "../store/index.ts";
+import { MASK, maskLog, maskValues, refuse, SandboxId, secretValues, TaskId, type AttemptRef, type Refusal, type WorkspaceId, log } from "../kinds/index.ts";
+import type { ProviderId } from "../models/index.ts";
+import { closeEnvelope, holds, reserveEnvelope, roomUsd, type LimitsOf, type TrueUp } from "../policy/index.ts";
+import { lockVolume, type Store, type Tx } from "../store/index.ts";
 import type { AttemptCtx } from "../work/index.ts";
 import type { LauncherClient } from "./client.ts";
 import { whyText } from "./decide.ts";
 import { catalogDigest } from "./catalog.ts";
 import { repoScope, type CodeHost } from "./codehost.ts";
-import { securityPrsNote, securityPrsOff, securityPrsWords, type PushScope } from "./push.ts";
+import { isProductRepo, securityPrsNote, securityPrsOff, securityPrsWords, type PushScope } from "./scope.ts";
 import { sandboxIdOf } from "./session.ts";
 
-// An agent's run as one turn of its harness in its computer (ADR 0024): Codex, or Claude Code on the owner's Claude plan (legacy
-// engine-claude). Launch records the intent (the reconciler starts the box), the attempt waits on the box durably, and collect
+// An agent's run as one turn of its harness in its computer (ADR 0024): Codex, or Claude Code on the owner's Claude plan. Launch records the intent (the reconciler starts the box), the attempt waits on the box durably, and collect
 // reads how it ended. The task keeps one thread across its runs, on a workspace volume of its own; the kernel decides when a
 // thread starts fresh and freezes the handbook it started under.
 
-/** Jobs one Codex thread serves on a task before the next starts fresh (legacy MAX_SESSION_JOBS). */
-export const THREAD_RUNS = 20;
-// Legacy's run timeout on the owner's server (runner `timeout_minutes`).
+/** Jobs one Codex thread serves on a task before the next starts fresh. */
+const THREAD_RUNS = 20;
+// The run timeout on the owner's server (runner `timeout_minutes`).
 const RUN_MIN = 120;
 const LATE_MS = 15 * 60_000;
 const STOP_WAIT_MS = 5 * 60_000;
@@ -35,7 +34,7 @@ export type AgentRunAsk = {
   effort: string;
   skills: string[];
   repos: string[];
-  // What the kernel says before the turn (legacy's "Before you build" push policy).
+  // What the kernel says before the turn.
   notes: string[];
   // The tools the run's attempt is offered (its grants within its scope; `core`: the core's own): a thread resumes only under the set it began with.
   tools: { name: string; core: boolean }[];
@@ -46,10 +45,14 @@ export type AgentRunAsk = {
   agentName: string;
   // The provider its model calls go to: OpenRouter or the ChatGPT plan through the box gateway (a Codex turn), or the owner's
   // Claude plan, which Claude Code calls itself on the mounted login (codex-body's AGENT_PROVIDERS).
-  provider: "openrouter" | "chatgpt" | "claude";
+  provider: ProviderId;
   // A standing task's (owner chat, subscription) spend window: the owner-day start. The run's envelope and its model calls
   // count toward the task's cap from then, as the loop's own calls do; absent, the cap is the task's whole life.
   since?: Date;
+  // Starts a new thread whatever the task's last run left (a release proof's every turn).
+  fresh?: true;
+  // The persisted context prefix the handbook was read from: a fresh box consumes its pending fresh-thread need.
+  prefixRev: string;
 };
 export type AgentRunEnd = {
   exit: "done" | "timeout" | "stopped" | "harness_failed" | "lost";
@@ -59,13 +62,19 @@ export type AgentRunEnd = {
   runState: unknown;
   // The work the turn did in its computer (commands, file changes, searches); its MCP calls are in `runState`.
   steps: number;
+  // The launcher saw the box killed for memory: the machinery ended the run, not the agent.
+  oom?: true | undefined;
+  // The turn ended interrupted with no error: the saved thread resumes, so the machinery resumes the item.
+  interrupted?: true | undefined;
+  // The box never connected to the launcher's listener (its result says so): a host firewall, not the agent.
+  unreachable?: true | undefined;
 };
 
 /**
- * Every owner/name a task's text names (a GitHub URL or bare org/repo token), first mention first (legacy kernel/src/boxes.ts).
+ * Every owner/name a task's text names (a GitHub URL or bare org/repo token), first mention first.
  * An all-digit name is an issue or board number, not a repo.
  */
-export function mentionedRepos(text: string): string[] {
+function mentionedRepos(text: string): string[] {
   const found = new Map<string, string>();
   const re = /(?:https?:\/\/github\.com\/|git@github\.com:|(?<![\w./@:-]))([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?(?=[\s/#?)\]>,;:'"`]|\.(?:[\s)\]>,;:'"`]|$)|$)/g;
   for (const m of text.matchAll(re)) {
@@ -80,14 +89,14 @@ export function mentionedRepos(text: string): string[] {
 /** What a run brings to its computer: the repos its task names that are in scope (at most 5), and the push policy. */
 export type Named = { repos: string[]; notes: string[] };
 // The install's repo scope and push rules (the core's `sb.scope` and publish facts), for the repos a run's task names.
-type NamedDeps = { codeHost: CodeHost; listed(repo: string): boolean } & Pick<PushScope, "agentsOrgs" | "holderTools" | "securityPrs">;
+type NamedDeps = { codeHost: CodeHost; listed(repo: string): boolean } & Pick<PushScope, "agentsOrgs" | "holderTools" | "securityPrs" | "productRepo">;
 
 /**
  * The repos a task about to be filed names whose security fix PRs are off, when the filing work (`from`, the task filing it) is
  * security-scoped: the push gate's answer, asked when the task is filed so the work is not built to be refused at its push. A read
  * that fails answers none (the push gate still holds).
  */
-export type FilingGate = (from: { ws: WorkspaceId; task: TaskId }, text: string) => Promise<{ off: string[]; words: string } | undefined>;
+export type FilingGate = (from: { ws: WorkspaceId; task: TaskId }, text: string) => Promise<{ off: string[]; words: string; productOnly: boolean } | undefined>;
 export function filingGate(d: { store: Store; named: NamedDeps }): FilingGate {
   return async (from, text) => {
     try {
@@ -97,16 +106,28 @@ export function filingGate(d: { store: Store; named: NamedDeps }): FilingGate {
         if (AGENT_REPO.test(repo) && (await repoScope(repo, d.named))) repos.push({ repo, listed: await d.named.securityPrs(repo) });
       }
       const off = repos.length ? await d.store.tx((tx) => securityPrsOff(tx, from, repos, d.named)) : [];
-      return off.length ? { off: off.sort(), words: securityPrsWords(off, repos) } : undefined;
+      const product = d.named.productRepo();
+      const [only] = off;
+      return off.length ? { off: off.sort(), words: securityPrsWords(off, repos, product), productOnly: off.length === 1 && only !== undefined && isProductRepo(product, only) } : undefined;
     } catch (e) {
-      console.error("tasks: the push policy for a filing is not read", String(e).slice(0, 200));
+      log("error", "tasks", "the push policy for a filing is not read", e);
       return undefined;
     }
   };
 }
 
-/** The task's workspace volume: one per agent and task, kept across runs (its Codex thread and clones). */
-export const agentVolume = (ws: string, agent: string, task: string) => `ws-${createHash("sha256").update(`${ws}:${agent}:${task}`).digest("hex").slice(0, 12)}`;
+/**
+ * The task's workspace volume: one per agent and task, kept across runs (its Codex thread and clones). A run answering someone
+ * other than the owner (a bound policy) gets one of that policy's own, so it never shares files, checkouts or session history
+ * with the owner's runs on the task or with another policy's.
+ */
+const agentVolume = (ws: string, agent: string, task: string, bound: string | null) =>
+  `ws-${createHash("sha256").update(`${ws}:${agent}:${task}${bound === null ? "" : `:${bound}`}`).digest("hex").slice(0, 12)}`;
+/** The bound policy an attempt runs under, or null (the owner's own work, or work an outsider's message caused). */
+const boundPolicyOf = async (tx: Tx, ws: string, attempt: string): Promise<string | null> =>
+  z.uuid().nullable().parse(
+    (await tx.query("select p.id from core.attempts a join core.request_policies p on p.workspace_id = a.workspace_id and p.id = a.policy_id where a.workspace_id = $1 and a.id = $2 and p.kind <> 'background'", [ws, attempt])).rows[0]?.id ?? null,
+  );
 
 const Thread = z.object({ id: z.string(), spec: z.unknown(), provider: z.string(), harness_session: z.string().nullable(), volume: z.string().nullable(), result: z.unknown().nullable() });
 const Frozen = z.looseObject({ fresh: z.boolean() });
@@ -126,7 +147,8 @@ const Billed = z.looseObject({ plan: z.object({ billedUsd: z.number().optional()
  * last box left no thread starts fresh. Read in the launch transaction. `billedUsd`: on the Claude plan, what Claude Code already
  * reported for the thread this run resumes (its running total), which this run's cost is counted above.
  */
-async function threadOf(tx: Tx, a: Pick<AttemptCtx, "ws" | "agent" | "task">, provider: string, handbook: string, toolSet: string, catalog: z.infer<typeof ToolCatalog>): Promise<{ fresh: boolean; handbook: string; billedUsd: number }> {
+async function threadOf(tx: Tx, a: Pick<AttemptCtx, "ws" | "agent" | "task">, run: { provider: string; handbook: string; toolSet: string; catalog: z.infer<typeof ToolCatalog>; volume: string }): Promise<{ fresh: boolean; handbook: string; billedUsd: number }> {
+  const { provider, handbook, toolSet, catalog } = run;
   const { rows } = await tx.query(
     `select id, spec, provider, volume, result, result->>'harnessSession' as harness_session from core.sandboxes
      where workspace_id = $1 and agent_id = $2 and task_id = $3 and kind = 'session' and spec->>'mode' = 'agent'
@@ -137,7 +159,8 @@ async function threadOf(tx: Tx, a: Pick<AttemptCtx, "ws" | "agent" | "task">, pr
   const last = runs[0];
   const fresh = { fresh: true, handbook, billedUsd: 0 };
   // A reclaimed volume (reclaimVolumes) took the thread's files with it: the next run starts afresh.
-  if (!last || last.provider !== provider || !last.harness_session || last.volume === null) return fresh;
+  // So did a run on another volume (the owner's, or another policy's): its thread is not on this one.
+  if (!last || last.provider !== provider || !last.harness_session || last.volume === null || last.volume !== run.volume) return fresh;
   // A thread remembers the tools it was offered, and its model keeps calling them. One resumed under a different set (a narrower
   // recipe scope, a grant added or withdrawn) starts afresh, so what it sees is what the run can do. A run from before this
   // record has no set and starts afresh once.
@@ -181,7 +204,7 @@ export type AgentRuns = {
   stopWaitMs: number;
 };
 
-export type RunLogFile = "events" | "harness";
+type RunLogFile = "events" | "harness";
 export type RunLogPage = { name: string; size: number; text: string; from: number; more: boolean };
 export type RunLogView = { run: string; task: number; files: Partial<Record<RunLogFile, RunLogPage>>; withheld?: string };
 export type RunLogPort = (a: Pick<AttemptCtx, "ws" | "agent">, run: string, file?: RunLogFile, from?: number, max?: number) => Promise<RunLogView | Refusal>;
@@ -239,7 +262,7 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; launcher: Launche
       const withheld = held.length ? `you have no grant on ${held.join(", ")}, which the run could read` : undefined;
       const sandbox = found.sandbox;
       const values = [...(d.secrets?.() ?? [])].flatMap(secretValues);
-      const mask = (text: string) => maskValues(maskSecrets(text), values);
+      const mask = (text: string) => maskValues(maskLog(text), values);
       const readPage = async (name: string): Promise<RunLogPage | undefined> => {
         const start = Math.max(0, from - RUN_LOG_EDGE);
         const got = await d.launcher.read(sandbox, name, start, RUN_LOG_EDGE + max + RUN_LOG_EDGE);
@@ -295,7 +318,7 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; launcher: Launche
       if (!Object.keys(files).length && found.purged) return refuse("logs_expired", `run ${run}'s session folder was removed after it finished, so its logs are no longer kept`);
       return { run, task: found.number, ...(withheld ? { withheld } : {}), files };
     },
-    // Legacy's `cloneNamed`: the repos named, filtered by the run's scope (an Engineer's clone grant, else the listing), then the first five.
+    // The repos named, filtered by the run's scope (an Engineer's clone grant, else the listing), then the first five.
     async named(a, scope) {
       const deps = d.named?.[scope];
       if (!deps) return { repos: [], notes: [] };
@@ -312,45 +335,45 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; launcher: Launche
       const note = await (async () => {
         const facts = await Promise.all(repos.map(async (repo) => ({ repo, listed: await deps.securityPrs(repo) })));
         return store.tx((tx) => securityPrsNote(tx, { ws: a.ws, task: TaskId.parse(a.task) }, facts, deps));
-      })().catch((e: unknown) => (d.log?.("codex: push policy not read", { task: a.task, error: String(e).slice(0, 200) }), undefined));
+      })().catch((e: unknown) => (d.log?.("codex: push policy not read", { task: a.task, error: e }), undefined));
       return { repos, notes: note ? [`Before you build: ${note}.`] : [] };
     },
     async launch(a, ask, step) {
       const id = sandboxIdOf(a.item, step);
       // The models the gate's reviews run, beside the run's own: its self-review calls them through this box's gateway, billed to
-      // the run (legacy's self-review ran them). Asked before the transaction; a read that fails leaves the run's own model only.
-      const review = ask.repos.length ? await (d.reviewModels?.() ?? Promise.resolve([])).catch((e: unknown) => (d.log?.("codex: review models not read", { task: a.task, error: String(e).slice(0, 200) }), [])) : [];
+      // the run. Asked before the transaction; a read that fails leaves the run's own model only.
+      const review = ask.repos.length ? await (d.reviewModels?.() ?? Promise.resolve([])).catch((e: unknown) => (d.log?.("codex: review models not read", { task: a.task, error: e }), [])) : [];
       return store.tx(async (tx) => {
         const had = await tx.query("select deadline_at from core.sandboxes where workspace_id = $1 and id = $2", [a.ws, id]);
         if (had.rowCount) return { id, deadline: z.date().parse(had.rows[0]?.deadline_at).toISOString() };
         if (!(await holds(tx, refOf(a)))) return refuse("stale_authority", "this attempt no longer holds the task");
         const limits = await d.limits(tx, a.ws);
-        const volume = agentVolume(a.ws, a.agent, a.task);
+        const volume = agentVolume(a.ws, a.agent, a.task, await boundPolicyOf(tx, a.ws, a.attempt));
         // Held until this commits, so a reclaim of the volume (reclaimVolumes) either finished first and the thread starts
         // fresh, or sees this box and leaves the volume.
-        await tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [volume]);
+        await lockVolume(tx, volume);
         // A task already marked untrusted asks for no hosted search (the gateway would refuse its every call): ADR 0022.
         const untrusted = Boolean((await tx.query("select 1 from core.code_untrusted where workspace_id = $1 and task_id = $2", [a.ws, a.task])).rowCount);
         const plan = ask.provider === "claude";
-        // The plan login never goes to a box whose task holds code from outside its repositories (ADR 0022), as it never goes to
-        // such a coding session: on the plan, such a task's agent can't run.
+        const toolless = (await tx.query("select read_only from core.tasks where workspace_id = $1 and id = $2", [a.ws, a.task])).rows[0]?.read_only === true;
+        // The plan login never goes to a box whose task holds code from outside its repositories (ADR 0022): on the plan, such a
+        // task's agent can't run.
         if (plan && untrusted) return refuse("untrusted_plan", "this task holds code from outside its repositories, and the Claude plan's login never goes to such a computer");
-        const env = await reserveEnvelope(tx, { workItem: a.item, attempt: refOf(a), ...(ask.since ? { since: ask.since } : {}) }, step, envelopeUsd, limits);
+        const env = await reserveEnvelope(tx, { workItem: a.item, attempt: refOf(a), ...(ask.since ? { since: ask.since } : {}) }, step, limits);
         if ("kind" in env) return env;
         const toolSet = toolSetOf(ask.tools, untrusted);
         const toolCatalog = catalogOf(ask.catalog, untrusted);
-        const thread = await threadOf(tx, a, ask.provider, ask.handbook, toolSet, toolCatalog);
-        // Claude Code is held to what the envelope could reserve (less than its size near a limit): the CLI's spend is never
-        // more than the hold it settles against.
-        const held = plan ? z.number().parse((await tx.query("select reserved_usd::float8 as usd from core.spend where workspace_id = $1 and id = $2", [a.ws, env.id])).rows[0]?.usd) : 0;
+        const thread = ask.fresh ? { fresh: true, handbook: ask.handbook, billedUsd: 0 } : await threadOf(tx, a, { provider: ask.provider, handbook: ask.handbook, toolSet, catalog: toolCatalog, volume });
+        // Claude Code calls Anthropic itself, so no call of its is checked here: the run is held to what is left now.
+        const left = plan ? await roomUsd(tx, limits, { ws: a.ws, task: a.task, since: ask.since }) : 0;
         const deadline = new Date(d.now().getTime() + RUN_MIN * 60_000);
         // Built through the runner's own schema, so a spec the box would refuse fails here, loudly. On the plan Claude Code calls
         // Anthropic itself; the gateway serves only its box tools' calls (the review models) on the plan.
         const spec = AgentSessionSpec.parse({
-          mode: "agent", sandbox: id, agent: ask.agentName, harness: plan ? "claude" : "codex", model: ask.model, effort: ask.effort, models: [...new Set([ask.model, ...(untrusted ? [] : review)])], skills: ask.skills,
+          mode: "agent", sandbox: id, agent: ask.agentName, harness: plan ? "claude" : "codex", model: ask.model, effort: ask.effort, models: [...new Set([ask.model, ...(untrusted ? [] : review)])], skills: toolless ? [] : ask.skills,
           // An untrusted task's box brings no repo its text names (ADR 0022: its code reaches nothing beyond what it holds).
-          repos: untrusted ? [] : ask.repos, notes: untrusted ? [] : ask.notes, web: ask.web && !untrusted, handbook: thread.handbook, fresh: thread.fresh, toolSet, prompt: ask.prompt, fullPrompt: ask.fullPrompt, deadlineAt: deadline.toISOString(), kernelUrl: d.boxUrl,
-          ...(plan ? { plan: { budgetUsd: Math.max(0.01, Math.min(envelopeUsd, held)), ...(!thread.fresh && thread.billedUsd > 0 ? { billedUsd: thread.billedUsd } : {}) } } : {}),
+          repos: untrusted ? [] : ask.repos, notes: untrusted ? [] : ask.notes, web: ask.web && !untrusted, ...(toolless ? { toolless } : {}), handbook: thread.handbook, fresh: thread.fresh, toolSet, prompt: ask.prompt, fullPrompt: ask.fullPrompt, deadlineAt: deadline.toISOString(), kernelUrl: d.boxUrl,
+          ...(plan ? { plan: { budgetUsd: Math.max(0.01, left), ...(!thread.fresh && thread.billedUsd > 0 ? { billedUsd: thread.billedUsd } : {}) } } : {}),
         });
         // The long texts go beside the spec (the box reads both back as one); a first-turn prompt that is the prompt is not stored twice.
         const { handbook, prompt, fullPrompt, ...row } = spec;
@@ -361,6 +384,12 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; launcher: Launche
                    $13, $10, $11, $12)`,
           [a.ws, id, a.item, a.attempt, a.agent, a.task, `${a.origKey}:sandbox:${id}`, JSON.stringify(row), env.id, deadline, ask.provider, volume, untrusted, JSON.stringify(texts)],
         );
+        if (thread.fresh) {
+          await tx.query(
+            "update core.contexts set fresh_thread = false where workspace_id = $1 and work_item = $2 and prefix_rev = $3 and fresh_thread",
+            [a.ws, a.item, ask.prefixRev],
+          );
+        }
         await append(tx, a.ws, { source: "core", sourceId: `sandbox.requested:${id}`, kind: "sandbox.requested", actor: { kind: "agent", agent: a.agent, attempt: a.attempt }, taskId: a.task, body: { sandbox: id, mode: "agent" } });
         await tx.query("select pg_notify('sandbox', $1)", [id]);
         return { id, deadline: deadline.toISOString() };
@@ -383,23 +412,29 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; launcher: Launche
         let final = "";
         let why: string | null = null;
         let steps = 0;
+        let oom = false;
+        let interrupted = false;
+        let unreachable = false;
         if (row.state === "exited" || row.state === "collected") {
           const r = SessionResult.partial().safeParse(row.result);
-          const raw = z.looseObject({ exit: z.string(), why: z.string().optional(), top: z.array(z.string()).optional() }).safeParse(row.result);
+          const raw = z.looseObject({ exit: z.string(), why: z.string().optional(), top: z.array(z.string()).optional(), oom: z.literal(true).optional(), memoryMb: MemoryMb.optional() }).safeParse(row.result);
           const e = raw.data?.exit;
           exit = e === "done" || e === "timeout" || e === "stopped" || e === "harness_failed" ? e : "lost";
           final = r.data?.final ?? "";
           why = raw.data ? whyText(raw.data) : null;
           steps = r.data?.steps ?? 0;
+          oom = raw.data?.oom === true;
+          interrupted = r.data?.interrupted === true;
+          unreachable = r.data?.unreachable === true;
         } else {
           // Unobserved past both waits: lost, and its spend settles here.
-          await tx.query("update core.sandboxes set stop_reason = coalesce(stop_reason, 'deadline'), result = $3, ended_at = now() where workspace_id = $1 and id = $2", [a.ws, id, JSON.stringify({ exit: "lost", why: "unobserved", checkpoint: null })]);
+          await tx.query("update core.sandboxes set stop_reason = coalesce(stop_reason, 'deadline'), result = $3, ended_at = now() where workspace_id = $1 and id = $2", [a.ws, id, JSON.stringify({ exit: "lost", why: "unobserved" })]);
           if (row.envelope) await closeEnvelope(tx, { ws: a.ws, id: row.envelope }, d.trueUp ? { trueUp: d.trueUp } : {});
           why = "unobserved";
         }
         await tx.query("update core.sandboxes set state = 'collected', updated_at = now() where workspace_id = $1 and id = $2", [a.ws, id]);
         await tx.query("select pg_notify('sandbox', $1)", [id]);
-        return { exit, final, why, stopReason: row.stop_reason, runState: row.run_state, steps };
+        return { exit, final, why, stopReason: row.stop_reason, runState: row.run_state, steps, ...(oom ? { oom: true as const } : {}), ...(interrupted ? { interrupted: true as const } : {}), ...(unreachable ? { unreachable: true as const } : {}) };
       });
     },
   };

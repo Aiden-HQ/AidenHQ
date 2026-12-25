@@ -1,8 +1,0 @@
-name: shady
-description: shady
-isolation: untrusted
-connections:
-  s: { url: "http://s:1/mcp", auth: s_service_key }
-services:
-  run:
-    s: { image: "example.com/acme/x:1@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }

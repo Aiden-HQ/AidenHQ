@@ -9,12 +9,12 @@ something finished weeks ago, and a substring filter over open tasks and the las
 
 ## Shape
 
-One `core.task_search` row per task, kept by an indexer in the kernel (`core/src/board/search.ts`, `startSearchIndexer`) that
+One `core.task_search` row per task, kept by an indexer in the kernel (`core/src/search/search.ts`, `startSearchIndexer`) that
 follows the event log, and one query that fuses Postgres full text with cosine similarity over embeddings by reciprocal rank.
 
 - **Row** (`core.task_search`; the indexer is the one writer). Key: the task id. The composed document `doc`, a `tsv` written with
   the row from its parts (`simple` config: the head line at weight A, the fields without their markers, and the keyword-only terms),
-  the optional `summary` and `tags`, `content_hash` (what the embedding is made from), `embed_hash`, `model` and `embedding`
+  the optional `summary` and `tags`, `content_hash` (what the embedding is made from, whatever model makes it; a row is stale when `embed_hash` differs or its `model` is not the install's), `embed_hash`, `model` and `embedding`
   (pgvector, exact scan, no ANN index).
 - **Document.** `buildDoc()`: identifier and title; labels, project, agent; the summary and tags when present; the description
   (4 KB), the outcome (the last attempt's final answer, 2 KB), the comments (4 KB, newest kept); then the links and changed paths
@@ -65,6 +65,18 @@ again after a cooldown. A row embedded by another model is re-embedded once the 
 - An open search asks again 2 s after tasks change, so a task created or renamed meanwhile joins the hits.
 - `semantic: false`: a quiet note in the filter row, "Meaning search unavailable; showing keyword matches." The search
   route failing: "Search unavailable right now; showing every task." Never an empty error.
+
+## Message search (`task_search` with `messages: true`)
+
+An agent finds something said earlier by its words, past what its context and `task_get`'s page show (`src/search/messages.ts`).
+
+- Postgres full text over `core.comments` (comments and notices), on the `comments_words` index; a message is indexed up to
+  its first 100,000 characters, HTML comments left out. The words are read as the task query reads them: all of them, in one message. No embeddings.
+- Scope: the calling agent's own chats (settled ones too), and every task that is no chat, except one serving a conversation
+  with someone other than the owner (a `service` or `represent` policy) that another agent holds. Another agent's chats are
+  never searched.
+- The newest matches first, 10 unless `limit` says (at most 25): a ready link to the chat or task that holds the message (what
+  a reply to the owner cites), date, who wrote it, a short snippet, and the `task_get` `task` and `comment` that open it.
 
 ## Summaries (optional)
 

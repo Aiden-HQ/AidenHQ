@@ -1,5 +1,5 @@
 // Ship fed the events the real GitHub source emits (its feed over a synthetic GitHub), wrapped as the kernel appends them.
-// The feed's `author_kind` rests on a footer anyone can type: Ship must know a fleet PR by the code host's task record,
+// The feed reads a signature anyone can type as `outside`: Ship must know a fleet PR by the code host's task record,
 // Dependabot by its bot login, and a member by write access.
 import { afterEach, expect, test } from "bun:test";
 import type { Page } from "@aidenhq/core-sdk";
@@ -39,7 +39,7 @@ test("Ship reads the GitHub source's own events: fleet PRs by the task record, D
     { ...pr(31, { repo: REPO, head: sha("1"), user: "dependabot[bot]", created }), author_association: "NONE" },
     // A fleet task's PR: the owner's account, signed with the footer (the code host recorded the task that opened it).
     { ...pr(32, { repo: REPO, head: sha("2"), user: "owner", created }), author_association: "OWNER", body: `Adds the export.${FOOTER}` },
-    // An outsider who typed the footer: the feed calls it `agent`, and no task opened it.
+    // An outsider who typed the footer: no task opened it.
     { ...pr(33, { repo: REPO, head: sha("3"), user: "zed", created }), author_association: "NONE", body: `Totally the fleet.${FOOTER}` },
   ];
   gh.set(`/repos/${REPO}/pulls?state=open`, pulls);
@@ -53,8 +53,8 @@ test("Ship reads the GitHub source's own events: fleet PRs by the task record, D
   const opened = got.filter((e) => e.kind === "pull_request.opened");
   expect(opened.map((e) => [(e.data as Record<string, unknown>)["number"], e.author, e.bot ?? false, (e.data as Record<string, unknown>)["author_kind"]])).toEqual([
     [31, "dependabot[bot]", true, "outside"],
-    [32, "owner", false, "agent"],
-    [33, "zed", false, "agent"],
+    [32, "owner", false, "outside"],
+    [33, "zed", false, "outside"],
   ]);
   const comment = got.find((e) => e.kind === "issue_comment.created");
   expect((comment?.data as Record<string, unknown>)["author_kind"]).toBe("owner");

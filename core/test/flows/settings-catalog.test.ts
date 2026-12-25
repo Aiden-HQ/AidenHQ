@@ -1,6 +1,11 @@
 import { expect, test } from "bun:test";
-import { readdirSync, existsSync } from "node:fs";
-import { catalogOf, numberProblem, SettingDecl, whenActive, type ModuleFacts } from "../../src/settings/index.ts";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { MANIFEST_HEADER, numberProblem, parseManifest, SettingDecl } from "@aidenhq/core-sdk";
+import { catalogOf, suggestAddress, whenActive, type ModuleFacts } from "../../src/settings/index.ts";
+import { pgTest } from "../gates.ts";
+import { hostWorld } from "../modhost-world.ts";
 
 const root = new URL("../../../", import.meta.url);
 const read = async (path: string): Promise<unknown> => Bun.YAML.parse(await Bun.file(new URL(path, root)).text());
@@ -11,9 +16,10 @@ const facts = (name: string, settings: Record<string, unknown>, writeTools: stri
   name,
   tier: "official",
   requires: [],
-  settings,
+  settings: Object.fromEntries(Object.entries(settings).map(([k, v]) => [k, SettingDecl.parse(v)])),
   writeTools,
   safeguard: false,
+  ownerGranted: false,
   foreign: false,
   validates: false,
   secrets: {},
@@ -61,17 +67,6 @@ test("number and when rules match today", () => {
   expect(whenActive(SettingDecl.parse({ title: "T" }), () => undefined)).toBe(true);
 });
 
-test("a writer tool must exist", () => {
-  const settings = { mode: { title: "Mode", writers: ["kit.configure"] } };
-  const bad = catalogOf([facts("kit", settings, [])]);
-  expect(bad.errors).toHaveLength(1);
-  expect(bad.errors[0]?.why).toContain("kit.configure");
-  expect(bad.catalog.decl("mode")).toBeUndefined();
-  const ok = catalogOf([facts("kit", settings, ["kit.configure"])]);
-  expect(ok.errors).toEqual([]);
-  expect(ok.catalog.decl("mode")?.module).toBe("kit");
-});
-
 test("a key declared twice fails the load naming both modules", () => {
   const { errors, catalog } = catalogOf([facts("one", { mode: { title: "Mode" } }), facts("two", { mode: { title: "Mode" } })]);
   expect(errors).toHaveLength(1);
@@ -81,9 +76,53 @@ test("a key declared twice fails the load naming both modules", () => {
   expect(catalog.decl("mode")?.module).toBe("one");
 });
 
-test("a secret-looking key is refused at load", () => {
-  const { errors, catalog } = catalogOf([facts("kit", { api_token: { title: "Token" } })]);
-  expect(errors).toHaveLength(1);
-  expect(errors[0]?.why).toContain("api_token");
-  expect(catalog.decl("api_token")).toBeUndefined();
+test("a secret-looking key is refused at load, naming it", () => {
+  const r = parseManifest({ ...MANIFEST_HEADER, name: "kit", title: "Kit", description: "A kit.", settings: { api_token: { title: "Token" } } }, "local");
+  expect(r.ok).toBe(false);
+  if (!r.ok) expect(r.errors.join("\n")).toContain("api_token");
+});
+
+const PATTERN = "^https://[a-z0-9-]+\\.lightdash\\.cloud/api/v1/mcp/?$";
+const T = "https://{company}.lightdash.cloud/api/v1/mcp";
+
+test("an address is guessed from a company's email domain, never a free mail one, and only when it fits the setting's pattern", () => {
+  expect(suggestAddress(T, PATTERN, "dana@acme.com")).toBe("https://acme.lightdash.cloud/api/v1/mcp");
+  expect(suggestAddress(T, PATTERN, "DANA@Acme-Labs.co.uk")).toBe("https://acme-labs.lightdash.cloud/api/v1/mcp");
+  expect(suggestAddress(T, PATTERN, "dana@gmail.com")).toBeUndefined();
+  expect(suggestAddress(T, PATTERN, "dana@yahoo.co.uk")).toBeUndefined();
+  expect(suggestAddress(T, PATTERN, "dana@proton.me")).toBeUndefined();
+  expect(suggestAddress(T, PATTERN, "dana@localhost")).toBeUndefined();
+  expect(suggestAddress(T, PATTERN, "dana@-bad-.com")).toBeUndefined();
+  expect(suggestAddress(T, PATTERN, undefined)).toBeUndefined();
+  expect(suggestAddress(undefined, PATTERN, "dana@acme.com")).toBeUndefined();
+  // A guess the setting would refuse is not offered.
+  expect(suggestAddress("https://{company}.example.org", PATTERN, "dana@acme.com")).toBeUndefined();
+  expect(suggestAddress(T, undefined, "dana@acme.com")).toBe("https://acme.lightdash.cloud/api/v1/mcp");
+});
+
+pgTest("the catalog is built once per module set", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-catalog-"));
+  mkdirSync(join(dir, "keyed"), { recursive: true });
+  writeFileSync(join(dir, "keyed", "manifest.yaml"), ["protocol: 2", "version: 1.0.0", "core: ^3.0.0", "name: keyed", "title: Keyed", "description: A module with one setting.", "settings:", "  keyed_mode:", "    title: Mode", ""].join("\n"));
+  const h = await hostWorld({ dirs: { local: dir } });
+  try {
+    const first = h.core.settings.catalog(h.ws);
+    expect(h.core.settings.catalog(h.ws)).toBe(first);
+    expect(h.host.registry.modules.has("keyed")).toBe(true);
+    expect(h.core.settings.catalogErrors(h.ws)).toEqual([]);
+    expect(first.decl("keyed_mode")?.module).toBe("keyed");
+    // A new revision is a new module set: the catalog is built again.
+    const m = h.host.registry.modules.get("keyed");
+    if (!m) throw new Error("keyed did not load");
+    expect(await h.host.publish({ ...m })).toEqual({ ok: true });
+    expect(h.core.settings.catalog(h.ws)).not.toBe(first);
+  } finally {
+    await h.close();
+  }
+}, 60_000);
+
+test("`represent` (Aiden answering when the owner is tagged) is off by default, so a fresh and an existing install start without it", () => {
+  const { catalog } = catalogOf([]);
+  expect(catalog.decl("represent")?.decl.default).toBe("off");
+  expect(catalog.decl("represent")?.decl.values).toEqual(["on", "off"]);
 });

@@ -10,7 +10,8 @@ look like recent changes.
 
 Each source has exactly one writer, contributed by its module: the module declares its `sources:` (tables and views, validated
 before any SQL), and the kernel's source runner (`core/src/sources`, ADR 0017) owns the cursors, repair, history and store. A
-module holds no database credentials. Each `src_<x>` schema is owned by its own login, which runs all of the module's DDL and view
+module holds no database credentials. A table's plain projection (`Table.view`) and the source's `changes` view (`SourceDecl.changes`) are
+derived from the declaration, so a column added to `cols` is in its view; `views` stays for joins and aggregates. Each `src_<x>` schema is owned by its own login, which runs all of the module's DDL and view
 SQL, and the views are read by `agents_open` (and by app logins granted per source). A source that leaves the list keeps its
 role and data. A fresh install sees an empty warehouse until each source module is connected.
 
@@ -20,10 +21,10 @@ each declaring app's (and preview's) login is made a member of it. A name that i
 
 | Schema | Module | Covers |
 |---|---|---|
-| `src_slack` | slack | Every Slack workspace the owner connected, each row keyed by its workspace (`team_id`). Live messages come over Socket Mode (or the signed HTTP route) for the bot's workspace, once the owner has signed in to that workspace (a bot token alone stores nothing; the bot's own `auth.test` gives its team, and the owner's sign-in gives its domain), before any filtering: bot posts, thread replies, edits (a new revision; the old text goes to the change log), deletes (tombstones that keep no copy of the text). The poll is a backstop and the only feed of a workspace without the bot, read with the owner's sign-in: the 50 most recently active conversations hourly, the rest daily, and a weekly re-read of the last week tombstones what Slack no longer returns. Intervals widen as the list grows, so steady passes stay within 600 an hour against Slack's Tier 3 limit. A rate limit pauses the whole account, not just the conversation that met it, for the Retry-After Slack sent, or a fixed 30 s when it sent none. Permalinks open in the message's workspace (`https://<domain>.slack.com/archives/...`). Disconnecting a workspace deletes its rows. |
+| `src_slack` | slack | Every Slack workspace the owner connected, each row keyed by its workspace (`team_id`). Live messages come over Socket Mode (or the signed HTTP route) for the bot's workspace, once the owner has signed in to that workspace (a bot token alone stores nothing; the bot's own `auth.test` gives its team, and the owner's sign-in gives its domain), before any filtering: bot posts, thread replies, edits (a new revision; the old text goes to the change log), deletes (tombstones that keep no copy of the text). A socket that reconnects (other than a refresh Slack asked for), or a delivery that could not be stored and names no conversation, owes the pins and the conversations active in the last week; a quieter conversation reads the gap at its next poll. The read back of a gap takes a conversation's history from at least a week back, so a reply in a thread begun before the gap is read whether or not the owner is in the thread; a thread begun more than a week ago is read back only when the owner is in it. The poll is a backstop and the only feed of a workspace without the bot, read with the owner's sign-in: the 50 most recently active conversations hourly, the rest daily, and a weekly re-read of the last week tombstones what Slack no longer returns. Intervals widen as the list grows, so steady passes stay within 600 an hour against Slack's Tier 3 limit. A rate limit pauses the whole account, not just the conversation that met it, for the Retry-After Slack sent, or a fixed 30 s when it sent none. Permalinks open in the message's workspace (`https://<domain>.slack.com/archives/...`). Disconnecting a workspace deletes its rows. |
 | `src_telegram` | telegram | Every chat of the owner's own Telegram account (TDLib, signed in by QR): messages with their reply and forward context, edits (a new revision; the old text goes to the change log), deletes (tombstones that keep no copy of the text), chats and users. Reading never marks a chat read. A first sync of the last 30 days, newest chats first, then every update live. |
 | `src_whatsapp` | whatsapp | Every DM and group of the owner's own WhatsApp account (a whatsmeow linked device, signed in by QR or phone code): messages with their reply context, edits (a new revision; the old text goes to the change log), revokes (tombstones that keep no copy of the text), reactions, chats and people. Not status updates, channels or the Aiden chat. Reading never marks a chat read and presence is never sent. The history WhatsApp sends at link time (the last 30 days), then every event live; a message is acknowledged to WhatsApp only after it is stored. |
-| `src_github` | github | Issues and PRs in the configured orgs (every `repo` is written `owner/name` in lowercase), and every Projects v2 board found in them (items and field values), using the owner's GitHub sign-in (background calls keep a 20% rate-limit reserve). Every 15 minutes. Also velocity data for the repos of `github_warehouse_coverage` (default: every repo of those orgs): `pr_stats` (size, first commit, merge), `pr_reviews`, `pr_timeline`, `pr_comments` (no text), `pr_threads`, `pr_files`, `checks`, `workflow_runs`, `workflow_jobs`, `releases`, `deployments`, `commits` (default branch) and `velocity_coverage`, 365 days as baseline rows (workflow runs 21 weeks) then live, in the same pass. |
+| `src_github` | github | Issues and PRs in the configured orgs (every `repo` is written `owner/name` in lowercase), and every Projects v2 board found in them (items and field values; `project` keys are written `org/number` with the org in lowercase), using the owner's GitHub sign-in (background calls keep a 20% rate-limit reserve). Every 15 minutes. Also velocity data for the repos of `github_warehouse_coverage` (default: every repo of those orgs): `pr_stats` (size, first commit, merge), `pr_reviews`, `pr_timeline`, `pr_comments` (no text), `pr_threads`, `pr_files`, `checks`, `workflow_runs`, `workflow_jobs`, `releases`, `deployments`, `commits` (default branch) and `velocity_coverage`, 365 days as baseline rows (workflow runs 21 weeks) then live, in the same pass. A repo's walk runs every 15 minutes while it is active and less often as it sits quiet (an eighth of the time since its newest row, up to a day), and returns to 15 minutes at the next hourly listing after anything new lands. |
 | `src_jira` | jira | Issues, sprints and boards for the configured site, and Confluence pages (metadata and a search excerpt). |
 | `src_hubspot` | hubspot | Contacts, companies, deals and activities. |
 | `src_docs` | google | Drive file metadata, one row per connected account and file (a file two accounts see is two rows; `listed_at` says when a listing last showed it): 30-day window, then every change. A recovery walk lists the user corpus, what was shared with the account (by share time) and each member shared drive; a listing Drive calls incomplete is read again and infers nothing, and after a complete one the files it did not return are asked of Drive (gone becomes a tombstone). Events are `drive_file` under the global key `drive/<file>/<revision>`. A separate pass stores a short summary of Docs and Slides. |
@@ -44,11 +45,16 @@ Each connection's account has a scope per table or feed it reads (`core.source_s
 `live`, `needs_authorization` or `retired`; the Board's Connections page lists each with its state and whether it is
 behind or has a gap.
 
+- **Passes.** The scheduler's due pass claims each due scope in one transaction (`live_run`, plus a `live_until` the pass's
+  heartbeat renews) and runs the pass in the kernel, at most 16 at a time. A pass reads live first, then history (a first
+  sync, a baseline or a recovery walk) for the rest of its 10-minute budget, and a wait ends it with the scope due when the
+  wait ends. A kernel killed mid-pass leaves its claim to expire (2 minutes); the sweep then releases the scope, and the next
+  pass resumes from the committed cursors and state.
 - **Coverage (C1).** A scope keeps three facts apart: activation (`live_since`, which a reconnect never moves), verified
   coverage (`covered_to`, where the last complete, read live page sequence began) and owed (`owed_from`, one merged range
   to now). Every gap widens the owed range from the last proven boundary: a disconnect or reconnect, a dead cursor (a fresh
-  cursor from now replaces it), a paused account, a connector's `sources.gap` signal, an owner's or agent's replay "from
-  T". The scope's own pass claims the debt into a recovery walk (a history walk with a frozen `[from, to]`, `resync.owed`)
+  cursor from now replaces it; a refused pagination cursor instead restarts its walk's listing from page 1 with no gap, once per listing), a
+  paused account, a connector's `sources.gap` signal, an owner's or agent's replay "from T". The scope's own pass claims the debt into a recovery walk (a history walk with a frozen `[from, to]`, `resync.owed`)
   before any vendor call; the walk pages the source's bounded history read, takes turns with live reads and backs off on
   its own clock, announces every item in its range that was never announced (`events.keys` dedupes; the event carries
   `recovered` and `occurred_at`), and clears only its own debt: a gap arriving during it starts the next walk. What the
@@ -61,7 +67,8 @@ behind or has a gap.
   creation, as news, whichever history mode it declares; a scope only newly kept starts silent at now. An account pause owes
   from coverage. A connector says what its own feed could not prove with `sources.gap({scopes?, from?})`. A reconnect keeps
   activation and bumps the account's listing `epoch`: a scope listing taken before it retires nothing.
-- **Doorbell.** A pulled source whose vendor pushes to a local queue (an adapter's `updateFeed`: Telegram, WhatsApp) also
+- **Doorbell.** A pulled source whose vendor pushes to a local queue (an adapter's `updateFeed`: Telegram, WhatsApp), written
+  with the SDK's `feedSource` (the live walk, gap markers, history paging; the module keeps its update shapes and `map`), also
   declares a `listen` that only rings: `feedDoorbell` parks on the adapter's `<service>_wait` (the queue's head, never a
   read or an ack) and calls `sources.wake` each time the head moves. The ring, fenced by the account's listen lease, counts
   on each scope (`wakes`), makes an idle healthy scope due now and runs the due pass at once, so a new message is read in
@@ -74,19 +81,38 @@ behind or has a gap.
   the same namespace announce an item once.
 
 - **Bulk intent.** A scope a feature requires runs while bulk ingest is off; an optional one (org, velocity, a whole
-  repository) runs only with bulk ingest on. A new connection starts bulk-off.
-- **Empty.** A source reads Empty when a recent finished pass reported warehouse rows and the source's data tables now hold
-  none, so a view serving nothing is a contradiction rather than "nothing yet". Empty is shown on the source's running
-  scopes; Resync is offered only on a running scope that walks history, since a feed with no history would report success
+  repository) runs only with bulk ingest on. A new connection starts bulk-off. A feature names itself in the source's `requiredBy`;
+  a source that should serve any module declares `requiredBy: ["@feeds"]` instead, and a loaded, enabled module asks for the stream in
+  its manifest `feeds: [<connection>.<stream>]` (a table name, or a scope's name before `:`). The entry counts only where that module's
+  agents or subscriptions can read the connection (an open table, like `users`, needs no read). Which repos the GitHub feed covers
+  come the same way: a setting that names `github` in `read_by` and gives `feed_repos` (a JSON pointer to its list).
+- **Empty.** A running scope reads Empty when its own recent finished pass reported warehouse rows and its rows are now
+  gone, so a view serving nothing is a contradiction rather than "nothing yet". A scope's rows are the rows of the
+  source's tables whose text scope column holds the source's scheduler scopes (Slack's channel ids); a source with no such
+  table (a feed, or scope columns that hold something else, like Jira's board id) is asked as a whole: none of its data
+  tables holds a row. Resync asks the same question, so the Board offers it and it rebuilds exactly the scope that lost its
+  rows. Resync is offered only on a running scope that walks history, since a feed with no history would report success
   without writing the missing tables. `fleet_status.empty_sources` reports the same condition to the steward.
 - **Retired.** A scope the source no longer declares, or one bulk ingest left out, is `retired`: its rows follow its
   `retire` (`keep` or `purge`), and its latest retirement record keeps the reason and whether bulk ingest dropped it. The
   Board and Resync read that record; pressing Resync on a retired scope the source still declares restores bulk intent and
   re-baselines it. A scope the source no longer declares stays retired.
 - **Resync.** On a running scope, Resync owes from a given instant or the open `window_expired` range's start, and the
-  recovery walk reads it back announcing; on an empty scope it re-baselines (silently) from the scope's own live cursor and
-  the source's history walk, keeping the cursor's position and module state so items that arrived since the last poll still
-  reach their subscribers. An agent replays a scope "from T" with `core.source_replay` (an unreviewed write: a re-read).
+  recovery walk reads it back announcing; on an empty scope, a newly declared `starting` one, or a retired one the source
+  still declares it re-baselines (silently) from the scope's own live cursor and the source's history walk, keeping the
+  cursor's position and module state so items that arrived since the last poll still reach their subscribers. A resync of
+  a scope with no stored row lists the source's current `scopes()` and declares only that scope against the connection's
+  bulk intent, leaving the account's other scopes to the hourly reconcile, so settings saved since the last listing
+  declare and re-baseline it at once; when it is still absent the refusal names "Keep a saved copy" being off, else the
+  source declaring no such scope under its current
+  settings, with the coverage settings its manifest's `sources.<name>.coverage.settings` names and its module's Settings
+  tab. The fleet op's pre-check names the same stored cause in its card from the scope row and bulk flag, with no vendor
+  call, and leaves reconciliation to decide whether the current settings declare the scope. An agent replays a scope
+  "from T" with `core.source_replay` (an unreviewed write: a re-read).
+- **Coverage gap.** A module's `sources.<name>.coverage.settings` names the settings that set what bulk warehouse
+  coverage the source copies. When a connected source declares that hint and has no stored scope that walks history yet,
+  the connection's saved copy in its Board details (even with no scope rows) says warehouse ingest has nothing to copy yet, names
+  those settings and links the module's Settings tab.
 
 ## Conventions
 
@@ -96,14 +122,15 @@ behind or has a gap.
 - **Change log.** Differences in a table's tracked fields are written to `<schema>.change`. Source times
   (`source_updated_at`) are kept separate and never invented.
 - **Baseline.** The first sync of a source, channel, org or board writes rows with `baseline = true` and no change-log entries.
-  Consumers skip baseline rows unless they ask for them, so backfill never looks like news.
-  History is never posted to the event log: it lives only as baseline rows.
+  Consumers skip baseline rows unless they ask for them, so backfill never looks like news. An owed recovery walk still
+  announces every item in its range as an event (`recovered: true`), but an item whose vendor time is before the scope's
+  activation is written as baseline, so `source_new` skips it while subscribers get the announcement.
 - **Ingest runs.** Each pass writes a `src_meta.ingest_run` row (source, scope, rows written, error, `status`), which the
   Board's Connections page reads for a source's last good pass.
 
 ## Reading
 
-The apps-platform module (`core/modules/apps-platform/src/warehouse.ts`) gives agents four tools:
+The apps-platform module (`core/modules/apps-platform/src/warehouse.ts`) gives agents four tools (and `waiting_replies`, below):
 
 - `warehouse_query`: one read-only SELECT as the `readonly` login (15 s limit, 200 rows, 200,000-byte result cap). Grants are
   the real control. Rows are untrusted data.
@@ -140,8 +167,38 @@ The views `source_new` serves are the `VIEWS` table built from the contributed s
 by the agent's identity (the kernel's assertion, never a tool argument), the view and the filter (`filter_key`: empty when
 unfiltered, else a hash of the scopes and `q`, carried in the cursor token as `<seq>.<key>`), and only the apps-platform module writes them.
 Acking a filtered read therefore never moves another read's cursor past rows it didn't return; a filtered read starts after the
-later of its own cursor and the unfiltered one. A channel, repo or project with no row in any view of that source is refused,
+later of its own cursor and the unfiltered one. GitHub project scopes hash their canonical `org/number` key, and a read also
+consults the pre-canonical spelling so an existing mixed-case cursor keeps its position. A channel, repo or project with no row in any view of that source is refused,
 with the nearest real values, so a guessed scope can't read nothing silently.
+
+## Waiting replies
+
+`apps.waiting_replies(days, limit)` (`core/modules/apps-platform/src/waiting.ts`) answers "which messages need my reply" in one
+call, so the matching is code and the model only judges what matters. It returns the conversations of the last `days` (14)
+where someone else spoke last and the message is direct to the owner, names them, or follows them in a thread they wrote in;
+direct messages and mentions first, then threads, newest first, 20 unless `limit` says (at most 30). Each has its source, name,
+kind, `since` (the oldest unanswered message), the last three unanswered messages cut short, and a link where the app has one.
+An owner's message or recorded reaction answers what came before it: anywhere in a direct conversation; in a group, the same
+thread (the main line counts as one) or a thread under the message. Bots, muted and archived chats are left out; the
+Slack warehouse holds no mutes, archives or reactions, so those are not honoured there; DMs a bot of the instance is in
+(`src_slack.bot_dm`) never count. A source holding nothing as old as the period is named in `held_only_from` with its oldest
+message's time. Mail is not held in the warehouse, so it is not covered. A source holding no message is not listed in `checked`, and with none the tool
+says so rather than "nothing is waiting".
+
+The tool names no source. Each chat source declares one view, `src_<source>.chat_messages`, with these columns, and any source
+that does is covered:
+
+| Column | Meaning |
+|---|---|
+| `conversation`, `id` | the conversation's key and the message's id in it |
+| `thread` | the id of the message the thread hangs under; null on the main line and for that message itself |
+| `name`, `sender` | the person or group, and who wrote this message |
+| `kind` | `direct` (every message is to the owner) or `group` |
+| `sent_at`, `text`, `url` | when, what, and a link (null where the app has none) |
+| `from_owner`, `to_owner`, `owner_reacted` | the owner wrote it; it names or replies to them; they reacted to it |
+| `ignore` | from a bot or a notice, or in a muted or archived conversation |
+
+Deleted and system messages are left out of the view.
 
 ## People
 

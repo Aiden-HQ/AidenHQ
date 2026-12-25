@@ -1,5 +1,6 @@
 import { z } from "zod";
-import type { CatalogModel, Classified, Item, Picks, Provider, RequestBody } from "../types.ts";
+import { refusalStatus, spent } from "../outcome.ts";
+import { PLAN_TERMS, type CatalogModel, type Classified, type Item, type Picks, type Provider, type RequestBody } from "../types.ts";
 import { AccountChanged, RefreshError, accountHeaders, createRefresher, read, same, usable, type TokenPorts, type TokenSet } from "./chatgpt-tokens.ts";
 import { errText } from "../../kinds/index.ts";
 
@@ -13,7 +14,6 @@ const SKEW_MS = 120_000;
 const CATALOG_MS = 300_000;
 // Third-party harnesses identify themselves to the Codex backend.
 const IDENTITY = { originator: "aidenhq", "user-agent": "AidenHQ" };
-const TERMS = "Runs under your own plan's terms; zero data retention applies only to OpenRouter.";
 
 /** API-equivalent estimates (USD per million tokens): the plan bills nothing per call, but the spend limit still applies. */
 const LUNA = { in: 0.5, cachedIn: 0.05, out: 4, output: 128_000 };
@@ -56,9 +56,25 @@ const ErrFields = z.looseObject({
   resets_in_seconds: z.unknown().optional(),
   plan_type: z.unknown().optional(),
 });
-const ErrBody = ErrFields.extend({ error: ErrFields.optional(), response: z.looseObject({ error: ErrFields.optional() }).optional(), detail: z.unknown().optional() });
+const ErrBody = ErrFields.extend({ error: ErrFields.optional(), response: z.looseObject({ error: ErrFields.optional(), usage: z.unknown().optional() }).optional(), detail: z.unknown().optional() });
+
+/** A stream's failure event the vendor refused before it ran anything: a numeric 4xx code (not a timeout) and no usage reported. */
+function refusedInBand(text: string): boolean {
+  try {
+    const p = ErrBody.safeParse(JSON.parse(text));
+    if (!p.success) return false;
+    const e = p.data.error ?? p.data.response?.error ?? p.data;
+    return refusalStatus(Number(e.code)) && !spent(p.data.response?.usage);
+  } catch {
+    return false;
+  }
+}
 
 function classifyChatGPT(status: number, text: string, now: number): Classified {
+  return { ...readChatGPT(status, text, now), refused: refusedInBand(text) };
+}
+
+function readChatGPT(status: number, text: string, now: number): Classified {
   let raw: unknown = {};
   try {
     raw = JSON.parse(text);
@@ -149,7 +165,7 @@ export function createChatGPT(o: TokenPorts & { apiBase?: string }): Provider {
           ...(body ? { "content-type": "application/json", accept: "text/event-stream", "openai-beta": "responses=experimental" } : { accept: "application/json" }),
         },
       });
-    let res = await go(t);
+    const res = await go(t);
     if (res.status !== 401) return res;
     await res.body?.cancel().catch(() => undefined);
     try {
@@ -159,13 +175,12 @@ export function createChatGPT(o: TokenPorts & { apiBase?: string }): Provider {
     } catch (e) {
       return failure(e);
     }
-    res = await go(t);
-    return res;
+    return go(t);
   }
 
   return {
     id: "chatgpt",
-    terms: TERMS,
+    terms: PLAN_TERMS,
     // The backend refuses max_output_tokens, so the whole ceiling is reserved.
     boundsOutput: false,
     catalogKey: login,

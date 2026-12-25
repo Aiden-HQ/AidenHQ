@@ -1,17 +1,13 @@
 // Loads the real code-review module beside stand-ins for the modules it names, the owner's saved `code_review` setting, and a github stand-in whose `github_pr_files` answers from a file the test writes.
-import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { z } from "zod";
 import { bindCheckFns, codePart } from "../../../src/code/index.ts";
 import { checkResult, resultHash, runCheck, signReceipt, verifyReceipt, type CodeHost } from "../../../src/sandbox/index.ts";
-import { drainModule, holdModule, hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
+import { drainModule, holdModule, type HostWorld } from "../../../test/modhost-world.ts";
+import { CHIEF_OF_STAFF, moduleWorld, saveSetting, type Stub } from "../../../test/module-world.ts";
 import { append } from "../../../src/events/index.ts";
 
-const here = new URL("..", import.meta.url).pathname;
-
-const STUBS: Record<string, { manifest: string; main?: string; skills?: string[]; agent?: string }> = {
-  "chief-of-staff": { manifest: "agents:\n  chief-of-staff: { name: Aiden }", agent: "chief-of-staff" },
+export const STUBS: Record<string, Stub> = {
+  "chief-of-staff": CHIEF_OF_STAFF,
   tasks: { manifest: "", skills: ["delegate-work"] },
   apps: { manifest: "connections:\n  apps:\n    transport: { kind: worker }\n    tools: { read: [app_view] }\nworker: { entry: src/main.ts }" },
   github: {
@@ -25,14 +21,15 @@ connections:
   github:
     transport: { kind: worker }
     tools:
-      read: [github_pr_files, github_pr_threads, repo_permission, repo_head, github_issue_read, pr_facts, setup_pending, pr_review_runs]
-      write: [github_pr_review, github_pr_line_comment, github_issue_comment, github_commit_status, pr_setup, github_pr_thread_resolve]
+      read: [github_pr_files, github_pr_threads, repo_permission, github_issue_read, pr_facts, pr_review_runs]
+      write: [github_commit_status]
+      destructive: [github_pr_review, github_pr_line_comment, github_issue_comment, github_pr_thread_resolve]
+      review: { github_pr_review: none, github_pr_line_comment: none, github_issue_comment: none, github_pr_thread_resolve: none }
     sends:
       github_pr_review: { none: "a stand-in with no effect" }
       github_pr_line_comment: { none: "a stand-in with no effect" }
       github_issue_comment: { none: "a stand-in with no effect" }
       github_commit_status: { none: "a stand-in with no effect" }
-      pr_setup: { none: "a stand-in with no effect" }
       github_pr_thread_resolve: { none: "a stand-in with no effect" }
 migrations: true
 worker: { entry: src/main.ts }`,
@@ -53,10 +50,11 @@ export default { tools: { github: {
     return { files: Array.isArray(FILES) ? FILES : JSON.parse(readFileSync(FILES, "utf8"))[String(a.repo).toLowerCase() + "#" + a.number] ?? [] };
   },
   repo_permission: (a) => ({ member: a.login === "maya" }),
-  repo_head: (a) => ({ repo: a.repo, branch: "main", sha: a.ref ?? "f".repeat(40), truncated: false, paths: [["src/a.ts", "package.json"][a.from ?? 0]], ...((a.from ?? 0) === 0 ? { next_from: 1 } : {}) }),
   github_pr_threads: async (a, ctx) => {
     await ctx.db.query("insert into reads (tool) values ('github_pr_threads')");
-    const f = await ans(ctx);
+    // thread_slow_from: the pages before it answer at once.
+    const answered = await ans(ctx);
+    const f = (Number(a.offset) || 0) >= Number(answered.thread_slow_from ?? 0) ? answered : { ...answered, thread_slow: 0 };
     if (f.thread_slow) await new Promise((r) => setTimeout(r, Number(f.thread_slow)));
     if (Array.isArray(f.thread_pages)) return f.thread_pages[Number(a.offset) || 0] ?? { threads: [] };
     return f.threads;
@@ -72,18 +70,10 @@ export default { tools: { github: {
     return { state: x.state === "open" ? "OPEN" : "CLOSED", head: pull.head_sha, base_ref: pull.base, merged: pull.merged === true, merge_parent: pull.merge_parent ?? null, ...(pull.changed_files === undefined ? {} : { changed_files: pull.changed_files }) };
   },
   github_pr_review: () => ({}), github_pr_line_comment: () => ({}), github_issue_comment: () => ({}), github_commit_status: () => ({}), github_pr_thread_resolve: () => ({}),
-  // A journey may have GitHub refuse the setup PR (\`refuse_setup\`), so its word never says delivered.
-  pr_setup: async (_a, ctx) => { if ((await ans(ctx)).refuse_setup) throw new Error("nothing to add"); return {}; },
   // The review and line-comment markers on the PR, as the test names them ({ reviews: [{ run, commit }], comments: [...] }); \`fail\` makes the read fail.
   pr_review_runs: async (_a, ctx) => { await ctx.db.query("insert into reads (tool) values ('pr_review_runs')"); const m = (await ans(ctx)).markers ?? { reviews: [], comments: [] }; if (m.fail) throw new Error("GitHub is down"); return m; },
-  // The open setup PR the test names (or none): { pr: { number, files } }.
-  setup_pending: async (_a, ctx) => {
-    await ctx.db.query("insert into reads (tool) values ('setup_pending')");
-    const f = await ans(ctx);
-    if (f.setup_slow) await new Promise((r) => setTimeout(r, Number(f.setup_slow)));
-    return f.pending;
-  }
 } } };`,
+    migration: "create table answers (f jsonb not null);\n-- Each GitHub read the module made, so a test can see the event path makes none.\ncreate table reads (tool text not null);\n",
   },
 };
 
@@ -91,8 +81,27 @@ export type ReviewWorld = HostWorld;
 
 type FileStat = { filename: string; previous_filename?: string; additions: number; deletions: number; patch?: string };
 
+type CheckStartGate = { promise: Promise<void>; release: () => void };
+const checkStartGates = new WeakMap<HostWorld, CheckStartGate>();
+
+/** Holds every `checks.run` until `releaseCheckStarts(h)`: how a journey keeps a claimed run before its check is laid. */
+export function holdCheckStarts(h: HostWorld): void {
+  if (checkStartGates.has(h)) throw new Error("checks.run is already held");
+  let release!: () => void;
+  const promise = new Promise<void>((resolve) => (release = resolve));
+  checkStartGates.set(h, { promise, release });
+}
+
+/** Lets the held `checks.run` calls continue. */
+export function releaseCheckStarts(h: HostWorld): void {
+  const gate = checkStartGates.get(h);
+  if (!gate) return;
+  checkStartGates.delete(h);
+  gate.release();
+}
+
 /** `files`: what the github stand-in answers for every PR (the module reads them to classify the head), or a JSON file's path read at each call, keyed `<repo>#<number>`; `pr`: its github_issue_read answer. */
-export async function reviewWorld(settings: Record<string, unknown>, files: FileStat[] | string = [], pr: unknown = {}, pending: unknown = { pr: null }, threads: unknown = {}): Promise<ReviewWorld> {
+async function reviewWorld(settings: Record<string, unknown>, files: FileStat[] | string = [], pr: unknown = {}, pending: unknown = { pr: null }, threads: unknown = {}): Promise<ReviewWorld> {
   const h = await bootReviewWorld();
   await resetReviewWorld(h, settings, files, pr, pending, threads);
   return h;
@@ -100,58 +109,41 @@ export async function reviewWorld(settings: Record<string, unknown>, files: File
 
 /** A file's journeys share one world: the same arguments as `reviewWorld`, applied to a world `sharedWorld` has put back (`sharedWorld(bootReviewWorld, resetReviewWorld)`). */
 export async function resetReviewWorld(h: ReviewWorld, settings: Record<string, unknown>, files: FileStat[] | string = [], pr: unknown = {}, pending: unknown = { pr: null }, threads: unknown = {}): Promise<void> {
+  // A failed journey's held start stays suspended rather than resuming after the next journey's reset.
+  checkStartGates.delete(h);
   seen.delete(h);
-  keptFiles.clear();
   // The module's tick heals PRs by itself each minute: a journey delivers it when it means to (`tick`), never at random.
   await h.core.store.pool.query("update core.module_ticks set next_at = 'infinity' where module = 'code-review'");
   await h.db.owner.pool.query("insert into mod_github.answers (f) values ($1)", [JSON.stringify({ files, pr, pending, threads })]);
   // The owner's save is the real settings path: the module reads its setting through `settings.read`.
-  const current = (await h.core.settings.read(h.ws, [{ kind: "setting", key: "code_review" }]))[0];
-  const saved = await h.core.settings.ownerSave(h.ws, h.ownerId, [{ subject: { kind: "setting", key: "code_review" }, value: settings.code_review ?? { repos: [] }, base: current?.rev ?? 0 }], "board");
-  if ("code" in saved) throw new Error(`could not save code_review: ${saved.code}`);
-  if (typeof settings.github_fleet_org === "string") {
-    const fleet = await h.core.settings.ownerSave(h.ws, h.ownerId, [{ subject: { kind: "setting", key: "github_fleet_org" }, value: settings.github_fleet_org, base: 0 }], "board");
-    if ("code" in fleet) throw new Error(`could not save github_fleet_org: ${fleet.code}`);
-  }
+  await saveSetting(h, "code_review", settings.code_review ?? { repos: [] });
+  if (typeof settings.github_fleet_org === "string") await saveSetting(h, "github_fleet_org", settings.github_fleet_org);
   // The saves' `settings.changed` is delivered now, while the journey has no PR: a later `drain` must not mark its PRs due with it.
   await drain(h);
 }
 
 export async function bootReviewWorld(): Promise<ReviewWorld> {
-  const dir = mkdtempSync(join(tmpdir(), "ahq-code-review-"));
-  cpSync(here, join(dir, "code-review"), { recursive: true, filter: (p) => !p.includes("/test") });
-  for (const [name, s] of Object.entries(STUBS)) {
-    mkdirSync(join(dir, name, "src"), { recursive: true });
-    if (name === "github") {
-      mkdirSync(join(dir, name, "migrations"), { recursive: true });
-      writeFileSync(join(dir, name, "migrations", "0001_stub.sql"), "create table answers (f jsonb not null);\n-- Each GitHub read the module made, so a test can see the event path makes none.\ncreate table reads (tool text not null);\n");
-    }
-    writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${s.manifest}\n`);
-    writeFileSync(join(dir, name, "src", "main.ts"), (s.main ?? "export default { tools: {} };\n"));
-    if (s.agent) {
-      mkdirSync(join(dir, name, "agents", s.agent), { recursive: true });
-      writeFileSync(join(dir, name, "agents", s.agent, "AGENTS.md"), "A stand-in agent.\n");
-    }
-    for (const skill of s.skills ?? []) {
-      mkdirSync(join(dir, name, "skills", skill), { recursive: true });
-      writeFileSync(join(dir, name, "skills", skill, "SKILL.md"), `---\nname: ${skill}\ndescription: A stand-in skill.\n---\nStand-in.\n`);
-    }
-  }
-  const h = await hostWorld({ dirs: { official: dir }, livenessMs: 30_000, parts: { code: codePart } });
+  const h = await moduleWorld({ module: "code-review", stubs: STUBS, livenessMs: 30_000, parts: { code: codePart } });
   // The module's tick heals PRs by itself each minute: a journey delivers it when it means to (`tick`), never at random.
   await h.core.store.pool.query("update core.module_ticks set next_at = 'infinity' where module = 'code-review'");
-  const refused = h.host.registry.refused.get("code-review");
-  if (refused || h.host.registry.refused.size || !h.host.registry.modules.has("code-review")) throw new Error(`code-review did not load: ${refused ?? "absent"}; ${JSON.stringify([...h.host.registry.refused])}`);
   // The Board registers `page` with its page routes; this world has no Board.
   h.host.registerOpNamespace("page", z.string().regex(/^[a-z][a-z0-9-]{0,30}$/));
   // The kernel's real check host functions and check rows, with no launcher: a test ends a check as the reconciler would (finishCheck).
   const store = h.core.store, limits = h.core.settings.limits;
-  const reach: CodeHost = { reach: async () => true, reachable: async () => true, as: async () => ({ token: "", as: "app" }), defaultBranch: async () => "main", token: async () => ({ token: "", expiresAt: new Date(8.64e15) }), remote: (r) => r, openPulls: async () => [] };
-  bindCheckFns(h.host, { store, ws: h.ws, codeHost: reach, listed: () => true, checks: { run: (b) => runCheck(store, b, { limits }), result: checkResult, verify: (r, b) => verifyReceipt(SIGNER, r, b), kept: async (id) => {
-    const slow = keptSlow.get(id);
-    if (slow) await new Promise((r) => setTimeout(r, slow));
-    return keptFiles.has(id) ? Buffer.from(keptFiles.get(id)!, "utf8") : undefined;
-  } } });
+  const reach: CodeHost = { reachable: async () => true, as: async () => ({ token: "", as: "app" }), defaultBranch: async () => "main", token: async () => ({ token: "", expiresAt: new Date(8.64e15) }), remote: (r) => r, isPublic: async () => false, openPulls: async () => [] };
+  bindCheckFns(h.host, {
+    store, ws: h.ws, codeHost: reach,
+    checks: {
+      run: async (b) => {
+        const gate = checkStartGates.get(h);
+        if (gate) await gate.promise;
+        return runCheck(store, b, { limits });
+      },
+      result: checkResult,
+      verify: (r, b) => verifyReceipt(SIGNER, r, b),
+      kept: async () => undefined,
+    },
+  });
   // Journeys hand the module its events themselves: the kernel delivers to it only when one says so (`drain`).
   await holdModule(h, "code-review");
   return h;
@@ -161,10 +153,6 @@ export async function bootReviewWorld(): Promise<ReviewWorld> {
  *  its real effects (calls filed, sent, their outcomes delivered back), until nothing is moving. */
 export const drain = (h: HostWorld): Promise<void> => drainModule(h, "code-review");
 
-/** The file a check left at /aidenhq-out/keep, by check id: a test sets it before the check ends. */
-export const keptFiles = new Map<string, string>();
-/** How long a check's kept records take to be read, as a slow host does. */
-export const keptSlow = new Map<string, number>();
 const SIGNER = "receipt-signer-for-tests";
 const seen = new WeakMap<HostWorld, Set<string>>();
 
@@ -179,7 +167,7 @@ export async function newRuns(h: HostWorld): Promise<{ kind: "create_task"; mark
 }
 
 // The deadline the kernel gives a subscriber's call: a work pass keeps its reserve out of it, so a shorter one leaves less room.
-const CALL_MS = 30_000;
+const CALL_MS = 20_000;
 let position = 900_000;
 let outcomePosition = 600_000;
 /** Ends a run's check as the kernel's reconciler does (the row's record and a receipt signed with the test key, or another key
@@ -240,7 +228,7 @@ export async function setFilesFail(h: HostWorld, fail: boolean): Promise<void> {
 
 /** A batch of `github.pr_state` snapshots on the state subscription, then the work passes it asks for: the effects of all. */
 export async function deliverState(h: HostWorld, events: unknown[]): Promise<unknown[]> {
-  const res = await h.host.workers.invoke("code-review", "subscriber:code-review.on_state", { events }, CALL_MS, {});
+  const res = await h.host.workers.invoke("code-review", "subscriber:code-review.on_state", { events }, CALL_MS, { dbOnly: true });
   if (!("ok" in res)) throw new Error(res.why);
   const first = noEmit(res.value);
   return [...(Array.isArray(first) ? first : []), ...(await settle(h))];
@@ -248,7 +236,7 @@ export async function deliverState(h: HostWorld, events: unknown[]): Promise<unk
 
 /** A batch of pull request events, then the work passes it asks for: the effects of all, the passes' after the batch's. */
 export async function deliverPr(h: HostWorld, events: unknown[]): Promise<unknown[]> {
-  const res = await h.host.workers.invoke("code-review", "subscriber:code-review.on_pull_request", { events }, CALL_MS, {});
+  const res = await h.host.workers.invoke("code-review", "subscriber:code-review.on_pull_request", { events }, CALL_MS, { dbOnly: true });
   if (!("ok" in res)) throw new Error(res.why);
   const first = noEmit(res.value);
   return [...(Array.isArray(first) ? first : []), ...(await settle(h))];
@@ -307,14 +295,9 @@ export async function setThreadPages(h: HostWorld, pages: unknown[]): Promise<vo
   await h.db.owner.pool.query("update mod_github.answers set f = jsonb_set(f, '{thread_pages}', $1::jsonb)", [JSON.stringify(pages)]);
 }
 
-/** Makes every `github_pr_threads` read take `ms`, as a slow code host does. */
-export async function setThreadSlow(h: HostWorld, ms: number): Promise<void> {
-  await h.db.owner.pool.query("update mod_github.answers set f = jsonb_set(f, '{thread_slow}', $1::jsonb)", [JSON.stringify(ms)]);
-}
-
-/** Makes every `setup_pending` read take `ms`, as a slow code host does. */
-export async function setSetupSlow(h: HostWorld, ms: number): Promise<void> {
-  await h.db.owner.pool.query("update mod_github.answers set f = jsonb_set(f, '{setup_slow}', $1::jsonb)", [JSON.stringify(ms)]);
+/** Makes every `github_pr_threads` read take `ms`, as a slow code host does; with `fromOffset`, only the reads of that page on. */
+export async function setThreadSlow(h: HostWorld, ms: number, fromOffset = 0): Promise<void> {
+  await h.db.owner.pool.query("update mod_github.answers set f = jsonb_set(jsonb_set(f, '{thread_slow}', $1::jsonb), '{thread_slow_from}', $2::jsonb)", [JSON.stringify(ms), JSON.stringify(fromOffset)]);
 }
 
 /** How many GitHub reads the stand-in answered for `tool`. */

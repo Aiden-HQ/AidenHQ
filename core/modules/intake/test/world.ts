@@ -1,13 +1,9 @@
 // Loads the real Intake module beside stand-ins for the modules it names (slack, google, board, the chief of staff,
 // primer and tasks), whose own ports land in their phases: each stand-in declares only what Intake's manifest reaches.
-import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
+import type { HostWorld } from "../../../test/modhost-world.ts";
+import { CHIEF_OF_STAFF, moduleWorld, type Stub } from "../../../test/module-world.ts";
 
-const here = new URL("..", import.meta.url).pathname;
-
-const STUBS: Record<string, { manifest: string; skills?: string[]; main?: string; agent?: string; agents?: string[]; files?: Record<string, string> }> = {
+export const STUBS: Record<string, Stub> = {
   // A Slack stand-in with a pushed source: its message table is Intake's (kept with bulk ingest off), its reaction
   // table nobody's (not written with bulk off); every item announces its event either way.
   slack: {
@@ -15,10 +11,13 @@ const STUBS: Record<string, { manifest: string; skills?: string[]; main?: string
   slack:
     transport: { kind: worker }
     attests: true
-    tools: { read: [slack_history], write: [slack_react] }
-    sends: { slack_react: { none: "adds a reaction to a message" } }
+    tools: { read: [slack_read_channel] }
+  slack_user:
+    transport: { kind: worker }
+    tools: { write: [add_reaction] }
+    sends: { add_reaction: { none: "adds a reaction to a message" } }
 sources:
-  slack: { connection: slack, reads: [slack_history], summon: { react: slack_react } }
+  slack: { connection: slack, reads: [slack_read_channel], summon: { react: slack_user.add_reaction } }
 worker: { entry: src/main.ts }`,
     main: `const decl = {
   name: "slack",
@@ -33,13 +32,13 @@ worker: { entry: src/main.ts }`,
 const webhook = (input) => {
   const p = input.envelope.payload;
   const at = new Date().toISOString();
-  const event = { id: p.channel + ":" + p.ts, kind: p.table === "reaction" ? "reaction_added" : "message", resource: p.channel, author: p.user, text: p.text };
+  const event = { id: p.channel + ":" + p.ts, kind: p.table === "reaction" ? "reaction_added" : "message", resource: p.channel, author: p.user, text: p.text, ...(p.data ? { data: p.data } : {}) };
   if (p.table === "reaction") event.id = p.channel + ":" + p.ts + ":reaction_added:1";
   const row = p.table === "reaction" ? { channel_id: p.channel, ts: p.ts } : { channel_id: p.channel, ts: p.ts, text: p.text };
   return { account: p.account, scope: p.channel, items: [{ at, table: p.table ?? "message", row, events: [event] }] };
 };
 export default {
-  tools: { slack: { slack_history: () => [], slack_react: () => ({ ok: true }) } },
+  tools: { slack: { slack_read_channel: () => [] }, slack_user: { add_reaction: () => ({ ok: true }) } },
   ops: {
     source: (rest, input) => {
       const op = rest.slice(rest.indexOf(".") + 1);
@@ -78,50 +77,23 @@ agents:
     name: Retired
     enabled: false
     connections: { slack: read }`,
-    agents: ["engineer", "retired-bot"],
   },
   calendar: {
     manifest: `contributes:
   intake.rules?:
     - { id: leave-replies, match: { connection: google_workspace, kind: [calendar_reply] }, action: leave }
   intake.sources?:
-    - { id: gmail, connection: google_workspace, prefix: gmail, label: Email, channels: false }
+    - { id: gmail, connection: google_workspace, prefix: gmail, label: Email, channels: false, conv: "{thread}", clear: { tool: gmail_label, args: { thread_id: "{thread}", remove: [Aiden], account: "{account}" } } }
     - { id: slack, connection: slack, prefix: slack, label: Slack }`,
   },
-  "chief-of-staff": { manifest: `agents:\n  chief-of-staff: { name: Aiden }`, agent: "chief-of-staff" },
+  "chief-of-staff": CHIEF_OF_STAFF,
   primer: { manifest: "", skills: ["primer-digest"] },
   tasks: { manifest: "", skills: ["delegate-work", "owner-triage"] },
 };
 
-function root(): string {
-  const dir = mkdtempSync(join(tmpdir(), "ahq-intake-"));
-  cpSync(here, join(dir, "intake"), { recursive: true, filter: (p) => !p.includes("/test") });
-  for (const [name, s] of Object.entries(STUBS)) {
-    mkdirSync(join(dir, name, "src"), { recursive: true });
-    writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${s.manifest}\n`);
-    if (s.main) writeFileSync(join(dir, name, "src", "main.ts"), s.main);
-    for (const [f, c] of Object.entries(s.files ?? {})) {
-      mkdirSync(join(dir, name, dirname(f)), { recursive: true });
-      writeFileSync(join(dir, name, f), c);
-    }
-    for (const a of [...(s.agent ? [s.agent] : []), ...(s.agents ?? [])]) {
-      mkdirSync(join(dir, name, "agents", a), { recursive: true });
-      writeFileSync(join(dir, name, "agents", a, "AGENTS.md"), "A stand-in agent.\n");
-    }
-    for (const skill of s.skills ?? []) {
-      mkdirSync(join(dir, name, "skills", skill), { recursive: true });
-      writeFileSync(join(dir, name, "skills", skill, "SKILL.md"), `---\nname: ${skill}\ndescription: A stand-in skill.\n---\nStand-in.\n`);
-    }
-  }
-  return dir;
-}
-
 export async function intakeWorld(o: { restart?: { db: HostWorld["db"]; ws: HostWorld["ws"]; ownerId: HostWorld["ownerId"]; dir: string } } = {}): Promise<HostWorld & { dir: string }> {
-  const dir = o.restart?.dir ?? root();
-  const h = await hostWorld({ dirs: { official: dir }, livenessMs: 5_000, ...(o.restart ? { restart: { db: o.restart.db, ws: o.restart.ws, ownerId: o.restart.ownerId } } : {}) });
-  const refused = h.host.registry.refused.get("intake");
-  if (refused || h.host.registry.refused.size || !h.host.registry.modules.has("intake")) throw new Error(`intake did not load: ${refused ?? "absent"}; ${JSON.stringify([...h.host.registry.refused])}`);
-  return { ...h, dir };
+  const r = o.restart;
+  return moduleWorld({ module: "intake", stubs: STUBS, ...(r ? { root: r.dir, restart: { db: r.db, ws: r.ws, ownerId: r.ownerId } } : {}) });
 }
 
 /** Intake's own rows, read as the owner of the database. */

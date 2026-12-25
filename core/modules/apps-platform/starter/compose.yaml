@@ -1,4 +1,4 @@
-# The app as the apps platform runs it. Health: GET /api/health answers {"ok": true, "checks": []}.
+# The app as the apps platform runs it. Health: GET /api/health answers {"ok": true, "checks": [...]} (always HTTP 200; server.mjs).
 services:
   app:
     build: .

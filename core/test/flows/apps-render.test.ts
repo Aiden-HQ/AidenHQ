@@ -1,23 +1,22 @@
 import { expect, test } from "bun:test";
 import { createPrivateKey, createPublicKey, type KeyObject, verify } from "node:crypto";
-import { cpSync, mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AppPort, AppStatus } from "../../launcher/protocol.ts";
-import { keptPort } from "../fakes/app-port.ts";
+import type { AppPort } from "../../launcher/protocol.ts";
 import { appsPart, identityProbes } from "../../src/apps/index.ts";
-import type { AppImages } from "../../src/apps/index.ts";
-import type { JobOutcome, JobPort, JobRun } from "../../src/sandbox/index.ts";
+import { GATE_HEADER, gateSecret } from "../../src/modhost/index.ts";
+import type { JobPort } from "../../src/sandbox/index.ts";
 import { fixtures, hostWorld } from "../modhost-world.ts";
 import { eventsBase, sharedWorld } from "../shared-world.ts";
 import { until } from "../until.ts";
+import { appsImages, appsOfficial, appsPort, gateFor } from "../apps-world.ts";
+
+type JobRun = Parameters<JobPort["run"]>[0];
+type JobOutcome = Awaited<ReturnType<JobPort["run"]>>;
 
 // Phase 3b Task 9, the page tools: app_view, web_view and app_check through the real apps-platform module and the
 // kernel's `apps.render`, on a fake launcher (its `job` kind recorded, its answers scripted). The kernel picks the network
 // and the identity; the identity never comes back; a private address never reaches the launcher.
 
-const MODULES = join(import.meta.dir, "../../modules");
-const RUN = join(fixtures, "apps-run");
 const RENDER = join(fixtures, "apps-render");
 const IMAGE = "example.test/computer@sha256:" + "c".repeat(64);
 const ADDRESS = "10.232.0.2:8080";
@@ -40,63 +39,19 @@ const signedByPlatform = (token: string) => {
     return !!key && verify(null, Buffer.from(`${head}.${body}`), key, Buffer.from(sig, "base64url"));
   });
 };
-// What the launcher was asked, in order, and the image each generation runs; an image in `flaky` answers healthy to the first read after
-// its start (the route's) and not to the next (the check's).
-const ops: string[] = [];
-const flaky = new Set<string>();
-function fakePort() {
-  const now = new Map<string, AppStatus>();
-  const images = new Map<number, string>();
-  const reads = new Map<number, number>();
-  const port: AppPort = keptPort({
-    async request(name, gen, r) {
-      const identity = r.headers["x-aidenhq-identity"];
-      if (!identity || !signedByPlatform(identity)) {
-        const d = { gen, method: r.method, path: r.path, forged: !!identity };
-        doors.push(`${gen} ${d.method} ${d.path} ${d.forged ? "forged" : "none"}`);
-        return { status: await door(d), headers: {}, body: "" };
-      }
-      const a = { name, gen, method: r.method, path: r.path, headers: r.headers };
-      asked.push(a);
-      return { headers: { "content-type": "application/json" }, ...reply(a) };
-    },
-    async start(name, gen, spec) {
-      ops.push(`start ${gen}`);
-      images.set(gen, spec.image);
-      const s: AppStatus = { gen, state: "running", healthy: true, restarts: 0, exitCode: null, oom: false, address: `10.232.0.2:${spec.port}`, startedAt: new Date().toISOString() };
-      now.set(name, s);
-      return s;
-    },
-    async stop(_name, gen) {
-      ops.push(`stop ${gen}`);
-    },
-    async status(name) {
-      const s = now.get(name);
-      if (!s || !flaky.has(images.get(s.gen) ?? "")) return s ?? null;
-      reads.set(s.gen, (reads.get(s.gen) ?? 0) + 1);
-      return { ...s, healthy: (reads.get(s.gen) ?? 0) < 2 };
-    },
-    async logs() {
-      return "";
-    },
-  }, now);
-  // Back to what the launcher held when the world was set up.
-  const kept = { now: new Map<string, AppStatus>(), images: new Map<number, string>() };
-  return {
-    port,
-    keep: () => {
-      for (const [k, v] of now) kept.now.set(k, v);
-      for (const [k, v] of images) kept.images.set(k, v);
-    },
-    reset: () => {
-      now.clear();
-      images.clear();
-      reads.clear();
-      for (const [k, v] of kept.now) now.set(k, v);
-      for (const [k, v] of kept.images) images.set(k, v);
-    },
-  };
-}
+// The launcher's request route: a request without a valid platform identity meets the app's identity middleware, anything else
+// is answered by `reply` and recorded in `asked`.
+const launcherRequest: NonNullable<AppPort["request"]> = async (name, gen, r) => {
+  const identity = r.headers["x-aidenhq-identity"];
+  if (!identity || !signedByPlatform(identity)) {
+    const d = { gen, method: r.method, path: r.path, forged: !!identity };
+    doors.push(`${gen} ${d.method} ${d.path} ${d.forged ? "forged" : "none"}`);
+    return { status: await door(d), headers: {}, body: "" };
+  }
+  const a = { name, gen, method: r.method, path: r.path, headers: r.headers };
+  asked.push(a);
+  return { headers: { "content-type": "application/json" }, ...reply(a) };
+};
 
 // The launcher's job kind: each run recorded; `answer` writes the job's result file from what the run was given.
 function fakeJobs() {
@@ -124,19 +79,16 @@ async function makeWorld(o: { image?: boolean } = {}) {
   asked.length = 0;
   doors.length = 0;
   door = () => 401;
-  ops.length = 0;
-  flaky.clear();
   reply = () => ({ status: 200, body: '{"tools":[]}' });
-  const official = mkdtempSync(join(tmpdir(), "ahq-apps-render-"));
-  cpSync(join(RUN, "official"), official, { recursive: true });
-  cpSync(join(MODULES, "apps-platform"), join(official, "apps-platform"), { recursive: true });
+  const official = appsOfficial();
   const fake = fakeJobs();
-  const launcher = fakePort();
-  const images: AppImages = { state: async () => ({ state: "missing" as const }), keep: async () => undefined, commit: async (_app, sha) => sha ?? "a".repeat(40), image: async (_app, sha) => ({ image: `example.test/site@sha256:${"1".repeat(64)}`, sha: sha ?? "a".repeat(40) }) };
+  const launcher = appsPort({ request: launcherRequest });
+  const images = appsImages(async (_app, sha) => ({ image: `example.test/site@sha256:${"1".repeat(64)}`, sha: sha ?? "a".repeat(40) }));
   const w = await hostWorld({
+    http: true,
     livenessMs: 30_000,
     dirs: { official, local: join(RENDER, "local") },
-    parts: { apps: appsPart }, apps: { port: launcher.port, images, toolsUrl: "http://gate:3131/apps/v1", jobs: fake.jobs, ...(o.image === false ? {} : { renderImage: IMAGE }), lookup: async (host) => (dns[host] ?? []).map((address) => ({ address })) },
+    parts: { apps: appsPart }, apps: { port: launcher.port, door: gateFor(launcher.port, () => w.vault.vault), images, toolsUrl: "http://gate:3131/apps/v1", jobs: fake.jobs, ...(o.image === false ? {} : { renderImage: IMAGE }), lookup: async (host) => (dns[host] ?? []).map((address) => ({ address })) },
   });
   const refused = [...w.host.registry.refused.entries()];
   if (refused.length) throw new Error(`refused: ${JSON.stringify(refused)}`);
@@ -155,9 +107,7 @@ async function makeWorld(o: { image?: boolean } = {}) {
     asked.length = 0;
     doors.length = 0;
     door = () => 401;
-    ops.length = 0;
-    flaky.clear();
-      reply = () => ({ status: 200, body: '{"tools":[]}' });
+    reply = () => ({ status: 200, body: '{"tools":[]}' });
     fake.reset();
     launcher.reset();
   };
@@ -178,7 +128,7 @@ async function makeWorld(o: { image?: boolean } = {}) {
     if (r.kind !== "ok") throw new Error(`${tool}: ${JSON.stringify(r)}`);
     return r.result;
   };
-  const self = { ...w, fake, read, ok, write, events, reset };
+  const self = { ...w, fake, launcher, read, ok, write, events, reset };
   return self;
 }
 const world = sharedWorld(() => makeWorld(), (w) => w.reset());
@@ -186,32 +136,37 @@ const bareWorld = sharedWorld(() => makeWorld({ image: false }), (w) => w.reset(
 
 const claims = (token: string) => JSON.parse(Buffer.from(token.split(".")[1] ?? "", "base64url").toString());
 
-test("app_view renders the app on its own network as a read-only member, and the identity never comes back", async () => {
+test("app_view renders the app through the gate's pass door as a read-only member, and the pass never comes back", async () => {
   const w = await world();
-  let token = "";
-  w.fake.answer((_job, input) => {
-    token = String((input.headers as Record<string, string>)["x-aidenhq-identity"]);
-    // A page that echoes what it was sent: the token in its address, title, snapshot and an error-ish field.
-    return { status: 200, url: `${input.url}?k=${token}`, title: `hello ${token}`, timed_out: false, snapshot: `- text "${token}"`, truncated: false, png: "iVBORw0KGgo=" };
+  const http = w.core.http;
+  if (!http) throw new Error("no kernel http");
+  // What the gate learns when it redeems a pass at the kernel (/v1/gate/app-session).
+  const redeem = (token: string) => fetch(`${http.url}/v1/gate/app-session`, { method: "POST", headers: { "content-type": "application/json", [GATE_HEADER]: gateSecret(w.vault.vault) }, body: JSON.stringify({ token }) }).then(async (r) => ({ status: r.status, body: await r.json() }));
+  let pass = "";
+  let held: unknown;
+  w.fake.answer(async (_job, input) => {
+    pass = String((input.headers as Record<string, string>)["x-aidenhq-app-session"]);
+    held = await redeem(pass);
+    // A page that echoes what it was sent: the pass in its address, title, snapshot and an error-ish field.
+    return { status: 200, url: `${input.url}?k=${pass}`, title: `hello ${pass}`, timed_out: false, snapshot: `- text "${pass}"`, truncated: false, png: "iVBORw0KGgo=" };
   });
   const r = await w.ok("app_view", { name: "site", path: "/board?tab=q1", screenshot: true });
   const [run] = w.fake.runs;
   if (!run) throw new Error("nothing rendered");
-  expect(run).toMatchObject({ image: IMAGE, network: { app: "site" }, command: ["node", "-e", expect.stringContaining("Fetch.failRequest")] });
+  // On a network of its own whose one other member is the gate (Kubernetes: its NetworkPolicy), so it renders hosted too.
+  expect(run).toMatchObject({ image: IMAGE, network: { canary: "site" }, command: ["node", "-e", expect.stringContaining("Fetch.failRequest")] });
   const input = JSON.parse(run.input);
-  expect(input).toMatchObject({ url: `http://${ADDRESS}/board?tab=q1`, origin: `http://${ADDRESS}`, width: 1280, screenshot: true });
-  // A five-minute member token for this app and this agent, that may only read, signed with the apps platform's key.
-  expect(claims(token)).toMatchObject({ iss: "aidenhq-apps", aud: "site", sub: "agent:scout", kind: "agent", role: "member", methods: ["GET", "HEAD"] });
-  const c = claims(token);
-  expect(c.exp - c.iat).toBe(300);
-  const [head = "", body = "", sig = ""] = token.split(".");
-  const key = createPublicKey(createPrivateKey(w.vault.vault.get("identity/apps.pem") ?? ""));
-  expect(verify(null, Buffer.from(`${head}.${body}`), key, Buffer.from(sig, "base64url"))).toBe(true);
-  expect(JSON.stringify(r)).not.toContain(token);
+  expect(input).toMatchObject({ url: "http://gate:3132/board?tab=q1", origin: "http://gate:3132", width: 1280, screenshot: true });
+  expect(pass).toMatch(/^ahqr_[A-Za-z0-9_-]{43}$/);
+  // While it renders, the pass names this app, the calling agent and the generation's address: the gate signs a read-only member.
+  expect(held).toEqual({ status: 200, body: { app: "site", agent: "scout", origin: "http://gate:3132", until: expect.any(Number), read_only: true, address: ADDRESS } });
+  // Once the render is over, it is gone.
+  expect((await redeem(pass)).status).toBe(401);
+  expect(JSON.stringify(r)).not.toContain(pass);
   expect(r).toMatchObject({ app: "site", status: 200, title: "hello ***", untrusted_page_snapshot: '- text "***"', screenshot_png_base64: "iVBORw0KGgo=" });
 }, 60_000);
 
-test("a page's answer is capped, and a bad path, width or stopped renderer is refused before any render", async () => {
+test("a page's answer is capped, a screenshot rides along only when the answer fits, and a bad path, width or stopped renderer is refused before any render", async () => {
   const w = await world();
   w.fake.answer(() => ({ status: 200, url: "http://x/", title: "t".repeat(5000), timed_out: false, snapshot: "s".repeat(50_000), truncated: false, png: "A".repeat(800 * 1024) }));
   const r = await w.ok("app_view", { name: "site" });
@@ -220,21 +175,18 @@ test("a page's answer is capped, and a bad path, width or stopped renderer is re
   expect(o.untrusted_page_snapshot).toHaveLength(20_000);
   expect(o.title).toHaveLength(300);
   expect(JSON.stringify(r)).not.toContain("screenshot_png_base64");
+  // A screenshot rides in the text answer only when the whole answer fits what the model keeps of a tool result.
+  w.fake.answer(() => ({ status: 200, url: "http://x/", title: "T", timed_out: false, snapshot: "- heading", truncated: false, png: "A".repeat(30_000) }));
+  const small = await w.ok("app_view", { name: "site", screenshot: true });
+  expect(JSON.stringify(small).length).toBeLessThan(16_000);
+  expect(small).toMatchObject({ screenshot_left_out: expect.any(String) });
+  expect(JSON.stringify(small)).not.toContain("screenshot_png_base64");
   const before = w.fake.runs.length;
   for (const path of ["/a/../admin", "//evil.example/", "http://evil/", "/a#x", "/%2e%2e/x", "a"]) expect(await w.read("app_view", { name: "site", path }), path).toMatchObject({ kind: "failed" });
   expect(await w.read("app_view", { name: "site", width: 100 })).toMatchObject({ kind: "failed" });
   expect(await w.read("app_view", { name: "nope" })).toMatchObject({ kind: "failed" });
   expect(w.fake.runs).toHaveLength(before);
 }, 60_000);
-
-test("a screenshot rides in the text answer only when the whole answer fits what the model keeps of a tool result", async () => {
-  const w = await world();
-  w.fake.answer(() => ({ status: 200, url: "http://x/", title: "T", timed_out: false, snapshot: "- heading", truncated: false, png: "A".repeat(30_000) }));
-  const r = await w.ok("app_view", { name: "site", screenshot: true });
-  expect(JSON.stringify(r).length).toBeLessThan(16_000);
-  expect(r).toMatchObject({ screenshot_left_out: expect.any(String) });
-  expect(JSON.stringify(r)).not.toContain("screenshot_png_base64");
-});
 
 test("app_check probes every declared agent API prefix", () => {
   const probes = identityProbes({ expose: true, api_paths: ["/api/one", "/api/two"], health_path: "/health" });
@@ -279,10 +231,10 @@ test("app_check reads the kernel's identity gate and the renderer's pages, and f
   }));
   const good = await w.ok("app_check", { name: "site" });
   const run = w.fake.runs[0];
-  expect(run?.network).toEqual({ app: "site" });
+  expect(run?.network).toEqual({ canary: "site" });
   const input = JSON.parse(run?.input ?? "{}");
   // The browser renders only: the identity gate is plain HTTP from the kernel to the exact generation, a forged identity and none.
-  expect(input).toMatchObject({ app: "site", health_path: "/health", pages: [{ path: "/" }], url: `http://${ADDRESS}/` });
+  expect(input).toMatchObject({ app: "site", health_path: "/health", pages: [{ path: "/" }], url: "http://gate:3132/", origin: "http://gate:3132" });
   expect(input).not.toHaveProperty("probes");
   expect(doors).toEqual(["1 GET / forged", "1 GET / none", "1 GET /api/agent forged", "1 GET /api/agent none", "1 HEAD /health forged", "1 HEAD /health none"]);
   expect(good).toMatchObject({
@@ -372,6 +324,22 @@ test("app_check renders the declared pages and reads the declared agent paths, s
   reply = () => ({ status: 200, body: "{}" });
   const missed = (await w.ok("app_check", { name: "site" })) as typeof r;
   expect(missed.checks.filter((c) => !c.ok).map((c) => `${c.probe} ${c.path}`)).toEqual(["render /audit"]);
+  // The renderer's own deadline sent a declared page it had not finished (its status came, its facts did not): not passed, and
+  // checks it never read are unknown, never "none".
+  w.fake.answer(() => ({ quality: null, error: "the check timed out", pages: [{ path: "/", status: 200, contentType: "text/html", read: true }, { path: "/audit", status: 200, contentType: "text/html" }] }));
+  const cut = (await w.ok("app_check", { name: "site" })) as typeof r & { quality: unknown };
+  expect(cut.checks.filter((c) => !c.ok).map((c) => `${c.probe} ${c.path}: ${c.findings.at(-1)?.what}`)).toEqual(["render /audit: not checked: the renderer didn't finish this page"]);
+  expect(cut.quality).toEqual({ state: "unknown", why: "the check timed out" });
+}, 60_000);
+
+test("an exposed app with no health path or declared pages has its front page checked", async () => {
+  const w = await world();
+  await w.q(`update core.apps set decl = decl - 'health' where workspace_id = $1 and name = 'site'`, [w.ws]);
+  w.fake.answer(() => ({ quality: null, pages: [{ path: "/", status: 502 }] }));
+  const r = (await w.ok("app_check", { name: "site" })) as { ok: boolean; checks: { probe: string; path: string; ok: boolean }[] };
+  expect(JSON.parse(w.fake.runs[0]?.input ?? "{}").pages).toEqual([{ path: "/" }]);
+  expect(r.ok).toBe(false);
+  expect(r.checks.filter((c) => !c.ok).map((c) => `${c.probe} ${c.path}`)).toEqual(["render /"]);
 }, 60_000);
 
 // The deploy's verdict: health, then the kernel's identity gate on the exact generation before it is routed. A failed verdict brings
@@ -419,13 +387,15 @@ test("a candidate that serves without sign-in is probed at its own generation, n
     return r.gen === 4 && r.path === "/" && r.forged ? 200 : 401;
   };
   doors.length = 0;
-  ops.length = 0;
+  w.launcher.starts.length = 0;
+  w.launcher.stops.length = 0;
   const open = await w.write("app_deploy", { name: "site", image: IMG("2") });
   expect(open).toMatchObject({ ok: false, gen: 4, restored: true, detail: expect.stringContaining("answers without the platform's sign-in") });
   expect(doors.every((d) => d.startsWith("4 "))).toBe(true);
   expect(new Set(routes)).toEqual(new Set([3]));
   // Nothing new started in its place: the kept generation came back.
-  expect(ops).toEqual(["start 4"]);
+  expect(w.launcher.starts.map((x) => x.gen)).toEqual([4]);
+  expect(w.launcher.stops).toEqual([]);
   expect(await w.q("select address, gen from core.apps where workspace_id = $1 and name = 'site'", [w.ws])).toEqual([{ address: ADDRESS, gen: 3 }]);
   // Outside an agent's run nobody reads the answer: the app's agent hears of it.
   expect(await w.events("app.incident")).toHaveLength(1);
@@ -456,7 +426,7 @@ test("a rollback is judged by health and the identity gate, never its pages; an 
 test("a target that stops answering healthy between its health and its route is not routed, and the serving generation comes back", async () => {
   const w = await world();
   await w.write("app_deploy", { name: "site", image: IMG("2") });
-  flaky.add(IMG("1"));
+  w.launcher.flaky.add(IMG("1"));
   const failed = await w.write("app_rollback", { name: "site" });
   expect(failed).toMatchObject({ ok: false, restored: true, detail: expect.stringContaining("stopped answering healthy") });
   expect(await statuses(w)).toContain("3 rollback failed 1");

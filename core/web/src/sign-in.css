@@ -5,3 +5,7 @@
 .auth-error { margin: 0; color: var(--bad-text); font-size: var(--text-base); }
 .auth-scopes { list-style: none; margin: 8px 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; }
 .auth-actions { display: flex; gap: 8px; margin-top: 12px; }
+/* The owner's recovery code (RecoveryCode.tsx): large, monospace, one copy action beside it. */
+.recovery-code { display: flex; align-items: center; justify-content: center; gap: 12px; padding: 14px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2); }
+.recovery-code code { font: 600 var(--text-xl) var(--mono); letter-spacing: 0.04em; text-align: center; background: none; }
+.recovery-form { width: min(100%, 420px); }

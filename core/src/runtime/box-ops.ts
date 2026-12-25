@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { AttemptRef, SandboxId } from "../kinds/index.ts";
-import type { ModuleHost, Vault } from "../modhost/index.ts";
+import { readModuleSecret, type ModuleHost, type Vault } from "../modhost/index.ts";
 import { authorize, type LimitsOf } from "../policy/index.ts";
 import { hiddenMatcher, reassembles, spellings } from "../text/index.ts";
 import type { JobPort } from "../sandbox/index.ts";
@@ -10,7 +10,7 @@ import { attach } from "../work/index.ts";
 import type { BoxAppSessions } from "../code/index.ts";
 import { isMap } from "../kinds/index.ts";
 
-// A module's box ops (legacy's job tools): a session's box asks its module for something bound to the work it runs, such as
+// A module's box ops: a session's box asks its module for something bound to the work it runs, such as
 // a signed-in session for a UI review pass. The module's `box:<op>` decides from the kernel's record of the attempt
 // (`ctx.call.ref`; the markers of the asking task when this module's own subscriber filed it; the box's repos and whether
 // they started at their default branch's head), never from what the box names, and answers one of:
@@ -57,13 +57,12 @@ const Signed = z.union([
 ]);
 type Reply = { status: number; body: Record<string, unknown> };
 /**
- * The box the op is asked from: its record's repos (a coding session's one, an agent run's named ones), and whether they
- * started at their default-branch head (an agent run's always do).
+ * The box the op is asked from: its run's named repos, and whether they started at their default-branch head.
  */
 type BoxSession = { sandbox: SandboxId; gen: number; repos: string[]; defaultBase: boolean };
 const no = (status: number, error: string): Reply => ({ status, body: { error } });
 
-// A box op acts under the coding grant (`code.code_session`, the UI Reviewer's: legacy's ui-login role), authorized by the
+// A box op acts under the coding grant (`code.code_session`, the UI Reviewer's), authorized by the
 // attempt that holds the task, in one transaction held while the module answers, so a revocation waits on the op (its grant row is read
 // `for share`) and never lands between the check and a write the op makes. A sign-in's job runs outside it, and the grant is
 // checked again before its state leaves.
@@ -148,12 +147,10 @@ export function bindBoxOps(host: ModuleHost, vault: Vault, store: Store, limits:
 
   async function ask(tx: Tx, ref: AttemptRef, module: string, op: string, body: unknown, session: BoxSession): Promise<Reply | z.infer<typeof Answer>> {
     // An agent's task_create may set any marker, and so may another module's subscriber: a task speaks by its markers only when
-    // the system filed it for this module's own subscriber (its first input names the module).
+    // this module's own subscriber filed it.
     const { rows } = await tx.query(
       `select m.marker from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id
-       where m.workspace_id = $1 and m.task_id = $2 and t.created_by->>'kind' = 'system'
-         and (select i.body->>'module' from core.inputs i where i.workspace_id = t.workspace_id and i.task_id = t.id and i.body->>'kind' = 'subscriber'
-              order by i.revision limit 1) = $3
+       where m.workspace_id = $1 and m.task_id = $2 and t.filed_by = $3
        order by m.marker`,
       [ref.ws, ref.task, module],
     );
@@ -185,7 +182,7 @@ export function bindBoxOps(host: ModuleHost, vault: Vault, store: Store, limits:
     if (!d.jobs || !d.image) return no(503, "this install runs no sign-ins: it has no computer image");
     let map: unknown;
     try {
-      map = JSON.parse(vault.get(`secrets/${module}/${s.secret}`) || "{}");
+      map = JSON.parse(readModuleSecret(vault, module, s.secret) || "{}");
     } catch {
       return no(403, `${s.secret} isn't a JSON map: set it again`);
     }

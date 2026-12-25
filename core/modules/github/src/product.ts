@@ -1,10 +1,11 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
-import { noInstanceDetails, numberedRef, withoutInstanceDetails, z, type HostApi } from "@aidenhq/core-sdk";
-import { NAME, Refused, request, type GitHub } from "./client.ts";
+import { isMap, numberedRef, z, type HostApi } from "@aidenhq/core-sdk";
+import { noInstanceDetails, withoutInstanceDetails } from "@aidenhq/core-sdk/official";
+import { ISSUE_STATUS, isReopenBody, NAME, rawOf, Refused, REOPEN, reopenFor, reopenMatches, request, type GitHub, type IssueStatus, type Reopen } from "./client.ts";
 import { cutText, noSecrets, ownerTerms, productPublic, REPORT_MAX, scrubModule, scrubProblems, scrubText, withoutSecrets } from "./scrub.ts";
-import { read, write, type Read, type Write } from "./tool.ts";
+import { read, write, type Ctx, type Read, type Write } from "./tool.ts";
 
-// The product-bug pipeline, ported from the legacy projects.ts: a report goes only to the owner's product repo (the
+// The product-bug pipeline: a report goes only to the owner's product repo (the
 // github_product_repo setting), deduped by its normalised fingerprint, with owner data rewritten out (and anything the
 // rewrite can't reach refused) before anything is sent. Who may file is the tool's grant.
 
@@ -35,10 +36,10 @@ const COMMENTS_ON = z
   .string()
   .max(500)
   .describe("post this report as a comment on an existing issue instead of deduping or opening one: #600 for an issue on the product repo, owner/name#600 naming the product repo, or the issue's full address. The issue must be open on the product repo; its fingerprint is recorded in the comment so a later report with it dedupes here");
-const EVIDENCE = z
+export const EVIDENCE = z
   .object({
     module: z.string().regex(/^[a-z][a-z0-9-]{0,63}$/).describe("the module the defect is in (kernel for the kernel)"),
-    version: z.string().regex(/^(?:[0-9a-f]{7,40}|v?\d+(?:\.\d+){1,3})$/).describe("the product sha (instance.yaml product:) or release it was seen at"),
+    version: z.string().regex(/^(?:[0-9a-f]{7,40}|v?\d+(?:\.\d+){1,3})$/).describe("the product sha (instance.yaml product:, a bare 7-40 lowercase hex string) or the release tag it was seen at (such as v1.2.3), and nothing else: generation, pin date or other context goes in evidence.reproduction or the report body, not here"),
     reproduction: z.string().min(1).max(4000).describe("numbered steps, expected and actual"),
     log: z.string().min(1).max(8000).describe("the failing check, error text or log lines, trimmed to what matters"),
   })
@@ -84,7 +85,7 @@ function reportBody(a: Report): string {
 const ORIGIN = /^Origin: instance=(?:[0-9a-f]{12}|unknown) agent=(?:[0-9a-f]{12}|unknown)$/;
 
 /** Whether text carries this fingerprint as the tool's own marker. A report this module writes ends `Origin: …`, then the
- *  fingerprint as its own paragraph, then the agent signature (whatever its wording); the legacy service wrote the
+ *  fingerprint as its own paragraph, then the agent signature (whatever its wording), or the
  *  fingerprint (or `Fingerprint: <fingerprint>`, from a link) as the last line. A prose mention or a quoted log line never
  *  claims it, and `product-bug:a` never matches `product-bug:a-b`. */
 export function carriesFingerprint(text: unknown, fingerprint: string): boolean {
@@ -113,30 +114,225 @@ export async function instanceOrigin(ctx: HostApi): Promise<string | undefined> 
 
 type Hit = { number: number; html_url: string; state: string; state_reason?: string | null; body?: string | null };
 
-/** Issues whose body or comments carry the fingerprint (GitHub search is fuzzy: each hit is verified). */
+const SEARCH_PAGE = 100;
+const SEARCH_MAX = 200;
+const STATUS_CONCURRENCY = 4;
+const EVENTS_LOOKUP_MS = 2_000;
+const EVENTS_MARGIN_MS = 50;
+
+async function searchByFingerprint(gh: GitHub, owner: string, repo: string, fingerprint: string): Promise<Hit[]> {
+  const items: Hit[] = [];
+  for (let page = 1; ; page++) {
+    const r = await gh.get<{ total_count?: number; incomplete_results?: boolean; items?: Hit[] }>("/search/issues", {
+      q: `repo:${owner}/${repo} is:issue in:body,comments "${fingerprint}"`,
+      per_page: SEARCH_PAGE,
+      page,
+    });
+    if (r.incomplete_results === true) throw new Error(`GitHub's search for ${fingerprint} was incomplete; cannot tell whether an issue carries it`);
+    const got = r.items ?? [];
+    items.push(...got);
+    if (r.total_count === undefined || items.length >= r.total_count) return items;
+    if (!got.length) throw new Error(`GitHub's search for ${fingerprint} returned ${items.length} of ${r.total_count} results; cannot tell whether an issue carries it`);
+    if (items.length >= SEARCH_MAX) throw new Error(`GitHub's search for ${fingerprint} matched more than ${SEARCH_MAX} issues; cannot tell whether one carries it`);
+  }
+}
+
+/** `work` within `ms`, or undefined when it outlives its own deadline. */
+async function within<T>(work: Promise<T>, ms: number): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([work, new Promise<undefined>((ok) => {
+      timer = setTimeout(() => ok(undefined), Math.max(1, ms));
+      timer.unref?.();
+    })]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+type CommentHit = { matched: false } | { matched: true; created_at: string | null | undefined };
+
+/** Whether any page of the issue's comments matches; undefined when the scan reaches its 2,000-comment cap with no match. */
+async function commentsMatch(gh: GitHub, owner: string, repo: string, number: number, matches: (text: unknown) => boolean): Promise<CommentHit | undefined> {
+  for (let page = 1; page <= 20; page++) {
+    const comments = await gh.get<{ body?: string | null; created_at?: string | null }[]>(`/repos/${owner}/${repo}/issues/${number}/comments`, { per_page: 100, page });
+    const hit = comments.find((x) => matches(x.body));
+    if (hit) return { matched: true, created_at: hit.created_at };
+    if (comments.length < 100) return { matched: false };
+  }
+  return undefined;
+}
+
+/** Issues whose body or comments carry the fingerprint as its marker. GitHub search is fuzzy: each hit is verified. */
 async function byFingerprint(gh: GitHub, owner: string, repo: string, fingerprint: string): Promise<Hit[]> {
-  const r = await gh.get<{ items?: Hit[] }>("/search/issues", { q: `repo:${owner}/${repo} is:issue in:body,comments "${fingerprint}"`, per_page: 20 });
+  const carries = (text: unknown) => carriesFingerprint(text, fingerprint);
   const out: Hit[] = [];
-  for (const i of r.items ?? []) {
-    if (carriesFingerprint(i.body, fingerprint)) {
+  for (const i of await searchByFingerprint(gh, owner, repo, fingerprint)) {
+    if (carries(i.body)) {
       out.push(i);
       continue;
     }
-    // Every page of its comments; past the cap with no match the scan stopped short, so it fails rather than open a duplicate.
-    let found = false;
-    let complete = false;
-    for (let page = 1; page <= 20 && !found; page++) {
-      const comments = await gh.get<{ body?: string | null }[]>(`/repos/${owner}/${repo}/issues/${i.number}/comments`, { per_page: 100, page });
-      found = comments.some((x) => carriesFingerprint(x.body, fingerprint));
-      if (comments.length < 100) {
-        complete = true;
-        break;
-      }
-    }
-    if (!found && !complete) throw new Error(`#${i.number}: more than 2000 comments to check; cannot tell whether it carries ${fingerprint}`);
-    if (found) out.push(i);
+    const found = await commentsMatch(gh, owner, repo, i.number, carries);
+    if (found === undefined) throw new Error(`#${i.number}: more than 2000 comments to check; cannot tell whether it carries ${fingerprint}`);
+    if (found.matched) out.push(i);
   }
   return out;
+}
+
+const ProofReport = z.looseObject({
+  deduplicated: z.boolean(),
+  number: z.number().int().positive().optional(),
+  url: z.string().optional(),
+  state: z.string().optional(),
+  reopened: z.boolean().optional(),
+  via: z.literal("comments_on").optional(),
+});
+const ProofPlan = z.looseObject({
+  requests: z.array(z.looseObject({ method: z.string().optional(), path: z.union([z.string(), z.array(z.unknown())]).optional(), body: z.unknown().optional() })).optional(),
+  report: ProofReport.optional(),
+});
+const ProofArgs = z.looseObject({ fingerprint: z.string().min(1), body: z.string().min(1) });
+const ProofIssue = z.looseObject({ number: z.number().int().positive(), html_url: z.string(), state: z.string(), state_reason: z.string().nullable().optional(), status: ISSUE_STATUS, closed_at: z.string().nullable().optional(), body: z.string().nullable().optional() });
+type ProofHit = z.infer<typeof ProofIssue>;
+
+const plainText = (text: string): string => text.replace(/\r\n?/g, "\n").trim();
+// An unrendered HTML comment naming this write, derived from its effect key: a replay keeps the same mark, while a later
+// report with identical text gets a different one and can never prove an earlier one's delivery.
+const REPORT_MARK = /^<!-- (Report-Mark: [0-9a-f]{32}) -->$/;
+const reportMark = (effect: string): string => `<!-- Report-Mark: ${createHash("sha256").update(`aidenhq-product-report:${effect}`).digest("hex").slice(0, 32)} -->`;
+
+function pathOf(path: unknown): string | undefined {
+  if (typeof path === "string") {
+    try {
+      return new URL(path).pathname;
+    } catch {
+      return path;
+    }
+  }
+  if (!Array.isArray(path)) return undefined;
+  const joined = path.map((part) => (typeof part === "string" ? part : "")).join("");
+  try {
+    return new URL(joined).pathname;
+  } catch {
+    return joined;
+  }
+}
+
+function planTarget(plan: z.infer<typeof ProofPlan>): { owner: string; name: string; number?: number } | undefined {
+  for (const req of plan.requests ?? []) {
+    const m = pathOf(req.path)?.match(/\/repos\/([^/]+)\/([^/]+)\/issues(?:\/(\d+))?/);
+    if (m) return { owner: m[1] ?? "", name: m[2] ?? "", ...(m[3] ? { number: Number(m[3]) } : {}) };
+  }
+  return undefined;
+}
+
+/** The remaining reopen request in an approved comment-then-reopen plan: its issue number and body, or undefined for any other shape. */
+function reopenFrom(plan: z.infer<typeof ProofPlan>, owner: string, name: string): { number: number; body: unknown } | undefined {
+  const requests = plan.requests ?? [];
+  if (plan.report?.reopened !== true || requests.length !== 2) return undefined;
+  const [comment, reopen] = requests;
+  if (comment?.method !== "POST" || reopen?.method !== "PATCH") return undefined;
+  const base = `/repos/${owner}/${name}/issues/`;
+  const commentPath = pathOf(comment.path);
+  const reopenPath = pathOf(reopen.path);
+  if (!commentPath || !reopenPath || !commentPath.startsWith(base) || !commentPath.endsWith("/comments")) return undefined;
+  const issue = reopenPath.startsWith(base) ? reopenPath.slice(base.length) : "";
+  if (!/^\d+$/.test(issue) || commentPath !== `${base}${issue}/comments`) return undefined;
+  if (!isReopenBody(reopen.body)) return undefined;
+  return { number: Number(issue), body: reopen.body };
+}
+
+/** An issue as proof reads it: the REST answer and the App that sent it. */
+async function proofIssue(gh: GitHub, owner: string, name: string, number: number): Promise<{ issue: ProofHit; app?: string } | undefined> {
+  const got = await rawOf(gh, `/repos/${owner}/${name}/issues/${number}`);
+  const issue = ProofIssue.safeParse(got.body);
+  return issue.success ? { issue: issue.data, ...(got.app !== undefined ? { app: got.app } : {}) } : undefined;
+}
+
+/** This write's mark from the paragraph just above the composed origin and fingerprint (never from text inside the report). */
+function reportMarkOf(body: string, fingerprint: string): string | undefined {
+  const paragraphs = plainText(body).split(/\n[ \t]*\n/).map((p) => p.trim());
+  const at = paragraphs.lastIndexOf(fingerprint);
+  if (at < 1) return undefined;
+  const lines = (paragraphs[at - 1] ?? "").split("\n").map((l) => l.trim());
+  if (lines.length !== 2 || !ORIGIN.test(lines[1] ?? "")) return undefined;
+  return lines[0]?.match(REPORT_MARK)?.[1];
+}
+
+/** Whether text is exactly this write's signed report, apart from transport line endings and edge whitespace, and carries
+ *  this write's own mark. */
+function reportMatcher(body: string, mark: string): (text: unknown) => boolean {
+  const expected = plainText(body);
+  const marked = `<!-- ${mark} -->`;
+  return (text) => {
+    if (typeof text !== "string") return false;
+    const actual = plainText(text);
+    return actual === expected && actual.includes(marked);
+  };
+}
+
+type ProductResult = { deduplicated: boolean; number: number; url: string; state: string; reopened?: true; via?: "comments_on" };
+type ProductProof = { state: "delivered"; result: ProductResult } | { state: "resume"; from: number };
+
+/** What a `github_product_issue` write whose answer was lost did: this write's signed report is on the resulting issue or
+ *  comment (the issue its plan names, or one carrying the report found by fingerprint). A report another install filed
+ *  under the same fingerprint is not this write's. When a comment landed on a closed-completed issue and the planned
+ *  reopen did not apply, the proof names the approved reopen to resume; any other partial or ambiguous state proves nothing. */
+export async function proveProductIssue(args: unknown, rendered: unknown, c: Ctx): Promise<ProductProof | undefined> {
+  const a = ProofArgs.safeParse(args);
+  const p = ProofPlan.safeParse(rendered);
+  if (!a.success || !p.success || !p.data.report) return undefined;
+  let fingerprint: string;
+  try {
+    fingerprint = normaliseFingerprint(a.data.fingerprint);
+  } catch {
+    return undefined;
+  }
+  if (!carriesFingerprint(a.data.body, fingerprint)) return undefined;
+  const mark = reportMarkOf(a.data.body, fingerprint);
+  if (!mark) return undefined;
+  const matches = reportMatcher(a.data.body, mark);
+  const target = planTarget(p.data);
+  if (!target) return undefined;
+  const { owner, name } = target;
+  const report = p.data.report;
+  const result = (issue: ProofHit): ProductResult => ({
+    deduplicated: report.deduplicated,
+    number: report.number ?? issue.number,
+    url: report.url ?? issue.html_url,
+    state: report.state ?? issue.state,
+    ...(report.reopened === true ? { reopened: true as const } : {}),
+    ...(report.via === "comments_on" ? { via: "comments_on" as const } : {}),
+  });
+  const proven = async (issue: ProofHit, app: string | undefined, number: number): Promise<ProductProof | undefined> => {
+    if (report.reopened === true) {
+      const comments = await commentsMatch(c.gh, owner, name, number, matches);
+      if (comments?.matched !== true) return undefined;
+      if (issue.state === "open") return { state: "delivered", result: result(issue) };
+      const reopen = reopenFrom(p.data, owner, name);
+      if (issue.state !== "closed" || issue.state_reason !== "completed" || reopen === undefined || reopen.number !== number) return undefined;
+      // A status-less pre-fix plan would replay the 422, while a status-less plan for an author without triage is the right one.
+      if (!reopenMatches(reopen.body, await reopenFor(c.gh, c.ctx, { owner, name, number, status: issue.status, app }))) return undefined;
+      // An issue closed at or after this comment may have been reopened by our PATCH and closed again.
+      const commentAt = typeof comments.created_at === "string" ? Date.parse(comments.created_at) : NaN;
+      const closedAt = typeof issue.closed_at === "string" ? Date.parse(issue.closed_at) : NaN;
+      return !Number.isNaN(commentAt) && !Number.isNaN(closedAt) && closedAt < commentAt ? { state: "resume", from: 1 } : undefined;
+    }
+    const there = matches(issue.body) || (await commentsMatch(c.gh, owner, name, number, matches))?.matched === true;
+    return there ? { state: "delivered", result: result(issue) } : undefined;
+  };
+  const number = report.number ?? target.number;
+  if (number !== undefined) {
+    const got = await proofIssue(c.gh, owner, name, number);
+    return got ? proven(got.issue, got.app, number) : undefined;
+  }
+  for (const hit of await searchByFingerprint(c.gh, owner, name, fingerprint)) {
+    const got = await proofIssue(c.gh, owner, name, hit.number);
+    if (!got) continue;
+    const proof = await proven(got.issue, got.app, hit.number);
+    if (proof) return proof;
+  }
+  return undefined;
 }
 
 function commentsOnTarget(owner: string, repo: string, raw: string): number {
@@ -215,9 +411,16 @@ export const productWrites: Record<string, Write> = {
       // Reopen a completed closure after its comment (a failed comment leaves it closed); other closures stay closed.
       const reopen = hit !== undefined && hit.state === "closed" && hit.state_reason === "completed";
       const base = hit === undefined ? "" : `/repos/${owner}/${name}/issues/${hit.number}`;
+      let reopenBody: Reopen["body"] = REOPEN;
+      if (reopen && hit) {
+        const read = await rawOf(gh, base);
+        // as: GitHub's documented issue answer.
+        const current = read.body as { status?: IssueStatus };
+        reopenBody = (await reopenFor(gh, ctx, { owner, name, number: hit.number, status: current.status, app: read.app })).body;
+      }
       return {
         requests: hit
-          ? [request("POST", `${base}/comments`, { body: a.body }), ...(reopen ? [request("PATCH", base, { state: "open" })] : [])]
+          ? [request("POST", `${base}/comments`, { body: a.body }), ...(reopen ? [request("PATCH", base, reopenBody)] : [])]
           : [request("POST", `/repos/${owner}/${name}/issues`, { title: a.title, body: a.body })],
         // Where it went: a hit's issue and state (a reopened issue's answer is its PATCH, else its new comment), or a new issue (its own number).
         report: hit ? { deduplicated: true, number: hit.number, state: reopen ? "open" : hit.state, ...(reopen ? { reopened: true } : {}), url: hit.html_url } : { deduplicated: false },
@@ -229,6 +432,8 @@ export const productWrites: Record<string, Write> = {
     async (a, { ctx }) => {
       const { repo, terms } = await product(ctx, a.upstream === true);
       const fingerprint = normaliseFingerprint(a.fingerprint);
+      const effect = ctx.call.effectKey;
+      if (!effect) throw new Refused("the write's effect key is missing, so its report cannot carry a proof mark: nothing was filed");
       // Each field is scrubbed on its own: a key block the rewrite misses runs to the end of the text it is given, so
       // scrubbing the report whole would take the other evidence with it. What is returned is what the reviewer reads. A
       // rewrite can grow a field past the limit its schema sets (`Ada` -> `[redacted]`), so each is cut back within it: a
@@ -240,7 +445,7 @@ export const productWrites: Record<string, Write> = {
       // `module` is a slug, not prose: a rewrite to `[redacted]` would fail its schema, so it gets a schema-valid stand-in.
       const evidence = { ...a.evidence, module: scrubModule(a.evidence.module, terms), reproduction: cutText(clean(a.evidence.reproduction), REPORT_MAX.reproduction), log: cutText(clean(a.evidence.log), REPORT_MAX.log) };
       const report = reportBody({ ...a, title, body: text, evidence });
-      const body = `${report}\n\nOrigin: ${await originOf(ctx)}\n\n${fingerprint}`;
+      const body = `${report}\n\n${reportMark(effect)}\nOrigin: ${await originOf(ctx)}\n\n${fingerprint}`;
       // The raw fingerprint too: normalising `product-bug:192.168.1.10-unreachable` would hide the address from the IP check.
       const hits = scrubProblems([a.fingerprint, fingerprint, title, body].join("\n"), terms);
       if (hits.length) throw new Refused(`owner data can't go into a public issue; redact these and file again: ${hits.join("; ")}`);
@@ -274,23 +479,68 @@ export const linkReads: Record<string, Read> = {
 
 export const productReads: Record<string, Read> = {
   github_product_issue_status: read(
-    "The product repo's (the github_product_repo setting) issues carrying each `product-bug:<slug>` fingerprint: number, url, state, state_reason, and for a closed one `fixed_in`, the commit that closed it. Issue text is not returned.",
-    z.object({ fingerprints: z.array(FINGERPRINT).min(1).max(20) }),
+    "The product repo's issues carrying each `product-bug:<slug>` fingerprint: number, url, state, state_reason, and for a closed one `fixed_in`, the commit that closed it (open or closed: every issue the filer would dedupe to). The product repo is the github_product_repo setting; with `upstream`, the repository this install's release came from (the product's own), exactly as `github_product_issue` resolves it. Each issue names the requested fingerprint when normalizing it changed the marker. `unresolved` lists fingerprints whose search failed or was incomplete: their state is unknown, never absent. Issue text is not returned.",
+    z.object({ fingerprints: z.array(FINGERPRINT).min(1).max(20), upstream: UPSTREAM.optional() }),
     async (a, { gh, ctx }) => {
-      const [owner, name] = (await product(ctx)).repo;
-      const out = [];
-      for (const raw of a.fingerprints) {
-        const fingerprint = normaliseFingerprint(raw);
-        for (const i of await byFingerprint(gh, owner, name, fingerprint)) {
-          let fixed_in: string | undefined;
-          if (i.state === "closed") {
-            const ev = await gh.get<{ event: string; commit_id?: string | null }[]>(`/repos/${owner}/${name}/issues/${i.number}/events`, { per_page: 100 });
-            fixed_in = ev.filter((e) => e.event === "closed").at(-1)?.commit_id ?? undefined;
+      const [owner, name] = (await product(ctx, a.upstream === true)).repo;
+      type StatusIssue = { fingerprint: string; requested?: string; number: number; url: string; state: string; state_reason: string | null; fixed_in?: string };
+      const out: StatusIssue[] = [];
+      const unresolved: { fingerprint: string; why: string }[] = [];
+      const requested = a.fingerprints.map((raw) => ({ raw, fingerprint: normaliseFingerprint(raw) }));
+      // Each fingerprint is searched and bounded on its own: one slow or failing search never holds up or decides another.
+      const now = Date.now();
+      const left = ctx.call.deadline() - now;
+      const hard = now + left - Math.min(500, Math.floor(Math.max(0, left) / 4));
+      // One slice per wave: a slow fingerprint cannot spend the time the fingerprints queued behind it need.
+      const waves = Math.max(1, Math.ceil(requested.length / STATUS_CONCURRENCY));
+      const slice = Math.max(0, Math.floor((hard - now) / waves));
+      const checked: ({ raw: string; rows: StatusIssue[] } | { raw: string; why: string })[] = Array.from({ length: requested.length });
+      const checkOne = async (raw: string, fingerprint: string, endsAt: number) => {
+        try {
+          const rows: StatusIssue[] = [];
+          const hits = await within(byFingerprint(gh, owner, name, fingerprint), endsAt - Date.now());
+          if (hits === undefined) return { raw, why: "GitHub did not answer before the lookup's deadline" };
+          for (const i of hits) {
+            let fixed_in: string | undefined;
+            if (i.state === "closed") {
+              // fixed_in is optional: bound it inside the item's own time so a slow event read never drops a known issue
+              const eventsBudget = Math.min(EVENTS_LOOKUP_MS, endsAt - Date.now() - EVENTS_MARGIN_MS);
+              if (eventsBudget > 0) {
+                try {
+                  const ev = await within(gh.get<{ event: string; commit_id?: string | null }[]>(`/repos/${owner}/${name}/issues/${i.number}/events`, { per_page: 100 }), eventsBudget);
+                  fixed_in = ev?.filter((e) => e.event === "closed").at(-1)?.commit_id ?? undefined;
+                } catch {
+                  // the issue's number and state still answer the lookup without fixed_in
+                }
+              }
+            }
+            rows.push({ fingerprint, ...(fingerprint !== raw ? { requested: raw } : {}), number: i.number, url: i.html_url, state: i.state, state_reason: i.state_reason ?? null, ...(fixed_in ? { fixed_in } : {}) });
           }
-          out.push({ fingerprint, number: i.number, url: i.html_url, state: i.state, state_reason: i.state_reason ?? null, ...(fixed_in ? { fixed_in } : {}) });
+          return { raw, rows };
+        } catch (err) {
+          return { raw, why: err instanceof Error ? err.message : String(err) };
         }
+      };
+      let next = 0;
+      const worker = async () => {
+        while (next < requested.length) {
+          const at = next++;
+          const item = requested[at];
+          if (!item) continue;
+          const budget = Math.min(slice, Math.max(0, hard - Date.now()));
+          const value = budget <= 0 ? undefined : await checkOne(item.raw, item.fingerprint, Date.now() + budget);
+          checked[at] = value ?? { raw: item.raw, why: "GitHub did not answer before the lookup's deadline" };
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(STATUS_CONCURRENCY, requested.length) }, worker));
+      for (const got of checked) {
+        if ("why" in got) {
+          unresolved.push({ fingerprint: got.raw, why: got.why });
+          continue;
+        }
+        out.push(...got.rows);
       }
-      return { issues: out };
+      return { issues: out, ...(unresolved.length ? { unresolved } : {}) };
     },
   ),
 };

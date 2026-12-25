@@ -27,7 +27,7 @@ and keeps the list of what is open. Here is a day.
 - **Anything else.** "Follow up with Sam on the audit by Thursday." "Research this vendor." Aiden hands it to the agent
   that owns it, checks the result and tells you when it is done.
 - **It just works.** It fixes its own problems, learns from your corrections and builds what's missing: the Fleet
-  Steward unsticks stalled work and fixes the cause, and Engineers add a missing skill, agent or app as a reviewed change.
+  Steward unsticks stalled work and fixes the cause, and the code agent adds a missing skill, agent or app as a reviewed change.
 
 Connect your accounts first: each routine starts once the connections it needs are connected (see
 [docs/design/featureful-start.md](docs/design/featureful-start.md)). Day to day: [docs/USAGE.md](docs/USAGE.md).
@@ -39,8 +39,9 @@ Aiden leads a team, and the team is yours to extend.
 - **Install from the catalog.** Ship merges pull requests once checks pass. The Maintainer triages and fixes the issues in
   repos you point it at. Aria runs your calendar. Security Watch scans for vulnerabilities and the Red Teamer attacks your
   own apps. Open Loops tracks what people owe you and drafts the chasers. Meeting notes, a UI designer and more.
-- **Or describe one in a sentence.** Tell the Agent Architect who you need. It first looks for an agent you could extend
-  or install, otherwise it designs a new one: handbook, tools, schedule. An Engineer ships it behind your approval.
+- **Or describe one in a sentence.** Tell Aiden who you need. He first looks for an agent you could extend. One that reads
+  and reports is on your team in about a minute; for more, the Agent Architect designs it with you (handbook, tools, schedule) and
+  the code agent ships it behind your approval.
 
 What makes the agents powerful is the Agent OS under them. Each agent gets its own computer, its own memory, only the tools
 you grant it, and a team to hand work to. Every write an agent makes (a push, a deploy, a message, a config change)
@@ -52,9 +53,10 @@ goes through approval gates that code enforces, below the model.
 - **Its own computer.** Every agent job runs in an isolated container.
 - **Only the tools you grant.** Each tool is read or write, and every call is checked against the agent's grants.
 - **One spend limit.** Model calls stop at the install's limit (default $50 a day, $1000 a month) until you raise it.
-- **Your data stays on your server,** and your secrets are sealed in the database under one master key. The
+- **Your data stays on your server,** and your secrets are sealed in the database; a backup opens with your password. The
   prompts a model reads go to your model provider (OpenRouter by default, with zero data retention); choose it before you
-  connect sensitive accounts.
+  connect sensitive accounts. Set your [OpenRouter privacy settings](https://openrouter.ai/settings/privacy) to "ZDR only":
+  an account left otherwise may still allow providers that keep prompts to investigate abuse.
 - **Every change can be read and rolled back.** Your local modules (agents, handbooks, skills, apps) live in your private
   instance repo, and settings are revisioned, with undo.
 - **One door in.** HTTPS on the server's public IP, Tailscale or an SSH tunnel, behind your

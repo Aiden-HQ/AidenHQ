@@ -1,0 +1,37 @@
+# Copies the third-party images CI starts (core/compose.dev.yaml's pgvector) to ghcr under the org, by digest, so a Docker Hub outage
+# cannot fail core-pg or the release tiers (.github/ci/mirror.sh: the same file derives the list, the mirror reference and the
+# copy). Runs on main only (a push that changes the pin or the script, a weekly re-copy that heals a deleted package version, by
+# hand); PR code never reaches the token. Until an image is mirrored, and for the pull request that bumps its pin, jobs pull Docker Hub.
+# The packages must be public for CI's anonymous pulls: a new ghcr package starts private, an owner sets it public once
+# (org Packages > mirror-<name> > Package settings > Change visibility).
+name: mirror-images
+on:
+  push:
+    branches: [main]
+    paths: [core/compose.dev.yaml, .github/ci/mirror.sh, .github/workflows/mirror-images.yml]
+  schedule:
+    - cron: "41 3 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: mirror-images
+  cancel-in-progress: false
+jobs:
+  mirror:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - run: bash .github/ci/mirror.sh copy

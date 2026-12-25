@@ -1,0 +1,81 @@
+protocol: 2
+version: 0.1.0
+core: ^3.25.0
+name: browser
+title: Browser
+description: "Preview: a real browser on this server, with your sign-ins kept, that your agents use and you can take over."
+# Starts off: nobody gets its download, or agents acting as them on signed-in sites, unasked.
+opt_in: true
+turn_on_note: "Preview. Downloads about 0.5 GB once and uses about 1 GB of memory while pages are open. Agents you let use it work freely on sites you sign in to there, as you; you can take over at any time. Use a separate account for them where you can."
+# One headed Chromium and the bridge in front of it, built from core/modules/browser by the release, which pins the image. It runs
+# only under gVisor, on a network of its own where only the kernel can reach it (release-pins.json `isolated`).
+services:
+  browser:
+    port: 8080
+    credential: true
+    # The live screen: the Board's Browser page opens it through the kernel.
+    sockets:
+      screen: { path: /screen, query: [viewer] }
+    limits: { memory: 2g, cpus: 2, pids: 512 }
+# The worker holds who has the browser (one task, or the owner) in its own schema, and is the only one that tells the service (src/contract.ts).
+connections:
+  browser:
+    title: Browser
+    about: A browser your agents use as you
+    transport: { kind: worker }
+    # A page's words are anyone's.
+    returns: untrusted
+    timeout_s: 120
+    tools:
+      read: [browser_snapshot, browser_state]
+      write: [browser_open, browser_click, browser_type, browser_select, browser_press, browser_scroll, browser_finish, browser_hand_to_owner, browser_take, browser_done, browser_skip]
+      destructive: [browser_reset]
+      # The agent acts as the owner on the sites they signed in to, with no check on each step, so only the owner gives it.
+      owner_granted: [browser_snapshot, browser_open, browser_click, browser_type, browser_select, browser_press, browser_scroll, browser_finish, browser_hand_to_owner]
+      # The Browser page's own buttons.
+      owner_only: [browser_state, browser_take, browser_done, browser_skip, browser_reset]
+    sends:
+      browser_open: { none: "opens a page in the owner's browser; it signs nothing" }
+      browser_click: { none: "clicks in the owner's browser; it signs nothing" }
+      browser_type: { none: "types in the owner's browser, as the owner; it signs nothing" }
+      browser_select: { none: "picks a value in the owner's browser; it signs nothing" }
+      browser_press: { none: "presses a key in the owner's browser; it signs nothing" }
+      browser_scroll: { none: "scrolls the page in the owner's browser" }
+      browser_finish: { none: "gives the browser back for the next task" }
+      browser_hand_to_owner: { none: "asks the owner on the task itself, as its own question" }
+      browser_take: { none: "the owner's own page action: takes control" }
+      browser_done: { none: "the owner's own page action: gives control back" }
+      browser_skip: { none: "the owner's own page action: skips what was asked" }
+      browser_reset: { none: "the owner's own page action: forgets every sign-in" }
+prompts:
+  - id: using
+    file: prompts/using.md
+    when:
+      tools: [browser.browser_open]
+pages:
+  browser:
+    title: Browser
+    icon: external
+    order: 12
+    connection: browser
+    tools: [browser_state, browser_take, browser_done, browser_skip, browser_reset]
+migrations: true
+retention:
+  - { table: handoffs, time_column: told_at, days: 30 }
+events:
+  kinds: [browser.due]
+# What has a time limit: an idle agent, an owner whose page is gone, a question nobody answered.
+ticks:
+  minute:
+    schedule: "* * * * *"
+subscribes:
+  # The task that holds the browser, or asked for the owner, ended or moved on (recorded in the database only).
+  core:
+    handler: on_core
+    filter: { kind: [task.done, task.cancelled, task.assigned, task.replied] }
+  # The work pass: the service is told who holds the browser, and whoever waited is woken.
+  browser:
+    handler: on_due
+    on_behind: resync
+    filter: { kind: [browser.due, browser.tick] }
+worker: { entry: src/worker.ts }

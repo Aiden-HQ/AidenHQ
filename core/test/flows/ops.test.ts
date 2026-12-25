@@ -1,10 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { z } from "zod";
-import { mountOps, readAgents, startMetrics, type OpsDeps } from "../../src/ops/index.ts";
+import { mountOps, readAgents, startMetrics } from "../../src/ops/index.ts";
 import { AgentId } from "../../src/kinds/index.ts";
 import { closeSignin, setup } from "../signin-world.ts";
-import { until } from "../until.ts";
 
 // The operator API (bearer `ops_key`) and the metrics listener (`metrics_key`) through their real entries on a real core: the answers
 // are validated against the one wire fixture the provisioner's client tests against too.
@@ -31,6 +30,7 @@ function shaped(example: unknown, got: unknown, at = ""): string | undefined {
   return typeof example === typeof got ? undefined : `${at} is a ${typeof got}, the fixture's is a ${typeof example}`;
 }
 
+type OpsDeps = Parameters<typeof mountOps>[1];
 type Updater = NonNullable<OpsDeps["updater"]>;
 const stubUpdater = (calls: string[], o: { hold?: { refused: string } } = {}): Updater => ({
   hold: async (reason) => (calls.push(`hold ${reason}`), o.hold ?? { revision: 7 }),
@@ -52,7 +52,7 @@ async function boot(o: { noRevoke?: boolean; disconnectMs?: number; updater?: Up
     identity: w.core.identity,
     // A vendor that never answers: the connection named in `stall`.
     signin: { disconnect: (c, a) => (c === live.stall ? new Promise(() => undefined) : real.disconnect(c, a)) },
-    transport: (c) => w.host.registry.ownerOf(c)?.manifest.connections?.[c]?.transport.kind,
+    transport: (c) => w.host.registry.connection(c)?.transport,
     ...(o.updater ? { updater: o.updater } : {}),
     ...(o.disconnectMs ? { disconnectMs: o.disconnectMs } : {}),
   };
@@ -92,12 +92,13 @@ test("pause {agent} stops that agent and resume restores only what the pause cha
   const alpha = await w.agent("alpha");
   const beta = await w.agent("beta");
   await w.db.owner.tx((tx) => tx.query("update core.agents set name = $2 where id = $1", [beta, `${PLANT} beta`]));
-  w.bodies.set(alpha, async () => (await gate.promise, {}));
-  w.bodies.set(beta, async () => ({ unfinished: { why: `boom ${PLANT}`, cause: "failed" as const } }));
+  const running = Promise.withResolvers<void>();
+  w.bodies.set(alpha, async () => (running.resolve(), await gate.promise, {}));
+  w.bodies.set(beta, async () => ({ unfinished: { why: `boom ${PLANT}`, code: "failed" as const, cause: "failed" as const } }));
   const task = await w.task(alpha, { title: PLANT, body: PLANT });
   const failing = await w.task(beta, { title: PLANT, body: PLANT });
   await w.settled(failing);
-  await until("alpha's run is live", async () => (await w.q("select 1 from core.pending where agent_id = $1 and live_run is not null", [alpha])).length > 0 || undefined);
+  await running.promise;
 
   const list = await call("agents");
   const rows = z.array(z.object({ key: z.string(), state: z.string(), error: z.object({ code: z.string(), count: z.number() }) })).parse(list.json);
@@ -150,6 +151,28 @@ test("pause {agent} stops that agent and resume restores only what the pause cha
   expect(JSON.stringify(audits.map((e) => e.body))).not.toContain(PLANT);
   gate.resolve();
 }, 60_000);
+
+test("pause {agent} saves the pause but answers a refusal for a run it could not stop", async () => {
+  const { w, call } = await boot();
+  const gate = Promise.withResolvers<void>();
+  // Its body has begun, so the run was admitted: a spawned run the pause beats to admission is refused as agent_off and holds nothing.
+  const running = Promise.withResolvers<void>();
+  const alpha = await w.agent("alpha");
+  w.bodies.set(alpha, async () => (running.resolve(), await gate.promise, {}));
+  const task = await w.task(alpha);
+  await running.promise;
+  // The run waits on a send whose outcome is unknown: stopping it would hide that.
+  await w.q("update core.tasks set status = 'waiting_owner', waiting_on = jsonb_build_object('kind', 'delivery', 'wait', 'w:delivery', 'write', gen_random_uuid()::text, 'run', 'r') where id = $1", [task]);
+  try {
+    const paused = await call("pause", { agent: "alpha" });
+    expect(paused.status).toBe(409);
+    expect(JSON.stringify(paused.json)).toContain("resolve the delivery this task waits on first");
+    expect((await w.q("select enabled from core.agents where id = $1", [alpha]))[0].enabled).toBe(false);
+    expect((await w.events("ops.audit")).map((e) => e.body)).toContainEqual({ route: "pause", agent: "alpha", result: "error 409" });
+  } finally {
+    gate.resolve();
+  }
+}, 30_000);
 
 test("the instance pause and resume go to the host's updater, and are refused without one", async () => {
   const calls: string[] = [];

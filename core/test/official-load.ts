@@ -8,7 +8,7 @@ import { hostWorld } from "./modhost-world.ts";
 // Every official module loaded the way the live loader loads it (the real folders, the real publish with its declaration checks),
 // optionally without some of them. A load publishes some sixty modules one after another, so each file boots one.
 const official = new URL("../modules/", import.meta.url).pathname;
-const Man = z.looseObject({ requires: z.array(z.string()).optional(), kind: z.string().optional(), needs: z.array(z.string()).optional() });
+const Man = z.looseObject({ requires: z.array(z.string()).optional(), recipe: z.looseObject({ needs: z.array(z.string()).optional() }).optional() });
 export const SOURCES = ["slack", "google", "telegram", "whatsapp", "microsoft", "notion", "linear", "primer", "glean"];
 
 // What may refuse because a module it hard-depends on is off: the modules that `requires` it (transitively), and the recipes that
@@ -18,7 +18,7 @@ function dependents(off: string[]): Set<string> {
   const out = new Set(off);
   for (let grew = true; grew; ) {
     grew = false;
-    for (const [n, m] of man) if (!out.has(n) && ((m.requires ?? []).some((r) => out.has(r)) || (m.kind === "recipe" && (m.needs ?? []).some((c) => !c.endsWith("?") && out.has(c))))) grew = !!out.add(n);
+    for (const [n, m] of man) if (!out.has(n) && ((m.requires ?? []).some((r) => out.has(r)) || ((m.recipe?.needs ?? []).some((c) => !c.endsWith("?") && out.has(c))))) grew = !!out.add(n);
   }
   return out;
 }

@@ -39,15 +39,13 @@ type Stored = { sender: string | null; from_me: number; deleted: number };
 
 const now = () => Math.floor(Date.now() / 1000);
 
-export function sender(d: { wa: () => WaClient | undefined; store: Store; aliases: Aliases; excluded: Excluded; me: () => Me | undefined; /** Paces the account's actions (`sendPacer`): the 30 an hour and one per chat per 10 s a limited account needs. */ pacer?: { take(chat: string, account?: string): string | undefined }; /** Told of each send just stored, so the source's feed has it too. */ onSent?: (chat: string, m: { id: string; sender: string | null; ts: number; text: string | null; quoted: string | null }) => void; id?: () => string }) {
+export function sender(d: { wa: () => WaClient | undefined; store: Store; aliases: Aliases; excluded: Excluded; me: () => Me | undefined; /** Paces the account's actions (`sendPacer`): the 30 an hour and one per chat per 10 s a limited account needs. */ pacer?: { take(chat: string, account?: string): string | undefined }; /** Told of each send just stored, so the source's feed has it too. */ onSent?: (chat: string, m: { id: string; sender: string | null; ts: number; text: string | null; quoted: string | null }) => void; /** The adapter's own edit and revoke handling, so the feed and the retained history change as they do for the same change made on the phone. */ onEdited?: (chat: string, id: string, text: string | null, ts: number) => void; onRevoked?: (chat: string, id: string, ts: number) => void; id?: () => string }) {
   const { canon } = d.aliases;
   const id = d.id ?? newId;
   const msg = d.store.db.prepare(`SELECT sender, from_me, deleted FROM message WHERE chat = ? AND id = ?`);
   const q = {
     own: d.store.db.prepare(`INSERT OR IGNORE INTO message (chat, id, sender, from_me, ts, text, quoted_id) VALUES (?, ?, ?, 1, ?, ?, ?)`),
     chat: d.store.db.prepare(`INSERT OR IGNORE INTO chat (jid, kind) VALUES (?, ?)`),
-    edit: d.store.db.prepare(`UPDATE message SET text = ?, edited_at = ? WHERE chat = ? AND id = ? AND deleted = 0`),
-    revoke: d.store.db.prepare(`UPDATE message SET text = NULL, update_body = NULL, deleted = 1 WHERE chat = ? AND id = ?`),
   };
   const stored = (chat: string, mid: string) => msg.get(chat, mid) as Stored | undefined; // as: the columns selected
   let lock: Promise<unknown> = Promise.resolve();
@@ -134,11 +132,11 @@ export function sender(d: { wa: () => WaClient | undefined; store: Store; aliase
             return { outcome: "delivered", result: { message_id: a.message_id } };
           case "edit":
             await wa.call("edit", { chat, target: a.message_id, text: rendered });
-            q.edit.run(rendered ?? null, now(), chat, a.message_id ?? "");
+            d.onEdited?.(chat, a.message_id ?? "", rendered ?? null, now());
             return { outcome: "delivered", result: { message_id: a.message_id } };
           case "delete":
             await wa.call("revoke", { chat, target: a.message_id }); // our own message: wa's default sender
-            q.revoke.run(chat, a.message_id ?? "");
+            d.onRevoked?.(chat, a.message_id ?? "", now());
             return { outcome: "delivered", result: { message_id: a.message_id } };
           case "send":
           case "reply":

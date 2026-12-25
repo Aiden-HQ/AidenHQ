@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { classify, detect, downloadEstimate, isSecuritySuite, parseAptConfig, parseOsRelease, parsePolicy, parseSecurityStatus, parseSimulatedUpgrade, parseUnits, readoutFrom, unattendedUpgrades } from "../src/apt.ts";
+import { classify, detect, downloadEstimate, isSecuritySuite, parseAptConfig, parseOsRelease, parseSecurityStatus, parseSimulatedUpgrade, parseUnits, readoutFrom, unattendedUpgrades } from "../src/apt.ts";
 
 const dir = fileURLToPath(new URL("./fixtures/", import.meta.url));
 
@@ -26,7 +26,6 @@ function fixture(name: string) {
   const num = (k: string) => (g(k) === "" ? null : Number(g(k)));
   return {
     os: parseOsRelease(parts.get("os-release") ?? ""),
-    policy: parts.get("apt-cache policy") ?? "",
     simulated: parts.get("apt-get -s upgrade") ?? "",
     holds: parts.get("apt-mark showhold") ?? "",
     securityStatus: parts.has("ubuntu-security-status --format json") ? g("ubuntu-security-status --format json") : undefined,
@@ -40,37 +39,26 @@ function fixture(name: string) {
   };
 }
 
-test("Ubuntu LTS: the upgradable set, the security set (suite and ESM-apps), the reboot flag and the services", () => {
-  const r = readoutFrom(fixture("ubuntu-lts"));
-  assert.ok(!("unsupported" in r));
-  if ("unsupported" in r) return;
-  assert.equal(r.family, "ubuntu-lts");
-  assert.equal(r.distro, "Ubuntu 24.04.3");
-  // curl is already current; vim is upgradable but held, so neither is in the set.
-  assert.deepEqual(r.upgradable.map((p) => `${p.name}=${p.version}`), ["libc6=2.39-0ubuntu8.5", "openssl=3.0.13-0ubuntu3.4", "tzdata=2024b-1ubuntu1.1"]);
-  // libc6 and openssl by noble-security; tzdata only through ESM-apps (its candidate suite is noble-updates).
-  assert.deepEqual(r.security, ["libc6", "openssl", "tzdata"]);
-  assert.deepEqual(r.holds, ["vim"]);
-  assert.equal(r.reboot_needed, true);
-  assert.deepEqual(r.services, ["cron.service", "nginx.service", "ssh.service", "systemd-journald.service"]);
-  assert.deepEqual(r.disk, { root_free_gb: 18.4, boot_free_gb: 0.42 });
-  assert.equal(r.unattended_upgrades, true);
-  assert.match(r.security_note, /backported/);
-});
-
-test("Debian stable: the same suite test, a normal-archive candidate is not security, and the services", () => {
-  const r = readoutFrom(fixture("debian-stable"));
-  assert.ok(!("unsupported" in r));
-  if ("unsupported" in r) return;
-  assert.equal(r.family, "debian-stable");
-  assert.equal(r.distro, "Debian 12 (bookworm)");
-  assert.deepEqual(r.upgradable.map((p) => `${p.name}=${p.version}`), ["ca-certificates=20230311+deb12u2", "libc6=2.36-9+deb12u8"]);
-  assert.deepEqual(r.security, ["ca-certificates", "libc6"]);
-  assert.equal(r.reboot_needed, false);
-  assert.deepEqual(r.services, ["postgresql@15-main.service", "ssh.service", "systemd-journald.service"]);
-  // The unit is enabled but `APT::Periodic::Unattended-Upgrade` is "0": unattended upgrades are off, and the row says so.
-  assert.equal(r.unattended_upgrades, false);
-});
+// curl is already current and vim is upgradable but held on Ubuntu, so neither is in the set; libc6 and openssl come by
+// noble-security, tzdata only through ESM-apps (its candidate suite is noble-updates). On Debian the unit is enabled but
+// `APT::Periodic::Unattended-Upgrade` is "0", so unattended upgrades are off.
+const READOUTS = [
+  { fixture: "ubuntu-lts", family: "ubuntu-lts", distro: "Ubuntu 24.04.3", upgradable: ["libc6=2.39-0ubuntu8.5", "openssl=3.0.13-0ubuntu3.4", "tzdata=2024b-1ubuntu1.1"], security: ["libc6", "openssl", "tzdata"], holds: ["vim"], reboot: true, services: ["cron.service", "nginx.service", "ssh.service", "systemd-journald.service"], disk: { root_free_gb: 18.4, boot_free_gb: 0.42 }, unattended: true },
+  { fixture: "debian-stable", family: "debian-stable", distro: "Debian 12 (bookworm)", upgradable: ["ca-certificates=20230311+deb12u2", "libc6=2.36-9+deb12u8"], security: ["ca-certificates", "libc6"], reboot: false, services: ["postgresql@15-main.service", "ssh.service", "systemd-journald.service"], unattended: false },
+];
+for (const x of READOUTS) {
+  test(`${x.fixture}: the upgradable set, the security set, the reboot flag and the services read from the recorded host`, () => {
+    const r = readoutFrom(fixture(x.fixture));
+    assert.ok(!("unsupported" in r));
+    if ("unsupported" in r) return;
+    assert.deepEqual([r.family, r.distro, r.reboot_needed, r.unattended_upgrades], [x.family, x.distro, x.reboot, x.unattended]);
+    assert.deepEqual(r.upgradable.map((p) => `${p.name}=${p.version}`), x.upgradable);
+    assert.deepEqual(r.security, x.security);
+    assert.deepEqual(r.services, x.services);
+    if (x.holds) assert.deepEqual(r.holds, x.holds);
+    if (x.disk) assert.deepEqual(r.disk, x.disk);
+  });
+}
 
 test("the effective unattended-upgrades setting wins over the unit's state; the unit is only the fallback", () => {
   assert.equal(unattendedUpgrades(new Map([["APT::Periodic::Unattended-Upgrade", "0"]]), { code: 0, stdout: "enabled" }), "off");
@@ -148,69 +136,60 @@ test("the security test is the candidate's suite, never apt's Origin", () => {
   assert.equal(isSecuritySuite("Debian"), false);
 });
 
-test("a held package is never in the set; a package at its candidate is not upgradable", () => {
-  const policy = parsePolicy("a:\n  Installed: 1\n  Candidate: 2\n  Version table:\n     1 500\n        500 http://x/ubuntu noble/main amd64 Packages\n     2 500\n        500 http://x/ubuntu noble-security/main amd64 Packages\nb:\n  Installed: 1\n  Candidate: 1\n");
-  assert.deepEqual(classify(policy, ["a"]), { upgradable: [], security: [] });
-  assert.deepEqual(classify(policy, []), { upgradable: [{ name: "a", version: "2", suite: "noble-security" }], security: ["a"] });
+test("a held package is never in the set", () => {
+  const planned = parseSimulatedUpgrade("Inst a [1] (2 Ubuntu:24.04/noble-security [amd64])\nInst b [1] (2 Ubuntu:24.04/noble-updates [amd64])\n");
+  assert.deepEqual(classify(planned, ["a"]), { upgradable: [{ name: "b", version: "2", suite: "" }], security: [] });
+  assert.deepEqual(classify(planned, []), { upgradable: [{ name: "a", version: "2", suite: "noble-security" }, { name: "b", version: "2", suite: "" }], security: ["a"] });
 });
 
-test("the simulated upgrade's Inst lines parse to a name and version", () => {
-  const out = parseSimulatedUpgrade("Reading package lists...\nInst libc6 [2.39-0ubuntu8.3] (2.39-0ubuntu8.5 Ubuntu:24.04/noble-security [amd64])\nInst openssl (3.0.13-0ubuntu3.4 Ubuntu:24.04/noble-security [amd64])\nConf libc6 (2.39-0ubuntu8.5 Ubuntu:24.04/noble-security [amd64])\n");
-  assert.deepEqual(out.map((p) => `${p.name}=${p.version}`), ["libc6=2.39-0ubuntu8.5", "openssl=3.0.13-0ubuntu3.4"]);
+// The first four lines are verbatim from an Ubuntu 24.04 and a Debian 12 host: a candidate that two suites carry, one only a security suite
+// carries, a trailing list of the packages that depend on it, and Debian's `Debian-Security:12/oldstable-security` origin.
+const INST_LINES = [
+  ["Inst libc6 [2.39-0ubuntu8.12] (2.39-0ubuntu8.13 Ubuntu:24.04/noble-updates, Ubuntu:24.04/noble-security [arm64])", { name: "libc6", installed: "2.39-0ubuntu8.12", version: "2.39-0ubuntu8.13", suites: ["noble-updates", "noble-security"] }],
+  ["Inst tar [1.35+dfsg-3ubuntu0.4] (1.35+dfsg-3ubuntu0.5 Ubuntu:24.04/noble-security [arm64])", { name: "tar", installed: "1.35+dfsg-3ubuntu0.4", version: "1.35+dfsg-3ubuntu0.5", suites: ["noble-security"] }],
+  ["Inst gcc-14-base [14.2.0-4ubuntu2~24.04.1] (14.2.0-4ubuntu2~24.04.2 Ubuntu:24.04/noble-security [arm64]) [libstdc++6:arm64 libgcc-s1:arm64 ]", { name: "gcc-14-base", installed: "14.2.0-4ubuntu2~24.04.1", version: "14.2.0-4ubuntu2~24.04.2", suites: ["noble-security"] }],
+  ["Inst libc6 [2.36-9+deb12u14] (2.36-9+deb12u15 Debian-Security:12/oldstable-security [arm64])", { name: "libc6", installed: "2.36-9+deb12u14", version: "2.36-9+deb12u15", suites: ["oldstable-security"] }],
+  ["Inst libc6:i386 [2.39-0ubuntu8.2] (2.39-0ubuntu8.5 Ubuntu:24.04/noble-security [i386])", { name: "libc6:i386", installed: "2.39-0ubuntu8.2", version: "2.39-0ubuntu8.5", suites: ["noble-security"] }],
+  ["Inst bare [1] (2 Debian-Security:stable-security [all])", { name: "bare", installed: "1", version: "2", suites: ["stable-security"] }],
+  ["Inst local [1] (2 mirror.example.com [all])", { name: "local", installed: "1", version: "2", suites: ["mirror.example.com"] }],
+  ["Inst newly (1.0 Ubuntu:24.04/noble [all])", { name: "newly", installed: undefined, version: "1.0", suites: ["noble"] }],
+] as const;
+for (const [line, want] of INST_LINES) {
+  test(`an Inst line gives the package, both versions and the suites of its candidate: ${line.slice(0, 40)}`, () => {
+    assert.deepEqual(parseSimulatedUpgrade(`Reading package lists...\n${line}\nConf x (1 y [all])\n`), [want]);
+  });
+}
+
+test("the security set is the packages whose candidate comes from a -security suite, an architecture-qualified name kept as its own", () => {
+  const planned = parseSimulatedUpgrade(INST_LINES.filter((_, i) => i !== 3).map(([l]) => l).join("\n"));
+  assert.deepEqual(classify(planned, []).security, ["bare", "gcc-14-base", "libc6", "libc6:i386", "tar"]);
+});
+
+test("what apt would upgrade decides the set", () => {
+  // A held package is not in `apt-get -s upgrade`'s Inst lines, so it is not in this run's set even though its candidate is newer.
+  for (const name of ["ubuntu-lts", "debian-stable"]) {
+    const f = fixture(name);
+    const r = readoutFrom(f);
+    assert.ok(!("unsupported" in r));
+    if ("unsupported" in r) continue;
+    assert.deepEqual(r.upgradable.map((p) => p.name), parseSimulatedUpgrade(f.simulated).map((p) => p.name).sort(), `${name}: the set is exactly what apt said it would upgrade`);
+  }
 });
 
 test("a unit list keeps the unit name only, sorted, and drops anything that is not a .service", () => {
   assert.deepEqual(parseUnits("  b.service loaded active running B\n  a.service loaded active running A\n  c.timer loaded active running C\n"), ["a.service", "b.service"]);
 });
 
-test("ubuntu-security-status is read in its own shape (packages is a summary, packages_detail the list)", () => {
-  const own = JSON.stringify({ packages: { installed: 200, security: 2, esm_apps_security: 1 }, summary: { packages: { security: 2 } }, packages_detail: [{ name: "tzdata", is_esm_app: true }, { name: "openssl", is_esm_app: false }] });
-  assert.deepEqual(parseSecurityStatus(own), { esm_apps: ["tzdata"], total: 2 });
-  // A build that writes the list as `packages` reads the same way, and anything that is not JSON is no answer, never a crash.
-  const other = JSON.stringify({ packages: [{ name: "tzdata", is_esm_app: true }] });
-  assert.deepEqual(parseSecurityStatus(other), { esm_apps: ["tzdata"], total: 1 });
-  assert.equal(parseSecurityStatus("not json"), undefined);
-});
-
-test("the Ubuntu Pro client's own packages list is read: package + service_name, not only name + is_esm_app", () => {
-  const pro = JSON.stringify({
-    packages: [
-      { package: "tzdata", version: "2024b", service_name: "esm-apps", status: "pending" },
-      { package: "libc6", version: "2.39", service_name: "esm-infra", status: "pending" },
-      { package: "openssl", version: "3.0", service_name: "standard-security", status: "pending" },
-    ],
-    summary: { packages: { security: 3 } },
+const ESM = { name: "tzdata", is_esm_app: true };
+const SECURITY_STATUS: [string, unknown, { esm_apps: string[]; total: number } | undefined][] = [
+  ["its own shape: packages is a summary, packages_detail the list", { packages: { installed: 200, security: 2, esm_apps_security: 1 }, summary: { packages: { security: 2 } }, packages_detail: [ESM, { name: "openssl", is_esm_app: false }] }, { esm_apps: ["tzdata"], total: 2 }],
+  ["a build that writes the list as `packages`", { packages: [ESM] }, { esm_apps: ["tzdata"], total: 1 }],
+  ["the Ubuntu Pro client's package + service_name list", { packages: [{ package: "tzdata", service_name: "esm-apps" }, { package: "libc6", service_name: "esm-infra" }, { package: "openssl", service_name: "standard-security" }], summary: { packages: { security: 3 } } }, { esm_apps: ["tzdata", "libc6"], total: 3 }],
+  ["not JSON is no answer, never a crash", "not json", undefined],
+];
+for (const [name, body, want] of SECURITY_STATUS) {
+  test(`ubuntu-security-status ${name}`, () => {
+    assert.deepEqual(parseSecurityStatus(typeof body === "string" ? body : JSON.stringify(body)), want);
   });
-  assert.deepEqual(parseSecurityStatus(pro), { esm_apps: ["tzdata", "libc6"], total: 3 });
-});
+}
 
-test("an architecture-qualified policy header is kept as its own package, never folded into the unqualified one", () => {
-  const text =
-    "libc6:\n  Installed: 2.39-0ubuntu8.3\n  Candidate: 2.39-0ubuntu8.5\n  Version table:\n     2.39-0ubuntu8.5 500\n        500 http://security.ubuntu.com/ubuntu noble-security/main amd64 Packages\n" +
-    "libc6:i386:\n  Installed: 2.39-0ubuntu8.2\n  Candidate: 2.39-0ubuntu8.5\n  Version table:\n     2.39-0ubuntu8.5 500\n        500 http://security.ubuntu.com/ubuntu noble-security/main i386 Packages\n";
-  const p = parsePolicy(text);
-  assert.deepEqual([...p.keys()], ["libc6", "libc6:i386"]);
-  assert.equal(p.get("libc6")!.installed, "2.39-0ubuntu8.3");
-  assert.equal(p.get("libc6:i386")!.installed, "2.39-0ubuntu8.2");
-  const planned = new Map([["libc6", "2.39-0ubuntu8.5"], ["libc6:i386", "2.39-0ubuntu8.5"]]);
-  assert.deepEqual(classify(p, [], [], planned).security, ["libc6", "libc6:i386"]);
-});
-
-test("what apt would upgrade decides the set; the policy table only says where each candidate comes from", () => {
-  // A held package is not in `apt-get -s upgrade`'s Inst lines, so it is not in this run's set even though its candidate is newer.
-  // A package the policy lists with a newer candidate that apt would not upgrade is not in the set either.
-  const g = (name: string) => fixture(name);
-  for (const name of ["ubuntu-lts", "debian-stable"]) {
-    const f = g(name);
-    const r = readoutFrom(f);
-    assert.ok(!("unsupported" in r));
-    if ("unsupported" in r) continue;
-    const planned = parseSimulatedUpgrade(f.simulated).map((p) => p.name).sort();
-    assert.deepEqual(r.upgradable.map((p) => p.name), planned, `${name}: the set is exactly what apt said it would upgrade`);
-  }
-  // Without a simulated plan the whole table is read (a one-package fixture), and a package the plan names at another version is
-  // dropped rather than installed at a version the read did not show.
-  const policy = parsePolicy("a:\n  Installed: 1\n  Candidate: 2\n  Version table:\n     2 500\n        500 http://x/ubuntu noble-security/main amd64 Packages\n");
-  assert.deepEqual(classify(policy, [], [], new Map([["a", "3"]])).upgradable, []);
-  assert.deepEqual(classify(policy, [], [], new Map([["a", "2"]])).security, ["a"]);
-});

@@ -1,6 +1,6 @@
 import { isIP } from "node:net";
 
-// The kernel's checks before a page render (ported from apps-mcp view.ts and api.ts): an app's path is plain, and a web
+// The kernel's checks before a page render: an app's path is plain, and a web
 // page's host is public. The firewall of the boxes network (computer-net.sh) is what keeps a render off the host, the LAN,
 // the tailnet and other containers, redirects and DNS rebinding included; this check refuses the obvious cases early.
 

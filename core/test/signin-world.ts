@@ -30,28 +30,30 @@ function signinModule(base: string): string {
     join(dir, "manifest.yaml"),
     `protocol: 2
 version: 1.0.0
-core: ^2.0.0
+core: ^3.20.0
 name: sgnvendor
 title: Sign-in vendor
 description: Connections that sign in to the test vendor.
 connections:
-  sgn-dyn: ${mcp("{ oauth: { register: dynamic, scopes: { always: [read] } } }", "many")}
-  sgn-loop: ${mcp("{ oauth: { register: dynamic, scopes: { always: [read] } } }")}
-  sgn-plat: ${mcp("{ oauth: { register: dynamic, scopes: { always: [read] } } }")}
-  sgn-glean: ${mcp("{ oauth: { register: dynamic, scopes: { always: [read] } } }")}
-  sgn-google: ${mcp("{ oauth: { register: preregistered, client: { id_secret: google_id, secret_secret: google_secret }, scopes: { always: [read] } } }")}
-  sgn-bound: ${mcp("{ oauth: { register: preregistered, client_bound: true, client: { id_secret: bound_id }, scopes: { always: [read] } } }")}
-  sgn-device: ${mcp("{ oauth: { register: preregistered, device: true, client: { id_secret: device_id }, scopes: { always: [read] } } }")}
-  sgn-public: ${mcp("{ oauth: { register: preregistered, device: true, client: { id: \"${settings.public_client}\" }, scopes: { always: [read] } } }")}
-  sgn-borrow: ${mcp("{ credential: sgn-public }")}
-  sgn-lend: ${mcp("{ oauth: { register: preregistered, client: { id_secret: lend_id }, scopes: { always: [read] } } }", "many")}
-  sgn-use: { transport: { kind: http, base: "${base}/api", auth: { credential: sgn-lend } }, accounts: many, tools: { read: [], write: [], destructive: [] } }
-  sgn-dialect: ${mcp("{ oauth: { register: preregistered, client: { id_secret: google_id }, scope_separator: \",\", token_in: authed_user, authorize_params: { access_type: offline, state: forged }, scopes: { always: [read, more], optional: { write: [post] } } } }")}
-  sgn-install: ${mcp("{ oauth: { register: preregistered, client_bound: true, client: { id_secret: google_id }, scope_separator: \",\", scope_param: user_scope, token_in: authed_user, install: { when: install_app, params: { scope: \"bot:a,bot:b\" }, save: { /access_token: bot_token } }, scopes: { always: [read] } } }", "many")}
+  sgn-dyn: ${mcp("{ kind: oauth, register: dynamic, scopes: { always: [read] } }", "many")}
+  sgn-loop: ${mcp("{ kind: oauth, register: dynamic, scopes: { always: [read] } }")}
+  sgn-plat: ${mcp("{ kind: oauth, register: dynamic, scopes: { always: [read] } }")}
+  sgn-glean: ${mcp("{ kind: oauth, register: dynamic, scopes: { always: [read] } }")}
+  sgn-google: ${mcp("{ kind: oauth, register: preregistered, client: { id_secret: google_id, secret_secret: google_secret }, scopes: { always: [read] } }")}
+  sgn-bound: ${mcp("{ kind: oauth, register: preregistered, client_bound: true, client: { id_secret: bound_id }, scopes: { always: [read] } }")}
+  sgn-device: ${mcp("{ kind: oauth, register: preregistered, device: true, client: { id_secret: device_id }, scopes: { always: [read] } }")}
+  sgn-public: ${mcp("{ kind: oauth, register: preregistered, device: true, client: { id: \"${settings.public_client}\" }, scopes: { always: [read] } }")}
+  sgn-borrow: ${mcp("{ kind: credential, credential: sgn-public }")}
+  sgn-lend: ${mcp("{ kind: oauth, register: preregistered, client: { id_secret: lend_id }, scopes: { always: [read] } }", "many")}
+  sgn-use: { transport: { kind: http, base: "${base}/api", auth: { kind: credential, credential: sgn-lend } }, accounts: many, tools: { read: [], write: [], destructive: [] } }
+  sgn-open: { transport: { kind: http, base: "${base}/api", auth: { kind: none } }, tools: { read: [], write: [], destructive: [] } }
+  sgn-worker: { transport: { kind: worker }, tools: { read: [ping] } }
+  sgn-dialect: ${mcp("{ kind: oauth, register: preregistered, client: { id_secret: google_id }, scope_separator: \",\", token_in: authed_user, authorize_params: { access_type: offline, state: forged }, scopes: { always: [read, more], optional: { write: [post] } } }")}
+  sgn-install: ${mcp("{ kind: oauth, register: preregistered, client_bound: true, client: { id_secret: google_id }, scope_separator: \",\", scope_param: user_scope, token_in: authed_user, install: { when: install_app, params: { scope: \"bot:a,bot:b\" }, save: { /access_token: bot_token } }, scopes: { always: [read] } }", "many")}
 signins:
   - { id: sgn-install, label: Install, connection: sgn-install, route: {}, missing: not connected, stopped: stopped }
   - { id: sgn-dialect, label: Dialect, connection: sgn-dialect, route: {}, missing: not connected, stopped: stopped }
-  - { id: sgn-dyn, label: Dyn, connection: sgn-dyn, route: {}, missing: not connected, stopped: stopped }
+  - { id: sgn-dyn, label: Dyn, connection: sgn-dyn, route: {}, missing: not connected, stopped: stopped, access: { mail: { label: Dyn mail, scopes: [read] }, files: { label: Dyn files, scopes: [files] } } }
   - { id: sgn-loop, label: Loop, connection: sgn-loop, route: { loopback_only: true }, callback_path: /loop/callback, missing: not connected, stopped: stopped }
   - { id: sgn-plat, label: Platform, connection: sgn-plat, route: { loopback_only: true, callback_under: plat_domain }, callback_path: /plat/callback, missing: not connected, stopped: stopped }
   - { id: glean, label: Glean, connection: sgn-glean, route: {}, callback_path: /callback, missing: not connected, stopped: stopped }
@@ -73,12 +75,13 @@ secrets:
 
 export const PROBE = "probe-key-0123456789-0123456789-0123456789";
 
-export async function setup(o: { board?: string; settings?: Record<string, string>; probeKey?: string; expiresIn?: number; openid?: boolean; nested?: boolean; flatSignIn?: boolean; sparse?: boolean; noTokenType?: boolean; revoked200?: boolean; noRevoke?: boolean; refuseRegistration?: string; outageRegistration?: string } = {}) {
+export async function setup(o: { board?: string; settings?: Record<string, string>; probeKey?: string; expiresIn?: number; openid?: boolean; nested?: boolean; flatSignIn?: boolean; sparse?: boolean; noTokenType?: boolean; revoked200?: boolean; noRevoke?: boolean; refuseRegistration?: string; outageRegistration?: string; kernelCredentials?: boolean } = {}) {
   vendor = oauthServer(o);
   const v = vendor;
   h = await hostWorld({
     dirs: { official: signinModule(v.base) },
     http: true,
+    ...(o.kernelCredentials ? { kernelCredentials: true } : {}),
     ...(o.probeKey ? { probeKey: o.probeKey } : {}),
     ...(o.board ? { board: o.board } : {}),
     ...(o.settings ? { settings: { get: (_m: string, key: string) => o.settings?.[key] } } : {}),

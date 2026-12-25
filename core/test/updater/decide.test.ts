@@ -1,56 +1,39 @@
-// The updater's pure decisions: one row per transition of the plan's state table, the resume table, the release choice,
-// the dump rule, preflight and the night window.
+// The release an update offers, through the stable channel (wire's `api.check`): the newest graduated release newer than the running
+// one, a manual release reported as manual, and each stop's `min_from` hop in order. The state table and the resume table are the
+// runs in resume.test.ts; the disk preflight is its "not enough disk" run.
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
-import { chooseRelease, compareCore, dumpDue, inNightWindow, next, preflight, resumeAction, settled, type StepResult, type UpdaterState } from "../../src/updater/index.ts";
-import { manifest, state } from "./world.ts";
+import { fileStore, wire } from "../../src/updater/index.ts";
+import { manifest, source, state } from "./world.ts";
 
-const ok: StepResult = { ok: true };
-const fail: StepResult = { ok: false, why: "boom" };
-const after = (s: UpdaterState, r: StepResult) => next(s, r).phase;
+const offered = async (running: string, releases: Parameters<typeof manifest>[0][], newest: string, stops: string[] = []) => {
+  const dir = mkdtempSync(join(tmpdir(), "choose-"));
+  await fileStore(dir).write(state("good", { settled: true, to: manifest({ release: running }) }));
+  const manifests = Object.fromEntries(releases.map((o) => [o!.release!, manifest(o)]));
+  return (await wire({ source: source({ channel: { newest, stops }, manifests }), dir, say: () => {} }).api.check())?.release ?? null;
+};
+const r = (release: string, o: Parameters<typeof manifest>[0] = {}) => ({ release, ...o });
 
-describe("next: the state table", () => {
-});
-
-describe("resumeAction: from the recorded phase only", () => {
-  test("the resume table", () => {
-    for (const p of ["verified", "preflight", "pulled", "started", "prepared", "reopening", "rollback", "restored", "reverting"] as const) expect(resumeAction(state(p), 0)).toBe(p);
-    expect(resumeAction(state("good"), 19)).toBe("reopening");
-    // Nothing migrated yet: the stop and the dump run again, forward.
-    expect(resumeAction(state("stopped"), 19)).toBe("stopped");
-    expect(resumeAction(state("dumped"), 19)).toBe("dumped");
-    expect(resumeAction(state("migrated"), 19)).toBe("started");
-    expect(resumeAction(state("migrated", { dumpDue: false }), 17)).toBe("migrated");
-    // Killed before the migration committed: it runs again.
-    expect(resumeAction(state("migrated"), 17)).toBe("migrated");
-  });
-});
-
-describe("chooseRelease", () => {
-  const r = (release: string, o: Parameters<typeof manifest>[0] = {}) => manifest({ release, ...o });
-  test("the newest graduated release newer than the running one", () => {
-    expect(chooseRelease([r("core-2026.12.13"), r("core-2026.12.27"), r("core-2026.12.20")], { release: "core-2026.12.13" })).toMatchObject({ release: "core-2026.12.27" });
-    expect(chooseRelease([r("core-2026.12.13")], { release: "core-2026.12.13" })).toBeNull();
-  });
-  test("min_from: the newest release whose checkpoint the host has reached, then on from there", () => {
-    const list = [r("core-2026.12.20"), r("core-2026.12.27", { min_from: "core-2026.12.20" }), r("core-2027.1.3", { min_from: "core-2026.12.27" })];
-    expect(chooseRelease(list, { release: "core-2026.12.13" })).toMatchObject({ release: "core-2026.12.20" });
-    expect(chooseRelease(list, { release: "core-2026.12.20" })).toMatchObject({ release: "core-2026.12.27" });
-    expect(chooseRelease(list, { release: "core-2026.12.27" })).toMatchObject({ release: "core-2027.1.3" });
-  });
-  test("a manual release is reported, never chosen to run", () => {
-    expect(chooseRelease([r("core-2026.12.20"), r("core-2026.12.27", { upgrade: "manual" })], { release: "core-2026.12.13" })).toEqual({ manual: r("core-2026.12.27", { upgrade: "manual" }) });
-  });
-});
-
-describe("dumpDue, preflight, night", () => {
-  test("preflight refuses one byte short, naming the numbers", () => {
-    // images 2e9 + dump ceil(1.3 * 1e9) + reserve max(15e9, 10% of 400e9 = 40e9)
-    const need = 2e9 + 1.3e9 + 40e9;
-    expect(preflight({ free: need, total: 400e9, missingImages: 2e9, dbBytes: 1e9, dumpDue: true })).toEqual({ ok: true });
-    const r = preflight({ free: need - 1, total: 400e9, missingImages: 2e9, dbBytes: 1e9, dumpDue: true });
-    expect(r.ok).toBe(false);
-    if (!r.ok) for (const n of [need - 1, need, 2e9, 1.3e9, 40e9]) expect(r.why).toContain(String(n));
-    expect(preflight({ free: 17e9, total: 100e9, missingImages: 2e9, dbBytes: 1e12, dumpDue: false })).toEqual({ ok: true });
+describe("the release an update offers", () => {
+  test("the newest graduated release newer than the running one, or none", async () => {
+    expect(await offered("core-2026.12.13", [r("core-2026.12.13"), r("core-2026.12.27")], "core-2026.12.27")).toBe("core-2026.12.27");
+    expect(await offered("core-2026.12.13", [r("core-2026.12.13")], "core-2026.12.13")).toBeNull();
   });
 
+  test("min_from: each stop's checkpoint is reached before the next release is offered", async () => {
+    const all = [r("core-2026.12.20"), r("core-2026.12.27", { min_from: "core-2026.12.20" }), r("core-2027.1.3", { min_from: "core-2026.12.27" })];
+    const stops = ["core-2026.12.20", "core-2026.12.27"];
+    expect(await offered("core-2026.12.13", all, "core-2027.1.3", stops)).toBe("core-2026.12.20");
+    expect(await offered("core-2026.12.20", all, "core-2027.1.3", stops)).toBe("core-2026.12.27");
+    expect(await offered("core-2026.12.27", all, "core-2027.1.3", stops)).toBe("core-2027.1.3");
+  });
+
+  test("a manual release is reported, never run by the update", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "choose-"));
+    await fileStore(dir).write(state("good", { settled: true, to: manifest({ release: "core-2026.12.13" }) }));
+    const w = wire({ source: source({ channel: { newest: "core-2026.12.27", stops: [] }, manifests: { "core-2026.12.27": manifest({ release: "core-2026.12.27", upgrade: "manual" }) } }), dir, say: () => {} });
+    expect(await w.api.check()).toMatchObject({ release: "core-2026.12.27", upgrade: "manual" });
+  });
 });

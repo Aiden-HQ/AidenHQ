@@ -5,7 +5,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "nod
 import { createECDH, randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import webpush from "web-push";
+import { generateVAPIDKeys } from "web-push";
 import { z } from "zod";
 import { UserId } from "../../src/kinds/index.ts";
 import { netPolicy } from "../../src/modhost/index.ts";
@@ -53,6 +53,8 @@ const Payload = z.object({
   actions: z.array(z.object({ action: z.string(), title: z.string() })).optional(),
 });
 
+// The Board's address: a decision's words go to the phone without it, as a tap is checked against them.
+const ORIGIN = "https://board.example";
 async function build() {
   const vendor = await fakeHttp();
   cleanups.push(() => vendor.close());
@@ -67,14 +69,14 @@ async function build() {
     join(root, "mail", "manifest.yaml"),
     `protocol: 2
 version: 1.0.0
-core: ^2.0.0
+core: ^3.0.0
 name: mail
 title: Mail
 description: A destructive write written by a test.
 worker: { entry: src/main.ts }
 connections:
   mail:
-    transport: { kind: http, base: "${vendor.url}", auth: none }
+    transport: { kind: http, base: "${vendor.url}", auth: { kind: none } }
     tools: { destructive: [send] }
     sends:
       send: { none: "a test vendor", verify: { format: json, content: { arg: text, at: /text } } }
@@ -86,7 +88,7 @@ settings:
   writeFileSync(join(root, "mail", "src", "main.ts"), `import { defineModule } from "@aidenhq/core-sdk";\nexport default defineModule({ plans: { mail: { send: (a) => ({ requests: [{ method: "POST", path: "/mail", body: { text: a.text } }] }) } } });\n`);
   const h = await hostWorld({
     parts: { board: boardPart },
-    withBoard: true,
+    withBoard: { listen: { port: 0 }, origin: ORIGIN },
     dirs: { official: root },
     // A worker's first answer can be slow on a busy machine; nothing here waits on one to die.
     livenessMs: 60_000,
@@ -105,12 +107,12 @@ settings:
   const totp = await createOTP(base32.decode(new URL(enrolled.uri).searchParams.get("secret") ?? "")).totp();
   const signed = await fetch(`${base}/api/sign-in`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...owner, totp }) });
   const cookie = signed.headers.getSetCookie().map((c) => c.split(";")[0]).filter((c) => c && !c.endsWith("=")).join("; ");
-  const send = (method: string, path: string, body?: unknown) => fetch(`${base}${path}`, { method, headers: { cookie, origin: base, "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+  const send = (method: string, path: string, body?: unknown) => fetch(`${base}${path}`, { method, headers: { cookie, origin: ORIGIN, "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
 
   await h.db.owner.pool.query("insert into core.settings (workspace_id, key, value) values ($1, 'channels', $2)", [h.ws, JSON.stringify(["channel-push"])]);
   await h.db.owner.pool.query("select pg_notify('core_settings', $1)", [h.ws]);
   await until("the channels setting", async () => JSON.stringify(h.core.view.get(h.ws, "channels")) === JSON.stringify(["channel-push"]));
-  h.vault.put("vapid.json", JSON.stringify({ ...webpush.generateVAPIDKeys(), subject: "mailto:owner@example.com" }));
+  h.vault.put("vapid.json", JSON.stringify({ ...generateVAPIDKeys(), subject: "mailto:owner@example.com" }));
 
   // A phone turns notifications on from the Board, as phone.ts does: its subscription, and the key the worker keeps.
   const phone = async (name: string, o: { rekey?: string } = {}) => {
@@ -191,13 +193,13 @@ test("an owner channel's Approve all decides every decision it delivered, each o
 test("a phone's Approve decides exactly the revision it showed, once, and the card says so", async () => {
   const b = await setup();
   const mine = await b.phone("pixel");
-  const dec = await b.ask();
+  const dec = await b.ask("hello [#1](#/t/T-1)");
   const push = await b.pushed(dec);
   expect(push.state).toBe("delivered");
   const [p] = push.requests.map((r) => r.webpush.payload);
   expect(p).toMatchObject({ title: "Approval needed", url: `/#/approvals/${dec.write_id}`, decision: { id: dec.id, digest: dec.digest } });
   // The whole request is beside the buttons, and nothing in the stored push is a credential.
-  expect(p?.body).toContain('Request: {"text":"hello"}');
+  expect(p?.body).toContain('Request: {"text":"hello [#1](#/t/T-1)"}');
   // Notice history (which agents read) holds only who asks for what: the reason and the request go to the channel.
   expect(p?.body).toContain("Why it needs you: it deletes data");
   expect((await b.h.q("select text from core.notices where decision_id = $1", [dec.id]))[0]?.text).toBe(`${p?.body.split(" wants")[0]} wants to send on mail.`);
@@ -259,27 +261,13 @@ test("a phone removed from the Board, or forgotten after its push service says i
   // A device revoked elsewhere (its account disabled, or revoked on the Board) stops getting pushes too.
   const other = await b.phone("tablet");
   const [dev] = await b.h.q("select device_id from core.push_subscriptions where id = $1", [other.id]);
-  await b.h.core.identity.revokeDevice(b.h.ws, String(dev?.device_id));
+  await b.h.core.store.pool.query("update core.devices set revoked_at = now() where id = $1", [dev?.device_id]);
   expect((await b.h.q("select 1 from core.push_subscriptions where id = $1", [other.id])).length).toBe(0);
   // Enrolling the same phone again gives it a new key and revokes the old one.
   const again = await b.phone("pixel");
   expect(again.id).toBe(kept.id);
   expect((await b.tap(kept.key, dec, "approve")).status).toBe(401);
   expect((await b.tap(again.key, dec, "approve")).status).toBe(200);
-}, 240_000);
-
-test("Phone approvals off: the notification only opens the card, and a tap is refused", async () => {
-  const b = await setup();
-  const mine = await b.phone("pixel");
-  await b.setting("none");
-  const dec = await b.ask();
-  const [p] = (await b.pushed(dec)).requests.map((r) => r.webpush.payload);
-  expect(p?.actions).toBeUndefined();
-  expect(p?.decision).toBeUndefined();
-  expect(p?.body).toContain("wants to send on mail");
-  const tap = await b.tap(mine.key, dec, "approve");
-  expect([tap.status, ((await tap.json()) as { code: string }).code]).toEqual([403, "forbidden"]);
-  expect((await b.h.q("select state from core.decisions where id = $1", [dec.id]))[0]?.state).toBe("pending");
 }, 240_000);
 
 test("a request too long for a notification is announced without buttons", async () => {
@@ -294,15 +282,21 @@ test("a request too long for a notification is announced without buttons", async
   expect(p?.url).toBe(`/#/approvals/${dec.write_id}`);
 }, 240_000);
 
-test("Phone approvals standard: a write that changes a setting stays the Board's", async () => {
+// Each row: the Phone approvals setting, and why the notification carries no buttons and a tap is refused.
+test.each([
+  ["Phone approvals off: the notification only opens the card, and a tap is refused", "none"],
+  ["Phone approvals standard: a write that changes a setting stays the Board's", "standard"],
+])("%s", async (_name, setting) => {
   const b = await setup();
   const mine = await b.phone("pixel");
-  await b.setting("standard");
+  await b.setting(setting);
   const dec = await b.ask();
   const [p] = (await b.pushed(dec)).requests.map((r) => r.webpush.payload);
-  expect([p?.decision, p?.url]).toEqual([undefined, `/#/approvals/${dec.write_id}`]);
+  expect([p?.actions, p?.decision, p?.url]).toEqual([undefined, undefined, `/#/approvals/${dec.write_id}`]);
+  expect(p?.body).toContain("wants to send on mail");
   const tap = await b.tap(mine.key, dec, "approve");
   expect([tap.status, ((await tap.json()) as { code: string }).code]).toEqual([403, "forbidden"]);
+  expect((await b.h.q("select state from core.decisions where id = $1", [dec.id]))[0]?.state).toBe("pending");
 }, 240_000);
 
 test("quoting a notification stands for its text: a request shown whole is decided, a Board-only one is not, and the digest still binds", async () => {

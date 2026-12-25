@@ -4,7 +4,7 @@
 // `unknown` when the outcome is open (no confirmation in 60 s, a dropped client, a TDLib error of its own such as a request aborted at
 // shutdown): never retried blind.
 import type { Outcome } from "@aidenhq/core-sdk/adapter";
-import { renderTelegram } from "./format.js";
+import { renderTelegram } from "@aidenhq/core-sdk/official";
 import type { AgentSends } from "./store.js";
 import { TdError, type Me, type TdClient, type TdUpdate } from "./td.js";
 import type * as Td from "./tdlib-types.js";
@@ -25,11 +25,12 @@ export const ACTIONS = {
   telegram_edit_own: "edit",
   telegram_delete_own: "delete",
   telegram_delete_incoming: "delete_incoming",
+  telegram_delete_chat: "delete_chat",
   telegram_block_user: "block",
   telegram_save_draft: "draft",
 } as const;
 export type Action = (typeof ACTIONS)[keyof typeof ACTIONS];
-export type WriteArgs = { chat_id: string; text?: string; reply_to_message_id?: string; message_id?: string; emoji?: string };
+export type WriteArgs = { chat_id: string | number; text?: string; reply_to_message_id?: string | number; message_id?: string | number; emoji?: string };
 
 /** The final message ids of sends, from TDLib's `updateMessageSendSucceeded` / `Failed` (keyed by the temporary id `sendMessage` returned). */
 type Settled = { id: number } | { error: string; code: number };
@@ -72,7 +73,7 @@ const draftText = (m: Td.draftMessage): string | undefined => (m.content._ === "
 /** The last draft text an agent saved in each chat: only a draft still holding exactly that is the agent's to revise. */
 export type Drafts = { get(chatId: number): string | undefined; set(chatId: number, text: string): void };
 
-export function sender(d: { td: () => TdClient | undefined; me: () => Me | undefined; excluded: { has(chatId: number): boolean }; confirmations: Confirmations; drafts?: Drafts; /** Paces the account's actions (`sendPacer`): the 30 an hour and one per chat per 10 s a limited account needs. */ pacer?: { take(chat: string, account?: string): string | undefined }; /** The agent's own sends, persisted: ingest stores their final messages without waking anyone. */ sends?: AgentSends; timeoutMs?: number }) {
+export function sender(d: { td: () => TdClient | undefined; me: () => Me | undefined; excluded: { has(chatId: number): boolean }; confirmations: Confirmations; drafts?: Drafts; /** Paces the account's actions (`sendPacer`): the 30 an hour and one per chat per 10 s a limited account needs. */ pacer?: { take(chat: string, account?: string): string | undefined }; /** The agent's own sends, persisted: ingest stores their final messages without waking anyone. */ sends?: AgentSends; /** A conversation was deleted for both sides: the source tombstones every message it stored for it. */ onChatDeleted?: (chatId: number, chat: Td.chat) => Promise<void> | void; timeoutMs?: number }) {
   const saved = new Map<number, string>();
   const drafts: Drafts = d.drafts ?? { get: (c) => saved.get(c), set: (c, t) => void saved.set(c, t) };
   return {
@@ -120,6 +121,9 @@ export function sender(d: { td: () => TdClient | undefined; me: () => Me | undef
         }
         // Blocking is per user: a group is refused here, before it takes a place in the pace.
         if (action === "block" && chat.type._ !== "chatTypePrivate") return failed("only a private chat can be blocked here: blocking is per person, not per group or channel");
+        // A whole-conversation delete is for a private chat, and only when Telegram will delete it for both sides.
+        if (action === "delete_chat" && chat.type._ !== "chatTypePrivate") return failed("only a private chat can be deleted here: groups and channels keep per-message deletes");
+        if (action === "delete_chat" && !chat.can_be_deleted_for_all_users) return failed("this chat can't be deleted for both sides");
       } catch (e) {
         return failed(`Telegram refused: ${e instanceof Error ? e.message : String(e)}`);
       }
@@ -142,6 +146,10 @@ export function sender(d: { td: () => TdClient | undefined; me: () => Me | undef
           case "delete_incoming":
             await td.invoke({ _: "deleteMessages", chat_id: chatId, message_ids: [messageId], revoke: true });
             return { outcome: "delivered", result: { message_id: messageId } };
+          case "delete_chat":
+            await td.invoke({ _: "deleteChatHistory", chat_id: chatId, remove_from_chat_list: true, revoke: true });
+            await d.onChatDeleted?.(chatId, chat);
+            return { outcome: "delivered", result: {} };
           case "block": {
             // Blocking is per user, so only a private chat names one. The pinned TDLib has no blockUser: its method is setMessageSenderBlockList.
             if (chat.type._ !== "chatTypePrivate") return failed("only a private chat can be blocked here: blocking is per person, not per group or channel");
@@ -154,7 +162,7 @@ export function sender(d: { td: () => TdClient | undefined; me: () => Me | undef
               chat_id: chatId,
               draft_message: {
                 _: "draftMessage",
-                ...(a.reply_to_message_id ? { reply_to: { _: "inputMessageReplyToMessage", message_id: Number(a.reply_to_message_id) } } : {}),
+                ...(a.reply_to_message_id !== undefined ? { reply_to: { _: "inputMessageReplyToMessage", message_id: Number(a.reply_to_message_id) } } : {}),
                 content: { _: "draftMessageContentText", text: { _: "formattedText", ...text! } },
               },
             });

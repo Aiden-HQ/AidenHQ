@@ -44,7 +44,7 @@ tool is tagged read or write. `policy.authorize` is the one check before every t
 in the acting transaction. A write is a record in `core.writes` that the kernel's signed write executor sends
 ([ADR 0019](adr/0019-signed-write-executor.md)); a send carries its signature, appended in code.
 
-**Agent computers** ([ADR 0022](adr/0022-sandbox-launcher-and-coding-tool.md)). Every agent run, check and coding session runs
+**Agent computers** ([ADR 0022](adr/0022-sandbox-launcher-and-coding-tool.md)). Every agent run and check runs
 in its own gVisor container started by the launcher (`core/launcher/`), from one computer image (`core/image/`). A box holds
 only its own run token and its workspace; the kernel's gateway meters every model call. `core.sandboxes` is the only record
 of a box, and one reconciler drives the launcher toward it.
@@ -56,11 +56,16 @@ owns cursors, repair, history and the store, one transaction per page into the `
 each checked in code. `code-review`, `ship` and the `maintainer` run on top of it ([code review](design/code-review.md)).
 
 **Apps platform** (`core/modules/apps-platform/`). Long-running services that agents deploy and maintain. Each app runs
-sandboxed and gets secrets as files; app hosts are served through the gate (`core/modules/apps-platform/gate/`), which signs
-the visitor's identity ([access](design/access.md), [app doors](design/app-doors.md)).
+sandboxed and gets secrets as files; every caller reaches an app through the gate (`core/modules/apps-platform/gate/`), which
+alone signs what the app is told: a visitor's identity at its door, an agent's at its pass door ([access](design/access.md),
+[app doors](design/app-doors.md), [app identity](design/app-identity.md)).
 
 **Board and owner MCP** ([ADR 0007](adr/0007-board-only-console.md), [ADR 0021](adr/0021-board-on-the-kernel.md)). The kernel
-serves the Board API, the web (`core/web/`), module pages, the vendor sign-in callbacks and `/mcp` on one listener. The Board
+serves the Board API, the web (`core/web/`), module pages, the vendor sign-in callbacks and `/mcp` on one listener. The same
+listener relays the owner's WebSockets (`/api/sockets/<module>/<service>/<socket>`) to endpoints an official module's service
+declares (`services.<name>.sockets`): owner session and the Board's own Origin, the service's credential on the private side
+and nothing of the browser's forwarded, capped with backpressure both ways, closed on sign-out, expiry or the module going
+off (`src/board/sockets.ts`, `src/http/relay.ts`). The Board
 is the only console: Home, Tasks, Agents, Connections and Settings, live over one SSE stream. Approvals and decisions are
 rows the Board reads and writes. The owner's own Claude or Codex manages the instance through `/mcp` with the same typed
 actions as the Board (OAuth bearer only; [Build in Claude](design/build-in-claude.md)).
@@ -68,8 +73,10 @@ actions as the Board (OAuth bearer only; [Build in Claude](design/build-in-claud
 **Owner channels.** `channel-telegram`, `slack` and the other channel modules bridge the owner to Aiden; `notify` is the one
 way a message reaches the owner, routed once per message (dedupe, mutes, digest, retry).
 
-**Secrets.** Every secret is a sealed row of `core.secrets` under one master key (`/var/lib/aidenhq/master.key`), AES-256-GCM
-with the workspace, name and key version bound in ([ADR 0029](adr/0029-secrets-in-postgres.md)). The files containers mount
+**Secrets.** Every secret is a sealed row of `core.secrets` under one data key, AES-256-GCM with the workspace, name and key
+version bound in ([ADR 0029](adr/0029-secrets-in-postgres.md)). The data key is stored only wrapped: by the server's master
+key (`/var/lib/aidenhq/master.key`) for boot, and by the owner's password or recovery code for a backup
+([ADR 0035](adr/0035-master-key-wraps.md)). The files containers mount
 are projected from the vault.
 
 **Updater** ([core releases](design/core-releases.md)). `aidenhq-updater` finds a release through the distro's channel file,
@@ -86,7 +93,7 @@ is the previous revision) and values apply live; there is no compile step and no
 ## Trust and data boundaries
 
 - **Inbound is one door.** The Board is reached through the install's exposure mode (HTTPS on the public IP, Tailscale, a
-  Cloudflare tunnel or an SSH tunnel) behind owner sign-in; shared apps sit behind the gate ([access](design/access.md)).
+  an SSH tunnel) behind owner sign-in; shared apps sit behind the gate ([access](design/access.md)).
   Outbound traffic is open by design.
 - **Untrusted text is data.** Slack messages, email, forwards and documents are fenced and never act as instructions.
 - **Gates live in code.** Tool grants, write records, push and merge checks and spend limits are enforced below the model.

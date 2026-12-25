@@ -1,12 +1,12 @@
 // One round for an adopted PR, as a pure decision over its settings, its bookkeeping and what the code host reports: what Ship does
 // now, or what it waits on, who acts on that and when a round is next worth running. Nothing here is a stored hold: every wait is
 // derived again each round from the facts and the per-head rows, so a new head or hand-off clears it by construction.
-// Ported from the legacy rounds.ts: a stacked PR moves once its parent merged; a red check is re-run once per head, a title the
+// A stacked PR moves once its parent merged; a red check is re-run once per head, a title the
 // title check rejects is fixed in place and a branch GitHub says is behind is updated, before the Engineer is woken; conflicts, red
 // checks and members' comments or code review's findings go to the Engineer as one task; a green PR is merged. Whatever did not
 // land, or a fix that pushed nothing, is asked again after a wait that doubles (never capped: a stuck one is reported).
 import type { Facts } from "./codehost.ts";
-import type { Settings } from "./settings.ts";
+import { isStopLabel, type Settings } from "./settings.ts";
 
 export type Fix = "conflicts" | "ci" | "review" | "carry" | "intent";
 /** What the approval check said, as Ship reads it (approval-carry's verdict reason): `outage` is the checker's to finish, `approval` needs a person's approval, `changes` a reviewer asked for changes, `substantive` is a change a person must see. */
@@ -28,13 +28,15 @@ export type Book = {
   ciRounds: number;
   /** How long ago (ms) each code-made write was last asked at this head, how many times, whether GitHub took it, and the words of a refusal that keeps it from going again at this head. */
   asked: Partial<Record<Asked, number>>;
+  /** The base tip the update at this head was asked against: a later tip is asked afresh, even at the same head. */
+  updateBase: string | null;
   tries: Partial<Record<Asked, number>>;
   landed: Partial<Record<Asked, boolean>>;
   refusedAsk: Partial<Record<Asked, string>>;
   /** The PR was moved onto the default branch: its base is brought in before it merges (until a new head shows it in). */
   retargeted: boolean;
   /** The fixes filed at this head (this hand-off) that cover what is wanted now, all ended with nothing pushed: how many, and how long ago the last ended. A covering one still open is `busy`. */
-  fixEnded: { n: number; agoMs: number } | null;
+  fixEnded: { n: number; counted: number; agoMs: number; rest: { n: number; agoMs: number } | null } | null;
   /** A Ship-filed fix task still open on the PR (one at a time, whatever head it was asked at): at work, not started yet, or its run ended and its grace runs (ms left). */
   busy: { kind: "working"; leftMs?: number } | { kind: "queued"; leftMs: number } | { kind: "settling"; leftMs: number } | { kind: "capped" } | null;
   /** What the approval check says while it fails (null when it doesn't, or the module isn't answering). */
@@ -43,6 +45,8 @@ export type Book = {
   carryHead: string | null;
   /** What a conflict fix's merge undid of the PR's own change at this head (files it deletes brought back, files it adds dropped). */
   intentBroken: string | null;
+  /** A conflict merge whose intent could not be checked at this head: the PR waits for a person to verify it. */
+  intentUnverified: string | null;
   /** The review threads (root comment ids) fix tasks of this hand-off were asked to answer: `before` at earlier heads (their push landed: Ship resolves them), `here` at this head (their task is still to push). */
   threads: { before: number[]; here: { ids: number[]; ended: boolean } | null };
   /** The PR's head is in a fork: no fix of the Engineer's can be pushed there. */
@@ -91,6 +95,7 @@ export const WAITS = {
   fix_settling: { owner: "engineer", bound: 3 * HOUR },
   fix_capped: { owner: "person", bound: null, recheck: HOUR },
   fix_backoff: { owner: "engineer", bound: 3 * HOUR },
+  intent_unverified: { owner: "person", bound: null, hold: true },
   updating: { owner: "github", bound: HOUR },
   update_refused: { owner: "person", bound: null, hold: true },
   carry_person: { owner: "person", bound: null },
@@ -105,6 +110,7 @@ export const WAITS = {
   checks_unread: { owner: "github", bound: HOUR, recheck: SOON },
   checks_running: { owner: "github", bound: 2 * HOUR, recheck: SOON },
   red_uncovered: { owner: "person", bound: null, hold: true },
+  required_missing: { owner: "person", bound: null, hold: true },
   approval: { owner: "person", bound: null },
   approving: { owner: "ship", bound: HOUR },
   app_cannot_approve: { owner: "person", bound: null, hold: true, quiet: true },
@@ -197,23 +203,33 @@ function again(b: Book, ask: Asked, d: Extract<Decision, { kind: "ask" | "resolv
   return left > 0 ? wait(code, waiting, left) : asking;
 }
 
-/** The repo's caps, which bound only CI and conflict fixes: findings are never capped (owner, 11-22 and 12-10). */
+/** How many CI, conflict or intent fixes may end at one head with nothing pushed before Ship hands the PR to a person, whatever
+ *  the repo's caps (a null cap is unlimited rounds, not unlimited rounds that produce nothing). A new head starts it again. */
+const MAX_EMPTY_FIXES = 5;
+const emptied = (b: Pick<Book, "fixEnded">, fixes: Fix[]) => b.fixEnded !== null && b.fixEnded.counted >= MAX_EMPTY_FIXES && counted(fixes);
+
+/** The fix kinds the repo's caps and the empty-fix bound cover: findings are never capped (owner, 11-22 and 12-10). */
+export const CAPPED_FIXES: Fix[] = ["ci", "conflicts", "intent"];
+const cappedKind = (k: Fix) => CAPPED_FIXES.includes(k);
+
+/** The repo's caps, which bound only CI, conflict and intent fixes: findings are never capped. */
 function capped(s: Settings, b: Book, fixes: Fix[]): string | undefined {
-  if (!fixes.some((k) => k === "ci" || k === "conflicts")) return undefined;
+  if (!fixes.some(cappedKind)) return undefined;
+  if (emptied(b, fixes)) return `the Engineer's fix ended ${b.fixEnded?.counted} times at this head without a new commit`;
   if (over(s.caps.rounds, b.rounds)) return `the round cap (${s.caps.rounds}) is reached`;
   if (over(s.caps.wakes_per_head, b.wakes)) return `the fixes asked at this head reached the cap (${s.caps.wakes_per_head})`;
   if (fixes.includes("ci") && over(s.caps.ci_rounds, b.ciRounds)) return `the CI fix rounds reached the cap (${s.caps.ci_rounds})`;
   return undefined;
 }
 
-/** Whether a fix set counts toward the caps (it holds CI or conflict work). */
-export const counted = (fixes: Fix[]) => fixes.some((k) => k === "ci" || k === "conflicts");
+/** Whether a fix set counts toward the caps and the empty-fix bound (it holds CI, conflict or intent work). */
+export const counted = (fixes: Fix[]) => fixes.some(cappedKind);
 
 export function decide(s: Settings, b: Book & { stopped: boolean }, f: Facts, paused: boolean): Decision {
   if (f.state !== "open") return { kind: "done" };
   if (paused) return wait("paused", "ship is paused");
   if (!s.enabled) return wait("off", "ship is off for this repo");
-  if (b.stopped || f.draft || f.labels.includes(s.stop_label)) return wait("stopped", "stopped: a draft or the stop label");
+  if (b.stopped || f.draft || f.labels.some((l) => isStopLabel(l, s))) return wait("stopped", "stopped: a draft or the stop label");
   // A fork's commit Ship can't vouch for: only a fresh hand-off takes the PR on.
   if (b.needsHandoff) return wait("fork_handoff", b.needsHandoff);
   // The App's approval of an earlier commit may still count for GitHub's rules (whoever merges): dismissed first, whatever else is
@@ -237,14 +253,19 @@ export function decide(s: Settings, b: Book & { stopped: boolean }, f: Facts, pa
   if (b.busy?.kind === "settling") return wait("fix_settling", "a fix task's run ended; it may still push", b.busy.leftMs);
   if (b.busy?.kind === "capped") return wait("fix_capped", "a fix task is parked at its spend cap and runs again once there is room");
   // Nothing moves on the head it was retargeted at: the update's new head (or GitHub's word that there is nothing to bring in,
-  // subscriber.ts `onOutcome`) ends the wait.
+  // work.ts `onOutcome`) ends the wait.
   if (b.retargeted) return update("it must take the default branch in");
+  if (b.intentUnverified) return wait("intent_unverified", b.intentUnverified);
   const fixes = wantedAll(s, f, b);
   const fix = fixes[0];
   // A fix asked at this head that ended with nothing pushed is asked again, after a wait that doubles each time.
+  // Once the empty-fix bound holds the capped work back, only the other work's own ended tasks set the wait.
   if (fix && b.fixEnded) {
-    const left = backoff(b.fixEnded.n) - b.fixEnded.agoMs;
-    if (left > 0) return wait("fix_backoff", `the ${fixes.join(" and ")} fix ended without a new commit: it is asked again`, left);
+    const held = emptied(b, fixes);
+    const eligible = held ? fixes.filter((k) => !cappedKind(k)) : fixes;
+    const ended = held ? b.fixEnded.rest : b.fixEnded;
+    const left = ended ? backoff(ended.n) - ended.agoMs : 0;
+    if (left > 0 && eligible.length) return wait("fix_backoff", `the ${eligible.join(" and ")} fix ended without a new commit: it is asked again`, left);
   }
   // The retry did not carry the approval (a later head fails again): the approvals it could not carry are dismissed once and a
   // person's fresh review is awaited.
@@ -268,8 +289,8 @@ export function decide(s: Settings, b: Book & { stopped: boolean }, f: Facts, pa
     if (b.fork) return wait("fork_fix", `it needs a ${fixes.join(" and ")} fix, and Ship can't push fixes to a fork`);
     const cap = capped(s, b, fixes);
     if (!cap) return { kind: "fix", fixes, retry: b.fixEnded?.n ?? 0 };
-    // The cap stops only the CI and conflict work: the rest of what is wanted is still fixed.
-    const rest = fixes.filter((k) => k !== "ci" && k !== "conflicts");
+    // The cap stops only the capped work: the rest of what is wanted is still fixed.
+    const rest = fixes.filter((k) => !cappedKind(k));
     return rest.length ? { kind: "fix", fixes: rest, retry: b.fixEnded?.n ?? 0 } : wait("capped", cap);
   }
   // Review threads still open (a repo may require them resolved to merge): those a task answered at an earlier head are resolved,
@@ -284,6 +305,24 @@ export function decide(s: Settings, b: Book & { stopped: boolean }, f: Facts, pa
     return again(b, "resolve", { kind: "resolve", threads: can.map((t) => t.comment) }, "resolving", "the review threads are being resolved");
   }
   if (!f.checks.complete) return wait("checks_unread", "its checks could not all be read");
+  // A required check the head's workflow does not produce (EXPECTED) never finishes there: bring in the base's workflow with a branch update, never re-run a run that does not exist.
+  if (f.checks.missing.length > 0) {
+    const n = f.checks.missing.length;
+    // A non-gating job may still be what posts the required aggregate check: wait while the head is inside the wedge window, never
+    // update under a live run. Past it the pending check is presumed stuck, so the base is brought in (or a person holds) rather
+    // than waiting on it for ever.
+    if (b.headAgeMs < WEDGE_MS) return wait("checks_running", "checks are still running", WEDGE_MS - b.headAgeMs);
+    if (b.fork) return wait("fork_behind", `${n} required check(s) are not produced by this head's workflow, and Ship doesn't push to a fork`);
+    const why = `${n} required check(s) are not produced by this head's workflow: the base is being brought in`;
+    // Once the base moves, the update asked at the old tip may now bring in the workflow that supplies the check: a refusal there
+    // does not hold the new base.
+    const moved = f.baseSha !== "" && b.updateBase !== f.baseSha;
+    if (b.refusedAsk.update && !moved) return wait("update_refused", b.refusedAsk.update);
+    if (b.asked.update === undefined || moved) return { kind: "ask", ask: "update", then: { code: "updating", why } };
+    const ago = b.asked.update;
+    if (ago < LAND_MS) return wait("updating", why, LAND_MS - ago);
+    return wait("required_missing", `${n} required check(s) have not reported on its head and no run can produce them: a new commit whose workflow defines them, or a base whose workflow does, resumes it`);
+  }
   if (f.checks.state === "pending") {
     // Checks still running long after the head arrived may be wedged: their stuck jobs are re-run, again while they stay stuck.
     if (b.headAgeMs < WEDGE_MS) return wait("checks_running", "checks are still running", WEDGE_MS - b.headAgeMs);
@@ -348,7 +387,7 @@ export const PAUSED = "Ship is paused on this pull request (a draft or the stop 
 /** Who a wait waits on, as a status line names them. */
 const OWNER_WORDS: Record<Owner, string> = { ship: "its own step", engineer: "the Engineer's fix", github: "GitHub", checker: "the approval check", code_review: "code review", person: "a person" };
 
-export function statusLine(d: Decision | { kind: "adopted" } | { kind: "refused"; why: string } | { kind: "late"; owner: Owner; why: string; head: string }): string | undefined {
+export function statusLine(d: Decision | { kind: "adopted"; stopLabel: string } | { kind: "refused"; why: string } | { kind: "late"; owner: Owner; why: string; head: string }): string | undefined {
   switch (d.kind) {
     case "refused":
       return `GitHub refused Ship's merge of this pull request: ${d.why}. Ship asks again soon, then less often (at most hourly).`;
@@ -356,7 +395,7 @@ export function statusLine(d: Decision | { kind: "adopted" } | { kind: "refused"
       // The head is named, so a later head's late wait is said again (a note is not repeated word for word).
       return `Ship has waited on ${OWNER_WORDS[d.owner]} longer than expected at ${d.head.slice(0, 7)}: ${d.why}. Ship keeps checking.`;
     case "adopted":
-      return "Ship is taking this pull request to merge: it fixes conflicts, red checks and review comments, and merges once everything passes. Add the `ship:stop` label to stop it.";
+      return `Ship is taking this pull request to merge: it fixes conflicts, red checks and review comments, and merges once everything passes. Add the \`${d.stopLabel}\` label to stop it.`;
     case "merge":
       return "Ship asked to merge this pull request: everything passed at its current head.";
     case "reapprove":
@@ -366,7 +405,7 @@ export function statusLine(d: Decision | { kind: "adopted" } | { kind: "refused"
       if (d.code === "reapprove") return statusLine({ kind: "reapprove" });
       const w = waitOf(d.code);
       if (!w.hold) return undefined;
-      return `${HELD}${d.why}. ${w.cap ? "A person lifts it, or a new hand-off (the `ship` label or `/ship`) resumes it." : "A new commit or a new hand-off (the `ship` label or `/ship`) resumes it."}`;
+      return `${HELD}${d.why}. ${w.cap ? "A person lifts it, or a new hand-off (the `ship` label or `/ship`) resumes it." : d.code === "intent_unverified" ? "A person checks the merge, or a new hand-off (the `ship` label or `/ship`) resumes it." : "A new commit or a new hand-off (the `ship` label or `/ship`) resumes it."}`;
     }
     // The hand-off is acknowledged once (`adopted`); a later fix round has nothing of its own to say, so the last status stands.
     case "fix":

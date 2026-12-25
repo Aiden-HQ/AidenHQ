@@ -1,9 +1,9 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
-import { controlServer, RUN_MS, sweepJobs } from "./api.ts";
+import { controlServer, sweepJobs } from "./api.ts";
 import { loadConfig, type Config } from "./config.ts";
-import { daemonGone, docker, dockerRuntime } from "./docker.ts";
+import { daemonGone, docker, dockerRuntime, RUN_MS } from "./docker.ts";
 import type { Runtime } from "./runtime.ts";
 import { scrubPreparing } from "./preparing.ts";
 import { boxServer } from "./forward.ts";
@@ -55,7 +55,7 @@ async function followExits(cfg: Config, rt: Runtime, signal: AbortSignal) {
   }
 }
 
-// A check, build or job past its time limit is killed (timedOut is read back from when it finished), and a job long past it removed.
+// A check or job past its time limit is killed (timedOut is read back from when it finished), and a job long past it removed.
 // Every app network's members and every canary network's gate rejoin after an apply recreates them.
 const sweep = async (cfg: Config, rt: Runtime) => {
   const list = await rt.list();

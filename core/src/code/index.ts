@@ -1,10 +1,9 @@
-import { resultText } from "../tool-text/index.ts";
 import {
   agentRuns,
   appCode,
+  seedFolders,
   checkResult,
   codePush,
-  codeSession,
   filingGate,
   gitCache,
   githubPulls,
@@ -17,12 +16,10 @@ import {
   pinChange,
   PublishArgs,
   publishRefusal,
-  readTools,
   repoRefusal,
   runCheck,
   sandboxRoutes,
   securityPrsOpen,
-  startPrebuilder,
   startReconciler,
   stopSandbox,
   verifyReceipt,
@@ -31,13 +28,14 @@ import { boxAppSessions } from "./app-sessions.ts";
 import { bindCheckFns, bindLocalRepoFns } from "./checks.ts";
 import { startCiRunners } from "./ci-runners.ts";
 import { appNeed, appState, bindAppSetup, scopeNeed } from "./github-app.ts";
-import { bindCodeHostFns, bindCreateCheckFn, bindRepairFn, moduleFacts, publicationRecorder, reviewModelsFrom, reviewTargetsFrom, securityPrsFrom, securityPrsKnown } from "./codehost.ts";
+import { bindCodeHostFns, bindCreateCheckFn, bindRepairFn, moduleFacts, publicationRecorder, reviewModelsFrom, reviewTargetsFrom, securityPrsFrom, securityPrsKnown, shipMarkersFor } from "./codehost.ts";
 
-// The code part: the computers, code sessions, pushes, checks and CI runners the core composes when it is handed them (the
+// The code part: the computers, agent runs, pushes, checks and CI runners the core composes when it is handed them (the
 // kernel always is), so a core that runs none never loads the sandbox.
 export const codePart = {
   agentRuns,
   appCode,
+  seedFolders,
   appNeed,
   appState,
   bindAppSetup,
@@ -49,7 +47,6 @@ export const codePart = {
   boxAppSessions,
   checkResult,
   codePush,
-  codeSession,
   filingGate,
   gitCache,
   githubPulls,
@@ -64,9 +61,7 @@ export const codePart = {
   PublishArgs,
   publicationRecorder,
   publishRefusal,
-  readTools,
   repoRefusal,
-  resultText,
   reviewModelsFrom,
   reviewTargetsFrom,
   runCheck,
@@ -74,9 +69,9 @@ export const codePart = {
   securityPrsFrom,
   securityPrsKnown,
   securityPrsOpen,
+  shipMarkersFor,
   scopeNeed,
   startCiRunners,
-  startPrebuilder,
   startReconciler,
   stopSandbox,
   verifyReceipt,
@@ -84,8 +79,9 @@ export const codePart = {
 export type CodePart = typeof codePart;
 
 export { launcherApps, launcherClient, launcherJobs, runCanary } from "../sandbox/index.ts";
-export { boxAppSessions, type BoxAppSessions } from "./app-sessions.ts";
-export { bindCheckFns, bindLocalRepoFns, recipeOf, type Checks } from "./checks.ts";
-export { moduleFacts, reviewModelsFrom, reviewTargetsFrom, securityPrsFrom, securityPrsKnown } from "./codehost.ts";
+export { type BoxAppSessions } from "./app-sessions.ts";
+export { bindCheckFns, bindLocalRepoFns, type Checks } from "./checks.ts";
+export { moduleFacts, reviewTargetsFrom } from "./codehost.ts";
 export { computersOpts, installApps, listedRepos, provisionInstanceRepo, repoSettings, type SandboxOpts } from "./computers.ts";
-export { appNeed, appState, bindAppSetup, scopeNeed } from "./github-app.ts";
+export { githubCodeHost } from "../sandbox/index.ts";
+export { appState } from "./github-app.ts";

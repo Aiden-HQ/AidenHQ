@@ -2,8 +2,12 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { refuse } from "../../src/kinds/index.ts";
-import { appCode, githubPulls, gitCache, ownerTickets, PublishArgs, publishApp, publishRefusal, repoRefusal, type CodeHost, type PullApi } from "../../src/sandbox/index.ts";
+import { writeDigest } from "@aidenhq/core-sdk";
+import { refuse, WorkspaceId } from "../../src/kinds/index.ts";
+import { appCode, codePush, githubPulls, gitCache, ownerTickets, PublishArgs, publishRefusal, repoRefusal, type CodeHost } from "../../src/sandbox/index.ts";
+import type { Store } from "../../src/store/index.ts";
+import type { WriteId } from "../../src/kinds/index.ts";
+import { sh } from "../box-world.ts";
 
 // An app's code from the owner's Claude (`code.publish_app`, with `appCode`) on real git: the remotes are local bare repos, the
 // pull request side a recorder. The repository is `acme-agents/<name>`, as an agents-org repository is on GitHub.
@@ -12,13 +16,6 @@ const cleanup: (() => void)[] = [];
 afterEach(() => {
   for (const f of cleanup.splice(0).reverse()) f();
 });
-
-const sh = async (cwd: string, ...cmd: string[]) => {
-  const p = Bun.spawn(cmd, { cwd, stdout: "pipe", stderr: "pipe", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", GIT_CONFIG_GLOBAL: "/dev/null" } });
-  const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
-  if (code !== 0) throw new Error(`${cmd.join(" ")}: ${err}`);
-  return out.trim();
-};
 
 const STARTER = { "package.json": '{ "name": "starter" }\n', "src/index.ts": "export {};\n", "catalog.html": "<p>catalog</p>\n", ".gitattributes": "catalog.html export-ignore\n.gitattributes export-ignore\n" };
 
@@ -53,18 +50,18 @@ async function rig(o: { starter?: Record<string, string>; signed?: "refused" | "
   };
   const repos = new Set<string>();
   const codeHost: CodeHost = {
-    reach: async (r) => repos.has(r),
     reachable: async (r) => repos.has(r),
     as: async (_r, access) => (tokens.push(access), { token: "", as: "app" }),
     defaultBranch: async () => "main",
     token: async (_r, access) => (tokens.push(access), { token: "", expiresAt: new Date(8.64e15) }),
     remote: (r) => join(remotes, `${r.split("/")[1]}.git`),
+    isPublic: async () => false,
     openPulls: async (r, branch) => opened.filter((p) => p.repo === r && p.branch === branch && !p.closed).map((p) => ({ number: p.number, repo: r })),
   };
   const opened: { repo: string; branch: string; number: number; title: string; closed?: boolean }[] = [];
   const tokens: string[] = [];
   const commits: string[] = [];
-  const pulls: PullApi = {
+  const pulls: ReturnType<typeof githubPulls> = {
     async find(repo, branch) {
       return opened.find((p) => p.repo === repo && p.branch === branch && !p.closed)?.number;
     },
@@ -97,13 +94,28 @@ async function rig(o: { starter?: Record<string, string>; signed?: "refused" | "
   };
   const git = gitCache(join(dir, "cache"), codeHost);
   const scope = { agentsOrgs: () => ["acme-agents"], productRepo: () => "Aiden-HQ/AidenHQ", instanceRepo: () => "acme-alpha/instance" };
-  const code = appCode({ git, folders: () => [starterDir], head: async (r) => ((await codeHost.reach(r)) ? (await git.fetch(r)).head : undefined), destination: (r, existing) => repoRefusal(r, scope, { existing: existing === true }), validate: (a) => { const p = PublishArgs.safeParse(a); return p.success ? publishRefusal(p.data, scope) : undefined; } });
+  const code = appCode({ git, folders: () => [starterDir], head: async (r) => (repos.has(r) ? (await git.fetch(r)).head : undefined), destination: (r, existing) => repoRefusal(r, scope, { existing: existing === true }), validate: (a) => { const p = PublishArgs.safeParse(a); return p.success ? publishRefusal(p.data, scope) : undefined; } });
   const tickets = ownerTickets();
   const recorded: string[] = [];
   const deps = { git, codeHost, pulls, ...scope, starter: code.starter, tickets, published: async (repo: string, branch: string, opened?: { number: number; head?: string }) => void recorded.push(`${repo} ${branch}${opened ? ` #${opened.number}` : ""}`) };
-  const publish = publishApp(deps);
+  // `code.publish_app` as the code connection runs it: the write record is the one stored row (the executor reads it back by its digest).
+  const ws = WorkspaceId.parse("00000000-0000-4000-8000-000000000001");
+  let row: Record<string, unknown> | undefined;
+  const store = { pool: { query: async () => ({ rows: row ? [row] : [], rowCount: row ? 1 : 0 }) } } as unknown as Store; // as: the app handler reads only the stored write
+  const nothing = { platform: () => false, securityPrs: () => undefined, holderTools: () => [], listed: () => false, agentsOrgs: scope.agentsOrgs, productRepo: scope.productRepo, instanceRepo: scope.instanceRepo };
+  const pushed = codePush({ store, git, codeHost, facts: { facts: async () => ({}) }, scope: nothing, app: { pulls, starter: code.starter, tickets, published: (...a) => deps.published(...a) } });
+  const stored = (args: unknown) => {
+    const w = { connection: "code", tool: "publish_app", account: null, args, rendered: null };
+    row = { task_id: null, agent_id: null, ...w, digest: writeDigest(w) };
+    return { ws, writeId: "w1" as WriteId, connection: "code", tool: "publish_app", args, effectKey: "k1" };
+  };
+  const publish = {
+    prepare: (ref: unknown, args: unknown) => pushed.prepare(ref as never, { ws, connection: "code", tool: "publish_app", args } as never),
+    execute: (args: unknown) => pushed.executor.execute(stored(args)),
+    status: async (args: unknown) => (stored(args), pushed.executor.status?.({ ws, connection: "code", effectKey: "k1" })),
+  };
   /** What the board does: a ticket for exactly these arguments, then the write's own check. */
-  const prepare = (args: unknown) => (tickets.issue(args), publish.prepare(undefined, args));
+  const prepare = async (args: unknown) => (tickets.issue(args), (await publish.prepare(undefined, args)) as { args: PublishArgs } | { kind: string; code: string; why: string });
   const remoteFiles = async (repo: string, ref: string) => sh(dir, "git", "--git-dir", codeHost.remote(repo), "ls-tree", "-r", "--name-only", ref);
   const remoteText = (repo: string, ref: string, path: string) => sh(dir, "git", "--git-dir", codeHost.remote(repo), "show", `${ref}:${path}`);
   return { dir, create, codeHost, git, code, deps, publish, prepare, opened, tokens, commits, recorded, remoteFiles, remoteText };
@@ -351,7 +363,7 @@ test("the app deploys the branch the repository publishes to, and a repository o
   expect(await r.publish.execute(b.args)).toMatchObject({ outcome: "delivered" });
   // Another organization's repository is never read for the owner's Claude, whatever the App can reach.
   await r.create("elsewhere");
-  r.deps.codeHost.reach = async () => true;
+  r.deps.codeHost.reachable = async () => true;
   expect(await r.code.start("other-org/elsewhere")).toMatchObject({ kind: "refused", code: "app_out_of_scope" });
 });
 

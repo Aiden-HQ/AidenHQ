@@ -4,13 +4,15 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import type { AgentId } from "../../src/kinds/index.ts";
-import { fetchLocal, type MarketplaceHeads, type RepoTrees } from "../../src/modhost/index.ts";
+import type { ModuleHostOpts } from "../../src/modhost/index.ts";
 import { gitCache, localCodeHost } from "../../src/sandbox/index.ts";
-import { classify } from "../../src/settings/index.ts";
 import type { ToolResult } from "../../src/writes/index.ts";
-import { fixtures, hostWorld, linux, type HostWorld } from "../modhost-world.ts";
+import { fixtures, hostWorld, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
+import { linuxTest } from "../gates.ts";
 
+type RepoTrees = NonNullable<ModuleHostOpts["repos"]>;
+type MarketplaceHeads = NonNullable<ModuleHostOpts["marketplaces"]>;
 const worlds: HostWorld[] = [];
 afterEach(async () => {
   for (const w of worlds.splice(0)) await w.close();
@@ -99,15 +101,14 @@ function localRoot(files: Record<string, string> = {}): string {
 }
 // Pins `notes` at an instance commit with that folder's digest, as phase 5's local fetch saves it.
 async function pin(w: HostWorld, inst: Instance, sha: string, path = "modules/notes") {
-  const scratch = mkdtempSync(join(tmpdir(), "ahq-pin-"));
-  const fetched = await fetchLocal({ cacheDir: join(scratch, "cache") }, join(scratch, "root"), { url: join(inst.root, "bare", "instance.git") }, path.split("/")[1] ?? "", sha).finally(() => rmSync(scratch, { recursive: true, force: true }));
+  const fetched = await w.host.localDigest(path.split("/")[1] ?? "", sha, join(inst.root, "bare", "instance.git"));
   const digest = "refused" in fetched ? fail(fetched.refused) : fetched.digest;
   await w.q("update core.modules set source = $2 where workspace_id = $1 and name = 'notes'", [w.ws, JSON.stringify({ repo: "local/instance", path, sha, digest })]);
 }
 
 async function start(o: { repos?: RepoTrees; marketplaces?: MarketplaceHeads; local?: string; thirdParty?: string[] } = {}) {
   // A slow git read in this process must not pass for a hung worker.
-  const w = await hostWorld({ livenessMs: 5_000, dirs: { official: officialRoot(), ...(o.local ? { local: o.local } : {}), ...(o.thirdParty ? { thirdParty: o.thirdParty } : {}) }, ...(o.repos ? { repos: o.repos } : {}), ...(o.marketplaces ? { marketplaces: o.marketplaces } : {}) });
+  const w = await hostWorld({ livenessMs: 5_000, pins: { root: mkdtempSync(join(tmpdir(), "ahq-pins-")), fetch: { cacheDir: mkdtempSync(join(tmpdir(), "ahq-pin-cache-")) } }, dirs: { official: officialRoot(), ...(o.local ? { local: o.local } : {}), ...(o.thirdParty ? { thirdParty: o.thirdParty } : {}) }, ...(o.repos ? { repos: o.repos } : {}), ...(o.marketplaces ? { marketplaces: o.marketplaces } : {}) });
   worlds.push(w);
   for (const m of ["library-hub", ...(o.local ? ["notes"] : [])]) if (!w.host.registry.modules.has(m)) fail(`${m} did not load: ${JSON.stringify([...w.host.registry.refused])}`);
   return w;
@@ -225,6 +226,12 @@ test("a share reads only the pinned module's own package", async () => {
   await expect(preview(w, "notes")).rejects.toThrow("not the ones its pin was reviewed with");
 }, 60_000);
 
+test("a manifest written before manifests named their version is refused for sharing", async () => {
+  const inst = (current = instance({ "manifest.yaml": "protocol: 2\nname: notes\ntitle: Notes\ndescription: Written before version and core.\n" }));
+  await pin(hubWorld, inst, inst.sha);
+  expect(refused(await preview(hubWorld, "notes")).findings).toEqual([{ file: "manifest.yaml", rule: "not-portable", detail: "it names no version or core: add both before sharing, as a shared module loads as third-party, where they are required" }]);
+}, 60_000);
+
 // The shared files written into a fresh folder, as an install from the marketplace would extract them.
 async function extract(w: HostWorld, x: Clean): Promise<string> {
   const dir = join(mkdtempSync(join(tmpdir(), "ahq-shared-")), x.module);
@@ -255,15 +262,13 @@ async function roundTrip(tier: "local" | "third-party") {
   const keeper = await agentOf(b, "note-keeper");
   expect(await call(b, keeper, { connection: "notes", tool: "notes_add", args: { text: "first" } })).toEqual({ kind: "ok", result: { added: "first" } });
   expect(await b.q("select count(*)::int as n from core.module_receipts where workspace_id = $1", [b.ws])).toEqual([{ n: 1 }]);
-  expect(await call(b, keeper, { connection: "notes", tool: "notes_list", args: {} })).toEqual({ kind: "ok", result: ["first"] });
+  expect(await call(b, keeper, { connection: "notes", tool: "notes_list", args: {} })).toEqual({ kind: "ok", result: ["first"], account: "default" });
 }
 
 test("a shared stateful module round-trips as a local module", () => roundTrip("local"), 90_000);
-const sandboxed = linux ? test : test.skip;
-if (!linux) console.log("library-hub: a third-party install runs only in the Linux sandbox; skipped on", process.platform);
-sandboxed("a shared stateful module round-trips as a third-party module", () => roundTrip("third-party"), 90_000);
+linuxTest("a shared stateful module round-trips as a third-party module", () => roundTrip("third-party"), 90_000);
 
-test("an affected module shows one advisory and nothing changes", async () => {
+test("affected modules show advisories and nothing changes", async () => {
   // The marketplace: c1 is affected, the installed pin c2 descends from it, and the fix c3 comes after.
   const market = repo(join(mkdtempSync(join(tmpdir(), "ahq-market-")), "m"));
   const c1 = market.commit({ "acme/README.md": "v1" });
@@ -272,6 +277,7 @@ test("an affected module shows one advisory and nothing changes", async () => {
   const advisories = (list: unknown[]) => market.commit({ "advisories.json": JSON.stringify({ advisories: list }) });
   advisories([
     { id: "ADV-1", module: "acme", affected: [c1], fixed: c3, severity: "high", summary: "Leaks notes\u0007 to `logs`", url: "https://example.test/adv-1" },
+    { id: "ADV-4", module: "acme", affected: [c1], severity: "critical", summary: "An attacker can run sudo reboot", url: "https://example.test/adv-4" },
     { id: "ADV-2", module: "acme", affected: [c1], fixed: c2, severity: "critical", summary: "Fixed before the pin" },
     { id: "ADV-3", module: "other", affected: [c1], severity: "low", summary: "Not installed here" },
   ]);
@@ -290,28 +296,23 @@ test("an affected module shows one advisory and nothing changes", async () => {
   const before = await w.q("select enabled, source, digest from core.modules where name = 'acme'");
   const aiden = await agentOf(w, "chief-of-staff");
   const check = () => call(w, aiden, { connection: "library_hub", tool: "advisories_check", args: {} });
-  expect(await check()).toEqual({ kind: "ok", result: { open: ["acme-market:ADV-1"], unread: [] } });
+  expect(await check()).toEqual({ kind: "ok", result: { open: ["acme-market:ADV-1", "acme-market:ADV-4"], unread: [] } });
   const notices = await w.events("notice.owner");
-  expect(notices).toHaveLength(1);
+  expect(notices).toHaveLength(2);
   expect(notices[0]?.body).toEqual({
     kind: "alert",
     text: "Advisory acme-market:ADV-1 (high) affects the installed acme: Leaks notes to logs https://example.test/adv-1. The fix is an ordinary update to a newer pin; nothing changed on its own.",
   });
+  expect(notices[1]?.body).toEqual({
+    kind: "alert",
+    text: "Advisory acme-market:ADV-4 (critical) affects the installed acme. Its marketplace summary could not be shown here; see https://example.test/adv-4. The fix is an ordinary update to a newer pin; nothing changed on its own.",
+  });
   // A second check tells nobody again, and the module itself is never touched.
-  expect(await check()).toEqual({ kind: "ok", result: { open: ["acme-market:ADV-1"], unread: [] } });
-  expect(await w.events("notice.owner")).toHaveLength(1);
+  expect(await check()).toEqual({ kind: "ok", result: { open: ["acme-market:ADV-1", "acme-market:ADV-4"], unread: [] } });
+  expect(await w.events("notice.owner")).toHaveLength(2);
   expect(await w.q("select enabled, source, digest from core.modules where name = 'acme'")).toEqual(before);
   // The marketplace an enabled module runs from can't be removed, so its advisories keep being read.
   expect(await w.core.settings.ownerSave(w.ws, w.ownerId, [{ subject: { kind: "marketplace", name: "acme-market" }, value: null, base: 1 }], "board")).toMatchObject({ code: "in_use" });
   const listed = await w.host.workers.invoke("library-hub", "tool:library_hub.advisories", {}, 10_000, { bound: { connection: "library_hub", account: "default" } });
-  expect(listed).toMatchObject({ ok: true, value: [{ id: "acme-market:ADV-1", module: "acme", severity: "high", fixed: c3 }] });
+  expect(listed).toMatchObject({ ok: true, value: [{ id: "acme-market:ADV-1", module: "acme", severity: "high", fixed: c3 }, { id: "acme-market:ADV-4", module: "acme", severity: "critical", fixed: "" }] });
 }, 60_000);
-
-test("a saved marketplace is reviewed as a source change; removing one is plain", () => {
-  const subject = { kind: "marketplace" as const, name: "acme-market" };
-  const at = { url: "https://example.test/market", sha: "a".repeat(40) };
-  expect(classify({ subject, before: null, after: at, dropsSafeguard: false }, { owner: false })).toBe("authority");
-  expect(classify({ subject, before: at, after: { ...at, sha: "b".repeat(40) }, dropsSafeguard: false }, { owner: false })).toBe("authority");
-  expect(classify({ subject, before: at, after: null, dropsSafeguard: false }, { owner: false })).toBe("plain");
-  expect(classify({ subject, before: null, after: at, dropsSafeguard: false }, { owner: true })).toBe("plain");
-});

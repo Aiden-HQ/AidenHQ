@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import "./launch-bar.css";
+import { nodeOf } from "../../util";
 
 // The one bar at the top of a launcher page (Apps): type to filter what's there, or to start something new. Its rows open under
 // it in sections; the arrow keys move between rows and Enter runs the highlighted one (the first, unless moved).
@@ -18,7 +19,7 @@ export function LaunchBar({ label, placeholder, value, onChange, sections, input
   useEffect(() => setAt(0), [value]);
   useEffect(() => {
     if (!shown) return;
-    const away = (e: PointerEvent) => !box.current?.contains(e.target as Node) && setOpen(false);
+    const away = (e: PointerEvent) => !box.current?.contains(nodeOf(e.target)) && setOpen(false);
     document.addEventListener("pointerdown", away);
     return () => document.removeEventListener("pointerdown", away);
   }, [shown]);

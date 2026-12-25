@@ -1,12 +1,16 @@
 import { z } from "zod";
-import { Actor, Authority, refuse, type AgentId, type AttemptRef, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
+import type { SecretProbe } from "../../sdk/src/manifest.ts";
+import { isMap } from "../../sdk/src/util.ts";
+import { Actor, Authority, refuse, type AgentId, type AttemptRef, type Refusal, type UserId, type WorkspaceId, ownerSaid } from "../kinds/index.ts";
 import { holds, lowest } from "../policy/index.ts";
 import type { Tx } from "../store/index.ts";
 import type { ReviewHook } from "../writes/index.ts";
 import type { ModuleFacts } from "./catalog.ts";
 import { classifySave, shapeProblem, subjectKey, type ClassifyInput, type Rating, type Subject } from "./decide.ts";
-import { rowTier, type KindCtx, type SettingsPorts } from "./kinds.ts";
+import { needsProblem } from "./needs.ts";
+import { notGrantable, rowTier, type KindCtx, type SettingsPorts } from "./kinds.ts";
 import { current, effectiveAfter, lockSubjects, parseChanges, save, type Change, type Saved, type SaveRefusal, type Via } from "./revisions.ts";
+import { isOwner } from "../identity/index.ts";
 
 type Effective = { key: string; before: unknown; after: unknown };
 
@@ -53,7 +57,15 @@ async function effectiveChange(tx: Tx, ws: WorkspaceId, changes: Change[], ctx: 
     // A module installed but not yet loaded is rated by its row's tier: third-party code is never rated as official.
     const tier = s.kind === "module" ? (modules.find((m) => m.name === s.module)?.tier ?? (await rowTier(tx, ws, s.module))) : undefined;
     const dropsSafeguard = s.kind === "module" && closureOf(s.module, modules, enabled).some((m) => m.safeguard);
-    inputs.push({ subject: s, before: before.value, after, dropsSafeguard, ...(decl ? { decl } : {}), ...(tier ? { tier } : {}), ...(selfAgent ? { selfAgent } : {}) });
+    const loaded = s.kind === "module" ? modules.find((m) => m.name === s.module) : undefined;
+    const ownerGranted = s.kind === "module" && (loaded?.ownerGranted ?? ctx.ports.ownerTurnsOn?.(s.module) ?? false);
+    // Told before anyone reviews the change; the save checks it again (`grant`).
+    const kept = s.kind === "grant" && selfAgent ? await notGrantable(tx, ws, s, after, undefined) : undefined;
+    if (kept) return { ...kept, subject: key };
+    // An agent hears it before the review; the save checks it again (the module kind).
+    const needs = s.kind === "module" && selfAgent ? await needsProblem(tx, ws, s.module, after, parsed.changes) : undefined;
+    if (needs) return { ...needs, subject: key };
+    inputs.push({ subject: s, before: before.value, after, dropsSafeguard, ownerGranted, ...(decl ? { decl } : {}), ...(tier ? { tier } : {}), ...(selfAgent ? { selfAgent } : {}) });
     effective.push({ key, before: before.value, after });
   }
   return { inputs, effective };
@@ -67,11 +79,6 @@ export async function rate(tx: Tx, ws: WorkspaceId, changes: Change[], ctx: Kind
   return typeof rating === "string" ? { rating, effective: e.effective } : rating;
 }
 
-async function isOwner(tx: Tx, ws: WorkspaceId, user: UserId): Promise<boolean> {
-  const { rowCount } = await tx.query("select 1 from core.users where workspace_id = $1 and id = $2 and role = 'owner' and disabled_at is null for share", [ws, user]);
-  return Boolean(rowCount);
-}
-
 /**
  * The owner's own save: it applies at once. A module page's proposal names only that page's keys (`allowedKeys`); it is
  * inert until the owner clicks Save, which is this call.
@@ -82,7 +89,7 @@ export async function ownerSave(tx: Tx, ws: WorkspaceId, user: UserId, changes: 
     const outside = changes.filter((c) => c.subject.kind !== "setting" || !allowed.has(c.subject.key)).map((c) => subjectKey(c.subject));
     if (outside.length) return { ...refuse("outside_page", `this page may propose only its own settings, not ${outside.join(", ")}`), subject: outside.join(",") };
   }
-  if (!(await isOwner(tx, ws, user))) return refuse("not_owner", "only the owner's own session saves settings directly");
+  if (!(await isOwner(tx, ws, user, { lock: "share" }))) return refuse("not_owner", "only the owner's own session saves settings directly");
   return save(tx, ws, { changes, by: { kind: "user", user }, authority: "owner", via }, ctx);
 }
 
@@ -92,15 +99,20 @@ export async function ownerSave(tx: Tx, ws: WorkspaceId, user: UserId, changes: 
  * subject and are not older than that revision: `named` says whether the quote does. Read under the same locks at prepare and
  * execute; every write path an agent reaches (`change_settings`, a module's writer tool) applies it.
  */
+/** A subject's newest revision: who made it, how, when, and the value it left. */
+export async function lastRevision(tx: Tx, ws: WorkspaceId, key: string) {
+  const { rows } = await tx.query(
+    "select r.by, r.via, r.at, c.after from core.revision_changes c join core.revisions r on r.workspace_id = c.workspace_id and r.id = c.revision_id where c.workspace_id = $1 and c.subject_key = $2 order by c.rev desc limit 1",
+    [ws, key],
+  );
+  return z.object({ by: Actor, via: z.string(), at: z.date(), after: z.unknown() }).safeParse(rows[0]);
+}
+
 export async function ownerSet(tx: Tx, ws: WorkspaceId, effective: { key: string }[], named?: (key: string, at: Date) => Promise<boolean>): Promise<Refusal | undefined> {
   const theirs: { key: string; via: string; at: Date }[] = [];
   for (const e of effective) {
-    const { rows } = await tx.query(
-      "select r.by, r.via, r.at from core.revision_changes c join core.revisions r on r.workspace_id = c.workspace_id and r.id = c.revision_id where c.workspace_id = $1 and c.subject_key = $2 order by c.rev desc limit 1",
-      [ws, e.key],
-    );
-    const last = z.object({ by: Actor, via: z.string(), at: z.date() }).safeParse(rows[0]);
-    if (!last.success || !(last.data.by.kind === "user" || (last.data.by.kind === "connector" && last.data.by.attestedOwner))) continue;
+    const last = await lastRevision(tx, ws, e.key);
+    if (!last.success || !ownerSaid(last.data.by)) continue;
     theirs.push({ key: e.key, via: last.data.via, at: last.data.at });
   }
   // The owner's words lift the guard only for the subjects they name: each owner-set subject in the change must be named.
@@ -147,6 +159,27 @@ export async function moduleSave(tx: Tx, ws: WorkspaceId, invoke: { module: stri
 }
 
 /**
+ * A module's own code (a subscriber of its, run by the kernel with no agent) saving a setting it declares and lets a writer
+ * tool of its change (`writers` names one besides `owner`). No agent's attempt stands behind it, so it is recorded as the
+ * system's (`via: "module"`) at the lowest authority; the setting's declaring module is its author. It may change what the
+ * owner last set: the module's code is what interprets that setting anyway, and the base revision keeps it from overwriting
+ * a change it didn't read.
+ */
+export async function moduleCodeSave(tx: Tx, ws: WorkspaceId, module: string, changes: Change[], ctx: KindCtx): Promise<Saved | SaveRefusal> {
+  return notCodeWritable(module, changes, ctx.catalog) ?? save(tx, ws, { changes, by: { kind: "system" }, authority: "external", via: "module" }, ctx);
+}
+
+/** The first change `module`'s own code may not save: a setting another module declares, or one only the owner writes. */
+export function notCodeWritable(module: string, changes: Change[], catalog: KindCtx["catalog"]): SaveRefusal | undefined {
+  for (const c of changes) {
+    const key = subjectKey(c.subject);
+    const d = c.subject.kind === "setting" ? catalog.decl(c.subject.key) : undefined;
+    if (!d || d.module !== module || !(d.decl.writers ?? []).some((w) => w !== "owner")) return { ...refuse("not_writer", `${module}'s own code does not write ${key}`), subject: key };
+  }
+  return undefined;
+}
+
+/**
  * The module's own check of its settings (`hook:validate`), before any save opens its transaction. Its errors are the
  * refusal, shown under each field; an unreachable hook lets the value save, as today.
  */
@@ -166,17 +199,35 @@ export async function validateSettings(ws: WorkspaceId, changes: Change[], ctx: 
 }
 
 /**
+ * The module's declared vendor check of a pasted value (`secret_probes`), made here so the value never reaches the worker: only
+ * the vendor's named refusal stops the save; any other answer, and a network failure, let it through.
+ */
+async function probeSecret(probe: SecretProbe, name: string, value: unknown, doFetch: typeof fetch): Promise<SaveRefusal | undefined> {
+  if (typeof value !== "string") return undefined;
+  try {
+    const res = await doFetch(probe.url, { method: "POST", body: new URLSearchParams(Object.entries(probe.form).map(([k, v]) => [k, v.replaceAll("${value}", () => value)])), signal: AbortSignal.timeout(5_000), redirect: "error" });
+    const answer: unknown = await res.json();
+    if (isMap(answer) && answer[probe.refuse.field] === probe.refuse.equals) return { ...refuse("invalid", probe.refuse.message), errors: [{ field: name, message: probe.refuse.message }] };
+  } catch {
+    // The vendor was unreachable or answered no JSON: the check says nothing, so the value saves.
+  }
+  return undefined;
+}
+
+/**
  * A pasted or cleared module secret, checked before it is stored: the value against its declared `shape`, here in the
  * kernel, and the module's own check given only the name and the operation. The value never reaches the worker. An
  * unreachable hook refuses a clear (the key may be in use) and lets a set through.
  */
-export async function checkSecret(ws: WorkspaceId, s: { module: string; name: string; key?: string; op: "set" | "clear"; value?: unknown }, ports: SettingsPorts): Promise<SaveRefusal | undefined> {
+export async function checkSecret(ws: WorkspaceId, s: { module: string; name: string; key?: string; op: "set" | "clear"; value?: unknown; issued?: true }, ports: SettingsPorts): Promise<SaveRefusal | undefined> {
   const m = ports.modules(ws).find((x) => x.name === s.module);
   const decl = m?.secrets[s.name];
   if (!m || !decl) return refuse("not_found", `${s.module} declares no secret ${s.name}`);
   if (s.op === "set") {
     const bad = shapeProblem(s.name, decl.shape, s.value);
     if (bad) return bad;
+    const refused = decl.probe && !s.issued && (await probeSecret(decl.probe, s.name, s.value, ports.fetch ?? fetch));
+    if (refused) return refused;
   }
   if (!m.validates) return undefined;
   if (!ports.validate) return s.op === "clear" ? { ...refuse("invalid", `couldn't ask ${s.module} whether ${s.name} is in use: try again`), errors: [{ field: s.name, message: "its module isn't running" }] } : undefined;

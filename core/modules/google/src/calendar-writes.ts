@@ -1,21 +1,11 @@
-import { z, type PlanResult } from "@aidenhq/core-sdk";
+import { offsetMs, z, type PlanResult, renderInZone, wallOn } from "@aidenhq/core-sdk";
 import { GoogleApiError, request, Refused } from "./client.ts";
 import { conflictRange, eventIdFor, eventsUrl, GEvent, ownerCanModify, rawEvents, RECURRENCE_LINE, RECURRENCE_LINE_CHARS, RECURRENCE_LINES } from "./events.ts";
 import { blocksOf, conflictWith } from "./find-times.ts";
-import { account, type Ctx, type Write } from "./tool.ts";
-import { renderInZone } from "./zones.ts";
+import { account, write, type Ctx, type Write } from "./tool.ts";
+
 
 // Calendar changes as plans: each tool decides here, at intent time, what the kernel will send; no module code runs at send time.
-
-/** A write whose arguments are parsed by its own schema. `args` runs before signing and leaves arguments it cannot parse to the call itself. */
-export function write<S extends z.ZodType>(description: string, input: S, plan: (a: z.infer<S>, c: Ctx) => Promise<PlanResult>, args?: (a: z.infer<S>, c: Ctx, recheck?: boolean) => Promise<Record<string, unknown>>): Write {
-  return {
-    description,
-    input,
-    plan: (a, c) => plan(input.parse(a), c),
-    ...(args ? { args: async (a, c, recheck) => { const p = input.safeParse(a); return p.success ? args(p.data, c, recheck) : a; } } : {}),
-  };
-}
 
 const emails = z.array(z.email().max(320)).max(100);
 const guests = z.array(z.union([z.email().max(320), z.object({ email: z.email().max(320), optional: z.boolean().optional() })])).max(100).describe("Emails, or {email, optional: true} for a guest Google marks optional");
@@ -58,8 +48,8 @@ function eventFields(e: { title?: string | undefined; start?: string | undefined
 
 const iso = (ms: number) => new Date(ms).toISOString();
 
-/** Refuses a timed change onto a time another event holds, so a time that filled up since the owner chose it is reported, never double-booked. `except` is the event being created or moved. All-day events are not checked. */
-async function assertFree(c: Ctx, e: { start: string; end: string; timezone?: string | undefined }, except: string, allow?: boolean): Promise<void> {
+/** Refuses a timed change onto a time another event holds, so a time that filled up since the owner chose it is reported, never double-booked. `except` is the event being created or moved, or the ids left out of the check. All-day events are not checked. */
+async function assertFree(c: Ctx, e: { start: string; end: string; timezone?: string | undefined }, except: string | readonly string[], allow?: boolean): Promise<void> {
   const range = conflictRange({ start: e.start, end: e.end, ...(e.timezone ? { timezone: e.timezone } : {}) });
   if (!range || allow) return;
   const { events, timeZone } = await rawEvents(c.g, iso(range[0]), iso(range[1]));
@@ -67,7 +57,15 @@ async function assertFree(c: Ctx, e: { start: string; end: string; timezone?: st
   if (taken) throw new Refused(`${taken.title ? `"${taken.title}"` : "Another event"} already holds ${renderInZone(iso(taken.start), e.timezone ?? timeZone)} to ${renderInZone(iso(taken.end), e.timezone ?? timeZone)} on this calendar. Nothing was changed: tell the owner, and offer other times (calendar_find_times) or a deliberate double-booking (allow_conflict)`);
 }
 
-/** Moving a series shifts every occurrence alike: the next 12 weeks are checked at their shifted times. */
+/** The instant `zone`'s wall clock reads `wall` (wall time as epoch ms in UTC); a time the zone skips lands an hour on. */
+function atWall(wall: number, zone: string): number {
+  const day = Math.floor(wall / 86_400_000) * 86_400_000;
+  const minutes = Math.floor((wall - day) / 60_000);
+  const at = wallOn(new Date(day).toISOString().slice(0, 10), minutes, zone);
+  return at === undefined ? wall - offsetMs(wall, zone) : at + (wall - day - minutes * 60_000);
+}
+
+/** Moving a series shifts every occurrence's wall clock alike (Google expands it in its zone), so the next 12 weeks are checked at the instants those shifted wall times have, across daylight saving. */
 async function assertSeriesFree(c: Ctx, held: GEvent, e: { start: string; end: string; timezone?: string | undefined }, allow?: boolean): Promise<void> {
   const range = conflictRange({ start: e.start, end: e.end, ...(e.timezone ? { timezone: e.timezone } : {}) });
   if (!range || allow || !held.start?.dateTime || !held.end?.dateTime) return;
@@ -75,12 +73,15 @@ async function assertSeriesFree(c: Ctx, held: GEvent, e: { start: string; end: s
   if (!ds && !de) return;
   const from = Math.max(Date.now(), Date.parse(held.start.dateTime));
   const { events, timeZone } = await rawEvents(c.g, iso(from), iso(from + 84 * 86_400_000 + Math.max(ds, de, 0)));
+  const zone = e.timezone ?? held.start.timeZone ?? timeZone;
+  const wall = (t: number) => t + offsetMs(t, zone);
+  const [dws, dwe] = [wall(range[0]) - wall(Date.parse(held.start.dateTime)), wall(range[1]) - wall(Date.parse(held.end.dateTime))];
   const blocks = blocksOf(events, timeZone, held.id);
   for (const o of events) {
     if (o.recurringEventId !== held.id || !o.start?.dateTime || !o.end?.dateTime) continue;
-    const [s, en] = [Date.parse(o.start.dateTime) + ds, Date.parse(o.end.dateTime) + de];
+    const [s, en] = [atWall(wall(Date.parse(o.start.dateTime)) + dws, zone), atWall(wall(Date.parse(o.end.dateTime)) + dwe, zone)];
     const taken = conflictWith(blocks, s, en);
-    if (taken) throw new Refused(`Moving the whole series would put its ${renderInZone(iso(s), e.timezone ?? timeZone).slice(0, 10)} occurrence on ${taken.title ? `"${taken.title}"` : "another event"}. Nothing was changed: tell the owner, move that one occurrence instead, or allow_conflict`);
+    if (taken) throw new Refused(`Moving the whole series would put its ${renderInZone(iso(s), zone).slice(0, 10)} occurrence on ${taken.title ? `"${taken.title}"` : "another event"}. Nothing was changed: tell the owner, move that one occurrence instead, or allow_conflict`);
   }
 }
 
@@ -94,6 +95,7 @@ const Create = z.object({
   location,
   timezone,
   recurrence,
+  replaces: z.string().min(1).max(1024).optional().describe("The id of the recurring series this one replaces: the conflict check leaves that series' occurrences out, so a replacement can be created before the old series is deleted; every other event still counts as taken"),
   request_key: z.string().min(1).max(200).describe("One fixed string per booking you intend (e.g. the task id and the slot); reuse it when retrying"),
   allow_conflict: allowConflict,
   send_updates: sendUpdates,
@@ -119,7 +121,7 @@ const Update = z.object({
 
 export const calendarWrites: Record<string, Write> = {
   calendar_create_event: write(
-    "Create an event on your calendar and invite attendees (Google emails them per send_updates; you are always on the guest list). description (optional) is the event's agenda or notes; when given, code appends the agent signature to it. meet: add a Google Meet link. recurrence (an RRULE and the like) makes it a recurring series; start and end are its first occurrence, and a timed series needs timezone. A time another event holds is refused (nothing is created) unless allow_conflict: for a series this checks the first occurrence, not later ones. request_key makes a retried call create one event: the same key names the same event. Reviewed before it runs. With attendees and send_updates other than none, description is required (it carries the signature).",
+    "Create an event on your calendar and invite attendees (Google emails them per send_updates; you are always on the guest list). description (optional) is the event's agenda or notes; when given, code appends the agent signature to it. meet: add a Google Meet link. recurrence (an RRULE and the like) makes it a recurring series; start and end are its first occurrence, and a timed series needs timezone. A time another event holds is refused (nothing is created) unless allow_conflict or replaces (the recurring series this one supersedes): for a series this checks the first occurrence, not later ones. request_key makes a retried call create one event: the same key names the same event. Reviewed before it runs. With attendees and send_updates other than none, description is required (it carries the signature).",
     Create,
     async (a, c) => {
       const id = eventIdFor("primary", a.request_key);
@@ -130,7 +132,12 @@ export const calendarWrites: Record<string, Write> = {
       // The key names one event: one already made under it (a retry whose answer was lost) is reported, never made twice.
       const made = await c.g.get(GEvent, eventsUrl(c.g, id)).catch((err: unknown) => (err instanceof GoogleApiError && err.status === 404 ? undefined : Promise.reject(err)));
       if (made) throw new Refused(made.status === "cancelled" ? `request_key ${a.request_key} names an event that was made and then cancelled (${id}): use a new key to book again` : `this booking already exists: event ${id} was made with request_key ${a.request_key}; read it with calendar_get_event`);
-      await assertFree(c, a, id, a.allow_conflict);
+      const replaced = a.replaces === undefined
+        ? undefined
+        : await c.g.get(GEvent, eventsUrl(c.g, a.replaces)).catch((err: unknown) => (err instanceof GoogleApiError && err.status === 404 ? undefined : Promise.reject(err)));
+      if (a.replaces !== undefined && replaced === undefined) throw new Refused(`there is no event ${a.replaces} on this calendar to replace: read the series with calendar_get_event and pass its id`);
+      if (replaced !== undefined && !replaced.recurrence?.length) throw new Refused(`${a.replaces} is not a repeating series: pass the series master's id in replaces, or leave replaces out`);
+      await assertFree(c, a, a.replaces ? [id, a.replaces] : id, a.allow_conflict);
       const body = {
         id,
         ...eventFields(a),
@@ -202,3 +209,19 @@ export const calendarWrites: Record<string, Write> = {
     },
   ),
 };
+
+// The two calendar changes a module makes by itself (manifest `tools.gated`): the gate is what their arguments can say. Each
+// emails nobody, and can touch one guest of one event, or make one short call starting now.
+calendarWrites.calendar_set_guest = write(
+  "Put one guest on an event, or take them off (present), emailing nobody and changing nothing else. A series master's id changes the whole series. Refused where the owner may not edit the event. Reviewed before it runs.",
+  z.strictObject({ id: z.string().min(1).max(1024), email: z.email().max(320), present: z.boolean(), account }),
+  (a, c) => calendarWrites.calendar_update_event!.plan({ id: a.id, account: a.account, send_updates: "none", ...(a.present ? { add_attendees: [a.email] } : { remove_attendees: [a.email] }) }, c),
+);
+calendarWrites.calendar_create_call = write(
+  "Make a short Google Meet call starting now on the owner's calendar with one guest, emailing nobody. request_key makes a retried call create one event. Reviewed before it runs.",
+  z.strictObject({ minutes: z.number().int().min(5).max(60), guest: z.email().max(320), request_key: z.string().min(8).max(100), account }),
+  (a, c) => {
+    const start = Date.now();
+    return calendarWrites.calendar_create_event!.plan({ title: "Test call with your assistant", start: iso(start), end: iso(start + a.minutes * 60_000), attendees: [a.guest], meet: true, send_updates: "none", allow_conflict: true, request_key: a.request_key, account: a.account }, c);
+  },
+);

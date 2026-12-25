@@ -1,15 +1,14 @@
 // The Viewer service-account token monitoring's mcp-grafana reads metrics with. Grafana makes it only through its own API (signed in
 // as admin with the vault's `grafana_admin_password`), so the updater keeps it, through the vault: every round it finds Grafana up
-// and the token missing or refused and makes a new one. One path for a fresh install, a cutover (legacy's Grafana
+// and the token missing or refused and makes a new one. One path for a fresh install, a cutover (the old Grafana
 // database is not carried, so its token is dead) and a wiped Grafana volume; with no password in the vault there is no local Grafana.
 import { z } from "zod";
 import { PROJECT } from "./compose.ts";
 import type { Exec } from "./host.ts";
-import { errText } from "../kinds/index.ts";
 
 /** Grafana is published on the host's loopback here (monitoring's module). */
 export const GRAFANA_URL = "http://127.0.0.1:3131";
-export const GRAFANA_PASSWORD = "grafana_admin_password";
+const GRAFANA_PASSWORD = "grafana_admin_password";
 const GRAFANA_TOKEN = "grafana_service_account_token";
 export const GRAFANA_TOKEN_MS = 60_000;
 const REFUSED_MS = 3_600_000;
@@ -22,7 +21,7 @@ const Key = z.object({ key: z.string().optional() });
 /** One vault secret through the kernel image (`aidenhq secret`): the updater holds no key. */
 export type Secrets = { get(name: string): Promise<string | undefined>; put(name: string, value: string): Promise<void> };
 
-export type GrafanaTokenDeps = {
+type GrafanaTokenDeps = {
   secrets: Secrets;
   run: Exec;
   fetch?: typeof fetch;
@@ -94,31 +93,4 @@ export async function ensureGrafanaToken(d: GrafanaTokenDeps): Promise<string | 
   await d.secrets.put(GRAFANA_TOKEN, key);
   held.token = key;
   return "grafana: minted a Viewer service-account token and stored it in the vault";
-}
-
-/** Runs `ensureGrafanaToken` every `ms`, never two at once; what it makes is said, a failure is logged once per cause. */
-/** `guard`: the round runs whole under the updater's lock and only while no update is unfinished (it writes the vault through the
- * kernel image, a database writer an update's quiesce does not see); a busy lock skips the round. */
-export function startGrafanaToken(d: GrafanaTokenDeps & { guard?<T>(fn: () => Promise<T>): Promise<T | undefined> }, ms = GRAFANA_TOKEN_MS): { stop(): void } {
-  const dep = { refused: {}, held: {}, ...d };
-  let busy = false;
-  let last = "";
-  const tick = async () => {
-    if (busy) return;
-    busy = true;
-    try {
-      const line = d.guard ? await d.guard(() => ensureGrafanaToken(dep)) : await ensureGrafanaToken(dep);
-      if (line) console.error(`updater: ${line}`);
-      last = "";
-    } catch (e) {
-      const text = errText(e);
-      if (text !== last) console.error("updater: making Grafana's Viewer token failed:", text);
-      last = text;
-    } finally {
-      busy = false;
-    }
-  };
-  void tick();
-  const timer = setInterval(() => void tick(), ms);
-  return { stop: () => clearInterval(timer) };
 }

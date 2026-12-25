@@ -16,15 +16,48 @@ export const secretsOf = (headers: Record<string, string> | undefined, more: (st
 export const tooShort = (value: string): string | undefined =>
   (value.split(" ").at(-1) ?? "").length < MIN_CREDENTIAL ? `a key is at least ${MIN_CREDENTIAL} characters: a shorter one could not be kept out of what the vendor answers` : undefined;
 
-/** One text with every secret (and its URL-encoded form) replaced. */
-export const redactText = (t: string, secrets: readonly string[]): string => secrets.reduce((x, s) => x.split(s).join("<redacted>").split(encodeURIComponent(s)).join("<redacted>"), t);
+// A secret as a JSON string may spell it: each character as itself or as any escape JSON allows for it (`\"`, `\\`, `\/`,
+// `\n` and the other short escapes, `\uXXXX` in either case), so a serializer that escapes only some characters (`/`, `</`,
+// `<>&`) is matched too.
+const SHORT: Record<string, string> = { '"': '"', "\\": "\\\\", "/": "\\/", "\b": "b", "\f": "f", "\n": "n", "\r": "r", "\t": "t" };
+const jsonSpelling = (s: string): RegExp =>
+  new RegExp(
+    s
+      .split("")
+      .map((c) => {
+        const lit = c.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+        const hex = [...c.charCodeAt(0).toString(16).padStart(4, "0")].map((d) => (/[a-f]/.test(d) ? `[${d}${d.toUpperCase()}]` : d)).join("");
+        const short = SHORT[c] === undefined ? "" : `|\\\\${SHORT[c]}`;
+        return `(?:${lit}${short}|\\\\u${hex})`;
+      })
+      .join(""),
+    "g",
+  );
 
-/** A decoded answer with every string and key redacted, and a number that is a secret replaced: it stays valid JSON. */
-export function redactValue(v: unknown, secrets: readonly string[]): unknown {
-  if (!secrets.length) return v;
-  if (typeof v === "string") return redactText(v, secrets);
-  if (typeof v === "number") return secrets.includes(String(v)) ? "<redacted>" : v;
-  if (Array.isArray(v)) return v.map((x) => redactValue(x, secrets));
-  if (typeof v === "object" && v !== null) return Object.fromEntries(Object.entries(v).map(([k, x]) => [redactText(k, secrets), redactValue(x, secrets)]));
-  return v;
+type Cut = (t: string) => string;
+// Each secret's patterns are built once per answer, not once per string in it.
+const cutter = (secrets: readonly string[]): Cut => {
+  // An empty value (a cleared secret) would match everywhere.
+  const each = secrets.filter((s) => s !== "").map((s) => ({ url: encodeURIComponent(s), json: jsonSpelling(s) }));
+  return (t) => each.reduce((x, { url, json }) => x.split(url).join("<redacted>").replace(json, "<redacted>"), t);
+};
+
+/** Every secret replaced, with each secret's patterns built once for all the texts of one answer: in a text as sent,
+ *  URL-encoded, and in any JSON-escaped spelling (so a JSON body is redacted as text, never parsed and rewritten: its
+ *  numbers keep their digits, and one holding a secret leaves the body unparseable rather than carrying it); in a decoded
+ *  value's strings and keys, and a number holding a secret (so it stays valid JSON). */
+export function redactor(secrets: readonly string[]): { text(t: string): string; value(v: unknown): unknown } {
+  const live = secrets.filter((s) => s !== "");
+  const cut = cutter(live);
+  const walk = (x: unknown): unknown => {
+    if (typeof x === "string") return cut(x);
+    if (typeof x === "number") return live.some((s) => String(x).includes(s)) ? "<redacted>" : x;
+    if (Array.isArray(x)) return x.map(walk);
+    if (typeof x === "object" && x !== null) return Object.fromEntries(Object.entries(x).map(([k, y]) => [cut(k), walk(y)]));
+    return x;
+  };
+  return { text: cut, value: (v) => (live.length ? walk(v) : v) };
 }
+
+export const redactText = (t: string, secrets: readonly string[]): string => redactor(secrets).text(t);
+export const redactValue = (v: unknown, secrets: readonly string[]): unknown => redactor(secrets).value(v);

@@ -17,33 +17,16 @@ function script(rm: Result[], inspect: Result[]) {
   return { calls, o: { run, wait: async () => undefined } };
 }
 
-test("a container already gone counts as removed", async () => {
-  const s = script([gone], []);
-  expect((await removeBox("c", s.o)).exitCode).toBe(0);
-  expect(s.calls).toEqual(["rm"]);
-});
-
-test("a removal Docker already has under way is waited for, not asked again", async () => {
-  const s = script([pending], [ok, gone]);
-  expect((await removeBox("c", s.o)).exitCode).toBe(0);
-  expect(s.calls).toEqual(["rm", "container", "container"]);
-});
-
-test("a timed-out removal is waited for the same way, and counts when the container goes", async () => {
-  const s = script([timeout], [ok, noObject]);
-  expect((await removeBox("c", s.o)).exitCode).toBe(0);
-  expect(s.calls).toEqual(["rm", "container", "container"]);
-});
-
-test("a removal that never finishes ends after its polls as a failure, never asking again", async () => {
-  const s = script([pending], [ok]);
-  const r = await removeBox("c", s.o);
-  expect(r.exitCode).toBe(1);
-  expect(s.calls).toEqual(["rm", "container", "container", "container"]);
-});
-
-test("another Docker error is a failure at once", async () => {
-  const s = script([{ ...pending, stderr: "permission denied" }], []);
-  expect((await removeBox("c", s.o)).exitCode).toBe(1);
-  expect(s.calls).toEqual(["rm"]);
+// (title, what `rm` answers, what each `inspect` answers, exit code, the Docker calls made)
+const cases: [string, Result[], Result[], number, string[]][] = [
+  ["a container already gone counts as removed", [gone], [], 0, ["rm"]],
+  ["a removal Docker already has under way is waited for, not asked again", [pending], [ok, gone], 0, ["rm", "container", "container"]],
+  ["a timed-out removal is waited for the same way, and counts when the container goes", [timeout], [ok, noObject], 0, ["rm", "container", "container"]],
+  ["a removal that never finishes ends after its polls as a failure, never asking again", [pending], [ok], 1, ["rm", "container", "container", "container"]],
+  ["another Docker error is a failure at once", [{ ...pending, stderr: "permission denied" }], [], 1, ["rm"]],
+];
+test.each(cases)("%s", async (_title, rm, inspect, exitCode, calls) => {
+  const s = script(rm, inspect);
+  expect((await removeBox("c", s.o)).exitCode).toBe(exitCode);
+  expect(s.calls).toEqual(calls);
 });

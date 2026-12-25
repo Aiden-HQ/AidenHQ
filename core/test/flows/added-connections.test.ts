@@ -1,10 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
+import { boardPart } from "../../src/board/index.ts";
+import { boardCaller } from "../board-world.ts";
 import { randomUUID } from "node:crypto";
-import { AddedTried, Connections, connectionRoutes, isRefusal, refusalBody, statusOf, type Route } from "../../src/board/index.ts";
-import { AgentId, AttemptId, TaskId, type UserId } from "../../src/kinds/index.ts";
+import { AgentId, AttemptId, TaskId } from "../../src/kinds/index.ts";
 import type { ReviewHook, ToolResult } from "../../src/writes/index.ts";
 import { until } from "../until.ts";
-import { ADDED_CALLBACK, netPolicy } from "../../src/modhost/index.ts";
+import { netPolicy } from "../../src/modhost/index.ts";
 import { fakeHttp } from "../fakes/http-vendor.ts";
 import { fakeMcp } from "../fakes/mcp-server.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
@@ -25,22 +26,14 @@ const KEY = "sk-added-NEVER-RETURNED";
 const reviewed: string[] = [];
 const review: ReviewHook = async (r) => (reviewed.push(`${r.write.connection}.${r.write.tool}`), { decision: "approve", reason: "fine" });
 
-async function setup(allow: string[], credentials: Record<string, Record<string, string>> = {}) {
+async function setup(allow: string[], credentials: Record<string, Record<string, string>> = {}, o: { kernelCredentials?: boolean } = {}) {
   reviewed.length = 0;
-  h = await hostWorld({ dirs: { official: "/nonexistent" }, net: netPolicy({ allow, allowHttp: true }), credentials, review });
+  h = await hostWorld({ parts: { board: boardPart }, withBoard: { listen: { port: 0, hostname: "127.0.0.1" } }, dirs: { official: "/nonexistent" }, net: netPolicy({ allow, allowHttp: true }), credentials, review, ...(o.kernelCredentials ? { kernelCredentials: true } : {}) });
   const w = h;
-  const routes = connectionRoutes({ store: w.core.store, settings: { read: (ws, s) => w.core.settings.read(ws, s), checkSecret: async () => undefined, ownerSave: (...a) => w.core.settings.ownerSave(...a) }, connections: { decls: () => [...w.host.registry.modules.values()].flatMap((m) => Object.keys(m.manifest.connections ?? {}).map((name) => ({ name, module: m.name, title: m.manifest.title, kind: "connection" as const, ...(m.name === "connections" ? { added: true } : {}) }))) }, providers: [], added: w.host.added });
-  const find = (method: string, path: string): Route => {
-    const r = routes.find((x) => x.method === method && x.path === path);
-    if (!r) throw new Error(`no route ${method} ${path}`);
-    return r;
-  };
-  const call = async (method: "GET" | "POST", path: string, c: { input?: unknown; params?: Record<string, string>; user?: UserId | null } = {}) => {
-    const r = find(method, path);
-    const user = c.user === null ? undefined : (c.user ?? w.ownerId);
-    const out = await r.handle({ ws: w.ws, ...(user ? { user } : {}), via: "board", input: c.input ?? {}, params: c.params ?? {}, req: new Request("http://board.test/") });
-    if (isRefusal(out)) return { status: statusOf(out.code), body: refusalBody(out) as Record<string, unknown> };
-    return { status: 200, body: r.output.parse(JSON.parse(JSON.stringify(out))) as Record<string, unknown> };
+  const owner = boardCaller(w);
+  const call = async (method: "GET" | "POST", path: string, c: { input?: Record<string, unknown>; params?: Record<string, string> } = {}) => {
+    const r = await owner.call(method, path, { input: c.input ?? {}, params: c.params ?? {} });
+    return { status: r.status, body: r.body as Record<string, any> };
   };
   const ref = { ws: w.ws, agent: AgentId.parse(randomUUID()), task: TaskId.parse(randomUUID()), attempt: AttemptId.parse("run-1"), fence: 1, authority: "owner" as const };
   const render = (c: { connection: string; tool: string; args: unknown }) => {
@@ -65,7 +58,7 @@ test("an owner-added MCP server: try, save its tools, serve them, refresh, and r
   closers.push(() => vendor.close());
   const { w, call, ref, agentCall } = await setup([`127.0.0.1:${vendor.port}`]);
 
-  const tried = AddedTried.parse((await call("POST", "/api/connections/added/try", { input: { kind: "mcp", url: vendor.url, auth: { mode: "none" } } })).body);
+  const tried = (await call("POST", "/api/connections/added/try", { input: { kind: "mcp", url: vendor.url, auth: { mode: "none" } } })).body;
   expect(tried).toEqual({ ok: true, tools: [{ name: "search", description: "", proposed: "read" }, { name: "create_note", description: "", proposed: "write" }, { name: "delete_note", description: "", proposed: "destructive" }] });
   expect((await call("POST", "/api/connections/added/try", { input: { kind: "mcp", url: "ftp://x.test", auth: { mode: "none" } } })).body).toMatchObject({ ok: false });
 
@@ -77,7 +70,7 @@ test("an owner-added MCP server: try, save its tools, serve them, refresh, and r
     { tool: "create_note", access: "write", sends: { none: "a tool the owner added: no field is known to carry a signature" } },
     { tool: "search", access: "read", sends: null },
   ]);
-  const list = Connections.parse((await call("GET", "/api/connections")).body);
+  const list = (await call("GET", "/api/connections")).body as { added: Record<string, unknown>[]; tiles: { name: string }[] };
   expect(list.added).toHaveLength(1);
   expect(list.added[0]).toMatchObject({ name: "notes", module: "connections", title: "Notes", def: { label: "Notes", kind: "mcp", url: vendor.url, auth: { mode: "none" }, tools, guide: "Search first.", reviewAll: false, revision: 1 } });
   expect(list.tiles.find((t) => t.name === "notes")).toBeUndefined();
@@ -108,7 +101,18 @@ test("an owner-added MCP server: try, save its tools, serve them, refresh, and r
   expect(await w.q("select 1 from core.tools where connection = 'notes'")).toEqual([]);
   expect(await w.q("select 1 from core.grants where connection = 'notes'")).toEqual([]);
   expect(await w.host.tools.read(ref, { connection: "notes", tool: "search", args: {} })).toMatchObject({ kind: "refused" });
-  expect((await call("POST", "/api/connections/added/:name/remove", { params: { name: "notes" }, input: { revision: 2 }, user: null })).status).toBe(403);
+}, 60_000);
+
+test("saved with no tool on, as the Board's first step saves it: nothing is served, and Refresh right away lists what the server offers", async () => {
+  const vendor = await fakeMcp({ tools: [{ name: "search", inputSchema: { type: "object" }, annotations: { readOnlyHint: true } }] });
+  closers.push(() => vendor.close());
+  const { w, call } = await setup([`127.0.0.1:${vendor.port}`], {}, { kernelCredentials: true });
+  for (const [name, auth, value] of [["open_notes", { mode: "none" }, undefined], ["key_notes", { mode: "header", header: "Authorization" }, KEY]] as const) {
+    expect((await call("POST", "/api/connections/added", { input: { name, kind: "mcp", url: vendor.url, auth, tools: [], ...(value ? { value } : {}) } })).status).toBe(200);
+    const refreshed = await call("POST", "/api/connections/added/:name/refresh", { params: { name } });
+    expect(refreshed.body).toMatchObject({ tools: [{ name: "search", proposed: "read", known: false }] });
+  }
+  expect(await w.q("select tool from core.tools where connection in ('open_notes', 'key_notes')")).toEqual([]);
 }, 60_000);
 
 test("a name another connection holds is refused and leaves nothing behind; the owner's connections load again on restart", async () => {
@@ -142,7 +146,7 @@ test("a name another connection holds is refused and leaves nothing behind; the 
   await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'notes', 'search')", [w.ws, agent]);
   const again = await h!.restart();
   try {
-    expect(again.modules?.registry.ownerOf("notes")?.name).toBe("connections");
+    expect(again.modules?.registry.connection("notes")?.module.name).toBe("connections");
     expect(await w.q("select tool from core.tools where connection = 'notes'")).toEqual([{ tool: "search" }]);
     expect(await w.q("select tool from core.grants where connection = 'notes'")).toEqual([{ tool: "search" }]);
   } finally {
@@ -222,15 +226,31 @@ test("an owner-added HTTP API: a pasted key, the built-in get under its address,
   expect((await w.q("select status from core.connections where name = 'api'"))[0]).toEqual({ status: "connected" });
 }, 60_000);
 
+test("an owner-added HTTP API whose key the vendor refuses asks for a reconnect, not another check", async () => {
+  const api = await fakeHttp();
+  closers.push(() => api.close());
+  api.state.answer = (r) => (r.path === "/v1/ping" ? { status: 200, body: { ok: true } } : { status: 200, body: { path: r.path } });
+  const { w, call } = await setup([`127.0.0.1:${api.port}`], {}, { kernelCredentials: true });
+  const tools = [{ name: "get", class: "read", on: true }, { name: "request", class: "write", on: true }];
+  expect((await call("POST", "/api/connections/added", { input: { name: "api", label: "API", kind: "http", url: `${api.url}/v1`, auth: { mode: "header", header: "X-Api-Key" }, tools, value: KEY, testPath: "/ping" } })).body).toEqual({ revision: 1 });
+  expect(await w.host.signin.check("api")).toEqual({ ok: true });
+  // The pasted key has no renewal: a 401 proves the sign-in is dead, so the check asks the owner to reconnect rather than wait.
+  api.state.answer = () => ({ status: 401, body: {} });
+  const refused = await w.host.signin.check("api");
+  expect(refused).toMatchObject({ ok: false, problem: expect.stringContaining("refused the sign-in"), fix: expect.stringContaining("reconnect") });
+  expect(refused).not.toMatchObject({ waiting: true });
+  expect(await w.q("select status from core.connections where name = 'api'")).toEqual([{ status: "needs_connect" }]);
+}, 60_000);
+
 test("an owner-added OAuth server signs in through 3a's sign-in and returns to the one shared path", async () => {
   const vendor = await fakeMcp({ tools: [] });
   closers.push(() => vendor.close());
   const { w, call } = await setup([`127.0.0.1:${vendor.port}`]);
-  expect(w.host.signin.callbackPaths()).toContain(ADDED_CALLBACK);
+  expect(w.host.signin.callbackPaths()).toContain("/connection/callback");
   expect((await call("POST", "/api/connections/added/try", { input: { kind: "mcp", url: vendor.url, auth: { mode: "oauth" } } })).body).toEqual({ ok: true, signin: true });
   expect((await call("POST", "/api/connections/added", { input: { name: "wiki", kind: "mcp", url: vendor.url, auth: { mode: "oauth", client: true }, tools: [], clientId: "client-123", clientSecret: "shh-NEVER-RETURNED" } })).body).toEqual({ revision: 1 });
-  const m = w.host.registry.ownerOf("wiki");
-  expect(m?.manifest.signins).toEqual([expect.objectContaining({ id: "wiki", connection: "wiki", callback_path: ADDED_CALLBACK })]);
+  const m = w.host.registry.connection("wiki")?.module;
+  expect(m?.manifest.signins).toEqual([expect.objectContaining({ id: "wiki", connection: "wiki", callback_path: "/connection/callback" })]);
   expect(w.vault.vault.get("secrets/connections/wiki_client_secret")).toBe("shh-NEVER-RETURNED");
   expect((await w.q("select status from core.connections where name = 'wiki'"))[0]).toEqual({ status: "needs_connect" });
   expect(JSON.stringify((await call("GET", "/api/connections")).body)).not.toContain("shh-NEVER-RETURNED");

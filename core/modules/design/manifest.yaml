@@ -1,12 +1,12 @@
-# Ported from modules/design/module.yaml (phase 3b Task 7). The Node service is gone: runs and evidence live in mod_design, a pass
+# Runs and evidence live in mod_design, a pass
 # is a keyed task for the UI Reviewer filed by the subscriber below, and the reviewer drives the live app from its own computer,
 # which asks the job tools `login` and `app-session` (src/box.ts). One pass runs per app at a time (a unique slot).
 protocol: 2
 version: 1.0.0
-core: ^2.2.0
+core: ^3.0.0
 name: design
 title: Design
-description: "A designer for your agents' work: mockups the Engineer builds from, design advice, and a reviewer who checks pull requests and apps against the design system."
+description: "A designer for your agents' work: mockups the code agent builds from, design advice, and a reviewer who checks pull requests and apps against the design system."
 requires:
   - board
 connections:
@@ -21,6 +21,8 @@ connections:
         - design_image
         - design_apps
         - design_overview
+        # The owner's page proposes the apps list (the Board's Save applies it); no agent is granted it.
+        - design_configure
       write:
         - design_run_start
         - design_evidence_put
@@ -28,7 +30,6 @@ connections:
         - design_run_finish
         - design_issue_note
         - design_pass_start
-        - design_configure
         - design_pass_stop
       destructive: []
       app:
@@ -50,8 +51,6 @@ connections:
         none: records a run's report in Design's own store; nothing leaves the workspace
       design_issue_note:
         none: remembers an issue number in Design's own store; nothing leaves the workspace
-      design_configure:
-        none: proposes the apps list for the owner's Save; nothing is sent
       design_pass_stop:
         none: frees an app's pass in Design's own store; nothing leaves the workspace
 secrets:
@@ -78,9 +77,6 @@ migrations: true
 # Event receipts: the log keeps 14 days, so a position is never delivered again after that.
 retention:
   - { table: deliveries, time_column: at, days: 21 }
-# The cutover carries the legacy service's runs and issue notes (src/legacy-import.ts).
-legacy_import:
-  files: [data/modules/design/evidence/design.sqlite]
 events:
   kinds:
     - design.pass
@@ -115,10 +111,11 @@ agents:
     model: ~deepseek/deepseek-flash-latest
     reports_to: chief-of-staff
     skills:
+      - design.ui-design-work
       - apps-platform.design-system
-      - engineering.supply-chain
-      - engineering.engineering-standards
-      - engineering.write-code
+      - tasks.supply-chain
+      - tasks.engineering-standards
+      - tasks.write-code
       - tasks.delegate-work
     connections:
       apps?:
@@ -146,8 +143,8 @@ agents:
     skills:
       - design.ui-review
       - apps-platform.design-system
-      - engineering.engineering-standards
-      - engineering.write-code
+      - tasks.engineering-standards
+      - tasks.write-code
       - tasks.delegate-work
     connections:
       core?: [fleet_catalog]

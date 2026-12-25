@@ -1,12 +1,12 @@
 import { generateKeyPairSync, sign } from "node:crypto";
 import { AppRequestRefused, type AppPort } from "../../launcher/protocol.ts";
 
-// The identity gate (ported from the apps platform's app_check): an app's own door must refuse a request with a forged identity or
+// The identity gate: an app's own door must refuse a request with a forged identity or
 // none. Plain HTTP from the deployer to one exact generation (`AppPort.request`), no browser, so it runs on every install. A deploy's
 // route waits on it, and app_check reads it.
 
 /** One request of the gate. `label`: what findings call the request when its path must not be quoted (a health url's path can carry a token). */
-type IdentityProbe = { method: "GET" | "HEAD"; path: string; forged: boolean; label?: string };
+export type IdentityProbe = { method: "GET" | "HEAD"; path: string; forged: boolean; label?: string };
 type IdentityFinding = { hard: boolean; what: string; verdict?: "open" | "errored" | "unconfirmed" };
 /** `open`: it served a request without a valid identity, so its image is never routed again. */
 type IdentityResult = { ok: boolean; path: string; findings: IdentityFinding[]; open: boolean };
@@ -52,20 +52,11 @@ export function judgeIdentity(answers: { probe: IdentityProbe; status: number }[
 }
 
 const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString("base64url");
-const kidOf = (token: string) => {
-  try {
-    const head: unknown = JSON.parse(Buffer.from(token.split(".")[0] ?? "", "base64url").toString());
-    return typeof head === "object" && head !== null && "kid" in head && typeof head.kid === "string" ? head.kid : "aidenhq-forged-probe";
-  } catch {
-    // ignore: without a real token's header the forgery names a kid of its own
-    return "aidenhq-forged-probe";
-  }
-};
 /** A token for the app that is well formed in every way (the platform's own kid, fresh times, an agent subject) but signed by a
  * throwaway key: only a signature check refuses it. */
-export function forgedIdentity(app: string, real: string): string {
+export function forgedIdentity(app: string, kid: string): string {
   const iat = Math.floor(Date.now() / 1000);
-  const body = `${b64({ alg: "EdDSA", kid: kidOf(real), typ: "JWT" })}.${b64({ iss: "aidenhq-apps", aud: app, sub: "agent:deploy-check", kind: "agent", email: "", name: "deploy-check", role: "admin", idp: "aidenhq-apps", iat, exp: iat + 300 })}`;
+  const body = `${b64({ alg: "EdDSA", kid, typ: "JWT" })}.${b64({ iss: "aidenhq-apps", aud: app, sub: "agent:deploy-check", kind: "agent", email: "", name: "deploy-check", role: "admin", idp: "aidenhq-apps", iat, exp: iat + 300 })}`;
   return `${body}.${sign(null, Buffer.from(body), generateKeyPairSync("ed25519").privateKey).toString("base64url")}`;
 }
 

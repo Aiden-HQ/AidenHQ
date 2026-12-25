@@ -1,37 +1,26 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { type AddressInfo, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { WorkspaceId } from "../../src/kinds/index.ts";
 import { HostRefused } from "../../src/modhost/index.ts";
-import { appImages, launcherBuilds, runOf, type AppImage, type AppSource } from "../../src/apps/index.ts";
+import { appImages, joinedPulls, launcherBuilds, runOf, type AppImage, type AppSource } from "../../src/apps/index.ts";
 import { codeHostFor, gitCache, launcherApps, localCodeHost } from "../../src/sandbox/index.ts";
+import { linux } from "../gates.ts";
 import { until } from "../until.ts";
+import { boxNetwork, freePort, KEY, startLauncher } from "./launcher-world.ts";
 
 // App images built from source end to end: a local repository, the kernel's git cache, the real launcher and the host
 // daemon's BuildKit (real Docker), then the image deployed by its id on the launcher's app kind. Everything carries the run
 // prefix and is removed at the end.
 
-const linux = process.platform === "linux";
-const core = join(import.meta.dir, "../..");
 const RUN = `ab${Math.random().toString(36).slice(2, 7)}`;
-const KEY = "launcher-key-0123456789-0123456789";
 const BASE = "oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18";
-const NETWORK = linux ? "aidenhq-core-boxes" : `ahq-test-${RUN}`;
-const octet = 150 + Math.floor(Math.random() * 100);
-const NET = linux ? { bridge: "ahq-core-boxes", subnet: "10.231.10.0/24", gateway: "10.231.10.1" } : { bridge: `ahqb${RUN.slice(2, 7)}`, subnet: `10.231.${octet}.0/24`, gateway: `10.231.${octet}.1` };
+const net = boxNetwork(RUN, `ahqb${RUN.slice(2, 7)}`);
 const POOL = `10.${240 + Math.floor(Math.random() * 10)}.0.0/16`;
 const WS = "00000000-0000-4000-8000-00000000a0b1" as WorkspaceId;
 
-const freePort = () =>
-  new Promise<number>((resolve) => {
-    const s = createServer().listen(0, "127.0.0.1", () => {
-      const a = s.address() as AddressInfo;
-      s.close(() => resolve(a.port));
-    });
-  });
 const sh = (cmd: string, args: string[], o: { cwd?: string } = {}) =>
   execFileSync(cmd, args, { encoding: "utf8", env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null" }, stdio: ["ignore", "pipe", "pipe"], ...(o.cwd ? { cwd: o.cwd } : {}) });
 const git = (cwd: string, ...args: string[]) => sh("git", ["-c", "user.name=T", "-c", "user.email=t@t", ...args], { cwd }).trim();
@@ -51,7 +40,7 @@ function write(file: string, text: string) {
 function makeRepo() {
   git(data, "init", "-q", "-b", "main", work);
   write("app/server.ts", `Bun.serve({ port: 8080, hostname: "0.0.0.0", fetch: () => new Response("ok") });\n`);
-  // Only the app's folder, its `.dockerignore` honoured and its links kept as links (as legacy's checkout).
+  // Only the app's folder, its `.dockerignore` honoured and its links kept as links.
   write("app/Dockerfile", `FROM ${BASE}\nCOPY . /app\nRUN test ! -e /app/other && test -f /app/server.ts && test ! -e /app/notes.txt && test -L /app/main.ts\nUSER 1000\nCMD ["bun", "/app/server.ts"]\n`);
   write("app/.dockerignore", "notes.txt\n");
   write("app/notes.txt", "kept out of the image\n");
@@ -76,7 +65,7 @@ function changeHead(): string {
 }
 
 const builds = () => launcherBuilds({ url: `http://127.0.0.1:${controlPort}`, key: () => KEY });
-const images = () => appImages({ ws: WS, git: gitCache(mkdtempSync(join(data, "kernel-")), codeHostFor({ local: localCodeHost(join(data, "local")) })), builds: builds(), buildable: (r: string) => r.startsWith("local/") });
+const images = () => appImages({ ws: WS, git: gitCache(mkdtempSync(join(data, "kernel-")), codeHostFor({ local: localCodeHost(join(data, "local")) })), builds: builds(), pulls: joinedPulls((ref) => launcherApps({ url: `http://127.0.0.1:${controlPort}`, key: () => KEY }).pull(ref)), buildable: (r: string) => r.startsWith("local/") });
 const app: AppSource = { name: `${RUN}-demo`, repo: "local/demo", path: "app", branch: "main" };
 const built = async (a: AppSource, sha?: string): Promise<AppImage> => {
   const r = await images().image(a, sha, { waitMs: 10 * 60_000 });
@@ -87,20 +76,15 @@ const built = async (a: AppSource, sha?: string): Promise<AppImage> => {
 beforeAll(async () => {
   controlPort = await freePort();
   writeFileSync(join(state, "key"), KEY);
-  if (linux) sh("sudo", ["-n", "bash", join(core, "launcher/computer-net.sh")]);
-  else sh("docker", ["network", "create", "--subnet", NET.subnet, "--gateway", NET.gateway, "-o", `com.docker.network.bridge.name=${NET.bridge}`, "-o", "com.docker.network.bridge.enable_icc=false", NETWORK]);
+  net.up();
   makeRepo();
-  proc = Bun.spawn(["bun", "launcher/main.ts"], {
-    cwd: core,
-    env: {
-      ...process.env, LAUNCHER_STATE: state, LAUNCHER_KEY_FILE: join(state, "key"), KERNEL_URL: "http://127.0.0.1:9", LAUNCHER_LISTEN: `127.0.0.1:${controlPort}`,
-      LAUNCHER_NETWORK: NETWORK, LAUNCHER_NET_BRIDGE: NET.bridge, LAUNCHER_NET_SUBNET: NET.subnet, LAUNCHER_NET_GATEWAY: NET.gateway, SANDBOX_RUNTIME: "runc", LAUNCHER_APP_POOL: POOL,
+  proc = await startLauncher(
+    {
+      ...process.env, ...net.env, LAUNCHER_STATE: state, LAUNCHER_KEY_FILE: join(state, "key"), KERNEL_URL: "http://127.0.0.1:9", LAUNCHER_LISTEN: `127.0.0.1:${controlPort}`, LAUNCHER_APP_POOL: POOL,
       ...(linux ? {} : { LAUNCHER_BOX_LISTEN: `127.0.0.1:${await freePort()}` }),
     },
-    stdout: "ignore",
-    stderr: "inherit",
-  });
-  await until("the launcher's health", async () => (await fetch(`http://127.0.0.1:${controlPort}/health`).catch(() => undefined))?.ok, 30_000);
+    controlPort,
+  );
 }, 120_000);
 
 afterAll(async () => {
@@ -108,7 +92,7 @@ afterAll(async () => {
   for (const n of sh("docker", ["network", "ls", "-q", "--filter", `name=aidenhq-app-${RUN}`]).split("\n").filter(Boolean)) sh("docker", ["network", "rm", n]);
   for (const r of sh("docker", ["image", "ls", "--format", "{{.Repository}}:{{.Tag}}"]).split("\n").filter((x) => x.startsWith(`aidenhq-app/${RUN}-`))) sh("docker", ["rmi", "-f", r]);
   proc?.kill();
-  if (!linux) sh("docker", ["network", "rm", NETWORK]);
+  net.down();
   rmSync(state, { recursive: true, force: true });
   rmSync(data, { recursive: true, force: true });
 });
@@ -136,7 +120,7 @@ test("an app builds from its repository at a commit and deploys by its image id"
   await images().keep(app.name, [second.image]);
   expect(sh("docker", ["image", "ls", "--format", "{{.ID}}", "--no-trunc", `aidenhq-app/${app.name}`]).trim().split("\n")).toEqual([second.image]);
 
-  const port = launcherApps({ url: `http://127.0.0.1:${controlPort}`, key: KEY });
+  const port = launcherApps({ url: `http://127.0.0.1:${controlPort}`, key: () => KEY });
   await port.start(app.name, 1, { image: second.image, port: 8080, health: "/", limits: { memoryMb: 256, cpus: 1, pids: 256 }, stateful: false, env: {}, secrets: {} });
   // The launcher probes health from the host, which reaches app networks only on Linux (a Docker VM's are its own).
   const s = await until("the app up", async () => {
@@ -169,8 +153,8 @@ test("a build reaches no Docker socket, launcher state or entitlement, and a fai
     // Nothing of the host but the context: no Docker socket, no launcher state (its key), no launcher environment.
     `RUN test ! -e /var/run/docker.sock && test ! -e ${state} && ! env | grep -q LAUNCHER_ && echo isolated-ok`,
     // On the release topology the launcher's box listener is on the computers network's gateway, a host address the default
-    // build network reaches as legacy's did: without a box's credential it answers nothing a build could use.
-    ...(linux ? [`RUN bun -e 'const r = await fetch("http://${NET.gateway}:8200/api/v1/models", { signal: AbortSignal.timeout(5000) }).catch(() => undefined); console.log("box listener", r?.status ?? "unreachable"); if (r?.ok) process.exit(1)'`] : []),
+    // build network reaches: without a box's credential it answers nothing a build could use.
+    ...(linux ? [`RUN bun -e 'const r = await fetch("http://${net.gateway}:8200/api/v1/models", { signal: AbortSignal.timeout(5000) }).catch(() => undefined); console.log("box listener", r?.status ?? "unreachable"); if (r?.ok) process.exit(1)'`] : []),
     "",
   ].join("\n"));
   // Host networking and a required build secret are never granted.
@@ -200,7 +184,7 @@ test("a build reaches no Docker socket, launcher state or entitlement, and a fai
 
   // An image naming the launcher's own labels (it finds its boxes by them) never runs as an app; Docker Compose's are blanked
   // on the container, so it never passes for a release service.
-  const port = launcherApps({ url: `http://127.0.0.1:${controlPort}`, key: KEY });
+  const port = launcherApps({ url: `http://127.0.0.1:${controlPort}`, key: () => KEY });
   const spec = (image: string) => ({ image, port: 8080, health: "/", limits: { memoryMb: 256, cpus: 1, pids: 256 }, stateful: false, env: {}, secrets: {} });
   const labelled = (label: string, tag: string) => {
     execFileSync("docker", ["build", "-q", "-t", tag, "-"], { input: `FROM ${BASE}\nLABEL ${label}\n` });
@@ -212,8 +196,8 @@ test("a build reaches no Docker socket, launcher state or entitlement, and a fai
   const project = sh("docker", ["ps", "-a", "--filter", `name=${RUN}-composed`, "--format", '{{.Names}}|{{.Label "com.docker.compose.project"}}']).trim();
   expect(project).toBe(`aidenhq-sbx-app-${RUN}-composed-g1|`);
 
-  // A third-party module's app never reads the install's own repositories.
-  expect(String(await images().image({ ...app, thirdParty: true, untrusted: true }, undefined, { waitMs: 60_000 }).catch((e: unknown) => e))).toContain("only from a public repository");
+  // A third-party module's app builds nothing: it deploys digest-pinned images only.
+  expect(String(await images().image({ ...app, thirdParty: true, untrusted: true }, undefined, { waitMs: 60_000 }).catch((e: unknown) => e))).toContain("digest-pinned images only");
 
   // No such folder at the commit.
   expect(String(await images().image({ ...app, path: "nowhere" }, undefined, { waitMs: 60_000 }).catch((e: unknown) => e))).toContain("has no folder nowhere");
@@ -259,7 +243,7 @@ test("an app's compose file builds its stage with its args and runs its one serv
   git(work, "push", "-q", bare, "main");
   const img = await built({ ...app, name: `${RUN}-web`, path: "composed" });
 
-  // Legacy's own reading (`docker compose config --env-file /dev/null`, nothing in the environment) is the oracle; its JSON
+  // Docker's own reading (`docker compose config --env-file /dev/null`, nothing in the environment) is the oracle; its JSON
   // keeps `$$` escaped and lists a value-less key as null (the container gets neither). The platform's AIDENHQ_* are its own.
   const oracle = JSON.parse(execFileSync("docker", ["compose", "-f", join(work, "composed/compose.yaml"), "--env-file", "/dev/null", "config", "--format", "json"], { encoding: "utf8", env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "" } })) as { services: { web: Record<string, unknown> } };
   const web = oracle.services.web as { environment: Record<string, string | null>; command: string[]; user: string; working_dir: string; read_only: boolean; tmpfs: string[]; ports: { target: number }[] };
@@ -273,7 +257,7 @@ test("an app's compose file builds its stage with its args and runs its one serv
   expect(config.Env).toContain("BUILT_VERSION=1.2");
 
   // The container runs as written: its command, user, directory, read-only root and tmpfs, with the file's environment.
-  const port = launcherApps({ url: `http://127.0.0.1:${controlPort}`, key: KEY });
+  const port = launcherApps({ url: `http://127.0.0.1:${controlPort}`, key: () => KEY });
   const run = img.run;
   if (!run?.port) throw new Error("no compose settings");
   await port.start(`${RUN}-web`, 1, { image: img.image, port: run.port, health: "/", limits: { memoryMb: 256, cpus: 1, pids: 256 }, stateful: false, secrets: {}, ...runOf(run, {}) }).catch(() => undefined);
@@ -338,7 +322,7 @@ test("a multi-service compose file runs every service: one build per folder, a p
   // web waits for the cache to be healthy by the cache's own healthcheck.
   expect([run.needs, run.services[0]?.health?.interval, run.services[0]?.health?.cmd?.startsWith("'bun' '-e'")]).toEqual([[{ service: "cache", condition: "healthy" }], "1s", true]);
 
-  const port = launcherApps({ url: `http://127.0.0.1:${controlPort}`, key: KEY });
+  const port = launcherApps({ url: `http://127.0.0.1:${controlPort}`, key: () => KEY });
   await port.start(name, 1, { image: img.image, port: 8080, health: "/", limits: { memoryMb: 256, cpus: 1, pids: 256 }, stateful: false, secrets: {}, ...runOf(run, { AIDENHQ_APP: name }) });
   const reached = (service: string, want: string) => until(`${service} to reach ${want}`, async () => ((await port.logs(name, { service })).includes(`reached ${want}`) || undefined), 60_000);
   await reached("worker", "web:8080");

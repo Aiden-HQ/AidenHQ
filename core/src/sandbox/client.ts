@@ -1,4 +1,3 @@
-import { open, rm } from "node:fs/promises";
 import { z } from "zod";
 import { DiskView, ProgressFact, PutRun, RunResult, RunView } from "../../launcher/protocol.ts";
 
@@ -31,8 +30,6 @@ export type LauncherClient = {
   capPackageCache(image: string, maxBytes: number): Promise<void>;
   // Free and total bytes of the disk the launcher's state and Docker's volumes sit on.
   disk(): Promise<DiskView>;
-  // The same file streamed into `dest`: false when absent or larger than `max` (the partial file is removed).
-  save(id: string, path: string, max: number, dest: string): Promise<boolean>;
   // Generation `gen`'s progress lines from byte `after` (whole lines; `next` is where to read on). A generation whose folder is gone
   // is an error, never an empty file: no verdict is read from missing evidence.
   progress(id: string, gen: number, after: number): Promise<{ lines: ProgressLine[]; next: number }>;
@@ -152,29 +149,6 @@ export function launcherClient(o: { url: string; key(): string; fetchImpl?: type
       const res = await call("GET", "/disk");
       if (!res.ok) return fail("GET /disk", res);
       return DiskView.parse(await res.json());
-    },
-    async save(id, rel, max, dest) {
-      const res = await call("GET", `${path(id)}/files/${rel.split("/").map(encodeURIComponent).join("/")}`);
-      if (res.status === 404) return false;
-      if (!res.ok) return fail(`GET /runs/${id}/files`, res);
-      const fh = await open(dest, "w", 0o600);
-      let size = 0;
-      try {
-        if (res.body) {
-          for await (const c of res.body) {
-            size += c.byteLength;
-            if (size > max) {
-              await res.body.cancel().catch(() => undefined);
-              break;
-            }
-            await fh.write(c);
-          }
-        }
-      } finally {
-        await fh.close();
-      }
-      if (size > max) await rm(dest, { force: true });
-      return size <= max;
     },
     async file(id, rel, max) {
       const res = await call("GET", `${path(id)}/files/${rel.split("/").map(encodeURIComponent).join("/")}`);

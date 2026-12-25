@@ -4,8 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
-import { dockerHost, exec, Paths, renderCompose, type Exposure } from "../../src/updater/index.ts";
+import { until } from "../../src/kinds/index.ts";
+import { dockerHost, exec, renderCompose } from "../../src/updater/index.ts";
+import { tinyPdf } from "../tiny-pdf.ts";
 import { manifest } from "../updater/world.ts";
+import { linuxTest } from "../gates.ts";
 
 // The worker boundary on the actual release image (spec 4.5 and 4.13), under the rendered compose with the profiles loaded:
 // the bundled worker's bwrap sandbox must start, and it must see neither the vault view, the updater's socket, kernel.env, the
@@ -15,7 +18,7 @@ const linux = process.platform === "linux";
 const root = fileURLToPath(new URL("../../..", import.meta.url));
 const pins = z.object({ images: z.record(z.string(), z.string()) }).parse(await Bun.file(new URL("../../release-pins.json", import.meta.url)).json());
 const IMAGE = process.env.AIDENHQ_TEST_IMAGE ?? "aidenhq-boundary:test";
-const exposure: Exposure = { mode: "local", lan: false };
+const exposure: Parameters<typeof renderCompose>[1] = { mode: "local", lan: false };
 
 const base = mkdtempSync(join(tmpdir(), "ahq-boundary-"));
 const paths = { opt: join(base, "opt"), data: join(base, "data"), secrets: join(base, "secrets"), dumps: join(base, "dumps"), run: join(base, "run") };
@@ -25,16 +28,19 @@ const project = `ahqtest${crypto.randomUUID().replaceAll("-", "").slice(0, 8)}`;
 const composeFile = join(paths.opt, "compose.yaml");
 const compose = ["docker", "compose", "-p", project, "-f", composeFile];
 const host = dockerHost({
+  packages: async () => undefined,
   paths,
   project,
   state: async () => ({ exposure, launcher: false }),
   verifyRoute: async () => ({ ok: true }),
+  drain: async () => undefined,
+  busy: async () => 0,
 
   selfReplace: async () => undefined,
 });
 const ok = async (argv: string[]) => {
   const r = await exec(argv);
-  if (r.code !== 0) throw new Error(`${argv.join(" ")} failed (${r.code}): ${(r.err || r.out).slice(0, 600)}`);
+  if (r.code !== 0) throw new Error(`failed (${r.code}): ${(r.err || r.out).slice(-600)}\n${argv.join(" ").slice(0, 400)}`);
   return r.out;
 };
 const inKernel = (argv: string[]) => ok([...compose, "exec", "-T", "kernel", ...argv]);
@@ -66,6 +72,9 @@ const dial = (o) => new Promise((resolve) => { const s = net.connect(o); const t
 })))();
 `;
 const Out = z.record(z.string(), z.string());
+
+// The kernel's own gate, asked inside its container: this compose runs no Caddy, so the board's loopback route the updater reads is absent.
+const prepared = (ms: number) => until("the held kernel to report prepared", ms, async () => (await exec([...compose, "exec", "-T", "kernel", "aidenhq", "prepared"])).code === 0, { every: 500 });
 
 let listener: { stop(): void } | undefined;
 beforeAll(async () => {
@@ -104,21 +113,19 @@ afterAll(async () => {
   await exec(["docker", "rm", "-f", NOPROFILE]);
 }, 60_000);
 
-const bw = linux ? test : test.skip;
-
-bw("the image's docker client carries buildx, which the launcher builds app images with", async () => {
+linuxTest("the image's docker client carries buildx, which the launcher builds app images with", async () => {
   expect(await ok(["docker", "run", "--rm", "--entrypoint", "docker", IMAGE, "buildx", "version"])).toContain("github.com/docker/buildx");
 }, 60_000);
 
-bw("the held kernel reports prepared, so a worker sandbox starts under the profiles", async () => {
-  await host.prepared(120_000);
+linuxTest("the held kernel reports prepared, so a worker sandbox starts under the profiles", async () => {
+  await prepared(120_000);
   const profile = (await ok(["docker", "inspect", "--format", "{{.HostConfig.SecurityOpt}}|{{.AppArmorProfile}}", `${project}-kernel-1`])).trim();
   expect(profile).toContain("apparmor=aidenhq-kernel");
   expect(profile).toEndWith("|aidenhq-kernel");
 }, 150_000);
 
-bw("the kernel process reads the vault and connects to the updater socket; the official worker's sandbox does neither", async () => {
-  await host.prepared(60_000);
+linuxTest("the kernel process reads the vault and connects to the updater socket; the official worker's sandbox does neither", async () => {
+  await prepared(60_000);
   // The kernel is the container's PID 1: the pid whose /proc and root a worker must not reach.
   const code = probe(1);
   const kernel = Out.parse(JSON.parse((await inKernel(["bun", "-e", code])).trim()));
@@ -142,7 +149,15 @@ bw("the kernel process reads the vault and connects to the updater socket; the o
   expect(mounts).not.toContain("updater");
 }, 120_000);
 
-bw("without the profiles the kernel never reports prepared (no unsandboxed fallback)", async () => {
+linuxTest("the image's poppler reads a PDF inside the worker sandbox", async () => {
+  await prepared(60_000);
+  // task_file_read's extraction, as the kernel runs it: /usr/bin/pdftotext in the sandbox, the PDF on stdin and its text on stdout.
+  const code = `const p = Bun.spawn(${JSON.stringify(["/usr/bin/pdftotext", ..."-layout -enc UTF-8 - -".split(" ")])}, { stdin: Buffer.from(${JSON.stringify(tinyPdf("Quarterly numbers").toString("base64"))}, "base64"), stdout: "pipe" }); console.log(await new Response(p.stdout).text());`;
+  const argv = z.array(z.string()).parse(JSON.parse((await inKernel(["aidenhq", "sandbox-args", "official", "--", "/bun", "-e", code])).trim()));
+  expect(await inKernel(["env", "-i", ...argv])).toContain("Quarterly numbers");
+}, 60_000);
+
+linuxTest("without the profiles the kernel never reports prepared (no unsandboxed fallback)", async () => {
   await ok(["docker", "run", "-d", "--name", NOPROFILE, "--network", `${project}_internal`, "--env-file", KERNEL_ENV, "-e", "AIDENHQ_RELEASE=noprofile", IMAGE, "kernel"]);
   const end = Date.now() + 25_000;
   let prepared = false;

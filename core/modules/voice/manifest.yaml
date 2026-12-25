@@ -1,15 +1,15 @@
 protocol: 2
 version: 1.0.0
-core: ^2.1.0
+core: ^3.19.0
 name: voice
 title: Voice notes
-description: "Talk to Aiden on Telegram: your voice notes are turned into text on this server and the audio never leaves it. Nothing to set up: it starts when the Telegram bot is connected and stops when it is not. Needs about 2 GB of memory and 8 GB of disk."
+description: "Speech to text on this server, so the audio never leaves it: your Telegram voice notes, and dictation on the board when Speech is set to On this server. Nothing to set up: it starts when either is in use and stops when not. Needs about 2 GB of memory and 8 GB of disk."
 connections:
   voice:
     transport: { kind: worker }
-    # Transcribe only turns the audio it is given into text, on this server: the Telegram bot's source may call it.
+    # Transcribe only turns the audio it is given into text, on this server: the Telegram bot's source and the board may call it.
     compute: true
-    # A cold model load plus a long note can take minutes, as the legacy client allowed.
+    # A cold model load plus a long note can take minutes.
     timeout_s: 180
     tools: { read: [transcribe] }
 # Whisper (whisper-asr-webservice on faster-whisper), built from core/modules/voice/whisper on patched bases by the
@@ -18,8 +18,8 @@ services:
   whisper:
     image: ghcr.io/aiden-hq/voice-whisper@sha256:1574afe43452601204aab64954bcb5957da09b7e523e4093f0916bba0c6012a9
     port: 9000
-    # Placed only while the Telegram bot is connected (the one voice channel): an install with none keeps its ~1 GB.
-    when: { connected_telegram_bot: "true" }
+    # Placed while the Telegram bot is connected or Speech is on this server: an install that uses neither keeps its ~1 GB.
+    when: [{ connected_telegram_bot: "true" }, { speech: server }]
     env:
       HOME: /data/whisper # the model download and matplotlib caches need a writable home
       USER: whisper # torch calls getpass.getuser() at import
@@ -30,3 +30,6 @@ services:
     volume: true
     limits: { memory: 2g, cpus: 2 }
 worker: { entry: src/worker.ts }
+# The board's dictation when Speech is on this server.
+contributes:
+  board.reads?: [{ id: speech_transcribe, connection: voice, tool: transcribe }]

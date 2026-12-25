@@ -7,9 +7,11 @@ description: "What an agent's design contains: its definition, grants, handbook 
 
 Start from the closest build kit (`core/modules/agent-builder/templates/README.md` lists the teammate templates; each is a folder under
 `core/modules/library-hub/kits/<kind>/` in the product, a complete protocol 2 module (`manifest.yaml`) and handbook the
-Engineer can copy) and the closest agents in `team`. The design has:
+code agent can copy) and the closest agents in `team`. An existing local module still on `core: ^2.x` loads through
+its translation; to change it, start from `build_kit` with `module`, which hands it down moved to the current module API
+(docs/design/module-api-3.md). The design has:
 
-- **Definition**: a local module, `modules/<key>/manifest.yaml` (protocol 2; an instance not yet cut over to the core still has `module.yaml`) in the instance repo, with `name: <key>`, `version: 1.0.0`, `core: ^2.0.0`, a one-line module
+- **Definition**: a local module, `modules/<key>/manifest.yaml` (protocol 2; an instance not yet cut over to the core still has `module.yaml`) in the instance repo, with `name: <key>`, `version: 1.0.0`, `core: ^3.0.0`, a one-line module
   `description`, and the agent under `agents: { <key>: … }`: `name`; `description` (one sentence: the routing contract, what
   it owns, when to hand it work, what it does not do; `team` shows this line to agents choosing
   whom to hand work to); `reports_to` (its real manager: `chief-of-staff` unless the person says otherwise); no `model:`
@@ -33,7 +35,7 @@ Engineer can copy) and the closest agents in `team`. The design has:
 - **A capability the agent needs goes in its local module:** a local module has an official module's schema, so a tool of
   its own is a connection and a service in the same module, built from its code in a build box (core/AGENTS.md). Only
   what the product itself must change (a grant type, a kernel feature, a control-plane power) is a product PR by the
-  Engineer: tell the person exactly what's missing and wait for them to want it. A new connection or module follows
+  code agent: tell the person exactly what's missing and wait for them to want it. A new connection or module follows
   [core/AGENTS.md](../../../../AGENTS.md).
 - **The handbook states the mission; how-to lives in a skill the agent lists** (`[R:design.rules-once]`). Reuse an existing agent,
   skill or tool before adding one (`[R:design.one-way]`).
@@ -51,27 +53,27 @@ Engineer can copy) and the closest agents in `team`. The design has:
 - **Self-improvement (the default):** the handbook has a short "Getting better" section: each run's report notes what went
   wrong or could be better, and the agent improves itself as the shared "Improving the rules" section says. An agent with
   real feedback to work through (an app, readers) also gets an "Improve <name>" routine (daily for its first two weeks, then
-  weekly) and `task_create` (every agent has it) to send code (its app, scripts) to the Engineer. An agent owns
+  weekly) and `task_create` (every agent has it) to send code (its app, scripts) to the code agent (`fleet_catalog` names it). An agent owns
   its app: the app's description names it, and the app builder (`app-maintainer`) only runs it.
-- **Seeing its work:** every agent gets `apps: [web_view, app_view]`: an agent that owns or maintains an app looks at it with
-  `app_view` before and after each change and reports what it saw. (An app with `access.roles` is viewable only by agents
-  holding one of those roles.)
+- **Seeing its work:** grant `apps: [web_view, app_view]` only to an agent that owns or maintains an app, or must look at
+  pages to do its job: it looks at the app with `app_view` before and after each change and reports what it saw. Any other
+  agent gets no viewer. (An app with `access.roles` is viewable only by agents holding one of those roles.)
 - **UI or user-facing messages:** an agent that builds UI or writes messages people read gets, in its handbook, a pointer to
   the design system's `guidelines.md` "Clarity" floors (plain words, AA contrast, one visible primary action, low noise).
-- **Builder:** an agent that builds or designs software, apps or agents lists `engineering.engineering-standards`,
-  `engineering.write-code` (and `engineering.supply-chain`) in `skills:`.
+- **Builder:** an agent that writes code (builds or changes software, apps or agents) lists `tasks.engineering-standards`,
+  `tasks.write-code` (and `tasks.supply-chain`) in `skills:`. An agent that does not write code lists none of them.
 - **Schedules** (the module's `routines:`), only if the job is periodic: each keyed `<key>-<name>`, with `agent: <key>`, a
   title no other routine has, a five-field cron schedule in the owner's timezone (`schedule: "0 8 * * 1-5"` for every weekday at 8:00) and a description of what to do this period. No schedule that wakes it to find nothing most
   of the time.
 - **Test cases**: the examples, each as input and what a good result contains, at the end of the handbook under "Examples".
 - **An app** only if the job truly needs a page people use. Its code lives in its own private repo in the agents org
-  (`<agents org>/<app-name>`; the Engineer's task asks it to create it with its repo-creation tool, which needs no approval),
+  (`<agents org>/<app-name>`; the code agent's task asks it to create it with its repo-creation tool, which needs no approval),
   never the AidenHQ product repo. The task also asks it to start from the app starter (`core/modules/apps-platform/starter/`),
   and publish with `aidenhq publish` (the runner
-  merges the PR itself once its named checks are green; review it while CI runs, and ask for fixes on the Engineer's task).
+  merges the PR itself once its named checks are green; review it while CI runs, and ask for fixes on the code agent's task).
   The app builder then creates and runs the app from the merged repo: hand that step to the chief of staff
   (`task_create`, naming the repo), who routes it to the app builder; you don't create apps yourself. Sharing an app is
   the owner's (`share:`), never set by agents. The design lists the app's **critical paths** (reads of the owner's data,
-  auth and identity, public intake, payments, outbound sends), and the Engineer's task asks for them as sensitive paths in
+  auth and identity, public intake, payments, outbound sends), and the code agent's task asks for them as sensitive paths in
   the repo's code review tier rules. An agent that writes to its app does it through the app's own API (`api:` on its
   registry entry, `apps: [app_api]` for the agent), never its database, and its handbook says where the API's schema is.

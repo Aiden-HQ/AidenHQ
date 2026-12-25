@@ -47,7 +47,21 @@ describe("kubeRuntime", () => {
     expect(pod.metadata.labels).toMatchObject({ "aidenhq.ai/owner": "host", "aidenhq.ai/gen": "5", "aidenhq.ai/part": "box", "aidenhq.kind": "session" });
     expect(pod.metadata.annotations?.["aidenhq.ai/run"]).toBe("aidenhq-sbx-T_42-g3");
     expect(existsSync(join(root, "volumes/aidenhq-ws-t-42"))).toBe(true);
-    expect(await rt.list("T_42")).toEqual([expect.objectContaining({ name: "aidenhq-sbx-T_42-g3", id: "T_42", gen: 3, kind: "session", state: "running" })]);
+    expect(await rt.list("T_42")).toEqual([expect.objectContaining({ name: "aidenhq-sbx-T_42-g3", id: "T_42", gen: 3, kind: "session", state: "running", memoryMb: 4096 })]);
+  });
+
+  test("a pod's memory limit reads back in MiB, in Mi or Gi, and is null when it declares none", async () => {
+    const k = fakeApi();
+    const rt = kubeRuntime(k, { placement: placement(), registry: "", dataRoot: root });
+    await rt.start(session());
+    const pod = k.must("pods", POD);
+    pod.spec.containers[0].resources.limits.memory = "8Gi";
+    await k.replace("pods", pod);
+    expect((await rt.list("T_42"))[0]?.memoryMb).toBe(8192);
+    const bare = k.must("pods", POD);
+    delete bare.spec.containers[0].resources.limits;
+    await k.replace("pods", bare);
+    expect((await rt.list("T_42"))[0]?.memoryMb).toBeNull();
   });
 
   test("stop ends a box but keeps its pod for its result; a Pending pod reads as a launch in progress", async () => {

@@ -3,6 +3,7 @@ import { chmodSync, closeSync, constants, cpSync, existsSync, fstatSync, mkdirSy
 import { join } from "node:path";
 import { KERNEL_ANSWER, redactTokens, SANDBOX_ENDED, type ProgressFact, type SessionSpec } from "../../launcher/protocol.ts";
 import { killGroup } from "./proc.ts";
+import { clip } from "./steps.ts";
 
 export type HarnessOpts = {
   workdir: string;
@@ -15,7 +16,9 @@ export type HarnessOpts = {
   abort: AbortSignal;
   progress(line: string): void;
   log(chunk: string): void;
-  // Work the harness finished (a command, an edit, a successful tool call, a message), in legacy's words: what the kernel's progress judge reads.
+  // stderr chunks from the harness process, separately from its stdout stream.
+  stderr?(chunk: string): void;
+  // Work the harness finished (a command, an edit, a successful tool call, a message): what the kernel's progress judge reads.
   step?(text: string): void;
   // A liveness fact (finished work, or output from work still running): progress.jsonl's contract.
   fact?(f: ProgressFact): void;
@@ -24,14 +27,26 @@ export type HarnessOpts = {
   // The turn's agent-message text as it streams, for the kernel's live preview; never kept.
   delta?(text: string): void;
 };
-/** `poll` answers the comments not yet read, held open a while for one to arrive; `read` says which the turn has read. */
-export type Inbox = { poll(signal: AbortSignal): Promise<{ id: string; text: string }[]>; read(ids: string[]): Promise<void> };
+/** `poll` answers the comments not yet read, held open a while for one to arrive; `read` says which the turn has read; `rotated` says the resumed thread was replaced by a fresh one. */
+export type Inbox = { poll(signal: AbortSignal): Promise<{ id: string; text: string }[]>; read(ids: string[]): Promise<void>; rotated(): Promise<void> };
 // `steps`: the work a Codex turn did in its box (commands, file changes, web searches), never its MCP calls (the kernel counts those).
 // `resetAt`: when the plan limit a failed Claude Code turn met resets.
-export type HarnessResult = { exit: "done" | "timeout" | "failed"; final: string; session: string | null; costUsd?: number; error?: string; steps?: number; commands?: { cmd: string; at: string; ms: number; exit: number | null }[]; resetAt?: string };
+// `contextOverflow`: the harness classified a failed turn as terminal context-window exhaustion (never a retryable notification):
+// the agent may start a fresh thread, and a failure that keeps the session despite overflow wording does not set it.
+// `nonResumable`: the harness classified the failed turn's thread as unusable (the model's output-token limit ended it): the
+// agent forgets the saved session and reruns the turn once on a fresh thread.
+// `preSamplingCompact`: the failed turn's stderr diagnostic saying Codex could not compact the thread before sampling: the
+// thread cannot be resumed and the agent reruns the turn once on a fresh thread.
+// `interrupted`: the turn ended interrupted with no error (Codex cancelled it when steered): the thread is saved for resume.
+export type HarnessResult = { exit: "done" | "timeout" | "failed"; final: string; session: string | null; costUsd?: number; error?: string; steps?: number; commands?: { cmd: string; at: string; ms: number; exit: number | null }[]; resetAt?: string; contextOverflow?: true; nonResumable?: true; preSamplingCompact?: string; interrupted?: true };
 export type Harness = { name: "codex" | "claude"; run(spec: SessionSpec, o: HarnessOpts): Promise<HarnessResult> };
 
-// An adapter writes the session id here the moment it knows it, so it travels in the checkpoint's harness.tar.
+// A model refusing a thread because it no longer fits its context window: Codex's `contextWindowExceeded`, the provider code
+// `context_length_exceeded`, or maximum-context wording. Generic request and transient failures do not match.
+const CONTEXT_OVERFLOW = /context(?:_|-|\s)*(?:window|length)(?:_|-|\s)*(?:limit(?:_|-|\s)*)?exceed(?:ed|s)?|ran out of room in the model'?s context window|prompt is too long|(?:maximum|max)[\s-]+context[\s-]+(?:length|window)|prompt exceeded the maximum context budget|exceed(?:ed|s)?\s+(?:(?:a|the|this)\s+)?(?:model'?s\s+|model\s+)?context[\s-]+(?:window|length)/i;
+export const contextOverflow = (said: string): boolean => CONTEXT_OVERFLOW.test(said);
+
+// An adapter writes the session id here the moment it knows it, so the next run on the volume resumes the thread.
 const SESSION_FILE = "aidenhq-session";
 export function saveSession(stateDir: string, id: string) {
   const f = join(stateDir, SESSION_FILE);
@@ -41,7 +56,7 @@ export function saveSession(stateDir: string, id: string) {
 }
 /** The marker goes (a link there included, never followed): the next run starts a fresh session. */
 export const forgetSession = (stateDir: string) => rmSync(join(stateDir, SESSION_FILE), { force: true });
-// Restored from a checkpoint the box wrote: read only through a descriptor that never follows a link (on the plan one could reach
+// Written on the agent's own volume: read only through a descriptor that never follows a link (on the plan one could reach
 // the login), small, holding a session id; written by replacing the marker, so a link left there is never written through.
 const SESSION_ID = /^[A-Za-z0-9._:-]{1,200}$/;
 export function loadSession(stateDir: string): string | null {
@@ -82,6 +97,15 @@ export function lineSink(write: (s: string) => void) {
   };
 }
 
+/** A turn's liveness facts to the run: its fact sink when it has one, else each finished step as a step (or plain progress). */
+export function report(o: HarnessOpts, facts: ProgressFact[]) {
+  const step = o.step ?? o.progress;
+  for (const f of facts) {
+    if (o.fact) o.fact(f);
+    else if (f.step) step(f.line);
+  }
+}
+
 export const isHarness = (x: unknown): x is Harness => typeof x === "object" && x !== null && "run" in x && typeof x.run === "function" && "name" in x;
 
 const KILL_GRACE_MS = 10_000;
@@ -110,7 +134,10 @@ export function startProcess(argv: string[], o: HarnessOpts & { cwd: string; env
     }
   });
   child.stderr?.setEncoding("utf8");
-  child.stderr?.on("data", (d: string) => o.log(d));
+  child.stderr?.on("data", (d: string) => {
+    o.log(d);
+    o.stderr?.(d);
+  });
   const exited = new Promise<number | null>((resolve) => {
     child.on("error", () => resolve(null));
     child.on("close", (code) => {
@@ -135,18 +162,40 @@ export function installSkills(stateDir: string, from: string, names: string[]) {
 }
 
 const CONNECTION = /ECONN|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|socket|connection|fetch failed|network|503|stream disconnected|error sending request/i;
-export const CONTINUE = "You were interrupted by a restart. Your working tree is restored as it was. Continue the task where you left off.";
+const CONTINUE = "You were interrupted by a restart. Your working tree is as you left it. Continue the task where you left off.";
+/** Codex could not compact the thread before sampling the model: a resumed turn cannot recover on it. */
+export const PRE_SAMPLING_COMPACT = /Failed to run pre-sampling compact/i;
+const STDERR_TAIL = 64 * 1024;
+/** The stderr diagnostic line naming a pre-sampling compaction failure, clipped for the run's failure text. */
+const compactionDiagnostic = (stderr: string): string | undefined => {
+  const line = stderr.split("\n").map((l) => l.trim()).find((l) => l && PRE_SAMPLING_COMPACT.test(l));
+  return line === undefined ? undefined : clip(line, 300);
+};
 
 // The listener can be gone for minutes (an upgrade). The adapter's own retry config rides most of that; when a turn still fails
 // with a connection-class error, the session resumes once the listener answers, a few times at most.
 export async function runHarness(h: Harness, spec: SessionSpec, o: HarnessOpts): Promise<HarnessResult> {
-  let r = await h.run(spec, o);
+  // stderr is tracked per invocation: a compaction failure must be classified before the connection retry loop decides to resume.
+  const once = async (opts: HarnessOpts): Promise<HarnessResult> => {
+    let stderr = "";
+    const r = await h.run(spec, {
+      ...opts,
+      stderr: (chunk) => {
+        stderr = (stderr + chunk).slice(-STDERR_TAIL);
+        opts.stderr?.(chunk);
+      },
+    });
+    if (r.exit !== "failed" || r.interrupted) return r;
+    const compaction = compactionDiagnostic(stderr);
+    return compaction === undefined ? r : { ...r, preSamplingCompact: compaction };
+  };
+  let r = await once(o);
   // A plan session calls Anthropic, not the listener, and a new CLI process would get its whole budget again: no retry.
-  for (let tries = 0; tries < 3 && !spec.plan && r.exit === "failed" && r.session && CONNECTION.test(r.final) && !o.abort.aborted; tries++) {
+  for (let tries = 0; tries < 3 && !spec.plan && r.exit === "failed" && !r.interrupted && r.session && CONNECTION.test(r.final) && !r.preSamplingCompact && !o.abort.aborted; tries++) {
     o.progress("waiting for the model listener");
     if ((await listenerAnswers(spec.kernelUrl, o)) !== "up") break;
     const before = r.commands ?? [];
-    r = await h.run(spec, { ...o, resume: r.session, prompt: CONTINUE });
+    r = await once({ ...o, resume: r.session, prompt: CONTINUE });
     // Each invocation times its own commands; the run's result keeps the slowest of them all.
     if (before.length) r = { ...r, commands: [...before, ...(r.commands ?? [])].sort((a, b) => b.ms - a.ms).slice(0, 20) };
   }

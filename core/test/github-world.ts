@@ -26,7 +26,8 @@ export const CONN = "github";
 // `review`: the AI reviewer, run between a destructive write's intent and its send (default: approve).
 // `modules`: other real official modules loaded beside it unchanged (their tests left out), such as ship and code-review.
 // `app`, `checker`: the install's GitHub App and the checker App, minted against the fake's address.
-const delegate = (get: () => AppMint | undefined): AppMint => ({
+const delegate = (api: string, get: () => AppMint | undefined): AppMint => ({
+  api,
   token: async (t, p, o) => get()?.token(t, p, o),
   forget: (t) => get()?.forget(t),
   refused: (t, p, o) => get()?.refused?.(t, p, o),
@@ -34,7 +35,7 @@ const delegate = (get: () => AppMint | undefined): AppMint => ({
   identity: async () => get()?.identity?.(),
 });
 
-export async function githubWorld(o: { moduleTicks?: boolean; modules?: string[]; stubs?: Record<string, { manifest: string; main?: string; agent?: string }>; localStubs?: Record<string, { manifest: string; main?: string; agent?: string }>; publish?: { instanceRepo?: string; listed?: (repo: string) => boolean; repos?: string }; review?: () => Promise<void>; app?: (api: string) => AppMint; checker?: (api: string) => AppMint; dynamicMints?: boolean; loop?: WorldOpts["loop"]; board?: boolean; credentials?: Record<string, Record<string, string>>; leaseSeconds?: number } = {}) {
+export async function githubWorld(o: { moduleTicks?: boolean; upgradeReview?: WorldOpts["upgradeReview"]; modules?: string[]; stubs?: Record<string, { manifest: string; main?: string; agent?: string }>; localStubs?: Record<string, { manifest: string; main?: string; agent?: string }>; publish?: { instanceRepo?: string; listed?: (repo: string) => boolean; repos?: string }; review?: () => Promise<void>; app?: (api: string) => AppMint; checker?: (api: string) => AppMint; dynamicMints?: boolean; loop?: WorldOpts["loop"]; board?: boolean; credentials?: Record<string, Record<string, string>>; leaseSeconds?: number; kernelCredentials?: boolean } = {}) {
   const vendor = await fakeHttp();
   // What a pooled world's tests vary without a new world: the review hook and the scope's `listed`.
   const hooks: { review?: (() => Promise<void>) | undefined; listed?: ((repo: string) => boolean) | undefined; app?: AppMint | undefined; checker?: AppMint | undefined } = { review: o.review, listed: o.publish?.listed };
@@ -54,7 +55,13 @@ export async function githubWorld(o: { moduleTicks?: boolean; modules?: string[]
   for (const [at, stubs] of [[root, o.stubs ?? {}], [local, o.localStubs ?? {}]] as const) {
     for (const [name, stub] of Object.entries(stubs)) {
       mkdirSync(join(at, name, "src"), { recursive: true });
-      writeFileSync(join(at, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${stub.manifest}\n`);
+      // A stand-in board declares the point github contributes Flow's churn section to.
+      const body = name === "board" && !stub.manifest ? "points:\n  reads: { schema: schemas/reads.json }" : stub.manifest;
+      if (name === "board" && !stub.manifest) {
+        mkdirSync(join(at, name, "schemas"), { recursive: true });
+        writeFileSync(join(at, name, "schemas", "reads.json"), JSON.stringify({ type: "object" }));
+      }
+      writeFileSync(join(at, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${body}\n`);
       if (stub.main) writeFileSync(join(at, name, "src", "main.ts"), stub.main);
       if (stub.agent) {
         mkdirSync(join(at, name, "agents", stub.agent), { recursive: true });
@@ -72,13 +79,15 @@ export async function githubWorld(o: { moduleTicks?: boolean; modules?: string[]
     livenessMs: 10_000,
     ...(o.loop ? { loop: o.loop } : {}),
     ...(o.leaseSeconds ? { leaseSeconds: o.leaseSeconds } : {}),
+    ...(o.upgradeReview ? { upgradeReview: o.upgradeReview } : {}),
     // The AI reviewer approves every destructive write here: what reaches GitHub is under test, not the review.
     review: async () => (await hooks.review?.(), { decision: "approve", reason: "test" }),
     net: netPolicy({ allow: [host], allowHttp: true }),
     // `credentials`: replaces the owner's sign-in, so a test can boot a connection with none.
     credentials: o.credentials ?? { [`${CONN}/default`]: { authorization: "Bearer token-gh" } },
     // `dynamicMints`: both Apps are always there, as in production, and whichever a test sets (`useApp`, `useChecker`) is the one that answers.
-    ...(o.dynamicMints ? { mints: { install: delegate(() => hooks.app), checker: delegate(() => hooks.checker) } } : o.app || o.checker ? { mints: { ...(o.app ? { install: o.app(vendor.url) } : {}), ...(o.checker ? { checker: o.checker(vendor.url) } : {}) } } : {}),
+    ...(o.dynamicMints ? { mints: { install: delegate(vendor.url, () => hooks.app), checker: delegate(vendor.url, () => hooks.checker) } } : o.app || o.checker ? { mints: { ...(o.app ? { install: o.app(vendor.url) } : {}), ...(o.checker ? { checker: o.checker(vendor.url) } : {}) } } : {}),
+    ...(o.kernelCredentials ? { kernelCredentials: true } : {}),
     ...(o.publish
       ? {
           code: {

@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^2.0.0
+core: ^3.12.0
 name: "kit"
 title: Kit app
 description: One app and the agent that owns it.
@@ -38,6 +38,7 @@ routines:
   kit-agent-daily:
     title: Refresh the app's data
     agent: kit-agent
+    catch_up: latest
     description: |
       Today is {{date}}. Follow "Each run" in your instructions for the app named in your handbook.
     concurrency: skip_if_active

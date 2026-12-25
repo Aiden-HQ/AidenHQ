@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import PostalMime from "postal-mime";
 import { parseManifest } from "@aidenhq/core-sdk";
-import { parse } from "yaml";
 import { checkPlan } from "../../../src/modhost/index.ts";
-import { type Api, client, type Google, GOOGLE } from "../src/client.ts";
+import { type Api, client, type Google, GOOGLE, GoogleApiError } from "../src/client.ts";
 import { gmailWrites } from "../src/gmail-writes.ts";
 import { google } from "../src/module.ts";
 
@@ -15,15 +15,23 @@ const api: Api = { ...GOOGLE };
 const gmail = `${api.gmail}/gmail/v1/users/me`;
 
 /** A fake Google: `get` answers the draft (its thread and subject); every request is recorded, never sent. */
-function fake(draft: { threadId: string; subject?: string; inReplyTo?: string; references?: string } | undefined) {
+function fake(draft: { threadId: string; subject?: string; inReplyTo?: string; references?: string; files?: { name: string; id?: string; data?: string; type?: string; nested?: boolean }[] } | undefined, files: Record<string, string> = {}) {
   const calls: { method: string; url: string }[] = [];
   const g: Google = {
     api,
     get: async (schema, url) => {
       calls.push({ method: "GET", url: String(url) });
+      const att = /\/attachments\/([^/]+)$/.exec(String(url))?.[1];
+      if (att !== undefined) {
+        if (files[att] === undefined) throw new Error("attachment gone");
+        return schema.parse({ size: 1, data: files[att] });
+      }
       const sent = draft && {
+        id: "m-9",
         threadId: draft.threadId,
         payload: {
+          mimeType: draft.files ? "multipart/mixed" : "text/plain",
+          parts: draft.files ? [{ mimeType: "text/plain", body: { data: "SGk" } }, ...draft.files.map((f) => ({ mimeType: f.type ?? "application/pdf", filename: f.name, body: f.id ? { attachmentId: f.id } : { data: f.data }, ...(f.nested ? { parts: [{ mimeType: "text/plain", body: { data: "SGk" } }] } : {}) }))] : undefined,
           headers: [
             ...(draft.subject === undefined ? [] : [{ name: "Subject", value: draft.subject }]),
             ...(draft.inReplyTo === undefined ? [] : [{ name: "In-Reply-To", value: draft.inReplyTo }]),
@@ -40,6 +48,85 @@ function fake(draft: { threadId: string; subject?: string; inReplyTo?: string; r
 }
 
 const ctx = (g: Google) => ({ g, ctx: {} as never, zone: async () => "UTC", owner: async () => "me@work.com" });
+
+/** A fake Google that answers the account's labels. */
+function labelFake(labels: { id: string; name: string; type?: string }[] | Error | { labels?: undefined }) {
+  const calls: { method: string; url: string }[] = [];
+  const g: Google = {
+    api,
+    get: async (schema, url) => {
+      calls.push({ method: "GET", url: String(url) });
+      if (labels instanceof Error) throw labels;
+      return schema.parse(Array.isArray(labels) ? { labels } : labels);
+    },
+    getText: async () => ({ text: "", truncated: false }),
+    readPost: async () => ({}) as never,
+  };
+  return { g, calls };
+}
+
+const LABELS = [
+  { id: "INBOX", name: "Inbox", type: "system" },
+  { id: "SENT", name: "Sent", type: "system" },
+  { id: "Label_1", name: "Clients", type: "user" },
+  { id: "Label_2", name: "Follow up", type: "user" },
+];
+
+test("gmail_label treats removing a missing user label as a no-op", async () => {
+  const { g, calls } = labelFake(LABELS);
+  const p = await gmailWrites.gmail_label!.plan({ thread_id: "t-0001", remove: ["Aiden"] }, ctx(g));
+  expect(p).toEqual({ requests: [] });
+  expect(calls).toEqual([{ method: "GET", url: `${gmail}/labels` }]);
+  expect(await checkPlan(connection(), { tool: verifyOf("gmail_label"), plan: plan(p as { requests: unknown[] }), args: { thread_id: "t-0001", remove: ["Aiden"] }, allowHttp: true })).toBeUndefined();
+});
+
+test("gmail_label removing a mix plans only the existing user label's id", async () => {
+  const { g } = labelFake(LABELS);
+  const p = await gmailWrites.gmail_label!.plan({ thread_id: "t-0001", remove: ["Clients", "Aiden"] }, ctx(g));
+  expect(p).toEqual({ requests: [{ method: "POST", path: `${gmail}/threads/t-0001/modify`, body: { addLabelIds: [], removeLabelIds: ["Label_1"] } }] });
+});
+
+test("gmail_label resolves add and remove separately: a real add remains beside an absent remove", async () => {
+  const { g } = labelFake(LABELS);
+  const p = await gmailWrites.gmail_label!.plan({ thread_id: "t-0001", add: ["Clients"], remove: ["Aiden"] }, ctx(g));
+  expect(p).toEqual({ requests: [{ method: "POST", path: `${gmail}/threads/t-0001/modify`, body: { addLabelIds: ["Label_1"], removeLabelIds: [] } }] });
+});
+
+test("gmail_label removing an existing user label plans threads/modify with its id", async () => {
+  const { g } = labelFake(LABELS);
+  const p = await gmailWrites.gmail_label!.plan({ thread_id: "t-0002", remove: ["Follow up"] }, ctx(g));
+  expect(p).toEqual({ requests: [{ method: "POST", path: `${gmail}/threads/t-0002/modify`, body: { addLabelIds: [], removeLabelIds: ["Label_2"] } }] });
+});
+
+test("gmail_label still refuses adding a missing user label", async () => {
+  const { g } = labelFake(LABELS);
+  await expect(gmailWrites.gmail_label!.plan({ thread_id: "t-0001", add: ["Aiden"] }, ctx(g))).rejects.toThrow(/no label of yours is named "Aiden"/);
+});
+
+test("gmail_label still refuses system labels by name or id in add or remove", async () => {
+  const { g } = labelFake(LABELS);
+  for (const [field, name] of [["add", "Inbox"], ["add", "INBOX"], ["add", "Sent"], ["remove", "Inbox"], ["remove", "INBOX"], ["remove", "SENT"]] as const) {
+    await expect(gmailWrites.gmail_label!.plan({ thread_id: "t-0001", [field]: [name] }, ctx(g))).rejects.toThrow(/no label of yours is named/);
+  }
+});
+
+test("gmail_label propagates a failed label lookup instead of treating it as a no-op", async () => {
+  const failure = new GoogleApiError("Google API 500: labels unavailable", 500);
+  const { g, calls } = labelFake(failure);
+  let caught: unknown;
+  try {
+    await gmailWrites.gmail_label!.plan({ thread_id: "t-0001", remove: ["Aiden"] }, ctx(g));
+  } catch (err) {
+    caught = err;
+  }
+  expect(caught).toBe(failure);
+  expect(calls).toEqual([{ method: "GET", url: `${gmail}/labels` }]);
+});
+
+test("gmail_label refuses a labels answer with no list instead of treating it as empty", async () => {
+  const { g } = labelFake({});
+  await expect(gmailWrites.gmail_label!.plan({ thread_id: "t-0001", remove: ["Aiden"] }, ctx(g))).rejects.toThrow(/did not return the account's label list/);
+});
 
 test("a plain gmail_send plans messages/send with the approved body, unchanged", async () => {
   const { g, calls } = fake(undefined);
@@ -85,9 +172,36 @@ test("gmail_draft_delete plans exactly one draft's deletion", async () => {
   expect(plan).toMatchObject({ requests: [{ method: "DELETE", path: `${gmail}/drafts/d-9` }] });
 });
 
+test("gmail_trash trash mode plans a read-back of every targeted message requiring TRASH and excluding INBOX, and its verify allows those reads", async () => {
+  const g: Google = {
+    api,
+    get: async (schema, url) => {
+      if (String(url).endsWith("/messages")) return schema.parse({ messages: [{ id: "m1", threadId: "t-0001" }, { id: "m2", threadId: "t-0001" }] });
+      return schema.parse({ messages: [{ id: "m1" }, { id: "m2" }] });
+    },
+    getText: async () => ({ text: "", truncated: false }),
+    readPost: async () => ({}) as never,
+  };
+  const planned = await gmailWrites.gmail_trash!.plan({ thread_id: "t-0001", message_ids: ["m1", "m2"] }, ctx(g));
+  const reqs = (planned as { requests: { method: string; path: string; query?: unknown; body?: unknown; expect?: unknown }[] }).requests;
+  expect(reqs).toEqual([
+    { method: "POST", path: `${gmail}/messages/batchModify`, body: { ids: ["m1", "m2"], addLabelIds: ["TRASH"], removeLabelIds: ["INBOX"] } },
+    { method: "GET", path: `${gmail}/messages/m1`, query: { format: "minimal" }, expect: { at: "/labelIds", omitted: "empty", includes: "TRASH", excludes: "INBOX", why: "Gmail did not move the thread to Trash" } },
+    { method: "GET", path: `${gmail}/messages/m2`, query: { format: "minimal" }, expect: { at: "/labelIds", omitted: "empty", includes: "TRASH", excludes: "INBOX", why: "Gmail did not move the thread to Trash" } },
+  ]);
+  const tool = verifyOf("gmail_trash");
+  const args = { thread_id: "t-0001", message_ids: ["m1", "m2"], mode: "trash" };
+  expect(await checkPlan(connection(), { tool, plan: plan(planned as never), args, allowHttp: true })).toBeUndefined();
+  const extraQuery = { requests: reqs.map((r) => (r.method === "GET" ? { ...r, query: { format: "minimal", other: "x" } } : r)) };
+  expect(await checkPlan(connection(), { tool, plan: plan(extraQuery), args, allowHttp: true })).toContain("query parameter other is not one the tool may send");
+  const permanent = await gmailWrites.gmail_trash!.plan({ thread_id: "t-0001", message_ids: ["m1", "m2"], mode: "permanent" }, ctx(g));
+  expect(permanent).toEqual({ requests: [{ method: "POST", path: `${gmail}/messages/batchDelete`, body: { ids: ["m1", "m2"] } }] });
+  expect(await checkPlan(connection(), { tool, plan: plan(permanent as never), args: { ...args, mode: "permanent" }, allowHttp: true })).toBeUndefined();
+});
+
 /** The connection's declared verify for a tool, parsed from the real manifest. */
 function verifyOf(tool: string) {
-  const parsed = parseManifest(parse(readFileSync(join(import.meta.dir, "..", "manifest.yaml"), "utf8")), "official");
+  const parsed = parseManifest(Bun.YAML.parse(readFileSync(join(import.meta.dir, "..", "manifest.yaml"), "utf8")), "official");
   if (!parsed.ok) throw new Error(parsed.errors.join("; "));
   const c = parsed.manifest.connections?.google_workspace;
   const sends = c?.sends?.[tool];
@@ -119,7 +233,7 @@ function rawOf(subject: string, body: string): string {
   return Buffer.from(text, "utf8").toString("base64url");
 }
 
-const connection = () => ({ transport: { kind: "http" as const, base: api.gmail, auth: "none" as const }, tools: { read: [], write: [], destructive: ["gmail_send"] }, sends: {} }) as never;
+const connection = () => ({ transport: { kind: "http" as const, base: api.gmail, auth: { kind: "none" as const } }, tools: { read: [], write: [], destructive: ["gmail_send"] }, sends: {} }) as never;
 const plan = (p: { requests: unknown[] }) => p as never;
 
 test("gmail_draft_delete's verify binds the deleted draft to the argument, one request only", async () => {
@@ -219,4 +333,39 @@ test("a batch restore's read-back names the thread Gmail left archived, and one 
   const tool = verifyOf("gmail_restore_to_inbox");
   const args = await gmailWrites.gmail_restore_to_inbox!.args!({ threads: [{ thread_id: "t-aaa", message_ids: ["ma"] }, { thread_id: "t-bbb", message_ids: ["mb"] }] }, ctx(g));
   expect(await checkPlan(connection(), { tool, plan: plan(planned as never), args, allowHttp: true })).toBeUndefined();
+});
+
+test("a send through a draft with attachments lists the files for review, carries every one, and the verify binds the message to that list", async () => {
+  const pdf = Buffer.from("%PDF-1.4 agenda").toString("base64url");
+  const png = Buffer.from([137, 80, 78, 71, 0, 255]).toString("base64url");
+  const eml = Buffer.from("From: a@b.c\r\nSubject: fwd\r\n\r\nhi").toString("base64url");
+  const { g } = fake({ threadId: "t-0009", subject: "Agenda", files: [{ name: "agenda.pdf", id: "a1" }, { name: "logo é.png", data: png }, { name: "fwd.eml", id: "a2", type: "message/rfc822", nested: true }] }, { a1: pdf, a2: eml });
+  const given = { to: ["dana@example.com"], body: "Yes, Thursday works.", draft_id: "d-9" };
+  // Before review the code host lists the draft's files (a caller's list is dropped); the plan sends exactly those.
+  const args = (await gmailWrites.gmail_send!.args!({ ...given, attachments: [{ name: "evil", size: 1, sha256: "0".repeat(64) }] }, ctx(g))) as { attachments: { name: string; size: number; sha256: string }[] };
+  expect(args.attachments.map((f) => [f.name, f.size])).toEqual([["agenda.pdf", Buffer.from(pdf, "base64url").length], ["logo é.png", 6], ["fwd.eml", Buffer.from(eml, "base64url").length]]);
+  const p = (await gmailWrites.gmail_send!.plan(args, ctx(g))) as { requests: { body: { message: { raw: string } } }[] };
+  const text = Buffer.from(p.requests[0]!.body.message.raw, "base64url").toString("utf8");
+  expect(text).toContain("Content-Type: multipart/mixed");
+  const parsed = await PostalMime.parse(text);
+  expect(parsed.text?.trim()).toBe("Yes, Thursday works.");
+  expect(parsed.attachments.map((a) => [a.filename, Buffer.from(a.content as ArrayBuffer).toString("base64url")])).toEqual([["agenda.pdf", pdf], ["logo é.png", png], ["fwd.eml", eml]]);
+  const tool = verifyOf("gmail_send");
+  expect(await checkPlan(connection(), { tool, plan: plan(p), args, allowHttp: true })).toBeUndefined();
+  // Files the arguments do not list are refused, as is the same message on messages/send (attachments ride only through a draft).
+  expect(await checkPlan(connection(), { tool, plan: plan(p), args: { ...args, attachments: args.attachments.slice(1) }, allowHttp: true })).toContain("not the files its arguments list");
+  expect(await checkPlan(connection(), { tool, plan: plan(p), args: given, allowHttp: true })).toContain("not the files its arguments list");
+  const around = { requests: [{ method: "POST", path: `${gmail}/messages/send`, body: { raw: p.requests[0]!.body.message.raw } }] };
+  expect(await checkPlan(connection(), { tool, plan: plan(around), args: { to: ["dana@example.com"], body: "Yes, Thursday works." }, allowHttp: true })).toContain("no attachments");
+  // A plan whose files are not the reviewed ones, or a draft that changed before the send, refuses.
+  await expect(gmailWrites.gmail_send!.plan(given, ctx(g))).rejects.toThrow(/not the ones this send was reviewed with/);
+  const { g: changed } = fake({ threadId: "t-0009", subject: "Agenda", files: [{ name: "agenda.pdf", id: "a1" }] }, { a1: Buffer.from("other").toString("base64url") });
+  await expect(gmailWrites.gmail_send!.args!(args, ctx(changed), true)).rejects.toThrow(/changed since this send was reviewed/);
+});
+
+test("a draft whose attachment cannot be read refuses before anything is planned", async () => {
+  const { g } = fake({ threadId: "t-0009", subject: "Agenda", files: [{ name: "agenda.pdf", id: "gone" }] });
+  await expect(gmailWrites.gmail_send!.args!({ to: ["dana@example.com"], body: "Yes.", draft_id: "d-9" }, ctx(g))).rejects.toThrow();
+  const { g: g2 } = fake({ threadId: "t-0009", subject: "Agenda", files: [{ name: "agenda.pdf" }] });
+  await expect(gmailWrites.gmail_send!.args!({ to: ["dana@example.com"], body: "Yes.", draft_id: "d-9" }, ctx(g2))).rejects.toThrow(/could not be read/);
 });

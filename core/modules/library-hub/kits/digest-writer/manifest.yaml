@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^2.0.0
+core: ^3.12.0
 name: "kit"
 title: Digest Writer
 description: A scheduled digest of named sources.
@@ -23,6 +23,7 @@ routines:
   kit-digest:
     title: Write the digest
     agent: kit
+    catch_up: latest
     description: |
       Today is {{date}}. Follow "Each run" in your instructions and post the digest to this task.
     concurrency: skip_if_active

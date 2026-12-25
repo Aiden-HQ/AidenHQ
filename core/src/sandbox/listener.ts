@@ -1,4 +1,4 @@
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,9 +14,9 @@ import { CheckSpec } from "./check.ts";
 import { SHA, stagedRef, type GitCache } from "./git.ts";
 import { branchName } from "./session.ts";
 import { verifySandboxToken, type CallerRefusal, type SandboxCaller } from "./token.ts";
-import { serveMcp, type ReadTools, type RenderResult } from "./tools.ts";
 import { serveAgentMcp, type AgentCalls } from "./agent-mcp.ts";
-import { inputWakes, serveAck, serveInput, type AgentInbox } from "./agent-input.ts";
+import { inputWakes, serveAck, serveInput, serveRotated, type AgentInbox } from "./agent-input.ts";
+import { log } from "../kinds/index.ts";
 
 // The kernel's side of the box route, mounted under `/sandbox/` on the one kernel listener. Every request must come
 // through the launcher (its key in `x-aidenhq-launcher`, else 403); every box route then verifies the box's sandbox
@@ -34,7 +34,7 @@ type SandboxDeps = {
   read: Identity["readSandboxToken"];
   codeHost: CodeHost;
   git: GitCache;
-  // The repos legacy scope lets a session reach (the agents orgs, the product repo, the repos listed for the Maintainer
+  // The repos a run may reach (the agents orgs, the product repo, the repos listed for the Maintainer
   // or Ship, and `local/*`; never the instance repo). Default deny.
   listed(repo: string): boolean;
   // The repos a run's computer may also read (the instance repo too); absent, the same as `listed`.
@@ -46,10 +46,8 @@ type SandboxDeps = {
   // A box's token ask refused because the repository is not on the agents' list (`false`: one for it worked): a line on the
   // GitHub connection naming the list. The box's own refusal is unchanged.
   scopeNeed?(repo: string, needed: boolean): Promise<void>;
-  // Why this run gets no GitHub read token (legacy's caller checks), or undefined.
+  // Why this run gets no GitHub read token, or undefined.
   tokenRefusal(c: SandboxCaller): Promise<string | undefined>;
-  tools: ReadTools;
-  render: RenderResult;
   // An agent box's MCP calls (ADR 0024), answered as the attempt that holds its work item.
   agentCalls?: AgentCalls;
   // The comments that reach an agent's run while it runs (ADR 0024).
@@ -91,9 +89,8 @@ const digest = (s: string) => createHash("sha256").update(s).digest();
 // GitHub names compare without case: a link's `Aiden-HQ/AidenHQ` is the run's `aiden-hq/aidenhq`.
 // The local code host's `local` owner is exact: only GitHub names fold case.
 const sameRepo = (a: string, b: string) => a === b || (!a.startsWith("local/") && !b.startsWith("local/") && a.toLowerCase() === b.toLowerCase());
-/** Whether this box was given `repo`: an agent run's named repos, a coding session's own repo or its `also`. */
-const givenRepo = (spec: SessionRow, repo: string): boolean =>
-  spec.mode === "agent" ? spec.repos.some((r) => sameRepo(r, repo)) : sameRepo(spec.repo, repo) || spec.also.some((r) => sameRepo(r, repo));
+/** Whether this box was given `repo`: one its run's task named. */
+const givenRepo = (spec: SessionRow, repo: string): boolean => spec.repos.some((r) => sameRepo(r, repo));
 
 export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
   const fromLauncher = (req: Request) => {
@@ -119,17 +116,20 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
         return { c, spec: undefined, model: spec.success && spec.data.recipe.model === true, module: spec.success ? spec.data.module : undefined };
       }
       if (c.kind !== "session") return { c, spec: undefined };
-      const { rows } = await tx.query("select spec, provider, agent_id::text as agent_id from core.sandboxes where workspace_id = $1 and id = $2 and gen = $3", [c.ws, c.sandbox, c.gen]);
+      const { rows } = await tx.query(
+        "select spec, provider, agent_id::text as agent_id, case when run_state ? 'spendLimit' then coalesce(run_state->'spendLimit'->>'id', '') end as spend_limit_id from core.sandboxes where workspace_id = $1 and id = $2 and gen = $3",
+        [c.ws, c.sandbox, c.gen],
+      );
       if (!rows[0]) return { refused: "ended" };
       const spec = SessionRow.safeParse(rows[0].spec);
-      if (spec.success) return { c, spec: spec.data, provider: String(rows[0].provider), agentId: typeof rows[0].agent_id === "string" ? rows[0].agent_id : undefined };
+      if (spec.success) return { c, spec: spec.data, provider: String(rows[0].provider), agentId: typeof rows[0].agent_id === "string" ? rows[0].agent_id : undefined, spendLimitId: typeof rows[0].spend_limit_id === "string" ? rows[0].spend_limit_id : undefined };
       const why = `its session record no longer parses (${(sessionRowError(rows[0].spec) ?? "").slice(0, 300)})`;
       await tx.query(
         `update core.sandboxes set stop_reason = 'fault', run_state = coalesce(run_state, '{}'::jsonb) || jsonb_build_object('stalled', $4::text), updated_at = now()
          where workspace_id = $1 and id = $2 and gen = $3 and state in ('launching', 'running') and stop_reason is null`,
         [c.ws, c.sandbox, c.gen, why],
       );
-      console.error(`sandbox: ${c.sandbox} generation ${c.gen} stopped: ${why}`);
+      log("error", "sandbox", `${c.sandbox} generation ${c.gen} stopped: ${why}`);
       return { refused: "record" };
     });
     if ("refused" in out && out.refused === "record") d.wake();
@@ -140,7 +140,7 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     const out = await resolve(req);
     return "refused" in out ? undefined : out;
   };
-  type Who = { c: SandboxCaller; spec: SessionRow | undefined; provider?: string; model?: boolean; module?: string | undefined; agentId?: string | undefined };
+  type Who = { c: SandboxCaller; spec: SessionRow | undefined; provider?: string; model?: boolean; module?: string | undefined; agentId?: string | undefined; spendLimitId?: string | undefined };
   const box = (h: (who: Who, req: Request, params: Record<string, string>) => Promise<Response>) => async (req: Request, params: Record<string, string>) => {
     if (!fromLauncher(req)) return status(403, "forbidden");
     const who = await resolve(req);
@@ -153,10 +153,10 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     }
     return h(who, req, params);
   };
-  // An agent run on a plan calls its box tools' models (self-review) on that plan; a coding session on the Claude plan calls none here.
-  const boxProvider = (s: { spec: SessionRow; provider?: string | undefined }): BoxProvider | undefined =>
-    s.provider === "openrouter" ? "openrouter" : (s.provider === "chatgpt" || s.provider === "claude") && s.spec.mode === "agent" ? s.provider : undefined;
-  const session = (who: Who) => (who.c.kind === "session" && who.spec ? { c: who.c, spec: who.spec, provider: who.provider, agentId: who.agentId } : undefined);
+  // An agent run on a plan calls its box tools' models (self-review) on that plan.
+  const boxProvider = (s: { provider?: string | undefined }): BoxProvider | undefined =>
+    s.provider === "openrouter" || s.provider === "chatgpt" || s.provider === "claude" ? s.provider : undefined;
+  const session = (who: Who) => (who.c.kind === "session" && who.spec ? { c: who.c, spec: who.spec, provider: who.provider, agentId: who.agentId, spendLimitId: who.spendLimitId } : undefined);
 
   const models: SandboxRoute[] = MODEL_ROUTES.map((route) => ({
     method: "POST",
@@ -164,12 +164,11 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     maxBody: BOX_BODY_MAX,
     stream: true,
     handler: box(async (who, req) => {
-      // A model check calls any model the install's list prices (legacy's `check` token), billed to the check's envelope.
+      // A model check calls any model the install's list prices, billed to the check's envelope.
       if (who.c.kind === "check") return who.model && who.c.envelope ? forwardModel({ env: { ws: who.c.ws, id: who.c.envelope }, models: null, route, req, token: bearer(req) ?? "", ...(who.module ? { affinity: `${who.c.ws}:check:${who.module}` } : {}) }, { ...d.gateway, store }) : status(403, "forbidden");
       const s = session(who);
       if (!s || !s.c.envelope) return status(403, "forbidden");
-      // The provider the session was launched on: OpenRouter, or for an agent run its plan. A coding session on the owner's
-      // Claude plan calls Anthropic itself, on the login its box mounts: it has no model calls here.
+      // The provider the run was launched on: OpenRouter, or its plan.
       const provider = boxProvider(s);
       if (!provider) return status(403, `a session on ${s.provider} calls its vendor itself`);
       // A task that now holds outside code spends nothing more of the owner's Claude plan (ADR 0022).
@@ -177,42 +176,40 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
       // An agent box searches the web as its agent may now (its `web.search` grant, checked on use), never on an untrusted task
       // (ADR 0022: it reaches no connection either).
       const ref = s.c.ref;
-      const web = s.spec.mode === "agent" && s.spec.web && !s.c.untrusted && ref !== null && (await store.tx(async (tx) => (await authorize(tx, ref, { connection: "web", tool: "search" }, await d.gateway.limits(tx, ref.ws))).kind !== "refused"));
+      const web = s.spec.web && !s.c.untrusted && ref !== null && (await store.tx(async (tx) => (await authorize(tx, ref, { connection: "web", tool: "search" }, await d.gateway.limits(tx, ref.ws))).kind !== "refused"));
       // An agent run waits out a provider pause (its plan limit, a lost sign-in): its box's run state says so, for this generation.
+      // A terminal provider outcome replaces an earlier spend refusal.
       const box = { ws: s.c.ws, id: s.c.sandbox, gen: s.c.gen };
-      const paused = s.spec.mode === "agent" ? (p: Pause) => store.tx(async (tx) => void (await tx.query("update core.sandboxes set run_state = coalesce(run_state, '{}'::jsonb) || jsonb_build_object('paused', $4::jsonb) where workspace_id = $1 and id = $2 and gen = $3", [box.ws, box.id, box.gen, JSON.stringify(p)]))) : undefined;
-      // How the provider's answer ended a call for good, kept in the box's run state for the run's recovery (an agent run's own).
-      const failed = s.spec.mode === "agent" ? (kind: string, message: string) => store.tx(async (tx) => void (await tx.query("update core.sandboxes set run_state = coalesce(run_state, '{}'::jsonb) || jsonb_build_object('provider', $4::jsonb) where workspace_id = $1 and id = $2 and gen = $3", [box.ws, box.id, box.gen, JSON.stringify({ kind, message: message.slice(0, 300) })]))) : undefined;
-      return forwardModel({ env: { ws: s.c.ws, id: s.c.envelope }, models: s.spec.models, route, req, token: bearer(req) ?? "", web, provider, ...(s.agentId ? { affinity: `agent:${s.agentId}` } : {}), ...(paused ? { paused } : {}), ...(failed ? { failed } : {}) }, { ...d.gateway, store });
+      const paused = (p: Pause) => store.tx(async (tx) => void (await tx.query("update core.sandboxes set run_state = (coalesce(run_state, '{}'::jsonb) - 'spendLimit') || jsonb_build_object('paused', $4::jsonb) where workspace_id = $1 and id = $2 and gen = $3", [box.ws, box.id, box.gen, JSON.stringify(p)])));
+      // How the provider's answer ended a call for good, kept in the box's run state for the run's recovery.
+      const failed = (kind: string, message: string) => store.tx(async (tx) => void (await tx.query("update core.sandboxes set run_state = (coalesce(run_state, '{}'::jsonb) - 'spendLimit') || jsonb_build_object('provider', $4::jsonb) where workspace_id = $1 and id = $2 and gen = $3", [box.ws, box.id, box.gen, JSON.stringify({ kind, message: message.slice(0, 300) })])));
+      // The install's own spend refusal is kept in the box's run state so the run records the shared outcome; its fresh id
+      // separates it from an earlier refusal another request saw.
+      const spendLimit = (message: string) => store.tx(async (tx) => void (await tx.query("update core.sandboxes set run_state = ((coalesce(run_state, '{}'::jsonb) - 'paused') - 'provider') || jsonb_build_object('spendLimit', $4::jsonb) where workspace_id = $1 and id = $2 and gen = $3", [box.ws, box.id, box.gen, JSON.stringify({ message: message.slice(0, 300), id: randomUUID() })])));
+      // A request clears only the spend refusal it saw when it began, so an overlapping request that began earlier cannot
+      // erase a newer refusal (each refusal carries its own id; a legacy id-less marker is '').
+      const clearSeen = s.spendLimitId === undefined ? undefined : () => store.tx(async (tx) => void (await tx.query("update core.sandboxes set run_state = coalesce(run_state, '{}'::jsonb) - 'spendLimit' where workspace_id = $1 and id = $2 and gen = $3 and run_state ? 'spendLimit' and coalesce(run_state->'spendLimit'->>'id', '') = $4", [box.ws, box.id, box.gen, s.spendLimitId])));
+      const refused = (code: string, why: string) => (code === "spend_limit" ? spendLimit(why) : (clearSeen?.() ?? Promise.resolve()));
+      return forwardModel({ env: { ws: s.c.ws, id: s.c.envelope }, models: s.spec.models, route, req, token: bearer(req) ?? "", web, ...(s.spec.toolless ? { toolless: true } : {}), provider, ...(s.agentId ? { affinity: `agent:${s.agentId}` } : {}), paused, failed, refused, ...(clearSeen ? { admitted: clearSeen } : {}) }, { ...d.gateway, store });
     }),
   }));
 
   const bundle = box(async (who, req, params) => {
     const s = session(who);
     if (!s) return status(403, "forbidden");
-    // An agent run on a task that now holds code from outside gets no repo, whatever it was launched with.
-    if (s.spec.mode === "agent" && who.c.untrusted) return status(403, "forbidden");
+    // A run on a task that now holds code from outside gets no repo, whatever it was launched with.
+    if (who.c.untrusted) return status(403, "forbidden");
     const repo = `${params["owner"] ?? ""}/${params["repo"] ?? ""}`;
-    // An agent run's repos (ADR 0024) come as a session's `also` do: the default branch, never a branch or base of its own.
-    const code = s.spec.mode === "agent" ? undefined : s.spec;
-    const own = code !== undefined && sameRepo(code.repo, repo);
-    if (!givenRepo(s.spec, repo) || !(await repoScope(repo, { codeHost: d.codeHost, listed: s.spec.mode === "agent" ? (d.clone ?? d.listed) : d.listed }))) return status(403, "forbidden");
+    // An agent run's repos (ADR 0024) come at their default branch, never a branch or base of their own.
+    if (!givenRepo(s.spec, repo) || !(await repoScope(repo, { codeHost: d.codeHost, listed: d.clone ?? d.listed }))) return status(403, "forbidden");
     const have = new URL(req.url).searchParams.get("have") ?? undefined;
     if (have !== undefined && !SHA.test(have)) return status(400, "have must be a full commit sha");
     let made: { file: string; done(): void };
     try {
-      const { defaultBranch } = await d.git.fetch(repo, own ? code.base : undefined);
-      const refs = ["HEAD", `refs/heads/${defaultBranch}`];
-      const extra: string[] = [];
-      if (own) {
-        const branch = `refs/heads/${code.branch}`;
-        if (code.branch !== defaultBranch && (await d.git.has(repo, branch))) refs.push(branch);
-        if (!(await d.git.has(repo, code.base))) return status(409, "the session's base commit is not in its repository");
-        extra.push(code.base);
-      }
-      made = await d.git.bundle(repo, refs, { ...(have ? { have } : {}), extra });
+      const { defaultBranch } = await d.git.fetch(repo);
+      made = await d.git.bundle(repo, ["HEAD", `refs/heads/${defaultBranch}`], { ...(have ? { have } : {}) });
     } catch (e) {
-      console.error(`sandbox: the bundle of ${repo} failed`, e);
+      log("error", "sandbox", `the bundle of ${repo} failed`, e);
       return status(502, "the repository could not be fetched");
     }
     const reader = Bun.file(made.file).stream().getReader();
@@ -242,7 +239,7 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
   // code from outside the repository (`untrusted`, read again after the mint), for a repo outside the scope, and for org `local`.
   // The answer is never logged.
   const appGap = async (repo: string, gap: AppGapKind) => {
-    await d.appNeed?.(repo, gap).catch((err: unknown) => console.error("sandbox: the GitHub App's need was not recorded:", err instanceof Error ? err.message : "failed"));
+    await d.appNeed?.(repo, gap).catch((err: unknown) => log("error", "sandbox", "the GitHub App's need was not recorded:", err));
     return status(gap === "broken" ? 502 : 403, `gh in agent computers needs the GitHub App: ${APP_GAP[gap](repo)}. Tell the owner; this is not a product bug.`);
   };
   const gitToken = box(async (who, req) => {
@@ -261,9 +258,21 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
       const instance = d.instanceRepo?.();
       // Only a caller the GitHub gate lets read records the need: while autonomy is off, and for a third-party module's or
       // recipe-scoped run, it can name any repository and each name would otherwise leave a line and an owner notice. The
-      // refusal it gets is unchanged.
-      if (out.code === "out_of_scope" && !(instance && instance.toLowerCase() === repo.toLowerCase()) && !(await d.tokenRefusal(who.c)))
-        await d.scopeNeed?.(repo, true).catch((err: unknown) => console.error("sandbox: the repository-list need was not recorded:", err instanceof Error ? err.message : "failed"));
+      // refusal it gets is unchanged. A public repository is an upstream lookup, not a work repo to add: no need is
+      // recorded for it, and one an earlier private or failed lookup left is cleared.
+      if (
+        d.scopeNeed &&
+        out.code === "out_of_scope" &&
+        !(instance && instance.toLowerCase() === repo.toLowerCase()) &&
+        !(await d.tokenRefusal(who.c))
+      ) {
+        const isPublic = await d.codeHost.isPublic(repo).catch(() => false);
+        // The lookup awaited GitHub: the repository may have been added meanwhile, and the GitHub gate may have closed
+        // (autonomy off, a recipe-scoped run, or the run becoming untrusted), so read both again before touching the need.
+        const again = await caller(req);
+        if (again && !again.c.untrusted && !d.listed(repo) && !(await d.tokenRefusal(again.c)))
+          await d.scopeNeed(repo, !isPublic).catch((err: unknown) => log("error", "sandbox", "the repository-list need was not recorded:", err));
+      }
       return status(out.code === "unavailable" ? 503 : 403, out.why);
     }
     const refused = await d.tokenRefusal(who.c);
@@ -276,7 +285,7 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     } catch (e) {
       // Only the App gives a box a token: what it lacks is the owner's to fix, said in one line the agent passes on.
       if (e instanceof AppGap) return appGap(repo, e.gap);
-      console.error(`sandbox: no GitHub token for ${repo}:`, e instanceof Error ? e.message : "failed");
+      log("error", "sandbox", `no GitHub token for ${repo}:`, e);
       return status(502, `GitHub could not give a token for ${repo} just now: try again shortly`);
     }
     await d.appNeed?.(repo, null).catch(() => undefined);
@@ -297,7 +306,7 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
   // once it is staged, so a run marked untrusted meanwhile stages nothing.
   const upload = box(async (who, req, params) => {
     const s = session(who);
-    if (!s || s.spec.mode !== "agent" || s.c.untrusted) return status(403, "forbidden");
+    if (!s || s.c.untrusted) return status(403, "forbidden");
     const named = `${params["owner"] ?? ""}/${params["repo"] ?? ""}`;
     const branch = new URL(req.url).searchParams.get("branch") ?? "";
     if (!branchName(branch)) return status(400, "give the branch to publish (?branch=)");
@@ -323,7 +332,7 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
       await d.git.fetch(repo);
       head = await d.git.stage(repo, file, ref);
     } catch (e) {
-      console.error(`sandbox: the upload of ${repo} failed`, e);
+      log("error", "sandbox", `the upload of ${repo} failed`, e);
       return status(502, "the repository could not be fetched");
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -335,23 +344,15 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
   });
 
   const mcp = box(async (who, req) => {
-    const trusted = async () => {
-      const again = await caller(req);
-      return Boolean(again && !again.c.untrusted);
-    };
-    if (who.spec?.mode === "agent") return d.agentCalls ? serveAgentMcp(who.c, req, { calls: d.agentCalls, again: async () => (await caller(req))?.c }) : status(503, "this kernel answers no agent box");
-    return serveMcp(who.c, req, {
-      tools: d.tools,
-      render: d.render,
-      trusted,
-    });
+    if (!who.spec) return status(403, "forbidden");
+    return d.agentCalls ? serveAgentMcp(who.c, req, { calls: d.agentCalls, again: async () => (await caller(req))?.c }) : status(503, "this kernel answers no agent box");
   });
 
   // An agent run's inbox: only an agent box asks, as the attempt that holds its work item now.
   const wakes = inputWakes(store);
   const input = (ack: boolean) =>
     box(async (who, req) => {
-      if (who.spec?.mode !== "agent") return status(403, "forbidden");
+      if (!who.spec) return status(403, "forbidden");
       if (!d.agentInbox) return status(503, "this kernel answers no agent box");
       return ack ? serveAck(who.c, req, { inbox: d.agentInbox }) : serveInput(who.c, req, { inbox: d.agentInbox, wakes, again: async () => (await caller(req))?.c });
     });
@@ -369,7 +370,7 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
 
   // An agent run's live text, published as the attempt that holds its work item now: a preview only, never kept.
   const streamed = box(async (who, req) => {
-    if (who.spec?.mode !== "agent" || who.c.kind !== "session") return status(403, "forbidden");
+    if (!who.spec || who.c.kind !== "session") return status(403, "forbidden");
     if (!who.c.ref) return status(503, "the run is between attempts; retry shortly");
     const body = StreamText.safeParse(await req.json().catch(() => undefined));
     if (!body.success) return status(400, "send {text}");
@@ -377,13 +378,13 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     return new Response(null, { status: 204 });
   });
 
-  // A module's box op (legacy's job tools, same path): only a trusted session whose work item an attempt holds now asks, and the
+  // A module's box op: only a trusted session whose work item an attempt holds now asks, and the
   // module answers from the kernel's record of that attempt, never from what the box names. The answer may hold a released
   // secret, so it is never logged or cached.
   const boxOp = box(async (who, req, params) => {
     const s = session(who);
     const op = d.boxOp;
-    // A coding session's or an agent run's box (legacy's job tools were its agents' own); never an untrusted one.
+    // An agent run's box; never an untrusted one.
     if (!s || !op || s.c.untrusted) return status(403, "forbidden");
     if (!s.c.ref) return new Response("the session's work item is between attempts; retry shortly", { status: 503, headers: { "retry-after": "2" } });
     const module = params["module"] ?? "";
@@ -392,8 +393,7 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     const body: unknown = await req.json().catch(() => undefined);
     // An agent run's repos are brought at their default branch's head (ADR 0024), but onto its task's workspace, which keeps
     // what earlier runs left checked out: they started at that head only in the first box on a fresh workspace.
-    const repos = s.spec.mode === "agent" ? { repos: s.spec.repos, defaultBase: await firstOnVolume(s.c) } : { repos: [s.spec.repo], defaultBase: s.spec.base === s.spec.computerFrom };
-    const r = await op(s.c.ref, module, name, body, { sandbox: s.c.sandbox, gen: s.c.gen, ...repos });
+    const r = await op(s.c.ref, module, name, body, { sandbox: s.c.sandbox, gen: s.c.gen, repos: s.spec.repos, defaultBase: await firstOnVolume(s.c) });
     // The box is read again before the answer leaves: a session ended, relaunched or marked untrusted meanwhile gets nothing.
     const again = await caller(req);
     if (!again || again.c.kind !== "session" || again.c.untrusted || again.c.ref?.attempt !== s.c.ref.attempt) return status(403, "forbidden");
@@ -433,6 +433,14 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     // A long poll: the connection may stay silent until a comment arrives.
     { method: "GET", pattern: "/sandbox/input", stream: true, handler: input(false) },
     { method: "POST", pattern: "/sandbox/input/ack", maxBody: 4096, handler: input(true) },
+    {
+      method: "POST", pattern: "/sandbox/input/rotated", maxBody: 4096,
+      handler: box(async (who) => {
+        if (!who.spec) return status(403, "forbidden");
+        if (!d.agentInbox) return status(503, "this kernel answers no agent box");
+        return serveRotated(who.c, { inbox: d.agentInbox });
+      }),
+    },
     { method: "POST", pattern: "/sandbox/stream", maxBody: STREAM_MAX, handler: streamed },
     { method: "GET", pattern: "/sandbox/git/:owner/:repo/bundle", stream: true, handler: bundle },
     { method: "POST", pattern: "/sandbox/git/:owner/:repo/publish", maxBody: BOX_BODY_MAX, handler: upload },

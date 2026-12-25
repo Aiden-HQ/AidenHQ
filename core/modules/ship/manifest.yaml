@@ -1,9 +1,8 @@
-# Ported from modules/ship/module.yaml (phase 3b Task 7). The legacy service's polling loop, outbox, state file and HTTP
-# surface are gone: the subscriber returns keyed effects applied with its checkpoint, state is in mod_ship, and the Engineer
-# takes each fix as work in its computer. Merges and PR facts are the code host's tools (src/codehost.ts).
+# The subscriber returns keyed effects applied with its checkpoint, state is in mod_ship, and the code agent
+# (the core setting `code_agent`, the Engineer by default) takes each fix as work in its computer. Merges and PR facts are the code host's tools (src/codehost.ts).
 protocol: 2
 version: 1.0.0
-core: ^2.2.0
+core: ^3.21.0
 name: ship
 title: Ship
 description: "Takes each pull request on the repositories you add from open to merged: fixes red checks and review findings, re-runs CI, merges once checks pass and nudges or closes quiet contributor PRs."
@@ -11,14 +10,13 @@ license: MIT
 requires:
   - github
   - code-review
-  - engineering
   - board
 connections:
   ship:
     transport: { kind: worker }
     returns: untrusted
     tools:
-      read: [ship_config, ship_status]
+      read: [ship_config, ship_status, ship_propose]
       write: [ship_configure]
     sends:
       ship_configure: { none: "changes Ship's own settings; nothing leaves the workspace" }
@@ -37,6 +35,7 @@ settings:
     repos: /repos
     # The github module's change feed reads the repos listed here, so Ship receives their events.
     read_by: [github]
+    feed_repos: /repos
     default:
       defaults: cautious
       repos: {}
@@ -58,10 +57,13 @@ settings:
 provides: [publish_facts]
 migrations: true
 # Event receipts: the log keeps 14 days, so a position is never delivered again after that.
+# A closed PR's rows go 90 days after it closed (`closed_at`, null while it is open or handed back: a hand-back is kept so a reopen can read it).
 retention:
   - { table: deliveries, time_column: at, days: 21 }
-legacy_import:
-  files: [data/modules/ship/ship/state.json]
+  - { table: adoptions, time_column: closed_at, days: 90 }
+  - { table: fixes, time_column: closed_at, days: 90 }
+  - { table: repairs, time_column: closed_at, days: 90 }
+  - { table: asks, time_column: closed_at, days: 90 }
 worker: { entry: src/worker.ts }
 # The board's page: per-repo settings, the kill switch and the PRs on hold. `ship` and `ship_paused` are edited here alone (the
 # page only proposes: the owner's Save applies it, and a loosening is the owner's own save).
@@ -73,21 +75,25 @@ pages:
     connection: ship
     static: true
     view: ui://ship/page
-    tools: [ship_config, ship_configure, ship_status]
+    tools: [ship_config, ship_propose, ship_status]
     settings: [ship, ship_paused]
 # Ship's own calls outside an attempt. The merge, the conflict repair and its upkeep writes are the code host's gated writes
 # (`tools.gated`): each is bound to the head Ship names and checked at intent and again right before sending, so they go with
 # no agent and no review (src/repair.ts for the repair).
 calls:
-  as: ship
+  as: ship-engine
+  # Ship's calls ran as the teammate before the engine got its own identity: carry the owner's saved enablement and
+  # grant restrictions to ship-engine once, and revoke the engine's tools from Sam.
+  migrate_from: ship
   paused_by: ship_paused
-  github: [pr_state, pr_changes, pr_head_moved, repo_permission, workflow_run, pr_merge, pr_repair_plan, pr_apply_repair, pr_retarget, pr_update_branch, pr_rerun, pr_update, pr_note, pr_assign, pr_request_review, pr_close, branch_sweep, branch_delete, pr_resolve_thread]
-  # The GitHub App's own approving review (the App-only connection: never the owner's sign-in).
-  github_approve: [pr_approve]
-  # The approval check's own tools. Ship never requires the module: with it off or absent, Ship works unchanged.
-  approval_carry: [approval_carry_dismiss, approval_carry_verify, approval_carry_status]
-  # A fork's pull request is reviewed once by code review before Ship does anything else with it (a one-off review, never gating).
-  code_review: [code_review_run, code_review_runs]
+  tools:
+    github: [pr_state, pr_changes, pr_head_moved, repo_permission, workflow_run, pr_merge, pr_repair_plan, pr_apply_repair, pr_retarget, pr_update_branch, pr_rerun, pr_update, pr_note, pr_assign, pr_request_review, pr_close, branch_sweep, branch_delete, pr_resolve_thread]
+    # The GitHub App's own approving review (the App-only connection: never the owner's sign-in).
+    github_approve: [pr_approve]
+    # The approval check's own tools. Ship never requires the module: with it off or absent, Ship works unchanged.
+    approval_carry: [approval_carry_dismiss, approval_carry_verify, approval_carry_status]
+    # A fork's pull request is reviewed once by code review before Ship does anything else with it (a one-off review, never gating).
+    code_review: [code_review_run, code_review_runs]
 agents:
   ship:
     name: Sam
@@ -97,22 +103,33 @@ agents:
     skills: []
     connections:
       ship: [ship_config, ship_status, ship_configure]
-      github: [github_issue_read, pr_close, pr_state, pr_changes, pr_head_moved, repo_permission, workflow_run, pr_merge, pr_repair_plan, pr_apply_repair, pr_retarget, pr_update_branch, pr_rerun, pr_update, pr_note, pr_assign, pr_request_review, branch_sweep, branch_delete, pr_resolve_thread]
-      # Ship's own approving review (its `calls`, made as this agent): gated by its own recheck.
-      github_approve: [pr_approve]
-      approval_carry?: [approval_carry_dismiss, approval_carry_verify, approval_carry_status]
-      code_review: [code_review_run, code_review_runs]
-      apps?: [app_view, web_view]
+      # Read-only PR evidence for the teammate: the PR itself, its merge-relevant state, and its net change.
+      github: [github_issue_read, pr_state, pr_changes]
     teammate:
       job: Release manager
+      does: Watches pull requests and releases, and says what is held.
       sample: Invoices export v2 merged at 06:10.
       face: { hair: short, accessory: cap, body: none, skin: 4, hair_color: 4, palette: 4 }
     effort: high
+  ship-engine:
+    name: Ship engine
+    title: Holds Ship's own grants on merging, repairing and approving pull requests; no task is ever filed for it.
+    description: The identity Ship's own code acts as to read pull requests, merge, repair conflicts, approve, re-run checks, update and sweep branches, ask code review for a fork and run the approval check. It runs no loop and no model reads what it fetches.
+    reports_to: chief-of-staff
+    internal: true
+    connections:
+      # The github source's designated read: the kernel hands this module the feed's events only while its agent holds it.
+      github: [github_issue_read, pr_state, pr_changes, pr_head_moved, repo_permission, workflow_run, pr_merge, pr_repair_plan, pr_apply_repair, pr_retarget, pr_update_branch, pr_rerun, pr_update, pr_note, pr_assign, pr_request_review, pr_close, branch_sweep, branch_delete, pr_resolve_thread]
+      github_approve: [pr_approve]
+      approval_carry?: [approval_carry_dismiss, approval_carry_verify, approval_carry_status]
+      code_review: [code_review_run, code_review_runs]
 # Ship's clock, with no agent and no review: the PRs waiting on time (a merge to ask again, a re-run past its grace, a
 # wedged run) and, once a day, the quiet-PR nudges and closes and the branch sweep (src/duties.ts).
 ticks:
   minute:
     schedule: "* * * * *"
+# The change feed covers the repos this module's settings list while it is loaded (`feed_repos` on those settings).
+feeds: [github.feed]
 subscribes:
   # The core's own task events: a fix task's id is learned from its marker (the push gate's `filedOn`).
   # A fix task that ended or was reopened rounds its PR again (its fix may have pushed nothing); so does Ship's repair check ending.
@@ -146,7 +163,7 @@ subscribes:
         - codehost.pr_changed
       resource: "*"
   # The feed's snapshot of a repo's open PRs (at least every 15 minutes): a PR Ship holds that changed or is gone is due a round
-  # (src/subscriber.ts `onState`). State only, so a retention gap loses nothing: it moves past one itself, and the next snapshot
+  # (src/intake.ts `onState`). State only, so a retention gap loses nothing: it moves past one itself, and the next snapshot
   # shows what drifted. The commands stay on `github` above, which keeps every event.
   "*":
     handler: on_state
@@ -155,8 +172,7 @@ subscribes:
       kind: [github.pr_state]
       resource: "*"
   # Ship's own events: its tick (`ticks:` above) and `ship.due` (the event handlers' ask for the work pass: the pending events that
-  # read GitHub and the rounds put off, src/subscriber.ts `drainPending`, duties.ts `onTick`), and the kernel's word on one of its
-  # writes that did not deliver.
+  # read GitHub and the rounds put off, duties.ts `onTick`), and the kernel's word on how its named writes ended (work.ts `onOutcome`).
   ship:
     handler: on_ship
     filter:

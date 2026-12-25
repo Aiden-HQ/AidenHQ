@@ -1,22 +1,26 @@
-// A module's page (#/agents/modules/<name>/<tab>): what it is and whether it runs, its pages, its contents (connections, routines,
+// An add-on's page (#/agents/modules/<name>/<tab>): what it is and whether it runs, its pages, its contents (connections, routines,
 // README), its settings and what changed.
-import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { HttpStatusError, SignInRequired } from "./kernel";
-import { settingsApi, type RevisionRow } from "./kernel-settings";
+import { useState, type ReactNode } from "react";
+import { HttpStatusError } from "./kernel";
 import { displayName } from "./connection-groups";
 import { actionOf } from "./Connections";
-import { modulesApi, type ModuleContents } from "./kernel-modules";
+import { ADDON_STATE, CONNECTION_STATE } from "../../sdk/src/state-names";
+import { modulesApi, type ConsentShown, type ModuleContents } from "./kernel-modules";
 import { cronText } from "./settings-format";
-import { useEvents } from "./events";
 import { ModuleSettings } from "./module-settings";
 import { ModuleShare } from "./ModuleShare";
 import { AdvisoryBanner, ModuleStatus, moduleState, pinned, publisher, useModuleSwitch } from "./ModuleParts";
 import { SavedReceipt, type useLiveSave } from "./live-save";
-import { QUERIES, useQuery } from "./queries";
+import { QUERIES, moduleContentsQuery, moduleRevisionsQuery, settingsQuery } from "./queries";
+import { useQuery } from "./cache";
 import { SkeletonLines } from "./Skeleton";
-import { Banner, Button, Disclosure, EmptyState, Monogram, PageHeader, Section, StatusDot, Tabs, hueClass, type StatusTone } from "./ui";
-import { ago } from "./util";
+import { Banner, Button, Dialog, Disclosure, EmptyState, Tag, Monogram, PageHeader, Section, StatusDot, Tabs, hueClass, type StatusTone } from "./ui";
+import { ago, errText, isRecord } from "./util";
 import "./modules.css";
+
+type Pin = { url: string; path: string; sha: string };
+/** The marketplace pin a module runs at, when it has one. */
+const PinOf = (v: unknown): Pin | undefined => (isRecord(v) && typeof v.url === "string" && typeof v.path === "string" && typeof v.sha === "string" ? { url: v.url, path: v.path, sha: v.sha } : undefined);
 
 export type ModuleTab = "overview" | "contents" | "settings" | "changes";
 const TABS = [["overview", "Overview"], ["contents", "Contents"], ["settings", "Settings"], ["changes", "Changes"]] as const;
@@ -29,26 +33,26 @@ function Card({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-export function ModulePage({ name, tab, onSignIn }: { name: string; tab: ModuleTab; go?: (hash: string) => void; onSignIn: () => void }) {
-  const q = useQuery(QUERIES.modules, onSignIn);
-  const pages = useQuery(QUERIES.pages, onSignIn).data?.pages ?? [];
-  useEvents(["settings", "fleet"], q.reload);
-  const sw = useModuleSwitch(q.reload, onSignIn);
-  const conns = useQuery(QUERIES.connections, onSignIn);
-  useEvents(["connections"], conns.reload);
+export function ModulePage({ name, tab }: { name: string; tab: ModuleTab }) {
+  const q = useQuery(QUERIES.modules);
+  const pages = useQuery(QUERIES.pages).data?.pages ?? [];
+  const sw = useModuleSwitch(q.reload);
+  const conns = useQuery(QUERIES.connections);
   const [updating, setUpdating] = useState(false);
   const [problem, setProblem] = useState("");
+  // The update (or a review of access at the running pin) the owner is reading: its pin, and what it hands out on this server.
+  const [review, setReview] = useState<{ pin: Pin; got?: ConsentShown } | null>(null);
   const m = q.data?.modules.find((x) => x.name === name);
   if (!q.data)
     return (
       <main className="mods">
-        {q.error ? <EmptyState action={<button className="btn" onClick={() => void q.reload()}>Try again</button>}><strong>Couldn't load this module.</strong> {q.error}</EmptyState> : <SkeletonLines lines={6} />}
+        {q.error ? <EmptyState action={<button className="btn" onClick={() => void q.reload()}>Try again</button>}><strong>Couldn't load this page.</strong> {q.error}</EmptyState> : <SkeletonLines lines={6} />}
       </main>
     );
   if (!m)
     return (
       <main className="mods">
-        <EmptyState action={<a className="btn" href="#/agents/modules">Back to Modules</a>}><strong>No module called {name}.</strong> It may have been removed, or the link has a typo.</EmptyState>
+        <EmptyState action={<a className="btn" href="#/agents/add?view=installed">Back to Installed</a>}><strong>Nothing called {name} is here.</strong> It may have been removed, or the link has a typo.</EmptyState>
       </main>
     );
   const s = moduleState(m);
@@ -56,18 +60,30 @@ export function ModulePage({ name, tab, onSignIn }: { name: string; tab: ModuleT
   const need = [...(conns.data?.tiles ?? []), ...(conns.data?.added ?? [])].find((t) => t.module === m.name && t.view.action && t.view.state !== "connected" && t.view.state !== "disabled");
   const mine = pages.filter((p) => p.module === m.name);
   const pin = pinned(m);
-  // Moves the module to the pin the banner showed; a listing that moved since is read again, never installed unseen.
+  const current = PinOf(m.source);
+  // Opens the update's consent: the pin run as an install here and rolled back, with the lines new against the running pin.
+  const read = async (pin: Pin) => {
+    setReview({ pin });
+    setProblem("");
+    try {
+      setReview({ pin, got: await modulesApi.updateConsent(m.name, pin) });
+    } catch (e) {
+      setProblem(e instanceof HttpStatusError ? e.body.why : errText(e));
+      if (e instanceof HttpStatusError && e.code === "moved") await q.reload();
+    }
+  };
+  // Moves the module to the pin the dialog showed, with what it showed; a listing that moved since is read again, never installed unseen.
   const update = async () => {
-    if (!m.newer) return;
+    if (!review?.got) return;
     setUpdating(true);
     setProblem("");
     try {
-      sw.live.adopt((await modulesApi.update(m.name, m.newer)).revision);
+      sw.live.adopt((await modulesApi.update(m.name, review.pin, review.got.effective)).revision);
+      setReview(null);
       await q.reload();
     } catch (e) {
-      if (e instanceof SignInRequired) onSignIn();
-      else {
-        setProblem(e instanceof HttpStatusError ? e.body.why : (e as Error).message);
+      {
+        setProblem(e instanceof HttpStatusError ? e.body.why : errText(e));
         if (e instanceof HttpStatusError && e.code === "moved") await q.reload();
       }
     } finally {
@@ -77,22 +93,41 @@ export function ModulePage({ name, tab, onSignIn }: { name: string; tab: ModuleT
   return (
     <main className={`mods ${hueClass(m.name)}`}>
       <PageHeader
-        crumb={<><a href="#/agents/modules">Modules</a> / {m.title}</>}
+        crumb={<><a href="#/agents/add?view=installed">Installed</a> / {m.title}</>}
         face={<Monogram name={m.title} size={44} />}
         title={m.title}
         status={<><ModuleStatus s={s} /><span className="mod-meta"><span>{publisher(m)}</span></span></>}
         sub={m.description}
-        actions={<>{m.on && need && actionOf(need, true)}<span className="mod-switch">{m.on ? "On" : "Off"}{sw.switchFor(m)}</span></>}
+        actions={<>{m.on && need && actionOf(need, true)}<span className="mod-switch">{m.on ? ADDON_STATE.on : ADDON_STATE.off}{sw.switchFor(m)}</span></>}
       />
       {sw.dialog}
-      {m.why && <Banner tone="danger">{m.why}</Banner>}
+      {m.why && <Banner tone="danger" action={m.why.includes("access_changed") && current ? <Button size="sm" variant="primary" onClick={() => void read(current)}>Review access</Button> : undefined}>{m.why}</Banner>}
       {m.advisories.map((a) => <AdvisoryBanner key={a.id} m={m} a={a} />)}
       {m.newer && (
-        <Banner action={<Button size="sm" variant="primary" disabled={updating} onClick={() => void update()}>{updating ? "Updating…" : "Update"}</Button>}>
-          A newer version of {m.title} is available from its marketplace, at commit <code>{m.newer.sha.slice(0, 10)}</code>. Updating keeps it {m.on ? "on" : "off"} and you can undo it for 30 seconds.
-          {problem && <span role="status"> {problem}</span>}
+        <Banner action={<Button size="sm" variant="primary" onClick={() => void read(m.newer!)}>Update</Button>}>
+          A newer version of {m.title} is available from its source, at commit <code>{m.newer.sha.slice(0, 10)}</code>. Updating keeps it {m.on ? "on" : "off"} and you can undo it for 30 seconds.
         </Banner>
       )}
+      <Dialog
+        open={review !== null}
+        onClose={() => setReview(null)}
+        title={`Update ${m.title}`}
+        actions={<><Button variant="quiet" onClick={() => setReview(null)}>Cancel</Button><Button variant="primary" disabled={updating || !review?.got} onClick={() => void update()}>{updating ? "Updating…" : "Update"}</Button></>}
+      >
+        <section aria-label="What it can do">
+          {review?.got ? (
+            <ul className="lib-plan">
+              {review.got.consent.lines.map((l, i) => (
+                <li key={i} className={`lib-line ${l.class}`}>
+                  <span className="lib-line-text">{l.text}</span>
+                  {review.got?.added.includes(l.text) && <Tag tone="needs">New</Tag>}
+                </li>
+              ))}
+            </ul>
+          ) : !problem && <p className="mod-none" role="status">Checking what it gets on this server…</p>}
+          {problem && <Banner tone="danger">{problem}</Banner>}
+        </section>
+      </Dialog>
       <div className="mod-saved"><SavedReceipt live={sw.live} /></div>
       <div>
         <Tabs<ModuleTab> label="Section" value={tab} tabs={TABS} href={(k) => `#/agents/modules/${m.name}${k === "overview" ? "" : `/${k}`}`} />
@@ -110,14 +145,14 @@ export function ModulePage({ name, tab, onSignIn }: { name: string; tab: ModuleT
                   ))}
                 </div>
               ) : (
-                <p className="mod-none">{m.on ? "This module has no page of its own." : "Its pages show in the sidebar once it is on."}</p>
+                <p className="mod-none">{m.on ? "It has no page of its own." : "Its pages show in the sidebar once it is set up."}</p>
               )}
             </Section>
           </div>
           <div className="mod-side">
             <Card title="If you turn it off">
-              <p>Its agents, routines and connections stop. Their tasks and the module's data are kept; turning it back on resumes.</p>
-              {m.neededBy.length > 0 && <p><b>Also stops:</b> {m.neededBy.map((n, i) => <span key={n}>{i > 0 && ", "}<a href={`#/agents/modules/${n}`}>{n}</a></span>)}, which {m.neededBy.length > 1 ? "need" : "needs"} it.</p>}
+              <p>Its agents, repeating tasks and connections stop. Their tasks and its data are kept; turning it back on resumes.</p>
+              {m.neededBy.length > 0 && <p><b>Stays on:</b> {m.neededBy.map((n, i) => <span key={n}>{i > 0 && ", "}<a href={`#/agents/modules/${n}`}>{n}</a></span>)}, which {m.neededBy.length > 1 ? "need" : "needs"} it and may not work without it.</p>}
             </Card>
             {m.requires.length > 0 && (
               <Card title="Needs">
@@ -137,9 +172,9 @@ export function ModulePage({ name, tab, onSignIn }: { name: string; tab: ModuleT
           </div>
         </div>
       )}
-      {tab === "contents" && <Contents name={m.name} live={sw.live} onSignIn={onSignIn} share={m.tier === "local" ? <Section title="Share"><ModuleShare m={m} onSignIn={onSignIn} /></Section> : undefined} />}
-      {tab === "settings" && <ModuleSettings scope={m.name} onSignIn={onSignIn} />}
-      {tab === "changes" && <ModuleChanges name={m.name} title={m.title} onSignIn={onSignIn} />}
+      {tab === "contents" && <Contents name={m.name} live={sw.live} share={m.tier === "local" ? <Section title="Share"><ModuleShare m={m} /></Section> : undefined} />}
+      {tab === "settings" && <ModuleSettings scope={m.name} />}
+      {tab === "changes" && <ModuleChanges name={m.name} title={m.title} />}
     </main>
   );
 }
@@ -147,32 +182,23 @@ export function ModulePage({ name, tab, onSignIn }: { name: string; tab: ModuleT
 const shown = (v: unknown) => (v === null || v === undefined || v === "" ? "nothing" : typeof v === "string" ? v : JSON.stringify(v));
 
 /** The module's own revisions: its on/off and every one of its settings, newest first, with who and where it was made. */
-function ModuleChanges({ name, title, onSignIn }: { name: string; title: string; onSignIn: () => void }) {
-  const [rows, setRows] = useState<{ revision: RevisionRow; titles: Map<string, string> }[] | null>(null);
-  const [error, setError] = useState("");
-  const load = useCallback(async () => {
-    try {
-      const [scope, own] = await Promise.all([settingsApi.read(name), settingsApi.revisions(`module:${name}`)]);
-      const titles = new Map(scope.rows.map((r) => [r.key, r.decl?.title ?? r.key]));
-      const byId = new Map([...scope.revisions, ...own.revisions].map((r) => [r.id, r]));
-      setRows([...byId.values()].sort((a, b) => b.seq - a.seq).map((revision) => ({ revision, titles })));
-      setError("");
-    } catch (e) {
-      if (e instanceof SignInRequired) onSignIn();
-      else setError(e instanceof Error ? e.message : String(e));
-    }
-  }, [name, onSignIn]);
-  useEffect(() => void load(), [load]);
-  useEvents(["settings"], load);
+function ModuleChanges({ name, title }: { name: string; title: string }) {
+  const scopeQ = useQuery(settingsQuery(name));
+  const ownQ = useQuery(moduleRevisionsQuery(name));
+  const scope = scopeQ.data;
+  const own = ownQ.data;
+  const error = scopeQ.error || ownQ.error;
+  const titles = new Map(scope?.rows.map((r) => [r.key, r.decl?.title ?? r.key]));
+  const rows = scope && own ? [...new Map([...scope.revisions, ...own.revisions].map((r) => [r.id, r])).values()].sort((a, b) => b.seq - a.seq) : null;
   if (error) return <EmptyState><strong>Couldn't load the changes.</strong> {error}</EmptyState>;
   if (!rows) return <SkeletonLines lines={3} />;
   if (!rows.length) return <EmptyState><strong>No changes yet.</strong> Turning {title} on or off, or changing one of its settings, shows up here.</EmptyState>;
   return (
     <ul className="mod-changes">
-      {rows.map(({ revision: r, titles }) => (
+      {rows.map((r) => (
         <li key={r.id}>
           <span className="mod-change-what">
-            {r.changes.map((c) => (c.subject === `module:${name}` ? `${title} turned ${(c.after as { on?: boolean } | null)?.on ? "on" : "off"}` : `${titles.get(c.subject) ?? c.subject}: ${shown(c.before)} → ${shown(c.after)}`)).join("; ")}
+            {r.changes.map((c) => (c.subject === `module:${name}` ? `${title} turned ${(isRecord(c.after) && c.after.on) ? "on" : "off"}` : `${titles.get(c.subject) ?? c.subject}: ${shown(c.before)} → ${shown(c.after)}`)).join("; ")}
             {r.undoes ? " (undone)" : ""}
           </span>
           <span className="mod-change-who">{r.by.name}, {ago(r.at)}</span>
@@ -182,16 +208,15 @@ function ModuleChanges({ name, title, onSignIn }: { name: string; title: string;
   );
 }
 
-const CONN: Record<ModuleContents["connections"][number]["status"], [StatusTone, string]> = { connected: ["ok", "Connected"], needs_connect: ["needs", "Needs connecting"], problem: ["failed", "Problem"], disabled: ["idle", "Off"] };
+const CONN: Record<ModuleContents["connections"][number]["status"], [StatusTone, string]> = { connected: ["ok", CONNECTION_STATE.connected], needs_connect: ["needs", CONNECTION_STATE.notConnected], problem: ["failed", CONNECTION_STATE.needsFix], disabled: ["idle", ADDON_STATE.off] };
 
 /** What the module brings: its connections (each opens the Connections door), its routines (Pause and Resume save at once) and its README. */
-function Contents({ name, live, onSignIn, share }: { name: string; live: ReturnType<typeof useLiveSave>; onSignIn: () => void; share?: ReactNode }) {
-  const [c, setC] = useState<ModuleContents | null>(null);
-  const [error, setError] = useState("");
-  const load = useCallback(() => modulesApi.contents(name).then((r) => (setC(r), setError("")), (e) => (e instanceof SignInRequired ? onSignIn() : setError(e instanceof Error ? e.message : String(e)))), [name, onSignIn]);
-  useEffect(() => void load(), [load]);
-  useEvents(["connections", "settings", "fleet"], load);
-  if (error) return <EmptyState><strong>Couldn't load what this module brings.</strong> {error}</EmptyState>;
+function Contents({ name, live, share }: { name: string; live: ReturnType<typeof useLiveSave>; share?: ReactNode }) {
+  const q = useQuery(moduleContentsQuery(name));
+  const c = q.data ?? null;
+  const error = q.error;
+  const load = q.reload;
+  if (error) return <EmptyState><strong>Couldn't load what this brings.</strong> {error}</EmptyState>;
   if (!c) return <SkeletonLines lines={5} />;
   const pause = async (r: ModuleContents["routines"][number]) => {
     if (await live.save([{ subject: { kind: "schedule", schedule: r.id, field: "paused" }, value: !r.paused, base: r.revs.paused }])) await load();
@@ -205,7 +230,7 @@ function Contents({ name, live, onSignIn, share }: { name: string; live: ReturnT
               {c.agents.map((a) => (
                 <a key={a.key} className="mod-row" href={`#/agents/all/${a.key}`}>
                   <span className="mod-row-title">{a.name}</span>
-                  <span className="mod-row-meta"><StatusDot tone={a.on ? "working" : "idle"}>{a.on ? "On" : "Paused or not hired"}</StatusDot></span>
+                  <span className="mod-row-meta"><StatusDot tone={a.on ? "working" : "idle"}>{a.on ? "On" : "Paused or not added"}</StatusDot></span>
                 </a>
               ))}
             </div>
@@ -223,8 +248,8 @@ function Contents({ name, live, onSignIn, share }: { name: string; live: ReturnT
             </div>
           )}
         </Section>
-        <Section title="Routines" count={c.routines.length || undefined}>
-          {!c.routines.length ? <p className="mod-none">No routines.</p> : (
+        <Section title="Repeating tasks" count={c.routines.length || undefined}>
+          {!c.routines.length ? <p className="mod-none">No repeating tasks.</p> : (
             <div className="mod-rows">
               {c.routines.map((r) => (
                 <div key={r.id} className="mod-row-with-action">

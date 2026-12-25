@@ -2,9 +2,10 @@ import { z } from "zod";
 import { read } from "../events/index.ts";
 import type { Identity } from "../identity/index.ts";
 import type { StreamBus as LoopStream } from "../loop/index.ts";
-import { TaskId, WorkspaceId } from "../kinds/index.ts";
+import { TaskId, WorkspaceId, log } from "../kinds/index.ts";
+import { singleFlight } from "../proc/index.ts";
 import type { Store } from "../store/index.ts";
-import { type RawRoute } from "./route.ts";
+import { rawRoute, type RawRoute } from "./route.ts";
 
 const BOARD_EVENTS = ["approvals", "tasks", "chat", "fleet", "connections", "setup", "home", "settings", "updates", "apps"] as const;
 type BoardEvent = (typeof BOARD_EVENTS)[number];
@@ -14,23 +15,26 @@ const APP_STATUS = new Set(["app.deploying", "app.deployed", "app.incident", "ap
 export type StreamBus = Pick<LoopStream, "subscribe">;
 
 /** The Board names one log event reaches. `chatTasks` are the task ids that are one of an agent's chats. */
-export function boardEventOf(kind: string, task?: string | null, chatTasks?: ReadonlySet<string>): BoardEvent[] {
+function boardEventOf(kind: string, task?: string | null, chatTasks?: ReadonlySet<string>): BoardEvent[] {
   const is = (...p: string[]) => p.some((x) => kind.startsWith(`${x}.`));
   const names: BoardEvent[] = [];
   if (is("decision", "write")) names.push("approvals", "home");
   if (is("task", "comment", "attempt")) names.push("tasks", "home");
   if (is("task", "comment") && task && chatTasks?.has(task)) names.push("chat");
+  // A module's question to the owner, asked or ended: it shows in the lead's chat and in Needs you.
+  if (kind === "question.open" || kind === "question.answered" || kind === "question.expired" || kind === "question.withdrawn") names.push("chat", "tasks", "home");
   if (is("attempt", "agent", "module")) names.push("fleet");
   // A second account's sign-in is an account event, not a status change: the page waiting on it wakes on either.
-  if (kind === "connection.status" || kind === "connection.account") names.push("connections", "home");
+  if (kind === "connection.status" || kind === "connection.account" || kind === "connection.signin_failed") names.push("connections", "home");
   // A connection's web hosts ride the board read (`appHosts`), which opens links in the vendor's app.
   if (kind === "connection.hosts") names.push("tasks");
   // A source that fell behind or was repaired changes the Connections page's warehouse sources.
   if (kind === "source.resync_needed" || kind === "source.resynced" || kind === "source.replayed") names.push("connections");
   if (is("setup")) names.push("setup", "home");
-  if (kind === "settings.changed") names.push("settings");
-  // Home's Since digest lists the owner's notices; its Today card is the board's own calendar slot (`board.today`).
-  if (kind === "notice.owner" || kind === "board.today") names.push("home");
+  // A host-applied setting settles later, on the updater's answer: the Settings page waits on `settings.applied`.
+  if (kind === "settings.changed" || kind === "settings.applied") names.push("settings");
+  // Home's Today card is the board's own calendar slot.
+  if (kind === "board.today") names.push("home");
   // Settings' Updates row (the running release, the updater's last error) changes with a release that settled or a problem an update found.
   if (kind === "upgrade.problem" || kind === "deploy.settled") names.push("updates");
   // An app's state changed (a deploy under way or done, an outage or its recovery): the Apps page reads it again.
@@ -90,14 +94,8 @@ function sse(req: Request, open: (sink: Sink) => (() => void) | Promise<() => vo
   const body = new ReadableStream<Uint8Array>({
     async start(c) {
       ctl = c;
-      let checking = false;
-      timer = setInterval(() => {
-        if (checking) return;
-        checking = true;
-        alive()
-          .then((ok) => (ok ? sink.send(frame("ping", {})) : finish()), finish)
-          .finally(() => (checking = false));
-      }, pingMs);
+      const check = singleFlight(() => alive().then((ok) => (ok ? sink.send(frame("ping", {})) : finish()), finish));
+      timer = setInterval(() => void check.run(), pingMs);
       const untrack = track(sink);
       req.signal.addEventListener("abort", finish);
       try {
@@ -143,7 +141,7 @@ export function startHub(store: Store, o: { pingMs?: number } = {}): Hub {
   const frames = (rows: Awaited<ReturnType<typeof batch>>["rows"], chatTasks: ReadonlySet<string>) =>
     rows.flatMap((e) => {
       const names = boardEventOf(e.kind, e.taskId, chatTasks);
-      const conn = e.kind === "connection.status" || e.kind === "connection.account" ? ConnectionIds.safeParse(e.body) : undefined;
+      const conn = e.kind === "connection.status" || e.kind === "connection.account" || e.kind === "connection.signin_failed" ? ConnectionIds.safeParse(e.body) : undefined;
       const data = { ...(e.taskId ? { task: e.taskId } : {}), ...(conn?.success ? { connection: conn.data.connection, module: conn.data.module, ...(conn.data.account ? { account: conn.data.account } : {}) } : {}) };
       return names.map((n, i) => frame(n, data, i === names.length - 1 ? e.position : undefined));
     });
@@ -166,7 +164,7 @@ export function startHub(store: Store, o: { pingMs?: number } = {}): Hub {
     const room = rooms.get(ws);
     // A failed read ends the room's streams: each reconnects from the last position it was sent, so nothing is skipped.
     if (room) void serial(room, () => advance(ws, room)).catch((err: unknown) => {
-      console.error("board sse: read failed", err);
+      log("error", "board sse", "read failed", err);
       for (const s of [...room.sinks]) s.end();
     });
   };
@@ -227,7 +225,7 @@ export function startHub(store: Store, o: { pingMs?: number } = {}): Hub {
     ready: listening.then(() => undefined),
     stream: (req, ws, alive, lastId) => sse(req, (sink) => join(ws, sink, lastId), { pingMs, track, alive }),
     taskStream: (req, ws, task, { bus, alive }) =>
-      sse(req, (sink) => bus.subscribe(ws, task, (e) => sink.send("done" in e ? frame("done", { attempt: e.attempt }) : frame("delta", { attempt: e.attempt, delta: e.delta }))), { pingMs, track, alive }),
+      sse(req, (sink) => bus.subscribe(ws, task, (e) => sink.send("done" in e ? frame("done", { attempt: e.attempt }) : "step" in e ? frame("step", { attempt: e.attempt, step: e.step }) : frame("delta", { attempt: e.attempt, delta: e.delta }))), { pingMs, track, alive }),
     async close() {
       for (const s of [...all]) s.end();
       rooms.clear();
@@ -249,8 +247,8 @@ export function sseRoutes(store: Store, hub: Hub, bus: StreamBus, identity: Pick
     return s?.role === "owner" && s.workspace === ws;
   };
   return [
-    { method: "GET", path: "/api/events", auth: "session", raw: async (req, ctx) => hub.stream(req, ctx.ws, aliveFor(req, ctx.ws), lastEventId(req)) },
-    {
+    rawRoute({ method: "GET", path: "/api/events", auth: "session", raw: async (req, ctx) => hub.stream(req, ctx.ws, aliveFor(req, ctx.ws), lastEventId(req)) }),
+    rawRoute({
       method: "GET",
       path: "/api/tasks/:id/stream",
       auth: "session",
@@ -260,6 +258,6 @@ export function sseRoutes(store: Store, hub: Hub, bus: StreamBus, identity: Pick
         if (!task.success || !found) return Response.json({ code: "not_found", why: "no such task" }, { status: 404 });
         return hub.taskStream(req, ctx.ws, task.data, { bus, alive: aliveFor(req, ctx.ws) });
       },
-    },
+    }),
   ];
 }

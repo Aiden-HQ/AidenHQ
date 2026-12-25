@@ -1,8 +1,7 @@
 // A scriptable fake box for the launcher tests. It reads /aidenhq-out/session.json and runs the `;`-separated steps of its
-// `prompt`: progress, checkpoint, model, messages, env, connect=host:port,.., listen=port, wait=name (writes at-<name> to the out folder, then waits for the test's go-<name>), symlink, linkresult=path, resumed, term, sleep=seconds, result. Steps run in order;
-// a prompt without `result` exits without one. The default is `progress;checkpoint;result`.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
-import { createServer as httpServer } from "node:http";
+// `prompt`: progress, model, messages, env, connect=host:port,.., listen=port, wait=name (writes at-<name> to the out folder, then waits for the test's go-<name>), symlink, linkresult=path, sleep=seconds, result. Steps run in order;
+// a prompt without `result` exits without one. The default is `progress;result`.
+import { appendFileSync, existsSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { connect, createServer } from "node:net";
 
 const out = "/aidenhq-out";
@@ -20,10 +19,6 @@ const tryConnect = (target: string) =>
 
 const steps: Record<string, (arg: string) => Promise<void> | void> = {
   progress: () => appendFileSync(`${out}/progress.jsonl`, `${JSON.stringify({ at: new Date().toISOString(), step: "hello" })}\n`),
-  checkpoint: () => {
-    mkdirSync(`${out}/checkpoint/1`, { recursive: true });
-    writeFileSync(`${out}/checkpoint/1/manifest.json`, JSON.stringify({ n: 1, at: new Date().toISOString(), head: "0".repeat(40), base: spec.base, dirtyHash: "none" }));
-  },
   model: async () => {
     const r = await fetch(`${base}/api/v1/responses`, {
       method: "POST",
@@ -56,13 +51,6 @@ const steps: Record<string, (arg: string) => Promise<void> | void> = {
   },
   // result.json as a link to a file on the host: a launcher that follows it would read the host's file.
   linkresult: (arg) => symlinkSync(arg, `${out}/result.json`),
-  resumed: () => writeFileSync(`${out}/resumed.json`, readFileSync("/aidenhq-in/checkpoint/manifest.json", "utf8")),
-  // A ttyd stand-in: answers only to its own Basic credential, which it publishes in term.json as the runner does.
-  term: () => {
-    writeFileSync(`${out}/term.json`, JSON.stringify({ address: "0.0.0.0", port: 7681, username: "aidenhq", credential: "s3cret" }));
-    const want = `Basic ${Buffer.from("aidenhq:s3cret").toString("base64")}`;
-    httpServer((req, res) => (req.headers.authorization === want ? res.writeHead(200).end("terminal") : res.writeHead(401).end("no"))).listen(7681, "0.0.0.0");
-  },
   wait: async (arg) => {
     writeFileSync(`${out}/at-${arg}`, "1");
     while (!existsSync(`${out}/go-${arg}`)) await new Promise((r) => setTimeout(r, 50));
@@ -71,11 +59,11 @@ const steps: Record<string, (arg: string) => Promise<void> | void> = {
   result: () =>
     writeFileSync(
       `${out}/result.json`,
-      JSON.stringify({ exit: "done", base: spec.base, head: null, dirty: false, commits: 0, diffstat: { files: 0, added: 0, removed: 0 }, final: "ok", evidence: [], checkpoint: 1, harnessSession: null, steered: [] }),
+      JSON.stringify({ exit: "done", final: "ok", harnessSession: null, steered: [] }),
     ),
 };
 
-for (const step of String(spec.prompt || "progress;checkpoint;result").split(";")) {
+for (const step of String(spec.prompt || "progress;result").split(";")) {
   const [name = "", arg = ""] = step.trim().split("=");
   const run = steps[name];
   if (!run) throw new Error(`unknown step ${name}`);

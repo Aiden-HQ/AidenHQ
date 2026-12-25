@@ -1,22 +1,22 @@
 import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
-import type { Http } from "../http/index.ts";
-import { AgentId, refuse, TaskId, type Refusal, type WorkspaceId } from "../kinds/index.ts";
+import { readJson, type Http } from "../http/index.ts";
+import { AgentId, refuse, TaskId, type Refusal, type WorkspaceId, log } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 
-// The test user's sessions (app_page_canary; ported from legacy kernel/src/test-session.ts and its routes). One non-owner
+// The test user's sessions (app_page_canary). One non-owner
 // identity the owner names (setting test_user: { email, apps }), signed in only by the kernel, only for the open task of the
 // agent whose `app_page_canary` call is in flight, at one of the named apps, for 15 minutes, in a live-app mode the gate's test
 // door enforces on every request. It is no account: there is no `core.users` row, Board session or gate session for it, so
 // no other surface holds anything to accept, and `visitorOf` refuses its email on the visitor door, My apps and Access.
-// The handoff code is spent once at the test door, and only then is the session token made. No code, token or cookie is
+// The handoff code is spent once at the pass door, and only then is the session token made. No code, token or cookie is
 // stored or logged: the rows (hashes only) are the audit.
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
-/** How long a canary's session lives (legacy: app_page_canary's is always 15 minutes). */
+/** How long a canary's session lives (app_page_canary's is always 15 minutes). */
 const SESSION_MS = 15 * 60_000;
 /**
- * How long a handoff code lives: single use, bound to its app and state, and as long as the session (legacy gave it a minute):
+ * How long a handoff code lives: single use, bound to its app and state, and as long as the session:
  * the launcher may still be pulling the browser's image when it is minted, and the run's revoke ends both.
  */
 const CODE_MS = SESSION_MS;
@@ -87,7 +87,7 @@ export async function mintTestSession(d: Deps, a: { agent: AgentId; task: TaskId
     [d.ws, sha256(code), sha256(state), new Date(Date.now() + CODE_MS), a.agent, a.task, a.app, host, tu.email, a.mode, expires],
   );
   const id = String(rows[0]?.id);
-  console.log(JSON.stringify({ msg: "test session minted", session: id, agent: a.agent, task: a.task, app: a.app, mode: a.mode, expires: expires.toISOString() }));
+  log("info", "modhost", "test session minted", { session: id, agent: a.agent, task: a.task, app: a.app, mode: a.mode, expires: expires.toISOString() });
   return { id, expires: expires.toISOString(), code, state };
 }
 
@@ -97,7 +97,7 @@ export async function endTestSession(d: Db, id: string, reason: string): Promise
     "update core.test_sessions set revoked_at = now(), revoke_reason = $3, code_hash = null, state = null, code_expires_at = null where workspace_id = $1 and id = $2 and revoked_at is null",
     [d.ws, id, reason],
   );
-  if (r.rowCount) console.log(JSON.stringify({ msg: "test session revoked", session: id, reason }));
+  if (r.rowCount) log("info", "modhost", "test session revoked", { session: id, reason });
   return Boolean(r.rowCount);
 }
 
@@ -133,7 +133,7 @@ async function redeemTestCode(d: Deps, q: { code: string; app: string; state: st
 }
 
 /**
- * The test door asking whether a cookie's token is a live test session for `app`. Re-checked on every request: the setting
+ * The pass door asking whether a cookie's token is a live test session for `app`. Re-checked on every request: the setting
  * still names the app and email, and the task is still open and assigned to the agent that minted it (else it ends here).
  */
 export async function checkTestSession(d: Deps, q: { token: string; app: string }): Promise<Live | { status: 401 | 409 }> {
@@ -161,7 +161,7 @@ export async function checkTestSession(d: Deps, q: { token: string; app: string 
   return { email: r.email, app: r.app, expires: r.expires_at.toISOString(), mode: r.mode };
 }
 
-/** The app a test door host names (`<app>.canary.localhost[:port]`), or undefined. */
+/** The app a pass door host names (`<app>.canary.localhost[:port]`), or undefined. */
 export const canaryApp = (host: string) => /^([a-z][a-z0-9-]{1,30})\.canary\.localhost(?::\d{1,5})?$/.exec(host.toLowerCase())?.[1];
 
 /** The gate's two test-session routes, behind the gate secret like every other gate route. */
@@ -170,20 +170,20 @@ export function mountTestSessions(http: Http, d: Deps, isGate: (req: Request) =>
   const hidden = () => new Response("not found", { status: 404 });
   http.route("POST", "/v1/gate/test-session/redeem", async (req) => {
     if (!isGate(req)) return hidden();
-    const q = z.object({ code: z.string().min(16).max(200), app: z.string().regex(APP), state: z.string().regex(/^[0-9a-f]{32}$/) }).safeParse(await req.json().catch(() => undefined));
-    if (!q.success) return json(400, { why: "send code, app and state" });
-    const r = await redeemTestCode(d, q.data);
+    const q = await readJson(req, z.object({ code: z.string().min(16).max(200), app: z.string().regex(APP), state: z.string().regex(/^[0-9a-f]{32}$/) }));
+    if (!q) return json(400, { why: "send code, app and state" });
+    const r = await redeemTestCode(d, q);
     return r ? json(200, r) : json(401, { why: "this sign-in is used or expired" });
   });
   http.route("POST", "/v1/gate/test-session/check", async (req) => {
     if (!isGate(req)) return hidden();
-    const q = z.object({ token: z.string().min(1).max(200), app: z.string().regex(APP) }).safeParse(await req.json().catch(() => undefined));
-    if (!q.success) return json(400, { why: "send token and app" });
+    const q = await readJson(req, z.object({ token: z.string().min(1).max(200), app: z.string().regex(APP) }));
+    if (!q) return json(400, { why: "send token and app" });
     try {
-      const r = await checkTestSession(d, q.data);
+      const r = await checkTestSession(d, q);
       return "status" in r ? json(r.status, { why: r.status === 409 ? "that session is for another app" : "no test session" }) : json(200, r);
     } catch (e) {
-      console.error("test session check failed", e);
+      log("error", "modhost", "test session check failed", e);
       return json(503, { why: "the session could not be checked: try again" });
     }
   });

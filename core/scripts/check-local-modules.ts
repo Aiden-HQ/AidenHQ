@@ -1,5 +1,5 @@
 import { join, resolve } from "node:path";
-import { checkLocalModules } from "../src/cutover/check-local.ts";
+import { checkLocalModules } from "../src/modhost/index.ts";
 
 // Checks an instance checkout's local modules against the product's official ones. Usage: bun core/scripts/check-local-modules.ts <instance dir>
 const instance = Bun.argv[2];

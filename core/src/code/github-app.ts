@@ -1,8 +1,11 @@
+import { HostFns } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import type { WorkspaceId } from "../kinds/index.ts";
-import { HostRefused, reportNeed, type ModuleHost, type Vault } from "../modhost/index.ts";
+import { HostRefused, moduleSecretName, reportNeed, type ModuleHost, type Vault } from "../modhost/index.ts";
 import { APP_GAP, APP_SETUP, AppGap, githubCodeHost, type AppGapKind } from "../sandbox/index.ts";
 import type { Store } from "../store/index.ts";
+import { provides } from "./codehost.ts";
+import { log } from "../kinds/index.ts";
 
 // The install's own GitHub App (docs/design/github-identity.md), made from the board with GitHub's manifest flow: the github module's
 // setup steps build the manifest and send the owner's browser to GitHub, and these host functions turn GitHub's one-time code into
@@ -73,7 +76,7 @@ export function scopeNeed(store: Store, ws: WorkspaceId): (repo: string, needed:
       await clear(store, ws, had.filter((k) => k === key));
       return;
     }
-    const r = await store.tx((tx) => reportNeed(tx, ws, CONNECTION, key, { label: "Add the repository", value: `${repo} is not one of the repositories agents work on: add it in the GitHub module's settings`, hint: "#/agents/modules/github" }));
+    const r = await store.tx((tx) => reportNeed(tx, ws, CONNECTION, key, { label: "Add the repository", value: `${repo} is not one of the repositories agents work on: add it in the GitHub settings`, hint: "#/agents/modules/github" }));
     if ("kind" in r && r.code !== "unknown_connection") throw new Error(r.why);
   };
 }
@@ -104,7 +107,7 @@ export function bindAppSetup(host: ModuleHost, store: Store, vault: Vault, o: { 
   const api = o.api ?? "https://api.github.com";
   const fetchImpl = o.fetchImpl ?? fetch;
   const ws = host.registry.ws;
-  const codeHost = (m: { tier: string; manifest: { provides?: string[] | undefined } }) => m.tier === "official" && m.manifest.provides?.includes("publish_facts") === true;
+  const publisher = provides("publish_facts");
   // Create and Remove change the id and key as one pair: one at a time (two tabs' Creates can't interleave), and a half-written pair is removed.
   let changing: Promise<unknown> = Promise.resolve();
   const serial = <T>(f: () => Promise<T>): Promise<T> => {
@@ -131,7 +134,7 @@ export function bindAppSetup(host: ModuleHost, store: Store, vault: Vault, o: { 
   };
   host.registerHostFn(
     "codehost.app_create",
-    z.strictObject({ code: z.string().regex(/^[\w-]{1,200}$/) }),
+    HostFns["codehost.app_create"].args,
     async (call, args) => {
       setupOnly(call.op);
       const { code } = z.object({ code: z.string() }).parse(args);
@@ -142,19 +145,19 @@ export function bindAppSetup(host: ModuleHost, store: Store, vault: Vault, o: { 
       if (!app.success) throw new HostRefused("GitHub's answer had no App key: start again");
       await saveAppPair(String(app.data.id), app.data.pem);
       await clear(store, ws, (await needKeys(store, ws)).filter((k) => k === NEED));
-      console.log(`github app created: ${app.data.slug} (${app.data.id})`);
+      log("info", "github app created", `${app.data.slug} (${app.data.id})`);
       return { slug: app.data.slug, owner: app.data.owner?.login ?? "" };
     },
-    codeHost,
+    publisher,
   );
   // An App the owner already has (made by an organization's owner or App manager): its id and key, pasted on the setup page as the
   // github module's own secrets (the kernel's alone, as any paste), are checked against GitHub and only then become the install's App.
   host.registerHostFn(
     "codehost.app_adopt",
-    z.strictObject({}),
+    HostFns["codehost.app_adopt"].args,
     async (call) => {
       setupOnly(call.op);
-      const pasted = { id: `secrets/${call.module.name}/github_app_id`, key: `secrets/${call.module.name}/github_app_key` };
+      const pasted = { id: moduleSecretName(call.module.name, "github_app_id"), key: moduleSecretName(call.module.name, "github_app_key") };
       const id = vault.get(pasted.id)?.trim() ?? "";
       const key = vault.get(pasted.key) ?? "";
       if (!id || !key) throw new HostRefused("paste the App's ID and its private key first");
@@ -171,25 +174,25 @@ export function bindAppSetup(host: ModuleHost, store: Store, vault: Vault, o: { 
       await vault.put(pasted.id, "");
       await vault.put(pasted.key, "");
       await clear(store, ws, (await needKeys(store, ws)).filter((k) => k === NEED));
-      console.log(`github app adopted: ${who.id}`);
+      log("info", "github app adopted", `${who.id}`);
       const slug = who.login.replace(/\[bot\]$/, "");
       return { slug, said: `Saved the App ${slug}. Next: install and test it under "GitHub App for agents".` };
     },
-    codeHost,
+    publisher,
   );
-  // Whether the install already has an App (one carried over from legacy has no remembered name): Create never replaces it.
+  // Whether the install already has an App (an App made outside AidenHQ has no remembered name): Create never replaces it.
   host.registerHostFn(
     "codehost.app_exists",
-    z.strictObject({}),
+    HostFns["codehost.app_exists"].args,
     async (call) => {
       setupOnly(call.op);
       return { exists: Boolean(vault.get(ID)?.trim() || vault.get(KEY)?.trim()) };
     },
-    codeHost,
+    publisher,
   );
   host.registerHostFn(
     "codehost.app_remove",
-    z.strictObject({}),
+    HostFns["codehost.app_remove"].args,
     async (call) => {
       setupOnly(call.op);
       await serial(async () => {
@@ -199,15 +202,15 @@ export function bindAppSetup(host: ModuleHost, store: Store, vault: Vault, o: { 
       });
       // Nothing asks the App any more, so what it was missing is moot; a box's next refusal says so again.
       await clear(store, ws, await needKeys(store, ws));
-      console.log("github app removed");
+      log("info", "code", "github app removed");
       // `slug` empty: the setup's remembered App name is cleared, so the page opens at Create again.
       return { slug: "" };
     },
-    codeHost,
+    publisher,
   );
   host.registerHostFn(
     "codehost.app_test",
-    z.strictObject({}),
+    HostFns["codehost.app_test"].args,
     async (call) => {
       setupOnly(call.op);
       const gh = githubCodeHost((name) => vault.get(name), { api, fetchImpl });
@@ -236,6 +239,6 @@ export function bindAppSetup(host: ModuleHost, store: Store, vault: Vault, o: { 
       if (unchecked.length) throw new HostRefused(`GitHub didn't answer for ${unchecked.join(", ")} just now: press Test again shortly`);
       return { slug, said: `The App ${slug} works and is installed on ${installed.join(", ")}.` };
     },
-    codeHost,
+    publisher,
   );
 }

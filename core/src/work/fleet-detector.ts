@@ -1,20 +1,22 @@
 import { z } from "zod";
 import { LoggedRow, type Logged } from "../events/index.ts";
-import { WorkspaceId } from "../kinds/index.ts";
-import type { Tx } from "../store/index.ts";
-import { Selector } from "./selector.ts";
-import { moduleOwnsEvent, moduleReadable, moduleSelects, routesOf, RELEASE, type ModuleGate } from "./subscribe.ts";
+import { WorkspaceId, OWNER_AUTHOR_SQL, OPEN_TASK } from "../kinds/index.ts";
+import { cut, LIMIT, type List, type Tx } from "../store/index.ts";
+import { Selector } from "@aidenhq/core-sdk";
+import { moduleOwnsEvent, moduleReadable, moduleSelects, routesOf, RELEASE, type ModuleGate } from "./subscribe/deliver.ts";
+import { gapMs, kernelHeartbeat, type Gap } from "./heartbeat.ts";
+import { failureKey } from "./failure-key.ts";
 
-// The legacy Fleet Steward detector's rules that no core mechanism owns (modules/fleet-steward/service/src/detector.ts), read from
-// the core's own rows at each `fleet_status`: thresholds as legacy had them. Each list holds at most LIMIT rows (`more` when cut)
-// and each row its `since`, the time its condition began (legacy's incident `at`). The rest of legacy's rules are lists in
+// The Fleet Steward detector's rules that no core mechanism owns, read from
+// the core's own rows at each `fleet_status`. Each list holds at most LIMIT rows (`more` when cut)
+// and each row its `since`, the time its condition began. The rest are lists in
 // fleet.ts or other parts of the core own them (the tool audit records which).
 
-const MIN = 60_000;
-const HOUR = 60 * MIN;
-const DAY = 24 * HOUR;
-const LIMIT = 20;
-const TITLE = 120;
+export const MIN = 60_000;
+export const HOUR = 60 * MIN;
+export const DAY = 24 * HOUR;
+/** The most characters of a task title a fleet list shows. */
+export const TITLE = 120;
 /** The same failure on n distinct tasks within windowMs is one component's outage; at most `lookups` recent failures are read. */
 const SHARED_FAIL = { n: 3, windowMs: 30 * MIN, lookups: 30 };
 /** The same ending on one task, n times within spanMs, the newest within freshMs (a loop still going). */
@@ -23,7 +25,7 @@ const REPEAT_FAILS = { n: 3, spanMs: 30 * MIN, freshMs: HOUR };
 const PING_PONG = { n: 5, spanMs: 12 * HOUR };
 /** A run with no known timeout, running this long (a run parked on an answer or an approval waits by design: not one). */
 const STUCK_RUN_MS = 180 * MIN;
-/** n refusals on one task and tool within windowMs, with nothing let through since, quiet for quietMs (legacy: the reviewer's). */
+/** n refusals on one task and tool within windowMs, with nothing let through since, quiet for quietMs. */
 const REJECT_LOOP = { n: 5, windowMs: 7 * DAY, quietMs: HOUR };
 /** A write with the AI reviewer, undecided this long (a review normally takes seconds to a few minutes). */
 const REVIEW_STALL_MS = 15 * MIN;
@@ -37,21 +39,24 @@ const SPEND_FLOOR_USD = 10;
 /** Ended outcomes (a refused effect or source item) are listed this long; open ones (poison, a gap) until resolved. */
 const DROPPED_MS = 7 * DAY;
 
-/** A module subscription with events waiting this long is behind (the legacy readers view's window). */
+/** A module subscription with events waiting this long of delivery uptime is behind. */
 const LAG_MS = 10 * MIN;
-/** The most log events one waiting count reads (legacy's scan bound), so a stale cursor cannot walk the whole log on every poll. */
+/** The most log events one waiting count reads, so a stale cursor cannot walk the whole log on every poll. */
 const WAITING_SCAN = 50_000;
+/** Queued owner notices still retrying after this long are a delivery backlog. */
+const NOTICE_BACKLOG_MS = 15 * MIN;
 
-type List<T> = { items: T[]; more: boolean };
-const cut = <T>(all: T[]): List<T> => ({ items: all.slice(0, LIMIT), more: all.length > LIMIT });
 const age = (t: Date, now: Date) => now.getTime() - t.getTime();
 
 /** An error's text with its ids, hashes, task names and numbers folded (an HTTP status kept), so the same failure groups. */
-export const normalizeError = (e: string): string =>
+const normalizeError = (e: string): string =>
   e.toLowerCase().replace(/[0-9a-f]{8}-[0-9a-f-]{27}|\b[0-9a-f]{7,}\b|[a-z]{2,5}-\d+|\d+/g, (m) => (/^[1-5]\d\d$/.test(m) ? m : "#")).replace(/\s+/g, " ").trim().slice(0, 160);
 
-const Ended = z.object({ number: z.coerce.number(), agent: z.string(), why: z.string().nullable(), ended_at: z.date() });
+const Ended = z.object({ number: z.coerce.number(), agent: z.string(), why: z.string().nullable(), code: z.string().nullable(), ended_at: z.date() });
 const Started = z.object({ number: z.coerce.number(), agent: z.string(), started_at: z.date() });
+
+type FeedLag = { subscription: string; reader: string; connection: string; position: string; waiting: number; state: "active" | "behind"; scan?: "cut"; since: Date };
+type RouterLag = { position: string; ahead: number; oldest: Date; age_ms: number };
 
 export type DetectorLists = {
   shared_failures: List<{ why: string; tasks: number[]; count: number; since: Date }>;
@@ -63,11 +68,13 @@ export type DetectorLists = {
   duplicate_tasks: List<{ agent: string; title: string; tasks: number[] }>;
   blocked_cycles: List<{ tasks: number[] }>;
   unanswered_chats: List<{ task: number; agent: string; since: Date }>;
-  feed_lag: List<{ subscription: string; reader: string; connection: string; position: string; waiting: number; state: "active" | "behind"; scan?: "cut"; since: Date }>;
+  feed_lag: List<FeedLag>;
+  router_lag: List<RouterLag>;
   stale_worklist: List<{ module: string; table: string; oldest: Date; owed: number; failing: number }>;
   spend_spike: List<{ day: string; usd: number; average_usd: number; days: number; top_agents: { agent: string; usd: number }[] }>;
   dead_events: List<{ subject: string; reader: string | null; outcome: string; count: number; why: string; since: Date }>;
   routine_lag: List<{ routine: string; subscription: string; state: string; since: Date }>;
+  queued_notices: List<{ count: number; since: Date }>;
 };
 
 /** A module's declared worklists and a read in its own schema: the module host's, through the read gate. */
@@ -77,7 +84,7 @@ export type WorklistPorts = {
 };
 
 const Sub = z.object({ id: z.string(), module: z.string(), handler: z.string(), position: z.coerce.bigint(), filter: Selector, state: z.enum(["active", "behind"]), behind_since: z.date().nullable() });
-type ModuleReader = { subscription: string; reader: string; connection: string; position: string; waiting: number; state: "active" | "behind"; oldest: Date | null; behindSince: Date | null; scan: "complete" | "cut"; cutSince: Date | null };
+type ModuleReader = { subscription: string; reader: string; connection: string; position: string; waiting: number; state: "active" | "behind"; oldest: Date | null; oldestAppended: Date | null; behindSince: Date | null; scan: "complete" | "cut"; cutSince: Date | null };
 
 /** A body `selected()` reads as empty unless every field it knows has the type `Body` declares. */
 const bodyOk = (a: string): string => `(jsonb_typeof(${a}.body) = 'object'
@@ -132,23 +139,38 @@ function candidateWhere(filter: Selector): { sql: string; params: unknown[]; bod
   return { sql: terms.join(" and "), params, body };
 }
 
-/** Events after `after` and up to `head` that the selector's necessary conditions admit, oldest first. */
-async function candidates(tx: Tx, ws: string, after: bigint, head: bigint, filter: Selector, limit: number): Promise<Logged[]> {
+const CandidateRow = LoggedRow.extend({ reachAt: z.date().nullable(), reachAfter: z.coerce.bigint().nullable() });
+
+/** Events after `after` and up to `head` that the selector's necessary conditions admit, oldest first, with the time the router made each readable. */
+async function candidates(tx: Tx, ws: string, after: bigint, head: bigint, filter: Selector, limit: number): Promise<{ event: Logged; available: Date }[]> {
   const where = candidateWhere(filter);
   const table = where.body
     ? `(select l.*, ${bodyOk("l")} as body_ok from events.log l where l.workspace_id = $1 and l.position > $2 and l.position <= $3) e`
     : "events.log e";
   const inRange = "e.workspace_id = $1 and e.position > $2 and e.position <= $3";
   const { rows } = await tx.query(
-    `select e.position, e.source, e.source_id as "sourceId", e.kind, e.actor, e.task_id as "taskId", e.body, e.at from ${table}
+    `select e.position, e.source, e.source_id as "sourceId", e.kind, e.actor, e.task_id as "taskId", e.body, e.at,
+       r.reached_at as "reachAt", r.after_position as "reachAfter"
+     from ${table}
+     left join lateral (
+       select x.reached_at, x.after_position from core.event_reach x
+       where x.workspace_id = e.workspace_id and x.through_position >= e.position
+       order by x.through_position limit 1
+     ) r on true
      where ${inRange}${where.sql ? ` and ${where.sql}` : ""} order by e.position limit $4`,
     [ws, after.toString(), head.toString(), limit, ...where.params],
   );
-  return rows.map((r) => LoggedRow.parse(r));
+  return rows.map((r) => {
+    const x = CandidateRow.parse(r);
+    const { reachAt, reachAfter, ...event } = x;
+    // The after bound is checked here: in SQL it would walk later ranges whenever an early position has no reach row.
+    const reached = reachAfter !== null && reachAfter < event.position ? reachAt : null;
+    return { event, available: reached && reached.getTime() > event.at.getTime() ? reached : event.at };
+  });
 }
 
 /**
- * The core's module subscriptions as the readers view `feedLag` read in legacy: each is `module:<module>:<handler>`, its
+ * The core's module subscriptions as the readers view `feedLag` reads them: each is `module:<module>:<handler>`, its
  * connection from the selector, its checkpoint, and the events after it the selector takes (`waiting`), oldest first.
  * A subscription retention overtook has stopped (`behind`) and keeps its row until it is resynced.
  */
@@ -167,6 +189,7 @@ async function moduleReaders(tx: Tx, ws: string, gate: ModuleGate = {}, only?: s
     const reader = `module:${s.module}:${s.handler}`;
     let waiting = 0;
     let oldest: Date | null = null;
+    let oldestAppended: Date | null = null;
     let cutSince: Date | null = null;
     let scanState: "complete" | "cut" = "complete";
     const canRead = new Map<string, boolean>();
@@ -179,11 +202,15 @@ async function moduleReaders(tx: Tx, ws: string, gate: ModuleGate = {}, only?: s
       const page = await candidates(tx, ws, s.position, head, s.filter, WAITING_SCAN + 1);
       scanState = page.length > WAITING_SCAN ? "cut" : "complete";
       const read = page.length > WAITING_SCAN ? page.slice(0, WAITING_SCAN) : page;
-      if (read.length) cutSince = read.reduce((oldest, e) => (e.at < oldest ? e.at : oldest), read[0]!.at);
-      // Delivery's released-copy gate: only a hand-back the router marked `released` reaches module code.
-      const routes = await routesOf(tx, wsId, read.filter((e) => e.source.startsWith(RELEASE)));
-      for (const e of read) {
-        if (e.source.startsWith(RELEASE) && routes.get(e.position) !== "released") continue;
+      for (const c of read) if (cutSince === null || c.available < cutSince) cutSince = c.available;
+      // Delivery's route gates: only a hand-back the router marked `released` reaches module code, and no withheld or
+      // same-ask duplicate event does.
+      const routes = await routesOf(tx, wsId, read.map((c) => c.event));
+      for (const c of read) {
+        const e = c.event;
+        const route = routes.get(e.position);
+        if (e.source.startsWith(RELEASE) && route !== "released") continue;
+        if (route === "withheld" || route === "duplicate") continue;
         const picked = moduleSelects(e, s.filter, s.module);
         if (picked === undefined) continue;
         if (!(await moduleOwnsEvent(tx, wsId, s.module, e))) continue;
@@ -192,31 +219,91 @@ async function moduleReaders(tx: Tx, ws: string, gate: ModuleGate = {}, only?: s
           if (!canRead.get(picked.source)) continue;
         }
         waiting += 1;
-        if (oldest === null || e.at < oldest) oldest = e.at;
+        if (oldest === null || c.available < oldest) {
+          oldest = c.available;
+          oldestAppended = e.at;
+        }
       }
     }
-    out.push({ subscription: s.id, reader, connection: s.filter.connection, position: s.position.toString(), waiting, state: s.state, oldest, behindSince: s.behind_since, scan: scanState, cutSince });
+    out.push({ subscription: s.id, reader, connection: s.filter.connection, position: s.position.toString(), waiting, state: s.state, oldest, oldestAppended, behindSince: s.behind_since, scan: scanState, cutSince });
   }
   return out;
 }
 
+/** The delivery uptime clock: it starts when the kernel's writers opened, less the host sleeps the heartbeat recorded. */
+type KernelClock = {
+  /** When the delivery clock started: the writers' opening time, else the boot an older kernel recorded. */
+  start: Date;
+  /** Host sleeps detected by the heartbeat, each ending at the beat that saw it. */
+  suspends: Gap[];
+};
+
+/** The kernel's delivery clock from its heartbeat, or null when there is none or it starts after `now` (no time to measure). */
+async function deliveryClock(tx: Tx, ws: string, now: Date): Promise<KernelClock | null> {
+  const hb = await kernelHeartbeat(tx, ws, now);
+  if (!hb) return null;
+  const start = hb.writersAt ?? hb.boot;
+  if (start > now) return null;
+  // A clock set back can leave suspend marks after `now`; they are not evidence for delivery and would hide its lag.
+  return { start, suspends: hb.suspends.filter((s) => s.at.getTime() <= now.getTime()) };
+}
+
 /**
- * The legacy `feedLag` rule: an active subscription with events waiting over ten minutes, and a subscription retention
- * overtook (it stopped until resynced), oldest first; `since` is the oldest waiting event, or when the gap was filed.
+ * Wall time `since` has waited on the delivery clock: waiting before the clock started (a downtime backlog or a held
+ * kernel) and host sleeps since do not count. `since` is the matching effective start (`now - elapsed`), not arrival.
  */
-function feedLag(readers: ModuleReader[], t: number): { subscription: string; reader: string; connection: string; position: string; waiting: number; state: "active" | "behind"; scan?: "cut"; since: Date }[] {
-  const out: { subscription: string; reader: string; connection: string; position: string; waiting: number; state: "active" | "behind"; scan?: "cut"; since: Date }[] = [];
+function deliveryWait(clock: KernelClock, since: Date, now: Date): { elapsed: number; since: Date } {
+  const from = Math.max(since.getTime(), clock.start.getTime());
+  const elapsed = Math.max(0, now.getTime() - from - gapMs(clock.suspends, from, now.getTime()));
+  return { elapsed, since: new Date(now.getTime() - elapsed) };
+}
+
+/**
+ * The `feedLag` rule: an active subscription with events waiting over ten minutes of delivery uptime, and a subscription
+ * retention overtook (it stopped until resynced), oldest first; `since` is the oldest waiting event clamped to the
+ * clock's start and shifted past host sleeps, or when the gap was filed.
+ */
+function feedLag(readers: ModuleReader[], t: number, clock: KernelClock | null): FeedLag[] {
+  const now = new Date(t);
+  const out: FeedLag[] = [];
   for (const r of readers) {
     if (r.state === "behind") out.push({ subscription: r.subscription, reader: r.reader, connection: r.connection, position: r.position, waiting: r.waiting, state: r.state, since: r.behindSince ?? r.oldest ?? new Date(t) });
     else {
       // A cut scan is not an empty queue: its `waiting` is a lower bound, and the oldest candidate says how long the
       // subscription has left events unread even when none of the checked ones matched yet.
       const since = r.oldest ?? (r.scan === "cut" ? r.cutSince : null);
-      if (!since || (r.waiting === 0 && r.scan !== "cut") || t - since.getTime() <= LAG_MS) continue;
-      out.push({ subscription: r.subscription, reader: r.reader, connection: r.connection, position: r.position, waiting: r.waiting, state: r.state, ...(r.scan === "cut" ? { scan: r.scan } : {}), since });
+      if (!since || (r.waiting === 0 && r.scan !== "cut")) continue;
+      const wait = clock ? deliveryWait(clock, since, now) : { elapsed: t - since.getTime(), since };
+      if (wait.elapsed <= LAG_MS) continue;
+      out.push({ subscription: r.subscription, reader: r.reader, connection: r.connection, position: r.position, waiting: r.waiting, state: r.state, ...(r.scan === "cut" ? { scan: r.scan } : {}), since: wait.since });
     }
   }
   return out.sort((a, b) => a.since.getTime() - b.since.getTime());
+}
+
+/**
+ * The router's own backlog: its checkpoint behind the log's head with an unrouted event waiting over LAG_MS of delivery
+ * uptime, aged from when the event was appended. Unrouted events are not readable by any module subscription, so this is a
+ * separate cause from `feed_lag`.
+ */
+async function routerLag(tx: Tx, ws: string, now: Date, clock: KernelClock | null): Promise<RouterLag[]> {
+  const { rows } = await tx.query(
+    `select s.position as router, h.position as head, b.ahead, b.oldest
+     from core.subscriptions s join events.heads h on h.workspace_id = s.workspace_id
+     cross join lateral (
+       -- A receipt's at is when the event was appended, never its backdated event time.
+       select count(*)::int as ahead, min(coalesce(k.at, l.at)) as oldest from events.log l
+       left join events.keys k on k.workspace_id = l.workspace_id and k.source = l.source and k.source_id = l.source_id
+       where l.workspace_id = $1 and l.position > s.position and l.position <= h.position
+     ) b
+     where s.workspace_id = $1 and s.owner_kind = 'router' and s.position < h.position`,
+    [ws],
+  );
+  const row = z.object({ router: z.coerce.bigint(), head: z.coerce.bigint(), ahead: z.number().int().nonnegative(), oldest: z.date().nullable() }).safeParse(rows[0]);
+  if (!row.success || !row.data.oldest) return [];
+  const wait = clock ? deliveryWait(clock, row.data.oldest, now) : { elapsed: now.getTime() - row.data.oldest.getTime(), since: row.data.oldest };
+  if (wait.elapsed <= LAG_MS) return [];
+  return [{ position: row.data.router.toString(), ahead: row.data.ahead, oldest: row.data.oldest, age_ms: wait.elapsed }];
 }
 
 /** How far delivery reads: the router's checkpoint (the log's head when no router runs). */
@@ -231,8 +318,9 @@ async function routed(tx: Tx, ws: string): Promise<bigint> {
 /**
  * What is wrong with each module's delivery now, for the consumer's incident: a subscription stopped behind a retention gap,
  * one holding events it set aside (unresolved poison), and one with an event it takes waiting over ten minutes (the
- * `feed_lag` rule). Only subscriptions with an event older than that below the router's checkpoint are scanned. `unknown`: a
- * scan stopped short with nothing confirmed, so recovery cannot be told.
+ * `feed_lag` rule). Active subscriptions behind the router's checkpoint are scanned whatever an event's age, so events
+ * still waiting inside the lag bound keep recovery from being told. `unknown`: a scan stopped short, or events still
+ * waiting inside the lag bound.
  */
 export async function deliveryTrouble(tx: Tx, ws: string, now: Date, gate: ModuleGate = {}): Promise<Map<string, { why: string[]; unknown: boolean }>> {
   const out = new Map<string, { why: string[]; unknown: boolean }>();
@@ -256,20 +344,37 @@ export async function deliveryTrouble(tx: Tx, ws: string, now: Date, gate: Modul
     of(r.module).why.push(`${r.handler} set aside ${r.count} event(s) it failed three times (replay them once fixed: the Board's Replay, or the settler's fleet_operate replay_events); the newest: ${r.why}`);
   }
   const head = await routed(tx, ws);
-  const old = await tx.query(
-    `select s.id from core.subscriptions s where s.workspace_id = $1 and s.owner_kind = 'module' and (s.state = 'behind' or (s.state = 'active' and s.position < $2
-       and exists (select 1 from events.log e where e.workspace_id = s.workspace_id and e.position > s.position and e.position <= $2 and e.at < $3)))`,
-    [ws, head.toString(), new Date(now.getTime() - LAG_MS)],
+  const clock = await deliveryClock(tx, ws, now);
+  // While the delivery clock is younger than the lag bound no active subscription can lag yet, but one holding unread events
+  // is not caught up: recovery cannot be told, so mark its module unknown without scanning its backlog.
+  const scanActive = clock === null || deliveryWait(clock, clock.start, now).elapsed > LAG_MS;
+  if (!scanActive) {
+    const waiting = await tx.query(
+      `select distinct s.module from core.subscriptions s
+       where s.workspace_id = $1 and s.owner_kind = 'module' and s.state = 'active' and s.position < $2`,
+      [ws, head.toString()],
+    );
+    for (const r of waiting.rows) of(z.string().parse(r.module)).unknown = true;
+  }
+  const unread = await tx.query(
+    `select s.id from core.subscriptions s where s.workspace_id = $1 and s.owner_kind = 'module'
+       and (s.state = 'behind' or (s.state = 'active' and s.position < $2 and $3))`,
+    [ws, head.toString(), scanActive],
   );
-  const ids = old.rows.map((r) => z.string().parse(r.id));
+  const ids = unread.rows.map((r) => z.string().parse(r.id));
   if (!ids.length) return out;
   const readers = await moduleReaders(tx, ws, gate, ids);
-  const lagging = new Set(feedLag(readers, now.getTime()).map((r) => r.subscription));
+  const lagging = new Map(feedLag(readers, now.getTime(), clock).map((r) => [r.subscription, r]));
   for (const r of readers) {
     const [, module = "", handler = ""] = r.reader.split(":");
     if (r.state === "behind") of(module).why.push(`${handler} stopped behind a retention gap (since ${(r.behindSince ?? now).toISOString()}): resync it on the Board`);
-    else if (lagging.has(r.subscription) && r.waiting > 0) of(module).why.push(`${handler} has ${r.waiting}${r.scan === "cut" ? "+" : ""} event(s) waiting since ${(r.oldest ?? now).toISOString()}`);
-    else if (r.scan === "cut") of(module).unknown = true;
+    else {
+      const lag = lagging.get(r.subscription);
+      if (lag && r.waiting > 0) {
+        const appended = r.oldestAppended && r.oldest && r.oldestAppended.getTime() < r.oldest.getTime() ? ` (appended ${r.oldestAppended.toISOString()})` : "";
+        of(module).why.push(`${handler} has ${r.waiting}${r.scan === "cut" ? "+" : ""} event(s) waiting since ${lag.since.toISOString()}${appended}`);
+      } else if (r.scan === "cut" || r.waiting > 0) of(module).unknown = true;
+    }
   }
   return out;
 }
@@ -301,18 +406,22 @@ function sharedFailures(rows: z.infer<typeof Ended>[]) {
   for (const r of rows) {
     if (!r.why) continue;
     const why = normalizeError(r.why);
-    const g = by.get(why) ?? { why, tasks: new Set<number>(), since: r.ended_at };
+    const key = failureKey(r.code, why);
+    const g = by.get(key) ?? { why, tasks: new Set<number>(), since: r.ended_at };
     g.tasks.add(r.number);
     if (r.ended_at < g.since) g.since = r.ended_at;
-    by.set(why, g);
+    by.set(key, g);
   }
   return [...by.values()].filter((g) => g.tasks.size >= SHARED_FAIL.n).map((g) => ({ why: g.why, tasks: [...g.tasks].slice(0, 10), count: g.tasks.size, since: g.since }));
 }
 
 /** The newest run of three or more failed runs of one task that ended the same way within 30 minutes of each other, the newest within the last hour. */
-export function repeatedFailures(rows: z.infer<typeof Ended>[], now: Date) {
+function repeatedFailures(rows: z.infer<typeof Ended>[], now: Date) {
   const by = new Map<string, z.infer<typeof Ended>[]>();
-  for (const r of rows) by.set(`${r.number}\u0000${r.why ?? ""}`, [...(by.get(`${r.number}\u0000${r.why ?? ""}`) ?? []), r]);
+  for (const r of rows) {
+    const key = `${r.number}\u0000${failureKey(r.code, r.why ?? "")}`;
+    by.set(key, [...(by.get(key) ?? []), r]);
+  }
   const out: { task: number; agent: string; ending: string; runs: number; since: Date }[] = [];
   for (const list of by.values()) {
     const e = list.sort((a, b) => b.ended_at.getTime() - a.ended_at.getTime());
@@ -325,7 +434,7 @@ export function repeatedFailures(rows: z.infer<typeof Ended>[], now: Date) {
 }
 
 /** A task whose latest runs alternate between exactly two agents, 5 or more of them in 12 hours. */
-export function pingPong(rows: z.infer<typeof Started>[]) {
+function pingPong(rows: z.infer<typeof Started>[]) {
   const by = new Map<number, z.infer<typeof Started>[]>();
   for (const r of rows) by.set(r.number, [...(by.get(r.number) ?? []), r]);
   const out: { task: number; agents: string[]; runs: number; since: Date }[] = [];
@@ -393,7 +502,7 @@ export function blockedCycles(edges: { task: number; blocker: number }[]) {
 }
 
 /** A day's billed spend above 2x the average of the 7 priced days before it, once at least 3 exist; yesterday and today (UTC) are both checked, and the worst day is the one listed. */
-export function spendSpike(byDay: Map<string, number>, now: Date) {
+function spendSpike(byDay: Map<string, number>, now: Date) {
   const dayOf = (ms: number) => new Date(ms).toISOString().slice(0, 10);
   const addDays = (day: string, n: number) => dayOf(Date.parse(`${day}T00:00:00Z`) + n * DAY);
   const today = dayOf(now.getTime());
@@ -412,10 +521,11 @@ export function spendSpike(byDay: Map<string, number>, now: Date) {
 
 export async function detectorLists(tx: Tx, ws: string, now: Date, o: { gate?: ModuleGate & WorklistPorts } = {}): Promise<DetectorLists> {
   const before = (ms: number) => new Date(now.getTime() - ms);
+  const clock = await deliveryClock(tx, ws, now);
   const ended = async (sinceMs: number, limit: number) =>
     (
       await tx.query(
-        `select t.number, a.key as agent, left(x.why, 300) as why, x.ended_at from core.attempts x
+        `select t.number, a.key as agent, left(x.why, 300) as why, x.outcome->>'code' as code, x.ended_at from core.attempts x
          join core.tasks t on t.workspace_id = x.workspace_id and t.id = x.task_id join core.agents a on a.workspace_id = x.workspace_id and a.id = x.agent_id
          where x.workspace_id = $1 and x.state = 'failed' and x.ended_at > $2 order by x.ended_at desc limit ${limit}`,
         [ws, before(sinceMs)],
@@ -453,7 +563,7 @@ export async function detectorLists(tx: Tx, ws: string, now: Date, o: { gate?: M
            and not exists (select 1 from core.decisions d where d.workspace_id = w.workspace_id and d.write_id = w.id)
          group by w.task_id, w.connection, w.tool having count(*) >= ${REJECT_LOOP.n}) r
        join core.tasks t on t.workspace_id = $1 and t.id = r.task_id
-       where t.status not in ('done', 'cancelled') and r.last < $3
+       where ${OPEN_TASK("t")} and r.last < $3
          and not exists (select 1 from core.writes p where p.workspace_id = $1 and p.task_id = r.task_id and p.connection = r.connection and p.tool = r.tool
                          and p.created_at > r.last and p.state in ('sending', 'delivered', 'failed', 'unknown'))
          and not exists (select 1 from core.comments c where c.workspace_id = $1 and c.task_id = r.task_id and c.at > r.last
@@ -479,7 +589,7 @@ export async function detectorLists(tx: Tx, ws: string, now: Date, o: { gate?: M
     await tx.query(
       `select a.key as agent, min(left(t.title, ${TITLE})) as title, array_agg(t.number order by t.number) as tasks from core.tasks t
        join core.agents a on a.workspace_id = t.workspace_id and a.id = t.assignee_agent_id
-       where t.workspace_id = $1 and t.status in ('open', 'waiting_owner') and t.schedule_id is null and t.chat_agent is null and t.merged_into is null
+       where t.workspace_id = $1 and ${OPEN_TASK("t")} and t.schedule_id is null and t.chat_agent is null and t.merged_into is null
          and length(trim(regexp_replace(lower(t.title), '[^a-z0-9]+', ' ', 'g'))) >= 12
        group by a.key, t.parent_id, trim(regexp_replace(lower(t.title), '[^a-z0-9]+', ' ', 'g')) having count(*) > 1
        order by min(t.number) limit ${LIMIT + 1}`,
@@ -491,7 +601,7 @@ export async function detectorLists(tx: Tx, ws: string, now: Date, o: { gate?: M
     await tx.query(
       `select t.number as task, b.number as blocker from core.task_blockers k
        join core.tasks t on t.workspace_id = k.workspace_id and t.id = k.task_id join core.tasks b on b.workspace_id = k.workspace_id and b.id = k.blocker_id
-       where k.workspace_id = $1 and t.status not in ('done', 'cancelled') and b.status not in ('done', 'cancelled')`,
+       where k.workspace_id = $1 and ${OPEN_TASK("t")} and ${OPEN_TASK("b")}`,
       [ws],
     )
   ).rows.map((r) => z.object({ task: z.coerce.number(), blocker: z.coerce.number() }).parse(r));
@@ -502,7 +612,7 @@ export async function detectorLists(tx: Tx, ws: string, now: Date, o: { gate?: M
     await tx.query(
       `select t.number as task, a.key as agent, o.at as since from core.tasks t join core.agents a on a.workspace_id = t.workspace_id and a.id = t.chat_agent
        join lateral (select c.at from core.comments c where c.workspace_id = t.workspace_id and c.task_id = t.id
-                       and (c.author->>'kind' = 'user' or (c.author->>'kind' = 'connector' and (c.author->>'attestedOwner')::boolean)) order by c.at desc limit 1) o on true
+                       and ${OWNER_AUTHOR_SQL("c.author")} order by c.at desc limit 1) o on true
        where t.workspace_id = $1 and t.chat_agent is not null and o.at < $2 and o.at > $3
          and not exists (select 1 from core.comments c where c.workspace_id = t.workspace_id and c.task_id = t.id and c.at > o.at and c.author->>'kind' = 'agent')
        order by o.at limit ${LIMIT + 1}`,
@@ -513,7 +623,7 @@ export async function detectorLists(tx: Tx, ws: string, now: Date, o: { gate?: M
   const days = (
     // Days in UTC from each call's own time: the ledger's `day` column is the inserting session's date.
     await tx.query(
-      "select ((at at time zone 'UTC')::date)::text as day, sum(cost_usd) as usd from core.spend where workspace_id = $1 and status = 'settled' and at >= $2 and cost_usd > 0 group by 1",
+      "select ((at at time zone 'UTC')::date)::text as day, sum(cost_usd) as usd from core.spend where workspace_id = $1 and status in ('settled', 'interrupted') and at >= $2 and cost_usd > 0 group by 1",
       [ws, new Date(Date.parse(`${new Date(now.getTime() - 9 * DAY).toISOString().slice(0, 10)}T00:00:00Z`))],
     )
   ).rows.map((r) => z.object({ day: z.string(), usd: z.coerce.number() }).parse(r)).map((r) => [r.day, r.usd] as const);
@@ -523,25 +633,26 @@ export async function detectorLists(tx: Tx, ws: string, now: Date, o: { gate?: M
         await tx.query(
           `select coalesce(a.key, 'kernel') as agent, sum(s.cost_usd) as usd from core.spend s left join core.attempts x on x.workspace_id = s.workspace_id and x.id = s.attempt_id
            left join core.agents a on a.workspace_id = x.workspace_id and a.id = x.agent_id
-           where s.workspace_id = $1 and s.status = 'settled' and (s.at at time zone 'UTC')::date = $2::date group by 1 order by 2 desc limit 3`,
+           where s.workspace_id = $1 and s.status in ('settled', 'interrupted') and (s.at at time zone 'UTC')::date = $2::date group by 1 order by 2 desc limit 3`,
           [ws, worst.day],
         )
       ).rows.map((r) => z.object({ agent: z.string(), usd: z.coerce.number() }).parse(r)).map((r) => ({ agent: r.agent, usd: Math.round(r.usd * 100) / 100 }))
     : [];
 
-  // Events no reader acts on, one row per subject and outcome (count, the oldest, the newest words): a poisoned event (three
-  // failures, the subscription moved past it, until Replay delivers it), a retention gap not resynced, a refused effect, and a
-  // source item the kernel refused (its events never reached the log). Failed work is never dropped: it parks and is reported once.
+  // Events no reader acts on, one row per subject and outcome (count, the oldest, the newest words; newest occurrence first): a
+  // poisoned event (three failures, the subscription moved past it, until Replay delivers it), a retention gap not resynced, a
+  // refused effect, a source item the kernel refused (its events never reached the log), and the router's withheld events (one
+  // row per held connection, until a replay drains it). Failed work is never dropped: it parks and is reported once.
   const dead = (
     await tx.query(
-      `select * from (
-         select d.subject, coalesce(s.module || '.' || s.handler, s.routine) as reader, d.outcome, count(*)::int as count, min(d.at) as since,
-                left((array_agg(d.why order by d.at desc))[1], 300) as why
+      `select subject, reader, outcome, count, since, why from (
+         select d.subject, coalesce(s.module || '.' || s.handler, s.routine, case when s.owner_kind = 'router' then 'router' end) as reader, d.outcome, count(*)::int as count, min(d.at) as since,
+                max(d.at) as newest, left((array_agg(d.why order by d.at desc))[1], 300) as why
          from core.dispositions d left join core.subscriptions s on s.workspace_id = d.workspace_id and d.subject = 'subscription:' || s.id::text
          where d.workspace_id = $1 and d.resolved_at is null
-           and (d.outcome in ('poison', 'window_expired') or (d.outcome in ('refused', 'invalid_item', 'too_large') and d.at > $2))
-         group by 1, 2, 3
-       ) x order by since limit ${LIMIT + 1}`,
+           and (d.outcome in ('poison', 'window_expired', 'withheld') or (d.outcome in ('refused', 'invalid_item', 'too_large') and d.at > $2))
+         group by 1, 2, 3, case when d.outcome = 'withheld' then d.detail->>'queue' end
+       ) x order by newest desc, since desc, subject, outcome, reader limit ${LIMIT + 1}`,
       [ws, before(DROPPED_MS)],
     )
   ).rows.map((r) => z.object({ subject: z.string(), reader: z.string().nullable(), outcome: z.string(), count: z.number(), why: z.string(), since: z.date() }).parse(r));
@@ -555,6 +666,16 @@ export async function detectorLists(tx: Tx, ws: string, now: Date, o: { gate?: M
       [ws],
     )
   ).rows.map((r) => z.object({ routine: z.string(), subscription: z.string(), state: z.string(), since: z.date() }).parse(r));
+  // Retrying owner notices past the oldest age: the count includes every retrying queued notice, so the singleton
+  // reports a backlog even when the oldest is the only one that crossed the threshold.
+  const queuedNotices = (
+    await tx.query(
+      `select count(*)::int as count, min(created_at) as since from core.notices
+       where workspace_id = $1 and state = 'queued' and attempts > 0
+       having min(created_at) < $2`,
+      [ws, before(NOTICE_BACKLOG_MS)],
+    )
+  ).rows.map((r) => z.object({ count: z.number(), since: z.date() }).parse(r));
 
   return {
     shared_failures: cut(sharedFailures(await ended(SHARED_FAIL.windowMs, SHARED_FAIL.lookups))),
@@ -568,7 +689,9 @@ export async function detectorLists(tx: Tx, ws: string, now: Date, o: { gate?: M
     unanswered_chats: cut(unanswered),
     dead_events: cut(dead),
     routine_lag: cut(routineLag),
-    feed_lag: cut(feedLag(await moduleReaders(tx, ws, o.gate), now.getTime())),
+    queued_notices: cut(queuedNotices),
+    feed_lag: cut(feedLag(await moduleReaders(tx, ws, o.gate), now.getTime(), clock)),
+    router_lag: cut(await routerLag(tx, ws, now, clock)),
     stale_worklist: cut(await staleWorklist(o.gate ?? {}, now)),
     spend_spike: { items: worst ? [{ day: worst.day, usd: Math.round(worst.spent * 100) / 100, average_usd: Math.round(worst.avg * 100) / 100, days: worst.n, top_agents: top }] : [], more: false },
   };

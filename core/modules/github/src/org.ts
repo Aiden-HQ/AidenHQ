@@ -1,17 +1,16 @@
 import { z, isoZ, DAY_MS, NeedsAuthorization, type Cursor, type Item, type Json, type Page } from "@aidenhq/core-sdk";
-import { forbiddenNeed, sec, type Read, type Tuning } from "./api.ts";
+import { forbiddenNeed, OVERLAP_MS, sec, type Read, type Tuning } from "./api.ts";
 import { dig, isRec, list, str, type Row } from "./json.ts";
-import { isContentRefusal, issuePeople, issueRow, itemRow } from "./rows.ts";
+import { isContentRefusal, issuePeople, issueRow, itemRow, projectKey } from "./rows.ts";
 
 // `org:<org>`: the org's issues and pull requests changed since the cursor (org-scoped search, so cost doesn't grow with
-// repos), then every Projects (v2) board of the org, read in full (items gone are marked removed). Legacy sources.ts syncOrg.
+// repos), then every Projects (v2) board of the org, read in full (items gone are marked removed).
 //
 // A fetch reads one page. Its position is the page string:
 //   s|<window start>|<n>   search page n of the window starting there
 //   b|<after>              the boards listing (after that cursor)
 //   i|<number>|<after>     the items of board <number>
 // The window start moves up when a window fills the 1000 results search gives.
-const OVERLAP_MS = 2 * 3_600_000;
 const PER_PAGE = 100;
 const SEARCH_PAGES = 10;
 const BOARD_EVERY = 3_600_000;
@@ -26,7 +25,9 @@ type State = z.infer<typeof State>;
 type Result = { page: Page };
 const when = (v: unknown, orElse: string) => (typeof v === "string" && v ? v : orElse);
 
-export async function orgFetch(org: string, read: Read, tuning: Tuning = {}): Promise<Result> {
+export async function orgFetch(scopeOrg: string, read: Read, tuning: Tuning = {}): Promise<Result> {
+  // GitHub org logins are case-insensitive: one canonical identity whatever casing the scope was declared with.
+  const org = scopeOrg.toLowerCase();
   const { gh, from, mode, now } = read;
   if (!("since" in from)) throw new Error("an org scope reads time cursors");
   const st = State.parse(read.state);
@@ -93,7 +94,7 @@ export async function orgFetch(org: string, read: Read, tuning: Tuning = {}): Pr
     const queue = after === undefined ? [] : [...st.queue];
     for (const board of list(dig(conn, "nodes"))) {
       const number = Number(dig(board, "number"));
-      const project = `${org}/${number}`;
+      const project = projectKey(org, number);
       const closed = dig(board, "closed") === true;
       items.push({ at: when(dig(board, "updatedAt"), stamp), table: "project", row: { project, org, number, title: str(dig(board, "title")), url: str(dig(board, "url")), closed, source_updated_at: when(dig(board, "updatedAt"), stamp) } });
       // Open boards are read hourly; a closed one weekly (it rarely changes).
@@ -116,14 +117,22 @@ export async function orgFetch(org: string, read: Read, tuning: Tuning = {}): Pr
 
   if (kind === "i") {
     const number = Number(a);
-    const project = `${org}/${number}`;
+    const project = projectKey(org, number);
     const r = await gh.graphql("board_items", { org, number, after: b || null }, { partial: true });
     const conn = dig(r.data, "organization", "projectV2", "items");
     // A board the account can no longer read answers 200 with a null project: that is no empty board, so nothing is removed.
     // A FORBIDDEN (the org's SSO, its OAuth-app policy or IP allow-list, or the signed-in account's access withdrawn) is the
     // owner's to fix, not another pass's, so it is an authorization need the scheduler backs off, keeping GitHub's own
-    // reason and page. A NOT_FOUND is a board that is gone, an ordinary failure. Only the per-item content refusals are
+    // reason and page. A NOT_FOUND on the project is a board that is gone: it leaves the queue. Only the per-item content refusals are
     // tolerated.
+    // The board itself gone (GitHub answers NOT_FOUND on the project): it leaves the queue, its items unread and nothing removed. Any
+    // other refusal of the whole board (no answer, partial, indeterminate) is read again.
+    if (!isRec(conn) && r.errors.length > 0 && r.errors.every((e) => dig(e, "type") === "NOT_FOUND" && JSON.stringify(dig(e, "path")) === JSON.stringify(["organization", "projectV2"]))) {
+      const queue = st.queue.filter((x) => x !== number);
+      patch("queue", queue);
+      patch("seen", []);
+      return nextBoard([], queue);
+    }
     if (!isRec(conn) || r.errors.some((e) => !isContentRefusal(e))) {
       const detail = JSON.stringify(r.errors).slice(0, 200);
       const forbidden = r.errors.find((e) => dig(e, "type") === "FORBIDDEN");

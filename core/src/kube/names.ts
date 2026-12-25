@@ -61,7 +61,7 @@ export const LAUNCHER_KEY_FILE = "/run/aidenhq/keys/launcher";
 /** The release's services the host renders itself (compose's reserved set minus what a server alone needs). */
 export const HOSTED_RESERVED = ["postgres", "kernel", "gate"] as const;
 /** Compose services that have no place on Kubernetes: the platform's Gateway is the edge and the launcher lives in the host. */
-export const SERVER_ONLY = new Set(["caddy", "cloudflared", "front", "launcher"]);
+export const SERVER_ONLY = new Set(["caddy", "front", "launcher"]);
 
 /** A box pod that stays Pending this long fails as a recoverable outcome. */
 export const PENDING_MS = 5 * 60_000;

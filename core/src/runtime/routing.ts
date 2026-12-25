@@ -1,14 +1,21 @@
-import { dbOnlyEvents } from "@aidenhq/core-sdk";
 import type { WorkspaceId } from "../kinds/index.ts";
-import type { ModuleHost } from "../modhost/index.ts";
-import { reactions, reactTarget, type LoadedSource } from "../sources/index.ts";
+import { TIER, type ModuleHost } from "../modhost/index.ts";
+import { reactions, reactTarget } from "../conversation/index.ts";
+import type { LoadedSource } from "../sources/index.ts";
 import type { Store } from "../store/index.ts";
-import { dropParked, HandlerBreach, HandlerRetry, Selector, syncModuleSubscriptions, type ConsumerPorts, type ModuleGate, type WorklistPorts } from "../work/index.ts";
-import { tapFromChannel, type TapDeps } from "../notify/index.ts";
+import { dropParked, HandlerBreach, HandlerRetry, Selector, syncModuleSubscriptions, WorkerRestarted, type ConsumerPorts, type ModuleGate, type WorklistPorts } from "../work/index.ts";
+import { answerQuestion, tapFromChannel, type TapDeps } from "../notify/index.ts";
 import type { Writes } from "../writes/index.ts";
 
 // Routing and subscriber wiring: the consumer's ports bound to the module host and the write path, and each loaded
 // module's `subscribes:` block turned into its subscription rows.
+
+// A module's own kill switch: its key and declared default (a fresh install has no saved value).
+export const pausedByOf = (host: Pick<ModuleHost, "registry"> | undefined, module: string): { key: string; default: boolean } | undefined => {
+  const m = host?.registry.modules.get(module)?.manifest;
+  const key = m?.calls?.paused_by;
+  return key !== undefined ? { key, default: m?.settings?.[key]?.default === true } : undefined;
+};
 
 export function consumerPorts(o: { host?: ModuleHost; writes: () => Writes | undefined; sources: () => LoadedSource[]; tapDeps?: (ws: WorkspaceId) => TapDeps | undefined }): ConsumerPorts {
   const host = o.host;
@@ -28,59 +35,57 @@ export function consumerPorts(o: { host?: ModuleHost; writes: () => Writes | und
   const moduleCall: ConsumerPorts["moduleCall"] = async (ws, c) => {
     const w = o.writes();
     if (!w) return { kind: "refused", code: "not_wired", why: "the write path is not started" };
-    return w.moduleWrite(ws, { connection: c.connection, tool: c.tool, args: c.args, module: c.module, agent: c.agent, authority: c.authority, key: c.key, gated: gated(c.module, c.connection, c.tool), pausedBy: pausedBy(c.module) });
+    return w.moduleWrite(ws, { connection: c.connection, tool: c.tool, args: c.args, module: c.module, agent: c.agent, authority: c.authority, key: c.key, ...(c.of ? { of: c.of } : {}), gated: gated(c.module, c.connection, c.tool), pausedBy: pausedByOf(host, c.module) });
   };
   // A destructive tool its owner declares gated by its own check (`tools.gated`), which the calling module lists under its
-  // own `calls`: the one kind of destructive write module code makes with no agent and no review.
-  // The module's own kill switch: its key and declared default (a fresh install has no saved value).
-  const pausedBy = (module: string): { key: string; default: boolean } | undefined => {
-    const m = host?.registry.modules.get(module)?.manifest;
-    const key = m?.calls?.paused_by;
-    return typeof key === "string" ? { key, default: m?.settings?.[key]?.default === true } : undefined;
-  };
-  // Only an official module's: a gated tool's own check may rest on what its caller hands it (Ship's repair plan, as legacy
-  // trusted Ship's), so a module from elsewhere makes it through an agent's reviewed attempt.
+  // own `calls.tools`: the one kind of destructive write module code makes with no agent and no review.
+  // Open to every tier: the owner's install consent covers what the caller hands the tool's check.
   const gated = (module: string, connection: string, tool: string): boolean => {
     if (!host) return false;
     const owner = [...host.registry.modules.values()].find((m) => m.manifest.connections?.[connection]);
     const caller = host.registry.modules.get(module);
-    if (caller?.tier !== "official") return false;
-    const listed = caller.manifest.calls?.[connection];
-    return (owner?.manifest.connections?.[connection]?.tools.gated ?? []).includes(tool) && Array.isArray(listed) && listed.includes(tool);
+    if (!caller) return false;
+    const tools = caller.manifest.calls?.tools ?? {};
+    return (owner?.manifest.connections?.[connection]?.tools.gated ?? []).includes(tool) && Object.hasOwn(tools, connection) && tools[connection]?.includes(tool) === true;
   };
   const ownerOf = (connection: string) => (host ? [...host.registry.modules.values()].find((m) => m.manifest.connections?.[connection])?.name : o.sources().find((x) => x.connection === connection)?.module);
   const tap: ConsumerPorts["tap"] = async (tx, ws, connection, t) => {
     const d = o.tapDeps?.(ws);
     return d ? tapFromChannel(tx, ws, d, connection, t) : "Decisions can't be made from here yet: open it on the Board.";
   };
-  if (!host) return { readsOf, moduleCall, ownerOf, tap };
+  const answer: ConsumerPorts["answer"] = async (tx, ws, connection, a) => {
+    const d = o.tapDeps?.(ws);
+    if (!d || !(await d.covers(tx, { connection: "questions", tool: "question" }))) return "Your Phone approvals setting keeps answers on the Board: answer it there.";
+    const r = await answerQuestion(tx, ws, { id: a.question, option: a.option, by: { channel: connection }, shown: { text: a.shown, label: a.label } });
+    return "answer" in r ? undefined : `Not counted. ${r.why}.`;
+  };
+  if (!host) return { readsOf, moduleCall, ownerOf, tap, answer };
   return {
     readsOf,
     moduleCall,
     ownerOf,
     tap,
+    answer,
     workspace: host.registry.ws,
     subscribers: {
       async handle(module, handler, events, o) {
-        const r = await host.workers.invoke(module, `subscriber:${module}.${handler}`, { events }, o.deadlineMs, o.dbOnly ? { dbOnly: true } : {});
+        const r = await host.workers.invoke(module, `subscriber:${module}.${handler}`, { events }, o.deadlineMs, { deferDeadline: true, ...(o.dbOnly ? { dbOnly: true } : {}) });
         if ("ok" in r) return r.value;
+        if (r.error === "worker_restarted") throw new WorkerRestarted(`${r.error}: ${r.why}`);
         if (r.error === "timeout" || r.error === "db_only") throw new HandlerBreach(`${r.error}: ${r.why}`, r.error);
         if (r.retryAt !== undefined) throw new HandlerRetry(`${r.error}: ${r.why}`, r.retryAt);
         throw new Error(`${r.error}: ${r.why}`);
       },
     },
-    dbOnly: (module) => {
+    ownerVoice: (module) => {
       const m = host.registry.modules.get(module);
-      return m ? dbOnlyEvents(m.manifest.core) : true;
+      return m !== undefined && TIER[m.tier].ownerNotices;
     },
-    trusted: (module) => (host.registry.modules.get(module)?.tier ?? "third-party") !== "third-party",
     closesLabelled: (module) => host.registry.modules.get(module)?.manifest.closes_labelled ?? [],
     callsOf(module) {
       const calls = host.registry.modules.get(module)?.manifest.calls;
       if (!calls) return undefined;
-      const tools: Record<string, string[]> = {};
-      for (const [k, v] of Object.entries(calls)) if (k !== "as" && Array.isArray(v)) tools[k] = v;
-      return { ...(typeof calls.as === "string" ? { as: calls.as } : {}), tools };
+      return { ...(calls.as !== undefined ? { as: calls.as } : {}), tools: calls.tools ?? {} };
     },
   };
 }

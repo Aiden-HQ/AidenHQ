@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
-import { noteProblem } from "../../modules/github/src/maintainer.ts";
-import { securityPrsFrom, securityPrsKnown } from "../../src/code/index.ts";
+import { codePart } from "../../src/code/index.ts";
 import { checkOwnerCall, type OwnerCall } from "../../src/work/index.ts";
 import type { Seen } from "../fakes/http-vendor.ts";
 import { sharedGithub, type GithubWorld } from "../github-world.ts";
@@ -143,65 +142,10 @@ test("a repo list that cannot be read refuses every Maintainer tool, and the sav
   await expect(g.setting("maintainer_repos", { repos: [{ repo: "acme/api" }, { repo: "ACME/api" }] })).rejects.toThrow("listed twice");
 });
 
-test("hand-graduating needs the product repo setting, and only a listed repo", async () => {
-  g = await pool("bare");
-  await g.setting("maintainer_repos", { repos: [{ repo: "acme/distro" }] });
-  expect(await g.call("github_release_graduate", { repo: "acme/distro", tag: "v2026.12.01" })).toMatchObject({ kind: "refused", why: expect.stringContaining("no product repo") });
-  expect(await g.call("github_release_graduate", { repo: "acme/api", tag: "v2026.12.01" })).toMatchObject({ kind: "refused", why: expect.stringContaining("not a maintained repo") });
-  expect(g.vendor.seen).toHaveLength(0);
-});
-
-test("hand-graduating finishes the release: the pre-release made full and latest, its issue closed, the product's release published, and a repeat has nothing left", async () => {
-  g = await pool("bare");
-  await g.setting("maintainer_repos", { repos: [{ repo: "acme/distro" }] });
-  await g.setting("github_product_repo", "acme/product");
-  const TAG = "v2026.12.01";
-  const SHA = "a".repeat(40);
-  const KERNEL = "b".repeat(40);
-  const RUN = "https://github.com/acme/distro/actions/runs/200";
-  const notes = `Notes.\n\nTested: {"ci_run": "https://github.com/acme/distro/actions/runs/100"}\n`;
-  let graduated = false;
-  const release = (tag: string, id: number, pre: boolean, body: string) => ({ id, tag_name: tag, draft: false, prerelease: pre, body, published_at: "2026-12-01T09:00:00Z", created_at: "2026-12-01T09:00:00Z", html_url: `https://github.com/acme/distro/releases/tag/${tag}` });
-  const handBody = `${notes}\ngraduated by hand: ${RUN} failed before the candidate stage\n`;
-  g.vendor.state.answer = (r) => {
-    const p = path(r);
-    const old = release("v2026.11.30", 4, false, "Old.");
-    const cand = graduated ? release(TAG, 5, false, handBody) : release(TAG, 5, true, notes);
-    if (r.method !== "GET") return { status: 200, body: {} };
-    if (p === "/repos/acme/distro/releases") return { status: 200, body: [cand, old] };
-    if (p === "/repos/acme/distro/releases/latest") return { status: 200, body: graduated ? cand : old };
-    if (p === `/repos/acme/distro/releases/tags/${TAG}`) return { status: 200, body: cand };
-    if (p === "/repos/acme/distro/actions/runs/100") return { status: 200, body: { id: 100, path: ".github/workflows/release.yml", head_branch: TAG, head_sha: SHA, status: "completed", conclusion: "success", created_at: "2026-12-01T09:00:00Z", html_url: "https://github.com/acme/distro/actions/runs/100" } };
-    if (p === "/repos/acme/distro/actions/runs/100/jobs") return { status: 200, body: { jobs: [{ name: "publish", conclusion: "success" }] } };
-    if (p === `/repos/acme/distro/git/ref/tags/${TAG}`) return { status: 200, body: { object: { type: "commit", sha: SHA } } };
-    if (p === "/repos/acme/distro/actions/workflows/graduate.yml/runs") return { status: 200, body: { workflow_runs: [{ id: 200, status: "completed", conclusion: "failure", created_at: "2026-12-01T10:00:00Z", html_url: RUN }] } };
-    if (p === "/repos/acme/distro/actions/runs/200/jobs") return { status: 200, body: { jobs: [{ name: "reject", conclusion: "success" }] } };
-    if (p === "/repos/acme/distro/issues") return { status: 200, body: graduated ? [] : [{ number: 9, title: `Graduation of ${TAG} didn't finish`, body: `Run: ${RUN}`, user: { login: "github-actions[bot]" } }] };
-    if (p === "/repos/acme/distro") return { status: 200, body: { default_branch: "main", private: false } };
-    if (p === "/repos/acme/product") return { status: 200, body: { default_branch: "main", private: false } };
-    if (p === `/repos/acme/product/releases/tags/${TAG}`) return graduated ? { status: 200, body: { id: 70, tag_name: TAG, draft: false, prerelease: false, created_at: "2026-12-01T11:00:00Z", html_url: "u" } } : { status: 404 };
-    if (p === `/repos/acme/distro/contents/releases/${TAG}.json`) return { status: 200, body: { content: Buffer.from(JSON.stringify({ kernel: KERNEL, release: TAG })).toString("base64") } };
-    if (p === `/repos/acme/product/git/ref/tags/${TAG}`) return { status: 404 };
-    return { status: 404 };
-  };
-  expect(await g.call("github_release_graduate", { repo: "acme/distro", tag: TAG })).toMatchObject({ kind: "ok" });
-  const sent = writes(g).map((r) => `${r.method} ${path(r)}`);
-  expect(sent).toEqual(["PATCH /repos/acme/distro/releases/5", "POST /repos/acme/distro/issues/9/comments", "PATCH /repos/acme/distro/issues/9", "POST /repos/acme/product/releases"]);
-  const [patch, , close, mirror] = writes(g);
-  expect(json(patch)).toMatchObject({ prerelease: false, make_latest: "true", body: expect.stringContaining(`graduated by hand: ${RUN}`) });
-  expect(json(close)).toEqual({ state: "closed", state_reason: "completed" });
-  expect(json(mirror)).toMatchObject({ tag_name: TAG, target_commitish: KERNEL, make_latest: "true" });
-  // The same call again, once GitHub shows it graduated and mirrored, sends nothing more.
-  graduated = true;
-  const before = writes(g).length;
-  expect(await g.call("github_release_graduate", { repo: "acme/distro", tag: TAG })).toMatchObject({ kind: "refused", why: expect.stringContaining("already graduated and mirrored") });
-  expect(writes(g)).toHaveLength(before);
-});
-
 test("the security-PRs gate asks the Maintainer's entries first, the install's list for any other repo", async () => {
   g = await pool("bare");
   const base = (repo: string) => (repo === "acme/elsewhere" ? true : undefined);
-  const ask = securityPrsFrom(g.h.host, base);
+  const ask = codePart.securityPrsFrom(g.h.host, base);
   await g.setting("maintainer_repos", { repos: [{ repo: "Acme/Api", security_prs: true }, { repo: "acme/web" }, "acme/docs"] });
   expect([await ask("acme/api"), await ask("ACME/WEB"), await ask("acme/docs")]).toEqual([true, false, false]);
   expect([await ask("acme/elsewhere"), await ask("acme/other")]).toEqual([true, undefined]);
@@ -211,15 +155,16 @@ test("an unreadable Maintainer answer is no for the publish gate, but unknown (a
   g = await pool("bare");
   const real = g.h.host;
   const broken = Object.create(real, { workers: { value: { invoke: async () => ({ error: "timed out" }) } } });
-  expect(await securityPrsFrom(broken, () => true)("acme/api")).toBe(false);
-  await expect(securityPrsKnown(broken, () => true)("acme/api")).rejects.toThrow("could not be read");
-  expect(await securityPrsKnown(real, () => undefined)("acme/api")).toBeUndefined();
+  expect(await codePart.securityPrsFrom(broken, () => true)("acme/api")).toBe(false);
+  await expect(codePart.securityPrsKnown(broken, () => true)("acme/api")).rejects.toThrow("could not be read");
+  expect(await codePart.securityPrsKnown(real, () => undefined)("acme/api")).toBeUndefined();
 });
 
-test("a close note cites a PR as owner/name#number or its URL: a bare 'PR #12' is refused", () => {
-  expect(noteProblem("Fixed by PR #12.", "closed")).toContain("cite the PR");
-  expect(noteProblem("Fixed by acme/api#12 and PR #13.", "closed")).toContain("cite the PR");
-  expect(noteProblem("Fixed by acme/api#12.", "closed")).toBeUndefined();
-  expect(noteProblem("Fixed by https://github.com/acme/api/pull/12.", "closed")).toBeUndefined();
-  expect(noteProblem("see PR #12", "open")).toBeUndefined();
+test("a tool read GitHub refused for its rate limit fails with the reset as a structured retryAt, not only in words", async () => {
+  g = await pool("bare");
+  await g.setting("maintainer_repos", { repos: [{ repo: "acme/api" }] });
+  const reset = Math.floor(Date.now() / 1000) + 1800;
+  g.vendor.state.answer = () => ({ status: 403, headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(reset) }, body: { message: "API rate limit exceeded" } });
+  const r = await g.call("github_label_events", { repo: "acme/api", number: 7 });
+  expect(r).toMatchObject({ kind: "failed", error: expect.stringContaining("rate_limited"), retryAt: reset * 1000 });
 });

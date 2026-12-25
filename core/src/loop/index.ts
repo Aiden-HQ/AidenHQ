@@ -1,22 +1,11 @@
-export { contextStep, loadContext, readContext, type ContextDeps } from "./context.ts";
-export { cap, fence, FENCE_CLOSE, FENCE_OPEN, stripHidden } from "./fence.ts";
-export { loadPrompts, PROMPT_IDS, PROMPTS_DIR } from "./prompts.ts";
-export type { PromptId, Prompts } from "./prompts.ts";
-export { contextBlocks, render, ToolView, type Context, type Envelope, type Facts, type Item, type Line } from "./render.ts";
-export { codexPrompt, type CodexPromptOptions } from "./codex-prompt.ts";
-export type { Deploy, DeployPort, LinkedSaid, LinkedState, PageFetch, SetupGuide, SetupGuidePort, TaskSearch } from "./core-kit.ts";
+export { cap, fence } from "./fence.ts";
+export { loadPrompts, PROMPTS_DIR } from "./prompts.ts";
+export type { Facts } from "./render.ts";
+export { COMPILER_SECTIONS, compilerCatalog, compilerSuffixStart, findCompilerLabel, findCompilerSection, type CompilerCatalog } from "./render.ts";
+export type { DeployPort, LinkedState } from "./core-kit.ts";
 export { createLoop, type HostPorts } from "./loop.ts";
-export { TOOL_RESULT_MAX } from "../kinds/index.ts";
-export { startOfDay } from "../notify/index.ts";
-export { PAUSE_MS } from "./codex-body.ts";
-export { ACK, FAILED_REPLY, failedReply } from "./chat.ts";
-export { NO_REPLY } from "./parse.ts";
-export { createStream, type StreamBus, type StreamEvent } from "./stream.ts";
-export { coreTools, isLocalCore, offeredCore } from "./tools.ts";
-export { createReviewer, MALICE_CODES } from "./review.ts";
-export { codexCalls, codexTools, REPEAT_MAX, RunState, type CodexCallsDeps } from "./codex-tools.ts";
-export { runCall, type CallOutcome, type DispatchDeps } from "./dispatch.ts";
-export { codexOutcome, createCodexBody, madeNoCall, madeNoChange, type CodexPrompt } from "./codex-body.ts";
-export { raiseNoComputers } from "./no-computers.ts";
-export { proofVerdict } from "./proof.ts";
-export { billedTurn } from "./billing.ts";
+
+export { createStream, type StreamBus } from "./stream.ts";
+export { coreTools } from "./tools/index.ts";
+export { MALICE_CODES } from "@aidenhq/core-sdk/reviewer";
+export { loadOutsiderContext, type OutsiderContext } from "./outsider-context.ts"; // test seam: Lane 0 contract; a bound run's context (L5)

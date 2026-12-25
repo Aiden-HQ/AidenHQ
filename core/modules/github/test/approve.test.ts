@@ -3,7 +3,7 @@ import type { AppMint } from "../../../src/modhost/index.ts";
 import type { Seen } from "../../../test/fakes/http-vendor.ts";
 import { sharedGithub, type GithubWorld } from "../../../test/github-world.ts";
 
-// The App's approving review (legacy `github.approve`) on the App-only connection: bound to the head, its id recorded, its earlier
+// The App's approving review on the App-only connection: bound to the head, its id recorded, its earlier
 // approvals on other heads dismissed, never sent as the owner. Synthetic data against a fake GitHub.
 
 let g: GithubWorld | undefined;
@@ -20,7 +20,7 @@ const REVIEW = (verdict: "pass" | "wait") => ({
   manifest: "provides: [review_gate]\nworker: { entry: src/main.ts }",
   main: `export default { ops: { review: () => (${verdict === "pass" ? `{ verdict: "pass", reasons: [] }` : `{ verdict: "wait", reasons: [{ code: "x", text: "findings" }] }`}) } };`,
 });
-const mint = (installed: boolean): ((api: string) => AppMint) => () => ({ token: async () => (installed ? { token: "app-token", app: "12345" } : undefined), forget() {} });
+const mint = (installed: boolean): ((api: string) => AppMint) => (api) => ({ api, token: async () => (installed ? { token: "app-token", app: "12345" } : undefined), forget() {} });
 const pull = (o: { head?: string; state?: string; labels?: string[] } = {}) => ({ state: o.state ?? "open", labels: (o.labels ?? []).map((name) => ({ name })), head: { sha: o.head ?? HEAD, repo: { full_name: "acme/api" } } });
 // Ship's own filing: a module call made as its agent (the world's agent stands in as Ship's), never an agent's run.
 let filed = 0;
@@ -106,6 +106,10 @@ test("an approval waits on code review's pass at that head and the hold label, a
   expect(await approve(w, {})).toMatchObject({ kind: "refused", why: expect.stringContaining("code review hasn't passed") });
   answers(w, { pr: pull({ labels: ["Ship:Stop"] }) });
   expect(await approve(w, {})).toMatchObject({ kind: "refused", why: expect.stringContaining("ship:stop") });
+  expect(sent(w)).toHaveLength(0);
+  // A caller's own stop label holds it too.
+  answers(w, { pr: pull({ labels: ["halt"] }) });
+  expect(await approve(w, { stop_label: "halt" })).toMatchObject({ kind: "refused", why: expect.stringContaining("`halt`") });
   expect(sent(w)).toHaveLength(0);
   // The dismissal alone needs neither: the earlier approval goes, nothing is approved.
   answers(w);

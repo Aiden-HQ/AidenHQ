@@ -1,8 +1,8 @@
 import { createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto";
 
-// An OIDC provider on loopback http: discovery, authorize (it signs in whoever `next` names at once), a single-use
+// An OIDC provider on loopback (https when `tls` is given): discovery, authorize (it signs in whoever `next` names at once), a single-use
 // code exchange with PKCE S256 and Basic client auth, and RS256 ID tokens.
-export function fakeIssuer(o: { clientId: string; clientSecret: string }) {
+export function fakeIssuer(o: { clientId: string; clientSecret: string }, tls?: { key: string; cert: string }) {
   const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const jwk = { ...publicKey.export({ format: "jwk" }), kid: "k1", alg: "RS256", use: "sig" };
   const codes = new Map<string, { nonce: string; challenge: string; redirect: string }>();
@@ -17,6 +17,7 @@ export function fakeIssuer(o: { clientId: string; clientSecret: string }) {
   const server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
+    ...(tls ? { tls } : {}),
     async fetch(req) {
       const url = new URL(req.url);
       const issuer = url.origin;

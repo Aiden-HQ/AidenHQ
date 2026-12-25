@@ -1,5 +1,6 @@
 import pg from "pg";
 import type { Registry } from "./registry.ts";
+import { log } from "../kinds/index.ts";
 
 const DAY = 86_400_000;
 const BATCH = 2_000;
@@ -22,7 +23,7 @@ export async function moduleRetention(
           if (gone.length < BATCH) break;
         }
       } catch (err) {
-        console.error(`modules: retention of ${m.name}.${r.table} failed`, err);
+        log("error", "modules", `retention of ${m.name}.${r.table} failed`, err);
       }
     }
   }

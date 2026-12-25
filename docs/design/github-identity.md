@@ -48,7 +48,7 @@ missing (no App, not installed on that repository, a permission not accepted, an
 connection (`app` or `app:<repo>`) through `reportNeed`, cleared by a later mint for that repository or by the setup's Test.
 The Connections door raises that `app` line as soon as the github row reads connected with no id or key in the vault, so the tile
 names the missing App before a box has to fail for it. A box's token ask refused for a repository outside the agents' listing raises
-`repos:<repo>` naming the list setting on the same connection, cleared by a later ask for that repository that works.
+`repos:<repo>` naming the list setting on the same connection, cleared by a later ask for that repository that works. A repository GitHub reports public (an unauthenticated lookup) raises no line and clears one an earlier private or failed lookup left; a private, missing or unresolved one still raises it.
 
 ### The checker App
 
@@ -64,6 +64,36 @@ required; url=…`, or a search's 422 naming the org), or that restricts OAuth A
 appears, at most once a day per need. The next 2xx answer the owner's sign-in gets from that organization's
 `/repos/<org>/…` or `/orgs/<org>/…` clears it; a search or a `partial-results` answer never does. A public repository's
 answer can clear what a private one raised, which is why the notice is daily rather than per raise.
+
+## Repos where agent work goes out as the owner
+
+The github module's `github_human_repos` setting (**Repos where agent work goes out as you**, the owner's alone to change) lists
+repositories whose agent work goes out as the owner's own GitHub sign-in, never the App: for a repository whose rules require
+commits signed by a person, or where the owner doesn't want to show which tools he uses. The kernel reads it by name
+(`OWNER_REPOS_SETTING`, `core/src/kinds`); a repository is matched case-insensitively. The App still serves the box's clone
+and reads there.
+
+- **Publish.** `code.publish` on a listed repository sends no git push: it is one commit GitHub makes and signs as the owner
+  (`createCommitOnBranch` with his token, `ownerCommit` in `core/src/sandbox/codehost.ts`), so GitHub shows it Verified and
+  authored by him. It carries the uploaded head's content on the branch's tip (a new branch is first made at the merge base
+  with the default branch), so the commits of one publish land as one. Its message is the head commit's without AI
+  attribution (`Co-authored-by:` trailers, "Generated with/by" lines, lines linking aidenhq.ai). GitHub writes regular files:
+  a new executable, a link, a submodule or a mode change is refused before anything is sent. The branch's tip is then
+  GitHub's commit, not the upload: the next publish lands on a tip whose tree some commit of the upload's history holds, and
+  delivery is proved by the tip being one commit on the commit it landed on, holding the uploaded head's tree. The write's arguments record `owner: true`; a setting
+  changed between prepare and send fails the push.
+- **Writes.** A write whose requests all target a listed repository is filed as the owner's account even where the App is
+  installed, and its text goes out as written: `render` (`core/src/modhost/tools.ts`) says so, and the write is rendered
+  again from the unsigned words and recorded as signed with an empty signature, which the executor accepts only for an
+  account that is not an App's. Pull requests, comments, labels and reviews there all go this way; any request of a plan on
+  a listed repository counts (an issue with its project's GraphQL steps). A write with several texts (a review's line
+  comments) is refused there, since no receipt matches each one. The pull request's open mark and the merge commit's mark
+  are neutral (`Open-Mark:`, `Merge-Mark:`), naming no product.
+- **No sign-in.** A publish to a listed repository with no GitHub sign-in connected is refused when prepared
+  (`owner_signin_needed`, naming the setting), before anything is uploaded to GitHub; a write is refused when filed.
+- **Authorship stays provable.** The write record still names the agent and task. The change feed treats the sign-in's
+  unsigned text as the agent's when a write receipt (`writes.echo`) matches it at that node, so an agent's PR there never
+  carries the owner's authority.
 
 ## New installs
 

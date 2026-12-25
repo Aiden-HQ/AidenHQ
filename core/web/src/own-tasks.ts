@@ -1,9 +1,14 @@
-// What Tasks (Mine, Delegated, All) and Home's "Your day" read from the board: the owner's own tasks by section, the
+// What Tasks (Mine, Delegated, All) and Home read from the board: the owner's own tasks by section, the
 // delegated lanes, and the words a row shows. One place counts them, so Home's tiles and the Tasks page never disagree.
+import { NEEDS_YOU, WAITING_ON_SOMEONE } from "../../sdk/src/state-names";
 import { BUCKETS, type Assignee, type Board, type Bucket, type Card, type Lane, type WorkCard } from "./kernel-tasks";
 import { SOURCE_NAMES, addDays, ago } from "./util";
 
 type Buckets = Board["buckets"];
+
+/** One word and one StatusDot tone for a task's status, on the agent page. */
+export const TASK_WORD: Record<string, string> = { open: "Open", waiting_owner: "Needs you", done: "Done", cancelled: "Stopped" };
+export const TASK_TONE = { open: "working", waiting_owner: "needs", done: "done", cancelled: "idle" } as const;
 
 /** Every task of Mine: the tab's count and Home's. */
 export const mineCount = (mine: Buckets) => BUCKETS.reduce((n, b) => n + mine[b].length, 0);
@@ -48,7 +53,7 @@ const dayDate = (d: string) => new Date(`${d}T12:00:00`).toLocaleDateString(unde
 
 /** Where a task came from: the labels that name a source (util SOURCE_NAMES), each with an icon kind. */
 const KINDS: Record<string, "chat" | "mail" | "calendar" | "pr" | "doc"> = { "needs-response": "chat", email: "mail", "meeting-action": "calendar", "needs-review": "pr", engineer: "pr" };
-export const SOURCES = Object.fromEntries(Object.entries(SOURCE_NAMES).map(([label, name]) => [label, { name, kind: KINDS[label] ?? "doc" }])) as Record<string, { name: string; kind: "chat" | "mail" | "calendar" | "pr" | "doc" }>;
+export const SOURCES: Record<string, { name: string; kind: "chat" | "mail" | "calendar" | "pr" | "doc" }> = Object.fromEntries(Object.entries(SOURCE_NAMES).map(([label, name]) => [label, { name, kind: KINDS[label] ?? "doc" }]));
 /** `name` is absent for a task made on the board itself: the default source is not worth saying on every row. */
 export function sourceOf(c: Pick<Card, "labels">): { name?: string; kind: "chat" | "mail" | "calendar" | "pr" | "doc" } {
   const l = c.labels.find((x) => SOURCES[x.name]);
@@ -61,19 +66,12 @@ export function waitingOf(c: Pick<Card, "labels" | "title" | "createdAt">, now =
   const owed = c.labels.some((l) => l.name === "waiting-on");
   if (!named && !owed) return undefined;
   const person = named ? /^Reply to (.+?):/i.exec(c.title)?.[1] : undefined;
-  return `${named ? (person ? `${person} is waiting for you` : "Waiting for your reply") : "Waiting on a reply"} · ${ago(c.createdAt, now)}`;
-}
-
-/** A task's one chip: its project, else its first label. */
-function chipOf(card: Card, projects: Board["projects"]): string | undefined {
-  const project = projects.find((p) => p.id === card.projectId)?.name;
-  const label = card.labels.find((l) => l.name !== "daily-brief")?.name;
-  return project ?? (label && (SOURCE_NAMES[label] ?? label)) ?? undefined;
+  return `${named ? (person ? `${person} is waiting for you` : NEEDS_YOU) : WAITING_ON_SOMEONE} · ${ago(c.createdAt, now)}`;
 }
 
 export const DELEGATED: readonly { id: Lane; name: string }[] = [
   { id: "working", name: "Working" },
-  { id: "needs_you", name: "Waiting on you" },
+  { id: "needs_you", name: NEEDS_YOU },
   { id: "blocked", name: "Blocked" },
   { id: "queued", name: "Queued" },
   { id: "done_today", name: "Done today" },
@@ -92,7 +90,7 @@ export const delegatedCount = (g: Record<Lane, WorkCard[]>) => g.working.length 
 export function progressOf(c: WorkCard): string {
   if (c.failed && c.lane !== "done_today") return "Stopped on an error";
   if (c.lane === "working") return c.working?.since ? `Working · ${ago(c.working.since)}` : "Working";
-  if (c.lane === "needs_you") return "Waiting on you";
+  if (c.lane === "needs_you") return NEEDS_YOU;
   if (c.lane === "blocked") return c.openChildren > 0 ? `Waiting on ${c.openChildren} sub-task${c.openChildren === 1 ? "" : "s"}` : "Blocked";
   if (c.lane === "queued") return c.working?.queued ? "Queued to run" : "Queued";
   return c.status === "cancelled" ? "Stopped" : "Done";
@@ -111,9 +109,5 @@ export const filerOf = (assignees: Assignee[], filedBy: string | null | undefine
 /** A finished task has no one to hand it to. */
 export const assignable = (c: Pick<Card, "status">) => c.status !== "done" && c.status !== "cancelled";
 
-/** What Home's "Your day" reads: today's tasks, and the sizes of New and Upcoming. */
-export const dayOf = (b: Board) => ({
-  today: b.buckets.today.map((c) => ({ id: c.id, identifier: c.identifier, title: c.title, carried: c.carried, chip: chipOf(c, b.projects) })),
-  triage: b.buckets.triage.length,
-  week: cardsOf(b.buckets, "upcoming").length,
-});
+/** What Home links to beside the to-dos: the sizes of New and Upcoming. */
+export const dayOf = (b: Board) => ({ triage: b.buckets.triage.length, week: cardsOf(b.buckets, "upcoming").length });

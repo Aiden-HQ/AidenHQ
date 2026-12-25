@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="{{lang}}">
+<meta charset="utf-8">
+<title>Pretend Meet</title>
+<style>body { font: 16px sans-serif } [hidden] { display: none }</style>
+<div id="app"></div>
+<textarea name="g-recaptcha-response" style="display: none"></textarea>
+<script>
+// A stand-in for Google Meet's page: the parts the service looks for (attributes, icons, structure), in English or German, driven by
+// the test through server.ts. Every word a person says or types here comes from the test.
+const { lang, mode, chat, captions: hearing, mic: micShown, signedIn } = {{setup}};
+const T = lang === "de"
+  ? { join: "Teilnahme anfragen", wait: "Bitte warten", leave: "Anruf verlassen", chat: "Mit allen chatten", say: "Nachricht senden", cc: "Untertitel", region: "Live-Text", people: "Personen", account: "Konto wechseln", camOff: "Kamera ist aus", mic: "Mikrofon", cam: "Kamera" }
+  : { join: mode === "knock" ? "Ask to join" : "Join now", wait: "Asking to be let in...", leave: "Leave call", chat: "Chat with everyone", say: "Send a message", cc: "Turn on captions", region: "Captions", people: "People", account: "Switch account", camOff: "Camera is off", mic: "Turn on microphone", cam: "Turn off camera" };
+// The page before joining says it in English only, so in German the service needs the one from the account page (server.ts).
+const ME = lang === "de" ? "Aiden Konto" : "Aiden (AI assistant)";
+const $ = (s, root = document) => root.querySelector(s);
+const make = (html) => Object.assign(document.createElement("div"), { innerHTML: html }).firstElementChild;
+const tell = (what) => fetch("/seen", { method: "POST", body: JSON.stringify(what) });
+const show = (html) => ($("#app").innerHTML = html);
+const picture = (who) => `<img width=20 height=20 alt="" src="/photo/${who}=s96">`;
+
+let mic;
+const devices = `<button data-is-muted=true aria-label="${T.mic}"><i>mic_off</i></button><button data-is-muted=false aria-label="${T.cam}"><i>videocam</i></button>`;
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-is-muted]");
+  if (b) b.dataset.isMuted = b.dataset.isMuted !== "true";
+});
+
+async function join() {
+  tell({ joining: { mic: $("[data-is-muted]").dataset.isMuted, camera: document.querySelectorAll("[data-is-muted]")[1].dataset.isMuted } });
+  mic = await navigator.mediaDevices.getUserMedia({ audio: true });
+  if (mode === "straight") {
+    // Meet asks again, over the page, when the call is recorded or written down.
+    $("#app").append(make(`<div role=dialog>This video call is being transcribed. Gemini is taking notes. <button data-mdc-dialog-action=cancel>Leave</button><button data-mdc-dialog-action=ok>Join now</button></div>`));
+    $("[data-mdc-dialog-action=ok]").onclick = () => (tell({ agreed: true }), enter());
+    return;
+  }
+  if (mode === "strange") {
+    show(`<h1>Something new before your call</h1><button>Report a problem</button><button aria-label="Carry on to the call">Carry on</button>`);
+    for (const b of document.querySelectorAll("button")) b.onclick = () => (tell({ pressed: b.innerText }), b.innerText === "Carry on" && enter());
+    return;
+  }
+  // The waiting room shows the call's buttons too.
+  show(`<p>${T.wait}</p>${devices}<button aria-label="${T.leave}"><i>call_end</i></button>`);
+}
+
+/** What the others hear: the microphone through WebRTC, and when it starts and stops. */
+async function listen() {
+  const [a, b] = [new RTCPeerConnection(), new RTCPeerConnection()];
+  a.onicecandidate = (e) => b.addIceCandidate(e.candidate);
+  b.onicecandidate = (e) => a.addIceCandidate(e.candidate);
+  b.ontrack = ({ streams: [stream] }) => {
+    // Chromium plays a remote track into WebAudio only while an element has it too.
+    Object.assign(new Audio(), { srcObject: stream, muted: true }).play();
+    const context = new AudioContext();
+    // A short window: the usual one still holds 40 ms of voice after it has stopped.
+    const meter = Object.assign(context.createAnalyser(), { fftSize: 256 });
+    context.createMediaStreamSource(stream).connect(meter);
+    const wave = new Float32Array(meter.fftSize);
+    let loud = false, last = 0;
+    setInterval(() => {
+      meter.getFloatTimeDomainData(wave);
+      const now = performance.now();
+      if (Math.hypot(...wave) / Math.sqrt(wave.length) > 0.01) last = now;
+      if ((now - last < 100) === loud) return;
+      loud = !loud;
+      tell({ voice: loud, afterTalk: Math.round((loud ? now : last) - talkedAt) });
+    }, 10);
+    tell({ listening: true });
+  };
+  mic.getTracks().forEach((t) => a.addTrack(t, mic));
+  await a.setLocalDescription(await a.createOffer());
+  await b.setRemoteDescription(a.localDescription);
+  await b.setLocalDescription(await b.createAnswer());
+  await a.setRemoteDescription(b.localDescription);
+}
+let talkedAt = 0;
+
+let messages = 0;
+/** One message under its writer's name; Meet heads the viewer's own with none. */
+function message(who, text) {
+  $("#list").append(make(`<div><div>${who ? `<div><span></span><span>10:3${messages % 10}</span></div>` : ""}<div data-message-id="spaces/x/messages/${++messages}"><div jsname=dTKtvb></div></div></div></div>`));
+  const group = $("#list").lastElementChild;
+  if (who) $("span", group).textContent = who;
+  $("[jsname]", group).textContent = text;
+}
+
+function enter() {
+  show(`<div id=tiles></div>
+    ${devices}
+    ${lang === "de" ? `<button id=cc aria-pressed=false aria-label="${T.cc}"><i>closed_caption_off</i></button>`
+    : `<button id=languages aria-label="Captions and translation"><i>closed_caption_off</i></button><div id=bubble><div>Camera not found</div><div><button aria-label=Close><i>close</i></button></div></div>`}
+    <button id=chat data-panel-id=2 aria-pressed=false aria-label="${T.chat}"><i>chat</i></button>
+    <div><button data-panel-id=1 aria-label="${T.people}"><i>people</i></button><div id=count>1</div></div>
+    <button id=leave aria-label="${T.leave}"><i>call_end</i></button>
+    <div id=captions></div>
+    <div id=panel hidden>${chat === "off" ? "<p>The host turned off chat</p>" : ""}<div id=list aria-live=polite></div>
+      ${chat === "off" ? "" : `<div><textarea aria-label="${T.say}" maxlength=500></textarea><button id=send aria-label="${T.say}"><i>send</i></button></div>`}</div>`);
+  // As seen in a real call: nothing marks Aiden's own tile but its account's name.
+  act.captions = ({ on }) => ((working = on), on || ($("#captions").innerHTML = ""));
+  // The microphone button drawn so that nobody can tell what it is.
+  if (micShown === "hidden") $("[data-is-muted]").outerHTML = `<span id=oddmic></span>`;
+  act.showMic = () => ($("#oddmic").outerHTML = `<button data-is-muted=false aria-label="${T.mic}"><i>mic</i></button>`);
+  act.tile({ id: "me", name: ME, photo: "me" });
+  message("Ann", "a word before the notice");
+  $("#chat").onclick = (e) => {
+    const open = $("#panel").hidden;
+    $("#panel").hidden = !open;
+    $("#chat").setAttribute("aria-pressed", open);
+  };
+  if (chat !== "off") $("#send").onclick = () => {
+    const text = $("#panel textarea").value;
+    $("#panel textarea").value = "";
+    tell({ typed: text });
+    if (!text.includes("swallowed")) message("", text);
+    if (chat === "refused") setTimeout(() => $("#list").lastElementChild.append(make(`<div>In-call messages are available in Google Chat to invited users who are in the host's organization. Your message wasn't delivered <button>Resend</button><button>Delete</button></div>`)), 300);
+  };
+  let working = hearing === "on";
+  const captions = () => {
+    if (!working) return;
+    $("#captions").innerHTML = `<div role=region aria-label="${T.region}"></div>`;
+    tell({ captions: true });
+  };
+  if (lang === "de") $("#cc").onclick = () => ($("#cc").setAttribute("aria-pressed", "true"), captions());
+  else {
+    $("#bubble button").onclick = () => $("#bubble").remove();
+    $("#languages").onclick = () => {
+      tell({ covered: $("#bubble") !== null });
+      $("#app").append(make(`<div role=dialog id=cc><h2>Captions</h2><button aria-label="Turn on captions">Turn on captions</button></div>`));
+      $("#cc button").onclick = () => ($("#cc").remove(), captions());
+    };
+  }
+  $("#leave").onclick = () => {
+    mic.getTracks().forEach((t) => t.stop());
+    tell({ left: true });
+    show("<h1>You left the meeting</h1><button>Rejoin</button>");
+  };
+  listen();
+  tell({ entered: true });
+}
+
+const row = (key) => $(`#captions [data-key="${key}"]`);
+const act = {
+  admit: enter,
+  deny: () => show("<h1>Someone in the call denied your request to join</h1>"),
+  remove: () => show("<h1>You've been removed from the meeting</h1><button>Return to home screen</button>"),
+  message: ({ who, text }) => message(who, text),
+  /** Says it in a row of its own, or changes what the row says. */
+  caption: ({ key, who, photo, text }) => {
+    if (!row(key)) {
+      $("#captions [role=region]").append(make(`<div data-key="${key}">${photo ? picture(photo) : ""}<div><span class=who></span></div><div class=said></div></div>`));
+      $(".who", row(key)).textContent = who;
+    }
+    $(".said", row(key)).textContent = text;
+  },
+  redraw: ({ key }) => row(key).replaceWith(row(key).cloneNode(true)),
+  tile: ({ id, name, photo }) => {
+    $("#tiles").append(make(`<div data-participant-id="spaces/x/devices/${id}">${photo ? picture(photo) : ""}<span class=notranslate></span></div>`));
+    $("#tiles").lastElementChild.querySelector(".notranslate").textContent = name;
+  },
+  untile: ({ id }) => $(`[data-participant-id$="/${id}"]`).remove(),
+  count: ({ n }) => ($("#count").textContent = n),
+  hang: ({ ms }) => { for (const end = performance.now() + ms; performance.now() < end;); },
+  offline: () => $("#app").append(make("<div>You lost your network connection. Trying to reconnect.</div>")),
+  mute: () => ($("[data-is-muted]").dataset.isMuted = "true"),
+  talk: ({ ms }) => {
+    const context = new AudioContext();
+    const tone = context.createOscillator();
+    tone.connect(context.destination);
+    // Not the pitch of the voice under test, which Chromium would take for an echo of it and remove.
+    tone.frequency.value = 990;
+    tone.start();
+    tone.stop(context.currentTime + ms / 1000);
+    talkedAt = performance.now();
+  },
+};
+new EventSource("/acts").onmessage = (e) => {
+  const a = JSON.parse(e.data);
+  act[a.do](a);
+};
+
+if (mode === "refused") show("<h1>You can't join this video call</h1><button>Return to home screen</button>");
+else if (mode === "bot_check") show("<h1>Our systems have detected unusual traffic from your computer network</h1>");
+else {
+  show(`${signedIn ? `<div>aiden@example.com</div><button aria-label="${T.account}">${T.account}</button><div>${T.camOff}</div><div>${ME}</div>` : "<label>Your name <input type=text></label>"}${devices}<button${lang === "en" && mode !== "knock" ? ' aria-label="Join now without camera"' : ""}><span>${T.join}</span></button>`);
+  $("#app > button:last-child").onclick = join;
+}
+</script>

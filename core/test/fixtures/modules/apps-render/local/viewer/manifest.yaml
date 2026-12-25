@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^2.0.0
+core: ^3.0.0
 name: viewer
 title: Viewer
 description: A local module whose agent looks at apps and web pages, and an exposed app to look at.

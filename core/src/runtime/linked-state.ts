@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { LinkedAnswer, type LinkedFact, type LinkedTask } from "@aidenhq/core-sdk";
+import { LinkedAnswer, type LinkedFact, type LinkedTask } from "@aidenhq/core-sdk/official";
 import type { LinkedState } from "../loop/index.ts";
 import type { ModuleHost } from "../modhost/index.ts";
 

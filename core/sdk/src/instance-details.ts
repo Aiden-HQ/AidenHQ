@@ -1,5 +1,5 @@
 // What a public GitHub thread must not carry: a tailnet host, a home path or an address of the instance. One scan for
-// every module's public post (the legacy kernel's `instance-details` check, ported): `withoutInstanceDetails` takes the
+// every module's public post: `withoutInstanceDetails` takes the
 // details out of text a module posts, and `instanceDetailsIn` is the check that refuses what is left.
 
 type Span = { at: number; text: string };

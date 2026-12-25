@@ -1,17 +1,18 @@
+import { boardPart } from "../src/board/index.ts";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { AgentId, SandboxId, TaskId, WorkspaceId } from "../src/kinds/index.ts";
-import { createLoop, loadPrompts, PROMPTS_DIR, type CodexPrompt, type DeployPort, type PageFetch, type SetupGuidePort, type TaskSearch, type StreamBus } from "../src/loop/index.ts";
+import { createLoop, loadPrompts, PROMPTS_DIR, type DeployPort, type HostPorts, type StreamBus } from "../src/loop/index.ts";
 import type { SkillIndex } from "../src/modhost/index.ts";
 import { isolatedRunner } from "../src/modhost/index.ts";
-import { createModels, createOpenRouter, OPENROUTER_PICKS, type ProviderId } from "../src/models/index.ts";
+import { createModels, createOpenRouter, type ProviderId } from "../src/models/index.ts";
 import { codeHostFor, localCodeHost, type FilingGate } from "../src/sandbox/index.ts";
 import { itemOwner, resumeWait } from "../src/work/index.ts";
 import { closeEnvelope } from "../src/policy/index.ts";
 import type { Executor, ReviewHook, SendGate, ToolPorts, ToolResult } from "../src/writes/index.ts";
-import { answer, fakeServer, fnCall, type Reply } from "./fake-openrouter.ts";
+import { OPENROUTER_PICKS, answer, fakeServer, fnCall, type Reply } from "./fake-openrouter.ts";
 import { world, type World, type WorldOpts } from "./fixture.ts";
 import { codePart } from "../src/code/index.ts";
 
@@ -34,6 +35,8 @@ export type LoopWorld = World & {
    * answers in words (its final), and makes every call they name. A side call (a judge, the advisor) takes the next turn too.
    */
   replyAs(agent: AgentId, ...r: Reply[]): void;
+  /** The tool names each scripted box was served when its harness listed its MCP tools, oldest first. */
+  served(agent?: AgentId): string[][];
   /** Every call the scripted boxes made, in order; with an agent, only its. */
   calls(agent?: AgentId): BoxCall[];
   /** Waits for the scripted box the driver is running to end its calls (before a shared world's tables go back). */
@@ -63,36 +66,51 @@ export async function loopWorld(
     isolated?: ReturnType<typeof isolatedRunner>;
     ackAfterMs?: number;
     pauseMs?: number;
+    beatMs?: number;
     /** Collects every line the loop logs. */
     logs?: string[];
     skills?: SkillIndex;
-    setupGuide?: SetupGuidePort;
+    /** The modules the install runs, and their connections' guides, as the context reads them. */
+    loaded?: string[];
+    guides?: ReadonlyMap<string, string>;
+    setupGuide?: HostPorts["setupGuide"];
     // The push policy asked when a task is filed.
     filing?: FilingGate;
     deploy?: DeployPort;
-    fetchPage?: PageFetch;
-    searchTasks?: TaskSearch;
-    codexPrompt?: CodexPrompt;
+    fetchPage?: Parameters<typeof createLoop>[0]["fetchPage"];
+    searchTasks?: Parameters<typeof createLoop>[0]["searchTasks"];
     // A kernel wired with no launcher (no agent computers).
     noComputers?: true;
+    // Tool ports kept beside a module host (a manifest-only module's receipt, prepared by the test).
+    tools?: ToolPorts;
     // Boxes the test ends itself (codex-body.test's `ends`), rather than as scripted runs.
     manualBoxes?: true;
+    // The Board on its listener (`boardCaller`).
+    board?: true;
     // The install's provider as the loop reads it (OpenRouter's models either way): a test switches it mid-run.
     provider?: () => ProviderId;
-    sandbox?: WorldOpts["sandbox"];
+    // Overrides of the world's sandbox: its stub launcher (every box stays launching), code host and data dir.
+    sandbox?: Partial<NonNullable<WorldOpts["sandbox"]>>;
     // Files the stub launcher serves, keyed `<sandbox>/<name>`; `launcherReads` hears each ranged GET's query.
     launcherFiles?: Map<string, Uint8Array>;
     launcherReads?: string[];
     // Values the install's vault holds, masked out of a run log as the live core does.
     secrets?: () => Iterable<string>;
     sources?: WorldOpts["sources"];
+    admission?: WorldOpts["admission"];
+    // A module host whose modules serve their own connections (the `reads` stub then serves none).
+    modules?: WorldOpts["modules"];
     attests?: (connection: string) => boolean;
+    // The kernel's own calls run too, on the fake OpenRouter, which lists these hosts as keeping nothing.
+    zdr?: () => unknown[];
   } = {},
 ): Promise<LoopWorld> {
   const scripts = new Map<string, Reply[]>();
   const or = fakeServer({
     route: (h) => scripts.get((h.get("x-session-id") ?? "").replace(/^aidenhq:/, ""))?.shift(),
-    models: { data: Object.values(OPENROUTER_PICKS).map((p) => ({ id: p.model, pricing: { prompt: "1e-7", completion: "2e-7" }, context_length: 200_000, top_provider: { max_completion_tokens: 8_000 } })) },
+    ...(o.zdr ? { zdr: o.zdr } : {}),
+    // A moving alias names the model it stands for, which is listed too, as OpenRouter's list does.
+    models: { data: Object.values(OPENROUTER_PICKS).flatMap((p) => { const now = `${p.model.slice(1)}-now`; return (p.model.startsWith("~") ? [{ id: p.model, alias_target: { slug: now } }, { id: now }] : [{ id: p.model }]).map((m) => ({ ...m, pricing: { prompt: "1e-7", completion: "2e-7" }, context_length: 200_000, top_provider: { max_completion_tokens: 8_000 } })); }) },
   });
   const models = createModels({ providers: [createOpenRouter({ secret: { secret: () => "k" }, upstream: or.url })], active: () => undefined, log: () => undefined });
   await models.refresh();
@@ -103,18 +121,17 @@ export async function loopWorld(
     models: o.provider ? { ...models, provider: o.provider } : models,
     prompts: loadPrompts(PROMPTS_DIR),
     skills: () => o.skills ?? new Map(),
-    guides: () => new Map(),
+    guides: () => o.guides ?? new Map(),
     facts: () => ({ ownerName: "Owner", timezone: "Asia/Dubai", timeFormat: "12h", agentsOrgs: [] }),
-    modules: () => [],
-    attests: o.attests ?? ((c) => c === "attesting"),
+    modules: () => o.loaded ?? [],
     now,
     log: (m, f) => void o.logs?.push(`${m} ${JSON.stringify(f ?? {})}`),
     ...(isolated ? { isolated } : {}),
     ...(o.ackAfterMs ? { ackAfterMs: o.ackAfterMs } : {}),
     ...(o.pauseMs ? { pauseMs: o.pauseMs } : {}),
+    ...(o.beatMs ? { beatMs: o.beatMs } : {}),
     ...(o.fetchPage ? { fetchPage: o.fetchPage } : {}),
     ...(o.searchTasks ? { searchTasks: o.searchTasks } : {}),
-    ...(o.codexPrompt ? { codexPrompt: o.codexPrompt } : {}),
   });
   const tools: ToolPorts = {
     prepare: o.prepare ?? (async (_ref, c) => ({ args: c.args })),
@@ -153,20 +170,25 @@ export async function loopWorld(
   };
   const w = await world({
     loop: (x) => loop.build({ ...x, ...(o.deploy ? { deploy: o.deploy } : {}), ...(o.setupGuide || o.filing ? { host: { modules: () => [], skills: () => o.skills ?? new Map(), guides: () => new Map(), ...(o.setupGuide ? { setupGuide: o.setupGuide } : {}), ...(o.filing ? { filing: o.filing } : {}) } } : {}) }),
-    tools,
+    ...(o.modules ? { modules: o.modules, ...(o.tools ? { tools: o.tools } : {}) } : { tools }),
     ...(o.executor ? { executor: o.executor } : {}),
     ...(o.review ? { review: o.review } : {}),
     ...(o.gate ? { gate: o.gate } : {}),
     ...(o.attempts ? { attempts: o.attempts } : {}),
     ...(o.leaseSeconds ? { leaseSeconds: o.leaseSeconds } : {}),
-    ...(o.noComputers ? {} : { sandbox, parts: { code: codePart } }),
+    ...(o.noComputers ? {} : { sandbox }),
+    parts: { ...(o.noComputers ? {} : { code: codePart }), ...(o.board ? { board: boardPart } : {}) },
+    ...(o.board ? { board: { listen: { port: 0, hostname: "127.0.0.1" } } } : {}),
+    ...(o.zdr ? { models } : {}),
     ...(o.sources ? { sources: o.sources } : {}),
+    ...(o.admission ? { admission: o.admission } : {}),
     ...(o.attests ? { attests: o.attests } : {}),
   });
   held.w = w;
   const close = w.close;
   // The scripted boxes: each agent box its attempt waits on runs its agent's next script, once.
   const made: BoxCall[] = [];
+  const listedBy: { agent: string; names: string[] }[] = [];
   const done = new Set<string>();
   const running = new Set<Promise<unknown>>();
   let stopped = false;
@@ -184,7 +206,10 @@ export async function loopWorld(
     // A box's harness lists the MCP tools when it starts or resumes its thread: a real box makes that request, so the
     // scripted one does too, and the kernel records the catalog the thread registered.
     const served = await ac.tools(caller);
-    if (served) await ac.listed(caller, served.map((t) => t.name));
+    if (served) {
+      listedBy.push({ agent: b.agent, names: served.map((t) => t.name) });
+      await ac.listed(caller, served.map((t) => t.name));
+    }
     let final = "ok";
     for (;;) {
       // A box whose run no longer waits on it (superseded, ended) takes no further script: the kernel stops it.
@@ -204,7 +229,11 @@ export async function loopWorld(
       }
     }
     await w.tx(async (t) => {
-      const ended = await t.tx.query("update core.sandboxes set state = 'exited', result = $2, ended_at = now() where id = $1 returning envelope::text as envelope", [b.id, JSON.stringify({ exit: "done", final, harnessSession: `thread-${b.agent}` })]);
+      // A fresh launch starts a new harness session; a resume carries the thread's last one.
+      const box = (await t.tx.query("select task_id, spec->>'fresh' = 'true' as fresh from core.sandboxes where id = $1", [b.id])).rows[0];
+      const prior = box?.fresh ? undefined : (await t.tx.query("select result->>'harnessSession' as s from core.sandboxes where workspace_id = $1 and task_id = $2 and kind = 'session' and id <> $3 and result->>'harnessSession' is not null order by created_at desc limit 1", [w.ws, box?.task_id, b.id])).rows[0]?.s;
+      const harnessSession = typeof prior === "string" ? prior : `thread-${b.id}`;
+      const ended = await t.tx.query("update core.sandboxes set state = 'exited', result = $2, ended_at = now() where id = $1 returning envelope::text as envelope", [b.id, JSON.stringify({ exit: "done", final, harnessSession })]);
       // Its spend settles as the reconciler settles a box that ended (a scripted box spends nothing of its own).
       const envelope = ended.rows[0]?.envelope;
       if (envelope) await closeEnvelope(t.tx, { ws: WorkspaceId.parse(w.ws), id: String(envelope) });
@@ -223,7 +252,11 @@ export async function loopWorld(
             const id = String(r["id"]);
             if (done.has(id)) continue;
             done.add(id);
-            const box = runBox({ id, agent: String(r["agent_id"]), item: String(r["work_item"]), wait: String(r["wait"]), untrusted: r["untrusted"] === true, gen: Number(r["gen"]) }).catch((e: unknown) => o.logs?.push(`driver: ${String(e)}`));
+            const box = runBox({ id, agent: String(r["agent_id"]), item: String(r["work_item"]), wait: String(r["wait"]), untrusted: r["untrusted"] === true, gen: Number(r["gen"]) }).catch((e: unknown) => {
+              // A box that broke never ends its run: without this the test only times out, with no reason given.
+              console.error(`driver: box ${id} broke`, e);
+              o.logs?.push(`driver: ${String(e)}`);
+            });
             running.add(box);
             await box.finally(() => running.delete(box));
           }
@@ -233,11 +266,13 @@ export async function loopWorld(
   return Object.assign(w, {
     or,
     replyAs: (agent: AgentId, ...r: Reply[]) => void scripts.set(agent, [...(scripts.get(agent) ?? []), ...r]),
+    served: (agent?: AgentId) => listedBy.filter((l) => !agent || l.agent === agent).map((l) => l.names),
     calls: (agent?: AgentId) => made.filter((c) => !agent || c.agent === agent),
     drain: async () => void (await Promise.all([...running])),
     forget() {
       scripts.clear();
       made.length = 0;
+      listedBy.length = 0;
       or.requests.length = 0;
       w.clock.offsetMs = 0;
     },

@@ -3,33 +3,27 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AgentSessionSpec, type CodeSessionSpec } from "../../launcher/protocol.ts";
+import { AgentSessionSpec } from "../../launcher/protocol.ts";
 import { capScript, PKG_CACHE_VOLUME, runArgs, TRIM_SCRIPT } from "../../launcher/kinds.ts";
-import { claude, claudeAgentArgv, claudeArgv, claudeEnv, claudeStep } from "../../image/runner/harness-claude.ts";
-import { planPause } from "../../src/sandbox/index.ts";
+import { claude, claudeArgv, claudeEnv, claudeStep } from "../../image/runner/harness-claude.ts";
 import { lineSink, loadSession, redact, saveSession } from "../../image/runner/harness.ts";
 
 const tmp = mkdtempSync(join(tmpdir(), "claude-harness-"));
 afterAll(() => rmSync(tmp, { recursive: true, force: true }));
 
-test("the claude harness takes its prompt and steering as stream-json lines, echoed when consumed", () => {
-  const argv = claudeArgv({ model: "m", effort: "high" } as CodeSessionSpec, "/s/mcp.json", "sess-1");
-  expect(argv.slice(0, 2)).toEqual(["claude", "-p"]);
-  expect(argv.join(" ")).toContain("--input-format stream-json --output-format stream-json --replay-user-messages");
-  expect(argv.join(" ")).toContain("--resume sess-1");
-});
-
-// The agent's skills sit in CLAUDE_CONFIG_DIR/skills, which Claude Code lists only from the `user` setting source (claude-check.ts
-// proves that against the pinned CLI); no project source, so the repo's own .claude settings are never read.
-test("the claude harness reads the user setting source only, so its installed skills reach the model", () => {
-  const argv = claudeArgv({ model: "m", effort: "high" } as CodeSessionSpec, "/s/mcp.json", null);
-  expect(argv[argv.indexOf("--setting-sources") + 1]).toBe("user");
-});
-
 test("the claude harness runs in bypass mode as root too, and reaches only the kernel's gateway with the box token", () => {
-  const env = claudeEnv({ PATH: "/bin" }, { kernelUrl: "http://k:8200" } as CodeSessionSpec, "/s", "tok");
+  const env = claudeEnv({ PATH: "/bin" }, { kernelUrl: "http://k:8200" } as AgentSessionSpec, "/s", "tok");
   expect(env).toMatchObject({ IS_SANDBOX: "1", ANTHROPIC_BASE_URL: "http://k:8200/api", ANTHROPIC_AUTH_TOKEN: "tok", CLAUDE_CONFIG_DIR: "/s", PATH: "/bin", CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1" });
 });
+
+// A stand-in `claude` on a bin folder: the stub script run by bun, which the test puts first on PATH.
+const q = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
+function stubClaude(bin: string, stub: string, source: string) {
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(stub, source);
+  writeFileSync(join(bin, "claude"), `#!/bin/sh\nexec ${q(process.execPath)} ${q(stub)} "$@"\n`);
+  chmodSync(join(bin, "claude"), 0o755);
+}
 
 // [R:core.box-no-credentials]: the real adapter with a stand-in `claude` that reports what it was given and makes one call the way
 // Claude Code does. The call reaches the kernel with the box's token, and nothing the CLI reads holds that token or any other.
@@ -38,11 +32,10 @@ test("a claude-harness turn calls the kernel's gateway with the box token, and i
   const seen: { path: string; auth: string | null }[] = [];
   const kernel = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req) => (seen.push({ path: new URL(req.url).pathname, auth: req.headers.get("authorization") }), Response.json({ ok: true })) });
   const bin = join(tmp, "bin"), state = join(tmp, "state"), report = join(tmp, "report.json");
-  mkdirSync(bin);
   mkdirSync(state);
   writeFileSync(join(state, "settings.json"), '{"env":{"ANTHROPIC_BASE_URL":"http://elsewhere"}}');
   const stub = join(tmp, "claude.ts");
-  writeFileSync(stub, `
+  stubClaude(bin, stub, `
 for await (const _ of console) break; // the one stream-json prompt line
 const e = process.env;
 await fetch(\`\${e.ANTHROPIC_BASE_URL}/v1/messages\`, { method: "POST", headers: { authorization: \`Bearer \${e.ANTHROPIC_AUTH_TOKEN}\` }, body: "{}" });
@@ -50,16 +43,13 @@ const pick = ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TO
 await Bun.write(${JSON.stringify(report)}, JSON.stringify(Object.fromEntries(pick.map((k) => [k, e[k] ?? null]))));
 for (const l of [{ type: "system", subtype: "init", session_id: "s1" }, { type: "result", subtype: "success", result: "done" }]) console.log(JSON.stringify(l));
 `);
-  const q = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
-  writeFileSync(join(bin, "claude"), `#!/bin/sh\nexec ${q(process.execPath)} ${q(stub)} "$@"\n`);
-  chmodSync(join(bin, "claude"), 0o755);
   // As in a box, whose environment the launcher sets: no vendor key of the host running this test.
   const saved = { PATH: process.env.PATH, ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY, CLAUDE_CODE_OAUTH_TOKEN: process.env.CLAUDE_CODE_OAUTH_TOKEN };
   process.env.PATH = `${bin}:${saved.PATH}`;
   delete process.env.ANTHROPIC_API_KEY;
   delete process.env.CLAUDE_CODE_OAUTH_TOKEN;
   try {
-    const spec = { model: "m", effort: "high", kernelUrl: `http://127.0.0.1:${kernel.port}` } as CodeSessionSpec;
+    const spec = { model: "m", effort: "high", web: false, kernelUrl: `http://127.0.0.1:${kernel.port}` } as AgentSessionSpec;
     const r = await claude.run(spec, { workdir: tmp, stateDir: state, resume: null, prompt: "go", deadline: new Date(Date.now() + 30_000), token: TOKEN, abort: new AbortController().signal, progress() {}, log() {} });
     expect(r).toMatchObject({ exit: "done", final: "done", session: "s1" });
   } finally {
@@ -68,39 +58,33 @@ for (const l of [{ type: "system", subtype: "init", session_id: "s1" }, { type: 
   }
   expect(seen).toEqual([{ path: "/api/v1/messages", auth: `Bearer ${TOKEN}` }]);
   expect(JSON.parse(readFileSync(report, "utf8"))).toEqual({ ANTHROPIC_AUTH_TOKEN: TOKEN, ANTHROPIC_API_KEY: null, CLAUDE_CODE_OAUTH_TOKEN: null, CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1", CLAUDE_CONFIG_DIR: state });
-  // A settings.json left in the config folder (the `user` source reads it) is gone before the turn.
+  // A settings.json left in the config folder is gone before the turn.
   expect(readdirSync(state)).not.toContain("settings.json");
   // The MCP config names the token by its variable; no file in the CLI's config folder holds it.
   for (const f of readdirSync(state, { recursive: true, withFileTypes: true }).filter((d) => d.isFile())) expect(readFileSync(join(f.parentPath, f.name), "utf8")).not.toContain(TOKEN);
 });
 
-// A session on the owner's plan (legacy engine-claude): the login folder is the CLI's config folder, no vendor or gateway variable
+// A run on the owner's plan: the login folder is the CLI's config folder, no vendor or gateway variable
 // is set, so the unmodified CLI calls Anthropic itself on that login, held to the session's budget. Its reported cost and its own
 // error text come back for the kernel.
-test("a plan session runs the CLI on the mounted login, with no gateway, and reports its cost and error", async () => {
-  const spec = { model: "sonnet", effort: "medium", kernelUrl: "http://k:8200", plan: { budgetUsd: 5 } } as CodeSessionSpec;
-  expect(claudeArgv(spec, "/s/mcp.json", null).join(" ")).toContain("--max-budget-usd 5");
-  expect(claudeArgv({ ...spec, plan: undefined } as CodeSessionSpec, "/s/mcp.json", null)).not.toContain("--max-budget-usd");
-  expect(claudeArgv(spec, "/s/mcp.json", null, "/s/plugin").join(" ")).toContain("--plugin-dir /s/plugin");
-  // The shared login folder's settings are never read: no setting source on the plan.
-  expect(claudeArgv(spec, "/s/mcp.json", null).join(" ")).toContain('--setting-sources  --tools');
-  const base = { PATH: "/bin", ANTHROPIC_API_KEY: "v", ANTHROPIC_BASE_URL: "http://x", CLAUDE_CODE_OAUTH_TOKEN: "v", OPENROUTER_API_KEY: "tok" };
+test("a plan run runs the CLI on the mounted login, with no gateway, and reports its cost and error", async () => {
+  const spec = { model: "sonnet", effort: "medium", web: false, kernelUrl: "http://k:8200", plan: { budgetUsd: 5 } } as AgentSessionSpec;
+  const base = { PATH: "/bin", ANTHROPIC_API_KEY: "v", ANTHROPIC_BASE_URL: "http://x", CLAUDE_CODE_OAUTH_TOKEN: "v", OPENROUTER_API_KEY: "vendor" };
   const env = claudeEnv(base, spec, "/s", "tok");
   expect(env).toMatchObject({ CLAUDE_CONFIG_DIR: "/claude-login", AIDENHQ_SANDBOX_TOKEN: "tok", CLAUDE_CODE_DISABLE_FILE_MENTIONS: "1", IS_SANDBOX: "1" });
-  for (const k of ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN", "OPENROUTER_API_KEY"]) expect(env[k]).toBeUndefined();
+  for (const k of ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN"]) expect(env[k]).toBeUndefined();
+  // Only the box token goes under OpenRouter's name (the run's shell tools read it), never the vendor key the base had.
+  expect(env.OPENROUTER_API_KEY).toBe("tok");
 
   const bin = join(tmp, "plan-bin"), login = join(tmp, "plan-login"), state = join(tmp, "plan-state"), report = join(tmp, "plan-report.json");
   for (const d of [bin, login, state]) mkdirSync(d);
   const stub = join(tmp, "plan-claude.ts");
-  writeFileSync(stub, `
+  stubClaude(bin, stub, `
 for await (const _ of console) break;
 const e = process.env;
 await Bun.write(${JSON.stringify(report)}, JSON.stringify({ config: e.CLAUDE_CONFIG_DIR, base: e.ANTHROPIC_BASE_URL ?? null, argv: process.argv.slice(2) }));
 for (const l of [{ type: "system", subtype: "init", session_id: "s1" }, { type: "result", subtype: "success", is_error: true, result: "Failed to authenticate. API Error: 401 OAuth token has been revoked", total_cost_usd: 0.25 }]) console.log(JSON.stringify(l));
 `);
-  const q = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
-  writeFileSync(join(bin, "claude"), `#!/bin/sh\nexec ${q(process.execPath)} ${q(stub)} "$@"\n`);
-  chmodSync(join(bin, "claude"), 0o755);
   const saved = { PATH: process.env.PATH, AIDENHQ_CLAUDE_LOGIN: process.env.AIDENHQ_CLAUDE_LOGIN };
   process.env.PATH = `${bin}:${saved.PATH}`;
   process.env.AIDENHQ_CLAUDE_LOGIN = login;
@@ -144,7 +128,7 @@ test("a token split across output chunks is still redacted, and a linked session
   expect(loadSession(dir)).toBe("s2");
 });
 
-// An agent's run on the owner's Claude plan (legacy engine-claude's one-turn engine): the frozen handbook is the system prompt, the
+// An agent's run on the owner's Claude plan: the frozen handbook is the system prompt, the
 // kernel's MCP server its tools, no setting source, web tools only with the web, its skills as a plugin, the run's budget (above what
 // a resumed thread already reported), and the login folder as the config folder.
 const agentRun = (o: Partial<AgentSessionSpec> = {}): AgentSessionSpec =>
@@ -153,27 +137,39 @@ const agentRun = (o: Partial<AgentSessionSpec> = {}): AgentSessionSpec =>
     models: ["sonnet"], skills: [], deadlineAt: new Date(Date.now() + 60_000).toISOString(), kernelUrl: "http://k:8200", plan: { budgetUsd: 5, billedUsd: 1.5 }, ...o,
   });
 
-test("an agent's plan run is legacy engine-claude's: the handbook as the system prompt, its tools over MCP, held to its budget", () => {
-  const argv = claudeAgentArgv(agentRun(), { home: "/h", mcpConfig: "/h/mcp.json", resume: "sess-1", plugin: "/h/plugin" });
-  const at = (flag: string) => argv[argv.indexOf(flag) + 1];
-  expect(at("--system-prompt-file")).toBe("/h/AGENTS.md");
-  expect(at("--setting-sources")).toBe("");
-  expect(at("--tools")?.split(",")).toEqual(expect.arrayContaining(["Bash", "Edit", "WebSearch", "WebFetch"]));
-  expect(at("--resume")).toBe("sess-1");
-  expect(at("--plugin-dir")).toBe("/h/plugin");
-  // Claude Code counts the budget from this process, though its reported total includes the resumed thread's.
-  expect(at("--max-budget-usd")).toBe("5");
-  const fresh = claudeAgentArgv(agentRun({ web: false }), { home: "/h", mcpConfig: "/h/mcp.json", resume: null });
-  expect(fresh[fresh.indexOf("--max-budget-usd") + 1]).toBe("5");
-  expect(fresh[fresh.indexOf("--tools") + 1]).not.toContain("Web");
-  expect(fresh).not.toContain("--resume");
+// The CLI's argv, row by row. `flags`: the value after a flag; `has`: substrings of the joined argv; `absent`: argv entries that must not appear.
+const home = { home: "/h", mcpConfig: "/h/mcp.json" };
+const argvRows: { name: string; argv: string[]; head?: string[]; flags?: Record<string, string>; has?: string[]; absent?: string[]; tools?: string[]; toolsLack?: string }[] = [
+  { name: "the claude harness takes its prompt as a stream-json line", argv: claudeArgv(agentRun(), { ...home, resume: null }), head: ["claude", "-p"], has: ["--input-format stream-json --output-format stream-json"] },
+  { name: "a run without a plan has no budget flag", argv: claudeArgv({ ...agentRun(), plan: undefined }, { ...home, resume: null }), absent: ["--max-budget-usd"] },
+  {
+    name: "an agent's plan run: the handbook as the system prompt, its tools over MCP, held to its budget, resumed on its thread",
+    argv: claudeArgv(agentRun(), { ...home, resume: "sess-1", plugin: "/h/plugin" }),
+    // Claude Code counts the budget from this process, though its reported total includes the resumed thread's.
+    flags: { "--system-prompt-file": "/h/AGENTS.md", "--setting-sources": "", "--resume": "sess-1", "--plugin-dir": "/h/plugin", "--max-budget-usd": "5" },
+    tools: ["Bash", "Edit", "WebSearch", "WebFetch"],
+  },
+  { name: "an agent's plan run without the web has no web tools and no thread to resume", argv: claudeArgv(agentRun({ web: false }), { ...home, resume: null }), flags: { "--max-budget-usd": "5" }, toolsLack: "Web", absent: ["--resume"] },
+  { name: "a run with only the kernel's tools has none of Claude Code's own", argv: claudeArgv(agentRun({ toolless: true }), { ...home, resume: null }), flags: { "--tools": "" }, has: ["--mcp-config /h/mcp.json"] },
+];
+for (const r of argvRows)
+  test(r.name, () => {
+    if (r.head) expect(r.argv.slice(0, r.head.length)).toEqual(r.head);
+    for (const [flag, value] of Object.entries(r.flags ?? {})) expect(r.argv[r.argv.indexOf(flag) + 1]).toBe(value);
+    for (const s of r.has ?? []) expect(r.argv.join(" ")).toContain(s);
+    for (const s of r.absent ?? []) expect(r.argv).not.toContain(s);
+    if (r.tools) expect(r.argv[r.argv.indexOf("--tools") + 1]?.split(",")).toEqual(expect.arrayContaining(r.tools));
+    if (r.toolsLack) expect(r.argv[r.argv.indexOf("--tools") + 1]).not.toContain(r.toolsLack);
+  });
+
+test("an agent's plan run takes its login as the config folder and runs only Claude Code on the plan, and its steps read in legacy's words", () => {
   const env = claudeEnv({ PATH: "/bin", ANTHROPIC_BASE_URL: "http://x" }, agentRun(), "/h", "tok");
   expect(env).toMatchObject({ CLAUDE_CONFIG_DIR: "/claude-login", MCP_TOOL_TIMEOUT: "600000", AIDENHQ_SANDBOX_TOKEN: "tok", OPENROUTER_API_KEY: "tok" });
   expect(env.ANTHROPIC_BASE_URL).toBeUndefined();
   // Claude Code runs an agent on the plan only, and the plan runs only Claude Code.
   expect(AgentSessionSpec.safeParse({ ...agentRun(), plan: undefined }).success).toBe(false);
   expect(AgentSessionSpec.safeParse({ ...agentRun(), harness: "codex" }).success).toBe(false);
-  // The progress judge reads its tool calls in legacy's words.
+  // The progress judge reads its tool calls.
   expect(claudeStep("Bash", { command: "bun test" })).toBe("Running bun test");
   expect(claudeStep("mcp__aidenhq__core__task_search", { query: "hi" })).toBe("aidenhq · core__task_search: hi");
   expect(claudeStep("Write", { file_path: "a.ts" })).toBe("Editing a.ts");
@@ -192,15 +188,12 @@ test("an agent's plan turn reports its words, its work steps, its cost, and a pl
     ...(limit ? [{ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: 1_900_000_000 } }] : []),
     limit ? { type: "result", subtype: "success", is_error: true, result: "You've hit your session limit", total_cost_usd: 0.4 } : { type: "result", subtype: "success", result: "All done.", total_cost_usd: 0.4 },
   ];
-  writeFileSync(stub, `
+  stubClaude(bin, stub, `
 for await (const _ of console) break;
 await Bun.write(${JSON.stringify(report)}, JSON.stringify({ config: process.env.CLAUDE_CONFIG_DIR, argv: process.argv.slice(2) }));
 const limit = process.argv.includes("--resume");
 for (const l of (limit ? ${JSON.stringify(lines(true))} : ${JSON.stringify(lines(false))})) console.log(JSON.stringify(l));
 `);
-  const q = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`;
-  writeFileSync(join(bin, "claude"), `#!/bin/sh\nexec ${q(process.execPath)} ${q(stub)} "$@"\n`);
-  chmodSync(join(bin, "claude"), 0o755);
   const saved = { PATH: process.env.PATH, AIDENHQ_CLAUDE_LOGIN: process.env.AIDENHQ_CLAUDE_LOGIN };
   process.env.PATH = `${bin}:${saved.PATH}`;
   process.env.AIDENHQ_CLAUDE_LOGIN = login;
@@ -220,10 +213,6 @@ for (const l of (limit ? ${JSON.stringify(lines(true))} : ${JSON.stringify(lines
   } finally {
     for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
   }
-  // The kernel reads that error as the pause its run waits out.
-  expect(planPause("You've hit your session limit", "2030-01-01T00:00:00.000Z")).toEqual({ kind: "quota", message: "You've hit your session limit", resetAt: "2030-01-01T00:00:00.000Z" });
-  expect(planPause("Not logged in · Please run /login")?.kind).toBe("auth");
-  expect(planPause("something else broke")).toBeUndefined();
 });
 
 test("an agent's plan run mounts the plan login, and none before a sign-in", () => {

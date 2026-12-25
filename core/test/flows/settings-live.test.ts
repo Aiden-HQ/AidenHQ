@@ -1,16 +1,25 @@
 import { afterEach, expect, test } from "bun:test";
+import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { z } from "zod";
+import { WorkspaceId } from "../../src/kinds/index.ts";
 import { reportStatus } from "../../src/modhost/index.ts";
-import { moduleScope, NO_MODULES, startHostApply, type Change, type HostConfig, type HostResult, type UpdaterClient } from "../../src/settings/index.ts";
+import { moduleScope, NO_MODULES, startHostApply, startSettingsView, type Catalog, type Change, type HostConfig, type HostResult, type UpdaterClient } from "../../src/settings/index.ts";
+import type { Store } from "../../src/store/index.ts";
+import { fixtures, hostWorld as moduleHost, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
 import { moduleFacts, settingsWorld, type SettingsWorld } from "../settings-fixture.ts";
 
 let w: SettingsWorld | undefined;
+let h: HostWorld | undefined;
 const cleanups: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
   for (const c of cleanups.splice(0).reverse()) await c();
   await w?.close();
+  await h?.close();
   w = undefined;
+  h = undefined;
 });
 const Out = z.object({ say: z.string() });
 const set = (key: string, value: unknown, base: number): Change => ({ subject: { kind: "setting", key }, value, base });
@@ -27,8 +36,8 @@ async function modelRun(x: SettingsWorld, agent: Parameters<SettingsWorld["task"
 test("a settings change applies live with undo", async () => {
   const x = (w = await settingsWorld());
   const agent = await x.agent("a");
+  await x.q("insert into core.spend (workspace_id, effect_key, step, status, cost_usd) values ($1, 'old', 'old', 'settled', 1.5)", [x.ws]);
   expect(await x.s.ownerSave(x.ws, x.ownerId, [set("spend_day_usd", 1, 0)], "board")).toMatchObject({ rev: { "setting:spend_day_usd": 1 } });
-  expect((await modelRun(x, agent, 0.9))?.state).toBe("done");
   expect((await modelRun(x, agent, 0.2))?.why).toContain("spend_limit");
   const raised = await x.s.ownerSave(x.ws, x.ownerId, [set("spend_day_usd", 2, 1)], "board");
   expect((await modelRun(x, agent, 0.2))?.state).toBe("done");
@@ -41,9 +50,17 @@ test("a settings change applies live with undo", async () => {
 test("a saved limit binds the next reservation", async () => {
   const x = (w = await settingsWorld());
   const agent = await x.agent("a");
+  await x.q("insert into core.spend (workspace_id, effect_key, step, status, cost_usd) values ($1, 'old', 'old', 'settled', 1)", [x.ws]);
   await x.s.ownerSave(x.ws, x.ownerId, [set("task_usd", 0.05, 0)], "board");
-  expect((await modelRun(x, agent, 0.06))?.why).toContain("Task spend cap reached");
-  await x.s.ownerSave(x.ws, x.ownerId, [set("spend_day_usd", 0.01, 0)], "board");
+  // The first call spends past the task's cap, so the next one on that task is refused.
+  x.bodies.set(agent, async (ctx) => {
+    for (const step of ["m#1", "m#2"]) await ctx.model(step, { schema: Out, estimateUsd: 0.06, call: paid(0.06) });
+    return {};
+  });
+  const task = await x.task(agent);
+  await x.settled(task);
+  expect((await x.attempts(task))[0]?.why).toContain("Task spend cap reached");
+  await x.s.ownerSave(x.ws, x.ownerId, [set("spend_day_usd", 0.5, 0)], "board");
   expect(await x.core.store.tx((tx) => x.core.billing.reserveKeyed(tx, x.ws, { key: "embed:1", component: "search", estimateUsd: 0.02 }))).toMatchObject({ code: "spend_limit" });
 });
 
@@ -51,7 +68,8 @@ test("the day limit is install-wide", async () => {
   const x = (w = await settingsWorld());
   const other = crypto.randomUUID();
   await x.db.owner.tx((tx) => tx.query("insert into core.workspaces (id) values ($1)", [other]));
-  await x.s.ownerSave(x.ws, x.ownerId, [set("spend_day_usd", 0.01, 0)], "board");
+  await x.q("insert into core.spend (workspace_id, effect_key, step, status, cost_usd) values ($1, 'old', 'old', 'settled', 1)", [x.ws]);
+  await x.s.ownerSave(x.ws, x.ownerId, [set("spend_day_usd", 0.5, 0)], "board");
   const ws2 = z.uuid().brand<"WorkspaceId">().parse(other);
   expect(await x.core.store.tx((tx) => x.core.billing.reserveKeyed(tx, ws2, { key: "embed:2", component: "search", estimateUsd: 0.02 }))).toMatchObject({ code: "spend_limit" });
 });
@@ -108,6 +126,50 @@ test("a setting whose condition changes reads as its default and is reported", a
   await x.s.ownerSave(x.ws, x.ownerId, [set("graf_source", "cloud", 0)], "board");
   await until("graf_url applies", async () => x.core.view.get(x.ws, "graf_url") === "https://graf.example.com");
   expect(heard.flat()).toContain("graf_url");
+});
+
+test("a reload that finishes after a newer one keeps the newer snapshot", async () => {
+  const ws = WorkspaceId.parse(crypto.randomUUID());
+  const catalog: Catalog = { decl: () => undefined, all: () => [] };
+  type Row = { workspace_id: string; key: string; value: unknown };
+  let rows: Row[] = [];
+  let reads = 0;
+  const pending: (() => void)[] = [];
+  let notify: ((payload: string) => void) | undefined;
+  const store = {
+    pool: {
+      // The first read is the view's initial load; every later reload waits until this test lets it finish.
+      query: async () => {
+        const snapshot = [...rows];
+        if (reads++ > 0) await new Promise<void>((resolve) => pending.push(resolve));
+        return { rows: snapshot };
+      },
+    },
+    listen: async (_channel: string, h: { notify(payload: string): void; reconnected(): void }) => {
+      notify = (payload) => h.notify(payload);
+      return { close: async () => {} };
+    },
+  } as unknown as Store; // as: the view reads only the pool's query and listen
+  const view = await startSettingsView(store, () => catalog, { backstopMs: 60_000 });
+  const heard: string[] = [];
+  const off = view.onChange((_w, keys) => heard.push(...keys));
+  try {
+    rows = [{ workspace_id: ws, key: "graf_url", value: "https://old.example.com" }];
+    notify?.(ws);
+    rows = [{ workspace_id: ws, key: "graf_url", value: "https://new.example.com" }];
+    notify?.(ws);
+    // Release the newest pending reload first, until both have applied: with overlapping loads the older snapshot lands
+    // last and stays stale; serialised, the follow-up reload reads the new row after the first has applied.
+    for (let n = 0; n < 2; n++) {
+      await until("a reload reads its rows", async () => pending.length > 0);
+      pending.pop()?.();
+      await until("the reload applies", async () => heard.length >= n + 1);
+    }
+    expect(view.get(ws, "graf_url")).toBe("https://new.example.com");
+  } finally {
+    off();
+    await view.close();
+  }
 });
 
 test("the view survives a dropped listener", async () => {
@@ -200,7 +262,7 @@ test("a failed foreign switch is never pushed again inside an unrelated revision
   const x = (w = await settingsWorld());
   await x.addModule(moduleFacts("ext", { foreign: true }), false);
   const u = fakeUpdater();
-  const host = startHostApply(x.core.store, { modules: () => x.facts, ceilingOf: async (_tx, _ws, _a, tools) => tools }, u.client, { pollMs: 3_600_000, startup: false });
+  const host = startHostApply(x.core.store, { modules: () => x.facts }, u.client, { pollMs: 3_600_000, startup: false });
   cleanups.push(() => host.close());
   u.box.down = true;
   const on = await x.s.ownerSave(x.ws, x.ownerId, [{ subject: { kind: "module", module: "ext" }, value: { on: true }, base: await x.rev("module:ext") }], "board");
@@ -218,7 +280,7 @@ test("an unrelated revision keeps a running foreign module on", async () => {
   const x = (w = await settingsWorld());
   await x.addModule(moduleFacts("ext", { foreign: true }), true);
   const u = fakeUpdater();
-  const host = startHostApply(x.core.store, { modules: () => x.facts, ceilingOf: async (_tx, _ws, _a, tools) => tools }, u.client, { pollMs: 3_600_000, startup: false });
+  const host = startHostApply(x.core.store, { modules: () => x.facts }, u.client, { pollMs: 3_600_000, startup: false });
   cleanups.push(() => host.close());
   u.box.down = true;
   const tz = await x.s.ownerSave(x.ws, x.ownerId, [set("auto_update", "off", await x.rev("setting:auto_update"))], "board");
@@ -236,7 +298,7 @@ test("an enabled adapter's saved setting reaches the updater as its environment,
   const x = (w = await settingsWorld());
   await x.addModule(adapter(), true);
   const u = fakeUpdater();
-  const host = startHostApply(x.core.store, { modules: () => x.facts, ceilingOf: async (_tx, _ws, _a, tools) => tools }, u.client, { pollMs: 3_600_000, startup: false });
+  const host = startHostApply(x.core.store, { modules: () => x.facts }, u.client, { pollMs: 3_600_000, startup: false });
   cleanups.push(() => host.close());
   const saved = await x.s.ownerSave(x.ws, x.ownerId, [set("chat_exclude_chats", ["12", "-100345"], await x.rev("setting:chat_exclude_chats"))], "board");
   if ("kind" in saved) throw new Error(saved.why);
@@ -251,7 +313,7 @@ test("a service that serves a connection is placed only while it is connected, a
   await x.q("insert into core.modules (workspace_id, name, tier, digest, state, enabled) values ($1, 'channel-telegram', 'official', 'd', 'loaded', true)", [x.ws]);
   await x.q("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'telegram_bot', 'channel-telegram', '{}', 'needs_connect')", [x.ws]);
   const u = fakeUpdater();
-  const host = startHostApply(x.core.store, { modules: () => x.facts, ceilingOf: async (_tx, _ws, _a, tools) => tools }, u.client, { pollMs: 3_600_000 });
+  const host = startHostApply(x.core.store, { modules: () => x.facts }, u.client, { pollMs: 3_600_000 });
   cleanups.push(() => host.close());
   await host.kick();
   expect(u.pushes.map((p) => [p.revision, p.foreign_env])).toEqual([["startup", { voice: { connected_telegram_bot: "false" } }]]);
@@ -285,7 +347,7 @@ test("a kernel that starts with nothing pending tells the updater the current st
   const x = (w = await settingsWorld());
   await x.addModule(adapter(), true);
   const u = fakeUpdater();
-  const host = startHostApply(x.core.store, { modules: () => x.facts, ceilingOf: async (_tx, _ws, _a, tools) => tools }, u.client, { pollMs: 3_600_000 });
+  const host = startHostApply(x.core.store, { modules: () => x.facts }, u.client, { pollMs: 3_600_000 });
   cleanups.push(() => host.close());
   await host.kick();
   await host.kick();
@@ -350,7 +412,7 @@ test("a stale failure never undoes a newer save", async () => {
   u.box.answer = async (b) => {
     if (b.exposure === "tailscale") {
       // A newer save lands while the updater is still applying r1.
-      r2 = await save("exposure", "cloudflare");
+      r2 = await save("exposure", "local");
       return { revision: b.revision, state: "failed" };
     }
     return { revision: b.revision, state: "applied" };
@@ -363,7 +425,7 @@ test("a stale failure never undoes a newer save", async () => {
     { id: r1, state: "failed", undoes: null },
     { id: r2, state: "applied", undoes: null },
   ]);
-  expect(await x.value("exposure")).toBe("cloudflare");
+  expect(await x.value("exposure")).toBe("local");
   expect((await x.events("notice.owner"))[0]?.body).toMatchObject({ kind: "alert" });
 });
 
@@ -374,7 +436,7 @@ test("host apply settles after a restart", async () => {
     u.box.last = { revision: b.revision, state: "applied" };
     throw new Error("kernel killed");
   };
-  const r = await save("domain", "agents.example.com");
+  const r = await save("deadman_url", "https://hc.example.com/ping");
   await host.kick();
   await host.close();
   u.box.answer = async (b) => ({ revision: b.revision, state: "applied" });
@@ -383,6 +445,17 @@ test("host apply settles after a restart", async () => {
   await again.kick();
   expect(await states()).toEqual([{ id: r, state: "applied", undoes: null }]);
   expect(u.pushes).toHaveLength(1);
+});
+
+test("a retired exposure value left in the journal is pushed as unset, so it blocks no host push", async () => {
+  const { x, u, host, save } = await hostWorld();
+  // The save wakes a push by itself: the updater stays away until the journal holds the retired value.
+  u.box.down = true;
+  const r = await save("exposure", "local");
+  await x.q("update core.revision_changes set after = to_jsonb('cloudflare'::text) where workspace_id = $1 and revision_id = $2 and subject_key = 'setting:exposure'", [x.ws, r]);
+  u.box.down = false;
+  await host.kick();
+  expect(u.pushes.at(-1)?.exposure).toBeNull();
 });
 
 test("no updater reads as waiting, never applying forever", async () => {
@@ -394,48 +467,76 @@ test("no updater reads as waiting, never applying forever", async () => {
   expect((await x.s.revisions(x.ws, { limit: 5 }))[0]?.host_state).toBe("pending");
 });
 
-test("every hostname an app or My apps is shared at reaches the updater, and a Board change of one is pushed with nothing pending", async () => {
-  const x = (w = await settingsWorld());
-  await x.q("insert into core.modules (workspace_id, name, tier, digest, state, enabled) values ($1, 'apps-platform', 'official', 'd', 'loaded', true)", [x.ws]);
-  const app = (name: string) => x.q("insert into core.apps (workspace_id, name, module, owner, decl) values ($1, $2, 'apps-platform', 'agent', '{}')", [x.ws, name]);
-  await app("roadmap");
-  await app("velocity");
-  const share = (name: string, host: string) => x.q("insert into core.app_access (workspace_id, app, host) values ($1, $2, $3)", [x.ws, name, host]);
-  await share("roadmap", "roadmap.other.test");
-  const u = fakeUpdater();
-  const host = startHostApply(x.core.store, NO_MODULES, u.client, { pollMs: 3_600_000 });
-  cleanups.push(() => host.close());
-  await host.kick();
-  // The startup push names the shared host; a settled state is not pushed again.
-  expect(u.pushes.map((p) => [p.revision, p.app_hosts])).toEqual([["startup", ["roadmap.other.test"]]]);
-  await host.kick();
-  expect(u.pushes).toHaveLength(1);
-  // An app shared elsewhere on the Board: no settings revision, yet the routes follow.
-  await share("velocity", "velocity.third.test");
-  await host.kick();
-  expect(u.pushes.at(-1)?.app_hosts).toEqual(["roadmap.other.test", "velocity.third.test"]);
-  expect(u.pushes).toHaveLength(2);
-  // A refused push is tried again at the next pass, and a disabled app's host leaves.
-  u.box.answer = async (b) => ({ revision: b.revision, state: "failed", detail: "no" });
-  await x.q("update core.apps set enabled = false where workspace_id = $1 and name = 'velocity'", [x.ws]);
-  await host.kick();
-  u.box.answer = async (b) => ({ revision: b.revision, state: "applied" });
-  await host.kick();
-  expect(u.pushes.map((p) => p.app_hosts?.join(","))).toEqual(["roadmap.other.test", "roadmap.other.test,velocity.third.test", "roadmap.other.test", "roadmap.other.test"]);
-  // My apps rides along as a host setting; the Board's own hostname never does.
-  const r = await x.s.ownerSave(x.ws, x.ownerId, [set("my_apps", { host: "aidenhq-apps.app.example.test" }, await x.rev("setting:my_apps"))], "board");
-  if ("kind" in r) throw new Error(r.why);
-  await host.kick();
-  expect(u.pushes.at(-1)?.app_hosts).toEqual(["aidenhq-apps.app.example.test", "roadmap.other.test"]);
-  // A shared name no tunnel can route (a label over 63 characters) is never pushed, so it can't fail an unrelated apply.
-  await x.q("update core.apps set enabled = true where workspace_id = $1 and name = 'velocity'", [x.ws]);
-  await x.q("update core.app_access set host = $3 where workspace_id = $1 and app = $2", [x.ws, "velocity", `${"a".repeat(64)}.test`]);
-  await share("velocity", `${"a".repeat(64)}.test`).catch(() => undefined);
-  await host.kick();
-  expect(u.pushes.at(-1)?.app_hosts).toEqual(["aidenhq-apps.app.example.test", "roadmap.other.test"]);
-  // Pull request previews on: each shared app's pr-<n>.<host> through one wildcard rule (never My apps').
-  const p = await x.s.ownerSave(x.ws, x.ownerId, [set("app_previews", true, await x.rev("setting:app_previews"))], "board");
-  if ("kind" in p) throw new Error(p.why);
-  await host.kick();
-  expect(u.pushes.at(-1)?.app_hosts).toEqual(["aidenhq-apps.app.example.test", "roadmap.other.test", "*.roadmap.other.test"]);
+// A module subscription naming `core` hears `settings.changed` for the settings that module declares, and only those keys.
+function eventModules(): string {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-settings-events-"));
+  const heard = `export default { ops: { subscriber: async (_rest, input, ctx) => { for (const e of input.events) await ctx.db.query("insert into heard (kind, body) values ($1, $2)", [e.kind, JSON.stringify(e.body)]); return []; } } };`;
+  for (const name of ["alpha", "beta"]) {
+    mkdirSync(join(dir, name, "src"), { recursive: true });
+    mkdirSync(join(dir, name, "migrations"), { recursive: true });
+    const manifest = `settings:\n  ${name}_level:\n    title: ${name} level\n    type: number\n    writers: [owner]\n    default: 1\nsubscribes:\n  core:\n    handler: on_core\n    filter:\n      kind: [settings.changed]`;
+    writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: ${name}\ntitle: ${name}\ndescription: A test module.\nmigrations: true\nworker: { entry: src/main.ts }\n${manifest}\n`);
+    writeFileSync(join(dir, name, "migrations", "0001_heard.sql"), "create table heard (n bigserial primary key, kind text not null, body jsonb not null);\n");
+    writeFileSync(join(dir, name, "src", "main.ts"), heard);
+  }
+  return dir;
+}
+
+test("a module hears settings.changed for its own setting keys only", async () => {
+  h = await moduleHost({ dirs: { official: eventModules() }, livenessMs: 10_000 });
+  const x = h;
+  const save = async (changes: Record<string, number>) => {
+    const subjects = Object.keys(changes).map((key) => ({ kind: "setting" as const, key }));
+    const revs = await x.core.settings.read(x.ws, subjects);
+    const r = await x.core.settings.ownerSave(x.ws, x.ownerId, Object.entries(changes).map(([key, value], i) => ({ subject: { kind: "setting" as const, key }, value, base: revs[i]?.rev ?? 0 })), "board");
+    if ("kind" in r && r.kind === "refused") throw new Error(JSON.stringify(r));
+  };
+  const heard = async (name: string) => (await x.db.owner.pool.query(`select kind, body->'keys' as keys from "mod_${name}".heard order by n`)).rows;
+  const caughtUp = async () => {
+    const head = Number((await x.q("select position from events.heads"))[0]?.position);
+    const subs = await x.q("select position from core.subscriptions where module in ('alpha', 'beta')");
+    return subs.length === 2 && subs.every((s) => Number(s.position) >= head) ? true : undefined;
+  };
+  await save({ alpha_level: 2 });
+  await until("alpha hears its setting", async () => ((await heard("alpha")).length ? true : undefined), 30_000);
+  await until("both subscriptions pass the save", caughtUp, 30_000);
+  expect(await heard("alpha")).toEqual([{ kind: "settings.changed", keys: ["alpha_level"] }]);
+  expect(await heard("beta")).toEqual([]);
+  // One save of both: each hears only its own key.
+  await save({ alpha_level: 3, beta_level: 4 });
+  await until("both subscriptions pass the second save", async () => ((await heard("beta")).length ? caughtUp() : undefined), 30_000);
+  expect(await heard("alpha")).toEqual([{ kind: "settings.changed", keys: ["alpha_level"] }, { kind: "settings.changed", keys: ["alpha_level"] }]);
+  expect(await heard("beta")).toEqual([{ kind: "settings.changed", keys: ["beta_level"] }]);
+}, 120_000);
+
+test("close waits for a module settings change still applying, so it never touches an ended pool", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-teardown-"));
+  cpSync(join(fixtures, "services", "svc"), join(dir, "svc"), { recursive: true });
+  h = await moduleHost({ dirs: { local: dir } });
+  const x = h;
+  let release: () => void = () => {};
+  const gate = new Promise<void>((r) => (release = r));
+  let called = false;
+  let applied = false;
+  x.host.settingsChanged = async () => {
+    called = true;
+    await gate;
+    applied = true;
+  };
+  try {
+    const rev = (await x.q("select rev from core.subject_revs where workspace_id = $1 and subject_key = 'setting:svc_greeting'", [x.ws]))[0]?.rev ?? 0;
+    await x.core.settings.ownerSave(x.ws, x.ownerId, [{ subject: { kind: "setting", key: "svc_greeting" }, value: "hey", base: rev }], "board");
+    await until("the module host is applying the change", async () => called);
+    let closed = false;
+    const closing = x.close().then(() => (closed = true));
+    // sleep: a negative proof: close() must stay pending while the change holds the gate, and there is no state to wait for.
+    await Promise.race([closing, new Promise((r) => setTimeout(r, 500))]);
+    expect(closed).toBe(false);
+    release();
+    await closing;
+    h = undefined;
+    expect(applied).toBe(true);
+  } finally {
+    release();
+  }
 });

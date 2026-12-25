@@ -1,30 +1,34 @@
 // An agent's own run (ADR 0024): one turn of its harness (Codex, or Claude Code on the owner's plan) on its task's thread, in the
 // task's workspace volume. The harness home lives on the volume, so the thread carries across runs (a plan thread's history is in
-// the mounted login's folder); each run resets the home's instructions, config and skills (legacy engine-codex's and
-// engine-claude's `reset`), writes the handbook the kernel froze, brings the task's named repos and runs the turn. No setup,
-// services, evidence or checkpoint: the volume is the state.
-import { createHash, randomBytes } from "node:crypto";
-import { z } from "zod";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+// the mounted login's folder); each run resets the home's instructions, config and skills,
+// writes the handbook the kernel froze, brings the task's named repos and runs the turn. The volume is
+// the state.
+import { randomBytes } from "node:crypto";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { createConnection } from "node:net";
 import { basename, dirname, join } from "node:path";
-import { type AgentSessionSpec, type ProgressFact, SANDBOX_ENDED, type SessionResult, TRIM_MARKER } from "../../launcher/protocol.ts";
-import { forgetSession, installSkills, loadSession, runHarness, type Harness, type HarnessResult, type Inbox } from "./harness.ts";
-import { git, run } from "./proc.ts";
+import { type AgentSessionSpec, type ProgressFact, type SessionResult, TRIM_MARKER } from "../../launcher/protocol.ts";
+import { forgetSession, installSkills, loadSession, PRE_SAMPLING_COMPACT, runHarness, type Harness, type HarnessResult, type Inbox } from "./harness.ts";
+import { BundleUnavailable, syncRepo } from "./clone.ts";
 
-/** What no run leaves for a later one (legacy modules/engine-codex/module.yaml `reset`, a superset of engine-claude's). */
+/** What no run leaves for a later one. */
 const RESET = ["AGENTS.md", "AGENTS.override.md", "skills", "config.toml", "auth.json", "hooks.json", "rules", "plugins", ".agents"];
 
 /**
- * Codex's refusal to resume a thread its home has no record of (legacy kernel/src/jobs.ts STALE_SESSION): the turn reruns once on a
+ * Codex's refusal to resume a thread its home has no record of: the turn reruns once on a
  * fresh thread with the full prompt, and nothing is reported.
  */
 const STALE_SESSION = /no rollout found for thread id|No conversation found with session ID|failed to record rollout items: thread[^\n]*not found|write_stdin failed: Unknown process id/;
 /** The log's diagnostic lines: Codex's stdout is its JSON stream, so a phrase there is text the run read, never Codex refusing a thread. */
 const diagnostics = (log: string) => log.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#") && !l.startsWith("{"));
 const LOG_TAIL = 64 * 1024;
-
-/** The kernel couldn't send a bundle now (unreachable, a 5xx): the run fails. Any other failure to bring a repo is a note to the run. */
-export class BundleUnavailable extends Error {}
+const exhausted = (r: HarnessResult) => r.contextOverflow === true;
+/** The failed turn's thread cannot be resumed: the turn reruns once on a fresh thread. */
+const unusable = (r: HarnessResult) => exhausted(r) || r.nonResumable === true;
+const GENERIC_FAILURE = /^(?:the turn ended \S+|codex app-server exited \((?:\d+|null)\))$/;
+/** A failure already naming the compaction stands; otherwise a specific rerun error keeps its own words before the diagnostic. */
+const withCompaction = (final: string, compaction: string): string =>
+  PRE_SAMPLING_COMPACT.test(final) ? final : final && !GENERIC_FAILURE.test(final) ? `${compaction}: ${final}` : compaction;
 
 export type AgentRunOpts = {
   ws: string;
@@ -46,79 +50,7 @@ export type AgentRunOpts = {
   delta?(text: string): void;
 };
 
-/** How long streamed text gathers before it goes to the kernel in one post, and the most one post carries. */
-const STREAM_MS = 250;
-const STREAM_CHARS = 16_000;
-/**
- * The kernel's live preview of this run (`POST /stream`): text gathers for a moment and goes in order, one post at a time. A post
- * that fails is dropped: the preview is never the record (the run's final words are).
- */
-export function kernelStream(url: string, token: string): { delta(text: string): void; end(): Promise<void> } {
-  let held = "";
-  let sending: Promise<void> | undefined;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const send = async () => {
-    timer = undefined;
-    if (sending || !held) return;
-    let done!: () => void;
-    sending = new Promise((ok) => (done = ok));
-    const text = held.slice(0, STREAM_CHARS);
-    held = held.slice(text.length);
-    try {
-      const res = await fetch(`${url}/stream`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ text }), signal: AbortSignal.timeout(5_000) });
-      await res.body?.cancel();
-    } catch {
-      // ignore: a lost preview post is only a gap in the preview
-    } finally {
-      sending = undefined;
-      done();
-      if (held) timer ??= setTimeout(() => void send(), STREAM_MS);
-    }
-  };
-  return {
-    delta(text) {
-      held += text;
-      timer ??= setTimeout(() => void send(), STREAM_MS);
-    },
-    // What is still held goes now, before the run's result is written (the runner exits right after); a few seconds at most.
-    async end() {
-      const until = Date.now() + 3_000;
-      while ((held || sending) && Date.now() < until) {
-        clearTimeout(timer);
-        timer = undefined;
-        await (sending ?? send());
-      }
-    },
-  };
-}
-
-const Comments = z.object({ comments: z.array(z.object({ id: z.string(), text: z.string() })) });
-/** The kernel's inbox for this box (`GET /input`, held open; `POST /input/ack`), as the box's one credential reaches it. */
-export function kernelInbox(url: string, token: string): Inbox {
-  const headers = { authorization: `Bearer ${token}` };
-  return {
-    async poll(signal) {
-      const res = await fetch(`${url}/input?wait=20`, { headers, signal });
-      if (!res.ok) {
-        const said = await res.text().catch(() => "");
-        // This box's session is over: no comment can come; the poll waits out the run's stop instead of asking again.
-        if (res.status === 410 && said.includes(SANDBOX_ENDED)) {
-          await new Promise<void>((ok) => (signal.aborted ? ok() : signal.addEventListener("abort", () => ok(), { once: true })));
-          return [];
-        }
-        throw new Error(`the kernel answered ${res.status}`);
-      }
-      return Comments.parse(await res.json()).comments;
-    },
-    async read(ids) {
-      const res = await fetch(`${url}/input/ack`, { method: "POST", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify({ ids }), signal: AbortSignal.timeout(5_000) });
-      await res.body?.cancel();
-      if (!res.ok) throw new Error(`the kernel answered ${res.status}`);
-    },
-  };
-}
-
-/** Removes an entry without following a link (legacy kernel/src/sandbox.ts removeEntry); a folder installSkills left read-only goes too. */
+/** Removes an entry without following a link; a folder installSkills left read-only goes too. */
 function removeEntry(p: string) {
   const st = lstatSync(p, { throwIfNoEntry: false });
   if (!st) return;
@@ -139,7 +71,7 @@ function ownDir(p: string) {
 
 /**
  * A file written whole via a random-suffixed temp name and `wx` (an existing file or link fails instead of being followed), then
- * renamed over (legacy kernel/src/boxes.ts writeWhole): the home is the agent's to write, so a fixed name could be a planted link.
+ * renamed over: the home is the agent's to write, so a fixed name could be a planted link.
  */
 function writeWhole(file: string, text: string) {
   for (let n = 0; ; n++) {
@@ -163,54 +95,68 @@ function prepareHome(home: string, handbook: string, skillsFrom: string, skills:
   installSkills(home, skillsFrom, skills);
 }
 
-const ORIGINS = ["aidenhq://", "https://github.com/", "git@github.com:", "ssh://git@github.com/"];
-async function originIs(dir: string, repo: string): Promise<boolean> {
-  const r = await run(["git", "-C", dir, "config", "--get-all", "remote.origin.url"]);
-  const url = (r.stdout.split("\n")[0] ?? "").trim().toLowerCase().replace(/\/+$/, "").replace(/\.git$/, "");
-  return r.code === 0 && ORIGINS.some((p) => url === p + repo.toLowerCase());
+/**
+ * The note for a repository that has instructions of its own at its root: the run's folder is /workspace, so the harness
+ * never reads them unless the agent looks. Nothing when the repo has neither `AGENTS.md` nor `CLAUDE.md`.
+ */
+export function repoInstructions(repo: string, dest: string): string | undefined {
+  const files = (existsSync(join(dest, "AGENTS.override.md")) ? ["AGENTS.override.md", "CLAUDE.md"] : ["AGENTS.md", "CLAUDE.md"]).filter((f) => existsSync(join(dest, f)));
+  return files.length ? `\`${repo}\` at ${dest} has its own instructions: read ${files.map((f) => `${dest}/${f}`).join(" and ")} first; a nested AGENTS.md applies to its folder.` : undefined;
 }
 
 /**
- * A named repo in the workspace (legacy `aidenhq clone`, services/computer/image/bin/aidenhq): its clone at /workspace/<name> (or
- * <org>--<name>) whose origin is this repo gets the default branch fetched into origin/<branch>, never touching the agent's own
- * branches or files; with none, a full clone is made beside it and renamed into place. The kernel note for the run when it lands
- * at anything but /workspace/<name> (the prompt says each repo is at <name>), or when it can't be brought at all.
+ * A named repo in the workspace (clone.ts `syncRepo`). The notes for the run: where it landed when that is anything but
+ * /workspace/<name> (the prompt says each repo is at <name>), why it can't be brought at all, and the repo's own instructions.
  */
-async function syncRepo(repo: string, o: AgentRunOpts): Promise<string | undefined> {
-  const [org = "", name = ""] = repo.split("/");
-  const there = [name, `${org}--${name}`].map((d) => join(o.ws, d)).filter((d) => existsSync(join(d, ".git")));
-  let have: string | undefined;
-  for (const d of there) if (!have && (await originIs(d, repo))) have = d;
-  // A folder of that name taken (another org's repo of the same name): the clone goes to <org>--<name>.
-  const dest = have ?? [name, `${org}--${name}`].map((d) => join(o.ws, d)).find((d) => !existsSync(d));
-  if (!dest) return `\`${repo}\` is named in the task but couldn't be cloned into your workspace (${join(o.ws, name)} and ${join(o.ws, `${org}--${name}`)} are taken by other repositories or files).`;
-  const misplaced = dest === join(o.ws, name) ? undefined : `\`${repo}\` is named in the task and cloned at ${dest}, not ${join(o.ws, name)}, which is another repository's or a file.`;
-  const file = join(o.out, `repo-${createHash("sha1").update(repo).digest("hex").slice(0, 8)}.bundle`);
+async function bringRepo(repo: string, o: AgentRunOpts): Promise<string[]> {
+  const name = repo.split("/")[1] ?? "";
   try {
-    if (have) {
-      // What origin already holds, never the agent's HEAD: a local commit is one the kernel doesn't have.
-      const known = await git(have, ["for-each-ref", "--count=1", "--format=%(objectname)", "refs/remotes/origin/"]).catch(() => "");
-      await o.bundle(repo, file, known || undefined);
-      await git(have, ["fetch", "--quiet", "--no-tags", file, "+refs/heads/*:refs/remotes/origin/*"]);
-      return misplaced;
-    }
-    await o.bundle(repo, file);
-    // origin has no transport (writes go through the kernel); set before the clone is moved into place.
-    const part = mkdtempSync(join(o.ws, `.${name}.cloning-`));
-    try {
-      await git(o.ws, ["clone", "--quiet", file, part]);
-      await git(part, ["remote", "set-url", "origin", `aidenhq://${repo}`]);
-      renameSync(part, dest);
-    } catch (e) {
-      rmSync(part, { recursive: true, force: true });
-      throw e;
-    }
-    return misplaced;
+    const { dest } = await syncRepo(repo, { ws: o.ws, out: o.out, bundle: o.bundle });
+    const elsewhere = dest === join(o.ws, name) ? undefined : `\`${repo}\` is named in the task and cloned at ${dest}, not ${join(o.ws, name)}, which is another repository's or a file.`;
+    return [elsewhere, repoInstructions(repo, dest)].filter((n) => n !== undefined);
   } catch (e) {
     if (e instanceof BundleUnavailable) throw e;
-    return `\`${repo}\` is named in the task but couldn't be cloned into your workspace (${(e instanceof Error ? e.message : String(e)).slice(0, 200)}).`;
-  } finally {
-    rmSync(file, { force: true });
+    return [`\`${repo}\` is named in the task but couldn't be cloned into your workspace (${(e instanceof Error ? e.message : String(e)).slice(0, 200)}).`];
+  }
+}
+
+/** How long a box waits for the launcher's listener to accept a connection at all before its run ends: a host firewall's drop. */
+const UNREACHABLE_MS = 60_000;
+/** The box never reached the launcher's listener (most often a host firewall drops it): its result says so, and the kernel ends the run as such. */
+export class ListenerUnreachable extends Error {}
+
+/** Whether `url`'s host accepts a TCP connection within `ms`: a listener that answers nothing yet (the kernel restarting) still does. */
+function connects(url: string, ms: number): Promise<boolean> {
+  const u = new URL(url);
+  return new Promise((ok) => {
+    const s = createConnection({ host: u.hostname, port: Number(u.port) || (u.protocol === "https:" ? 443 : 80) });
+    const done = (v: boolean) => (s.destroy(), ok(v));
+    s.setTimeout(ms, () => done(false));
+    s.once("connect", () => done(true));
+    s.once("error", () => done(false));
+  });
+}
+
+/**
+ * Waits until the launcher's listener at `url` accepts a connection, before anything the run does goes through it (bundles, tools,
+ * the model). One that never does within `windowMs` is a host firewall or a launcher that is down, not a slow kernel: the run ends
+ * at once, never at its deadline.
+ */
+export async function listenerReachable(url: string, o: { deadline: Date; abort: AbortSignal; windowMs?: number }): Promise<void> {
+  const window = Date.now() + (o.windowMs ?? UNREACHABLE_MS);
+  const deadline = o.deadline.getTime();
+  // A stop or the run's own deadline ends the wait as what it is; only the window running out is the listener's.
+  const ended = () => {
+    if (o.abort.aborted) throw new Error("the run was stopped before it reached the server");
+    if (Date.now() >= deadline) throw new Error("the run's deadline passed before it reached the server");
+  };
+  for (;;) {
+    ended();
+    const ok = await connects(url, Math.max(1, Math.min(5_000, window - Date.now(), deadline - Date.now())));
+    ended();
+    if (ok) return;
+    if (Date.now() >= window) throw new ListenerUnreachable(`this run's computer could not connect to AidenHQ's listener at ${url}`);
+    await new Promise((ok) => setTimeout(ok, Math.max(0, Math.min(1000, window - Date.now(), deadline - Date.now()))));
   }
 }
 
@@ -243,43 +189,56 @@ export async function runAgent(spec: AgentSessionSpec, o: AgentRunOpts): Promise
   const home = join(o.ws, ".aidenhq", spec.harness);
   let harness: HarnessResult = { exit: "failed", final: "", session: null };
   let why: string | undefined;
+  let unreachable = false;
   // The comments the turn read, across a stale rerun and a reconnect: the result says which.
   const steered: string[] = [];
   const raw = o.inbox;
+  // What each attempt was handed and read, so a fresh retry also sees the comments the interrupted turn read.
+  const seen = new Map<string, string>();
+  const readInAttempt: string[] = [];
   const inbox: Inbox | undefined = raw && {
-    poll: (signal) => raw.poll(signal),
+    async poll(signal) {
+      const got = await raw.poll(signal);
+      for (const c of got) seen.set(c.id, c.text);
+      return got;
+    },
     async read(ids) {
       await raw.read(ids);
       steered.push(...ids);
+      readInAttempt.push(...ids);
     },
+    rotated: () => raw.rotated(),
   };
   try {
     prepareHome(home, spec.handbook, join(o.in, "skills"), spec.skills);
     // Codex runs in the workspace, which is no repository: instructions left at its root (by an earlier run) would load
     // beside the frozen handbook, so none stays there. A repo's own AGENTS.md, in its folder, applies as Codex means it to.
     for (const f of ["AGENTS.md", "AGENTS.override.md"]) removeEntry(join(o.ws, f));
-    // The kernel's own notes (the push policy) lead, then each repo's note: cloned elsewhere, or not brought (legacy kernel/src/boxes.ts).
+    // The kernel's own notes (the push policy) lead, then each repo's notes: cloned elsewhere, not brought, or holding instructions of its own.
     const notes: string[] = [...spec.notes];
     // A volume trimmed when its task closed (launcher kinds.ts TRIM_SCRIPT): the dependencies are gone, the checkouts are not.
     const trimmed = join(o.ws, TRIM_MARKER);
     if (existsSync(trimmed)) {
       notes.push("Dependencies, package caches and build output were removed from this workspace when the task closed; install them again with the repo's package manager before building or testing.");
     }
+    await listenerReachable(spec.kernelUrl, o);
     for (const repo of spec.repos) {
       o.progress(`bringing ${repo}`);
-      const said = await syncRepo(repo, o);
-      if (said) notes.push(said);
+      notes.push(...(await bringRepo(repo, o)));
     }
-    // Legacy kernel/src/boxes.ts: what the kernel has to say leads the turn's prompt, the full one and the resumed one alike.
+    // What the kernel has to say leads the turn's prompt, the full one and the resumed one alike.
     const withNotes = (text: string) => (notes.length ? `(Kernel note: ${notes.join(" ")})\n\n${text}` : text);
     const full = withNotes(spec.fullPrompt ?? spec.prompt);
     await mcpReady(spec.kernelUrl, o.token, o);
     // A fresh thread forgets the old one first, so a start that fails never leaves it to be resumed by the next run.
     if (spec.fresh && !spec.replaced) forgetSession(home);
     const resume = loadSession(home);
+    // The kernel expects this run to resume a thread the volume no longer holds: its earlier turns' reads must be handed again.
+    if (!resume && !spec.fresh) await raw?.rotated();
     let tail = "";
     const attempt = (from: string | null, prompt: string) => {
       tail = "";
+      readInAttempt.length = 0;
       resumed = from !== null;
       return runHarness(o.harness, spec, {
         workdir: o.ws, stateDir: home, resume: from, prompt, deadline: o.deadline, token: o.token, abort: o.abort, progress: o.progress,
@@ -292,21 +251,56 @@ export async function runAgent(spec: AgentSessionSpec, o: AgentRunOpts): Promise
     };
     harness = await attempt(resume, resume ? withNotes(spec.prompt) : full);
     rmSync(trimmed, { force: true });
-    const stale = (r: HarnessResult) => STALE_SESSION.test(r.final) || diagnostics(tail).some((l) => STALE_SESSION.test(l));
-    if (resume && harness.exit === "failed" && !o.abort.aborted && stale(harness)) {
-      o.progress("thread not found: the turn runs again on a fresh thread");
-      forgetSession(home);
-      harness = await attempt(null, full);
+    if (harness.exit === "failed" && !o.abort.aborted) {
+      const overflow = exhausted(harness);
+      const nonResumable = harness.nonResumable === true;
+      const stale = resume && !harness.interrupted ? STALE_SESSION.test(harness.final) || diagnostics(tail).some((l) => STALE_SESSION.test(l)) : false;
+      const compacted = harness.preSamplingCompact;
+      const fresh = overflow || nonResumable || compacted !== undefined;
+      if (resume && (stale || fresh) && !(fresh && spec.plan)) {
+        const replay = [...new Set(readInAttempt)].map((id) => seen.get(id)).filter((text): text is string => text !== undefined);
+        o.progress(stale ? "thread not found: the turn runs again on a fresh thread"
+          : overflow ? "thread ran out of room: the turn runs again on a fresh thread"
+          : compacted !== undefined ? "thread could not compact: the turn runs again on a fresh thread"
+          : "the response hit its output limit: the turn runs again on a fresh thread");
+        forgetSession(home);
+        await raw?.rotated();
+        const prior = harness;
+        harness = await attempt(null, replay.length ? `${full}\n\n(Comments this turn read before it stopped:\n${replay.join("\n\n")})` : full);
+        if (harness.exit === "failed" && unusable(harness)) {
+          forgetSession(home);
+          harness = { ...harness, session: null };
+        }
+        const rerunCompacted = harness.preSamplingCompact;
+        const compaction = rerunCompacted ?? compacted;
+        if (harness.exit === "failed" && compaction !== undefined) {
+          harness = { ...harness, final: withCompaction(harness.final, compaction) };
+          if (rerunCompacted !== undefined) {
+            forgetSession(home);
+            harness = { ...harness, session: null };
+          }
+        }
+        harness = {
+          ...harness,
+          ...(prior.steps === undefined && harness.steps === undefined ? {} : { steps: (prior.steps ?? 0) + (harness.steps ?? 0) }),
+          ...(prior.commands?.length || harness.commands?.length ? { commands: [...(prior.commands ?? []), ...(harness.commands ?? [])].sort((a, b) => b.ms - a.ms).slice(0, 20) } : {}),
+        };
+      } else if (fresh) {
+        // A fresh thread that ran out of room, ended incomplete or could not compact, or a plan run (which would get its whole budget again in the same run), starts fresh next time.
+        forgetSession(home);
+        harness = { ...harness, session: null, ...(compacted === undefined ? {} : { final: withCompaction(harness.final, compacted) }) };
+      }
     }
   } catch (e) {
     why = e instanceof Error ? e.message : String(e);
+    unreachable = e instanceof ListenerUnreachable;
   }
   const stopped = o.abort.aborted;
   const exit = stopped ? "stopped" : why !== undefined || harness.exit === "failed" ? "harness_failed" : harness.exit;
-  if (exit === "harness_failed") why ??= harness.final.slice(0, 2000) || "the harness failed";
+  if (exit === "harness_failed") why ??= harness.interrupted ? "the turn was interrupted" : harness.final.slice(0, 2000) || "the harness failed";
   return {
-    exit, base: "", head: null, dirty: false, commits: 0, diffstat: { files: 0, added: 0, removed: 0 }, final: harness.final, evidence: [], checkpoint: 0,
-    harnessSession: harness.session, steered, ...(harness.steps === undefined ? {} : { steps: harness.steps }), ...(harness.commands?.length ? { commands: harness.commands } : {}), ...(why === undefined ? {} : { why }), ...(harness.error === undefined ? {} : { harnessError: harness.error }),
-    ...(harness.costUsd === undefined ? {} : { costUsd: harness.costUsd }), ...(harness.resetAt === undefined ? {} : { resetAt: harness.resetAt }), resumed,
+    exit, final: harness.final, harnessSession: harness.session, steered, ...(harness.steps === undefined ? {} : { steps: harness.steps }), ...(harness.commands?.length ? { commands: harness.commands } : {}), ...(why === undefined ? {} : { why }), ...(harness.error === undefined ? {} : { harnessError: harness.error }),
+    ...(harness.interrupted && !stopped ? { interrupted: true as const } : {}), ...(harness.costUsd === undefined ? {} : { costUsd: harness.costUsd }), ...(harness.resetAt === undefined ? {} : { resetAt: harness.resetAt }), resumed,
+    ...(unreachable && !stopped ? { unreachable: true as const } : {}),
   };
 }

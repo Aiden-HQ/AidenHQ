@@ -1,14 +1,12 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { refuse, type Refusal } from "../kinds/index.ts";
-import { secretIn } from "../sources/index.ts";
+import { errText, isRepo, refuse, Repo, secretIn, type Refusal } from "../kinds/index.ts";
 import { SECRET_FILE, type AppFiles } from "./app-code.ts";
 import type { Access, CodeHost } from "./codehost.ts";
 import { repoParts } from "./codehost.ts";
-import type { GitCache } from "./git.ts";
+import { AIDENHQ_COMMITTER, type GitCache } from "./git.ts";
 
-// `code.publish_app`: an app's code from the owner's own Claude (propose_module's `app/` folder), ported from legacy's
-// `github.publish_app`. One commit on a new `build/<12 hex>` branch of the app's own repository in the agents org, and a pull
+// `code.publish_app`: an app's code from the owner's own Claude (propose_module's `app/` folder). One commit on a new `build/<12 hex>` branch of the app's own repository in the agents org, and a pull
 // request into its default branch; earlier `build/` pull requests there are closed as superseded. With `base`, a change set on
 // the head the proposer read; with `seed`, a new app: the repository (made by `github.repo_create` beforehand) holds only
 // GitHub's README, and the app starter at that digest is committed first.
@@ -24,13 +22,12 @@ const NEW_REPO_NAME = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 const BRANCH = /^build\/[0-9a-f]{12}$/;
 const TEXT = /^[^\x00-\x08\x0b\x0c\x0e-\x1f\x7f]*$/;
 const WORKFLOWS = /(^|\/)\.github\/workflows\//;
-const WHO = { name: "AidenHQ", email: "aidenhq@users.noreply.github.com" };
 const SEED_MESSAGE = "chore: start from the app starter\n\nWritten by the code host when it created this repository; no agent wrote it.\n";
 const WINDOW_MS = 4 * 60_000;
 
 export const PublishArgs = z
   .object({
-    repo: z.string().regex(/^[\w.-]+\/[\w.-]+$/),
+    repo: Repo,
     branch: z.string().regex(BRANCH),
     title: z.string().min(1).max(LIMITS.title),
     body: z.string().max(LIMITS.body),
@@ -45,7 +42,7 @@ export const PublishArgs = z
 export type PublishArgs = z.infer<typeof PublishArgs>;
 
 /** The pull request side of the code host (GitHub's REST, as the App). */
-export type PullApi = {
+type PullApi = {
   /** Opens the pull request from the branch (the open one from this repository's own branch is the answer). */
   open(repo: string, o: { branch: string; base: string; title: string; body: string }): Promise<{ number: number; url: string }>;
   /** The number of this repository's own open pull request from the branch, as the publication's credential reads it (the App's, else the owner's sign-in), or none. */
@@ -76,7 +73,7 @@ const same = (a: unknown, b: unknown) => String(a ?? "").toLowerCase() === Strin
 
 /** Where an app's code may go: a repository of the agents org with a new repository's name, never the product or instance repository or one on this server. */
 export function repoRefusal(repo: string, d: Scope, o: { existing?: boolean } = {}): Refusal | undefined {
-  if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) return refuse("bad_proposal", `${repo.slice(0, 100)} is not a repository's owner/name`);
+  if (!isRepo(repo)) return refuse("bad_proposal", `${repo.slice(0, 100)} is not a repository's owner/name`);
   const [owner = "", name = ""] = repo.split("/");
   const orgs = d.agentsOrgs();
   if (!orgs.some((o) => same(o, owner))) return refuse("outside_publish_app", `${repo.slice(0, 100)} is outside the agents org (${orgs.join(", ") || "none set"}): an app's code goes to a repo there`);
@@ -86,7 +83,7 @@ export function repoRefusal(repo: string, d: Scope, o: { existing?: boolean } = 
   return undefined;
 }
 
-/** Legacy's refusals and bounds on an app's code, in its words; undefined when it may be filed. */
+/** Refusals and bounds on an app's code, in its words; undefined when it may be filed. */
 export function publishRefusal(a: PublishArgs, d: Scope): Refusal | undefined {
   // The name a new repository must have is asked of a new app only; an existing one is judged by its scope.
   const bad = repoRefusal(a.repo, d, { existing: a.base !== undefined });
@@ -144,7 +141,7 @@ export type OwnerTickets = ReturnType<typeof ownerTickets>;
 
 export function publishApp(d: PublishDeps & { tickets: OwnerTickets }) {
   const edits = (a: PublishArgs): Record<string, string | null> => ({ ...Object.fromEntries((a.delete ?? []).filter((p) => !a.files.some((f) => f.path === p)).map((p) => [p, null])), ...Object.fromEntries(a.files.map((f) => [f.path, f.text])) });
-  /** A push that changes a workflow file needs the App's workflows permission; any other does not. The App's credential where it is installed, else the owner's own sign-in (legacy's actor for a publication). */
+  /** A push that changes a workflow file needs the App's workflows permission; any other does not. The App's credential where it is installed, else the owner's own sign-in. */
   const tokenFor = async (repo: string, paths: string[]) => (await d.codeHost.as(repo, paths.some((p) => WORKFLOWS.test(p)) ? "workflows" : "write")).token;
   type Landed = { ok: true } | { unknown: string } | { failed: string; signatures?: true };
   /** Pushes `sha` onto `branch` where it stands at `expected`: landed, refused, or unknown when only a lost answer says otherwise (the remote is read back). */
@@ -164,7 +161,7 @@ export function publishApp(d: PublishDeps & { tickets: OwnerTickets }) {
     return parent !== undefined && grandparent === undefined && entries.length === files.size + (files.has("README.md") ? 0 : 1) && (await Promise.all([...files].map(async ([p, t]) => (await d.git.readFile(repo, head, p))?.toString("utf8") === t))).every(Boolean);
   }
 
-  /** The seed as GitHub's own signed commit on the README (legacy's signed seed): its tree must be the one git built, and its commit is what the change set builds on. */
+  /** The seed as GitHub's own signed commit on the README: its tree must be the one git built, and its commit is what the change set builds on. */
   async function signedSeed(a: PublishArgs, head: string, def: string, seed: string, files: Map<string, string>): Promise<string | Refusal | { unknown: string }> {
     const made = await d.pulls.commitOnBranch(a.repo, { branch: def, expected: head, message: SEED_MESSAGE, files: Object.fromEntries(files), workflows: [...files.keys()].some((p) => WORKFLOWS.test(p)) });
     if ("refused" in made) return refuse("seed_failed", `the starter could not be written to ${a.repo}'s ${def}, whose rules require signed commits: ${made.refused}`);
@@ -191,7 +188,7 @@ export function publishApp(d: PublishDeps & { tickets: OwnerTickets }) {
     const parent = await d.git.resolve(a.repo, `${head}^`);
     // Only a repository that is GitHub's README alone, one commit, takes the seed.
     if (parent !== undefined || entries.length !== 1 || entries[0]?.path !== "README.md") return refuse("repo_has_work", `${a.repo} already has work on ${def}: read it with build_kit (module) and propose against its head (app_base)`);
-    const seed = await d.git.commitEdits(a.repo, head, Object.fromEntries(s.files), SEED_MESSAGE, WHO);
+    const seed = await d.git.commitEdits(a.repo, head, Object.fromEntries(s.files), SEED_MESSAGE, AIDENHQ_COMMITTER);
     // A default branch whose rules require signed commits takes the starter as GitHub's own commit on the README.
     if (await d.pulls.requiresSignatures(a.repo, def)) return signedSeed(a, head, def, seed, s.files);
     const landed = await land(a.repo, seed, def, await tokenFor(a.repo, [...s.files.keys()]), head);
@@ -202,7 +199,7 @@ export function publishApp(d: PublishDeps & { tickets: OwnerTickets }) {
   }
 
   return {
-    /** Checked before anything is written: the owner's own (a ticket the board issued), within legacy's bounds. */
+    /** Checked before anything is written: the owner's own (a ticket the board issued), within its bounds. */
     async prepare(ref: unknown, raw: unknown): Promise<{ args: PublishArgs } | Refusal> {
       if (ref || !d.tickets.take(raw)) return refuse("not_allowed", "an app's code is proposed by the owner's own Claude, through propose_module");
       const a = PublishArgs.safeParse(raw);
@@ -212,7 +209,7 @@ export function publishApp(d: PublishDeps & { tickets: OwnerTickets }) {
       try {
         if (!(await d.codeHost.reachable(a.data.repo, { fresh: true, write: true }))) return refuse("no_repo", `neither the GitHub App nor GitHub's own sign-in can push to ${a.data.repo}, or it does not exist: create it and install the App on it (or connect GitHub), then propose again`);
       } catch (e) {
-        return refuse("publish_unavailable", `nothing was written: ${e instanceof Error ? e.message.slice(0, 300) : String(e)}`);
+        return refuse("publish_unavailable", `nothing was written: ${errText(e).slice(0, 300)}`);
       }
       return { args: a.data };
     },
@@ -230,7 +227,7 @@ export function publishApp(d: PublishDeps & { tickets: OwnerTickets }) {
         if (typeof base !== "string") return "unknown" in base ? { outcome: "unknown", why: `the starter's push to ${a.repo} had no answer: ${base.unknown}` } : { outcome: "failed", error: base.why };
         const changed = edits(a);
         if (!Object.keys(changed).length) return { outcome: "delivered", result: { repo: a.repo, note: `${a.repo} holds the app starter on ${def}; nothing of the app's own was proposed yet.` } };
-        commit = await d.git.commitEdits(a.repo, base, changed, `${a.title}\n\nProposed by the owner's own Claude (propose_module).\n`, WHO);
+        commit = await d.git.commitEdits(a.repo, base, changed, `${a.title}\n\nProposed by the owner's own Claude (propose_module).\n`, AIDENHQ_COMMITTER);
         const tip = await d.git.remoteTip(a.repo, a.branch);
         // The branch already holds this commit, or work a maintainer added on top of it: left as it is. Anything else on it is not ours to replace.
         const held = tip !== null && tip !== commit;
@@ -241,7 +238,7 @@ export function publishApp(d: PublishDeps & { tickets: OwnerTickets }) {
           if ("unknown" in landed) return { outcome: "unknown", why: `the branch ${a.branch} may or may not be on ${a.repo}: ${landed.unknown}` };
         }
       } catch (e) {
-        return { outcome: "failed", error: `nothing was published: ${e instanceof Error ? e.message.slice(0, 300) : String(e)}` };
+        return { outcome: "failed", error: `nothing was published: ${errText(e).slice(0, 300)}` };
       }
       try {
         // Recorded before the pull request exists: no event for it can reach Ship ahead of its record, and a retry records again.
@@ -254,7 +251,7 @@ export function publishApp(d: PublishDeps & { tickets: OwnerTickets }) {
         return { outcome: "delivered", result: { repo: a.repo, branch: a.branch, commit, number: pr.number, url: pr.url } };
       } catch (e) {
         // The branch stands; the owner's Claude proposes again and the pull request opens (or is recorded).
-        return { outcome: "unknown", why: `the branch ${a.branch} is pushed, but its pull request could not be opened and recorded: ${e instanceof Error ? e.message.slice(0, 200) : String(e)}` };
+        return { outcome: "unknown", why: `the branch ${a.branch} is pushed, but its pull request could not be opened and recorded: ${errText(e).slice(0, 200)}` };
       }
     },
     /** Delivered once a pull request into this repository is open from the branch. */
@@ -271,6 +268,18 @@ const Pull = z.looseObject({ number: z.number().int(), html_url: z.string().opti
 const Problem = z.looseObject({ message: z.string().optional() });
 const CREATE_COMMIT = "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid tree { oid } } } }";
 const Commit = z.looseObject({ data: z.looseObject({ createCommitOnBranch: z.looseObject({ commit: z.looseObject({ oid: z.string(), tree: z.looseObject({ oid: z.string() }) }) }).nullish() }).nullish(), errors: z.array(z.looseObject({ message: z.string().optional() })).optional() });
+
+/** `code.publish_app`'s handler: the owner's own, so its write has no task; refused on an install with no GitHub code host. */
+export function publishAppHandler(publish: ReturnType<typeof publishApp> | undefined) {
+  const unwired = "app code can't be published on this install (no GitHub code host)";
+  return {
+    args: PublishArgs,
+    task: false,
+    prepare: async (ref: unknown, c: { args: unknown }) => (publish ? publish.prepare(ref, c.args) : refuse("not_wired", unwired)),
+    send: async (_w: unknown, a: PublishArgs) => (publish ? publish.execute(a) : { outcome: "failed" as const, error: unwired }),
+    status: async (_w: unknown, a: PublishArgs) => (publish ? publish.status(a) : ("unknown" as const)),
+  };
+}
 
 // The pull request side over GitHub's REST, as the App (its token narrowed to the repository): a pull request is opened, earlier
 // `build/` ones closed. The same token path as a push (`codeHost.token`), never a second one.
@@ -357,7 +366,7 @@ export function githubPulls(d: { codeHost: Pick<CodeHost, "as">; fetchImpl?: typ
       try {
         r = await send(repo, "POST", "/graphql", { access: o.workflows ? "workflows" : "write", to: "", body: { query: CREATE_COMMIT, variables: { input } } });
       } catch (e) {
-        return { unanswered: e instanceof Error ? e.message.slice(0, 200) : String(e) };
+        return { unanswered: errText(e).slice(0, 200) };
       }
       const got = Commit.safeParse(r.json);
       const made = got.success ? got.data.data?.createCommitOnBranch?.commit : undefined;

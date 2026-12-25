@@ -30,14 +30,14 @@ function mailModule(dir: string): void {
   mkdirSync(join(dir, "mail", "src"), { recursive: true });
   writeFileSync(join(dir, "mail", "manifest.yaml"), `protocol: 2
 version: 1.0.0
-core: ^2.0.0
+core: ^3.0.0
 name: mail
 title: Mail
 description: A destructive write written by a test.
 worker: { entry: src/main.ts }
 connections:
   mail:
-    transport: { kind: http, base: "https://mail.example", auth: none }
+    transport: { kind: http, base: "https://mail.example", auth: { kind: none } }
     tools: { destructive: [send] }
     sends:
       send: { none: "a test vendor", verify: { format: json, content: { arg: text, at: /text } } }
@@ -50,7 +50,7 @@ function root(): string {
   cpSync(here, join(dir, "channel-telegram"), { recursive: true, filter: (p) => !p.includes("/test") });
   mailModule(dir);
   mkdirSync(join(dir, "board"));
-  writeFileSync(join(dir, "board", "manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: board\ntitle: board\ndescription: A stand-in for the board module.\n");
+  writeFileSync(join(dir, "board", "manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: board\ntitle: board\ndescription: A stand-in for the board module.\n");
   return dir;
 }
 
@@ -194,7 +194,7 @@ test("listen long-polls, pushes each update with its account and confirms only a
         return { status: 200, headers: {}, body: JSON.stringify({ ok: true, result }) };
       },
     },
-    host: async (fn, args) => {
+    host: async (fn: string, args: unknown) => {
       pushed.push([fn, args]);
       return { committed: true };
     },
@@ -216,7 +216,7 @@ test("listen stops at an update that did not commit, so the lease resumes from t
   const ctx: ListenHost = {
     call: { signal: new AbortController().signal },
     http: { fetch: async (r) => (urls.push(r.url), { status: 200, headers: {}, body: JSON.stringify({ ok: true, result: [{ update_id: 3 }, { update_id: 4 }] }) }) },
-    host: async (_fn, args) => (JSON.stringify(args).includes('"update_id":3') ? { committed: true } : { kind: "refused", code: "superseded", why: "the lease moved" }),
+    host: async (_fn: string, args: unknown) => (JSON.stringify(args).includes('"update_id":3') ? { committed: true } : { kind: "refused", code: "superseded", why: "the lease moved" }),
   };
   await expect(listen({ account: "default", position: "3" }, ctx)).rejects.toThrow("update 4 did not commit");
   expect(urls.length).toBe(1);
@@ -257,7 +257,7 @@ test("listen fetches a file or voice note only from the owner's chat, and every 
         return { status: 200, headers: {}, body: "", body_base64: Buffer.from(`bytes of ${r.url}`).toString("base64") };
       },
     },
-    host: async (fn, args) => {
+    host: async (fn: string, args: unknown) => {
       if (fn === "pairing.owner") return { identity: String(OWNER_CHAT) };
       if (fn === "files.stage") return (staged.push(args), { key: (args as { key: string }).key });
       if (fn === "tools.call") {
@@ -325,9 +325,11 @@ test("a long transcript is echoed clipped to one notice and delivered whole", ()
   expect(reply?.kind === "reply" ? reply.body : "").toBe(`(voice note, transcribed) ${heard}`);
 });
 
-test("the board's pairing shows whether the owner is paired, and the module answers the bot's link from getMe", async () => {
+test("the board's pairing: offered for a connected unpaired bot, paired once its code is sent, the bot's link from getMe, a stalled unused code before it", async () => {
   h = await botWorld();
   const x = h;
+  const decl = declsOf(x.host.registry.modules.values(), undefined).find((d) => d.name === "telegram_bot");
+  expect(decl?.pairs).toBe("telegram_bot");
   expect(await x.host.pairing.status("telegram_bot")).toEqual({ paired: false });
   expect(await x.host.pairing.status("nope")).toMatchObject({ code: "unknown_connection" });
   // No bot token is saved here, so the link can't be made: the code still comes, for the owner to send by hand.
@@ -335,6 +337,10 @@ test("the board's pairing shows whether the owner is paired, and the module answ
   if ("kind" in r) throw new Error(r.why);
   expect(r.link).toBeUndefined();
   expect(r.command).toBe(`/start ${r.code}`);
+  // A fresh code is not stalled; one unused for a minute is, with nothing observed where the connection declares no pair_stalled.
+  expect(await x.host.pairing.status("telegram_bot")).toEqual({ paired: false });
+  await x.db.owner.pool.query("update core.pairing_codes set expires_at = expires_at - interval '2 minutes' where connection = 'telegram_bot' and used_at is null");
+  expect(await x.host.pairing.status("telegram_bot")).toEqual({ paired: false, stalled: { observed: [] } });
   await message(x, { text: `/start ${r.code}` });
   expect(await x.host.pairing.status("telegram_bot")).toMatchObject({ paired: true, paired_at: expect.any(String) });
   // The link is the bot's own address with the code as /start's argument (the board appends it).
@@ -343,23 +349,6 @@ test("the board's pairing shows whether the owner is paired, and the module answ
   expect(await ask('{"ok":true,"result":{"username":"my_aiden_bot"}}')).toEqual({ link: "https://t.me/my_aiden_bot?start=" });
   expect(seen).toEqual(["cred https://api.telegram.org/bot<token>/getMe"]);
   await expect(ask('{"ok":false}')).rejects.toThrow("getMe failed");
-}, 60_000);
-
-test("a connected bot that is not paired yet is still offered its setup", async () => {
-  h = await botWorld();
-  const x = h;
-  const decl = declsOf(x.host.registry.modules.values(), undefined).find((d) => d.name === "telegram_bot");
-  expect(decl?.pairs).toBe("telegram_bot");
-}, 60_000);
-
-test("a code unused for a minute is stalled, with nothing observed where the connection declares no pair_stalled", async () => {
-  h = await botWorld();
-  const x = h;
-  const r = await x.host.pairing.mint("telegram_bot");
-  if ("kind" in r) throw new Error(r.why);
-  expect(await x.host.pairing.status("telegram_bot")).toEqual({ paired: false });
-  await x.db.owner.pool.query("update core.pairing_codes set expires_at = expires_at - interval '2 minutes' where connection = 'telegram_bot' and used_at is null");
-  expect(await x.host.pairing.status("telegram_bot")).toEqual({ paired: false, stalled: { observed: [] } });
 }, 60_000);
 
 const press = (callback: string, extra: Record<string, unknown> = {}) => [{ position: "9", kind: "callback", actor: { kind: "connector", attestedOwner: true }, body: { text: callback, data: { callback, ...extra } }, source: "telegram_bot" }];
@@ -395,6 +384,25 @@ test("a decision notice carries Approve and Reject (and Approve all with others 
   expect((await markup({ task: "t", questions: ["Yes (recommended)", "No"] }))?.map((r) => r[0]?.callback_data)).toEqual(["o:0", "o:1"]);
   expect(await markup({ task: "t", questions: ["caf\u00e9"] })).toBeUndefined();
   expect(await markup({ questions: ["Yes"] })).toBeUndefined();
+});
+
+test("a notice's Markdown shows as Telegram formatting with links to tap; HTML in it stays text, and a decision's words go as composed", async () => {
+  const ctx = { host: async () => ({ identity: "55" }) } as unknown as Parameters<typeof sendNotice>[1];
+  const body = async (input: Record<string, unknown>) => {
+    const r = await sendNotice(input, ctx);
+    return "requests" in r ? r.requests[0]?.body : undefined;
+  };
+  const text = '**Done:** [T-12](https://agents.example.ts.net/#/t/T-12) <tg-button type="callback_data" data="x">Go</tg-button>';
+  expect(await body({ kind: "done", text })).toEqual({
+    chat_id: "55",
+    text: 'Done: T-12 <tg-button type="callback_data" data="x">Go</tg-button>',
+    entities: [{ type: "bold", offset: 0, length: 5 }, { type: "text_link", offset: 6, length: 4, url: "https://agents.example.ts.net/#/t/T-12" }],
+    disable_web_page_preview: true,
+  });
+  // Ranges count from the start of the whole message, the alert's own line included.
+  expect(await body({ kind: "alert", text: "`x` failed" })).toMatchObject({ text: "\u{1F6A8} Needs you now\nx failed", entities: [{ type: "code", offset: 17, length: 1 }] });
+  for (const plain of ["```\n```", "|x|||\n".repeat(600).trim()]) expect(await body({ kind: "info", text: plain })).toEqual({ chat_id: "55", text: plain, disable_web_page_preview: true });
+  expect(await body({ kind: "decision", text, decision: { write: "w" } })).toEqual({ chat_id: "55", text, disable_web_page_preview: true });
 });
 
 test("the owner's Approve button decides the decision it sat under, once, as the owner; a look-alike text or a stranger's tap decides nothing", async () => {

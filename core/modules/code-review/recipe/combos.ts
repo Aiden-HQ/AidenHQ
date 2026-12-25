@@ -12,6 +12,7 @@ export async function combosOf(gateway: string, token: string, args: unknown): P
   if (!res?.ok) throw new Error(`the kernel answered ${res?.status} to the review gate's combos`);
   const raw = await res.text();
   // The server answers JSON, or one SSE event holding it.
+  // as: parsed JSON read as its declared shape; its fields are used through defaults and checks
   const json = JSON.parse(res.headers.get("content-type")?.includes("text/event-stream") ? raw.split("\n").filter((l) => l.startsWith("data:")).map((l) => l.slice(5).trim()).join("") : raw) as { error?: { message?: unknown }; result?: { isError?: boolean; content?: { type?: string; text?: unknown }[] } };
   if (json.error) throw new Error(`the review gate's combos failed: ${String(json.error.message ?? "").slice(0, 200)}`);
   const text = (json.result?.content ?? []).filter((c) => c.type === "text").map((c) => String(c.text ?? "")).join("\n");

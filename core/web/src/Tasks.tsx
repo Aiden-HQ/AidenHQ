@@ -1,30 +1,38 @@
 // Tasks: Mine (the owner's tasks by section: New, Today, Upcoming, Later), Delegated (the agents' tasks by the kernel's lane),
-// Planning (the owner's five planning buckets as columns, with drag and quick add) and All (one board: Needs attention, then the
+// Planning (the owner's five planning buckets as columns, with drag and quick add) and All (one board: Needs you, then the
 // planning buckets with the agents' working and queued work in Today and their done today in Done), each as a list or a board
-// where its view allows one; Scheduled is the fifth tab (Scheduled.tsx). One key map for all four (task-keys.ts). A click or
+// where its view allows one; Repeats is the fifth tab (Scheduled.tsx). One key map for all four (task-keys.ts). A click or
 // Enter opens the slide-over drawer; the drawer's "Open task" is the whole task page (Drawer.tsx). Every write goes through
 // tasks-state.ts, with its toast and Undo.
-import { useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Fragment, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AssignPicker } from "./AssignPicker";
 import { AssignTrigger } from "./AssignTrigger";
-import { DateForm, Popover } from "./components";
+import { closeAsk } from "./AskAiden";
+import { Popover, useClampedOverflow } from "./components";
 import { BoardCard, BoardColumns, LayoutSwitch, MineCard, useLayoutMode, type AssignOpen } from "./DelegatedBoard";
 import { AnswerForm } from "./AnswerForm";
-import { answerTask, BUCKETS, BUCKET_NAMES, prefixOf, StaleAnswer, tasksApi, type Board, type Bucket, type Card, type IssueView, type WorkCard } from "./kernel-tasks";
-import { cap } from "./format";
+import { useQuery } from "./cache";
+import { taskQuery } from "./queries";
+import { LaterButton, LaterItems, TaskActions, TaskFacts } from "./TaskDetail";
+import { NEEDS_YOU } from "../../sdk/src/state-names";
+import { answerTask, isWork, BUCKETS, BUCKET_NAMES, prefixOf, StaleAnswer, tasksApi, type Board, type Bucket, type Card, type IssueView, type WorkCard } from "./kernel-tasks";
+import { sendRequests } from "./kernel-chat";
+import { go } from "./route";
 import { Markdown } from "./markdown";
-import { cronText } from "./settings-format";
-import { DELEGATED, NEW_ROWS, SECTIONS, assignable, cardsOf, delegatedCount, delegatedOf, filerOf, mineCount, nextWeekOf, personOf, progressOf, sectionOf, shortName, sourceOf, upcomingGroups, waitingOf, type Section } from "./own-tasks";
-import { NOTE_TEXT, useTaskSearch } from "./search";
+import { DELEGATED, NEW_ROWS, SECTIONS, assignable, cardsOf, delegatedCount, delegatedOf, filerOf, mineCount, personOf, progressOf, sectionOf, shortName, sourceOf, upcomingGroups, waitingOf, type Section } from "./own-tasks";
+import { NOTE_TEXT, searchKey, useTaskSearch } from "./search";
 import { FilterChips, FilterSheet } from "./TaskFilterBar";
 import { chipCount, matches, withChip, type Filters } from "./task-filters";
-import { hintOf as keysHint, useTaskKeys, type TaskAction } from "./task-keys";
-import type { TasksState, Toast } from "./tasks-state";
-import { Button, Dialog, DigestRow, Kbd, Monogram, RowDrawer, buttonClass } from "./ui";
+import { useTaskKeys, type TaskAction } from "./task-keys";
+import type { TasksState } from "./tasks-state";
+import { Button, Dialog, DigestRow, Kbd, Monogram, RowDrawer } from "./ui";
 import type { DigestItem } from "./ui/DigestList";
 import { Icon, type IconName } from "./ui/icons";
-import { addDays, ago, agoLabel, clockTime, dayDate, todayIn, when } from "./util";
+import { ago, agoLabel, clockTime, todayIn, when, useMobile, errText, cssVars } from "./util";
+import { isTyping, overlayOpen, useGlobalKey } from "./ui/keys";
+import { startCardDrag, useDropTargets } from "./task-drag";
 import "./tasks.css";
+import { toast } from "./toast";
 
 export type TasksTab = "mine" | "delegated" | "planning" | "all";
 const TAB_KEY = "aidenhq.tasks.tab";
@@ -39,7 +47,7 @@ const readTab = (): TasksTab => {
 // ignore: no storage: the tab isn't kept
 export const keepTab = (t: TasksTab) => { try { localStorage.setItem(TAB_KEY, t); } catch {} };
 
-/** Tasks' tabs, on the Tasks page and over Scheduled: a tab is a link, so Scheduled's address stays its own. */
+/** Tasks' tabs, on the Tasks page and over Repeats: a tab is a link, so Repeats' address stays its own. */
 export function TasksTabs({ tab, counts }: { tab: TasksTab | "scheduled"; counts?: { mine: number; delegated: number } }) {
   const item = (id: TasksTab | "scheduled", name: string, href: string, n?: number) => (
     <a key={id} className="tt-tab" href={href} aria-current={tab === id ? "page" : undefined} onClick={() => id !== "scheduled" && keepTab(id)}>
@@ -51,9 +59,10 @@ export function TasksTabs({ tab, counts }: { tab: TasksTab | "scheduled"; counts
     <nav className="tt-tabs" aria-label="Tasks views">
       {item("mine", "Mine", "#/tasks?view=mine", counts?.mine)}
       {item("delegated", "Delegated", "#/tasks?view=delegated", counts?.delegated)}
-      {item("planning", "Planning", "#/tasks?view=planning")}
+      {/* Planning opens from "Plan my week"; it shows here only while you are on it. */}
+      {tab === "planning" && item("planning", "Planning", "#/tasks?view=planning")}
       {item("all", "All", "#/tasks?view=all")}
-      {item("scheduled", "Scheduled", "#/tasks/scheduled")}
+      {item("scheduled", "Repeats", "#/tasks/scheduled")}
     </nav>
   );
 }
@@ -63,96 +72,6 @@ const keeps = (f: Filters, hits: ReadonlySet<string> | undefined, board: Board) 
 
 /** A column's second line on All: today's date, and when Tomorrow rolls into Today. */
 const hintOf = (column: string, today: string) => (column === "today" ? new Date(`${today}T12:00:00`).toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric" }) : column === "tomorrow" ? "Rolls into Today" : "");
-
-/** Schedules All's Recurring list shows before "Show all N". */
-const RECURRING_ROWS = 10;
-
-/** The tasks that repeat: each schedule with its teammate, its time in words and its next run; its time changes in Scheduled. */
-function RecurringList({ rows }: { rows: Board["schedules"] }) {
-  const [all, setAll] = useState(false);
-  const shown = all ? rows : rows.slice(0, RECURRING_ROWS);
-  return (
-    <section className="tk-recurring" aria-label="Recurring">
-      <h2>Recurring <span className="tk-cnt">{rows.length}</span> <a className="tk-rec-link" href="#/tasks/scheduled">Change times in Scheduled</a></h2>
-      {rows.length === 0 ? (
-        <p className="tk-none">Nothing repeats yet. Open a task and choose Make it repeat.</p>
-      ) : (
-        <ul>
-          {shown.map((r) => (
-            <li key={r.id} className={r.paused ? "paused" : undefined}>
-              {r.task ? <a href={`#/t/${r.task}`}>{r.title}</a> : <span>{r.title}</span>}
-              <small>{r.agent.name} · {cap(cronText(r.cron))}{r.paused ? " · paused" : r.nextRunAt ? ` · next ${when(r.nextRunAt)}` : ""}</small>
-            </li>
-          ))}
-        </ul>
-      )}
-      {rows.length > RECURRING_ROWS && <button type="button" className="tk-more" onClick={() => setAll(!all)}>{all ? "Show fewer" : `Show all ${rows.length}`}</button>}
-    </section>
-  );
-}
-
-const TaskKeys = ({ columns, later, ranks }: { columns: readonly string[]; later: boolean; ranks: boolean }) => (
-  <span className="tk-keys" aria-label="Keys">
-    {keysHint(columns, later, ranks).map(([k, what]) => <span key={k}>{k.split(" ").map((x) => <Kbd key={x}>{x}</Kbd>)} {what}</span>)}
-  </span>
-);
-
-/** Later's places: Today, Tomorrow, Next week, Someday (no date) and any day from the date form. */
-function LaterItems({ timezone, onDate, onSomeday, done }: { timezone: string; onDate: (date: string) => void; onSomeday?: () => void; done: () => void }) {
-  const [picking, setPicking] = useState(false);
-  const today = todayIn(timezone);
-  const tomorrow = addDays(today, 1);
-  const week = nextWeekOf(today);
-  const hint = (d: string) => new Date(`${d}T12:00:00`).toLocaleDateString(undefined, { weekday: "short" });
-  const pick = (f: () => void) => () => (done(), f());
-  return (
-    <>
-      <button role="menuitem" onClick={pick(() => onDate(today))}><span>Today</span><span className="menu-hint">{hint(today)}</span></button>
-      <button role="menuitem" onClick={pick(() => onDate(tomorrow))}><span>Tomorrow</span><span className="menu-hint">{hint(tomorrow)}</span></button>
-      <button role="menuitem" onClick={pick(() => onDate(week))}><span>Next week</span><span className="menu-hint">{hint(week)}</span></button>
-      {onSomeday && <button role="menuitem" onClick={pick(onSomeday)}><span>Someday</span></button>}
-      {picking ? <DateForm today={today} min={today} action="Move" primary onPick={(d) => (done(), onDate(d))} /> : <button role="menuitem" onClick={() => setPicking(true)}><span>Pick a date…</span></button>}
-    </>
-  );
-}
-
-/** The Later button: the task's one scheduling control. */
-export function LaterButton({ card, t, board, size }: { card: Card; t: TasksState; board: Board; size?: "sm" }) {
-  const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLButtonElement>(null);
-  return (
-    <div className={`menu-wrap${open ? " open" : ""}`}>
-      <button ref={ref} type="button" className={buttonClass(undefined, size)} aria-haspopup="menu" aria-expanded={open} onClick={(e) => (e.stopPropagation(), setOpen(!open))}>
-        Later <Icon name="chevron" size={12} />
-      </button>
-      {open && (
-        <Popover anchor={ref.current} onClose={() => setOpen(false)}>
-          <LaterItems timezone={board.timezone} onDate={(d) => void t.actions.later(card, d)} onSomeday={() => void t.actions.someday(card)} done={() => setOpen(false)} />
-        </Popover>
-      )}
-    </div>
-  );
-}
-
-/** Merge a task into another of yours: a find field over the owner's open tasks. */
-export function MergeButton({ card, targets, onPick }: { card: Card; targets: Card[]; onPick: (into: Card) => void }) {
-  const [open, setOpen] = useState(false);
-  const [q, setQ] = useState("");
-  const ref = useRef<HTMLButtonElement>(null);
-  const found = targets.filter((c) => c.id !== card.id && c.title.toLowerCase().includes(q.trim().toLowerCase())).slice(0, 8);
-  return (
-    <div className={`menu-wrap${open ? " open" : ""}`}>
-      <button ref={ref} type="button" className="btn" aria-haspopup="menu" aria-expanded={open} onClick={() => (setOpen(!open), setQ(""))}>Merge…</button>
-      {open && (
-        <Popover anchor={ref.current} onClose={() => setOpen(false)}>
-          <input className="menu-find" autoFocus value={q} placeholder="Merge into…" aria-label="Find a task to merge into" onChange={(e) => setQ(e.target.value)} />
-          {found.map((c) => <button key={c.id} role="menuitem" title={c.identifier} onClick={() => (setOpen(false), onPick(c))}><span>{c.title}</span></button>)}
-          {!found.length && <p className="menu-empty">No task matches.</p>}
-        </Popover>
-      )}
-    </div>
-  );
-}
 
 type Glyph = Section | "working" | "needs_you" | "blocked" | "queued" | "done_today" | Bucket;
 const EDGE: Record<string, string> = { new: "var(--triage)", triage: "var(--triage)", today: "var(--today)", upcoming: "var(--tomorrow)", tomorrow: "var(--tomorrow)", later: "var(--later)", backlog: "var(--later)", working: "var(--working)", needs_you: "var(--warn)", blocked: "var(--urgent)", queued: "var(--later)", done_today: "var(--working)" };
@@ -212,8 +131,6 @@ function QuickAdd({ bucket, draft, setDraft, onAdd }: { bucket: Bucket; draft: s
 
 interface TasksPageProps {
   t: TasksState;
-  mobile: boolean;
-  toast: Toast;
   /** The view a link named (#/tasks?view=…); the address then drops it. */
   view?: TasksTab;
   /** Home's "View all" of You're waiting on: Mine, on the waiting-on tasks. */
@@ -223,7 +140,8 @@ interface TasksPageProps {
   onCreate?: () => void;
 }
 
-export function TasksPage({ t, mobile, toast, view, show, create, onCreate }: TasksPageProps) {
+export function TasksPage({ t, view, show, create, onCreate }: TasksPageProps) {
+  const mobile = useMobile();
   const board = t.board!;
   const [tab, setTabState] = useState<TasksTab>(() => view ?? readTab());
   const setTab = (v: TasksTab) => (keepTab(v), setTabState(v));
@@ -239,7 +157,9 @@ export function TasksPage({ t, mobile, toast, view, show, create, onCreate }: Ta
   // An edit off Delegated carries the hidden state chip through, so coming back finds it.
   const onFilters = (f: Filters) => setFilters(tab === "delegated" ? f : withChip(f, "state", chips.state ?? []));
   const [query, setQuery] = useState("");
-  const found = useTaskSearch(query);
+  // The chips the server can apply (a search hit carries no project, label or agent) go with the query, so older matches are filtered before the page is cut.
+  const searchFilter = useMemo(() => ({ ...(filters.project?.length ? { project: filters.project } : {}), ...(filters.label?.length ? { label: filters.label } : {}), ...(filters.agent?.length ? { agent: filters.agent } : {}) }), [filters]);
+  const found = useTaskSearch(query, searchFilter);
   const [mineMode, setMineMode] = useLayoutMode("aidenhq.tasks.mine", "list");
   const [delegatedMode, setDelegatedMode] = useLayoutMode("aidenhq.tasks.delegated", "board");
   const mode = tab === "mine" ? mineMode : tab === "delegated" ? delegatedMode : "board";
@@ -257,7 +177,6 @@ export function TasksPage({ t, mobile, toast, view, show, create, onCreate }: Ta
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [phoneCol, setPhoneCol] = useState("");
   const [showDone, setShowDone] = useState(false);
-  const [showRecurring, setShowRecurring] = useState(false);
   // A column's quick-add draft lives here, not in the column: a column that unmounts (a phone's tab) keeps it.
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const draftsNow = useRef(drafts);
@@ -266,39 +185,42 @@ export function TasksPage({ t, mobile, toast, view, show, create, onCreate }: Ta
   const searchRef = useRef<HTMLInputElement>(null);
 
   const narrowed = !!query.trim() || chipCount(filters) > 0;
-  const keep = keeps(filters, query.trim() ? found.hits : undefined, board);
-  const mine = useMemo(() => Object.fromEntries(BUCKETS.map((b) => [b, board.buckets[b].filter(keep)])) as Board["buckets"], [board, filters, found.hits, query]);
-  const lanes = useMemo(() => delegatedOf(board.work.filter(keep)), [board, filters, found.hits, query]);
+  // Hits asked under other chips are stale while the next answer is on its way: they filter nothing.
+  const asked = found.key === searchKey(searchFilter);
+  const keep = keeps(filters, query.trim() && asked ? found.hits : undefined, board);
+  const mine = useMemo(() => Object.fromEntries(BUCKETS.map((b) => [b, board.buckets[b].filter(keep)])) as Board["buckets"], /* as: one entry per bucket */ [board, filters, found.hits, query, asked]);
+  const lanes = useMemo(() => delegatedOf(board.work.filter(keep)), [board, filters, found.hits, query, asked]);
   const done = board.done.filter(keep);
   // Matches no section shows (closed a while ago, or done and its column off): listed by title, each opening its task page.
-  // A search hit carries no project, label or agent, so while a filter is on the older matches can't be filtered and are left out.
+  // Older matches are filtered by the server; a state, priority or updated chip has no meaning for a task off the board, so it hides them.
   // All's Done lane is hidden while Done is off, so its tasks are not held there: search lists them under Older matches instead.
   const allWork = tab === "all" && !showDone ? board.work.filter((c) => c.lane !== "done_today") : board.work;
   const held = new Set([...BUCKETS.flatMap((b) => board.buckets[b]), ...allWork, ...((tab === "planning" || tab === "all") && showDone ? board.done : [])].map((c) => c.id));
-  const olderOn = !!query.trim() && chipCount(filters) === 0;
-  const elsewhere = olderOn ? found.rows.filter((r) => !held.has(r.id)) : []; // TODO(board api G): SearchHit lacks projectId, labels, filedBy and assignee
+  const olderOn = !!query.trim() && asked && !filters.state?.length && !filters.priority?.length && !filters.updated;
+  const elsewhere = olderOn ? found.rows.filter((r) => !held.has(r.id)) : [];
   // What the filter counts are taken over: the cards of the tab on screen. All is the union of the owner's plan and the agents' work,
   // counting their done today only while its column is on.
   const filterable: Card[] = tab === "delegated" ? board.work : tab === "all" ? [...BUCKETS.flatMap((b) => board.buckets[b]), ...allWork, ...(showDone ? board.done : [])] : BUCKETS.flatMap((b) => board.buckets[b]);
   const counts = { mine: mineCount(board.buckets), delegated: delegatedCount(delegatedOf(board.work)) };
   const today = todayIn(board.timezone);
-  const mergeTargets = BUCKETS.flatMap((b) => board.buckets[b]);
 
+  const attention: Block = { id: "attention", name: NEEDS_YOU, glyph: "needs_you", groups: [{ cards: [...lanes.needs_you, ...lanes.blocked] }], limit: 12 };
+  const doneBlock: Block = { id: "done", name: "Done", glyph: "done_today", groups: [{ cards: tab === "all" ? [...done, ...lanes.done_today] : done }], limit: 12 };
   const blocks: Block[] =
     tab === "mine"
       ? SECTIONS.map((s) => ({ id: s.id, name: s.name, glyph: s.id, groups: s.id === "upcoming" ? upcomingGroups(mine, today) : [{ cards: cardsOf(mine, s.id) }], ...(s.id === "new" ? { limit: NEW_ROWS } : {}) }))
       : tab === "delegated"
         ? DELEGATED.map((l) => ({ id: l.id, name: l.name, glyph: l.id, groups: [{ cards: lanes[l.id] }], limit: 10 }))
         : [
-            ...(tab === "all" ? [{ id: "attention", name: "Needs attention", glyph: "needs_you" as Glyph, groups: [{ cards: [...lanes.needs_you, ...lanes.blocked] }], limit: 12 }] : []),
-            ...BUCKETS.map((b) => ({
+            ...(tab === "all" ? [attention] : []),
+            ...BUCKETS.map((b): Block => ({
               id: b,
               name: BUCKET_NAMES[b],
-              glyph: b as Glyph,
+              glyph: b,
               groups: [{ cards: tab === "all" && b === "today" ? [...mine.today, ...lanes.working, ...lanes.queued] : mine[b] }],
               limit: 12,
             })),
-            ...(showDone ? [{ id: "done", name: "Done", glyph: "done_today" as Glyph, groups: [{ cards: tab === "all" ? [...done, ...lanes.done_today] : done }], limit: 12 }] : []),
+            ...(showDone ? [doneBlock] : []),
           ];
   const cardsIn = (b: Block) => b.groups.flatMap((g) => g.cards);
   // The rows a section shows before "Show all": a list's own limit, every board column BOARD_ROWS. J/K walk exactly these.
@@ -309,22 +231,25 @@ export function TasksPage({ t, mobile, toast, view, show, create, onCreate }: Ta
   const onCol = blocks.some((b) => b.id === phoneCol) ? phoneCol : blocks[0]!.id;
   const rows = blocks.filter((b) => (mode === "board" ? !phoneBoard || b.id === onCol : !collapsed.has(b.id))).flatMap(shown);
   const cardOf = (id: string | null) => (id ? rows.find((c) => c.id === id) ?? null : null);
-  const columns = tab === "mine" ? SECTIONS.map((s) => s.name) : tab === "planning" ? BUCKETS.map((b) => BUCKET_NAMES[b]) : tab === "all" ? ["Needs attention", ...BUCKETS.map((b) => BUCKET_NAMES[b]), ...(showDone ? ["Done"] : [])] : [];
+  const columns = tab === "mine" ? SECTIONS.map((s) => s.name) : tab === "planning" ? BUCKETS.map((b) => BUCKET_NAMES[b]) : tab === "all" ? [NEEDS_YOU, ...BUCKETS.map((b) => BUCKET_NAMES[b]), ...(showDone ? ["Done"] : [])] : [];
   const owned = (c: Card) => c.assignee === "me";
-  const isWorkCard = (c: Card): c is WorkCard => "lane" in c;
+  const openTask = (id: string) => {
+    closeAsk();
+    setAt(id);
+    setOpen(id);
+  };
 
   const act = (action: Exclude<TaskAction, "down" | "up" | "left" | "right">, id: string, anchor: HTMLElement | null) => {
     if (action === "showDone") return void ((tab === "planning" || tab === "all") && setShowDone((x) => !x));
     const c = cardOf(id);
     if (!c) return;
-    if (action === "open") return (setAt(id), setOpen(id));
+    if (action === "open") return openTask(id);
     if (action === "page") return void (location.hash = `#/t/${c.identifier}`);
     if (!assignable(c)) return;
     if (action === "rankUp" || action === "rankDown") return nudge(c, action === "rankUp" ? -1 : 1);
     if (action === "merge" && owned(c)) {
       // The merge picker lives in the task's drawer: open it there.
-      setAt(id);
-      setOpen(id);
+      openTask(id);
       return void requestAnimationFrame(() => requestAnimationFrame(() => [...document.querySelectorAll<HTMLButtonElement>(".tasks-drawer button[aria-haspopup=menu]")].find((b) => b.textContent?.startsWith("Merge"))?.click()));
     }
     if (action === "done") return void t.actions.done(c);
@@ -351,31 +276,24 @@ export function TasksPage({ t, mobile, toast, view, show, create, onCreate }: Ta
     return null;
   };
   const setAtKey = (id: string) => {
-    setAt(id);
-    if (open) setOpen(id);
+    if (open) openTask(id);
+    else setAt(id);
     if (phoneBoard) setPhoneCol(blocks.find((b) => cardsIn(b).some((c) => c.id === id))?.id ?? onCol);
   };
   useTaskKeys({ rows: rows.map((c) => c.id), at, setAt: setAtKey, act, columns, toColumn, hop: mode === "board" ? hop : undefined, drawer: !!open }, !creating);
-  // The page's own keys: / searches, C or N starts a new task, R shows the recurring tasks on All.
-  const tabRef = useRef(tab);
-  tabRef.current = tab;
-  useLayoutEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const el = e.target as HTMLElement;
-      if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || document.querySelector("dialog[open], .popover, .ap-scrim, .drawer-backdrop")) return;
-      if (e.key === "/") (e.preventDefault(), searchRef.current?.focus());
-      else if (e.key === "c" || e.key === "n") (e.preventDefault(), setCreating(++dialogs.current));
-      else if (e.key === "r" && tabRef.current === "planning") (e.preventDefault(), setShowRecurring((x) => !x));
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  // The page's own keys: / searches, C or N starts a new task, R opens Repeats from Planning.
+  useGlobalKey((e) => {
+    if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || isTyping(e.target) || overlayOpen()) return;
+    if (e.key === "/") (e.preventDefault(), searchRef.current?.focus());
+    else if (e.key === "c" || e.key === "n") (e.preventDefault(), setCreating(++dialogs.current));
+    else if (e.key === "r" && tab === "planning") (e.preventDefault(), go("#/tasks/scheduled"));
+  });
   const openCard = cardOf(open);
   // A row that leaves (done, moved, filtered out) closes its drawer.
   useLayoutEffect(() => void (open && !openCard && setOpen(null)), [open, openCard]);
 
   const rowOf = (c: Card, block: Block): DigestItem => {
-    const w = tab === "delegated" ? (c as WorkCard) : undefined;
+    const w = tab === "delegated" && isWork(c) ? c : undefined;
     const wait = w ? undefined : waitingOf(c);
     const src = sourceOf(c);
     const filer = filerOf(board.assignees, c.filedBy);
@@ -393,7 +311,7 @@ export function TasksPage({ t, mobile, toast, view, show, create, onCreate }: Ta
       ),
       text: c.title,
       title: `${c.identifier} · ${c.title}`,
-      onOpen: () => (setAt(c.id), setOpen(c.id)),
+      onOpen: () => openTask(c.id),
       meta: (
         <>
           <span className={`tk-ctx${wait || w?.lane === "needs_you" ? " warn" : w?.failed ? " bad" : ""}`}>{w ? progressOf(w) : (wait ?? src.name ?? "")}</span>
@@ -428,49 +346,23 @@ export function TasksPage({ t, mobile, toast, view, show, create, onCreate }: Ta
     };
   };
 
-  const list = (
-    <div className="tk-card">
-      {blocks.map((b) => {
-        const all = cardsIn(b);
-        const cut = b.limit && !narrowed && !expanded.has(b.id) ? b.limit : Infinity;
-        let left = cut;
-        return (
-          <section key={b.id} className="tk-grp" style={{ "--e": EDGE[b.glyph] } as React.CSSProperties}>
-            <header className="tk-sh" onClick={() => setCollapsed((s) => { const n = new Set(s); if (!n.delete(b.id)) n.add(b.id); return n; })}>
-              <button type="button" className="tk-tog" aria-expanded={!collapsed.has(b.id)} aria-label={`${collapsed.has(b.id) ? "Expand" : "Collapse"} ${b.name}`}><Icon name="chevron" size={14} /></button>
-              <SectionGlyph glyph={b.glyph} />
-              <b>{b.name}</b>
-              <span className="tk-cnt">{all.length}</span>
-              {b.id === "new" && <span className="tk-note">filed by agents and Intake</span>}
-            </header>
-            {!collapsed.has(b.id) && (
-              <>
-                {!all.length && <p className="tk-none">{narrowed ? "No matches." : "Nothing here."}</p>}
-                {b.groups.map((g, gi) => {
-                  const cards = g.cards.slice(0, Math.max(0, left));
-                  left -= cards.length;
-                  return cards.length ? (
-                    <div key={g.label ?? gi} className="ui-digest" role="list" aria-label={g.label ?? b.name}>
-                      {g.label && <div className="tk-date">{g.label}</div>}
-                      {cards.map((c) => <DigestRow key={c.id} d={rowOf(c, b)} />)}
-                    </div>
-                  ) : null;
-                })}
-                {all.length > cut && <button type="button" className="tk-more" onClick={() => flip(b.id)}>Show all {all.length}</button>}
-                {expanded.has(b.id) && b.limit && all.length > b.limit && !narrowed && <button type="button" className="tk-more" onClick={() => flip(b.id)}>Show fewer</button>}
-              </>
-            )}
-          </section>
-        );
-      })}
-    </div>
-  );
-
   // The bucket a column's cards keep an order in, when they have one: All's buckets, and Mine's New, Today and Later (Upcoming
   // mixes buckets, so it has no order of its own).
+  /** A board column that is a bucket carries its quick-add. */
+  const addFor = (id: string) => {
+    const bucket = BUCKETS.find((b) => b === id);
+    return (tab === "planning" || tab === "all") && bucket ? { add: <QuickAdd bucket={bucket} draft={drafts[id] ?? ""} setDraft={setDraft(bucket)} onAdd={(title) => t.actions.add(title, bucket)} /> } : {};
+  };
   const bucketOfColumn = (col: string): Bucket | undefined => (tab === "planning" || tab === "all" ? BUCKETS.find((b) => b === col) : tab === "mine" && col !== "upcoming" ? SECTIONS.find((s) => s.id === col)?.into : undefined);
   /** Every task the column ranks, as the board holds them (a filter hides some, which keep their places). */
-  const rankedIn = (col: string): Card[] => (tab === "mine" ? cardsOf(board.buckets, col as Section) : board.buckets[col as Bucket]);
+  const rankedIn = (col: string): Card[] => {
+    if (tab === "mine") {
+      const section = SECTIONS.find((s) => s.id === col);
+      return section ? cardsOf(board.buckets, section.id) : [];
+    }
+    const bucket = BUCKETS.find((b) => b === col);
+    return bucket ? board.buckets[bucket] : [];
+  };
   /** The ranked list with `id` taken out and put before `before` (last when null or not in the list, after the last card on screen). */
   const placed = (col: string, id: string, before: string | null): string[] => {
     const rest = rankedIn(col).map((x) => x.id).filter((x) => x !== id);
@@ -518,6 +410,55 @@ export function TasksPage({ t, mobile, toast, view, show, create, onCreate }: Ta
     if (!into) return;
     void (ranked || reset ? t.actions.place(c, into, placed(to, id, before ?? null), { reset, ...(left ? { source: left } : {}) }) : t.actions.move(c, into));
   };
+  const drag = useDropTargets(tab === "mine" ? drop : undefined, ".tk-sh", { canRank: (id) => !!bucketOfColumn(id) });
+  const list = (
+    <div className="tk-card">
+      {blocks.map((b) => {
+        const all = cardsIn(b);
+        const cut = b.limit && !narrowed && !expanded.has(b.id) ? b.limit : Infinity;
+        const lastShown = shown(b).at(-1)?.id;
+        const over = drag.over === b.id;
+        let left = cut;
+        return (
+          <section key={b.id} className={`tk-grp${over ? " over" : ""}`} style={cssVars({ "--e": EDGE[b.glyph] })} {...drag.target(b.id)}>
+            <header className="tk-sh" onClick={() => setCollapsed((s) => { const n = new Set(s); if (!n.delete(b.id)) n.add(b.id); return n; })}>
+              <button type="button" className="tk-tog" aria-expanded={!collapsed.has(b.id)} aria-label={`${collapsed.has(b.id) ? "Expand" : "Collapse"} ${b.name}`}><Icon name="chevron" size={14} /></button>
+              <SectionGlyph glyph={b.glyph} />
+              <b>{b.name}</b>
+              <span className="tk-cnt">{all.length}</span>
+              {b.id === "new" && <span className="tk-note">filed by agents and Intake</span>}
+            </header>
+            {!collapsed.has(b.id) && (
+              <>
+                {!all.length && <p className="tk-none">{narrowed ? "No matches." : "Nothing here."}</p>}
+                {b.groups.map((g, gi) => {
+                  const cards = g.cards.slice(0, Math.max(0, left));
+                  left -= cards.length;
+                  return cards.length ? (
+                    <div key={g.label ?? gi} className="ui-digest" role="list" aria-label={g.label ?? b.name}>
+                      {g.label && <div className="tk-date">{g.label}</div>}
+                      {cards.map((c) => {
+                        const canDrag = tab === "mine" && assignable(c);
+                        return (
+                          <Fragment key={c.id}>
+                            {over && drag.gap === c.id && <div className="aw-gap" aria-hidden />}
+                            <DigestRow d={rowOf(c, b)} draggable={canDrag} onDragStart={canDrag ? startCardDrag(c.id) : undefined} />
+                            {over && drag.gap === null && c.id === lastShown && <div className="aw-gap" aria-hidden />}
+                          </Fragment>
+                        );
+                      })}
+                    </div>
+                  ) : null;
+                })}
+                {all.length > cut && <button type="button" className="tk-more" onClick={() => flip(b.id)}>Show all {all.length}</button>}
+                {expanded.has(b.id) && b.limit && all.length > b.limit && !narrowed && <button type="button" className="tk-more" onClick={() => flip(b.id)}>Show fewer</button>}
+              </>
+            )}
+          </section>
+        );
+      })}
+    </div>
+  );
   const carried = board.buckets.today.filter((c) => c.carried);
   const boardView = (
     <BoardColumns
@@ -526,7 +467,7 @@ export function TasksPage({ t, mobile, toast, view, show, create, onCreate }: Ta
         name: b.name,
         cards: cardsIn(b),
         ...(hintOf(b.id, today) ? { hint: hintOf(b.id, today) } : {}),
-        ...((tab === "planning" || tab === "all") && BUCKETS.includes(b.id as Bucket) ? { add: <QuickAdd bucket={b.id as Bucket} draft={drafts[b.id] ?? ""} setDraft={setDraft(b.id as Bucket)} onAdd={(title) => t.actions.add(title, b.id as Bucket)} /> } : {}),
+        ...addFor(b.id),
         ...((tab === "planning" || tab === "all") && b.id === "today" && carried.length && !narrowed ? { note: <div className="aw-carry"><span>{carried.length} carried over</span><Button size="sm" onClick={() => void t.actions.carryOn(carried)}>Move to Tomorrow</Button></div> } : {}),
       }))}
       phone={onCol}
@@ -536,13 +477,14 @@ export function TasksPage({ t, mobile, toast, view, show, create, onCreate }: Ta
       onFlip={flip}
       limit={BOARD_ROWS}
       onDrop={tab === "delegated" ? undefined : drop}
-      droppable={tab === "all" ? (col) => BUCKETS.includes(col as Bucket) : undefined}
+      droppable={tab === "all" ? (col) => BUCKETS.some((b) => b === col) : undefined}
       ranks={(col) => !!bucketOfColumn(col)}
       card={(c) => {
+        const onOpen = () => openTask(c.id);
         // as: every Delegated block holds the board's work cards.
-        if (tab === "delegated") return <BoardCard key={c.id} c={c as WorkCard} board={board} active={at === c.id} onOpen={() => (setAt(c.id), setOpen(c.id))} onAssign={onAssign} assigning={assigning?.card.id} onRetry={() => void t.actions.retry(c)} />;
-        if (isWorkCard(c)) return <BoardCard key={c.id} c={c} board={board} active={at === c.id} onOpen={() => (setAt(c.id), setOpen(c.id))} onAssign={onAssign} assigning={assigning?.card.id} onRetry={() => void t.actions.retry(c)} queuedBadge={tab === "all"} />;
-        return <MineCard key={c.id} c={c} board={board} active={at === c.id} onOpen={() => (setAt(c.id), setOpen(c.id))} onAssign={onAssign} assigning={assigning?.card.id} onDone={() => void t.actions.done(c)} />;
+        if (tab === "delegated") return <BoardCard key={c.id} c={c as WorkCard} board={board} active={at === c.id} onOpen={onOpen} onAssign={onAssign} assigning={assigning?.card.id} onRetry={() => void t.actions.retry(c)} />;
+        if (isWork(c)) return <BoardCard key={c.id} c={c} board={board} active={at === c.id} onOpen={onOpen} onAssign={onAssign} assigning={assigning?.card.id} onRetry={() => void t.actions.retry(c)} queuedBadge={tab === "all"} />;
+        return <MineCard key={c.id} c={c} board={board} active={at === c.id} onOpen={onOpen} onAssign={onAssign} assigning={assigning?.card.id} onDone={() => void t.actions.done(c)} />;
       }}
     />
   );
@@ -560,28 +502,29 @@ export function TasksPage({ t, mobile, toast, view, show, create, onCreate }: Ta
         <div className="tt-row">
           {!mobile && <h1>Tasks</h1>}
           <TasksTabs tab={tab} counts={counts} />
+          {!mobile && <FilterChips filters={filters} onChange={onFilters} board={board} cards={filterable} states={tab === "delegated"} />}
           <span className="spacer" />
           {tab === "delegated" && <span className={`tt-asof${t.stale ? " stale" : ""}`} title="Every lane is one snapshot of the board">As of {clockTime(board.asOf)}</span>}
           {(tab === "mine" || tab === "delegated") && <LayoutSwitch mode={mode} onChange={tab === "mine" ? setMineMode : setDelegatedMode} />}
-          {tab === "planning" && <button type="button" className={`btn${showRecurring ? " on" : ""}`} aria-pressed={showRecurring} title="The tasks that repeat (r)" onClick={() => setShowRecurring(!showRecurring)}>Recurring</button>}
+          {tab === "planning" && <a className="btn" href="#/tasks/scheduled" title="The tasks that repeat (r)">Repeats</a>}
           {(tab === "planning" || tab === "all") && <button type="button" className={`btn${showDone ? " on" : ""}`} aria-pressed={showDone} title="Done (d)" onClick={() => setShowDone(!showDone)}>Done</button>}
+          {tab !== "planning" && <a className="btn" href="#/tasks?view=planning" onClick={() => keepTab("planning")}>Plan my week</a>}
           {!mobile && search}
           <button type="button" className="btn primary" onClick={() => setCreating(++dialogs.current)} title="New task (c)" aria-label="New task">
             <Icon name="plus" size={14} /> {!mobile && <span className="tt-newlabel">New task</span>}
           </button>
         </div>
-        <div className="tt-row">
-          {mobile && search}
-          {mobile ? <FilterSheet filters={filters} onChange={onFilters} board={board} cards={filterable} states={tab === "delegated"} /> : <FilterChips filters={filters} onChange={onFilters} board={board} cards={filterable} states={tab === "delegated"} />}
-          <span className="spacer" />
-          {!mobile && <TaskKeys columns={columns} later={tab !== "delegated"} ranks={tab !== "delegated"} />}
-        </div>
+        {mobile && (
+          <div className="tt-row">
+            {search}
+            <FilterSheet filters={filters} onChange={onFilters} board={board} cards={filterable} states={tab === "delegated"} />
+          </div>
+        )}
         {found.note && <p className="search-note">{NOTE_TEXT[found.note]}</p>}
       </header>
       <main className={`tk${mode === "board" ? " tk-board" : ""}`} aria-label={tab === "mine" ? "Mine" : tab === "delegated" ? "Delegated" : tab === "planning" ? "Planning" : "All"}>
         {board.incomplete && <p className="tk-incomplete" role="status">Showing the newest tasks only: the board holds more than it lists. Search finds the rest.</p>}
         {empty ? <div className="tk-empty"><b>Nothing is delegated yet.</b><span>Ask Aiden to take a task and it shows up here.</span></div> : mode === "board" ? boardView : list}
-        {tab === "planning" && showRecurring && <RecurringList rows={board.schedules} />}
         {(elsewhere.length > 0 || (olderOn && found.more)) && (
           <section className="tk-elsewhere" aria-label="Older matches">
             <h2>Older matches</h2>
@@ -597,11 +540,10 @@ export function TasksPage({ t, mobile, toast, view, show, create, onCreate }: Ta
           board={board}
           t={t}
           section={blocks.find((b) => cardsIn(b).some((c) => c.id === openCard.id))}
-          mergeTargets={mergeTargets}
           onClose={() => setOpen(null)}
           onAssign={onAssign}
           assigning={assigning?.card.id}
-          toast={toast}
+         
         />
       )}
       {later && (
@@ -609,45 +551,33 @@ export function TasksPage({ t, mobile, toast, view, show, create, onCreate }: Ta
           <LaterItems timezone={board.timezone} onDate={(d) => void t.actions.later(later.card, d)} onSomeday={later.noSomeday ? undefined : () => void t.actions.someday(later.card)} done={() => setLater(null)} />
         </Popover>
       )}
-      {assigning && <AssignPicker key={assigning.card.id} card={assigning.card} anchor={assigning.anchor} board={board} mobile={mobile} onAssign={(to, note) => void t.actions.assign(assigning.card, to, note)} onClose={() => setAssigning(null)} />}
+      {assigning && (() => {
+        // The card as the board shows it now: a task that began running since the picker opened still asks before it is reassigned.
+        const live = board.work.find((c) => c.id === assigning.card.id) ?? assigning.card;
+        return <AssignPicker key={live.id} card={live} anchor={assigning.anchor} board={board} onAssign={(to, note) => void t.actions.assign(live, to, note)} onClose={() => setAssigning(null)} />;
+      })()}
       {creating > 0 && <NewTask key={creating} board={board} onClose={() => setCreating(0)} onCreated={(title, agent) => (setCreating((cur) => (cur === creating ? 0 : cur)), toast(agent ? `Added · ${agent} is on it` : `Added ${title} to New`), void t.reload())} />}
     </>
   );
 }
 
 /** The slide-over a row opens: the task's actions and facts, its description, sub-tasks and activity, and a comment box. */
-function TaskDrawer({ card, board, t, section, mergeTargets, onClose, onAssign, assigning, toast }: {
+function TaskDrawer({ card, board, t, section, onClose, onAssign, assigning }: {
   card: Card;
   board: Board;
   t: TasksState;
   section?: Block;
-  mergeTargets: Card[];
   onClose: () => void;
   onAssign: AssignOpen;
   assigning?: string;
-  toast: Toast;
 }) {
-  const [issue, setIssue] = useState<IssueView | null>(null);
-  const [error, setError] = useState("");
-  const load = () => tasksApi.task(card.id).then((v) => (setIssue(v), setError("")), (e: Error) => setError(e.message));
-  const w = "lane" in card ? (card as WorkCard) : undefined;
-  // Work starting moves the card's lane, not its activity: the details (and so the run Stop names) reload then too.
-  useLayoutEffect(() => void load(), [card.id, card.activityAt, w?.lane]);
+  const q = useQuery(taskQuery(card.id));
+  const issue = q.data ?? null;
+  const w = isWork(card) ? card : undefined;
+  const owner = personOf(board.assignees, card.assignee, card.assigneeName);
   // Stop names the run this card shows working, once its details are loaded: never whichever run is current by then.
   const runningId = issue?.attempts.find((a) => a.state === "running")?.id;
-  const mine = card.assignee === "me";
-  const owner = personOf(board.assignees, card.assignee, card.assigneeName);
-  const filer = filerOf(board.assignees, card.filedBy);
-  const project = board.projects.find((x) => x.id === card.projectId)?.name;
   const prefix = prefixOf(board);
-  const facts: [string, React.ReactNode][] = [
-    ["Assignee", owner && assignable(card) ? <AssignTrigger who={owner} open={assigning === card.id} label={`${owner.kind === "me" ? "Assign" : "Reassign"} ${card.title}, now ${shortName(owner)}`} onOpen={(a) => onAssign(card, a)} /> : owner && shortName(owner)],
-    ["Project", project],
-    ["Filed by", filer && shortName(filer)],
-    ["When", card.scheduled ? dayDate(card.scheduled.date) : when(card.createdAt)],
-    ["Repeats", card.recurring && (card.recurring.paused ? "Paused" : card.recurring.nextRunAt ? `Next ${when(card.recurring.nextRunAt)}` : "Yes")],
-    ["Task", <span title="The task's reference">{card.identifier}</span>],
-  ];
   const head = (
     <>
       {section && <SectionGlyph glyph={section.glyph} />}
@@ -662,27 +592,21 @@ function TaskDrawer({ card, board, t, section, mergeTargets, onClose, onAssign, 
         {(w ? progressOf(w) : waitingOf(card)) && <p className={`tk-dwait${w && w.lane !== "needs_you" ? " calm" : ""}`}>{w ? progressOf(w) : waitingOf(card)}</p>}
         {assignable(card) && (
           <div className="tk-acts">
-            <Button variant="primary" onClick={() => (onClose(), void t.actions.done(card))}><Icon name="check" size={14} /> Done</Button>
-            {mine && <LaterButton card={card} t={t} board={board} />}
-            {mine && <MergeButton card={card} targets={mergeTargets} onPick={(into) => (onClose(), void t.actions.merge(card, into))} />}
-            {w?.failed && <Button onClick={() => void t.actions.retry(card)}>Try again</Button>}
-            {w?.lane === "working" && <Button variant="danger" disabled={!runningId} onClick={() => runningId && void t.actions.stop(card, runningId)}>Stop</Button>}
-            <span className="tk-grow" />
-            <Button onClick={() => (onClose(), void t.actions.dismiss(card))}>Dismiss</Button>
+            <TaskActions task={card} t={t} board={board} running={runningId} onLeave={onClose}><span className="tk-grow" /></TaskActions>
           </div>
         )}
-        <dl className="tk-fields">{facts.filter(([, v]) => v).map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}{issue?.lines.map((l) => <div key={l.id} className="tk-line-row"><dt>{l.label}</dt><dd className={l.tone ? `tk-line ${l.tone}` : undefined}>{l.text}</dd></div>)}</dl>
-        {error && <p className="alert">{error}</p>}
-        {!issue && !error && <p className="tk-none">Loading…</p>}
-        {issue && <TaskBody issue={issue} prefix={prefix} toast={toast} onChanged={() => void load().then(t.reload)} />}
+        <TaskFacts task={card} issue={issue} assignee={owner && assignable(card) ? <AssignTrigger who={owner} open={assigning === card.id} label={`${owner.kind === "me" ? "Assign" : "Reassign"} ${card.title}, now ${shortName(owner)}`} onOpen={(a) => onAssign(card, a)} /> : undefined} />
+        {q.error && !issue && <p className="alert">{q.error}</p>}
+        {!issue && !q.error && <p className="tk-none">Loading…</p>}
+        {issue && <TaskBody issue={issue} prefix={prefix} onChanged={() => void q.reload().then(t.reload)} />}
       </div>
     </RowDrawer>
   );
 }
 
 /** A task's description, sub-tasks and activity with the comment box: the drawer's and the task page's. */
-export function TaskBody({ issue, prefix, toast, onChanged }: { issue: IssueView; prefix: string; toast: Toast; onChanged: () => void }) {
-  const about = !!issue.description || issue.children.length > 0 || !!issue.parentRef;
+export function TaskBody({ issue, prefix, onChanged }: { issue: IssueView; prefix: string; onChanged: () => void }) {
+  const about = !!issue.description || issue.children.length > 0;
   return (
     <div className={about ? "tk-cols" : undefined}>
       {about && <div>
@@ -705,14 +629,8 @@ export function TaskBody({ issue, prefix, toast, onChanged }: { issue: IssueView
             </ul>
           </section>
         )}
-        {issue.parentRef && (
-          <section className="tk-area">
-            <h3>Part of</h3>
-            <div className="tk-link"><b>{issue.parentRef.title}</b><a className="btn" href={`#/t/${issue.parentRef.identifier}`}>Open</a></div>
-          </section>
-        )}
       </div>}
-      <Activity issue={issue} prefix={prefix} toast={toast} onChanged={onChanged} />
+      <Activity issue={issue} prefix={prefix} onChanged={onChanged} />
     </div>
   );
 }
@@ -728,11 +646,15 @@ const useCommentDraft = (id: string) => {
   return [text, (v: string) => (v ? commentDrafts.set(id, v) : commentDrafts.delete(id), draftWatchers.forEach((f) => f()))] as const;
 };
 
+// One request id per unconfirmed comment, shared by every Activity form on the task: a retry of the same words posts once.
+const commentRequests = new Map<string, ReturnType<typeof sendRequests>>();
+const requestsFor = (id: string) => commentRequests.get(id) ?? (commentRequests.set(id, sendRequests()), commentRequests.get(id)!);
+
 /** A thread longer than FOLD_AT shows its latest FOLD_KEEP comments until the earlier ones are unfolded. */
 const FOLD_AT = 8;
 const FOLD_KEEP = 5;
 
-function Activity({ issue, prefix, toast, onChanged }: { issue: IssueView; prefix: string; toast: Toast; onChanged: () => void }) {
+function Activity({ issue, prefix, onChanged }: { issue: IssueView; prefix: string; onChanged: () => void }) {
   const [text, setText] = useCommentDraft(issue.id);
   const [sending, setSending] = useState(false);
   const box = useRef<HTMLTextAreaElement>(null);
@@ -759,12 +681,14 @@ function Activity({ issue, prefix, toast, onChanged }: { issue: IssueView; prefi
     setSending(true);
     try {
       const sent = text;
-      await tasksApi.comment(issue.id, sent);
+      const requests = requestsFor(issue.id);
+      await tasksApi.comment(issue.id, sent, { request: requests.idFor(sent) });
+      requests.landed();
       // Only the words sent: the other view of this task may have written a follow-up in the shared draft meanwhile.
       if ((commentDrafts.get(issue.id) ?? "") === sent) setText("");
       onChanged();
     } catch (e) {
-      toast(`Couldn't send: ${(e as Error).message}`);
+      toast(`Couldn't send: ${errText(e)}`);
     } finally {
       setSending(false);
     }
@@ -779,10 +703,7 @@ function Activity({ issue, prefix, toast, onChanged }: { issue: IssueView; prefi
           <li key={c.id} className={c.kind === "notice" ? "notice" : undefined}>
             {c.kind === "comment" && <Monogram name={c.author.name} size={20} />}
             <div>
-              <span className="tk-etext">
-                {c.kind === "comment" && <b>{c.author.kind === "me" ? "You" : c.author.name} </b>}
-                {c.kind === "notice" ? c.body : <span className={c.untrusted ? "fenced" : undefined}><Markdown text={c.body} prefix={prefix} className="tk-emd" /></span>}
-              </span>
+              <ActivityText item={c} prefix={prefix} />
               <small>{when(c.createdAt)}</small>
             </div>
           </li>
@@ -795,6 +716,22 @@ function Activity({ issue, prefix, toast, onChanged }: { issue: IssueView; prefi
         <button type="submit" className="icon-btn" aria-label="Send" disabled={sending || !text.trim()}><Icon name="send" size={16} /></button>
       </form>
     </section>
+  );
+}
+
+/** One activity item's words: five lines until Show more, shown only when the words actually overflow. */
+function ActivityText({ item, prefix }: { item: IssueView["comments"][number]; prefix: string }) {
+  const [expanded, setExpanded] = useState(false);
+  const ref = useRef<HTMLSpanElement>(null);
+  const overflow = useClampedOverflow(ref, expanded, item.body);
+  return (
+    <>
+      <span ref={ref} className={`tk-etext${expanded ? " open" : ""}`}>
+        {item.kind === "comment" && <b>{item.author.kind === "me" ? "You" : item.author.name} </b>}
+        {item.kind === "notice" ? item.body : <span className={item.untrusted ? "fenced" : undefined}><Markdown text={item.body} prefix={prefix} className="tk-emd" /></span>}
+      </span>
+      {overflow && <button type="button" className="link-btn small tk-expand" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? "Show less" : "Show more"}</button>}
+    </>
   );
 }
 
@@ -814,7 +751,7 @@ function NewTask({ board, onClose, onCreated }: { board: Board; onClose: () => v
       await tasksApi.create({ title: title.trim(), assignee: to, ...(agent && text.trim() ? { body: text.trim() } : {}) });
       onCreated(title.trim(), agent?.name);
     } catch (e) {
-      setError(`Couldn't add: ${(e as Error).message}`);
+      setError(`Couldn't add: ${errText(e)}`);
       setBusy(false);
     }
   };

@@ -2,7 +2,6 @@
 import { describe, expect, it } from "bun:test";
 import type { Assignee, Card } from "../src/kernel-tasks";
 import { chipCount, labelName, matches, withChip } from "../src/task-filters";
-import { groupTries } from "../src/Decisions";
 import { suggestFor } from "../src/AssignPicker";
 import type { DecisionRow } from "../src/kernel-ops";
 
@@ -53,14 +52,6 @@ describe("assign suggestion", () => {
     const agents = people.filter((p) => p.kind === "agent");
     expect(suggestFor("Review the pull request for the release", agents)?.key).toBe("a2");
     expect(suggestFor("Buy milk", agents)).toBeUndefined();
-  });
-});
-
-describe("Decisions tries", () => {
-  const row = (id: string, digest: string | null): DecisionRow => ({ id, decision: digest ? { id: `d${id}`, state: "approved", digest, expiresAt: "2026-12-10T00:00:00Z", stale: false } : null, task: null, agent: null, connection: "slack", tool: "post", state: "delivered", decidedBy: null, via: null, reason: null, outcome: null, createdAt: "2026-12-09T00:00:00Z" });
-  it("groups retries of the same request under the newest and leaves undecided writes alone", () => {
-    const g = groupTries([row("3", "x"), row("2", "y"), row("1", "x"), row("0", null), row("9", null)]);
-    expect(g.map((r) => r.map((x) => x.id))).toEqual([["3", "1"], ["2"], ["0"], ["9"]]);
   });
 });
 

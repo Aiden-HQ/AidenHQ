@@ -18,54 +18,10 @@ The following packages will be upgraded:
 3 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.
 Inst libc6 [2.39-0ubuntu8.3] (2.39-0ubuntu8.5 Ubuntu:24.04/noble-security [amd64])
 Inst openssl [3.0.13-0ubuntu3.2] (3.0.13-0ubuntu3.4 Ubuntu:24.04/noble-security [amd64])
-Inst tzdata [2024a-2ubuntu1] (2024b-1ubuntu1.1 Ubuntu:24.04/noble-updates [all])
+Inst tzdata [2024a-2ubuntu1] (2024b-1ubuntu1.1 UbuntuESMApps:24.04/noble-apps-security [all])
 Conf libc6 (2.39-0ubuntu8.5 Ubuntu:24.04/noble-security [amd64])
 Conf openssl (3.0.13-0ubuntu3.4 Ubuntu:24.04/noble-security [amd64])
-Conf tzdata (2024b-1ubuntu1.1 Ubuntu:24.04/noble-updates [all])
-
-### apt-cache policy
-libc6:
-  Installed: 2.39-0ubuntu8.3
-  Candidate: 2.39-0ubuntu8.5
-  Version table:
-  *** 2.39-0ubuntu8.3 500
-        500 http://archive.ubuntu.com/ubuntu noble/main amd64 Packages
-            100 /var/lib/dpkg/status
-     2.39-0ubuntu8.5 500
-        500 http://security.ubuntu.com/ubuntu noble-security/main amd64 Packages
-openssl:
-  Installed: 3.0.13-0ubuntu3.2
-  Candidate: 3.0.13-0ubuntu3.4
-  Version table:
-     3.0.13-0ubuntu3.2 500
-        500 http://archive.ubuntu.com/ubuntu noble/main amd64 Packages
-     3.0.13-0ubuntu3.4 500
-        500 http://security.ubuntu.com/ubuntu noble-security/main amd64 Packages
-tzdata:
-  Installed: 2024a-2ubuntu1
-  Candidate: 2024b-1ubuntu1.1
-  Version table:
-     2024a-2ubuntu1 500
-        500 http://archive.ubuntu.com/ubuntu noble/main amd64 Packages
-     2024b-1ubuntu1 500
-        500 http://archive.ubuntu.com/ubuntu noble-updates/main amd64 Packages
-     2024b-1ubuntu1.1 500
-        500 http://esm.ubuntu.com/apps/ubuntu noble-apps-security/main amd64 Packages
-curl:
-  Installed: 8.5.0-2ubuntu9
-  Candidate: 8.5.0-2ubuntu9
-  Version table:
-  *** 8.5.0-2ubuntu9 500
-        500 http://archive.ubuntu.com/ubuntu noble/main amd64 Packages
-            100 /var/lib/dpkg/status
-vim:
-  Installed: 2:9.1.0016-1ubuntu7
-  Candidate: 2:9.1.0016-1ubuntu7.3
-  Version table:
-     2:9.1.0016-1ubuntu7 500
-        500 http://archive.ubuntu.com/ubuntu noble/main amd64 Packages
-     2:9.1.0016-1ubuntu7.3 500
-        500 http://security.ubuntu.com/ubuntu noble-security/main amd64 Packages
+Conf tzdata (2024b-1ubuntu1.1 UbuntuESMApps:24.04/noble-apps-security [all])
 
 ### apt-mark showhold
 vim

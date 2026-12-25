@@ -1,57 +1,44 @@
-import { z } from "zod";
 import type { Models } from "../models/index.ts";
 import type { Store } from "../store/index.ts";
 import type { AttemptBody } from "../work/index.ts";
 import type { ReviewHook } from "../writes/index.ts";
-import { startOfDay } from "../notify/index.ts";
+import { startOfDay } from "../schedule/index.ts";
 import { ACK_AFTER_MS, failedReply } from "./chat.ts";
 import type { ContextDeps } from "./context.ts";
 import { createReviewer } from "./review.ts";
-import type { IsolatedRun } from "./pdf.ts";
 import { createStream, type StreamBus } from "./stream.ts";
-import type { DeployPort, LinkedState, PageFetch, SetupGuidePort, TaskSearch } from "./core-kit.ts";
-import { coreTools, type BilledCall } from "./tools.ts";
+import { pickPorts, type BilledCall, type DeployPort, type Ports } from "./core-kit.ts";
+import { coreTools } from "./tools/index.ts";
 import { codexCalls } from "./codex-tools.ts";
-import { createCodexBody, settleAsked, type CodexBodyDeps } from "./codex-body.ts";
-import { codexPrompt } from "./codex-prompt.ts";
-import type { AgentCalls, AgentInbox, AgentRuns, FilingGate } from "../sandbox/index.ts";
+import { createCodexBody, settleAsked } from "./codex-body.ts";
+import type { AgentCalls, AgentInbox, AgentRuns } from "../sandbox/index.ts";
 import { codexInbox } from "./codex-input.ts";
 import { clearNoComputers, raiseNoComputers } from "./no-computers.ts";
 import { proofWithoutComputers } from "./proof.ts";
-import type { AttemptCtx, ModuleGate } from "../work/index.ts";
+import type { AttemptCtx } from "../work/index.ts";
 import type { AttemptRef } from "../kinds/index.ts";
 
 // What the context reads from the module host, when the core runs one: the loaded modules and their skills.
-export type HostPorts = Pick<ContextDeps, "modules" | "skills" | "guides" | "declared"> & { setupGuide?: SetupGuidePort; linkedState?: LinkedState; filing?: FilingGate; fleet?: ModuleGate };
+export type HostPorts = Pick<ContextDeps, "modules" | "skills" | "guides" | "declared"> & Pick<Ports, "setupGuide" | "connects" | "linkedState" | "filing" | "fleet" | "waits">;
 
-type LoopDeps = Omit<ContextDeps, "coreTools"> & {
-  models: Models;
-  ackAfterMs?: number;
-  pauseMs?: number;
-  stream?: StreamBus;
-  // Where untrusted attachments are parsed (the module host's sandbox); without it a PDF reads as having no text.
-  isolated?: IsolatedRun;
-  // How `web.fetch` reaches the public web (the module host's net policy); without it no page is read.
-  fetchPage?: PageFetch;
-  searchTasks?: TaskSearch;
-  // The turn input a run gets; legacy's `buildPrompt` (codex-prompt.ts) unless a test scripts its own.
-  codexPrompt?: CodexBodyDeps["prompt"];
-};
+type LoopDeps = Omit<ContextDeps, "coreTools" | "attests"> &
+  Pick<Ports, "isolated" | "fetchPage" | "searchTasks"> & {
+    models: Models;
+    ackAfterMs?: number;
+    pauseMs?: number;
+    beatMs?: number;
+    stream?: StreamBus;
+  };
 
-// Both forms of legacy's job prompt: the short one a resumed thread gets, and the full one a fresh thread (or a stale one) gets.
-const legacyTurn: CodexBodyDeps["prompt"] = (c, o) => {
-  const opts = { agentName: o.agentName, taskNumber: o.number, ...(o.held.length ? { notes: o.held } : {}) };
-  return { prompt: codexPrompt(c, { ...opts, resumed: true }).prompt, fullPrompt: codexPrompt(c, { ...opts, resumed: false }).fullPrompt };
-};
-
-// Every install runs agents in their computers (legacy ran every job in one, kernel/src/sandbox.ts): a kernel with no launcher
+// Every install runs agents in their computers: a kernel with no launcher
 // says so on every run, loudly, and runs nothing.
 
 /** Every agent's run (crew, Engineers, owner chat): one turn of its harness in its computer (ADR 0024); `build` binds it to the
  * core's store and billing, and to the module host's modules and skills when the core runs one. */
 export function createLoop(d: LoopDeps): {
   stream: StreamBus;
-  build(x: { store: Store; billing: { billedCall: BilledCall }; host?: HostPorts; deploy?: DeployPort; runs?: AgentRuns }): {
+  // `attests`: whose words are the owner's, the same check the core gives their authority by.
+  build(x: { store: Store; billing: { billedCall: BilledCall }; attests(connection: string): boolean; host?: HostPorts; deploy?: DeployPort; runs?: AgentRuns; settleWrite?: Ports["settleWrite"] }): {
     body: AttemptBody;
     review: ReviewHook;
     failedReply: typeof failedReply;
@@ -67,10 +54,11 @@ export function createLoop(d: LoopDeps): {
   const tools = coreTools();
   return {
     stream,
-    build: ({ store, billing, host, deploy, runs }) => {
-      const inbox = codexInbox({ store, attests: d.attests, facts: d.facts });
+    build: ({ store, billing, attests, host, deploy, runs, settleWrite }) => {
+      const inbox = codexInbox({ store, attests, facts: d.facts });
       const runLog = runs ? runs.log.bind(runs) : undefined;
-      const run = runs ? createCodexBody({ ...d, ...host, coreTools: () => tools, store, billedCall: billing.billedCall, stream, ackAfterMs: d.ackAfterMs ?? ACK_AFTER_MS, runs, ...(runLog ? { runLog } : {}), inbox, prompt: d.codexPrompt ?? legacyTurn, ...(deploy ? { deploy } : {}) }) : undefined;
+      const ports = pickPorts({ ...d, ...host, deploy, runLog, settleWrite });
+      const run = runs ? createCodexBody({ ...d, ...host, ...ports, attests, coreTools: () => tools, store, billedCall: billing.billedCall, stream, ackAfterMs: d.ackAfterMs ?? ACK_AFTER_MS, runs, inbox }) : undefined;
       if (!run) d.log("loop: this kernel runs no agent computers: no agent can run", {});
       const WAITS_FOR_COMPUTERS = "**Waiting:** this server runs no agent computers right now, and every agent runs in its computer. This answer comes once they run again (see Needs you).";
 // A kernel with computers closes the owner's "need agent computers" task with its first run in each workspace.
@@ -87,7 +75,7 @@ export function createLoop(d: LoopDeps): {
       return {
         body:
           boxed ??
-          // The run waits, unacked, five minutes at a time: the work stays owed, and once the kernel runs with its launcher the
+          // The run waits, unacked, an hour at a time: the work stays owed, and once the kernel runs with its launcher the
           // same attempt's next wake runs it as a box run. The owner is told once, in Needs you. A question the attempt was
           // suspended on settles after the owner is told, so the wait record is the question's until then.
           (async (a) => {
@@ -99,10 +87,8 @@ export function createLoop(d: LoopDeps): {
             const { rows } = await store.pool.query("select chat_agent is not null as chat from core.tasks where workspace_id = $1 and id = $2", [a.ws, a.task]);
             if (rows[0]?.chat === true) await a.notice("no-computers", WAITS_FOR_COMPUTERS);
             await settleAsked(a, store);
-            for (let i = 0; ; i++) {
-              const due = z.number().parse(await a.step(`no-computers:${i}:due`, async () => d.now().getTime() + 300_000));
-              await a.sleepUntil(`no-computers:${i}`, new Date(due));
-            }
+            // One durable sleep an hour: the journal grows by one row an hour, not two every five minutes.
+            for (let i = 0; ; i++) await a.sleepUntil(`no-computers:${i}`, new Date(d.now().getTime() + 3_600_000));
           }),
         // The reviewer of destructive writes, billed and replayed like every other model call of the run.
         review: createReviewer({ store, models: d.models, prompts: d.prompts, billedCall: billing.billedCall, dayStart: (now) => startOfDay(now, d.facts().timezone), now: d.now }),
@@ -110,15 +96,7 @@ export function createLoop(d: LoopDeps): {
         agentInbox: inbox,
         agentStream: (ref, delta) => stream.publish(ref, delta),
         agentCalls: (attempt) =>
-          codexCalls({
-            ...d,
-            ...host,
-            store,
-            billedCall: billing.billedCall,
-            ...(deploy ? { deploy } : {}),
-            ...(runLog ? { runLog } : {}),
-            attempt,
-          }),
+          codexCalls({ ...d, ...host, ...ports, store, billedCall: billing.billedCall, attempt, step: stream.step }),
       };
     },
   };

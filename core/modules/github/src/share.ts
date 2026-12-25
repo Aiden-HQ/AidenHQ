@@ -1,20 +1,15 @@
 import { RepoInput, z, type HostApi } from "@aidenhq/core-sdk";
-import { HttpError, Refused, request, splitRepo, type GitHub } from "./client.ts";
+import { branchArg, encodeRef, HttpError, Refused, request, SHA, splitRepo, type GitHub } from "./client.ts";
 import { read, write, type Read, type Write } from "./tool.ts";
 
-// `publish_module`: the owner's share of a local module (docs/design/sharing.md), ported from the legacy code host's
-// publishModule. The files are the ones the owner previewed (the kernel read and scanned them at the commit the install
+// `publish_module`: the owner's share of a local module (docs/design/sharing.md). The files are the ones the owner previewed (the kernel read and scanned them at the commit the install
 // pins); this write only puts them where he named: one commit on the branch's tip he previewed, adding the files under
 // `<module>/` (any other file there removed, so the folder is exactly the preview) and the `marketplace.json` entry that
 // lists the module from its folder, pushed without force (a moved branch refuses it and he previews again). It is the owner's
 // own: no agent's grant names it, and a filing that is not his is a card for him (`review: owner`).
 
-const SHA = /^[0-9a-f]{40}$/;
 const MODULE = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const same = (a: string | undefined, b: string | undefined) => a !== undefined && b !== undefined && a.toLowerCase() === b.toLowerCase();
-const encodeRef = (b: string) => b.split("/").map(encodeURIComponent).join("/");
-// A branch name GitHub takes: no spaces, no `..`, no leading `-` or `/`.
-const branchArg = z.string().min(1).max(255).regex(/^(?!-|\/)(?!.*\.\.)[^\s~^:?*[\\]+$/, "a branch name");
 // A shared module is at most 200 files and 800,000 bytes (the kernel's own bound on a share).
 const FILES_MAX = 200;
 const BYTES_MAX = 800_000;

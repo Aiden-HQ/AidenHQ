@@ -5,7 +5,7 @@ import { createHash, createPublicKey, sign, timingSafeEqual, verify, type KeyObj
 import { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import { argsDigest } from "./json.ts";
-import { endsSigned, fieldAt } from "./signature.ts";
+import { endsSigned, fieldAt, signedFieldsIn } from "./signature.ts";
 
 export { argsDigest, canonicalJson, writeDigest } from "./json.ts";
 
@@ -125,8 +125,8 @@ export function verifySend(pub: KeyObject, call: { tool: string; args: unknown; 
   })();
   if (digest !== a.digest) return { ok: false, why: "altered" };
   if (o.signs !== undefined && !a.owner) {
-    const signed = fieldAt(call.args, o.signs);
-    if (typeof signed !== "string" || !a.signature.trim() || !endsSigned(a.signature, signed)) return { ok: false, why: "no_agent_signature" };
+    const at = signedFieldsIn(call.args, o.signs);
+    if (!at.length || at.some((p) => { const t = fieldAt(call.args, p); return typeof t !== "string" || !a.signature.trim() || !endsSigned(a.signature, t); })) return { ok: false, why: "no_agent_signature" };
   }
   return { ok: true, workspace: a.workspace, effectKey: a.effectKey, writeId: a.writeId };
 }
@@ -294,6 +294,16 @@ export function sendPacer(path: string, o: { capPerHour: number; gapMs: number; 
     },
     close: () => db.close(),
   };
+}
+
+/**
+ * The instant a pacer refusal names, when it is the per-chat gap's words: waiting that short inside a run is reasonable. The
+ * hourly cap and any other refusal answer undefined (a run does not wait an hour), as do words that carry no instant.
+ */
+export function pacedUntil(refusal: string): Date | undefined {
+  const m = /^Send cap reached \(one action per chat every [0-9.]+ s\): try again after (\S+)\.$/.exec(refusal.trim());
+  const at = m ? Date.parse(m[1]!) : Number.NaN;
+  return Number.isNaN(at) ? undefined : new Date(at);
 }
 
 /** Whether an `Authorization` header carries the kernel's bearer for this adapter, compared in constant time. */

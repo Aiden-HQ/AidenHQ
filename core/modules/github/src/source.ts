@@ -1,5 +1,5 @@
 import { isoZ, NeedsAuthorization, z, type FetchFrom, type FetchResult, type Json, type ScopeDecl, type StartResult } from "@aidenhq/core-sdk";
-import { client, CursorRejected, RateLimited, sec, Yield, type Config, type Deps, type Gh, type Read, type Tuning } from "./api.ts";
+import { client, CursorRejected, OVERLAP_MS, RateLimited, sec, Yield, type Config, type Deps, type Gh, type Read, type Tuning } from "./api.ts";
 import { DECL } from "./decl.ts";
 import { emailsFetch } from "./emails.ts";
 import { eventOf, feedPass, parseState, storable, tokenOf } from "./feed.ts";
@@ -16,19 +16,29 @@ import { velocityFetch } from "./velocity.ts";
 //   branch:<repo>@<branch>  an auto-deploying app's branch (the kernel's `codehost.deploy_branches`): its moves, as `push`
 // Mapping only: the host owns the store, cursors, backoff and history. `config` says what to cover; `http` is the host's.
 
-// The feature modules whose enablement needs the feed: code review (repos listed for review), Ship, the Maintainer, approval
-// carry-forward, and the chief of staff (its github_wait ends on the feed). Everything else ingests only with the connection's bulk toggle on.
-const FEED_REQUIRED_BY = ["code-review", "ship", "maintainer", "approval-carry", "chief-of-staff"];
+// The feed runs for the loaded modules that declare `feeds: [github.feed]`, over the repos their settings list (`feed_repos`); everything
+// else ingests only with the connection's bulk toggle on.
 const FEED_EVERY_MS = 30_000;
 const NAME = /^[A-Za-z0-9_.-]{1,100}$/;
 const REPO = /^[\w.-]+\/[\w.-]+$/;
+// `local` is the install's own code host (core/src/code): its repos have no GitHub API path, so no feed or branch scope names them.
+const onGitHub = (repo: string) => REPO.test(repo) && !repo.toLowerCase().startsWith("local/");
 // A branch name git allows (no space, control character or ~^:?*[\\); the URL path encodes it.
 const BRANCH = /^[^\s\x00-\x1f\x7f~^:?*[\\]{1,200}$/;
 const VELOCITY_DAYS = 365;
-// Where org and velocity walks put a live cursor's high: two hours past the `since` they were handed (org.ts, velocity.ts).
-const OVERLAP_MS = 2 * 3_600_000;
 
-
+// How often a repo's warehouse walk runs follows how recently the repo changed: an eighth of the time since its last activity, from
+// the source's 15 minutes (a repo that changed in the last two hours) to a day (quiet for eight days or more), so a quiet repo's first
+// change is read at most an eighth of its silence late, and a day at worst. A live walk that reads anything marks the repo active, and
+// the next hourly listing declares it fast again. A repo whose first baseline isn't in, or one the warehouse read doesn't know, keeps
+// the source's cadence; so does every repo when that read fails.
+const QUIET_FRACTION = 8;
+const QUIET_MAX_MS = 24 * 3_600_000;
+export function cadenceOf(a: { baselined: boolean; last_at: string | null } | undefined, everyMs: number, now: number): number | undefined {
+  if (!a?.baselined) return undefined;
+  const age = a.last_at === null ? Infinity : Math.max(0, now - Date.parse(a.last_at));
+  return Math.min(QUIET_MAX_MS, Math.max(everyMs, Math.floor(age / QUIET_FRACTION)));
+}
 
 export function githubSource(deps: Deps, tuning: Tuning = {}) {
   const now = () => deps.now();
@@ -40,24 +50,34 @@ export function githubSource(deps: Deps, tuning: Tuning = {}) {
       // A few listing pages per account, read like a tool's: holding them off would drop the account's scopes for the pass.
       const gh = client(deps, rates, "call");
       const out: ScopeDecl[] = [];
-      for (const repo of await watchedRepos(gh, deps.config, deps.warn)) out.push({ scope: `feed:${repo.toLowerCase()}`, retire: "keep", historyDays: 0, everyMs: FEED_EVERY_MS, requiredBy: FEED_REQUIRED_BY });
+      for (const repo of await watchedRepos(gh, deps.config, deps.warn)) out.push({ scope: `feed:${repo.toLowerCase()}`, retire: "keep", historyDays: 0, everyMs: FEED_EVERY_MS, requiredBy: ["@feeds"] });
       // An app's own branch is read whatever else is watched (a repo the feed also reads announces a default-branch move twice;
       // the apps platform takes a commit once). A lookup that fails costs only these scopes this time (`keep` holds their tips).
       try {
-        for (const b of (await deps.config.deployBranches?.()) ?? []) if (REPO.test(b.repo) && BRANCH.test(b.branch)) out.push({ scope: `branch:${b.repo.toLowerCase()}@${b.branch}`, retire: "keep", historyDays: 0, everyMs: FEED_EVERY_MS, requiredBy: ["apps-platform"] });
+        for (const b of (await deps.config.deployBranches?.()) ?? []) if (onGitHub(b.repo) && BRANCH.test(b.branch)) out.push({ scope: `branch:${b.repo.toLowerCase()}@${b.branch}`, retire: "keep", historyDays: 0, everyMs: FEED_EVERY_MS, requiredBy: ["@feeds"] });
       } catch (err) {
         deps.warn?.(`github: no app branch scopes this time: ${err instanceof Error ? err.message : String(err)}`);
       }
       const orgs = (await deps.config.orgs()).filter((o) => NAME.test(o));
       for (const org of orgs) out.push({ scope: `org:${org.toLowerCase()}`, retire: "keep" });
-      // People's emails, read through the first org's commits (legacy did the same), for the apps platform's people matching.
-      if (orgs[0] && deps.config.noEmail) out.push({ scope: `emails:${orgs[0].toLowerCase()}`, retire: "keep", historyDays: 0, requiredBy: ["apps-platform"] });
+      // People's emails, read through the first org's commits, for the apps platform's people matching.
+      if (orgs[0] && deps.config.noEmail) out.push({ scope: `emails:${orgs[0].toLowerCase()}`, retire: "keep", historyDays: 0, requiredBy: ["@feeds"] });
+      // A failed read costs only the cadence this time: every repo keeps the source's.
+      const active = new Map<string, { baselined: boolean; last_at: string | null }>();
+      try {
+        for (const r of (await deps.config.activity?.()) ?? []) active.set(r.repo.toLowerCase(), r);
+      } catch (err) {
+        deps.warn?.(`github: no repo activity this time, so every repo keeps the default cadence: ${err instanceof Error ? err.message : String(err)}`);
+      }
       const owners = [...new Set([...orgs, ...(await deps.config.coverage()).map((e) => e.split("/")[0] ?? "")].filter((o) => NAME.test(o)))];
       for (const owner of owners) {
         // An owner whose repos can't be listed (renamed, access lost) loses only its own warehouse scopes this time: the scopes
         // already found, the feeds above all, still reach the host. `keep` leaves its stored scopes in place.
         try {
-          for (const repo of await coveredRepos(gh, owner, await deps.config.coverage())) out.push({ scope: `velocity:${repo.toLowerCase()}`, retire: "keep", historyDays: VELOCITY_DAYS });
+          for (const repo of await coveredRepos(gh, owner, await deps.config.coverage())) {
+            const everyMs = cadenceOf(active.get(repo.toLowerCase()), DECL.everyMs, now());
+            out.push({ scope: `velocity:${repo.toLowerCase()}`, retire: "keep", historyDays: VELOCITY_DAYS, ...(everyMs === undefined ? {} : { everyMs }) });
+          }
         } catch (err) {
           deps.warn?.(`github: no warehouse scopes for ${owner} this time: ${err instanceof Error ? err.message : String(err)}`);
         }
@@ -110,7 +130,7 @@ export function githubSource(deps: Deps, tuning: Tuning = {}) {
     // A feed has no history to read: a history walk names the range it could not serve.
     if (r.mode === "history") return unserved(r.from);
     const queue = (await deps.config.queued?.())?.[name.toLowerCase()] ?? null;
-    const pass = await feedPass(r.gh, name, parseState(r.state["feed"]), t, queue, deps.appLogin);
+    const pass = await feedPass(r.gh, name, parseState(r.state["feed"]), t, queue, deps.appLogin, await deps.config.signature?.(), deps.echo);
     // The host drops an item it refuses whole and still commits the state: an event it would refuse fails the pass instead (eventOf).
     const events = pass.events.map(eventOf);
     // The time of the read, with its milliseconds: an event is news only when it is not before the scope started.
@@ -169,7 +189,7 @@ function repoCovered(r: unknown, named = false): boolean {
 }
 
 // The repos of `owner` the velocity data covers: no entry for it (or an empty setting) means all of its repos (forks and
-// archived ones apart); named `owner/repo` entries only those (legacy velocity.ts coveredRepos).
+// archived ones apart); named `owner/repo` entries only those.
 async function coveredRepos(gh: Gh, owner: string, coverage: string[]): Promise<string[]> {
   const mine = coverage.map((e) => e.toLowerCase()).filter((e) => e === owner.toLowerCase() || e.startsWith(`${owner.toLowerCase()}/`));
   const whole = !coverage.length || mine.includes(owner.toLowerCase());
@@ -219,7 +239,7 @@ async function coveredRepos(gh: Gh, owner: string, coverage: string[]): Promise<
  */
 export async function watchedRepos(gh: Gh, config: Config, warn: ((m: string) => void) | undefined, only?: string): Promise<string[]> {
   const out = new Map<string, string>();
-  for (const repo of await config.repos()) if (REPO.test(repo)) out.set(repo.toLowerCase(), repo);
+  for (const repo of await config.repos()) if (onGitHub(repo)) out.set(repo.toLowerCase(), repo);
   const owner = only?.split("/")[0]?.toLowerCase();
   for (const org of (await config.watchedOrgs?.()) ?? []) {
     if (!NAME.test(org) || (owner !== undefined && org.toLowerCase() !== owner) || (only !== undefined && out.has(only.toLowerCase()))) continue;

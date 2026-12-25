@@ -1,13 +1,13 @@
 #!/usr/bin/env node
-// The operator's helper for the new AidenHQ core: the legacy ~/aiden-msg.sh, tick.sh, approvals.sh, forms.sh and
-// owner-alerts.sh behaviour over the owner MCP (POST <board>/mcp), the one machine door the core has. No dependencies.
+// The operator's helper for the new AidenHQ core: aiden-msg, tick, approvals, forms and
+// owner-alerts behaviour over the owner MCP (POST <board>/mcp), the one machine door the core has. No dependencies.
 //
 //   aidenhq-ops.mjs login [--url <board url>] [--no-open]   one-time owner sign-in (OAuth, PKCE; paste the redirect URL back on a headless host)
 //   aidenhq-ops.mjs msg [<T-n|WOR-n|agent>]  < message      a labelled operator post that wakes the agent
 //   aidenhq-ops.mjs tick [<T-n|WOR-n>...]                   the watch summary
 //   aidenhq-ops.mjs approvals [<write id>]                  pending approvals, or one write explained
 //   aidenhq-ops.mjs forms [days]                            agents' open questions awaiting the owner
-//   aidenhq-ops.mjs alerts [minutes]                        what the fleet told the owner, failed work, unhealthy apps
+//   aidenhq-ops.mjs alerts [minutes]                        failed work, unhealthy apps and deploys
 //   aidenhq-ops.mjs attach <T-n|WOR-n> <file>...          attach files (design references) to a task
 //   aidenhq-ops.mjs call <tool> [json]                      any owner tool, raw
 //
@@ -223,7 +223,7 @@ async function login(argv) {
   process.exit(0);
 }
 
-// --- Task references: legacy WOR-n ids became T-n (the cutover keeps each issue's number). ---
+// --- Task references: WOR-n ids are T-n (each issue keeps its number). ---
 const taskRef = (a) => (/^(?:WOR|T)-(\d{1,12})$/i.test(a) ? `T-${/(\d+)$/.exec(a)[1]}` : /^[0-9a-f-]{36}$/i.test(a) ? a : undefined);
 
 async function readStdin() {
@@ -232,12 +232,12 @@ async function readStdin() {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-// aiden-msg.sh: the post is the owner's comment, labelled the operator's by the door it comes through; a comment on a closed chat
-// reopens it and queues the agent's input (work/decide.ts), so the legacy reopen and direct wake are one call.
+// aiden-msg: the post is the owner's comment, labelled the operator's by the door it comes through; a comment on a closed chat
+// reopens it and queues the agent's input (work/decide.ts).
 async function msg(argv) {
   const target = argv[0];
   const text = (await readStdin()).replace(/\s+$/, "");
-  if (!text) die("usage: aiden-msg.sh [<T-n|WOR-n|agent key>] < message (the message is empty)");
+  if (!text) die("usage: aidenhq-ops.mjs msg [<T-n|WOR-n|agent key>] < message (the message is empty)");
   const body = `${text}\n\n${SIGNATURE}`;
   const ref = target ? taskRef(target) : undefined;
   if (ref) {
@@ -252,7 +252,7 @@ async function msg(argv) {
 
 const roster = async () => (await mcp("fleet")).roster ?? [];
 
-// approvals.sh: legacy read the record table; the core's records are writes with a decision.
+// approvals: the core's records are writes with a decision.
 async function approvals(argv) {
   if (argv[0]) {
     const d = await mcp("approvals", { id: argv[0] }).catch((e) => (e.refused ? undefined : Promise.reject(e)));
@@ -278,7 +278,7 @@ async function needsRows() {
   return { rows, home };
 }
 
-// forms.sh: an agent's open question is a needs-you `answer` row (the reply wait it opened), already limited to the unanswered.
+// forms: an agent's open question is a needs-you `answer` row (the reply wait it opened), already limited to the unanswered.
 async function forms(argv, headersOnly = false) {
   // Every open question, unless the caller names a number of days.
   const days = argv[0] === undefined ? undefined : Number(argv[0]);
@@ -292,16 +292,12 @@ async function forms(argv, headersOnly = false) {
   }
 }
 
-// owner-alerts.sh: what reached the owner, plus failures and unhealthy apps. Host-level checks of the legacy script (the
+// owner-alerts: failures and unhealthy apps. Host-level checks (the
 // generations file, compose logs, the Slack DM read with the bot token) have no API; the updater and the monitoring module own them.
 async function alerts(argv) {
   const minutes = Number(argv[0] ?? 30);
   const since = Date.now() - minutes * 60_000;
-  const { rows: needs, home } = await needsRows();
-  // Home's "since" is the Board's unread digest: what changed since the owner last looked there, not a log of messages sent
-  // in a window, so it is listed whole under that name.
-  say("== changed since the owner last looked on the Board (the unread digest)");
-  for (const i of home.since?.items ?? []) say(`  ${hhmm(i.at)} ${plain(i.agent?.name) ?? "system"} ${plain(i.kind)}: ${shown(i.text?.text ?? i.text, 240)}`);
+  const { rows: needs } = await needsRows();
   say(`== failed work needing the owner`);
   for (const r of needs) if (plain(r.kind) === "failed") say(`  ${plain(r.task.identifier)} ${plain(r.agent?.key)} ${shown(r.why?.text, 200)}`);
   say(`== apps not healthy`);
@@ -316,19 +312,32 @@ async function alerts(argv) {
   }
 }
 
-// tick.sh
+// Same preview length as the core's get_task; longer comments point at the exact part to read whole.
+const CHAT_PREVIEW = 1500;
+
+// tick
 async function tick(argv) {
   const ids = [...new Set([...(process.env.AIDENHQ_TICK_TASKS ?? "").split(/[\s,]+/).filter(Boolean), ...argv].map(taskRef).filter(Boolean))];
   const agents = await roster();
-  say("== Aiden chat (last 3)");
   // The team's lead: the one agent that reports to no one (as `ask` resolves it); several leads means no single chat to show.
-  const leads = agents.filter((a) => a.reportsTo == null);
+  const leads = agents.filter((a) => a.reportsTo == null && a.state !== "paused" && !a.internal);
   const page = leads.length === 1 ? await mcp("fleet", { agent: plain(leads[0].key) }) : {};
   const chat = plain(page.chatTask);
   if (chat) {
     const t = await mcp("get_task", { id: chat, limit: 3 });
-    for (const c of t.thread ?? []) say(`${hhmm(c.createdAt)} ${plain(c.author?.kind) === "agent" ? String(plain(c.author?.name) ?? "agent").slice(0, 8) : "owner"} ${shown(c.body, 260)}`);
-  } else say("(no chat yet)");
+    const id = oneLine(plain(t.task?.identifier ?? chat), 80);
+    const cut = new Set((t.cut ?? []).map((x) => plain(x)));
+    say(`== Aiden chat ${id} (last 3)`);
+    for (const c of t.thread ?? []) {
+      const commentId = plain(c.id);
+      const body = oneLine(plain(c.body), CHAT_PREVIEW + 1);
+      const hint = cut.has(commentId) || body.length > CHAT_PREVIEW ? ` [truncated; read it whole with aidenhq-ops.mjs call get_task '${JSON.stringify({ id, part: oneLine(commentId, 80) })}']` : "";
+      say(`${hhmm(c.createdAt)} ${plain(c.author?.kind) === "agent" ? String(plain(c.author?.name) ?? "agent").slice(0, 8) : "owner"} ${shown(body, CHAT_PREVIEW)}${hint}`);
+    }
+  } else {
+    say("== Aiden chat (last 3)");
+    say("(no chat yet)");
+  }
   say("== tasks");
   for (const id of ids) {
     const t = await mcp("get_task", { id, limit: 1 }).catch((e) => (e.refused ? { task: { identifier: id, status: e.message, title: "" } } : Promise.reject(e)));
@@ -349,12 +358,12 @@ async function find(argv) {
   for (const t of rows.slice(0, 6)) say(`  ${plain(t.identifier)} ${plain(t.status)} ${plain(t.updatedAt ?? t.activityAt ?? "").slice(11, 16)} ${shown(t.title, 60)}`);
 }
 
-// attach.sh: each file is one attach_file call (25 MB at most).
+// attach: each file is one attach_file call (25 MB at most).
 const MIME = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", pdf: "application/pdf", txt: "text/plain", md: "text/plain", html: "text/html" };
 async function attach(argv) {
   const [target, ...files] = argv;
   const id = target ? taskRef(target) : undefined;
-  if (!id || !files.length) die("usage: attach.sh <T-n|WOR-n> <file>...");
+  if (!id || !files.length) die("usage: aidenhq-ops.mjs attach <T-n|WOR-n> <file>...");
   for (const f of files) {
     const name = f.split("/").pop();
     const bytes = readFileSync(f);

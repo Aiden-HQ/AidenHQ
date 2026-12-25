@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { BuildResult, CheckResult, EvidenceName, RunView, SandboxKind, SessionResult } from "../../launcher/protocol.ts";
+import type { CheckResult, RunView, SandboxKind, SessionResult } from "../../launcher/protocol.ts";
 
 // A sandbox's lifecycle as pure reducers. The reconciler loads the row, observes the launcher, applies one event and
 // writes the result back with its effects. The row in `core.sandboxes` is the only record [R:core.sandbox-one-record].
@@ -7,12 +7,13 @@ import type { BuildResult, CheckResult, EvidenceName, RunView, SandboxKind, Sess
 export type StopReason = "deadline" | "stopped" | "superseded" | "reassigned" | "disabled" | "closed" | "progress" | "fault" | null;
 type RowState = "launching" | "running" | "stopping" | "exited" | "collected";
 
-// A result the runner never wrote, built from the row and the latest checkpoint manifest.
-export type Synthesized =
-  | { exit: "lost"; why: "missing" | "no_result" | "no_computer" | "no_snapshot" | "unobserved" | "claude_signed_out" | "untrusted" | "invalid_spec"; checkpoint: number | null }
-  | { exit: "harness_failed"; why: "oom"; checkpoint: number | null; top?: string[] | undefined }
-  | { exit: "stopped"; checkpoint: number | null };
-export type Completion = SessionResult | Synthesized | CheckResult | BuildResult;
+// A result the runner never wrote, built from the row.
+type Synthesized =
+  | { exit: "lost"; why: "missing" | "no_result" | "no_computer" | "no_snapshot" | "unobserved" | "claude_signed_out" | "untrusted" | "invalid_spec" }
+  | { exit: "harness_failed"; why: "oom"; oom: true; top?: string[] | undefined; memoryMb?: number | undefined }
+  | { exit: "stopped" };
+// `oom`: the launcher saw the box killed for memory, whether or not its runner lived to write a result: the machinery's end.
+export type Completion = SessionResult | (SessionResult & { oom: true }) | Synthesized | CheckResult;
 
 export type SandboxState = {
   kind: SandboxKind;
@@ -24,11 +25,13 @@ export type SandboxState = {
   deadlineAt: Date | null;
 };
 
-export type SandboxEvent =
+type SandboxEvent =
   // `result` is what the launcher's result route returned for this generation (a session's `result.json`, or a check's
-  // or build's completion record); `checkpoint` is the latest checkpoint the run left.
-  | { kind: "observed"; view: RunView | undefined; result?: Completion | null; checkpoint?: number | null }
+  // completion record).
+  | { kind: "observed"; view: RunView | undefined; result?: Completion | null; memoryMb?: number | undefined }
   | { kind: "desired"; run: boolean; why: StopReason }
+  // The box must start again (a launch setting that only shapes a new container changed): a relaunch that spends no failure budget.
+  | { kind: "replace" }
   | { kind: "deadline" }
   | { kind: "queued_expired" }
   | { kind: "collected" };
@@ -60,15 +63,17 @@ export function sandboxStep(s: SandboxState, e: SandboxEvent): Step {
     case "collected":
       return none(s);
     case "queued_expired":
-      return s.state === "launching" ? exit(s, { exit: "lost", why: "no_computer", checkpoint: null }) : none(s);
+      return s.state === "launching" ? exit(s, { exit: "lost", why: "no_computer" }) : none(s);
     case "deadline":
       return stopping(s, "deadline");
     case "desired":
       return e.run ? none(s) : stopping(s, e.why ?? "stopped");
+    case "replace":
+      return { state: { ...s, state: "launching", gen: s.gen + 1 }, effects: [{ kind: "relaunch", gen: s.gen + 1 }, { kind: "event", event: "sandbox.relaunched" }] };
     case "observed":
       // Another generation's view, and whatever result came with it, says nothing about this one; neither does "missing".
-      if (e.view && (e.view.gen !== s.gen || e.view.state === "missing")) return observed(s, undefined, null, e.view.gen === s.gen ? (e.checkpoint ?? null) : null);
-      return observed(s, e.view, e.result ?? null, e.checkpoint ?? null);
+      if (e.view && (e.view.gen !== s.gen || e.view.state === "missing")) return observed(s, undefined, null);
+      return observed(s, e.view, e.result ?? null, e.memoryMb);
   }
 }
 
@@ -77,14 +82,14 @@ function stopping(s: SandboxState, why: Exclude<StopReason, null>): Step {
   return { state: { ...s, state: "stopping", stopReason: s.stopReason ?? why }, effects: [{ kind: "stop", gen: s.gen }] };
 }
 
-function observed(s: SandboxState, view: RunView | undefined, result: Completion | null, checkpoint: number | null): Step {
+function observed(s: SandboxState, view: RunView | undefined, result: Completion | null, memoryMb?: number): Step {
   const gone = view === undefined || view.state !== "running";
   if (s.state === "stopping") {
     if (!gone) return { state: s, effects: [{ kind: "stop", gen: s.gen }] };
     // A runner that finished before the stop landed keeps its own result.
     if (s.kind === "session" && result && isSessionResult(result)) return exit(s, result);
     if (s.kind !== "session" && result) return exit(s, result);
-    return exit(s, { exit: "stopped", checkpoint });
+    return exit(s, { exit: "stopped" });
   }
   if (view?.state === "running") {
     return s.state === "launching" ? { state: { ...s, state: "running" }, effects: [{ kind: "event", event: "sandbox.running" }] } : none(s);
@@ -94,12 +99,13 @@ function observed(s: SandboxState, view: RunView | undefined, result: Completion
   if (view === undefined && s.state === "launching") return s.kind === "session" && result && isSessionResult(result) ? exit(s, result) : { state: s, effects: [{ kind: "ensure", gen: s.gen }] };
   if (s.kind !== "session") {
     if (view?.state === "exited" && result) return exit(s, result);
-    return exit(s, { exit: "lost", why: view === undefined ? "missing" : "no_result", checkpoint: null });
+    return exit(s, { exit: "lost", why: view === undefined ? "missing" : "no_result" });
   }
   // The runner's result stands even when Docker removed its container (the launcher reads it from the folder).
-  // A runner that survived the kill keeps its own result, with the sampled processes beside its words.
-  if (result && isSessionResult(result)) return exit(s, view?.oom && view.topProcesses?.length && result.exit === "harness_failed" ? { ...result, why: [result.why, whyText({ why: "oom", top: view.topProcesses })].filter(Boolean).join("; ") } : result);
-  if (view?.oom) return exit(s, { exit: "harness_failed", why: "oom", checkpoint, ...(view.topProcesses?.length ? { top: view.topProcesses } : {}) });
+  // A runner that survived the kill keeps its own result, with the kill's cap and sampled processes ahead of its words: the
+  // outcome reads only the first line and 300 characters of the reason.
+  if (result && isSessionResult(result)) return exit(s, view?.oom && result.exit === "harness_failed" ? { ...result, oom: true, why: [whyText({ why: "oom", top: view.topProcesses, memoryMb }), result.why].filter(Boolean).join("; ") } : result);
+  if (view?.oom) return exit(s, { exit: "harness_failed", why: "oom", oom: true, ...(view.topProcesses?.length ? { top: view.topProcesses } : {}), ...(memoryMb !== undefined ? { memoryMb } : {}) });
   if (s.relaunches < MAX_RELAUNCHES) {
     const gen = s.gen + 1;
     return {
@@ -107,14 +113,17 @@ function observed(s: SandboxState, view: RunView | undefined, result: Completion
       effects: [{ kind: "relaunch", gen }, { kind: "event", event: "sandbox.relaunched" }],
     };
   }
-  return exit(s, { exit: "lost", why: view === undefined ? "missing" : "no_result", checkpoint });
+  return exit(s, { exit: "lost", why: view === undefined ? "missing" : "no_result" });
 }
 
-/** A synthesized or recorded result's reason as text: a memory kill names the processes holding the memory when the box's runner sampled them. */
-export const whyText = (r: { why?: string | null | undefined; top?: string[] | undefined }): string | null =>
-  r.why === "oom" && r.top?.length ? `oom: the box was killed for memory; its top processes at the last sample (pid, pgid, RSS kB, command): ${r.top.join(" | ")}` : (r.why ?? null);
+/** A synthesized or recorded result's reason as text: a memory kill names the cap that fired and the processes holding the memory, when known. */
+export const whyText = (r: { why?: string | null | undefined; top?: string[] | undefined; memoryMb?: number | undefined }): string | null => {
+  if (r.why !== "oom") return r.why ?? null;
+  const base = `oom: the box was killed for memory${r.memoryMb === undefined ? "" : ` (${String(r.memoryMb)} MiB limit)`}`;
+  return r.top?.length ? `${base}; its top processes at the last sample (pid, pgid, RSS kB, command): ${r.top.join(" | ")}` : base;
+};
 
-const isSessionResult = (r: Completion): r is SessionResult => "commits" in r;
+const isSessionResult = (r: Completion): r is SessionResult => "harnessSession" in r;
 
 export type ItemOwner = { item: "open" | "done" | "abandoned"; live: boolean; assigned: boolean; enabled: boolean };
 type DesiredRow = { kind: SandboxKind; stopReason: StopReason; deadlineAt: Date | null };
@@ -133,30 +142,10 @@ export function desiredRun(row: DesiredRow, owner: ItemOwner | null, now: Date):
       if (pastDeadline(stopGraceMs)) return { run: false, why: "deadline" };
       return { run: true, why: null };
     case "check":
-    case "build":
       return pastDeadline(0) ? { run: false, why: "deadline" } : { run: true, why: null };
     case "claude":
       return { run: true, why: null };
   }
-}
-
-export const CODE_STATUSES = ["done", "checks_failed", "unverified", "uncommitted", "no_changes", "timed_out", "failed", "stopped", "lost"] as const;
-type CodeStatus = (typeof CODE_STATUSES)[number];
-
-// Done means every declared check passed at the final head on a clean tree [R:core.evidence-bound].
-export function codeStatus(r: SessionResult | Synthesized, declared: EvidenceName[]): CodeStatus {
-  if (r.exit === "lost") return "lost";
-  if (r.exit === "stopped") return "stopped";
-  if (r.exit === "timeout") return "timed_out";
-  if (r.exit === "harness_failed") return "failed";
-  if (r.commits === 0 && !r.dirty) return "no_changes";
-  if (r.dirty) return "uncommitted";
-  if (declared.length === 0) return "unverified";
-  for (const name of declared) {
-    const ev = r.evidence.find((x) => x.name === name);
-    if (!ev || ev.at !== r.head || ev.exitCode !== 0) return "checks_failed";
-  }
-  return "done";
 }
 
 // What a check's own `verdict.json` may say. A recipe that writes none is judged by its exit alone; one that is there but

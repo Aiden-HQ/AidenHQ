@@ -1,14 +1,15 @@
-/* AidenHQ design system: the shadcn/ui theme. Maps tokens.css (the Radix Colors palettes, light and dark) onto shadcn's
+/* AidenHQ design system: the shadcn/ui theme. Maps tokens.css (the Radix Colors palette, light and dark) onto shadcn's
    variables and Tailwind's colour, font and radius names, so shadcn components look like AidenHQ in every palette and
    mode with no edits. Load after `@import "tailwindcss"` and tokens.css (the app starter's src/index.css does).
    Mode: Tailwind's `dark:` follows <html data-theme="dark">, which the starter's public/theme.js sets from the system
-   setting (or the viewer's choice) before first paint. Palette: <html data-palette="neutral|warm|contrast|data">.
+   setting (or the viewer's choice) before first paint. Palette: neutral by default, or a preset's sheet imported after this
+   file with <html data-palette="<name>"> (presets.json).
    Re-theme an instance or app in a theme.css loaded after this file: override tokens (`--accent*`, `--focus`, `--font`),
    or shadcn's variables below, in light and dark. tokens.css owns two names shadcn also uses: its `--accent` is the
    brand fill (shadcn calls that `--primary`) and its `--border` is a width. So Tailwind's `accent` colour (shadcn's hover
    fill) is `--surface-hover` and its `border` colour is `--line`.
    Apps vendor this file unchanged (keep the version line). */
-/* design-system version: 4.0.0 */
+/* design-system version: 4.1.0 */
 
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
@@ -119,12 +120,6 @@
 @layer base {
   * {
     @apply border-border outline-ring;
-  }
-  html[data-theme="dark"] {
-    color-scheme: dark;
-  }
-  html[data-theme="light"] {
-    color-scheme: light;
   }
   /* Reduced motion keeps as much motion as it can: durations, fades, colour and shadow changes, the press and small lifts
      stay. Only large movement goes (--motion-distance is 0 in tokens.css, and Tailwind's slide-in/out utilities stop

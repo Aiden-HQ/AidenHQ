@@ -1,11 +1,14 @@
 import type { Cursor, ParsedSourceDecl } from "@aidenhq/core-sdk";
 import { expect, test } from "bun:test";
+import { read } from "../../src/events/index.ts";
 import type { SourceKey } from "../../src/kinds/index.ts";
-import { commitPage, loadScope, sourceReader, type CommitInput, type Guard } from "../../src/sources/index.ts";
+import { commitPage, loadScope, sourceReader } from "../../src/sources/index.ts";
 import type { Tx } from "../../src/store/index.ts";
-import { MESSAGE, objectOf, sourcesDb, testDecl } from "../sources-fixture.ts";
+import { MESSAGE, objectOf, sourcesDb, testDecl } from "../fixtures/source-world.ts";
 import { until } from "../until.ts";
 
+type CommitInput = Parameters<typeof commitPage>[3];
+type Guard = Parameters<typeof commitPage>[4];
 const HOUR = 3_600_000;
 const T = new Date("2026-12-01T12:00:00Z");
 const at = (ms: number) => new Date(T.getTime() + ms).toISOString();
@@ -111,20 +114,26 @@ test("a late row read back does not announce again, and an unneeded or backfille
     expect((await s.q("select ts, baseline from src_test.message order by ts")).map((r) => r.baseline)).toEqual([false, true, true]);
   }));
 
-// A restored verdict reaches the read model as history: an old item rewrites a baseline row for warehouse queries,
-// but leaves the row's news watermark (`seq`, `ingested_at`) alone, so source_new does not hand it back as new.
-test("a history update to a baseline row is visible but not news", () =>
-  run({}, async (s) => {
-    const file = (when: string, size: number) => ({ at: when, table: "file", row: { repo: "r", pr: 1, path: "a", size } });
-    await s.commit([file(at(-HOUR), 1)]);
-    const [before] = await s.q("select seq, ingested_at, baseline from src_test.file");
-    await s.commit([file(at(-2 * HOUR), 2)], { walk: "history" });
-    const [after] = await s.q("select size, seq, ingested_at, baseline from src_test.file");
-    expect(after.size).toBe(2);
-    expect(after.seq).toEqual(before.seq);
-    expect(after.ingested_at).toEqual(before.ingested_at);
-    expect(after.baseline).toBe(true);
-  }));
+// One row `a` is written, then `b` arrives over a walk: what the row holds after, and whether it is news (`baseline` false) or
+// warehouse history. Either way its news watermark (`seq`, `ingested_at`) never moves, so source_new does not hand it back as new.
+const FILE_WRITES: [string, { at: number; size: number }, { at: number; size: number; walk: "live" | "history" }, { size: number; baseline: boolean }][] = [
+  // A restored verdict reaches the read model as history: an old item rewrites a baseline row for warehouse queries.
+  ["a history update to a baseline row is visible but not news", { at: -HOUR, size: 1 }, { at: -2 * HOUR, size: 2, walk: "history" }, { size: 2, baseline: true }],
+  // A history replay is older than anything the live feed wrote, so it never overwrites a live row.
+  ["a history replay leaves a newer live row alone", { at: 1000, size: 1 }, { at: -HOUR, size: 2, walk: "history" }, { size: 1, baseline: false }],
+  // A seeded verdict arrives on the live feed with its original change time: it must still rewrite the live mirror row.
+  ["a live pass applies an old item to a live row without moving its watermark", { at: 1000, size: 1 }, { at: -HOUR, size: 2, walk: "live" }, { size: 2, baseline: false }],
+];
+for (const [title, first, second, after] of FILE_WRITES) {
+  test(title, () =>
+    run({}, async (s) => {
+      const file = (w: { at: number; size: number }) => ({ at: at(w.at), table: "file", row: { repo: "r", pr: 1, path: "a", size: w.size } });
+      await s.commit([file(first)]);
+      const [before] = await s.q("select seq, ingested_at from src_test.file");
+      await s.commit([file(second)], { walk: second.walk });
+      expect((await s.q("select size, seq, ingested_at, baseline from src_test.file"))[0]).toEqual({ ...after, seq: before.seq, ingested_at: before.ingested_at });
+    }));
+}
 
 // A replay repairs a live row whose update the live feed missed: its own newer edit lands in place, with no news.
 test("a history replay repairs a live row with a newer edit", () =>
@@ -141,32 +150,51 @@ test("a history replay repairs a live row with a newer edit", () =>
     expect(await s.events()).toHaveLength(1);
   }));
 
-// A history replay is older than anything the live feed wrote, so it never overwrites a live row.
-test("a history replay leaves a newer live row alone", () =>
-  run({}, async (s) => {
-    const file = (when: string, size: number) => ({ at: when, table: "file", row: { repo: "r", pr: 1, path: "a", size } });
-    await s.commit([file(at(1000), 1)]);
-    const [before] = await s.q("select seq, ingested_at from src_test.file");
-    await s.commit([file(at(-HOUR), 2)], { walk: "history" });
-    const [after] = await s.q("select size, seq, ingested_at, baseline from src_test.file");
-    expect(after.size).toBe(1);
-    expect(after.seq).toEqual(before.seq);
-    expect(after.ingested_at).toEqual(before.ingested_at);
-    expect(after.baseline).toBe(false);
+// An owed recovery walk announces every item it reads, but its rows are news only when they happened after the account's
+// activation: a historical row stays baseline (its news watermark never moves), and a genuinely new row is never hidden, even
+// when it predates a scope discovered later.
+test("an owed recovery walk keeps historical rows baseline but announces them, and never hides a genuinely new row", () =>
+  run({ history: true }, async (s) => {
+    // The account activated 10 hours before this scope started, so an item in between is new to the account but before the scope.
+    await s.q("update core.source_accounts set live_since = $1", [at(-10 * HOUR)]);
+    await s.commit([msg("old", at(-12 * HOUR), "v1"), msg("shared", at(-5 * HOUR), "same")], { walk: "history", page: { silent: true } });
+    const [beforeOld] = await s.q("select seq, ingested_at, baseline from src_test.message where ts = 'old'");
+    const [beforeShared] = await s.q("select seq, baseline from src_test.message where ts = 'shared'");
+    expect(beforeOld.baseline).toBe(true);
+    expect(beforeShared.baseline).toBe(true);
+    await s.q("update core.source_scopes set resync = $2 where workspace_id = $1 and scope = 'c1'", [s.w.ws, JSON.stringify({ from: at(-13 * HOUR), to: at(3 * HOUR), id: "w1", owed: true })]);
+    await s.commit([msg("old", at(-12 * HOUR), "v2"), msg("post", at(-5 * HOUR), "account news"), msg("new", at(2 * HOUR), "fresh"), msg("shared", at(-5 * HOUR), "same")], { walk: "history" });
+    // All items are owed an announcement, so subscribers still receive recovered events; only items before activation are day0.
+    expect(await s.q("select body->>'id' as id, body->>'recovered' as recovered, body->>'day0' as day0 from events.log where kind = 'message' order by position")).toEqual([
+      { id: "message:c1/old", recovered: "true", day0: "true" },
+      { id: "message:c1/post", recovered: "true", day0: null },
+      { id: "message:c1/new", recovered: "true", day0: null },
+      { id: "message:c1/shared", recovered: "true", day0: null },
+    ]);
+    // The historical row is rewritten in place as history: baseline stays true and its news watermark never moves.
+    expect(await s.q("select text, seq, ingested_at, baseline from src_test.message where ts = 'old'")).toEqual([{ text: "v2", ...beforeOld }]);
+    // An unchanged baseline row recovered after activation is promoted to news so source_new returns it after the cursor.
+    const [shared] = await s.q("select baseline, seq from src_test.message where ts = 'shared'");
+    expect(shared.baseline).toBe(false);
+    expect(BigInt(shared.seq)).toBeGreaterThan(BigInt(beforeShared.seq));
+    // Items after account activation are news, even before the later scope's own live_since, and the source_new predicate
+    // returns them without any historical row.
+    expect(await s.q("select ts, baseline from src_test.message order by ts")).toEqual([
+      { ts: "new", baseline: false },
+      { ts: "old", baseline: true },
+      { ts: "post", baseline: false },
+      { ts: "shared", baseline: false },
+    ]);
+    expect((await s.q("select ts from src_test.messages where seq > 0 and not baseline order by seq")).map((r) => String(r.ts))).toEqual(["post", "new", "shared"]);
   }));
 
-// A seeded verdict arrives on the live feed with its legacy change time: it must still rewrite the live mirror row.
-test("a live pass applies an old item to a live row without moving its watermark", () =>
-  run({}, async (s) => {
-    const file = (when: string, size: number) => ({ at: when, table: "file", row: { repo: "r", pr: 1, path: "a", size } });
-    await s.commit([file(at(1000), 1)]);
-    const [before] = await s.q("select seq, ingested_at from src_test.file");
-    await s.commit([file(at(-HOUR), 2)]);
-    const [after] = await s.q("select size, seq, ingested_at, baseline from src_test.file");
-    expect(after.size).toBe(2);
-    expect(after.seq).toEqual(before.seq);
-    expect(after.ingested_at).toEqual(before.ingested_at);
-    expect(after.baseline).toBe(false);
+test("a live read of a silently rebuilt baseline row does not promote it as news", () =>
+  run({ history: true }, async (s) => {
+    await s.commit([msg("rebuilt", at(1 * HOUR), "text")], { walk: "history", page: { silent: true } });
+    const [before] = await s.q("select seq, ingested_at, baseline from src_test.message where ts = 'rebuilt'");
+    expect(before.baseline).toBe(true);
+    await s.commit([msg("rebuilt", at(1 * HOUR), "text")]);
+    expect(await s.q("select seq, ingested_at, baseline from src_test.message where ts = 'rebuilt'")).toEqual([before]);
   }));
 
 test("a pushed first message in a new DM is news", () =>
@@ -411,3 +439,52 @@ test("production roles write and read", () =>
       c.release();
     }
   }));
+
+// Two page transactions: the second waits on the first's head lock, so its rows and events can never land behind a reader
+// that checkpointed between them. A subscription reading positions and an app reading `seq` both see every row.
+test("late commit is seen by a checkpointed reader", async () => {
+  const w = await sourcesDb();
+  try {
+    const decl = await w.apply(testDecl());
+    await w.db.store.pool.query("insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, 'test', 'acct', now() - interval '1 hour')", [w.ws]);
+    const key = { source: "test", connection: "test", account: "acct", scope: "c1" };
+    const msg = (ts: string) => ({ at: new Date().toISOString(), table: "message", row: { channel_id: "c1", ts, text: `t ${ts}`, sent_at: new Date().toISOString() } });
+    const commit = (tx: Tx, ts: string) => commitPage(tx, w.ws, key, { items: [msg(ts)], done: true }, { kind: "webhook" }, { decl, attests: false, writes: () => true, now: new Date() });
+    const reader = { position: 0n, seq: 0n, seen: [] as string[], rows: [] as string[] };
+    const catchUp = async () => {
+      const r = await w.db.store.tx((tx) => read(tx, w.ws, reader.position, { limit: 100 }));
+      for (const e of r.rows) {
+        reader.position = e.position;
+        reader.seen.push(e.sourceId);
+      }
+      for (const row of (await w.db.owner.pool.query("select ts, seq from src_test.message where seq > $1 order by seq", [reader.seq])).rows) {
+        reader.seq = BigInt(String(row.seq));
+        reader.rows.push(String(row.ts));
+      }
+    };
+    const a = await w.db.store.pool.connect();
+    const b = await w.db.store.pool.connect();
+    try {
+      await a.query("begin");
+      await commit(a, "slow");
+      await b.query("begin");
+      const pid = (await b.query("select pg_backend_pid() as pid")).rows[0]?.pid;
+      const late = commit(b, "fast");
+      await until("the second page waits on the head lock", async () => (await w.db.owner.pool.query("select wait_event_type from pg_stat_activity where pid = $1", [pid])).rows[0]?.wait_event_type === "Lock");
+      await catchUp();
+      expect(reader.seen).toEqual([]);
+      await a.query("commit");
+      await late;
+      await catchUp();
+      await b.query("commit");
+      await catchUp();
+    } finally {
+      a.release();
+      b.release();
+    }
+    expect(reader.seen.map((id) => decodeURIComponent(id.split("/")[1] ?? "").split("/").at(-1))).toEqual(["slow", "fast"]);
+    expect(reader.rows).toEqual(["slow", "fast"]);
+  } finally {
+    await w.close();
+  }
+});

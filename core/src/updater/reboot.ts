@@ -3,7 +3,7 @@
 // flag, so a running kernel older than the newest installed one is the other signal (`newerKernel`); the health loop's tick asks `step` once a minute:
 //   - nothing to do unless a reboot is pending (the flag, or a kernel newer than the running one);
 //   - never while an update, an apply or a package run (apt, the kernel-updates timer) is going;
-//   - only in the quiet window (03:00-05:00 in the owner's timezone, `WINDOW`), and only when nothing runs: the kernel's
+//   - only in the quiet window (03:00-05:00 in the owner's timezone, `REBOOT_WINDOW`), and only when nothing runs: the kernel's
 //     `GET /v1/busy` (agent attempts that are not parked, live sandboxes) and no CI runner holding a job;
 //   - a reboot blocked for 24 h (`BLOCKED_MS`) reboots at the next window anyway, after the kernel stops starting new work
 //     (`POST /v1/drain`, the kernel's own `pause`, the one a SIGTERM drain makes) and gets `REBOOT_DRAIN_MS` to finish what runs. Steps
@@ -13,21 +13,25 @@
 // It records a `host.reboot` event for the fleet (the kernel files it from an updater alert whose id starts `reboot:`; the owner is not
 // told) once the reboot is queued, and logs a line. After the reboot systemd brings the vault, Docker (every container has
 // `restart: unless-stopped`, and none is stopped by hand here) and this updater back.
-import { statSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { release } from "node:os";
+import { join } from "node:path";
+import { type Hours, inHours } from "./decide.ts";
 import type { StateStore } from "./state.ts";
 
 const REBOOT_FLAG = "/var/run/reboot-required";
 /** The quiet window: local hours, from inclusive to exclusive. */
-export const WINDOW = { from: 3, to: 5 };
+const REBOOT_WINDOW: Hours = { from: 3, to: 5 };
 /** A reboot waiting this long behind running work stops waiting for it. */
-export const BLOCKED_MS = 24 * 60 * 60_000;
+const BLOCKED_MS = 24 * 60 * 60_000;
 /** How long the drained kernel gets to finish what runs before the host reboots anyway. */
-export const REBOOT_DRAIN_MS = 2 * 60_000;
+const REBOOT_DRAIN_MS = 2 * 60_000;
 
 type RebootAction = "none" | "wait" | "drain" | "reboot" | "abandon";
 
 /** The decision, with every input explicit. `busy` is undefined when the kernel cannot be read: unknown is never idle. `drainedFor` is null until a drain began. */
-export function decideReboot(i: { needed: boolean; updating: boolean; inWindow: boolean; busy: number | undefined; neededFor: number; drainedFor: number | null }): RebootAction {
+function decideReboot(i: { needed: boolean; updating: boolean; inWindow: boolean; busy: number | undefined; neededFor: number; drainedFor: number | null }): RebootAction {
   if (!i.needed) return i.drainedFor === null ? "none" : "abandon";
   if (i.drainedFor !== null && !i.inWindow) return "abandon";
   if (i.updating) return "wait";
@@ -35,17 +39,6 @@ export function decideReboot(i: { needed: boolean; updating: boolean; inWindow: 
   if (!i.inWindow) return "wait";
   if (i.busy === 0) return "reboot";
   return i.neededFor >= BLOCKED_MS ? "drain" : "wait";
-}
-
-/** Whether `at` falls in the window on a clock set to `zone` (an unknown zone reads as UTC). */
-export function inWindow(at: number, zone: string): boolean {
-  let hour: number;
-  try {
-    hour = Number(new Intl.DateTimeFormat("en-GB", { timeZone: zone, hour: "2-digit", hourCycle: "h23" }).format(at));
-  } catch {
-    hour = new Date(at).getUTCHours();
-  }
-  return hour >= WINDOW.from && hour < WINDOW.to;
 }
 
 /** When the reboot flag was last written (ms since the epoch), or null when none is pending. */
@@ -61,7 +54,7 @@ export function flagSince(file = REBOOT_FLAG): number | null {
  * The newest installed kernel that is newer than the running one, or null. Debian and Ubuntu install a kernel without writing
  * the reboot flag, so the running version is the only other signal. `compare` orders two versions as the distro does.
  */
-export function newerKernel(running: string, installed: { version: string; since: number }[], compare: (a: string, b: string) => number): { version: string; since: number } | null {
+function newerKernel(running: string, installed: { version: string; since: number }[], compare: (a: string, b: string) => number): { version: string; since: number } | null {
   let newest: { version: string; since: number } | null = null;
   for (const kernel of installed) {
     if (compare(kernel.version, running) <= 0) continue;
@@ -77,11 +70,78 @@ export function packageLocked(lslocksOut: string): boolean {
 }
 
 /** Whether a reboot was already queued for this running kernel and the newer image the bootloader did not pick. */
-export function kernelRebootTried(running: string, newest: string, record: string): boolean {
+function kernelRebootTried(running: string, newest: string, record: string): boolean {
   return record.trim() === `${running} ${newest}`;
 }
 
-export type RebootDeps = {
+/** What the host says: the running kernel, the installed ones and dpkg's ordering of versions. */
+function hostKernels(): { running: string; installed: { version: string; since: number }[]; compare: (a: string, b: string) => number } | null {
+  let names: string[];
+  try {
+    names = readdirSync("/boot").filter((name) => name.startsWith("vmlinuz-"));
+  } catch {
+    return null;
+  }
+  const installed = names.map((name) => {
+    const version = name.slice("vmlinuz-".length);
+    let since = Date.now();
+    try {
+      since = statSync(`/var/lib/dpkg/info/linux-image-${version}.list`).mtimeMs;
+    } catch {
+      try {
+        since = statSync(join("/boot", name)).mtimeMs;
+      } catch {
+        // Keep "now": the package's build time would make a just-installed kernel look a day old and force a drain.
+      }
+    }
+    return { version, since };
+  });
+  // dpkg's own ordering, so kernel names compare as the distro compares them: the newest installed one wins.
+  const compare = (a: string, b: string): number => {
+    for (const [op, result] of [["gt", 1], ["eq", 0]] as const) {
+      const r = spawnSync("dpkg", ["--compare-versions", a, op, b], { encoding: "utf8", timeout: 5_000 });
+      if (r.status === 0) return result;
+    }
+    return -1;
+  };
+  return { running: release(), installed, compare };
+}
+
+/** A Debian or Ubuntu kernel install leaves no reboot flag: the newest installed kernel newer than the running one is the signal.
+ *  `since` is when it was installed (null: none pending, or this pair was already rebooted for and did not take); `pending` the pair
+ *  the last `since` found, which a reboot records in `tried`. */
+export function installedKernel(d: { store: StateStore; tried: string; kernels?: typeof hostKernels }): { since(): number | null; pending(): { running: string; newest: string } | null } {
+  let triedKernel: { running: string; newest: string } | null = null;
+  const kernelTried = d.tried;
+  const store = d.store;
+  const since = (): number | null => {
+    const k = (d.kernels ?? hostKernels)();
+    if (k === null) return null;
+    const { running, installed, compare } = k;
+    const newer = newerKernel(running, installed, compare);
+    triedKernel = newer === null ? null : { running, newest: newer.version };
+    if (triedKernel !== null) {
+      try {
+        if (kernelRebootTried(triedKernel.running, triedKernel.newest, readFileSync(kernelTried, "utf8"))) {
+          // Stop the nightly reboot without going silent: the fleet must hear that the fix is installed but not running.
+          void store
+            .alert(
+              `reboot:kernel:${triedKernel.running}:${triedKernel.newest}`,
+              `The host rebooted to apply kernel ${triedKernel.newest} but came back running ${triedKernel.running}: the bootloader still selects the older kernel, which may carry the security holes the update fixed. Select the new kernel (update-grub / GRUB_DEFAULT) and reboot, or install it again; the updater will not reboot for it again until the running or installed kernel changes.`,
+            )
+            .catch((e: unknown) => console.error(`updater: reporting the kernel that did not take failed: ${String(e)}`));
+          return null;
+        }
+      } catch {
+        // No record yet: this is the first reboot for this kernel pair.
+      }
+    }
+    return newer?.since ?? null;
+  };
+  return { since, pending: () => triedKernel };
+}
+
+type RebootDeps = {
   store: StateStore;
   now(): number;
   zone(): string;
@@ -130,12 +190,12 @@ export function createReboot(d: RebootDeps) {
       const outcome = await d.locked(async () => {
         // Probe only in the quiet window: outside it the decision is "wait" (or "abandon" for a drain), so the once-a-minute
         // tick never runs a package check and a kernel busy read all day.
-        const inQuiet = since !== null && inWindow(d.now(), d.zone());
+        const inQuiet = since !== null && inHours(d.now(), d.zone(), REBOOT_WINDOW);
         const updating = inQuiet ? await d.packages().catch(() => true) : false;
         const busy = inQuiet ? await d.busy().catch(() => undefined) : undefined;
         // The clock is read after the probes, which can take a while: a tick that began before 05:00 never reboots after it.
         const at = d.now();
-        action = decideReboot({ needed: since !== null && d.needed() !== null, updating, inWindow: inWindow(at, d.zone()), busy, neededFor: since === null ? 0 : at - since, drainedFor: drainStarted === null ? null : at - drainStarted });
+        action = decideReboot({ needed: since !== null && d.needed() !== null, updating, inWindow: inHours(at, d.zone(), REBOOT_WINDOW), busy, neededFor: since === null ? 0 : at - since, drainedFor: drainStarted === null ? null : at - drainStarted });
         if (action === "abandon") {
           d.log("the reboot is no longer going ahead (the window closed or the flag is gone): the kernel works again");
           // The marker stays until the kernel is back, so a restart that fails is tried again on the next tick.
@@ -157,7 +217,7 @@ export function createReboot(d: RebootDeps) {
           }
           // The window is checked once more right before the reboot, after those probes.
           const checkAt = d.now();
-          if (!inWindow(checkAt, d.zone())) {
+          if (!inHours(checkAt, d.zone(), REBOOT_WINDOW)) {
             d.log("the quiet window closed while the host was being checked: the reboot waits");
             await d.startPackageTimers().catch((e: unknown) => d.log(`starting the package timers failed: ${String(e)}`));
             if (drainStarted !== null) await d.resume().then(() => d.mark.write(null), (e: unknown) => d.log(`restarting the kernel failed: ${String(e)}`));

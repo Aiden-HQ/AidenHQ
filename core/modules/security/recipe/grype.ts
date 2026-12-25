@@ -1,4 +1,4 @@
-// grype's JSON as Finding rows (the legacy scanner's parse, narrowed by hand): one row per (package, version, vulnerability),
+// grype's JSON as Finding rows: one row per (package, version, vulnerability),
 // with the highest CVSS, the earliest KEV date and the highest EPSS of the match and its related vulnerabilities.
 import { createHash } from "node:crypto";
 

@@ -1,4 +1,5 @@
-export { writeStep, type WriteEvent, type WriteState } from "./decide.ts";
-export { appEffectKey, createWrites, moduleEffectKey, OWNER_DECISION, type Decider, type ImportedWrite, type PreparedWrite, type Route, type ToolAttempt, type WriteDeps, type Writes } from "./record.ts";
-export { agentSignature, DEFAULT_SIGNATURE, echoSigned, signText, SYSTEM_SIGNER } from "./signature.ts";
-export { defaultPorts, type DetachedWait, type Executor, type ReviewHook, type SendGate, type TaskWaits, type ToolCall, type ToolPorts, type ToolResult, type ToolStep, type WaitOn, type WriteRecord } from "./types.ts";
+export { echoOf, wholeId } from "./echo.ts";
+
+export { appEffectKey, cancelForRun, createWrites, deciderOf, moduleEffectKey, OWNER_DECISION, type Decider, type Route, type ToolAttempt, type Writes } from "./record.ts";
+export { DEFAULT_SIGNATURE, echoSigned } from "./signature.ts";
+export { type AskSeams, type Executor, type ResumeCheck, type ReviewHook, type SendGate, type TaskWaits, type ToolCall, type ToolPorts, type ToolResult, type ToolStep } from "./types.ts";

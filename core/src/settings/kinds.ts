@@ -1,15 +1,18 @@
+import { teammateNameProblem } from "../../sdk/src/setting-checks.ts";
+import { offersProblem, offersSaved, revokePolicies } from "../policy/index.ts";
 import { cronProblem, nextSlot, validZone } from "../schedule/index.ts";
 import { z } from "zod";
-import { refuse, type AgentId, type Refusal, type WorkspaceId } from "../kinds/index.ts";
+import { AgentId, refuse, type Actor, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
 import { AppIdentity, MyApps, TestUser } from "../modhost/index.ts";
 import { AgentModels, ModelPicksSetting } from "../models/index.ts";
 import type { Tx } from "../store/index.ts";
 import { agentTextProblem, type AgentTextField } from "../text/index.ts";
 import { resumeRoutineSubscriptions, teamsProblems } from "../work/index.ts";
 import type { Catalog, ModuleFacts } from "./catalog.ts";
+import { needsProblem } from "./needs.ts";
 import { MarketplaceValue, ModuleValue, normaliseRepos, validateValue, type Subject } from "./decide.ts";
 
-/** The ports settings reads through: phase 3a's registry and its third-party grant ceiling. */
+/** The ports settings reads through: the registry and its third-party grant ceiling. */
 /** An organisation that runs shared sign-in apps (a marketplace's `organisations`): each client is a module secret's public value. */
 export type Organisation = { id: string; name: string; domains: string[]; clients: { module: string; secret: string; value: string }[] };
 export type SettingsPorts = {
@@ -18,12 +21,18 @@ export type SettingsPorts = {
   // gives the owner's own back). Every change to `organisation` runs `switchOrganisation` through these, whatever path saved it.
   organisations?(ws: WorkspaceId): Organisation[];
   shareSecrets?(set: { module: string; secret: string; value: string }[], unset: { module: string; secret: string }[]): Promise<{ ok: true } | Refusal>;
-  // The tools of `tools` (`<connection>.<tool>`) the agent may hold: a third-party module's agent keeps fewer (3a `ceilingOf`).
-  ceilingOf(tx: Tx, ws: WorkspaceId, agent: AgentId, tools: string[]): Promise<string[]>;
   // The module's own check (`hook:validate`): setting values, or a secret's name and operation, never its value.
+  // The fetch a module's declared secret probe goes through (the global one when unset).
+  fetch?: typeof fetch;
+  // Whether an off module is one only the owner turns on (it declares `tools.owner_granted`); a loaded one says so in its facts.
+  ownerTurnsOn?(module: string): boolean;
+  // How `name` compares with the owner's password, under a guess budget, for the owner's own save only: it reaches every agent's prompt.
+  ownerNameGuess?(tx: Tx, ws: WorkspaceId, user: UserId, name: string): Promise<"password" | "other" | "limited">;
   validate?(ws: WorkspaceId, module: string, input: { settings: Record<string, unknown> } | { secret: { name: string; key?: string; op: "set" | "clear" } }): Promise<{ ok: true } | { ok: false; errors: { field: string; message: string }[] }>;
 };
-export type KindCtx = { catalog: Catalog; ports: SettingsPorts; now: Date };
+type SaveAct = { by: Actor; via: string };
+// `save` is set only while a save's checks run, so a check can tell the owner's own save from an agent's or the system's.
+export type KindCtx = { catalog: Catalog; ports: SettingsPorts; now: Date; save?: SaveAct };
 
 /**
  * How one subject kind stores its value. `row` kinds (settings) inherit by having no row; `home` kinds inherit while
@@ -35,15 +44,63 @@ type SubjectKind = {
   // undefined: no such subject.
   read(tx: Tx, ws: WorkspaceId, s: Subject, ctx: KindCtx): Promise<{ value: unknown } | undefined>;
   // `row` kinds get null for a reset (the row goes); `home` kinds always get the value to store.
-  write(tx: Tx, ws: WorkspaceId, s: Subject, v: unknown): Promise<void>;
+  // `by`: who saves it; none for the loader's seed.
+  write(tx: Tx, ws: WorkspaceId, s: Subject, v: unknown, by?: SaveAct): Promise<void>;
   // The value a reset stores when no manifest seeded one; none means the subject has no reset.
   blank?(s: Subject): { value: unknown } | undefined;
   // After the locks and before any write: rules that need the database (the grant ceiling, tools that exist).
-  check?(tx: Tx, ws: WorkspaceId, s: Subject, after: unknown, ctx: KindCtx): Promise<Refusal | undefined>;
+  check?(tx: Tx, ws: WorkspaceId, s: Subject, after: unknown, ctx: KindCtx, batch: { subject: Subject; value: unknown }[]): Promise<Refusal | undefined>;
   effect?(tx: Tx, ws: WorkspaceId, s: Subject, before: unknown, after: unknown, ctx: KindCtx): Promise<void>;
 };
 
 const one = async (tx: Tx, sql: string, params: unknown[]) => (await tx.query(sql, params)).rows[0];
+
+type CoreCheck = (tx: Tx, ws: WorkspaceId, after: unknown, ctx: KindCtx) => Promise<Refusal | undefined> | Refusal | undefined;
+
+// A value that must parse as `schema` (a reset to null is always fine): refused with `hint` and the first issue.
+const shaped = (schema: z.ZodType, hint: string): CoreCheck => (_tx, _ws, after) => {
+  if (after === null) return undefined;
+  const r = schema.safeParse(after);
+  if (r.success) return undefined;
+  return refuse("invalid", `${hint} (${r.error.issues[0]?.path.join(".") || "value"}: ${r.error.issues[0]?.message ?? "invalid"})`);
+};
+
+const testUser = shaped(TestUser, "test_user must be { email, apps }: an email address and a non-empty list of app names, each once");
+
+// The rules a core setting needs beyond its declared type, by key: shapes the gateway or the apps platform read, and the checks that need the database.
+const CORE_CHECKS = new Map<string, CoreCheck>(Object.entries<CoreCheck>({
+  teams: (tx, ws, after) => teamsProblem(tx, ws, after),
+  async owner_name(tx, ws, after, ctx) {
+    // Only the owner's own save may check a candidate: an agent's change_settings must not become a password oracle.
+    const act = ctx.save;
+    if (typeof after !== "string" || !act || act.by.kind !== "user" || (act.via !== "board" && act.via !== "mcp" && act.via !== "page")) return undefined;
+    const guess = await ctx.ports.ownerNameGuess?.(tx, ws, act.by.user, after);
+    if (guess === "limited") return refuse("rate_limited", "too many name checks; try again in a few minutes");
+    return guess === "password" ? refuse("invalid", "That looks like your password. Enter your name.") : undefined;
+  },
+  async agent_offers(tx, ws, after) {
+    const why = await offersProblem(tx, ws, after);
+    return why ? refuse("invalid", why) : undefined;
+  },
+  app_identity: shaped(AppIdentity, "app_identity must be { header, issuer, jwks_url, auth_method? }: a lowercase header name and https issuer and jwks_url"),
+  my_apps: shaped(MyApps, "my_apps must be { host, aud? }: a lowercase DNS name and, when set, a non-empty audience"),
+  async test_user(tx, ws, after, ctx) {
+    const bad = await testUser(tx, ws, after, ctx);
+    if (bad || after === null) return bad;
+    // The test user is never a real person: not the owner, not any account.
+    if (await one(tx, "select 1 from core.users where workspace_id = $1 and lower(email) = $2", [ws, TestUser.parse(after).email])) return refuse("invalid", "test_user's email is an account's: give the test user an address no account has (e.g. canary@aidenhq.test)");
+    return undefined;
+  },
+  // The gateway reads every call's model from this map: a value it can't read would stop every agent on the provider.
+  model_picks: shaped(ModelPicksSetting, "model_picks must be { <provider>: { <role>: { model, effort } } }, roles default, checker, advisor, vision, chat"),
+  organisation: (tx, ws, after, ctx) => switchOrganisation(tx, ws, after, ctx),
+  // A plan provider that isn't signed in can't run the agents: choosing it is refused.
+  async model_provider(tx, ws, after) {
+    if (after !== "chatgpt" && after !== "claude") return undefined;
+    const row = await one(tx, "select status from core.connections where workspace_id = $1 and name = $2", [ws, after]);
+    return row?.status === "connected" ? undefined : refuse("not_connected", `sign in to ${after === "chatgpt" ? "ChatGPT" : "Claude"} first: it isn't connected`);
+  },
+}));
 
 const setting: SubjectKind = {
   stored: "row",
@@ -62,31 +119,16 @@ const setting: SubjectKind = {
     return row ? { value: row.value } : { value: ctx.catalog.decl(s.key)?.decl.default ?? null };
   },
   async check(tx, ws, s, after, ctx) {
-    if (s.kind === "setting" && s.key === "teams") return teamsProblem(tx, ws, after);
-    if (s.kind === "setting" && s.key === "app_identity" && after !== null) {
-      const r = AppIdentity.safeParse(after);
-      if (!r.success) return refuse("invalid", `app_identity must be { header, issuer, jwks_url, auth_method? }: a lowercase header name and https issuer and jwks_url (${r.error.issues[0]?.path.join(".") || "value"}: ${r.error.issues[0]?.message ?? "invalid"})`);
+    return s.kind === "setting" ? CORE_CHECKS.get(s.key)?.(tx, ws, after, ctx) : undefined;
+  },
+  // A narrowed or switched-off service ends the conversations it was giving, in the save's transaction.
+  async effect(tx, ws, s, before, after) {
+    if (s.kind === "setting" && s.key === "agent_offers") await offersSaved(tx, ws, before, after);
+    // Representing the owner switched off ends what the representative was answering, so no reply of it is sent.
+    if (s.kind === "setting" && s.key === "represent" && before === "on" && after !== "on") {
+      const { rows } = await tx.query("select agent_id from core.offers where workspace_id = $1 and when_ = 'owner_addressed'", [ws]);
+      for (const r of rows) await revokePolicies(tx, ws, { agent: AgentId.parse(r.agent_id), kind: "represent" });
     }
-    if (s.kind === "setting" && s.key === "my_apps" && after !== null) {
-      const r = MyApps.safeParse(after);
-      if (!r.success) return refuse("invalid", `my_apps must be { host, aud? }: a lowercase DNS name and, when set, a non-empty audience (${r.error.issues[0]?.path.join(".") || "value"}: ${r.error.issues[0]?.message ?? "invalid"})`);
-    }
-    if (s.kind === "setting" && s.key === "test_user" && after !== null) {
-      const r = TestUser.safeParse(after);
-      if (!r.success) return refuse("invalid", `test_user must be { email, apps }: an email address and a non-empty list of app names, each once (${r.error.issues[0]?.path.join(".") || "value"}: ${r.error.issues[0]?.message ?? "invalid"})`);
-      // The test user is never a real person: not the owner, not any account.
-      if (await one(tx, "select 1 from core.users where workspace_id = $1 and lower(email) = $2", [ws, r.data.email])) return refuse("invalid", "test_user's email is an account's: give the test user an address no account has (e.g. canary@aidenhq.test)");
-    }
-    // The gateway reads every call's model from this map: a value it can't read would stop every agent on the provider.
-    if (s.kind === "setting" && s.key === "model_picks" && after !== null) {
-      const r = ModelPicksSetting.safeParse(after);
-      if (!r.success) return refuse("invalid", `model_picks must be { <provider>: { <role>: { model, effort } } }, roles default, checker, advisor, vision, chat (${r.error.issues[0]?.path.join(".") || "value"}: ${r.error.issues[0]?.message ?? "invalid"})`);
-    }
-    if (s.kind === "setting" && s.key === "organisation") return switchOrganisation(tx, ws, after, ctx);
-    // A plan provider that isn't signed in can't run the agents: choosing it is refused.
-    if (s.kind !== "setting" || s.key !== "model_provider" || (after !== "chatgpt" && after !== "claude")) return undefined;
-    const row = await one(tx, "select status from core.connections where workspace_id = $1 and name = $2", [ws, after]);
-    return row?.status === "connected" ? undefined : refuse("not_connected", `sign in to ${after === "chatgpt" ? "ChatGPT" : "Claude"} first: it isn't connected`);
   },
   async write(tx, ws, s, v) {
     if (s.kind !== "setting") return;
@@ -152,12 +194,15 @@ const agentText = (field: AgentTextField) =>
     })
     .transform((v) => v.trim());
 const AGENT_SCHEMA = {
-  name: z.string().trim().min(1).max(80),
+  name: z.string().trim().superRefine((v, c) => {
+    const why = teammateNameProblem(v, "", {});
+    if (why) c.addIssue({ code: "custom", message: why });
+  }),
   models: AgentModels,
   enabled: z.boolean(),
   handbook: z.string().max(120_000),
   rules: z.string().max(20_000).nullable(),
-  max_parallel: z.number().int().min(1).max(10),
+  max_parallel: z.number().int().min(1).max(2_147_483_647),
   // How the agent is described (and routed to): the module's text unless the instance overrides it; a reset restores the module's.
   title: agentText("title"),
   description: agentText("description"),
@@ -176,13 +221,44 @@ const agent: SubjectKind = {
     const row = await one(tx, `select ${AGENT_COLUMN[s.field]} as v from core.agents where workspace_id = $1 and id = $2`, [ws, s.agent]);
     return row ? { value: row.v } : undefined;
   },
+  // A name another agent holds (as its name or key) is refused, under the save's locks and against the roster as the whole revision leaves it (two renames to one name, or a swap, are judged together); a save that leaves the name alone is not re-checked.
+  async check(tx, ws, s, after, _ctx, batch) {
+    if (s.kind !== "agent" || s.field !== "name") return undefined;
+    const { rows } = await tx.query("select id, key, name from core.agents where workspace_id = $1", [ws]);
+    const all = rows.map((r) => z.object({ id: z.string(), key: z.string(), name: z.string() }).parse(r));
+    const me = all.find((a) => a.id === s.agent);
+    if (!me || me.name === after) return undefined;
+    const renamed = new Map<string, string>();
+    for (const c of batch) if (c.subject.kind === "agent" && c.subject.field === "name" && typeof c.value === "string") renamed.set(c.subject.agent, c.value.trim());
+    const why = teammateNameProblem(after, me.key, Object.fromEntries(all.map((a) => [a.key, { name: renamed.get(a.id) ?? a.name }])));
+    return why ? refuse("invalid", why) : undefined;
+  },
   async write(tx, ws, s, v) {
     if (s.kind !== "agent") return;
     await tx.query(`update core.agents set ${AGENT_COLUMN[s.field]} = $3 where workspace_id = $1 and id = $2`, [ws, s.agent, s.field === "models" ? JSON.stringify(v) : v]);
+    // An agent turned off ends the services it was giving, in this transaction.
+    if (s.field === "enabled" && v === false) await revokePolicies(tx, ws, { agent: s.agent });
   },
 };
 
 const ToolList = z.array(z.string().regex(/^[A-Za-z0-9_.-]{1,128}$/)).max(500).transform((l) => [...new Set(l)].sort());
+
+/**
+ * Why a save may not add these tools to an agent: the owner's own page action goes to no agent (`tools.owner_only`), and a tool that
+ * runs with no review is given by the owner directly, never on an agent's change or a card (`tools.owner_granted`). What the
+ * agent already holds stays.
+ */
+export async function notGrantable(tx: Tx, ws: WorkspaceId, s: Extract<Subject, { kind: "grant" }>, after: unknown, by: Actor | undefined): Promise<Refusal | undefined> {
+  const { rows } = await tx.query(
+    `select t.tool, t.grants from core.tools t where t.workspace_id = $1 and t.connection = $2 and t.tool = any($3) and t.grants <> 'any'
+       and not exists (select 1 from core.grants g where g.workspace_id = t.workspace_id and g.agent_id = $4 and g.connection = t.connection and g.tool = t.tool) order by t.tool`,
+    [ws, s.connection, ToolList.catch([]).parse(after), s.agent],
+  );
+  const of = (grants: string) => rows.filter((r) => r.grants === grants).map((r) => String(r.tool)).join(", ");
+  if (of("none")) return refuse("owner_only", `${s.connection} ${of("none")}: the owner's own page actions, which no agent holds`);
+  if (of("owner") && by?.kind !== "user") return refuse("owner_grants", `${s.connection} ${of("owner")}: only the owner gives an agent this, on the agent's page`);
+  return undefined;
+}
 
 const grant: SubjectKind = {
   stored: "home",
@@ -195,29 +271,31 @@ const grant: SubjectKind = {
     const { rows } = await tx.query("select tool from core.grants where workspace_id = $1 and agent_id = $2 and connection = $3 order by tool", [ws, s.agent, s.connection]);
     return { value: rows.map((r) => z.string().parse(r.tool)) };
   },
-  // Every tool exists on the connection, and the agent's ceiling keeps all of them: a third-party module's agent never
-  // gains a tool above it through a save.
+  // Every tool exists on the connection: the owner's grant decides, whatever the agent's module.
   async check(tx, ws, s, after, ctx) {
     if (s.kind !== "grant") return undefined;
     const tools = ToolList.parse(after);
     if (!tools.length) return undefined;
+    const kept = await notGrantable(tx, ws, s, tools, ctx.save?.by);
+    if (kept) return kept;
+    const changes = s.connection === "core" ? [] : (await tx.query("select t.tool from core.tools t join core.agents a on a.workspace_id = t.workspace_id and a.id = $4 and a.read_only where t.workspace_id = $1 and t.connection = $2 and t.tool = any($3) and t.access <> 'read' order by t.tool", [ws, s.connection, tools, s.agent])).rows;
+    if (changes.length) return refuse("read_only", `this agent only reads, and ${s.connection} ${changes.map((r) => String(r.tool)).join(", ")} can change something: ask the Agent Architect to let it do more`);
     const { rows } = await tx.query("select tool from core.tools where workspace_id = $1 and connection = $2 and tool = any($3)", [ws, s.connection, tools]);
     const known = new Set(rows.map((r) => z.string().parse(r.tool)));
     const unknown = tools.filter((t) => !known.has(t));
     if (unknown.length) return refuse("invalid", `${s.connection} has no tool ${unknown.join(", ")}`);
-    const named = tools.map((t) => `${s.connection}.${t}`);
-    const allowed = new Set(await ctx.ports.ceilingOf(tx, ws, s.agent, named));
-    const above = named.filter((t) => !allowed.has(t));
-    if (above.length) return refuse("above_ceiling", `this agent's module may not hold ${above.join(", ")}: its ceiling keeps them out`);
     return undefined;
   },
-  async write(tx, ws, s, v) {
+  async write(tx, ws, s, v, act) {
     if (s.kind !== "grant") return;
     const tools = ToolList.parse(v);
-    await tx.query("delete from core.grants where workspace_id = $1 and agent_id = $2 and connection = $3 and not (tool = any($4))", [ws, s.agent, s.connection, tools]);
+    const removed = await tx.query("delete from core.grants where workspace_id = $1 and agent_id = $2 and connection = $3 and not (tool = any($4)) returning tool", [ws, s.agent, s.connection, tools]);
+    for (const r of removed.rows) await revokePolicies(tx, ws, { agent: s.agent, connection: s.connection, tool: String(r.tool) });
     await tx.query(
-      "insert into core.grants (workspace_id, agent_id, connection, tool) select $1, $2, $3, t from unnest($4::text[]) t on conflict do nothing",
-      [ws, s.agent, s.connection, tools],
+      `insert into core.grants (workspace_id, agent_id, connection, tool, by_owner)
+       select $1, $2, $3, x, $5 and coalesce(t.grants = 'owner', false) from unnest($4::text[]) x left join core.tools t on t.workspace_id = $1 and t.connection = $3 and t.tool = x
+       on conflict (workspace_id, agent_id, connection, tool) do update set by_owner = true where excluded.by_owner and not core.grants.by_owner`,
+      [ws, s.agent, s.connection, tools, act?.by.kind === "user"],
     );
   },
 };
@@ -253,7 +331,7 @@ const schedule: SubjectKind = {
     const row = await one(tx, "select cron, tz, paused from core.schedules where workspace_id = $1 and id = $2", [ws, s.schedule]);
     if (!row) return undefined;
     const r = ScheduleRow.parse(row);
-    return (s.field === "cron" ? r.tz : r.cron) === null ? refuse("invalid", "this routine runs only when started or on its events: it has no time to change") : undefined;
+    return (s.field === "cron" ? r.tz : r.cron) === null ? refuse("invalid", "this repeating task runs only when started or on its events: it has no time to change") : undefined;
   },
   async write(tx, ws, s, v) {
     if (s.kind !== "schedule") return;
@@ -272,9 +350,8 @@ const schedule: SubjectKind = {
 };
 
 const Tier = z.enum(["official", "local", "third-party"]);
-/** A module's tier as its `core.modules` row records it (phase 3a's table), for a module the registry hasn't loaded. */
+/** A module's tier as its `core.modules` row records it for a module the registry hasn't loaded. */
 export async function rowTier(tx: Tx, ws: WorkspaceId, name: string) {
-  if (!(await one(tx, "select to_regclass('core.modules') is not null as ok", []))?.ok) return undefined;
   const t = Tier.safeParse((await one(tx, "select tier from core.modules where workspace_id = $1 and name = $2", [ws, name]))?.tier);
   return t.success ? t.data : undefined;
 }
@@ -289,8 +366,10 @@ const module: SubjectKind = {
     return row ? { value: ModuleValue.parse({ on: row.enabled, ...(row.source ? { source: row.source } : {}) }) } : undefined;
   },
   // The source form follows the tier: a marketplace pin for third-party code, an instance-repo pin for a local module.
-  async check(tx, ws, s, after, ctx) {
+  async check(tx, ws, s, after, ctx, batch) {
     if (s.kind !== "module") return undefined;
+    const needs = await needsProblem(tx, ws, s.module, after, batch);
+    if (needs) return needs;
     const v = ModuleValue.parse(after);
     if (!v.on && !v.source) return undefined;
     // A module installed but not yet loaded is known only by its row.
@@ -317,7 +396,7 @@ const marketplace: SubjectKind = {
   async check(tx, ws, s, after) {
     if (s.kind !== "marketplace" || after !== null) return undefined;
     const used = await one(tx, "select name from core.modules where workspace_id = $1 and enabled and source->>'marketplace' = $2 limit 1", [ws, s.name]);
-    return used ? refuse("in_use", `${String(used.name)} runs from ${s.name}: turn it off before removing the marketplace`) : undefined;
+    return used ? refuse("in_use", `${String(used.name)} runs from ${s.name}: turn it off before removing the source`) : undefined;
   },
   async read(tx, ws, s) {
     if (s.kind !== "marketplace") return undefined;

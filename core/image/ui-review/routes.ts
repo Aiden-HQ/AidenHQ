@@ -6,12 +6,15 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import type { Page as PwPage } from "playwright-core";
-import { launch, ready, routeOf, workerContext } from "./browser.ts";
-import { modeOf, pageOf } from "./guard.ts";
-import { readSession, signedOut } from "./login.ts";
+import { launch, ready, routeOf, workerContext, type PageUi } from "./browser.ts";
+import { modeOf, pageOf, RISKY_LABEL } from "./guard.ts";
+import { readSession } from "./login.ts";
+import { signedOut } from "./signin.ts";
 import { pageList } from "./pages.ts";
-import { baselineFound, readReport, splitPreexisting } from "./report.ts";
+import { baselineFound, findingsSections, readReport, splitPreexisting } from "./report.ts";
+import { HELPERS, type R, type Snap, type View } from "./route-helpers.ts";
 import type { Bug, Report } from "./types.ts";
+import { errText } from "./text.ts";
 
 const WIDTH = 1512, HEIGHT = 900, WORKERS = 4, BUDGET_MS = 300_000, CHECK_MS = 45_000, LINK_KINDS = 60;
 const MISSING = "ui-review-missing";
@@ -20,8 +23,6 @@ const DEAD = "clicking it changes nothing, even on a second click after a fresh 
 const SAME = "clicking it changes the URL but the same page shows, also when the new URL is opened afresh: an alias of this page, or a route the app doesn't know";
 const LOOK = new Set([DEAD, SAME]);
 
-type View = { route: string; status: number; blank: boolean; text: string; all: string }; // text: main region (else page); all: whole page
-type Snap = { origin: string; route: string; scrollY: number; focus: string; html: string; live: string; reqs: number };
 type Check = { from: string; what: string; to?: string; problems: string[]; skipped?: string };
 
 /** How alike two pages' text is (shared words over all words, 0..1): live clocks and counts don't make two views differ. */
@@ -33,61 +34,8 @@ export function alike(a: string, b: string): number {
   return A.size + B.size === 0 ? 1 : both / (A.size + B.size - both);
 }
 
-// In-page helpers injected once per document by `prep` (window.__uiRoutes); `routeOf` mirrors browser.ts.
-const HELPERS = () => {
-  const routeOf = (u: URL) => {
-    if (!u.hash.startsWith("#/")) return u.pathname + u.search;
-    const q = u.hash.indexOf("?"), p = (q < 0 ? u.hash : u.hash.slice(0, q)).replace(/\/+$/, ""), query = q < 0 ? "" : u.hash.slice(q);
-    return u.pathname + u.search + (p === "#" && !query ? "" : p + query);
-  };
-  const seen = (e: Element) => { const r = e.getBoundingClientRect(), s = getComputedStyle(e); return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && !e.closest("[inert], [aria-hidden=true]"); };
-  const label = (e: Element) => (e.getAttribute("aria-label") || e.textContent || e.getAttribute("title") || e.tagName).trim().replace(/\s+/g, " ").slice(0, 40);
-  const here = () => routeOf(new URL(location.href));
-  const appLink = (a: HTMLAnchorElement) => { const u = new URL(a.href, location.href); return u.origin === location.origin && !a.target && !a.hasAttribute("download") && !u.pathname.startsWith("/api/") && !/\.(?!html?$)[a-z0-9]{2,5}$/i.test(u.pathname) && !/log-?out|sign-?out/i.test(u.pathname + u.hash + " " + a.textContent) && seen(a); };
-  const links = () => ([...document.querySelectorAll("a[href]")] as HTMLAnchorElement[]).filter(appLink);
-  // Links to other routes, never one named for an action (an anchor can carry a click handler that writes).
-  const routeLinks = () => links().filter((a) => routeOf(new URL(a.href)) !== here() && !RISKY_RE.test(a.getAttribute("aria-label") || a.textContent || ""))
-    .map((a) => ({ href: a.getAttribute("href"), to: routeOf(new URL(a.href)), label: label(a), nav: !!a.closest("nav,header,aside,[role=navigation]") }));
-  // Links to this page: a path link or in-page anchor (a hash router's link to its current route does nothing by design).
-  const sameLinks = () => links().filter((a) => { const u = new URL(a.href); return routeOf(u) === here() && !u.hash.startsWith("#/") && !(a.closest("header, [role=banner], [data-slot=sidebar-header]") && !a.closest("nav, [role=navigation]") && u.pathname === "/") && !RISKY_RE.test(a.getAttribute("aria-label") || a.textContent || ""); });
-  const RISKY_RE = /\b(delete|remove|discard|sign ?out|log ?out|pay|purchase|send|publish|deploy|archive|reset)\b/i;
-  const controls = () => [...document.querySelectorAll("button, [role=button], [role=tab], [role=option], [role=menuitem], [role=switch], [role=checkbox], [role=link], summary, input[type=checkbox], input[type=radio], [onclick]")]
-    .filter((e) => seen(e) && !(e as HTMLButtonElement).disabled && e.getAttribute("aria-disabled") !== "true" && !(e.closest("form") && (e as HTMLButtonElement).type === "submit") && !(e.tagName === "A" && (e as HTMLAnchorElement).href) && !current(e))
-    .filter((e) => !RISKY_RE.test(e.getAttribute("aria-label") || e.textContent || ""));
-  // Selected/current/pressed: clicking again rightly does nothing.
-  const current = (e: Element) => e.getAttribute("aria-selected") === "true" || e.getAttribute("aria-pressed") === "true" || (e.hasAttribute("aria-current") && e.getAttribute("aria-current") !== "false")
-    || /^(active|on)$/.test(e.getAttribute("data-state") ?? "") || ((e as HTMLInputElement).type === "radio" && (e as HTMLInputElement).checked);
-  const kindOf = (e: Element) => e.tagName === "BUTTON" ? "button" : e.getAttribute("role") || (e as HTMLInputElement).type || e.tagName.toLowerCase();
-  const brand = (home: string) => {
-    const all = ([...document.querySelectorAll("header a[href], [role=banner] a[href], [data-slot=sidebar-header] a[href], nav a[href]")] as HTMLAnchorElement[])
-      .filter((a) => a.closest("header, [role=banner], [data-slot=sidebar-header]") && !a.closest("nav, [role=navigation]") && seen(a) && new URL(a.href).origin === location.origin);
-    return all.find((a) => [home, "/"].includes(routeOf(new URL(a.href)))) ?? all.find((a) => /brand|logo|home/i.test(`${a.className} ${a.id} ${a.getAttribute("aria-label") ?? ""}`));
-  };
-  const view = () => {
-    const empty = (e: Element) => !(e as HTMLElement).innerText.trim() && !e.querySelector("img, svg, canvas, video, iframe, input, textarea, select");
-    // Told by the main region's text (frame and nav are alike on every page), else the page's.
-    const main = document.querySelector("main, [role=main]") as HTMLElement | null;
-    const parts = [document.querySelector("#root, #app, #__next, [data-reactroot]"), main].filter(Boolean) as Element[];
-    return { route: here(), status: (performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined)?.responseStatus ?? 0,
-      blank: parts.length ? parts.some(empty) : !(document.body?.innerText || "").trim(), text: (main?.innerText.trim() ? main.innerText : document.body?.innerText || "").replace(/\s+/g, " ").trim().slice(0, 20000),
-      all: (document.body?.innerText || "").replace(/\s+/g, " ").trim().slice(0, 20000) };
-  };
-  const snap = () => {
-    const html = document.documentElement.outerHTML.replace(/\sdata-ui-review-[a-z-]+(="[^"]*")?/g, "");
-    let h = 0;
-    for (let i = 0; i < html.length; i++) h = (Math.imul(31, h) + html.charCodeAt(i)) | 0;
-    const live = [...document.querySelectorAll("input, select, textarea")].map((e) => { const x = e as HTMLInputElement & HTMLSelectElement; return [x.type, x.checked, x.selectedIndex, x.value].join(":"); }).join("|");
-    const inner = [...document.querySelectorAll("*")].reduce((n, e) => n + e.scrollTop, 0);
-    const f = document.activeElement;
-    return { origin: location.origin, route: here(), scrollY: Math.round(scrollY + inner), focus: f && f !== document.body ? (f.tagName + " " + label(f)) : "", html: h + ":" + html.length, live, reqs: (window as unknown as { __uiReview?: { started: number } }).__uiReview?.started ?? 0 };
-  };
-  const mark = (attr: string, e: Element | undefined) => { document.querySelectorAll(`[${attr}]`).forEach((x) => x.removeAttribute(attr)); if (!e) return false; e.setAttribute(attr, ""); return true; };
-  (window as unknown as { __uiRoutes: unknown }).__uiRoutes = { routeLinks, sameLinks, controls, kindOf, label, brand, view, snap, mark, here };
-};
-type R = { routeLinks(): { href: string; to: string; label: string; nav: boolean }[]; sameLinks(): HTMLAnchorElement[]; controls(): Element[]; kindOf(e: Element): string; label(e: Element): string; brand(home: string): HTMLAnchorElement | undefined; view(): View; snap(): Snap; mark(attr: string, e: Element | undefined): boolean };
-
 type Session = { page: PwPage; errs: string[]; origin: string; blockedAt: number };
-async function prep(s: Session) { if (!(await s.page.evaluate(() => "__uiRoutes" in window))) await s.page.evaluate(`(${HELPERS.toString()})()`); }
+async function prep(s: Session) { if (!(await s.page.evaluate(() => "__uiRoutes" in window))) await s.page.evaluate(`(${HELPERS.toString()})(${JSON.stringify(RISKY_LABEL)})`); }
 async function openAt(s: Session, base: string, path: string) {
   await s.page.goto("about:blank");
   s.errs.length = 0;
@@ -106,8 +54,8 @@ function routeParts(route: string): { path: string; keys: string[][] } {
 export const linkKind = (route: string) => { const p = routeParts(route); return JSON.stringify([p.path, ...p.keys]); };
 /** A link reached its target: the same route (query aside), or a route below it. */
 export const lands = (reached: string, to: string) => { const r = routeParts(reached).path, t = routeParts(to).path.replace(/\/$/, ""); return r === t || r === `${t}/` || r.startsWith(`${t}/`) || (t === "" && r === "/"); };
-const look = async (s: Session) => { await prep(s); return s.page.evaluate(() => (window as unknown as { __uiRoutes: R }).__uiRoutes.view()); };
-const snap = async (s: Session) => { await prep(s); return s.page.evaluate(() => (window as unknown as { __uiRoutes: R }).__uiRoutes.snap()); };
+const look = async (s: Session) => { await prep(s); return s.page.evaluate(() => window.__uiRoutes.view()); };
+const snap = async (s: Session) => { await prep(s); return s.page.evaluate(() => window.__uiRoutes.snap()); };
 const toFoot = (s: Session) => s.page.evaluate(() => { window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "instant" }); return Math.round(scrollY); });
 const same = (a: Snap, b: Snap, polling: boolean) => a.route === b.route && a.scrollY === b.scrollY && a.focus === b.focus && a.html === b.html && a.live === b.live && (polling || a.reqs === b.reqs);
 function guard(s: Session) {
@@ -116,9 +64,9 @@ function guard(s: Session) {
 }
 async function click(s: Session, attr: string) {
   guard(s);
-  try { await s.page.locator(`[${attr}]`).first().click({ timeout: 2000 }); } catch { await s.page.evaluate((a) => (document.querySelector(`[${a}]`) as HTMLElement | null)?.click(), attr); }
+  try { await s.page.locator(`[${attr}]`).first().click({ timeout: 2000 }); } catch { await s.page.evaluate((a) => { const e = document.querySelector(`[${a}]`); if (e instanceof HTMLElement) e.click(); }, attr); }
 }
-const firstLine = (e: unknown) => String((e as Error)?.message ?? e).split("\n")[0].slice(0, 160);
+const firstLine = (e: unknown) => errText(e).split("\n")[0].slice(0, 160);
 
 export async function routesCommand(argv: string[]): Promise<number> {
   const { values: v, positionals } = parseArgs({ args: argv, allowPositionals: true, options: { out: { type: "string", default: "ui-review-routes" }, map: { type: "string" }, "pages-file": { type: "string" }, paths: { type: "string" }, baseline: { type: "string" }, mode: { type: "string" }, session: { type: "string" } } });
@@ -127,12 +75,12 @@ export async function routesCommand(argv: string[]): Promise<number> {
   const mode = modeOf(v.mode, base);
   if (!mode) { console.error("ui-review routes: --mode is read, test-write or any"); return 2; }
   let signedIn: ReturnType<typeof readSession> | null = null;
-  try { signedIn = v.session ? readSession(v.session) : null; } catch (e) { console.error(`ui-review: ${(e as Error).message}`); return 2; }
+  try { signedIn = v.session ? readSession(v.session) : null; } catch (e) { console.error(`ui-review: ${errText(e)}`); return 2; }
   const out = v.out!;
   mkdirSync(out, { recursive: true });
   let paths: string[];
   try { paths = v.paths ? v.paths.split(",") : (await pageList(base, { featureMap: v.map, pagesFile: v["pages-file"], crawl: true, mode, session: signedIn?.state })).map((p) => p.path); }
-  catch (e) { console.error(`ui-review: ${(e as Error).message}`); return 2; }
+  catch (e) { console.error(`ui-review: ${errText(e)}`); return 2; }
   const origin = new URL(base).origin;
   if (paths.some((p) => new URL(p, base).origin !== origin)) { console.error("ui-review routes: every path must be on the app under review"); return 2; }
   const t0 = Date.now(), frozenAt = new Date().toISOString();
@@ -151,7 +99,7 @@ export async function routesCommand(argv: string[]): Promise<number> {
     s.page = page;
   };
   const session = async () => {
-    const s = { errs: [], origin } as unknown as Session;
+    const s = { errs: [], origin } as unknown as Session; // as: renew sets the page and blockedAt before anything reads them
     await renew(s);
     sessions.push(s);
     return s;
@@ -200,13 +148,13 @@ export async function routesCommand(argv: string[]): Promise<number> {
       await openAt(s, base, path);
       await toFoot(s);
       await prep(s);
-      const found = await s.page.evaluate((h) => { const a = (window as unknown as { __uiRoutes: R }).__uiRoutes.brand(h); (window as unknown as { __uiRoutes: R }).__uiRoutes.mark("data-ui-review-brand", a); const head = document.querySelector("header, [role=banner], [data-slot=sidebar-header]"); return a ? "ok" : !head ? "none" : head.closest("[inert], [aria-hidden=true]") || document.querySelector("dialog[open], [aria-modal=true]") ? "covered" : "missing"; }, home.route);
+      const found = await s.page.evaluate((h) => { const a = window.__uiRoutes.brand(h); window.__uiRoutes.mark("data-ui-review-brand", a); const head = document.querySelector("header, [role=banner], [data-slot=sidebar-header]"); return a ? "ok" : !head ? "none" : head.closest("[inert], [aria-hidden=true]") || document.querySelector("dialog[open], [aria-modal=true]") ? "covered" : "missing"; }, home.route);
       if (found === "covered") { c.skipped = "an open dialog covers the header here"; return; }
       if (found === "none") { c.problems.push(`there is no header brand to click on ${path}`); return; }
       if (found !== "ok") { c.problems.push("its header has no brand link to the home page"); return; }
       // Direct DOM click: a pointer click scrolls the brand into view first, and that scroll would pass for an effect.
       guard(s);
-      await s.page.evaluate(() => (document.querySelector("[data-ui-review-brand]") as HTMLElement | null)?.click());
+      await s.page.evaluate(() => { const e = document.querySelector("[data-ui-review-brand]"); if (e instanceof HTMLElement) e.click(); });
       await settle(s);
       const now = await snap(s), v = await look(s);
       if (now.origin !== new URL(base).origin) c.problems.push(`clicking it leaves the app for ${now.origin}${now.route}`);
@@ -214,23 +162,23 @@ export async function routesCommand(argv: string[]): Promise<number> {
       else if (await s.page.evaluate(() => Math.round(scrollY))) c.problems.push(`clicking it leaves the page scrolled down, not at the top`);
     });
     const kinds = new Set<string>(), controlsSeen = new Set<string>();
-    const links: { href: string; to: string; label: string; from: string }[] = [];
+    const links: { href: string | null; to: string; label: string; from: string }[] = [];
     for (const path of paths) {
       try {
         await openAt(main, base, path);
         pageTexts.push({ path, text: (await look(main)).text });
-        const here = await main.page.evaluate(() => (window as unknown as { __uiRoutes: R }).__uiRoutes.sameLinks().map((a) => ({ href: a.getAttribute("href")!, to: a.href, label: (window as unknown as { __uiRoutes: R }).__uiRoutes.label(a), hash: new URL(a.href).hash })));
+        const here = await main.page.evaluate(() => window.__uiRoutes.sameLinks().map((a) => ({ href: a.getAttribute("href")!, to: a.href, label: window.__uiRoutes.label(a), hash: new URL(a.href).hash })));
         here.forEach((l, i) => add({ from: path, what: `link "${l.label || l.href}" (to this page)`, problems: [] }, async (s, c) => {
-          const r = await confirmed(async () => {
+          const r = await confirmed<{ skipped?: string; acted?: boolean }>(async () => {
             await openAt(s, base, path);
             const foot = await toFoot(s);
-            if (!(foot > 1) && !l.hash) return { skipped: "the page is too short to scroll, so a link to it has nothing to do" } as { skipped: string; acted?: boolean };
+            if (!(foot > 1) && !l.hash) return { skipped: "the page is too short to scroll, so a link to it has nothing to do" };
             await prep(s);
-            if (!(await s.page.evaluate((i) => (window as unknown as { __uiRoutes: R }).__uiRoutes.mark("data-ui-review-same", (window as unknown as { __uiRoutes: R }).__uiRoutes.sameLinks()[i]), i))) return { skipped: "the link wasn't on the page when it was opened again" };
+            if (!(await s.page.evaluate((i) => window.__uiRoutes.mark("data-ui-review-same", window.__uiRoutes.sameLinks()[i]), i))) return { skipped: "the link wasn't on the page when it was opened again" };
             const { start, polling } = await readState(s);
             s.errs.length = 0;
             guard(s);
-            await s.page.evaluate(() => (document.querySelector("[data-ui-review-same]") as HTMLElement | null)?.click());
+            await s.page.evaluate(() => { const e = document.querySelector("[data-ui-review-same]"); if (e instanceof HTMLElement) e.click(); });
             await settle(s);
             const after = await snap(s);
             return { acted: after.origin !== start.origin || !same(after, start, polling), left: after.origin !== start.origin ? `${after.origin}${after.route}` : "", bad: await brokenView(s) };
@@ -240,13 +188,13 @@ export async function routesCommand(argv: string[]): Promise<number> {
           else if ("bad" in r && r.bad) c.problems.push(`clicking it: ${r.bad}`);
           else if (!r.acted) c.problems.push(DEAD);
         }));
-        for (const l of (await main.page.evaluate(() => (window as unknown as { __uiRoutes: R }).__uiRoutes.routeLinks())).sort((a, b) => Number(b.nav) - Number(a.nav))) {
+        for (const l of (await main.page.evaluate(() => window.__uiRoutes.routeLinks())).sort((a, b) => Number(b.nav) - Number(a.nav))) {
           const kind = linkKind(l.to);
           if (kinds.has(kind)) continue;
           if (links.length >= LINK_KINDS) { notes.push(`more kinds of link than the ${LINK_KINDS} checked: check the rest with --paths on their pages`); break; }
           kinds.add(kind); links.push({ ...l, from: path });
         }
-        const controls = await main.page.evaluate(() => (window as unknown as { __uiRoutes: R }).__uiRoutes.controls().map((e, i) => ({ i, label: (window as unknown as { __uiRoutes: R }).__uiRoutes.label(e), kind: (window as unknown as { __uiRoutes: R }).__uiRoutes.kindOf(e) })));
+        const controls = await main.page.evaluate(() => window.__uiRoutes.controls().map((e, i) => ({ i, label: window.__uiRoutes.label(e), kind: window.__uiRoutes.kindOf(e) })));
         for (const k of controls) {
           if (controlsSeen.has(`${k.kind} ${k.label}`)) continue;
           controlsSeen.add(`${k.kind} ${k.label}`);
@@ -254,8 +202,9 @@ export async function routesCommand(argv: string[]): Promise<number> {
             const r = await confirmed(async () => {
               await openAt(s, base, path);
               await prep(s);
+              const pick: [number, string, string] = [k.i, k.kind, k.label];
               // ignore: a control that can't take focus is still clicked
-              const ok = await s.page.evaluate(([i, kind, label]) => { const all = (window as unknown as { __uiRoutes: R }).__uiRoutes.controls(); const e = all.find((x) => (window as unknown as { __uiRoutes: R }).__uiRoutes.kindOf(x) === kind && (window as unknown as { __uiRoutes: R }).__uiRoutes.label(x) === label) ?? all[i]; if (e) { e.scrollIntoView({ block: "center" }); try { (e as HTMLElement).focus({ preventScroll: true }); } catch {} } return (window as unknown as { __uiRoutes: R }).__uiRoutes.mark("data-ui-review-click", e); }, [k.i, k.kind, k.label] as [number, string, string]);
+              const ok = await s.page.evaluate(([i, kind, label]) => { const all = window.__uiRoutes.controls(); const e = all.find((x) => window.__uiRoutes.kindOf(x) === kind && window.__uiRoutes.label(x) === label) ?? all[i]; if (e) { e.scrollIntoView({ block: "center" }); try { if (e instanceof HTMLElement || e instanceof SVGElement) e.focus({ preventScroll: true }); } catch {} } return window.__uiRoutes.mark("data-ui-review-click", e); }, pick);
               if (!ok) return null;
               const { start, polling } = await readState(s);
               s.errs.length = 0;
@@ -273,7 +222,7 @@ export async function routesCommand(argv: string[]): Promise<number> {
     for (const l of links) add({ from: l.from, what: `link "${l.label || l.href}" (${l.to})`, to: l.to, problems: [] }, async (s, c) => {
       await openAt(s, base, l.from);
       const start = await look(s);
-      if (!(await s.page.evaluate((h) => (window as unknown as { __uiRoutes: R }).__uiRoutes.mark("data-ui-review-link", (([...document.querySelectorAll("a[href]")] as HTMLAnchorElement[]).find((a) => a.getAttribute("href") === h && a.getBoundingClientRect().width > 0))), l.href))) { c.skipped = "the link wasn't on the page when it was opened again"; return; }
+      if (!(await s.page.evaluate((h) => window.__uiRoutes.mark("data-ui-review-link", ([...document.querySelectorAll<HTMLAnchorElement>("a[href]")].find((a) => a.getAttribute("href") === h && a.getBoundingClientRect().width > 0))), l.href))) { c.skipped = "the link wasn't on the page when it was opened again"; return; }
       s.errs.length = 0;
       await click(s, "data-ui-review-link");
       await settle(s);
@@ -349,12 +298,11 @@ export async function routesCommand(argv: string[]): Promise<number> {
     captures: [], improvements: [], motion: [], bugs, notes, cost_usd: 0, blocking: introduced, preexisting, candidates, blocked: b.blocked() };
   writeFileSync(join(out, "report.json"), JSON.stringify(r, null, 2));
   writeFileSync(join(out, "checks.json"), JSON.stringify(checks.filter((c) => !c.skipped).map((c) => ({ page: c.from, what: c.what, ...(c.to ? { to: c.to } : {}) }))));
+  const f = findingsSections(r);
   const md = [`# Route check of ${base}`, "", `${checks.length} checks at ${WIDTH}px light, ${Math.round((Date.now() - t0) / 1000)} s`, "",
-    introduced.length ? `## Blocking (${introduced.length})` : "## Blocking: none found", "", ...introduced.map((x) => `- ${x}`), "",
-    ...(preexisting.length ? [`## Already on this base (${preexisting.length}): not this change's`, "", ...preexisting.map((x) => `- ${x}`), ""] : []),
+    ...f.blocking, ...f.preexisting,
     ...(candidates.length ? [`## To look at (${candidates.length}): not blocking`, "", "Controls a click didn't visibly change and links that show the same page; some do act (a copy, a download, a dialog the check can't see, an alias). Look before filing:", "", ...candidates.map((x) => `- ${x}`), ""] : []),
-    ...(notes.length ? ["## Notes", "", ...notes.map((n) => `- ${n}`), ""] : []),
-    ...(r.blocked.length ? [`## Blocked requests (${r.blocked.length})`, "", "The live-app guard refused these (the app's mode doesn't allow them):", "", ...r.blocked.map((x) => `- ${x.method} ${x.origin}${x.path} (from \`${x.page}\`)`), ""] : []),
+    ...f.notes, ...f.blocked,
     "## Checks (brand, links with Back, Forward and reload, controls)", "", ...checks.map((c) => `- ${c.from} ${c.what}: ${c.skipped ?? (c.problems.join("; ") || (c.to ? "renders" : "acts"))}`), ""];
   writeFileSync(join(out, "report.md"), md.join("\n"));
   console.log(`${join(out, "report.md")}: ${checks.length} checks, ${introduced.length} blocking, ${preexisting.length} already on this base, ${candidates.length} to look at, ${Math.round((Date.now() - t0) / 1000)} s`);

@@ -2,8 +2,8 @@
 // and stopped, with the one place that reconnects them. The kernel decides which (`GET /api/connections/banner`).
 import { ConnectButton } from "./Connect";
 import { canSignIn } from "./connection-groups";
-import { useEvents } from "./events";
-import { QUERIES, useQuery } from "./queries";
+import { QUERIES } from "./queries";
+import { useQuery } from "./cache";
 import { Banner } from "./ui";
 
 const words = (names: string[]) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
@@ -18,7 +18,6 @@ function Reconnect({ connection }: { connection: string }) {
 
 export function ReconnectBanner() {
   const q = useQuery(QUERIES.reconnect);
-  useEvents(["connections"], q.reload);
   const rows = q.data?.rows ?? [];
   const names = [...new Set(rows.map((r) => r.name))];
   if (!names.length) return null;

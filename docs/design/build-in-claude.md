@@ -4,11 +4,11 @@ Two ways to ask for an app or a teammate; both end as the same thing, a local mo
 repository's main) that a proposal lands as one commit (`code.propose_module`, `core/src/sandbox/propose.ts`).
 
 - **The Apps page's bar** (`core/web/src/modules/apps-platform/LaunchBar.tsx`, `Apps.tsx`): text that names no app offers
-  **Build "<text>"**, which starts a chat with the App builder, and **Build it in Claude Code instead**. A teammate is asked for
-  on the Hire page (`core/web/src/Hire.tsx`). Each app opens into its Studio
+  **Build "<text>"**, which starts a chat with the App builder, and **Build it in Claude Code instead**. An agent is asked for
+  on the Add page (`core/web/src/AddBrowse.tsx`), which opens the chief of staff's chat with the sentence ([agent-and-module-pages.md](agent-and-module-pages.md)). Each app opens into its Studio
   (`core/web/src/modules/apps-platform/Studio.tsx`): the build's stages, the request task's thread beside them and the owner's
   design pick.
-- **Build in Claude** (the bar's second row; also on Hire) copies a short prompt the owner pastes into Claude Code or Codex and
+- **Build in Claude** (the bar's second row; also on Add) copies a short prompt the owner pastes into Claude Code or Codex and
   shows its three steps in place (connect once, paste, it lands here). The template is the one in
   `core/web/src/modules/apps-platform/build-in-claude.tsx`; it is filled with the owner's words (fenced, their closing fence
   neutralised), the connect commands and the kind. claude.ai can design with the owner but not build: the served guide tells

@@ -1,4 +1,6 @@
 // The owner's button presses from Slack, as the Slack source logs them on the attesting `slack` connection:
+//   slack.action   (`owner_question:<n>`, value: the question's id) a tap on a module's question in the owner's DM with the bot:
+//                  the kernel answers it with the words shown (src/question.ts);
 //   slack.action   a press on one of the owner's buttons (`owner_tap:<n>`, value `{ l, t, w? }`): its label is the owner's
 //                  reply on task `t`, bound to the exact wait `w` when the buttons asked a question;
 //   reply.outcome  the kernel's word on that reply, which this module shows on the pressed message;
@@ -10,13 +12,15 @@
 // any later press on that message applies nothing (it only redraws the recorded result). The press's response_url never
 // rides in the event: the Slack source keeps it in `responses` under the press's trigger id.
 import { text as str, type HostApi, isMap } from "@aidenhq/core-sdk";
+import { botCall } from "./live.ts";
+import { SlackError } from "./source.ts";
 import { noteRefused } from "./pair.ts";
+import { QUESTION_TAP, questionPress } from "./question.ts";
 
 type Query = HostApi["db"]["query"];
 export type Delivered = { position: string; source: string; connection?: string; kind: string; actor: unknown; body: unknown };
-export type Effect = { kind: "reply"; position: string; task: string; wait?: string; exact?: true; body: string } | { kind: "emit"; position: string; event: "slack.due"; body: { redraw: string; key: string } | { pair: string } };
+export type Effect = { kind: "answer"; position: string; question: string; option: number; label: string; shown: string } | { kind: "reply"; position: string; task: string; wait?: string; exact?: true; body: string } | { kind: "emit"; position: string; event: "slack.due"; body: { redraw: string; key: string } | { pair: string } };
 
-const LIVE_BOT = "slack_live_bot_token";
 const TAP = "owner_tap:";
 // What the owner sees must be what is sent: printable ASCII, at most Slack's button length (the rendering's rule).
 const LABEL = /^[\x20-\x7E]{1,75}$/;
@@ -63,6 +67,16 @@ async function redraw(q: Query, ctx: HostApi, trigger: string, t: Record<string,
     .catch(() => undefined);
 }
 
+// A tap on a module's question: the paired owner's own, in their DM with the bot. The kernel checks the words shown.
+async function onQuestion(q: Query, e: Delivered): Promise<Effect[]> {
+  const d = dataOf(e);
+  const user = isMap(e.actor) ? str(e.actor.externalId) : "";
+  const press = questionPress(str(d.action), str(d.value), d.message);
+  if (!fromOwner(e) || !press) return [];
+  const dm = (await q("select 1 from owner_dm where owner = $1 and channel = $2", [user, str(d.channel)])).rows[0];
+  return dm ? [{ kind: "answer", position: e.position, ...press }] : [];
+}
+
 async function onTap(q: Query, ctx: HostApi, e: Delivered): Promise<Effect[]> {
   const d = dataOf(e);
   if (!fromOwner(e) || !str(d.action).startsWith(TAP)) return [];
@@ -95,13 +109,15 @@ async function onOutcome(q: Query, ctx: HostApi, e: Delivered): Promise<void> {
   if (t) await redraw(q, ctx, str(t.trigger), t);
 }
 
+// Slack's own failures (a status with no error name, or the names it gives a service that is down): retried, never read as "no".
+const TRANSIENT = /^(\d+|internal_error|fatal_error|service_unavailable|request_timeout|ratelimited)$/;
+
 // Whether the DM is the bot's own with this person: the bot can open only its own DMs, so a DM the owner sent someone else
 // (delivered through their account's events) is not one.
 async function botDmWith(ctx: HostApi, channel: string, user: string): Promise<boolean> {
-  const res = await ctx.http.fetch({ url: `https://slack.com/api/conversations.info?${new URLSearchParams({ channel })}`, method: "GET", secret: LIVE_BOT });
-  if (res.status === 429 || res.status >= 500) throw new Error(`slack: conversations.info answered ${res.status}`);
-  const body: unknown = JSON.parse(res.body || "{}");
-  const c = isMap(body) && body.ok === true && isMap(body.channel) ? body.channel : undefined;
+  // Slack refusing the question (the bot is not in that conversation) answers no; its own failure (a status, a rate limit) is retried.
+  const info = await botCall(ctx, "conversations.info", { channel }).catch((err: unknown) => (err instanceof SlackError && !TRANSIENT.test(err.code) ? undefined : Promise.reject(err)));
+  const c = isMap(info?.channel) ? info.channel : undefined;
   return c?.is_im === true && c.user === user;
 }
 
@@ -139,7 +155,7 @@ export async function handle(handler: string, input: unknown, ctx: HostApi): Pro
   if (handler !== "owner_input") throw new Error(`no handler ${handler}`);
   const out: Effect[] = [];
   for (const e of events) {
-    if (e.kind === "slack.action") out.push(...(await onTap(ctx.db.query, ctx, e)));
+    if (e.kind === "slack.action") out.push(...(str(dataOf(e).action).startsWith(QUESTION_TAP) ? await onQuestion(ctx.db.query, e) : await onTap(ctx.db.query, ctx, e)));
     else if (e.kind === "reply.outcome") await onOutcome(ctx.db.query, ctx, e);
     else if (e.kind === "slack.pair") {
       const key = str(dataOf(e).key);

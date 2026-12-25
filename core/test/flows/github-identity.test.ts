@@ -120,8 +120,11 @@ test("an issues-only App labels an ordinary issue; a pull request's label still 
   expect(g.vendor.seen.filter((r) => path(r) === "/app/installations/7/access_tokens").map((r) => JSON.parse(r.body.toString()))).toContainEqual({ repositories: ["api"], permissions: { issues: "write" } });
   // A pull request is what the route names both permissions for: an issues-only App is not enough, so the owner's sign-in sends it.
   const answer = g.vendor.state.answer;
-  g.vendor.state.answer = (r, n) => (r.method === "GET" && path(r) === "/repos/acme/api/issues/7" ? { status: 200, body: { number: 7, html_url: "https://github.com/acme/api/issues/7", title: "t", state: "open", labels: [], pull_request: {} } } : answer(r, n));
-  expect(await g.call("github_issue_label", { repo: "acme/api", number: 7, action: "add", label: "legacy" })).toMatchObject({ kind: "ok" });
+  g.vendor.state.answer = (r, n) =>
+    r.method === "GET" && path(r) === "/repos/acme/api/issues/7" ? { status: 200, body: { number: 7, html_url: "https://github.com/acme/api/issues/7", title: "t", state: "open", labels: [], pull_request: {} } }
+    : r.method === "GET" && path(r) === "/repos/acme/api/labels" ? { status: 200, body: [{ name: "legacy" }] }
+    : answer(r, n);
+  expect(await g.call("github_issue_update", { repo: "acme/api", number: 7, add_labels: ["legacy"] })).toMatchObject({ kind: "ok" });
   const prLabel = mutations(g).at(-1);
   expect([path(prLabel!), prLabel?.headers.authorization]).toEqual(["/repos/acme/api/issues/7/labels", OWNER]);
 }, 60_000);
@@ -217,7 +220,7 @@ test("a cached permission refusal with no owner credential names the connection'
   answers(g, { installed, write: () => ({ status: 403, body: { message: "Resource not accessible by integration" } }) });
   expect(await g.call("github_issue_comment", { url: "acme/api#7", body: "one" })).toMatchObject({ kind: "failed", error: expect.stringContaining("asked for issues write and pull_requests write on acme/api") });
   const sent = mutations(g).length;
-  expect(await g.call("github_issue_comment", { url: "acme/api#7", body: "two" })).toMatchObject({ kind: "failed", error: expect.stringContaining("has no credential for account default: connect it in Settings → Connections") });
+  expect(await g.call("github_issue_comment", { url: "acme/api#7", body: "two" })).toMatchObject({ kind: "failed", error: expect.stringContaining("has no credential for account default: connect it on the Connections page") });
   expect(mutations(g).length).toBe(sent);
 }, 60_000);
 
@@ -310,27 +313,20 @@ test("a checker write binds to the checker App when filed, and a repo it is not 
   expect(mutations(g).length).toBe(before);
 }, 60_000);
 
-test("the checker App's id and key, pasted in the setup flow, are the ones the kernel mints from", async () => {
-  g = await world({});
-  const installed = { "acme/api": { checks: "write", metadata: "read" } };
-  checkerAnswers(g, installed);
-  expect(await g.h.host.saveSecret("github", "github_checker_app_id", "123456")).toEqual({ ok: true });
-  expect(await g.h.host.saveSecret("github", "github_checker_app_key", KEY)).toEqual({ ok: true });
-  const mints = installApps(g.h.vault.vault, { api: g.vendor.url });
-  expect(await mints.checker?.token("acme/api", { checks: "write" })).toEqual({ token: "checker-token", app: "123456" });
-  // The install's own App is not set up here, and is not the checker.
-  expect(await mints.install?.token("acme/api", { checks: "write" })).toBeUndefined();
-});
-
-test("a private key pasted on one line (a single-line box took its line breaks out) still signs", async () => {
-  g = await world({});
-  checkerAnswers(g, { "acme/api": { checks: "write", metadata: "read" } });
-  const flat = KEY.trim().replace(/\n/g, " ");
-  expect(flat).not.toContain("\n");
-  expect(await g.h.host.saveSecret("github", "github_checker_app_id", "123456")).toEqual({ ok: true });
-  expect(await g.h.host.saveSecret("github", "github_checker_app_key", flat)).toEqual({ ok: true });
-  expect(await installApps(g.h.vault.vault, { api: g.vendor.url }).checker?.token("acme/api", { checks: "write" })).toEqual({ token: "checker-token", app: "123456" });
-});
+// The checker App's id and key pasted in the setup flow are the ones the kernel mints from; a private key pasted on one line (a
+// single-line box took its line breaks out) still signs.
+for (const [name, key] of [["as pasted", KEY], ["on one line", KEY.trim().replace(/\n/g, " ")]] as const)
+  test(`the checker App's id and key, ${name}, are the ones the kernel mints from`, async () => {
+    g = await world({});
+    checkerAnswers(g, { "acme/api": { checks: "write", metadata: "read" } });
+    expect(await g.h.host.secrets.ownerSave("github", "github_checker_app_id", "123456")).toEqual({ ok: true });
+    expect(await g.h.host.secrets.ownerSave("github", "github_checker_app_key", key)).toEqual({ ok: true });
+    const { vault } = g.h.vault;
+    const mints = installApps(githubCodeHost((n) => vault.get(n), { api: g.vendor.url }).app, vault, { api: g.vendor.url });
+    expect(await mints.checker?.token("acme/api", { checks: "write" })).toEqual({ token: "checker-token", app: "123456" });
+    // The install's own App is not set up here, and is not the checker.
+    expect(await mints.install?.token("acme/api", { checks: "write" })).toBeUndefined();
+  });
 
 test("a direct merge asks for workflows only when its PR changes one: an installation short of it still merges the rest as the App", async () => {
   const installed: Record<string, Record<string, string>> = { "acme/api": { contents: "write", metadata: "read" } };
@@ -364,7 +360,14 @@ test("a direct merge asks for workflows only when its PR changes one: an install
     const p = path(r);
     if (p === "/repos/acme/api/installation") return { status: 200, body: { id: 7, permissions: installed["acme/api"] } };
     if (p === "/app/installations/7/access_tokens") return { status: 201, body: { token: "app-token", expires_at: new Date(Date.now() + 3_600_000).toISOString() } };
-    if (p === "/graphql") return { status: 200, body: state };
+    // The changed files ride the merge state: GraphQL names a rename's destination, and the REST list below its source.
+    if (p === "/graphql") {
+      const pullRequest = {
+        ...state.data.repository.pullRequest,
+        files: { pageInfo: { hasNextPage: false }, nodes: files.map((f) => ({ path: f.filename, changeType: f.status.toUpperCase() })) },
+      };
+      return { status: 200, body: { ...state, data: { ...state.data, repository: { ...state.data.repository, pullRequest } } } };
+    }
     if (r.method === "GET" && p === "/repos/acme/api/pulls/7/files") return { status: 200, body: files };
     if (r.method === "PUT" && p === "/repos/acme/api/pulls/7/merge") return { status: 200, body: { merged: true, sha: SHA } };
     return { status: 404, body: {} };
@@ -403,4 +406,20 @@ test("a direct merge asks for workflows only when its PR changes one: an install
   g.vendor.state.answer = (r, n) => (r.method === "GET" && path(r) === "/repos/acme/api/pulls/7/files" ? { status: 503, body: { message: "Server Error" } } : healthy(r, n));
   expect(await g.call("pr_merge", { repo: "acme/api", number: 7, head: SHA })).toMatchObject({ kind: "refused", code: "plan_failed", why: expect.stringContaining("could not read acme/api#7's changed files") });
   expect(mutations(g).filter((r) => path(r) === "/repos/acme/api/pulls/7/merge")).toHaveLength(merged);
+}, 60_000);
+
+test("a repo the owner listed in github_human_repos takes writes as his sign-in, unsigned, though the App is installed; others stay the App's, signed", async () => {
+  const installed = { "acme/api": { issues: "write", pull_requests: "write" }, "acme/web": { issues: "write", pull_requests: "write" } };
+  g = await world({ app: app({ installed }) });
+  answers(g, { installed });
+  await g.setting("github_human_repos", ["Acme/API"]);
+  expect(await g.call("github_issue_comment", { url: "acme/api#7", body: "Looks fixed." })).toMatchObject({ kind: "ok" });
+  expect(await g.call("github_issue_comment", { url: "acme/web#7", body: "Looks fixed." })).toMatchObject({ kind: "ok" });
+  const [listed, other] = mutations(g).slice(-2);
+  expect([path(listed!), listed?.headers.authorization, JSON.parse(listed?.body.toString() ?? "{}").body]).toEqual(["/repos/acme/api/issues/7/comments", OWNER, "Looks fixed."]);
+  expect([path(other!), other?.headers.authorization, JSON.parse(other?.body.toString() ?? "{}").body]).toEqual(["/repos/acme/web/issues/7/comments", APP, `Looks fixed.\n\n${SIGNATURE}`]);
+  // The write record still names the agent that made it; the listed one is recorded as signed with no signature.
+  const rows = await g.h.q(`select account, agent_id is not null as agent, signed from core.writes order by created_at offset ${earlier}`);
+  expect(rows.map((r) => [r.account, r.agent, r.signed?.signature])).toEqual([["default", true, ""], ["app:12345", true, SIGNATURE]]);
+  await g.setting("github_human_repos", []);
 }, 60_000);

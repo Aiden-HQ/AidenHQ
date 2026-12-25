@@ -2,9 +2,24 @@ import { z } from "zod";
 
 export const iso = (d: Date) => d.toISOString();
 export const isoOrNull = (d: Date | null) => (d ? d.toISOString() : null);
-export { taskIdentifier as identifier } from "../../kinds/index.ts";
+import { taskIdentifier as identifier } from "../../kinds/index.ts";
+export { identifier };
 export const Num = z.coerce.number();
 export const Day = 86_400_000;
+/** How many of a Home card's items are listed before the rest. */
+export const PER_CARD = 10;
+const ModelPause = z.object({ kind: z.literal("model"), state: z.enum(["quota", "auth"]), message: z.string() });
+/** The provider plan pause a run's wait record carries (written by the attempt's `sleepUntil`), or none. */
+export const modelPauseOf = (waiting: unknown) => {
+  const w = z.object({ kind: z.string(), pause: ModelPause.optional() }).nullable().catch(null).parse(waiting);
+  return w?.kind === "timer" ? w.pause : undefined;
+};
+/** A task as the Board names it: its id, `T-n` and title. */
+export const taskRef = (t: { id: string; number: number; title: string }) => ({ id: t.id, identifier: identifier(t.number), title: t.title });
+/** `taskRef` of a row read as `id, number, title`. */
+export const taskRefOf = (row: unknown) => taskRef(z.object({ id: z.string(), number: Num, title: z.string() }).parse(row));
+/** An agent as the Board names it. */
+export const agentRef = (a: { key: string; name: string }) => ({ key: a.key, name: a.name });
 
 /** The owner's weekdays after `from` up to and including `to` (YYYY-MM-DD): how long a task has been carried over. */
 export function workdaysBetween(from: string, to: string): number {
@@ -14,11 +29,6 @@ export function workdaysBetween(from: string, to: string): number {
     if (dow !== 0 && dow !== 6) n++;
   }
   return n;
-}
-
-/** Today's date in `tz` as YYYY-MM-DD. */
-export function dayIn(tz: string, at: Date): string {
-  return new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" }).format(at);
 }
 
 /** SQL for one subject's settings revisions by field (`prefix` is an SQL expression such as `'agent:' || g.id`): a JSON
@@ -36,3 +46,6 @@ export const revsOf = <K extends string>(fields: readonly K[]) =>
 /** SQL: the connections a schedule (alias `s`) needs that are not connected, by name: the same test that keeps it quiet (lifecycle/problems.ts), so a routine that skips says why. */
 export const waitingSql = (s: string) =>
   `coalesce((select array_agg(n order by n) from unnest(${s}.needs) n where not exists (select 1 from core.connections c where c.workspace_id = ${s}.workspace_id and c.name = n and c.status = 'connected')), '{}')`;
+
+/** Not snoozed ($1 the workspace, $2 the user, $3 now): a snooze names `task:<id>`, `decision:<id>`, `question:<id>` or `write:<id>` until a time. */
+export const awake = (ref: string) => `not exists (select 1 from core.snoozes z where z.workspace_id = $1 and z.user_id = $2 and z.ref = ${ref} and z.until > $3)`;

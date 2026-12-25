@@ -29,6 +29,29 @@
     "channels": {
       "type": "boolean",
       "description": "its resources are channels or chats a rule can name (default true); false for a mailbox"
+    },
+    "conv": {
+      "type": "string",
+      "pattern": "^(\\{resource\\}:)?\\{thread\\}$",
+      "description": "the conversation key after the prefix: {resource}:{thread} (default), or {thread} alone where the vendor's thread ids stand for themselves (a mailbox's)"
+    },
+    "clear": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tool",
+        "args"
+      ],
+      "properties": {
+        "tool": {
+          "type": "string",
+          "description": "a tool of the source's connection that takes what asked for the agents off a conversation whose task closed (it must be one Intake's manifest `calls` grants)"
+        },
+        "args": {
+          "type": "object",
+          "description": "its arguments: a value of exactly {thread} (the conversation's key after the prefix) or {account} is filled in; the others pass as written"
+        }
+      }
     }
   }
 }

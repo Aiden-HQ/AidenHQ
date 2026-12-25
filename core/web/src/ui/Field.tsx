@@ -17,7 +17,7 @@ export const Input = ({ className = "", ...rest }: InputHTMLAttributes<HTMLInput
 
 export function Select<T extends string>({ value, options, onChange, className = "", ...rest }: { value: T; options: readonly (readonly [T, string])[]; onChange: (v: T) => void } & Omit<SelectHTMLAttributes<HTMLSelectElement>, "value" | "onChange">) {
   return (
-    <select className={`ui-select ${className}`} value={value} onChange={(e) => onChange(e.target.value as T)} {...rest}>
+    <select className={`ui-select ${className}`} value={value} onChange={(e) => { const hit = options.find(([v]) => v === e.target.value); if (hit) onChange(hit[0]); }} {...rest}>
       {options.map(([v, name]) => (
         <option key={v} value={v}>{name}</option>
       ))}

@@ -1,10 +1,11 @@
+import { HostFns } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { randomBytes } from "node:crypto";
-import { APP_BODY_CAP, AppRequestRefused, type AppPort, type AppResponse } from "../../launcher/protocol.ts";
+import { APP_BODY_CAP, APP_REQUEST_MAX, type AppRequest, AppRequestRefused, type AppPort, AppResponse } from "../../launcher/protocol.ts";
 import type { AttemptRef, WorkspaceId } from "../kinds/index.ts";
-import { agentSigner, accessView, HostRefused, knownRoles, lockRole, setRole, type LiveCall, type LoadedModule, type ModuleHost, type Vault } from "../modhost/index.ts";
+import { accessView, GATE_HEADER, HostRefused, knownRoles, setRole, type LiveCall, type LoadedModule, type ModuleHost, type Vault } from "../modhost/index.ts";
 import type { warehouseReader } from "../sources/index.ts";
-import type { Store } from "../store/index.ts";
+import { lockAppRole, type Store } from "../store/index.ts";
 import { agentProbes, authorize, checkRead, METHODS } from "./app-api.ts";
 import { appGone, firstDeployPending } from "./app-gone.ts";
 import { errText } from "../kinds/index.ts";
@@ -19,6 +20,8 @@ export type AppsData = {
   store: Store;
   vault: Vault;
   port: AppPort;
+  // The gate's pass door: the one way the kernel's own requests reach an app.
+  door: AppDoor;
   reader: ReturnType<typeof warehouseReader>;
   /** Writes and removes a bounded export file in the calling attempt's own workspace; absent when no launcher runs. */
   workspace?: WorkspaceFiles;
@@ -27,6 +30,28 @@ export type AppsData = {
   /** How long one call waits for a run before it answers with the run's handle (tests shorten it). */
   runWaitMs?: number;
 };
+
+/** Who the kernel's request is for at the app: an agent, its role, and the methods (and for one API call, the path) it may use. */
+type As = { agent: string; role: "admin" | "member"; methods: string[]; path?: string };
+/**
+ * One request to one app, as one agent, through the gate's pass door (`POST /v1/request`): the gate signs the agent's token and
+ * sends the request to `address`, and answers with the launcher's request envelope, the token scrubbed from it. Refused before
+ * sending (AppRequestRefused: the app never saw it), or any other failure (the outcome is unknown).
+ */
+export type AppDoor = (app: string, address: string, as: As, request: AppRequest, o: { timeoutMs: number }) => Promise<AppResponse>;
+export function gateDoor(o: { url: string; secret(): string }): AppDoor {
+  const base = o.url.replace(/\/$/, "");
+  return async (app, address, as, request, { timeoutMs }) => {
+    if (timeoutMs <= 0) throw new AppRequestRefused("the call's time ran out before it was sent");
+    const body = JSON.stringify({ app, address, as, request, timeoutMs: Math.min(Math.ceil(timeoutMs), 10 * 60_000) });
+    if (Buffer.byteLength(body) > APP_REQUEST_MAX) throw new AppRequestRefused(`the request is over ${APP_REQUEST_MAX} bytes`);
+    // The gate's own deadline is the call's; this one only outlasts it, so the gate's answer (with what it knows) comes first.
+    const r = await fetch(`${base}/v1/request`, { method: "POST", body, headers: { [GATE_HEADER]: o.secret(), "content-type": "application/json" }, signal: AbortSignal.timeout(timeoutMs + 5_000) });
+    if ([400, 404, 409, 413].includes(r.status)) throw new AppRequestRefused(`the gate didn't send it (${r.status}): ${(await r.text()).slice(0, 500)}`);
+    if (!r.ok) throw new Error(`the gate's request to ${app} failed (${r.status}): ${(await r.text()).slice(0, 500)}`);
+    return AppResponse.parse(await r.json());
+  };
+}
 
 /** The one channel from a module into an attempt's workspace: a name the kernel made and bytes the kernel bounded. */
 export type WorkspaceFiles = {
@@ -45,15 +70,12 @@ export type ExportAuthority = (ref: AttemptRef, write: () => Promise<void>) => P
 const SESSION_HEADERS = new Set(["set-cookie", "set-cookie2"]);
 const HEADER_CAP = 4096;
 const SCRIPT = /^[a-z0-9][a-z0-9:_-]{0,63}$/;
-// A script may run up to 10 minutes (legacy's limit), but one tool call lasts at most 300 s (the manifest's `timeout_s` cap): a call waits
+// A script may run up to 10 minutes, but one tool call lasts at most 300 s (the manifest's `timeout_s` cap): a call waits
 // RUN_WAIT_MS for the run, then answers `running` with the run's handle, and `app_run_result` with that handle waits again.
 const RUN_LIMIT_MS = 600_000;
 const RUN_WAIT_MS = 240_000;
 // A finished run's result stays readable this long.
 const RUN_KEEP_MS = 3_600_000;
-const ROLE = /^[a-z][a-z0-9-]{1,30}$/;
-const NAME = z.string().regex(/^[a-z][a-z0-9-]{1,30}$/);
-const EMAIL = z.string().max(200).transform((e) => e.trim().toLowerCase()).pipe(z.string().regex(/^[^@\s]+@[^@\s]+$/));
 
 const Declared = z.object({
   repo: z.string().optional(),
@@ -72,7 +94,7 @@ const Declared = z.object({
 });
 
 export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
-  const declared = (m: LoadedModule) => m.manifest.apps_host === true;
+  const declared = (m: LoadedModule) => m.manifest.powers?.includes("apps_host") === true;
   const add = <S extends z.ZodType>(name: string, args: S, run: (call: LiveCall, a: z.infer<S>) => Promise<unknown>) => host.registerHostFn(name, args, (call, a) => run(call, args.parse(a)), declared);
 
   // The calling agent: the attempt's, or the agent a call outside an attempt was filed as; an app's own call carries the app.
@@ -100,44 +122,41 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
     return who.key === app.owner || who.module === call.module.name;
   };
 
-  add("apps.who", z.strictObject({}), async (call) => whoOf(call));
+  add("apps.who", HostFns["apps.who"].args, async (call) => whoOf(call));
 
   // `tried`: the module's deploy history holds a deploy of the app (what its first-deploy answer must tell apart).
-  const Deliver = z.strictObject({ tried: z.boolean().optional(), name: NAME, method: z.enum(METHODS), path: z.string().max(2000), body: z.unknown().optional(), role: z.enum(["admin", "member"]).optional() });
-  // One request to the app as `agent`, signed for exactly that method and path; `hide` takes the token out of what came back.
+  // One request to the app as `agent`, its token (the gate's) for exactly that method and path and scrubbed from the answer.
   async function send(app: Awaited<ReturnType<typeof appOf>>, agent: string, req: { method: (typeof METHODS)[number]; path: string; body?: unknown; deadline: number }, role: "admin" | "member") {
     if (app.gen === null) throw new HostRefused(`app ${app.name} ${app.pending}`);
     if (!app.address) throw new HostRefused(`app ${app.name} isn't running: deploy or restart it first`);
-    const request = d.port.request;
-    if (!request) throw new HostRefused("this install's deploy port cannot reach an app's API");
     const base = "http://app.invalid";
     const url = new URL(base + req.path);
     if (url.origin !== base || url.pathname !== req.path.split("?")[0]) throw new HostRefused(`bad path ${req.path}`);
-    const token = agentSigner(d.vault)(app.name, agent, { role, methods: [req.method], path: url.pathname });
-    const hide = (s: string) => s.replaceAll(token, "***");
-    const headers: Record<string, string> = { "x-aidenhq-identity": token, accept: "application/json" };
+    const headers: Record<string, string> = { accept: "application/json" };
     const body = req.body === undefined ? undefined : typeof req.body === "string" ? req.body : JSON.stringify(req.body);
     if (body !== undefined) headers["content-type"] = "application/json";
     let res: AppResponse;
     try {
-      res = await request(app.name, app.gen, { method: req.method, path: `${url.pathname}${url.search}`, headers, ...(body !== undefined ? { body } : {}) }, { timeoutMs: req.deadline - Date.now() });
+      // The address the kernel routes now (or, for a probe of a candidate, the one the launcher named a moment ago): the gate
+      // sends to it as given, as it does a visitor's request.
+      res = await d.door(app.name, app.address, { agent, role, methods: [req.method], path: url.pathname }, { method: req.method, path: `${url.pathname}${url.search}`, headers, ...(body !== undefined ? { body } : {}) }, { timeoutMs: req.deadline - Date.now() });
     } catch (e) {
-      if (e instanceof AppRequestRefused) throw new HostRefused(hide(`${app.name} API call not sent: ${e.message}`));
+      if (e instanceof AppRequestRefused) throw new HostRefused(`${app.name} API call not sent: ${e.message}`);
       // Not a refusal: the request may have reached the app, so its outcome is unknown.
-      throw new Error(hide(`${app.name} API call failed: ${errText(e)}`));
+      throw new Error(`${app.name} API call failed: ${errText(e)}`);
     }
-    return { res, hide };
+    return { res };
   }
   async function deliver(app: Awaited<ReturnType<typeof appOf>>, agent: string, req: { method: (typeof METHODS)[number]; path: string; body?: unknown; deadline: number }, role: "admin" | "member") {
-    const { res, hide } = await send(app, agent, req, role);
+    const { res } = await send(app, agent, req, role);
     const out: Record<string, string | string[]> = Object.create(null);
     for (const [k, v] of Object.entries(res.headers)) {
       const key = k.toLowerCase();
       if (SESSION_HEADERS.has(key)) continue;
-      const values = (Array.isArray(v) ? v : [v]).map((x) => hide(String(x))).filter((x) => x.length <= HEADER_CAP);
+      const values = (Array.isArray(v) ? v : [v]).map(String).filter((x) => x.length <= HEADER_CAP);
       if (values.length) out[key] = values.length === 1 ? (values[0] ?? "") : values;
     }
-    const text = hide(res.body).slice(0, APP_BODY_CAP);
+    const text = res.body.slice(0, APP_BODY_CAP);
     let parsed: unknown = text;
     try {
       parsed = JSON.parse(text);
@@ -148,7 +167,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
   }
 
   // `app_query`: GET under the app's `api.reads`, as a read-only identity named for the calling agent, for any agent granted it.
-  add("apps.query", z.strictObject({ tried: z.boolean().optional(), name: NAME, path: z.string().max(2000) }), async (call, a) => {
+  add("apps.query", HostFns["apps.query"].args, async (call, a) => {
     const who = await whoOf(call);
     const app = await appOf(a.name, who, a.tried);
     try {
@@ -164,7 +183,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
   // api.callers. Bound to GET on that one path; only the status and whether the body was JSON come back, never the body.
   // `gen`: a candidate generation not routed yet (a deploy's checks run before the route): the launcher reaches it by generation,
   // and only while it is the one running now.
-  add("apps.agent_probe", z.strictObject({ name: NAME, gen: z.number().int().positive().optional() }), async (call, a) => {
+  add("apps.agent_probe", HostFns["apps.agent_probe"].args, async (call, a) => {
     const who = await whoOf(call);
     if (who.app !== undefined && who.app !== a.name) throw new HostRefused(`app ${who.app} looks only at itself, not at app ${a.name}`);
     let app = await appOf(a.name, who);
@@ -223,7 +242,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
   };
 
   // `app_api`: the app's own API as an agent its declaration lists in `api.callers`, within its paths.
-  add("apps.api", Deliver, (call, a) =>
+  add("apps.api", HostFns["apps.api"].args, (call, a) =>
     before(async () => {
       const who = await whoOf(call);
       const app = await appOf(a.name, who, a.tried);
@@ -253,7 +272,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
     if (r.failed !== undefined) throw r.failed.error;
     return r.outcome!;
   };
-  add("apps.exec", z.strictObject({ name: NAME, script: z.string(), gen: z.number().int().positive() }), (call, a) => before(async () => {
+  add("apps.exec", HostFns["apps.exec"].args, (call, a) => before(async () => {
     const who = await whoOf(call);
     const app = await appOf(a.name, who);
     if (who.app !== undefined || who.key !== app.owner) throw new HostRefused(`only ${app.name}'s owner (${app.owner}) can run commands in it`);
@@ -274,7 +293,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
     return answer(id, r);
   }));
   // `app_run_result`: the run's result when it has finished, else (after one call's wait) `running` again. A run is lost when the kernel restarts.
-  add("apps.exec_result", z.strictObject({ name: NAME, handle: z.string().regex(/^run_[0-9a-f]{16}$/) }), (call, a) => before(async () => {
+  add("apps.exec_result", HostFns["apps.exec_result"].args, (call, a) => before(async () => {
     const who = await whoOf(call);
     const app = await appOf(a.name, who);
     if (who.app !== undefined || who.key !== app.owner) throw new HostRefused(`only ${app.name}'s owner (${app.owner}) can read a command's result in it`);
@@ -304,14 +323,14 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
     if (!rows[0]?.host) throw new HostRefused(`${name} isn't a shared app: it has no people roles`);
     return { who, app, host: String(rows[0].host), defaultRole: String(rows[0].default_role) };
   };
-  add("apps.roles", z.strictObject({ name: NAME }), async (call, a) => {
+  add("apps.roles", HostFns["apps.roles"].args, async (call, a) => {
     const s = await shared(call, a.name);
     const v = await accessView(d.store.pool, d.ws, a.name, s.host);
     // `roles` are the role definitions (core blocked, member, admin, the roles the app declares in its module's `apps:` entry (`roles:`), and any other role already in use, with meanings).
     return { app: a.name, host: s.host, default_role: v.default, roles: v.roles, assignments: v.assignments.map((r) => ({ email: r.email, role: r.role })) };
   });
   // Whether an enabled app exists and where it is shared (its host), for a tool that files something about an app for a caller who need not maintain it.
-  add("apps.sharing", z.strictObject({ name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/) }), async (_call, a) => {
+  add("apps.sharing", HostFns["apps.sharing"].args, async (_call, a) => {
     const { rows } = await d.store.pool.query(
       "select c.host from core.apps p left join core.app_access c on c.workspace_id = p.workspace_id and c.app = p.name where p.workspace_id = $1 and p.name = $2 and p.enabled",
       [d.ws, a.name],
@@ -320,13 +339,13 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
   });
   // The one check that matters: the request's requester is an admin of the app now. The worker names the requester from its
   // own record of the request; the platform's rule is then applied here, to the live roles.
-  add("apps.role_set", z.strictObject({ name: NAME, requester: EMAIL, email: EMAIL, role: z.string().regex(ROLE).nullable(), request: z.string().max(40).optional() }), async (call, a) => {
+  add("apps.role_set", HostFns["apps.role_set"].args, async (call, a) => {
     const s = await shared(call, a.name);
     // The admin check and the write are one transaction, the requester's rows share-locked: a role revoked or an account disabled
     // meanwhile waits for this to finish, and no change lands on a request whose requester stopped being an admin.
     return d.store.tx(async (tx) => {
       // The Access page's order first: both people's locks, sorted, before any row lock.
-      for (const person of [...new Set([a.requester, a.email])].sort()) await lockRole(tx, d.ws, a.name, person);
+      for (const person of [...new Set([a.requester, a.email])].sort()) await lockAppRole(tx, d.ws, a.name, person);
       await tx.query("select 1 from core.app_roles where workspace_id = $1 and app = $2 and email = $3 for share", [d.ws, a.name, a.requester]);
       await tx.query("select 1 from core.users where workspace_id = $1 and lower(email) = $2 for share", [d.ws, a.requester]);
       if (!(await adminNow(tx, a.name, a.requester))) throw new HostRefused(`${a.requester} is not an admin of ${a.name} now: the request cannot change anyone's role`);
@@ -337,7 +356,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
   });
 
   // The warehouse read: one statement as the agents' reader login (the views granted to agents, nothing else).
-  add("warehouse.read", z.strictObject({ sql: z.string().min(1).max(100_000), params: z.array(z.unknown()).max(20).default([]), search_path: z.array(z.string()).max(4).optional() }), async (call, a) => {
+  add("warehouse.read", HostFns["warehouse.read"].args, async (call, a) => {
     const rows = await d.reader.query(a.sql, a.params, { timeoutMs: Math.min(15_000, Math.max(1, call.deadline - Date.now())), ...(a.search_path ? { searchPath: a.search_path } : {}) });
     return { rows };
   });
@@ -347,7 +366,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
   // writes only the JSON Lines it counted, so the returned file and last seq always agree.
   const EXPORT = { rows: 20_000, bytes: 32 * 1024 * 1024, file: 32 * 1024 * 1024 };
   const Exported = z.object({ n: z.union([z.string(), z.number()]), r: z.string().nullable() });
-  add("apps.workspace_export", z.strictObject({ sql: z.string().min(1).max(100_000), params: z.array(z.unknown()).max(20).default([]), rows: z.number().int().min(1).max(EXPORT.rows), bytes: z.number().int().min(1).max(EXPORT.bytes) }), async (call, a) => {
+  add("apps.workspace_export", HostFns["apps.workspace_export"].args, async (call, a) => {
     const ref = call.ref, box = ref?.box;
     if (!ref || !box) throw new HostRefused("an export writes into the calling agent attempt's own workspace, and this call has none: use source_new");
     if (!d.workspace) throw new HostRefused("this install runs no launcher, so an export has no workspace to write");

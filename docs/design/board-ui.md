@@ -14,48 +14,64 @@ and type, grids that add columns, never a narrow column in the middle of a big s
 
 ## The five doors
 
-The top bar (`TopNav`) holds five doors, then Search (⌘K) and Ask Aiden (⌘J, from anywhere). Home carries the Needs-you
-count; Agents carries a live dot while agents work and today's spend. A door with several pages has a sidebar on its left
+The top bar (`TopNav`) holds five doors, then Search (⌘K) and Ask Aiden (⌘J, from anywhere). It carries no shortcut hints
+and no spend; Help lists the keys and Costs shows the money. Home carries the count of what the agents ask of the owner;
+Agents carries a live dot while agents work. A door with several pages has a sidebar on its left
 (`sidebarOf` in `Shell.tsx`); on a phone a bottom bar replaces the top bar's doors. The Settings door has its own category nav.
 
 | Door | Routes | Holds |
 | --- | --- | --- |
-| Home | `#/`, `#/approvals/<id>` | Greeting, Get started, Your day, Needs you, You're waiting on, Today, Since you last looked, Your team. `#/approvals/<id>` opens that card in Home's drawer. |
-| Tasks | `#/tasks[?view=mine\|delegated\|planning\|all]`, `#/tasks/scheduled`, `#/t/<id>`, `#/r/<id>` | Mine, Delegated, Planning (the owner's five columns) and All (Planning plus Needs attention, with the agents' working and queued work in Today and their done today in Done), then Scheduled; a task's page and a run's trace open over the page beneath. |
-| Agents | `#/agents`, `#/agents/t/<key>[/c/<chat>]`, `#/agents/all[/<key>[/<tab>]]`, `#/agents/hire`, `#/agents/modules[/<name>[/<tab>]]`, `#/agents/library`, `#/agents/costs`, `#/agents/flow`, `#/agents/decisions`, `#/agents/m/<id>[/<sub>]` | Teammates, All agents, Hire, Modules, Library, Costs, Flow, Decisions, then each enabled module's pages under "Features". |
-| Connections | `#/connections`, `#/connections/add`, `#/connections/setup/<module>` | Outside systems only: every connection's tile, Add connection, Organisation, setup flows. No AI-model sign-in lives here. |
-| Settings | `#/settings[/<page>]` | You (General, Notifications, Accounts and devices), Agents (Model and provider, Autonomy, Spend), System (Updates, Board access). |
+| Home | `#/`, `#/approvals/<id>` | What the agents ask, the owner's to-dos and day, and the team ([Home](#home)). `#/approvals/<id>` opens that card in Home's drawer. |
+| Tasks | `#/tasks[?view=mine\|delegated\|planning\|all]`, `#/tasks/scheduled`, `#/t/<id>`, `#/r/<id>` | Mine, Delegated and All; Planning (the owner's five columns) opens from "Plan my week". All is Planning plus Needs attention, with the agents' working and queued work in Today and their done today in Done. Then Repeats; a task's page and a run's trace open over the page beneath. |
+| Agents | `#/agents`, `#/agents/t/<key>[/c/<chat>]`, `#/agents/all/<key>[/<tab>]`, `#/agents/add[?view=installed]`, `#/agents/modules/<name>[/<tab>]`, `#/agents/costs`, `#/agents/flow`, `#/agents/decisions`, `#/agents/m/<id>[/<sub>]` | Team and Add; "Manage" (Costs, Flow, Decisions); under "Apps" the set-up pages you work in, then "More apps". A page about one agent opens from that agent. |
+| Connections | `#/connections`, `#/connections/add`, `#/connections/setup/<module>` | Outside systems only: what needs the owner, what is connected, services to add (with their saved copy in each one's details), adding in two steps, Organisation, setup flows. No AI-model sign-in lives here. |
+| Settings | `#/settings[/<page>]` | You (General, Notifications, Accounts and devices), Agents (Model and provider, Autonomy, Spend), System (System parts, Updates, Board access). |
 
 Also `#/help`, `#/sign-in` and `#/consent` (no door).
 
 - **Teammates** live in their own namespace, `#/agents/t/<key>`, so no agent key can collide with a page name; `#/agents/all/<key>`
-  is the agent's page (Overview, Activity, Handbook, Settings tabs).
-- **Redirects:** `MOVED` in `App.tsx` rewrites an old address once, with `replaceState`: `#/team…`, `#/agents/<key>`,
-  `#/insight/…` and `#/tasks/(costs|flow|decisions)`, `#/fleet/library`, `#/reviews[/…]`, `#/settings/(connections|modules)`,
-  `#/setup/<module>`, and the retired `#/tasks/sessions…` and `#/apps…` (both land on Agents). `#/t/`, `#/approvals/` and
-  `#/r/` never move, because agents' messages link them. Add a row for each address a change moves; delete none that a
-  message could still carry.
-- Settings › Skills is the list of skills every agent gets (the setting `agent_skills_all`; the Library adds more); Settings › Modules is the Modules page.
+  is the agent's page (Overview, Activity, Handbook, Settings tabs, and Chat for a teammate).
+- **Redirects:** `MOVED` in `pages.tsx` rewrites, once with `replaceState`, the moved addresses that stored links still carry
+  (`#/agents/hire`, `#/agents/library`, `#/agents/modules`, `#/agents/all`, `#/fleet/library`, `#/settings/connections[/add]`, `#/setup/<module>` and `#/c/<task>`: a source's reconnect link, a chat link in a
+  message). Nothing builds them any more; the rows stay, because a link already sent cannot be rewritten. `#/t/`, `#/approvals/` and `#/r/` never move. A
+  change that moves an address repoints everything that builds it and adds a row for the links already stored; the older board's addresses are retired.
+- Settings › Skills is the list of skills every agent gets (the setting `agent_skills_all`; the Library adds more); agents, repeating tasks and apps are added under the Agents door, on Add.
+- **Words.** A person reads four nouns: agent, task (once or repeating), app and connection. Code, developer docs, the CLI
+  and the manifest say "module". The board's lint rule `board/no-retired-noun` keeps the old nouns out. The names of a state (Ready, Working,
+  Not set up, Needs you, Waiting on someone and the rest) are defined once, in `core/sdk/src/state-names.ts`.
 
 ## Talking to the kernel
 
-- **One typed client:** `core/web/src/kernel.ts` (the fetch wrapper, `SignInRequired`, `HttpStatusError`) and one
-  `kernel-<area>.ts` per area (`-agents`, `-chat`, `-connections`, `-home`, `-modules`, `-settings`, `-tasks`, …). The web
-  imports the contract as types only (`core/src/board/contract.ts`; dependency-cruiser `web-contract-only`), so a shape
-  lives once, in the contract. A component calls a client function, never `fetch`.
-- **Cache:** `queries.ts` names the reads, `cache.ts` holds them; a view shows its last answer while it refetches.
-- **Live updates:** `events.ts` keeps one `EventSource` on `GET /api/events`. An event names what changed, ids only:
-  `approvals`, `tasks`, `chat`, `fleet`, `connections`, `setup`, `home` or `settings`, with the task (and for
-  `connections`, the connection and module) it is about. Views subscribe through `useEvents` / `useLive` and refetch
-  their usual reads; a burst refetches once. On `reset` (the server's log moved past what the stream can replay) every
-  mounted view refetches. While nothing has been heard for 60 s (refused, signed out, buffered by a proxy) one shared
-  backstop refetches the mounted views of a visible page. Live chat text is a second stream per task
-  (`GET /api/tasks/:id/stream`).
+- **One typed client:** `core/web/src/kernel.ts` (`api(key, { params, input })`, `SignInRequired`, `HttpStatusError`) and
+  one `kernel-<area>.ts` per area (`-agents`, `-chat`, `-connections`, `-home`, `-modules`, `-settings`, `-tasks`, …). A call
+  names its route by the contract's key (`api("POST /api/tasks/:id/plan", …)`), and its input and answer take the route's
+  types. The web imports the contract as types only (`core/src/board/contract.ts`; dependency-cruiser `web-contract-only`),
+  so a shape lives once, in the contract. A component calls a client function, never `fetch`.
+- **Cache:** `queries.ts` names the reads (`QUERIES` and factories such as `taskQuery(id)` or `settingsQuery(scope)`), each
+  with the live events that change it (`on`); `cache.ts` holds them and `useQuery(query)` reads one. A view shows its last
+  answer while it refetches.
+- **Live updates:** `events.ts` keeps one `EventSource` on `GET /api/events`, opened by the signed-in frame. An event names
+  what changed, ids only: `approvals`, `tasks`, `chat`, `fleet`, `connections`, `setup`, `home`, `settings`, `updates` or
+  `apps`, with the task (and for `connections`, the connection and module) it is about. It refetches the active queries
+  that list it, after their `settleMs` of quiet (a burst refetches once, at least every 6 s); a `scoped` query (a task, a
+  chat) ignores an event naming another task. A refetch that finds a read still running waits for it, then reads once
+  more. A view that needs the event itself (a sign-in waiting on its own connection) uses `subscribe`. On `reset` (the
+  server's log moved past what the stream can replay) every active query refetches. While nothing has been heard for
+  60 s (refused, signed out, buffered by a proxy) one shared backstop refetches them on a visible page. Live chat text is
+  a second stream per task (`GET /api/tasks/:id/stream`).
+- **Sign-out:** a 401 `signed_out` from any read (`kernel.ts` `onSignedOut`) makes App show Sign in in place of the whole
+  frame, so nothing is left to ask the kernel again; the cache is cleared. A sign-in reloads the page. A form's wrong
+  password answers 401 with its own code and stays the form's answer.
+- **Frame services:** `go` (route.ts), `useMobile()` (util.ts) and `toast` (toast.ts, drawn by the frame) are imports,
+  not props.
 - **Saves:** every setting, agent field, grant, schedule and module toggle saves through `POST /api/settings`, carrying the
   `base` revision of each subject the page showed. A card keeps one local draft and one Save/Discard bar; after Save the
   bar is a receipt ("Saved", with Undo for 30 s and in the page's History row; `POST /api/settings/undo`). A stale `base`
   is refused as `stale_base`: the card shows "Changed elsewhere: <value>" with "Use <theirs>" (drop the draft, take the
-  current value) and "Keep mine" (re-save the draft on the new base), and keeps the draft until one is chosen. A setting
+  current value) and "Keep mine" (re-save the draft on the new base), and keeps the draft until one is chosen. An agent's
+  text fields (rules, handbook, title, description) keep each edited field's text with the revision it was read at
+  (`useFieldDrafts`): an untouched field follows the page, an edited one stays and offers the same two choices alone. A map
+  or list setting edited as JSON holds Save while its text does not parse. A setting
   the host applies shows "Applying…", or "Saved. Applies when the updater is running." when no updater is connected.
   Forms render from the setting's declaration (`SettingDecl`): a segmented choice for two to four values, a number with its
   bounds checked before Save, a URL, a list.
@@ -172,28 +188,67 @@ or px font sizes outside `tokens.css`, and no class the kit replaced (`legacy-cl
 
 ## Home
 
-`Home.tsx`, one read (`GET /api/home`), top to bottom: the greeting, **Get started** while anything is left, **Your day** (New
-and Upcoming tiles), then two rows of two equal halves: **Needs you | You're waiting on**, then **Today | Since you last
-looked** (stacked on a phone in that order), then Your team: only teammates (an agent with a `teammate:` block), each tile its name with its job beneath and its state in words (`teamStrip`); hidden staff never appear. A block with no data is left out, never shown empty.
+`Home.tsx`, one read (`GET /api/home`). While setup is left: the greeting with what is next, **Get started**, and the roster
+(every teammate's face, opening that teammate). After it: a warning banner while no channel can reach the owner (one line,
+**Set up** opens Settings › Notifications; see [work](work.md#owner-notices)), the greeting, then two columns
+from 1180 px (one below it): the list card, what needs the owner, and a rail of what to know, **Today** over **You're waiting on**,
+one line a row. The rail ends about where the list does: You're waiting on shows as many rows as fit, the rest behind "Show more".
+Today folds finished meetings behind "Show N earlier". A column with nothing in it is not drawn. Then the team, a tile each with their name, job and state (`HomeTeam.tsx`; hidden staff never appear; two per row on a
+phone). A teammate who can't work says "Not set up": everyone with no model, else one whose connections are missing. A block
+with no data is left out, never shown empty. A source that was never connected shows no error; a lost one does.
 
-- **One row component** (`DigestRow`, `ui/DigestList.tsx`) draws every list: one line, ~40px; the whole row is the click
-  target and opens a right-hand drawer (`ui/RowDrawer.tsx`) with every action; hover buttons lie over the row's right end
-  (a touch screen has none; the drawer has them all).
-- **Needs you** holds everything waiting on the owner: teammates' asks, approval cards, handed-back tasks, and people waiting
-  on a reply (`needs-response`). Each card lists the newest ten; "View all N" expands in place. Approve, Reject (with a
-  reason) and Later are in the drawer; `#/approvals/<id>` opens one card.
-- **Keys** (`needs.ts`): J/K move, Enter opens, E does the row's main action, S is Later. Off while typing or with another
+- **The list card** (`HomeRows.tsx`) has two groups, classified in one query (`NeedRow.group`, `board/reads/needs.ts`):
+  - **Your agents are asking**: module questions, agent questions, approvals, unconfirmed sends, failed and stopped work, and
+    a problem raised to the owner (an incident, or no agent can run). Live module questions first,
+    then questions and approvals newest first, then the rest. The badge, the greeting's count and a tile's "Needs you" are
+    this group's size (`Needs.asks`), and it is never paged.
+  - **Your to-dos**: the owner's own tasks: first those a blocked agent task waits on ("An agent is waiting"), then any an agent
+    filed under its own task, `needs-response` and, after setup, the tasks of Today, once each; put-off rows and `waiting-on`
+    tasks are out. The first ten show, "Show more" reads on. A tick closes the task as done and × dismisses it, each with
+    Undo; on a touch screen "⋯" opens the drawer, which has Later.
+  - **Dismiss** closes a row's task as cancelled, with Undo (Reopen on an agent's task), on every row whose task can close (`NeedRow.closes`): the owner's
+    tasks, questions, failed and stopped work. A chat never closes, so its rows have no Dismiss.
+- **Parked work** (`board/reads/stopped.ts`) is the owner's own (filed by them on the Board or from a connected app, or
+  started by their words, whoever opened its chat) and the settler's `settle:` tasks, which nothing else tells them of.
+  Work stopped for one cause they can fix (a provider's credit or sign-in, the spend limit, a connection) is one row per
+  cause and account: the cause, how many tasks wait, its one button and a link to each. Each has Try again,
+  except under the spend limit, where work continues by itself (`work/capped.ts`); after a provider's fix one that works starts
+  the rest (`work/retries.ts`), and the row says so. Settle work with no such cause is one
+  row, "Some work stopped and needs another try."; the owner's is a row per task. A row stays while its work is parked,
+  whatever else runs, and has no Later.
+- **A row is answered on the row** where the row shows all of it: an approval whose card is complete and short, up to three
+  options of a question whose whole text shows on the row, a module question (beside its quote, off at its deadline), Try again, Carry on (posted as a comment).
+  Otherwise its button or title opens the right-hand drawer (`HomeDrawer.tsx`) with every action. A row links to its source
+  where the task carries an address. One button on the page is filled: the first ask's.
+  Each row's words come from the kernel (`NeedRow.title` and `why`; failed and stopped work use `reads/failure.ts`); a task
+  whose runs failed is counted once however many wait for a retry, and asks and cards are never merged.
+- **A card shows the content first** (`board/reads/write-card.ts`): To, From, Subject and text for a send, the event's
+  fields, else every argument by name. **Approve is one tap only when the kernel marks the card `complete`**: every argument
+  is on it, unshortened and readable. An argument the layout does not know, an id that points at content held elsewhere,
+  nested data, attachments, a cut value, hidden characters or a plan with more than one changing request make it
+  incomplete, and Approve stays off until "Show full
+  request" is opened. The decision is bound to the digest of the whole request either way. While Approve is blocked the
+  primary button is "Show full request", which opens and scrolls to it. The reviewer's line is amber only when it objected
+  (`review.concern`).
+- **A chat** says which tool runs now (the stream's `step` event: names only, never arguments), why a failed run stopped with
+  one action for that cause (`board/reads/failure.ts`; the raw reason under "Technical details"), and shows the files a run
+  attached inside its reply (`core.attachments.attempt_id`), from the signed-in attachment route. Answers have Copy.
+- **On a phone** an install sheet shows once after setup (`InstallSheet.tsx`); a tapped notification opens its card, else its
+  task. An answer cannot be taken back: Home's row sends on the tap of an option, the drawer picks first and sends with a second tap, and neither has an Undo.
+- **Keys** (`needs.ts`): J/K move, Enter opens, E does the row's main action, X dismisses, S is Later. Off while typing or with another
   layer open. Later hides a row until 08:00 next day, per account, with Undo.
-- **Since you last looked:** the window is per visit; the cursor moves once the digest has been on screen. A window past the
-  server's limit says "Showing the last 14 days".
 
 ## Tasks
 
 `Tasks.tsx` (`#/tasks`): a tool row (tabs, Project | Source | Agent filters, List | Board) over one card of sections.
 
 - **Mine** is what is assigned to the owner (`own-tasks.ts`): New, Today, Upcoming, Later. **Delegated** is the kernel's lanes:
-  Working, Waiting on you, Blocked, Queued, Done today. **All** is the full board. **Scheduled** (`#/tasks/scheduled`) lists
-  routines with Run now and Pause. Saved boards do not exist.
+  Working, Waiting on you, Blocked, Queued, Done today. **All** is the full board. **Repeats** (`#/tasks/scheduled`) is the one
+  list of repeating tasks, a line each under column names: agent, time, next run and last run (its words are the link to the
+  run). The time is the button that changes it, with a picker (how often, which days, at what time; Custom for any other
+  schedule); Run now and Pause sit on the row, and Stop repeating, for a task the owner
+  made, is in its "…" menu. One an official module declares says "Comes with AidenHQ" behind the name; those it declares
+  `maintenance: true` are folded away at the end. Planning links to it (key R). Saved boards do not exist.
 - A row is Home's `DigestRow` in columns; the assignee chip opens `AssignPicker` (one component for every trigger: a
   suggested agent, You, then every agent; handing a Working task to another agent confirms first; every assign ends in a toast
   with Undo).
@@ -203,27 +258,46 @@ looked** (stacked on a phone in that order), then Your team: only teammates (an 
 
 ## Agents
 
-A teammate is an agent with a `teammate:` block (its module's); the rest are hidden staff behind one. The owner meets
-teammates as "Name · Role" everywhere (`TeammateChip`: Home's team, Teammates, Hire, chat headers, the "@" list, the palette and the assign picker); hidden staff appear only under All agents and in a teammate's "behind" list. A module identity that takes no task (`calls.as`) is `internal: true`.
+A teammate is an agent with a `teammate:` block (its module's: `job`, `does`, the plain line its card shows, and a `sample`
+shown only marked as an example); the rest are hidden staff behind one. The owner meets
+teammates as "Name · Role" everywhere (`TeammateChip`: Home, Team, Add, chat headers, the "@" list, the palette and the assign picker); hidden staff appear only under Team's "Behind the scenes" and in a teammate's "behind" list. A module identity that takes no task (`calls.as`) is `internal: true`.
 
-- **Teammates** (`#/agents`) lists them with face and state. A **teammate's page** (`#/agents/t/<key>`) has its chat beside
-  what it does, recent work and how it is set up. Pause pauses only the teammate.
-- **All agents** (`#/agents/all`) lists every agent; an agent's page edits its models, rules, grants, `max_parallel` and handbook
-  (edit and reset; no fork or diff). "Pause every agent" is one save disabling every enabled agent, with Undo.
-- **Hire** lists every catalog teammate, official and marketplace; Add and Home's Get started run one setup sequence
-  (`TeammateSetup`). **Modules** and **Library** add to the team; **Costs**, **Flow** (journeys) and **Decisions** (the write
-  record) say how it is going.
+- **Team** (`#/agents`) is one page: a card per teammate with its state and at most one problem, then "Behind the scenes" with
+  every helper. A teammate's chat is the **Chat tab** of its agent page (`#/agents/t/<key>`, with the other tabs under
+  `#/agents/all/<key>`). On a phone a chat is the whole screen under one header (back, face, name and job, search, "…"):
+  the menu holds the agent's other tabs, its chats and reach, New chat, the chat's Details, Last run and Archive, and Pause.
+  Pause pauses only the teammate; "Pause every agent" is one save, with Undo.
+- **Add** (`#/agents/add`) is one page. **Browse** describes a new agent or finds agents, repeating tasks and apps across
+  sources; **Installed** (`?view=installed`) turns them on and off and sets them up, each opening its page. A module's kind is
+  what it brings (`brings`, from its manifest). A package that only brings a connection is listed under Connections, and
+  system parts under Settings › System parts. Add and Get
+  started run one setup sequence (`TeammateSetup`).
+- **Costs**, **Flow** (journeys) and **Decisions** (the write record) say how it is going.
 - **Module pages** (`#/agents/m/<id>`): a module's `board.pages` views, in the sandboxed frame (`ModuleView.tsx`), listed in the
-  Agents sidebar under Features while the module is on. A page's proposed settings change shows in the bar outside the frame
+  Agents sidebar under Apps once the module is set up (`PageRow.ready`, from what the module declares); "More apps"
+  lists the rest. A page whose module has one agent opens from that agent's page instead (`agentOfPage`). A page's proposed settings change shows in the bar outside the frame
   and saves only on the owner's click, through the same revision API. How a module is built:
   [core/AGENTS.md](../../core/AGENTS.md).
+  Two pages the Board draws itself (`nativePage` in the SDK): **Your apps** and **Browser** (`modules/browser/`). Browser is the
+  screen of the browser the owner and agents share (noVNC over the module's socket), who drives it with a link to the task,
+  one primary button (Take control, then Done; Skip while an agent waits) and "Forget all sign-ins". It reads
+  `browser_state` while open (every 2 s, 20 s when hidden: the module frees a lost viewer's control). A tab is one viewer.
+  On a touch device a hidden input raises the keyboard; paste is typed as keys, so it stays in no remote clipboard.
+  A module with a `turn_on_note` (what it uses, what it lets agents do) asks with it before it is turned on.
+- **Turning on an add-on takes what it `requires` with it**, in one save (one Undo), on every path: a save that would leave
+  one off is refused (`needs_on`) naming each with what it gets and the change to add, so the Board sends them together and an
+  agent tells the owner first. The confirmation says what each is (description and note), folds
+  everything they get under one "What they can do" (open when one is third-party), and links what still has to be connected
+  (turning on connects nothing). One that isn't installed or can't run is named with the fix, and nothing is turned on
+  (`needs_unavailable`). The words come from `core.modules.about`, kept from each manifest so an off module has them.
+  Turning one off does not turn off what needs it: the dialog names those.
 - **The model picker** (`ui/ModelPicker.tsx`) is the one picker everywhere; Settings › Model and provider holds the provider
   choice, its sign-in, reconnect and key, and the role picks.
 
 ## Connections and Settings
 
-- **Connections** shows each connection as a tile; a connection that worked and stopped shows its reconnect state on its own
-  tile (no second banner on this door; elsewhere `ReconnectBanner.tsx` sits above every page). Each detail has "Ingest
-  everything" (`bulk_ingest`).
+- **Connections** ([connections-simple.md](connections-simple.md)): a connection that worked and stopped shows its reconnect
+  state under Needs you (no second banner on this door; elsewhere `ReconnectBanner.tsx` sits above every page). Each detail
+  has "Keep a saved copy" (`bulk_ingest`) and that copy's sources.
 - **Settings** pages are listed in the table above; Autonomy is a three-way choice (`off`, `tier0`, `full`) and Spend holds
   the day, month and per-task limits.

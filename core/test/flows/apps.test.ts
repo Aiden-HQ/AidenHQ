@@ -1,11 +1,14 @@
 import { afterEach, expect, test } from "bun:test";
 import { join } from "node:path";
 import { parseManifest } from "@aidenhq/core-sdk";
-import { appSchema, appSources, appTokenSecret, GATE_HEADER, gateSecret } from "../../src/modhost/index.ts";
+import { appSources, GATE_HEADER, gateSecret } from "../../src/modhost/index.ts";
 import { loginPool } from "../../src/store/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
 import { fixtures, hostWorld, type HostWorld } from "../modhost-world.ts";
-import { testDecl } from "../sources-fixture.ts";
+
+// The vault name of an app's own token.
+const appTokenSecret = (app: string) => `apps/${app}/AIDENHQ_APP_TOKEN`;
+import { testDecl } from "../fixtures/source-world.ts";
 
 // Phase 3b Task 9, the apps' security core: declared apps, their caller credential and write path, their own database
 // login and its source grants, and required ingest from enabled apps' sources.
@@ -157,8 +160,8 @@ test("an app reads only the sources it declares, and only while it declares them
     expect((await pool.query("select count(*)::int as n from src_test.messages")).rows).toEqual([{ n: 0 }]);
     // The tables behind the views, and its own schema is where it writes.
     await expect(pool.query("select * from src_test.message")).rejects.toThrow(/permission denied/);
-    await pool.query(`create table ${appSchema("beta")}.notes (id int)`);
-    expect((await pool.query("select current_setting('search_path') as p")).rows[0]?.p).toBe(appSchema("beta"));
+    await pool.query(`create table app_beta.notes (id int)`);
+    expect((await pool.query("select current_setting('search_path') as p")).rows[0]?.p).toBe("app_beta");
     expect(await a.q("select pg_has_role($1, 'agents_open', 'member') as m", [role])).toEqual([{ m: false }]);
     // Required ingest follows enabled apps' sources.
     expect(await a.tx(async (w) => appSources(w.tx, a.ws))).toEqual(["test"]);
@@ -200,7 +203,7 @@ test("an app name belongs to the module that declared it first", async () => {
 }, 60_000);
 
 test("the apps schema refuses what a manifest may not declare", () => {
-  const base = { protocol: 2, version: "1.0.0", core: "^2.0.0", name: "m", title: "M", description: "A module." };
+  const base = { protocol: 2, version: "1.0.0", core: "^3.0.0", name: "m", title: "M", description: "A module." };
   const errors = (apps: unknown[], tier: "local" | "third-party" = "local") => {
     const r = parseManifest({ ...base, apps }, tier);
     return r.ok ? [] : r.errors;
@@ -209,9 +212,10 @@ test("the apps schema refuses what a manifest may not declare", () => {
   expect(errors([app])).toEqual([]);
   expect(errors([{ ...app, isolation: "trusted", caps: ["NET_ADMIN"] }])).toEqual([]);
   expect(errors([{ ...app, isolation: "trusted" }], "third-party")).toEqual([
-    "apps.dash.isolation is not open to third-party modules: their code runs in the sandboxed tier, so remove it",
-    "apps.dash.owner: a third-party app's owner is one of its own module's agents, and bot is not: declare it under agents",
+    "apps.dash.isolation runs outside the sandbox, so a third-party module may not declare it: remove it",
   ]);
+  // A third-party module's app adds no capability: the manifest refuses it before any launcher start.
+  expect(errors([{ ...app, caps: ["NET_ADMIN"] }], "third-party")[0]).toContain("apps.dash.caps runs outside the sandbox");
   expect(errors([{ ...app, sources: ["github"] }])).toEqual(["apps.0.sources: sources are read through the app's own database login: set database: warehouse"]);
   expect(errors([app, app])).toEqual(["apps: apps declares dash twice"]);
   expect(errors([{ ...app, api: { callers: ["bot"], paths: ["/api"] } }])).toEqual(["apps.0.api: api needs health.url: its origin is where agents' calls go"]);

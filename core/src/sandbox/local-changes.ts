@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync } from "node:fs"
 import { join } from "node:path";
 import { repoParts } from "./codehost.ts";
 
-// Change requests on the bare repos of org `local` (ported from legacy `modules/codehost-local/src/host.ts`): a change is git
+// Change requests on the bare repos of org `local`: a change is git
 // refs in its repo (`refs/changes/<n>/{head,base,opened,meta,merged,closed}`), never a table. Only the kernel runs git here,
 // with hooks, fsmonitor and ext transports off and no global or system config; repo code never runs. A merge squashes the
 // change onto the default branch by compare-and-swap, under the repo's lock, and only once its caller's `verify` accepts

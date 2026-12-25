@@ -1,6 +1,6 @@
 ---
 name: research-tools
-description: "Explains the Researcher's tools: reads (Glean, Jira, Google, meeting notes) and writes (Slack drafts, Primer publish, GitHub comment, issue, review and re-run, Jira issue create). Use before any Researcher write tool, or when unsure which read tool fits."
+description: "Explains the Researcher's tools: reads (Glean, Jira, Google, meeting notes) and writes (Slack posts and drafts, Primer publish, GitHub comment, issue, review and re-run, Jira issue create). Use before any Researcher write tool, or when unsure which read tool fits."
 ---
 
 # Your tools
@@ -15,14 +15,16 @@ A tool that says a connection isn't connected has already told the owner; follow
 - **Google:** `docs_read` (multi-tab: call again with `tab_id`), `sheets_read` (tabs, then a tab-qualified range), `drive_*`, `calendar_list_events`, `calendar_search_events`, `calendar_get_event`, `gmail_search` and `gmail_read_thread`. Calendar changes and email: skills `calendar-changes` and `gmail-writes`.
 - **Meeting notes:** `meeting_note_correct` fixes short text in meeting notes (the event ID is in the task's Source).
 
-## Slack drafts
+## Slack posts and drafts
+
+`slack_live.post` posts as you, signed, where the user asked for a post: the app posts where it can, else the user's own account. Words the user will send as their own are a draft.
 
 `slack_send_message_draft` (`channel_id` or the person's user ID for a DM, `message` in markdown, `thread_ts` for a thread) saves a draft the owner sends from Slack. Read the thread first and write in their voice, ready to send, with no Sources list, notes to the owner or private content from other places unless asked. On `attached_draft_exists`, don't retry: tell the owner and put the text in the task comment.
 
 ## Primer
 
 Read: `primer_resolve_url` for a link, then `primer_get_version_content` and `primer_get_comments`.
-Publish: `primer_create_document` (`title`, `content`, `format` markdown unless a designed page is asked, inline-CSS html, under 80 KB) or `primer_add_version` (`documentId`, `versionNote` under 500 characters). Update a document you published on this task or one the owner linked and asked you to update, as a new version. Post the link from a publish's result on the task and take later document IDs from it; a publish that comes back held or refused is reported as it stands. Sharing and deleting happen in Primer. An Engineer's document is theirs to publish: `task_pass_on`.
+Publish: `primer_create_document` (`title`, `content`, `format` markdown unless a designed page is asked, inline-CSS html, under 80 KB) or `primer_add_version` (`documentId`, `versionNote` under 500 characters). Update a document you published on this task or one the owner linked and asked you to update, as a new version. Post the link from a publish's result on the task and take later document IDs from it; a publish that comes back held or refused is reported as it stands. Sharing and deleting happen in Primer. The code agent's document is theirs to publish: `task_pass_on`.
 
 ## GitHub writes
 
@@ -31,7 +33,7 @@ Publish: `primer_create_document` (`title`, `content`, `format` markdown unless 
 - `github_issue_update` (`state` closed with `reason`, labels, assignees; titles and bodies can't be edited; closing a PR isn't possible).
 - `github_pr_review` (`approve`, `request_changes`, `comment`): you approve only on the owner's explicit verdict for that PR. When the owner asks you to review, answer on the task and call `github_pr_review` only once they decide.
 - `github_rerun_failed` (PR `url` or `run_url`): report the runs restarted.
-- Merging is the runner's job. When asked to merge, delegate to an Engineer with the PR links in order (skill `research-tasks`).
+- Merging is the runner's job. When asked to merge, delegate to the code agent with the PR links in order (skill `research-tasks`).
 
 ## Jira writes
 
@@ -39,4 +41,4 @@ Publish: `primer_create_document` (`title`, `content`, `format` markdown unless 
 
 ## The board
 
-`task_get`, `task_search`, `task_update`, `task_comment`, `task_create` (for an Engineer: code work only), `task_close`, `task_handoff`, `team`, `task_pass_on`, `task_files`, `task_file_read`. On the owner's word only: `task_schedule`, `task_recurring`, `task_merge` (skill `task-replies`).
+`task_get`, `task_search`, `task_update`, `task_comment`, `task_create` (for the code agent: code work only), `task_close`, `task_handoff`, `team`, `task_pass_on`, `task_files`, `task_file_read`. On the owner's word only: `task_schedule`, `task_recurring`, `task_merge` (skill `task-replies`).

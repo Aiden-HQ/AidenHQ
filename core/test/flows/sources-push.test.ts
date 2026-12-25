@@ -2,14 +2,13 @@ import type { Envelope } from "@aidenhq/core-sdk";
 import { expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
 import { join } from "node:path";
-import { loadConfig } from "../../src/config/index.ts";
 import { startHttp } from "../../src/http/index.ts";
 import { startCore } from "../../src/runtime/index.ts";
-import type { SourceCalls, SourceWebhook } from "../../src/sources/index.ts";
+import { mountWebhooks, observeListenEnds, type SourceCalls, type SourceWebhook } from "../../src/sources/index.ts";
 import { world, type World } from "../fixture.ts";
 import { dropModuleRoles } from "../harness.ts";
 import { fixtures, hostWorld } from "../modhost-world.ts";
-import { memVault, testDecl } from "../sources-fixture.ts";
+import { memVault, testDecl } from "../fixtures/source-world.ts";
 import { until } from "../until.ts";
 
 const SECRET = "slack-signing-secret";
@@ -50,13 +49,16 @@ function fakePusher() {
     webhooks: 0,
     listens: [] as Listen[],
     answer: undefined as Answer | undefined,
+    scopes: [] as { scope: string; retire: "keep" | "purge"; requiredBy?: string[] }[],
     // A listen that ends by itself, as on a worker restart.
     ends: false,
+    // A listen that fails at once, as the module host says it (`invoke`, runtime/sources.ts).
+    fails: undefined as string | undefined,
     calls: undefined as unknown as SourceCalls,
   };
   const calls: SourceCalls = {
     summonCheck: async () => "ok",
-    scopes: async () => [],
+    scopes: async () => v.scopes,
     start: async () => {
       throw new Error("a pushed source is not polled");
     },
@@ -71,6 +73,7 @@ function fakePusher() {
     },
     listen(_src, account, o) {
       v.listens.push({ account, signal: o.signal, holds: o.holds });
+      if (v.fails) return Promise.reject(Object.assign(new Error("source test.listen: acme-private words"), { invoke: v.fails }));
       return v.ends ? Promise.resolve() : new Promise((resolve) => o.signal.addEventListener("abort", () => resolve(undefined), { once: true }));
     },
   };
@@ -217,6 +220,25 @@ test("duplicate webhook deliveries make one event", () =>
     expect(s.pusher.webhooks).toBe(2);
   }));
 
+test("a deferred webhook owes the scope's gap and commits no event, even when the scope is new", () =>
+  run(async (s) => {
+    s.pusher.scopes = [{ scope: "C1", retire: "keep", requiredBy: ["intake"] }];
+    const from = "2026-01-01T00:00:00.000Z";
+    s.pusher.answer = () => ({ account: TEAM, scope: "C1", items: [], defer: { scopes: ["C1"], from } });
+    const b = json(message(nowTs()).payload);
+    expect((await slackPost(s.url, b)).status).toBe(200);
+    expect(await s.events()).toEqual([]);
+    const scopes = () => s.w.q("select state, owed_from from core.source_scopes where source = 'test' and account = $1 and scope = 'C1'", [TEAM]);
+    expect(await scopes()).toHaveLength(1);
+    expect(new Date((await scopes())[0]?.owed_from).toISOString()).toBe(from);
+    // A redelivered webhook repeats the same debt, not a second scope or event.
+    expect((await slackPost(s.url, b)).status).toBe(200);
+    expect(await s.events()).toEqual([]);
+    expect(await scopes()).toHaveLength(1);
+    expect(new Date((await scopes())[0]?.owed_from).toISOString()).toBe(from);
+    expect(s.pusher.webhooks).toBe(2);
+  }));
+
 test("unsigned webhook is refused before module code", () =>
   run(async (s) => {
     const b = json(message(nowTs()).payload);
@@ -355,6 +377,78 @@ test("a lost lease cancels listen", () =>
     expect((await s.w.q("select lease_holder from core.source_accounts where source = 'test'"))[0]?.lease_holder).toBe("elsewhere");
   }));
 
+test("a listener that ends unasked is counted by how it ended; a lease another runtime took is a loss, a stop or a disconnect is not", () => {
+  const ends: string[] = [];
+  observeListenEnds((source, reason) => ends.push(`${source}:${reason}`));
+  return run(async (s) => {
+    const released = () => until("the lease is given back", async () => (await s.w.q("select lease_holder from core.source_accounts where source = 'test'"))[0]?.lease_holder === null);
+    await s.api.keep();
+    for (const [invoke, reason] of [["worker_restarted", "worker_restarted"], ["timeout", "timeout"], ["cancelled", "replaced"], ["failed", "failed"]]) {
+      // A listener already running is let go first (a disconnect: no loss), so the next pass starts one that fails.
+      await s.w.q("update core.source_accounts set disconnected_at = now() where source = 'test'");
+      await s.api.keep();
+      await released();
+      await s.w.q("update core.source_accounts set disconnected_at = null where source = 'test'");
+      ends.length = 0;
+      s.pusher.fails = invoke;
+      await s.api.keep();
+      await released();
+      expect(ends).toEqual([`test:${reason}`]);
+      s.pusher.fails = undefined;
+    }
+    await s.api.keep();
+    ends.length = 0;
+    await s.w.q("update core.source_accounts set lease_holder = 'elsewhere', lease_until = now() + interval '1 hour' where source = 'test'");
+    await s.api.keep();
+    expect(ends).toEqual(["test:lease"]);
+  }).finally(() => observeListenEnds(undefined));
+});
+
+// A second runtime on the same database, its clock moved by `clock.offsetMs`.
+async function secondRuntime(s: S) {
+  const pusher = fakePusher();
+  const clock = { offsetMs: 0 };
+  const core = await startCore(s.w.db.url, {
+    parts: {},
+    body: async () => ({}),
+    secret: () => "test-secret-0123456789-0123456789-0123456789",
+    now: () => new Date(Date.now() + clock.offsetMs),
+    limits: () => ({ dayUsd: 100, monthUsd: 1000 }),
+    sources: { ...sourcesOpts(pusher), ws: s.w.ws },
+    sourceNeeds: allNeeds,
+  });
+  if (!core.sources) throw new Error("the second runtime runs no sources");
+  return { core, api: core.sources, pusher, clock };
+}
+
+test("a lease that expired under a slow keeper is its holder's until another runtime takes it", () =>
+  run(async (s) => {
+    await s.api.keep();
+    const [l] = s.pusher.listens;
+    if (!l) throw new Error("listen did not start");
+    const other = await secondRuntime(s);
+    try {
+      // The keeper's renewal has not landed for longer than the lease, and nobody else has taken it.
+      await s.w.q("update core.source_accounts set lease_until = now() - interval '1 second' where source = 'test'");
+      s.w.clock.offsetMs += 61_000;
+      expect(l.holds()).toBe(true);
+      expect(await s.listenPush(message(nowTs()))).toEqual({ committed: true });
+      // Now the other runtime takes it: the first one's pushes are refused at once, and its next pass ends the listen.
+      other.clock.offsetMs += 61_000;
+      await other.api.keep();
+      expect(other.pusher.listens.length).toBe(1);
+      const late = await s.listenPush(message(nowTs(5), "late"));
+      expect("kind" in late && late.code).toBe("superseded");
+      await s.api.keep();
+      expect(l.signal.aborted).toBe(true);
+      expect(l.holds()).toBe(false);
+      expect((await s.rows()).map((r) => r.text)).toEqual(["hello"]);
+      expect((await s.w.q("select lease_holder from core.source_accounts where source = 'test'"))[0]?.lease_holder).toBe(other.api.holder);
+    } finally {
+      await other.core.close();
+    }
+  }), 30_000);
+
 test("a listen that ends gives its lease back and the next pass restarts it", () =>
   run(async (s) => {
     s.pusher.ends = true;
@@ -395,20 +489,8 @@ test("a route's body cap holds whether or not the length is declared", async () 
 
 test("one lease holder", async () => {
   const s = await setup();
-  const other = fakePusher();
-  const clock = { offsetMs: 0 };
-  const second = await startCore(loadConfig({ DATABASE_URL: s.w.db.url }), {
-    parts: {},
-    body: async () => ({}),
-    secret: () => "test-secret-0123456789-0123456789-0123456789",
-    now: () => new Date(Date.now() + clock.offsetMs),
-    limits: () => ({ dayUsd: 100, monthUsd: 1000 }),
-    sources: { ...sourcesOpts(other), ws: s.w.ws },
-    sourceNeeds: allNeeds,
-  });
+  const { core: second, api: api2, pusher: other, clock } = await secondRuntime(s);
   try {
-    const api2 = second.sources;
-    if (!api2) throw new Error("the second runtime runs no sources");
     await s.api.keep();
     await api2.keep();
     await s.api.keep();
@@ -452,3 +534,16 @@ test("a module's listen pushes through the kernel, bound to its lease", async ()
     await h.close();
   }
 }, 30_000);
+
+test("a webhook on a path the listener already serves is turned off: the route answers, other webhooks stay", async () => {
+  const http = startHttp({ port: 0 });
+  try {
+    http.route("POST", "/v1/kernel", () => new Response("kernel"));
+    const src = (name: string, path: string) => ({ module: "test", connection: "test", decl: testDecl({ name, views: [], reads: {} }), webhook: { path, verify: hmacHook.verify } });
+    mountWebhooks(http, { loaded: () => [src("clash", "/v1/kernel"), src("fine", "/fine/hook")], secret: () => undefined } as never);
+    expect(await (await fetch(`${http.url}/v1/kernel`, { method: "POST", body: "{}" })).text()).toBe("kernel");
+    expect((await fetch(`${http.url}/fine/hook`, { method: "POST", body: "{}" })).status).not.toBe(404);
+  } finally {
+    await http.stop();
+  }
+});

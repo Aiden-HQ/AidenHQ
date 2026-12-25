@@ -7,10 +7,9 @@ import { dirname, join } from "node:path";
 import { Pool } from "pg";
 import { z } from "zod";
 import { Config, CoreManifest, Refused, createApi, runningOf, settled, untrustedImage, type ConfigResult } from "../updater/index.ts";
-import { reserveBytes } from "../kinds/index.ts";
-import { Conflict, apply, inCluster, type KubeClient } from "./client.ts";
+import { reserveBytes, errText, log } from "../kinds/index.ts";
+import { Conflict, inCluster, type KubeClient } from "./client.ts";
 import { kubeHost, type Cli, type KubeHost } from "./host.ts";
-import { annotated } from "./pods.ts";
 import { startLauncher } from "./launcher.ts";
 import { kubeRuntime } from "./runtime.ts";
 import { FILES_DIR, HOSTED_RESERVED, HOST_KEYS_SECRET, UPDATER_KEY_FILE, UPDATER_PORT } from "./names.ts";
@@ -52,12 +51,17 @@ export function hostApi(o: { k: KubeClient; store: KubeStore; host: KubeHost; re
     verify: async () => {
       throw new Refused("updated by its platform: the release is the platform's to promote");
     },
+    selfUpdate: async () => {
+      throw new Refused("updated by its platform: the release is the platform's to promote");
+    },
     lock: () => rec.lock.tryLock(),
     upgrade: async () => {
       throw new Refused("updated by its platform");
     },
     check: async () => null,
     available: () => null,
+    // The platform promotes this install's release: no night files one here.
+    settings: async () => ({ auto_update: false, timezone: "UTC" }),
     // A settings push: its module services applied; a failed apply puts the last good settings' objects back.
     async config(c: Config): Promise<ConfigResult> {
       const before = (await store.host()).config;
@@ -67,8 +71,8 @@ export function hostApi(o: { k: KubeClient; store: KubeStore; host: KubeHost; re
         return { revision: c.revision, state: "applied" };
       } catch (e) {
         await store.setHost((h) => ({ ...h, config: before }));
-        await host.applyConfig(await running()).catch((u: unknown) => console.error("host: restoring the last good services failed", u));
-        return { revision: c.revision, state: "failed", detail: e instanceof Error ? e.message : String(e) };
+        await host.applyConfig(await running()).catch((u: unknown) => log("error", "host", "restoring the last good services failed", u));
+        return { revision: c.revision, state: "failed", detail: errText(e) };
       }
     },
     disk: async () => {
@@ -78,14 +82,8 @@ export function hostApi(o: { k: KubeClient; store: KubeStore; host: KubeHost; re
     moduleServices: async () => (await k.list("deployments", { "aidenhq.ai/owner": "host", "aidenhq.ai/part": "release" })).map((d) => d.metadata.name).filter((n) => !new Set<string>(HOSTED_RESERVED).has(n)).sort(),
     async restart(service) {
       if (await rec.held()) throw new Refused("the instance is held (paused, upgrading or offboarded)");
-      const d = await k.get("deployments", service);
-      if (!d) throw new Refused(`no module service ${service}`);
-      // The vault files again first: a value pasted since the last apply reaches the service's Secret (a mounted Secret file never
-      // changes in a running pod, and the kernel's vault is not shared with it as a server's folder is).
-      await host.refreshFiles(await running(), service);
-      const now = await k.get("deployments", service);
-      if (!now) throw new Refused(`no module service ${service}`);
-      await apply(k, "deployments", annotated(now, { "aidenhq.ai/restarted": new Date().toISOString() }));
+      if (!(await k.get("deployments", service))) throw new Refused(`no module service ${service}`);
+      await host.restartService(await running(), service);
     },
   });
   const authed = (req: Request, key = o.key) => {
@@ -134,7 +132,7 @@ export function hostApi(o: { k: KubeClient; store: KubeStore; host: KubeHost; re
       return await api.fetch(req);
     } catch (e) {
       if (e instanceof Refused) return json({ error: "refused", why: e.message }, 409);
-      console.error(`host: ${req.method} ${pathname} failed`, e);
+      log("error", "host", `${req.method} ${pathname} failed`, e);
       return json({ error: "internal" }, 500);
     }
   };
@@ -150,7 +148,7 @@ const need = (env: Env, name: string): string => {
 export async function reconcileOnce(env: Env): Promise<boolean> {
   const url = env.AIDENHQ_HOST_URL ?? `http://host:${UPDATER_PORT}`;
   const r = await fetch(`${url}/reconcile`, { method: "POST", headers: { authorization: `Bearer ${readFileSync(need(env, "AIDENHQ_OPS_KEY_FILE"), "utf8").trim()}` } });
-  console.log(await r.text());
+  process.stdout.write(`${await r.text()}\n`);
   return r.ok;
 }
 
@@ -196,15 +194,15 @@ export async function hostMain(env: Env): Promise<boolean> {
     void (async () => {
       if (await rec.held()) return;
       await syncRoutes(k, { appDomain: need(env, "AIDENHQ_APP_DOMAIN"), parents, hosts: await hosts(), alert: (id, text) => store.alert(id, text, "alert") });
-    })().catch((e: unknown) => console.error("host: the app routes were not synced (again in 30 s):", e instanceof Error ? e.message : e));
+    })().catch((e: unknown) => log("error", "host", "the app routes were not synced (again in 30 s):", e));
   }, 30_000);
   process.on("SIGTERM", () => (launcher.stop(), process.exit(0)));
   // Readiness is the process answering: the kernel reaches this API during an upgrade. Release health is `/release`.
   Bun.serve({ port: UPDATER_PORT, hostname: "0.0.0.0", development: false, fetch: (req, srv) => (srv.timeout(req, 0), fetch(req)) });
-  console.error(`host: serving on ${UPDATER_PORT}; reconciling ${desired.manifest.release}`);
+  log("error", "host", `serving on ${UPDATER_PORT}; reconciling ${desired.manifest.release}`);
   // The start reconciles; until a release runs (Postgres not up yet, a first install that failed) it is tried again each minute.
   for (;;) {
-    const s = await rec.reconcile().catch((e: unknown) => (console.error("host: reconciling failed (tried again in a minute):", e instanceof Error ? e.message : e), null));
+    const s = await rec.reconcile().catch((e: unknown) => (log("error", "host", "reconciling failed (tried again in a minute):", e), null));
     if (s && settled(s) && runningOf(s)) return true;
     await Bun.sleep(60_000);
   }

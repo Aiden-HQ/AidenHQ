@@ -4,8 +4,8 @@
 // and a tap opens the row, where every action is. The whole row is the click target (`onOpen`, or `open`: an address to go to); `active` marks the row
 // the keyboard is on; `receipt` replaces the text once the row is answered. Shows the first `limit` (3); `more` links to all.
 // Tasks' rows are the same row in columns (`cols`): `lead` (the id) and `face` (glyphs) before the text, `meta` (several cells) after it.
-import type { CSSProperties } from "react";
 import { Button, safeHref } from "./Button";
+import { cssVars, closestTo } from "../util.js";
 
 export type DigestItem = {
   id: string;
@@ -32,15 +32,17 @@ export type DigestItem = {
 /** A click on the row opens it, unless it landed on a control inside it. */
 const skip = "button, a, input, textarea, select, label, form";
 
-export function DigestRow({ d }: { d: DigestItem }) {
+export function DigestRow({ d, draggable, onDragStart }: { d: DigestItem; draggable?: boolean; onDragStart?: React.DragEventHandler<HTMLElement> }) {
   const out = d.external && safeHref(d.external) !== "#" ? d.external : undefined;
   const open = d.onOpen ?? (d.open ? () => void (location.hash = safeHref(d.open!)) : out ? () => void window.open(out, "_blank", "noopener,noreferrer") : undefined);
   return (
     <div
       className={`ui-digest-row${d.cols ? " cols" : ""}${open ? " openable" : ""}${d.active ? " on" : ""}`}
       data-row={d.id}
-      style={d.i === undefined ? undefined : ({ "--i": d.i } as CSSProperties)}
-      onClick={open && !d.receipt ? (e) => !(e.target as Element).closest(skip) && open() : undefined}
+      draggable={draggable}
+      onDragStart={onDragStart}
+      style={d.i === undefined ? undefined : (cssVars({ "--i": d.i }))}
+      onClick={open && !d.receipt ? (e) => !closestTo(e.target, skip) && open() : undefined}
     >
       {d.lead}
       {d.face}

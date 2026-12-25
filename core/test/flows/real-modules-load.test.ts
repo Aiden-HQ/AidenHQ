@@ -1,12 +1,15 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { z } from "zod";
-import { offeredCore } from "../../src/loop/index.ts";
-import { applies, PromptApplies } from "../../src/kinds/index.ts";
-import { replyFor, validateDecl } from "../../src/sources/index.ts";
+import { coreTools } from "../../src/loop/index.ts";
+import { AgentId, applies, PromptApplies } from "../../src/kinds/index.ts";
+import { reactTarget } from "../../src/conversation/index.ts";
+import { validateDecl } from "../../src/sources/index.ts";
+import { seedFolders } from "../../src/sandbox/index.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
+import { linuxTest } from "../gates.ts";
 
 // The product's real core/modules on a fresh database. A module's optional grant on a connection another module
 // provides must not depend on which of them publishes first, so chief-of-staff loads on the very first start.
@@ -55,13 +58,13 @@ const Decl = z.object({ ok: z.literal(true), value: z.object({ decl: z.unknown()
 
 
 // Every tool a handbook, a skill or a routine of the real core/modules names is one its agent is offered: a name the
-// core never serves (a retired legacy tool) or one the agent holds no grant for fails here, so a ported routine can't
+// core never serves (a retired tool) or one the agent holds no grant for fails here, so a ported routine can't
 // tell its agent to call a tool that does not exist.
 
-// The legacy tasks bridge's tools (modules/tasks `paperclip_tasks`): names a ported text may still carry.
+// The retired tasks bridge's tools (modules/tasks `paperclip_tasks`): names a ported text may still carry.
 const LEGACY = [
   "task_current", "task_team", "task_comments", "task_files", "task_file_read", "task_approvals", "fleet_costs", "fleet_catalog", "handbook_list",
-  "handbook_read", "memory_read", "memory_rewrite", "routine_events", "self_change", "coach_record", "task_delegate", "task_route", "task_join",
+  "handbook_read", "memory_read", "routine_events", "self_change", "coach_record", "task_delegate", "task_route", "task_join",
   "task_schedule", "task_stale", "task_recurring", "task_merge", "task_update", "task_pass_on", "task_handoff", "task_file_upload", "task_finish",
   "task_wait", "task_block", "task_cancel", "task_relay_owner_words", "chat_open", "fleet_control", "notify_owner",
   "fleet_stale_followups", "fleet_followup_snooze",
@@ -69,48 +72,11 @@ const LEGACY = [
 
 // Names another module's port still owes, each with why: none is a task tool, and each line goes when its port lands.
 const OWED: Record<string, string> = {
-  "app-maintainer handbook: app_api": "the apps platform's agent tools are still being ported",
-  "app-maintainer handbook: app_build_update": "the apps platform's agent tools are still being ported",
-  "app-maintainer handbook: app_check": "the apps platform's agent tools are still being ported",
-  "app-maintainer handbook: app_view": "the apps platform's agent tools are still being ported",
-  "app-maintainer handbook: warehouse_query": "the apps platform's agent tools are still being ported",
-  "app-maintainer handbook: primer_create_document": "the apps platform's agent tools are still being ported",
-  "app-maintainer skill engineering.write-code: app_api": "the apps platform's agent tools are still being ported",
   "architect skill agent-builder.agent-definition: app_api": "the apps platform's agent tools are still being ported",
-  "architect skill engineering.write-code: app_api": "the apps platform's agent tools are still being ported",
-  "engineer skill engineering.fleet-change: app_api": "the apps platform's agent tools are still being ported",
-  "engineer skill engineering.write-code: app_api": "the apps platform's agent tools are still being ported",
-  // A shared skill naming the review tools only Engineers hold (as in legacy).
-  "app-maintainer skill engineering.write-code: code_review_findings": "only Engineers review code (legacy granted the same)",
-  "app-maintainer skill engineering.write-code: code_review_resolve": "only Engineers review code (legacy granted the same)",
-  "app-maintainer skill engineering.write-code: github_pr_threads": "only Engineers review code (legacy granted the same)",
-  "architect skill engineering.write-code: code_review_findings": "only Engineers review code (legacy granted the same)",
-  "architect skill engineering.write-code: code_review_resolve": "only Engineers review code (legacy granted the same)",
-  "architect skill engineering.write-code: github_pr_threads": "only Engineers review code (legacy granted the same)",
-  "ui-designer skill engineering.write-code: app_api": "the apps platform's agent tools are still being ported",
-  "ui-reviewer skill engineering.write-code: app_api": "the apps platform's agent tools are still being ported",
-  "ui-designer skill engineering.write-code: code_review_findings": "only Engineers review code (legacy granted the same)",
-  "ui-designer skill engineering.write-code: code_review_resolve": "only Engineers review code (legacy granted the same)",
-  "ui-designer skill engineering.write-code: github_pr_threads": "only Engineers review code (legacy granted the same)",
-  "ui-reviewer skill engineering.write-code: code_review_findings": "only Engineers review code (legacy granted the same)",
-  "ui-reviewer skill engineering.write-code: code_review_resolve": "only Engineers review code (legacy granted the same)",
-  "ui-reviewer skill engineering.write-code: github_pr_threads": "only Engineers review code (legacy granted the same)",
-  "architect skill engineering.write-code: app_query": "the shared write-code skill names the App Maintainer's app_query; the apps platform grants it there",
-  "engineer skill engineering.write-code: app_query": "the shared write-code skill names the App Maintainer's app_query; the apps platform grants it there",
-  "ui-designer skill engineering.write-code: app_query": "the shared write-code skill names the App Maintainer's app_query; the apps platform grants it there",
-  "ui-reviewer skill engineering.write-code: app_query": "the shared write-code skill names the App Maintainer's app_query; the apps platform grants it there",
-  // The standards skill carries docs/conventions-core.md, which names core tools as code.
-  "app-maintainer skill engineering.engineering-standards: record_decision": "the core conventions reference describes the tool for people changing core code, not an instruction to the agent",
-  "architect skill engineering.engineering-standards: record_decision": "the core conventions reference describes the tool for people changing core code, not an instruction to the agent",
-  "engineer skill engineering.engineering-standards: record_decision": "the core conventions reference describes the tool for people changing core code, not an instruction to the agent",
-  "ui-designer skill engineering.engineering-standards: record_decision": "the core conventions reference describes the tool for people changing core code, not an instruction to the agent",
-  "ui-reviewer skill engineering.engineering-standards: record_decision": "the core conventions reference describes the tool for people changing core code, not an instruction to the agent",
-  "app-maintainer skill engineering.engineering-standards: ci_runners": "the core conventions reference names the setting for people changing core code, not an instruction to the agent",
-  "architect skill engineering.engineering-standards: ci_runners": "the core conventions reference names the setting for people changing core code, not an instruction to the agent",
-  "engineer skill engineering.engineering-standards: ci_runners": "the core conventions reference names the setting for people changing core code, not an instruction to the agent",
-  "ui-designer skill engineering.engineering-standards: ci_runners": "the core conventions reference names the setting for people changing core code, not an instruction to the agent",
-  "ui-reviewer skill engineering.engineering-standards: ci_runners": "the core conventions reference names the setting for people changing core code, not an instruction to the agent",
-  // The shared Google skills name every Gmail and Drive write; each agent holds the ones legacy granted it.
+  // The product skill carries docs/conventions-core-*.md, which names core tools as code.
+  "engineer skill engineering.aidenhq-product: record_decision": "the core conventions reference describes the tool for people changing core code, not an instruction to the agent",
+  "engineer skill engineering.aidenhq-product: ci_runners": "the core conventions reference names the setting for people changing core code, not an instruction to the agent",
+  // The shared Google skills name every Gmail and Drive write; each agent holds the ones it is granted.
   "aria skill google.gmail-writes: gmail_archive": "Aria sends and drafts only (legacy granted the same)",
   "aria skill google.gmail-writes: gmail_label": "Aria sends and drafts only (legacy granted the same)",
   "aria skill google.gmail-writes: gmail_mark_read": "Aria sends and drafts only (legacy granted the same)",
@@ -121,9 +87,6 @@ const OWED: Record<string, string> = {
   "assistant skill google.gmail-writes: gmail_label": "legacy never granted it to the Researcher",
   "assistant skill google.gmail-writes: gmail_draft_delete": "the shared skill names every Gmail write; a single-draft delete is not granted to the Researcher",
   "assistant skill google.docs-writes: drive_create_file": "legacy never granted it to the Researcher",
-  "assistant routine inbox-zero.inbox-zero: routine_events": "paused until phase 4 serves the event routine reads",
-  "assistant skill chief-of-staff.research-tools: meeting_note_correct": "ops_mcp (the meeting notes) is not ported",
-  "assistant skill chief-of-staff.task-replies: meeting_note_correct": "ops_mcp (the meeting notes) is not ported",
   "fleet-steward skill fleet-steward.fleet-check: github_product_issue": "the Fleet Steward's port is in flight",
   "reviewer-manager handbook: code_review_dismiss": "dismissing a finding is the owner's on the board",
 };
@@ -147,12 +110,46 @@ const tags = (m: string) => {
   const conns = typeof y === "object" && y !== null && "connections" in y && typeof y.connections === "object" && y.connections ? Object.entries(y.connections) : [];
   return conns.flatMap(([c, def]) => {
     const t = typeof def === "object" && def !== null && "tools" in def && typeof def.tools === "object" && def.tools ? def.tools : {};
-    return (["read", "write", "destructive"] as const).flatMap((a) => {
-      const list: unknown = Reflect.get(t, a);
-      return Array.isArray(list) ? list.map((tool) => `${c}.${String(tool)}:${a}`) : [];
-    });
+    // A `named` tool is a read tool listed once (M35).
+    const list = (k: string): unknown[] => {
+      const v: unknown = Reflect.get(t, k);
+      return Array.isArray(v) ? v : [];
+    };
+    const alternates: unknown[] = [];
+    const family: unknown = Reflect.get(t, "alternates");
+    if (typeof family === "object" && family !== null) for (const names of Object.values(family)) if (Array.isArray(names)) alternates.push(...names);
+    const reads = [...new Set([...list("read"), ...list("named"), ...alternates])];
+    return [...reads.map((tool) => `${c}.${String(tool)}:read`), ...(["write", "destructive"] as const).flatMap((a) => list(a).map((tool) => `${c}.${String(tool)}:${a}`))];
   });
 };
+
+// Slack with the kit module template: a local module, or with `third` a third party's.
+async function postWorld(third: boolean): Promise<HostWorld> {
+  const official = mkdtempSync(join(tmpdir(), "ahq-post-"));
+  for (const m of ["slack", "board"]) cpSync(join(real, m), join(official, m), { recursive: true, filter: (p) => !p.includes("node_modules") });
+  const kit = join(mkdtempSync(join(tmpdir(), "ahq-post-kit-")), "kit");
+  cpSync(join(real, "library-hub/kits/feature"), kit, { recursive: true });
+  return hostWorld({ dirs: { official, ...(third ? { thirdParty: [kit] } : { local: dirname(kit) }) } });
+}
+const postHolders = async (h: HostWorld) => (await h.q("select a.key from core.grants g join core.agents a on a.id = g.agent_id where g.connection = 'slack_live' and g.tool = 'post' order by 1")).map((r) => String(r.key));
+
+test("every official and local agent holds slack_live.post by default, and no agent holds a leg of it", async () => {
+  own = await postWorld(false);
+  expect((await own.q("select name, state from core.modules where name in ('slack', 'kit') order by name")).map((r) => `${String(r.name)}:${String(r.state)}`)).toEqual(["kit:loaded", "slack:loaded"]);
+  const agents = (await own.q("select key from core.agents where module is not null order by 1")).map((r) => String(r.key));
+  expect(agents).toContain("kit-bot");
+  expect(await postHolders(own)).toEqual(agents);
+  expect(await own.q("select 1 from core.grants where (connection, tool) in (('slack_bot', 'slack_post'), ('slack_user', 'post'))")).toEqual([]);
+  // The retired direct sends are gone from the install.
+  expect(await own.q("select tool from core.tools where connection = 'slack' and tool in ('slack_send_message', 'slack_schedule_message')")).toEqual([]);
+}, 120_000);
+
+// Third-party module code runs only in the Linux sandbox.
+linuxTest("a third-party module's agent holds slack_live.post by default, as an official one does", async () => {
+  own = await postWorld(true);
+  expect((await own.q("select name, tier, state from core.modules where name = 'kit'"))[0]).toMatchObject({ tier: "third-party", state: "loaded" });
+  expect(await postHolders(own)).toContain("kit-bot");
+}, 120_000);
 
 // The tests that only read what the boot left share one world.
 describe("on the real modules' boot", () => {
@@ -178,6 +175,13 @@ describe("on the real modules' boot", () => {
     const notLoaded = rows.filter((r) => r.state !== "loaded").map((r) => `${String(r.name)}: ${String(r.why ?? r.state)}`);
     expect(notLoaded).toEqual([]);
     expect(rows.map((r) => String(r.name)).sort()).toEqual(folders);
+    // A new app is seeded from the apps platform's starter, then the ci template; with ci off, the starter alone.
+    const loaded = [...h.host.registry.modules.values()];
+    const dirOf = (name: string) => h.host.registry.modules.get(name)?.dir ?? "";
+    expect(seedFolders(loaded)).toEqual([join(dirOf("apps-platform"), "starter"), join(dirOf("ci"), "template")]);
+    expect(seedFolders(loaded.filter((m) => m.name !== "ci"))).toEqual([join(dirOf("apps-platform"), "starter")]);
+    // The owner's channel order while the `channels` setting is unsaved, as the channel modules declare it.
+    expect(h.host.registry.channels().map((c) => c.module)).toEqual(["slack", "channel-telegram", "channel-push", "whatsapp"]);
     // The 4-hourly check-ins are gone: unarmed work is reported by code, once.
     expect(await h.q("select 1 from core.schedules where key like '%-check-in%'")).toEqual([]);
     // Only a required need holds a routine: owner-triage's `slack?` is never waited on, the slack module loaded or not.
@@ -193,7 +197,7 @@ describe("on the real modules' boot", () => {
     const rule = PromptApplies.parse(row?.applies);
     const view = (tools: string[]) => ({ tools: new Set(tools), modules: ["tasks"], fields: {} });
     expect(applies(rule, view(["core.task_comment"]))).toBe(true);
-    expect(applies(rule, view(["slack.slack_send_message"]))).toBe(true);
+    expect(applies(rule, view(["slack_live.post"]))).toBe(true);
     expect(applies(rule, view(["core.task_get"]))).toBe(false);
   }, 120_000);
 
@@ -229,7 +233,7 @@ describe("on the real modules' boot", () => {
 
   test("the Gmail source declares a summon with no reaction but its own reply, so mail to an agent's address opens a task", () => {
     const sources = shared().host.registry.modules.get("google")?.manifest.sources;
-    expect(sources?.gmail?.summon).toEqual({ reply: "gmail_summon_reply" });
+    expect(sources?.gmail?.summon).toEqual({ reply: "gmail_summon_reply", audience: "google_workspace.gmail_summon_audience", vocative: false });
     expect(sources?.docs?.summon).toBeUndefined();
   });
 
@@ -238,13 +242,24 @@ describe("on the real modules' boot", () => {
   test("Slack, Telegram and WhatsApp each name a signed, reviewed reply for their summons", async () => {
     const h = shared();
     expect(await notLoaded(h, ["slack", "telegram", "whatsapp"])).toEqual([]);
-    const cases = [["slack", "slack", "slack:bot", "slack_bot.summon_reply"], ["slack", "slack", "slack:app:A1", "slack_app.summon_reply"], ["telegram", "telegram", "", "telegram_account.telegram_summon_reply"], ["whatsapp", "whatsapp", "", "whatsapp_account.whatsapp_summon_reply"]] as const;
-    for (const [module, source, entry, want] of cases) {
+    // The reply each source's summons takes by default and per entry point (the kernel resolves an entry against these keys).
+    const cases = [
+      ["slack", "slack", "slack_user.summon_reply", { "slack:bot": "slack_bot.summon_reply", "slack:app:*": "slack_app.summon_reply" }],
+      ["telegram", "telegram", "telegram_account.telegram_summon_reply", {}],
+      ["whatsapp", "whatsapp", "whatsapp_account.whatsapp_summon_reply", {}],
+    ] as const;
+    for (const [module, source, reply, byEntry] of cases) {
       const s = h.host.registry.modules.get(module)?.manifest.sources?.[source];
-      const to = s?.summon ? replyFor(s.connection, s.summon, entry || undefined) : undefined;
-      expect(to && `${to.connection}.${to.tool}`).toBe(want);
-      const row = (await h.q("select access, signs from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [h.ws, to?.connection, to?.tool]))[0];
-      expect(row).toEqual({ access: "destructive", signs: "text" });
+      const resolved = (r: string) => {
+        const to = reactTarget(s?.connection ?? "", r);
+        return `${to.connection}.${to.tool}`;
+      };
+      expect([resolved(s?.summon?.reply ?? ""), Object.fromEntries(Object.entries(s?.summon?.reply_by_entry ?? {}).map(([k, r]) => [k, resolved(r)]))]).toEqual([reply, byEntry]);
+      for (const r of [reply, ...Object.values(byEntry)]) {
+        const to = reactTarget(s?.connection ?? "", r);
+        const row = (await h.q("select access, signs from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [h.ws, to.connection, to.tool]))[0];
+        expect(row).toEqual({ access: "destructive", signs: "text" });
+      }
     }
   }, 120_000);
 
@@ -252,7 +267,8 @@ describe("on the real modules' boot", () => {
     const w = shared();
     const Row = z.object({ connection: z.string(), tool: z.string() });
     const tools = (await w.q("select distinct connection, tool from core.tools where workspace_id = $1", [w.ws])).map((r) => Row.parse(r));
-    const always = (settler: boolean) => offeredCore(settler).map((t) => `core.${t}`);
+    const always = (settler: boolean) => coreTools().filter((t) => !t.granted || (settler && t.settler)).map((t) => `core.${t.view.tool}`);
+    const outcomes = coreTools().filter((t) => t.outcome).map((t) => `core.${t.view.tool}`);
     const vocabulary = new Set([...tools.map((t) => t.tool), ...always(true).map((t) => t.slice(5)), ...LEGACY].filter((n) => n.includes("_")));
     const agents = z
       .array(z.object({ id: z.string(), key: z.string(), handbook: z.string(), skills: z.array(z.string()), settler: z.boolean() }))
@@ -272,11 +288,13 @@ describe("on the real modules' boot", () => {
         .parse(await w.q("select key, task_template from core.schedules where workspace_id = $1 and agent_id = $2", [w.ws, a.id]));
       for (const r of routines) {
         // A scoped routine run is offered what its scope names (plus its outcome tools), whatever the agent holds.
-        const scope = r.task_template.tools ? new Set([...r.task_template.tools, "core.report", "core.task_close"]) : offered;
+        const scope = r.task_template.tools ? new Set([...r.task_template.tools, ...outcomes]) : offered;
         check(`routine ${r.key ?? r.task_template.title}`, `${r.task_template.title}\n${r.task_template.body ?? ""}`, scope);
       }
     }
     expect(missing.filter((m) => !OWED[m]).sort()).toEqual([]);
+    // An owed name that is offered now leaves the list, so the list never goes stale.
+    expect(Object.keys(OWED).filter((k) => !missing.includes(k))).toEqual([]);
   }, 120_000);
 
   test("every ported connection module loads and publishes its tools and connections", async () => {
@@ -305,13 +323,13 @@ describe("on the real modules' boot", () => {
     expect(published.map((r) => String(r.t)).sort()).toEqual(want);
     // The agent signature goes on the declared field of every message a connection sends.
     const signed = Object.fromEntries(published.filter((r) => r.signs).map((r) => [String(r.t).split(":")[0], String(r.signs)]));
-    expect(signed).toEqual({ "google_workspace.gmail_send": "body", "google_workspace.gmail_summon_reply": "text", "google_workspace.calendar_create_event": "description", "google_workspace.calendar_update_event": "description", "google_workspace.docs_reply": "content", "google_workspace.docs_comment_create": "content", "linear.save_comment": "body", "slack.slack_send_message": "message", "slack.slack_schedule_message": "message", "slack_bot.slack_post": "text",
+    expect(signed).toEqual({ "google_workspace.gmail_send": "body", "google_workspace.gmail_summon_reply": "text", "google_workspace.calendar_create_event": "description", "google_workspace.calendar_book_with_owner": "description", "google_workspace.calendar_update_event": "description", "google_workspace.docs_reply": "content", "google_workspace.docs_comment_create": "content", "linear.save_comment": "body", "slack_live.post": "text", "slack_bot.slack_post": "text", "slack_user.post": "text",
       "slack_bot.summon_reply": "text", "slack_user.summon_reply": "text", "slack_app.post": "text",
       "slack_app.summon_reply": "text",
       "jira.addOrEditJiraIssueComment": "commentBody", "jira.createConfluenceComment": "body.value", "jira.updateConfluenceComment": "body.value",
       "primer.primer_create_document": "content", "primer.primer_add_version": "content", "primer.primer_reply_to_thread": "body", "primer.primer_create_thread": "body",
       "microsoft_365.outlook_send": "body", "microsoft_365.calendar_create_event": "description", "microsoft_365.calendar_update_event": "description", "microsoft_365.calendar_respond": "comment",
-      "github.github_issue_comment": "body", "github.github_issue_create": "body", "github.github_issue_update": "body", "github.github_issue_verdict": "body", "github.github_issue_state": "note", "github.github_pr_review": "body", "github.github_pr_line_comment": "body", "github.github_pr_thread_reply": "body", "github.github_product_issue": "body", "github.pr_note": "body", "github.pr_note_put": "body", "github.pr_open": "body", "github.pr_setup": "body", "github.pr_update": "body",
+      "github.github_issue_comment": "body", "github.github_issue_create": "body", "github.github_issue_update": "body", "github.github_issue_verdict": "body", "github.github_issue_state": "note", "github.github_pr_review": "body,comments[].body", "github.github_pr_line_comment": "body", "github.github_pr_thread_reply": "body", "github.github_product_issue": "body", "github.pr_note": "body", "github.pr_note_put": "body", "github.pr_open": "body", "github.pr_update": "body",
       "telegram_account.telegram_send": "text",
       "telegram_account.telegram_summon_reply": "text", "telegram_account.telegram_reply": "text", "telegram_account.telegram_edit_own": "text",
       "whatsapp_account.whatsapp_send": "text",

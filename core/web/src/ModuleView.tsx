@@ -4,21 +4,26 @@
 // /api/pages/<page>/tools/<tool> (the kernel lets through only the tools its page declares), and a setting it proposes is saved only by
 // the owner's own click on the bar below the frame. Docs: docs/design/board-ui.md "Modules".
 import { useEffect, useRef, useState } from "react";
-import { HttpStatusError, SignInRequired } from "./kernel";
+import { HttpStatusError } from "./kernel";
 import { agentsApi, takesChat } from "./kernel-agents";
 import { modulesApi, type PageRow } from "./kernel-modules";
 import { settingsApi } from "./kernel-settings";
 import { SavedReceipt, useLiveSave } from "./live-save";
 import { SecretMaps } from "./SecretMaps";
+import { agentOfPage } from "./Shell";
+import { useQuery } from "./cache";
+import { QUERIES } from "./queries";
 import { Button, Page, PageHeader } from "./ui";
 import { onThemeChange, resolvedTheme } from "./ui/theme";
 import { openAsk } from "./AskAiden";
 import { providerApi } from "./kernel-provider";
 import { fits } from "./shared/model-catalog";
 import "./modules.css";
+import { errText, isRecord } from "./util.js";
 
 const PROTOCOL = "2026-01-26";
-type Msg = { jsonrpc?: string; id?: string | number; method?: string; params?: Record<string, any> };
+type Params = { appCapabilities?: { flush?: unknown; navigate?: unknown }; height?: unknown; route?: unknown; url?: unknown; content?: unknown; name?: unknown; arguments?: Record<string, unknown> };
+type Msg = { jsonrpc?: string; id?: string | number; method?: string; params?: Params; result?: unknown; error?: { message?: string } };
 type Proposal = { changes: { key: string; value: unknown }[] };
 /** A tool's proposed settings change as the bar shows it: the settings it names and the values it wants. */
 const proposalOf = (items: unknown[]): Proposal["changes"] =>
@@ -29,8 +34,8 @@ const ENVELOPE_KEYS = new Set(["content", "structuredContent", "isError", "_meta
 const PART_TYPES = new Set(["text", "image", "audio", "resource", "resource_link"]);
 /** An upstream MCP CallToolResult: MCP part types in `content`, a structured answer or an error flag, and no other keys. A tool's own data with a `content` field is not one. */
 const isEnvelope = (v: unknown): boolean =>
-  typeof v === "object" && v !== null && !Array.isArray(v) && "content" in v && Array.isArray(v.content)
-  && v.content.every((c) => typeof c === "object" && c !== null && PART_TYPES.has(String((c as { type?: unknown }).type)))
+  isRecord(v) && Array.isArray(v.content)
+  && v.content.every((c: unknown) => isRecord(c) && PART_TYPES.has(String(c.type)))
   && ("structuredContent" in v || "isError" in v || v.content.length > 0) && Object.keys(v).every((k) => ENVELOPE_KEYS.has(k));
 const callResult = (v: unknown) =>
   isEnvelope(v)
@@ -98,10 +103,13 @@ function hostContext(frame?: HTMLIFrameElement | null) {
   return { theme: resolvedTheme(), styles: { variables }, displayMode: "inline", platform: matchMedia("(max-width: 720px)").matches ? "mobile" : "web", locale: navigator.language, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, ...(visible ? { frameViewport: visible } : {}) };
 }
 
-export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined; /** The part of the address after the page's own (#/team/m/<id>/<sub>): handed to the view in its host context. */ sub?: string; onSignIn: () => void }) {
+export function ModuleView({ page, sub }: { page: PageRow | undefined; /** The part of the address after the page's own (#/agents/m/<id>/<sub>): handed to the view in its host context. */ sub?: string }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState(480);
   const [proposal, setProposal] = useState<Proposal | null>(null);
+  const team = useQuery(QUERIES.roster);
+  // The agent this page opens from, named above it.
+  const owner = page && agentOfPage(page, team.data?.roster ?? []);
   const proposalRef = useRef(proposal);
   proposalRef.current = proposal;
   // The view's tool calls still on their way, and the newest proposal one of them brought: Save waits for the first and sends the second,
@@ -124,6 +132,13 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
   // The setting revisions the page showed: read when the frame starts, so a Save is made on them and the kernel refuses it (stale_base,
   // "Changed elsewhere") if another tab changed a setting since, instead of overwriting that change with one read at Save time.
   const basis = useRef<Promise<Map<string, number>> | undefined>(undefined);
+  // The revisions the page's settings stood at: kept for the Save, and dropped when the read fails so the next Save reads again.
+  const readBasis = (m: string, p?: string) => {
+    const read = settingsApi.read(m, p).then((r) => new Map(r.rows.flatMap((x) => (x.subject.kind === "setting" ? [[x.subject.key, x.rev] as const] : []))));
+    basis.current = read;
+    read.catch(() => void (basis.current === read && (basis.current = undefined)));
+    return read;
+  };
   // A page that keeps its place in the address (appCapabilities.navigate) is told of a route change in place; any other page starts over from it.
   const navigable = useRef(false);
   const subNow = useRef(sub);
@@ -134,7 +149,7 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
   const [said, setSaid] = useState("");
   // After an Undo the page starts over from the live settings (and their revisions); a proposal still on the bar (a save that
   // failed or is finishing) keeps the page as it is, and a successful save restarts it below.
-  const saver = useLiveSave(() => void (newest.current === undefined && !proposalRef.current && setAttempt((a) => a + 1)), onSignIn);
+  const saver = useLiveSave(() => void (newest.current === undefined && !proposalRef.current && setAttempt((a) => a + 1)));
   // The bar names each setting by its title.
   const [titles, setTitles] = useState<Record<string, string>>({});
   const module = page?.module;
@@ -167,7 +182,7 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
     loads.current += 1;
     if (loads.current > 1) return setBroken("The page left its own view, so the board stopped it.");
     const at = frame.current;
-    setTimeout(() => frame.current === at && !started.current && setBroken("The page didn't start: its module may be restarting or off."), 8_000);
+    setTimeout(() => frame.current === at && !started.current && setBroken("The page didn't start: it may be restarting or off."), 8_000);
   }
 
   useEffect(() => {
@@ -194,18 +209,16 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
     async function onMessage(e: MessageEvent) {
       // Only the frame this page made, never another window or frame; its origin is "null" (opaque), so the source is the check.
       if (!frame.current || e.source !== frame.current.contentWindow || loads.current > 1) return;
-      const m = e.data as Msg;
+      const m = e.data as Msg; // as: a message from the frame, read field by field below
       if (m?.jsonrpc !== "2.0") return;
       // The view's answer to a question this host asked it (ui/flush): hand it to the one waiting on it.
-      if (m.id !== undefined && !m.method) { questions.current.get(String(m.id))?.(m as { result?: unknown; error?: { message?: string } }); return; }
+      if (m.id !== undefined && !m.method) { questions.current.get(String(m.id))?.(m); return; }
       if (m.method === "ui/initialize") {
         started.current = true;
-        flushable.current = (m.params as { appCapabilities?: { flush?: unknown } } | undefined)?.appCapabilities?.flush === true;
-        navigable.current = (m.params as { appCapabilities?: { navigate?: unknown } } | undefined)?.appCapabilities?.navigate === true;
+        flushable.current = m.params?.appCapabilities?.flush === true;
+        navigable.current = m.params?.appCapabilities?.navigate === true;
         if (module && !basis.current) {
-          const read = settingsApi.read(module, id).then((r) => new Map(r.rows.flatMap((x) => (x.subject.kind === "setting" ? [[x.subject.key, x.rev] as const] : []))));
-          read.catch(() => {});
-          basis.current = read;
+          readBasis(module, id).catch(() => {});
         }
         // `teammates`: each teammate's key and current name (an owner may rename one), for a view that speaks of its own.
         const teammates = await names();
@@ -238,7 +251,8 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
       // A message the view asks to send (MCP Apps ui/message): Ask Aiden opens with its text ready, the owner sends it.
       if (m.method === "ui/message") {
         const content = m.params?.content;
-        const text = Array.isArray(content) ? (content as { type?: string; text?: unknown }[]).find((c) => c?.type === "text")?.text : undefined;
+        const part: unknown = Array.isArray(content) ? content.find((c: unknown) => isRecord(c) && c.type === "text") : undefined;
+        const text = isRecord(part) ? part.text : undefined;
         if (typeof text !== "string" || !text.trim()) return answer(m, { error: { code: -32602, message: "a message has text" } });
         // Aiden's composer appends it to the unsent draft it already holds (AskAiden's seed).
         openAsk({ text: text.slice(0, 4000) });
@@ -263,15 +277,14 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
         try {
           res = await modulesApi.tool(id!, name, m.params?.arguments ?? {}, `p${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`);
         } catch (err) {
-          if (err instanceof SignInRequired) onSignIn();
-          res = { error: { code: -32000, message: err instanceof HttpStatusError ? err.body.why : (err as Error).message } };
+          res = { error: { code: -32000, message: err instanceof HttpStatusError ? err.body.why : errText(err) } };
         }
         // A settings change the tool proposed: shown on the bar below, saved only by the owner's click. A newer call that failed
         // clears a proposal its own tool made, so the bar never holds values the draft on screen has left behind.
         const changes = res.proposal;
         // A refusal comes either as an error or, from the module itself, as a result with isError. Record it here, inside the
         // promise Save awaits, so Save can't check the old sequence before the refusal lands.
-        const failed = !!res.error || !!(res.result as { isError?: unknown } | undefined)?.isError;
+        const failed = !!res.error || (isRecord(res.result) && !!res.result.isError);
         if (failed && (refused.current.get(name) ?? 0) < seq) refused.current.set(name, seq);
         if (Array.isArray(changes)) proposers.current.add(name);
         if (live && Array.isArray(changes) && seq > proposedSeq.current) {
@@ -288,7 +301,7 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
     }
     window.addEventListener("message", onMessage);
     return () => (live = false, window.removeEventListener("message", onMessage), dark.removeEventListener("change", restyle), unTheme(), box?.removeEventListener("scroll", moved), window.removeEventListener("scroll", moved), window.removeEventListener("resize", moved), window.visualViewport?.removeEventListener("resize", moved), window.visualViewport?.removeEventListener("scroll", moved), cancelAnimationFrame(queued));
-  }, [id, onSignIn, attempt]);
+  }, [id, attempt]);
 
   // A proposal that arrives is the next thing to do (Save): bring its bar into view, whatever the page was scrolled to.
   const proposing = proposal !== null;
@@ -296,7 +309,7 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
   if (!page)
     return (
       <Page>
-        <PageHeader title="No such page" sub="The module that declared it is off or removed." />
+        <PageHeader title="No such page" sub="What brought it is off or removed." />
       </Page>
     );
   /** Ask the view to settle its own draft (ui/flush): its debounced edits run and every proposal they queue is answered, so the bar
@@ -325,7 +338,7 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
       const latestProposal = newest.current === undefined ? proposal : newest.current;
       if (!latestProposal) return;
       // Each key on the revision the page showed it at (read when it started); only the proposal's own keys are sent (the kernel limits them to this page's).
-      const rows = await (basis.current ??= settingsApi.read(page!.module, page!.id).then((r) => new Map(r.rows.flatMap((x) => (x.subject.kind === "setting" ? [[x.subject.key, x.rev] as const] : [])))));
+      const rows = await (basis.current ?? readBasis(page!.module, page!.id));
       const changes = latestProposal.changes.map((c) => ({ subject: { kind: "setting" as const, key: c.key }, value: c.value, base: rows.get(c.key) ?? 0 }));
       // A newer proposal arrived during that read: it was not the one sent.
       if ((newest.current === undefined ? proposal : newest.current) !== latestProposal) return setSaid("Not saved: the page changed its proposal while saving. Press Save again.");
@@ -335,14 +348,14 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
         setAttempt((a) => a + 1);
       }
     } catch (e) {
-      setSaid(`Not saved: ${(e as Error).message}`);
+      setSaid(`Not saved: ${errText(e)}`);
     } finally {
       setSaving(false);
     }
   }
   return (
     <Page className="module-view">
-      <PageHeader title={page.title} />
+      <PageHeader crumb={owner && <><a href="#/agents">Your team</a> / <a href={`#/agents/t/${owner.key}`}>{owner.name}</a></>} title={page.title} />
       {proposal && (
         <div className="mv-proposal" role="region" aria-label="Proposed change" ref={bar}>
           <div className="mv-proposal-text">
@@ -371,7 +384,7 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
         <iframe ref={frame} className="mv-frame" key={`${page.id}-${attempt}`} title={page.title} inert={saving} src={`/api/pages/${page.id}/frame`} sandbox="allow-scripts allow-forms" style={{ height }} onLoad={loaded} />
       )}
       {/* The page's sign-in keys (board.pages secret_maps), the board's own panel: values go to the vault from here, never through the frame. */}
-      <SecretMaps page={page.id} reload={attempt} onSignIn={onSignIn} />
+      <SecretMaps page={page.id} reload={attempt} />
     </Page>
   );
 }

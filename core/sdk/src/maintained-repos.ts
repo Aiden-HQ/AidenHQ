@@ -1,15 +1,15 @@
 import { z } from "zod";
+import type { HostApi } from "./module.ts";
 
-// `maintainer_repos`: the repos the Maintainer looks after (issues only; pull requests are Ship's), each duty opt-in. Copied
-// from the legacy kernel/sdk/src/maintained-repos.ts: parsed by the github module's tools and by the Maintainer's handlers (which read the setting, `read_by: [maintainer]`, and make no tool call).
+// `maintainer_repos`: the repos the Maintainer looks after (issues only; pull requests are Ship's), each duty opt-in. Parsed by the github module's tools and by the Maintainer's handlers (which read the setting, `read_by: [maintainer]`, and make no tool call).
 
-export const AGENT_FIX = "agent-fix";
+const AGENT_FIX = "agent-fix";
 // Fixed decision-flow labels: an issue asking for new or changed behaviour waits on a trusted collaborator's decision, and that
 // collaborator's `agent-build` is their word that it may be built as written.
 export const DECISION_LABEL = "needs-decision";
 export const BUILD_LABEL = "agent-build";
 // The only reasons an issue waits on the owner: real authority. Engineering choices are the fleet's to make.
-export const AUTHORITIES = ["money", "credential", "security_tradeoff", "user_visible"] as const;
+export const AUTHORITIES = ["money", "credential", "security_tradeoff", "user_visible", "large_impact"] as const;
 // Roles that may vouch for a label: never wider than write; a repo's `trusted` picks from them (default admin, maintain).
 export const TRUST_ROLES = ["admin", "maintain", "write"] as const;
 export const TRIAGE = ["off", "new", "new+backlog"] as const;
@@ -17,9 +17,7 @@ export const ACTIONS = ["comment", "label", "close"] as const;
 export const VERDICTS = ["duplicate", "invalid", "fixed"] as const;
 export const VERDICT_LABELS: Record<(typeof VERDICTS)[number], string> = { duplicate: "duplicate", invalid: "invalid", fixed: "fixed" };
 const PROTECTED_LABELS = ["roadmap", "wip", "blocked"];
-export const TRIAGE_CAP_PER_AUTHOR_DAY = 5;
-// A stranger's spam takes no verdict: this ceiling bounds the triage runs still unanswered, whoever sent them.
-export const TRIAGE_ADMISSION_PER_AUTHOR_DAY = 20;
+const TRIAGE_CAP_PER_AUTHOR_DAY = 5;
 
 const label = z.string().regex(/^[^\p{Cc}$]{1,50}$/u, "a label is 1-50 characters");
 const days = z.number().int().min(1).nullable();
@@ -67,3 +65,14 @@ export function parseRepos(value: unknown): MaintainedRepo[] {
   });
 }
 
+
+/** Whether a label is `target`: the two fixed decision-flow labels match exactly (the owner's word is `agent-build`, not a case variant); a repo's own label keeps GitHub's case-insensitive reading. */
+export function labelIs(label: string, target: string): boolean {
+  return target === BUILD_LABEL || target === DECISION_LABEL ? label === target : label.toLowerCase() === target.toLowerCase();
+}
+
+/** The maintained repos as the install lists them now: the `maintainer_repos` setting through `parseRepos`, no tool call (an event delivery makes none). A value that doesn't parse throws naming the problem. */
+export async function readMaintainedRepos(ctx: HostApi): Promise<MaintainedRepo[]> {
+  const got = z.object({ maintainer_repos: z.object({ value: z.unknown() }).optional() }).parse(await ctx.host("settings.read", { keys: ["maintainer_repos"] }));
+  return parseRepos(got.maintainer_repos?.value);
+}

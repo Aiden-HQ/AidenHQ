@@ -1,13 +1,20 @@
 // A finding's outcome: an answer (fixed, disputed, by design, won't fix, with a reason) closes it at once, with no
-// recheck of the claim; the owner's dismissal does too. Ported from the legacy engine's answer(), resolve() and dismiss().
+// recheck of the claim; the owner's dismissal does too.
 import { Refused, type HostApi } from "@aidenhq/core-sdk";
 
 export const WORDS = ["fixed", "disputed", "by design", "won't fix"] as const;
 export type Word = (typeof WORDS)[number];
 type Tx = { query: HostApi["db"]["query"] };
 
-const ANSWER = /^\s*(fixed|disputed|by design|won['’]?t fix)\b[\s:,.;\-–—]*([\s\S]*)$/i;
-const LEADING_WORD = /^(?:\s*(?:fixed|disputed|by design|won['’]?t fix)(?:\s*:|\s+[-–—])\s*)+/i;
+// An answer word counts only with its delimiter: a colon, a dash with a space after it (`fixed: …`, `fixed — …`), or the commit
+// form Ship replies with (`fixed in <sha>: …`, the commit kept in the reason). Prose that merely opens with the word ("Fixed-width
+// fields are still truncated.", "Fixed, but …") is no answer.
+const WORD = String.raw`(?:fixed|disputed|by design|won['’]?t fix)`;
+const DELIM = String.raw`(?:\s*(?::|[-–—](?=\s))|(?=\s+in\s+[0-9a-f]{7,40}\s*:))`;
+const ANSWER = new RegExp(String.raw`^\s*(${WORD})${DELIM}([\s\S]*)$`, "i");
+const LEADING_WORD = new RegExp(String.raw`^(?:\s*${WORD}${DELIM}\s*)+`, "i");
+/** The start of each answer in a comment that may hold several: a line opening with an answer word and its delimiter. */
+export const ANSWER_START = new RegExp(String.raw`^ {0,3}(?=${WORD}${DELIM})`, "gim");
 const REASON = /\p{L}{2,}/u;
 export const FINDING_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
@@ -23,23 +30,59 @@ export function answerOf(body: string): { word: Word; reason: string } | undefin
   const m = ANSWER.exec(body);
   const word = m?.[1] ? wordOf(m[1]) : undefined;
   const reason = m?.[2]?.trim() ?? "";
-  return word && REASON.test(reason) ? { word, reason } : undefined;
+  // The commit form's reason is what follows the commit: `fixed in abc1234:` alone says nothing.
+  return word && REASON.test(reason.replace(/^in\s+[0-9a-f]{7,40}\s*:/i, "")) ? { word, reason } : undefined;
 }
 
-/** The one way an answer closes an open finding: fixed, else dismissed. A repeat answer, or a finding already closed, changes nothing. */
-export async function answer(tx: Tx, at: { repo: string; number: number; id: string }, w: { word: string; reason: string }, by: string): Promise<boolean> {
+const normalizeReason = (reason: string): string => reason.trim().replace(LEADING_WORD, "");
+
+/** The normalized outcome and stored reason an answer writes. A `reply` caps a long reason after prefix normalization instead of refusing it. */
+function answerClaim(w: { word: string; reason: string; reply?: boolean }): { word: Word; outcome: "fixed" | "dismissed"; claim: string } {
   const word = wordOf(w.word);
   if (!word) throw new Refused("word is one of fixed, disputed, by design or won't fix");
   // A reason repeating the word ("fixed: …") is read without it, so a thread never shows `fixed: fixed: …`.
-  const reason = w.reason.trim().replace(LEADING_WORD, "");
-  if (!REASON.test(reason) || reason.length > 1500) throw new Refused("reason says what changed or why (letters, at most 1500 characters)");
-  const claim = `${word}: ${reason}`.slice(0, 1500);
+  const reason = normalizeReason(w.reason);
+  if (!w.reply && reason.length > 1500) throw new Refused("reason says what changed or why (letters, at most 1500 characters)");
+  // A reply is capped after its repeated prefixes are normalized, so it trims to the same answer as a tool resolve of the same text.
+  const capped = w.reply ? reason.slice(0, 1500) : reason;
+  if (!REASON.test(capped)) throw new Refused("reason says what changed or why (letters, at most 1500 characters)");
+  // Keep the full normalized reason (up to 1500 plus the answer word) so two long reasons never compare equal.
+  return { word, outcome: word === "fixed" ? "fixed" : "dismissed", claim: `${word}: ${capped}` };
+}
+
+/** The one way an answer closes an open finding: fixed, else dismissed. A repeat answer, or a finding already closed, changes nothing. */
+export async function answer(tx: Tx, at: { repo: string; number: number; id: string }, w: { word: string; reason: string; reply?: boolean }, by: string): Promise<boolean> {
+  const { outcome, claim } = answerClaim(w);
   const r = await tx.query(
     "update findings set outcome = $4, outcome_at = now(), outcome_reason = $5, outcome_by = $6 where repo = $1 and number = $2 and id = $3 and outcome is null",
-    [at.repo, at.number, at.id, word === "fixed" ? "fixed" : "dismissed", claim, by.slice(0, 100)],
+    [at.repo, at.number, at.id, outcome, claim, by.slice(0, 100)],
   );
   if (r.rowCount) await threadDue(tx, at);
   return r.rowCount > 0;
+}
+
+/** The stored outcome_reason values that mean this answer: the full claim, its 1500-character cap, and a reply's 1400-character raw cap. */
+function storedClaims(w: { word: string; reason: string }): { outcome: "fixed" | "dismissed"; claims: string[] } {
+  const { word, outcome, claim } = answerClaim(w);
+  const normalized = normalizeReason(w.reason);
+  // A stored reply holds its raw reason capped at 1400 before repeated answer words are stripped.
+  const replyClaim = (raw: string) => {
+    const reason = normalizeReason(raw.trim().slice(0, 1400));
+    return `${word}: ${reason}`.slice(0, 1500);
+  };
+  return {
+    outcome,
+    claims: [...new Set([claim, claim.slice(0, 1500), ...[w.reason, normalized].map(replyClaim)])],
+  };
+}
+
+/** Whether a finding is already closed with exactly this normalized answer (a repeated resolve is a no-op). */
+export async function answeredWith(tx: Tx, at: { repo: string; number: number; id: string }, w: { word: string; reason: string }): Promise<boolean> {
+  const { outcome, claims } = storedClaims(w);
+  return Boolean((await tx.query(
+    "select 1 from findings where repo = $1 and number = $2 and id = $3 and outcome = $4 and outcome_reason = any($5::text[])",
+    [at.repo, at.number, at.id, outcome, claims],
+  )).rowCount);
 }
 
 /** An answered or dismissed finding's review thread, queued for the work pass to resolve (`resolveThreads`), however it was answered. */

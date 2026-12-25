@@ -1,25 +1,15 @@
 // A local module's Share on its page: the Preview reads where the share lands and what leaves, Publish saves exactly that preview, and a
 // blocked preview (the scan's findings, a destination that refuses) offers no publishing.
-import { afterEach, describe, expect, it, vi } from "bun:test";
+import { describe, expect, it, vi } from "bun:test";
 import { act, createElement } from "react";
-import { createRoot, type Root } from "react-dom/client";
 import { ModuleShare } from "../src/ModuleShare";
 import type { ModuleRow, SharePreview } from "../src/kernel-modules";
-import { stubGlobal, unstubAllGlobals } from "./stubs";
+import { stubGlobal } from "./stubs";
+import { mountNode } from "./render";
 
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-
-let root: Root | undefined;
-afterEach(() => {
-  act(() => root?.unmount());
-  root = undefined;
-  document.body.innerHTML = "";
-  unstubAllGlobals();
-});
-
-const m: ModuleRow = { name: "notes", title: "Notes", description: "", tier: "local", on: true, running: true, why: null, source: null, rev: 1, requires: [], neededBy: [], advisories: [], newer: null };
+const m: ModuleRow = { name: "notes", title: "Notes", description: "", tier: "local", on: true, running: true, why: null, source: null, feature: false, brings: "agents", rev: 1, requires: [], neededBy: [], advisories: [], newer: null };
 const SHA = "a".repeat(40), TIP = "b".repeat(40), DIGEST = `sha256:${"c".repeat(64)}`;
-const preview = (over: Partial<SharePreview> = {}): SharePreview => ({ module: "notes", repo: "acme/modules", ref: "main", source: SHA, base: TIP, digest: DIGEST, files: [{ path: "manifest.yaml", bytes: 12, text: "protocol: 2\n" }, { path: "skills/a/SKILL.md", bytes: 3, text: "hi\n" }], removes: [], findings: [], conflict: null, ...over });
+const preview = (over: Partial<SharePreview> = {}): SharePreview => ({ module: "notes", repo: "acme/modules", ref: "main", source: SHA, base: TIP, digest: DIGEST, files: [{ path: "manifest.yaml", bytes: 12, text: "protocol: 2\n" }, { path: "skills/a/SKILL.md", bytes: 3, text: "hi\n" }], removes: [], findings: [], conflict: null, consent: { lines: [{ text: "Notes bot can read slack", class: "notable" }], needs: [], settings: [], sample: "", recipe: false, brings: "agents" }, ...over });
 
 type Sent = { path: string; body: any };
 function api(answer: (path: string, body: any) => unknown): Sent[] {
@@ -34,10 +24,7 @@ function api(answer: (path: string, body: any) => unknown): Sent[] {
 }
 const settle = async () => act(async () => void (await new Promise((r) => setTimeout(r, 10))));
 async function mount() {
-  const el = document.createElement("div");
-  document.body.append(el);
-  root = createRoot(el);
-  await act(async () => root!.render(createElement(ModuleShare, { m, onSignIn: () => {} })));
+  const el = await mountNode(createElement(ModuleShare, { m }));
   return el;
 }
 const button = (el: Element, re: RegExp) => [...el.querySelectorAll("button")].find((b) => re.test(b.textContent ?? "")) as HTMLButtonElement | undefined;

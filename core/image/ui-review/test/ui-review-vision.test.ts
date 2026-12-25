@@ -14,7 +14,7 @@ test("vision unavailable is explicit", async () => {
     return new Response(JSON.stringify({ error: { type: "unsupported", message: "this model takes no images" } }), { status: 400 });
   }) as never;
   try {
-    const o = { model: "role:checker", system: "s", text: "t", images: [shot], schema: { type: "object" }, base: "http://gw/api/v1", key: "k" };
+    const o = { model: "role:checker", system: "s", text: "t", images: [shot], schema: { type: "object" }, validate: (x: unknown) => x, base: "http://gw/api/v1", key: "k" };
     const e = await ask(o).catch((x) => x);
     expect(e).toBeInstanceOf(VisionUnavailable);
     expect(visionVerdict(e)).toBe('{"verdict":"vision unavailable"}');
@@ -31,7 +31,7 @@ test("a transient gateway failure is retried once, a quota stop is not", async (
   writeFileSync(shot, Buffer.from("iVBORw0KGgo=", "base64"));
   const real = globalThis.fetch;
   // A model of its own: the file's noVision set is keyed by gateway|model and outlives a test.
-  const o = { model: "acme/transient-check", system: "s", text: "t", images: [shot], schema: { type: "object" }, base: "http://gw/api/v1", key: "k" };
+  const o = { model: "acme/transient-check", system: "s", text: "t", images: [shot], schema: { type: "object" }, validate: (x: unknown) => x, base: "http://gw/api/v1", key: "k" };
   let n = 0;
   // A 503 (the gateway at capacity) then the answer: retried once, by the reader.
   globalThis.fetch = (async () => { n++; return n === 1 ? new Response(JSON.stringify({ error: { type: "unavailable", message: "at capacity" } }), { status: 503 }) : new Response(`data: ${JSON.stringify({ type: "response.completed", response: { model: "m", output: [{ type: "message", content: [{ type: "output_text", text: "{\"ok\":true}" }] }], usage: { input_tokens: 1, output_tokens: 1 } } })}\n\n`); }) as never;

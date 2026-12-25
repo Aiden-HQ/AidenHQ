@@ -1,21 +1,30 @@
 import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { InputError, type ModelsPort } from "../../src/board/index.ts";
-import { AttemptId } from "../../src/kinds/index.ts";
+import type { BoardOpts } from "../../src/board/index.ts";
+import { AgentId } from "../../src/kinds/index.ts";
 import { close, comment, createTask, type AttemptCtx } from "../../src/work/index.ts";
-import { boardWorld, type BoardWorld } from "../board-fixture.ts";
+import { boardModulesWorld, boardWorld, workerModule, type BoardWorld } from "../board-world.ts";
 import { until } from "../until.ts";
 import { channelChat } from "../chat-fixture.ts";
 
 let w: BoardWorld | undefined;
 const gates: (() => void)[] = [];
+const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {
+  for (const c of cleanups.splice(0)) await c();
   for (const g of gates.splice(0)) g();
   await w?.close();
   w = undefined;
 });
 const open = async (o: Parameters<typeof boardWorld>[0] = {}) => (w = await boardWorld(o));
+// The connections Home's Get started reads as connected (the model provider's among them): rows, as a module host's sign-in leaves them.
+const connect = async (x: BoardWorld, ...names: string[]) => {
+  for (const name of names) {
+    await x.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, $2, 'official', 'd', 'loaded') on conflict do nothing", [x.ws, name]);
+    await x.q("insert into core.connections (workspace_id, name, module, transport, status) values ($1, $2, $2, '{}', 'connected') on conflict (workspace_id, name) do update set status = 'connected'", [x.ws, name]);
+  }
+};
 const Rows = z.object({ total: z.number(), rows: z.array(z.object({ kind: z.string() }).loose()) });
 
 test("an ask's form gives Home its one-tap options and questions, and plain asks are typed", async () => {
@@ -101,25 +110,8 @@ test("Home's needs page past the first ten, and a page past the end still counts
   expect(Rows.parse((await x.call("GET", "/api/home/needs", { input: { offset: "40" } })).body)).toEqual({ total: 12, rows: [] });
 });
 
-test("since offers reopen on an owner task an agent closed, and Home names today's brief", async () => {
+test("Home names today's brief until it is read", async () => {
   const x = await open();
-  const triage = await x.agent("triage");
-  const by = { kind: "agent" as const, agent: triage, attempt: AttemptId.parse(randomUUID()) };
-  const auto = await x.tx((t) => createTask(t, { title: "Old newsletter", assignee: { user: x.ownerId }, by, authority: "owner" }));
-  const mine = await x.tx((t) => createTask(t, { title: "Mine", assignee: { user: x.ownerId }, by: x.owner, authority: "owner" }));
-  await x.tx((t) => close(t, auto, "done", by));
-  await x.tx((t) => close(t, mine, "done", x.owner));
-  const Since = z.object({ since: z.object({ items: z.array(z.object({ task: z.object({ id: z.string() }).nullable(), reopen: z.literal(true).optional() })) }) });
-  const items = Since.parse((await x.call("GET", "/api/home")).body).since.items;
-  expect(items.find((i) => i.task?.id === auto)?.reopen).toBe(true);
-  expect(items.find((i) => i.task?.id === mine)?.reopen).toBeUndefined();
-  // Reopened, it no longer offers it.
-  expect((await x.call("POST", "/api/tasks/:id/reopen", { params: { id: auto } })).status).toBe(200);
-  expect(Since.parse((await x.call("GET", "/api/home")).body).since.items.find((i) => i.task?.id === auto)?.reopen).toBeUndefined();
-  // Closed again by the owner, the agent's old closure offers nothing.
-  await x.call("POST", "/api/tasks/:id/close", { params: { id: auto }, input: {} });
-  expect(Since.parse((await x.call("GET", "/api/home")).body).since.items.filter((i) => i.task?.id === auto).map((i) => i.reopen)).toEqual([undefined, undefined]);
-
   expect("brief" in z.object({}).loose().parse((await x.call("GET", "/api/home")).body)).toBe(false);
   await x.call("POST", "/api/tasks", { input: { title: "Brief, Monday", assignee: "me", labels: ["daily-brief"] } });
   const made = z.object({ id: z.string(), identifier: z.string() }).parse((await x.call("POST", "/api/tasks", { input: { title: "Brief, Tuesday", assignee: "me", labels: ["daily-brief"] } })).body);
@@ -130,7 +122,8 @@ test("since offers reopen on an owner task an agent closed, and Home names today
 });
 
 test("Tips: one dismissed, all hidden and brought back, kept per user", async () => {
-  const x = await open({ ports: { status: { facts: async () => ({ model: { ready: true, state: "ready" }, reach: { set: false, transports: [] }, connected: [] }) } } });
+  const x = await open();
+  await connect(x, "openrouter");
   const tips = async () => z.object({ getStarted: z.object({ tips: z.object({ hidden: z.boolean(), dismissed: z.array(z.string()) }) }) }).parse((await x.call("GET", "/api/home")).body).getStarted.tips;
   expect(await tips()).toEqual({ hidden: false, dismissed: [] });
   expect((await x.call("POST", "/api/get-started/tips", { input: { dismiss: "cc" } })).status).toBe(200);
@@ -142,12 +135,13 @@ test("Tips: one dismissed, all hidden and brought back, kept per user", async ()
   expect((await x.call("POST", "/api/get-started/tips", { input: { hidden: false } })).status).toBe(200);
   expect((await tips()).hidden).toBe(false);
   // One thing at a time, and an id is a plain word.
-  expect(await x.call("POST", "/api/get-started/tips", { input: { hidden: true, dismiss: "cc" } }).catch((e: unknown) => e)).toBeInstanceOf(InputError);
-  expect(await x.call("POST", "/api/get-started/tips", { input: { dismiss: "No Way!" } }).catch((e: unknown) => e)).toBeInstanceOf(InputError);
+  expect((await x.call("POST", "/api/get-started/tips", { input: { hidden: true, dismiss: "cc" } })).status).toBe(400);
+  expect((await x.call("POST", "/api/get-started/tips", { input: { dismiss: "No Way!" } })).status).toBe(400);
 });
 
 test("Home says a live provider plan limit is a quota pause, from the run's own wait record", async () => {
-  const x = await open({ ports: { status: { facts: async () => ({ model: { ready: true, state: "ready" }, reach: { set: false, transports: [] }, connected: [] }) } } });
+  const x = await open();
+  await connect(x, "openrouter");
   const agent = await x.agent("asker");
   // The agent holds its attempt, so the row is running while the test writes the pause onto its own wait record.
   const g = Promise.withResolvers<void>();
@@ -166,8 +160,12 @@ test("Home says a live provider plan limit is a quota pause, from the run's own 
 });
 
 test("Get started: a step skipped and brought back, per user, and the teammate's first look", async () => {
-  const x = await open({ ports: { status: { facts: async () => ({ model: { ready: true, state: "ready" }, reach: { set: false, transports: [] }, connected: ["gmail"] }) } } });
-  const mailer = await x.agent("mailer", false, "mail");
+  // The teammate is a module's agent: `mail` declares it.
+  const mail = workerModule("mail", { mail_noop: "{}" }, { extra: "agents:\n  mailer:\n    name: Mailer\n    title: Reads mail.\n    description: Reads the owner's mail.\n    teammate: { job: Mail, sample: Read it. }\n" });
+  const x = await boardModulesWorld({ mail: { ...mail, files: { "agents/mailer/AGENTS.md": "Handbook.\n" } } });
+  cleanups.push(() => x.close());
+  await connect(x, "openrouter", "gmail");
+  const mailer = AgentId.parse((await x.q("select id from core.agents where key = 'mailer'"))[0]?.id);
   await x.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'gmail', 'read')", [x.ws, mailer]);
   // The routine whose trial run is its first look.
   const routine = (await x.q("insert into core.schedules (workspace_id, agent_id, task_template, next_at, module, key, trial) values ($1, $2, '{\"title\":\"First look\"}', 'infinity', 'mail', 'mail.triage', true) returning id", [x.ws, mailer]))[0].id;
@@ -175,7 +173,7 @@ test("Get started: a step skipped and brought back, per user, and the teammate's
   expect((await started()).teammate?.look).toBe("none");
   expect((await x.call("POST", "/api/get-started/skip", { input: { step: "reach" } })).status).toBe(200);
   expect((await started()).steps.find((s) => s.id === "reach")?.state).toBe("skipped");
-  expect(await x.call("POST", "/api/get-started/skip", { input: { step: "model" } }).catch((e: unknown) => e)).toBeInstanceOf(InputError);
+  expect((await x.call("POST", "/api/get-started/skip", { input: { step: "model" } })).status).toBe(400);
   // Skipping the teammate too leaves nothing to do, but the card stays open until the owner finishes Get started.
   await x.call("POST", "/api/get-started/skip", { input: { step: "teammate" } });
   expect((await started()).phase).toBe("open");
@@ -323,9 +321,9 @@ test("a host setting's failure says why, and a pending one waits on the updater 
   expect(r?.hostDetail).toBeUndefined();
 });
 
-test("the model catalog for the role picker: listed, not loaded yet, or not wired", async () => {
-  let list: ReturnType<ModelsPort["catalog"]> = "cold";
-  const x = await open({ ports: { models: { catalog: () => list } } });
+test("the model catalog for the role picker: listed, or not loaded yet", async () => {
+  let list: ReturnType<BoardOpts["models"]["catalog"]> = "cold";
+  const x = await open({ board: { models: { catalog: () => list } } });
   expect((await x.call("GET", "/api/models")).body).toMatchObject({ code: "not_ready" });
   const price = { in: 0.1, cachedIn: 0.01, out: 0.4, output: 8192 };
   list = {
@@ -336,18 +334,15 @@ test("the model catalog for the role picker: listed, not loaded yet, or not wire
       { id: "new/model", ...price, name: "New Model", context: 200_000, created: 1_760_000_000, tools: true, reasoning: false },
     ],
   };
-  // Newest first; what the provider's list doesn't carry is null or false, and the name falls back to the id.
+  // Newest first; what the provider's list doesn't carry is null or false, and the name falls back to the id; the vendor is worded and the family drops versions.
   expect((await x.call("GET", "/api/models")).body).toEqual({
     provider: "openrouter",
     models: [
-      { id: "new/model", ...price, name: "New Model", context: 200_000, created: "2025-10-09T08:53:20.000Z", tools: true, reasoning: false },
-      { id: "old/model", ...price, name: "old/model", context: null, created: "2023-11-14T22:13:20.000Z", tools: false, reasoning: false },
-      { id: "plain/unlisted", ...price, name: "plain/unlisted", context: null, created: null, tools: false, reasoning: false },
+      { id: "new/model", ...price, name: "New Model", provider: "New", family: "new/model", context: 200_000, created: "2025-10-09T08:53:20.000Z", tools: true, reasoning: false },
+      { id: "old/model", ...price, name: "old/model", provider: "Old", family: "old/model", context: null, created: "2023-11-14T22:13:20.000Z", tools: false, reasoning: false },
+      { id: "plain/unlisted", ...price, name: "plain/unlisted", provider: "Plain", family: "plain/unlisted", context: null, created: null, tools: false, reasoning: false },
     ],
   });
-  await x.close();
-  const y = await open();
-  expect((await y.call("GET", "/api/models")).body).toMatchObject({ code: "not_wired" });
 });
 
 test("spend shows the open tasks nearest the per-task cap, and Costs its costliest tasks", async () => {

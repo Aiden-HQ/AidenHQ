@@ -2,8 +2,9 @@ import { z } from "zod";
 import { append } from "../events/index.ts";
 import type { Http } from "../http/index.ts";
 import type { Identity } from "../identity/index.ts";
-import { AgentId, TaskId, UserId, type Refusal, type WorkspaceId } from "../kinds/index.ts";
+import { AgentId, TaskId, UserId, type Refusal, type WorkspaceId, log } from "../kinds/index.ts";
 import type { Settings } from "../settings/index.ts";
+import { within } from "../proc/index.ts";
 import type { Store } from "../store/index.ts";
 import { stop, type WorkDeps } from "../work/index.ts";
 import { readAgents } from "./agents.ts";
@@ -51,7 +52,7 @@ export function mountOps(http: Http, d: OpsDeps): void {
     try {
       await d.store.tx((tx) => append(tx, d.ws, { source: "ops", sourceId: `${route}:${Date.now()}:${++seq}`, kind: "ops.audit", actor: { kind: "system" }, body: { route, ...(agent ? { agent } : {}), result } }));
     } catch (err) {
-      console.error("ops: recording the audit failed", { route, result }, err);
+      log("error", "ops", "recording the audit failed", [{ route, result }, err]);
     }
   };
 
@@ -74,10 +75,14 @@ export function mountOps(http: Http, d: OpsDeps): void {
     const work = d.work();
     if (!work) throw new Fail(503, "the engine is not up yet: try again");
     const { rows } = await d.store.pool.query("select task_id from core.pending where workspace_id = $1 and agent_id = $2 and live_run is not null", [d.ws, id]);
+    const running: string[] = [];
     for (const r of rows) {
       const task = TaskId.parse(r.task_id);
-      await d.store.tx((tx) => stop({ ...work, tx, ws: d.ws }, task, { kind: "system" }, HOLD_REASON));
+      const out = await d.store.tx((tx) => stop({ ...work, tx, ws: d.ws }, task, { kind: "system" }, HOLD_REASON));
+      if (typeof out === "object") running.push(`task ${task}: ${out.why}`);
     }
+    // The pause is saved either way: no new run starts, but these still run.
+    if (running.length) throw new Fail(409, `${key} is paused, but ${running.length === 1 ? "a run" : `${running.length} runs`} did not stop: ${running.join("; ")}`);
     return { ok: true };
   }
 
@@ -113,19 +118,16 @@ export function mountOps(http: Http, d: OpsDeps): void {
   // the connection has no revocation the kernel can call.
   async function revokeOne(connection: string, account: string): Promise<"ok" | "pending" | "operator"> {
     if (!d.signin) return "pending";
-    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const r = await Promise.race([d.signin.disconnect(connection, account), new Promise<"late">((ok) => (timer = setTimeout(() => ok("late"), d.disconnectMs ?? 20_000)))]);
+      const r = await within(d.signin.disconnect(connection, account), d.disconnectMs ?? 20_000, () => "late" as const);
       if (r === "late") return "pending";
       if ("kind" in r) return r.code === "no_signin" ? "operator" : "pending";
       if (r.revoked === true) return "ok";
       if (r.revoked === false) return "pending";
       return d.transport(connection) === "adapter" ? "ok" : "operator";
     } catch (err) {
-      console.error("ops: a connection's disconnect failed", { connection, account }, err);
+      log("error", "ops", "a connection's disconnect failed", [{ connection, account }, err]);
       return "pending";
-    } finally {
-      clearTimeout(timer);
     }
   }
 
@@ -160,11 +162,12 @@ export function mountOps(http: Http, d: OpsDeps): void {
         return json(200, out);
       } catch (err) {
         const status = err instanceof Fail ? err.status : err instanceof SyntaxError ? 400 : 500;
-        if (status === 500) console.error("ops: a route failed", name, err);
+        if (status === 500) log("error", "ops", "a route failed", [name, err]);
         await audit(name, agent, `error ${status}`);
         return json(status, { error: status === 500 ? "the operation failed" : err instanceof SyntaxError ? "the body is JSON" : (err instanceof Error ? err.message : "the operation failed").slice(0, 300) });
       }
-    });
+      // A pause, resume or revoke-all waits on a vendor revoke (20 s each, in parallel) or a host call (60 s).
+    }, { seconds: 90 });
 
   route("POST", "pause", (agent) => (agent ? pauseAgent(agent) : pauseInstance()));
   route("POST", "resume", (agent) => (agent ? resumeAgent(agent) : resumeInstance()));

@@ -1,15 +1,21 @@
-// Pinned module sources, ported from scripts/compiler/sources.ts: a module comes from a git repository at a 40-character
+// Pinned module sources: a module comes from a git repository at a 40-character
 // sha, never a ref. Git fetches the sha into a cache (the install's credential for the repository passed per command in the environment, and only for a
 // repository the owner named), checks it is that commit, refuses symlinks, submodules and paths that leave the folder,
 // and extracts the tree. Nothing fetched is built or run here.
 import { createHash, randomBytes } from "node:crypto";
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, posix, relative } from "node:path";
+import { parseManifest } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { errText, isMap, MarketplacePin, PIN_URL, type WorkspaceId } from "../kinds/index.ts";
+import { within } from "../proc/index.ts";
 import type { Store } from "../store/index.ts";
+import { aboutOf } from "./about.ts";
 import { consentOf, type Consent } from "./consent.ts";
 import { treeDigest, type PinnedDir } from "./registry.ts";
+
+/** The row's `why` from an install until the module host first loads it: not a refusal. */
+export const NOT_LOADED_YET = "installed: it starts when the module host loads it";
 
 /** A git repository (https URL or, for the owner's own, a local absolute path), a folder in it, a commit. `owned`: the owner's settings name this repository, so the install's credential and local paths are allowed. */
 export type Where = { url: string; path: string; sha: string; owned?: boolean };
@@ -30,7 +36,7 @@ const THIRD_PARTY_HOSTS: readonly string[] = ["github.com"];
 const NET_MS = 120_000;
 const short = (s: string) => createHash("sha256").update(s).digest("hex").slice(0, 16);
 // A repository's address may carry `.git` or a trailing slash, and equal addresses must compare equal.
-const sameRepo = (a: string, b: string) => a.replace(/\/+$/, "").replace(/\.git$/, "") === b.replace(/\/+$/, "").replace(/\.git$/, "");
+export const sameRepo = (a: string, b: string) => a.replace(/\/+$/, "").replace(/\.git$/, "") === b.replace(/\/+$/, "").replace(/\.git$/, "");
 // Third-party text: one line, control characters dropped, capped.
 const plainText = (v: unknown, max: number) => (typeof v === "string" ? v : "").replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ").replace(/\s+/g, " ").trim().slice(0, max);
 
@@ -131,18 +137,6 @@ export async function savedMarketplaces(store: Store, ws: WorkspaceId): Promise<
   return rows.map((r) => ({ name: String(r.name), source: { source: "url" as const, url: String(r.url) }, sha: String(r.sha) }));
 }
 
-/** The Library: what every saved marketplace lists at its pin and isn't installed, each manifest read and nothing run (the owner MCP's `modules browse` too). */
-export async function libraryListings(store: Store, ws: WorkspaceId, f: FetchOpts): Promise<{ listings: Listing[]; problems: string[] }> {
-  let mkts: Marketplace[];
-  try {
-    mkts = marketplacesOf(await savedMarketplaces(store, ws));
-  } catch (e) {
-    return { listings: [], problems: [`marketplaces: ${errText(e)}`] };
-  }
-  const { rows } = await store.pool.query("select name from core.modules where workspace_id = $1", [ws]);
-  return browse(f, mkts, new Set(rows.map((r) => String(r.name))));
-}
-
 /** A marketplace.json's named entries; other fields are ignored. An entry without a kebab-case name is left out, and its source is checked (`sourceOf`) only where it is used, so one bad entry never hides the others. */
 function marketplaceEntries(json: unknown, where: string): { name: string; source: unknown }[] {
   if (!isMap(json) || !Array.isArray(json.plugins)) throw new Error(`${where}: plugins must be a list`);
@@ -152,6 +146,23 @@ function marketplaceEntries(json: unknown, where: string): { name: string; sourc
 // Objects a credentialed fetch fills live apart from the public cache, so an unowned source never reads them.
 const trust = (owned: boolean) => (owned ? "owned" : "public");
 const cacheRepo = (url: string, owned: boolean, f: FetchOpts) => join(f.cacheDir, "git", trust(owned), `${short(url)}.git`);
+
+/** The checkpoint's settle (K96): a cache fetched before the trust split (`git/<short>.git`) may hold the owner's objects, so it
+ * moves to the owned cache, which only an owned fetch reads (one already there wins). Returns how many it settled. */
+export function settleUnsplitCaches(cacheDir: string): number {
+  const root = join(cacheDir, "git");
+  const old = existsSync(root) ? readdirSync(root).filter((n) => n.endsWith(".git")) : [];
+  if (old.length) mkdirSync(join(root, trust(true)), { recursive: true });
+  for (const n of old) {
+    const to = join(root, trust(true), n);
+    if (existsSync(join(to, "HEAD"))) rmSync(join(root, n), { recursive: true, force: true });
+    else {
+      rmSync(to, { recursive: true, force: true });
+      renameSync(join(root, n), to);
+    }
+  }
+  return old.length;
+}
 
 // The bare cache repository of `url` for a fetch of this trust; one cut off mid-init has no HEAD and is initialised again.
 async function bareRepo(url: string, owned: boolean, f: FetchOpts): Promise<string> {
@@ -175,6 +186,8 @@ async function bareRepo(url: string, owned: boolean, f: FetchOpts): Promise<stri
   return repo;
 }
 
+const gitFetch = (f: FetchOpts, repo: string, url: string, refspec: string, net: Parameters<typeof git>[3]) => git(f, repo, ["fetch", "-q", "--no-tags", "--no-recurse-submodules", "--", url, refspec], net);
+
 /** The bare cache repository of `w.url` for `w`'s trust, holding `w.sha` (fetched by sha, else every branch) and checked to be that commit. */
 async function repoAt(w: Where, f: FetchOpts, deadline?: number): Promise<string> {
   if (!SHA.test(w.sha)) throw new Error(`${w.url}: ${JSON.stringify(w.sha)} is not a 40-character sha (a ref is refused)`);
@@ -183,9 +196,9 @@ async function repoAt(w: Where, f: FetchOpts, deadline?: number): Promise<string
   if (!(await has(f, repo, w.sha))) {
     const net = () => ({ owned: w.owned === true, timeoutMs: netMs(deadline), url: w.url });
     try {
-      await git(f, repo, ["fetch", "-q", "--no-tags", "--no-recurse-submodules", "--", w.url, w.sha], net());
+      await gitFetch(f, repo, w.url, w.sha, net());
     } catch {
-      await git(f, repo, ["fetch", "-q", "--no-tags", "--no-recurse-submodules", "--", w.url, "+refs/heads/*:refs/remotes/source/*"], net());
+      await gitFetch(f, repo, w.url, "+refs/heads/*:refs/remotes/source/*", net());
     }
   }
   if (!(await has(f, repo, w.sha)) || (await git(f, repo, ["rev-parse", "--verify", `${w.sha}^{commit}`])).toString().trim() !== w.sha) throw new Error(`${w.url} has no commit ${w.sha}`);
@@ -206,7 +219,7 @@ export async function resolveRef(f: FetchOpts, url: string, ref: string, now: ()
     // Into a ref of its own: FETCH_HEAD is shared by every fetch into this cache.
     const tmp = `refs/resolve/${randomBytes(8).toString("hex")}`;
     try {
-      await git(f, repo, ["fetch", "-q", "--no-tags", "--no-recurse-submodules", "--", url, `${ref}:${tmp}`], { owned: true, timeoutMs: NET_MS, url });
+      await gitFetch(f, repo, url, `${ref}:${tmp}`, { owned: true, timeoutMs: NET_MS, url });
       let sha = (await git(f, repo, ["rev-parse", "--verify", `${tmp}^{commit}`])).toString().trim();
       if (!SHA.test(ref)) {
         const old = (await git(f, repo, ["log", "-1", "--format=%H", `--before=${new Date(now() - MIN_PIN_AGE_MS).toISOString()}`, tmp])).toString().trim();
@@ -291,6 +304,8 @@ function manifestOf(dir: string): Record<string, unknown> | undefined {
     return undefined;
   }
 }
+/** The agents whose instance rules (`agents/<key>.md`) a local module's pin carries: every agent key its manifest names. */
+export const ruleKeys = (manifest: unknown): string[] => (isMap(manifest) && isMap(manifest.agents) ? Object.keys(manifest.agents).filter((k) => AGENT_KEY.test(k)) : []);
 const named = (dir: string, name: string): string | undefined => {
   const m = manifestOf(dir);
   if (!m) return `no readable manifest.yaml`;
@@ -308,8 +323,11 @@ function installedTree(root: string, name: string, w: Where): string | undefined
   return existsSync(other) ? other : undefined;
 }
 
+/** A listed module's tree at its pin, fetched (or read from the store) without recording anything: what the install preview reads. */
+export const fetchPinned = (f: FetchOpts, root: string, name: string, w: Where): Promise<{ dir: string } | Refused> => fetchThirdParty(f, root, name, w);
+
 /** A third-party module at its pin, under `third-party/<name>/` or `third-party/.public/<name>/` by trust, its manifest naming it `name`. */
-export async function fetchThirdParty(f: FetchOpts, root: string, name: string, w: Where): Promise<{ dir: string } | Refused> {
+async function fetchThirdParty(f: FetchOpts, root: string, name: string, w: Where): Promise<{ dir: string } | Refused> {
   if (!NAME.test(name)) return { refused: `${JSON.stringify(name)} is not a module name` };
   if (!SHA.test(w.sha)) return { refused: `${name}: ${JSON.stringify(w.sha)} is not a 40-character sha (a ref is refused)` };
   const dir = thirdPartyDir(root, name, w);
@@ -403,17 +421,6 @@ export type Listing = { name: string; marketplace: string; title: string; descri
 // The whole browse step across marketplaces, so a dead remote never holds a request.
 const BROWSE_MS = 90_000;
 
-/** `p`'s answer, or undefined once `deadline` passes: the read goes on (and is kept) when its asker stops waiting. */
-async function within<T>(p: Promise<T>, deadline: number): Promise<T | undefined> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const out = new Promise<undefined>((res) => void (timer = setTimeout(res, Math.max(0, deadline - Date.now()), undefined)));
-  try {
-    return await Promise.race([p, out]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 /** Every marketplace's listings at its pin (each module's manifest read, nothing run), the `skip` names left out. Each index and each listing is kept by its pin, a failure a minute. A broken entry or an unreadable marketplace is skipped with a problem line; it never throws. */
 export async function browse(f: FetchOpts, marketplaces: Marketplace[], skip: Set<string>): Promise<{ listings: Listing[]; problems: string[] }> {
   const deadline = Date.now() + BROWSE_MS;
@@ -422,7 +429,7 @@ export async function browse(f: FetchOpts, marketplaces: Marketplace[], skip: Se
   for (const m of marketplaces) {
     let entries: Entries;
     try {
-      const got = await within(entriesOf(f, m), deadline);
+      const got = await within(entriesOf(f, m), deadline - Date.now());
       if (got === undefined) {
         problems.push(`marketplace ${m.name}: browse ran out of time reading its listing`);
         continue;
@@ -448,7 +455,10 @@ export async function browse(f: FetchOpts, marketplaces: Marketplace[], skip: Se
               const dir = await cachedTree(w, f);
               const bad = named(dir, e.name);
               if (bad) throw new Error(bad);
-              const man = manifestOf(dir) ?? {};
+              // Listed only as it would load: the consent is read from the manifest the loader accepts.
+              const parsed = parseManifest(manifestOf(dir), "third-party");
+              if (!parsed.ok) throw new Error(`its manifest would not load: ${parsed.errors.join("; ")}`);
+              const man = parsed.manifest;
               return { listing: { name: e.name, marketplace: m.name, title: plainText(man.title, 80) || e.name, description: plainText(man.description, 300), sha: w.sha, from: { url: w.url, path: w.path }, consent: consentOf(man) } };
             } catch (err) {
               return { problem: `marketplace ${m.name}: ${e.name} not listed: ${errText(err).slice(0, 200)}` };
@@ -456,7 +466,7 @@ export async function browse(f: FetchOpts, marketplaces: Marketplace[], skip: Se
           },
           (v) => ("problem" in v ? FAILED_MS : undefined),
         ),
-        deadline,
+        deadline - Date.now(),
       );
       if (one === undefined) {
         problems.push(`marketplace ${m.name}: browse ran out of time before ${e.name}`);
@@ -491,6 +501,14 @@ export type Instance = { url: string };
 /** Where a local pin's repository (`<owner>/<repo>`, the pin's own) is fetched from: the install's instance repository only, undefined for any other. */
 export type InstanceAt = (repo: string) => Instance | undefined;
 
+/** The staged local module under `parent`, at the folder named by its digest: where a module loads from. */
+function placeTree(stage: string, parent: string): { dir: string; digest: string } {
+  const digest = digestOf(stage);
+  const dest = join(parent, digest.slice("sha256:".length));
+  place(stage, dest);
+  return { dir: join(dest, "module"), digest };
+}
+
 /**
  * A local module from the instance repository at `sha`: its `modules/<name>/` folder (in `module/`) and the
  * `agents/<key>.md` rules of each agent its manifest declares (in `rules/`), extracted to `<root>/local/<name>/<hex>/`
@@ -506,8 +524,7 @@ export async function fetchLocal(f: FetchOpts, root: string, instance: Instance,
     await extract(w, f, join(stage, "module"));
     const bad = named(join(stage, "module"), name);
     if (bad) return { refused: `${name}@${sha.slice(0, 12)}: ${bad}` };
-    const agents = manifestOf(join(stage, "module"))?.agents;
-    const keys = isMap(agents) ? Object.keys(agents).filter((k) => AGENT_KEY.test(k)) : [];
+    const keys = ruleKeys(manifestOf(join(stage, "module")));
     const repo = await repoAt(w, f);
     mkdirSync(join(stage, "rules"), { recursive: true });
     for (const key of keys) {
@@ -516,10 +533,7 @@ export async function fetchLocal(f: FetchOpts, root: string, instance: Instance,
       if (!/^100(644|755) blob /.test(entry)) return { refused: `${name}: agents/${key}.md is not a plain file` };
       writeFileSync(join(stage, "rules", `${key}.md`), await git(f, repo, ["cat-file", "blob", `${sha}:agents/${key}.md`]));
     }
-    const digest = digestOf(stage);
-    const dest = join(parent, digest.slice("sha256:".length));
-    place(stage, dest);
-    return { dir: join(dest, "module"), digest };
+    return placeTree(stage, parent);
   } catch (e) {
     return { refused: errText(e) };
   } finally {
@@ -542,17 +556,13 @@ export function placeLocal(root: string, name: string, from: { module: string; r
     cpSync(from.module, join(stage, "module"), { recursive: true, verbatimSymlinks: true });
     const bad = named(join(stage, "module"), name);
     if (bad) return { refused: `${name}: ${bad}` };
-    const agents = manifestOf(join(stage, "module"))?.agents;
-    for (const key of isMap(agents) ? Object.keys(agents).filter((k) => AGENT_KEY.test(k)) : []) {
+    for (const key of ruleKeys(manifestOf(join(stage, "module")))) {
       const file = join(from.rules, `${key}.md`);
       if (!existsSync(file)) continue;
       if (!lstatSync(file).isFile()) return { refused: `${name}: agents/${key}.md is not a plain file` };
       cpSync(file, join(stage, "rules", `${key}.md`));
     }
-    const digest = digestOf(stage);
-    const dest = join(parent, digest.slice("sha256:".length));
-    place(stage, dest);
-    return { dir: join(dest, "module"), digest };
+    return placeTree(stage, parent);
   } catch (e) {
     return { refused: errText(e) };
   } finally {
@@ -568,11 +578,11 @@ const PinRow = z.object({ name: z.string().regex(NAME), tier: z.enum(["official"
 
 /**
  * Where each enabled module with a pinned source runs from, fetched if missing: a local module at its approved digest
- * (recomputed, never trusted from the folder name), a third-party one at its sha. `loadModules` reads the result as
+ * (recomputed, never trusted from the folder name), a third-party one at its sha. `readModules` reads the result as
  * `pinned`; a source that can't be had is refused there, so the module stays off with the reason on its row.
  */
-export async function pinnedRoots(store: Store, ws: WorkspaceId, o: { root: string; fetch: FetchOpts; instance?: InstanceAt; marketplaces: Marketplace[] }): Promise<PinnedDir[]> {
-  const { rows } = await store.pool.query("select name, tier, source from core.modules where workspace_id = $1 and enabled and source is not null order by name", [ws]);
+export async function pinnedRoots(store: Store, ws: WorkspaceId, o: { root: string; fetch: FetchOpts; instance?: InstanceAt; marketplaces: Marketplace[] }, /** Off modules read as well: a preview of turning them on. */ off: string[] = []): Promise<PinnedDir[]> {
+  const { rows } = await store.pool.query("select name, tier, source from core.modules where workspace_id = $1 and (enabled or name = any($2)) and source is not null order by name", [ws, off]);
   const out: PinnedDir[] = [];
   for (const raw of rows) {
     const r = PinRow.safeParse(raw);
@@ -646,10 +656,14 @@ export async function fetchListed(store: Store, ws: WorkspaceId, o: { root: stri
   if (!MarketplacePin.safeParse(pin).success) return { refused: `${name}: the marketplace lists it at a repository or folder too long to pin` };
   const fetched = await fetchThirdParty(o.fetch, o.root, name, listed);
   if ("refused" in fetched) return fetched;
+  // A manifest that can't be read is the loader's to refuse.
+  const parsed = parseManifest(manifestOf(fetched.dir), "third-party");
+  const manifest = parsed.ok ? parsed.manifest : undefined;
+  // A row already there keeps what its own pin said; what this listing says is kept beside it, for when the pin moves there.
   await store.pool.query(
-    `insert into core.modules (workspace_id, name, tier, digest, state, why, enabled) values ($1, $2, 'third-party', $3, 'refused', 'installed: it starts when the module host loads it', false)
-     on conflict (workspace_id, name) do nothing`,
-    [ws, name, `git:${listed.sha}`],
+    `insert into core.modules (workspace_id, name, tier, digest, state, why, enabled, about) values ($1, $2, 'third-party', $3, 'refused', $4, false, $5)
+     on conflict (workspace_id, name) do update set about = coalesce(core.modules.about, excluded.about) || jsonb_build_object('next', $6::jsonb) where $6::jsonb is not null`,
+    [ws, name, `git:${listed.sha}`, NOT_LOADED_YET, manifest ? JSON.stringify(aboutOf(manifest)) : null, manifest ? JSON.stringify({ sha: listed.sha, ...aboutOf(manifest) }) : null],
   );
   return pin;
 }

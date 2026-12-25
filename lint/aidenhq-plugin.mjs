@@ -48,6 +48,26 @@ const rules = {
     { selector: "Literal[value=/\\babsurd\\./]", message: "Only core/src/engine names the engine's `absurd.*` schema: read `core.engine_runs` or add a function to engine/." },
     { selector: "TemplateElement[value.raw=/\\babsurd\\./]", message: "Only core/src/engine names the engine's `absurd.*` schema: read `core.engine_runs` or add a function to engine/." },
   ]),
+  // A task's open or closed status is one predicate: kinds/sql.ts `OPEN_TASK(alias)` and `CLOSED_TASK(alias)`.
+  "no-task-status-sql": restricted([
+    { selector: "Literal[value=/(?<![\\w])status\\s+(not\\s+)?in\\s*\\(\\s*'(open|waiting_owner|done|cancelled)'/i]", message: "Write a task's open or closed status with OPEN_TASK(alias) / CLOSED_TASK(alias) from core/src/kinds (sql.ts), not a literal `status in (...)`." },
+    { selector: "TemplateElement[value.raw=/(?<![\\w])status\\s+(not\\s+)?in\\s*\\(\\s*'(open|waiting_owner|done|cancelled)'/i]", message: "Write a task's open or closed status with OPEN_TASK(alias) / CLOSED_TASK(alias) from core/src/kinds (sql.ts), not a literal `status in (...)`." },
+  ]),
+  // An error log's cause is the error itself: product telemetry reads its class, code and frames, which a message string drops.
+  "no-error-text-in-error-log": restricted([
+    { selector: "CallExpression[callee.name='log'][arguments.0.value='error'] CallExpression[callee.name='errText']", message: "Pass the error itself to log(\"error\", …) as its fields: log() prints and masks it, and telemetry reads its class and code." },
+  ]),
+  // Every transaction-scoped advisory lock is taken through its function in core/src/store/locks.ts, with the lock order beside it.
+  "no-advisory-key-sql": restricted([
+    { selector: "Literal[value=/advisory_xact_lock/i]", message: "Take an advisory lock through its function in core/src/store/locks.ts (add one there, with its place in the lock order), not an inline `pg_advisory_xact_lock` call." },
+    { selector: "TemplateElement[value.raw=/advisory_xact_lock/i]", message: "Take an advisory lock through its function in core/src/store/locks.ts (add one there, with its place in the lock order), not an inline `pg_advisory_xact_lock` call." },
+  ]),
+  // The kernel finds a module by what it declares, never by its folder name.
+  "no-module-name-lookup": restricted([
+    { selector: "CallExpression[callee.object.property.name='modules'][callee.property.name=/^(get|has)$/] > Literal", message: "Find a module by what it declares (`powers:`, `provides:`, its tier), not by its name ([R:design.generic-core]): a renamed or third-party module then works too." },
+    { selector: "CallExpression[callee.name='moduleSecretName'][arguments.0.type='Literal']", message: "Find a module by what it declares (`powers:`, `provides:`, its tier), not by its name ([R:design.generic-core]): a renamed or third-party module then works too." },
+    { selector: "BinaryExpression[operator=/^[!=]==?$/][left.property.name='name'][left.object.property.name='module'][right.type='Literal']", message: "Find a module by what it declares (`powers:`, `provides:`, its tier), not by its name ([R:design.generic-core]): a renamed or third-party module then works too." },
+  ]),
   // A spread call argument puts every element on the stack: a few hundred thousand rows throw RangeError.
   "no-spread-args": restricted([
     { selector: "CallExpression[callee.property.name='push'] > SpreadElement[argument.type!='ArrayExpression']", message: "Spreading a list into push() overflows the stack on a large list: loop with `for (const x of list) out.push(x)`, or build the array with concat/flatMap." },
@@ -56,6 +76,11 @@ const rules = {
     { selector: "CallExpression[callee.object.name='Math'][callee.property.name='min'] > SpreadElement:not([argument.type='ArrayExpression'])", message: "Spreading a list into Math.min overflows the stack on a large list: use `list.reduce((m, x) => Math.min(m, x), Infinity)`." },
     { selector: "CallExpression[callee.object.name='Math'][callee.property.name=/^(max|min)$/] > SpreadElement > ArrayExpression > SpreadElement", message: "Spreading a list into Math.max/min overflows the stack on a large list: reduce it instead of spreading." },
   ]),
+  // A deadline on a promise is proc's `within`: one timer, cleared when the promise settles and never holding the process open.
+  "no-race-timeout": restricted([
+    "CallExpression[callee.object.name='Promise'][callee.property.name='race'] CallExpression[callee.name=/^(setTimeout|sleep)$/]",
+    "CallExpression[callee.object.name='Promise'][callee.property.name='race'] CallExpression[callee.object.name='Bun'][callee.property.name='sleep']",
+  ].map((selector) => ({ selector, message: "Bound the promise with `within(p, ms, onLate)` from core/src/proc instead of racing it against a timer." }))),
   // A swallowed failure needs its reason on record: `// ignore: <why>` on the catch or the line above it (or inside an empty block).
   "no-silent-catch": {
     meta: { type: "problem", schema: [] },
@@ -77,6 +102,46 @@ const rules = {
       }
     },
   },
+  // Server code keeps times as UTC instants and never reads the host's timezone ([R:safety.utc-times]).
+  "no-host-date-parts": restricted([
+    { selector: "CallExpression[callee.property.name=/^(getHours|setHours|getMinutes|setMinutes|getDate|setDate|getDay|getMonth|setMonth|getFullYear|setFullYear|getTimezoneOffset)$/]", message: "Use the getUTC*/setUTC* methods, or Intl.DateTimeFormat with the owner's timeZone ([R:safety.utc-times])." },
+  ]),
+  "no-zoneless-date-format": {
+    meta: { type: "problem", schema: [] },
+    create: (context) => {
+      const message = "Pass timeZone (the owner's `timezone` setting), or keep the ISO instant ([R:safety.utc-times])."
+      const text = (n) => context.sourceCode.getText(n)
+      const check = (node) => {
+        const args = node.arguments.map(text).join(",")
+        if (/\btimeZone\b/.test(args)) return
+        if (node.callee.property?.name === "toLocaleString" && !/\b(hour|minute|weekday|month|day|year|dateStyle|timeStyle)\b/.test(args)) {
+          // No date options: a Date (formatted in the host's zone) unless the receiver is a number.
+          if (!/(\bDate\b[^;]*|\w*(date|time|stamp|At|when)\w*\)?)$/i.test(text(node.callee.object))) return
+        }
+        context.report({ node, message })
+      }
+      return {
+        "CallExpression[callee.property.name=/^(toLocaleDateString|toLocaleTimeString|toLocaleString)$/]": check,
+        ":matches(CallExpression, NewExpression)[callee.object.name='Intl'][callee.property.name='DateTimeFormat']": check,
+      }
+    },
+  },
+  "no-zoneless-wall-clock": {
+    meta: { type: "problem", schema: [] },
+    create: (context) => ({
+      "CallExpression[callee.property.name='replace']"(node) {
+        const [from, to] = node.arguments
+        const isT = from?.type === "Literal" && (from.value === "T" || String(from.regex?.pattern) === "T")
+        if (!isT || to?.type !== "Literal" || to.value !== " ") return
+        if (!/UTC/.test(context.sourceCode.lines[node.loc.start.line - 1])) context.report({ node, message: "Keep the ISO instant with its Z, or say UTC on the same line ([R:safety.utc-times])." })
+      },
+    }),
+  },
+  // SQLite's `datetime('now')` is zone-less; Postgres timestamptz (CURRENT_TIMESTAMP, now()) is an instant.
+  "no-sqlite-now": restricted([
+    { selector: "Literal[value=/datetime\\(\\s*'now'/i]", message: "Store epoch ms or strftime('%Y-%m-%dT%H:%M:%fZ', 'now') ([R:safety.utc-times])." },
+    { selector: "TemplateElement[value.raw=/datetime\\(\\s*'now'/i]", message: "Store epoch ms or strftime('%Y-%m-%dT%H:%M:%fZ', 'now') ([R:safety.utc-times])." },
+  ]),
   // `as` is a claim the compiler cannot check; at a parsed boundary say so with `// as: <why>` on the line or the line above.
   "no-as-assertion": {
     meta: { type: "problem", schema: [] },

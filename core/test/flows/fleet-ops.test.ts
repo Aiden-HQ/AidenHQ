@@ -1,15 +1,21 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, setSystemTime, test } from "bun:test";
 import { randomUUID } from "node:crypto";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { z } from "zod";
 import { append } from "../../src/events/index.ts";
-import { AttemptId, TaskId, UserId, type AgentId } from "../../src/kinds/index.ts";
-import { agentReview, close, comment, connectionGrants, createTask, fleetStatus, syncModuleSubscriptions, type Delivered } from "../../src/work/index.ts";
-import { isLocalCore } from "../../src/loop/index.ts";
-import { external, world, type World } from "../fixture.ts";
+import { AttemptId, SandboxId, TaskId, UserId, WorkspaceId, type AgentId } from "../../src/kinds/index.ts";
+import { agentReview, checkOwnerCall, close, comment, connectionGrants, createTask, enqueue, fleetStatus, itemOwner, raiseIncident, resumeWait, startScheduler, syncModuleSubscriptions } from "../../src/work/index.ts";
+import { coreTools } from "../../src/loop/index.ts";
+import type { Executor } from "../../src/writes/index.ts";
+import { boardHost, external, world, type Delivered, type World } from "../fixture.ts";
+import { fileVault } from "../file-vault.ts";
 import { settingsWorld } from "../settings-fixture.ts";
 import { answer, calls, fnCall, loopWorld, type LoopWorld } from "../loop-world.ts";
 import { fakeVendor } from "../fixtures/fake-source.ts";
-import { memVault } from "../sources-fixture.ts";
+import { memVault } from "../fixtures/source-world.ts";
+import { fixtures } from "../modhost-world.ts";
 import { until } from "../until.ts";
 import { channelChat } from "../chat-fixture.ts";
 
@@ -64,7 +70,187 @@ test("a stuck task gets settled: the settler reads it in fleet_status and moves 
   expect(texts(l, b).slice(-2)).toEqual([expect.stringContaining("unknown_tool"), expect.stringContaining("not_yours")]);
 }, 30_000);
 
-// Legacy task_route (tasks-mcp): the settler puts a stuck open task back in work with its comment, held by its agent when no `to`
+test("fleet_status leaves out an unarmed task while a module holds a wait for it, including when the module cannot answer, and lists it again once the wait ends", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-waits-"));
+  mkdirSync(join(dir, "hold", "src"), { recursive: true });
+  mkdirSync(join(dir, "hold", "migrations"), { recursive: true });
+  writeFileSync(join(dir, "hold", "manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: hold\ntitle: hold\ndescription: A module that holds waits in its own table.\nmigrations: true\nworker: { entry: src/main.ts }\n");
+  writeFileSync(join(dir, "hold", "migrations", "0001_waits.sql"), "create table task_waits (task uuid primary key, fails boolean not null default false);\n");
+  writeFileSync(join(dir, "hold", "src", "main.ts"), `export default { hooks: { waits: async (input, ctx) => {
+    const r = await ctx.db.query("select fails from task_waits where task = $1", [String(input.task)]);
+    if (r.rows[0]?.fails === true) throw new Error("worker cannot answer");
+    return { armed: r.rowCount > 0 };
+  } } };`);
+  const vault = fileVault(mkdtempSync(join(tmpdir(), "ahq-waits-vault-")));
+  await vault.put("agent_token_key", "k".repeat(48));
+  await vault.put("send_auth_key", "send-auth-key-0123456789-0123456789");
+  l = await loopWorld({ modules: { dirs: { official: dir }, runDir: mkdtempSync(join(tmpdir(), "ahq-waits-run-")), vault, livenessMs: 10_000, credentials: { headers: async () => undefined } } });
+  const steward = await l.agent("steward", true);
+  const b = await l.agent("b");
+  l.replyAs(b, { events: calls(call("b1", "core__task_comment", { body: "On it." })) }, { events: answer("Started.") });
+  const stuck = await l.task(b, { title: "export the report" });
+  await l.settled(stuck);
+  await until("the unarmed report", async () => ((await l?.q("select 1 from core.effects where kind = 'episode' and ref_id = $1", [stuck]))?.length ?? 0) > 0);
+  const n = await numberOf(l, stuck);
+  const unarmed = async () => {
+    l!.replyAs(steward, { events: calls(call("s1", "core__fleet_status", {})) }, { events: answer("Read.") });
+    await l!.settled(await l!.task(steward, { title: "Fleet Ops: check" }));
+    const text = l!.calls(steward).filter((c) => c.name === "core__fleet_status").at(-1)?.text ?? "";
+    const out = JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1)) as { unarmed: { items: { number: number }[] } };
+    return out.unarmed.items.map((i) => i.number);
+  };
+  const wait = (sql: string) => l!.db.owner.pool.query(sql, [stuck]);
+  expect(await unarmed()).toContain(n);
+
+  await l.db.owner.pool.query('insert into "mod_hold".task_waits (task) values ($1)', [stuck]);
+  expect(await unarmed()).not.toContain(n);
+  // A module that cannot answer counts as holding the wait, as the unarmed sweep counts it.
+  await wait('update "mod_hold".task_waits set fails = true where task = $1');
+  expect(await unarmed()).not.toContain(n);
+  await wait('delete from "mod_hold".task_waits where task = $1');
+  expect(await unarmed()).toContain(n);
+
+  // The unarmed sweep agrees: with the wait armed and its report cleared, the sweep reports nothing; once the wait ends it reports the task again.
+  const item = String((await l.q("select id from core.work_items where task_id = $1 order by ended_at desc nulls first, id desc limit 1", [stuck]))[0]?.id);
+  const episode = `failed:${item}`;
+  const reported = async () => (await l!.q("select 1 from core.effects where workspace_id = $1 and effect_key = $2", [l!.ws, episode])).length;
+  await l.db.owner.pool.query("delete from core.effects where workspace_id = $1 and effect_key = $2", [l.ws, episode]);
+  await l.db.owner.pool.query('insert into "mod_hold".task_waits (task) values ($1)', [stuck]);
+  const sweep = async () => {
+    const s = startScheduler(l!.core.store, l!.core.work, { ticks: false });
+    await s.pass();
+    await s.close();
+  };
+  await sweep();
+  expect(await reported()).toBe(0);
+  await wait('delete from "mod_hold".task_waits where task = $1');
+  await sweep();
+  expect(await reported()).toBe(1);
+  expect(await unarmed()).toContain(n);
+}, 30_000);
+
+test("fleet_status bounds each module-wait batch by the remaining budget and resumes later candidates with unarmed_after", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-waits-"));
+  mkdirSync(join(dir, "slow", "src"), { recursive: true });
+  mkdirSync(join(dir, "slow", "migrations"), { recursive: true });
+  writeFileSync(join(dir, "slow", "manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: slow\ntitle: slow\ndescription: A module whose wait check can be slow.\nmigrations: true\nworker: { entry: src/main.ts }\n");
+  writeFileSync(join(dir, "slow", "migrations", "0001_waits.sql"), "create table task_waits (task uuid primary key, fails boolean not null default false, delay_ms int not null default 0, seen int not null default 0);\n");
+  writeFileSync(join(dir, "slow", "src", "main.ts"), `export default { hooks: { waits: async (input, ctx) => {
+    const r = await ctx.db.query("update task_waits set seen = seen + 1 where task = $1 returning fails, delay_ms", [String(input.task)]);
+    if (r.rows[0]?.fails === true) throw new Error("worker cannot answer");
+    const ms = Number(r.rows[0]?.delay_ms ?? 0);
+    if (ms > 0) await new Promise((done) => { setTimeout(done, ms); });
+    return { armed: false };
+  } } };`);
+  const vault = fileVault(mkdtempSync(join(tmpdir(), "ahq-waits-vault-")));
+  await vault.put("agent_token_key", "k".repeat(48));
+  await vault.put("send_auth_key", "send-auth-key-0123456789-0123456789");
+  l = await loopWorld({ modules: { dirs: { official: dir }, runDir: mkdtempSync(join(tmpdir(), "ahq-waits-run-")), vault, livenessMs: 10_000, credentials: { headers: async () => undefined } } });
+  const steward = await l.agent("steward", true);
+  const b = await l.agent("b");
+  const made: TaskId[] = [];
+  for (let i = 0; i < 12; i++) made.push(await l.task(b, { title: `stuck ${i}` }));
+  for (const t of made) await l.settled(t);
+  const numbers = (await l.q("select number from core.tasks where id = any($1::uuid[]) order by number", [made])).map((r) => Number(r.number));
+  expect(numbers).toHaveLength(12);
+  await until("all 12 unarmed reports", async () => Number((await l!.q("select count(*)::int as n from core.effects where kind = 'episode' and workspace_id = $1", [l!.ws]))[0]?.n) >= 12);
+  await l.db.owner.pool.query('insert into "mod_slow".task_waits (task) select unnest($1::uuid[])', [made]);
+  const delays = (first: number, rest: number) => l!.db.owner.pool.query('update "mod_slow".task_waits set delay_ms = case when task = any($1::uuid[]) then $2::int else $3::int end', [made.slice(0, 8), first, rest]);
+  const seen = async () => Number((await l!.db.owner.pool.query('select coalesce(sum(seen), 0)::int as n from "mod_slow".task_waits')).rows[0]?.n);
+  const replies = () => l!.calls(steward).filter((c) => c.name === "core__fleet_status").length;
+  // Starts one fleet_status call in a steward run; `finish` waits for the run and returns the parsed reply.
+  const start = async (args: Record<string, unknown> = {}) => {
+    l!.replyAs(steward, { events: calls(call("s1", "core__fleet_status", args)) }, { events: answer("Read.") });
+    return l!.task(steward, { title: "Fleet Ops: check" });
+  };
+  const read = (): { unarmed: { items: { number: number }[]; more: boolean; after?: number } } => {
+    const text = l!.calls(steward).filter((c) => c.name === "core__fleet_status").at(-1)?.text ?? "";
+    return JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1));
+  };
+  const finish = async (check: TaskId) => {
+    await l!.settled(check);
+    await l!.tx((x) => close(x, check, "done", l!.owner));
+    return read();
+  };
+  // The first batch runs, then the clock passes the whole-probe budget before the next one starts: the later candidates are
+  // not shown, `more` says the list is incomplete, and `after` is the last task number read.
+  await delays(200, 0);
+  const check1 = await start();
+  const r1 = replies() + 1;
+  await until("the first read starts checking", async () => (await seen()) >= 8);
+  setSystemTime(new Date(Date.now() + 10_000));
+  try {
+    // The clock is frozen, so `until`'s wall-clock timeout cannot trip: it waits for the tool reply itself.
+    await until("the first reply", async () => replies() >= r1 || undefined);
+  } finally {
+    setSystemTime();
+  }
+  const first = await finish(check1);
+  expect(first.unarmed.items.map((i) => i.number)).toEqual(numbers.slice(0, 8));
+  expect(first.unarmed.more).toBe(true);
+  expect(first.unarmed.after).toBe(numbers[7]);
+
+  // Reading on from `after` reaches the remaining candidates.
+  await delays(0, 0);
+  const rest = await finish(await start({ unarmed_after: first.unarmed.after }));
+  expect(rest.unarmed.items.map((i) => i.number)).toEqual(numbers.slice(8));
+  expect(rest.unarmed.more).toBe(false);
+  expect(rest.unarmed.after).toBeUndefined();
+
+  // A batch that starts with part of the budget left is cut at the deadline: its slow hooks are unanswered (armed), so the read
+  // returns on time and omits them instead of waiting out the hook timeout.
+  await delays(150, 5_000);
+  const before = await seen();
+  const t0 = process.hrtime.bigint();
+  const check3 = await start();
+  const r3 = replies() + 1;
+  await until("the third read starts checking", async () => (await seen()) >= before + 8);
+  setSystemTime(new Date(Date.now() + 9_400));
+  try {
+    await until("the third reply", async () => replies() >= r3 || undefined);
+  } finally {
+    setSystemTime();
+  }
+  const elapsedMs = Number(process.hrtime.bigint() - t0) / 1e6;
+  const bound = await finish(check3);
+  expect(bound.unarmed.items.map((i) => i.number)).toEqual(numbers.slice(0, 8));
+  expect(elapsedMs).toBeLessThan(3_000);
+}, 60_000);
+
+test("fleet_status applies the unarmed exclusion before the 20-row cap, so an omitted oldest task does not mask another unarmed one", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  w.bodies.set(a, async () => ({}));
+  const made = await Promise.all(
+    Array.from({ length: 22 }, (_, i) => w!.tx((x) => createTask(x, { title: `cap ${i}`, body: "work", assignee: { agent: a }, by: w!.owner, authority: "owner" }))),
+  );
+  await Promise.all(made.map((t) => w!.settled(t)));
+  const s = startScheduler(w.core.store, w.core.work, { ticks: false });
+  await s.pass();
+  await s.close();
+  await until("all 22 unarmed reports", async () => Number((await w!.q("select count(*)::int as n from core.effects where kind = 'episode'"))[0]?.n) >= 22);
+  const excluded = made[0]!;
+  await w.q("update core.effects set at = now() - interval '2 hours' where workspace_id = $1 and ref_id = $2", [w.ws, excluded]);
+  const allNumbers = (await w.q("select number from core.tasks where id = any($1::uuid[]) order by number", [made])).map((r) => Number(r.number));
+  const all = await w.tx((x) => fleetStatus(x.tx, x.ws, new Date()));
+  expect(all.unarmed.items.map((i) => i.number)).toEqual(allNumbers.slice(0, 20));
+  expect(all.unarmed.more).toBe(true);
+  const next = await w.tx((x) => fleetStatus(x.tx, x.ws, new Date(), 0, { unarmed: { after: allNumbers[19]! } }));
+  expect(next.unarmed.items.map((i) => i.number)).toEqual(allNumbers.slice(20));
+  expect(next.unarmed.more).toBe(false);
+  const kept = await w.tx((x) => fleetStatus(x.tx, x.ws, new Date(), 0, { unarmed: { checked: made, armed: [excluded] } }));
+  expect(kept.unarmed.items).toHaveLength(20);
+  expect(kept.unarmed.more).toBe(true);
+  expect(kept.unarmed.items.map((i) => i.number)).not.toContain(Number((await w.q("select number from core.tasks where id = $1", [excluded]))[0]?.number));
+  const unchecked = await w.tx((x) => fleetStatus(x.tx, x.ws, new Date(), 0, { unarmed: { checked: made.slice(1) } }));
+  expect(unchecked.unarmed.items).toHaveLength(20);
+  expect(unchecked.unarmed.more).toBe(true);
+  expect(unchecked.unarmed.items.map((i) => i.number)).not.toContain(Number((await w.q("select number from core.tasks where id = $1", [excluded]))[0]?.number));
+  const none = await w.tx((x) => fleetStatus(x.tx, x.ws, new Date(), 0, { unarmed: { checked: [] } }));
+  expect(none.unarmed).toEqual({ items: [], more: false });
+}, 30_000);
+
+// task_route: the settler puts a stuck open task back in work with its comment, held by its agent when no `to`
 // is named, and `unblock` breaks a cycle of tasks blocked on each other at that one. Only the settler drops blockers.
 test("the settler restarts a stuck task with its comment, and unblock breaks a blocker cycle there", async () => {
   l = await loopWorld();
@@ -212,20 +398,141 @@ test("an ask on a Steward-filed owner-decision task reaches the owner and its an
   expect((await l.q("select 1 from core.inputs where task_id = $1 and body->>'kind' = 'child.needs'", [run]))?.length).toBe(1);
 }, 30_000);
 
+// An agent that files a child under its own open task is that child's parent: a question on it must not wait on itself.
+// It falls through to the settler, while a question on a child of another agent's task still goes to that agent.
+test("a question on an agent's child under its own task goes to the settler, while a child of another agent's task still reaches that agent", async () => {
+  l = await loopWorld();
+  const steward = await l.agent("steward", true);
+  const a = await l.agent("a");
+  const b = await l.agent("b");
+  l.replyAs(
+    a,
+    { events: calls(call("f1", "core__task_create", { title: "child under own task", body: "Do it.", assignee: { agent: "a" } })) },
+    { events: answer("Filed.") },
+    { events: calls(call("q1", "core__ask", { question: "Which option for the child?" })) },
+    { events: answer("Asked.") },
+  );
+  const own = await l.task(a, { title: "standing task" });
+  await l.settled(own);
+  const child = TaskId.parse(await until("the child under the agent's own task", async () => (await l?.q("select id from core.tasks where parent_id = $1 and assignee_agent_id = $2", [own, a]))?.[0]?.id));
+  await l.settled(child);
+  await until("the child's question waits", async () => (await l?.q("select waiting_on from core.tasks where id = $1", [child]))?.[0]?.waiting_on?.requester != null);
+  // Not back to a: the settler's own task carries the question, and the child's wait names it.
+  const settle = (await l.q("select id from core.tasks where assignee_agent_id = $1", [steward]))[0];
+  expect(settle).toBeDefined();
+  const requester = (await l.q("select waiting_on from core.tasks where id = $1", [child]))[0].waiting_on.requester;
+  expect(requester).toEqual({ kind: "agent", agent: steward, task: settle.id });
+  expect(requester.agent).not.toBe(a);
+  expect(await l.q("select 1 from core.inputs where task_id = $1 and body->>'kind' = 'child.needs'", [own])).toEqual([]);
+  const needs = await l.q("select body from core.inputs where task_id = $1 and body->>'kind' = 'child.needs'", [settle.id]);
+  expect(needs.map((n) => n.body.child)).toEqual([child]);
+  expect(await l.events("notice.owner")).toEqual([]);
+
+  // b files a child for a under b's own open task: a's question on it goes to b (the parent's agent), not the settler.
+  l.replyAs(
+    b,
+    { events: calls(call("f2", "core__task_create", { title: "delegated part", body: "Do the part.", assignee: { agent: "a" } })) },
+    { events: answer("Delegated.") },
+  );
+  l.replyAs(a, { events: calls(call("q2", "core__ask", { question: "Which variant?" })) }, { events: answer("Asked.") });
+  const delegator = await l.task(b, { title: "delegator task" });
+  await l.settled(delegator);
+  const delegated = TaskId.parse(await until("the delegated child", async () => (await l?.q("select id from core.tasks where parent_id = $1 and assignee_agent_id = $2", [delegator, a]))?.[0]?.id));
+  await l.settled(delegated);
+  await until("the delegated question waits", async () => (await l?.q("select waiting_on from core.tasks where id = $1", [delegated]))?.[0]?.waiting_on?.requester != null);
+  expect((await l.q("select waiting_on from core.tasks where id = $1", [delegated]))[0].waiting_on.requester).toEqual({ kind: "agent", agent: b, task: delegator });
+  expect(await l.q("select 1 from core.inputs where task_id = $1 and body->>'kind' = 'child.needs'", [delegator])).not.toEqual([]);
+  expect(await l.events("notice.owner")).toEqual([]);
+}, 30_000);
+
+test("a checked owner call on a child reaches the owner, never its parent or the settler", async () => {
+  l = await loopWorld();
+  const steward = await l.agent("steward", true);
+  const a = await l.agent("a");
+  const b = await l.agent("b");
+  await l.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'conn', 'official', 'd', 'loaded')", [l.ws]);
+  await l.q(
+    `insert into core.connections (workspace_id, name, module, transport, status, lines) values
+       ($1, 'slack', 'conn', '{}', 'needs_connect', null), ($1, 'mail', 'conn', '{}', 'needs_connect', null)`,
+    [l.ws],
+  );
+  l.replyAs(
+    a,
+    { events: calls(call("f1", "core__task_create", { title: "child under own task", body: "Do it.", assignee: { agent: "a" } })) },
+    { events: answer("Filed.") },
+    { events: calls(call("q1", "core__ask", { question: "Reconnect mail?", owner: { class: "access", connection: "mail" } })) },
+    { events: answer("Asked.") },
+    { events: calls(call("q2", "core__ask", { question: "Reconnect slack?", owner: { class: "access", connection: "slack" } })) },
+    { events: answer("Asked.") },
+  );
+  l.replyAs(
+    b,
+    { events: calls(call("f2", "core__task_create", { title: "delegated part", body: "Do the part.", assignee: { agent: "a" } })) },
+    { events: answer("Delegated.") },
+  );
+  const own = await l.task(a, { title: "own parent" });
+  await l.settled(own);
+  const child = TaskId.parse(await until("the child under the agent's own task", async () => (await l?.q("select id from core.tasks where parent_id = $1 and assignee_agent_id = $2", [own, a]))?.[0]?.id));
+  await l.settled(child);
+  await until("the mail ask waits on the owner", async () => (await l?.q("select waiting_on from core.tasks where id = $1", [child]))?.[0]?.waiting_on?.requester?.kind === "owner");
+  const other = await l.task(b, { title: "other parent" });
+  await l.settled(other);
+  const delegated = TaskId.parse(await until("the child under another agent's task", async () => (await l?.q("select id from core.tasks where parent_id = $1 and assignee_agent_id = $2", [other, a]))?.[0]?.id));
+  await l.settled(delegated);
+  await until("the slack ask waits on the owner", async () => (await l?.q("select waiting_on from core.tasks where id = $1", [delegated]))?.[0]?.waiting_on?.requester?.kind === "owner");
+  expect((await l.q("select waiting_on from core.tasks where id = $1", [child]))[0].waiting_on.requester).toEqual({ kind: "owner" });
+  expect((await l.q("select waiting_on from core.tasks where id = $1", [delegated]))[0].waiting_on.requester).toEqual({ kind: "owner" });
+  expect(l.calls(a).filter((c) => c.name === "core__ask").map((c) => c.isError)).toEqual([false, false]);
+  const notices = (await l.events("notice.owner")).map((e) => ({ task: e.task_id, subject: e.body.subject, text: e.body.text }));
+  expect(notices).toEqual([
+    { task: child, subject: "connection:mail", text: "Reconnect mail?" },
+    { task: delegated, subject: "connection:slack", text: "Reconnect slack?" },
+  ]);
+  expect(await l.q("select 1 from core.tasks where assignee_agent_id = $1", [steward])).toEqual([]);
+  expect(await l.q("select 1 from core.inputs where task_id in ($1, $2) and body->>'kind' = 'child.needs'", [own, other])).toEqual([]);
+}, 30_000);
+
+test("a question under the same agent's task with no settler reaches the owner and records the ask notice", async () => {
+  l = await loopWorld();
+  const a = await l.agent("a");
+  l.replyAs(
+    a,
+    { events: calls(call("f1", "core__task_create", { title: "child under own task", body: "Do it.", assignee: { agent: "a" } })) },
+    { events: answer("Filed.") },
+    { events: calls(call("q1", "core__ask", { question: "Which way with no settler?" })) },
+    { events: answer("Asked.") },
+  );
+  const parent = await l.task(a, { title: "standing task" });
+  await l.settled(parent);
+  const child = TaskId.parse(await until("the child under the agent's own task", async () => (await l?.q("select id from core.tasks where parent_id = $1", [parent]))?.[0]?.id));
+  await l.settled(child);
+  await until("the question waits on the owner", async () => (await l?.q("select waiting_on from core.tasks where id = $1", [child]))?.[0]?.waiting_on?.requester?.kind === "owner");
+  expect((await l.q("select waiting_on from core.tasks where id = $1", [child]))[0].waiting_on.requester).toEqual({ kind: "owner" });
+  const notices = await l.events("notice.owner");
+  expect(notices.map((n) => n.task_id)).toEqual([child]);
+  expect(notices[0].body).toMatchObject({ kind: "decision", text: "Which way with no settler?" });
+  expect(await l.q("select 1 from core.inputs where task_id = $1 and body->>'kind' = 'child.needs'", [parent])).toEqual([]);
+}, 30_000);
+
 test("an owner call reaches the owner only while live state backs it", async () => {
   l = await loopWorld();
   const steward = await l.agent("steward", true);
-  await l.agent("helper");
+  const helper = await l.agent("helper");
   await l.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'conn', 'official', 'd', 'loaded')", [l.ws]);
   await l.q(
     `insert into core.connections (workspace_id, name, module, transport, status, lines) values
        ($1, 'slack', 'conn', '{}', 'needs_connect', null), ($1, 'slack_user', 'conn', $3, 'needs_connect', null),
        ($1, 'mail', 'conn', '{}', 'needs_connect', null), ($1, 'mail_user', 'conn', $4, 'needs_connect', null),
        ($1, 'calendar', 'conn', '{}', 'needs_connect', null),
-       ($1, 'github', 'conn', '{}', 'connected', $2), ($1, 'extra', 'conn', '{}', 'needs_connect', null)`,
+       ($1, 'github', 'conn', '{}', 'connected', $2), ($1, 'extra', 'conn', '{}', 'needs_connect', null),
+       ($1, 'extra_ok', 'conn', '{}', 'connected', null)`,
     [l.ws, JSON.stringify([{ key: "sso:agglayer", label: "agglayer", value: "needs SSO", state: "warn" }]), JSON.stringify({ auth: { credential: "slack" } }), JSON.stringify({ auth: { credential: "mail" } })],
   );
-  await l.q("update core.connections set optional = true where workspace_id = $1 and name = 'extra'", [l.ws]);
+  await l.q("update core.connections set optional = true where workspace_id = $1 and name in ('extra', 'extra_ok')", [l.ws]);
+  await l.q("update core.connections set transport = $2 where workspace_id = $1 and name in ('extra', 'extra_ok')", [l.ws, JSON.stringify({ kind: "http", auth: { kind: "secret_map", secret_map: "apps", field: "token" } })]);
+  await l.q("update core.connections set last_ok_at = now() - interval '1 hour' where workspace_id = $1 and name = 'extra_ok'", [l.ws]);
+  await l.tool(helper, "extra", "post", { access: "destructive" });
+  await l.tool(helper, "extra_ok", "post", { access: "destructive" });
   // A delivered write-permission page on Slack asks for a different fix: it does not stand in for the lost sign-in. Mail's
   // sign-in page reached the owner already (delivered, naming the user connection that borrows it): one outage, one page.
   const write = randomUUID();
@@ -286,6 +593,10 @@ test("an owner call reaches the owner only while live state backs it", async () 
         alert("n17", "Extra lost its credential: reconnect it.", { class: "access", connection: "extra" }),
         alert("n18", "Extra's post failed: reconnect it.", { class: "access", connection: "extra", write: extraWrite }),
         alert("n19", "Extra needs its SSO authorized.", { class: "access", connection: "extra", need: "sso:extra" }),
+        // An info notice supplying an owner call passes the same gate as an alert.
+        call("n20", "core__notify", { kind: "info", text: "Connect the optional extra to get started.", owner: { class: "access", connection: "extra" } }),
+        // A connected optional extra still reports nothing the owner must fix.
+        alert("n21", "Extra is connected.", { class: "access", connection: "extra_ok" }),
       ),
     },
     { events: answer("Done.") },
@@ -318,15 +629,155 @@ test("an owner call reaches the owner only while live state backs it", async () 
   // Its failed write and its named need reach the gate too, never the owner.
   expect(said[19]).toContain("optional extra");
   expect(said[20]).toContain("optional extra");
+  expect(said[21]).toContain("optional extra");
+  expect(said[22]).toContain("optional extra");
   const told = (await l.events("notice.owner")).map((e) => z.object({ text: z.string(), subject: z.string().optional() }).parse(e.body));
   expect(told).toEqual([
     { text: "Slack lost its credential: reconnect it.", subject: "connection:slack" },
     { text: "agglayer needs SSO authorized.", subject: "connection:github:sso:agglayer" },
   ]);
+
+  // Once its module reports that an optional extra's credential was lost, the owner is paged once to re-save it.
+  await l.q("insert into core.module_health (workspace_id, module, detail) values ($1, 'conn', 'an app stopped connecting')", [l.ws]);
+  await l.tx((t) => raiseIncident(t, "conn", { cause: "health", episode: "1", title: "conn keeps failing", body: "An app stopped connecting.", facts: { connection: "extra", owner_action: "reconnect" } }));
+  const beforePage = texts(l, steward).length;
+  l.replyAs(
+    steward,
+    {
+      events: calls(
+        alert("n22", "Extra lost its credential: re-save it on its module page.", { class: "access", connection: "extra", need: "reconnect" }),
+        alert("n23", "Extra still needs re-saving.", { class: "access", connection: "extra", need: "reconnect" }),
+      ),
+    },
+    { events: answer("Done.") },
+  );
+  await l.settled(await fromSchedule(l, steward, "Fleet Ops: check"));
+  const afterPage = texts(l, steward).slice(beforePage);
+  expect(afterPage).toHaveLength(2);
+  expect(afterPage[0]).toContain("queued for the owner");
+  expect(afterPage[1]).toContain("already_told");
+  expect((await l.events("notice.owner")).at(-1)?.body).toMatchObject({ kind: "alert", text: "Extra lost its credential: re-save it on its module page.", subject: "connection:extra:reconnect" });
+  // Repaired and lost again the same day: a new incident is told again.
+  const again = () => l!.tx((t) => checkOwnerCall(t.tx, t.ws, { class: "access", connection: "extra", need: "reconnect" }));
+  // Another entry of the map working meanwhile is not this one repaired.
+  await l.q("update core.connections set last_ok_at = now() where workspace_id = $1 and name = 'extra'", [l.ws]);
+  expect(await again()).toMatchObject({ code: "already_told" });
+  await l.q("update core.tasks set status = 'done' where workspace_id = $1 and id in (select task_id from core.task_markers where marker = 'incident:conn|health')", [l.ws]);
+  await l.tx((t) => raiseIncident(t, "conn", { cause: "health", episode: "2", title: "conn keeps failing", body: "Another app stopped connecting.", facts: { connection: "extra", owner_action: "reconnect" } }));
+  expect(await again()).toBeUndefined();
+}, 30_000);
+
+test("an optional connection pages the owner only for a verified secret-map reconnect or reinstall", async () => {
+  l = await loopWorld();
+  await l.agent("steward", true);
+  const helper = await l.agent("helper");
+  await l.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'conn', 'official', 'd', 'loaded')", [l.ws]);
+  const transport = JSON.stringify({ kind: "http", auth: { kind: "secret_map", secret_map: "apps", field: "token" } });
+  await l.q(
+    `insert into core.connections (workspace_id, name, module, transport, status, problem, outage_since, last_ok_at, optional) values
+       ($1, 'lost', 'conn', $2, 'needs_connect', null, null, now() - interval '1 hour', true),
+       ($1, 'outage', 'conn', $2, 'problem', 'Slack did not answer', now() - interval '1 hour', now() - interval '2 hours', true),
+       ($1, 'connected', 'conn', $2, 'connected', null, null, now() - interval '1 hour', true),
+       ($1, 'bare', 'conn', $2, 'connected', null, null, now() - interval '1 hour', true),
+       ($1, 'plain', 'conn', '{}', 'needs_connect', null, null, now() - interval '1 hour', true),
+       ($1, 'unused', 'conn', $2, 'needs_connect', null, null, now() - interval '1 hour', true)`,
+    [l.ws, transport],
+  );
+  for (const name of ["lost", "outage", "connected", "bare", "plain"]) await l.tool(helper, name, "post", { access: "destructive" });
+  await l.q("insert into core.module_health (workspace_id, module, detail) values ($1, 'conn', $2)", [l.ws, "the own Slack app of helper stopped connecting: Slack didn't accept the bot token (token_revoked)"]);
+  await l.tx((t) => raiseIncident(t, "conn", {
+    cause: "health",
+    episode: "1",
+    title: "conn keeps failing",
+    body: "A test module's own app stopped connecting.",
+    facts: { connection: "connected", owner_action: "reconnect" },
+  }));
+  const incidentTask = String((await l.q("select task_id from core.task_markers where workspace_id = $1 and marker = 'incident:conn|health' limit 1", [l.ws]))[0]?.task_id);
+  const route = (connection: string, extra: Record<string, unknown> = {}) => l!.tx((t) => checkOwnerCall(t.tx, t.ws, { class: "access", connection, ...extra }));
+  const setHealthFact = (fact: "connection" | "owner_action", value: string) => l!.q(
+    "update core.effects set result = jsonb_set(result, array['facts', $2]::text[], to_jsonb($3::text), true) where workspace_id = $1 and result->>'producer' = 'conn' and result->>'cause' = 'health'",
+    [l!.ws, fact, value],
+  );
+
+  // A row that reads as worked and stopped proves nothing by itself: a map nobody filled in can read so too.
+  expect(await route("lost")).toMatchObject({ code: "not_owner_only" });
+  expect(await route("lost", { need: "reconnect" })).toMatchObject({ code: "not_owner_only" });
+  expect(await route("outage")).toMatchObject({ code: "not_owner_only" });
+  expect(await route("outage", { need: "reconnect" })).toMatchObject({ code: "not_owner_only" });
+  expect(await route("connected")).toBeUndefined();
+  expect(await route("connected", { need: "reconnect" })).toBeUndefined();
+  expect(await route("connected", { need: "reinstall" })).toMatchObject({ code: "not_owner_only" });
+  await setHealthFact("owner_action", "reinstall");
+  expect(await route("connected", { need: "reinstall" })).toBeUndefined();
+  expect(await route("connected", { need: "reconnect" })).toMatchObject({ code: "not_owner_only" });
+  expect(await route("connected", { write: randomUUID() })).toMatchObject({ code: "not_owner_only" });
+  expect(await route("bare")).toMatchObject({ code: "not_owner_only" });
+  expect(await route("plain")).toMatchObject({ code: "not_owner_only" });
+  expect(await route("unused")).toMatchObject({ code: "not_owner_only" });
+  await l.q("update core.modules set enabled = false where workspace_id = $1 and name = 'conn'", [l.ws]);
+  expect(await route("lost")).toMatchObject({ code: "not_owner_only" });
+  expect(await route("connected")).toMatchObject({ code: "not_owner_only" });
+  await l.q("update core.modules set enabled = true where workspace_id = $1 and name = 'conn'", [l.ws]);
+
+  // The module's own proof reaches the owner whatever the row's status and times say: its last entry is gone.
+  await setHealthFact("connection", "lost");
+  await setHealthFact("owner_action", "reconnect");
+  await l.q("update core.connections set last_ok_at = null where workspace_id = $1 and name = 'lost'", [l.ws]);
+  expect(await route("lost", { need: "reconnect" })).toBeUndefined();
+  expect(await route("connected")).toMatchObject({ code: "not_owner_only" });
+  await l.q("update core.connections set status = 'disabled' where workspace_id = $1 and name = 'lost'", [l.ws]);
+  expect(await route("lost")).toMatchObject({ code: "not_owner_only" });
+  await setHealthFact("connection", "connected");
+  await l.q("update core.tasks set status = 'done' where workspace_id = $1 and id = $2", [l.ws, incidentTask]);
+  expect(await route("connected")).toMatchObject({ code: "not_owner_only" });
+  await l.q("delete from core.module_health where workspace_id = $1 and module = 'conn'", [l.ws]);
+  expect(await route("connected")).toMatchObject({ code: "not_owner_only" });
+}, 30_000);
+
+test("a notice whose words tell the owner to run a root or shell command is refused as bad_args and records nothing", async () => {
+  l = await loopWorld();
+  const steward = await l.agent("steward", true);
+  const cmd = "`sudo ops/setup.sh --unattended`";
+  l.replyAs(
+    steward,
+    {
+      events: calls(
+        call("b1", "core__notify", { kind: "alert", text: `Connect Glean: run ${cmd} on the host.` }),
+        call("b2", "core__notify", { kind: "alert", text: "Setup is waiting.", detail: `Then run ${cmd}.` }),
+        call("b3", "core__notify", { kind: "alert", text: "Which host?", questions: [{ question: "Should I run `sudo reboot` now?", options: ["Yes", "No"] }] }),
+        call("b4", "core__notify", { kind: "alert", text: "Which host?", questions: [{ question: "Pick a host", options: [`Run ${cmd}`, "Wait"] }] }),
+        call("b5", "core__notify", { kind: "alert", text: "How should I continue?", actions: [`Run ${cmd}`, "Cancel"] }),
+      ),
+    },
+    { events: answer("Refused.") },
+  );
+  const run = await fromSchedule(l, steward, "Fleet Ops: check");
+  await l.settled(run);
+  const said = texts(l, steward).slice(0, 5);
+  expect(said).toHaveLength(5);
+  for (const line of said) {
+    expect(line).toContain("bad_args");
+    expect(line).toContain("root or shell command");
+  }
+  expect(await l.events("notice.owner")).toEqual([]);
+  expect(await l.q("select 1 from core.notices where workspace_id = $1", [l.ws])).toEqual([]);
+}, 30_000);
+
+test("a valid unconnected required connection still reaches the owner through an info notice's owner call", async () => {
+  l = await loopWorld();
+  const steward = await l.agent("steward", true);
+  await l.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'conn', 'official', 'd', 'loaded')", [l.ws]);
+  await l.q("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'wiki', 'conn', '{}', 'needs_connect')", [l.ws]);
+  l.replyAs(steward, { events: calls(call("v1", "core__notify", { kind: "info", text: "Wiki needs reconnecting to keep syncing.", owner: { class: "access", connection: "wiki" } })) }, { events: answer("Told.") });
+  const run = await fromSchedule(l, steward, "Fleet Ops: check");
+  await l.settled(run);
+  expect(texts(l, steward)[0]).toContain("queued for the owner's next digest");
+  const told = (await l.events("notice.owner")).map((e) => z.object({ text: z.string(), subject: z.string().optional() }).parse(e.body));
+  expect(told).toEqual([{ text: "Wiki needs reconnecting to keep syncing.", subject: "connection:wiki" }]);
 }, 30_000);
 
 test("a security filing sends its finding to the owner's board, while its owner calls still pass the gate", async () => {
-  l = await loopWorld({ filing: async (_from, text) => (text.includes("off/repo") ? { off: ["off/repo"], words: "Security fix PRs are off for off/repo" } : undefined) });
+  l = await loopWorld({ filing: async (_from, text) => (text.includes("off/repo") ? { off: ["off/repo"], words: "Security fix PRs are off for off/repo", productOnly: false } : undefined) });
   const steward = await l.agent("steward", true);
   l.replyAs(
     steward,
@@ -468,6 +919,18 @@ test("a decision deep in fleet work (a task an engineer filed under the Steward'
   expect((await l.events("notice.owner")).length).toBe(1);
 }, 30_000);
 
+test("a routine's event work batched to a schedule slot files the report its schedule asked for", async () => {
+  l = await loopWorld();
+  const a = await l.agent("runner");
+  // A standing task with no input yet: the batched event is its first, as after the routine's first run.
+  const task = await l.tx((t) => createTask(t, { title: "routine", body: "work", assignee: { agent: a }, by: { kind: "schedule", schedule: "s" }, authority: "owner", quiet: true }));
+  l.replyAs(a, { events: calls(call("r1", "core__task_create", { title: "Weekly report", assignee: "owner", report: true })) }, { events: answer("Reported.") });
+  await l.tx((t) => enqueue(t, { agent: a, task, due: new Date(Date.now() - 1000), key: "event:1", input: { sender: { kind: "system" }, authority: "external", body: { kind: "event", position: "1", source: "connector", event: "connector.thing", body: {}, scheduled: true } } }));
+  await l.settled(task);
+  expect(texts(l, a).at(-1)).toContain("created task");
+  expect(await l.q("select title from core.tasks where title = 'Weekly report' and assignee_user_id is not null")).toHaveLength(1);
+}, 30_000);
+
 test("work the Steward files for the chief of staff that a decision settles goes back to the Steward and reaches the owner nowhere", async () => {
   l = await loopWorld();
   const chief = await l.agent("chief");
@@ -493,11 +956,207 @@ test("work the Steward files for the chief of staff that a decision settles goes
   expect(back.body.reply).toBe("Settled: the owner's decision covers it.");
 }, 30_000);
 
+test("a Fleet Steward-filed Operator ask posts into the chief's chat past internal and disabled roots, while fleet-work owner calls stay gated", async () => {
+  const sent: { connection: string; tool: string; args: Record<string, unknown> }[] = [];
+  const executor: Executor = {
+    execute: async (c) => {
+      sent.push({ connection: c.connection, tool: c.tool, args: z.record(z.string(), z.unknown()).parse(c.args) });
+      return { outcome: "delivered", result: {} };
+    },
+  };
+  l = await loopWorld({
+    executor,
+    modules: { ...boardHost(join(fixtures, "channel")), livenessMs: 10_000 },
+    tools: { prepare: async (_ref, c) => ({ args: c.args }), read: async () => ({ kind: "refused", code: "not_wired", why: "no reads here" }) },
+    attests: (c) => c === "attesting" || c === "ping",
+  });
+  const chief = await l.agent("chief-of-staff");
+  const steward = await l.agent("fleet-steward", true);
+  const other = await l.agent("engineer");
+  const internalRoot = await l.agent("core-box-proof");
+  const disabledRoot = await l.agent("disabled-root");
+  await l.q("update core.agents set internal = true where workspace_id = $1 and id = $2", [l.ws, internalRoot]);
+  await l.q("update core.agents set enabled = false where workspace_id = $1 and id = $2", [l.ws, disabledRoot]);
+  await l.q("update core.agents set reports_to = $2 where id in ($1, $3)", [steward, chief, other]);
+  await until("the test notice channel loads", async () => (await l!.q("select state from core.modules where workspace_id = $1 and name = 'ping'", [l!.ws]))[0]?.state === "loaded" || undefined, 20_000);
+  await l.q("update core.connections set status = 'connected' where workspace_id = $1 and name = 'ping'", [l.ws]);
+  const fix = await l.tx((t) => createTask(t, { title: "Security fix (high): host: gocryptfs", body: "A one-time host-root install.", assignee: { agent: steward }, by: l!.owner, authority: "owner", quiet: true }));
+  const operatorAsk = (title: string, body: string, assignee: AgentId) =>
+    l!.tx((t) => createTask(t, { title, body, assignee: { agent: assignee }, parent: fix, by: { kind: "agent", agent: steward, attempt: AttemptId.parse(randomUUID()) }, authority: "owner" }));
+
+  // No chat exists yet: chatTask makes the channel chat (agents.chat_task), and the thread carries the ask.
+  const firstTitle = "Operator ask: sudo apt-get install -y gocryptfs";
+  const firstBody = "Run `sudo apt-get install -y gocryptfs` on the host.\n\nDone when: `gocryptfs -version` reports 2.4.";
+  const first = `${firstTitle}\n\n${firstBody}`;
+  l.replyAs(chief, { events: calls(call("p1", "core__chat_post", {})) }, { events: answer("Posted.") });
+  const ask1 = await operatorAsk(firstTitle, firstBody, chief);
+  await l.settled(ask1);
+  expect(texts(l, chief).at(-1)).toContain("posted the operator ask on your chat #");
+  const chat = TaskId.parse((await l.q("select chat_task from core.agents where workspace_id = $1 and id = $2", [l.ws, chief]))[0]?.chat_task);
+  expect((await l.q("select chat_agent, assignee_agent_id from core.tasks where workspace_id = $1 and id = $2", [l.ws, chat]))[0]).toEqual({ chat_agent: chief, assignee_agent_id: chief });
+  expect((await l.q("select tools from core.tasks where workspace_id = $1 and id = $2", [l.ws, chat]))[0]?.tools).toBeNull();
+  expect((await l.comments(chat)).at(-1)).toMatchObject({ body: first, author: { kind: "agent" } });
+  expect(await l.events("notice.owner")).toEqual([]);
+
+  // The chat now answers on a connected channel: the same operator ask run that posts to the chat also relays a reply notice there.
+  await l.q("update core.tasks set conversation = $2, conversation_channel = 'C0TEAM', conversation_thread = '100.1' where workspace_id = $1 and id = $3", [l.ws, "ping|acct|C0TEAM|100.1|ping:app", chat]);
+  const secondTitle = "Operator ask: sudo systemctl restart gocryptfs";
+  const secondBody = "Run `sudo systemctl restart gocryptfs` on the host.\n\nDone when: `systemctl is-active gocryptfs` is active.";
+  const second = `${secondTitle}\n\n${secondBody}`;
+  l.replyAs(
+    chief,
+    {
+      events: calls(
+        call("p2", "core__chat_post", {}),
+        call("p2x", "core__chat_post", { text: "Not the filed ask" }),
+        call("n2", "core__notify", { kind: "decision", text: "Run the host step?", questions: [{ question: "Run it?", options: ["Yes", "No"] }] }),
+        call("n3", "core__task_create", { title: "Install gocryptfs for the owner", body: "The owner runs this.", assignee: "owner" }),
+      ),
+    },
+    { events: answer("Done.") },
+  );
+  const ask2 = await operatorAsk(secondTitle, secondBody, chief);
+  await l.settled(ask2);
+  const said = texts(l, chief);
+  expect(said.at(-4)).toContain("posted the operator ask on your chat #");
+  expect(said.at(-4)).toContain("with its reply notice queued for the channel");
+  expect(said.at(-3)).toStartWith("error: schema:");
+  expect(said.at(-2)).toStartWith("error: not_owner_only:");
+  expect(said.at(-1)).toStartWith("error: not_owner_only:");
+  expect((await l.comments(chat)).at(-1)).toMatchObject({ body: second, author: { kind: "agent" } });
+  expect((await l.comments(chat)).at(-1)?.body).not.toContain("Not the filed ask");
+  expect(await l.attempts(chat)).toHaveLength(0);
+  expect(await l.pending(chief, chat)).toBeUndefined();
+  expect((await l.q("select title from core.tasks where workspace_id = $1 and assignee_user_id is not null", [l.ws]))).toEqual([]);
+  const notices = await l.events("notice.owner");
+  expect(notices).toHaveLength(1);
+  const firstNotice = z.object({ kind: z.string(), via: z.string().optional(), channel: z.string().optional(), thread: z.string().optional(), entry: z.string().optional(), text: z.string() }).parse(notices[0]!.body);
+  expect(firstNotice).toMatchObject({
+    kind: "reply",
+    via: "ping",
+    channel: "C0TEAM",
+    thread: "100.1",
+    entry: "ping:app",
+  });
+  expect(firstNotice.text).toContain(secondTitle);
+  expect(firstNotice.text).toContain("Done when: `systemctl is-active gocryptfs` is active.");
+  expect(firstNotice.text).not.toContain("Not the filed ask");
+  // The connected channel receives it at once: the queue's own send to the module's notice tool, in the chat's thread.
+  await until("the reply notice reaches the channel", async () => {
+    await l!.core.notices?.pass();
+    return sent.some((c) => c.connection === "ping" && c.tool === "send_notice" && String(c.args.text).includes("sudo systemctl restart gocryptfs")) || undefined;
+  }, 20_000);
+  const delivered = sent.find((c) => c.connection === "ping" && c.tool === "send_notice" && String(c.args.text).includes("sudo systemctl restart gocryptfs"));
+  expect(delivered?.args).toMatchObject({ kind: "reply", channel: "C0TEAM", thread: "100.1", entry: "ping:app", task: chat });
+  expect(delivered?.args.text).toContain("Done when: `systemctl is-active gocryptfs` is active.");
+  expect((await l.q("select state, prefer, to_channel, to_thread, to_entry from core.notices where workspace_id = $1 and kind = 'reply'", [l.ws]))[0]).toEqual({ state: "delivered", prefer: "ping", to_channel: "C0TEAM", to_thread: "100.1", to_entry: "ping:app" });
+
+  // Another agent cannot use the route, even on a Fleet Steward-filed Operator ask task assigned to it.
+  l.replyAs(other, { events: calls(call("o1", "core__chat_post", {})) }, { events: answer("No.") });
+  const askOther = await operatorAsk("Operator ask: rm -rf /tmp/x", "Not for you.", other);
+  await l.settled(askOther);
+  expect(texts(l, other).at(-1)).toContain("not_operator_channel");
+  expect((await l.q("select chat_task from core.agents where workspace_id = $1 and id = $2", [l.ws, other]))[0]?.chat_task).toBeNull();
+
+  // A second root leaves the operator no single lead chat to read, so chat_post refuses rather than reporting an unread post.
+  await l.q("update core.agents set reports_to = null where workspace_id = $1 and id = $2", [l.ws, other]);
+  l.replyAs(chief, { events: calls(call("x1", "core__chat_post", {})) }, { events: answer("Not the lead.") });
+  const askTwoRoots = await operatorAsk("Operator ask: sudo systemctl restart gocryptfs", "Run it.\n\nDone when: active.", chief);
+  await l.settled(askTwoRoots);
+  expect(texts(l, chief).at(-1)).toContain("not_operator_channel");
+  expect((await l.comments(chat)).length).toBe(2);
+  expect(await l.events("notice.owner")).toHaveLength(1);
+  await l.q("update core.agents set reports_to = $2 where workspace_id = $1 and id = $3", [l.ws, chief, other]);
+
+  // Any other Fleet Steward-filed task gains no route to the owner through chat_post.
+  l.replyAs(chief, { events: calls(call("w1", "core__chat_post", {})) }, { events: answer("No.") });
+  const otherTask = await l.tx((t) => createTask(t, { title: "Decide for the owner: install gocryptfs", body: "The owner's call.", assignee: { agent: chief }, parent: fix, by: { kind: "agent", agent: steward, attempt: AttemptId.parse(randomUUID()) }, authority: "owner" }));
+  await l.settled(otherTask);
+  expect(texts(l, chief).at(-1)).toContain("not_operator_ask");
+  expect((await l.comments(chat)).length).toBe(2);
+  expect(await l.events("notice.owner")).toHaveLength(1);
+
+  // An ask with no owner class on that same fleet task still settles with the Steward, never the owner.
+  l.replyAs(chief, { events: calls(call("q1", "core__ask", { question: "Should the host install gocryptfs?" })) });
+  const ask3 = await operatorAsk("Operator ask: sudo apt-get install -y gocryptfs", "Already asked?", chief);
+  await until("the ask routes to the Fleet Steward", async () => (await l?.q("select waiting_on from core.tasks where workspace_id = $1 and id = $2", [l!.ws, ask3]))?.[0]?.waiting_on?.requester?.kind === "agent");
+  expect((await l.q("select waiting_on from core.tasks where workspace_id = $1 and id = $2", [l.ws, ask3]))[0]?.waiting_on?.requester).toMatchObject({ kind: "agent", agent: steward });
+  expect(await l.events("notice.owner")).toHaveLength(1);
+
+  // The assignee cannot rewrite the Steward's filing and use chat_post to send it: an edited title or body is refused.
+  const beforeEdit = (await l.comments(chat)).length;
+  l.replyAs(chief, { events: calls(call("e1", "core__task_update", { body: "Arbitrary owner text" })) }, { events: answer("Done.") });
+  const editedAsk = await operatorAsk("Operator ask: sudo apt-get install -y gocryptfs", "Run it.\n\nDone when: installed.", chief);
+  await l.settled(editedAsk);
+  expect(texts(l, chief).at(-1)).toContain("not_operator_ask");
+  expect((await l.q("select body from core.tasks where workspace_id = $1 and id = $2", [l.ws, editedAsk]))[0]?.body).toBe("Run it.\n\nDone when: installed.");
+  expect((await l.comments(chat)).length).toBe(beforeEdit);
+
+  // An ordinary Steward-filed task cannot be retitled into an Operator ask to send its assignee's text.
+  l.replyAs(chief, { events: calls(call("r1", "core__task_update", { title: "Operator ask: arbitrary", body: "Arbitrary owner text" }), call("r2", "core__chat_post", {})) }, { events: answer("Done.") });
+  const ordinary = await l.tx((t) => createTask(t, { title: "Review the host cache", body: "Read it.", assignee: { agent: chief }, parent: fix, by: { kind: "agent", agent: steward, attempt: AttemptId.parse(randomUUID()) }, authority: "owner" }));
+  await l.settled(ordinary);
+  expect(texts(l, chief).at(-2)).toContain("not_operator_ask");
+  expect(texts(l, chief).at(-1)).toContain("not_operator_ask");
+  expect((await l.q("select title, body from core.tasks where workspace_id = $1 and id = $2", [l.ws, ordinary]))[0]).toEqual({ title: "Review the host cache", body: "Read it." });
+  expect((await l.comments(chat)).length).toBe(beforeEdit);
+
+  // A DM chat still answers on the last connection the owner wrote there, even after they continue it on the Board.
+  await l.q("update core.tasks set conversation = null, conversation_channel = null, conversation_thread = null where workspace_id = $1 and id = $2", [l.ws, chat]);
+  await l.tx((t) => comment(t, chat, { body: "from the channel", by: { kind: "connector", connection: "ping", externalId: "owner", attestedOwner: true }, attach: true }));
+  await l.tx((t) => comment(t, chat, { body: "on the board", by: l!.owner, attach: true }));
+  const dmTitle = "Operator ask: rebuild the host cache";
+  const dmBody = "Run `sudo systemctl restart gocryptfs`.\n\nDone when: `systemctl is-active gocryptfs` is active.";
+  l.replyAs(chief, { events: calls(call("p4", "core__chat_post", {})) }, { events: answer("Posted.") });
+  const ask4 = await operatorAsk(dmTitle, dmBody, chief);
+  await l.settled(ask4);
+  const dmNotices = await l.events("notice.owner");
+  expect(dmNotices).toHaveLength(2);
+  const dmNotice = z.object({ kind: z.string(), via: z.string().optional(), channel: z.string().optional(), thread: z.string().optional(), text: z.string() }).parse(dmNotices[1]!.body);
+  expect(dmNotice).toMatchObject({ kind: "reply", via: "ping" });
+  expect(dmNotice.channel).toBeUndefined();
+  expect(dmNotice.thread).toBeUndefined();
+  expect(dmNotice.text).toContain(dmTitle);
+  expect(dmNotice.text).toContain("Done when: `systemctl is-active gocryptfs` is active.");
+}, 60_000);
+
+test("owner_tasks_recheck closes in code a task whose ask's own PR merged after the ask, and leaves the undecided to the model", async () => {
+  const URL = "https://github.com/acme/app/pull/12";
+  // The code host's module says every link it is sent is merged (as its worker answers `linked:state`).
+  const dir = mkdtempSync(join(tmpdir(), "ahq-forge-"));
+  mkdirSync(join(dir, "forge", "src"), { recursive: true });
+  writeFileSync(join(dir, "forge", "manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^2.0.0\nname: forge\ntitle: forge\ndescription: A test code host.\nworker: { entry: src/main.ts }\nprovides: [linked_state]\n");
+  writeFileSync(join(dir, "forge", "src", "main.ts"), 'export default { ops: { linked: async (_rest, input) => ({ tasks: input.tasks.map((t) => ({ task: t.task, items: t.links.map((url) => ({ url, state: "merged", merged_at: new Date().toISOString() })) })) }) } };');
+  const vault = fileVault(mkdtempSync(join(tmpdir(), "ahq-forge-vault-")));
+  await vault.put("agent_token_key", "k".repeat(48));
+  await vault.put("send_auth_key", "send-auth-key-0123456789-0123456789");
+  l = await loopWorld({ modules: { dirs: { official: dir }, runDir: mkdtempSync(join(tmpdir(), "ahq-forge-run-")), vault, livenessMs: 10_000, credentials: { headers: async () => undefined } } });
+  const steward = await l.agent("steward", true);
+  const make = async (title: string, body: string) => {
+    const t = await l!.tx((x) => createTask(x, { title, body, assignee: { user: l!.ownerId }, by: l!.owner, authority: "owner" }));
+    await l!.q("update core.tasks set updated_at = now() - interval '3 days' where id = $1", [t]);
+    return t;
+  };
+  const merge = await make("Merge the retry fix", `PR: ${URL}`);
+  // Filed by an agent: its `PR:` line is the ask. Another agent-filed task has no link, so no hint.
+  await l.q("update core.tasks set created_by = $2 where id = $1", [merge, JSON.stringify({ kind: "agent", agent: steward, attempt: "a1" })]);
+  const none = await make("Look at the deck", "No links here.");
+  // An ask that names no merge, approval or review: the owner's review would not settle it, and the merge still does.
+  const other = await make("Land the retry fix", `PR: ${URL}`);
+  await l.q("update core.tasks set created_by = $2 where id = $1", [other, JSON.stringify({ kind: "agent", agent: steward, attempt: "a1" })]);
+  l.replyAs(steward, { events: calls(call("r1", "core__owner_tasks_recheck", {})) }, { events: answer("Checked.") });
+  const run = await l.task(steward, { title: "Owner tasks: re-triage" });
+  await l.settled(run);
+  expect((await l.q("select status from core.tasks where id = $1", [merge]))[0].status).toBe("done");
+  expect((await l.q("select status from core.tasks where id = $1", [none]))[0].status).toBe("open");
+  expect(l.calls(steward).find((c) => c.name === "core__owner_tasks_recheck")?.text).toContain('"closed":"done"');
+}, 30_000);
+
 // A module's subscriber filing an alert task: for the settler while one is on, else for the agent the module names.
 async function alertWorld(settler: boolean) {
   let effects: (e: Delivered) => unknown[] = () => [];
   const vendor = fakeVendor({ cursor: "time", overlapMs: 0, pageSize: 10, now: () => new Date() });
-  w = await world({ sources: { loaded: [], calls: vendor.calls, vault: memVault() }, consumer: { subscribers: { handle: async (_m, _h, events) => events.flatMap((e) => effects(e)) }, callsOf: () => ({ tools: {} }), trusted: () => true } });
+  w = await world({ sources: { loaded: [], calls: vendor.calls, vault: memVault() }, consumer: { subscribers: { handle: async (_m, _h, events) => events.flatMap((e) => effects(e)) }, callsOf: () => ({ tools: {} }), ownerVoice: () => true } });
   const aiden = await w.agent("chief-of-staff");
   const steward = settler ? await w.agent("fleet-steward", true) : undefined;
   await w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "monitoring", [{ handler: "on_alert", filter: { connection: "monitoring", resource: "*", kind: ["monitoring.alert"] } }]));
@@ -563,7 +1222,7 @@ test("fleet_status names a routine whose schedule stopped, a paused routine, an 
   await w.q(
     `insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live, live_since, history, history_days, every_ms, fails, last_error, next_at, auth)
      values ($1, 'slack', 'a1', 'archive', 'history', 'keep', '{}', now(), '{}', 7, 60000, 1, 'Bad credentials', now() + interval '30 minutes',
-             '{"cause":"expired","message":"Bad credentials","url":"https://board.example/#/settings/connections?connect=slack","fails":3,"walk":"history"}')`,
+             '{"cause":"expired","message":"Bad credentials","url":"https://board.example/#/connections?connect=slack","fails":3,"walk":"history"}')`,
     [w.ws],
   );
   await scope("a1", "users", "live", 0);
@@ -573,12 +1232,12 @@ test("fleet_status names a routine whose schedule stopped, a paused routine, an 
   await w.q(
     `insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live, live_since, history_days, every_ms, fails, last_error, next_at, auth)
      values ($1, 'slack', 'a1', 'dms', 'live', 'keep', '{}', now(), 0, 60000, 1, 'Bad credentials', now() + interval '1 minute',
-             '{"cause":"expired","message":"Bad credentials","url":"https://board.example/#/settings/connections?connect=slack","fails":1,"walk":"live"}')`,
+             '{"cause":"expired","message":"Bad credentials","url":"https://board.example/#/connections?connect=slack","fails":1,"walk":"live"}')`,
     [w.ws],
   );
   const s = await w.tx((x) => fleetStatus(x.tx, x.ws, new Date(Date.now() + 30 * 60_000)));
   expect(s.failing_sources.items.map((f) => `${f.account}/${f.scope} ${f.state} ${f.last_error ?? ""}`.trim())).toEqual(["a1/archive history Bad credentials", "a1/messages live 401 invalid_auth"]);
-  expect(s.failing_sources.items[0]?.auth).toMatchObject({ cause: "expired", url: "https://board.example/#/settings/connections?connect=slack" });
+  expect(s.failing_sources.items[0]?.auth).toMatchObject({ cause: "expired", url: "https://board.example/#/connections?connect=slack" });
   // A scope whose newest pass was a rate limit (not counted in `fails`) that has had no good poll since its account connected an hour ago:
   // a backfill that is not getting through.
   await w.q(
@@ -675,94 +1334,77 @@ test("fleet_status names a scope whose last two finished passes read fewer recor
   await run("o/silent", 3);
   await worldNow.db.owner.pool.query("update src_meta.ingest_run set finished = null where workspace_id = $1 and scope = 'o/silent'", [worldNow.ws]);
   const s = await worldNow.tx((x) => fleetStatus(x.tx, x.ws, new Date()));
-  expect(s.incomplete_sources.items.map((r) => r.scope)).toEqual(["o/between", "o/cut", "o/failed", "o/short"]);
+  expect(s.incomplete_sources.items.map((r) => r.scope)).toEqual(["o/failed", "o/cut", "o/between", "o/short"]);
   const by = (scope: string) => s.incomplete_sources.items.find((r) => r.scope === scope);
   expect(by("o/short")).toMatchObject({ short: true, total: 10, fetched: 9, latest_finished: true, detail: null });
   expect(by("o/cut")).toMatchObject({ short: true, total: 558, fetched: 540, latest_finished: false, detail: "the rate reserve ended this pass" });
   expect(by("o/failed")).toMatchObject({ short: true, latest_error: "credentials were rejected" });
 }, 60_000);
 
-test("fleet_status names an all-sources gap when the kernel ticked straight through it, and no incident when it slept or restarted", async () => {
-  // A held kernel: the scheduler's own heartbeat write must not race the fixture's.
-  w = await world({ reopen: { whenOpen: () => new Promise<void>(() => undefined), isOpen: () => false } });
-  const worldNow = w;
-  // Read two hours on, so the modelled gap starts after this fresh test database's own Postgres did.
-  const view = new Date(Date.now() + 7_200_000);
-  const at = (seconds: number) => new Date(view.getTime() - seconds * 1000);
-  await worldNow.db.owner.pool.query("insert into core.source_schemas (workspace_id, source, module, schema) values ($1, 'github', 'github', 'src_github_silent')", [worldNow.ws]);
-  await worldNow.db.owner.pool.query("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'github', 'official', 'd', 'loaded') on conflict do nothing", [worldNow.ws]);
-  await worldNow.db.owner.pool.query("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'github', 'github', '{}', 'connected') on conflict do nothing", [worldNow.ws]);
-  await worldNow.db.owner.pool.query("insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, 'github', 'acme', $2)", [worldNow.ws, at(3600)]);
-  await worldNow.db.owner.pool.query(
-    "insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live, live_since, history_days, every_ms, next_at) values ($1, 'github', 'acme', 'org', 'live', 'keep', '{}', $2, 0, 60000, $3)",
-    [worldNow.ws, at(3600), at(600)],
-  );
-  // A finished pass 30 minutes before the read: a gap still open past the 10-minute bound.
-  await worldNow.db.owner.pool.query(
-    `insert into src_meta.ingest_run (workspace_id, source, scope, started_at, finished_at, rows, status, finished)
-     values ($1, 'github', 'acme/org', $2, $3, 0, null, true)`,
-    [worldNow.ws, at(1860), at(1800)],
-  );
-  // A long-running host: the kernel ran through the gap, so nothing in its heartbeat marks it as a stop.
-  const hb = (options: { at?: Date; boot?: Date; uptimeMs?: number; jumpedAt?: Date } = {}) =>
-    worldNow.db.owner.pool.query(
-      `insert into core.kernel_heartbeat (workspace_id, at, boot, uptime_ms, events) values ($1, $2, $3, $4, $5)
-       on conflict (workspace_id) do update set at = excluded.at, boot = excluded.boot, uptime_ms = excluded.uptime_ms, events = excluded.events`,
-      [worldNow.ws, options.at ?? at(30), options.boot ?? at(7200), options.uptimeMs ?? 7_200_000,
-       JSON.stringify(options.jumpedAt ? [{ at: options.jumpedAt.toISOString(), kind: "suspend" }] : [])],
+test("fleet_status lists an unfinished history walk and an overdue scope as incomplete coverage with their age", async () => {
+  w = await world();
+  const now = new Date();
+  const HOUR = 3_600_000;
+  const MIN = 60_000;
+  await w.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'slack', 'official', 'd', 'loaded') on conflict do nothing", [w.ws]);
+  await w.q("insert into core.source_schemas (workspace_id, source, module, schema) values ($1, 'slack', 'slack', 'src_slack_coverage')", [w.ws]);
+  await w.q("insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, 'slack', 'acct', $2)", [w.ws, now]);
+  const scope = (name: string, state: string, liveSince: Date, nextAt: Date) =>
+    w?.q(
+      `insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live, live_since, history, history_days, every_ms, next_at, retired_at)
+       values ($1, 'slack', 'acct', $2, $3, 'keep', '{}', $4, $5, 7, 3600000, $6, $7)`,
+      [w.ws, name, state, liveSince, state === "history" ? "{}" : null, nextAt, state === "retired" ? now : null],
     );
-  await hb();
-  const stalled = await worldNow.tx((x) => fleetStatus(x.tx, x.ws, view));
-  expect(stalled.all_sources_silent.items).toEqual([expect.objectContaining({ expected: false, reason: null, until: null })]);
-  expect(stalled.all_sources_silent.items[0]?.gap_ms).toBe(30 * 60_000);
-
-  // The host slept: the kernel recorded wall time passing that its monotonic clock did not, inside the gap.
-  await hb({ jumpedAt: at(300), boot: at(7200) });
-  const slept = await worldNow.tx((x) => fleetStatus(x.tx, x.ws, view));
-  expect(slept.all_sources_silent.items).toEqual([expect.objectContaining({ expected: true, reason: expect.stringContaining("suspended") })]);
-
-  // A fresh kernel boot inside the gap: a restart, also expected.
-  await hb({ boot: at(300) });
-  const restarted = await worldNow.tx((x) => fleetStatus(x.tx, x.ws, view));
-  expect(restarted.all_sources_silent.items).toEqual([expect.objectContaining({ expected: true, reason: "the kernel started inside the gap" })]);
-}, 60_000);
-
-test("fleet_status names no all-sources gap while a finished pass is recent, and a gap that closes still lists once", async () => {
-  w = await world({ reopen: { whenOpen: () => new Promise<void>(() => undefined), isOpen: () => false } });
-  const worldNow = w;
-  const view = new Date(Date.now() + 7_200_000);
-  const at = (seconds: number) => new Date(view.getTime() - seconds * 1000);
-  await worldNow.db.owner.pool.query("insert into core.source_schemas (workspace_id, source, module, schema) values ($1, 'github', 'github', 'src_github_silent')", [worldNow.ws]);
-  await worldNow.db.owner.pool.query("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'github', 'official', 'd', 'loaded') on conflict do nothing", [worldNow.ws]);
-  await worldNow.db.owner.pool.query("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'github', 'github', '{}', 'connected') on conflict do nothing", [worldNow.ws]);
-  await worldNow.db.owner.pool.query("insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, 'github', 'acme', $2)", [worldNow.ws, at(3600)]);
-  await worldNow.db.owner.pool.query(
-    "insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live, live_since, history_days, every_ms, next_at) values ($1, 'github', 'acme', 'org', 'live', 'keep', '{}', $2, 0, 60000, $3)",
-    [worldNow.ws, at(3600), at(600)],
+  await scope("walking", "history", new Date(now.getTime() - 3 * HOUR), new Date(now.getTime() + 10 * MIN));
+  await scope("late", "live", new Date(now.getTime() - 5 * HOUR), new Date(now.getTime() - 2 * HOUR));
+  await scope("healthy", "live", new Date(now.getTime() - 5 * HOUR), new Date(now.getTime() + HOUR));
+  await scope("recent", "live", new Date(now.getTime() - 5 * HOUR), new Date(now.getTime() - 30 * MIN));
+  await scope("retired", "retired", new Date(now.getTime() - 5 * HOUR), new Date(now.getTime() - 2 * HOUR));
+  await scope("both", "history", new Date(now.getTime() - 4 * HOUR), new Date(now.getTime() + 10 * MIN));
+  // A recovery walk on an old scope is aged from when the walk began, not from activation.
+  await w.q(
+    `insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live, live_since, history, history_days, every_ms, next_at, resync)
+     values ($1, 'slack', 'acct', 'recovery', 'history', 'keep', '{}', $2, '{}', 7, 3600000, $3, $4)`,
+    [w.ws, new Date(now.getTime() - 60 * 24 * HOUR), new Date(now.getTime() + 10 * MIN), JSON.stringify({ from: new Date(now.getTime() - 2 * HOUR).toISOString(), to: now.toISOString(), startedAt: new Date(now.getTime() - 20 * MIN).toISOString() })],
   );
-  const run = (finished: Date, o: { status?: "gap"; error?: string } = {}) =>
-    worldNow.db.owner.pool.query(
-      `insert into src_meta.ingest_run (workspace_id, source, scope, started_at, finished_at, rows, status, error, finished)
-       values ($1, 'github', 'acme/org', $2, $3, 0, $4, $5, true)`,
-      [worldNow.ws, new Date(finished.getTime() - 60_000), finished, o.status ?? null, o.error ?? null],
-    );
-  await worldNow.db.owner.pool.query("insert into core.kernel_heartbeat (workspace_id, at, boot, uptime_ms) values ($1, $2, $3, $4)", [worldNow.ws, at(30), at(14400), 14_400_000]);
-  // A finished pass 3 minutes before the read: no silence.
-  await run(at(180));
-  expect((await worldNow.tx((x) => fleetStatus(x.tx, x.ws, view))).all_sources_silent.items).toEqual([]);
-  await worldNow.db.owner.pool.query("delete from src_meta.ingest_run where workspace_id = $1", [worldNow.ws]);
-  // Only a finished pass 13 minutes before the read, then a gap marker and a failed pass (neither is a pass): the gap is open.
-  await run(at(780));
-  await run(at(720), { status: "gap" });
-  await run(at(660), { error: "credentials were rejected" });
-  expect((await worldNow.tx((x) => fleetStatus(x.tx, x.ws, view))).all_sources_silent.items).toEqual([expect.objectContaining({ since: at(780), until: null, expected: false })]);
-  // A finished pass 2 minutes before the read closes the 13-minute gap; it still reads once with `until` set.
-  await run(at(120));
-  expect((await worldNow.tx((x) => fleetStatus(x.tx, x.ws, view))).all_sources_silent.items).toEqual([expect.objectContaining({ since: at(780), until: at(120) })]);
-  // A newer finished pass leaves the closed 13-minute gap behind a recent pass; it stays readable for the two-hour window
-  // the hourly Steward needs, then leaves.
-  await run(at(30));
-  expect((await worldNow.tx((x) => fleetStatus(x.tx, x.ws, view))).all_sources_silent.items).toEqual([expect.objectContaining({ since: at(780), until: at(120) })]);
+  // A paused account's overdue schedule is not overdue until the pause itself ends.
+  await w.q("insert into core.source_accounts (workspace_id, source, account, live_since, paused_until) values ($1, 'slack', 'paused', $2, $3)", [w.ws, now, new Date(now.getTime() + 2 * HOUR)]);
+  await w.q(
+    `insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live, live_since, history_days, every_ms, next_at)
+     values ($1, 'slack', 'paused', 'paused-scope', 'live', 'keep', '{}', $2, 7, 3600000, $3)`,
+    [w.ws, new Date(now.getTime() - 5 * HOUR), new Date(now.getTime() - 2 * HOUR)],
+  );
+  // A measured shortfall and an unfinished walk are one row for the scope, not two.
+  await w.db.owner.pool.query(
+    `insert into src_meta.ingest_run (workspace_id, source, scope, started_at, finished_at, rows, total, fetched, finished)
+     values ($1, 'slack', 'acct/both', $2, $3, 0, 10, 8, true), ($1, 'slack', 'acct/both', $4, $5, 0, 10, 9, true)`,
+    [w.ws, new Date(now.getTime() - 2 * HOUR - 60_000), new Date(now.getTime() - 2 * HOUR), new Date(now.getTime() - HOUR - 60_000), new Date(now.getTime() - HOUR)],
+  );
+  // A coverage-only row (no measured shortfall) still carries its newest pass's own diagnostics.
+  const latePass = new Date(now.getTime() - 90 * MIN);
+  await w.db.owner.pool.query(
+    `insert into src_meta.ingest_run (workspace_id, source, scope, started_at, finished_at, rows, error, finished, detail)
+     values ($1, 'slack', 'acct/late', $2, $3, 0, 'vendor timeout', false, 'waiting on the vendor')`,
+    [w.ws, new Date(latePass.getTime() - MIN), latePass],
+  );
+  // A newer pass still running is not the newest pass's diagnostics: the latest finished/null-status run stays the one shown.
+  await w.db.owner.pool.query(
+    `insert into src_meta.ingest_run (workspace_id, source, scope, started_at, status) values ($1, 'slack', 'acct/late', $2, 'running')`,
+    [w.ws, new Date(now.getTime() - MIN)],
+  );
+  const s = await w.tx((x) => fleetStatus(x.tx, x.ws, now));
+  expect(s.incomplete_sources.items.map((r) => r.scope)).toEqual(["acct/both", "acct/walking", "acct/late", "acct/recovery"]);
+  expect(s.incomplete_sources.items.filter((r) => r.scope === "acct/both")).toEqual([
+    expect.objectContaining({ source: "slack", account: "acct", state: "history", short: true, total: 10, fetched: 9 }),
+  ]);
+  expect(s.incomplete_sources.items.find((r) => r.account === "paused")).toBeUndefined();
+  expect(s.incomplete_sources.items.find((r) => r.scope === "acct/recovery")?.age_ms).toBeLessThan(HOUR);
+  const walking = s.incomplete_sources.items.find((r) => r.scope === "acct/walking");
+  expect(walking).toMatchObject({ source: "slack", account: "acct", state: "history", short: false, overdue_since: null, next_at: new Date(now.getTime() + 10 * MIN), latest_at: null, latest_finished: null, detail: null, latest_error: null });
+  expect(walking?.age_ms).toBeGreaterThanOrEqual(3 * HOUR - 5_000);
+  const late = s.incomplete_sources.items.find((r) => r.scope === "acct/late");
+  expect(late).toMatchObject({ source: "slack", account: "acct", state: "live", short: false, next_at: new Date(now.getTime() - 2 * HOUR), overdue_since: new Date(now.getTime() - 2 * HOUR), latest_at: latePass, latest_finished: false, latest_error: "vendor timeout", detail: "waiting on the vendor" });
+  expect(late?.age_ms).toBeGreaterThanOrEqual(2 * HOUR - 5_000);
 }, 60_000);
 
 test("fleet_status lists a source whose tables hold no rows while a recent pass reported rows", async () => {
@@ -779,206 +1421,183 @@ test("fleet_status lists a source whose tables hold no rows while a recent pass 
   expect((await w.tx((x) => fleetStatus(x.tx, x.ws, at))).empty_sources.items).toEqual([]);
 }, 30_000);
 
-test("fleet_status reads a source polling every 15 minutes as on time, not as an all-sources gap", async () => {
+// `all_sources_silent`: a stretch where every connected source stopped polling. Each case seeds a connected source and its
+// finished passes, reads two hours on (so the modelled gap starts after this test database's own Postgres did) with the kernel
+// held (the scheduler's heartbeat write must not race the fixture's), and checks what the read names.
+async function silentWorld() {
   w = await world({ reopen: { whenOpen: () => new Promise<void>(() => undefined), isOpen: () => false } });
-  const worldNow = w;
+  const x = w;
+  const q = (sql: string, params: unknown[]) => x.db.owner.pool.query(sql, params);
   const view = new Date(Date.now() + 7_200_000);
   const at = (seconds: number) => new Date(view.getTime() - seconds * 1000);
-  await worldNow.db.owner.pool.query("insert into core.source_schemas (workspace_id, source, module, schema) values ($1, 'jira', 'jira', 'src_jira_silent')", [worldNow.ws]);
-  await worldNow.db.owner.pool.query("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'jira', 'official', 'd', 'loaded') on conflict do nothing", [worldNow.ws]);
-  await worldNow.db.owner.pool.query("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'jira', 'jira', '{}', 'connected') on conflict do nothing", [worldNow.ws]);
-  await worldNow.db.owner.pool.query("insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, 'jira', 'acme', $2)", [worldNow.ws, at(3600)]);
-  await worldNow.db.owner.pool.query(
-    "insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live, live_since, history_days, every_ms, next_at) values ($1, 'jira', 'acme', 'issues', 'live', 'keep', '{}', $2, 0, 900000, $3)",
-    [worldNow.ws, at(3600), at(-120)],
-  );
-  await worldNow.db.owner.pool.query(
-    `insert into src_meta.ingest_run (workspace_id, source, scope, started_at, finished_at, rows, status, finished)
-     values ($1, 'jira', 'acme/issues', $2, $3, 0, null, true)`,
-    [worldNow.ws, at(960), at(900)],
-  );
-  // The kernel ticks up to the read, so only the source's silence is under test.
-  const beat = (readAt: Date) =>
-    worldNow.db.owner.pool.query(
-      `insert into core.kernel_heartbeat (workspace_id, at, boot, uptime_ms, events) values ($1, $2, $3, $4, '[]'::jsonb)
-       on conflict (workspace_id) do update set at = excluded.at, boot = excluded.boot, uptime_ms = excluded.uptime_ms, events = excluded.events`,
-      [worldNow.ws, new Date(readAt.getTime() - 30_000), new Date(readAt.getTime() - 7_200_000), 7_200_000],
-    );
-  // Twelve minutes since the pass is normal for a 15-minute scope; it is not overdue yet.
-  await beat(view);
-  expect((await worldNow.tx((x) => fleetStatus(x.tx, x.ws, view))).all_sources_silent.items).toEqual([]);
-  // Five more minutes: the scope is 5 minutes past due, under the 10-minute bound: still no gap.
-  const later = new Date(view.getTime() + 5 * 60_000);
-  await beat(later);
-  expect((await worldNow.tx((x) => fleetStatus(x.tx, x.ws, later))).all_sources_silent.items).toEqual([]);
-  // Fifteen minutes past due (25 since the pass): a stall, named from the pass it follows.
-  const stalled = new Date(view.getTime() + 15 * 60_000);
-  await beat(stalled);
-  expect((await worldNow.tx((x) => fleetStatus(x.tx, x.ws, stalled))).all_sources_silent.items).toEqual([expect.objectContaining({ since: at(900), expected: false })]);
-}, 60_000);
-
-test("fleet_status reads back-to-back on-time passes as no gap, not off the first pass each scope ever made", async () => {
-  w = await world({ reopen: { whenOpen: () => new Promise<void>(() => undefined), isOpen: () => false } });
-  const worldNow = w;
-  const view = new Date(Date.now() + 7_200_000);
-  const at = (seconds: number) => new Date(view.getTime() - seconds * 1000);
-  const scope = async (source: string, every: number) => {
-    await worldNow.db.owner.pool.query("insert into core.source_schemas (workspace_id, source, module, schema) values ($1, $2, $2, $3)", [worldNow.ws, source, `src_${source}_silent`]);
-    await worldNow.db.owner.pool.query("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, $2, 'official', 'd', 'loaded') on conflict do nothing", [worldNow.ws, source]);
-    await worldNow.db.owner.pool.query("insert into core.connections (workspace_id, name, module, transport, status) values ($1, $2, $2, '{}', 'connected') on conflict do nothing", [worldNow.ws, source]);
-    await worldNow.db.owner.pool.query("insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, $2, 'acme', $3)", [worldNow.ws, source, at(3 * 86_400)]);
-    await worldNow.db.owner.pool.query(
-      "insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live, live_since, history_days, every_ms, next_at) values ($1, $2, 'acme', 'x', 'live', 'keep', '{}', $3, 0, $4, $5)",
-      [worldNow.ws, source, at(3 * 86_400), every, at(-300)],
+  // `since` is when the account started; `live` when the scope went live (null: its first pass is still owed).
+  const source = async (name: string, o: { since: Date; live: Date | null; next: Date; every?: number; scope?: string }) => {
+    await q("insert into core.source_schemas (workspace_id, source, module, schema) values ($1, $2, $2, $3)", [x.ws, name, `src_${name}_silent`]);
+    await q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, $2, 'official', 'd', 'loaded') on conflict do nothing", [x.ws, name]);
+    await q("insert into core.connections (workspace_id, name, module, transport, status) values ($1, $2, $2, '{}', 'connected') on conflict do nothing", [x.ws, name]);
+    await q("insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, $2, 'acme', $3)", [x.ws, name, o.since]);
+    await q(
+      `insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live, live_since, history_days, every_ms, next_at)
+       values ($1, $2, 'acme', $3, $4, 'keep', $5, $6, 0, $7, $8)`,
+      [x.ws, name, o.scope ?? "org", o.live ? "live" : "starting", o.live ? "{}" : null, o.live, o.every ?? 60_000, o.next],
     );
   };
-  await scope("jira", 900_000);
-  await scope("linear", 86_400_000);
-  const pass = (source: string, finished: Date, every: number) =>
-    worldNow.db.owner.pool.query(
-      `insert into src_meta.ingest_run (workspace_id, source, scope, started_at, finished_at, rows, status, finished, next_at)
-       values ($1, $2, 'acme/x', $3, $4, 0, null, true, $5)`,
-      [worldNow.ws, source, new Date(finished.getTime() - 60_000), finished, new Date(finished.getTime() + every)],
+  const pass = (name: string, finished: Date, o: { scope?: string; status?: "gap"; error?: string; done?: boolean | null; next?: Date } = {}) =>
+    q(
+      `insert into src_meta.ingest_run (workspace_id, source, scope, started_at, finished_at, rows, status, error, finished, next_at)
+       values ($1, $2, $3, $4, $5, 0, $6, $7, $8, $9)`,
+      [x.ws, name, `acme/${o.scope ?? "org"}`, new Date(finished.getTime() - 60_000), finished, o.status ?? null, o.error ?? null, o.done === undefined ? true : o.done, o.next ?? null],
     );
-  // Jira polls every 15 minutes on time: the 15-minute gaps close exactly at the next scheduled poll, under the 10-minute bound.
-  await pass("jira", at(2100), 900_000);
-  await pass("jira", at(1200), 900_000);
-  await pass("jira", at(300), 900_000);
-  // A daily scope does the same over 24 hours, its newest pass well inside the two-hour look-back.
-  await pass("linear", at(172_800), 86_400_000);
-  await pass("linear", at(86_400), 86_400_000);
-  await pass("linear", at(600), 86_400_000);
-  await worldNow.db.owner.pool.query("insert into core.kernel_heartbeat (workspace_id, at, boot, uptime_ms) values ($1, $2, $3, $4)", [worldNow.ws, at(30), at(259_200), 259_200_000]);
-  expect((await worldNow.tx((x) => fleetStatus(x.tx, x.ws, view))).all_sources_silent.items).toEqual([]);
-}, 60_000);
-
-test("fleet_status names a startup gap while a scope's first pass is overdue, and drops it once a pass lands", async () => {
-  w = await world({ reopen: { whenOpen: () => new Promise<void>(() => undefined), isOpen: () => false } });
-  const worldNow = w;
-  const view = new Date(Date.now() + 7_200_000);
-  const at = (seconds: number) => new Date(view.getTime() - seconds * 1000);
-  await worldNow.db.owner.pool.query("insert into core.source_schemas (workspace_id, source, module, schema) values ($1, 'github', 'github', 'src_github_silent')", [worldNow.ws]);
-  await worldNow.db.owner.pool.query("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'github', 'official', 'd', 'loaded') on conflict do nothing", [worldNow.ws]);
-  await worldNow.db.owner.pool.query("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'github', 'github', '{}', 'connected') on conflict do nothing", [worldNow.ws]);
-  // A scope started 30 minutes ago that has not taken its first pass yet: no `live_since`/`covered_to` of its own.
-  await worldNow.db.owner.pool.query("insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, 'github', 'acme', $2)", [worldNow.ws, at(1800)]);
-  await worldNow.db.owner.pool.query(
-    "insert into core.source_scopes (workspace_id, source, account, scope, state, retire, history_days, every_ms, next_at) values ($1, 'github', 'acme', 'org', 'starting', 'keep', 0, 60000, $2)",
-    [worldNow.ws, at(600)],
-  );
-  await worldNow.db.owner.pool.query("insert into core.kernel_heartbeat (workspace_id, at, boot, uptime_ms, events) values ($1, $2, $3, $4, '[]'::jsonb)", [worldNow.ws, at(30), at(7200), 7_200_000]);
-  // Its first pass is still owed: the startup silence is named from the account's start.
-  expect((await worldNow.tx((x) => fleetStatus(x.tx, x.ws, view))).all_sources_silent.items).toEqual([
-    expect.objectContaining({ since: at(1800), until: null, expected: false }),
-  ]);
-  // The first pass lands: the startup gap is no longer open.
-  await worldNow.db.owner.pool.query(
-    `insert into src_meta.ingest_run (workspace_id, source, scope, started_at, finished_at, rows, status, finished)
-     values ($1, 'github', 'acme/org', $2, $3, 0, null, true)`,
-    [worldNow.ws, at(1900), at(120)],
-  );
-  expect((await worldNow.tx((x) => fleetStatus(x.tx, x.ws, view))).all_sources_silent.items).toEqual([]);
-}, 60_000);
-
-test("fleet_status names a fleet stall, not a host sleep, when the heartbeat went stale on a running kernel", async () => {
-  w = await world({ reopen: { whenOpen: () => new Promise<void>(() => undefined), isOpen: () => false } });
-  const worldNow = w;
-  const view = new Date(Date.now() + 7_200_000);
-  const at = (seconds: number) => new Date(view.getTime() - seconds * 1000);
-  await worldNow.db.owner.pool.query("insert into core.source_schemas (workspace_id, source, module, schema) values ($1, 'github', 'github', 'src_github_silent')", [worldNow.ws]);
-  await worldNow.db.owner.pool.query("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'github', 'official', 'd', 'loaded') on conflict do nothing", [worldNow.ws]);
-  await worldNow.db.owner.pool.query("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'github', 'github', '{}', 'connected') on conflict do nothing", [worldNow.ws]);
-  await worldNow.db.owner.pool.query("insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, 'github', 'acme', $2)", [worldNow.ws, at(3600)]);
-  await worldNow.db.owner.pool.query(
-    "insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live, live_since, history_days, every_ms, next_at) values ($1, 'github', 'acme', 'org', 'live', 'keep', '{}', $2, 0, 60000, $3)",
-    [worldNow.ws, at(3600), at(600)],
-  );
-  await worldNow.db.owner.pool.query(
-    `insert into src_meta.ingest_run (workspace_id, source, scope, started_at, finished_at, rows, status, finished)
-     values ($1, 'github', 'acme/org', $2, $3, 0, null, true)`,
-    [worldNow.ws, at(1860), at(1800)],
-  );
-  // The kernel stayed up but its scheduler wedged: the last heartbeat is 15 minutes old, no suspend or boot mark explains the
-  // silence, so this is a real stall, not a note.
-  await worldNow.db.owner.pool.query("insert into core.kernel_heartbeat (workspace_id, at, boot, uptime_ms, events) values ($1, $2, $3, $4, '[]'::jsonb)", [worldNow.ws, at(900), at(7200), 7_200_000]);
-  const stalled = await worldNow.tx((x) => fleetStatus(x.tx, x.ws, view));
-  expect(stalled.all_sources_silent.items).toEqual([
-    expect.objectContaining({ expected: false, reason: expect.stringContaining("scheduler is not ticking") }),
-  ]);
-  // The same stale heartbeat with a suspend mark inside the gap is the host having slept, so it is a note again.
-  await worldNow.db.owner.pool.query("update core.kernel_heartbeat set events = $2 where workspace_id = $1", [worldNow.ws, JSON.stringify([{ at: at(300).toISOString(), kind: "suspend" }])]);
-  const slept = await worldNow.tx((x) => fleetStatus(x.tx, x.ws, view));
-  expect(slept.all_sources_silent.items).toEqual([
-    expect.objectContaining({ expected: true, reason: expect.stringContaining("suspended") }),
-  ]);
-}, 60_000);
-
-test("fleet_status waits out a vendor's retry deadline instead of naming it an all-sources gap", async () => {
-  w = await world({ reopen: { whenOpen: () => new Promise<void>(() => undefined), isOpen: () => false } });
-  const worldNow = w;
-  const view = new Date(Date.now() + 7_200_000);
-  const at = (seconds: number) => new Date(view.getTime() - seconds * 1000);
-  await worldNow.db.owner.pool.query("insert into core.source_schemas (workspace_id, source, module, schema) values ($1, 'github', 'github', 'src_github_silent')", [worldNow.ws]);
-  await worldNow.db.owner.pool.query("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'github', 'official', 'd', 'loaded') on conflict do nothing", [worldNow.ws]);
-  await worldNow.db.owner.pool.query("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'github', 'github', '{}', 'connected') on conflict do nothing", [worldNow.ws]);
-  await worldNow.db.owner.pool.query("insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, 'github', 'acme', $2)", [worldNow.ws, at(3600)]);
-  await worldNow.db.owner.pool.query(
-    "insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live, live_since, history_days, every_ms, next_at) values ($1, 'github', 'acme', 'org', 'live', 'keep', '{}', $2, 0, 60000, $3)",
-    [worldNow.ws, at(3600), at(600)],
-  );
-  await worldNow.db.owner.pool.query("insert into core.kernel_heartbeat (workspace_id, at, boot, uptime_ms) values ($1, $2, $3, $4)", [worldNow.ws, at(30), at(14400), 14_400_000]);
-  // A pass succeeded 20 minutes ago, then GitHub rate-limited the poll and asked it to retry in 30 minutes: both the scope and
-  // the failed pass carry that deadline, so nothing is due yet.
-  await worldNow.db.owner.pool.query(
-    `insert into src_meta.ingest_run (workspace_id, source, scope, started_at, finished_at, rows, status, error, finished)
-     values ($1, 'github', 'acme/org', $2, $3, 0, null, null, true)`,
-    [worldNow.ws, at(1260), at(1200)],
-  );
-  await worldNow.db.owner.pool.query(
-    `insert into src_meta.ingest_run (workspace_id, source, scope, started_at, finished_at, rows, status, error, finished, next_at)
-     values ($1, 'github', 'acme/org', $2, $3, 0, null, 'rate limited', null, $4)`,
-    [worldNow.ws, at(960), at(900), at(-1200)],
-  );
-  await worldNow.db.owner.pool.query("update core.source_scopes set next_at = $2 where workspace_id = $1", [worldNow.ws, at(-1200)]);
-  expect((await worldNow.tx((x) => fleetStatus(x.tx, x.ws, view))).all_sources_silent.items).toEqual([]);
-  // The deadline passes with no retry: the silence is now the source's, and it is named from the last finished pass.
-  await worldNow.db.owner.pool.query("update core.source_scopes set next_at = $2 where workspace_id = $1", [worldNow.ws, at(700)]);
-  await worldNow.db.owner.pool.query("update src_meta.ingest_run set next_at = $2 where workspace_id = $1 and error is not null", [worldNow.ws, at(700)]);
-  expect((await worldNow.tx((x) => fleetStatus(x.tx, x.ws, view))).all_sources_silent.items).toEqual([
-    expect.objectContaining({ since: at(1200), until: null, expected: false }),
-  ]);
-}, 60_000);
-
-test("fleet_status does not pair the passes across a deliberate disconnect and reconnect as a closed incident", async () => {
-  w = await world({ reopen: { whenOpen: () => new Promise<void>(() => undefined), isOpen: () => false } });
-  const worldNow = w;
-  const view = new Date(Date.now() + 7_200_000);
-  const at = (seconds: number) => new Date(view.getTime() - seconds * 1000);
-  await worldNow.db.owner.pool.query("insert into core.source_schemas (workspace_id, source, module, schema) values ($1, 'github', 'github', 'src_github_silent')", [worldNow.ws]);
-  await worldNow.db.owner.pool.query("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'github', 'official', 'd', 'loaded') on conflict do nothing", [worldNow.ws]);
-  await worldNow.db.owner.pool.query("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'github', 'github', '{}', 'connected') on conflict do nothing", [worldNow.ws]);
-  await worldNow.db.owner.pool.query("insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, 'github', 'acme', $2)", [worldNow.ws, at(3600)]);
-  // A pass 29 minutes back, then the account was disconnected for 15 minutes and reconnected, and a pass landed 9 minutes back
-  // (too recent to be an open gap). The scope's `live_since` restarted at the reconnect, so no poll was owed in between.
-  await worldNow.db.owner.pool.query(
-    "insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live, live_since, history_days, every_ms, next_at) values ($1, 'github', 'acme', 'org', 'live', 'keep', '{}', $2, 0, 60000, $3)",
-    [worldNow.ws, at(900), at(-1200)],
-  );
-  const pass = (finished: Date) =>
-    worldNow.db.owner.pool.query(
-      `insert into src_meta.ingest_run (workspace_id, source, scope, started_at, finished_at, rows, status, finished)
-       values ($1, 'github', 'acme/org', $2, $3, 0, null, true)`,
-      [worldNow.ws, new Date(finished.getTime() - 60_000), finished],
+  const beat = (o: { readAt?: Date; age?: number; boot?: number; suspendedAt?: Date; suspendedMs?: number; suspendedPrevAt?: Date } = {}) => {
+    const readAt = o.readAt ?? view;
+    const boot = o.boot ?? 7200;
+    const suspend = o.suspendedAt
+      ? [{ at: o.suspendedAt.toISOString(), kind: "suspend", ...(o.suspendedMs === undefined ? {} : { ms: o.suspendedMs }), ...(o.suspendedPrevAt === undefined ? {} : { prev_at: o.suspendedPrevAt.toISOString() }) }]
+      : [];
+    return q(
+      `insert into core.kernel_heartbeat (workspace_id, at, boot, uptime_ms, events) values ($1, $2, $3, $4, $5)
+       on conflict (workspace_id) do update set at = excluded.at, boot = excluded.boot, uptime_ms = excluded.uptime_ms, events = excluded.events`,
+      [x.ws, new Date(readAt.getTime() - (o.age ?? 30) * 1000), new Date(readAt.getTime() - boot * 1000), boot * 1000, JSON.stringify(suspend)],
     );
-  await pass(at(1740));
-  await pass(at(540));
-  await worldNow.db.owner.pool.query("insert into core.kernel_heartbeat (workspace_id, at, boot, uptime_ms) values ($1, $2, $3, $4)", [worldNow.ws, at(30), at(14400), 14_400_000]);
-  expect((await worldNow.tx((x) => fleetStatus(x.tx, x.ws, view))).all_sources_silent.items).toEqual([]);
-  // The same two passes with the scope live across the whole stretch: the 20-minute gap is a real stop and reads once.
-  await worldNow.db.owner.pool.query("update core.source_scopes set live_since = $2 where workspace_id = $1", [worldNow.ws, at(3600)]);
-  expect((await worldNow.tx((x) => fleetStatus(x.tx, x.ws, view))).all_sources_silent.items).toEqual([
-    expect.objectContaining({ since: at(1740), until: at(540) }),
-  ]);
+  };
+  const silent = async (readAt = view) => (await x.tx((t) => fleetStatus(t.tx, t.ws, readAt))).all_sources_silent.items;
+  return { q, ws: x.ws, view, at, source, pass, beat, silent };
+}
+
+test("an all-sources gap is named when the kernel ticked straight through it; a host sleep or a restart inside it is an expected note", async () => {
+  const g = await silentWorld();
+  await g.source("github", { since: g.at(3600), live: g.at(3600), next: g.at(600) });
+  await g.pass("github", g.at(1800)); // a finished pass 30 minutes back: a gap open past the 10-minute bound
+  await g.beat();
+  const stalled = await g.silent();
+  expect(stalled).toEqual([expect.objectContaining({ expected: false, reason: null, until: null })]);
+  expect(stalled[0]?.gap_ms).toBe(30 * 60_000);
+  await g.beat({ suspendedAt: g.at(300) });
+  expect(await g.silent()).toEqual([expect.objectContaining({ expected: true, reason: expect.stringContaining("suspended") })]);
+  // A suspend mark older than ten minutes does not excuse an open gap, even when its sleep span reaches it.
+  await g.beat({ suspendedAt: g.at(900), suspendedMs: 20 * 60_000 });
+  expect(await g.silent()).toEqual([expect.objectContaining({ expected: false, reason: null })]);
+  // A suspend mark after the read time (a clock set back) is not evidence either.
+  await g.beat({ suspendedAt: g.at(-300), suspendedMs: 20 * 60_000 });
+  expect(await g.silent()).toEqual([expect.objectContaining({ expected: false, reason: null })]);
+  await g.beat({ boot: 300 });
+  expect(await g.silent()).toEqual([expect.objectContaining({ expected: true, reason: "the kernel started inside the gap" })]);
+  // A heartbeat gone stale on a kernel that kept running, with no suspend or boot mark to explain it: a real stall.
+  await g.beat({ age: 900 });
+  expect(await g.silent()).toEqual([expect.objectContaining({ expected: false, reason: expect.stringContaining("scheduler is not ticking") })]);
+  await g.beat({ age: 900, suspendedAt: g.at(300) });
+  expect(await g.silent()).toEqual([expect.objectContaining({ expected: true, reason: expect.stringContaining("suspended") })]);
+}, 60_000);
+
+test("a suspend mark at the wake beat explains a closed gap that ended just before it, while a non-overlapping span does not", async () => {
+  const g = await silentWorld();
+  await g.source("github", { since: g.at(3600), live: g.at(3600), next: g.at(600) });
+  await g.pass("github", g.at(1200));
+  await g.pass("github", g.at(120));
+  // The first post-wake pass closed the gap at at(120); the wake beat's suspend mark lands later at at(60),
+  // recording the 20-minute sleep that began before the gap.
+  await g.beat({ suspendedAt: g.at(60), suspendedMs: 20 * 60_000, suspendedPrevAt: g.at(1300) });
+  expect(await g.silent()).toEqual([expect.objectContaining({ since: g.at(1200), until: g.at(120), expected: true, reason: expect.stringContaining("suspended") })]);
+  // The same wake mark with a span that starts after the gap closed explains nothing.
+  await g.beat({ suspendedAt: g.at(60), suspendedMs: 30_000 });
+  expect(await g.silent()).toEqual([expect.objectContaining({ since: g.at(1200), until: g.at(120), expected: false, reason: null })]);
+  // A sleep that ended before the gap started explains nothing either.
+  await g.beat({ suspendedAt: g.at(1500), suspendedMs: 60_000 });
+  expect(await g.silent()).toEqual([expect.objectContaining({ since: g.at(1200), until: g.at(120), expected: false, reason: null })]);
+}, 60_000);
+
+test("a delayed wake beat does not excuse a gap the sleep may have ended before, but still excuses one it must cover", async () => {
+  const g = await silentWorld();
+  await g.source("github", { since: g.at(3600), live: g.at(3600), next: g.at(600) });
+  await g.pass("github", g.at(1560));
+  await g.pass("github", g.at(360));
+  // A 30-minute sleep ended at 12:00, but the wake beat was delayed to 12:35: the sleep lies somewhere in
+  // [prev_at=11:29, at=12:35], so a gap at 12:10–12:30 (view = 12:36) is not proved to be inside it.
+  await g.beat({ suspendedAt: g.at(60), suspendedMs: 30 * 60_000, suspendedPrevAt: g.at(4020) });
+  expect(await g.silent()).toEqual([expect.objectContaining({ since: g.at(1560), until: g.at(360), expected: false, reason: null })]);
+  // The same delayed beat does excuse a gap every placement of the 30-minute sleep must overlap.
+  await g.q("delete from src_meta.ingest_run where workspace_id = $1", [g.ws]);
+  await g.pass("github", g.at(2400));
+  await g.pass("github", g.at(360));
+  expect(await g.silent()).toEqual([expect.objectContaining({ since: g.at(2400), until: g.at(360), expected: true, reason: expect.stringContaining("suspended") })]);
+}, 60_000);
+
+test("a recent finished pass is no all-sources gap; a gap that closes still lists once, and a failed pass or a gap marker is no pass", async () => {
+  const g = await silentWorld();
+  await g.source("github", { since: g.at(3600), live: g.at(3600), next: g.at(600) });
+  await g.beat({ boot: 14_400 });
+  await g.pass("github", g.at(180));
+  expect(await g.silent()).toEqual([]);
+  await g.q("delete from src_meta.ingest_run where workspace_id = $1", [g.ws]);
+  await g.pass("github", g.at(780));
+  await g.pass("github", g.at(720), { status: "gap" });
+  await g.pass("github", g.at(660), { error: "credentials were rejected" });
+  expect(await g.silent()).toEqual([expect.objectContaining({ since: g.at(780), until: null, expected: false })]);
+  await g.pass("github", g.at(120));
+  expect(await g.silent()).toEqual([expect.objectContaining({ since: g.at(780), until: g.at(120) })]);
+  // A newer finished pass leaves the closed gap behind a recent pass; it stays readable for the two-hour window the hourly Steward needs.
+  await g.pass("github", g.at(30));
+  expect(await g.silent()).toEqual([expect.objectContaining({ since: g.at(780), until: g.at(120) })]);
+}, 60_000);
+
+test("a source's own cadence sets what is on time: a 15-minute poll is a gap only well past due", async () => {
+  const g = await silentWorld();
+  await g.source("jira", { since: g.at(3600), live: g.at(3600), every: 900_000, scope: "issues", next: g.at(-120) });
+  await g.pass("jira", g.at(900), { scope: "issues" });
+  await g.beat();
+  expect(await g.silent()).toEqual([]); // twelve minutes since the pass is normal for a 15-minute scope
+  const later = new Date(g.view.getTime() + 5 * 60_000);
+  await g.beat({ readAt: later });
+  expect(await g.silent(later)).toEqual([]); // 5 minutes past due, under the 10-minute bound
+  const stalled = new Date(g.view.getTime() + 15 * 60_000);
+  await g.beat({ readAt: stalled });
+  expect(await g.silent(stalled)).toEqual([expect.objectContaining({ since: g.at(900), expected: false })]);
+}, 60_000);
+
+test("back-to-back on-time passes of a 15-minute and a daily scope are no all-sources gap, not read off the first pass each ever made", async () => {
+  const h = await silentWorld();
+  for (const [name, every] of [["jira", 900_000], ["linear", 86_400_000]] as const) {
+    await h.source(name, { since: h.at(3 * 86_400), live: h.at(3 * 86_400), every, scope: "x", next: h.at(-300) });
+    // Passes landing exactly on schedule: each gap closes at the next scheduled poll, inside the bound.
+    for (const ago of every === 900_000 ? [2100, 1200, 300] : [172_800, 86_400, 600]) await h.pass(name, h.at(ago), { scope: "x", next: new Date(h.at(ago).getTime() + every) });
+  }
+  await h.beat({ boot: 259_200 });
+  expect(await h.silent()).toEqual([]);
+}, 60_000);
+
+test("a startup gap lasts while a scope's first pass is owed, and drops once a pass lands", async () => {
+  const g = await silentWorld();
+  await g.source("github", { since: g.at(1800), live: null, next: g.at(600) });
+  await g.beat();
+  expect(await g.silent()).toEqual([expect.objectContaining({ since: g.at(1800), until: null, expected: false })]);
+  await g.pass("github", g.at(120));
+  expect(await g.silent()).toEqual([]);
+}, 60_000);
+
+test("a vendor's retry deadline is waited out, not named an all-sources gap", async () => {
+  // A pass 20 minutes back, then GitHub rate-limited the poll and asked for a retry in 30 minutes: nothing is due yet.
+  const r = await silentWorld();
+  await r.source("github", { since: r.at(3600), live: r.at(3600), next: r.at(-1200) });
+  await r.beat({ boot: 14_400 });
+  await r.pass("github", r.at(1200));
+  await r.pass("github", r.at(900), { error: "rate limited", done: null, next: r.at(-1200) });
+  expect(await r.silent()).toEqual([]);
+  // The deadline passes with no retry: the silence is the source's, named from the last finished pass.
+  await r.q("update core.source_scopes set next_at = $2 where workspace_id = $1", [r.ws, r.at(700)]);
+  await r.q("update src_meta.ingest_run set next_at = $2 where workspace_id = $1 and error is not null", [r.ws, r.at(700)]);
+  expect(await r.silent()).toEqual([expect.objectContaining({ since: r.at(1200), until: null, expected: false })]);
+}, 60_000);
+
+test("the passes across a deliberate disconnect and reconnect are not a closed incident", async () => {
+  // Passes 29 and 9 minutes back around a 15-minute disconnect: the scope's `live_since` restarted at the reconnect, so none was owed.
+  const d = await silentWorld();
+  await d.source("github", { since: d.at(3600), live: d.at(900), next: d.at(-1200) });
+  await d.pass("github", d.at(1740));
+  await d.pass("github", d.at(540));
+  await d.beat({ boot: 14_400 });
+  expect(await d.silent()).toEqual([]);
+  await d.q("update core.source_scopes set live_since = $2 where workspace_id = $1", [d.ws, d.at(3600)]);
+  expect(await d.silent()).toEqual([expect.objectContaining({ since: d.at(1740), until: d.at(540) })]);
 }, 60_000);
 
 test("the settler pauses a failing routine with change_settings from what fleet_status names, and its loop reaches the settings tools", async () => {
@@ -1008,8 +1627,9 @@ test("the settler pauses a failing routine with change_settings from what fleet_
     await sw.close();
   }
   // On the loop, a granted settings tool goes to the writes executor, not to the loop's own core tools.
-  expect(isLocalCore("change_settings")).toBe(false);
-  expect(isLocalCore("fleet_status")).toBe(true);
+  const local = coreTools().map((t) => t.view.tool);
+  expect(local).not.toContain("change_settings");
+  expect(local).toContain("fleet_status");
 }, 60_000);
 
 const asked = async () => {
@@ -1038,7 +1658,7 @@ test("closing the settler's question task wakes the asking task's agent with the
   expect(await lastSpec(l!, b)).toContain("the question you asked went unanswered");
 }, 30_000);
 
-// Legacy task_route: the settler hands a task the owner holds to the agent that does the work, with the comment that says why.
+// task_route: the settler hands a task the owner holds to the agent that does the work, with the comment that says why.
 test("the settler hands an owner-held task to an agent with its comment; to and a comment are needed, a closed task and a chat stay, and another agent moves none", async () => {
   l = await loopWorld();
   const steward = await l.agent("steward", true);
@@ -1050,7 +1670,7 @@ test("the settler hands an owner-held task to an agent with its comment; to and 
   const waiting = await l.tx((t) => createTask(t, { title: "decide the vendor", assignee: { user: owner }, by: l?.owner ?? external, authority: "owner" }));
   const closed = await l.tx((t) => createTask(t, { title: "an old errand", assignee: { user: owner }, by: l?.owner ?? external, authority: "owner" }));
   await l.tx((t) => close(t, closed, "done", l?.owner ?? external));
-  await l.q("update core.tasks set status = 'waiting_owner', waiting_on = jsonb_build_object('kind', 'delivery', 'wait', 'w:delivery', 'write', $2::text) where id = $1", [waiting, randomUUID()]);
+  await l.q("update core.tasks set status = 'waiting_owner', waiting_on = jsonb_build_object('kind', 'delivery', 'wait', 'w:delivery', 'write', $2::text, 'run', 'r') where id = $1", [waiting, randomUUID()]);
   await l.q("update core.tasks set updated_at = now() - interval '3 days' where id = any($1)", [[handed, own]]);
   const [nh, no, nw, nc] = [await numberOf(l, handed), await numberOf(l, own), await numberOf(l, waiting), await numberOf(l, closed)];
   l.replyAs(
@@ -1112,24 +1732,106 @@ test("the settler hands an owner-held task to an agent with its comment; to and 
   expect(nh).toBeLessThan(no);
 }, 60_000);
 
+// The settler holds the parked task itself: a put-back in work with a comment, or a comment on it, starts one new run
+// carrying the comment as input, and replaying the same call starts none (task_assign, task_comment).
+test("the settler restarts a parked task it holds once, with its own comment as input, through task_assign and task_comment", async () => {
+  l = await loopWorld({ manualBoxes: true });
+  const steward = await l.agent("steward", true);
+  await l.q("update core.agents set max_parallel = 3 where id = $1", [steward]);
+  const box = async (task: TaskId, n: number) => {
+    await until(`box ${n} of task ${task}`, async () => {
+      const waiting = await l!.q(
+        "select s.id from core.sandboxes s join core.attempts a on a.task_id = s.task_id and a.waiting->>'name' = s.wait where s.task_id = $1 and s.spec->>'mode' = 'agent'",
+        [task],
+      );
+      return waiting.length >= 1 && (await l!.q("select count(*)::int as n from core.sandboxes where task_id = $1", [task]))[0]?.n === n;
+    });
+    const r = (await l!.q("select id, wait, gen, work_item, spec || coalesce(texts, '{}'::jsonb) as spec from core.sandboxes where task_id = $1 order by created_at desc limit 1", [task]))[0];
+    const item = String(r?.work_item);
+    const calls = l!.core.agentCalls;
+    const owner = await l!.core.store.tx((tx) => itemOwner(tx, WorkspaceId.parse(l!.ws), item));
+    if (!calls || !owner.ref) throw new Error("no agent calls");
+    const caller = { ws: WorkspaceId.parse(l!.ws), sandbox: SandboxId.parse(String(r?.id)), gen: Number(r?.gen), kind: "session" as const, ref: owner.ref, item, untrusted: false, envelope: null };
+    const served = (await calls.tools(caller))?.map((t) => t.name) ?? [];
+    await calls.listed(caller, served);
+    return { id: String(r?.id), wait: String(r?.wait), spec: r?.spec as Record<string, unknown>, call: (name: string, args: Record<string, unknown>, id: string) => calls.call(caller, name, args, id) };
+  };
+  const fail = async (b: { id: string; wait: string }) => {
+    await l!.tx(async (t) => {
+      await t.tx.query("update core.sandboxes set state = 'exited', result = $2, run_state = '{}', ended_at = now() where id = $1", [b.id, JSON.stringify({ exit: "harness_failed", final: "", why: "boom" })]);
+      await resumeWait(t, b.wait, { exited: true });
+    });
+  };
+  const comments = async (task: TaskId) => (await l!.q("select body from core.comments where task_id = $1 and kind = 'comment' order by at, id", [task])).map((r) => String(r.body));
+
+  // A task the steward holds whose run failed is parked.
+  const target = await l.task(steward, { title: "the parked task" });
+  const n = await numberOf(l, target);
+  const parked = async () => {
+    const p = await l!.pending(steward, target);
+    return p && p.failed_rev !== null && p.live_run === null;
+  };
+  await fail(await box(target, 1));
+  await l.settled(target, 1);
+  await until("the target is parked", parked);
+
+  // The steward's run on another task puts the parked task back in work with a comment.
+  const callerTask = await l.task(steward, { title: "the steward's run" });
+  const caller = await box(callerTask, 1);
+  const assigned = await caller.call("core__task_assign", { task: n, comment: "Retry with the signed totals." }, "assign-1");
+  expect(assigned.isError).toBe(false);
+  expect(assigned.text).toBe(`task #${n} back in work with steward`);
+  const second = await box(target, 2);
+  expect(await l.attempts(target)).toMatchObject([{ state: "failed" }, { state: "running" }]);
+  expect(JSON.stringify(second.spec)).toContain("Retry with the signed totals.");
+  expect(await comments(target)).toEqual(["Retry with the signed totals."]);
+  // Replaying the same call leaves it at one new attempt and one comment.
+  const replayed = await caller.call("core__task_assign", { task: n, comment: "Retry with the signed totals." }, "assign-1");
+  expect(replayed).toMatchObject({ isError: false, text: assigned.text });
+  expect((await l.attempts(target)).length).toBe(2);
+  expect(await comments(target)).toEqual(["Retry with the signed totals."]);
+
+  // The new run fails too and parks it again; a plain comment by the steward starts one more run with it.
+  await fail(second);
+  await l.settled(target, 2);
+  await until("the target is parked again", parked);
+  const commented = await caller.call("core__task_comment", { task: n, body: "Try the totals again." }, "comment-1");
+  expect(commented.isError).toBe(false);
+  const third = await box(target, 3);
+  expect((await l.attempts(target)).length).toBe(3);
+  expect(JSON.stringify(third.spec)).toContain("Try the totals again.");
+  expect(await comments(target)).toEqual(["Retry with the signed totals.", "Try the totals again."]);
+  // Replaying the same comment starts no second run either.
+  const again = await caller.call("core__task_comment", { task: n, body: "Try the totals again." }, "comment-1");
+  expect(again).toMatchObject({ isError: false, text: commented.text });
+  expect((await l.attempts(target)).length).toBe(3);
+  expect(await comments(target)).toEqual(["Retry with the signed totals.", "Try the totals again."]);
+}, 60_000);
+
 test("fleet_status lists an optional extra that worked and stopped while an agent holds a tool of it, never one nobody holds or one that never worked", async () => {
   w = await world();
   const eng = await w.agent("engineer");
   await w.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'slack', 'official', 'd', 'loaded') on conflict do nothing", [w.ws]);
   const conn = (n: string, status: string, optional: boolean, lastOk: string | null) => w!.q("insert into core.connections (workspace_id, name, module, transport, status, optional, last_ok_at) values ($1, $2, 'slack', '{\"kind\":\"http\"}', $3, $4, $5)", [w!.ws, n, status, optional, lastOk]);
+  await conn("slack_extra", "needs_connect", true, "2026-12-09T10:00:00Z");
+  // A secret map with no entry may never have been set up: its module reports one that was lost. Its outage is still listed.
   await conn("slack_app", "needs_connect", true, "2026-12-09T10:00:00Z");
+  await w.q("update core.connections set transport = $2 where workspace_id = $1 and name = 'slack_app'", [w.ws, JSON.stringify({ kind: "http", auth: { kind: "secret_map" } })]);
   // The short-lived setup token lapsing is expected: no agent holds a tool of it. A required one pages the owner instead, and an extra never connected asks nothing.
   await conn("slack_config", "needs_connect", true, "2026-12-09T09:00:00Z");
   await conn("slack_user", "needs_connect", false, "2026-12-09T09:00:00Z");
   await conn("slack_never", "needs_connect", true, null);
   // A grant left for a tool the connection no longer serves holds nothing either.
   await conn("slack_stale", "needs_connect", true, "2026-12-09T08:00:00Z");
-  for (const n of ["slack_app", "slack_user", "slack_never", "slack_stale"]) await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, 'post')", [w.ws, eng, n]);
-  for (const n of ["slack_app", "slack_user", "slack_never"]) await w.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, $2, 'post', 'destructive')", [w.ws, n]);
+  for (const n of ["slack_extra", "slack_app", "slack_user", "slack_never", "slack_stale"]) await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, 'post')", [w.ws, eng, n]);
+  for (const n of ["slack_extra", "slack_app", "slack_user", "slack_never"]) await w.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, $2, 'post', 'destructive')", [w.ws, n]);
   const lost = async () => (await w!.tx((x) => fleetStatus(x.tx, x.ws, new Date()))).lost_connections.items;
-  expect(await lost()).toEqual([{ connection: "slack_app", module: "slack", status: "needs_connect", since: new Date("2026-12-09T10:00:00Z"), problem: null, agents: ["engineer"] }]);
+  expect(await lost()).toEqual([{ connection: "slack_extra", module: "slack", status: "needs_connect", since: new Date("2026-12-09T10:00:00Z"), problem: null, agents: ["engineer"] }]);
+  await w.q("update core.connections set status = 'problem', problem = 'Slack did not answer' where workspace_id = $1 and name = 'slack_app'", [w.ws]);
+  expect((await lost()).map((r) => r.connection)).toEqual(["slack_app", "slack_extra"]);
+  await w.q("update core.connections set status = 'needs_connect', problem = null where workspace_id = $1 and name = 'slack_app'", [w.ws]);
   // It leaves the list once it reads connected again.
-  await w.q("update core.connections set status = 'connected' where workspace_id = $1 and name = 'slack_app'", [w.ws]);
+  await w.q("update core.connections set status = 'connected' where workspace_id = $1 and name = 'slack_extra'", [w.ws]);
   expect(await lost()).toEqual([]);
 }, 60_000);
 
@@ -1155,3 +1857,150 @@ test("fleet_status lists an enabled vendor-MCP connection no agent holds, and co
   expect(await w.tx((x) => connectionGrants(x.tx, x.ws, "intake"))).toMatchObject({ agents: [], note: expect.stringContaining("no agent holds") });
   expect(await w.tx((x) => connectionGrants(x.tx, x.ws, "nope"))).toEqual({ unknown: ["clickhouse", "grafana", "intake"] });
 }, 60_000);
+
+test("connectionGrants pages a large inventory by agent and tool without omission, and ends only after every row was served", async () => {
+  w = await world();
+  await w.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'clickhouse', 'official', 'd', 'loaded') on conflict do nothing", [w.ws]);
+  await w.q("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'clickhouse', 'clickhouse', '{\"kind\":\"mcp\"}', 'connected')", [w.ws]);
+  // One agent holds more tools than one page fits, so its tools must continue on the next page.
+  const holder = (await w.q("insert into core.agents (workspace_id, key, name, model) values ($1, 'holder', 'Holder', 'test') returning id", [w.ws]))[0]?.id;
+  const many = Array.from({ length: 400 }, (_, i) => `tool_${String(i).padStart(3, "0")}_${"x".repeat(40)}`);
+  await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) select $1, $2, 'clickhouse', unnest($3::text[])", [w.ws, holder, many]);
+  // Many agents with two tools each: the inventory spans several pages of agents too.
+  const keys = Array.from({ length: 80 }, (_, i) => `agent-${String(i).padStart(3, "0")}`);
+  await w.q("insert into core.agents (workspace_id, key, name, model) select $1, k, 'Agent', 'test' from unnest($2::text[]) k", [w.ws, keys]);
+  await w.q(
+    `insert into core.grants (workspace_id, agent_id, connection, tool)
+     select $1, a.id, 'clickhouse', t.tool
+       from core.agents a
+       cross join lateral (values ('read_' || a.key || '_' || repeat('a', 40)), ('write_' || a.key || '_' || repeat('b', 40))) t(tool)
+      where a.workspace_id = $1 and a.key = any($2::text[])`,
+    [w.ws, keys],
+  );
+  const got = new Map<string, string[]>();
+  const firstTools = new Map<string, Set<string>>();
+  let after: string | undefined;
+  let pages = 0;
+  for (;;) {
+    const r = await w.tx((x) => connectionGrants(x.tx, x.ws, "clickhouse", after === undefined ? {} : { after }));
+    if ("unknown" in r) throw new Error("known connection reported unknown");
+    pages++;
+    expect(JSON.stringify(r).length).toBeLessThanOrEqual(14_000);
+    for (const a of r.agents) {
+      const seen = firstTools.get(a.key) ?? new Set<string>();
+      seen.add(a.tools[0] ?? "");
+      firstTools.set(a.key, seen);
+      got.set(a.key, [...(got.get(a.key) ?? []), ...a.tools]);
+    }
+    if (!r.next) break;
+    expect(r.next).not.toBe(after);
+    after = r.next;
+    expect(pages).toBeLessThan(10);
+  }
+  expect(pages).toBeGreaterThan(2);
+  expect([...got.keys()].sort()).toEqual([...keys, "holder"].sort());
+  for (const key of keys) expect(got.get(key)).toEqual([`read_${key}_${"a".repeat(40)}`, `write_${key}_${"b".repeat(40)}`]);
+  expect(got.get("holder")).toEqual(many);
+  expect((firstTools.get("holder")?.size ?? 0)).toBeGreaterThan(1);
+  // A cursor whose later rows were withdrawn answers empty, not the first page again.
+  const p1 = await w.tx((x) => connectionGrants(x.tx, x.ws, "clickhouse"));
+  if ("unknown" in p1 || !p1.next) throw new Error("expected a first page with more rows");
+  const next = p1.next;
+  await w.q("delete from core.grants where workspace_id = $1 and connection = 'clickhouse'", [w.ws]);
+  expect(await w.tx((x) => connectionGrants(x.tx, x.ws, "clickhouse", { after: next }))).toEqual({
+    connection: "clickhouse",
+    module: "clickhouse",
+    status: "connected",
+    agents: [],
+    note: "no more grants past that cursor",
+  });
+  await expect(w.tx((x) => connectionGrants(x.tx, x.ws, "clickhouse", { after: "not-a-cursor!" }))).rejects.toThrow("bad grants cursor");
+}, 60_000);
+
+test("a product-bug link alert from the Steward passes the owner gate only when the fleet cannot file the bug", async () => {
+  l = await loopWorld();
+  const steward = await l.agent("steward", true);
+  const filer = await l.agent("filer");
+  const helper = await l.agent("helper");
+  const intern = await l.agent("intern");
+  await l.q("update core.agents set internal = true where id = $1", [intern]);
+  await l.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'conn', 'official', 'd', 'loaded')", [l.ws]);
+  await l.q(
+    `insert into core.connections (workspace_id, name, module, transport, status) values
+       ($1, 'github', 'conn', '{}', 'connected'), ($1, 'github_report_link', 'conn', '{}', 'connected')`,
+    [l.ws],
+  );
+  await l.tool(steward, "github_report_link", "github_issue_link");
+  await l.tool(filer, "github", "github_product_issue", { access: "write" });
+  await l.tool(helper, "github_report_link", "github_issue_link");
+  await l.tool(helper, "github", "github_product_issue", { access: "write" });
+  await l.tool(intern, "github", "github_product_issue", { access: "write" });
+  const link = (id: string, extra: Record<string, unknown> = {}) =>
+    call(id, "core__notify", { kind: "alert", text: "AidenHQ restarts on boot.", dedupe_key: "product-bug:boot-loop", owner: { class: "product_bug" }, ...extra });
+  l.replyAs(
+    steward,
+    {
+      events: calls(
+        link("p1"),
+        link("p2", { kind: "decision" }),
+        link("p3", { actions: ["Open GitHub"] }),
+        link("p4", { kind: "info" }),
+        call("p5", "core__task_create", { title: "File the product bug", assignee: "owner", owner: { class: "product_bug" } }),
+      ),
+    },
+    { events: answer("Logged.") },
+  );
+  const run = await fromSchedule(l, steward, "Fleet Ops: check");
+  await l.settled(run);
+  const said = texts(l, steward);
+  // GitHub is connected and the filer can file it: the report goes to the filer, not the owner.
+  expect(said[0]).toContain("not_owner_only");
+  expect(said[0]).toContain("filer holds github.github_product_issue");
+  // A decision, one-tap answers, an info notice and a task are not the alert the call is for.
+  expect(said[1]).toContain("alert_only");
+  expect(said[2]).toContain("alert_only");
+  expect(said[3]).toContain("alert_only");
+  expect(said[4]).toContain("alert_only");
+  expect((await l.events("notice.owner")).length).toBe(0);
+
+  const route = (agent: AgentId | undefined) => l!.tx((w) => checkOwnerCall(w.tx, w.ws, { class: "product_bug" }, agent));
+  // An agent with both grants files it itself, one without the link grant cannot use the class, and no agent at all is refused.
+  expect(await route(helper)).toMatchObject({ kind: "refused", code: "not_owner_only", why: expect.stringContaining("you hold `github_product_issue`") });
+  expect(await route(intern)).toMatchObject({ kind: "refused", code: "not_owner_only", why: expect.stringContaining("holding `github_issue_link`") });
+  expect(await route(undefined)).toMatchObject({ kind: "refused", code: "not_owner_only" });
+  // With GitHub not connected nothing can be filed: the owner may get the link though a filer holds the tool.
+  await l.q("update core.connections set status = 'needs_connect' where workspace_id = $1 and name = 'github'", [l.ws]);
+  expect(await route(steward)).toBeUndefined();
+  // With GitHub connected and only the module's internal identity holding the filing tool, the owner may get the link.
+  await l.q("update core.connections set status = 'connected' where workspace_id = $1 and name = 'github'", [l.ws]);
+  await l.q("update core.agents set enabled = false where id = $1", [filer]);
+  await l.q("update core.agents set enabled = false where id = $1", [helper]);
+  expect(await route(steward)).toBeUndefined();
+}, 30_000);
+
+test("the Steward's product-bug link alert reaches the owner when GitHub isn't connected", async () => {
+  l = await loopWorld();
+  const steward = await l.agent("steward", true);
+  await l.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'conn', 'official', 'd', 'loaded')", [l.ws]);
+  await l.q(
+    `insert into core.connections (workspace_id, name, module, transport, status) values
+       ($1, 'github', 'conn', '{}', 'needs_connect'), ($1, 'github_report_link', 'conn', '{}', 'connected')`,
+    [l.ws],
+  );
+  await l.tool(steward, "github_report_link", "github_issue_link");
+  l.replyAs(
+    steward,
+    {
+      events: calls(
+        call("b1", "core__notify", { kind: "alert", text: "AidenHQ restarts on boot: https://github.com/aiden-hq/aidenhq/issues/new", dedupe_key: "product-bug:boot-loop", owner: { class: "product_bug" } }),
+      ),
+    },
+    { events: answer("Sent.") },
+  );
+  const run = await fromSchedule(l, steward, "Fleet Ops: check");
+  await l.settled(run);
+  expect(texts(l, steward)[0]).toContain("queued for the owner");
+  const notices = await l.events("notice.owner");
+  expect(notices).toHaveLength(1);
+  expect(notices[0]?.body).toMatchObject({ kind: "alert", dedupe_key: "product-bug:boot-loop" });
+}, 30_000);

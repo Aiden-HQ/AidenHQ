@@ -2,6 +2,8 @@ import { useState } from "react";
 import { appsApi } from "./apps-api";
 import { uuid } from "../../kernel-chat";
 import { Banner, Button } from "../../ui";
+import { toast } from "../../toast";
+import { errText } from "../../util.js";
 
 type Run = "app_deploy" | "app_restart" | "app_rollback";
 const WORDS: Record<Run, { name: string; doing: string; done: string }> = {
@@ -14,7 +16,7 @@ const WORDS: Record<Run, { name: string; doing: string; done: string }> = {
  * The owner's own hands on an app: deploy its newest commit, restart it, roll it back to its last good image. Each press is one
  * write with its own request id, so a retried click never runs twice.
  */
-export function RunControls({ name, toast, onDone }: { name: string; toast: (t: string) => void; onDone: () => Promise<unknown> }) {
+export function RunControls({ name, onDone }: { name: string; onDone: () => Promise<unknown> }) {
   const [busy, setBusy] = useState<Run | undefined>();
   const [error, setError] = useState("");
   async function run(tool: Run) {
@@ -25,7 +27,7 @@ export function RunControls({ name, toast, onDone }: { name: string; toast: (t: 
       if (failure) setError(failure);
       else toast(building ? `Building ${name}: it deploys by itself once built` : `${WORDS[tool].done} ${name}`);
     } catch (e) {
-      setError((e as Error).message);
+      setError(errText(e));
     } finally {
       setBusy(undefined);
       void onDone();

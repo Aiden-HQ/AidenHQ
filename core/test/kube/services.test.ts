@@ -9,17 +9,17 @@ import { manifest } from "../updater/world.ts";
 
 const pins = JSON.parse(readFileSync(new URL("../../release-pins.json", import.meta.url), "utf8")) as { images: Record<string, string>; foreign: Record<string, unknown> };
 const DIGEST = `sha256:${"9".repeat(64)}`;
-const built = ["gate", "computer", "monitoring-prometheus", "monitoring-alertmanager", "monitoring-grafana", "primer-server", "primer-db", "server-manager-ssh", "voice-whisper"];
+const built = ["gate", "computer", "monitoring-prometheus", "monitoring-grafana", "primer-server", "primer-db", "server-manager-ssh", "voice-whisper"];
 const release: CoreManifest = manifest({ images: { ...manifest().images, ...pins.images, ...Object.fromEntries(built.map((b) => [b, `ghcr.io/aiden-hq/${b}@${DIGEST}`])) }, foreign: pins.foreign });
 const placement = { class: "aiden-sandbox", runtimeClass: "gvisor", tolerations: [], node: "node-a" };
 const opts = { launcher: true, foreignEnabled: ["monitoring", "primer"], foreignEnv: { primer: { primer_mode: "self-host" } }, runsc: true };
 
 test("the same settings give the same services on both hosts; node mounts are refused by name; no secret value in a workload", () => {
-  const doc = planCompose(release, { mode: "cloudflare", domain: "example.aidenhq.example.com" }, opts, HOSTED_PATHS);
+  const doc = planCompose(release, { mode: "gateway", domain: "example.aidenhq.example.com" }, opts, HOSTED_PATHS);
   const rendered0 = renderServices(doc, { placement, gen: 4, registry: "", env: {}, read: (f) => `SECRET-${f}` });
   const r: ReturnType<typeof JSON.parse> = JSON.parse(JSON.stringify(rendered0));
   const rendered = r.deployments.map((d: { metadata: { name: string } }) => d.metadata.name).sort();
-  const composed = Object.keys(doc.services).filter((n) => !["caddy", "cloudflared", "front", "launcher"].includes(n));
+  const composed = Object.keys(doc.services).filter((n) => !["caddy", "front", "launcher"].includes(n));
   expect(r.disabled.map((d: { service: string }) => d.service).sort()).toEqual(["monitoring-cadvisor", "monitoring-node-exporter"]);
   expect(r.disabled[0]?.reason).toContain("a node path is not mounted on this host");
   expect(rendered).toEqual(composed.filter((n) => !n.endsWith("cadvisor") && !n.endsWith("node-exporter")).sort());
@@ -46,7 +46,7 @@ test("the same settings give the same services on both hosts; node mounts are re
 });
 
 test("rendering twice is the same: a replay after a restart converges to the same objects", () => {
-  const doc = () => planCompose(release, { mode: "cloudflare", domain: "example.aidenhq.example.com" }, opts, HOSTED_PATHS);
+  const doc = () => planCompose(release, { mode: "gateway", domain: "example.aidenhq.example.com" }, opts, HOSTED_PATHS);
   const ctx = { placement, gen: 2, registry: "europe-docker.pkg.dev/p/aidenhq", env: {}, read: (f: string) => `v-${f}` };
   expect(renderServices(doc(), ctx)).toEqual(renderServices(doc(), ctx));
 });

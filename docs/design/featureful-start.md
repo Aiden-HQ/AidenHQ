@@ -16,8 +16,13 @@ turns anything off with the controls that already exist.
   task and says why. A waiting tick makes no task. Catch-up covers downtime, never time the routine was turned off, so the
   routine starts at its next slot once everything it needs is ready, not with a catch-up of the slots it waited.
 - **One-off runs** are owed on the schedule row and filed once ever, when the routine is eligible (not paused, its agent
-  enabled, every connection it needs connected): `after_connect: <connection>` the first time that connection connects,
+  enabled, every connection it needs connected): `after_connect: <connection>` the first time that connection connects (`web` and `core`, which AidenHQ serves itself, always are),
   `after_setup: true` when the owner finishes Get started, and `trial` for a teammate's first run.
+
+**No model yet, nothing runs.** Until a model provider has worked on the install (one connected now or once, or a call one
+answered: `modelHasWorked`, `core/src/board/connections.ts`), no agent run starts, routine slots pass without a task and are
+not caught up, events routines would read pass unread, and one-off runs stay owed. Work a task already carries waits and
+starts within a minute of the first working model. A model that stops later pauses runs as before.
 
 Declared today: Aria, Calendar Guard and Doc Summaries wait for Google, and the Maintainer's weekly pass for GitHub.
 

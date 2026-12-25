@@ -1,6 +1,6 @@
 import { createParser } from "eventsource-parser";
 import { z } from "zod";
-import type { Call, Item, Tokens, Turn } from "./types.ts";
+import { ItemSchema, type Call, type Item, type Tokens, type Turn } from "./types.ts";
 
 /** An in-band failure event: its raw data, for the provider to classify. `produced`: some output (text, an item, a delta) came first. */
 export class StreamFailure extends Error {
@@ -8,13 +8,18 @@ export class StreamFailure extends Error {
   readonly produced: boolean;
   /** Any event that was not a failure came first: the vendor accepted the call. */
   readonly started: boolean;
-  constructor(data: string, produced: boolean, started = false) {
+  /** What the failure event says the call used: the vendor billed it, so it ran. */
+  readonly spent: Spent | undefined;
+  constructor(data: string, produced: boolean, started = false, spent?: Spent) {
     super("the model's stream reported a failure");
     this.data = data;
     this.produced = produced;
     this.started = started;
+    this.spent = spent;
   }
 }
+/** The usage an event reports: its tokens and, when the vendor prices it, its cost. */
+export type Spent = { tokens: Tokens; costUsd?: number | undefined };
 /** The stream ended before `response.completed` or `response.incomplete`. */
 export class StreamCut extends Error {
   /** Output came before the cut, or the stream had named its generation: the vendor may have run (and billed) the call. */
@@ -25,12 +30,11 @@ export class StreamCut extends Error {
   }
 }
 
-const ItemSchema = z.record(z.string(), z.unknown());
 const Usage = z.looseObject({
   input_tokens: z.number().optional(),
   output_tokens: z.number().optional(),
   input_tokens_details: z.looseObject({ cached_tokens: z.number().optional() }).nullish(),
-  cost: z.number().optional(),
+  cost: z.number().nullish(),
 });
 const Done = z.looseObject({
   id: z.string().optional(),
@@ -57,58 +61,21 @@ const FnCall = z.looseObject({
   arguments: z.string().optional(),
 });
 
+type UsageIn = z.infer<typeof Usage> | null | undefined;
+function tokensOf(u: UsageIn): Tokens {
+  const cached = u?.input_tokens_details?.cached_tokens ?? 0;
+  return { input: Math.max(0, (u?.input_tokens ?? 0) - cached), cached, output: u?.output_tokens ?? 0 };
+}
+// What a failure event reports it used, absent unless it names tokens or a cost above zero (a refusal may report zeros).
+function spentOf(u: UsageIn): Spent | undefined {
+  if (!((u?.input_tokens ?? 0) > 0 || (u?.output_tokens ?? 0) > 0 || (u?.cost ?? 0) > 0)) return undefined;
+  return { tokens: tokensOf(u), ...(typeof u?.cost === "number" ? { costUsd: u.cost } : {}) };
+}
+
 type StreamResult = { turn: Turn; model: string; tokens: Tokens; costUsd?: number; usage: boolean; produced: boolean };
 
 export const GENERATION = /^gen-[\w-]{1,190}$/;
 
-
-const Code = z.union([z.number(), z.string()]).optional();
-const ErrorCode = z.looseObject({ code: Code, type: z.unknown().optional(), error_type: z.unknown().optional() });
-const Failed = z.looseObject({
-  code: Code,
-  error: ErrorCode.nullish().catch(undefined),
-  response: z.looseObject({ error: ErrorCode.nullish().catch(undefined), error_type: z.unknown().optional(), usage: Usage.nullish() }).optional().catch(undefined),
-});
-/**
- * The status an Anthropic Messages error class stands for (OpenRouter's errors reference): the Messages skin reports a
- * failure as Anthropic-native `error.type` strings, with the canonical `error_type` beside them, not a numeric code.
- */
-const MESSAGES_STATUS: Record<string, number> = {
-  authentication_error: 401, authentication: 401,
-  permission_error: 403, permission_denied: 403,
-  billing_error: 402, payment_required: 402,
-  not_found_error: 404, not_found: 404, image_not_found: 404,
-  rate_limit_error: 429, rate_limit_exceeded: 429,
-  overloaded_error: 503, provider_overloaded: 503, timeout: 504,
-  invalid_request_error: 400, invalid_request: 400, invalid_prompt: 400, context_length_exceeded: 400,
-  precondition_failed: 412, payload_too_large: 413, unprocessable: 422,
-  refusal: 403, content_policy_violation: 403,
-  api_error: 502, server: 500, provider_unavailable: 502, unmapped: 500,
-};
-export const typedErrorStatus = (v: unknown): number | undefined => (typeof v === "string" ? MESSAGES_STATUS[v] : undefined);
-/**
- * Whether a stream's failure event is the vendor refusing the call it never ran: an error with a 4xx code other than a
- * timeout (an upstream's rate limit, no credit, a bad request) and no usage reported. The rule an HTTP refusal answers by;
- * a 5xx, a timeout, a code that isn't a status (our own adapters' in-band failures) may follow billed work.
- */
-export function refusedInBand(data: string): boolean {
-  let raw: unknown;
-  try {
-    raw = JSON.parse(data);
-  } catch {
-    return false;
-  }
-  const f = Failed.safeParse(raw);
-  if (!f.success) return false;
-  const u = f.data.response?.usage;
-  if (u && ((u.input_tokens ?? 0) > 0 || (u.output_tokens ?? 0) > 0 || (u.cost ?? 0) > 0)) return false;
-  const status = Number(f.data.error?.code ?? f.data.response?.error?.code ?? f.data.code);
-  const typed = typedErrorStatus(f.data.error?.type) ?? typedErrorStatus(f.data.error?.error_type) ?? typedErrorStatus(f.data.response?.error_type);
-  return refusalStatus(Number.isFinite(status) ? status : typed ?? NaN);
-}
-
-/** A status the vendor answers a call it refused, and never ran, with: a 4xx other than a timeout. */
-export const refusalStatus = (status: number): boolean => Number.isInteger(status) && status >= 400 && status <= 499 && status !== 408;
 
 /** The generation id on an event's or an error answer's envelope, never one nested in its output. */
 export function envelopeId(data: string): string | undefined {
@@ -166,7 +133,7 @@ export async function readStream(
       output.push(e.item);
       return;
     }
-    if (failed) throw new StreamFailure(data, produced, started);
+    if (failed) throw new StreamFailure(data, produced, started, spentOf(e.response?.usage));
     if (e.type !== "response.completed" && e.type !== "response.incomplete") return;
     const r = e.response ?? {};
     if (r.model) model = r.model;
@@ -174,12 +141,8 @@ export async function readStream(
     // The terminal response's output is the whole answer: it wins over the items the stream announced one by one.
     if (r.output) output.splice(0, output.length, ...r.output);
     reported = r.usage?.input_tokens !== undefined || r.usage?.output_tokens !== undefined;
-    const u = r.usage ?? {};
-    const cached = u.input_tokens_details?.cached_tokens ?? 0;
-    tokens.input = Math.max(0, (u.input_tokens ?? 0) - cached);
-    tokens.cached = cached;
-    tokens.output = u.output_tokens ?? 0;
-    costUsd = u.cost;
+    Object.assign(tokens, tokensOf(r.usage));
+    costUsd = r.usage?.cost ?? undefined;
     done = true;
   };
 

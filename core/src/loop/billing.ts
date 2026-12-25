@@ -1,5 +1,5 @@
 import type { AttemptRef, WorkspaceId } from "../kinds/index.ts";
-import { ModelError, backoffMs, modelCall, retryable, Turn, type CallRecord, type Models, type TurnRequest } from "../models/index.ts";
+import { ModelError, backoffMs, modelCall, retryable, Turn, type CallRecord, type Models, type Spent, type TurnRequest } from "../models/index.ts";
 import { holds, noteCall, releaseUnstarted, stampGeneration, TASK_USD } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
 import type { BilledCall } from "./core-kit.ts";
@@ -19,9 +19,9 @@ function billingPorts(store: Store, ws: WorkspaceId) {
     }
   };
   return {
-    stamp: (id: string, gen: string) => guard(() => store.tx((tx) => stampGeneration(tx, ws, id, gen))),
-    release: (id: string, call?: CallRecord) => guard(() => store.tx((tx) => releaseUnstarted(tx, ws, id, call))),
-    note: (id: string, call: CallRecord) => guard(() => store.tx((tx) => noteCall(tx, ws, id, call))),
+    stamp: (id: string, gen: string) => guard(() => store.tx((tx) => stampGeneration(tx, { ws, id }, gen))),
+    release: (id: string, call?: CallRecord) => guard(() => store.tx((tx) => releaseUnstarted(tx, { ws, id }, call))),
+    note: (id: string, call: CallRecord, spent?: Spent) => guard(() => store.tx((tx) => noteCall(tx, ws, id, call, spent))),
     rethrow() {
       if (failed !== undefined) throw failed;
     },

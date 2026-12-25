@@ -1,8 +1,8 @@
 // calendar_find_times: meeting times that fit the owner's calendar, working hours and preferences. Pure: the events and the
 // attendees' busy time come in (calendar.ts fetches them), a ranked list goes out.
 import { type GEvent } from "./events.ts";
-import { dateIn, nextDate, renderInZone, validZone, wallOn } from "./zones.ts";
-import { DAY_MS } from "@aidenhq/core-sdk";
+
+import { DAY_MS, dateIn, nextDate, renderInZone, validZone, wallOn } from "@aidenhq/core-sdk";
 
 const DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as const;
 type Day = (typeof DAYS)[number];
@@ -87,12 +87,13 @@ function span(e: GEvent, zone: string): [number, number] | undefined {
   return undefined;
 }
 
-/** What an event blocks on the owner's calendar: timed and opaque all-day events not declined, cancelled or free; travel and working locations never block. An all-day date starts at midnight in `zone`; `except` leaves out the event (or series) being moved. */
-export function blocksOf(events: GEvent[], zone: string, except?: string): Block[] {
+/** What an event blocks on the owner's calendar: timed and opaque all-day events not declined, cancelled or free; travel and working locations never block. An all-day date starts at midnight in `zone`; `except` leaves out the event (or series) being moved or replaced. */
+export function blocksOf(events: GEvent[], zone: string, except?: string | readonly string[]): Block[] {
+  const excluded = new Set(except === undefined ? [] : typeof except === "string" ? [except] : except);
   const out: Block[] = [];
   for (const e of events) {
     if (e.status === "cancelled" || declined(e) || e.transparency === "transparent" || isStay(e)) continue;
-    if (except && (e.id === except || e.recurringEventId === except)) continue;
+    if (excluded.has(e.id) || (e.recurringEventId !== undefined && excluded.has(e.recurringEventId))) continue;
     const s = span(e, zone);
     if (!s || !(s[1] > s[0])) continue;
     out.push({ id: e.id, start: s[0], end: s[1], title: e.summary ?? "", meeting: !!e.start?.dateTime && !isFlight(e) && e.eventType !== "outOfOffice" && e.eventType !== "focusTime" });

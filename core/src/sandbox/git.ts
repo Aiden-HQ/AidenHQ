@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type { TreeEntry } from "../kinds/index.ts";
+import { errText, type TreeEntry } from "../kinds/index.ts";
 import { repoParts, type CodeHost } from "./codehost.ts";
 import { repairMerge, type RepairAsk, type RepairMerge } from "./repair.ts";
 
@@ -12,13 +12,19 @@ export const stagedRef = (sandbox: string, branch: string) => `refs/aidenhq/box/
 
 const STAGED = /^refs\/aidenhq\/box\/[a-z0-9_-]{1,64}\/[0-9a-f]{64}$/;
 
+/** Who the platform's own commits (a proposed module, a published app) are by. */
+export const AIDENHQ_COMMITTER = { name: "AidenHQ", email: "aidenhq@users.noreply.github.com" };
+// Everything before a write's push must finish in this, so with git's own ten-minute limit no push starts or runs past the
+// write record's fifteen-minute claim recovery.
+export const PREFLIGHT_MS = 4 * 60_000;
+
 export type GitCache = {
   // `want`: a commit the session is pinned to that no branch may hold (a PR's head), fetched by its sha if missing.
   // `anonymous`: read without the code host's credential (a public repository outside the install's orgs).
   fetch(repo: string, want?: string, o?: { anonymous?: boolean }): Promise<{ head: string; defaultBranch: string }>;
-  // A bundle file of `refs` (full ref names that exist in the cache, plus `HEAD`), and `extra` commits reachable under
-  // their own refs; without the objects `have` already holds. The caller removes the file once sent.
-  bundle(repo: string, refs: string[], o?: { have?: string; extra?: string[] }): Promise<{ file: string; done(): void }>;
+  // A bundle file of `refs` (full ref names that exist in the cache, plus `HEAD`), without the objects `have` already holds.
+  // The caller removes the file once sent.
+  bundle(repo: string, refs: string[], o?: { have?: string }): Promise<{ file: string; done(): void }>;
   has(repo: string, ref: string): Promise<boolean>;
   // The commit a ref names, or undefined.
   resolve(repo: string, ref: string): Promise<string | undefined>;
@@ -47,10 +53,6 @@ export type GitCache = {
   // The commit a pull request's head names on the remote now (`refs/pull/<n>/head`; the local code host's
   // `refs/changes/<n>/head`), null when it has none.
   prHead(repo: string, pr: number): Promise<string | null>;
-  // A session's final state bundle, fetched into `refs/aidenhq/push/<id>` (outside refs/heads, so a fetch never prunes it):
-  // the commit it holds, or undefined when the bundle does not apply. `dropRef` releases it once the push is decided.
-  importBundle(repo: string, file: string, id: string): Promise<string | undefined>;
-  dropRef(repo: string, id: string): Promise<void>;
   // A branch an agent run's computer uploaded (`aidenhq publish`): a bundle of exactly one ref, `refs/aidenhq/publish/<sha>`,
   // fetched into `ref` (a `stagedRef`) for `code.publish`. The commit it holds, or undefined when the bundle is not that or
   // does not apply.
@@ -58,10 +60,14 @@ export type GitCache = {
   // Drops a staged ref while it still holds `sha` (a later upload of the branch is kept).
   unstage(repo: string, ref: string, sha: string): Promise<void>;
   // Drops every staged branch (`stagedRef`), in every cached repo, whose box `alive` does not name: a run's bundles went with its
-  // workspace in legacy, so a box whose volume is reclaimed keeps none.
+  // workspace, so a box whose volume is reclaimed keeps none.
   sweepStaged(alive: (sandbox: string) => Promise<boolean>): Promise<void>;
   // Whether `head` descends from `base` (both full shas).
   descends(repo: string, base: string, head: string): Promise<boolean>;
+  // Whether `head` or one of its ancestors holds exactly `sha`'s tree: a commit GitHub remade from that content (its own signed commit).
+  holdsTree(repo: string, head: string, sha: string): Promise<boolean>;
+  // Each path `head` changes against `from` (no renames), with its mode before and after (`000000`: absent there).
+  changes(repo: string, from: string, head: string): Promise<{ path: string; before: string; after: string }[]>;
   // The merge base of `head` and the cached branch `onto`, or null when the branch does not exist or shares nothing.
   mergeBase(repo: string, head: string, onto: string): Promise<string | null>;
   // The merge base of two commits (each fetched by its sha if missing), or null when they share nothing.
@@ -118,7 +124,6 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
     const idle = () => {
       if (locks.get(repo) !== next) return;
       locks.delete(repo);
-      if (locks.size === 0) locksByRoot.delete(root);
     };
     next.then(idle, idle);
     return next;
@@ -195,22 +200,6 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
   };
   const has = async (repo: string, rev: string) => (await git(repo, ["rev-parse", "--verify", "-q", `${rev}^{commit}`])).code === 0;
 
-  // The push refs this process holds (imported, not yet dropped), by repo. A ref a dead kernel left behind is in no set:
-  // the first fetch of a repo after a start deletes every push ref not held.
-  const held = new Map<string, Set<string>>();
-  const pruned = new Set<string>();
-  const prunePushRefs = async (repo: string) => {
-    if (pruned.has(repo)) return;
-    const listed = await git(repo, ["for-each-ref", "--format=%(refname)", "refs/aidenhq/push/"]);
-    if (listed.code !== 0) return;
-    let clean = true;
-    for (const ref of listed.out.toString("utf8").split("\n").filter(Boolean)) {
-      if (!held.get(repo)?.has(ref.slice("refs/aidenhq/push/".length)) && (await git(repo, ["update-ref", "-d", ref])).code !== 0) clean = false;
-    }
-    // A ref git could not delete is tried again on the next fetch.
-    if (clean) pruned.add(repo);
-  };
-
   const anonymousHead = async (repo: string): Promise<string> => {
     const out = await ok(repo, ["ls-remote", "--symref", "--", codeHost.remote(repo), "HEAD"]);
     const m = /^ref: refs\/heads\/(\S+)\tHEAD$/m.exec(out);
@@ -221,7 +210,6 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
     serial(repo, async () => {
       mkdirSync(pathOf(repo), { recursive: true, mode: 0o700 });
       await ok(repo, ["init", "-q", "--bare"]);
-      await prunePushRefs(repo);
       // Anonymous: the remote's own HEAD names the default branch, and no credential is sent.
       const token = o.anonymous ? undefined : (await codeHost.as(repo, "read")).token;
       const defaultBranch = o.anonymous ? await anonymousHead(repo) : await codeHost.defaultBranch(repo);
@@ -253,10 +241,6 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
     },
     bundle: (repo, refs, o = {}) =>
       serial(repo, async () => {
-        const extra = (o.extra ?? []).filter((s) => SHA.test(s));
-        // A commit that is not on any bundled ref travels under its own ref, so the box can check it out.
-        for (const s of extra) await ok(repo, ["update-ref", `refs/aidenhq/base/${s}`, s]);
-        const all = [...refs, ...extra.map((s) => `refs/aidenhq/base/${s}`)];
         let exclude: string[] = [];
         if (o.have && SHA.test(o.have) && (await has(repo, o.have))) {
           // git leaves out a ref with nothing new past the exclusion, so an exclusion is used only when every ref keeps a
@@ -265,11 +249,7 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
           for (const ex of [[`^${o.have}`], parents.map((p) => `^${p}`)]) {
             if (!ex.length) continue;
             let keeps = true;
-            for (const r of all) {
-              if (!keeps || Number(await ok(repo, ["rev-list", "--count", r, ...ex])) > 0) continue;
-              // An extra commit the box already holds needs no ref of its own.
-              keeps = !refs.includes(r) && (await git(repo, ["merge-base", "--is-ancestor", r, o.have])).code === 0;
-            }
+            for (const r of refs) if (keeps) keeps = Number(await ok(repo, ["rev-list", "--count", r, ...ex])) > 0;
             if (keeps) {
               exclude = ex;
               break;
@@ -278,7 +258,7 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
         }
         const d = mkdtempSync(join(tmp, "b-"));
         const file = join(d, "repo.bundle");
-        await ok(repo, ["bundle", "create", "-q", file, ...all, ...exclude]);
+        await ok(repo, ["bundle", "create", "-q", file, ...refs, ...exclude]);
         return { file, done: () => rmSync(d, { recursive: true, force: true }) };
       }),
     async tree(repo, sha, dir, maxBytes) {
@@ -383,16 +363,6 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
       }
       return null;
     },
-    importBundle: (repo, file, id) =>
-      serial(repo, async () => {
-        if (!/^[a-z0-9_-]{1,64}$/.test(id)) return undefined;
-        const ref = `refs/aidenhq/push/${id}`;
-        const r = await git(repo, ["fetch", "-q", "--no-tags", file, `+HEAD:${ref}`]);
-        if (r.code !== 0) return undefined;
-        const sha = (await git(repo, ["rev-parse", "--verify", "-q", `${ref}^{commit}`])).out.toString("utf8").trim();
-        if (SHA.test(sha)) held.set(repo, (held.get(repo) ?? new Set()).add(id));
-        return SHA.test(sha) ? sha : undefined;
-      }),
     stage: (repo, file, ref) =>
       serial(repo, async () => {
         if (!STAGED.test(ref)) return undefined;
@@ -433,13 +403,26 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
         }
       }
     },
-    dropRef: (repo, id) =>
-      serial(repo, async () => {
-        if (/^[a-z0-9_-]{1,64}$/.test(id)) await git(repo, ["update-ref", "-d", `refs/aidenhq/push/${id}`]);
-        held.get(repo)?.delete(id);
-      }),
     async descends(repo, base, head) {
       return SHA.test(base) && SHA.test(head) && (await git(repo, ["merge-base", "--is-ancestor", base, head])).code === 0;
+    },
+    async holdsTree(repo, head, sha) {
+      if (!SHA.test(sha) || !SHA.test(head)) return false;
+      const r = await git(repo, ["rev-parse", "--verify", "-q", `${sha}^{tree}`]);
+      const tree = r.out.toString("utf8").trim();
+      // The branch's recent history is enough: the remade commit is the branch's last publish.
+      return r.code === 0 && SHA.test(tree) && (await ok(repo, ["log", "--max-count=2000", "--format=%T", head])).split("\n").includes(tree);
+    },
+    async changes(repo, from, head) {
+      if (!SHA.test(from) || !SHA.test(head)) throw new Error("not a commit");
+      // `--raw -z`: `:<mode before> <mode after> <oid> <oid> <status>` then the path, each NUL-ended.
+      const parts = (await ok(repo, ["diff", "--no-ext-diff", "--no-renames", "--raw", "-z", from, head])).split("\0");
+      const out: { path: string; before: string; after: string }[] = [];
+      for (let i = 0; i + 1 < parts.length; i += 2) {
+        const [before = "", after = ""] = (parts[i] ?? "").slice(1).split(" ");
+        out.push({ path: parts[i + 1] ?? "", before, after });
+      }
+      return out;
     },
     async commonBase(repo, a, b) {
       if (!SHA.test(a) || !SHA.test(b)) return null;
@@ -549,12 +532,14 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
         if (!SHA.test(sha) || (expected !== null && !SHA.test(expected))) return { rejected: "not a commit" };
         if (Date.now() > notAfter) return { rejected: "waited too long to start" };
         // A gate that fails or answers late sends nothing: git starts only within the window.
-        const stop = gate ? await gate().catch((e: unknown) => `the last check before sending failed, so nothing was pushed: ${e instanceof Error ? e.message.slice(0, 200) : String(e)}`) : undefined;
+        const stop = gate ? await gate().catch((e: unknown) => `the last check before sending failed, so nothing was pushed: ${errText(e).slice(0, 200)}`) : undefined;
         if (stop) return { refused: stop };
         if (Date.now() > notAfter) return { rejected: "waited too long to start" };
         const ref = `refs/heads/${branch}`;
         const r = await git(repo, ["push", "--porcelain", `--force-with-lease=${ref}:${expected ?? ""}`, "--", codeHost.remote(repo), `${sha}^{commit}:${ref}`], token);
-        const said = (r.out.toString("utf8") + r.err).replaceAll(token || "\u0000", "***");
+        // The remote's own diagnostics (a ruleset's GH013 violation and the path it names) are on stderr; git's
+        // porcelain status is on stdout. Lead with stderr so the display limit cuts the status, never why it refused.
+        const said = (r.err + r.out.toString("utf8")).replaceAll(token || "\u0000", "***");
         if (r.code === 0) return "pushed";
         // Only the ref's porcelain line with an explicit refusal is definite; `[remote failure]` and the rest are not.
         const refused = said.split("\n").some((l) => {

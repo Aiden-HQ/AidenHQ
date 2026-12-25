@@ -3,9 +3,9 @@ import { generateKeyPairSync } from "node:crypto";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AppGap, codeHostFor, githubCodeHost, githubPulls, localCodeHost, SCOPE_SETTING, scopeRefusal } from "../../src/sandbox/index.ts";
+import { AppGap, codeHostFor, githubCodeHost, githubPulls, localCodeHost, repoScope } from "../../src/sandbox/index.ts";
 
-// The code host's credential (`codeHost.as`, legacy's `actorFor`): the App where it is installed and has accepted the permissions, else the
+// The code host's credential (`codeHost.as`): the App where it is installed and has accepted the permissions, else the
 // owner's own GitHub sign-in, else nothing for a read; `token` stays the App's alone, the one a box may be handed.
 
 const KEY = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" }).toString();
@@ -52,6 +52,63 @@ test("the App's credential where it is installed; the owner's sign-in where it i
   // `owner`: a read the App's installation cannot make (a branch's classic protection) goes as the sign-in even where the App is installed.
   expect(await h.as("acme/api", "read", { owner: true })).toEqual({ token: "owner-token", as: "owner" });
   expect(await none.as("acme/api", "read", { owner: true })).toMatchObject({ as: "anonymous" });
+});
+
+test("concurrent credentials for one repository share one installation lookup and one token mint", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  const asked: string[] = [];
+  const fetchImpl = Object.assign(
+    async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(String(input));
+      asked.push(`${init?.method ?? "GET"} ${url.pathname}`);
+      await gate;
+      if (url.pathname === "/repos/acme/api/installation") return Response.json({ id: 7, permissions: { contents: "read", pull_requests: "read" } });
+      if (url.pathname === "/repos/acme/web/installation") return Response.json({ id: 7, permissions: { contents: "read", pull_requests: "read" } });
+      if (url.pathname === "/app/installations/7/access_tokens") return Response.json({ token: "app-token", expires_at: new Date(Date.now() + 3_600_000).toISOString() }, { status: 201 });
+      return Response.json({ message: "Not Found" }, { status: 404 });
+    },
+    { preconnect: () => undefined },
+  );
+  const h = githubCodeHost((n) => ({ "github-app/app_id": "12345", "github-app/key.pem": KEY } as Record<string, string>)[n], { api: "https://api.test", fetchImpl });
+  const same = Promise.all([h.as("acme/api", "read"), h.as("acme/api", "read"), h.as("acme/api", "read")]);
+  const distinct = Promise.all([h.as("acme/web", "read"), h.as("acme/api", "pulls")]);
+  release();
+  for (const r of await same) expect(r).toEqual({ token: "app-token", as: "app" });
+  for (const r of await distinct) expect(r).toEqual({ token: "app-token", as: "app" });
+  // One installation read and one mint for acme/api's read; acme/web and acme/api's pulls are separate scopes.
+  expect(asked.filter((a) => a === "GET /repos/acme/api/installation")).toHaveLength(1);
+  expect(asked.filter((a) => a === "GET /repos/acme/web/installation")).toHaveLength(1);
+  expect(asked.filter((a) => a === "POST /app/installations/7/access_tokens")).toHaveLength(3);
+  // The settled cache serves the next call with no further requests.
+  expect(await h.as("acme/api", "read")).toEqual({ token: "app-token", as: "app" });
+  expect(asked).toHaveLength(5);
+});
+
+test("a failed token mint is shared by concurrent callers and retried on the next ask", async () => {
+  let fail = true;
+  let mints = 0;
+  const fetchImpl = Object.assign(
+    async (input: string | URL | Request) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/repos/acme/api/installation") return Response.json({ id: 7, permissions: { contents: "read" } });
+      if (url.pathname === "/app/installations/7/access_tokens") {
+        mints += 1;
+        return fail
+          ? Response.json({ message: "abuse protection" }, { status: 422 })
+          : Response.json({ token: "app-token", expires_at: new Date(Date.now() + 3_600_000).toISOString() }, { status: 201 });
+      }
+      return Response.json({ message: "Not Found" }, { status: 404 });
+    },
+    { preconnect: () => undefined },
+  );
+  const h = githubCodeHost((n) => ({ "github-app/app_id": "12345", "github-app/key.pem": KEY } as Record<string, string>)[n], { api: "https://api.test", fetchImpl });
+  const failed = await Promise.allSettled([h.as("acme/api", "read"), h.as("acme/api", "read")]);
+  for (const r of failed) expect(r.status === "rejected" ? String(r.reason) : "").toContain("GitHub said 422");
+  expect(mints).toBe(1);
+  fail = false;
+  expect(await h.as("acme/api", "read")).toEqual({ token: "app-token", as: "app" });
+  expect(mints).toBe(2);
 });
 
 test("the credential a box may be handed is the App's alone, never the owner's sign-in", async () => {
@@ -124,7 +181,7 @@ test("GitHub's signed commit is its oid and tree; a refusal, a lost answer and a
   expect(await rules({ commit: "drop" }).pulls.commitOnBranch("acme/app", input)).toMatchObject({ unanswered: "socket hang up" });
 });
 
-test("what the App lacks for a box's token is named, and a session's scope refusal names its own fix", async () => {
+test("what the App lacks for a box's token is named, and a repository the App cannot reach is out of scope", async () => {
   const gap = async (p: Promise<unknown>) => p.then(() => "minted", (e: unknown) => (e instanceof AppGap ? e.gap : "other"));
   // No App, not installed there, installed without what the token needs, an id GitHub refuses.
   expect(await gap(host(github({}), { app: false, owner: "owner-token" }).token("acme/api", "pulls"))).toBe("not_set_up");
@@ -136,22 +193,22 @@ test("what the App lacks for a box's token is named, and a session's scope refus
   // A signed-in owner with no App reaches the repos the sign-in sees: scope is the listing plus that reach, never the App alone.
   const codeHost = host(github({ visible: { "acme/mine": true, "acme/readonly": false } }), { app: false, owner: "owner-token" });
   const listed = (repo: string) => repo.startsWith("acme/");
-  expect(await scopeRefusal("acme/mine", { codeHost, listed }, { write: true })).toBeUndefined();
-  expect(await scopeRefusal("other/lib", { codeHost, listed })).toMatchObject({ code: "out_of_scope", why: expect.stringContaining(SCOPE_SETTING) });
-  expect(await scopeRefusal("acme/readonly", { codeHost, listed }, { write: true })).toMatchObject({ code: "no_access" });
-  expect(await scopeRefusal("acme/gone", { codeHost, listed })).toMatchObject({ code: "no_access" });
+  expect(await repoScope("acme/mine", { codeHost, listed }, { write: true })).toBe(true);
+  expect(await repoScope("other/lib", { codeHost, listed })).toBe(false);
+  expect(await repoScope("acme/readonly", { codeHost, listed }, { write: true })).toBe(false);
+  expect(await repoScope("acme/gone", { codeHost, listed })).toBe(false);
   // An App GitHub refuses is the App's own failure, named as such, not "GitHub is down".
   const brokenApp = githubCodeHost((n) => ({ "github-app/app_id": "12345", "github-app/key.pem": KEY } as Record<string, string>)[n], { api: "https://api.test", fetchImpl: refused, owner: async () => "owner-token" });
-  expect(await scopeRefusal("acme/mine", { codeHost: brokenApp, listed })).toMatchObject({ code: "unavailable", gap: "broken" });
+  expect(await repoScope("acme/mine", { codeHost: brokenApp, listed })).toBe(false);
   const down = githubCodeHost(() => undefined, { api: "https://api.test", fetchImpl: Object.assign(async () => Response.json({}, { status: 502 }), { preconnect: () => undefined }), owner: async () => "owner-token" });
-  expect(await scopeRefusal("acme/mine", { codeHost: down, listed })).toMatchObject({ code: "unavailable" });
+  expect(await repoScope("acme/mine", { codeHost: down, listed })).toBe(false);
   // An install with no GitHub at all: its own local repositories are in scope, GitHub's are not reachable.
   const dir = mkdtempSync(join(tmpdir(), "scope-local-"));
   mkdirSync(join(dir, "app.git"));
   writeFileSync(join(dir, "app.git", "HEAD"), "ref: refs/heads/main\n");
   const local = codeHostFor({ local: localCodeHost(dir) });
-  expect(await scopeRefusal("local/app", { codeHost: local, listed: () => true })).toBeUndefined();
-  expect(await scopeRefusal("acme/mine", { codeHost: local, listed })).toMatchObject({ code: "no_access" });
+  expect(await repoScope("local/app", { codeHost: local, listed: () => true })).toBe(true);
+  expect(await repoScope("acme/mine", { codeHost: local, listed })).toBe(false);
 });
 
 test("a repository the install couldn't reach is asked again within a minute: a new installation or new access counts", async () => {

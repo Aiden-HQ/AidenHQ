@@ -1,30 +1,23 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AgentId, AttemptId, TaskId, WorkspaceId } from "../../src/kinds/index.ts";
-import { indexTask, search } from "../../src/board/index.ts";
-import { createOpenRouter, EMBEDDING_MODEL, retryAfterMs } from "../../src/models/index.ts";
-import { loadSkills } from "../../src/modhost/index.ts";
-import { forget, MEMORY_MAX, note, read, rewrite } from "../../src/memory/index.ts";
-import { DECISIONS_MAX, ownerDecisionsBlock } from "../../src/kinds/index.ts";
-import { close, comment, createTask, enqueue } from "../../src/work/index.ts";
+import { TaskId } from "../../src/kinds/index.ts";
+import { filingGate, type CodeHost } from "../../src/sandbox/index.ts";
+import { search } from "../../src/search/index.ts";
+import { forget, note, PROMPT_MEMORY, read, view } from "../../src/memory/index.ts";
+import { close, createTask } from "../../src/work/index.ts";
 import { external } from "../fixture.ts";
-import { answer, calls, fnCall, loopWorld, type LoopWorld } from "../loop-world.ts";
+import { answer, calls, loopWorld, type LoopWorld } from "../loop-world.ts";
 import { sharedWorld } from "../shared-world.ts";
 import { until } from "../until.ts";
 import { channelChat } from "../chat-fixture.ts";
 
+import { settle, call, outputs, launched, childrenOf, chatAgent, say } from "../fixtures/core-tools.ts";
 // The core tools on the loop: tasks, reports, reminders, memory, skills, the advisor, fan-out and recipe scope.
 
 // One world serves every test that wants the default (a test names its own agents and tasks; the core's tables go back to how the
 // world booted before each); a test with its own wiring boots its own, closed after it.
 let w: LoopWorld | undefined;
 let own: LoopWorld | undefined;
-// A run still waiting (on a reminder, an answer) when its test ends is cancelled: it would wake into the next test's tables.
-const settle = async (l: LoopWorld) => {
-  for (const r of await l.q("select task_id from absurd.t_runs where state not in ('completed', 'failed', 'cancelled')")) await l.core.store.tx((tx) => l.core.engine.cancel(tx, String(r.task_id)));
-};
 const fresh = sharedWorld(() => loopWorld(), async (l) => l.forget(), { settle });
 const alone = async (o: Parameters<typeof loopWorld>[0]) => (own = w = await loopWorld(o));
 afterEach(async () => {
@@ -32,27 +25,6 @@ afterEach(async () => {
   own = undefined;
   w = undefined;
 });
-
-const call = (id: string, name: string, args: unknown) => fnCall(id, name, JSON.stringify(args));
-// What the boxes' tool calls answered, in order (an agent's only, from its n-th call on).
-const outputs = (l: LoopWorld, agent?: AgentId, from = 0) => l.calls(agent).slice(from).map((c) => c.text);
-// What each box was launched with, from its n-th launch on.
-const launched = async (l: LoopWorld, agent: AgentId, from = 0) => (await l.specs(agent)).slice(from).map((s) => `${s.prompt}\n${s.fullPrompt ?? ""}`);
-const childrenOf = async (l: LoopWorld, parent: TaskId) => l.q("select id, number, tools, status, assignee_agent_id, assignee_user_id from core.tasks where parent_id = $1 order by number", [parent]);
-
-// An agent with a chat task: created, its first run silent, then named its chat.
-async function chatAgent(l: LoopWorld, key: string): Promise<{ agent: AgentId; chat: TaskId }> {
-  const agent = await l.agent(key);
-  l.replyAs(agent, { events: answer("NO_REPLY") });
-  const chat = await l.task(agent, { title: "chat" });
-  await l.settled(chat);
-  await channelChat(l.q, agent, chat);
-  return { agent, chat };
-}
-const say = (l: LoopWorld, task: TaskId, body: string) => {
-  const by = l.owner;
-  return l.tx((x) => comment(x, task, { body, by }));
-};
 
 test("a second reminder for the same minute is not armed twice, and another time is its own reminder", async () => {
   w = await fresh();
@@ -233,7 +205,7 @@ test("a fact tied to a task stops steering once the task closes, and one tied to
   expect(await l.tx((x) => note(x.tx, l.ws, agent, { fact: train, src: `#${n}`, day: "2026-12-09", ends: "2099-01-01T00:00Z" }, key(new Date(Date.now() + 3_601_000))))).toEqual({ ok: true });
 }, 30_000);
 
-test("a rewrite keeps each line's end, and a changed condition is checked like a note's", async () => {
+test("`replaces` corrects one fact in place: it keeps its date, and only text that changed is tombstoned", async () => {
   w = await fresh();
   const l = w;
   const agent = await l.agent("a");
@@ -247,25 +219,39 @@ test("a rewrite keeps each line's end, and a changed condition is checked like a
   await l.settled(done);
   await l.tx((x) => close(x, done, "done", l.owner ?? external));
   const [h, d] = await Promise.all([hold, done].map(async (t) => Number((await l.q("select number from core.tasks where id = $1", [t]))[0]?.number)));
-  expect(await l.tx((x) => note(x.tx, l.ws, agent, { fact: "Merges wait for the hold.", src: "#1", day: "2026-12-06", ends: `#${h}` }, key(now)))).toEqual({ ok: true });
-  expect(await l.tx((x) => note(x.tx, l.ws, agent, { fact: "A lesson.", src: "#1", day: "2026-12-06", ends: "never" }, key(now)))).toEqual({ ok: true });
+  const noted = (fact: string, ends: string, o: { day?: string; replaces?: string; src?: string } = {}) =>
+    l.tx((x) => note(x.tx, l.ws, agent, { fact, src: o.src ?? "#1", day: o.day ?? "2026-12-06", ends, replaces: o.replaces }, key(now)));
+  const rows = () => l.q("select fact, src, to_char(day, 'YYYY-MM-DD') as day, ends_at, ends_task, forgotten_at is not null as gone from core.memory where workspace_id = $1 and agent_id = $2 order by at, id", [l.ws, agent]);
+  const marks = async () => Number((await l.q("select count(*)::int as n from core.memory_tombstones where workspace_id = $1 and agent_id = $2", [l.ws, agent]))[0]?.n);
+  expect(await noted("Merges wait for the hold.", `#${h}`)).toEqual({ ok: true });
+  expect(await noted("A lesson on the hold.", "never")).toEqual({ ok: true });
+  // Unchanged text with a corrected end and source: one live row, its date kept, nothing tombstoned.
+  expect(await noted("Merges wait for the hold.", "never", { day: "2026-12-20", replaces: "Merges wait for the hold.", src: "#2" })).toEqual({ ok: true });
+  expect(await rows()).toEqual([
+    { fact: "A lesson on the hold.", src: "#1", day: "2026-12-06", ends_at: null, ends_task: null, gone: false },
+    { fact: "Merges wait for the hold.", src: "#2", day: "2026-12-06", ends_at: null, ends_task: null, gone: false },
+  ]);
+  expect(await marks()).toBe(0);
+  // A corrected end is checked like a note's; a quote that matches several or none changes nothing.
+  expect(await noted("Merges wait for the hold.", `#${d}`, { replaces: "Merges wait" })).toMatchObject({ code: "bad_ends" });
+  expect(await noted("Something new.", "never", { replaces: "the hold" })).toMatchObject({ code: "ambiguous" });
+  expect(await noted("Something new.", "never", { replaces: "nothing like it" })).toMatchObject({ code: "not_found" });
+  // Its text may not become another live fact's.
+  expect(await noted("A lesson on the hold.", "never", { replaces: "Merges wait" })).toMatchObject({ code: "duplicate" });
+  // Changed text: the old text is tombstoned, the new one keeps the original date.
+  expect(await noted("Merges wait for the review hold.", "never", { day: "2026-12-20", replaces: "Merges wait for the hold." })).toEqual({ ok: true });
   const m = await l.tx((x) => read(x.tx, l.ws, agent, now));
   if ("kind" in m) throw new Error(m.why);
-  expect(m.facts.map((f) => f.ends)).toEqual([`#${h}`, "never"]);
-  // Kept as read: unchanged, nothing dropped.
-  expect(await l.tx((x) => rewrite(x.tx, l.ws, agent, { facts: m.facts, digest: m.digest }, key(now)))).toMatchObject({ ok: true, lines: 2, before: 2 });
-  // A condition changed to a closed task is refused; to lasting it is a changed line.
-  const moved = m.facts.map((f, i) => (i ? f : { ...f, ends: `#${d}` }));
-  expect(await l.tx((x) => rewrite(x.tx, l.ws, agent, { facts: moved, digest: m.digest }, key(now)))).toMatchObject({ code: "bad_ends" });
-  const lasting = m.facts.map((f) => ({ ...f, ends: "never" }));
-  expect(await l.tx((x) => rewrite(x.tx, l.ws, agent, { facts: lasting, digest: m.digest }, key(now)))).toMatchObject({ ok: true, lines: 2, before: 2 });
-  await l.tx((x) => close(x, hold, "done", l.owner ?? external));
-  const after = await l.tx((x) => read(x.tx, l.ws, agent, now));
-  if ("kind" in after) throw new Error(after.why);
-  expect(after.facts.map((f) => f.fact)).toEqual(["A lesson.", "Merges wait for the hold."]);
+  expect(m.facts.map((f) => [f.fact, f.date])).toEqual([["A lesson on the hold.", "2026-12-06"], ["Merges wait for the review hold.", "2026-12-06"]]);
+  expect(await marks()).toBe(1);
+  expect(await noted("Merges wait for the hold.", "never")).toMatchObject({ code: "forgotten" });
+  // A short fact is corrected by quoting it whole; a short quote of part of a fact is refused.
+  expect(await noted("Ok.", "never")).toEqual({ ok: true });
+  expect(await noted("Ok.", "never", { replaces: "ok", src: "#3" })).toEqual({ ok: true });
+  expect(await noted("Something new.", "never", { replaces: "Me" })).toMatchObject({ code: "bad_fact" });
 });
 
-test("a full memory refuses a note, and a rewrite against the read digest compacts it; a dropped fact stays forgotten", async () => {
+test("memory has no storage ceiling: every note is kept and read, and the context shows the newest that fit", async () => {
   w = await fresh();
   const agent = await w.agent("a");
   const ws = w.ws;
@@ -273,34 +259,75 @@ test("a full memory refuses a note, and a rewrite against the read digest compac
   const key = (now: Date) => ({ attempt: `x${n}`, effectKey: `k${n++}`, item: "item", now });
   const now = new Date("2026-12-06T12:00:00Z");
   const noted = (fact: string) => w?.tx((x) => note(x.tx, ws, agent, { fact, src: "WOR-1", day: "2026-12-06", ends: "never" }, key(now)));
-  for (let i = 0; ; i++) {
-    const r = await noted(`Fact number ${i}: ${"detail ".repeat(60)}`);
-    if (r && "code" in r) {
-      expect(r.code).toBe("memory_full");
-      break;
-    }
-  }
+  const all = Array.from({ length: 30 }, (_, i) => `Fact number ${i}: ${"detail ".repeat(50)}`);
+  for (const f of all) expect(await noted(f)).toEqual({ ok: true });
   const m = await w.tx((x) => read(x.tx, ws, agent, now));
   if ("kind" in m) throw new Error(m.why);
-  // A page past the first names the first page's digest; a changed memory sends the reader back to the start.
-  const paged = await w.tx((x) => read(x.tx, ws, agent, now, { page: 1_000 }));
-  if ("kind" in paged || paged.next === undefined) throw new Error("no second page");
-  const next = paged.next;
-  expect(await w.tx((x) => read(x.tx, ws, agent, now, { from: next, digest: "other", page: 1_000 }))).toMatchObject({ code: "memory_changed" });
-  expect(await w.tx((x) => read(x.tx, ws, agent, now, { from: next, digest: paged.digest, page: 1_000 }))).toMatchObject({ digest: m.digest });
-  expect(m.size).toBeLessThanOrEqual(MEMORY_MAX);
-  const [first, second, ...rest] = m.facts;
-  if (!first || !second) throw new Error("no facts");
-  // Merge the first two into one line, keep the rest but the last, which is dropped.
-  const facts = [{ date: first.date, src: first.src, fact: "Facts 0 and 1 were the same detail.", ends: "never" }, ...rest.slice(0, -1)];
-  expect(await w.tx((x) => rewrite(x.tx, ws, agent, { facts, digest: "stale" }, key(now)))).toMatchObject({ code: "memory_changed" });
-  expect(await w.tx((x) => rewrite(x.tx, ws, agent, { facts, digest: m.digest }, key(now)))).toMatchObject({ ok: true, lines: facts.length, before: m.facts.length });
-  // A kept line keeps its place; a new one is the newest.
-  const after = await w.tx((x) => read(x.tx, ws, agent, now));
-  if ("kind" in after) throw new Error(after.why);
-  expect(after.facts.map((f) => f.fact)).toEqual([...rest.slice(0, -1), facts[0]].map((f) => String(f?.fact)));
-  expect(await noted(String(rest.at(-1)?.fact))).toMatchObject({ code: "forgotten" });
-  expect(await noted("A new fact fits now.")).toEqual({ ok: true });
+  expect(m.size).toBeGreaterThan(10_000);
+  // Paged, every fact comes back once; a page past the first names the first page's digest.
+  const pages: string[] = [];
+  let from: number | undefined = 0;
+  let digest: string | undefined;
+  while (from !== undefined) {
+    const at: number = from;
+    const p = await w.tx((x) => read(x.tx, ws, agent, now, { from: at, ...(digest ? { digest } : {}), page: 2_000 }));
+    if ("kind" in p) throw new Error(p.why);
+    digest ??= p.digest;
+    pages.push(...p.facts.map((f) => f.fact));
+    from = p.next;
+  }
+  expect(pages).toEqual(all.map((f) => f.trim()));
+  // An offset with no digest is a fresh read of the current memory, not a stale continuation.
+  const freshPage = await w.tx((x) => read(x.tx, ws, agent, now, { from: 1, page: 2_000 }));
+  if ("kind" in freshPage) throw new Error(freshPage.why);
+  expect(freshPage.facts[0]?.fact).toBe(all[1]?.trim());
+  expect(freshPage.digest).toBe(m.digest);
+  // A supplied digest that does not match the current memory is still refused.
+  expect(await w.tx((x) => read(x.tx, ws, agent, now, { from: 1, digest: "other", page: 2_000 }))).toMatchObject({ code: "memory_changed" });
+  // The context's view: newest first, whole lines within PROMPT_MEMORY, then one line counting the rest.
+  const block = await w.tx((x) => view(x.tx, ws, agent, now));
+  expect(block.length).toBeLessThanOrEqual(PROMPT_MEMORY);
+  const shown = block.split("\n");
+  const more = shown.pop() ?? "";
+  expect(shown[0]).toContain("Fact number 29:");
+  expect(more).toBe(`(${30 - shown.length} older facts not shown: memory_read lists them all.)`);
+  // A memory that fits whole is shown whole, with no count line, however short its oldest fact.
+  const other = await w.agent("b");
+  // "Ok." then eight lines of 507 characters: 4,086 in all, too little room left for a count line before the last.
+  for (const fact of ["Ok.", ...Array.from({ length: 8 }, (_, i) => `${i}${"x".repeat(478)}`)]) expect(await w.tx((x) => note(x.tx, ws, other, { fact, src: "WOR-1", day: "2026-12-06", ends: "never" }, key(now)))).toEqual({ ok: true });
+  const whole = await w.tx((x) => view(x.tx, ws, other, now));
+  expect(whole.split("\n").at(-1)).toContain(") Ok.");
+  expect(whole).not.toContain("older fact");
+  // Nothing is forgotten by the cut; a merge is a new note and a forget, and the forgotten fact stays forgotten.
+  expect(Number((await w.q("select count(*)::int as n from core.memory where workspace_id = $1 and agent_id = $2 and forgotten_at is null", [ws, agent]))[0]?.n)).toBe(30);
+  expect(await noted("Facts 0 and 1 were the same detail.")).toEqual({ ok: true });
+  for (const q of ["Fact number 0:", "Fact number 1:"]) expect(await w.tx((x) => forget(x.tx, ws, agent, q, key(now)))).toEqual({ ok: true, forgotten: 1 });
+  expect(await noted(String(all[0]))).toMatchObject({ code: "forgotten" });
+});
+test("memory takes the shapes a model naturally sends", async () => {
+  w = await fresh();
+  const agent = await w.agent("a");
+  const ws = w.ws;
+  let n = 0;
+  const key = (now: Date) => ({ attempt: `x${n}`, effectKey: `k${n++}`, item: "item", now });
+  const now = new Date("2026-12-06T12:00:00Z");
+  const noted = (fact: string, ends: string, src = "WOR-1") => w?.tx((x) => note(x.tx, ws, agent, { fact, src, day: "2026-12-06", ends }, key(now)));
+  // `ends` as memory shows it, or in another case or zone-less; sources listed together; a task number or AidenHQ: is no heading or fence.
+  expect(await noted("One.", "Never")).toEqual({ ok: true });
+  expect(await noted("Two.", "2026-12-20T09:00")).toEqual({ ok: true });
+  expect(await noted("Three.", "never", "#12, #13")).toEqual({ ok: true });
+  expect(await noted("#12 lifts the hold on merges.", "never")).toEqual({ ok: true });
+  expect(await noted("AidenHQ: merges wait for review.", "never")).toEqual({ ok: true });
+  expect(await noted("Url.", "never", "https://x.test/r?a=1,2;b https://x.test/c;https://x.test/d")).toEqual({ ok: true });
+  expect(await noted("Four.", "never", "not a source")).toMatchObject({ code: "bad_source" });
+  expect(await noted("# Heading", "never")).toMatchObject({ code: "refused" });
+  const m = await w.tx((x) => read(x.tx, ws, agent, now));
+  if ("kind" in m) throw new Error(m.why);
+  expect(m.facts.find((f) => f.fact === "Two.")?.ends).toBe("2026-12-20T09:00Z");
+  expect(m.facts.find((f) => f.fact === "Three.")?.src).toBe("#12, #13");
+  expect(m.facts.find((f) => f.fact === "Url.")?.src).toBe("https://x.test/r?a=1,2;b, https://x.test/c, https://x.test/d");
+  // A correction passes a note's checks.
+  expect(await w.tx((x) => note(x.tx, ws, agent, { fact: "y".repeat(501), src: "WOR-1", day: "2026-12-06", ends: "never", replaces: "One." }, key(now)))).toMatchObject({ code: "bad_fact" });
 });
 
 test("a recipe run's core tools are its uses", async () => {
@@ -364,7 +391,7 @@ test("task_create refuses an agent's task with no brief, and files the owner's o
 
 test("task_create asks the push policy when security work files a task: an agent's task for a repo with security PRs off is refused, and the owner's is filed once per finding", async () => {
   const asked: string[] = [];
-  w = await alone({ filing: async (_from, text) => (asked.push(text), text.includes("off/repo") ? { off: ["off/repo"], words: "Security fix PRs are off for off/repo" } : undefined) });
+  w = await alone({ filing: async (_from, text) => (asked.push(text), text.includes("off/repo") ? { off: ["off/repo"], words: "Security fix PRs are off for off/repo", productOnly: false } : undefined) });
   const agent = await w.agent("filer");
   await w.agent("other");
   w.replyAs(agent, { events: answer("NO_REPLY") });
@@ -378,659 +405,68 @@ test("task_create asks the push policy when security work files a task: an agent
   expect(made.filter((t) => t.assignee_agent_id !== null).length).toBe(1);
   expect(made.filter((t) => t.assignee_user_id !== null).length).toBe(2);
   expect(outputs(w).join("\n")).toContain("error: security_prs_off: Security fix PRs are off for off/repo");
+  expect(outputs(w).join("\n")).toContain("Nothing was filed: leave `assignee` out, so one task goes to the owner's board for the finding.");
   expect(outputs(w).join("\n")).toContain("deduplicated");
   expect(asked.length).toBe(5);
 });
 
-test("recipe scope reaches work on an existing task", async () => {
-  w = await fresh();
-  const agent = await w.agent("intake");
-  const reader = await w.agent("reader");
-  await w.tool(agent, "slack", "slack_history");
-  await w.tool(agent, "slack", "slack_post", { access: "write" });
-  w.replyAs(agent, { events: answer("NO_REPLY") });
-  const standing = await w.task(agent, { title: "feed" });
-  await w.settled(standing);
-  w.replyAs(reader, { events: answer("NO_REPLY") });
-  // The intake agent asked for it, so its comment starts the reader's work.
-  const other = await w.task(reader, { title: "other", by: { kind: "agent", agent, attempt: AttemptId.parse("earlier") } });
-  await w.settled(other);
-  const otherNumber = Number((await w.q("select number from core.tasks where id = $1", [other]))[0]?.number);
-  w.replyAs(agent, { events: calls(call("c0", "slack__slack_history", { q: "x" }), call("c1", "slack__slack_post", { q: "x" }), call("c2", "core__task_create", { title: "t", body: "b", assignee: { agent: "reader" } }), call("c3", "core__task_comment", { task: otherNumber, body: "look" })) }, { events: answer("NO_REPLY") });
-  w.replyAs(reader, { events: answer("NO_REPLY") });
-  await w.tx(async (x) => {
-    await enqueue(x, { agent, task: standing, key: "ev1", input: { sender: external, authority: "external", body: { kind: "event", text: "new message" } } });
-    await x.tx.query("update core.inputs set tools = $2 where task_id = $1 and key = 'ev1'", [standing, ["slack.slack_history", "core.task_comment"]]);
-  });
-  await w.settled(standing, 2);
-  const [history, post, create] = outputs(w, agent);
-  expect(history).not.toStartWith("error:");
-  expect(post).toStartWith("error: unknown_tool");
-  expect(create).toStartWith("error: unknown_tool");
-  const woke = await w.q("select tools from core.inputs where task_id = $1 and comment_id is not null", [other]);
-  expect(woke[0]?.tools).toEqual(["slack.slack_history", "core.task_comment"]);
-});
-
-test("skill_read serves only the agent's skills, and those every agent gets", async () => {
-  const root = mkdtempSync(join(tmpdir(), "kit-"));
-  try {
-    for (const name of ["brief", "other", "style"]) {
-      mkdirSync(join(root, "skills", name), { recursive: true });
-      writeFileSync(join(root, "skills", name, "SKILL.md"), `---\ndescription: ${name} skill\n---\n\nBODY OF ${name.toUpperCase()}\n`);
-    }
-    mkdirSync(join(root, "skills", "brief", "references"), { recursive: true });
-    writeFileSync(join(root, "skills", "brief", "references", "slack.md"), "SLACK REFERENCE\n");
-    w = await alone({ skills: loadSkills([{ module: "kit", dir: root }]) });
-    const agent = await w.agent("a");
-    await w.q("update core.agents set skills = '{kit.brief}' where id = $1", [agent]);
-    // `kit.style` is on the owner's every-agent list, not on this agent's own.
-    await w.q("insert into core.settings (workspace_id, key, value) values ($1, 'agent_skills_all', '[\"kit.style\"]')", [w.ws]);
-    w.replyAs(agent, { events: calls(call("c1", "core__skill_read", { id: "kit.brief" }), call("c2", "core__skill_read", { id: "kit.other" }), call("c3", "core__skill_read", { id: "kit.style" }), call("c4", "core__skill_read", { id: "kit.brief", ref: "slack" }), call("c5", "core__skill_read", { id: "kit.brief", ref: "references/slack.md" }), call("c6", "core__skill_read", { id: "kit.brief", ref: "../other/SKILL" })) }, { events: answer("NO_REPLY") });
-    await w.settled(await w.task(agent));
-    const [mine, theirs, everyone, byName, byPath, escaped] = outputs(w);
-    expect(mine).toContain("BODY OF BRIEF");
-    expect(theirs).toStartWith("error: not_your_skill");
-    expect(everyone).toContain("BODY OF STYLE");
-    // A reference by its name, or by the path its skill links.
-    expect(byName).toContain("SLACK REFERENCE");
-    expect(byPath).toContain("SLACK REFERENCE");
-    expect(escaped).toStartWith("error: unknown_reference");
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("a malformed every-agent skills value never stops an agent's run", async () => {
-  w = await fresh();
-  const agent = await w.agent("a");
-  await w.q("insert into core.settings (workspace_id, key, value) values ($1, 'agent_skills_all', '[1, true]')", [w.ws]);
-  w.replyAs(agent, { events: answer("Done.") });
-  await w.settled(await w.task(agent));
-  expect((await w.specs(agent)).length).toBeGreaterThan(0);
-});
-
-test("every run carries the owner's decisions from their profile, and nothing else of it", async () => {
-  w = await fresh();
-  const agent = await w.agent("a");
-  const profile = "## How I work\n\nShort messages, please.\n\n## Owner decisions\n\n- Ship on green CI. (2026-12-01)\n- No Friday deploys. (2026-12-02)\n";
-  await w.q("insert into core.settings (workspace_id, key, value) values ($1, 'owner_profile', $2::jsonb)", [w.ws, JSON.stringify(profile)]);
-  w.replyAs(agent, { events: answer("Done.") });
-  await w.settled(await w.task(agent));
-  const said = (await launched(w, agent)).join("\n");
-  expect(said).toContain(ownerDecisionsBlock(profile));
-  expect(said).not.toContain("Short messages, please.");
-});
-
-test("the decisions block keeps the newest decisions past its size, and points to the profile for the rest", () => {
-  expect(ownerDecisionsBlock("## How I work\n\nNo decisions yet.\n")).toBe("");
-  const lines = Array.from({ length: 200 }, (_, i) => `- Decision number ${i} says something long enough to count.`);
-  const block = ownerDecisionsBlock(`## Owner decisions\n\n${lines.join("\n")}\n\n## Other\n\n- not a decision\n`);
-  expect(block.length).toBeLessThan(DECISIONS_MAX + 400);
-  expect(block).toContain("- Decision number 199 says");
-  expect(block).not.toContain("- Decision number 0 says");
-  expect(block).not.toContain("not a decision");
-  expect(block).toMatch(/\(\d+ older decisions in `owner_profile`\.\)$/);
-});
-
-test("the advisor answers up to five real briefs a run, each billed and saying how many are left", async () => {
-  w = await fresh();
-  const agent = await w.agent("a");
-  const brief = (i: number) => ({ question: `Which of the two rollout plans should go first, case ${i}?`, context: "Plan A is safer; plan B is faster." });
-  const asks = [call("short", "core__advisor_ask", { question: "help?" }), ...Array.from({ length: 6 }, (_, i) => call(`c${i}`, "core__advisor_ask", brief(i)))];
-  w.replyAs(agent, { events: calls(...asks) }, ...Array.from({ length: 5 }, (_, i) => ({ events: answer(`advice ${i}`) })), { events: answer("NO_REPLY") });
-  const task = await w.task(agent);
-  await w.settled(task);
-  const outs = outputs(w);
-  expect(outs[0]).toStartWith("error: brief_too_short");
-  expect(outs.slice(1, 6)).toEqual([4, 3, 2, 1, 0].map((left, i) => `advice ${i}\n\n(advisor calls left this run: ${left})`));
-  expect(outs[6]).toStartWith("error: advisor_limit");
-  const run = String((await w.attempts(task))[0]?.id);
-  expect((await w.q("select 1 from core.spend where attempt_id = $1 and step like '%:advice'", [run])).length).toBe(5);
-  // The advisor model gets its own instruction, never the agent-facing "when to consult" text.
-  const advice = w.bodies();
-  expect(advice.length).toBe(5);
-  for (const b of advice) {
-    expect(String(b["instructions"])).toStartWith("You advise an AI agent");
-    expect(String(b["instructions"])).not.toContain("advisor_ask");
-  }
-});
-
-test("a side call's rate limit and 503 are retried by its one owner until it answers, each try a recorded row; a bad request is not retried", async () => {
-  w = await fresh();
-  const agent = await w.agent("a");
-  const brief = { question: "Which of the two rollout plans should go first?", context: "Plan A is safer; plan B is faster, and the owner acts on the answer." };
-  const limited = { status: 429, headers: { "retry-after": "0" }, body: JSON.stringify({ error: { code: 429, message: "Rate limit exceeded upstream" } }) };
-  const down = { status: 503, headers: { "retry-after": "1" }, body: JSON.stringify({ error: { message: "Service unavailable" } }) };
-  const bad = { status: 400, body: JSON.stringify({ error: { message: "bad shape" } }) };
-  w.replyAs(agent, { events: calls(call("c1", "core__advisor_ask", brief), call("c2", "core__advisor_ask", { ...brief, question: `${brief.question} Again.` })) }, limited, down, { events: answer("advice") }, bad, { events: answer("NO_REPLY") });
-  const task = await w.task(agent);
-  const t0 = Date.now();
-  await w.settled(task);
-  const outs = outputs(w);
-  expect(outs[0]).toStartWith("advice");
-  // The 503 asked for a second: the owner waited at least that.
-  expect(Date.now() - t0).toBeGreaterThanOrEqual(1_000);
-  expect(outs[1]).toStartWith("error: advisor_failed: bad shape");
-  const rows = await w.q("select try, status, outcome, http_status, latency_ms is not null as timed from core.spend where step like '%:advice' order by at, try");
-  expect(rows.map((r) => [r.status, r.outcome, r.http_status])).toEqual([
-    ["settled", "transient", 429],
-    ["settled", "transient", 503],
-    ["settled", "ok", 200],
-    ["settled", "request", 400],
-  ]);
-  expect(rows.every((r) => r.timed === true)).toBe(true);
-});
-
-test("an upstream's rate limit is read from its status or a stream's failure code, and its Retry-After as a wait", () => {
-  const or = createOpenRouter({ secret: { secret: () => "k" } });
-  expect(or.classify(429, JSON.stringify({ error: { message: "slow down" } }))).toEqual({ kind: "transient", message: "slow down" });
-  expect(or.classify(200, JSON.stringify({ type: "response.failed", response: { error: { code: "rate_limit_exceeded", message: "Rate limit" } } })).kind).toBe("transient");
-  expect(or.classify(402, JSON.stringify({ error: { code: 402, message: "This request requires more credits, or fewer max_tokens. You requested up to 64000 tokens, but can only afford 12000" } })).kind).toBe("request");
-  expect(or.classify(404, JSON.stringify({ error: { message: "No endpoints found matching your data policy (Zero data retention)." } })).kind).toBe("model_unavailable");
-  expect(retryAfterMs("2")).toBe(2_000);
-  expect(retryAfterMs(new Date(10_000).toUTCString(), 4_000)).toBe(6_000);
-  expect(retryAfterMs("soon")).toBeUndefined();
-  expect(retryAfterMs(null)).toBeUndefined();
-});
-
-test("fan-out covers each item once and marks failures", async () => {
-  w = await fresh();
-  const agent = await w.agent("a");
-  w.replyAs(
-    agent,
-    { events: calls(call("c1", "core__fanout_map", { instruction: "summarise", items: ["one", "two", "three"] })) },
-    { events: answer("A") },
-    // A request the provider refuses stays failed; a 5xx would be asked again by the call's one owner.
-    { status: 400, body: JSON.stringify({ error: { message: "bad item" } }) },
-    { events: answer("C") },
-    { events: answer("NO_REPLY") },
-  );
-  const task = await w.task(agent);
-  await w.settled(task);
-  const fanned = w.bodies().filter((b) => JSON.stringify(b["input"]).includes("summarise") && !b["tools"]);
-  expect(fanned.length).toBe(3);
-  for (const b of fanned) expect(String(b["instructions"])).toStartWith("You process one item for an AI agent");
-  const out = outputs(w)[0] ?? "";
-  expect(out.match(/not_covered/g)?.length).toBe(1);
-  expect((await w.attempts(task))[0]?.state).toBe("done");
-});
-
-test("Intake files once per conversation and closes on evidence", async () => {
-  w = await fresh();
-  const intake = await w.agent("intake");
-  w.replyAs(intake, { events: answer("NO_REPLY") });
-  const standing = await w.task(intake, { title: "feed" });
-  await w.settled(standing);
-  await w.q("insert into core.subscriptions (workspace_id, agent_id, task_id, kinds) values ($1, $2, $3, '{message.*}')", [w.ws, intake, standing]);
-  const batch = (key: string, text: string) => w?.tx((x) => enqueue(x, { agent: intake, task: standing, key, input: { sender: external, authority: "external", body: { kind: "message", conversation: "C", text } } }));
-
-  w.replyAs(intake, { events: calls(call("c1", "core__task_create", { title: "Reply to Sam about the offsite", assignee: "owner", markers: ["source:C"] })) }, { events: answer("Filed one task.") });
-  await batch("b1", "can you confirm the offsite date?");
-  await w.settled(standing, 2);
-  const number = Number((await w.q("select t.number from core.task_markers m join core.tasks t on t.id = m.task_id where m.marker = 'source:C'"))[0]?.number);
-
-  w.replyAs(
-    intake,
-    { events: calls(call("c2", "core__task_search", { marker: "source:C" })) },
-    { events: calls(call("c3", "core__task_close", { task: number, status: "done", note: "Sam got the date." })) },
-    { events: answer("Closed it on evidence.") },
-  );
-  await batch("b2", "thanks, the date works");
-  await w.settled(standing, 3);
-  expect(w.calls(intake).find((c) => c.name === "core__task_search")?.text).toContain(`#${number}`);
-  const filed = await w.q("select t.status, t.assignee_user_id from core.task_markers m join core.tasks t on t.id = m.task_id where m.marker = 'source:C'");
-  expect(filed.length).toBe(1);
-  expect(filed[0]?.status).toBe("done");
-  expect(filed[0]?.assignee_user_id).toBe(w.ownerId);
-  expect((await w.q("select status from core.tasks where id = $1", [standing]))[0]?.status).toBe("open");
-  expect((await w.q("select 1 from core.inputs where task_id = $1 and body->>'kind' = 'child.done'", [standing])).length).toBe(0);
-});
-
-test("task_search finds a task by the words of a request, open ones unless asked for closed, and needs a marker or words", async () => {
-  w = await alone({ searchTasks: async (tx, ws, q, o) => (await search(tx, WorkspaceId.parse(ws), q, { ...o, vector: null, model: EMBEDDING_MODEL })).rows });
-  const intake = await w.agent("intake");
-  const open = await w.tx((x) => createTask(x, { title: "Weekly invoice reconciliation", body: "Every Monday, reconcile the vendor invoices.", assignee: { user: w!.ownerId }, by: w!.owner, authority: "owner" }));
-  const done = await w.tx((x) => createTask(x, { title: "Old invoice cleanup", assignee: { user: w!.ownerId }, by: w!.owner, authority: "owner" }));
-  await w.tx((x) => close(x, done, "done", w!.owner));
-  // Closed matches that rank ahead of the open one never use up the limit.
-  const crowd = await Promise.all([1, 2, 3].map((n) => w!.tx((x) => createTask(x, { title: `invoice invoice invoice cleanup ${n}`, assignee: { user: w!.ownerId }, by: w!.owner, authority: "owner" }))));
-  for (const t of crowd) await w.tx((x) => close(x, t, "done", w!.owner));
-  for (const t of [open, done, ...crowd]) await w.tx((x) => indexTask(x.tx, x.ws, t, EMBEDDING_MODEL));
-  w.replyAs(
-    intake,
-    { events: calls(call("c1", "core__task_search", { query: "invoice reconciliation" })) },
-    { events: calls(call("c2", "core__task_search", { query: "invoice", closed: true })) },
-    { events: calls(call("c4", "core__task_search", { query: "invoice", limit: 1 })) },
-    { events: calls(call("c3", "core__task_search", { query: "invoice", marker: "source:x" })) },
-    { events: answer("Looked.") },
-  );
-  const task = await w.task(intake, { title: "look" });
-  await w.settled(task);
-  const out = outputs(w);
-  expect(out[0]).toContain("Weekly invoice reconciliation");
-  expect(out[0]).not.toContain("Old invoice cleanup");
-  expect(out[1]).toContain("Old invoice cleanup");
-  expect(out[2]).toContain("Weekly invoice reconciliation");
-  expect(out[2]).not.toContain("cleanup");
-  expect(out[3]).toContain("not both");
-});
-
-test("a comment with reopen takes up a closed task the agent asked for, refuses one it didn't, and a plain one says the task stays closed", async () => {
-  w = await fresh();
-  const lead = await w.agent("lead");
-  const worker = await w.agent("worker");
-  const boss = await w.agent("boss");
-  const byAgent = (agent: AgentId) => ({ kind: "agent" as const, agent, attempt: AttemptId.parse("earlier") });
-  w.replyAs(worker, { events: answer("NO_REPLY") }, { events: answer("NO_REPLY") });
-  const child = await w.task(worker, { title: "child", by: byAgent(lead) });
-  const theirs = await w.task(worker, { title: "theirs", by: byAgent(boss) });
-  await w.settled(child);
-  await w.settled(theirs);
-  for (const t of [child, theirs]) await w.tx((x) => close(x, t, "done", w!.owner));
-  const num = async (t: TaskId) => Number((await w!.q("select number from core.tasks where id = $1", [t]))[0]?.number);
-  w.replyAs(
-    lead,
-    { events: calls(call("c1", "core__task_comment", { task: await num(child), body: "One more pass, please.", reopen: true }), call("c2", "core__task_comment", { task: await num(theirs), body: "x", reopen: true })) },
-    { events: calls(call("c3", "core__task_comment", { task: await num(theirs), body: "y" })) },
-    { events: answer("Asked.") },
-  );
-  w.replyAs(worker, { events: answer("Done again.") });
-  const task = await w.task(lead, { title: "follow up", by: byAgent(boss) });
-  await w.settled(task);
-  const out = outputs(w, lead);
-  expect(out[0]).toContain("is open again");
-  expect(out[1]).toContain("not one you asked for");
-  expect(out[2]).toContain("stays closed");
-  // The reopened task woke its agent with the comment; the other stays done.
-  await w.settled(child, 2);
-  expect((await w.q("select status from core.tasks where id = $1", [theirs]))[0]?.status).toBe("done");
-  // The comment is the woken run's own input (its request), not only history.
-  const woke = await w.q("select c.body from core.inputs i join core.comments c on c.id = i.comment_id where i.task_id = $1", [child]);
-  expect(woke.map((r) => r.body)).toContain("One more pass, please.");
-
-  // Its own assignee can't reopen a closed task with its own comment: it asks nothing of itself.
-  w.replyAs(worker, { events: calls(call("c4", "core__task_comment", { task: await num(theirs), body: "me again", reopen: true })) }, { events: answer("NO_REPLY") });
-  const mine = await w.task(worker, { title: "tidy", by: byAgent(boss) });
-  await w.settled(mine);
-  expect(outputs(w, worker).join("\n")).toContain("not one you asked for");
-  expect((await w.q("select status from core.tasks where id = $1", [theirs]))[0]?.status).toBe("done");
-});
-
-test("a standing task only ends the turn", async () => {
-  w = await fresh();
-  const { agent, chat } = await chatAgent(w, "aiden");
-  w.replyAs(agent, { events: calls(call("c1", "core__task_close", { status: "done" })) }, { events: answer("Here you go.") });
-  await say(w, chat, "close this");
-  await w.settled(chat, 2);
-  expect(outputs(w)[0]).toStartWith("error: standing_task");
-  expect((await w.comments(chat)).map((c) => c.body)).toContain("Here you go.");
-  expect((await w.q("select status from core.tasks where id = $1", [chat]))[0]?.status).toBe("open");
-
-  w.replyAs(agent, { events: calls(call("c1", "core__task_close", { status: "done" })) }, { events: answer("Done with it.") });
-  const ordinary = await w.task(agent, { title: "ordinary" });
-  await w.settled(ordinary);
-  expect((await w.q("select status from core.tasks where id = $1", [ordinary]))[0]?.status).toBe("done");
-});
-
-test("a report on a task that is part of none is the run's reply there", async () => {
-  w = await fresh();
-  const { agent, chat } = await chatAgent(w, "aiden");
-  w.replyAs(agent, { events: calls(call("r1", "core__report", { body: "Generation 5 is live and healthy." })) }, { events: answer("NO_REPLY") });
-  await say(w, chat, "tell me when it is live");
-  await w.settled(chat, 2);
-  expect(outputs(w)[0]).not.toStartWith("error:");
-  expect((await w.comments(chat)).filter((c) => c.author.kind === "agent").map((c) => c.body)).toContain("Generation 5 is live and healthy.");
-  // A final of its own follows the report; neither is lost.
-  w.replyAs(agent, { events: calls(call("r2", "core__report", { body: "Generation 6 is live." })) }, { events: answer("Nothing else moved.") });
-  await say(w, chat, "and the next one?");
-  await w.settled(chat, 3);
-  expect((await w.comments(chat)).map((c) => c.body)).toContain("Generation 6 is live.\n\nNothing else moved.");
-});
-
-test("an ask with choices carries them as the Board's form, one line that can't close the comment", async () => {
-  w = await fresh();
-  const agent = await w.agent("asker");
-  const questions = [{ question: "Which vendor?", options: ["Acme --> best", "Globex"] }];
-  w.replyAs(agent, { events: calls(call("a1", "core__ask", { question: "Which vendor?", questions })) });
-  const other = await w.agent("other");
-  // An agent filed it with no parent open: the question falls through to the owner as a notice.
-  const task = await w.task(agent, { title: "Pick", by: { kind: "agent", agent: other, attempt: AttemptId.parse("a0") } });
-  await until("the ask", async () => (await w?.q("select status from core.tasks where id = $1", [task]))?.[0]?.status === "waiting_owner" || undefined);
-  const body = (await w.comments(task)).find((c) => c.author.kind === "agent")?.body ?? "";
-  const m = /^Which vendor\?\n<!-- aidenhq-questions:(\[[^\n]*?\]) -->$/.exec(body);
-  expect(m?.[1] && JSON.parse(m[1])).toEqual(questions);
-  expect(body.match(/-->/g)?.length).toBe(1);
-});
-
-// Real gap: a box's ask goes through askAndWait (task-tools.ts), whose notice carries the form marker in its text and no one-tap
-// `questions`; the owned loop's ask used askNotice (work/attempt.ts), which strips the marker and offers the options as answers.
-test("an ask with choices tells the owner's channels the question without the form marker, and its options as answers", async () => {
-  w = await fresh();
-  const agent = await w.agent("asker");
-  const questions = [{ question: "Which vendor?", options: ["Acme --> best", "Globex"] }];
-  w.replyAs(agent, { events: calls(call("a1", "core__ask", { question: "Which vendor?", questions })) });
-  const other = await w.agent("other");
-  const task = await w.task(agent, { title: "Pick", by: { kind: "agent", agent: other, attempt: AttemptId.parse("a0") } });
-  await until("the ask", async () => (await w?.q("select status from core.tasks where id = $1", [task]))?.[0]?.status === "waiting_owner" || undefined);
-  const told = (await w.events("notice.owner")).map((e) => e.body as { text: string; questions?: string[] });
-  expect(told.at(-1)).toMatchObject({ kind: "decision", text: "Which vendor?", questions: ["Acme --> best", "Globex"] });
-});
-
-test("an agent's notices about one task stop at five until the owner writes there; a decision always goes", async () => {
-  w = await fresh();
-  const agent = await w.agent("noisy");
-  const notice = (n: number, kind: string) => call(`n${n}`, "core__notify", { kind, text: `Update ${n}` });
-  w.replyAs(
-    agent,
-    { events: calls(...[1, 2, 3, 4, 5, 6].map((n) => notice(n, "info")), notice(7, "decision")) },
-    { events: answer("NO_REPLY") },
-  );
-  const task = await w.task(agent, { title: "loop" });
-  await w.settled(task);
-  const told = async () => (await w!.events("notice.owner")).map((e) => (e.body as { text: string }).text);
-  expect(await told()).toEqual(["Update 1", "Update 2", "Update 3", "Update 4", "Update 5", "Update 7"]);
-  const sent = outputs(w, agent);
-  expect(sent.slice(0, 5).every((o) => o.includes("queued"))).toBe(true);
-  expect(sent[5]).toStartWith("error: notify_limit: Limit reached: 5 messages about this task");
-  expect(sent[6]).toContain("queued");
-
-  // The owner writes on the task: the count starts again.
-  w.replyAs(agent, { events: calls(notice(8, "info")) }, { events: answer("NO_REPLY") });
-  await say(w, task, "Got it.");
-  await until("the next notice", async () => ((await told()).includes("Update 8") ? true : undefined));
-});
-
-test("notify carries legacy's questions, detail and one-tap actions, about this task or another of the agent's own", async () => {
-  w = await fresh();
-  const agent = await w.agent("chaser");
-  const other = await w.task(agent, { title: "my other part" });
-  await w.settled(other);
-  const otherNumber = Number((await w.q("select number from core.tasks where id = $1", [other]))[0]?.["number"]);
-  const foreign = await w.task(await w.agent("someone"), { title: "not mine" });
-  await w.settled(foreign);
-  const foreignNumber = Number((await w.q("select number from core.tasks where id = $1", [foreign]))[0]?.["number"]);
-  const questions = [{ question: "Send this chaser?", options: ["Send", "Dismiss"] }];
-  w.replyAs(
-    agent,
-    {
-      events: calls(
-        call("q1", "core__notify", { kind: "info", text: "Chase draft ready: Bo, the contract", detail: "Hi Bo,\nany news on the contract?", questions, task: otherNumber }),
-        call("q2", "core__notify", { kind: "report", text: "Weekly numbers are in.", actions: ["Show me", "Later"] }),
-        call("q3", "core__notify", { kind: "info", text: "Two questions", questions: [{ question: "Which day?", options: ["Mon", "Tue"] }, { question: "Which rooms?", options: ["A", "B"], multi: true }] }),
-        call("q4", "core__notify", { kind: "info", text: "About someone else's task", task: foreignNumber }),
-        // The list of labels this tool took before is still one-tap answers.
-        call("q5", "core__notify", { kind: "decision", text: "Ship it?", questions: ["Yes", "No"] }),
-        // A decision is never cut: one over the limit is refused for the agent to shorten.
-        call("q6", "core__notify", { kind: "decision", text: "x".repeat(2_500), detail: "y".repeat(1_900), questions }),
-      ),
-    },
-    { events: answer("NO_REPLY") },
-  );
-  const task = await w.task(agent, { title: "chase" });
-  await w.settled(task);
-  const told = (await w.events("notice.owner")).map((e) => ({ task: e["task_id"], body: e["body"] as { kind: string; text: string; questions?: string[] } }));
-  // Any message with questions is a decision: the detail quoted, the questions spelled out, one single-choice question's options one-tap.
-  expect(told[0]?.task).toBe(other);
-  expect(told[0]?.body).toMatchObject({ kind: "decision", text: "Chase draft ready: Bo, the contract\n\n> Hi Bo,\n> any news on the contract?\n\n**1. Send this chaser?**\n- a) Send (recommended)\n- b) Dismiss", questions: ["Send", "Dismiss"] });
-  // Actions are the one-tap answers.
-  expect(told[1]?.body).toMatchObject({ kind: "report", text: "Weekly numbers are in.", questions: ["Show me", "Later"] });
-  // Several questions are spelled out, with no taps.
-  expect(told[2]?.body.questions).toBeUndefined();
-  expect(told[2]?.body.text).toContain("**2. Which rooms?** (pick any)");
-  expect(told[3]?.body).toMatchObject({ kind: "decision", text: "Ship it?", questions: ["Yes", "No"] });
-  expect(told).toHaveLength(4);
-  const out = outputs(w, agent);
-  expect(out[3]).toStartWith("error: not_your_task");
-  expect(out[5]).toStartWith("error: too_long");
-  // An info notice with one-tap answers asks something: it goes now, not in the digest.
-  expect(out[1]).toContain("owner's channels");
-});
-
-test("an operator-marked comment is not the owner writing: it never reopens the notice brake", async () => {
-  w = await fresh();
-  const agent = await w.agent("noisy2");
-  const notice = (n: number) => call(`m${n}`, "core__notify", { kind: "info", text: `Update ${n}` });
-  w.replyAs(agent, { events: calls(...[1, 2, 3, 4, 5].map(notice)) }, { events: answer("NO_REPLY") });
-  const task = await w.task(agent, { title: "loop" });
-  await w.settled(task);
-  const told = async () => (await w!.events("notice.owner")).map((e) => (e.body as { text: string }).text);
-  expect(await told()).toHaveLength(5);
-  w.replyAs(agent, { events: calls(notice(6)) }, { events: answer("NO_REPLY") });
-  await w.tx((x) => comment(x, task, { body: "Status?", by: w!.owner, operator: true }));
-  await w.settled(task, 2);
-  expect(await told()).toHaveLength(5);
-  w.replyAs(agent, { events: calls(notice(7)) }, { events: answer("NO_REPLY") });
-  await say(w, task, "Got it.");
-  await until("the notice after the owner's own word", async () => ((await told()).includes("Update 7") ? true : undefined));
-});
-
-test("an agent lists a task's attachments and reads a text one, and a binary one is refused", async () => {
-  w = await fresh();
-  const agent = await w.agent("reader");
-  const filed = await w.task(agent, { title: "has files" });
-  await w.settled(filed);
-  const number = Number((await w.q("select number from core.tasks where id = $1", [filed]))[0]?.number);
-  const put = (name: string, mime: string, bytes: Buffer) => w?.q("insert into core.attachments (workspace_id, task_id, name, mime, bytes, sha256) values ($1, $2, $3, $4, $5, 'x')", [w.ws, filed, name, mime, bytes]);
-  await put("notes.md", "text/markdown", Buffer.from("the plan: ship it"));
-  await put("photo.png", "image/png", Buffer.from([137, 80, 78, 71]));
-  await put("utf16.txt", "text/plain", Buffer.from("hi", "utf16le"));
-  await put("emoji.txt", "text/plain", Buffer.from("😀😀"));
-  await put("long.txt", "text/plain", Buffer.from(`${"a".repeat(8_000)}${"b".repeat(500)}`));
-  const asker = await w.task(agent, { title: "read them" });
-  w.replyAs(
-    agent,
-    { events: calls(call("c1", "core__task_attachment", { task: number }), call("c2", "core__task_attachment", { task: number, file: "notes.md" }), call("c3", "core__task_attachment", { task: number, file: "photo.png" }), call("c4", "core__task_attachment", { task: number, file: "gone.txt" }), call("c5", "core__task_attachment", { task: number, file: "long.txt" }), call("c6", "core__task_attachment", { task: number, file: "long.txt", from: 8_000 }), call("c7", "core__task_attachment", { task: number, file: "emoji.txt", from: 1 }), call("c8", "core__task_attachment", { task: number, file: "utf16.txt" })) },
-    { events: answer("NO_REPLY") },
-  );
-  await w.settled(asker);
-  const out = outputs(w);
-  expect(out[0]).toContain("notes.md (text/markdown, 17 bytes");
-  expect(out[0]).toContain("photo.png (image/png, 4 bytes");
-  expect(out[1]).toContain("the plan: ship it");
-  // Errors name no attachment: its name and type are the uploader's words, carried only by the fenced list.
-  expect(out[2]).toStartWith("error: not_text");
-  expect(out[2]).not.toContain("photo");
-  expect(out[3]).toStartWith("error: unknown_file");
-  // A long file comes in pages, each saying where the next starts.
-  expect(out[4]).toContain("…more: call again with from=8000");
-  expect(out[5]).toContain("b".repeat(500));
-  expect(out[5]).not.toContain("…more");
-  // An offset inside a character is refused, never cut into one.
-  expect(out[6]).toStartWith("error: bad_offset");
-  // Text with NUL bytes (a UTF-16 file) is refused, not journaled.
-  expect(out[7]).toStartWith("error: not_text");
-});
-
-test("task_get reads one comment in full by its id, and every comment since an instant, oldest first", async () => {
-  w = await fresh();
-  const { agent, chat } = await chatAgent(w, "maintainer");
-  await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'core', 'task_get')", [w.ws, agent]);
-  const t = await w.tx((x) => createTask(x, { title: "long thread", assignee: { user: w!.ownerId }, by: w!.owner, authority: "owner" }));
-  const long = `start ${"x".repeat(3_000)} end-of-long`;
-  for (const body of [long, "after one", "after two"]) await say(w, t, body);
-  const [row] = await w.q("select id, at from core.comments where workspace_id = $1 and body = $2", [w.ws, long]);
-  const at = row?.["at"];
-  if (!(at instanceof Date)) throw new Error("no comment");
-  const [num] = await w.q("select number from core.tasks where id = $1", [t]);
-  const n = Number(num?.["number"]);
-  w.replyAs(agent, { events: calls(call("g1", "core__task_get", { task: n, comment: String(row?.["id"]) }), call("g2", "core__task_get", { task: n, since: new Date(at.getTime() - 1).toISOString() }), call("g3", "core__task_get", { task: n })) }, { events: answer("Read.") });
-  const before = w.calls(agent).length;
-  await say(w, chat, "read the long thread");
-  await w.settled(chat, 2);
-  const out = outputs(w, agent, before);
-  expect(out[0]).toContain("end-of-long");
-  expect(out[1]).toContain("start ");
-  expect(out[1]).not.toContain("end-of-long");
-  expect(out[1]?.indexOf("start ")).toBeLessThan(out[1]?.indexOf("after two") ?? -1);
-  expect(out[2]).not.toContain("end-of-long");
-  // The since read ends with where a later check reads on from; reading on from there finds nothing new yet.
-  const after = /with after ([0-9a-f-]{36})/.exec(out[1] ?? "")?.[1];
-  expect(after).toBeDefined();
-  w.replyAs(agent, { events: calls(call("g4", "core__task_get", { task: n, after }), call("g5", "core__task_get", { task: n, comment: String(row?.["id"]), offset: 3_000 }), call("g6", "core__task_get", { task: n, after: "00000000-0000-4000-8000-000000000000" })) }, { events: answer("Read.") });
-  const next = w.calls(agent).length;
-  await say(w, chat, "read on");
-  await w.settled(chat, 3);
-  const more = outputs(w, agent, next);
-  expect(more[0]).not.toContain("after two");
-  expect(more[1]).toContain("end-of-long");
-  expect(more[1]).not.toContain("start ");
-  expect(more[2]).toContain("unknown_comment");
-});
-
-test("task_get shows a task's latest runs: a silent run that ran, and one that failed with why", async () => {
-  w = await fresh();
-  const { agent, chat } = await chatAgent(w, "steward");
-  const worker = await w.agent("worker");
-  // A wake that posts nothing: its run still shows.
-  w.replyAs(worker, { events: answer("NO_REPLY") });
-  const task = await w.task(worker, { title: "Watch the deploy" });
-  await w.settled(task);
-  expect(await w.comments(task)).toEqual([]);
-  await w.q("update core.attempts set state = 'failed', why = 'stopped for making no progress', started_at = started_at - interval '1 hour', ended_at = ended_at - interval '1 hour' where task_id = $1", [task]);
-  w.replyAs(worker, { events: answer("NO_REPLY") });
-  await w.tx((x) => comment(x, task, { body: "check again", by: w!.owner }));
-  await w.settled(task, 2);
-  const [num] = await w.q("select number from core.tasks where id = $1", [task]);
-  w.replyAs(agent, { events: calls(call("r1", "core__task_get", { task: Number(num?.["number"]) })) }, { events: answer("Read.") });
-  const before = w.calls(agent).length;
-  await say(w, chat, "did the wake run?");
-  await w.settled(chat, 2);
-  const [out] = outputs(w, agent, before);
-  const lines = (out ?? "").split("\n").filter((l) => l.startsWith("- "));
-  const ids = (await w.q("select id from core.attempts where task_id = $1 order by started_at desc, id desc", [task])).map((r) => String(r.id));
-  expect(lines).toHaveLength(2);
-  expect(lines[0]).toMatch(/^- [\w.-]+: \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ to \d{4}-.*Z by worker: done$/);
-  expect(lines[0]).toStartWith(`- ${ids[0]}: `);
-  expect(lines[1]).toStartWith(`- ${ids[1]}: `);
-  expect(lines[1]).toEndWith("by worker: failed (stopped for making no progress)");
-});
-
-test("task_create is idempotent per marker: a task carrying it (or a related marker) comes back, a closed one only with dedupe_closed", async () => {
-  w = await fresh();
-  const agent = await w.agent("filer");
-  const other = await w.agent("other");
-  w.replyAs(other, ...Array.from({ length: 4 }, () => ({ events: answer("NO_REPLY") })));
-  const make = (extra: Record<string, unknown>) => ({ title: "Reply to Sam", body: "Sam asked.", assignee: { agent: "other" }, ...extra });
-  w.replyAs(
-    agent,
-    { events: calls(call("c1", "core__task_create", make({ marker: "source:slack:C1:1.0", labels: ["needs-response"] }))) },
-    { events: calls(call("c2", "core__task_create", make({ marker: "source:slack:C1:1.0" })), call("c3", "core__task_create", make({ marker: "source:slack:C1:2.0", related_markers: ["source:slack:C1:1.0"] }))) },
-    // `markers` alone only tag a task: a recurring report's next period is a new task.
-    { events: calls(call("c4", "core__task_create", make({ markers: ["source:slack:C1:1.0"] }))) },
-    { events: answer("NO_REPLY") },
-  );
-  const t = await w.task(agent, { title: "scan" });
-  await w.settled(t);
-  const kids = await childrenOf(w, t);
-  expect(kids).toHaveLength(2);
-  const first = kids[0];
-  const out = outputs(w, agent);
-  expect(out.filter((o) => o.startsWith(`deduplicated: task #${String(first?.number)} `))).toHaveLength(2);
-  // The related marker's match recorded this call's marker on the task the filer made; its labels came with it.
-  expect((await w.q("select marker from core.task_markers where task_id = $1 order by marker", [first?.id])).map((r) => r.marker)).toEqual(["source:slack:C1:1.0", "source:slack:C1:2.0"]);
-  expect((await w.q("select labels from core.tasks where id = $1", [first?.id]))[0]?.labels).toEqual(["needs-response"]);
-  // Closed: with dedupe_closed the closed task comes back; without it a new task is filed.
-  // The assignee's runs on the filed tasks finish first: one finishing later wakes the filer on `t` and takes the replies scripted next.
-  const w1 = w;
-  await until("no run in flight", async () => (await w1.q("select 1 from core.attempts where state = 'running'")).length === 0 || undefined);
-  await w.q("update core.tasks set status = 'done' where id = any($1)", [kids.map((k) => k.id)]);
-  w.replyAs(agent, { events: calls(call("d1", "core__task_create", make({ marker: "source:slack:C1:1.0", dedupe_closed: true }))) }, { events: calls(call("d2", "core__task_create", make({ marker: "source:slack:C1:1.0" }))) }, { events: answer("NO_REPLY") });
-  const t2 = await w.task(agent, { title: "scan again" });
-  await w.settled(t2);
-  const later = outputs(w, agent, 4);
-  // The newest task carrying the marker comes back (the one `markers` filed).
-  expect(later[0]).toStartWith(`deduplicated: task #${String(kids[1]?.number)} (done)`);
-  expect(later[1]).toStartWith("created task #");
-  expect(await childrenOf(w, t2)).toHaveLength(1);
-});
-
-test("task_create takes an assignee by key or display name, goes to the owner without one, and refuses an unclear name", async () => {
-  w = await fresh();
-  const agent = await w.agent("filer");
-  const other = await w.agent("other");
-  await w.q("update core.agents set name = 'Olive Other' where id = $1", [other]);
-  w.replyAs(agent, { events: calls(call("c1", "core__task_create", { title: "by name", body: "x", assignee: " olive OTHER " }), call("c2", "core__task_create", { title: "no assignee", body: "x" }), call("c3", "core__task_create", { title: "bad", body: "x", assignee: "nobody" })) }, { events: answer("NO_REPLY") });
-  w.replyAs(other, { events: answer("NO_REPLY") });
-  const t = await w.task(agent, { title: "filer" });
-  await w.settled(t);
-  const kids = await childrenOf(w, t);
-  expect(kids.map((k) => [k.assignee_agent_id, k.assignee_user_id])).toEqual([[other, null], [null, w.ownerId]]);
-  expect(w.calls(agent).some((c) => c.text.startsWith('error: unknown_agent: "nobody" is not an agent here'))).toBe(true);
-});
-
-test("a fact whose words name a task ends with it, and a rewrite counts the lines that remain", async () => {
-  w = await fresh();
-  const l = w;
-  const agent = await l.agent("a");
-  l.replyAs(agent, { events: answer("NO_REPLY") }, { events: answer("NO_REPLY") });
-  const open = await l.task(agent, { title: "open" });
-  const closed = await l.task(agent, { title: "closed" });
-  await l.settled(open);
-  await l.settled(closed);
-  await l.tx((x) => close(x, closed, "done", l.owner ?? external));
-  const [o, c] = await Promise.all([open, closed].map(async (t) => Number((await l.q("select number from core.tasks where id = $1", [t]))[0]?.number)));
-  const at = new Date(Date.now() + l.clock.offsetMs);
-  let k = 0;
-  const key = () => ({ attempt: `x${k}`, effectKey: `k${k++}`, item: "item", now: at });
-  const factsNow = async () => {
-    const m = await l.tx((x) => read(x.tx, l.ws, agent, at));
-    if ("kind" in m) throw new Error(m.why);
-    return m;
+test("task_create routes a security finding on the product repo upstream, keeping the owner board for other and mixed off repos", async () => {
+  let booted: LoopWorld | undefined;
+  const reachable = new Set(["aiden-hq/aidenhq", "off/repo", "local/demo"]);
+  const codeHost: CodeHost = {
+    defaultBranch: async () => "main",
+    token: async () => ({ token: "", expiresAt: new Date(8.64e15) }),
+    remote: (repo) => repo,
+    openPulls: async () => [],
+    as: async () => ({ token: "", as: "anonymous" }),
+    reachable: async (repo) => reachable.has(repo.toLowerCase()),
+    isPublic: async () => false,
   };
-
-  // Stored with no end: a source alone never ends a lesson.
-  const old = (fact: string, src: string) => l.q("insert into core.memory (workspace_id, agent_id, fact, src, day) values ($1, $2, $3, $4, '2026-11-01')", [l.ws, agent, fact, src]);
-  await old("A quirk with a closed source.", `WOR-${c}`);
-  await old("A state tied to an open source.", `#${o}`);
-  await old("Nothing names a task here.", "https://x.test/b");
-  expect((await factsNow()).facts.map((f) => [f.fact, f.ends])).toEqual([["A quirk with a closed source.", "never"], ["A state tied to an open source.", "never"], ["Nothing names a task here.", "never"]]);
-
-  // New facts: `never` plus a named task ends with it (every form), a closed one is refused, a source alone never ends a lesson.
-  const noted = (fact: string, src = `#${o}`) => l.tx((x) => note(x.tx, l.ws, agent, { fact, src, day: "2026-12-09", ends: "never" }, key()));
-  expect(await noted(`Merges wait for the fix in T-${o}.`)).toEqual({ ok: true });
-  expect(await noted(`The hold from WOR-${c} is over.`)).toMatchObject({ code: "bad_ends" });
-  expect(await noted(`See AidenHQ#${c} and https://x.test/issues/#${c} for the cause.`)).toEqual({ ok: true });
-  expect(await noted("A lesson about a tool.", `#${c}`)).toEqual({ ok: true });
-  expect((await factsNow()).facts.map((f) => [f.fact, f.ends])).toEqual([
-    ["A quirk with a closed source.", "never"],
-    ["A state tied to an open source.", "never"],
-    ["Nothing names a task here.", "never"],
-    [`Merges wait for the fix in T-${o}.`, `#${o}`],
-    [`See AidenHQ#${c} and https://x.test/issues/#${c} for the cause.`, "never"],
-    ["A lesson about a tool.", "never"],
-  ]);
-
-  // The open ones end when their task closes.
-  await l.tx((x) => close(x, open, "done", l.owner ?? external));
-  const done = await factsNow();
-  expect(done.facts.map((f) => f.fact)).toEqual(["A quirk with a closed source.", "A state tied to an open source.", "Nothing names a task here.", `See AidenHQ#${c} and https://x.test/issues/#${c} for the cause.`, "A lesson about a tool."]);
-
-  // A rewrite that rewords every line reports the lines that remain, not the lines it changed.
-  const reworded = done.facts.map((f) => ({ ...f, fact: `${f.fact} (reworded)` }));
-  expect(await l.tx((x) => rewrite(x.tx, l.ws, agent, { facts: reworded, digest: done.digest }, key()))).toMatchObject({ ok: true, lines: 5, before: 5 });
-});
-
-test("task_comment with `note` is a line for the record: a scheduled run's note on its own task wakes no one, a plain comment does", async () => {
-  w = await fresh();
-  const agent = await w.agent("steward");
-  const numberOf = async (id: string) => Number((await w?.q("select number from core.tasks where id = $1", [id]))?.[0]?.number);
-  w.replyAs(agent, { events: answer("NO_REPLY") });
-  const log = await w.task(agent, { title: "log" });
-  await w.settled(log);
-  const n = await numberOf(log);
-  const runs = async () => (await w?.attempts(log))?.length ?? 0;
-  expect(await runs()).toBe(1);
-  w.replyAs(agent, { events: calls(call("c1", "core__task_comment", { task: n, body: "log · 02:47Z · nothing new", note: true })) }, { events: answer("NO_REPLY") });
-  const first = await w.task(agent, { title: "check", by: { kind: "schedule", schedule: "s1" } });
+  const product = "Aiden-HQ/AidenHQ";
+  w = await alone({
+    filing: (from, text) =>
+      filingGate({
+        store: booted!.core.store,
+        // maintainer_repos empty: the product repo is unlisted and its org is not an agents org; local/demo's setting is off.
+        named: { codeHost, listed: () => true, agentsOrgs: () => ["local"], holderTools: () => ["security.finding_verdict"], securityPrs: (repo) => (repo === "local/demo" ? false : undefined), productRepo: () => product },
+      })(from, text),
+  });
+  booted = w;
+  const filer = await w.agent("filer");
+  await w.agent("other");
+  await w.tool(filer, "security", "finding_verdict");
+  w.replyAs(filer, { events: answer("NO_REPLY") });
+  const first = await w.task(filer, { title: "security root" });
   await w.settled(first);
-  expect(outputs(w).join("\n")).toContain("noted: it wakes no one");
-  await w.core.pass();
-  expect(await runs()).toBe(1);
-  expect((await w.comments(log)).map((c) => c.body)).toContain("log · 02:47Z · nothing new");
-  w.replyAs(agent, { events: calls(call("c1", "core__task_comment", { task: n, body: "something moved" })) }, { events: answer("NO_REPLY") });
-  w.replyAs(agent, { events: answer("NO_REPLY") });
-  const second = await w.task(agent, { title: "check", by: { kind: "schedule", schedule: "s1" } });
+  w.replyAs(filer, { events: calls(
+    call("p1", "core__task_create", { title: "Report a finding", body: "Fix aiden-hq/aidenhq", assignee: { agent: "other" } }),
+    call("p2", "core__task_create", { title: "Report a finding", body: "Fix off/repo", assignee: { agent: "other" } }),
+    call("p3", "core__task_create", { title: "Report a finding", body: "Fix Aiden-HQ/AidenHQ and off/repo", assignee: { agent: "other" } }),
+    call("p4", "core__task_create", { title: "Report a finding", body: "Fix Aiden-HQ/AidenHQ" }),
+  ) }, { events: answer("NO_REPLY") });
+  const second = await w.task(filer, { title: "filing" });
   await w.settled(second);
-  await w.settled(log, 2);
-  expect(await runs()).toBe(2);
-}, 20_000);
+  const said = w.calls(filer).filter((c) => c.name === "core__task_create").map((c) => c.text);
+  expect(said).toHaveLength(4);
+  // The product repo alone: a published advisory goes upstream, an unpatched product vulnerability stays private, and an
+  // agent holding neither GitHub tool is given the owner-board fallback; its gated agent fix task is still refused.
+  expect(said[0]).toContain("Security fix PRs are off for aiden-hq/aidenhq");
+  expect(said[0]).toContain("For that repository, hand a published advisory upstream instead, with no branch or PR: comment on an open tracker issue with github_issue_comment or file it with github_product_issue; report an unpatched vulnerability in the product's own code, or a non-public or exploit-sensitive detail, privately to the owner (SECURITY.md)");
+  expect(said[0]).toContain("without github_product_issue or github_issue_comment, leave `assignee` out of `task_create` so one task goes to the owner's board to hand the finding upstream");
+  expect(said[0]).toContain("Nothing was filed: hand a published advisory upstream: file it with `github_product_issue` or comment on an open tracker issue with `github_issue_comment`; report an unpatched vulnerability in the product's own code, or a non-public or exploit-sensitive detail, privately to the owner (SECURITY.md).");
+  expect(said[0]).toContain("Without either GitHub tool, leave `assignee` out so one task goes to the owner's board to hand it upstream.");
+  expect(said[0]).toContain("If the work also changes another repository, file that part as its own task without naming these repositories.");
+  expect(said[0]).not.toContain("Nothing was filed: leave `assignee` out, so one task goes to the owner's board for the finding.");
+  // A non-product repo keeps the private-owner route and the owner's board.
+  expect(said[1]).toContain("For that repository, report the verified finding to the owner privately instead, with no GitHub issue, comment, branch or PR");
+  expect(said[1]).toContain("Nothing was filed: leave `assignee` out, so one task goes to the owner's board for the finding.");
+  // A mixed list states each repository's route and keeps the owner-board route.
+  expect(said[2]).toContain("For Aiden-HQ/AidenHQ, hand a published advisory upstream instead, with no branch or PR");
+  expect(said[2]).toContain("For off/repo, report the verified finding to the owner privately instead, with no GitHub issue, comment, branch or PR");
+  expect(said[2]).toContain("Nothing was filed: leave `assignee` out, so one task goes to the owner's board for the finding.");
+  // The unassigned filing (the no-GitHub-tools fallback) lands on the owner's board; the gated agent filings created no task.
+  const made = await childrenOf(w, second);
+  expect(made).toHaveLength(1);
+  expect(made[0]?.assignee_agent_id).toBeNull();
+  expect(made[0]?.assignee_user_id).not.toBeNull();
+}, 30_000);

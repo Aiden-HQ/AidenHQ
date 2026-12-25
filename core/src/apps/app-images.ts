@@ -5,15 +5,16 @@ import { type ComposePart, type ComposeRun, parseCompose } from "./app-compose.t
 import type { WorkspaceId } from "../kinds/index.ts";
 import { HostRefused } from "../modhost/index.ts";
 import type { GitCache } from "../sandbox/index.ts";
+import { errText, log } from "../kinds/index.ts";
 
-// Where an app's image comes from (legacy apps-mcp's checkout and `compose up --build`): the app's folder at one commit of
+// Where an app's image comes from: the app's folder at one commit of
 // its repository, built by the launcher on the host daemon's BuildKit (core/launcher/appbuild.ts). A deploy takes its
 // branch's head or a commit on that branch; a preview its pull request's head as the code host names it now. The image is
 // the build's local id (`sha256:…`), which the deploy pins.
 
-// `untrusted`: the app runs only under gVisor, so it may build from any repository (legacy checkOrg). `compose`: its compose
-// file's name in the folder (legacy's registry default, compose.yaml).
-// `thirdParty`: a third-party module's app, which never reads with the install's credential (only public source builds).
+// `untrusted`: the app runs only under gVisor, so it may build from any repository. `compose`: its compose
+// file's name in the folder (default compose.yaml).
+// `thirdParty`: a third-party module's app, which builds nothing here: it deploys digest-pinned images only (ADR 0023).
 // `healthHost`: the host its health.url names (the main service of a compose file that publishes no port).
 export type AppSource = { name: string; repo?: string; path?: string; branch?: string; pr?: number; untrusted?: boolean; thirdParty?: boolean; compose?: string; healthHost?: string };
 // `image`: the main service's. `run`: the compose file's settings for every service (the others' images, built or pulled and
@@ -75,11 +76,6 @@ export function launcherBuilds(o: { url: string; key(): string; fetchImpl?: type
       return AppBuildView.parse(await call("PUT", `/app-builds/${id}?${q}`, tar, 30 * 60_000));
     },
     prune: async (app: string, keep: string[]) => void (await call("DELETE", `/app-images/${app}?${keep.map((k) => `keep=${encodeURIComponent(k)}`).join("&")}`)),
-    // An image a compose service pulls, pinned by its registry digest (a pull may take a while: legacy's own bound).
-    pull: async (ref: string) => z.object({ image: z.string() }).parse(await (o.fetchImpl ?? fetch)(`${base}/app-pulls`, { method: "POST", headers: { authorization: `Bearer ${o.key()}`, "content-type": "application/json" }, body: JSON.stringify({ ref }), signal: AbortSignal.timeout(15 * 60_000) }).then(async (res) => {
-      if (!res.ok) throw new HostRefused(`pulling ${ref}: the launcher answered ${res.status}: ${(await res.text()).slice(0, 300)}`);
-      return res.json();
-    })).image,
   };
 }
 type LauncherBuilds = ReturnType<typeof launcherBuilds>;
@@ -89,26 +85,45 @@ type LauncherBuilds = ReturnType<typeof launcherBuilds>;
 const buildId = (ws: WorkspaceId, app: AppSource & { repo: string }, context: string, sha: string, opts: AppBuildOptions) =>
   `ab-${createHash("sha256").update([ws, app.name, app.repo, context, sha, JSON.stringify(opts)].join("\n")).digest("hex").slice(0, 40)}`;
 const COMPOSE_MAX = 256 * 1024;
-// The most of a deploy's diff the reviewer reads (legacy's card cap); a larger change is deployed in smaller steps.
+// The most of a deploy's diff the reviewer reads; a larger change is deployed in smaller steps.
 const CHANGE_MAX = 60_000;
 
-export function appImages(d: { ws: WorkspaceId; git: GitCache; builds: LauncherBuilds; buildable(repo: string): boolean; never?(repo: string): boolean; now?: () => number }): AppImages {
+/** The apps platform's one image pull path: a deploy's image and a compose file's other services both come here. */
+export type Pulls = { pull(ref: string): Promise<string>; pulling(ref: string): boolean };
+/** An image pulled onto the launcher's host and pinned by its registry digest, one pull per reference in flight: a second caller joins it. */
+export function joinedPulls(pull: (ref: string) => Promise<string>): Pulls {
+  const pulls = new Map<string, Promise<string>>();
+  return {
+    pull(ref) {
+      let p = pulls.get(ref);
+      if (!p) {
+        p = pull(ref).finally(() => pulls.delete(ref));
+        pulls.set(ref, p);
+      }
+      return p;
+    },
+    pulling: (ref) => pulls.has(ref),
+  };
+}
+
+// `pulls`: joinedPulls over the deploy port, shared with `apps.image`.
+export function appImages(d: { ws: WorkspaceId; git: GitCache; builds: LauncherBuilds; pulls: Pulls; buildable(repo: string): boolean; never?(repo: string): boolean; now?: () => number }): AppImages {
   const now = d.now ?? Date.now;
   const sourceOf = (app: AppSource) => {
+    if (app.thirdParty) throw new HostRefused(`app ${app.name} is a third-party module's: a third-party module deploys digest-pinned images only`);
     const repo = app.repo;
     if (!repo) throw new HostRefused(`app ${app.name} names no repository to build from: deploy a digest-pinned image`);
-    // The instance repo changes only through apply, and no app builds from it (legacy `reach`).
+    // The instance repo changes only through apply, and no app builds from it.
     if (d.never?.(repo)) throw new HostRefused(`app ${app.name} may not build from ${repo}: it is the instance repository`);
     // Outside the install's orgs only an untrusted app builds, read anonymously (never with the install's credential).
-    if (app.thirdParty && repo.toLowerCase().startsWith("local/")) throw new HostRefused(`app ${app.name} is a third-party module's: it builds only from a public repository, not ${repo}`);
-    const anonymous = app.thirdParty === true || !d.buildable(repo);
+    const anonymous = !d.buildable(repo);
     if (anonymous && !app.untrusted) throw new HostRefused(`app ${app.name}'s repository ${repo} is outside the orgs this install builds trusted apps from (the agents orgs, the synced github_orgs and local/*): add its org to github_orgs, or declare the app isolation: untrusted`);
     const path = (app.path ?? ".").replace(/^\.\/|\/$/g, "") || ".";
     if (path !== "." && !inside(path)) throw new HostRefused(`app ${app.name}'s path ${app.path} is not a folder inside its repository`);
     return { ...app, repo, path, anonymous };
   };
 
-  // The commit to build: a preview's PR head now; a deploy's branch head, or a commit on that branch (legacy checkout).
+  // The commit to build: a preview's PR head now; a deploy's branch head, or a commit on that branch.
   async function commitOf(app: AppSource & { repo: string; anonymous: boolean }, sha?: string): Promise<string> {
     if (sha !== undefined && !SHORT.test(sha)) throw new HostRefused("sha is 7-40 hex characters");
     if (app.pr !== undefined) {
@@ -119,7 +134,7 @@ export function appImages(d: { ws: WorkspaceId; git: GitCache; builds: LauncherB
       return sha;
     }
     await d.git.fetch(app.repo, sha?.length === 40 ? sha : undefined, { anonymous: app.anonymous });
-    // An app's branch is `main` unless it names one (legacy's registry default, and the previews').
+    // An app's branch is `main` unless it names one.
     const branch = app.branch ?? "main";
     const tip = await d.git.resolve(app.repo, `refs/heads/${branch}`);
     if (!tip) throw new HostRefused(`branch ${branch} not found in ${app.repo}`);
@@ -140,7 +155,7 @@ export function appImages(d: { ws: WorkspaceId; git: GitCache; builds: LauncherB
     // A file at the commit, undefined when there is none; a link, a folder or one too big is refused.
     const read = async (p: string) => {
       const b = await d.git.blob(app.repo, full, p, COMPOSE_MAX).catch((e: unknown) => {
-        throw new HostRefused(`app ${app.name}'s ${p} at ${full.slice(0, 12)}: ${e instanceof Error ? e.message : String(e)}`);
+        throw new HostRefused(`app ${app.name}'s ${p} at ${full.slice(0, 12)}: ${errText(e)}`);
       });
       return b === "absent" ? undefined : b.toString("utf8");
     };
@@ -164,7 +179,7 @@ export function appImages(d: { ws: WorkspaceId; git: GitCache; builds: LauncherB
   const uploads = new Map<string, Promise<z.infer<typeof AppBuildView>>>();
   async function upload(app: AppSource & { repo: string }, plan: { id: string; context: string; opts: AppBuildOptions }, full: string) {
     const ctx = await d.git.appContext(app.repo, full, plan.context, CONTEXT_MAX).catch((e: unknown) => {
-      throw new HostRefused(e instanceof Error ? e.message : String(e));
+      throw new HostRefused(errText(e));
     });
     if (!ctx) throw new HostRefused(`${app.repo} has no folder ${plan.context} at ${full.slice(0, 12)}`);
     try {
@@ -173,15 +188,10 @@ export function appImages(d: { ws: WorkspaceId; git: GitCache; builds: LauncherB
       ctx.done();
     }
   }
-  // A pull in flight per reference: a second caller joins it.
-  const pulls = new Map<string, Promise<string>>();
-  const pull = (ref: string) => {
-    const now = pulls.get(ref);
-    if (now) return now;
-    const p = d.builds.pull(ref).finally(() => pulls.delete(ref));
-    pulls.set(ref, p);
-    return p;
-  };
+  // A compose service's image that can't be pulled is the app's to fix: refused, with the launcher's reason.
+  const pull = (ref: string) => d.pulls.pull(ref).catch((e: unknown) => {
+    throw e instanceof HostRefused ? e : new HostRefused(`pulling ${ref}: ${errText(e)}`);
+  });
 
   // The log's last lines, at most 4,000 characters: the reply stays small, the whole log stays on the launcher.
   const failed = (app: AppSource, sha: string, log: string, deterministic = false) =>
@@ -192,7 +202,7 @@ export function appImages(d: { ws: WorkspaceId; git: GitCache; builds: LauncherB
       const app = sourceOf(raw);
       const folder = app.path === "." ? ":(top)" : `:(top,literal)${app.path}`;
       const subject = ((await d.git.message(app.repo, sha).catch(() => undefined)) ?? "").split("\n")[0] ?? "";
-      const got = await d.git.diffOf(app.repo, sha, from ?? null, [folder], CHANGE_MAX).catch((e: unknown) => (console.error(`apps: reading ${app.name}'s change at ${sha.slice(0, 12)} failed`, e), undefined));
+      const got = await d.git.diffOf(app.repo, sha, from ?? null, [folder], CHANGE_MAX).catch((e: unknown) => (log("error", "apps", `reading ${app.name}'s change at ${sha.slice(0, 12)} failed`, e), undefined));
       return { diff: got?.diff ?? "", truncated: got === undefined || got.cut, subject };
     },
     async image(raw, sha, o = {}) {
@@ -211,8 +221,7 @@ export function appImages(d: { ws: WorkspaceId; git: GitCache; builds: LauncherB
           const s = sending ? ({ state: "building" } as const) : await d.builds.status(app.name, id);
           if (s.state === "ready") return s.image;
           if (s.state === "building") joined = true;
-          // A failure seen before this call sent or joined anything is an earlier attempt's: this call builds again (legacy rebuilt
-          // on every deploy).
+          // A failure seen before this call sent or joined anything is an earlier attempt's: this call builds again.
           if (s.state === "failed" && (sent || joined || o.retry === false)) throw failed(app, full, s.log, s.deterministic === true);
           if (s.state === "missing" || s.state === "failed") {
             // Sent once per call: a launcher that restarts mid-build is joined again by the next call.
@@ -224,7 +233,7 @@ export function appImages(d: { ws: WorkspaceId; git: GitCache; builds: LauncherB
             sent = true;
             const started = await Promise.race([up, Bun.sleep(Math.max(deadline - now(), 0)).then(() => undefined)]);
             if (started === undefined) {
-              up.catch((e: unknown) => console.error(`apps: sending ${app.name}'s build context at ${full.slice(0, 12)} failed`, e));
+              up.catch((e: unknown) => log("error", "apps", `sending ${app.name}'s build context at ${full.slice(0, 12)} failed`, e));
               return undefined;
             }
             if (started.state === "ready") return started.image;
@@ -243,7 +252,7 @@ export function appImages(d: { ws: WorkspaceId; git: GitCache; builds: LauncherB
         Promise.all(plan.builds.map(async (b) => [b.id, await built(b)] as const)),
         Promise.race([pending, Bun.sleep(Math.max(deadline - now(), 0)).then(() => undefined)]),
       ]);
-      if (pinned === undefined) pending.catch((e: unknown) => console.error(`apps: pulling ${app.name}'s images failed`, e));
+      if (pinned === undefined) pending.catch((e: unknown) => log("error", "apps", `pulling ${app.name}'s images failed`, e));
       const byBuild = new Map(images);
       const byRef = new Map(pinned ?? []);
       if (pinned === undefined || images.some(([, i]) => i === undefined)) return { building: true, sha: full };
@@ -266,7 +275,7 @@ export function appImages(d: { ws: WorkspaceId; git: GitCache; builds: LauncherB
       const plan = await planOf(app, sha);
       // The app's builds together: building while any builds (or an image is still being pulled), failed if any failed.
       const states = await Promise.all(plan.builds.map(async ({ id }) => (uploads.has(id) ? "building" : (await d.builds.status(app.name, id)).state)));
-      if ([plan.main, ...plan.others].some((x) => x.part.image !== undefined && pulls.has(x.part.image))) states.push("building");
+      if ([plan.main, ...plan.others].some((x) => x.part.image !== undefined && d.pulls.pulling(x.part.image))) states.push("building");
       return { state: (["building", "failed", "missing"] as const).find((x) => states.includes(x)) ?? "ready" };
     },
     async keep(name, keep) {

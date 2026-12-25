@@ -5,9 +5,11 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { chromium, type Browser, type BrowserContext, type Page as PwPage } from "playwright-core";
 import { gatewayUrl } from "./box.ts";
-import { type Blocked, type Guard, installGuard, type Mode, modeOf, type StorageState } from "./guard.ts";
+import { type Guard, installGuard, type Mode, modeOf, type StorageState } from "./guard.ts";
+import type { Blocked } from "./types.ts";
+import { errText } from "./text.ts";
 
-export const CHROME = process.env.AGENT_BROWSER_EXECUTABLE_PATH || "/opt/chrome/chrome";
+const CHROME = process.env.AGENT_BROWSER_EXECUTABLE_PATH || "/opt/chrome/chrome";
 /** An AidenHQ app's read-only session is served at http://<app>.app-session.localhost:<box port>: every Chrome here maps that host to the box listener (the kernel's relay, behind AIDENHQ_GATEWAY_URL). */
 export const APP_SESSION_HOST = "app-session.localhost";
 
@@ -20,7 +22,7 @@ export function routeOf(u: URL | string): string {
 }
 
 const freePort = () => new Promise<number>((ok, no) => {
-  const s = createServer().listen(0, "127.0.0.1", () => { const p = (s.address() as { port: number }).port; s.close(() => ok(p)); }).on("error", no);
+  const s = createServer().listen(0, "127.0.0.1", () => { const a = s.address(); s.close(() => ok(typeof a === "object" && a ? a.port : 0)); }).on("error", no);
 });
 const sleep = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
 
@@ -28,15 +30,15 @@ let stopping = false;
 type Launched = { cdp: string; port: number; browser: Browser; guard: Guard; blocked(): Blocked[]; close(): Promise<void> };
 
 /** Starts Chrome with a CDP port (to <out>/browser.json) and the guard in `mode` on every target (blocked requests to <out>/blocked.jsonl). `session` is the storage state every context starts with. `politeness` throttles requests to other origins to `rps` per second across all contexts. */
-export async function launch(o: { mode: Mode; port?: number; out?: string; politeness?: { origin: string; rps: number }; session?: StorageState | null; login?: { own: string; password: string } }): Promise<Launched> {
-  const port = o.port ?? (await freePort());
+export async function launch(o: { mode: Mode; out?: string; politeness?: { origin: string; rps: number }; session?: StorageState | null; login?: { own: string; password: string } }): Promise<Launched> {
+  const port = await freePort();
   const browser = await chromium.launch({
     executablePath: CHROME, headless: true,
-    args: [`--remote-debugging-port=${port}`, "--remote-debugging-address=127.0.0.1", `--host-resolver-rules=MAP *.${APP_SESSION_HOST} ${new URL(gatewayUrl()).hostname}`, "--disable-dev-shm-usage", "--disable-gpu", "--hide-scrollbars", "--force-color-profile=srgb", "--font-render-hinting=none"],
+    args: [`--remote-debugging-port=${port}`, "--remote-debugging-address=127.0.0.1", ...(process.env.AIDENHQ_GATEWAY_URL ? [`--host-resolver-rules=MAP *.${APP_SESSION_HOST} ${new URL(gatewayUrl()).hostname}`] : []), "--disable-dev-shm-usage", "--disable-gpu", "--hide-scrollbars", "--force-color-profile=srgb", "--font-render-hinting=none"],
   });
   let cdp = "";
   for (let i = 0; i < 50 && !cdp; i++) {
-    try { cdp = ((await (await fetch(`http://127.0.0.1:${port}/json/version`)).json()) as { webSocketDebuggerUrl: string }).webSocketDebuggerUrl; } catch { await sleep(100); }
+    try { const info: { webSocketDebuggerUrl: string } = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json(); cdp = info.webSocketDebuggerUrl; } catch { await sleep(100); }
   }
   // ignore: the browser is already lost
   const guard = await installGuard(cdp, o.mode, { log: o.out ? join(o.out, "blocked.jsonl") : undefined, state: o.session, login: o.login, lost: () => { if (stopping) return; console.error("ui-review: the live-app guard lost Chrome; stopping it"); void browser.close().catch(() => {}); } });
@@ -58,7 +60,15 @@ export async function launch(o: { mode: Mode; port?: number; out?: string; polit
 }
 
 /** Init script for every page, before the app's scripts: Date pinned (to the baseline's instant so "2m ago" reads alike in before|after), a fetch/XHR/DOM-change tracker for the readiness wait, buffered LCP and layout shifts. */
-export const initScript = (frozenAt: string) => `(() => {
+/** The in-page helpers the engine's page functions share, written once. `sel` labels an element (`withId`: a `#id` wins); `visible` is the layout rules' notion of shown: a box, not hidden, not in a closed dialog. */
+export type PageUi = { routeOf(u: URL | string): string; sel(e: Element, withId?: boolean): string; visible(e: Element): boolean };
+const sel = (e: Element, withId = false) => withId && e.id ? "#" + e.id : e.tagName.toLowerCase() + (typeof e.className === "string" && e.className.trim() ? "." + e.className.trim().split(/\s+/).slice(0, 2).join(".") : "");
+const visible = (e: Element) => { const r = e.getBoundingClientRect(), s = getComputedStyle(e); return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && !e.closest("[hidden],dialog:not([open])"); };
+/** Runs before the app's scripts on every page of a context that has `initScript`; a page function reads it as `window.__ui`. */
+export const PAGE_PRELUDE = `window.__ui = { routeOf: ${routeOf}, sel: ${sel}, visible: ${visible} };`;
+
+export const initScript = (frozenAt: string) => `${PAGE_PRELUDE}
+(() => {
   const T = ${Date.parse(frozenAt)};
   window.Date = new Proxy(Date, { construct: (d, a, nt) => Reflect.construct(d, a.length ? a : [T], nt), apply: (d) => new d(T).toString(), get: (d, k) => k === "now" ? () => T : Reflect.get(d, k) });
   const u = (window.__uiReview = { pending: 0, started: 0, changed: false, lcp: 0, cls: 0 }), end = () => { u.pending--; };
@@ -78,7 +88,7 @@ const LOADING = "[aria-busy=true], [data-loading], [class*=skeleton], [role=prog
 /** Readiness, never network idle (polling pages never idle): loaded, fonts in, no fetch/XHR in flight, no visible LOADING indicator, no DOM change or new resource for `quiet` ms; at most `cap` ms. Returns whether it settled and how many indicators remained. */
 export async function ready(page: PwPage, cap = 4000, quiet = 200): Promise<{ settled: boolean; loading: number }> {
   const fn = ([cap, quiet, sel]: [number, number, string]) => new Promise<{ settled: boolean; loading: number }>((done) => {
-    const w = window as unknown as { __uiReview?: { pending: number; changed: boolean } };
+    const w = window;
     const t0 = performance.now();
     let seen = -1, calm = t0;
     const busy = () => [...document.querySelectorAll(sel)].filter((e) => { const r = e.getBoundingClientRect(), s = getComputedStyle(e); return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && s.display !== "none" && +s.opacity > 0; }).length;
@@ -91,11 +101,12 @@ export async function ready(page: PwPage, cap = 4000, quiet = 200): Promise<{ se
     };
     tick();
   });
-  try { return await page.evaluate(fn, [cap, quiet, LOADING] as [number, number, string]); } catch {
+  const args: [number, number, string] = [cap, quiet, LOADING];
+  try { return await page.evaluate(fn, args); } catch {
     // The document was replaced under the wait (redirect, navigating click): wait for the new one, then once more.
     // ignore: a page with no load event yet is read as it is
     await page.waitForLoadState("domcontentloaded", { timeout: cap }).catch(() => {});
-    return page.evaluate(fn, [cap, quiet, LOADING] as [number, number, string]).catch(() => ({ settled: false, loading: 0 }));
+    return page.evaluate(fn, args).catch(() => ({ settled: false, loading: 0 }));
   }
 }
 
@@ -105,7 +116,8 @@ export async function workerContext(browser: Browser, frozenAt: string): Promise
   return ctx;
 }
 
-export const heightOf = (w: number) => ({ 360: 780, 390: 844, 768: 1024, 1024: 768, 1280: 800, 1512: 982, 1920: 1080, 2560: 1440 } as Record<number, number>)[w] ?? 900;
+const HEIGHTS: Record<number, number> = { 360: 780, 390: 844, 768: 1024, 1024: 768, 1280: 800, 1512: 982, 1920: 1080, 2560: 1440 };
+export const heightOf = (w: number) => HEIGHTS[w] ?? 900;
 
 /** `ui-review browser start [--url u] [--mode m] [--session state.json] [--out dir] [--record dir]`: a guarded Chrome for an agent to attach to (`agent-browser --cdp <port>`) until SIGTERM/SIGINT. Prints `cdp port <port>`. Mode: --mode, else read (any for a local --url). --record writes each flow's clip (record.ts) plus recordings.json once the browser stops. */
 export async function browserCommand(argv: string[]): Promise<number> {
@@ -127,13 +139,13 @@ export async function browserCommand(argv: string[]): Promise<number> {
     console.error("ui-review: the recorder hasn't taken the mark in 5 s; this flow's clip may start late");
     return 1;
   }
-  const { values: v } = parseArgs({ args: rest, options: { url: { type: "string" }, mode: { type: "string" }, session: { type: "string" }, out: { type: "string", default: "ui-review-browser" }, port: { type: "string" }, record: { type: "string" } } });
+  const { values: v } = parseArgs({ args: rest, options: { url: { type: "string" }, mode: { type: "string" }, session: { type: "string" }, out: { type: "string", default: "ui-review-browser" }, record: { type: "string" } } });
   const mode = modeOf(v.mode, v.url ?? "http://app.invalid/");
   if (sub !== "start" || !mode) { console.error("usage: ui-review browser start [--url u] [--mode read|test-write|any] [--session state.json] [--out dir] [--record dir]"); return 2; }
   let session: StorageState | null = null;
-  try { session = v.session ? readSession(v.session).state : null; } catch (e) { console.error(`ui-review: ${(e as Error).message}`); return 2; }
+  try { session = v.session ? readSession(v.session).state : null; } catch (e) { console.error(`ui-review: ${errText(e)}`); return 2; }
   mkdirSync(v.out!, { recursive: true });
-  const b = await launch({ mode, out: v.out, session, port: v.port ? Number(v.port) : undefined });
+  const b = await launch({ mode, out: v.out, session });
   const rec = v.record ? await (await import("./record.ts")).recordPages(b.cdp, v.record, { marks: join(v.out!, "flow.txt") }) : undefined;
   // ignore: a page that doesn't load is shown as it is
   if (v.url) { const ctx = await b.browser.newContext({ viewport: { width: 1512, height: 900 } }); await (await ctx.newPage()).goto(v.url, { waitUntil: "domcontentloaded" }).catch(() => {}); }

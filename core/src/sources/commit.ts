@@ -1,4 +1,4 @@
-import { Cursor, Item, SourceEvent, type Json, type Page, type ParsedSourceDecl, type Row, type Table } from "@aidenhq/core-sdk";
+import { capText as sdkCapText, Cursor, Item, SourceEvent, type Json, type Page, type ParsedSourceDecl, type Row, type Table } from "@aidenhq/core-sdk";
 import { isDeepStrictEqual } from "node:util";
 import pg from "pg";
 import { z } from "zod";
@@ -13,8 +13,7 @@ const ident = pg.escapeIdentifier;
 // the cursor.
 export const CHUNK = 200;
 export const STATE_MAX = 8 * 1024 * 1024;
-// Change-log values are cut to about 4 KB, as the legacy store did.
-const TEXT_CAP = 4096;
+// Change-log values are cut to about 4 KB.
 export type Guard =
   | { kind: "pass"; run: string; walk: Walk; readCursor: Cursor | null }
   // `alive`: the listen call that pushed is still live, checked under the account lock (a cancelled call commits nothing).
@@ -40,14 +39,9 @@ export const canonicalKey = (ns: string, e: { id: string; revision?: string | un
 
 export const subjectOf = (k: Pick<SourceKey, "source" | "account" | "scope">) => `${k.source}/${k.account}/${k.scope}`;
 
-export function capText(s: string | null, cap = TEXT_CAP): string | null {
-  if (s == null) return null;
-  const clean = s.replace(/\u0000/g, "");
-  const buf = Buffer.from(clean, "utf8");
-  if (buf.length <= cap) return clean;
-  return buf.subarray(0, cap).toString("utf8").replace(/�+$/, "");
-}
+const capText = (s: string | null): string | null => sdkCapText(s).text;
 
+const WalkRow = z.enum(["live", "history"]);
 const ScopeRow = z.object({
   state: z.enum(["starting", "history", "live", "needs_authorization", "retired"]),
   retire: z.enum(["keep", "purge"]),
@@ -56,19 +50,21 @@ const ScopeRow = z.object({
   history: Cursor.nullable(),
   high_committed: z.date().nullable(),
   covered_to: z.date().nullable(),
+  live_seq_from: z.date().nullable(),
   owed_from: z.date().nullable(),
   history_days: z.number(),
+  page_restarts: z.array(WalkRow).default([]),
   baseline_from: z.date().nullable(),
   baseline_cursor: Cursor.nullable(),
   every_ms: z.coerce.number(),
   resync: z
-    .object({ from: z.string(), to: z.string(), id: z.string().optional(), owed: z.literal(true).optional(), lost: z.array(z.object({ from: z.string(), to: z.string() })).optional(), retryAt: z.string().optional(), fails: z.number().optional() })
+    .object({ from: z.string(), to: z.string(), id: z.string().optional(), owed: z.literal(true).optional(), lost: z.array(z.object({ from: z.string(), to: z.string() })).optional(), startedAt: z.string().optional(), retryAt: z.string().optional(), fails: z.number().optional() })
     .nullable(),
   next_at: z.date().nullable(),
   live_run: z.string().nullable(),
   fails: z.number(),
   last_error: z.string().nullable(),
-  auth: z.object({ cause: z.enum(["expired", "forbidden", "sso", "restricted", "app_not_installed"]), message: z.string(), url: z.string().optional(), fails: z.number(), walk: z.enum(["live", "history"]) }).nullable().default(null),
+  auth: z.object({ cause: z.enum(["expired", "forbidden", "sso", "restricted", "app_not_installed"]), message: z.string(), url: z.string().optional(), fails: z.number(), walk: WalkRow }).nullable().default(null),
   retired_at: z.date().nullable(),
   wakes: z.coerce.number(),
 });
@@ -87,8 +83,8 @@ export async function loadScope(tx: Tx, ws: WorkspaceId, k: Scoped, o: { lock: b
   if (!rows[0]) return undefined;
   const r = ScopeRow.parse(rows[0]);
   const s: ScopeState = {
-    state: r.state, retire: r.retire, liveSince: r.live_since, live: r.live, history: r.history, highCommitted: r.high_committed, coveredTo: r.covered_to,
-    owedFrom: r.owed_from, historyDays: r.history_days, baselineFrom: r.baseline_from, baselineCursor: r.baseline_cursor, everyMs: r.every_ms, resync: r.resync, nextAt: r.next_at, liveRun: r.live_run,
+    state: r.state, retire: r.retire, liveSince: r.live_since, live: r.live, history: r.history, highCommitted: r.high_committed, coveredTo: r.covered_to, seqFrom: r.live_seq_from,
+    owedFrom: r.owed_from, historyDays: r.history_days, pageRestarts: r.page_restarts, baselineFrom: r.baseline_from, baselineCursor: r.baseline_cursor, everyMs: r.every_ms, resync: r.resync, nextAt: r.next_at, liveRun: r.live_run,
     fails: r.fails, lastError: r.last_error, auth: r.auth, retiredAt: r.retired_at, wakes: r.wakes,
   };
   return o.state ? { ...s, moduleState: ModuleState.parse(rows[0]).module_state } : s;
@@ -97,8 +93,8 @@ export async function loadScope(tx: Tx, ws: WorkspaceId, k: Scoped, o: { lock: b
 const j = (v: unknown) => (v == null ? null : JSON.stringify(v));
 
 async function saveScope(tx: Tx, ws: WorkspaceId, k: Pick<SourceKey, "source" | "account" | "scope">, s: ScopeState, o: { insert?: boolean; moduleState?: Record<string, unknown> } = {}) {
-  const vals = [ws, k.source, k.account, k.scope, s.state, s.retire, s.liveSince, j(s.live), j(s.history), s.highCommitted, s.coveredTo, s.owedFrom, s.historyDays, s.baselineFrom, j(s.baselineCursor), s.everyMs, j(s.resync), s.nextAt, s.liveRun, s.fails, s.lastError, j(s.auth), s.retiredAt];
-  const cols = "state, retire, live_since, live, history, high_committed, covered_to, owed_from, history_days, baseline_from, baseline_cursor, every_ms, resync, next_at, live_run, fails, last_error, auth, retired_at";
+  const vals = [ws, k.source, k.account, k.scope, s.state, s.retire, s.liveSince, j(s.live), j(s.history), s.highCommitted, s.coveredTo, s.seqFrom, s.owedFrom, s.historyDays, s.baselineFrom, j(s.baselineCursor), s.everyMs, j(s.resync), s.nextAt, s.liveRun, s.fails, s.lastError, j(s.auth), s.retiredAt, s.pageRestarts];
+  const cols = "state, retire, live_since, live, history, high_committed, covered_to, live_seq_from, owed_from, history_days, baseline_from, baseline_cursor, every_ms, resync, next_at, live_run, fails, last_error, auth, retired_at, page_restarts";
   // A released claim (no `live_run`) takes its expiry with it, in the same statement.
   const names = cols.split(", ");
   const sets = [...names.map((c, i) => `${c} = $${i + 5}`), `live_until = case when $${names.indexOf("live_run") + 5}::text is null then null else core.source_scopes.live_until end`].join(", ");
@@ -134,19 +130,19 @@ export async function applyEffects(tx: Tx, ws: WorkspaceId, k: SourceKey, effect
       await append(tx, ws, { source: "core", sourceId: id, kind: e.event, actor: { kind: "system" }, body: { source: k.source, account: k.account, scope: k.scope, ...e.body }, at: ctx.now }, { head: ctx.head });
     } else if (e.kind === "ingest_run") {
       const startedAt = ctx.startedAt ?? ctx.now;
-      const values = [ws, k.source, `${k.account}/${k.scope}`, startedAt, ctx.now, ctx.rows ?? 0, e.error ?? null, e.status, e.error ? null : (ctx.measured?.total ?? null), e.error ? null : (ctx.measured?.fetched ?? null), e.finished ?? null, e.detail ?? null, ctx.nextAt ?? null];
+      const values = [ws, k.source, `${k.account}/${k.scope}`, startedAt, ctx.now, ctx.rows ?? 0, e.error ?? null, e.status, e.error ? null : (ctx.measured?.total ?? null), e.error ? null : (ctx.measured?.fetched ?? null), e.finished ?? null, e.detail ?? null, ctx.nextAt ?? null, e.failure ?? null];
       // A pass's finish retires its own start marker instead of leaving it behind as a running row.
       if (e.status === null && ctx.startedAt !== undefined) {
         const retired = await tx.query(
-          `update src_meta.ingest_run set finished_at = $5, rows = $6, error = $7, status = $8, total = $9, fetched = $10, finished = $11, detail = $12, next_at = $13
+          `update src_meta.ingest_run set finished_at = $5, rows = $6, error = $7, status = $8, total = $9, fetched = $10, finished = $11, detail = $12, next_at = $13, failure = $14
            where workspace_id = $1 and source = $2 and scope = $3 and started_at = $4 and status = 'running'`,
           values,
         );
         if (retired.rowCount) continue;
       }
       await tx.query(
-        `insert into src_meta.ingest_run (workspace_id, source, scope, started_at, finished_at, rows, error, status, total, fetched, finished, detail, next_at)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+        `insert into src_meta.ingest_run (workspace_id, source, scope, started_at, finished_at, rows, error, status, total, fetched, finished, detail, next_at, failure)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
         values,
       );
     } else if (e.kind === "purge") {
@@ -218,12 +214,12 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
     if (!acct.rowCount) return refuse("not_live", "the account is not live or was disconnected");
     activation = z.date().parse(acct.rows[0]?.live_since);
   } else {
-    const { rows } = await tx.query("select live, disconnected_at, live_since, lease_holder, lease_until from core.source_accounts where workspace_id = $1 and source = $2 and account = $3 for no key update", [ws, key.source, key.account]);
-    const acct = z.object({ live: z.boolean(), disconnected_at: z.date().nullable(), live_since: z.date(), lease_holder: z.string().nullable(), lease_until: z.date().nullable() }).safeParse(rows[0]);
+    const { rows } = await tx.query("select live, disconnected_at, live_since, lease_holder from core.source_accounts where workspace_id = $1 and source = $2 and account = $3 for no key update", [ws, key.source, key.account]);
+    const acct = z.object({ live: z.boolean(), disconnected_at: z.date().nullable(), live_since: z.date(), lease_holder: z.string().nullable() }).safeParse(rows[0]);
     if (!acct.success) return refuse("unknown_account", `no account ${key.account} for source ${key.source}`);
     // Live input is taken only while the account is live and connected; a replay (the shadow week) runs while it is not.
     if (guard.kind !== "replay" && (!acct.data.live || acct.data.disconnected_at)) return refuse("not_live", "the account is not live or was disconnected");
-    if (guard.kind === "push" && (acct.data.lease_holder !== guard.holder || !acct.data.lease_until || acct.data.lease_until <= ctx.now || guard.alive?.() === false)) return refuse("superseded", "the lease is held elsewhere");
+    if (guard.kind === "push" && (acct.data.lease_holder !== guard.holder || guard.alive?.() === false)) return refuse("superseded", "the lease is held elsewhere");
     // A push that keeps the scope's module state current (a pin the live feed saw) reads the scope under its lock, so the state moves with its events.
     if (page.state) scope = await loadScope(tx, ws, key, { lock: true });
     liveSince = acct.data.live_since;
@@ -291,15 +287,15 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
       // An item's own `requiredBy` decides its row and its events alike (bulk ingest off keeps only what features need).
       if (item.requiredBy !== undefined && !ctx.writes(item.table ?? "", item.requiredBy)) return { up, appended };
       if (table && item.row && ctx.writes(table.name, item.requiredBy)) {
-        const { baseline } = classify(item, "new", liveSince, { silent, owed });
-        const born = classify(item, "new", liveSince, { silent, owed, late }).baseline;
-        ({ up, row: stored } = await upsertIn(tx, ws, schemaOf(key.source), table, item.row, { baseline, born, snapshot: guard.kind === "pass", history, tombstone: item.tombstone === true, present: item.present === true }));
+        const { baseline, recovered: isRecovered } = classify(item, "new", liveSince, { silent, owed, activation });
+        const born = classify(item, "new", liveSince, { silent, owed, late, activation }).baseline;
+        ({ up, row: stored } = await upsertIn(tx, ws, schemaOf(key.source), table, item.row, { baseline, born, history, tombstone: item.tombstone === true, present: item.present === true, recovered: isRecovered }));
       }
       // A history walk reads an older snapshot: it never removes rows the live feed may have added since.
       const r = item.replace;
       const t = r ? tables.get(r.table) : undefined;
       if (r && t && !history && ctx.writes(t.name)) await replaceIn(tx, ws, schemaOf(key.source), t, r);
-      const { announce, recovered } = classify(item, up, liveSince, { silent, owed, late });
+      const { announce, recovered } = classify(item, up, liveSince, { silent, owed, late, activation });
       if (!announce) return { up, appended };
       // Derived from the row as stored, when it moved or is owed; a tombstone's explicit events lose their text too.
       // A recovery re-read of an unchanged row keys as a new row: its first announcement, or the one a silent read never made.
@@ -394,12 +390,12 @@ function validReplace(tables: Map<string, Table>, r: NonNullable<Item["replace"]
 const toParam = (t: Table, c: string, v: Json | undefined) => (t.cols[c] === "jsonb" && v != null ? JSON.stringify(v) : (v ?? null));
 const asText = (v: unknown): string | null => (v == null ? null : typeof v === "string" ? v : v instanceof Date ? v.toISOString() : JSON.stringify(v));
 
-// Insert or update one row by key (the legacy store's rule): a new row carries `baseline`; an existing row is rewritten
+// Insert or update one row by key: a new row carries `baseline`; an existing row is rewritten
 // only when a written column differs, a live write bumping `seq` while a baseline (history) write leaves it. Tracked
 // differences are logged unless the write is a baseline. A deleted row comes back only with a newer edit, and a polled
 // write never overwrites a newer edit. A tombstone logs no text and blanks the row's earlier text revisions, so deleted
 // text stays readable nowhere.
-async function upsertIn(tx: Tx, ws: WorkspaceId, schema: string, t: Table, given: Row, o: { baseline: boolean; born: boolean; snapshot: boolean; history: boolean; tombstone: boolean; present: boolean }): Promise<{ up: Upserted; row: Row }> {
+async function upsertIn(tx: Tx, ws: WorkspaceId, schema: string, t: Table, given: Row, o: { baseline: boolean; born: boolean; history: boolean; tombstone: boolean; present: boolean; recovered: boolean }): Promise<{ up: Upserted; row: Row }> {
   const s = ident(schema);
   const textual = (k: string) => t.cols[k] === "text";
   // A tombstone blanks every tracked or searched text column, whether or not the module sent it.
@@ -438,13 +434,19 @@ async function upsertIn(tx: Tx, ws: WorkspaceId, schema: string, t: Table, given
   // such edit or reading, so a late delivery or an older read never revives deleted text, from any path.
   const older = had instanceof Date && typeof got === "string" && new Date(got) < had;
   if (t.deleted && cur[`x_${t.deleted}`] === true && !deleting && !(newer || (o.present && !older))) return { up: "same", row };
-  // A polled page is a snapshot read before it commits: it never overwrites a newer edit. A delete always lands.
-  if (o.snapshot && !deleting && had instanceof Date && (typeof got !== "string" || had > new Date(got))) return { up: "same", row };
+  // A copy older than the row's edit never overwrites it, whether a poll read it before it committed or a push redelivered it (an
+  // original with no edit stamp after an edit): the tombstone and the later edit are the only things that change a held edit.
+  if (!deleting && had instanceof Date && (typeof got !== "string" || had > new Date(got))) return { up: "same", row };
   // A history walk's snapshot replaces a row the live feed wrote only when its own edit is at least as new (a replay
   // repairing an update the live feed missed); otherwise it is older and never replaces it. A delete still lands.
   if (o.history && o.baseline && !deleting && cur.x_baseline === false && !newer) return { up: "same", row };
   const changed = nonKey.filter((k) => cur[`d_${k}`]);
   if (!changed.length) {
+    // Only an owed recovery promotes an unchanged baseline row: a live re-read of a silent rebuild must stay silent.
+    if (o.recovered && !o.baseline && cur.x_baseline === true) {
+      const where = t.key.map((k, i) => `${ident(k)} = $${i + 2}::${t.cols[k]}`).join(" AND ");
+      await tx.query(`UPDATE ${s}.${name} SET baseline = false, ingested_at = now(), seq = nextval('src_meta.seq') WHERE workspace_id = $1 AND ${where}`, [ws, ...t.key.map((k) => toParam(t, k, row[k]))]);
+    }
     await scrub();
     return { up: "same", row };
   }
@@ -456,7 +458,7 @@ async function upsertIn(tx: Tx, ws: WorkspaceId, schema: string, t: Table, given
   // without `source_new` handing an already-read row back as new.
   const recent = o.baseline ? "" : ", baseline = false, ingested_at = now(), seq = nextval('src_meta.seq')";
   await tx.query(`UPDATE ${s}.${name} SET ${sets}${recent} WHERE workspace_id = $1 AND ${where}`, [ws, ...used.map((k) => vals[cols.indexOf(k)])]);
-  // The legacy change-log id (`<key>/<key>`), which the ported views expose as is.
+  // The change-log id (`<key>/<key>`), which the views expose as is.
   const entityId = t.key.map((k) => String(row[k])).join("/");
   if (!o.baseline) {
     const scope = t.scope ? asText(row[t.scope]) : null;

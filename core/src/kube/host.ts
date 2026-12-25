@@ -2,11 +2,12 @@
 // image, so the steps that need it (migrate, provision, open, the vault's named inputs, the settings seed) run as its child
 // processes; the database steps that need Postgres's own tools (dump, restore) and the image check run as one-shot pods on the
 // person's node; everything a release runs is rendered from the shared plan (services.ts).
-import { chownSync, mkdirSync, readFileSync, renameSync, rmSync, statfsSync, writeFileSync } from "node:fs";
+import { chownSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statfsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
-import { CoreManifest, archKey, type Host, planCompose, provisionPlan, ROLES_SQL, restorableRoles, volumeOwners } from "../updater/index.ts";
-import { BASELINE_MIGRATION } from "../kinds/index.ts";
+import { neededImages, CoreManifest, Refused, RestartUnknown, archKey, type Host, planCompose, provisionPlan, ROLES_SQL, restorableRoles, volumeOwners } from "../updater/index.ts";
+import { BASELINE_MIGRATION, readyState, until, errText } from "../kinds/index.ts";
+import { within } from "../proc/index.ts";
 import { probeReady } from "../lifecycle/index.ts";
 import { apply, type KubeClient, type Obj } from "./client.ts";
 import { WANT_ANNOTATION, COMPONENT_LABEL, DATA_ROOT, FILES_DIR, GEN_LABEL, HOSTED_RESERVED, HOST_KEYS_SECRET, LAUNCHER_PORT, BOX_PORT, OWNER, OWNER_LABEL, PART_LABEL, POSTGRES_SECRET, UPDATER_KEY_FILE, UPDATER_PORT, dnsLabel } from "./names.ts";
@@ -73,8 +74,9 @@ export type KubeHost = Host & {
   stopDatabase(): Promise<void>;
   /** Postgres as it was last applied, at 1 again (a node move scaled it to 0): an interrupted run's recovery reads the database. */
   startDatabase(): Promise<void>;
-  /** One service's vault files again (a value pasted since the last apply) into its Secret, nothing else rewritten. */
-  refreshFiles(release: CoreManifest, service: string): Promise<void>;
+  /** One module service restarted: its vault files again (a value pasted since the last apply) into its Secret, then a new pod,
+   * answered once that replacement rolled out; `RestartUnknown` when it did not within the rollout wait. */
+  restartService(release: CoreManifest, service: string): Promise<void>;
   /** Throws unless this host runs `release`'s own `aidenhq` image: checked before anything changes. */
   checkImage(release: CoreManifest): void;
   render(release: CoreManifest, gen: number, keep?: (service: string) => boolean): Promise<Rendered>;
@@ -88,14 +90,7 @@ export function kubeHost(o: KubeHostOpts): KubeHost {
   const poll = o.pollMs ?? 2_000;
   const kernel = kernelUrlOf(o);
 
-  const waitFor = async (what: string, ms: number, ok: () => Promise<boolean>) => {
-    const end = Date.now() + ms;
-    for (;;) {
-      if (await ok()) return;
-      if (Date.now() >= end) throw new Error(`${what} did not happen within ${Math.round(ms / 1000)} s`);
-      await sleep(poll);
-    }
-  };
+  const waitFor = (what: string, ms: number, ok: () => Promise<boolean>) => until(what, ms, ok, { every: poll, sleep });
   const run = async (args: string[], what: string, x: { stdin?: string; env?: Record<string, string> } = {}) => {
     const r = await o.cli(args, x);
     if (r.code !== 0) throw new Error(`${what} failed (exit ${r.code}): ${(r.err || r.out).trim().slice(0, 400)}`);
@@ -172,7 +167,7 @@ export function kubeHost(o: KubeHostOpts): KubeHost {
   async function render(release: CoreManifest, gen: number, keep?: (service: string) => boolean): Promise<Rendered> {
     const cfg = (await store.host()).config;
     const workspace = await workspaceId();
-    const doc = planCompose(release, { mode: "cloudflare", domain: o.appDomain }, { launcher: true, foreignEnabled: cfg?.foreign_enabled ?? [], foreignEnv: cfg?.foreign_env ?? {}, moduleServices: cfg?.module_services ?? [], runsc: true, ...(workspace ? { workspace } : {}) }, HOSTED_PATHS);
+    const doc = planCompose(release, { mode: "gateway", domain: o.appDomain }, { launcher: true, foreignEnabled: cfg?.foreign_enabled ?? [], foreignEnv: cfg?.foreign_env ?? {}, moduleServices: cfg?.module_services ?? [], runsc: true, appsKey: existsSync(join(files, "identity", "apps.pem")), ...(workspace ? { workspace } : {}) }, HOSTED_PATHS);
     return renderServices(doc, {
       placement: o.placement,
       gen,
@@ -238,7 +233,7 @@ export function kubeHost(o: KubeHostOpts): KubeHost {
     try {
       await rollout(deps.map((d) => d.metadata.name));
     } catch (e) {
-      await store.setHost((h) => ({ ...h, applied: { gen, release: release.release, ok: false, why: e instanceof Error ? e.message : String(e) } }));
+      await store.setHost((h) => ({ ...h, applied: { gen, release: release.release, ok: false, why: errText(e) } }));
       throw e;
     }
     // A whole apply removes what an earlier generation rendered and this one does not.
@@ -264,8 +259,19 @@ export function kubeHost(o: KubeHostOpts): KubeHost {
     return Number(rows[0]?.n ?? 0);
   };
 
+  // One deadline covers the key's read and the kernel's answer: a stalled API server never holds the drain past it.
+  const probe = async (path: string, method: "GET" | "POST", timeoutMs: number) => {
+    const signal = AbortSignal.timeout(timeoutMs);
+    const expired = new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+    expired.catch(() => undefined);
+    const key = b64((await Promise.race([k.get("secrets", KERNEL_ENV_SECRET), expired]))?.data?.AIDENHQ_PROBE_KEY ?? "");
+    return fetch(new URL(path, kernel), { method, signal, headers: key ? { "x-aidenhq-probe": key } : {} });
+  };
+
   const host: KubeHost = {
     render,
+    // A platform keeps one dump (the single file below), so there is nothing older to drop.
+    pruneDumps: async () => undefined,
     // Each image is pulled onto the person's node by a pod that runs nothing: a missing image fails the update before anything stops.
     async pull(images) {
       for (const ref of images) {
@@ -283,6 +289,15 @@ export function kubeHost(o: KubeHostOpts): KubeHost {
         await k.delete("pods", pod, { graceSeconds: 0 });
         if (missing) throw new Error(`pulling ${rewriteImage(ref, o.registry)} failed (${missing})`);
       }
+    },
+    // The kernel's probes, as on a server (`updater/wire.ts`): the probe key is in the kernel's env Secret.
+    async drain(timeoutMs) {
+      const r = await probe("/v1/drain", "POST", timeoutMs);
+      if (r.status !== 200) throw new Error(`the kernel answered ${r.status}`);
+    },
+    async busy(timeoutMs) {
+      const r = await probe("/v1/busy", "GET", timeoutMs).catch(() => undefined);
+      return r?.status === 200 ? z.object({ busy: z.number() }).parse(await r.json()).busy : undefined;
     },
     async stop() {
       await scale("kernel", 0);
@@ -306,7 +321,7 @@ export function kubeHost(o: KubeHostOpts): KubeHost {
       for (const d of await k.list("deployments", APPS)) {
         if ((d.metadata.annotations?.[WANT_ANNOTATION] ?? "up") !== "up" || (d.spec?.replicas ?? 1) > 0) continue;
         const t = d.spec?.template ?? {};
-        await k.replace("deployments", { ...d, spec: { ...d.spec, replicas: 1, template: { ...t, spec: placed(t.spec ?? {}, o.placement) } } }).catch((e: unknown) => void failed.push(`${d.metadata.name}: ${e instanceof Error ? e.message : String(e)}`));
+        await k.replace("deployments", { ...d, spec: { ...d.spec, replicas: 1, template: { ...t, spec: placed(t.spec ?? {}, o.placement) } } }).catch((e: unknown) => void failed.push(`${d.metadata.name}: ${errText(e)}`));
       }
       return failed;
     },
@@ -324,27 +339,36 @@ export function kubeHost(o: KubeHostOpts): KubeHost {
     async heldChecks(release, force) {
       const want = (await deployments()).filter((n) => HOSTED.has(n) && n !== "kernel");
       await rollout(want);
-      const held = `aidenhq-held prepared ${release}`;
       let last = "no answer";
       await waitFor(`the kernel to answer as the held ${release}`, 60_000, async () => {
         const r = await fetch(new URL("/ready", kernel), { signal: AbortSignal.timeout(5_000) }).then(async (x) => ({ status: x.status, body: (await x.text()).trim() }), (e: unknown) => ({ status: 0, body: String(e) }));
         last = `${r.status} ${r.body.slice(0, 120)}`;
-        return r.body === held || (force && r.status === 200 && r.body.startsWith(`aidenhq-ready ${release}`));
+        const s = readyState(r.status, r.body);
+        return (s.state === "held" && s.prepared === release) || (force && s.state === "ready" && s.release === release);
       }).catch(() => {
         throw new Error(`the kernel did not answer as the held ${release} (last answer: ${last})`);
       });
     },
-    // The verified dump beside its roles: written as .partial, decoded in full, then renamed over the good one.
-    async dump(of) {
+    // The verified dump beside its roles: written as .partial, decoded in full, then renamed over the good one. The roles the database
+    // names are read on both sides of `pg_dump`, as on a server (`updater/host.ts`): a set that moved while it ran re-dumps.
+    async dump(of, x = {}) {
+      if (x.into || x.add) throw new Error("the owner's backup is made on a server, not on Kubernetes");
       const m = of ?? o.desired();
       mkdirSync(dumps, { recursive: true, mode: 0o700 });
       const script = [
         "set -e",
-        `psql -v ON_ERROR_STOP=1 -tAc "${ROLES_SQL.replaceAll('"', '\\"')}" > /dumps/keep.partial`,
-        `pg_dump -Fc -Z zstd:1 -C "$PGDATABASE" > /dumps/${DUMP}.partial`,
-        `test -s /dumps/${DUMP}.partial`,
-        `pg_restore --file=/dev/null /dumps/${DUMP}.partial`,
-        "pg_dumpall --roles-only --no-comments --no-security-labels > /dumps/roles.partial",
+        `named() { psql -v ON_ERROR_STOP=1 -tAc "${ROLES_SQL.replaceAll('"', '\\"')}"; }`,
+        "for attempt in 1 2 3; do",
+        "  named > /dumps/keep.partial",
+        `  pg_dump -Fc -Z zstd:1 -C "$PGDATABASE" > /dumps/${DUMP}.partial`,
+        `  test -s /dumps/${DUMP}.partial`,
+        `  pg_restore --file=/dev/null /dumps/${DUMP}.partial`,
+        "  pg_dumpall --roles-only --no-comments --no-security-labels > /dumps/roles.partial",
+        "  after=$(named)",
+        '  if [ "$(cat /dumps/keep.partial)" = "$after" ]; then exit 0; fi',
+        "done",
+        'echo "the roles the database names changed while it was dumped: it is dumped again once they settle" >&2',
+        "exit 1",
       ].join("\n");
       try {
         await oneShot("dump", pgImage(m), ["sh", "-c", script], { env: pgEnv, ...dumpsMount });
@@ -357,8 +381,9 @@ export function kubeHost(o: KubeHostOpts): KubeHost {
       }
     },
     async restoreDump(x = {}) {
-      const dump = x.dump ?? `/dumps/${DUMP}`;
-      const roles = x.rolesFile ?? `/dumps/${ROLES}`;
+      if (x.from) throw new Error("a backup from another folder is restored on a server, not on Kubernetes");
+      const dump = `/dumps/${DUMP}`;
+      const roles = `/dumps/${ROLES}`;
       const script = ["set -e", ...(x.roles !== false ? [`[ ! -f ${roles} ] || psql -v ON_ERROR_STOP=1 -q -d postgres -f ${roles}`] : []), 'dropdb --force --if-exists "$PGDATABASE"', `pg_restore -d template1 --create --exit-on-error ${dump}`].join("\n");
       await oneShot("restore", pgImage(o.desired()), ["sh", "-c", script], { env: pgEnv, ...dumpsMount });
     },
@@ -394,10 +419,24 @@ export function kubeHost(o: KubeHostOpts): KubeHost {
       await rollout(["postgres"]);
       if (!(await host.dbReady(120_000))) throw new Error("postgres did not accept connections within 120 s");
     },
-    async refreshFiles(release, service) {
+    async restartService(release, service) {
+      // A mounted Secret file never changes in a running pod, and the kernel's vault is not shared with it as a server's folder is.
       await provision(release);
       const r = await render(release, (await store.host()).gen, (name) => name === service);
       for (const s of r.secrets) await apply(k, "secrets", s);
+      const now = await k.get("deployments", service);
+      if (!now) throw new Refused(`no module service ${service}`);
+      const at = new Date().toISOString();
+      await apply(k, "deployments", annotated(now, { "aidenhq.ai/restarted": at }));
+      // The replacement this restart asked for: a later restart's own template counts too, an earlier one's never does.
+      const replaced = (d: Obj) => (d.spec?.template?.metadata?.annotations?.["aidenhq.ai/restarted"] ?? "") >= at && rolledOut(d);
+      // Inside the kernel's own 60 s call to this API (lifecycle httpCall), so it hears the answer; a stalled read never holds the lock past it.
+      const budget = Math.min(wait, 45_000);
+      const rolled = waitFor(`${service} to roll out`, budget, async () => {
+        const d = await k.get("deployments", service);
+        return d !== null && replaced(d);
+      }).then(() => true, () => false);
+      if (!(await within(rolled, budget + poll, () => false))) throw new RestartUnknown(`restarting ${service} took over ${Math.round(budget / 1000)} s to roll out: it may have restarted, or its new pod may not start`);
     },
     async bootstrap(release) {
       await applyRelease(release, { only: ["postgres"] });
@@ -413,7 +452,6 @@ export function kubeHost(o: KubeHostOpts): KubeHost {
     async ready(ms) {
       await waitFor("/ready to answer 200", ms, () => probeReady(kernel, "ready"));
     },
-    verifyRoute: async () => ({ ok: true }),
     async disk() {
       if (o.disk) return o.disk();
       mkdirSync(root, { recursive: true });
@@ -422,16 +460,13 @@ export function kubeHost(o: KubeHostOpts): KubeHost {
     },
     dbBytes: async () => Number((await o.sql("select pg_database_size(current_database())::bigint as n"))[0]?.n ?? 0),
     missingImageBytes: async () => 0,
+    images: async (release) => neededImages(release, (await store.host()).config?.foreign_enabled ?? []),
     // This host cannot run the other release's image to compare: it counts as changed, so the dump is taken.
     moduleMigrationsChanged: async () => true,
-    tidySecrets: async () => null,
-    prune: async () => undefined,
-    capBuildCache: async () => undefined,
-    // The platform replaces the host's image: the manifest's own digest stands for this binary.
+    // The platform rolls out the host's image: the release it runs names this binary.
     selfDigest: async () => o.desired().updater[archKey()],
-    async selfReplace() {
-      throw new Error("the platform replaces this host's image; it never replaces itself");
-    },
+    // There is no separate path a rollout could replace under this process: the image is the binary.
+    installedDigest: async () => o.desired().updater[archKey()],
     async pause() {
       const stopped = (await deployments()).filter((n) => n !== "postgres");
       await store.setHost((h) => ({ ...h, paused: [...new Set([...h.paused, ...stopped])] }));
@@ -444,8 +479,8 @@ export function kubeHost(o: KubeHostOpts): KubeHost {
       if (!h.applied.ok) return `the last apply failed: ${h.applied.why ?? "no reason"}`;
       for (const d of await k.list("deployments", RELEASE)) if (!rolledOut(d) || (d.spec?.replicas ?? 1) < 1) return `${d.metadata.name} is not rolled out`;
       const r = await fetch(new URL("/ready", kernel), { signal: AbortSignal.timeout(5_000) }).then(async (x) => ({ status: x.status, body: (await x.text()).trim() }), () => ({ status: 0, body: "" }));
-      const want = `aidenhq-ready ${release}`;
-      if (r.status !== 200 || !(r.body === want || r.body.startsWith(`${want} `))) return `the board answers ${r.status} ${r.body.slice(0, 80) || "nothing"}`;
+      const s = readyState(r.status, r.body);
+      if (s.state !== "ready" || s.release !== release) return `the board answers ${r.status} ${r.body.slice(0, 80) || "nothing"}`;
       return null;
     },
   };

@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { z } from "zod";
-import { routineDue } from "../../src/runtime/index.ts";
+import type { TaskId } from "../../src/kinds/index.ts";
 import type { ToolResult } from "../../src/writes/index.ts";
 import { googleWorld, type GoogleWorld } from "../google-world.ts";
 import { until } from "../until.ts";
@@ -80,19 +80,38 @@ test("the hourly run's pre-check lists in code as the routine's own agent: due w
   const modifiedTime = new Date(Date.now() - 5 * 3_600_000).toISOString();
   vendor.state.answer = () => ({ status: 200, body: { files: [{ id: "workDocA00001", name: "plan", mimeType: DOC, modifiedTime, version: "7" }] } });
   const check = { tool: "google_docs.doc_summaries_due", nonempty: ["files"] };
-  const due = routineDue(h.host, h.core.store, h.ws);
-  expect(await due(agent, check)).toBe(true);
+  // The agent's body is in place before any task is filed: the routine's own runs do nothing, and the test's save runs what it sets.
+  let script: Parameters<Parameters<typeof h.bodies.set>[1]>[0] extends infer A ? ((a: A) => Promise<unknown>) | undefined : never;
+  h.bodies.set(agent, async (a) => (await script?.(a), {}));
+  // The routine's slot, as the scheduler takes it: a run is filed unless its pre-check says nothing is due.
+  let n = 0;
+  const due = async (only_if: unknown): Promise<boolean> => {
+    const filed = async () => Number((await h.q("select count(*)::int as n from core.tasks where title = 'summaries'"))[0]?.n);
+    const before = await filed();
+    await h.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at, module, key) values ($1, $2, $3, '0 * * * *', 'UTC', now() - interval '1 minute', 'chief-of-staff', $4)", [h.ws, agent, JSON.stringify({ title: "summaries", only_if }), `chief-of-staff.summaries-${n++}`]);
+    await h.core.pass();
+    const made = (await h.q("select id from core.tasks where title = 'summaries' order by created_at desc limit 1"))[0]?.id;
+    // A run it filed finishes before the test scripts the agent for anything else.
+    if ((await filed()) > before) await h.settled(made as TaskId);
+    return (await filed()) > before;
+  };
+  expect(await due(check)).toBe(true);
   const call = async (tool: string, args: unknown): Promise<ToolResult> => {
     let result: ToolResult | undefined;
-    h.bodies.set(agent, async (a) => ((result = await a.tool(tool, { connection: "google_docs", tool, args })), {}));
+    script = async (a) => (result = await a.tool(tool, { connection: "google_docs", tool, args }));
     await h.task(agent);
-    return until(`${tool} to answer`, async () => result, 20_000);
+    try {
+      return await until(`${tool} to answer`, async () => result, 20_000);
+    } finally {
+      // The save is one run's: the routine's later runs do nothing.
+      script = undefined;
+    }
   };
   expect(await call("doc_summary_save", { file_id: "workDocA00001", account: "work", title: "plan", mime: DOC, revision: modifiedTime, summary: "A plan." })).toMatchObject({ kind: "ok" });
-  expect(await due(agent, check)).toBe(false);
+  expect(await due(check)).toBe(false);
   // The agent's own grants decide: one that lost the check's tool is refused, and a refused check never silences the routine.
   await h.db.owner.pool.query("delete from core.grants where workspace_id = $1 and agent_id = $2 and tool = 'doc_summaries_due'", [h.ws, agent]);
-  expect(await due(agent, check)).toBe(true);
+  expect(await due(check)).toBe(true);
   // An answer without the named key is not "nothing due".
-  expect(await due(agent, { tool: "google_docs.doc_summaries", nonempty: ["files"] })).toBe(true);
+  expect(await due({ tool: "google_docs.doc_summaries", nonempty: ["files"] })).toBe(true);
 }, 60_000);

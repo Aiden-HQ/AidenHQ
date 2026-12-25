@@ -25,9 +25,11 @@ export type Finding = {
   epss: number | null;
   epss_percentile: number | null;
 };
+/** The columns a scan reports for a finding beyond its key and id: the one list the store's writes (record.ts) read and compare. */
+export const REPORTED = ["target_kind", "pkg_type", "purl", "locations", "severity", "cvss", "fixed_version", "fix_state", "aliases", "title", "description", "url", "kev", "kev_added", "epss", "epss_percentile"] as const satisfies readonly (keyof Finding)[];
 type TargetScan = { target: string; error?: string; outOfScope?: string; commit?: string; findings?: Finding[] };
 export type Briefing = { guid: string; title: string; url: string | null; published: string | null; summary: string | null; cves: string[]; exploitation: string | null };
-export type ScanResult = { finishedAt: string | null; imagesComplete: boolean; targets: TargetScan[]; zerowire: Briefing[] };
+export type ScanResult = { finishedAt: string | null; imagesComplete: boolean; targets: TargetScan[]; zerowire: Briefing[]; anchorError?: string };
 
 // The scan recipe's own identity of a finding and kind of target (recipe/grype.ts; a test holds the two equal): a finding re-homed to another
 // name of the same tree (`renameTarget`) takes the id and kind its own target would have given it.
@@ -92,5 +94,6 @@ export function parseResult(raw: unknown, max = MAX_FINDINGS): ScanResult {
   });
   const finished = str(raw.finishedAt);
   if (finished !== undefined && !Number.isFinite(Date.parse(finished))) throw new Error("finishedAt is not a date");
-  return { finishedAt: finished ?? null, imagesComplete: raw.imagesComplete === true, targets, zerowire: (Array.isArray(raw.zerowire) ? raw.zerowire : []).flatMap((b) => briefing(b) ?? []) };
+  const anchorError = str(raw.anchorError)?.trim();
+  return { finishedAt: finished ?? null, imagesComplete: raw.imagesComplete === true, targets, zerowire: (Array.isArray(raw.zerowire) ? raw.zerowire : []).flatMap((b) => briefing(b) ?? []), ...(anchorError ? { anchorError } : {}) };
 }

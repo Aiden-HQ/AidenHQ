@@ -2,7 +2,7 @@
 // browser, and the kernel's next model step and next agent write follow at once, with Undo and a second page's stale save.
 // It needs a Chromium that playwright-core can launch (`bunx playwright-core install chromium-headless-shell`) and the
 // web's dependencies (`cd core/web && bun install`); without either it skips and says why, except on CI, where it fails.
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,27 +10,19 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
-import { chromium, type Browser, type BrowserContext, type Locator, type Page } from "playwright-core";
+import type { BrowserContext, Locator, Page } from "playwright-core";
 import { z } from "zod";
-import type { AgentId, TaskId, UserId } from "../../src/kinds/index.ts";
+import type { TaskId, UserId } from "../../src/kinds/index.ts";
 import type { AttemptCtx } from "../../src/work/index.ts";
 import type { Executor, ReviewHook } from "../../src/writes/index.ts";
-import { owner, world, type World } from "../fixture.ts";
+import { boardHost, owner, world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
 import { boardPart } from "../../src/board/index.ts";
+import { withBrowser } from "../gates.ts";
 
 const web = fileURLToPath(new URL("../../web/", import.meta.url));
 const why = !existsSync(join(web, "node_modules")) ? "core/web has no node_modules (run `bun install` there)" : undefined;
-const browser: Browser | undefined = why
-  ? undefined
-  : await chromium.launch().catch((e: unknown) => {
-      console.warn(`phase5-gate: no Chromium playwright-core can launch (${String(e).split("\n")[0]}); run \`bunx playwright-core install chromium-headless-shell\``);
-      return undefined;
-    });
-// CI installs both (ci.yml core-pg), so there a missing one fails instead of skipping: a skipped gate proves nothing.
-if (!browser && process.env.CI) throw new Error(`phase5-gate: ${why ?? "no browser"} on CI`);
-if (why) console.warn(`phase5-gate: skipped: ${why}`);
-else if (!browser) console.warn("phase5-gate: skipped: no browser");
+const { browser, browserTest } = await withBrowser(why);
 
 const alex = { email: "alex@example.com", name: "Alex", password: "phase five gate password" };
 const Out = z.object({ say: z.string() });
@@ -47,13 +39,12 @@ beforeAll(async () => {
   if (built.status !== 0) throw new Error(`the web build failed: ${built.stderr}`);
   const executor: Executor = { execute: async (c) => (delivered.push(c.args), { outcome: "delivered", result: { ok: true } }) };
   const review: ReviewHook = async () => ({ decision: "approve", reason: "a note to a teammate" });
-  w = await world({ parts: { board: boardPart }, executor, review, board: { listen: { port: 0, hostname: "127.0.0.1", webDir: dist } } });
+  w = await world({ parts: { board: boardPart }, modules: boardHost(fileURLToPath(new URL("../fixtures/modules/chat-send/", import.meta.url))), executor, review, board: { listen: { port: 0, hostname: "127.0.0.1", webDir: dist } } });
   ctx = await browser.newContext({ viewport: { width: 1512, height: 982 } });
 });
 
 afterAll(async () => {
   await ctx?.close();
-  await browser?.close();
   await w?.close();
   if (dist) rmSync(dist, { recursive: true, force: true });
 });
@@ -75,14 +66,13 @@ const receipt = (p: Page) => p.locator(".st-receipt");
 const shows = (l: Locator, value: string) => until(`the control shows ${value}`, async () => (await l.inputValue()) === value);
 const pressed = (l: Locator) => until("the choice is pressed", async () => (await l.getAttribute("aria-pressed")) === "true");
 
-test.skipIf(!browser)(
+browserTest(
   "phase 5 gate: settings saved in the browser apply live, undo, conflict across pages, and autonomy gates writes",
   async () => {
     const x = w!;
     const url = x.core.http!.url;
     const { user, code } = await signUp(x);
     const agent = await x.agent("mailer");
-    await x.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'chat', 'send', 'write')", [x.ws]);
     await x.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'chat', 'send')", [x.ws, agent]);
     const task = (title: string) => x.task(agent, { title, by: owner(user) });
     const dayLimit = async () => (await x.core.settings.read(x.ws, [{ kind: "setting", key: "spend_day_usd" }]))[0]?.value;
@@ -102,6 +92,9 @@ test.skipIf(!browser)(
     };
     const pending = (t: TaskId) => until("a pending owner decision", async () => (await x.q("select * from core.decisions where task_id = $1 and state = 'pending'", [t]))[0]);
 
+    // $1 already spent, before anything reads the kernel's total (it reads again only once a minute old, ADR 0032).
+    await x.q("insert into core.spend (workspace_id, effect_key, step, status, cost_usd) values ($1, 'earlier', 'earlier', 'settled', 1)", [x.ws]);
+
     // Sign in through the web's sign-in page.
     const a = await ctx!.newPage();
     await a.goto(`${url}/#/sign-in`);
@@ -119,11 +112,8 @@ test.skipIf(!browser)(
     await a.getByRole("button", { name: "Save" }).click();
     await receipt(a).getByText("Daily spend limit: 50 → 1").waitFor();
     expect(await dayLimit()).toBe(1);
-    // Two steps each under the cap, at one frozen instant (one billing day, whatever the wall clock reads): only their sum is over it.
-    x.clock.frozenAt = Date.now();
-    expect((await modelStep(0.9))?.state).toBe("done");
+    // The money already spent has reached the new limit.
     expect((await modelStep(0.2))?.why).toContain("spend_limit");
-    delete x.clock.frozenAt;
 
     // Undo on the receipt: the old limit is live again for the next step.
     await receipt(a).getByRole("button", { name: "Undo" }).click();

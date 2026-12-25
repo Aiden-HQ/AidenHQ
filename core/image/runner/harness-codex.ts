@@ -1,29 +1,42 @@
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { z } from "zod";
 import type { ProgressFact, SessionSpec } from "../../launcher/protocol.ts";
 import { killGroup } from "./proc.ts";
-import { forgetSession, saveSession, startProcess, type Harness, type HarnessOpts, type HarnessResult } from "./harness.ts";
+import { contextOverflow, forgetSession, report, saveSession, startProcess, type Harness, type HarnessOpts, type HarnessResult } from "./harness.ts";
 import { clip, sameOf, withArg } from "./steps.ts";
 
 // Off on OpenRouter: ChatGPT connectors, the desktop's browser and computer, OpenAI's image tool, memories, hooks and plugins
 // fetched from marketplaces (unpinned code).
 const OFF = ["apps", "browser_use", "browser_use_external", "in_app_browser", "computer_use", "image_generation", "memories", "hooks", "plugins", "remote_plugin", "recommended_plugins", "plugin_discovery_prefetch", "tool_suggest"];
-// Legacy's longest per-connection tool timeout below the apps platform's (scripts/computers.ts: 300 default, 600 apps).
+// With instant_interrupt on (Codex's default), a mid-run comment sent by turn/steer cancels the in-flight model request,
+// which can end the turn as `interrupted`; off it, the comment queues for the next model call.
+const NO_INSTANT_INTERRUPT = "features.instant_interrupt=false";
+// The longest per-connection tool timeout, below the apps platform's (scripts/computers.ts: 300 default, 600 apps).
 const AGENT_TOOL_TIMEOUT_SEC = 600;
+/** The catalog shipped in the image: without it Codex uses fallback metadata for every OpenRouter alias. */
+export const CODEX_MODEL_CATALOG = "/opt/aidenhq/codex-model-catalog.json";
 
-export function codexArgv(spec: SessionSpec): string[] {
+// Codex's own tools that run commands, write files, look at them or start subagents: off for a run with only the kernel's tools
+// (`spec.toolless`), with the catalog that says no model has a shell or a patch tool (`toollessCatalog`). A call of one is then
+// Codex's own `unsupported call`, whatever a model writes, and the gateway refuses a request that lists one.
+const OWN_TOOLS = ["shell_tool", "unified_exec", "view_image", "multi_agent", "goals", "sleep_tool"];
+const Catalog = z.looseObject({ models: z.array(z.looseObject({})) });
+export const toollessCatalog = (raw: string): string => JSON.stringify({ models: Catalog.parse(JSON.parse(raw)).models.map((m) => ({ ...m, shell_type: "disabled", apply_patch_tool_type: null })) });
+
+export function codexArgv(spec: SessionSpec, catalog = CODEX_MODEL_CATALOG): string[] {
   const p = "model_providers.aidenhq";
   const c = (kv: string) => ["-c", kv];
-  const agent = spec.mode === "agent";
-  // An agent run searches the web as legacy's job did (codex.ts `spec.web`: live unless the agent or its recipe turned it off), and
-  // its MCP server is legacy's per server (services/computer/lib.ts mcpBlock): its whole tool set, whose writes may wait minutes
+  // An agent run searches the web (`spec.web`: live unless the agent or its recipe turned it off), and
+  // its MCP server is per server: its whole tool set, whose writes may wait minutes
   // on AI review, approved without asking.
-  const web = agent && spec.web ? "live" : "disabled";
-  const mcp = agent ? [...c("mcp_servers.aidenhq.startup_timeout_sec=20"), ...c(`mcp_servers.aidenhq.tool_timeout_sec=${AGENT_TOOL_TIMEOUT_SEC}`), ...c('mcp_servers.aidenhq.default_tools_approval_mode="approve"')] : [];
+  const web = spec.web ? "live" : "disabled";
+  const mcp = [...c("mcp_servers.aidenhq.startup_timeout_sec=20"), ...c(`mcp_servers.aidenhq.tool_timeout_sec=${AGENT_TOOL_TIMEOUT_SEC}`), ...c('mcp_servers.aidenhq.default_tools_approval_mode="approve"')];
   return ["codex", "app-server", ...c('sandbox_mode="danger-full-access"'), ...c('approval_policy="never"'), ...(spec.effort ? c(`model_reasoning_effort="${spec.effort}"`) : []),
-    ...c(`web_search="${web}"`), ...c('model_provider="aidenhq"'), ...c(`${p}.name="AidenHQ"`), ...c(`${p}.base_url=${JSON.stringify(`${spec.kernelUrl}/api/v1`)}`),
+    ...c(`web_search="${web}"`), ...c('model_provider="aidenhq"'), ...c(`model_catalog_json=${JSON.stringify(catalog)}`), ...c(`${p}.name="AidenHQ"`), ...c(`${p}.base_url=${JSON.stringify(`${spec.kernelUrl}/api/v1`)}`),
     ...c(`${p}.env_key="AIDENHQ_SANDBOX_TOKEN"`), ...c(`${p}.wire_api="responses"`), ...c(`${p}.stream_max_retries=${NO_RETRIES}`), ...c(`${p}.request_max_retries=${NO_RETRIES}`),
     ...c(`mcp_servers.aidenhq.url=${JSON.stringify(`${spec.kernelUrl}/mcp`)}`), ...c('mcp_servers.aidenhq.bearer_token_env_var="AIDENHQ_SANDBOX_TOKEN"'), ...mcp,
-    ...c("shell_environment_policy.ignore_default_excludes=true"), ...OFF.flatMap((f) => c(`features.${f}=false`)), ...c("skills.bundled.enabled=false")];
+    ...c("shell_environment_policy.ignore_default_excludes=true"), ...[...OFF, ...(spec.toolless ? OWN_TOOLS : [])].flatMap((f) => c(`features.${f}=false`)), ...c(NO_INSTANT_INTERRUPT), ...c("skills.bundled.enabled=false")];
 }
 
 // Codex re-sends nothing itself: the gateway owns the retries of a call proven to have run nothing, and a call that may have run
@@ -35,9 +48,10 @@ const NO_RETRIES = 0;
 const WORK_ITEMS = new Set(["commandExecution", "fileChange", "webSearch"]);
 // A tool the thread's catalog lacks ends the run: the provider says it is not in the conversation, or the pinned registry answers `unsupported call: <name>`, and the next run starts a fresh thread.
 const MISSING_TOOL = /does not exist in this conversation|unsupported call: /;
-type Turn = { id?: string; status?: string; error?: { message?: string } | null };
+type TurnError = { message?: string; codexErrorInfo?: unknown };
+type Turn = { id?: string; status?: string; error?: TurnError | null };
 type Item = { id?: string; type?: string; status?: string; aggregatedOutput?: string | null; exitCode?: number | null; durationMs?: number | null; call_id?: string; text?: string; command?: string; server?: string; tool?: string; arguments?: unknown; query?: string; changes?: { path?: string }[]; content?: { text?: string }[]; error?: unknown; output?: unknown };
-export type Message = { id?: number; method?: string; result?: unknown; error?: { message?: string }; params?: { turn?: Turn; error?: unknown; item?: Item; itemId?: string; delta?: unknown } };
+export type Message = { id?: number; method?: string; result?: unknown; error?: { message?: string; codexErrorInfo?: unknown; data?: unknown }; params?: { turn?: Turn; error?: unknown; willRetry?: boolean; item?: Item; itemId?: string; delta?: unknown } };
 // A running command's output is a sign of life at most this often (the judge reads minutes, not lines).
 const BUSY_EVERY_MS = 60_000;
 // The items that are tool calls.
@@ -146,12 +160,38 @@ const missingTool = (m: Message): string | undefined => {
   return refusedOutput(m.params?.item);
 };
 
+/** Whether Codex's error payload or RPC rejection says the model's context window is exhausted, by its structured code or its message. */
+const overflowError = (e: unknown): boolean => {
+  if (typeof e === "string") return contextOverflow(e);
+  if (typeof e !== "object" || e === null) return false;
+  if ("codexErrorInfo" in e && e.codexErrorInfo !== undefined) {
+    const info = typeof e.codexErrorInfo === "string" ? e.codexErrorInfo : JSON.stringify(e.codexErrorInfo) ?? "";
+    if (contextOverflow(info)) return true;
+  }
+  if ("message" in e && typeof e.message === "string" && contextOverflow(e.message)) return true;
+  return "data" in e && overflowError(e.data);
+};
+const overflowText = (final: string, overflow: boolean): string =>
+  overflow && !contextOverflow(final) ? `context window exceeded${final ? `: ${final}` : ""}` : final;
+// A response cut off at the model's output-token limit leaves the thread unusable; unlike context-window exhaustion its reason
+// is output length, so `contextOverflow` does not match it.
+const MAX_OUTPUT_TOKENS = /Incomplete response returned,\s*reason:\s*max_output_tokens/i;
+const maxOutputTokensError = (e: unknown): boolean => {
+  if (typeof e === "string") return MAX_OUTPUT_TOKENS.test(e);
+  if (typeof e !== "object" || e === null) return false;
+  if ("message" in e && typeof e.message === "string" && MAX_OUTPUT_TOKENS.test(e.message)) return true;
+  return "data" in e && maxOutputTokensError(e.data);
+};
+
 export const codex: Harness = {
   name: "codex",
   async run(spec: SessionSpec, o: HarnessOpts): Promise<HarnessResult> {
     const env = { ...process.env, CODEX_HOME: o.stateDir, AIDENHQ_SANDBOX_TOKEN: o.token };
     let said = "";
     let failure = "";
+    let failureTerminal = false;
+    let failureOverflow = false;
+    let failureNonResumable = false;
     let steps = 0;
     let seq = 0;
     let turnId = "";
@@ -200,7 +240,9 @@ export const codex: Harness = {
       for (const c of calls.values()) c.no(new Error(why));
       calls.clear();
     };
-    const proc = startProcess(codexArgv(spec), {
+    let catalog: string | undefined;
+    if (spec.toolless) writeFileSync((catalog = join(o.stateDir, "toolless-models.json")), toollessCatalog(readFileSync(CODEX_MODEL_CATALOG, "utf8")));
+    const proc = startProcess(codexArgv(spec, catalog), {
       ...o,
       cwd: o.workdir,
       env,
@@ -221,20 +263,22 @@ export const codex: Harness = {
         }
         if (m.method === "item/started" && WORK_ITEMS.has(m.params?.item?.type ?? "")) steps++;
         timed.read(m);
-        for (const f of facts.read(m)) {
-          if (o.fact) o.fact(f);
-          else if (f.step) step(f.line);
-        }
+        report(o, facts.read(m));
         if (m.id !== undefined && m.method) {
           proc.child.stdin?.write(`${JSON.stringify({ id: m.id, error: { code: -32601, message: "not supported" } })}\n`);
         } else if (m.id !== undefined) {
           const c = calls.get(m.id);
           calls.delete(m.id);
-          if (m.error) c?.no(new Error(m.error.message ?? JSON.stringify(m.error)));
+          if (m.error) c?.no(new Error(overflowText(m.error.message ?? JSON.stringify(m.error), overflowError(m.error))));
           else c?.ok(m.result);
         } else if (m.method === "turn/started" && m.params?.turn?.id) turnId ||= m.params.turn.id;
         else if (m.method === "turn/completed" && m.params?.turn) turnDone(m.params.turn);
-        else if (m.method === "error" && m.params?.error) failure = JSON.stringify(m.params.error).slice(0, 500);
+        else if (m.method === "error" && m.params?.error) {
+          failure = JSON.stringify(m.params.error).slice(0, 500);
+          failureTerminal ||= m.params.willRetry !== true;
+          failureOverflow = m.params.willRetry !== true && overflowError(m.params.error);
+          failureNonResumable = m.params.willRetry !== true && maxOutputTokensError(m.params.error);
+        }
         else if (m.method === "item/started" && m.params?.item?.type === "userMessage") read(m.params.item.content);
         else if (m.method === "item/completed" && m.params?.item?.type === "agentMessage" && m.params.item.text?.trim()) said = m.params.item.text.trim();
         else if (m.method === "item/agentMessage/delta" && typeof m.params?.delta === "string" && m.params.delta) o.delta?.(m.params.delta);
@@ -250,6 +294,17 @@ export const codex: Harness = {
         proc.child.stdin?.write(`${JSON.stringify({ id: seq, method, params })}\n`);
       });
     let session: string | null = o.resume;
+    // A failure that leaves the thread unusable drops it, so the next attempt (or the agent's retry) starts fresh.
+    const failed = (final: string, overflow: boolean, nonResumable = false): HarnessResult => {
+      if (overflow || nonResumable) {
+        forgetSession(o.stateDir);
+        return withTimes({
+          exit: "failed", final: overflow ? overflowText(final, true) : final, session: null, steps,
+          ...(overflow ? { contextOverflow: true as const } : { nonResumable: true as const }),
+        });
+      }
+      return withTimes({ exit: "failed", final, session, steps });
+    };
     const end = proc.exited.then((code) => ({ exited: code }));
     const polling = new AbortController();
     try {
@@ -263,20 +318,27 @@ export const codex: Harness = {
       saveSession(o.stateDir, id);
       const begun = await call("turn/start", { threadId: id, input: [{ type: "text", text: o.prompt, text_elements: [] }] });
       turnId ||= turnIdOf(begun);
-      // A comment that arrives while the turn runs steers it (legacy engine-codex): a refused steer (the turn just ended) waits for the next run.
+      // A comment that arrives while the turn runs steers it: a refused steer (the turn just ended) waits for the next run.
       void steering(id);
       const result = await Promise.race([turn, end]);
       if (missing) return withTimes({ exit: "failed", final: missing, session: null });
       if ("exited" in result) {
         if (proc.timedOut()) return withTimes({ exit: "timeout", final: said, session });
-        return withTimes({ exit: "failed", final: failure || `codex app-server exited (${result.exited})`, session });
+        return failed(failure || `codex app-server exited (${result.exited})`, failureOverflow, failureNonResumable);
       }
       if (result.status === "completed") return withTimes({ exit: "done", final: said, session, steps });
-      return withTimes({ exit: "failed", final: result.error?.message || failure || `the turn ended ${result.status}`, session });
+      // No error and no terminal failure notification: Codex cancelled the turn and saved its thread, so the kernel resumes the item.
+      if (result.status === "interrupted" && !result.error && !failureTerminal) return withTimes({ exit: "failed", final: "the turn ended interrupted", session, steps, interrupted: true });
+      return failed(
+        result.error?.message || failure || `the turn ended ${result.status}`,
+        overflowError(result.error) || failureOverflow,
+        maxOutputTokensError(result.error) || failureNonResumable,
+      );
     } catch (e) {
       if (proc.timedOut()) return withTimes({ exit: "timeout", final: said, session });
       if (missing) return withTimes({ exit: "failed", final: missing, session: null });
-      return withTimes({ exit: "failed", final: e instanceof Error ? e.message : String(e), session });
+      const why = e instanceof Error ? e.message : String(e);
+      return failed(why, contextOverflow(why), MAX_OUTPUT_TOKENS.test(why));
     } finally {
       polling.abort();
       // What the turn read before it ended is acknowledged first: the run's finish counts those comments as answered.

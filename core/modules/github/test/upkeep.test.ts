@@ -541,3 +541,107 @@ test("a red run's refused re-run stops the plan before a queued run is cancelled
   expect(sent(w).map((r) => path(r))).toEqual(["/repos/acme/api/actions/runs/82/rerun-failed-jobs"]);
   expect((await w.h.db.owner.pool.query('select run from "mod_github".rerun_queue')).rows).toEqual([]);
 }, 90_000);
+
+
+test("a short pass cuts the rerun queue cleanly, commits what it reached, keeps the rest and continues via github.due", async () => {
+  const runs = new Map(
+    Array.from({ length: 7 }, (_, i) => {
+      const id = 100 + i;
+      return [id, { id, workflow_id: 1, event: "pull_request", pull_requests: [{ number: 7 }], status: "completed", conclusion: "cancelled", run_attempt: 1, created_at: new Date(Date.now() - 10 * 60_000).toISOString(), head_sha: HEAD }] as const;
+    }),
+  );
+  g = await pool("publish", { publish: {} });
+  const w = g;
+  w.vendor.state.answer = (r) => {
+    const one = /^\/repos\/acme\/api\/actions\/runs\/(\d+)$/.exec(path(r));
+    if (one && r.method === "GET") return { status: 200, body: runs.get(Number(one[1])) ?? {} };
+    return { status: 201, body: {} };
+  };
+  for (const id of runs.keys()) await w.h.db.owner.pool.query('insert into "mod_github".rerun_queue (repo, number, head, run, attempt) values ($1, $2, $3, $4, $5)', ["acme/api", 7, HEAD, id, 1]);
+  const invoke = async (position: string, kind: string, deadlineMs: number) => {
+    const r = await w.h.host.workers.invoke("github", "subscriber:github.on_wait", { events: [{ position, kind, body: {} }] }, deadlineMs, {});
+    if (!("ok" in r)) throw new Error(`on_wait: ${r.why}`);
+    return r.value as { position: string; kind: string; event?: string; tool?: string; args?: Record<string, unknown> }[];
+  };
+  const calls = (effects: { kind: string; tool?: string; args?: Record<string, unknown> }[]) => effects.filter((e) => e.kind === "call" && e.tool === "github_rerun_run");
+  const due = (effects: { kind: string; event?: string }[]) => effects.filter((e) => e.kind === "emit" && e.event === "github.due");
+  const dueRows = async () => Number((await w.h.db.owner.pool.query('select count(*)::int as n from "mod_github".rerun_queue where retry_at <= now()')).rows[0]?.n);
+  const started = Date.now();
+  const first = await invoke("r1", "github.tick", 8_000);
+  expect(Date.now() - started).toBeLessThan(8_000);
+  expect(calls(first)).toHaveLength(5);
+  expect(due(first)).toHaveLength(1);
+  expect(new Set(calls(first).map((e) => Number(e.args?.run)))).toEqual(new Set([100, 101, 102, 103, 104]));
+  // Five rows committed their backoff and call; the remaining two wait for the continuation.
+  expect(await dueRows()).toBe(2);
+  const backedOff = (await w.h.db.owner.pool.query('select run from "mod_github".rerun_queue where retry_at > now() order by run')).rows.map((r) => Number(r.run));
+  expect(backedOff).toEqual([100, 101, 102, 103, 104]);
+  // The same tick delivered again returns its stored answer and does not work the rows again.
+  const again = await invoke("r1", "github.tick", 8_000);
+  expect(calls(again)).toHaveLength(5);
+  expect(due(again)).toHaveLength(1);
+  expect(await dueRows()).toBe(2);
+  // The continuation drains the rest, with no further due.
+  const rest = await invoke("r2", "github.due", 30_000);
+  expect(new Set(calls(rest).map((e) => Number(e.args?.run)))).toEqual(new Set([105, 106]));
+  expect(due(rest)).toHaveLength(0);
+  expect(await dueRows()).toBe(0);
+}, 90_000);
+
+test("a work pass without room leaves the rerun queue untouched and asks for the next pass", async () => {
+  g = await pool("publish", { publish: {} });
+  const w = g;
+  await w.h.db.owner.pool.query('insert into "mod_github".rerun_queue (repo, number, head, run, attempt) values ($1, $2, $3, $4, $5)', ["acme/api", 7, HEAD, 71, 1]);
+  const r = await w.h.host.workers.invoke("github", "subscriber:github.on_wait", { events: [{ position: "n1", kind: "github.tick", body: {} }] }, 7_000, {});
+  if (!("ok" in r)) throw new Error(`on_wait: ${r.why}`);
+  const effects = r.value as { kind: string; event?: string }[];
+  expect(effects.filter((e) => e.kind === "emit" && e.event === "github.due")).toHaveLength(1);
+  expect(effects.filter((e) => e.kind === "call")).toHaveLength(0);
+  expect((await w.h.db.owner.pool.query('select 1 from "mod_github".rerun_queue where repo = $1 and run = 71 and retry_at <= now()', ["acme/api"])).rowCount).toBe(1);
+  expect(sent(w)).toHaveLength(0);
+}, 60_000);
+
+
+test("a slow rerun read stops at its share, defers the row and leaves churn its turn", async () => {
+  let release!: () => void;
+  const held = new Promise<void>((r) => (release = r));
+  g = await pool("publish", { publish: {} });
+  const w = g;
+  const run = { id: 500, workflow_id: 1, event: "pull_request", pull_requests: [{ number: 7 }], status: "completed", conclusion: "cancelled", run_attempt: 1, created_at: new Date(Date.now() - 10 * 60_000).toISOString(), head_sha: HEAD };
+  w.vendor.state.answer = (r) => (path(r) === "/repos/acme/api/actions/runs/500" ? held.then(() => ({ status: 200, body: run })) : { status: 201, body: {} });
+  await w.h.db.owner.pool.query('insert into "mod_github".rerun_queue (repo, number, head, run, attempt) values ($1, $2, $3, $4, $5)', ["acme/api", 7, HEAD, 500, 1]);
+  // A 10 s call keeps the 5 s pass reserve plus the 2 s answer reserve: the rerun share is about 1.5 s, far less than a local 8 s read timeout would wait.
+  const started = Date.now();
+  let r: Awaited<ReturnType<typeof w.h.host.workers.invoke>>;
+  try {
+    r = await w.h.host.workers.invoke("github", "subscriber:github.on_wait", { events: [{ position: "s1", kind: "github.tick", body: {} }] }, 10_000, {});
+  } finally {
+    release();
+  }
+  if (!("ok" in r)) throw new Error(`on_wait: ${r.why}`);
+  const effects = r.value as { kind: string; event?: string }[];
+  expect(Date.now() - started).toBeLessThan(10_000);
+  expect(effects.filter((e) => e.kind === "emit" && e.event === "github.due")).toHaveLength(1);
+  expect(effects.filter((e) => e.kind === "call")).toHaveLength(0);
+  expect((await w.h.db.owner.pool.query('select tries, retry_at > now() + interval \'30 seconds\' as deferred from "mod_github".rerun_queue where repo = $1 and run = 500', ["acme/api"])).rows).toEqual([{ tries: 1, deferred: true }]);
+}, 60_000);
+
+test("a rediscovery obligation passes to the remaining rows for the same head", async () => {
+  g = await pool("publish", { publish: {} });
+  const w = g;
+  const runs = new Map([
+    [201, { id: 201, workflow_id: 1, event: "pull_request", pull_requests: [{ number: 7 }], status: "completed", conclusion: "cancelled", run_attempt: 2, created_at: new Date(Date.now() - 10 * 60_000).toISOString(), head_sha: HEAD }],
+    [202, { id: 202, workflow_id: 1, event: "pull_request", pull_requests: [{ number: 7 }], status: "completed", conclusion: "cancelled", run_attempt: 2, created_at: new Date(Date.now() - 10 * 60_000).toISOString(), head_sha: HEAD }],
+  ]);
+  w.vendor.state.answer = (r) => {
+    const one = /^\/repos\/acme\/api\/actions\/runs\/(\d+)$/.exec(path(r));
+    return one && runs.has(Number(one[1])) ? { status: 200, body: runs.get(Number(one[1])) } : { status: 201, body: {} };
+  };
+  // The row that carries the obligation drains before another row for the same head that does not.
+  await w.h.db.owner.pool.query('insert into "mod_github".rerun_queue (repo, number, head, run, attempt, more, queued_at, retry_at) values ($1, $2, $3, $4, $5, true, now() - interval \'2 minutes\', now() - interval \'2 minutes\'), ($1, $2, $3, $6, $5, false, now() - interval \'1 minute\', now() - interval \'1 minute\')', ["acme/api", 7, HEAD, 201, 1, 202]);
+  const r = await w.h.host.workers.invoke("github", "subscriber:github.on_wait", { events: [{ position: "m1", kind: "github.tick", body: {} }] }, 20_000, {});
+  if (!("ok" in r)) throw new Error(`on_wait: ${r.why}`);
+  const effects = r.value as { kind: string; tool?: string; args?: Record<string, unknown> }[];
+  expect(effects.filter((e) => e.kind === "call" && e.tool === "pr_rerun")).toHaveLength(1);
+  expect((await w.h.db.owner.pool.query('select 1 from "mod_github".rerun_queue where repo = $1 and head = $2', ["acme/api", HEAD])).rowCount).toBe(0);
+}, 60_000);

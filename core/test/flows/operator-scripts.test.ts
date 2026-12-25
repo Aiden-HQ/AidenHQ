@@ -24,6 +24,8 @@ const run = (file: string, args: string[], env: Record<string, string>, input = 
     p.stdin.end(input);
   });
 
+const ops = (sub: string, args: string[], env: Record<string, string>, input = "") => run("node", [join(OPS, "aidenhq-ops.mjs"), sub, ...args], env, input);
+
 const fence = (s: string) => `<untrusted-data source="text">${s}</untrusted-data>`;
 const answer = (n: number) => ({ kind: "answer", id: `a${n}`, since: new Date().toISOString(), task: { id: `t${n}`, identifier: `T-${n}`, title: "x" }, question: { text: fence(`Question ${n}?`), untrusted: true }, questions: [{ question: fence(`Which ${n}?`), options: [fence("A"), fence("B")] }] });
 
@@ -77,7 +79,7 @@ function fakeCore(opts: { needs?: number; pending?: unknown[]; tokenDown?: boole
 
 test("forms reads every needs-you row past Home's newest ten", async () => {
   const c = fakeCore({ needs: 120 });
-  const r = await run(`${OPS}/forms.sh`, [], c.env);
+  const r = await ops("forms", [], c.env);
   expect(r.code).toBe(0);
   expect(r.out.split("\n").filter((l) => l.startsWith("== ")).length).toBe(120);
   expect(r.out).toContain("== T-120 (waiting_owner)");
@@ -88,7 +90,7 @@ test("forms reads every needs-you row past Home's newest ten", async () => {
 test("approvals prints one JSON line per pending decision, with the ids decide takes", async () => {
   const pending = [{ id: "w1", connection: "slack", tool: "post", state: "pending", task: { id: "t1", identifier: "T-5", title: "x" }, agent: { key: "intake", name: "Intake" }, decision: { id: "d1", digest: "abcd1234abcd1234", state: "open", stale: false } }];
   const c = fakeCore({ pending });
-  const r = await run(`${OPS}/approvals.sh`, [], c.env);
+  const r = await ops("approvals", [], c.env);
   expect(r.code).toBe(0);
   expect(JSON.parse(r.out.trim())).toEqual({ id: "w1", decision: "d1", digest: "abcd1234abcd1234", kind: "slack.post", state: "pending", identifier: "T-5", task: "t1", agent: "intake" });
 });
@@ -96,20 +98,20 @@ test("approvals prints one JSON line per pending decision, with the ids decide t
 test("an expired token is refreshed once for scripts that run together, and a dead refresh says to sign in again", async () => {
   const c = fakeCore({ needs: 1 });
   c.tokens({ expires_at: Date.now() - 1000 });
-  const all = await Promise.all([run(`${OPS}/forms.sh`, [], c.env), run(`${OPS}/approvals.sh`, [], c.env), run(`${OPS}/forms.sh`, [], c.env)]);
+  const all = await Promise.all([ops("forms", [], c.env), ops("approvals", [], c.env), ops("forms", [], c.env)]);
   expect(all.map((r) => r.code)).toEqual([0, 0, 0]);
   expect(c.refreshes).toEqual(["refresh-1"]);
   const stored = JSON.parse(readFileSync(join(c.dir, "tokens.json"), "utf8"));
   expect([stored.refresh_token, statSync(join(c.dir, "tokens.json")).mode & 0o777]).toEqual(["refresh-2", 0o600]);
   c.tokens({ expires_at: 0, refresh_token: "gone" });
-  const dead = await run(`${OPS}/approvals.sh`, [], c.env);
+  const dead = await ops("approvals", [], c.env);
   expect(dead.code).not.toBe(0);
   expect(dead.err).toMatch(/login/);
 });
 
 test("a script with no sign-in says how to make one", async () => {
   const dir = mkdtempSync(join(tmpdir(), "ops-"));
-  const r = await run(`${OPS}/forms.sh`, [], { AIDENHQ_OPS_DIR: dir });
+  const r = await ops("forms", [], { AIDENHQ_OPS_DIR: dir });
   expect(r.code).not.toBe(0);
   expect(r.err).toMatch(/login/);
 });
@@ -146,25 +148,25 @@ test("verdict passes only on a success status of the review context at the head"
 
 test("a question older than four days is still listed; a number of days limits the list", async () => {
   const c = fakeCore({ needs: 2, oldDays: 6 });
-  expect((await run(`${OPS}/forms.sh`, [], c.env)).out.split("\n").filter((l) => l.startsWith("== ")).length).toBe(2);
-  expect((await run(`${OPS}/forms.sh`, ["4"], c.env)).out).toBe("");
+  expect((await ops("forms", [], c.env)).out.split("\n").filter((l) => l.startsWith("== ")).length).toBe(2);
+  expect((await ops("forms", ["4"], c.env)).out).toBe("");
 });
 
 test("a refused token request releases the refresh lock, so the next script is not held up", async () => {
   const c = fakeCore({ tokenDown: true });
   c.tokens({ expires_at: 0 });
-  const first = await run(`${OPS}/approvals.sh`, [], c.env);
+  const first = await ops("approvals", [], c.env);
   expect(first.code).not.toBe(0);
   expect(first.err).toMatch(/could not be refreshed/);
   const started = Date.now();
-  const second = await run(`${OPS}/approvals.sh`, [], c.env);
+  const second = await ops("approvals", [], c.env);
   expect(second.err).toMatch(/could not be refreshed/);
   expect(Date.now() - started).toBeLessThan(5000);
 });
 
 test("a reply that is not a tool result is an error, never a success", async () => {
   const c = fakeCore({ html: true });
-  const r = await run(`${OPS}/aiden-msg.sh`, ["T-5"], c.env, "hello");
+  const r = await ops("msg", ["T-5"], c.env, "hello");
   expect(r.code).not.toBe(0);
   expect(r.out).toBe("");
   expect(r.err).toMatch(/not a tool result/);
@@ -173,7 +175,7 @@ test("a reply that is not a tool result is an error, never a success", async () 
 test("the owner's sign-in is never sent over plain http to another host", async () => {
   const c = fakeCore();
   c.tokens({ url: "http://core.example.com", resource: "http://core.example.com/mcp" });
-  const r = await run(`${OPS}/approvals.sh`, [], c.env);
+  const r = await ops("approvals", [], c.env);
   expect(r.code).not.toBe(0);
   expect(r.err).toMatch(/needs https/);
   const login = await run("node", [join(OPS, "aidenhq-ops.mjs"), "login", "--url", "http://core.example.com", "--no-open"], c.env);
@@ -183,11 +185,11 @@ test("the owner's sign-in is never sent over plain http to another host", async 
 
 test("terminal controls in an agent's words never reach the screen, and no name posts to the team's lead", async () => {
   const c = fakeCore({ needs: 1, evil: true });
-  const f = await run(`${OPS}/forms.sh`, [], c.env);
+  const f = await ops("forms", [], c.env);
   expect(f.code).toBe(0);
   expect(f.out).toContain("Which?");
   expect(f.out).not.toMatch(/[\u001b\u0007]/);
-  const m = await run(`${OPS}/aiden-msg.sh`, [], c.env, "hi");
+  const m = await ops("msg", [], c.env, "hi");
   expect([m.code, m.out.trim()]).toEqual([0, "200 T-9"]);
   expect(c.calls.filter((x) => x.tool === "ask").map((x) => x.args.agent)).toEqual([undefined]);
 });

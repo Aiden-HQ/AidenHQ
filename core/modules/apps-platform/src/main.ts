@@ -1,10 +1,9 @@
 import { defineModule } from "@aidenhq/core-sdk";
-import { deploy, list, logs, restart, rollback, show } from "./deploy.ts";
+import { deploy, deployCurrent, list, logs, restart, rollback, show } from "./deploy.ts";
 import { dataDeclared, dataTools } from "./data.ts";
 import { appIncident } from "./incidents.ts";
 import { writeStatus } from "./status.ts";
 import { statefulArgs } from "./stateful.ts";
-import { previewCheck } from "./previews.ts";
 import { appCheck, appView, pageCanary, webView } from "./render.ts";
 
 export { replaceAsk } from "./deploy.ts";
@@ -24,14 +23,9 @@ export default defineModule({
       app_restart: (input, ctx) => restart(input, ctx),
       app_rollback: (input, ctx) => rollback(input, ctx),
       app_incident: (input, ctx) => appIncident(input, ctx),
+      deploy_current: (input, ctx) => deployCurrent(input, ctx),
       ...dataTools,
     },
   },
   hooks: { tools: () => ({ apps: dataDeclared }), args: statefulArgs, status: writeStatus },
-  ops: {
-    preview: (rest, input, ctx) => {
-      if (rest !== "check") throw new Error(`apps-platform has no op preview:${rest}`);
-      return previewCheck(input, ctx);
-    },
-  },
 });

@@ -1,9 +1,11 @@
 import type { HostApi } from "@aidenhq/core-sdk";
-import { z } from "@aidenhq/core-sdk";
+import { isPassCut, passRead, z } from "@aidenhq/core-sdk";
+import { Changed, reconcileBuilds } from "./builds.ts";
+import { inPass, passTx, WRITE_RESERVE_MS } from "./pass.ts";
 import { pendingDeploys } from "./pending.ts";
-import { DUE, due, type DueEffect } from "./util.ts";
+import { DUE, DueFields, due, type DueEffect } from "./util.ts";
 
-// Pull request previews (ported from legacy apps-mcp previews.ts): the newest PER_APP open PRs of each app that gets previews
+// Pull request previews: the newest PER_APP open PRs of each app that gets previews
 // (the kernel says which: `apps.previewable`) run at their heads; every other preview goes. Only same-repository PRs into the
 // app's deploy branch. The kernel runs each one in the background (core/src/apps/app-previews.ts), so this subscriber only
 // says what should run, and each PR gets one note with its preview's address, rewritten as it changes. A failed preview says
@@ -13,7 +15,7 @@ import { DUE, due, type DueEffect } from "./util.ts";
 //   on_previews   the module's tick or `apps-platform.due` (a pass), and the kernel's word on a note (one GitHub didn't take is said again next pass)
 
 type Query = HostApi["db"]["query"];
-export type Effect = { position: string; kind: "call"; connection: string; tool: string; args: Record<string, unknown>; ref?: string | undefined; of?: string[] | undefined } | DueEffect;
+export type Effect = { position: string; kind: "call"; connection: string; tool: string; args: Record<string, unknown>; ref?: string | undefined; of?: string[] | undefined } | DueEffect | z.infer<typeof Changed>;
 
 const PER_APP = 3;
 const SHA = /^[0-9a-f]{40}$/;
@@ -31,7 +33,8 @@ const Live = z.object({ previews: z.array(z.object({ name: z.string(), app: z.st
 const Outcome = z.object({ ref: z.string(), outcome: z.string() }).loose();
 const Stored = z.array(z.union([
   z.object({ position: z.string(), kind: z.literal("call"), connection: z.string(), tool: z.string(), args: z.record(z.string(), z.unknown()), ref: z.string().optional(), of: z.array(z.string()).optional() }),
-  z.object({ position: z.string(), kind: z.literal("emit"), event: z.literal(DUE), body: z.record(z.string(), z.never()) }),
+  z.object({ position: z.string(), kind: z.literal("emit"), event: z.literal(DUE), body: DueFields }),
+  Changed,
 ]));
 
 /** The note a preview's PR gets: its address, why it didn't come up, or that it is gone. */
@@ -76,89 +79,23 @@ async function record(q: Query, kind: string, body: unknown): Promise<void> {
   else if (kind.startsWith("pull_request.")) await put({ ...d, number: d.number });
 }
 
-/** One pass: what should run, runs; the rest goes; each PR's note follows its preview. Effects are keyed to `position`. */
-async function pass(q: Query, ctx: HostApi, position: string): Promise<Effect[]> {
-  const { apps } = Previewable.parse(await ctx.host("apps.previewable", {}));
-  const { previews: live } = Live.parse(await ctx.host("apps.previews", {}));
-  const want = new Map<string, { app: string; pr: number; sha: string; repo: string }>();
-  // A note carried from legacy waits for its repository's baseline: until then an empty `prs` there means unknown, not closed.
-  const known = new Set((await q("select repo from prs_known")).rows.map((r) => String(r.repo)));
-  const repoOf = new Map(apps.map((a) => [a.app, a.repo]));
-  for (const a of apps) {
-    const { rows } = await q("select number, head from prs where repo = $1 and base_ref = $2 and not fork and head is not null order by number desc limit $3", [a.repo.toLowerCase(), a.branch, PER_APP]);
-    for (const r of rows) want.set(name(a.app, Number(r.number)), { app: a.app, pr: Number(r.number), sha: String(r.head), repo: a.repo });
-  }
-  const notes = new Map((await q("select name, app, pr, repo, said, comment from previews")).rows.map((r) => [String(r.name), r]));
-  const out: Effect[] = [];
-  const say = (n: { app: string; pr: number; repo: string; comment?: unknown }, body: string, ref?: string) =>
-    out.push({ position, kind: "call", ...NOTE, args: { repo: n.repo, number: n.pr, marker: marker(n.app), body: `<!-- ${marker(n.app)} -->\n${body}`, ...(typeof n.comment === "string" || typeof n.comment === "number" ? { comment: Number(n.comment), starts: "**Preview** of `" } : {}) }, ...(ref ? { ref } : {}) });
-
-  // Gone: its PR closed or merged, fell out of the newest, or its app no longer gets previews. Its note says so, and the row
-  // stays (`said` gone:<sha>) until GitHub took it: a refused or failed post is said again on the next pass.
-  for (const p of live) if (!want.has(p.name) && p.state !== "removing") await ctx.host("apps.preview_remove", { app: p.app, pr: p.pr });
-  for (const [n, row] of notes) {
-    if (want.has(n)) continue;
-    const said = typeof row.said === "string" ? row.said : null;
-    if (said?.startsWith(GONE)) continue;
-    const at = repoOf.get(String(row.app));
-    if (said?.endsWith(":carried") && at && !known.has(at.toLowerCase())) continue;
-    const repo = typeof row.repo === "string" ? row.repo : at;
-    const sha = live.find((p) => p.name === n)?.sha ?? said?.split(":")[0];
-    if (!repo || !sha || !SHA.test(sha) || (said === null && row.comment === null)) {
-      await q("delete from previews where name = $1", [n]);
-      continue;
-    }
-    say({ app: String(row.app), pr: Number(row.pr), repo, comment: row.comment }, noteBody({ app: String(row.app), sha, state: "removed" }), `preview:${n}:${GONE}${sha}`);
-    await q("update previews set said = $2, repo = $3 where name = $1", [n, `${GONE}${sha}`, repo]);
-  }
-  for (const [n, w] of want) {
-    // A PR back while its removal note waits: its note is said afresh.
-    await q(`insert into previews (name, app, pr, repo) values ($1, $2, $3, $4) on conflict (name) do update set repo = excluded.repo, said = case when previews.said like '${GONE}%' then null else previews.said end`, [n, w.app, w.pr, w.repo]);
-    try {
-      await ctx.host("apps.preview_put", { app: w.app, pr: w.pr, sha: w.sha });
-    } catch (e) {
-      // One PR the kernel won't preview (its name too long) never holds up the others.
-      console.error(`apps: preview ${n} not started`, e);
-    }
-    // The note follows what the kernel last reported for this head: its address once healthy, or why it failed.
-    const p = live.find((x) => x.name === n && x.sha === w.sha && (x.state === "healthy" || x.state === "failed" || x.state === "unknown"));
-    // Its address is part of what was said: a host the owner moved is said again.
-    const key = p ? `${w.sha}:${p.state}:${digest(p.url ?? "")}` : undefined;
-    const note = notes.get(n);
-    if (!p || !key || note?.said === key) continue;
-    say({ ...w, comment: note?.comment }, noteBody({ app: w.app, sha: w.sha, state: p.state === "healthy" ? "healthy" : "failed", url: p.url, reason: p.reason }), `preview:${n}:${key}`);
-    await q("update previews set said = $2 where name = $1", [n, key]);
-  }
-  return out;
-}
-
-/**
- * `preview:check`: the identity gate on a preview's new generation, before the kernel routes it (legacy apps-mcp deploy.ts
- * preview()): the kernel's own plain-HTTP gate, so it runs on every install. `fault`: the platform couldn't run it, so the kernel
- * tries the same head again.
- */
-export async function previewCheck(input: unknown, ctx: HostApi): Promise<{ ok: boolean; why?: string; fault?: true }> {
-  const { name: preview, gen } = z.object({ name: z.string(), gen: z.number().int().positive() }).parse(input);
-  let v: unknown;
-  try {
-    v = await ctx.host("apps.identity", { name: preview, gen });
-  } catch (e) {
-    return { ok: false, fault: true, why: `not checked: ${(e instanceof Error ? e.message : String(e)).slice(0, 160)}` };
-  }
-  const r = z.object({ ok: z.boolean(), findings: z.array(z.object({ what: z.string(), verdict: z.string().optional() }).loose()) }).loose().parse(v);
-  if (r.ok) return { ok: true };
-  const f = r.findings[0];
-  // A request that got no answer proves nothing either way: the head is checked again, never failed for it.
-  if (f?.verdict === "unconfirmed") return { ok: false, fault: true, why: `not checked: ${f.what}` };
-  return { ok: false, why: f?.what ?? "couldn't confirm the app refuses requests without the platform's sign-in" };
-}
-
-/** Each event once, by its position, with the effects its first delivery owed; `fn` runs for the batch's new ones. */
-async function once(ctx: HostApi, input: unknown, fn: (q: Query, events: z.infer<typeof Delivered>[]) => Promise<Effect[]>, event = false): Promise<Effect[]> {
-  const events = z.object({ events: z.array(z.unknown()) }).catch({ events: [] }).parse(input).events.flatMap((v) => {
+const parseEvents = (input: unknown): z.infer<typeof Delivered>[] =>
+  z.object({ events: z.array(z.unknown()) }).catch({ events: [] }).parse(input).events.flatMap((v) => {
     const e = Delivered.safeParse(v);
     return e.success ? [e.data] : [];
   });
+
+/** `subscriber:apps-platform.on_github` (database only): the open PRs follow the feed, and the pass is asked for. */
+export const onGithub = (input: unknown, ctx: HostApi) =>
+  onceEvent(ctx, input, async (q, events) => {
+    for (const e of events) await record(q, e.kind, e.body);
+    const last = events.at(-1);
+    return last ? [due(last.position)] : [];
+  });
+
+/** Each feed event once, by its position, with the effects its first delivery owed. */
+async function onceEvent(ctx: HostApi, input: unknown, fn: (q: Query, events: z.infer<typeof Delivered>[]) => Promise<Effect[]>): Promise<Effect[]> {
+  const events = parseEvents(input);
   return ctx.db.tx(async ({ query: q }) => {
     // One pass at a time: the feed's subscriber and the tick never both say a note.
     await q("select pg_advisory_xact_lock(hashtext('apps-platform:previews'))");
@@ -172,7 +109,7 @@ async function once(ctx: HostApi, input: unknown, fn: (q: Query, events: z.infer
         const stored = Stored.parse(prior.effects);
         const calls = stored.filter((x) => x.kind === "call");
         // An event delivery returns no call: a note stored before event deliveries were database only is owed to the pass, which sends it once.
-        if (!event || !calls.length) out.push(...stored);
+        if (!calls.length) out.push(...stored);
         else {
           for (const [i, c] of calls.entries()) await q("insert into preview_owed (position, seq, effect) values ($1, $2, $3) on conflict do nothing", [e.position, i, JSON.stringify(c)]);
           const rest = stored.filter((x) => x.kind !== "call");
@@ -188,34 +125,244 @@ async function once(ctx: HostApi, input: unknown, fn: (q: Query, events: z.infer
   });
 }
 
-/** `subscriber:apps-platform.on_github` (database only): the open PRs follow the feed, and the pass is asked for. */
-export const onGithub = (input: unknown, ctx: HostApi) =>
-  once(ctx, input, async (q, events) => {
-    for (const e of events) await record(q, e.kind, e.body);
-    const last = events.at(-1);
-    return last ? [due(last.position)] : [];
-  }, true);
-
-/** `subscriber:apps-platform.on_previews`: the tick or `apps-platform.due` runs a pass; a note that failed to post is said again on the next one. */
-export const onPreviews = (input: unknown, ctx: HostApi) =>
-  once(ctx, input, async (q, events) => {
-    for (const e of events) {
-      const o = e.kind === "call.outcome" ? Outcome.safeParse(e.body) : undefined;
-      const m = o?.success ? /^preview:([a-z][a-z0-9-]*-pr-[0-9]+):(.+)$/.exec(o.data.ref) : null;
-      if (!o?.success || !m) continue;
-      const [, name, key] = m;
-      // Sent, or perhaps sent (unknown): a removal note's row goes; a note GitHub didn't take is said again on the next pass.
-      const sent = o.data.outcome === "delivered" || o.data.outcome === "unknown";
-      if (key?.startsWith(GONE)) await q(sent ? "delete from previews where name = $1 and said = $2" : "update previews set said = $3 where name = $1 and said = $2", [name, key, ...(sent ? [] : [`${key.slice(GONE.length)}:retry`])]);
-      else if (!sent) await q("update previews set said = null where name = $1 and said = $2", [name, key]);
-    }
-    // The module's other tick (health) is not a preview pass.
-    const tick = events.findLast((e) => e.kind.endsWith(".tick") && z.object({ name: z.string() }).safeParse(e.body).data?.name === "previews");
-    if (tick) await pendingDeploys(q, ctx);
-    const asked = tick ?? events.findLast((e) => e.kind === DUE);
-    if (!asked) return [];
-    // The notes an event delivery owes (stored before event deliveries were database only) go out with this pass, once: their rows go in this transaction.
-    const owed = (await q("delete from preview_owed returning position, seq, effect")).rows.sort((a, b) => Number(BigInt(String(a.position)) - BigInt(String(b.position))) || Number(a.seq) - Number(b.seq));
-    const sent = owed.flatMap((r) => Stored.parse([r.effect]).map((c) => ({ ...c, position: asked.position, of: [String(r.position)] })));
-    return [...sent, ...(await pass(q, ctx, asked.position))];
+const emptyReceipts = async (ctx: HostApi, events: { position: string }[]) => {
+  await passTx(ctx, "storing the preview tick's receipts", async (q) => {
+    await q("select pg_advisory_xact_lock(hashtext('apps-platform:previews'))");
+    await q(`delete from preview_deliveries where at < now() - interval '${KEEP_DELIVERIES}'`);
+    for (const e of events) await q("insert into preview_deliveries (position, effects) values ($1, $2) on conflict (position) do nothing", [e.position, JSON.stringify([])]);
   });
+};
+
+/** `subscriber:apps-platform.on_previews`: the tick or `apps-platform.due` runs a pass; a note that failed to post is said again on the next one.
+ *  Host calls stay outside every transaction; the pass's rows and receipts commit together at the end. */
+export async function onPreviews(input: unknown, ctx: HostApi, by?: number): Promise<{ effects: Effect[]; more: boolean }> {
+  const events = parseEvents(input);
+  if (!events.length) return { effects: [], more: false };
+  let priorRows: Record<string, unknown>[];
+  try {
+    priorRows = (await passRead(ctx, "reading the preview deliveries", () => ctx.db.query("select position, effects, more from preview_deliveries where position = any($1::text[])", [events.map((e) => e.position)]))).rows;
+  } catch (err) {
+    if (isPassCut(err)) return { effects: [], more: true };
+    throw err;
+  }
+  const prior = new Map(priorRows.map((r) => [String(r.position), { effects: Stored.parse(r.effects), more: r.more === true }]));
+  const out: Effect[] = [];
+  const fresh: z.infer<typeof Delivered>[] = [];
+  let priorMore = false;
+  for (const e of events) {
+    const p = prior.get(e.position);
+    if (!p) {
+      fresh.push(e);
+      continue;
+    }
+    out.push(...p.effects);
+    if (p.more) priorMore = true;
+  }
+  if (!fresh.length) return { effects: out, more: priorMore };
+
+  // Call outcomes are small database updates: they run even when the pass has no room for host calls.
+  for (const e of fresh) {
+    if (e.kind !== "call.outcome") continue;
+    const o = Outcome.safeParse(e.body);
+    const m = o.success ? /^preview:([a-z][a-z0-9-]*-pr-[0-9]+):(.+)$/.exec(o.data.ref) : null;
+    if (!o.success || !m) continue;
+    const [, n, key] = m;
+    // Sent, or perhaps sent (unknown): a removal note's row goes; a note GitHub didn't take is said again on the next pass.
+    const sent = o.data.outcome === "delivered" || o.data.outcome === "unknown";
+    if (key?.startsWith(GONE)) await ctx.db.query(sent ? "delete from previews where name = $1 and said = $2" : "update previews set said = $3 where name = $1 and said = $2", [n, key, ...(sent ? [] : [`${key.slice(GONE.length)}:retry`])]);
+    else if (!sent) await ctx.db.query("update previews set said = null where name = $1 and said = $2", [n, key]);
+  }
+
+  // The module's other tick (health) is not a preview pass.
+  const tick = fresh.findLast((e) => e.kind.endsWith(".tick") && z.object({ name: z.string() }).safeParse(e.body).data?.name === "previews");
+  const asked = tick ?? fresh.findLast((e) => e.kind === DUE);
+  if (!asked) {
+    try {
+      await emptyReceipts(ctx, fresh);
+    } catch (err) {
+      if (!isPassCut(err)) throw err;
+    }
+    return { effects: out, more: priorMore };
+  }
+  if (!inPass(ctx, by)) return { effects: out, more: true };
+
+  let pendingMore = false;
+  try {
+    if (await pendingDeploys(ctx, by, Boolean(tick))) pendingMore = true;
+  } catch (err) {
+    if (isPassCut(err)) pendingMore = true;
+    else throw err;
+  }
+  const result = await runPreviewPass(ctx, asked.position, fresh, { by, pendingMore });
+  if (!result) return { effects: out, more: true };
+  return { effects: [...out, ...result.effects], more: result.more || priorMore };
+}
+
+type Op = { sql: string; params: unknown[] };
+
+/** One preview pass: host reads and preview_put/preview_remove outside the transaction, then one short transaction commits state and receipts. */
+async function runPreviewPass(ctx: HostApi, position: string, fresh: z.infer<typeof Delivered>[], o: { by?: number | undefined; pendingMore: boolean }): Promise<{ effects: Effect[]; more: boolean } | null> {
+  const { by, pendingMore } = o;
+  let plan: z.infer<typeof Previewable>;
+  let live: z.infer<typeof Live>["previews"];
+  try {
+    plan = Previewable.parse(await passRead(ctx, "reading previewable apps", () => ctx.host("apps.previewable", {})));
+    live = Live.parse(await passRead(ctx, "reading live previews", () => ctx.host("apps.previews", {}))).previews;
+  } catch (err) {
+    if (isPassCut(err)) return null;
+    throw err;
+  }
+
+  let snap: { known: Set<string>; notes: Map<string, Record<string, unknown>>; want: Map<string, { app: string; pr: number; sha: string; repo: string }>; previewCursor: { after: string; retry: string } };
+  try {
+    snap = await passTx(ctx, "reading preview state", async (q) => {
+      const known = new Set((await q("select repo from prs_known")).rows.map((r) => String(r.repo)));
+      const notes = new Map((await q("select name, app, pr, repo, said, comment from previews")).rows.map((r) => [String(r.name), r]));
+      const cursorRow = (await q("select after, retry from preview_cursor where id")).rows[0];
+      const previewCursor = { after: String(cursorRow?.after ?? ""), retry: String(cursorRow?.retry ?? "") };
+      const want = new Map<string, { app: string; pr: number; sha: string; repo: string }>();
+      if (plan.apps.length) {
+        const { rows } = await q(
+          `select a.app, a.repo, p.number, p.head
+           from unnest($1::text[], $2::text[], $3::text[]) as a(app, repo, branch)
+           join lateral (
+             select number, head from prs
+             where repo = lower(a.repo) and base_ref = a.branch and not fork and head is not null
+             order by number desc limit $4
+           ) p on true`,
+          [plan.apps.map((a) => a.app), plan.apps.map((a) => a.repo), plan.apps.map((a) => a.branch), PER_APP],
+        );
+        for (const r of rows) want.set(name(String(r.app), Number(r.number)), { app: String(r.app), pr: Number(r.number), sha: String(r.head), repo: String(r.repo) });
+      }
+      return { known, notes, want, previewCursor };
+    });
+  } catch (err) {
+    if (isPassCut(err)) return null;
+    throw err;
+  }
+
+  const repoOf = new Map(plan.apps.map((a) => [a.app, a.repo]));
+  const ops: Op[] = [];
+  const noteEffects: Effect[] = [];
+  const say = (n: { app: string; pr: number; repo: string; comment?: unknown }, body: string, ref?: string) =>
+    noteEffects.push({ position, kind: "call", ...NOTE, args: { repo: n.repo, number: n.pr, marker: marker(n.app), body: `<!-- ${marker(n.app)} -->\n${body}`, ...(typeof n.comment === "string" || typeof n.comment === "number" ? { comment: Number(n.comment), starts: "**Preview** of `" } : {}) }, ...(ref ? { ref } : {}) });
+  let passMore = false;
+
+  // Gone: its PR closed or merged, fell out of the newest, or its app no longer gets previews.
+  for (const p of live) {
+    if (snap.want.has(p.name) || p.state === "removing") continue;
+    if (!inPass(ctx, by)) {
+      passMore = true;
+      break;
+    }
+    try {
+      await passRead(ctx, `removing preview ${p.name}`, () => ctx.host("apps.preview_remove", { app: p.app, pr: p.pr }));
+    } catch (err) {
+      if (isPassCut(err)) {
+        passMore = true;
+        break;
+      }
+      throw err;
+    }
+  }
+
+  // Its note says so, and the row stays (`said` gone:<sha>) until GitHub took it: a refused or failed post is said again on the next pass.
+  for (const [n, row] of snap.notes) {
+    if (snap.want.has(n)) continue;
+    if (!inPass(ctx, by)) {
+      passMore = true;
+      break;
+    }
+    const said = typeof row.said === "string" ? row.said : null;
+    if (said?.startsWith(GONE)) continue;
+    const at = repoOf.get(String(row.app));
+    if (said?.endsWith(":carried") && at && !snap.known.has(at.toLowerCase())) continue;
+    const repo = typeof row.repo === "string" ? row.repo : at;
+    const sha = live.find((p) => p.name === n)?.sha ?? said?.split(":")[0];
+    if (!repo || !sha || !SHA.test(sha) || (said === null && row.comment === null)) {
+      ops.push({ sql: "delete from previews where name = $1", params: [n] });
+      continue;
+    }
+    say({ app: String(row.app), pr: Number(row.pr), repo, comment: row.comment }, noteBody({ app: String(row.app), sha, state: "removed" }), `preview:${n}:${GONE}${sha}`);
+    ops.push({ sql: "update previews set said = $2, repo = $3 where name = $1", params: [n, `${GONE}${sha}`, repo] });
+  }
+
+  let wantCursor = snap.previewCursor.after;
+  let retry = snap.previewCursor.retry;
+  if (retry && !snap.want.has(retry)) retry = "";
+  let nextRetry = retry;
+  let wantMore = false;
+  // Entries settle in name order. A put that succeeds, is refused, or is not needed advances the cursor. A put cut by the
+  // deadline is left unsettled and retried once by the next continuation (`retry`); if it is cut again the cursor moves
+  // past it, so a stuck prefix cannot starve later previews. The cursor clears when the sweep finishes, so a settled entry
+  // cut by the deadline is tried again on the next sweep.
+  for (const [n, w] of [...snap.want.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+    const retrying = retry === n;
+    const skipPut = !retrying && n <= wantCursor;
+    if (!inPass(ctx, by)) {
+      passMore = true;
+      wantMore = true;
+      break;
+    }
+    if (retrying) nextRetry = "";
+    const note = snap.notes.get(n);
+    // A PR back while its removal note waits: its note is said afresh.
+    if (!note || String(note.repo ?? "") !== w.repo || (typeof note.said === "string" && note.said.startsWith(GONE))) {
+      ops.push({ sql: `insert into previews (name, app, pr, repo) values ($1, $2, $3, $4) on conflict (name) do update set repo = excluded.repo, said = case when previews.said like '${GONE}%' then null else previews.said end`, params: [n, w.app, w.pr, w.repo] });
+    }
+    const current = live.find((x) => x.name === n && x.sha === w.sha);
+    if (!skipPut && (!current || current.state === "unknown" || current.state === "removing")) {
+      try {
+        await passRead(ctx, `starting preview ${n}`, () => ctx.host("apps.preview_put", { app: w.app, pr: w.pr, sha: w.sha }));
+      } catch (err) {
+        if (isPassCut(err)) {
+          passMore = true;
+          wantMore = true;
+          if (retrying) wantCursor = n;
+          else nextRetry = n;
+          break;
+        }
+        // One PR the kernel won't preview (its name too long) never holds up the others.
+        console.error(`apps: preview ${n} not started`, err);
+      }
+    }
+    if (n > wantCursor) wantCursor = n;
+    // The note follows what the kernel last reported for this head: its address once healthy, or why it failed.
+    const p = live.find((x) => x.name === n && x.sha === w.sha && (x.state === "healthy" || x.state === "failed" || x.state === "unknown"));
+    // Its address is part of what was said: a host the owner moved is said again.
+    const key = p ? `${w.sha}:${p.state}:${digest(p.url ?? "")}` : undefined;
+    if (!p || !key || note?.said === key) continue;
+    say({ ...w, comment: note?.comment }, noteBody({ app: w.app, sha: w.sha, state: p.state === "healthy" ? "healthy" : "failed", url: p.url, reason: p.reason }), `preview:${n}:${key}`);
+    ops.push({ sql: "update previews set said = $2 where name = $1", params: [n, key] });
+  }
+
+  const buildMore = await reconcileBuilds(ctx, by);
+
+  try {
+    return await passTx(ctx, "saving the preview pass", async (q) => {
+      await q("select pg_advisory_xact_lock(hashtext('apps-platform:previews'))");
+      await q(`delete from preview_deliveries where at < now() - interval '${KEEP_DELIVERIES}'`);
+      // The notes an event delivery owes (stored before event deliveries were database only) go out with this pass, once.
+      const owed = (await q("delete from preview_owed returning position, seq, effect")).rows.sort((a, b) => Number(BigInt(String(a.position)) - BigInt(String(b.position))) || Number(a.seq) - Number(b.seq));
+      const sent: Effect[] = [];
+      for (const r of owed) {
+        const c = Stored.parse([r.effect])[0];
+        if (!c) continue;
+        sent.push(c.kind === "call" ? { ...c, position, of: [String(r.position)] } : { ...c, position });
+      }
+      const changed = (await q("select id, app from build_changes order by build_key, id limit 100")).rows;
+      if (changed.length) await q("delete from build_changes where id = any($1::bigint[])", [changed.map((r) => Number(r.id))]);
+      const changedEffects: Effect[] = changed.map((r) => ({ position, kind: "emit" as const, event: "app.changed", body: { app: String(r.app) } }));
+      if (wantMore) await q("insert into preview_cursor (id, after, retry) values (true, $1, $2) on conflict (id) do update set after = excluded.after, retry = excluded.retry", [wantCursor, nextRetry]);
+      else await q("delete from preview_cursor where id");
+      for (const op of ops) await q(op.sql, op.params);
+      const effects: Effect[] = [...sent, ...changedEffects, ...noteEffects];
+      const more = passMore || buildMore || pendingMore || changed.length === 100;
+      for (const e of fresh) await q("insert into preview_deliveries (position, effects, more) values ($1, $2, $3)", [e.position, JSON.stringify(effects.filter((x) => x.position === e.position)), e.position === position ? more : false]);
+      return { effects, more };
+    }, { reserve: WRITE_RESERVE_MS });
+  } catch (err) {
+    if (isPassCut(err)) return null;
+    throw err;
+  }
+}

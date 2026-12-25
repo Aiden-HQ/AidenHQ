@@ -2,12 +2,14 @@
 // period before, the install's spend limits), spend over time by model (by the hour or the day), by model and by agent; picking a model
 // or an agent shows where its money went (its costliest tasks and runs). The range (24 hours to a custom From and To), the grouping and
 // the pick are in the address: `?range=7d&bucket=hour&agent=<id>`.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { SignInRequired } from "./kernel";
 import { agentsApi, type CostLedger, type CostsQuery, type CostTop } from "./kernel-agents";
 import { Segmented } from "./ui";
 import { cap, usdTotal as usd } from "./format";
+import { when, errText } from "./util";
+import { clockOpts } from "./time-format";
+import { hashQuery, replaceHash, useHash } from "./route";
 
 type Period = CostLedger["overview"]["today"];
 const RANGES = [["24h", "24 hours"], ["7d", "7 days"], ["14d", "14 days"], ["30d", "30 days"], ["custom", "Custom"]] as const;
@@ -21,20 +23,20 @@ const compact = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)}B` : n >= 1e6
 const pct = (x: number) => (x > 0 && x < 0.005 ? "<1%" : `${Math.round(x * 100)}%`);
 const short = (model: string) => model.replace(/^openrouter\//, "").split("/").pop()!.replace(/^~/, "");
 
-function readHash(): View {
-  const q = new URLSearchParams(location.hash.split("?")[1] ?? "");
+function readHash(hash: string): View {
+  const q = hashQuery(hash);
   // `days=7` is how an older link names a range.
   const range = RANGES.find(([k]) => k === q.get("range"))?.[0] ?? RANGES.find(([k]) => k !== "custom" && DAYS[k] === Number(q.get("days")))?.[0] ?? "7d";
   const b = q.get("bucket");
   return { range, from: q.get("from") ?? ymd(Date.now() - 6 * DAY), to: q.get("to") ?? ymd(Date.now()), bucket: b === "hour" || b === "day" ? b : null, agent: q.get("agent"), model: q.get("model") };
 }
 function writeHash(v: View) {
-  const q = new URLSearchParams({ range: v.range });
-  if (v.range === "custom") (q.set("from", v.from), q.set("to", v.to));
+  // From and To ride along on a preset too, so a custom range picked again after it keeps its days.
+  const q = new URLSearchParams({ range: v.range, from: v.from, to: v.to });
   if (v.bucket) q.set("bucket", v.bucket);
   if (v.agent) q.set("agent", v.agent);
   else if (v.model) q.set("model", v.model);
-  history.replaceState(null, "", `#/agents/costs?${q}`);
+  replaceHash(`#/agents/costs?${q}`);
 }
 /** The window the kernel is asked for; a custom range is whole UTC days, its end cut to now by the kernel. */
 const queryOf = (v: View): CostsQuery | null => {
@@ -66,15 +68,11 @@ const SLOTS = 6;
 const colourOf = (order: string[]) => (model: string) => (order.indexOf(model) >= 0 && order.indexOf(model) < SLOTS ? `var(--cost-s${order.indexOf(model) + 1})` : "var(--cost-other)");
 const seriesKey = (order: string[], model: string) => (order.indexOf(model) >= 0 && order.indexOf(model) < SLOTS ? model : "Other");
 
-export function CostsView({ onSignIn }: { onSignIn: () => void }) {
-  const [view, setView] = useState<View>(readHash);
-  const set = (patch: Partial<View>) => setView((v) => { const next = { ...v, ...patch }; writeHash(next); return next; });
-  // Back from a run page (or a pasted link) lands here with the state in the address.
-  useEffect(() => {
-    const on = () => location.hash.startsWith("#/agents/costs") && setView(readHash());
-    window.addEventListener("hashchange", on);
-    return () => window.removeEventListener("hashchange", on);
-  }, []);
+export function CostsView() {
+  // The address holds the state: back from a run page (or a pasted link) lands here with it.
+  const hash = useHash("agents/costs");
+  const view = useMemo(() => readHash(hash), [hash]);
+  const set = (patch: Partial<View>) => writeHash({ ...view, ...patch });
   // A custom range that isn't one (a date that isn't a day, From after To) asks nothing and says so.
   const query = queryOf(view);
   const key = JSON.stringify(query);
@@ -85,7 +83,7 @@ export function CostsView({ onSignIn }: { onSignIn: () => void }) {
   const [loading, setLoading] = useState(false);
   const latest = useRef(0);
   const load = useCallback(async () => {
-    const q = JSON.parse(key) as CostsQuery | null;
+    const q = JSON.parse(key) as CostsQuery | null; // as: the key this page built from its own query
     const n = ++latest.current;
     if (!q) return void (setLoading(false), setError(""));
     setLoading(true);
@@ -94,12 +92,11 @@ export function CostsView({ onSignIn }: { onSignIn: () => void }) {
       if (n === latest.current) (setGot({ key, d: r }), setError(""));
     } catch (e) {
       if (n !== latest.current) return;
-      if (e instanceof SignInRequired) onSignIn();
-      else setError(e instanceof Error ? e.message : String(e));
+      setError(errText(e));
     } finally {
       if (n === latest.current) setLoading(false);
     }
-  }, [key, onSignIn]);
+  }, [key]);
   useEffect(() => void load(), [load]);
   const span = d ? Date.parse(d.to) - Date.parse(d.from) : 0;
   const drill = useRef<HTMLElement>(null);
@@ -148,7 +145,7 @@ export function CostsView({ onSignIn }: { onSignIn: () => void }) {
           <TaskTable d={d} />
           <FeatureTable d={d} />
           <section ref={drill} className="cost-drill-anchor">
-            {focus && <Drill key={JSON.stringify([focus, d.from, d.to])} query={{ from: d.from, to: d.to }} focus={focus} label={view.agent ? (d.agents.find((a) => a.agentId === view.agent)?.name ?? "This agent") : short(view.model!)} onClose={() => set({ agent: null, model: null })} onSignIn={onSignIn} />}
+            {focus && <Drill key={JSON.stringify([focus, d.from, d.to])} query={{ from: d.from, to: d.to }} focus={focus} label={view.agent ? (d.agents.find((a) => a.agentId === view.agent)?.name ?? "This agent") : short(view.model!)} onClose={() => set({ agent: null, model: null })} />}
           </section>
         </div>
       )}
@@ -214,7 +211,7 @@ const slotsOf = (d: CostLedger): string[] => {
   return Array.from({ length: Math.max(1, Math.round((last - at(d.span.from)) / step) + 1) }, (_, i) => new Date(at(d.span.from) + i * step).toISOString().slice(0, hour ? 19 : 10) + (hour ? "Z" : ""));
 };
 /** A slot's label: an hour on the owner's clock, a day as its date. */
-const fmtDay = (t: string, zone = "UTC") => (t.length > 10 ? new Date(t).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: zone }) : new Date(`${t}T12:00:00Z`).toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" }));
+const fmtDay = (t: string, zone = "UTC") => (t.length > 10 ? new Date(t).toLocaleString(undefined, { month: "short", day: "numeric", ...clockOpts(), timeZone: zone }) : new Date(`${t}T12:00:00Z`).toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" }));
 /** The hover card: the day, its total and each model's share, newest series on top. */
 function Tip({ active, label, payload, zone }: { active?: boolean; label?: string; payload?: { dataKey: string; value: number; color: string }[]; zone: string }) {
   if (!active || !payload?.length) return null;
@@ -242,7 +239,7 @@ function TimeChart({ d }: { d: CostLedger }) {
   const present = new Set(d.series.map((s) => seriesKey(order, s.model)));
   const keys = [...order.slice(0, SLOTS), "Other"].filter((k) => present.has(k));
   // One row per slot (idle ones at zero, so the bars keep their spacing), one column per model.
-  const rows = slotsOf(d).map((t) => ({ t, ...Object.fromEntries(keys.map((k) => [k, 0])) }) as { t: string } & Record<string, number>);
+  const rows = slotsOf(d).map((t) => ({ t, ...Object.fromEntries(keys.map((k) => [k, 0])) }) as { t: string } & Record<string, number>); // as: t plus one number per model; the spread of fromEntries cannot say so
   const at = new Map(rows.map((r) => [r.t, r]));
   for (const s of d.series) {
     const r = at.get(s.t);
@@ -279,12 +276,12 @@ function FeatureTable({ d }: { d: CostLedger }) {
   return (
     <section className="cost-card" aria-labelledby="cost-features">
       <div className="cost-card-head">
-        <h2 id="cost-features">Features</h2>
+        <h2 id="cost-features">By part</h2>
         <p className="muted">Which part of AidenHQ made the calls: your agents, the reviewers and the rest.</p>
       </div>
-      <div className="ct ct-features" role="table" aria-label="Spend by feature">
+      <div className="ct ct-features" role="table" aria-label="Spend by part">
         <div className="ct-row ct-head" role="row">
-          <span role="columnheader" className="ct-name">Feature</span>
+          <span role="columnheader" className="ct-name">Part</span>
           <span role="columnheader" className="ct-usd">Spend</span>
           <span role="columnheader">Share</span>
           <span role="columnheader">Calls</span>
@@ -428,10 +425,8 @@ function AgentTable({ d, focus, onOpen }: { d: CostLedger; focus: string | null;
   );
 }
 
-const when = (iso: string) => new Date(iso).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-
 /** Where one agent's or one model's money went in the window: split by model or agent, its costliest tasks and runs. */
-function Drill({ query, focus, label, onClose, onSignIn }: { query: CostsQuery; focus: { agent: string } | { model: string }; label: string; onClose: () => void; onSignIn: () => void }) {
+function Drill({ query, focus, label, onClose }: { query: CostsQuery; focus: { agent: string } | { model: string }; label: string; onClose: () => void }) {
   const [top, setTop] = useState<CostTop | null>(null);
   const [error, setError] = useState("");
   const key = JSON.stringify([query, focus]);
@@ -440,7 +435,7 @@ function Drill({ query, focus, label, onClose, onSignIn }: { query: CostsQuery; 
     setError("");
     agentsApi.costsTop(query, focus).then(
       (r) => live && setTop(r),
-      (e: unknown) => live && (e instanceof SignInRequired ? onSignIn() : setError(e instanceof Error ? e.message : String(e))),
+      (e: unknown) => live && (setError(errText(e))),
     );
     return () => void (live = false);
   }, [key]);

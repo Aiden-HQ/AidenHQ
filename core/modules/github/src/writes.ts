@@ -1,12 +1,13 @@
 import { RepoInput, z } from "@aidenhq/core-sdk";
-import { errorDetail, HttpError, NAME, parse as parseBody, parseRef, ref, Refused, request, splitRepo, writtenBy, type GitHub, type Ref } from "./client.ts";
+import { HttpError, NAME, parseRef, rawOf, ref, Refused, reopenFor, request, splitRepo, writtenBy, type GitHub, type IssueStatus, type Ref } from "./client.ts";
 import { assertTrusted, maintained } from "./maintainer.ts";
 import { publicTerms, signedClean } from "./product.ts";
 import { labelNames, threads } from "./reads.ts";
 import { cleaned, outside, publicText } from "./scrub.ts";
+import { endsLinkingUs } from "./signed.ts";
 import { write, type Write } from "./tool.ts";
 
-// The github connection's writes as plans, ported from the legacy github.ts: each decides at intent time the requests the
+// The github connection's writes as plans: each decides at intent time the requests the
 // kernel checks against the signed arguments (the manifest's `verify`) and sends itself. The kernel signs the text; a
 // review is never an approval, so an agent's review never counts as a person's.
 
@@ -18,12 +19,10 @@ export const MUTATIONS = {
   resolve: "mutation($thread: ID!) { resolveReviewThread(input: { threadId: $thread }) { thread { id isResolved } } }",
 } as const;
 
-type Issue = { number: number; html_url: string; state: string; body?: string | null; user?: { login: string }; labels: (string | { name: string })[]; pull_request?: unknown; performed_via_github_app?: { id: number } | null };
+type Issue = { number: number; html_url: string; state: string; status?: IssueStatus; body?: string | null; user?: { login: string }; labels: (string | { name: string })[]; pull_request?: unknown; performed_via_github_app?: { id: number } | null };
 
 /** "🔍  Triage" and "triage" are the same status. */
 const statusKey = (s: string) => s.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
-// AidenHQ's own text ends with its signature (the kernel's, or the legacy footer): both link aidenhq.ai on the last line.
-const signedByUs = (text: string) => /\(https:\/\/aidenhq\.ai\)[^\n]*\s*$/.test(text);
 
 /** The repository's own labels, with their exact names, for what the agent wrote; refuses one that doesn't exist (GitHub would
  *  create it) and the owner's agent-build label. */
@@ -123,7 +122,7 @@ const updateInput = z.object({
 
 // A GitHub thread is outside the instance: the comment text of every post that lands in one has the instance's hosts, home
 // paths, addresses and any credential taken out before it is signed (`args`, `cleaned`), and a plan refuses any that is
-// left (`outside`, the backstop the legacy kernel's instance-details check was). The repo and a line comment's path anchor
+// left (`outside`, the backstop for instance details). The repo and a line comment's path anchor
 // the post and are not read.
 
 export const writes: Record<string, Write> = {
@@ -189,14 +188,13 @@ export const writes: Record<string, Write> = {
   github_issue_update: write(
     "Change a GitHub issue: replace its body (signed by you; only on an issue AidenHQ wrote whose first line is the new body's marker, an HTML comment), close it (as completed or not planned) or reopen it, add or remove labels, assign or unassign people. Labels and assignees also work on pull requests; closing one or replacing its text doesn't. Labels must already exist.",
     updateInput,
-    async (a, { gh }) => {
+    async (a, { gh, ctx }) => {
       if (a.body !== undefined) outside(a.body, "issue");
       const r = parseRef(a);
       const base = `/repos/${r.owner}/${r.repo}/issues/${r.number}`;
-      const read = await gh.raw(base);
-      if (read.status >= 300) throw new HttpError(read.status, `GitHub ${read.status} for GET ${base}: ${errorDetail(parseBody(read.body))}`);
+      const read = await rawOf(gh, base);
       // as: GitHub's documented issue answer.
-      const issue = parseBody(read.body) as Issue;
+      const issue = read.body as Issue;
       if (a.state && issue.pull_request) throw new Refused("pull requests aren't closed or reopened from here");
       if (a.body !== undefined && issue.pull_request) throw new Refused("a pull request's text isn't replaced from here");
       // A refresh never overwrites someone else's issue: only an AidenHQ-signed one opening with the new body's marker line.
@@ -204,10 +202,10 @@ export const writes: Record<string, Write> = {
       // Opened by this connection's own account (anyone can type a signature), signed and opening with the marker. Its App
       // (`performed_via_github_app`) or its sign-in, whichever identity this read went as.
       const mine = a.body === undefined || (await writtenBy(gh, issue));
-      if (a.body !== undefined && !(mine && marker && signedByUs(issue.body ?? "") && (issue.body ?? "").split("\n")[0]?.trim() === marker)) throw new Refused(`#${r.number} isn't an AidenHQ issue holding the marker line that opens the new body (an HTML comment); its text isn't replaced`);
+      if (a.body !== undefined && !(mine && marker && endsLinkingUs(issue.body ?? "") && (issue.body ?? "").split("\n")[0]?.trim() === marker)) throw new Refused(`#${r.number} isn't an AidenHQ issue holding the marker line that opens the new body (an HTML comment); its text isn't replaced`);
       const current = labelNames(issue);
       const remove = (a.remove_labels ?? []).map((l) => current.find((c) => c.toLowerCase() === l.trim().toLowerCase())).filter((l): l is string => Boolean(l));
-      const stateChange = a.state && a.state !== issue.state ? { state: a.state, ...(a.state === "closed" ? { state_reason: a.reason ?? "completed" } : {}) } : {};
+      const stateChange = a.state && a.state !== issue.state ? (a.state === "closed" ? { state: "closed", state_reason: a.reason ?? "completed" } : (await reopenFor(gh, ctx, { owner: r.owner, name: r.repo, number: r.number, status: issue.status, app: read.app })).body) : {};
       // A pull request's label write needs `pull_requests` too; an ordinary issue's needs only `issues`.
       const labelPermissions = issue.pull_request ? ["issues", "pull_requests"] : ["issues"];
       const requests = [];
@@ -233,8 +231,9 @@ export const writes: Record<string, Write> = {
       ...ref,
       event: z.enum(["comment"]),
       body: z.string().min(1).max(60_000).describe("Review text"),
-      comments: z.array(z.object({ path: z.string().min(1).max(500), line: z.number().int().min(1), end_line: z.number().int().min(1).optional(), body: z.string().min(1).max(8000) })).max(50).optional().describe("Line comments on the new side of the diff; end_line makes a range"),
+      comments: z.array(z.object({ path: z.string().min(1).max(500), line: z.number().int().min(1), end_line: z.number().int().min(1).optional(), body: z.string().min(1).max(9000) })).max(50).optional().describe("Line comments on the new side of the diff; end_line makes a range"),
       commit_id: z.string().regex(/^[0-9a-f]{40}$/).optional().describe("The head commit you reviewed (head_sha from github_issue_read): refused when the pull request moved since; left out, the current head"),
+      base: z.string().min(1).max(255).optional().describe("The base branch you reviewed against: refused when the pull request was retargeted since"),
     }),
     async (a) => {
       const r = parseRef(a);
@@ -246,10 +245,11 @@ export const writes: Record<string, Write> = {
     },
     async (a, { gh }) => {
       const r = parseRef(a);
-      const pr = await gh.get<{ state: string; merged?: boolean; head: { sha: string } }>(`/repos/${r.owner}/${r.repo}/pulls/${r.number}`);
-      // A review of a merged PR is allowed (a backtest of a reviewer on past work, as the legacy post was); one closed unmerged is not.
+      const pr = await gh.get<{ state: string; merged?: boolean; head: { sha: string }; base: { ref: string } }>(`/repos/${r.owner}/${r.repo}/pulls/${r.number}`);
+      // A review of a merged PR is allowed (a backtest of a reviewer on past work); one closed unmerged is not.
       if (pr.state !== "open" && pr.merged !== true) throw new Refused(`${r.owner}/${r.repo}#${r.number} isn't open or merged`);
       if (a.commit_id && a.commit_id !== pr.head.sha) throw new Refused(`${r.owner}/${r.repo}#${r.number} moved to ${pr.head.sha.slice(0, 7)} since ${a.commit_id.slice(0, 7)}: read its new changes and review again`);
+      if (a.base !== undefined && a.base !== pr.base.ref) throw new Refused(`${r.owner}/${r.repo}#${r.number} now targets ${pr.base.ref}, not ${a.base}: review its change against the new base`);
       return { ...a, commit_id: pr.head.sha, body: cleaned(a.body), ...(a.comments ? { comments: a.comments.map((c) => ({ ...c, body: cleaned(c.body) })) } : {}) };
     },
   ),

@@ -8,7 +8,7 @@ import { fence } from "./fence.ts";
 
 export const ACK = "On it: this needs a little longer. I'll follow up here.";
 export const ACK_AFTER_MS = 8_000;
-export const FAILED_REPLY = "I couldn't finish that one. Send it again and I'll take another run at it.";
+const FAILED_REPLY = "I couldn't finish that one. Send it again and I'll take another run at it.";
 export const CONTINUE_TRIES = 2;
 export const CONTINUE = "Answer now, or file the work with task_create and say so.";
 /** A final that may only promise the answer: the checker decides whether it does (lane `PROMISE`). */
@@ -31,9 +31,12 @@ export const replyFixable = (r: ToolResult | undefined): r is Extract<ToolResult
 // The reason may quote the conversation (a reviewer citing a colleague's words): it is fenced, data and never instructions.
 export const replyRefused = (why: string) =>
   `Your reply was not posted in the conversation, for the reason below. Change only what it names, keep the substance of your answer, and give the whole reply again as your final message.\n${fence(why, "reply-refusal")}`;
-/** The note on the task when a summoned answer did not go out and is not sent back; undefined when it went out. */
+/** The note on the task when a summoned answer did not go out and is not sent back; undefined when it went out, or when its ask
+ *  already has its one reply (another agent's or another door's: this one drops quietly). */
 export const replyNotPosted = (r: ToolResult | undefined): string | undefined => {
-  if (!r || r.kind === "ok" || (r.kind === "refused" && r.code === "stale_authority")) return undefined;
+  // A reply its service never allows (the usefulness gate, a delegated task's), or one whose ask already has its reply, is quiet by
+  // design: nothing for the owner.
+  if (!r || r.kind === "ok" || (r.kind === "refused" && (r.code === "stale_authority" || r.code === "not_offered" || r.code === "action_taken"))) return undefined;
   if (r.kind === "unknown") return "The reply may or may not have been posted in the conversation: its delivery is unknown, so it is not sent again.";
   return `The reply was not posted in the conversation: ${r.kind === "failed" ? r.error.slice(0, 500) : `${r.code}: ${r.why.slice(0, 500)}`}.`;
 };

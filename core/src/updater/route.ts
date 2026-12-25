@@ -1,8 +1,8 @@
 // Route verification (plan p7 Task 4): no URL is printed that was not verified on its real route. Probes run from the host over the real
 // route, and every failure names the hop that failed. The only external dependency is the route itself: no hosted check.
-import { originOf, redirectPorts, type Exposure } from "./compose.ts";
+import { originOf, type Exposure } from "./compose.ts";
 import { signinHost } from "./caddy.ts";
-import { errText } from "../kinds/index.ts";
+import { errText, readyState } from "../kinds/index.ts";
 
 export type Reply = { status: number; body: string; location?: string } | { error: string };
 /** What the checks read from the machine; tests fake it, `hostProbe` is the real one. */
@@ -22,12 +22,11 @@ export type Probe = {
 };
 
 type RouteResult = { ok: true; url: string; notes: string[] } | { ok: false; hop: string };
-const MARK = "aidenhq-ready";
 const WAIT_MS = 180_000;
 const POLL_MS = 5_000;
 
 const answered = (r: Reply): r is { status: number; body: string } => "status" in r;
-const ready = (r: Reply) => answered(r) && r.status >= 200 && r.status < 300 && r.body.includes(MARK);
+const ready = (r: Reply) => answered(r) && readyState(r.status, r.body).state === "ready";
 
 // A callback with no state must answer 400 ("missing state"): a 401 means it wants a session, a 404 that nothing serves it.
 async function callbackHop(probe: Probe, origin: string): Promise<string | null> {
@@ -53,20 +52,6 @@ async function boardHop(probe: Probe, origin: string, label: string): Promise<st
   return answered(r) && r.status === 200 && r.body.includes('"login"') ? null : `${label}: the board did not answer at ${origin}`;
 }
 
-// Each kept legacy address answers with a redirect to the board's origin (path kept), so an old bookmark or link still lands. Asked
-// once, after the board answered: Caddy serves every site of its file or none, and a miss is a note, never a failed route.
-async function redirectNotes(probe: Probe, e: Exposure, host: string): Promise<string[]> {
-  const origin = originOf(e);
-  const notes: string[] = [];
-  for (const p of redirectPorts(e)) {
-    const at = p === 443 ? `https://${host}` : `https://${host}:${p}`;
-    const r = await probe.get(`${at}/ready`);
-    if (!answered(r)) notes.push(`the old address ${at} did not answer (${r.error})`);
-    else if (r.status !== 308 || r.location !== `${origin}/ready`) notes.push(`the old address ${at} answered ${r.status}${r.location ? ` to ${r.location}` : ""}, not a redirect to ${origin}`);
-  }
-  return notes;
-}
-
 // Polls until /ready answers (a new certificate takes a while) or the wait ends; the last reply says why.
 async function waitReady(probe: Probe, url: string, ms: number, accept: (r: Reply) => boolean = ready): Promise<Reply> {
   const end = probe.now() + ms;
@@ -81,7 +66,7 @@ async function waitReady(probe: Probe, url: string, ms: number, accept: (r: Repl
 export async function verifyRoute(e: Exposure, probe: Probe, o: { waitMs?: number; gate?: boolean } = {}): Promise<RouteResult> {
   const wait = o.waitMs ?? WAIT_MS;
   const fail = (hop: string): RouteResult => ({ ok: false, hop });
-  // What this kernel itself answers at /ready (its release and install id): a name that points at another AidenHQ's tunnel or
+  // What this kernel itself answers at /ready (its release and install id): a name that points at another AidenHQ's
   // host would answer with that one's, so a route counts only when it returns exactly this body.
   const local = e.mode === "local" ? undefined : await waitReady(probe, "http://127.0.0.1:3121/ready", wait);
   if (local !== undefined && !ready(local)) return fail(`${e.mode}: this kernel does not answer on 127.0.0.1:3121`);
@@ -93,8 +78,8 @@ export async function verifyRoute(e: Exposure, probe: Probe, o: { waitMs?: numbe
       for (const port of [3121, 3130]) {
         const on = open.filter((l) => l.port === port).map((l) => l.addr);
         if (on.length === 0) return fail(`local: nothing listens on ${port}`);
-        // Loopback only, except the LAN variant's 3121 on the one LAN address the owner chose (never every interface).
-        const allowed = port === 3121 && e.lan ? [e.ip] : [];
+        // Loopback only, except the LAN variant's board and apps ports on the one LAN address the owner chose (never every interface).
+        const allowed = e.lan ? [e.ip] : [];
         const wide = on.filter((a) => a !== "127.0.0.1" && !allowed.includes(a));
         if (wide.length) return fail(`local: ${port} is bound to ${wide[0]}, expected 127.0.0.1`);
         if (port === 3121 && e.lan && !on.includes(e.ip)) return fail(`local: 3121 is not published on the LAN address ${e.ip}`);
@@ -124,7 +109,7 @@ export async function verifyRoute(e: Exposure, probe: Probe, o: { waitMs?: numbe
       if (!ours(sr)) return fail(ready(sr) ? elsewhere("public", signinHost(e.ip)) : `public: no certificate for ${signinHost(e.ip)} after ${Math.round(wait / 1000)} s`);
       const cb = await callbackHop(probe, `https://${signinHost(e.ip)}`);
       if (cb) return fail(cb);
-      return { ok: true, url: `https://${e.ip}`, notes: await redirectNotes(probe, e, e.ip) };
+      return { ok: true, url: `https://${e.ip}`, notes: [] };
     }
     case "tailscale": {
       const t = await probe.tailnet();
@@ -138,18 +123,6 @@ export async function verifyRoute(e: Exposure, probe: Probe, o: { waitMs?: numbe
       if (gh) return fail(gh);
       const cb = await callbackHop(probe, board);
       if (cb) return fail(cb);
-      return { ok: true, url: board, notes: await redirectNotes(probe, e, e.name) };
-    }
-    case "cloudflare": {
-      const board = `https://board.${e.domain}`;
-      const r = await waitReady(probe, `${board}/ready`, wait, ours);
-      if (!ours(r)) return fail(ready(r) ? elsewhere("cloudflare", `board.${e.domain}`) : answered(r) && (r.status === 530 || /1033|tunnel/i.test(r.body)) ? "cloudflare: tunnel not connected" : `cloudflare: board.${e.domain} did not answer`);
-      const bh = await boardHop(probe, board, "cloudflare");
-      if (bh) return fail(bh);
-      const gh = o.gate === false ? null : await gateHop(probe, "cloudflare");
-      if (gh) return fail(gh);
-      const cb = await callbackHop(probe, `https://signin.${e.domain}`);
-      if (cb) return fail(cb);
       return { ok: true, url: board, notes: [] };
     }
   }
@@ -158,11 +131,12 @@ export async function verifyRoute(e: Exposure, probe: Probe, o: { waitMs?: numbe
 const ZERO = { active: false, allows443: false };
 
 /** The real probe: `fetch` for the GETs, and `ss`, `tailscale`, `ufw` and `ip` for the host's own facts. */
-export function hostProbe(run: (argv: string[]) => Promise<{ code: number; out: string }>, o: { probeKey?: string } = {}): Probe {
+export function hostProbe(run: (argv: string[]) => Promise<{ code: number; out: string }>, o: { probeKey?: string; fetch?: typeof fetch; now?: () => number; sleep?: (ms: number) => Promise<void> } = {}): Probe {
+  const doFetch = o.fetch ?? fetch;
   return {
     async get(url, headers) {
       try {
-        const res = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(10_000), ...(headers ? { headers } : {}) });
+        const res = await doFetch(url, { redirect: "manual", signal: AbortSignal.timeout(10_000), ...(headers ? { headers } : {}) });
         const location = res.headers.get("location");
         return { status: res.status, body: await res.text(), ...(location ? { location } : {}) };
       } catch (e) {
@@ -204,7 +178,7 @@ export function hostProbe(run: (argv: string[]) => Promise<{ code: number; out: 
       if (r.code !== 0 || !/^Status: active/m.test(r.out)) return ZERO;
       return { active: true, allows443: /^443(\/tcp)?\s+ALLOW/m.test(r.out) };
     },
-    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-    now: () => Date.now(),
+    sleep: o.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
+    now: o.now ?? (() => Date.now()),
   };
 }

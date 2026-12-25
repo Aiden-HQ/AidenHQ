@@ -5,7 +5,7 @@ import type { HostApi } from "@aidenhq/core-sdk";
 const TICK_RESERVE_MS = 15_000;
 
 /** Whether the call has room left for one more host or network read. */
-export const hasRoom = (ctx: HostApi) => ctx.call.deadline() - Date.now() > TICK_RESERVE_MS;
+const hasRoom = (ctx: HostApi) => ctx.call.deadline() - Date.now() > TICK_RESERVE_MS;
 
 /** A pass's room for one more item: no room means the next item waits, owed, for the continuation pass. */
 export const tickRoom = (ctx: HostApi) => () => hasRoom(ctx);

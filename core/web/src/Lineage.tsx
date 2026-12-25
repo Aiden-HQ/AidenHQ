@@ -1,4 +1,4 @@
-// What a task started, under its header on the task page: the Feature cost strip (what the task and everything under it cost and
+// What a task started, under its header on the task page: the Total cost strip (what the task and everything under it cost and
 // how long it ran) and the Delegated strip (a chip per sub-task, a table of every level on a click). The read is the task's own
 // `lineage` (core/src/board/reads/tasks.ts lineageOf); a task that delegated nothing shows neither.
 import { useMemo, useState } from "react";
@@ -37,7 +37,7 @@ function FeatureCostStrip({ lineage, now = Date.now() }: { lineage: Lineage; now
   const elapsed = t.firstAt ? (t.running || !t.lastAt ? now : Date.parse(t.lastAt)) - Date.parse(t.firstAt) : null;
   return (
     <div className="lin-strip fc-strip">
-      <span className="lin-lead">Feature cost</span>
+      <span className="lin-lead">Total cost</span>
       <span className="lin-num" title="Billed model spend on this task and everything under it">{usd(t.usd)}</span>
       {elapsed !== null && <span className="lin-num" title={t.running ? "From the first run's start to now: work is still going" : "From the first run's start to the last run's end"}>{span(elapsed)}{t.running ? " so far" : ""}</span>}
       <span className="lin-num">{plural(t.runs, "run")}</span>

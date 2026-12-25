@@ -1,16 +1,18 @@
 // Exposure (plan p7 Task 4): how the install is reached, the Caddy config for each mode, and applying a change. Every host change
 // goes through the updater: the kernel only asks for a mode through the socket's `config` verb. The modes here are `local`,
-// `public`, `tailscale` and `cloudflare` (`gateway` runs on the hosted platform, which has no updater); the tailnet is optional,
-// and no mode depends on a hosted service.
-import { chmodSync, chownSync, existsSync, readFileSync, readdirSync, rmSync } from "node:fs";
+// `public` and `tailscale` (`gateway` runs on the hosted platform, which has no updater); the tailnet is optional, and no mode
+// depends on a hosted service.
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { isIP, isIPv4 } from "node:net";
 import { join } from "node:path";
 import { z } from "zod";
-import { DOOR_PORT, Paths, keptPorts, type Exposure } from "./compose.ts";
+import { DOOR_PORT, Paths, type Exposure, type Front } from "./compose.ts";
 import { TRUSTED_WEB, trustedOf, type TrustedWeb } from "./trusted-web.ts";
-import { checked, publicIPv4Problem, renderCaddy, renderCloudflared } from "./caddy.ts";
+import { checked, publicIPv4Problem, renderCaddy } from "./caddy.ts";
 import { writeWhole, type Exec } from "./host.ts";
-import { errText } from "../kinds/index.ts";
+import { launcherRules, syncLauncherRules } from "./launcher-firewall.ts";
+import { errText, until } from "../kinds/index.ts";
 
 export type { Exposure } from "./compose.ts";
 
@@ -31,7 +33,7 @@ export function ancestorSshSession(pid: number, read: (path: string) => string |
   return undefined;
 }
 
-/** The tunnel a laptop opens to reach a local-only board, as a command that works when pasted (legacy setup's `ssh_tunnel`): the
+/** The tunnel a laptop opens to reach a local-only board, as a command that works when pasted): the
  *  public address the operator's own SSH session reached (`SSH_CONNECTION`), else the host's public IPv4, else the private address
  *  the session reached (an operator on the same LAN or VPN), else the hostname. A session's port goes only with its own address. */
 export function sshTunnel(o: { user: string; sshConnection?: string | undefined; publicIPv4: string | null; hostname: string }): string {
@@ -44,6 +46,15 @@ export function sshTunnel(o: { user: string; sshConnection?: string | undefined;
   const p = session && /^\d{1,5}$/.test(port) && Number(port) <= 65535 && port !== "22" ? ` -p ${port}` : "";
   return `ssh -N${p} -L 3121:localhost:3121 ${o.user}@${dest}`;
 }
+/** The one instruction beside a setup or reset link: which device opens it, for the way this board is reached. `macVm`: the
+ *  install runs in the Mac's Linux VM, whose board port is forwarded to the Mac itself. */
+export function reachLine(e: Exposure, macVm: boolean): string {
+  if (e.mode === "public") return "Open the link on any computer or phone: the board has its own HTTPS address.";
+  if (e.mode === "tailscale") return "Open the link on a computer or phone signed in to your Tailscale network.";
+  if (e.lan) return "Open the link on a computer or phone on the same network as this server.";
+  if (macVm) return "Open the link on this Mac. No SSH tunnel is needed.";
+  return "Open the link on the computer that runs the SSH tunnel, and keep the tunnel open while you use the board.";
+}
 /** tailscale on a tailnet, else public with a public IPv4, else local. */
 export function chooseDefault(f: HostFacts): Exposure["mode"] {
   if (f.tailnet) return "tailscale";
@@ -51,74 +62,54 @@ export function chooseDefault(f: HostFacts): Exposure["mode"] {
   return "local";
 }
 
-const Ports = z.array(z.number().int()).optional();
-const AppPorts = z.array(z.object({ port: z.number().int(), app: z.string(), site: z.number().int().optional() })).optional();
-const Stored = z.union([
+export const StoredExposure = z.union([
   z.object({ mode: z.literal("local"), lan: z.literal(false) }),
   z.object({ mode: z.literal("local"), lan: z.literal(true), ip: z.string() }),
-  z.object({ mode: z.literal("public"), ip: z.string(), redirect: Ports }),
-  z.object({ mode: z.literal("tailscale"), name: z.string(), ip: z.string(), port: z.number().int().optional(), redirect: Ports, apps: AppPorts }),
-  z.object({ mode: z.literal("cloudflare"), domain: z.string(), hosts: z.array(z.string()).optional(), apps: z.array(z.string()).optional() }),
+  z.object({ mode: z.literal("public"), ip: z.string() }),
+  z.object({ mode: z.literal("tailscale"), name: z.string(), ip: z.string(), port: z.number().int().optional() }),
 ]);
 
-const Switching = z.object({ previous: Stored, next: Stored });
+// The board port a cut-over install kept (`kept.json`): its other kept addresses are retired.
+const KeptPort = z.object({ mode: z.string(), host: z.string(), port: z.number().int().optional() });
 
-/** The exposure the install runs, in `<updater dir>/exposure.json`; absent is local. `switch.json` records a switch in progress
- * (what was running, what was being applied), so one the updater died in the middle of is put back at its next start. */
+/** `e` with the board port this host kept, when `e` is the tailnet name it was kept on. */
+export function withKeptPort(e: Exposure, dir: string): Exposure {
+  const file = join(dir, "kept.json");
+  if (e.mode !== "tailscale" || !existsSync(file)) return e;
+  const k = KeptPort.parse(JSON.parse(readFileSync(file, "utf8")));
+  return k.mode === "tailscale" && k.host === e.name && k.port && k.port !== 443 ? { ...e, port: k.port } : e;
+}
+
+/** The exposure the install runs, in `<updater dir>/exposure.json`; absent is local. */
 export function exposureStore(dir: string) {
   const file = join(dir, "exposure.json");
-  const marker = join(dir, "switch.json");
-  const readFile = (path: string): string | null => {
-    try {
-      return readFileSync(path, "utf8");
-    } catch (e) {
-      if (e instanceof Error && "code" in e && e.code === "ENOENT") return null;
-      throw e;
-    }
-  };
   return {
     read(): Exposure {
-      const text = readFile(file);
-      return text === null ? { mode: "local", lan: false } : checked(Stored.parse(JSON.parse(text)));
+      let text: string;
+      try {
+        text = readFileSync(file, "utf8");
+      } catch (e) {
+        if (e instanceof Error && "code" in e && e.code === "ENOENT") return { mode: "local", lan: false };
+        throw e;
+      }
+      return checked(StoredExposure.parse(JSON.parse(text)));
     },
     write(e: Exposure) {
-      writeWhole(file, `${JSON.stringify(checked(e), null, 2)}\n`, 0o600);
-    },
-    begin(previous: Exposure, next: Exposure) {
-      writeWhole(marker, `${JSON.stringify({ previous: checked(previous), next: checked(next) }, null, 2)}\n`, 0o600);
-    },
-    end() {
-      rmSync(marker, { force: true });
-    },
-    interrupted(): { previous: Exposure; next: Exposure } | null {
-      const text = readFile(marker);
-      if (text === null) return null;
-      const m = Switching.parse(JSON.parse(text));
-      return { previous: checked(m.previous), next: checked(m.next) };
+      writeWhole(file, `${JSON.stringify(checked(e), null, 2)}\n`, { mode: 0o600 });
     },
   };
 }
 
-/** What applying an exposure touches. `rerender` writes the compose file for the running release and the new ports. */
+/** What the host firewall reads: the module door and the trusted web services the last render published. */
 export type ExposureOps = {
   paths?: Paths;
   run: Exec;
-  compose: string[];
-  rerender(e: Exposure): Promise<void>;
   /** A module door exists (the kernel said so): 8447 is routed, published and opened only then. */
   door(): boolean;
   /** The enabled foreign modules (the kernel's last push): a module's own web service (monitoring's Grafana) is routed, published and opened only while it is on. */
   enabled?(): string[];
   /** The web services the last render published (a release without the module's service publishes none); default: those of `enabled`. */
   published?(): TrustedWeb[];
-  /** A vault secret by name (the cloudflared credentials), read through the kernel image. */
-  vault(name: string): Promise<string | undefined>;
-};
-
-const CLOUDFLARED_UID = 65532;
-// The updater is root in production; as anyone else (a test) the credentials stay with their writer.
-const asCloudflared = (path: string) => {
-  if (process.getuid?.() === 0) chownSync(path, 0, CLOUDFLARED_UID);
 };
 
 /** Runs `argv`, throwing with `what` and the command's own words when it fails. */
@@ -129,77 +120,22 @@ async function must(ops: ExposureOps, argv: string[], what: string) {
 }
 const failed = (what: string, r: { code: number; out: string; err: string }) => new Error(`${what} failed (exit ${r.code}): ${(r.err || r.out).trim().slice(0, 300)}`);
 
-/** cloudflared's config for `e` and the tunnel, readable by the updater and the cloudflared runtime's group only. */
-function writeTunnelConfig(dir: string, e: Extract<Exposure, { mode: "cloudflare" }>, id: string) {
-  writeWhole(join(dir, "config.yml"), renderCloudflared(e.domain, id, e.hosts), 0o640);
-  asCloudflared(join(dir, "config.yml"));
-}
-
-/** The tunnel the vault's credentials name, checked with the config they render, before anything is written. */
-async function tunnelOf(ops: ExposureOps, e: Extract<Exposure, { mode: "cloudflare" }>): Promise<{ creds: string; id: string }> {
-  const creds = await ops.vault("cloudflared_credentials.json");
-  if (!creds) throw new Error("cloudflare: the vault has no cloudflared_credentials.json (link the tunnel first)");
-  const id = z.object({ TunnelID: z.string() }).safeParse(JSON.parse(creds));
-  if (!id.success) throw new Error("cloudflare: cloudflared_credentials.json carries no TunnelID");
-  renderCloudflared(e.domain, id.data.TunnelID, e.hosts);
-  return { creds, id: id.data.TunnelID };
-}
-
-/**
- * Only the tunnel's routes changed (an app was shared at another hostname): cloudflared's config is written again and cloudflared
- * alone is recreated. Caddy, the firewall and every other container stay up.
- */
-export async function applyRoutes(ops: ExposureOps, e: Exposure): Promise<void> {
-  if (e.mode !== "cloudflare") return;
-  const paths = ops.paths ?? Paths;
-  writeTunnelConfig(join(paths.opt, "cloudflared"), e, (await tunnelOf(ops, e)).id);
-  await must(ops, [...ops.compose, "up", "-d", "--force-recreate", "cloudflared"], "restarting cloudflared");
-}
-
-/** The Caddy config, cloudflared's, the firewall's 443 and the containers for `e`. Throws on the first failure. */
-export async function applyExposure(ops: ExposureOps, e: Exposure): Promise<void> {
-  checked(e);
-  const paths = ops.paths ?? Paths;
-  const dir = join(paths.opt, "cloudflared");
-  // Everything is checked before anything is written: a bad credential never leaves a copy behind.
-  const tunnel = e.mode === "cloudflare" ? await tunnelOf(ops, e) : undefined;
-  writeWhole(join(paths.opt, "Caddyfile"), renderCaddy(e, ops.door(), trustedOf(ops.enabled?.())));
-  if (e.mode === "cloudflare" && tunnel) {
-    // The credential is readable by the updater and the cloudflared runtime's group only.
-    writeWhole(join(dir, "credentials.json"), tunnel.creds, 0o640);
-    writeTunnelConfig(dir, e, tunnel.id);
-    chmodSync(dir, 0o750);
-    for (const f of [dir, join(dir, "credentials.json")]) asCloudflared(f);
-  } else if (existsSync(dir)) {
-    // Another mode: the staged tunnel credential goes.
-    rmSync(dir, { recursive: true, force: true });
-  }
-  await syncFirewall(ops, e);
-  const before = JSON.stringify(ops.published?.());
-  await ops.rerender(e);
-  // What the render publishes is known only now: a port the new mode publishes (or no longer does) is opened (or closed) in ufw too.
-  if (JSON.stringify(ops.published?.()) !== before) await syncFirewall(ops, e);
-  // The kernel's board origin is part of its environment: compose recreates it only when the new mode changed that. Caddy reads its
-  // file once (admin is off), so it is always recreated: that is its reload.
-  await must(ops, [...ops.compose, "up", "-d", "--remove-orphans"], "applying the new compose file");
-  await must(ops, [...ops.compose, "up", "-d", "--force-recreate", "caddy", ...(e.mode === "cloudflare" ? ["cloudflared"] : [])], "starting Caddy");
-}
-
-// 443, the module door's 8447 (only while a door exists), a migrated install's kept addresses and a trusted web service's port
-// (only while its module is on) are opened in an active ufw only for public mode, and only by the updater: a marker per port
-// records a rule it added, so leaving public mode (or dropping a kept port) removes exactly those rules and never an operator's own.
-// A host without ufw needs nothing.
+// 443, the module door's 8447 (only while a door exists) and a trusted web service's port (only while its module is on) are opened
+// in an active ufw only for public mode, and only by the updater: a marker per port records a rule it added, so leaving public mode
+// removes exactly those rules and never an operator's own.
+// A host without ufw needs nothing. The launcher's own rules follow (launcher-firewall.ts).
 export async function syncFirewall(ops: ExposureOps, e: Exposure): Promise<void> {
   const paths = ops.paths ?? Paths;
   const status = await ops.run(["ufw", "status"]);
   const active = status.code === 0 && /^Status: active/m.test(status.out);
-  const kept = keptPorts(e);
   const web = (ops.published?.() ?? trustedOf(ops.enabled?.())).map((t) => t.port);
   const marked = existsSync(paths.opt) ? readdirSync(paths.opt).flatMap((f) => /^ufw-(\d+)-added$/.exec(f)?.[1] ?? []).map(Number) : [];
-  const wanted = (port: number) => port === 443 || (port === DOOR_PORT ? ops.door() : kept.includes(port) || web.includes(port));
-  const ports = [...new Set([443, DOOR_PORT, ...kept, ...TRUSTED_WEB.map((t) => t.port), ...marked])];
+  const wanted = (port: number) => port === 443 || (port === DOOR_PORT ? ops.door() : web.includes(port));
+  const ports = [...new Set([443, DOOR_PORT, ...TRUSTED_WEB.map((t) => t.port), ...marked])];
   for (const port of ports) await firewallPort(ops, paths, e, port, status, active, wanted(port));
   await legacyPublicTable(ops, e.mode === "public" ? ports.filter(wanted).sort((a, b) => a - b) : []);
+  // In every mode: the launcher's listeners are reached from Docker's bridges, not from outside.
+  await syncLauncherRules(ops.run, await launcherRules(ops.run));
 }
 
 const MARK = "aidenhq-updater";
@@ -211,7 +147,7 @@ const MARK = "aidenhq-updater";
  */
 async function legacyPublicTable(ops: ExposureOps, ports: number[]): Promise<void> {
   const list = await ops.run(["nft", "-a", "list", "chain", "inet", "aidenhq_public", "forward"]);
-  // No nft or no such table: not a host legacy's firewall is on.
+  // No nft or no such table: not a host the public firewall is on.
   if (list.code !== 0 || !/\bchain forward\b/.test(list.out)) return;
   const want = ports.length ? `${MARK} ${ports.join(",")}` : null;
   const ours = [...list.out.matchAll(new RegExp(`comment "(${MARK}[^"]*)" # handle (\\d+)`, "g"))];
@@ -231,7 +167,7 @@ async function firewallPort(ops: ExposureOps, paths: Paths, e: Exposure, port: n
     if (!active) return;
     if (new RegExp(`^${port}(/tcp)?\\s+ALLOW`, "m").test(status.out)) return;
     await must(ops, ["ufw", "allow", `${port}/tcp`], `allowing ${port} in ufw`);
-    writeWhole(marker, `${port}/tcp\n`, 0o600);
+    writeWhole(marker, `${port}/tcp\n`, { mode: 0o600 });
     return;
   }
   if (existsSync(marker)) {
@@ -252,67 +188,33 @@ async function firewallPort(ops: ExposureOps, paths: Paths, e: Exposure, port: n
   }
 }
 
-export type Switch = { ok: true; url: string; notes: string[] } | { ok: false; hop: string; restored: boolean };
-
-/** Applies `next` and verifies its route. A failure puts `previous` back and verifies that too (the caller alerts with the hop);
- * the stored exposure is `next` only after its route verified. */
-export async function switchExposure(
-  ops: ExposureOps,
-  verify: Verify,
-  store: ReturnType<typeof exposureStore>,
-  previous: Exposure,
-  next: Exposure,
-): Promise<Switch> {
-  let hop: string;
-  store.begin(previous, next);
-  try {
-    await applyExposure(ops, next);
-    const r = await verify(next);
-    if (r.ok) {
-      store.write(next);
-      store.end();
-      return r;
-    }
-    hop = r.hop;
-  } catch (e) {
-    hop = errText(e);
-  }
-  const back = await restore(ops, verify, store, previous);
-  // The previous mode would not come back either: the caller's alert says so and the installer rerun repairs access.
-  if (back.threw) hop = `${hop}; putting ${previous.mode} back failed too (${back.threw})`;
-  return { ok: false, hop, restored: back.restored };
+/** A front door is up only once the gate answers through it, on the address the front door uses: the gate's own answer, never
+ *  whatever else might hold that address and port. */
+export async function frontAnswers(front: Front, get: typeof fetch = fetch, clock: { now?: () => number; sleep?: (ms: number) => Promise<void> } = {}): Promise<void> {
+  const url = `http://${front.address}:${front.port}/.aidenhq/live`;
+  await until(`the gate to answer at ${url}`, 30_000, () => get(url, { redirect: "manual", signal: AbortSignal.timeout(3000) }).then(async (x) => x.status === 200 && (await x.text()).includes("aidenhq-gate"), () => false), { every: 1000, ...clock });
 }
 
-type Verify = (e: Exposure) => Promise<{ ok: true; url: string; notes: string[] } | { ok: false; hop: string }>;
-
-/** Applies and verifies `previous` again. Once it verified it is the stored exposure and the switch marker goes; otherwise the
- * marker stays, so the next start tries again. */
-async function restore(ops: ExposureOps, verify: Verify, store: ReturnType<typeof exposureStore>, previous: Exposure): Promise<{ restored: boolean; threw?: string }> {
-  let restored = false;
-  let threw: string | undefined;
-  try {
-    await applyExposure(ops, previous);
-    restored = (await verify(previous)).ok;
-  } catch (e) {
-    threw = errText(e);
-  }
-  if (restored) {
-    // The stored exposure is the one now live, whether or not the cut came after it was written.
-    store.write(previous);
-    store.end();
-  }
-  return threw === undefined ? { restored } : { restored, threw };
+/** Joins the host to a tailnet with the auth key in `keyFile` (root-only, never argv). */
+export async function tailscaleUp(run: Exec, keyFile: string): Promise<void> {
+  const r = await run(["tailscale", "up", `--auth-key=file:${keyFile}`], { timeoutMs: 120_000 });
+  if (r.code !== 0) throw new Error(`joining the tailnet failed: ${(r.err || r.out).trim().slice(0, 300)}`);
 }
 
-/** At the updater's start: a switch it died in the middle of is undone (the previous mode applied and verified), because the new
- * mode never verified. Returns what happened, for an alert; null when nothing was interrupted. */
-export async function recoverExposure(
-  ops: ExposureOps,
-  verify: Verify,
-  store: ReturnType<typeof exposureStore>,
-): Promise<{ undone: Exposure["mode"]; restored: boolean } | null> {
-  const cut = store.interrupted();
-  if (!cut) return null;
-  const { restored } = await restore(ops, verify, store, cut.previous);
-  return { undone: cut.next.mode, restored };
+/** A later switch to the tailnet on a host not on one: the vault's `tailscale_authkey`, if it holds one, joins it, so the switch needs
+ *  no shell on the host. `install` first puts Tailscale on a host installed without it. The key passes through a root-only file in
+ *  `dir`, removed after. False when the vault holds none. */
+export async function joinWithVaultKey(d: { run: Exec; vault(name: string): Promise<string | undefined>; dir: string; install(): Promise<void> }): Promise<boolean> {
+  const key = await d.vault("tailscale_authkey");
+  if (!key) return false;
+  if ((await d.run(["sh", "-c", "command -v tailscale"], { timeoutMs: 15_000 })).code !== 0) await d.install();
+  mkdirSync(d.dir, { recursive: true, mode: 0o700 });
+  const file = join(d.dir, `tailscale-key-${randomUUID()}`);
+  writeFileSync(file, key, { mode: 0o600 });
+  try {
+    await tailscaleUp(d.run, file);
+  } finally {
+    rmSync(file, { force: true });
+  }
+  return true;
 }

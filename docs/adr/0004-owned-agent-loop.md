@@ -1,6 +1,6 @@
 # ADR 0004: One owned agent loop; the coding harness is a tool
 
-Status: accepted (2026-12-06)
+Status: superseded by ADR 0024 (2026-12-08): the owned loop is deleted; every agent runs in its computer
 
 ## Context
 

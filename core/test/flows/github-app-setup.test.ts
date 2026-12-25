@@ -3,7 +3,7 @@ import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
 import { generateKeyPairSync } from "node:crypto";
 import { z } from "zod";
-import { codePart, installApps } from "../../src/code/index.ts";
+import { codePart, githubCodeHost, installApps } from "../../src/code/index.ts";
 import { createIdentity } from "../../src/identity/index.ts";
 import type { Seen } from "../fakes/http-vendor.ts";
 import { githubWorld } from "../github-world.ts";
@@ -142,13 +142,13 @@ test("Create makes the App through GitHub's manifest flow: the state is the owne
   const again = await back(c.manifest.redirect_url, `code=good-code&state=${state}`);
   expect(again.headers.get("location")).toContain("error=");
   expect(conversions).toEqual(["good-code"]);
-  // Create never replaces the App the install has (one carried over from legacy included).
+  // Create never replaces the App the install has.
   const twice = await step("app", "create_app", { organization: "" });
   expect(JSON.stringify(await twice.json())).toContain("AidenHQ already has a GitHub App");
   expect(vault.get("github-app/app_id")).toBe("4242");
 
   // The code host mints with the saved App at once: no restart.
-  const minted = await installApps(vault, { api: w.vendor.url }).install?.token("acme/app", { contents: "read", pull_requests: "read" });
+  const minted = await installApps(githubCodeHost((n) => vault.get(n), { api: w.vendor.url }).app, vault, { api: w.vendor.url }).install?.token("acme/app", { contents: "read", pull_requests: "read" });
   expect(minted?.token).toBe("ghs_box");
 });
 

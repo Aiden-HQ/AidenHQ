@@ -1,6 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
 import { TaskId, type AgentId } from "../../src/kinds/index.ts";
-import { ACK } from "../../src/loop/index.ts";
 import { block, close, comment, createTask, resumeWait, startChat } from "../../src/work/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
 import { answer, calls, fnCall, loopWorld, type LoopWorld } from "../loop-world.ts";
@@ -10,6 +9,7 @@ import { channelChat } from "../chat-fixture.ts";
 // Owner chat on the same loop: streaming, mid-turn messages, the acknowledgement, the promise check, the failure reply,
 // and a chat that never waits on a timer, a decision or a delivery.
 
+const ACK = "On it: this needs a little longer. I'll follow up here.";
 let w: LoopWorld | undefined;
 afterEach(async () => {
   await w?.close();
@@ -168,6 +168,16 @@ test("deferred promise continues the same attempt", async () => {
   expect((await w.attempts(chat)).length).toBe(2);
 });
 
+test("a chat reply that tells the owner to run a command goes back to be reworded", async () => {
+  w = await loopWorld();
+  const { agent, chat } = await chatAgent(w);
+  w.replyAs(agent, { events: answer("Run `sudo bash ~/aidenhq/ops/vm/setup.sh` on the server.") }, { events: answer("The server needs its host setup repaired; the update stays pending.") });
+  await say(w, chat, "why is the update stuck?");
+  await w.settled(chat, 2);
+  expect(await replies(w, chat)).toEqual(["The server needs its host setup repaired; the update stays pending."]);
+  expect((await w.specs(agent)).at(-1)?.prompt).toContain("tells the reader to run a root or shell command");
+});
+
 test("destructive work from chat goes to a self-task", async () => {
   w = await loopWorld();
   const { agent, chat } = await chatAgent(w);
@@ -192,6 +202,20 @@ test("destructive work from chat goes to a self-task", async () => {
   await say(w, chat, "anything else?");
   await w.settled(chat, 3);
   expect((await replies(w, chat)).at(-1)).toBe("Still here.");
+});
+
+test("a reviewed tool that takes only the owner's own request is made from the chat, and one sent to the owner leaves the chat free", async () => {
+  w = await loopWorld();
+  const { agent, chat } = await chatAgent(w);
+  await w.tool(agent, "office", "hire", { access: "destructive" });
+  await w.q("update core.tools set needs_owner = true where connection = 'office' and tool = 'hire'");
+  w.replyAs(agent, { events: calls(call("a1", "office__hire", {})) }, { events: answer(JSON.stringify({ decision: "escalate", reason_code: "private_disclosure", reason: "the owner should see this", findings: [] })) }, { events: answer("It waits for your OK.") });
+  await say(w, chat, "make me a bot");
+  await w.settled(chat, 2);
+  expect(w.calls(agent).find((c) => c.name === "office__hire")?.text).not.toContain("unknown_tool");
+  const held = await until("the write waits on the owner", async () => (await w?.q("select task_id from core.decisions where workspace_id = $1", [w.ws]))?.[0]?.task_id);
+  expect(String(held)).not.toBe(chat);
+  expect((await replies(w, chat)).at(-1)).toBe("It waits for your OK.");
 });
 
 test("stalled filed work is reported after 30 minutes, and chat messages never consume the check", async () => {
@@ -255,7 +279,8 @@ test("a finished child's check posts nothing", async () => {
 
 test("unknown delivery never parks chat and makes no confirm task", async () => {
   let vendor = 0;
-  const executor: Executor = { execute: async () => (vendor++, { outcome: "unknown", why: "the connection dropped after the claim" }) };
+  // The module can prove the write later, so its checks go on and no agent is asked to settle it yet.
+  const executor: Executor = { execute: async () => (vendor++, { outcome: "unknown", why: "the connection dropped after the claim" }), status: async () => "unknown" };
   w = await loopWorld({ executor });
   const { agent, chat } = await chatAgent(w);
   await w.tool(agent, "slack", "post", { access: "write" });

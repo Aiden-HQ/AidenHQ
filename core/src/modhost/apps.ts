@@ -2,14 +2,14 @@ import type { Manifest } from "@aidenhq/core-sdk";
 import { createHash, randomBytes } from "node:crypto";
 import pg from "pg";
 import { z } from "zod";
-import type { Http } from "../http/index.ts";
+import { readJson, type Http } from "../http/index.ts";
 import { refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import { grantSourceReads } from "../sources/index.ts";
-import { lockCatalog, type Store, type Tx } from "../store/index.ts";
+import { lockCatalog, type Store, type Tx, lockAppsReconcile, lockAppSchema } from "../store/index.ts";
 import type { ToolCall, ToolResult } from "../writes/index.ts";
+import type { ResolvedConnection } from "./connection.ts";
 
-// The apps modules declare (phase 3b Task 9; ported from kernel/src/app-principal.ts and apps-mcp's database.ts and
-// app-sources.ts). Their rows are written with the module's other declarations; each app with `database` gets its own
+// The apps modules declare (phase 3b Task 9). Their rows are written with the module's other declarations; each app with `database` gets its own
 // login and schema `app_<name>`, reading only the sources it declares; an app with `calls` gets one caller credential.
 
 // The module host's vault (moddb.ts), named here structurally so this file imports nothing that imports the registry.
@@ -22,7 +22,7 @@ const AppRow = z.object({ name: z.string(), module: z.string(), owner: z.string(
 /** A pull request preview's name (`<app>-pr-<n>`, apps/app-previews.ts): reserved, so no declared app shares its login. */
 export const PREVIEW = /^[a-z][a-z0-9-]*-pr-[1-9][0-9]*$/;
 /** The schema an app's own data lives in (the name phase 8 imports into): `app_` and its name with `_` for `-`. */
-export const appSchema = (app: string) => `app_${app.replaceAll("-", "_")}`;
+const appSchema = (app: string) => `app_${app.replaceAll("-", "_")}`;
 /** An app's own database login: `app_`, a tag of the database's name (so two installs on one server never share a role), and its name with `_` for `-`. */
 /** The limits every app login runs under (no per-app override): one app's query never holds the shared database. An app that hits one
  * fails that query in its own log, and the apps platform's health look raises it for the app's agent. */
@@ -51,14 +51,17 @@ type Declaring = { name: string; manifest: Manifest };
 export async function writeApps(tx: Tx, ws: WorkspaceId, m: Declaring): Promise<string | undefined> {
   const apps = m.manifest.apps ?? [];
   const names = apps.map((a) => a.name);
-  const taken = await tx.query("select name, module from core.apps where name = any($1) and (workspace_id <> $2 or module <> $3)", [names, ws, m.name]);
-  if (taken.rows[0]) return `app ${String(taken.rows[0].name)} belongs to ${taken.rows[0].module === m.name ? "another workspace" : `module ${String(taken.rows[0].module)}`}: give the app another name`;
+  // A name in this workspace is claimed with the module's other names (claims.ts); an app name is the install's across workspaces.
+  const taken = await tx.query("select name from core.apps where name = any($1) and workspace_id <> $2", [names, ws]);
+  if (taken.rows[0]) return `app ${String(taken.rows[0].name)} belongs to another workspace: give the app another name`;
   for (const a of apps) {
-    await tx.query(
+    const up = await tx.query(
       `insert into core.apps (workspace_id, name, module, owner, decl) values ($1, $2, $3, $4, $5)
-       on conflict (workspace_id, name) do update set owner = excluded.owner, decl = excluded.decl, enabled = true, updated_at = now()`,
+       on conflict (workspace_id, name) do update set owner = excluded.owner, decl = excluded.decl, enabled = true, updated_at = now()
+       where core.apps.module = excluded.module`,
       [ws, a.name, m.name, a.owner, JSON.stringify(a)],
     );
+    if (!up.rowCount) return `app ${a.name} belongs to another module: give the app another name`;
     // An app that no longer calls connections loses its credential at once.
     if (!Object.keys(a.calls ?? {}).length) await tx.query("delete from core.app_tokens where workspace_id = $1 and app = $2", [ws, a.name]);
   }
@@ -112,7 +115,7 @@ export function appsAccess(o: { store: Store; admin: () => Store; ws: WorkspaceI
     const admin = o.admin();
     try {
       await admin.tx(async (tx) => {
-        await tx.query("select pg_advisory_xact_lock(hashtext($1))", [schema]);
+        await lockAppSchema(tx, schema);
         const pw = await password(app);
         await lockCatalog(tx);
         const exists = await tx.query("select 1 from pg_roles where rolname = $1", [role]);
@@ -182,7 +185,7 @@ export function appsAccess(o: { store: Store; admin: () => Store; ws: WorkspaceI
       try {
         await admin.tx(async (tx) => {
           // Under the grants' own lock, as `reconcile` takes it.
-          await tx.query("select pg_advisory_xact_lock(hashtext('core.apps.reconcile:' || $1))", [o.ws]);
+          await lockAppsReconcile(tx, o.ws);
           // The parent's sources as declared now, read under the lock `reconcile` takes: never a declaration from before a change.
           const { rows: live } = await tx.query(
             `select a.decl from core.apps a join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded' and m.enabled
@@ -206,7 +209,7 @@ export function appsAccess(o: { store: Store; admin: () => Store; ws: WorkspaceI
     const admin = o.admin();
     try {
       await admin.tx(async (tx) => {
-        await tx.query("select pg_advisory_xact_lock(hashtext('core.apps.reconcile:' || $1))", [o.ws]);
+        await lockAppsReconcile(tx, o.ws);
         await lockCatalog(tx);
         if (!(await tx.query("select 1 from pg_roles where rolname = $1", [role])).rowCount) return;
         await tx.query(`drop owned by ${ident(role)} cascade`);
@@ -259,7 +262,7 @@ export function appsAccess(o: { store: Store; admin: () => Store; ws: WorkspaceI
         // One reconcile at a time per workspace, reading the declarations under the lock and granting in its transaction:
         // a pass that read an older declaration never applies it after a newer pass revoked it.
         await admin.tx(async (tx) => {
-          await tx.query("select pg_advisory_xact_lock(hashtext('core.apps.reconcile:' || $1))", [o.ws]);
+          await lockAppsReconcile(tx, o.ws);
           const loaded = new Set((await o.store.pool.query("select name from core.modules where workspace_id = $1 and state = 'loaded' and enabled", [o.ws])).rows.map((r) => String(r.name)));
           // Every app that ever had a login: one whose app dropped `database` or `sources` loses its grants too.
           for (const a of await rows("", [])) {
@@ -324,10 +327,7 @@ type AppCalls = {
   fromGate(req: Request): boolean;
   ws: WorkspaceId;
   store: Store;
-  // The tool's access, or undefined when no loaded module serves it.
-  access(connection: string, tool: string): Promise<"read" | "write" | "destructive" | undefined>;
-  // Whether the connection lets apps call the tool: its `tools.app` list when it declares one, else every tool.
-  open(connection: string, tool: string): boolean;
+  registry: { connection(name: string): ResolvedConnection | undefined };
   // A read as the owner agent (its grants), outside any attempt.
   read(by: { module: string; agent: string; app: string }, call: ToolCall): Promise<ToolResult>;
   // The core's module write (`writes.moduleWrite`), as the owner agent with `external` authority.
@@ -353,6 +353,17 @@ const STATE: Record<string, "pending" | "done" | "failed" | "unknown" | "refused
  * carries the app's request id (`_meta.idempotency_key`): the same id answers the recorded outcome and never sends again.
  */
 export function mountAppCalls(http: Http, d: AppCalls): void {
+  // The tool's access, or undefined when no loaded module serves it.
+  const accessOf = async (connection: string, tool: string) => {
+    const { rows } = await d.store.pool.query("select access from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [d.ws, connection, tool]);
+    const a = rows[0]?.access;
+    return a === "read" || a === "write" || a === "destructive" ? a : undefined;
+  };
+  // Whether the connection lets apps call the tool: its `tools.app` list when it declares one, else every tool.
+  const open = (connection: string, tool: string) => {
+    const list = d.registry.connection(connection)?.decl.tools.app;
+    return list === undefined || list.includes(tool);
+  };
   const unauthorized = () => Response.json({ code: "unauthorized", why: "not a live app's credential" }, { status: 401 });
   const hidden = () => new Response("not found", { status: 404 });
   http.route("POST", "/apps/v1/c/:connection/mcp", async (req, params) => {
@@ -361,9 +372,9 @@ export function mountAppCalls(http: Http, d: AppCalls): void {
     const who = await d.apps.caller(undefined, token);
     if (!who) return unauthorized();
     const connection = params.connection ?? "";
-    const rpc = Rpc.safeParse(await req.json().catch(() => undefined));
-    if (!rpc.success) return rpcError(null, "not a JSON-RPC request", {}, -32600);
-    const { id, method, params: p } = rpc.data;
+    const rpc = await readJson(req, Rpc);
+    if (!rpc) return rpcError(null, "not a JSON-RPC request", {}, -32600);
+    const { id, method, params: p } = rpc;
     if (method !== "tools/call" || !p) return rpcError(id, "an app may only call tools/call", {}, -32601);
     const call = { connection, tool: p.name, args: p.arguments };
     // Re-read wherever the grant is checked: a credential revoked, an app disabled or a tool dropped refuses at once.
@@ -371,13 +382,13 @@ export function mountAppCalls(http: Http, d: AppCalls): void {
       const now = await d.apps.caller(tx, token);
       if (!now || now.app !== who.app || now.owner !== who.owner) return refuse("app_revoked", "this app's credential is revoked or the app changed");
       if (!(now.calls[connection] ?? []).includes(p.name)) return refuse("not_declared", `app ${who.app} does not declare ${connection}.${p.name} under calls`);
-      if (!d.open(connection, p.name)) return refuse("not_open", `connection ${connection} does not let apps call ${p.name} (its tools.app)`);
+      if (!open(connection, p.name)) return refuse("not_open", `connection ${connection} does not let apps call ${p.name} (its tools.app)`);
       return undefined;
     };
     const gone = await live();
     if (gone) return rpcError(id, gone.why);
     const by = { module: who.ownerModule, agent: who.owner };
-    const access = await d.access(connection, p.name);
+    const access = await accessOf(connection, p.name);
     let out: ToolResult;
     const headers: Record<string, string> = {};
     if (access === "read") {
@@ -386,7 +397,7 @@ export function mountAppCalls(http: Http, d: AppCalls): void {
       if (after) return rpcError(id, after.why);
     } else {
       const request = p._meta?.idempotency_key;
-      if (!request) return rpcError(id, "a write carries _meta.idempotency_key: the app's own id for this request", {}, -32602);
+      if (!request) return rpcError(id, "a write needs _meta.idempotency_key: the app's own id for this one submission, stored with it and sent again when it is retried (the starter's call(…, { idempotencyKey }))", {}, -32602);
       let raced: unknown;
       out = await d.write({ ...call, ...by, authority: "external", key: request, app: { name: who.app, live } }).catch((err: unknown): ToolResult => {
         // Two calls with one request id: the one that lost the claim answers with the record the winner is sending.

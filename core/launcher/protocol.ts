@@ -1,10 +1,9 @@
-import { createHash } from "node:crypto";
 import { z } from "zod";
 
 // The one contract shared by the kernel, the launcher and the in-box runner. Every body that crosses a process boundary
 // is parsed with one of these schemas; the types are derived from them.
 
-export const SandboxKind = z.enum(["session", "check", "build", "claude"]);
+export const SandboxKind = z.enum(["session", "check", "claude"]);
 export type SandboxKind = z.infer<typeof SandboxKind>;
 
 export const RunId = z.string().regex(/^[a-z0-9_-]{1,64}$/, "a run id is 1-64 of [a-z0-9_-]");
@@ -12,99 +11,30 @@ export const RunId = z.string().regex(/^[a-z0-9_-]{1,64}$/, "a run id is 1-64 of
 export const Limits = z.object({ memoryMb: z.number().int().positive(), cpus: z.number().positive(), pids: z.number().int().positive() }).strict();
 export type Limits = z.infer<typeof Limits>;
 
-export const EvidenceName = z.enum(["typecheck", "test", "screenshots"]);
-export type EvidenceName = z.infer<typeof EvidenceName>;
-
-// A repo's `.aidenhq/computer.yaml`. Strict, so an unknown key fails loudly with the key named.
-export const ComputerYaml = z
-  .object({
-    setup: z.string().min(1).optional(),
-    cache_key: z.array(z.string().min(1)).optional(),
-    services: z.array(z.object({ name: z.string().min(1), start: z.string().min(1), ready: z.string().min(1) }).strict()).optional(),
-    evidence: z
-      .object({
-        typecheck: z.string().min(1).optional(),
-        test: z.string().min(1).optional(),
-        app: z.object({ start: z.string().min(1), url: z.string().min(1), pages: z.array(z.string()).min(1) }).strict().optional(),
-      })
-      .strict()
-      .optional(),
-  })
-  .strict();
-export type ComputerYaml = z.infer<typeof ComputerYaml>;
-
-// The setup marker's declaration hash (`<commit> <hash>` in /workspace/.aidenhq-setup): a prebuilt repo image writes it and
-// the runner reads it, so setup reruns only when the setup command or its cache-key list changed.
-export const setupDecl = (c: ComputerYaml) => createHash("sha1").update(JSON.stringify([c.setup, c.cache_key ?? null])).digest("hex");
-
-// Every evidence name the declaration has. The caller never narrows it.
-export const declaredEvidence = (c: ComputerYaml): EvidenceName[] => {
-  const e = c.evidence ?? {};
-  return EvidenceName.options.filter((n) => (n === "screenshots" ? e.app !== undefined : e[n] !== undefined));
-};
+/** A box's enforced memory cap in MiB. */
+export const MemoryMb = z.number().int().positive();
 
 const sha = z.string().regex(/^[0-9a-f]{40}$/, "a full commit sha");
 
-// `session.json`, written by the launcher into the run's out folder and read by the runner.
 // Anthropic's OAuth access and refresh tokens: a plan session's login is in reach of its shell, so any text kept from a box
 // (logs, progress, the result) has them taken out, in the box and again at the kernel.
 const OAUTH_TOKEN = /sk-ant-o[a-z]t\d{2}-[A-Za-z0-9_-]+/g;
 export const redactTokens = (s: string) => s.replace(OAUTH_TOKEN, "[redacted]");
 
-/** Where a plan session's box sees the claude box's login folder (legacy engine-claude's mount point). */
+/** Where a plan run's box sees the claude box's login folder. */
 export const PLAN_LOGIN = "/claude-login";
 
-// Where a coding session's replacement resumes: the session and its checkpoint.
-const ResumeFrom = z.object({ sandbox: RunId, checkpoint: z.number().int().nonnegative() }).strict().optional();
-// A coding session (ADR 0022): one repo, one branch, its declared evidence.
-export const CodeSessionSpec = z
-  .object({
-    sandbox: RunId,
-    mode: z.undefined().optional(),
-    repo: z.string().min(1),
-    branch: z.string().min(1),
-    base: sha,
-    also: z.array(z.string().min(1)).max(3),
-    prompt: z.string(),
-    preamble: z.string(),
-    // The launching agent's name, for the commit trailer: commits are never unattributed.
-    agent: z.string().min(1),
-    harness: z.enum(["codex", "claude"]),
-    model: z.string().min(1),
-    effort: z.string().min(1),
-    models: z.array(z.string().min(1)).min(1),
-    skills: z.array(z.string().min(1)),
-    // Read at launch from the repo's default-branch head, never from the session's own tree.
-    computer: ComputerYaml,
-    computerFrom: sha,
-    declared: z.array(EvidenceName),
-    deadlineAt: z.iso.datetime(),
-    resumeFrom: ResumeFrom,
-    kernelUrl: z.url(),
-    // On the owner's Claude plan (the owner chose Claude as the model provider): the launcher mounts the plan login and the
-    // unmodified CLI calls Anthropic itself, held to this budget (legacy engine-claude's --max-budget-usd).
-    // `billedUsd`: what Claude Code had already reported for the conversation a continuation resumes (its total runs on).
-    plan: z.object({ budgetUsd: z.number().positive(), billedUsd: z.number().nonnegative().optional() }).strict().optional(),
-  })
-  .strict()
-  .refine((s) => !s.plan || s.harness === "claude", { message: "only a Claude Code session runs on the Claude plan", path: ["plan"] })
-  .refine((s) => [...s.declared].sort().join() === declaredEvidence(s.computer).sort().join(), {
-    message: "declared must be every evidence name computer.yaml declares",
-    path: ["declared"],
-  });
-export type CodeSessionSpec = z.infer<typeof CodeSessionSpec>;
-
-/** The most repos an agent run clones (legacy MAX_CLONES). */
+/** The most repos an agent run clones. */
 export const AGENT_REPOS_MAX = 5;
 /** A repo an agent run may name: `owner/name`, neither part starting with a dot. */
 export const AGENT_REPO = /^[\w-][\w.-]{0,99}\/[\w-][\w.-]{0,99}$/;
 /** The MCP tool names a harness registered for a thread's first turn: a digest of the sorted, deduplicated names and their count. */
 export const ToolCatalog = z.object({ hash: z.string().regex(/^[0-9a-f]{64}$/), count: z.number().int().nonnegative() }).strict();
 // An agent's own run (ADR 0024): one turn of its harness on the task's thread in its workspace volume, whose tools are its live
-// attempt's over MCP. The harness is the one legacy ran on the provider: Codex on OpenRouter and the ChatGPT plan, Claude Code on
-// the owner's Claude plan (legacy engine-claude), which calls Anthropic itself on the mounted login, held to `plan.budgetUsd`. `prompt` is the turn input on a resumed thread; `fullPrompt` the first-turn prompt when none resumes (absent: `prompt`).
+// attempt's over MCP. The harness follows the provider: Codex on OpenRouter and the ChatGPT plan, Claude Code on
+// the owner's Claude plan, which calls Anthropic itself on the mounted login, held to `plan.budgetUsd`. `prompt` is the turn input on a resumed thread; `fullPrompt` the first-turn prompt when none resumes (absent: `prompt`).
 // `handbook`: the AGENTS.md the kernel froze for the thread. `fresh`: start a new thread. `repos`: the task's named repos, cloned
-// (or fetched) under /workspace/<name>. `web`: live web search (legacy's per-agent `web_search`, off for a recipe run that
+// (or fetched) under /workspace/<name>. `web`: live web search (the agent's `web_search`, off for a recipe run that
 // doesn't declare it).
 const AgentSessionFields = z
   .object({
@@ -124,14 +54,17 @@ const AgentSessionFields = z
     // The kernel replaced a box that went away: the thread its volume holds is resumed, never forgotten for `fresh`.
     replaced: z.boolean().optional(),
     repos: z.array(z.string().regex(AGENT_REPO, "owner/name")).max(AGENT_REPOS_MAX),
-    // What the kernel has to say before the turn (legacy's "Before you build" push policy): each leads the prompt as a kernel note.
+    // What the kernel has to say before the turn: each leads the prompt as a kernel note.
     notes: z.array(z.string().max(2000)).max(AGENT_REPOS_MAX).default([]),
-    // Codex's own web search, as legacy's job had it: on unless the agent (`web_search: disabled`) or its recipe turned it off.
+    // Codex's own web search: on unless the agent (`web_search: disabled`) or its recipe turned it off.
     web: z.boolean(),
+    // The harness runs no tool of its own (no shell, file, web or subagent): the model has only the run's tools over MCP. The
+    // run of a task that can only read, whose box would otherwise reach the Internet.
+    toolless: z.literal(true).optional(),
     agent: z.string().min(1),
     harness: z.enum(["codex", "claude"]),
     model: z.string().min(1),
-    // "": the pick names no reasoning effort, and Codex is given none (legacy's adapter).
+    // "": the pick names no reasoning effort, and Codex is given none.
     effort: z.string(),
     models: z.array(z.string().min(1)).min(1),
     skills: z.array(z.string().min(1)),
@@ -150,13 +83,12 @@ export type AgentSessionSpec = z.infer<typeof AgentSessionSpec>;
 const textsOf = { handbook: true, prompt: true, fullPrompt: true } as const;
 /** An agent run's spec as the row's `spec` column holds it (a row from before the split still carries the texts, which parse away). */
 const AgentSessionRow = z.object(AgentSessionFields.omit(textsOf).shape);
-/** A session's row `spec` without its long texts: what a hot read needs (the mode, the models, the repos). */
-export const SessionRow = z.union([CodeSessionSpec, AgentSessionRow]);
+/** A session's row `spec` without its long texts: what a hot read needs (the models, the repos). */
+export const SessionRow = AgentSessionRow;
 export type SessionRow = z.infer<typeof SessionRow>;
-/** Why a stored session `spec` is no row its reader takes, field by field (its own variant's words, not the union's). */
+/** Why a stored session `spec` is no row its reader takes, field by field. */
 export function sessionRowError(spec: unknown): string | undefined {
-  const agent = typeof spec === "object" && spec !== null && "mode" in spec && spec.mode === "agent";
-  const r = (agent ? AgentSessionRow : CodeSessionSpec).safeParse(spec);
+  const r = SessionRow.safeParse(spec);
   return r.success ? undefined : r.error.issues.map((i) => `${i.path.join(".") || "spec"}: ${i.message}`).join("; ");
 }
 
@@ -164,43 +96,40 @@ export function sessionRowError(spec: unknown): string | undefined {
  * What the kernel may change on a session's stored `spec` after launch, each field by the spec's own schema; any other key is refused.
  * `patchedSpec` applies one: a patch the row's reader would refuse is never written.
  */
-const SessionSpecPatch = {
-  agent: z.object({ toolCatalog: AgentSessionFields.shape.toolCatalog, toolCatalogGen: AgentSessionFields.shape.toolCatalogGen, replaced: AgentSessionFields.shape.replaced }).strict(),
-  code: z.object({ resumeFrom: ResumeFrom }).strict(),
-};
-type SessionSpecPatch = z.infer<(typeof SessionSpecPatch)["agent"]> | z.infer<(typeof SessionSpecPatch)["code"]>;
+const SessionSpecPatch = z.object({ toolCatalog: AgentSessionFields.shape.toolCatalog, toolCatalogGen: AgentSessionFields.shape.toolCatalogGen, replaced: AgentSessionFields.shape.replaced }).strict();
+type SessionSpecPatch = z.infer<typeof SessionSpecPatch>;
 /**
- * The stored spec with `patch` applied: the patch by the fields the kernel may change on that mode's spec (any other key is refused),
+ * The stored spec with `patch` applied: the patch by the fields the kernel may change on the spec (any other key is refused),
  * the result read back as the row's reader reads it. Every other stored key is kept as it is (a row from before its texts moved apart
  * holds them inline). Throws on a patch or a result the reader would refuse, so neither is ever written.
  */
 export function patchedSpec(stored: unknown, patch: SessionSpecPatch): Record<string, unknown> {
   const row = z.record(z.string(), z.unknown()).parse(stored);
-  const checked = (row["mode"] === "agent" ? SessionSpecPatch.agent : SessionSpecPatch.code).parse(patch);
+  const checked = SessionSpecPatch.parse(patch);
   const merged = { ...row, ...checked };
   const wrong = sessionRowError(merged);
   if (wrong !== undefined) throw new Error(`the patched session spec would not be read: ${wrong}`);
   return merged;
 }
 
-export const SessionSpec = z.union([CodeSessionSpec, AgentSessionSpec]);
+export const SessionSpec = AgentSessionSpec;
 export type SessionSpec = z.infer<typeof SessionSpec>;
 
 // A long-running app (the apps platform's, or any caller's). Its run id is `appRunId(name)`; a deploy, a redeploy, a secret
 // rotation and a rollback are each a new generation, and a rollback is the previous image digest at the next generation.
 const AppName = z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/, "an app name is 1-40 of [a-z0-9-]");
 export const appRunId = (name: string) => `app-${AppName.parse(name)}`;
-// A registry digest (`name@sha256:…`) or a local image id (`sha256:…`, what a `build` run loads): content, never a moving tag.
+// A registry digest (`name@sha256:…`) or a local image id (`sha256:…`, what an app build makes): content, never a moving tag.
 export const PinnedImage = z.string().regex(/^(?:[a-z0-9][a-z0-9._/:-]*@)?sha256:[0-9a-f]{64}$/, "an image pinned by digest");
 const EnvName = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,63}$/, "an environment or secret name");
 // A compose service's name: a host name on the app's own network (every service's `--add-host`) and its container's suffix.
 export const ServiceName = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/, "a service name is 1-63 of [A-Za-z0-9_.-]");
 const ContainerPath = z.string().regex(/^\/[A-Za-z0-9._/-]{0,200}$/).refine((t) => !t.split("/").includes(".."), "a plain path");
-// A compose volume: a named one (the Docker volume `<run id>_<name>`, legacy compose's own name, kept across generations and
+// A compose volume: a named one (the Docker volume `<run id>_<name>`, kept across generations and
 // removed with the app) or, with no name, an anonymous one of the container's own.
 export const AppVolume = z.strictObject({ name: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/).optional(), target: ContainerPath, readOnly: z.literal(true).optional() });
 export type AppVolume = z.infer<typeof AppVolume>;
-// The compose file's container settings (legacy ran each service as written): a read-only root with tmpfs mounts, the
+// The compose file's container settings: a read-only root with tmpfs mounts, the
 // command and entrypoint after the image (an empty entrypoint clears the image's), the user and working directory, volumes.
 const Settings = {
   readOnly: z.literal(true).optional(),
@@ -261,7 +190,7 @@ export const AppSpec = z
     service: ServiceName.optional(),
     services: z.array(AppService).max(APP_SERVICES_MAX - 1).optional(),
     // `health` answered by another port than `port` (a health listener of its own), or by another service on the app's
-    // network (legacy's health alias): the probe goes there.
+    // network: the probe goes there.
     healthPort: z.number().int().min(1).max(65535).optional(),
     healthService: ServiceName.optional(),
     // What the main service waits for before it starts (its depends_on conditions), as `AppService.needs`.
@@ -301,6 +230,8 @@ export type AppPort = {
   // Stops every generation up to `gen`, keeping its data; `remove` also deletes the container, network, secrets and data.
   stop(name: string, gen: number, o?: { remove?: boolean }): Promise<void>;
   status(name: string): Promise<AppStatus | null>;
+  // `ref` pinned by its registry digest and on the deployer's host, so a start never waits on a download: the pinned reference.
+  pull(ref: string): Promise<string>;
   // The newest `tail` lines (default 400) of `service`, or of every service of the generation when none is named; `since`: only
   // lines written in the last that many seconds.
   logs(name: string, o?: { service?: string; tail?: number; since?: number }): Promise<string>;
@@ -346,7 +277,7 @@ export type AppRun = z.infer<typeof AppRun>;
 // A one-shot program (a module's, such as the apps platform's page renderer) with no workspace and no credential of the box's
 // own. Its input is one file the caller wrote (it may carry a short-lived credential: never argv, env or a label), its answer
 // one file it writes (/aidenhq-in/input.json and /aidenhq-out/result.json). It runs non-root on a read-only root, on the boxes network (the public Internet:
-// computer-net.sh keeps it off the host, the LAN and the tailnet) or as a peer on one app's own network, which must exist.
+// computer-net.sh keeps it off the host, the LAN and the tailnet) or on a page canary's own network.
 export const JOB_INPUT_MAX = 256 * 1024;
 export const JobSpec = z
   .object({
@@ -356,7 +287,7 @@ export const JobSpec = z
     input: z.string().max(JOB_INPUT_MAX),
     timeoutMs: z.number().int().positive().max(10 * 60_000),
     // `canary`: app_page_canary's browser, on a network of its own whose one other member is the gate's test door.
-    network: z.union([z.literal("boxes"), z.object({ app: AppName }).strict(), z.object({ canary: AppName }).strict()]),
+    network: z.union([z.literal("boxes"), z.object({ canary: AppName }).strict()]),
   })
   .strict();
 export type JobSpec = z.infer<typeof JobSpec>;
@@ -414,6 +345,8 @@ export const LaunchSpec = z.discriminatedUnion("kind", [
       head: sha.optional(),
       // An SBOM of every image a running container uses, and of this check's own, read-only at /aidenhq-images.
       images: z.literal(true).optional(),
+      // The module whose own check cache volume is mounted at /aidenhq-cache, for a check whose manifest opts in (`cache: true`).
+      cache: z.string().regex(/^[a-z0-9][a-z0-9_-]*$/).optional(),
       // The scan's scope (the owner's rule: an install scans only what it can fix). `scanProduct`: the product's own images and repo
       // are in scope (the install may push to the product source repo); absent, each is a line with its reason, never a scan.
       // `productRepo`: this check's repo is that product repo.
@@ -425,8 +358,6 @@ export const LaunchSpec = z.discriminatedUnion("kind", [
       cwd: z.string().regex(/^(?!.*(^|\/)\.\.(\/|$))[\w.-]+(\/[\w.-]+)*$/, "a folder inside the workspace").optional(),
     })
     .strict(),
-  // `base`: an image of the launcher's Docker the Dockerfile builds `FROM base` (laid as an OCI layout: a build box reaches no registry).
-  z.object({ kind: z.literal("build"), builder: z.string().min(1), tag: z.string().min(1), timeoutMs: z.number().int().positive(), base: z.string().min(1).optional() }).strict(),
   z.object({ kind: z.literal("claude"), image: z.string().min(1), limits: Limits }).strict(),
   AppSpec.extend({ kind: z.literal("app") }).strict(),
   JobSpec,
@@ -463,31 +394,11 @@ export const RunView = z
   .strict();
 export type RunView = z.infer<typeof RunView>;
 
-export const Evidence = z
-  .object({
-    name: EvidenceName,
-    command: z.string(),
-    at: z.string(),
-    exitCode: z.number().int(),
-    ms: z.number().nonnegative(),
-    output: z.string().max(64 * 1024),
-    files: z.array(z.string()),
-  })
-  .strict();
-export type Evidence = z.infer<typeof Evidence>;
-
-// `result.json`, written by the runner on every exit path.
+// `result.json`, written by the runner on every exit path. Not strict: a result a box of an earlier release wrote keeps its other keys.
 export const SessionResult = z
   .object({
     exit: z.enum(["done", "timeout", "harness_failed", "stopped"]),
-    base: z.string(),
-    head: z.string().nullable(),
-    dirty: z.boolean(),
-    commits: z.number().int().nonnegative(),
-    diffstat: z.object({ files: z.number().int(), added: z.number().int(), removed: z.number().int() }).strict(),
     final: z.string(),
-    evidence: z.array(Evidence),
-    checkpoint: z.number().int().nonnegative(),
     harnessSession: z.string().nullable(),
     steered: z.array(z.string()),
     why: z.string().optional(),
@@ -505,8 +416,12 @@ export const SessionResult = z
     // An agent run's turn went on its thread (false: it began a new one, its harness had no record of the old): what Claude Code
     // reports as its cost includes the resumed thread's only when true.
     resumed: z.boolean().optional(),
-  })
-  .strict();
+    // The box never connected to the launcher's listener (a host firewall drops it): no turn ran, and none will until that is fixed.
+    unreachable: z.literal(true).optional(),
+    // The turn ended interrupted with no error (Codex cancelled an in-flight request when a mid-run comment steered it): the
+    // saved thread resumes, so the kernel resumes the item instead of failing it.
+    interrupted: z.literal(true).optional(),
+  });
 export type SessionResult = z.infer<typeof SessionResult>;
 
 // `verdict` and `result` are the exact text of the check's `verdict.json` and `result.json` (null: not there), so the kernel
@@ -520,20 +435,9 @@ export type CheckResult = z.infer<typeof CheckResult>;
 export const JobResult = z.object({ exitCode: z.number().int().nullable(), timedOut: z.boolean(), log: z.string() }).strict();
 export type JobResult = z.infer<typeof JobResult>;
 
-export const BuildResult = z.object({ exitCode: z.number().int().nullable(), tag: z.string().nullable(), log: z.string() }).strict();
-export type BuildResult = z.infer<typeof BuildResult>;
-
-// One checkpoint's `manifest.json`.
-export const CheckpointManifest = z
-  .object({ n: z.number().int().nonnegative(), at: z.iso.datetime(), head: z.string(), base: z.string(), dirtyHash: z.string() })
-  .strict();
-export type CheckpointManifest = z.infer<typeof CheckpointManifest>;
-
-// `GET /runs/:id/result`: the runner's result (sessions), the completion record (checks and builds), and the latest
-// checkpoint the run left.
-export const RunResult = z
-  .object({ result: z.unknown().nullable(), checkpoint: CheckpointManifest.nullable() })
-  .strict();
+// `GET /runs/:id/result`: the runner's result (sessions) or the completion record (checks), and the box's enforced memory cap
+// while its container exists (named in an OOM reason). Not strict: a kernel of the previous release ignores what it does not know.
+export const RunResult = z.object({ result: z.unknown().nullable(), memoryMb: MemoryMb.optional() });
 export type RunResult = z.infer<typeof RunResult>;
 
 // What the launcher POSTs to the kernel's `/sandbox/hint` when a container dies: a hint to look now, never the record.
@@ -545,7 +449,7 @@ export type Hint = z.infer<typeof Hint>;
 // while the launcher's build runs, failed while its log is kept, else missing.
 export const APP_IMAGE = "aidenhq-app/";
 export const BuildId = z.string().regex(/^ab-[0-9a-f]{40}$/, "an app build id");
-// An app build's options from its compose file (legacy `compose up --build`): a Dockerfile inside the context, a stage, and
+// An app build's options from its compose file: a Dockerfile inside the context, a stage, and
 // literal build args (no secret is ever resolved into one). Sent as query parameters, each its own argv element.
 const RelPath = z.string().max(200).refine((p) => p.split("/").every((x) => x !== "" && x !== "." && x !== ".." && !/[\0\\]/.test(x)), "a plain path inside the context");
 export const AppBuildOptions = z.strictObject({
@@ -570,13 +474,7 @@ export const AppBuildView = z.discriminatedUnion("state", [
 export type AppBuildView = z.infer<typeof AppBuildView>;
 export const appImageTag = (app: string, id: string) => `${APP_IMAGE}${ImageApp.parse(app)}:${BuildId.parse(id)}`;
 
-// Every prebuilt repo image's tag starts here: such an image is local only, never pulled.
-export const REPO_IMAGE = "aidenhq-repo/";
-
-// Rootless BuildKit, the build kind's builder (legacy services/computer/builder.ts's pin).
-export const BUILDKIT_IMAGE = "docker.io/moby/buildkit:v0.35.1-rootless@sha256:7d02292556e66feea6d2d89b7ec143503b57e4f59a4efc6b7ece8547e4d3e5be";
-
-// The pinned syft the launcher inventories a check's images with (legacy's SBOM pin): the box sees SBOMs, never layers.
+// The pinned syft the launcher inventories a check's images with: the box sees SBOMs, never layers.
 export const SYFT_IMAGE = "anchore/syft:v1.57.2@sha256:e97e20b6e6d1699c60296b66ab337941724f9bd06ac279d893eda89601fc4b2a";
 
 // What the host scan leaves out, relative to /: other projects' trees (homes), runtime and scratch trees, Docker's own storage,

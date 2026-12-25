@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { CursorInvalid } from "@aidenhq/core-sdk";
 import { sourceWorld, type SourceWorld } from "../../../test/fixtures/source-world.ts";
 import { until } from "../../../test/until.ts";
 import { parseAddresses } from "../src/mail-map.ts";
@@ -22,7 +23,7 @@ async function mailbox(gm: FakeGmail, fn: (s: SourceWorld, d: { names: string[] 
   }
 }
 const log = (s: SourceWorld) => s.w.q("select body->>'id' as id, kind, body from events.log where source = 'google_workspace' order by position");
-const crossings = async (s: SourceWorld) => (await log(s)).filter((e) => e.kind === "label_change").map((e) => `${e.body.thread}${e.body.data.added.length ? "+" : "-"}`);
+const crossings = async (s: SourceWorld) => (await log(s)).filter((e) => e.kind.startsWith("label_")).map((e) => `${e.body.thread}${e.kind === "label_added" ? "+" : "-"}`);
 const scope = async (s: SourceWorld) => (await s.w.q("select * from core.source_scopes where scope = 'mail'"))[0];
 const poll = async (s: SourceWorld) => s.advance(60_000);
 
@@ -34,8 +35,8 @@ test("first connect announces every labelled thread once, however many, and late
     await s.connect();
     await s.settle();
     const ev = await log(s);
-    expect(ev.filter((e) => e.kind === "label_change")).toHaveLength(1500);
-    expect(ev[0]?.body).toMatchObject({ kind: "label_change", object: `${MAIL}:${ev[0]?.body.thread}`, labels: ["Aiden"], data: { removed: [] } });
+    expect(ev.filter((e) => e.kind === "label_added")).toHaveLength(1500);
+    expect(ev[0]?.body).toMatchObject({ kind: "label_added", object: `${MAIL}:${ev[0]?.body.thread}`, labels: ["Aiden"], data: { label: "Aiden" } });
     expect(ev[0]?.id).toBe(`${MAIL}:${ev[0]?.body.thread}:label:Label_A:+:200`);
     await poll(s);
     expect((await log(s)).length).toBe(1500);
@@ -67,7 +68,7 @@ test("a thread crossing in and out is one event each time, however many of its m
     gm.addLabel("a1", "Label_A");
     await poll(s);
     expect(await crossings(s)).toEqual(["t1+", "t1-", "t1+"]);
-    const ids = (await log(s)).filter((e) => e.kind === "label_change").map((e) => e.id);
+    const ids = (await log(s)).filter((e) => e.kind.startsWith("label_")).map((e) => e.id);
     expect(new Set(ids).size).toBe(3);
   });
 }, 60_000);
@@ -209,7 +210,8 @@ test("a listing cursor saved before the upgrade (`<n>|<token>`) is read as its G
   await mailbox(gm, async (s) => {
     const page = await s.impl.fetch({ account: "acct", scope: "mail" }, { since: "2030-05-01T00:00:00Z", until: "2030-07-01T00:00:00Z", page: "12|100" }, "history", { email: MAIL }, s.ctx);
     expect(gm.seen.some((r) => r.includes("pageToken=100"))).toBe(true);
-    expect(page.next).toBeDefined();
+    // The old form is read as today's and the answer's own cursor is in today's form.
+    expect(page.next).toMatchObject({ page: expect.stringMatching(/^m\|/) });
   });
 }, 60_000);
 
@@ -227,5 +229,22 @@ test("mail restored from the trash is a new arrival with its own id", async () =
     await poll(s);
     const ids = (await log(s)).filter((e) => e.kind === "message").map((e) => e.id);
     expect(ids).toEqual([`${MAIL}:r1`, expect.stringMatching(new RegExp(`^${MAIL}:r1:restored:\\d+$`))]);
+  });
+}, 60_000);
+
+test("a page token Gmail rejects (400 Invalid Value) is a dead cursor, not a failed read", async () => {
+  const live = new FakeGmail();
+  live.badPage = "stale";
+  await mailbox(live, async (s) => {
+    const head = String(live.head);
+    const from = { token: head, page: "stale" };
+    const walk = s.impl.fetch({ account: "acct", scope: "mail" }, from, "live", { email: MAIL }, s.ctx);
+    await expect(walk).rejects.toBeInstanceOf(CursorInvalid);
+  });
+  const gm = new FakeGmail();
+  gm.badPage = "stale";
+  await mailbox(gm, async (s) => {
+    const walk = s.impl.fetch({ account: "acct", scope: "mail" }, { since: "2030-05-01T00:00:00Z", until: "2030-07-01T00:00:00Z", page: "m|stale" }, "history", { email: MAIL }, s.ctx);
+    await expect(walk).rejects.toBeInstanceOf(CursorInvalid);
   });
 }, 60_000);

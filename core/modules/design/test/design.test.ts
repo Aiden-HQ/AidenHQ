@@ -6,8 +6,8 @@ import { join } from "node:path";
 import { codeHostFor, localCodeHost, type JobPort } from "../../../src/sandbox/index.ts";
 import { readFileSync } from "node:fs";
 import { parseManifest, z } from "@aidenhq/core-sdk";
-import { parse } from "yaml";
 import type { HostWorld } from "../../../test/modhost-world.ts";
+import { until } from "../../../test/until.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
 import { designWorld } from "./world.ts";
 
@@ -47,8 +47,7 @@ async function deliver(x: HostWorld, handler: string, events: unknown[]) {
 const rows = async (x: HostWorld, sql: string) => (await x.db.owner.pool.query(sql)).rows;
 // The core delivers each requested pass to on_pass by itself: wait until it has handled `n`, so its slot claims don't race the test's.
 async function delivered(x: HostWorld, n: number) {
-  for (let i = 0; i < 200 && (await rows(x, "select 1 from mod_design.deliveries where handler = 'on_pass'")).length < n; i++) await Bun.sleep(50);
-  expect(await rows(x, "select 1 from mod_design.deliveries where handler = 'on_pass'")).toHaveLength(n);
+  await until(`${n} passes delivered to on_pass`, async () => (await rows(x, "select 1 from mod_design.deliveries where position like 'on_pass|%'")).length === n);
 }
 
 test("a deployed ui_testing app gets one review", async () => {
@@ -76,6 +75,18 @@ test("a deployed ui_testing app gets one review", async () => {
   expect(await tool(h, "design_run_start", { target: "https://acme.example.com", kind: "pass", model: "m", app: "acme", run: waiting }, true)).toEqual({ ok: { run: waiting } });
   expect(await tool(h, "design_run_start", { target: "t", kind: "pass", model: "m", app: "acme", run: waiting }, true)).toEqual({ error: expect.stringContaining("not a waiting pass") });
   expect(await tool(h, "design_run_finish", { run: "x", report: {} }, true)).toEqual({ error: expect.stringContaining("no run") });
+});
+
+test("one event reaching two handlers is acted on by each once, and a replayed batch acts once", async () => {
+  h = await fresh();
+  await setting(h, "ui_testing", { apps: [APP] });
+  const e = event("app.deployed", "acme");
+  expect(await deliver(h, "on_apps", [e])).toHaveLength(1);
+  expect(await deliver(h, "on_apps", [e])).toHaveLength(1);
+  // The same position at another handler is its own receipt: the app's slot is held, so it files nothing.
+  expect(await deliver(h, "on_github", [{ ...e, source: "github", kind: "push", body: { resource: "acme/web" } }])).toEqual([]);
+  expect(await rows(h, "select position from mod_design.deliveries order by position")).toEqual([{ position: `on_apps|${e.position}` }, { position: `on_github|${e.position}` }]);
+  expect(await rows(h, "select 1 from mod_design.runs")).toHaveLength(1);
 });
 
 test("a push to an app's repo reviews it, a requested pass goes through the same slot, and a stop frees it", async () => {
@@ -162,16 +173,21 @@ function computers() {
   };
 }
 // A pass's task as a subscriber (`filer`'s) files it (by the system, with its markers) or as an agent's task_create could, held by a
-// live attempt of `agent` as a session's work item is.
-async function heldTask(x: HostWorld, agent: string, by: unknown, markers: string[], filer = "design") {
-  const task = String((await x.db.owner.pool.query("insert into core.tasks (workspace_id, number, title, assignee_agent_id, created_by, created_authority) values ($1, (select coalesce(max(number), 0) + 1 from core.tasks where workspace_id = $1), 'pass', $2, $3, 'owner') returning id", [x.ws, agent, JSON.stringify(by)])).rows[0]?.id);
-  for (const m of markers) await x.db.owner.pool.query("insert into core.task_markers (workspace_id, marker, task_id) values ($1, $2, $3)", [x.ws, m, task]);
+// live attempt of `agent` as a session's work item is. `filed`: how `filer`'s subscriber touched it, as the kernel records it:
+//   input     it filed the task (stamped `filed_by`, with the input it put on it);
+//   parked    it filed the task onto a team no member can take (stamped, and no input);
+//   enqueued  it only put input on a task someone else made (not stamped).
+async function heldTask(x: HostWorld, agent: string, by: { kind: string; agent?: string }, markers: string[], filer = "design", filed: "input" | "parked" | "enqueued" = "input") {
+  const q = (sql: string, args: unknown[]) => x.db.owner.pool.query(sql, args);
+  const task = String((await q("insert into core.tasks (workspace_id, number, title, assignee_agent_id, created_by, created_authority) values ($1, (select coalesce(max(number), 0) + 1 from core.tasks where workspace_id = $1), 'pass', $2, $3, 'owner') returning id", [x.ws, agent, JSON.stringify(by)])).rows[0]?.id);
+  for (const m of markers) await q("insert into core.task_markers (workspace_id, marker, task_id) values ($1, $2, $3)", [x.ws, m, task]);
   const item = `w-${task}`;
   const attempt = `run-${task}`;
-  await x.db.owner.pool.query("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key) values ($1, $2, $3, $4, 0, 1, $2)", [x.ws, item, agent, task]);
-  await x.db.owner.pool.query("insert into core.pending (workspace_id, agent_id, task_id, revision, item, live_run) values ($1, $2, $3, 1, $4, $5)", [x.ws, agent, task, item, attempt]);
-  // The task's first input, as a subscriber's create_task records it: which module's subscriber filed it.
-  await x.db.owner.pool.query("insert into core.inputs (workspace_id, agent_id, task_id, revision, key, sender, authority, body) values ($1, $2, $3, 1, $4, '{\"kind\":\"system\"}', 'owner', $5)", [x.ws, agent, task, `in-${task}`, JSON.stringify({ kind: "subscriber", module: filer, position: "1" })]);
+  await q("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key) values ($1, $2, $3, $4, 0, 1, $2)", [x.ws, item, agent, task]);
+  await q("insert into core.pending (workspace_id, agent_id, task_id, revision, item, live_run) values ($1, $2, $3, 1, $4, $5)", [x.ws, agent, task, item, attempt]);
+  // Only the system files a subscriber's task, and the kernel stamps the filer on the task it inserts.
+  if (filed !== "enqueued" && by.kind === "system") await q("update core.tasks set filed_by = $1 where id = $2", [filer, task]);
+  if (filed !== "parked") await q("insert into core.inputs (workspace_id, agent_id, task_id, revision, key, sender, authority, body) values ($1, $2, $3, 1, $4, '{\"kind\":\"system\"}', 'owner', $5)", [x.ws, agent, task, `in-${task}`, JSON.stringify({ kind: "subscriber", module: filer, position: "1" })]);
   await x.db.owner.pool.query("insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, fence) values ($1, $2, $3, $4, $2, $5, 'owner', 1)", [x.ws, attempt, agent, task, item]);
   return { ws: x.ws, agent, task, attempt, fence: 1, authority: "owner" };
 }
@@ -235,6 +251,10 @@ test("a pass's session signs in through the kernel, which hands its box only the
     const pass = await heldTask(x, reviewer, { kind: "system" }, ["design:pass:acme:r-pass", "design:pass:board-app:r-board"]);
     const forged = await heldTask(x, reviewer, { kind: "agent", agent: reviewer }, ["design:pass:acme:r-pass"]);
     const foreign = await heldTask(x, reviewer, { kind: "system" }, ["design:pass:acme:r-pass"], "github");
+    // A task only enqueued on by this module (input it put on a task someone else made) is not its own; one it filed onto a team
+    // no member can take (no input at all) is.
+    const enqueued = await heldTask(x, reviewer, { kind: "system" }, ["design:pass:acme:r-pass"], "design", "enqueued");
+    const parked = await heldTask(x, reviewer, { kind: "system" }, ["design:pass:acme:r-pass"], "design", "parked");
     const insert = (id: string, app: string, depth: string, t = pass.task) =>
       x.db.owner.pool.query("insert into mod_design.runs (id, target, kind, app, task, agent, model, status, depth, slot) values ($1, 't', 'pass', $2, $3, $4, 'm', 'running', $5, 1)", [id, app, t, pass.agent, depth]);
     await insert("r-pass", "acme", "tester");
@@ -253,10 +273,12 @@ test("a pass's session signs in through the kernel, which hands its box only the
     expect(await ask(pass, "nope")).toMatchObject({ status: 403 });
     expect(await ask(pass, "acme", "nope")).toMatchObject({ status: 403 });
     // A task whose pass marker an agent wrote itself, or another module's subscriber filed, gets nothing.
-    for (const t of [forged, foreign]) {
+    for (const t of [forged, foreign, enqueued]) {
       await x.db.owner.pool.query("update mod_design.runs set task = $1 where id = 'r-pass'", [t.task]);
       expect(await ask(t, "acme")).toEqual({ status: 403, body: { error: expect.stringContaining("isn't acme's running pass") } });
     }
+    await x.db.owner.pool.query("update mod_design.runs set task = $1 where id = 'r-pass'", [parked.task]);
+    expect(await ask(parked, "acme")).toMatchObject({ status: 200 });
     await x.db.owner.pool.query("update mod_design.runs set task = $1 where id = 'r-pass'", [pass.task]);
     // A session on another repo, or one that didn't start at its default branch's head (a PR head), gets nothing.
     expect(await ask(pass, "acme", "login", box({ repo: "evil/fork" }))).toEqual({ status: 403, body: { error: expect.stringContaining("doesn't hold acme's repo") } });
@@ -274,7 +296,7 @@ test("a pass's session signs in through the kernel, which hands its box only the
     // An AidenHQ app is read-only: it is never signed in with a supplied login, even with an entry set and a pass running.
     await insert("r-board", "board-app", "tester");
     expect(await ask(pass, "board-app")).toEqual({ status: 403, body: { error: expect.stringContaining("AidenHQ app") } });
-    expect(fake.ran).toHaveLength(2);
+    expect(fake.ran).toHaveLength(3);
 
     // An app that keeps the login itself in its session (a password in localStorage, a TOTP seed in a cookie), in any
     // encoding: the whole session is refused, and the refusal names no part of the login.
@@ -447,7 +469,7 @@ test("the UI testing page is a served view over tools Design declares, with the 
   h = await fresh();
   // The Board registers `page` with its page routes; this world has no Board.
   h.host.registerOpNamespace("page", z.string().regex(/^[a-z][a-z0-9-]{0,30}$/));
-  const r = parseManifest(parse(readFileSync(new URL("../manifest.yaml", import.meta.url), "utf8")), "official");
+  const r = parseManifest(Bun.YAML.parse(readFileSync(new URL("../manifest.yaml", import.meta.url), "utf8")), "official");
   if (!r.ok) throw new Error(JSON.stringify(r));
   const page = r.manifest.pages?.["ui-testing"];
   expect(page).toMatchObject({ connection: "design", view: "ui://design/page", settings: ["ui_testing"] });

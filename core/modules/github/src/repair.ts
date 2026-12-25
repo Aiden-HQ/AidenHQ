@@ -1,9 +1,10 @@
-import { RepoInput, z, type HostApi } from "@aidenhq/core-sdk";
-import { Refused, request, splitRepo, UNTRUSTED } from "./client.ts";
+import { RepoInput, z } from "@aidenhq/core-sdk";
+import { branchArg, encodeRef, Refused, request, SHA, splitRepo, UNTRUSTED } from "./client.ts";
+import { publishable } from "./codehost.ts";
 import { discover, discoveryFile, DISCOVERY_FILES } from "./discover.ts";
 import { read, write, type Ctx, type Read, type Write } from "./tool.ts";
 
-// Ship's conflict repair on the code host (legacy github `repair` effect). Ship runs its `ship-repair` check (a model token, no
+// Ship's conflict repair on the code host. Ship runs its `ship-repair` check (a model token, no
 // credential) over the PR's head and its base's tip; what the check kept is untrusted (the repo's generators are the PR's own
 // code). `pr_repair_plan` reads what the check needs: the PR, its base's live tip and the generated paths discovered on that
 // base. `pr_apply_repair` turns the kept files into one merge commit of the head and that base tip on the PR's branch: the
@@ -12,12 +13,9 @@ import { read, write, type Ctx, type Read, type Write } from "./tool.ts";
 // head it names (a fast-forward). Never on a fork's branch. A destructive write gated by its own check (`tools.gated`), made
 // at intent and again right before sending: Ship makes it with no agent and no review.
 
-const SHA = /^[0-9a-f]{40}$/;
 const sha = z.string().regex(SHA, "a full commit sha");
 const repoArg = RepoInput.describe("owner/repo, or the repository's GitHub address");
 const number = z.number().int().min(1).max(9_999_999_999);
-// A branch name GitHub takes: no spaces, no `..`, no leading `-` or `/`.
-const branchArg = z.string().min(1).max(255).regex(/^(?!-|\/)(?!.*\.\.)[^\s~^:?*[\\]+$/, "a branch name");
 const Entry = z.strictObject({ path: z.string().min(1).max(4096), mode: z.string().regex(/^[0-7]{6}$/), sha: sha.nullable(), content: z.string().optional() });
 const Change = z.strictObject({ path: z.string(), mode: z.string(), sha: sha.nullable() });
 // The most new binary files one repair writes: each is its own upload, and a write sends at most ten requests (the tree, the
@@ -48,7 +46,6 @@ const RefAnswer = z.looseObject({ object: z.looseObject({ sha: z.string() }) });
 const TreeAnswer = z.looseObject({ tree: z.array(z.looseObject({ path: z.string(), type: z.string(), sha: z.string() })) });
 const Blob = z.looseObject({ content: z.string() });
 const CommitAnswer = z.looseObject({ tree: z.looseObject({ sha: z.string() }), parents: z.array(z.looseObject({ sha: z.string() })) });
-const encodeRef = (b: string) => b.split("/").map(encodeURIComponent).join("/");
 
 async function tipOf(c: Ctx, owner: string, name: string, branch: string): Promise<string> {
   return RefAnswer.parse(await c.gh.get(`/repos/${owner}/${name}/git/ref/heads/${encodeRef(branch)}`)).object.sha;
@@ -81,15 +78,6 @@ const Merge = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("refused"), why: z.string() }),
   z.object({ kind: z.literal("ok"), tree: sha, baseTree: sha, changes: z.array(Change), upload: z.array(z.strictObject({ sha, content: z.string() })), forCi: z.number().int().min(0), resolved: z.array(z.string()) }),
 ]);
-const HostRefusal = z.object({ kind: z.literal("refused"), why: z.string() });
-
-/** The kernel's verdict on a module's own write changing `repo`: refused with its words, or nothing. */
-async function publishable(ctx: HostApi, repo: string): Promise<void> {
-  const r = await ctx.host("codehost.publish_check", { repo });
-  const no = HostRefusal.safeParse(r);
-  if (no.success) throw new Refused(no.data.why);
-  if (!z.object({ ok: z.literal(true) }).safeParse(r).success) throw new Refused(`the publish check for ${repo} gave no answer: nothing was sent`);
-}
 
 export const repairReads: Record<string, Read> = {
   pr_repair_plan: read(
@@ -141,6 +129,24 @@ function treeOf(changes: z.infer<typeof Change>[], upload: { sha: string; conten
   return { blobs, tree };
 }
 
+/** The write's requests: the new binary blobs, the tree over the base's, the merge commit, the branch's fast-forward. A merge whose
+ *  tree is the base's own (the PR's change already sits in the base) makes no tree request: GitHub refuses an empty one ("Invalid
+ *  tree info"), and the commit names the tree that exists. */
+function repairRequests(a: Apply, branch: string, tree: string, baseTree: string, changes: z.infer<typeof Change>[], upload: { sha: string; content?: string | undefined }[], message: string, owner: string, name: string) {
+  const { blobs, tree: entries } = treeOf(changes, upload, a.entries);
+  const at = `/repos/${owner}/${name}/git`;
+  const requests = [
+    ...blobs.map((b) => request("POST", `${at}/blobs`, { content: b.b64, encoding: "base64" })),
+    ...(entries.length ? [request("POST", `${at}/trees`, { base_tree: baseTree, tree: entries })] : []),
+    // The commit names the tree the kernel checked, not the tree request's answer: a tree GitHub built otherwise makes no commit.
+    request("POST", `${at}/commits`, { message, tree, parents: [a.head, a.base] }),
+  ];
+  // Only a fast-forward: the new commit's first parent is the head, so a branch that moved past it refuses the move and
+  // nothing else changes. (REST keeps the whole write on the repository, where the install's GitHub App may send it.)
+  requests.push(request("PATCH", `${at}/refs/heads/${encodeRef(branch)}`, { sha: { $ref: `${requests.length - 1}#/sha` }, force: false }));
+  return requests;
+}
+
 export const repairWrites: Record<string, Write> = {
   pr_apply_repair: write(
     "Ship's conflict repair: write the files Ship's `ship-repair` check kept as one merge commit of the PR's head and its base's tip onto the PR's branch. Only generated paths and the paths git couldn't merge take the check's files; everything else is git's own merge. The branch moves only from the head you name, never on a fork. Refused when the PR moved, was closed or retargeted, merges cleanly (`noop:`), or the check's files reach past those paths.",
@@ -148,18 +154,7 @@ export const repairWrites: Record<string, Write> = {
     async (a) => {
       const { owner, name } = splitRepo(a.repo);
       if (!a.branch || !a.tree || !a.base_tree || !a.changes || !a.upload || !a.message) throw new Refused("the repair was not checked: ask for it again");
-      const { blobs, tree: entries } = treeOf(a.changes, a.upload, a.entries);
-      const at = `/repos/${owner}/${name}/git`;
-      const requests = [
-        ...blobs.map((b) => request("POST", `${at}/blobs`, { content: b.b64, encoding: "base64" })),
-        request("POST", `${at}/trees`, { base_tree: a.base_tree, tree: entries }),
-        // The commit names the tree the kernel checked, not the tree request's answer: a tree GitHub built otherwise makes no commit.
-        request("POST", `${at}/commits`, { message: a.message, tree: a.tree, parents: [a.head, a.base] }),
-      ];
-      // Only a fast-forward: the new commit's first parent is the head, so a branch that moved past it refuses the move and
-      // nothing else changes. (REST keeps the whole write on the repository, where the install's GitHub App may send it.)
-      requests.push(request("PATCH", `${at}/refs/heads/${encodeRef(a.branch)}`, { sha: { $ref: `${requests.length - 1}#/sha` }, force: false }));
-      return { requests };
+      return { requests: repairRequests(a, a.branch, a.tree, a.base_tree, a.changes, a.upload, a.message, owner, name) };
     },
     async (a, { gh, ctx }) => {
       const { owner, name } = splitRepo(a.repo);

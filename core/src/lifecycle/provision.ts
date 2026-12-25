@@ -1,11 +1,11 @@
 // `aidenhq provision [--gate] [<adapter service>...]`: the vault files a container mounts as single files must exist before Docker
 // starts it (a missing source becomes a directory), so the updater runs this on the release image before every `up`. It makes the
 // secrets that are missing, never replacing one (the kernel's own keys, the adapters' bearers and the kernel's send key with the
-// same code the kernel uses at first use, the apps gate's secret and key, module services' keys), and writes each mounted file
+// same code the kernel uses at first use, the apps gate's secret and keys, module services' keys), and writes each mounted file
 // from the vault (empty while a pasted one is unset).
-import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes } from "node:crypto";
+import { createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes } from "node:crypto";
 import { chmodSync, rmSync } from "node:fs";
-import { adapterKeys, secretPath } from "../modhost/index.ts";
+import { adapterKeys, keyId, secretPath } from "../modhost/index.ts";
 import { withVault } from "./links.ts";
 
 type Env = Record<string, string | undefined>;
@@ -36,12 +36,15 @@ export function runProvision(env: Env, o: { gate: boolean; adapters: string[]; g
     }
     if (o.gate) {
       await mint("gate/secret", () => randomBytes(32).toString("base64url"));
-      await mint("identity/gate.pem", () => generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }).toString());
+      // The gate's own key (people) and the apps platform's (agents): the gate is the only signer of either.
+      for (const key of ["identity/gate.pem", "identity/apps.pem"]) {
+        await mint(key, () => generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }).toString());
+        await vault.project(key);
+      }
       await vault.project("gate/secret");
-      await vault.project("identity/gate.pem");
       made.push("gate");
     }
-    // A module service's keys the owner never types (a database's password, a connector's token), random hex like legacy's generated
+    // A module service's keys the owner never types (a database's password, a connector's token), random hex like generated
     // secrets; and files a later step fills (a token minted after the cutover), empty until then.
     for (const name of o.generate ?? []) await mint(name, () => randomBytes(32).toString("hex"));
     for (const name of [...(o.generate ?? []), ...(o.empty ?? [])]) await vault.project(name);
@@ -51,14 +54,14 @@ export function runProvision(env: Env, o: { gate: boolean; adapters: string[]; g
       chmodSync(secretPath(dir, name), 0o640);
     }
     if (o.generate?.length || o.empty?.length || o.shared?.length) made.push("module services");
-    // The gate's public key as a shared service verifies the identity it is handed (legacy's AIDENHQ_IDENTITY_KEYS shape), made again
+    // The gate's public key as a shared service verifies the identity it is handed, made again
     // from the private key every time, so a new gate key is never left behind.
     if (o.identityKeys) {
       const pem = vault.get("identity/gate.pem");
       if (pem === undefined) throw new Error("provision: the gate's key is not made yet (run with --gate first)");
       const jwk = createPublicKey(createPrivateKey(pem)).export({ format: "jwk" });
       const x = typeof jwk.x === "string" ? jwk.x : "";
-      const kid = createHash("sha256").update(Buffer.from(x, "base64url")).digest("base64url").slice(0, 16);
+      const kid = keyId(x);
       const keys = `${JSON.stringify({ keys: [{ iss: "aidenhq-gate", kid, kty: jwk.kty, crv: jwk.crv, x }] })}\n`;
       if (vault.get("identity/keys.json") !== keys.trim()) void vault.put("identity/keys.json", keys);
       await vault.project("identity/keys.json");

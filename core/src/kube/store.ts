@@ -3,7 +3,7 @@
 // `Recreate` is the single writer (it stands in for flock); every write carries the ConfigMap's resourceVersion, so a write that
 // raced another (an older pod still terminating) fails instead of overwriting it.
 import { z } from "zod";
-import { NIGHT_RETRIES, RETRY_BACKOFF_MS, Retries, UpdaterState, Refused, Alert, type Incident, type StateStore, Config, type ConfigResult } from "../updater/index.ts";
+import { Retries, retryAfter, UpdaterState, Refused, Alert, type Incident, type StateStore, Config, type ConfigResult } from "../updater/index.ts";
 import { Conflict, type KubeClient, type Obj } from "./client.ts";
 import { OWNER, OWNER_LABEL, STATE_CONFIGMAP } from "./names.ts";
 
@@ -108,19 +108,13 @@ export function configMapStore(k: KubeClient, now: () => Date = () => new Date()
     retries: async () => field(await read(), KEYS.retries, Retries, {}),
     retryFailed: (release, at) =>
       mutate((d) => {
-        const all = retriesOf(d);
-        if (all[release]?.at === at.toISOString()) return;
-        const attempts = Math.min((all[release]?.attempts ?? -1) + 1, NIGHT_RETRIES);
-        all[release] = { attempts, at: at.toISOString(), after: new Date(at.getTime() + RETRY_BACKOFF_MS).toISOString() };
-        d[KEYS.retries] = json(all);
+        const next = retryAfter(retriesOf(d), release, at, true);
+        if (next) d[KEYS.retries] = json(next);
       }),
     retryDefer: (release, at) =>
       mutate((d) => {
-        const all = retriesOf(d);
-        const seen = all[release];
-        if (!seen || seen.at === at.toISOString()) return;
-        all[release] = { ...seen, at: at.toISOString(), after: new Date(at.getTime() + RETRY_BACKOFF_MS).toISOString() };
-        d[KEYS.retries] = json(all);
+        const next = retryAfter(retriesOf(d), release, at, false);
+        if (next) d[KEYS.retries] = json(next);
       }),
     retryClear: (release) =>
       mutate((d) => {

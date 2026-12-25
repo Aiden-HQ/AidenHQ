@@ -140,6 +140,17 @@ export function createEvents(o: { store: Store; feed: { push(update: Update): vo
     setBody.run(JSON.stringify(update), update.kind === "message" ? update.chat.key : null, chat, m.id);
   }
 
+  /** A message revoked, by anyone: a tombstone, so it never shows even if it lands later, and the feed's revoke when it was stored. */
+  function revoke(chat: string, id: string, ts: number): boolean {
+    return store.tx(() => {
+      q.tombstone.run(chat, id, secs(ts));
+      q.unpend.run(chat, id); // a held edit's text goes with the message
+      const had = Number(q.revoke.run(chat, id).changes) > 0;
+      if (had) feed.push(revoked(chat, id));
+      return had;
+    });
+  }
+
   /** An edit of a stored message: the stored row takes the latest (the later arrival on a tie), the edit is queued named by its time and text, and the retained body follows. */
   function applyEdit(chat: string, id: string, text: string | null, ts: number): boolean {
     const base = q.base.get(chat, id) as { deleted: number; update_body: string | null } | undefined; // as: the columns selected
@@ -186,19 +197,11 @@ export function createEvents(o: { store: Store; feed: { push(update: Update): vo
     if (d.reaction) {
       const { target, emoji } = d.reaction;
       // Kept as observed, even before its target is stored: the row is written whenever the message turns up.
-      store.tx(() => feed.push({ kind: "reaction", chat: factsOf(chat, target), message_id: target, reactor: canon(d.sender), emoji }));
+      store.tx(() => feed.push({ kind: "reaction", chat: factsOf(chat, target), message_id: target, reactor: canon(d.sender), emoji, from_me: d.from_me }));
       return false;
     }
     // A revoke that arrives before its message (history is still coming) leaves a tombstone, so the message never shows once it lands.
-    if (d.is_revoke && d.revoke_target) {
-      return store.tx(() => {
-        q.tombstone.run(chat, d.revoke_target!, secs(d.ts));
-        q.unpend.run(chat, d.revoke_target!); // a held edit's text goes with the message
-        const had = Number(q.revoke.run(chat, d.revoke_target!).changes) > 0;
-        if (had) feed.push(revoked(chat, d.revoke_target!));
-        return had;
-      });
-    }
+    if (d.is_revoke && d.revoke_target) return revoke(chat, d.revoke_target, d.ts);
     if (d.is_edit && d.edit_target) {
       return store.tx(() => {
         if (!Number(q.editSeen.run(d.id).changes)) return false; // a redelivery
@@ -300,5 +303,5 @@ export function createEvents(o: { store: Store; feed: { push(update: Update): vo
     const at = factsOf(chat, id);
     return { kind: "revoke", chat: at, message_id: id, lids: [...new Set([...aliases.lidsOf(chat), ...keys.addresses(at.key), ...(at.key === chat ? [] : [chat])])].filter((j) => j !== at.key) };
   };
-  return Object.assign(handle, { sent, revoked, /** Names the session's completed offline sync, or none while it is not done. */ synced: () => synced });
+  return Object.assign(handle, { sent, revoked, revoke, edited: (chat: string, id: string, text: string | null, ts: number) => store.tx(() => applyEdit(chat, id, text, ts)), /** Names the session's completed offline sync, or none while it is not done. */ synced: () => synced });
 }

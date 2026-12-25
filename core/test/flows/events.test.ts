@@ -68,6 +68,26 @@ test("prune never lowers the head", async () => {
   }
 });
 
+test("prune drops routing reach rows once their positions are behind the watermark", async () => {
+  const { db, ws } = await setup();
+  try {
+    for (const id of ["a", "b"]) await db.store.tx((tx) => append(tx, ws, ev(id)));
+    const reach = (after: bigint, through: bigint) =>
+      db.owner.tx((tx) => tx.query("insert into core.event_reach (workspace_id, after_position, through_position, reached_at) values ($1, $2, $3, now())", [ws, after.toString(), through.toString()]));
+    await reach(0n, 2n);
+    // Only the first event is old enough: pruned_through moves to 1; the range straddling it still covers event 2 and stays.
+    await db.owner.tx((tx) => tx.query("update events.log set at = at - interval '2 days' where workspace_id = $1 and position = 1", [ws]));
+    expect(await prune(db.store, ws, new Date(Date.now() - 3_600_000))).toBe(1);
+    expect((await db.owner.tx((tx) => tx.query("select after_position, through_position from core.event_reach where workspace_id = $1", [ws]))).rows).toEqual([{ after_position: "0", through_position: "2" }]);
+    // The log and the reach range behind the watermark both go.
+    await db.owner.tx((tx) => tx.query("update events.log set at = at - interval '2 days' where workspace_id = $1 and position = 2", [ws]));
+    expect(await prune(db.store, ws, new Date(Date.now() - 3_600_000))).toBe(1);
+    expect((await db.owner.tx((tx) => tx.query("select 1 from core.event_reach where workspace_id = $1", [ws]))).rows).toHaveLength(0);
+  } finally {
+    await db.drop();
+  }
+});
+
 test("the receipt outlives the log: a re-read after the log is pruned is still a duplicate, until the receipt itself ages out", async () => {
   const { db, ws } = await setup();
   try {

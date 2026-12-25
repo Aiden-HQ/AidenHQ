@@ -1,9 +1,8 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 
-// A check run's signed receipt, ported byte for byte from legacy `kernel/src/checkjobs.ts` (`signReceipt`, `verifyReceipt`):
-// the same fields, the same HMAC-SHA256 over the same list, the same vault key (`receipt_secret`), so a receipt legacy
-// signed verifies here and the reverse. Only the reconciler's exit transaction signs: the repo, head, run and recipe hash
+// A check run's signed receipt: fields, HMAC-SHA256 over a fixed list and the vault key (`receipt_secret`) are fixed,
+// so receipts already signed still verify. Only the reconciler's exit transaction signs: the repo, head, run and recipe hash
 // the check was asked with (its caller's contract is in check.ts), and the verdict and result from the launcher's record of
 // the run, judged by the kernel (a box's own words can fail a run, never pass one that exited badly).
 //
@@ -35,7 +34,7 @@ export type Receipt = z.infer<typeof Receipt>;
 export type Binding = { repo: string; head: string; run: string; hash: string; judge?: string; policy?: string; none?: boolean; result?: string };
 
 const FIELDS = ["v", "check", "repo", "head", "run", "judge", "policy", "hash", "verdict", "ran", "summary", "at"] as const;
-// `result` is signed after the fixed fields only when present, as legacy does, so receipts without one keep their signatures.
+// `result` is signed after the fixed fields only when present, so receipts without one keep their signatures.
 const mac = (secret: string, r: Omit<Receipt, "sig">) =>
   createHmac("sha256", secret)
     .update(JSON.stringify([...FIELDS.map((k) => r[k]), ...(r.result === undefined ? [] : [r.result])]))
@@ -55,7 +54,7 @@ export function signReceipt(secret: string, r: Omit<Receipt, "sig" | "v">): Rece
   return { ...body, sig: mac(secret, body) };
 }
 
-// Whether `raw` is a genuine passing receipt for exactly `want`, else why not (legacy's reasons, word for word).
+// Whether `raw` is a genuine passing receipt for exactly `want`, else why not.
 export function verifyReceipt(secret: string, raw: unknown, want: Binding): { ok: true } | { ok: false; why: string } {
   if (!secret) return { ok: false, why: "the kernel has no receipt_secret" };
   const p = Receipt.safeParse(raw);

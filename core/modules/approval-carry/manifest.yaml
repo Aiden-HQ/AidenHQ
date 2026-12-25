@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^2.2.0
+core: ^3.13.0
 name: approval-carry
 title: Approval carry-forward
 description: "Keeps a person's approval in force across the pushes that follow it (conflicts, renumbers, CI fixes, required threads) when an independent checker rates them as the same intent. Off until you enable a repository."
@@ -18,17 +18,15 @@ connections:
         - approval_carry_verify
         # The board page's view: each enabled repository's open pull requests with their verdicts.
         - approval_carry_overview
+        # The owner's page proposes a change to the setting (the Board's Save applies it); no agent is granted it.
+        - approval_carry_configure
       write:
         # Dismisses the approvals the failing check could not carry and asks their reviewers again (enforce mode only).
         - approval_carry_dismiss
-        # The owner's page proposes a change to the setting (the Board's Save applies it); no agent is granted it.
-        - approval_carry_configure
       destructive: []
     sends:
       approval_carry_dismiss:
         none: records a dismissal request in approval-carry's own store; its own subscriber dismisses through the checker App's gated write
-      approval_carry_configure:
-        none: changes approval-carry's own setting in the kernel's settings store; nothing leaves the workspace
 settings:
   # repos: { "<owner/name>": { enabled, mode: observe | enforce, model } }. A newly enabled repo starts in observe: its check is
   # posted under `aidenhq/approval-holds (observe)`, always neutral, and nothing is repaired or dismissed on it. `model` is any model
@@ -55,8 +53,10 @@ pages:
     settings: [approval_carry]
 migrations: true
 # Event receipts: the log keeps 14 days, so a position is never delivered again after that.
+# A verdict a newer one for its PR replaced goes after 30 days (`superseded_at`).
 retention:
   - { table: deliveries, time_column: at, days: 21 }
+  - { table: verdicts, time_column: superseded_at, days: 30 }
 worker:
   entry: src/worker.ts
 # The checker posts as `approval-holds`, an agent no task is ever filed for: it reads no untrusted text (the judge reads the pull
@@ -64,17 +64,18 @@ worker:
 # module's App-only one, backed by the checker App.
 calls:
   as: approval-holds
-  github_checker:
-    - checker_pr
-    - checker_base_at
-    - checker_open_prs
-    - checker_reviews
-    - checker_commits
-    - checker_threads
-    - checker_compare
-    - checker_check_run
-    - checker_request_reviewers
-    - checker_dismiss_review
+  tools:
+    github_checker:
+      - checker_pr
+      - checker_base_at
+      - checker_open_prs
+      - checker_reviews
+      - checker_commits
+      - checker_threads
+      - checker_compare
+      - checker_check_run
+      - checker_request_reviewers
+      - checker_dismiss_review
 events:
   kinds:
     - approval_carry.dismiss_requested
@@ -87,6 +88,8 @@ ticks:
 # The event handlers (on_github, on_core, on_own) only record, in the database: what is owed is marked due and one
 # `approval_carry.due` is emitted. The due pass (on_due, the module's own events) is the one that reads GitHub, starts the judge
 # and owes the check runs.
+# The change feed covers the repos this module's settings list while it is loaded (`feed_repos` on those settings).
+feeds: [github.feed]
 subscribes:
   github:
     handler: on_github
@@ -121,7 +124,7 @@ subscribes:
         - approval_carry.reevaluate_requested
   # The work pass: due PRs judged by their full binding, repo listings, merge groups and kept dismissals, owed by a handler, a snapshot
   # (or the pass before, while more are due) or the minute tick (`ticks:` above).
-  # Its work lives in the `due` table, so a retention gap loses nothing: it moves past one itself, and the next snapshot asks again.
+  # Its work lives in the `work` table, so a retention gap loses nothing: it moves past one itself, and the next snapshot asks again.
   approval-carry:
     handler: on_due
     on_behind: resync

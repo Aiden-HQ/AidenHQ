@@ -1,7 +1,8 @@
 import { z } from "zod";
 import type { Http } from "../http/index.ts";
-import type { Models, ProviderId } from "../models/index.ts";
+import { ProviderIdSchema, type Models, type ProviderId } from "../models/index.ts";
 import { probeAuthorized } from "../modhost/index.ts";
+import { singleFlight } from "../proc/index.ts";
 import type { CanaryReport, CanaryTarget, ReviewTarget } from "../sandbox/index.ts";
 import { CANARY, openIncidents, raiseIncident, resolveIncident, type IncidentPort } from "../work/index.ts";
 import type { Store } from "../store/index.ts";
@@ -11,28 +12,25 @@ import type { WorkspaceId } from "../kinds/index.ts";
 // becomes the fleet's incidents.
 
 /**
- * The models code review runs (OpenRouter's, whatever runs the agents), each on its engine's route and on Responses where that route
- * differs: the routes no agent box takes. The agents' own routes are proved by a real run (`box-proof.ts`).
+ * The models code review runs (OpenRouter's, whatever runs the agents), each on its engine's route: the routes no agent box takes. The
+ * agents' own routes are proved by a real run (`box-proof.ts`).
  */
 export async function configuredModels(d: { review?(): Promise<ReviewTarget[]> }): Promise<CanaryTarget[]> {
   const out: CanaryTarget[] = [];
-  for (const t of await (d.review?.() ?? Promise.resolve([])).catch(() => [])) {
-    out.push({ model: t.model, provider: "openrouter", engine: t.engine, route: t.route });
-    // Engineer self-review and CodeGenie's finding rechecks call review models over Responses whatever the engine's finder route.
-    if (t.route !== "responses") out.push({ model: t.model, provider: "openrouter", route: "responses" });
-  }
+  for (const t of await (d.review?.() ?? Promise.resolve([])).catch(() => [])) out.push({ model: t.model, provider: "openrouter", engine: t.engine, route: t.route });
   return out;
 }
 
 /** Waits until the price lists of these providers have loaded (a probe sent before its list is cold goes nowhere), at most `timeoutMs`; the probes run either way. */
 export async function catalogsLoaded(models: Pick<Models, "catalog">, providers: ProviderId[], o: { timeoutMs?: number; pollMs?: number } = {}): Promise<void> {
   const end = Date.now() + (o.timeoutMs ?? 60_000);
+  // Asked, not awaited: a refresh that fails leaves the list cold and says so to no one, and each ask starts the next refresh.
   while (Date.now() < end && providers.some((p) => models.catalog(p) === "cold")) await Bun.sleep(o.pollMs ?? 500);
 }
 
 const RECHECK_MS = 60 * 60_000;
 const causeOf = (t: { provider: string; route: string; model: string }) => `model:${t.provider}:${t.route}:${t.model}`;
-const Facts = z.object({ model: z.string(), provider: z.enum(["openrouter", "chatgpt", "claude"]), route: z.enum(["responses", "chat/completions", "messages"]) });
+const Facts = z.object({ model: z.string(), provider: ProviderIdSchema, route: z.enum(["responses", "chat/completions", "messages"]) });
 
 /** `GET /v1/busy`: how much work is running now (agent attempts that are not parked, and live sandboxes), for the updater's idle reboot (the probe key). */
 export function mountBusy(http: Http, o: { probeKey: string | undefined; store: Store; ws: WorkspaceId }): void {
@@ -94,19 +92,12 @@ export async function openCanaryTargets(run: IncidentPort, ws: WorkspaceId): Pro
 
 /** Runs the canary once the release is open, then hourly over the models still refusing; each report settles its incidents. */
 export function startCanary(d: { run(targets?: CanaryTarget[]): Promise<CanaryReport>; settle(r: CanaryReport): Promise<void>; open(): Promise<CanaryTarget[]>; log(msg: string, fields?: Record<string, unknown>): void; everyMs?: number }): { stop(): void } {
-  const fail = (e: unknown) => d.log("model canary: failed to run", { err: String(e instanceof Error ? e.message : e).slice(0, 300) });
-  let busy = false;
-  const pass = async (targets?: CanaryTarget[]) => {
-    if (busy) return;
-    busy = true;
-    try {
-      if (targets && !targets.length) return;
-      await d.settle(await d.run(targets));
-    } finally {
-      busy = false;
-    }
-  };
-  void pass().catch(fail);
-  const timer = setInterval(() => void d.open().then((t) => pass(t)).catch(fail), d.everyMs ?? RECHECK_MS);
+  const fail = (e: unknown) => d.log("model canary: failed to run", { err: e });
+  const pass = singleFlight(async (targets?: CanaryTarget[]) => {
+    if (targets && !targets.length) return;
+    await d.settle(await d.run(targets));
+  });
+  void pass.run().catch(fail);
+  const timer = setInterval(() => void d.open().then((t) => pass.run(t)).catch(fail), d.everyMs ?? RECHECK_MS);
   return { stop: () => clearInterval(timer) };
 }

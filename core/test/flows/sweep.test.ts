@@ -30,7 +30,7 @@ const ask = async (input, ctx) => {
 };
 export default defineModule({
   tools: { mail: { search: ask, read_one: ask } },
-  hooks: { tools: () => ({ mail: { search: { input_schema: { type: "object", properties: { account: { type: "string" } } } }, read_one: { input_schema: { type: "object", properties: { account: { type: "string" } } } } } }) },
+  hooks: { tools: () => ({ mail: { search: { input_schema: { type: "object", properties: { account: { type: "string", maxLength: 64 } } } }, read_one: { input_schema: { type: "object", properties: { account: { type: "string", maxLength: 64 } } } } } }) },
 });
 `;
 
@@ -44,14 +44,14 @@ async function boot() {
     join(dir, "manifest.yaml"),
     `protocol: 2
 version: 1.0.0
-core: ^2.0.0
+core: ^3.0.0
 name: mail
 title: Mail
 description: A mailbox per account, written by a test.
 worker: { entry: src/main.ts }
 connections:
   mail:
-    transport: { kind: http, base: "${v.url}", auth: { header: authorization, secret: token, prefix: "Bearer " } }
+    transport: { kind: http, base: "${v.url}", auth: { kind: header, header: authorization, secret: token, prefix: "Bearer " } }
     accounts: many
     tools: { read: [search, read_one], sweep: [search] }
 `,
@@ -96,11 +96,23 @@ test("a sweep with no account asks every account with its own credential, and a 
 
 test("a named account, or a read not declared a sweep, runs once as one account", async () => {
   const { v, call } = await setup();
-  expect(await call("search", { account: "work" })).toEqual({ kind: "ok", result: { seen: { mailbox: "work" }, bound: "work" } });
+  expect(await call("search", { account: "work" })).toEqual({ kind: "ok", result: { seen: { mailbox: "work" }, bound: "work" }, account: "work" });
   expect(v.seen).toHaveLength(1);
   const one = await call("read_one", {});
   expect(one.kind).toBe("ok");
   expect(v.seen).toHaveLength(2);
+}, 30_000);
+
+test("a sole connected account also answers to its mailbox address", async () => {
+  const { v, call } = await setup();
+  expect(await call("search", { account: "owner@example.com" })).toMatchObject({ kind: "refused", code: "unknown_account" });
+  expect(v.seen).toHaveLength(0);
+  await w.host.credentials.remove("mail", "home");
+  expect(await call("search", { account: "owner@example.com" })).toEqual({ kind: "ok", result: { seen: { mailbox: "work" }, bound: "work" }, account: "work" });
+  // A valid address can be longer than the module's 64-character account selector: the resolved name must replace it.
+  expect(await call("search", { account: `${"a".repeat(64)}@example.com` })).toEqual({ kind: "ok", result: { seen: { mailbox: "work" }, bound: "work" }, account: "work" });
+  expect(v.seen).toHaveLength(2);
+  await w.host.credentials.put("mail", "home", { access_token: "token-home" });
 }, 30_000);
 
 test("a merged sweep too long for the model keeps every account's label and says how to read each alone", async () => {

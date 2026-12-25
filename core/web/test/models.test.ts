@@ -2,11 +2,9 @@
 // of each family first, and a list that isn't ready yet reads as no list (the picker then offers its recommended models).
 import { afterEach, describe, expect, it, vi } from "bun:test";
 import { act, createElement } from "react";
-import { createRoot, type Root } from "react-dom/client";
 import { resetModelCatalogForTest, useModelCatalog } from "../src/useModelCatalog";
-import { stubGlobal, unstubAllGlobals } from "./stubs";
-
-(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+import { stubGlobal } from "./stubs";
+import { mountNode } from "./render";
 
 const model = (id: string, name: string, p: { in: number; cachedIn: number; out: number; output: number }, o: { created?: string; context?: number; tools?: boolean; reasoning?: boolean } = {}) => ({ id, name, ...p, context: o.context ?? null, created: o.created ?? null, tools: o.tools ?? true, reasoning: o.reasoning ?? false });
 // Newest first, as the kernel serves it.
@@ -17,12 +15,7 @@ const models = [
   model("z-ai/glm-5.3", "Z.ai: GLM 5.3", { in: 0.4, cachedIn: 0, out: 1.5, output: 8000 }, { tools: false }),
 ];
 
-let root: Root | undefined;
 afterEach(() => {
-  act(() => root?.unmount());
-  root = undefined;
-  document.body.innerHTML = "";
-  unstubAllGlobals();
   resetModelCatalogForTest();
 });
 
@@ -36,10 +29,7 @@ describe("model catalog", () => {
     }));
     let seen: ReturnType<typeof useModelCatalog> | undefined;
     const Probe = () => ((seen = useModelCatalog("openrouter")), null);
-    const el = document.createElement("div");
-    document.body.append(el);
-    root = createRoot(el);
-    await act(async () => root!.render(createElement(Probe)));
+    const el = await mountNode(createElement(Probe));
     await act(async () => void (await new Promise((r) => setTimeout(r, 10))));
     expect(calls).toEqual(["/api/models"]);
     expect(seen![0]).toEqual([]);

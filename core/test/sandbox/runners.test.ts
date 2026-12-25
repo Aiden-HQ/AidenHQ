@@ -2,7 +2,10 @@ import { expect, test } from "bun:test";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { type PutRun, type RunView } from "../../launcher/protocol.ts";
-import { desiredRunners, mintRunnerToken, startRunners, type Mint, type RunnerDeps } from "../../src/sandbox/index.ts";
+import { mintRunnerToken, startRunners } from "../../src/sandbox/index.ts";
+
+type RunnerDeps = Parameters<typeof startRunners>[0];
+type Mint = Awaited<ReturnType<RunnerDeps["mint"]>>;
 import type { Store } from "../../src/store/index.ts";
 
 // The kernel's runner reconciler against a fake launcher and a fake mint: which runners start, which wait, which go, and
@@ -39,13 +42,15 @@ function fakeLauncher(now: () => number = () => 0) {
   };
 }
 
-function world(o: { plan?: RunnerDeps["plan"]; mint?: (org: string) => Promise<Mint>; raised?: { org: string; since?: number }[]; outages?: { org: string; since: number }[] } = {}) {
+function world(o: { plan?: RunnerDeps["plan"]; mint?: (org: string) => Promise<Mint>; alertFails?: () => boolean; raised?: string[]; outages?: { org: string; since: number }[] } = {}) {
   let clock = 1_000_000;
   const l = fakeLauncher(() => clock);
   const needs: { org: string; need: unknown; since?: number }[] = [];
   const logs: string[] = [];
   const alerts: { id: string; text: string }[] = [];
   const recovered: string[] = [];
+  // The open incidents, as the kernel's store holds them: what `alert` files and `recovered` resolves is what the next pass reads.
+  const open = new Map((o.outages ?? []).map((x) => [x.org.toLowerCase(), x.since]));
   let tokens = 0;
   const r = startRunners(
     {
@@ -55,9 +60,13 @@ function world(o: { plan?: RunnerDeps["plan"]; mint?: (org: string) => Promise<M
       orgs: async () => ORGS,
       mint: o.mint ?? (async () => ({ token: `TOKEN${++tokens}abcdefgh` })),
       need: async (org, need, since) => void needs.push({ org, need, ...(since === undefined ? {} : { since }) }),
-      alert: async (org, since, text) => void alerts.push({ id: `ci-runners-${org.toLowerCase()}-${since}`, text }),
-      recovered: async (org, since) => (recovered.push(`ci-runners-${org.toLowerCase()}-${since}`), true),
-      outages: async () => o.outages ?? [],
+      alert: async (org, since, text) => {
+        if (o.alertFails?.()) throw new Error("the incident write failed");
+        alerts.push({ id: `ci-runners-${org.toLowerCase()}-${since}`, text });
+        open.set(org.toLowerCase(), since);
+      },
+      recovered: async (org, since) => (recovered.push(`ci-runners-${org.toLowerCase()}-${since}`), open.delete(org.toLowerCase()), true),
+      outages: async () => [...open].map(([org, since]) => ({ org, since })),
       raisedOrgs: async () => o.raised ?? [],
       whenOpen: async () => undefined,
       now: () => clock,
@@ -77,7 +86,7 @@ test("each org's runners start with their own token, group and allow list; the f
     ["aidenhq-alpha", null, ["aidenhq-alpha/*", "Aiden-HQ/AidenHQ"]],
     ["Aiden-HQ", "ex44", ["aidenhq-alpha/*", "Aiden-HQ/AidenHQ"]],
   ]);
-  // One mint per container started (legacy: one per job), never one token shared.
+  // One mint per container started (one per job), never one token shared.
   expect(new Set(specs.map((s) => (s.kind === "runner" ? s.token : ""))).size).toBe(3);
   // Running runners are left alone.
   await w.r.pass();
@@ -91,15 +100,23 @@ test("each org's runners start with their own token, group and allow list; the f
   await w.r.close();
 });
 
-test("an org the install doesn't trust, or another org without a group, gets no runner and the owner is told", () => {
+test("an org the install doesn't trust, or another org without a group, gets no runner and the owner is told", async () => {
   const plan = { runners: [{ org: "stranger", slots: 2 }, { org: "Aiden-HQ", slots: 1 }, { org: "aidenhq-alpha", slots: 1 }], group: "", repos: [] };
-  const d = desiredRunners(plan, ORGS);
-  expect(d.want.map((x) => x.id)).toEqual(["ci-aidenhq-alpha-1"]);
-  expect(d.refused.map((x) => x.org)).toEqual(["stranger", "Aiden-HQ"]);
+  const w = world({ plan: async () => plan });
+  await w.r.pass();
+  expect(w.l.puts.map((p) => p.id)).toEqual(["ci-aidenhq-alpha-1"]);
+  expect(w.needs.map((n) => n.org)).toEqual(["stranger", "Aiden-HQ"]);
+  await w.r.close();
   // Naming another org's Default group is no group of its own.
-  expect(desiredRunners({ ...plan, group: "Default" }, ORGS).refused.map((x) => x.org)).toEqual(["stranger", "Aiden-HQ"]);
+  const named = world({ plan: async () => ({ ...plan, group: "Default" }) });
+  await named.r.pass();
+  expect(named.needs.map((n) => n.org)).toEqual(["stranger", "Aiden-HQ"]);
+  await named.r.close();
   // No plan (the ci module off): nothing runs.
-  expect(desiredRunners(undefined, ORGS)).toEqual({ want: [], refused: [] });
+  const off = world({ plan: async () => undefined as never });
+  await off.r.pass();
+  expect(off.l.puts).toEqual([]);
+  await off.r.close();
 });
 
 test("a plan change replaces idle runners and leaves a busy one its job; a removed org's runners go", async () => {
@@ -178,14 +195,37 @@ test("a refusal that is not a missing permission alerts the operator after ten m
   await w.r.close();
 });
 
-test("a kernel restarted mid-outage files the outage's alert once, under the id the line already carries", async () => {
-  const since = 900_000;
-  const w = world({ plan: async () => ({ runners: [{ org: "aidenhq-alpha", slots: 1 }], group: "", repos: [] }), mint: async () => ({ refused: "other", why: "502: bad gateway" }), raised: [{ org: "aidenhq-alpha", since }] });
+test("a kernel restarted mid-outage continues the filed incident's episode and files nothing again", async () => {
+  const w = world({ plan: async () => ({ runners: [{ org: "aidenhq-alpha", slots: 1 }], group: "", repos: [] }), mint: async () => ({ refused: "other", why: "502: bad gateway" }), outages: [{ org: "aidenhq-alpha", since: 900_000 }] });
   await w.r.pass();
-  // The earlier kernel's episode, not this kernel's first refusal, so the event log drops it as the same alert.
-  expect(w.alerts).toEqual([{ id: `ci-runners-aidenhq-alpha-${since}`, text: expect.stringContaining("502: bad gateway") }]);
+  expect(w.alerts).toEqual([]);
   // An outage the owner cannot act on raises no line of theirs again: it is the fleet's incident alone.
   expect(w.needs).toEqual([]);
+  await w.r.close();
+});
+
+test("an alert whose incident write failed is written again on the next pass, with its first episode and words, whatever the runners' backoff", async () => {
+  let refuse: Mint = { refused: "scope", why: "403: Must have admin rights" };
+  let fail = true;
+  const w = world({ plan: async () => ({ runners: [{ org: "aidenhq-alpha", slots: 1 }], group: "", repos: [] }), mint: async () => refuse, alertFails: () => fail });
+  await w.r.pass();
+  expect(w.alerts).toEqual([]);
+  // Within the slot's backoff and with a different refusal: the write is still owed, and is made as first raised.
+  refuse = { refused: "other", why: "502: bad gateway" };
+  fail = false;
+  w.advance(100);
+  await w.r.pass();
+  expect(w.alerts).toEqual([{ id: "ci-runners-aidenhq-alpha-1000000", text: expect.stringContaining("cannot manage aidenhq-alpha's runners") }]);
+  await w.r.close();
+});
+
+test("an owed alert is dropped once its org is no longer asked for", async () => {
+  let asked = true;
+  const w = world({ plan: async () => ({ runners: asked ? [{ org: "aidenhq-alpha", slots: 1 }] : [], group: "", repos: [] }), mint: async () => ({ refused: "scope", why: "403: Must have admin rights" }), alertFails: () => asked });
+  await w.r.pass();
+  asked = false;
+  await w.r.pass();
+  expect(w.alerts).toEqual([]);
   await w.r.close();
 });
 

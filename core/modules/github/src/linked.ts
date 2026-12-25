@@ -1,4 +1,5 @@
-import { LinkedInput, type HostApi, type LinkedAnswer, type LinkedFact } from "@aidenhq/core-sdk";
+import { type HostApi } from "@aidenhq/core-sdk";
+import { LinkedInput, type LinkedAnswer, type LinkedFact } from "@aidenhq/core-sdk/official";
 import type { GitHub } from "./client.ts";
 
 // `linked:state`: what the kernel asks about the items a task links to. The module answers for the pull requests it recognises

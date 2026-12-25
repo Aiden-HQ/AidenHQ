@@ -1,10 +1,9 @@
 // The merge rubric: whether a PR may merge at a head, judged against the head's tier. A pure function of the facts the
-// module's rows give it, so Task 5's merge rule and the `aidenhq/review` status read one answer. Ported from the legacy
-// engine's verdict(): pass once the mandatory reviewers are done and no important finding of a mandatory run is open;
+// module's rows give it, so Task 5's merge rule and the `aidenhq/review` status read one answer: pass once the mandatory reviewers are done and no important finding of a mandatory run is open;
 // else wait, naming each reason and how it unblocks. There is no fail: the merge rule asks again.
 import type { Tier } from "../recipe/tiers.ts";
 import { gated, label, type TierCfg } from "./config.ts";
-import { need, retryAfterMs, type Run } from "./coverage.ts";
+import { need, POST_CONFIRM_MS, postRetryMs, retryAfterMs, type Run } from "./coverage.ts";
 export type { Run } from "./coverage.ts";
 
 export type Reason = { code: string; text: string; unblock?: string };
@@ -54,7 +53,7 @@ export function verdict(f: Facts, now = Date.now()): Verdict {
   const findings = () => reasons.push({
     code: "findings",
     text: `${f.open.length} important finding${f.open.length === 1 ? "" : "s"} open: ${f.open.slice(0, 10).map((o) => `${o.title.slice(0, 80)} (${o.path}:${o.line}, id ${o.id})`).join("; ")}${f.open.length > 10 ? "; …" : ""}`,
-    unblock: "fix and push (the next review rechecks each), or record each outcome with code_review_resolve ({ repo, number, id, word: fixed, disputed, by design or won't fix, reason }); the owner may also dismiss it",
+    unblock: "record each outcome with code_review_resolve ({ repo, number, id, word: fixed (once the fix is pushed), disputed, by design or won't fix, reason }), or reply `fixed: <what changed>` on its thread; the owner may also dismiss it",
   });
   // A tier no mandatory combo gates asks for no review, only what earlier mandatory runs left open.
   if (!gated(cfg)) {
@@ -76,7 +75,7 @@ export function verdict(f: Facts, now = Date.now()): Verdict {
       else reasons.push({ code: "running", text: `the ${who} of ${short(r.head)} is ${r.status}`, unblock: "it resumes by itself when the review finishes" });
     } else if (s.state === "posting" && r) reasons.push({ code: "posting", text: `the ${who} of ${short(r.head)} finished and is being posted to GitHub`, unblock: "it resumes by itself once the post lands" });
     else if (s.state === "post_refused" && r) {
-      const after = (r.ended ?? now) + retryAfterMs(r.tries ?? 1) - now;
+      const after = (r.sent ?? r.ended ?? now) + postRetryMs(r.tries ?? 1) - now;
       reasons.push({ code: "not_posted", text: `GitHub refused the post of the ${who} of ${short(r.head)} (${(r.why ?? "refused").slice(0, 160)})`, unblock: after > 0 ? `it is posted again by itself in about ${minutes(after)} min` : "it is posted again by itself now" });
     } else if (s.state === "failed" && r) {
       const after = (r.ended ?? now) + retryAfterMs(s.failures) - now;
@@ -84,7 +83,7 @@ export function verdict(f: Facts, now = Date.now()): Verdict {
       caused(r);
     }
   }
-  for (const r of n.holds) reasons.push({ code: "posting", text: `the review of the earlier head ${short(r.head)} was sent to GitHub and may still land`, unblock: "it resumes by itself once GitHub's answer is known (at most about 15 min)" });
+  for (const r of n.holds) reasons.push({ code: "posting", text: `the review of the earlier head ${short(r.head)} was sent to GitHub and may still land`, unblock: `it resumes by itself once GitHub's answer is known (at most about ${minutes(POST_CONFIRM_MS)} min)` });
   if (f.open.length) findings();
   if (reasons.length) return wait(reasons);
   const partial = n.slots.some((s) => s.run?.partial);

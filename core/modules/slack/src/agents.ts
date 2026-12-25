@@ -1,6 +1,8 @@
 import { readSetting, type HostApi } from "@aidenhq/core-sdk";
 import { appRetired, appsConnected, appsOwed, deliveryRetired, outstanding, publish, setApps, unpublished } from "./health.ts";
 import { createHash } from "node:crypto";
+import { recall, remember } from "./cache.ts";
+import { STAGE_DEADLINE_MS, stageEnvelope } from "./files.ts";
 import { AGENT_APPS, appApi, asApp, botCall, botIdentity } from "./live.ts";
 import { connectLoop, errText, NotConfigured, openAddress, RECHECK_MS, sleeper, type Link } from "./link.ts";
 import { isObj, str } from "./map.ts";
@@ -30,13 +32,13 @@ export async function wantedAgents(ctx: HostApi): Promise<string[]> {
 type Proof = { app_id: string; team: string; bot_user: string };
 
 // The instance's own app, from its bot (auth.test then bots.info), kept for ten minutes: an agent's app may not be it.
-let instanceApp: { id: string; until: number } | undefined;
 export async function instanceAppId(ctx: HostApi): Promise<string | undefined> {
-  if (instanceApp && instanceApp.until > Date.now()) return instanceApp.id;
+  const known = recall<string>("instance-app");
+  if (known) return known;
   const me = await botCall(ctx, "auth.test");
   const info = await botCall(ctx, "bots.info", { bot: str(me.bot_id) ?? "" }).catch((err: unknown) => (err instanceof SlackError && err.code === "missing_scope" ? undefined : Promise.reject(err)));
   const id = isObj(info?.bot) ? str(info.bot.app_id) : undefined;
-  if (id) instanceApp = { id, until: Date.now() + 10 * 60_000 };
+  if (id) remember("instance-app", id, Date.now() + 10 * 60_000);
   return id;
 }
 
@@ -95,7 +97,11 @@ function appLink(ctx: HostApi, agent: string): Link {
     },
     // Only an Events API envelope its own bot was sent is stored; anything else of the app (its own commands, if any) is acked.
     async envelope(type, payload) {
-      return type === "events_api" ? { type: "app_events_api", payload: { agent, body: payload } } : undefined;
+      if (type !== "events_api") return undefined;
+      const body = isObj(payload)
+        ? await stageEnvelope(ctx, payload, { auth: [asApp(agent, "bot_token"), { credential: true }], timeoutMs: STAGE_DEADLINE_MS })
+        : payload;
+      return { type: "app_events_api", payload: { agent, body } };
     },
     async hello(appId) {
       if (!proof) return false;
@@ -130,21 +136,22 @@ function appLink(ctx: HostApi, agent: string): Link {
 const LOST_MS = 10 * 60_000;
 
 /**
- * An agent's app that worked (it has a row) and now fails to prove, 10 minutes running (a revoked or rotated token): `module.health` carries it to the
- * fleet's settler (fleet_status `degraded_modules`), since the owner is never asked to connect an agent's own app. In memory: a restarted worker starts over
- * and says ok once, clearing what an earlier process left (a bare ok: it proves no recovery the earlier process owed).
+ * An agent's app that worked (it has a row) and now fails to prove, 10 minutes running: `module.health` carries its recorded
+ * problem and any owner-only reconnect/reinstall action to the fleet's settler (fleet_status `degraded_modules`). In memory: a
+ * restarted worker starts over and says ok once, clearing what an earlier process left (a bare ok: it proves no recovery the
+ * earlier process owed).
  */
 export class AppsHealth {
   private readonly since = new Map<string, number>();
   private told: string | undefined;
   async clear(ctx: HostApi): Promise<void> {
     this.since.clear();
-    await this.say(ctx, [], "");
+    await this.say(ctx, [], new Map(), "");
   }
 
-  private async say(ctx: HostApi, stuck: string[], said: string): Promise<void> {
+  private async say(ctx: HostApi, stuck: string[], problems: Map<string, string>, said: string): Promise<void> {
     try {
-      setApps(stuck);
+      setApps(stuck, problems);
       await publish(ctx);
       this.told = said;
     } catch (err) {
@@ -153,15 +160,20 @@ export class AppsHealth {
   }
 
   async report(ctx: HostApi, now = Date.now()): Promise<void> {
-    let rows: { agent?: unknown; state?: unknown }[];
+    let rows: { agent?: unknown; state?: unknown; detail?: unknown }[];
     try {
       // Any app that was proven (it has a row) and is not connected: a socket that never opens or closes before `hello` leaves no
       // problem row, and an outage without one is still an outage.
-      rows = (await ctx.db.query("select agent, state from mod_slack.agent_apps")).rows;
+      rows = (await ctx.db.query(
+        `select a.agent, a.state, p.detail
+           from mod_slack.agent_apps a
+           left join mod_slack.agent_app_problems p on p.agent = a.agent`,
+      )).rows;
     } catch (err) {
       return console.error(`slack: the agent apps' health could not be read: ${errText(err)}`);
     }
     const lost = new Set(rows.filter((r) => r.state === "disconnected").map((r) => String(r.agent)));
+    const problems = new Map(rows.flatMap((r) => (r.state === "disconnected" && typeof r.detail === "string" ? [[String(r.agent), r.detail] as const] : [])));
     // An owed app seen in the table and not disconnected has reconnected.
     appsConnected(rows.filter((r) => r.state !== "disconnected").map((r) => String(r.agent)));
     for (const agent of this.since.keys()) if (!lost.has(agent)) this.since.delete(agent);
@@ -170,7 +182,7 @@ export class AppsHealth {
     // A bare ok (an app still owed) and the ok that follows once it is back are different things said.
     const said = stuck.length ? stuck.join(",") : appsOwed() ? "ok:owed" : "ok";
     // `ok` is said once; a degraded row is said again on every pass, since any listener ending clears the module-wide row.
-    if (stuck.length || said !== this.told || unpublished() || outstanding()) await this.say(ctx, stuck, said);
+    if (stuck.length || said !== this.told || unpublished() || outstanding()) await this.say(ctx, stuck, problems, said);
   }
 }
 

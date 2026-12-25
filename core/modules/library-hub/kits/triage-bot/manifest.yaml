@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^2.0.0
+core: ^3.0.0
 name: "kit"
 title: Triage Bot
 description: Sorts a feed into act, delegate or ignore.
@@ -23,7 +23,7 @@ routines:
     title: Triage the feed
     agent: kit
     description: |
-      Today is {{date}}. Follow "Each run" in your instructions for the feed items you were given.
+      Follow "Each run" in your instructions for the feed items you were given.
     concurrency: skip_if_active
     # Fill `resource` with the feed (a Slack channel id).
     event:

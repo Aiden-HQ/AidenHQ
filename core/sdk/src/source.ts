@@ -1,10 +1,10 @@
 import { z } from "zod";
-import type { Json } from "./module.ts";
 
 // The source contract (phase 4): a source module declares its tables and maps vendor pages; the kernel owns the
 // store, cursors, history and events. Everything a module returns is untrusted and parsed with these schemas before
 // the kernel acts on it. This file is types and Zod only.
 
+export type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
 const Json: z.ZodType<Json> = z.lazy(() => z.union([z.null(), z.boolean(), z.number(), z.string(), z.array(Json), z.record(z.string(), Json)]));
 
 // The one JSON schema modules parse untrusted values with.
@@ -35,7 +35,8 @@ export const Table = z.strictObject({
   search: z.array(Ident).optional(),
   // One derived event per news row: `kind`, and the column whose value names the event's resource.
   announce: z.strictObject({ kind: z.string().min(1), resource: Ident }).optional(),
-  // The feature modules whose enablement needs this table written even with bulk ingest off.
+  // The feature modules whose enablement needs this table written even with bulk ingest off. The reserved entry `@feeds` follows consumers'
+  // declared demand instead: written while a loaded module lists `<connection>.<this table>` in its manifest's `feeds`.
   requiredBy: z.array(z.string().min(1)).optional(),
   // A history write never revives a row whose `deleted` column is true, nor overwrites one whose `edited` time is newer.
   deleted: Ident.optional(),
@@ -47,6 +48,9 @@ export const Table = z.strictObject({
   // Readers (agents' warehouse_query, an app's reads) select the table itself, as they do a view: a people table that other
   // tables' rows join (`USERS`).
   open: z.boolean().optional(),
+  // The table's plain projection as a view: its columns (less `hide`), then the kernel's own (`baseline`, `first_seen_at`,
+  // `ingested_at`, `seq`, and `tsv` when searched), so a column added to `cols` is in the view. Joins and aggregates stay a `ViewDecl`.
+  view: z.strictObject({ name: Ident, comment: z.string().min(1), hide: z.array(Ident).optional() }).optional(),
 });
 export type Table = z.infer<typeof Table>;
 
@@ -61,6 +65,9 @@ export const SourceDecl = z.strictObject({
   name: Ident,
   tables: z.array(Table),
   views: z.array(ViewDecl).default([]),
+  // The `changes` view over the source's change log (`<schema>.change`): `seq, entity, entity_id, scope, field, old_value, new_value, url,
+  // observed_at, baseline`; `scope` names the column `scope` is read as, `url: false` leaves that column out.
+  changes: z.strictObject({ comment: z.string().min(1), scope: Ident.optional(), url: z.boolean().optional() }).optional(),
   // Named read-only SQL over the source's own schema, run by `sources.read`.
   reads: z.record(Ident, z.string().min(1)).default({}),
   cursor: z.enum(["time", "token"]),
@@ -90,6 +97,7 @@ export const ScopeDecl = z.strictObject({
   retire: z.enum(["keep", "purge"]),
   historyDays: z.number().int().min(HISTORY_ALL_DAYS).optional(),
   everyMs: z.number().int().min(0).optional(),
+  // As a table's `requiredBy`; a scope's own stream is its name before `:`, and `@feeds:<stream>` names another stream.
   requiredBy: z.array(z.string().min(1)).optional(),
   // When the vendor created the conversation, where it says: a scope created after the account's activation (a DM opened
   // during a gap) is read from then; one without it, or older, starts silent at now.
@@ -144,6 +152,8 @@ export const SourceEvent = z.strictObject({
   to_agent: z.string().optional(),
   entry: z.string().optional(),
   addressing: Addressing.optional(),
+  // Who sent it, as the vendor says; the kernel honours it only from an attesting connection.
+  principal: z.strictObject({ subject: z.string(), member: z.boolean(), guest: z.boolean(), org: z.string().nullable(), verified: z.literal("vendor").nullable() }).optional(),
 });
 export type SourceEvent = z.infer<typeof SourceEvent>;
 
@@ -232,12 +242,13 @@ export type Envelope = z.infer<typeof Envelope>;
 
 // What `webhook` answers: the account and scope the delivery belongs to (checked by the kernel), its items, for a held connection the
 // resume point, and the scope's module state to change with the last of them (the state a push keeps current, as a fetch does); or a
-// refusal of a payload for an installation this instance does not hold.
+// refusal of a payload for an installation this instance does not hold. `defer`: read these scopes back from `from` (the vendor's
+// delivery cannot stage a file yet): the kernel owes the gap before acknowledging and commits no item.
 export const WebhookResult = z.union([
   z.strictObject({ reject: z.literal("foreign_installation") }),
-  z.strictObject({ account: z.string().min(1), scope: z.string().min(1), items: z.array(z.unknown()), position: z.string().optional(), state: z.strictObject({ set: z.record(z.string(), Json).optional(), del: z.array(z.string()).optional() }).optional() }),
+  z.strictObject({ account: z.string().min(1), scope: z.string().min(1), items: z.array(z.unknown()), position: z.string().optional(), state: z.strictObject({ set: z.record(z.string(), Json).optional(), del: z.array(z.string()).optional() }).optional(), defer: z.strictObject({ scopes: z.array(z.string().min(1)).min(1).max(1000), from: iso.optional() }).optional() }),
 ]);
-export type WebhookResult = { reject: "foreign_installation" } | { account: string; scope: string; items: Item[]; position?: string; state?: { set?: Record<string, Json>; del?: string[] } };
+export type WebhookResult = { reject: "foreign_installation" } | { account: string; scope: string; items: Item[]; position?: string; state?: { set?: Record<string, Json>; del?: string[] }; defer?: { scopes: string[]; from?: string } };
 
 // What the `decl` op answers: the source's declaration and whether the module holds a vendor connection (`listen`).
 export const DeclResult = z.strictObject({ decl: z.unknown(), listen: z.boolean().default(false) });

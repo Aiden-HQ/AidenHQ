@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { append } from "../events/index.ts";
 import { Actor, Authority, refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import { syncTeams } from "../modhost/index.ts";
-import type { Tx } from "../store/index.ts";
+import { lockAutonomy, lockDeclarations, lockHostRevisions, lockRevisions, type Tx } from "../store/index.ts";
 import { catalogOf, type Catalog } from "./catalog.ts";
 import { CORE_SETTINGS } from "./core-settings.ts";
 import { planUndo, Subject, subjectKey, ModuleValue, type JournalChange } from "./decide.ts";
@@ -31,7 +32,7 @@ async function lockAll(tx: Tx, ws: WorkspaceId, keys: string[]): Promise<Map<str
   // A module publish holds the declarations lock while it writes agent, grant, schedule and module rows, then seeds their
   // counters: a save of those kinds takes the same lock first, so the two never lock a row and a counter in opposite orders.
   // A teams save writes member agents and grants too (syncTeams).
-  if (keys.some((k) => !k.startsWith("setting:") || k === "setting:teams")) await tx.query("select pg_advisory_xact_lock(hashtext('core.declarations:' || $1))", [ws]);
+  if (keys.some((k) => !k.startsWith("setting:") || k === "setting:teams")) await lockDeclarations(tx, ws);
   const out = new Map<string, Locked>();
   for (const key of [...keys].sort()) {
     await tx.query("insert into core.subject_revs (workspace_id, subject_key) values ($1, $2) on conflict do nothing", [ws, key]);
@@ -117,7 +118,7 @@ const touchesHost = (changes: Change[], ctx: KindCtx, ws: WorkspaceId) => change
 export async function save(tx: Tx, ws: WorkspaceId, b: SaveInput, ctx: KindCtx, o: { undoes?: string } = {}): Promise<Saved | SaveRefusal> {
   if (b.effectKey) {
     // Retries of one keyed save wait for each other, so the second finds the first's revision.
-    await tx.query("select pg_advisory_xact_lock(hashtext('core.revisions:' || $1))", [b.effectKey]);
+    await lockRevisions(tx, b.effectKey);
     const had = await storedResult(tx, ws, b.effectKey);
     if (had) return had;
   }
@@ -132,6 +133,7 @@ export async function save(tx: Tx, ws: WorkspaceId, b: SaveInput, ctx: KindCtx, 
   };
   for (const c of changes) if (lockOf(c).rev !== c.base) return stale(tx, ws, c, lockOf(c), ctx);
   const plan: { c: Change; key: string; before: { value: unknown; inherited: boolean }; store: { value: unknown } }[] = [];
+  const checkCtx: KindCtx = { ...ctx, save: { by: b.by, via: b.via } };
   // The organisation switch writes the vault, outside this transaction: its check runs after every other check has passed.
   const lastCheck = (c: Change) => (c.subject.kind === "setting" && c.subject.key === "organisation" ? 1 : 0);
   for (const c of [...changes].sort((a, b) => lastCheck(a) - lastCheck(b))) {
@@ -142,7 +144,7 @@ export async function save(tx: Tx, ws: WorkspaceId, b: SaveInput, ctx: KindCtx, 
     if (!store) return { ...refuse("no_default", `${key} has no default to reset to: save a value instead`), subject: key };
     const kind = kindOf(c.subject);
     if (store.value !== null || kind.stored === "home" || c.subject.kind === "setting") {
-      const bad = await kind.check?.(tx, ws, c.subject, store.value, ctx);
+      const bad = await kind.check?.(tx, ws, c.subject, store.value, checkCtx, changes);
       if (bad) return { ...bad, subject: key };
     }
     plan.push({ c, key, before, store });
@@ -152,13 +154,13 @@ export async function save(tx: Tx, ws: WorkspaceId, b: SaveInput, ctx: KindCtx, 
   // Host revisions take their sequence number in commit order, so the updater applies them in the order they landed. The
   // lock comes before any write (and so before the event head an effect may take).
   const host = touchesHost(changes, ctx, ws);
-  if (host) await tx.query("select pg_advisory_xact_lock(hashtext('core.revisions.host:' || $1))", [ws]);
+  if (host) await lockHostRevisions(tx, ws);
   // ---- Writes from here on.
   const revision = randomUUID();
   const rev: Record<string, number> = {};
   for (const p of plan) {
     const kind = kindOf(p.c.subject);
-    await kind.write(tx, ws, p.c.subject, p.store.value);
+    await kind.write(tx, ws, p.c.subject, p.store.value, { by: b.by, via: b.via });
     const after = effectiveAfter(p.c.subject, p.c.value, lockOf(p.c), ctx.catalog);
     await kind.effect?.(tx, ws, p.c.subject, p.before.value, after, ctx);
     const r = await tx.query("update core.subject_revs set rev = rev + 1, overridden = $3 where workspace_id = $1 and subject_key = $2 returning rev", [ws, p.key, p.c.value !== null]);
@@ -176,7 +178,7 @@ export async function save(tx: Tx, ws: WorkspaceId, b: SaveInput, ctx: KindCtx, 
   }
   // After the home rows and before the event head: the order a claim takes them (grants, then autonomy, then the head),
   // so a claim either commits first or waits and reads the new value (index.ts `autonomy`).
-  if (plan.some((p) => p.key === "setting:autonomy")) await tx.query("select pg_advisory_xact_lock(hashtext('core.autonomy:' || $1))", [ws]);
+  if (plan.some((p) => p.key === "setting:autonomy")) await lockAutonomy(tx, ws, "exclusive");
   // The team members the `teams` setting lists are agents: written now, so a saved team routes its next task.
   // A template's handbook or grants changing reaches its members in the same save.
   if (plan.some((p) => p.key === "setting:teams" || p.key.startsWith("agent:") || p.key.startsWith("grant:"))) await syncTeams(tx, ws, seedDefault);
@@ -227,7 +229,9 @@ export async function seedDefault(tx: Tx, ws: WorkspaceId, s: Subject, value: un
   if (kindOf(s).stored !== "home") throw new Error(`seedDefault: ${s.kind} defaults come from declarations`);
   const key = subjectKey(s);
   const [locked] = [...(await lockAll(tx, ws, [key])).values()];
-  await tx.query("update core.subject_revs set seeded = $3::jsonb where workspace_id = $1 and subject_key = $2 and seeded is distinct from $3::jsonb", [ws, key, JSON.stringify(value ?? null)]);
+  // A load seeds every value again: only a changed one is written.
+  const seeded = JSON.stringify(value ?? null);
+  if (!isDeepStrictEqual(locked?.seeded, JSON.parse(seeded))) await tx.query("update core.subject_revs set seeded = $3::jsonb where workspace_id = $1 and subject_key = $2", [ws, key, seeded]);
   if (locked?.overridden) return "kept";
   await kindOf(s).write(tx, ws, s, s.kind === "module" ? ModuleValue.parse(value) : value);
   return "written";

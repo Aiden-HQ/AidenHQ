@@ -1,8 +1,9 @@
 import { z } from "zod";
 import type { Store } from "../store/index.ts";
 import type { SandboxCaller } from "./token.ts";
+import { log } from "../kinds/index.ts";
 
-// What reaches an agent's run while it runs (ADR 0024, legacy's engine inbox): the comments that arrived on its task after
+// What reaches an agent's run while it runs (ADR 0024): the comments that arrived on its task after
 // the run's snapshot, which the run's Codex takes into its live turn (`turn/steer`). A box asks for them (`GET /input`, held
 // open a while) and says which its turn has read (`POST /input/ack`); a comment read is part of the run's work item and starts
 // no second run. Handing a comment out consumes nothing: only an ack does, for ids the kernel itself would hand this box.
@@ -14,10 +15,12 @@ export type AgentInbox = {
   next(caller: Caller): Promise<AgentInput[] | undefined>;
   /** Marks `ids` read, only those `next` would hand out now (an unbroken run from the oldest); how many were. */
   read(caller: Caller, ids: string[]): Promise<number | undefined>;
+  /** Marks this box's generation as having started a fresh thread: earlier boxes' reads are no longer held by its thread. False when the generation is no longer live, undefined when the attempt holds no item. */
+  rotated(caller: Caller): Promise<boolean | undefined>;
 };
 
 /** A long poll is held this long at most (a box asks again at once). */
-export const INPUT_WAIT_MS = 20_000;
+const INPUT_WAIT_MS = 20_000;
 const Ack = z.object({ ids: z.array(z.uuid()).max(50) });
 const status = (n: number, text: string) => new Response(text, { status: n });
 
@@ -62,7 +65,7 @@ export function inputWakes(store: Pick<Store, "listen" | "pool">): InputWakes {
       } while (slot.again);
     } catch (e) {
       // The waiters look for themselves; the next notice reads the log again from the same place.
-      console.error("sandbox: the inbox could not read the event log", e);
+      log("error", "sandbox", "the inbox could not read the event log", e);
       slot.watches.forEach(mark);
     } finally {
       slot.busy = false;
@@ -157,4 +160,15 @@ export async function serveAck(caller: SandboxCaller, req: Request, o: { inbox: 
   if (!body.success) return status(400, "send {ids: [comment ids]}");
   const read = await o.inbox.read({ ...caller, ref }, body.data.ids);
   return read === undefined ? status(503, "the run is between attempts; retry shortly") : Response.json({ read }, { headers: { "cache-control": "no-store" } });
+}
+
+/** `POST /input/rotated`: the box replaced its resumed thread with a fresh one, so its earlier turns' reads are handed again. */
+export async function serveRotated(caller: SandboxCaller, o: { inbox: AgentInbox }): Promise<Response> {
+  const ref = caller.ref;
+  if (caller.kind !== "session") return status(403, "forbidden");
+  if (!ref) return status(503, "the run is between attempts; retry shortly");
+  const marked = await o.inbox.rotated({ ...caller, ref });
+  if (marked === undefined) return status(503, "the run is between attempts; retry shortly");
+  if (!marked) return status(409, "this box's generation is over");
+  return Response.json({ rotated: true }, { headers: { "cache-control": "no-store" } });
 }
