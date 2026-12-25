@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -888,6 +889,132 @@ test("code.apply retires dead top-level agents rules as one reviewed deletions-o
   expect(write.args.plan).toContain("no module");
   expect(write.args.change).toContain("-# Retired A");
   expect(write.args.change).toContain("-# Retired B");
+}, 60_000);
+
+test("code.apply removes a complete local module folder as one reviewed deletions-only commit", async () => {
+  const r = await rig();
+  const instance = "local/instance";
+  const inInstance = (...cmd: string[]) => sh(r.dir, "git", "--git-dir", join(r.remotes, "instance.git"), ...cmd);
+  const main = async () => (await inInstance("rev-parse", "main")).trim();
+  const apply = (branch: string) => r.publish(branch, { repo: instance, tool: "apply" });
+  const refusedWith = async (res: Awaited<ReturnType<typeof apply>>) => JSON.stringify(res);
+
+  // The instance's main holds the local module to remove, another local module, and the library.
+  const seeded = await r.upload("seed", {
+    repo: instance,
+    files: {
+      "modules/retired/manifest.yaml": "protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: retired\ntitle: Retired\ndescription: A module to remove.\n",
+      "modules/retired/PLAN.md": "# Retired plan\n",
+      "modules/retired/agents/retired/AGENTS.md": "# Retired agent\n",
+      "modules/retired/skills/a[1].md": "# Bracket skill\n",
+      "modules/other/manifest.yaml": "protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: other\ntitle: Other\ndescription: Another module.\n",
+      "modules/other/PLAN.md": "# Other plan\n",
+      "modules/binary/manifest.yaml": "protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: binary\ntitle: Binary\ndescription: Holds a binary file.\n",
+      "modules/binary/blob.bin": "a\u0000b\n",
+      "modules/library/manifest.yaml": "protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: library\ntitle: Library\ndescription: Library.\n",
+      "modules/library/PLAN.md": "# Library plan\n",
+    },
+  });
+  await sh(join(r.dir, "clone"), "git", "push", "-q", join(r.remotes, "instance.git"), `${seeded}:refs/heads/main`);
+  expect(await main()).toBe(seeded);
+
+  await r.l.q("insert into core.modules (workspace_id, name, tier, digest, state, enabled) values ($1, 'retired', 'local', 'd', 'loaded', true)", [r.l.ws]);
+  await r.upload("a/remove", { repo: instance, from: seeded, files: {}, delete: ["modules/retired"] });
+  // Enabled in core: the folder stays.
+  expect(await refusedWith(await apply("a/remove"))).toContain("module_enabled");
+  expect(await refusedWith(await apply("a/remove"))).toContain("Installed");
+  // A non-local row of that name is never removed from the instance repository.
+  await r.l.q("update core.modules set tier = 'third-party', enabled = false where workspace_id = $1 and name = 'retired'", [r.l.ws]);
+  expect(await refusedWith(await apply("a/remove"))).toContain("not_local");
+  await r.l.q("update core.modules set tier = 'local' where workspace_id = $1 and name = 'retired'", [r.l.ws]);
+  // The library is changed with library_change, never removed by apply.
+  await r.upload("a/library", { repo: instance, from: seeded, files: {}, delete: ["modules/library"] });
+  expect(await refusedWith(await apply("a/library"))).toContain("use_library_change");
+  // Binary content in a module folder is refused rather than reviewed as lossy text.
+  await r.upload("a/binary", { repo: instance, from: seeded, files: {}, delete: ["modules/binary"] });
+  expect(await refusedWith(await apply("a/binary"))).toContain("binary_in_review");
+  // A branch that also changes another module is not one module's removal.
+  await r.upload("a/mixed", { repo: instance, from: seeded, files: { "modules/other/NOTES.md": "# moved\n" }, delete: ["modules/retired"] });
+  expect(await refusedWith(await apply("a/mixed"))).toContain("one_module");
+  // Deleting the folder's files and adding a file inside it is not a deletions-only removal.
+  await r.upload("a/edited", {
+    repo: instance,
+    from: seeded,
+    files: { "modules/retired/NOTES.md": "# new\n" },
+    delete: ["modules/retired/manifest.yaml", "modules/retired/PLAN.md", "modules/retired/agents/retired/AGENTS.md"],
+  });
+  expect(await refusedWith(await apply("a/edited"))).toContain("plan_generated");
+  // Leaving only PLAN.md is not a removal: it must name the whole-folder deletion, not a module with no files.
+  await r.upload("a/partial", { repo: instance, from: seeded, files: {}, delete: ["modules/retired/manifest.yaml", "modules/retired/agents/retired/AGENTS.md", "modules/retired/skills/a[1].md"] });
+  expect(await refusedWith(await apply("a/partial"))).toContain("partial_module");
+  expect(await refusedWith(await apply("a/partial"))).toContain("PLAN.md");
+  expect(await main()).toBe(seeded);
+
+  // Disabled in core: every file under the folder lands as one removal commit on the main, with no pin.
+  await r.l.q("update core.modules set enabled = false where workspace_id = $1 and name = 'retired'", [r.l.ws]);
+  const head = await r.upload("a/remove", { repo: instance, from: seeded, files: {}, delete: ["modules/retired"] });
+  const out = await apply("a/remove");
+  expect(out.isError).toBe(false);
+  expect(r.reviewed).toContain("apply");
+  const landed = await main();
+  expect(await inInstance("rev-parse", `${landed}^`)).toBe(seeded);
+  expect((await inInstance("rev-list", "--parents", "-n", "1", landed)).split(" ")).toEqual([landed, seeded]);
+  expect((await inInstance("diff", "--name-only", seeded, landed)).split("\n").sort()).toEqual([
+    "modules/retired/PLAN.md",
+    "modules/retired/agents/retired/AGENTS.md",
+    "modules/retired/manifest.yaml",
+    "modules/retired/skills/a[1].md",
+  ]);
+  expect(await inInstance("ls-tree", "--name-only", "main", "modules/retired")).toBe("");
+  expect(await inInstance("log", "-1", "--format=%s", landed)).toBe("chore(modules): remove retired");
+  expect((await inInstance("ls-tree", "--name-only", "main", "modules/")).split("\n").sort()).toEqual(["modules/binary", "modules/library", "modules/other"]);
+  expect(out.text).toContain(landed);
+  expect(out.text).not.toContain("not_applied");
+  expect(head).not.toBe(landed);
+  const [row] = await r.l.q("select enabled, source from core.modules where workspace_id = $1 and name = 'retired'", [r.l.ws]);
+  expect(row).toMatchObject({ enabled: false, source: null });
+  const [write] = await r.l.q("select args from core.writes where connection = 'code' and tool = 'apply' order by created_at desc limit 1");
+  expect(write.args.name).toBe("");
+  expect(write.args.files).toEqual({});
+  expect(write.args.deletions).toEqual([
+    "modules/retired/PLAN.md",
+    "modules/retired/agents/retired/AGENTS.md",
+    "modules/retired/manifest.yaml",
+    "modules/retired/skills/a[1].md",
+  ]);
+  expect(write.args.plan).toContain("no module");
+  expect(write.args.change).toContain("-# Retired plan");
+  expect(write.args.change).toContain("-description: A module to remove.");
+  expect(write.args.change).toContain("-# Bracket skill");
+  expect(write.args.change_digest).toBe(createHash("sha256").update(write.args.change).digest("hex"));
+  expect(write.args.from).toBeUndefined();
+
+  // A module never pinned in core (no row) is removed the same way.
+  await sh(r.dir, "git", "--git-dir", join(r.dir, "clone", ".git"), "fetch", "-q", join(r.remotes, "instance.git"), "main");
+  await r.upload("a/ghost", { repo: instance, from: landed, files: {}, delete: ["modules/other"] });
+  expect((await apply("a/ghost")).isError).toBe(false);
+  expect(await inInstance("ls-tree", "--name-only", "main", "modules/other")).toBe("");
+}, 60_000);
+
+test("code.apply refuses a module removal the reviewer cannot fit in its bounded parts", async () => {
+  const r = await rig();
+  const instance = "local/instance";
+  const inInstance = (...cmd: string[]) => sh(r.dir, "git", "--git-dir", join(r.remotes, "instance.git"), ...cmd);
+  const main = async () => (await inInstance("rev-parse", "main")).trim();
+  const deep = Array.from({ length: 10 }, () => "a".repeat(250)).join("/");
+  const files: Record<string, string> = {
+    "modules/retired/manifest.yaml": "protocol: 2\nversion: 1.0.0\ncore: ^3.0.0\nname: retired\ntitle: Retired\ndescription: A large module.\n",
+    "modules/retired/PLAN.md": "# Retired plan\n",
+  };
+  for (let i = 0; i < 32; i++) files[`modules/retired/${String(i).padStart(2, "0")}/${deep}/file${i}.txt`] = `${"x".repeat(52_000)}\n`;
+  const seeded = await r.upload("seed", { repo: instance, files });
+  await sh(join(r.dir, "clone"), "git", "push", "-q", join(r.remotes, "instance.git"), `${seeded}:refs/heads/main`);
+  await r.upload("a/big", { repo: instance, from: seeded, files: {}, delete: ["modules/retired"] });
+
+  const out = await r.publish("a/big", { repo: instance, tool: "apply" });
+  expect(JSON.stringify(out)).toContain("too_large_to_review");
+  expect(await main()).toBe(seeded);
+  expect(r.reviewed).not.toContain("apply");
 }, 60_000);
 
 test("every call a box made is recorded with what it was answered, a lost task marks the record not whole, and the record goes with the run's outputs", async () => {

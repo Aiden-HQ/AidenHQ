@@ -3,11 +3,11 @@ import { z } from "zod";
 import { errText, isMap, literalCredential, refuse, REVIEW_PARTS_MAX, secretIn, type AttemptRef, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import { parseManifest, withLegacyLocalHeader } from "@aidenhq/core-sdk";
 import type { RowsQuery, Store } from "../store/index.ts";
-import type { Executor, ToolCall } from "../writes/index.ts";
+import { reviewParts, type Executor, type ToolCall } from "../writes/index.ts";
 import type { CodeHost } from "./codehost.ts";
 import { AIDENHQ_COMMITTER, PREFLIGHT_MS, stagedRef, type GitCache } from "./git.ts";
 import { AgentNewArgs, askOf, introduce, renderAgent, type NewAgents } from "./simple-agent.ts";
-import { applyLibrary, filesOf, LIBRARY, LibraryArgs, refused, routineModule } from "./library.ts";
+import { applyLibrary, filesOf, isText, LIBRARY, LibraryArgs, refused, routineModule } from "./library.ts";
 
 // `code.propose_module`: the one write onto the instance repo outside apply. A bounded module proposal becomes one commit whose parent is the proposal's
 // `base` and whose every path lies under `modules/<name>/`; it lands only while the instance's main is still at `base`.
@@ -36,7 +36,7 @@ const ProposeArgs = z.object({ name: z.string(), base: z.string(), files: z.reco
 // `asked`: the owner's message an `agent_new` was made from.
 const ProposePrepared = z.object({ name: z.string(), base: z.string(), files: z.record(z.string(), z.string()), plan: z.string(), repo: z.string(), branch: z.string(), expected: z.string(), from: z.string().nullable().optional(), change: z.string().optional(), change_digest: z.string().regex(/^[0-9a-f]{64}$/).optional(), deletions: z.array(z.string()).optional(), asked: z.string().optional() }).strict();
 type ProposePrepared = z.infer<typeof ProposePrepared>;
-/** A prepared write from apply's deletions-only form: no module, no files, at least one rule to retire. */
+/** A prepared write from apply's deletions-only form: no module, no files, at least one path to retire or remove. */
 const deletionsOnly = (p: ProposePrepared): p is ProposePrepared & { deletions: string[] } => p.deletions !== undefined && p.deletions.length > 0 && p.name === "" && Object.keys(p.files).length === 0;
 
 /** The keys of these rule paths (all validated as agent rules by the caller). */
@@ -60,12 +60,60 @@ const CHANGE_MAX = 150_000;
 // whole-module diff of the 800k-character module bound plus the rules it installs, beside the module's files in the write's
 // arguments. Past it the module must shrink before it can be pinned.
 const PIN_CHANGE_MAX = 2_000_000;
+// The most bytes a module removal reads to check its files are text: a UTF-8 character takes at most three bytes per JS
+// code unit, so a folder over this many bytes cannot fit PIN_CHANGE_MAX characters of review.
+const REVIEW_BYTES_MAX = PIN_CHANGE_MAX * 3;
 // An agent key as the loader takes one (modhost/fetch.ts AGENT_KEY).
 const AGENT_KEY = /^[a-z0-9][a-z0-9-]{0,62}$/;
 // A top-level instance rule file an apply may retire.
 const AGENT_RULE = /^agents\/([a-z0-9][a-z0-9-]{0,62})\.md$/;
 // The commit a deletions-only apply makes.
 const RETIRE_MESSAGE = "chore(agents): retire dead instance rules";
+// A path under modules/; the first segment after it is the module's name.
+const MODULE_PATH = /^modules\/([^/]+)\//;
+// The most serialized characters a module removal's deletion manifest may be: it travels in the write's arguments and every
+// review part, so it stays well inside one part.
+const DELETIONS_MAX = 100_000;
+
+// A path strictly inside a module's folder: plain segments, no backslash or control character.
+const inModule = (path: string, name: string) => {
+  const prefix = `modules/${name}/`;
+  if (!path.startsWith(prefix) || path.includes("\\") || /[\x00-\x1f\x7f]/.test(path)) return false;
+  return path.slice(prefix.length).split("/").every((seg) => seg !== "" && seg !== "." && seg !== "..");
+};
+// A module removal's validated module name, when every deletion path lies plain inside one local module's folder; undefined
+// when the paths are not all under modules/ (a rule retirement), and a refusal when they are an invalid module removal.
+function parseModuleRemoval(deletions: string[]): { name: string } | Refusal | undefined {
+  if (!deletions.length || !deletions.every((path) => path.startsWith("modules/"))) return undefined;
+  const first = deletions[0] ?? "";
+  const name = MODULE_PATH.exec(first)?.[1] ?? "";
+  if (!NAME.test(name)) return refuse("bad_module", `a module removal deletes one local module's folder modules/<name>/: ${first.slice(0, 120)} names no module of a local module`);
+  if (name === LIBRARY) return refuse("use_library_change", "the library module is changed with library_change, which checks whose skills and routines each entry is: apply is for local modules of your own");
+  for (const path of deletions) {
+    if (!inModule(path, name)) return refuse("one_module", `a module removal deletes one module's folder modules/${name}/ only: ${path.slice(0, 120)} is outside it`);
+  }
+  if (new Set(deletions).size !== deletions.length) return refuse("bad_args", "a module removal names a file twice: apply again");
+  if (JSON.stringify(deletions).length > DELETIONS_MAX) return refuse("too_many_files", `a module removal deletes over ${DELETIONS_MAX} characters of file paths at a time: remove some files in one apply first`);
+  return { name };
+}
+
+/** A refusal when a module removal would delete a module core still runs or does not hold as local; undefined when it may go. */
+async function removalRefusal(db: RowsQuery, ws: WorkspaceId, name: string): Promise<Refusal | undefined> {
+  const row = (await db.query("select enabled, tier from core.modules where workspace_id = $1 and name = $2", [ws, name])).rows[0];
+  if (!isMap(row)) return undefined;
+  if (row.tier !== "local") return refuse("not_local", `${name} is a ${typeof row.tier === "string" ? row.tier : "non-local"} module in this workspace: only a local module's folder is removed from the instance repository`);
+  if (row.enabled === true) return refuse("module_enabled", `${name} is still enabled in this workspace: turn it off on the board's Add page, under Installed, then apply again`);
+  return undefined;
+}
+
+/** A refusal when a module removal's whole change cannot fit the reviewer's bounded parts beside the repeated arguments. */
+function reviewPartsRefusal(p: ProposePrepared, rendered?: unknown): Refusal | undefined {
+  if (typeof p.change !== "string" || p.change.length === 0) return undefined;
+  if (!reviewParts({ args: p, ...(rendered === undefined ? {} : { rendered }) })) {
+    return refuse("too_large_to_review", `what this removal deletes is too large to review beside its ${p.deletions?.length ?? 0}-file manifest in ${REVIEW_PARTS_MAX} parts: remove fewer files or shrink the module in the instance repository first`);
+  }
+  return undefined;
+}
 
 /** The commit a local module runs from (its pinned source), or null when it never ran. */
 export async function runningPin(store: Store, ws: WorkspaceId, name: string): Promise<string | null> {
@@ -248,7 +296,7 @@ export function proposeModule(d: ProposeDeps) {
 
   // What a deletions-only apply retires: top-level agents/<key>.md files main holds and the branch head has removed, for keys
   // no claiming agent row and no local module manifest claims. The commit is one deterministic removal on `base`; its diff is the review.
-  async function retireChange(ws: WorkspaceId, p: { repo: string; base: string; head?: string; deletions: string[] }): Promise<{ expected: string; change: string } | Refusal> {
+  async function retireRulesChange(ws: WorkspaceId, p: { repo: string; base: string; head?: string; deletions: string[] }): Promise<{ expected: string; change: string } | Refusal> {
     const { repo, base, head, deletions } = p;
     if (!deletions.length) return refuse("nothing_to_apply", "the branch retires no instance rules");
     if (deletions.length > LIMITS.files) return refuse("too_many_files", `a deletions-only apply retires at most ${LIMITS.files} rule files at a time`);
@@ -292,33 +340,82 @@ export function proposeModule(d: ProposeDeps) {
     return { expected, change: diff };
   }
 
+  // What a deletions-only apply removes: every regular file of one local module's folder main holds, none left at the
+  // branch head, while the module is off in core (or never pinned). The commit is one deterministic removal on `base`; its
+  // diff is the review, bound to the module parts the reviewer reads in bounded pieces.
+  async function removeModuleChange(ws: WorkspaceId, p: { repo: string; base: string; head?: string; deletions: string[]; name: string }): Promise<{ name: string; expected: string; change: string; change_digest: string } | Refusal> {
+    const { repo, base, head, deletions, name } = p;
+    const entries = await d.git.tree(repo, base, `modules/${name}`, REVIEW_BYTES_MAX);
+    if (!entries?.length) return refuse("module_removed", `the instance's main has no modules/${name}/ to remove`);
+    const onMain = new Set<string>();
+    for (const e of entries) {
+      const path = `modules/${name}/${e.path}`;
+      if (e.mode !== "100644" && e.mode !== "100755") return refuse("not_a_deletion", `${path.slice(0, 120)} is not a regular file in the instance's main: a module is removed only by deleting its regular files`);
+      if (!e.bytes) return refuse("too_large_to_review", `modules/${name}/ is over ${REVIEW_BYTES_MAX} bytes to read whole for review: shrink the module in the instance repository first`);
+      if (!isText(e.bytes) || !TEXT.test(e.bytes.toString("utf8"))) return refuse("binary_in_review", `${path.slice(0, 120)} is not text in the instance's main: a local module is text only, so the review can't read what removing it would delete`);
+      onMain.add(path);
+    }
+    const deleting = new Set(deletions);
+    if (onMain.size !== deleting.size || [...onMain].some((path) => !deleting.has(path))) {
+      const left = [...onMain].filter((path) => !deleting.has(path));
+      const missing = deletions.filter((path) => !onMain.has(path));
+      return refuse("not_a_deletion", left.length
+        ? `a module is removed only by deleting its whole folder modules/${name}/, PLAN.md included: this branch leaves ${left.slice(0, 5).join(", ").slice(0, 240)}`
+        : `this branch deletes ${missing.slice(0, 5).join(", ").slice(0, 240)}, which the instance's main does not hold`);
+    }
+    if (head !== undefined && (await d.git.tree(repo, head, `modules/${name}`, 0))) return refuse("not_a_deletion", `modules/${name}/ is still at the branch's head: a module is removed only by deleting its whole folder, PLAN.md included`);
+    const off = await removalRefusal(d.store.pool, ws, name);
+    if (off) return off;
+    const edits = Object.fromEntries(deletions.map((path): [string, null] => [path, null]));
+    const expected = await d.git.commitEdits(repo, base, edits, `chore(modules): remove ${name}`, AIDENHQ_COMMITTER);
+    const { diff, cut } = await d.git.diffOf(repo, expected, base, deletions.map((path) => `:(literal)${path}`), PIN_CHANGE_MAX);
+    const bad = changeRefusal({ cut, diff, declared: new Set() });
+    if (bad) return bad;
+    return { name, expected, change: diff, change_digest: changeDigest(diff) };
+  }
+
+  // A deletions-only apply either removes one complete local module folder or retires dead instance rules.
+  async function retireChange(ws: WorkspaceId, p: { repo: string; base: string; head?: string; deletions: string[] }): Promise<{ expected: string; change: string; name?: string; change_digest?: string } | Refusal> {
+    const module = parseModuleRemoval(p.deletions);
+    if (module === undefined) return await retireRulesChange(ws, p);
+    if ("kind" in module) return module;
+    return await removeModuleChange(ws, { ...p, name: module.name });
+  }
+
   // A deletions-only apply's prepared write: no module, so it says so, and its commit is the whole review.
   async function retire(ws: WorkspaceId, p: { repo: string; branch: string; uploaded: string; base: string; head: string; deletions: string[]; task: string }): Promise<{ args: ProposePrepared } | Refusal> {
     const deletions = [...p.deletions].sort();
     try {
       const built = await retireChange(ws, { repo: p.repo, base: p.base, head: p.head, deletions });
       if ("kind" in built) return built;
-      return {
-        args: {
-          name: "",
-          base: p.base,
-          files: {},
-          plan: `Deletions-only apply (no module): retire ${deletions.join(", ")} from \`${p.uploaded}\` at ${p.head} of ${p.repo}, task ${p.task}.`,
-          repo: p.repo,
-          branch: p.branch,
-          expected: built.expected,
-          deletions,
-          change: built.change,
-        },
+      const plan = built.name !== undefined
+        ? `Deletions-only apply (no module): remove modules/${built.name}/ (${deletions.length} files) from \`${p.uploaded}\` at ${p.head} of ${p.repo}, task ${p.task}.`
+        : `Deletions-only apply (no module): retire ${deletions.join(", ")} from \`${p.uploaded}\` at ${p.head} of ${p.repo}, task ${p.task}.`;
+      const args: ProposePrepared = {
+        name: "",
+        base: p.base,
+        files: {},
+        plan,
+        repo: p.repo,
+        branch: p.branch,
+        expected: built.expected,
+        deletions,
+        change: built.change,
+        ...(built.change_digest !== undefined ? { change_digest: built.change_digest } : {}),
       };
+      if (built.name !== undefined) {
+        const bad = reviewPartsRefusal(args);
+        if (bad) return bad;
+      }
+      return { args };
     } catch (e) {
       return refuse("proposal_unavailable", `the change could not be checked, so nothing was written: ${errText(e).slice(0, 300)}`);
     }
   }
 
-  // Rebuilt and rechecked right before sending a deletions-only apply: the same removal, and its keys still unclaimed.
-  async function retired(ws: WorkspaceId, p: ProposePrepared): Promise<{ already: boolean } | Refusal> {
-    if (!deletionsOnly(p)) return refuse("bad_args", "a deletions-only apply has no module, no files and at least one rule to retire");
+  // Rebuilt and rechecked right before sending a deletions-only apply: the same removal, and what it depends on still holds.
+  async function retired(ws: WorkspaceId, p: ProposePrepared, rendered?: unknown): Promise<{ already: boolean } | Refusal> {
+    if (!deletionsOnly(p)) return refuse("bad_args", "a deletions-only apply has no module, no files and at least one path to retire or remove");
     if (p.repo !== d.instanceRepo()) return refuse("no_instance_repo", "the instance repository changed since the change");
     const { defaultBranch } = await d.git.fetch(p.repo);
     if (defaultBranch !== p.branch) return refuse("base_moved", "the instance's default branch changed since the change");
@@ -328,7 +425,16 @@ export function proposeModule(d: ProposeDeps) {
     const built = await retireChange(ws, { repo: p.repo, base: p.base, deletions: p.deletions ?? [] });
     if ("kind" in built) return built;
     if (built.expected !== p.expected) return refuse("changed", "the deletions no longer build the commit they were filed with");
-    if (p.change !== undefined && built.change !== p.change) return refuse("pin_moved", "the retired rules changed since this change was read: make the change again");
+    if (p.change !== undefined && built.change !== p.change) return refuse("pin_moved", built.name !== undefined ? "the module removal changed since this change was read: make the change again" : "the retired rules changed since this change was read: make the change again");
+    if (built.name !== undefined) {
+      if (built.change_digest === undefined || p.change_digest !== built.change_digest) return refuse("pin_moved", "the module removal changed since this change was read: make the change again");
+      const bad = reviewPartsRefusal({ ...p, change: built.change, change_digest: built.change_digest }, rendered);
+      if (bad) return bad;
+    } else if (p.change_digest !== undefined) {
+      // The diff is already bound above; rule retirements carry a digest only when one was stored, so check it then.
+      const digest = built.change_digest ?? (typeof built.change === "string" ? changeDigest(built.change) : undefined);
+      if (p.change_digest !== digest) return refuse("pin_moved", "the retired rules changed since this change was read: make the change again");
+    }
     return { already: false };
   }
 
@@ -353,8 +459,8 @@ export function proposeModule(d: ProposeDeps) {
       }
     },
     // Rebuilt and rechecked right before sending: the same commit, the main still at `base`, nothing outside the module.
-    async ready(ws: WorkspaceId, p: ProposePrepared, reviewed: boolean): Promise<{ already: boolean } | Refusal> {
-      if (p.deletions !== undefined) return retired(ws, p);
+    async ready(ws: WorkspaceId, p: ProposePrepared, reviewed: boolean, rendered?: unknown): Promise<{ already: boolean } | Refusal> {
+      if (p.deletions !== undefined) return retired(ws, p, rendered);
       const bad = proposalRefusal(p);
       if (bad) return bad;
       if (p.repo !== d.instanceRepo()) return refuse("no_instance_repo", "the instance repository changed since the proposal");
@@ -395,7 +501,7 @@ export function proposalHandlers(k: ProposalKit) {
     try {
       const bad = task ? await k.proposalRefusal(w.ws, task) : undefined;
       if (bad) return { outcome: "failed", error: bad.why };
-      const r = await propose.ready(w.ws, p, pin);
+      const r = await propose.ready(w.ws, p, pin, w.rendered);
       if ("kind" in r) return { outcome: "failed", error: r.why };
       // Landed by an earlier try whose answer was lost: only the pin is left to do.
       if (r.already) return { outcome: "delivered", result: await landed(w.ws, p, pin) };
@@ -403,24 +509,37 @@ export function proposalHandlers(k: ProposalKit) {
     } catch (e) {
       return { outcome: "failed", error: `nothing was written: ${errText(e).slice(0, 300)}` };
     }
+    const deleting = deletionsOnly(p) ? p.deletions : undefined;
+    const module = deleting !== undefined ? parseModuleRemoval(deleting) : undefined;
     const gate = async () => {
       const stop = task ? (await k.proposalRefusal(w.ws, task))?.why : undefined;
       if (stop) return stop;
-      // An agent row can be created while this write waits: check again at the push boundary, where the main's own lease holds.
-      if (!deletionsOnly(p)) return undefined;
-      const held = await heldAgentKey(store.pool, w.ws, ruleKeys(p.deletions));
+      // An agent row or a module switch can change while this write waits: check again at the push boundary.
+      if (deleting === undefined) return undefined;
+      if (module !== undefined) {
+        if ("kind" in module) return module.why;
+        return (await removalRefusal(store.pool, w.ws, module.name))?.why;
+      }
+      const held = await heldAgentKey(store.pool, w.ws, ruleKeys(deleting));
       return held ? `agent_in_use: ${held} is now an agent in this workspace, so its instance rule is not retired: apply again` : undefined;
     };
-    // A retirement blocks core.agents writes, not the workspace-wide declarations lock settings saves and module publishes
-    // take for every declaration: only an agent row can claim a retired rule, so a save that touches no agent row runs
-    // while the push is out, and one that would insert or adopt a row waits for it. Held across the final check and the push.
-    const out = deletionsOnly(p)
-      ? await store.tx(async (tx) => {
-          await tx.query("lock table core.agents in share mode");
-          const held = await heldAgentKey(tx, w.ws, ruleKeys(p.deletions));
-          return held ? { refused: `agent_in_use: ${held} is now an agent in this workspace, so its instance rule is not retired: apply again` } : await git.push(p.repo, p.expected, p.branch, token, p.base, notAfter, gate);
-        })
-      : await git.push(p.repo, p.expected, p.branch, token, p.base, notAfter, gate);
+    // A rule retirement blocks core.agents writes and a module removal blocks core.modules writes, not the workspace-wide
+    // declarations lock settings saves and module publishes take for every declaration: only an agent row can claim a
+    // retired rule and only a core.modules row can switch a removed module back on, so unrelated saves run while the push is
+    // out and one that would change either waits for it. Held across the final check and the push.
+    const out = deleting === undefined
+      ? await git.push(p.repo, p.expected, p.branch, token, p.base, notAfter, gate)
+      : module !== undefined
+        ? await store.tx(async (tx) => {
+            await tx.query("lock table core.modules in share mode");
+            const stop = "kind" in module ? module.why : (await removalRefusal(tx, w.ws, module.name))?.why;
+            return stop ? { refused: stop } : await git.push(p.repo, p.expected, p.branch, token, p.base, notAfter, gate);
+          })
+        : await store.tx(async (tx) => {
+            await tx.query("lock table core.agents in share mode");
+            const held = await heldAgentKey(tx, w.ws, ruleKeys(deleting));
+            return held ? { refused: `agent_in_use: ${held} is now an agent in this workspace, so its instance rule is not retired: apply again` } : await git.push(p.repo, p.expected, p.branch, token, p.base, notAfter, gate);
+          });
     if (out !== "pushed") {
       if ("refused" in out) return { outcome: "failed", error: out.refused };
       if ("rejected" in out) return { outcome: "failed", error: `the instance repository refused the commit, so nothing landed (${out.rejected.slice(0, 200)}): if its main moved, propose again on the new base` };
@@ -520,8 +639,9 @@ export function proposalHandlers(k: ProposalKit) {
   };
 
   // `aidenhq apply` of an instance-repository branch, for what core keeps there: one local module's folder, or the
-  // deletions-only retirement of dead top-level agents/<key>.md rule files. The branch the run's computer uploaded, on the
-  // instance's current main; a module proposal is that folder at the branch's head, a retirement its validated paths.
+  // deletions-only removal of one complete local module folder or the retirement of dead top-level agents/<key>.md rule
+  // files. The branch the run's computer uploaded, on the instance's current main; a module proposal is that folder at the
+  // branch's head, a deletion its validated whole-folder paths.
   const applyBranch: Prepare = async (ref, c) => {
     if (!ref?.box) return refuse("not_in_computer", "code.apply applies a branch from an agent's own run in its computer: run `aidenhq apply <org/repo> <branch>`");
     const args = ApplyArgs.safeParse(c.args);
@@ -547,11 +667,15 @@ export function proposalHandlers(k: ProposalKit) {
       const [name = ""] = names;
       if (names.size !== 1 || !name) return refuse("one_module", `apply lands the files of one local module (modules/<name>/…) at a time: this branch changes ${changed.slice(0, 5).join(", ").slice(0, 300)}${changed.length > 5 ? ", …" : ""}. Settings, agents, grants, routines and module switches are change_settings and change_authority`);
       if (name === LIBRARY) return refuse("use_library_change", "the library module is changed with library_change, which checks whose skills and routines each entry is: apply is for local modules of your own");
+      // A branch that deletes every file of one local module's folder removes it: one reviewed commit, no pin.
+      if (!(await git.tree(instance, head, `modules/${name}`, 0))) return await propose.retire(c.ws, { repo: instance, branch: defaultBranch, uploaded: branch, base: tip, head, deletions: changed, task: ref.task });
       // PLAN.md is generated from the apply's own plan, so a branch's edit to it would be dropped: say so rather than report success.
       if (changed.includes(`modules/${name}/PLAN.md`)) return refuse("plan_generated", `modules/${name}/PLAN.md is written by apply from the change's own description, so a branch that changes it is refused: restore it to the instance main's version (git checkout origin/main -- modules/${name}/PLAN.md, then commit) and apply again`);
       const had = filesOf(await git.tree(instance, head, `modules/${name}`, 2_000_000), `modules/${name}`);
       if (refused(had)) return had;
       if (!had) return refuse("module_removed", `modules/${name}/ is gone from the branch: a module is turned off on the board's Add page, under Installed`);
+      // A branch that leaves only the generated PLAN.md deletes the module's other files without removing the folder.
+      if (Object.keys(had).length === 0) return refuse("partial_module", `modules/${name}/ is left with only PLAN.md: a module is removed only by deleting its whole folder, PLAN.md included. A branch that keeps the module must keep manifest.yaml`);
       return await propose.prepare(c.ws, { name, base: tip, files: had, plan: `Applied from \`${branch}\` at ${head} of ${instance}, task ${ref.task}.` }, true);
     } catch (e) {
       return refuse("proposal_unavailable", `the change could not be checked, so nothing was written: ${errText(e).slice(0, 300)}`);

@@ -151,7 +151,7 @@ const CODE_TOOLS = [
     access: "destructive",
     fenced: true,
     description:
-      "Land a branch of the instance repository on its main: one local module (`modules/<name>/`), which is pinned at that commit, or the deletions-only retirement of dead top-level `agents/<key>.md` rules for keys not claimed by an enabled, module-owned or team-member agent row (a plain disabled legacy row with no module or template does not claim its key) and not declared by a local module manifest, which lands one commit with no pin. Run `aidenhq apply <org/repo> <branch>` in your computer, which uploads the branch and calls this. The AI reviewer reads the module's files and whole change from its running pin, or the removals, first; the branch must sit on the instance's current main.",
+      "Land a branch of the instance repository on its main: one local module (`modules/<name>/`), which is pinned at that commit; the deletions-only removal of one complete local module folder (`modules/<name>/`, every file including `PLAN.md`, only while the module is off in core and not the library or a non-local module), which lands one commit with no pin; or the deletions-only retirement of dead top-level `agents/<key>.md` rules for keys not claimed by an enabled, module-owned or team-member agent row (a plain disabled legacy row with no module or template does not claim its key) and not declared by a local module manifest, which lands one commit with no pin. Run `aidenhq apply <org/repo> <branch>` in your computer, which uploads the branch and calls this. The AI reviewer reads the module's files and whole change from its running pin, or the removals, first; the branch must sit on the instance's current main.",
     schema: BOX_PUBLISH_SCHEMA,
   },
   {

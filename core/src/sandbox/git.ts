@@ -506,11 +506,11 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
           await ok(repo, ["read-tree", base], undefined, index);
           const sorted = Object.entries(edits).sort(([a], [b]) => (a < b ? -1 : 1));
           // Removals first, so a directory replaced by a file of its name (or the other way) never collides in the index.
-          for (const [path] of sorted.filter(([, text]) => text === null)) await ok(repo, ["rm", "-q", "--cached", "--ignore-unmatch", "--", path], undefined, index);
+      for (const [path] of sorted.filter(([, text]) => text === null)) await ok(repo, ["--literal-pathspecs", "rm", "-q", "--cached", "--ignore-unmatch", "--", path], undefined, index);
           for (const [path, text] of sorted) {
             if (text === null) continue;
             // An existing file keeps its mode (an executable script stays one).
-            const had = await ok(repo, ["ls-files", "--stage", "--", path], undefined, index);
+        const had = await ok(repo, ["--literal-pathspecs", "ls-files", "--stage", "--", path], undefined, index);
             const mode = /^100755 /.test(had) ? "100755" : "100644";
             const f = join(d, "blob");
             writeFileSync(f, text);
