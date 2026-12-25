@@ -305,7 +305,7 @@ export function controlServer(cfg: Config, rt: Runtime) {
         if (job.cancelled) break;
         const scan = save.exitCode === 0
           ? await docker([
-              "run", "--rm", "--name", name, "--network", "none", `--runtime=${runtime}`, "--user", ctx().user, "--memory", "6144m", "--cpus", "2", "--pids-limit", "1024",
+              "run", "--rm", "--name", name, "--label", `${LABEL.kind}=scan`, "--network", "none", `--runtime=${runtime}`, "--user", ctx().user, "--memory", "6144m", "--cpus", "2", "--pids-limit", "1024",
               "-e", "SYFT_CHECK_FOR_APP_UPDATE=false", "-e", "TMPDIR=/work", "-e", "XDG_CACHE_HOME=/work", "-v", `${work}:/work`, SYFT_IMAGE,
               "scan", "docker-archive:/work/image.tar", "--source-name", `image:${ref}`, "-q", "-o", "syft-json=/work/sbom.json",
             ], { timeoutMs: 30 * 60_000 })
@@ -349,7 +349,7 @@ export function controlServer(cfg: Config, rt: Runtime) {
       console.error(`launcher: host scan for ${id} started`);
       const skip = [...HOST_SKIP, cfg.state, ...cfg.hostSkip].flatMap((p) => ["--exclude", `./${p.replace(/^\/+/, "")}/**`]);
       const scan = await docker([
-        "run", "--rm", "--name", name, "--network", "none", "--runtime=runc", "--user", ctx().user, "--memory", "6144m", "--cpus", "2", "--pids-limit", "1024",
+        "run", "--rm", "--name", name, "--label", `${LABEL.kind}=scan`, "--network", "none", "--runtime=runc", "--user", ctx().user, "--memory", "6144m", "--cpus", "2", "--pids-limit", "1024",
         "-e", "SYFT_CHECK_FOR_APP_UPDATE=false", "-e", "TMPDIR=/work", "-e", "XDG_CACHE_HOME=/work", "-v", `${work}:/work`, "-v", "/:/host:ro", SYFT_IMAGE,
         "scan", "dir:/host", ...skip, "--exclude", "**/node_modules/**", "--select-catalogers=-linux-kernel-cataloger", "--source-name", "host", "-q", "-o", "syft-json=/work/sbom.json",
       ], { timeoutMs: 30 * 60_000 });

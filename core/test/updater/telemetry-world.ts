@@ -12,7 +12,7 @@ export const T0 = Date.parse("2026-12-10T03:00:00.000Z");
 export const iso = (ms: number) => new Date(T0 + ms).toISOString();
 
 /** A wired updater on `dir` (a fresh one unless given): the posts it made, its journal and identity files, and the clock. */
-export function world(o: { dir?: string; env?: Env; machine?: string; answer?: (b: Batch, n: number) => Answer | Promise<Answer>; timeoutMs?: number; clock?: { t: number } } = {}) {
+export function world(o: { dir?: string; env?: Env; machine?: string; answer?: (b: Batch, n: number) => Answer | Promise<Answer>; timeoutMs?: number; clock?: { t: number }; files?: Record<string, string>; exec?: NonNullable<Parameters<typeof wire>[0]>["exec"] } = {}) {
   const dir = o.dir ?? mkdtempSync(join(tmpdir(), "ahq-tel-"));
   const paths = { ...Paths, opt: join(dir, "opt"), data: join(dir, "data"), secrets: join(dir, "secrets"), dumps: join(dir, "dumps"), run: join(dir, "run") };
   for (const p of [paths.opt, paths.data, paths.run]) mkdirSync(p, { recursive: true });
@@ -30,9 +30,10 @@ export function world(o: { dir?: string; env?: Env; machine?: string; answer?: (
     // A 200 carries the receiver's receipt; anything else, no body.
     return a.status === 200 ? Response.json({ accepted: b.events.length - (a.rejected ?? 0), rejected: a.rejected ?? 0 }) : new Response("", { status: a.status });
   }) as unknown as typeof fetch;
-  // No real host command runs: Docker answers its version, every other command succeeds with no output.
-  const exec: NonNullable<Parameters<typeof wire>[0]>["exec"] = async (argv) => ({ code: 0, out: argv[0] === "docker" && argv[1] === "version" ? "27.3.1\n" : "", err: "" });
-  const w = wire({ paths, dir, source: source(), say: () => {}, exec, now: () => clock.t, sleep: async (ms) => void (clock.t += ms), fetch: fetchFake, telemetry: { env: o.env ?? {}, readFile: (p) => host[p] ?? null, ...(o.timeoutMs ? { timeoutMs: o.timeoutMs } : {}) } });
+  // No real host command runs: Docker answers its version, every other command succeeds with no output (or as `o.exec` says).
+  const answered: NonNullable<Parameters<typeof wire>[0]>["exec"] = async (argv) => ({ code: 0, out: argv[0] === "docker" && argv[1] === "version" ? "27.3.1\n" : "", err: "" });
+  const exec: typeof answered = async (argv, x) => (argv[1] !== "version" && o.exec ? o.exec(argv, x) : answered(argv, x));
+  const w = wire({ paths, dir, source: source(), say: () => {}, exec, now: () => clock.t, sleep: async (ms) => void (clock.t += ms), fetch: fetchFake, telemetry: { env: o.env ?? {}, readFile: (p) => o.files?.[p] ?? host[p] ?? null, ...(o.timeoutMs ? { timeoutMs: o.timeoutMs } : {}) } });
   const read = (f: string) => JSON.parse(readFileSync(join(dir, f), "utf8"));
   return { w, dir, clock, posts, journal: () => read("telemetry-journal.json"), identity: () => read("telemetry.json"), api: createApi(w.api) };
 }

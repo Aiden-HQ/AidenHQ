@@ -10,7 +10,7 @@ import { startListeners } from "../../src/sources/index.ts";
 import { until } from "../until.ts";
 import { Batch } from "../../src/kinds/telemetry.ts";
 import { HOUR_KIND, createUpdateLoop, errorRow, hourEvents, startHealthTelemetry, startTelemetry, tableName, updaterClient } from "../../src/lifecycle/index.ts";
-import { hostHealth } from "../../src/updater/index.ts";
+import { hostReadings } from "../../src/updater/index.ts";
 import { world } from "../fixture.ts";
 import { sharedWorld } from "../shared-world.ts";
 
@@ -199,7 +199,7 @@ test("host health carries only AidenHQ's containers by role, the disk forecast a
   const run = async (a: string[]) => (argv.push(a), { code: 0, out: a[1] === "inspect" ? JSON.stringify(inspected) : "a\nb\n", err: "" });
   const at = Date.parse("2026-12-11T11:40:00Z");
   const state = { phase: "migrated", phases: { migrated: "2026-12-11T09:00:00.000Z" } } as never;
-  const e = await hostHealth({ now: () => at, disk: () => ({ free: 180e9, total: 480e9, forecast: -5e9 }), live: async () => false, state: async () => state, run, readFile: (p) => (p === "/proc/vmstat" ? "pgfault 1\noom_kill 3\n" : null) });
+  const { health: e } = await hostReadings({ now: () => at, disk: () => ({ free: 180e9, total: 480e9, forecast: -5e9 }), live: async () => false, state: async () => state, run, readFile: (p) => (p === "/proc/vmstat" ? "pgfault 1\noom_kill 3\n" : null) }, null);
   expect(Event.safeParse({ ...e, id: id(["h"]) }).success).toBe(true);
   expect(e).toMatchObject({ hour: HOUR, disk_free_pct: 38, disk_free_gb: 180, disk_forecast_gb: -5, kernel_live: false, update: { phase: "migrated", overdue: true }, oom_kills: 3 });
   expect(e?.containers).toEqual([
@@ -207,11 +207,11 @@ test("host health carries only AidenHQ's containers by role, the disk forecast a
     { role: "module", running: false, restarts: 0, exit_code: 137, oom_killed: true },
     { role: "app", running: true, restarts: 0, exit_code: null, oom_killed: false },
   ]);
-  expect(argv.filter((a) => a[1] === "ps").map((a) => a.at(-1))).toEqual(["label=com.docker.compose.project=aidenhq", "label=aidenhq.kind=app"]);
+  expect(argv.filter((a) => a[1] === "ps").map((a) => a.at(-1))).toEqual(["label=com.docker.compose.project=aidenhq", "label=aidenhq.kind"]);
   expect(JSON.stringify(e)).not.toMatch(/acme/);
-  const quiet = await hostHealth({ now: () => at, disk: () => null, live: async () => true, state: async () => null, run, readFile: () => null });
+  const { health: quiet } = await hostReadings({ now: () => at, disk: () => null, live: async () => true, state: async () => null, run, readFile: () => null }, null);
   expect(quiet).toBeNull();
-  const down = await hostHealth({ now: () => at, disk: () => ({ free: 1, total: 2, forecast: null }), live: async () => true, state: async () => null, run: async () => ({ code: 1, out: "", err: "" }), readFile: () => null });
+  const { health: down } = await hostReadings({ now: () => at, disk: () => ({ free: 1, total: 2, forecast: null }), live: async () => true, state: async () => null, run: async () => ({ code: 1, out: "", err: "" }), readFile: () => null }, null);
   expect(down).toMatchObject({ containers: [], oom_kills: null, update: null, disk_forecast_gb: null });
 });
 

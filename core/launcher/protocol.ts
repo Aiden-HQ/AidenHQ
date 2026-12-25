@@ -512,6 +512,9 @@ export const ProgressFact = z.object({
   same: z.string().regex(/^[0-9a-f]{16}$/).optional(),
 });
 export type ProgressFact = z.infer<typeof ProgressFact>;
+/** The line the launcher logs when a box ends; the updater's `host.usage` reads it (a finished box's CPU is journaled under its
+ *  container id alone). */
+export const endedLine = (cid: string, kind: string) => `launcher: ended ${cid} ${kind}`;
 // Label names: the launcher's only memory.
 export const LABEL = { sandbox: "aidenhq.sandbox", gen: "aidenhq.gen", kind: "aidenhq.kind" } as const;
 export const containerName = (id: string, gen: number) => `aidenhq-sbx-${id}-g${gen}`;

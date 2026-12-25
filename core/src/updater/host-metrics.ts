@@ -30,6 +30,13 @@ const clean = (s: string) => s.replace(/[^A-Za-z0-9_.@:/ -]/g, "_");
 /** A Prometheus label value: backslash, quote and newline are the only characters the text format needs escaped. */
 const labelValue = (s: string) => s.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n");
 
+/** Whether a `docker inspect` answered for every container still there. One removed since the listing makes docker exit 1 but still
+ *  print the rest, so only a complaint about a missing container counts (a daemon that went away prints `[]` too). */
+export function inspectedWhole(r: Result): boolean {
+  const gone = r.err.split("\n").map((l) => l.trim()).filter(Boolean).every((l) => /^Error: No such (object|container)/i.test(l));
+  return r.code === 0 || (gone && r.out.trimStart().startsWith("["));
+}
+
 /** The unit lines of `systemctl list-units --all --plain --no-legend`: the name and its active state. */
 function unitRows(out: string): { unit: string; active: string }[] {
   return out.split("\n").flatMap((line) => {
@@ -248,10 +255,7 @@ export async function writeHostMetrics(d: HostMetricsDeps): Promise<string[]> {
   else {
     const list = [...new Set(ids.out.split("\n").map((l) => l.trim()).filter(Boolean))];
     const inspected = list.length ? await d.run(["docker", "inspect", ...list], { timeoutMs: 20_000 }) : { code: 0, out: "[]", err: "" };
-    // A container removed between the listing and the inspect makes docker exit 1 but still print the rest: that array is read, and only
-    // when every complaint is a missing container (a daemon that went away prints `[]` too, and must not blank the snapshot).
-    const gone = inspected.err.split("\n").map((l) => l.trim()).filter(Boolean).every((l) => /^Error: No such (object|container)/i.test(l));
-    if (inspected.code !== 0 && !(gone && inspected.out.trimStart().startsWith("["))) problems.push(`docker inspect: ${(inspected.err || inspected.out).trim().slice(0, 200)}`);
+    if (!inspectedWhole(inspected)) problems.push(`docker inspect: ${(inspected.err || inspected.out).trim().slice(0, 200)}`);
     else {
       d.write(dir, "containers.prom", await renderContainers(JSON.parse(inspected.out), d.run, d.containerExits));
       wrote.push("containers.prom");
