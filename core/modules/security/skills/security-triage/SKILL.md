@@ -11,8 +11,8 @@ waits or your run is getting long; what is left comes back next run.
 
 Three questions for each group:
 
-- **Is it reachable here?** A build-only dependency, a function we never call or a service nothing outside can reach is
-  `not-affected`. So is a scanner misreading an image's internal package version, when the release we run already has the fix.
+- **Is it reachable here?** A build-only dependency, a function we never call or a service that takes no input is
+  `not-affected`; one only our own apps and agents reach is still reachable. So is a scanner misreading an image's internal package version, when the release we run already has the fix.
   Unknown is not `not-affected`. When targets differ, judge them apart.
 - **Is it worth fixing?** Then it is `confirmed`, with the exact change: the one bump, rebuild or upgrade that clears the most.
   Any newer tag in the image's registry counts, not only `latest`. When nothing released fixes it, the change is to wait, and for what.

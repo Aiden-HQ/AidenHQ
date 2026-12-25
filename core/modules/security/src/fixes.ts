@@ -82,6 +82,9 @@ async function repoOf(ctx: HostApi, target: string): Promise<string | undefined>
   return text((await ctx.db.query("select repo from scans where target = $1 or $1 = any(also) order by id desc limit 1", [target])).rows[0]?.repo) || undefined;
 }
 
+/** A repository or an app is always scanned from a repository: with none on record, whether its fix may reach GitHub is not known now. */
+const unplaced = (target: string, repo: string | undefined): boolean => !repo && /^(repo|app):/.test(target);
+
 type Task = { title: string; body: string; priority: "urgent" | "high" | "medium" };
 function taskFor(target: string, route: Route, findings: Record<string, unknown>[], repo: string | undefined): Task {
   const lead = route === "owner"
@@ -120,6 +123,7 @@ async function oweMoved(ctx: HostApi, policy: Policy): Promise<void> {
   for (const { target: t } of targets) {
     const target = text(t);
     const repo = await repoOf(ctx, target);
+    if (unplaced(target, repo)) continue;
     const wrong: Route = !repo || policy(repo) ? "private" : "fleet";
     if (isOpen(await tasksOf(ctx, target, [wrong]), keyOf(wrong, target))) await owe(ctx.db.query, [{ target, whose: "fleet", news: null }]);
   }
@@ -138,7 +142,7 @@ export async function fileFixes(ctx: HostApi, position: string): Promise<Effect[
     const findings = (await q(`select f.*, ${EXPLOITED} as exploited from findings f where f.target = $1 and f.fix = $2 order by exploited desc, array_position(array['critical', 'high', 'medium', 'low'], f.severity), f.package, f.vuln_id`, [target, r.whose])).rows;
     const repo = await repoOf(ctx, target);
     // Not knowing whether the finding may reach GitHub, it waits for the next pass.
-    if (findings.length && r.whose === "fleet" && repo && !policy) continue;
+    if (findings.length && r.whose === "fleet" && (unplaced(target, repo) || (repo && !policy))) continue;
     const route: Route = r.whose === "owner" ? "owner" : repo && policy && !policy(repo) ? "private" : "fleet";
     const key = keyOf(route, target);
     const stale = routes.filter((x) => (x !== route || !findings.length) && isOpen(tasks, keyOf(x, target)));

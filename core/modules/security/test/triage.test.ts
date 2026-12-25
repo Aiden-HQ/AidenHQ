@@ -178,6 +178,12 @@ test("where security fixes may not be pull requests, and where the call is the o
   expect(await fixes()).toEqual([["Private security fix: app:closed", true, "cancelled"], ["Security fix: app:closed", false, "cancelled"], ["Private security fix: app:closed", true, "open"]]);
   expect(await sql(h, "select 1 from events.log where workspace_id = $1 and kind = 'notice.owner' and body->>'text' like 'Private security fix: app:closed%'", [h.ws])).toHaveLength(2);
   expect(await owed()).toBe(0);
+
+  // An app that left the scan long ago has no repository on record any more: its private fix stays private.
+  await sql(h, "delete from mod_security.scans where target = 'app:closed'");
+  await tick();
+  expect((await fixes()).at(-1)).toEqual(["Private security fix: app:closed", true, "open"]);
+  expect(await fixes()).toHaveLength(3);
 });
 
 test("an image replaced by one that scans clean closes its fix task; what the new image still has moves to its own", async () => {
