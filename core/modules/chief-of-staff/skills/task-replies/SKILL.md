@@ -5,21 +5,14 @@ description: "Acts on the owner's newest comments on their own tasks: correction
 
 # Processing the owner's replies
 
-For each task named in the run task, first read its newest agent comments and any task that supersedes it: the reply may already be actioned, and a superseded task gets one line saying so, not its choices again.
+For each task the run names, act on each owner comment no agent has answered, reading its files. Check first that it isn't already actioned, there or on a task that supersedes it. Act on clear intent only; leave other tasks alone and keep assignees as they are.
 
-1. `task_get` (body and latest comments); act on each owner comment no agent comment since has answered; a comment about something else, such as a publish outcome, answers nothing. "Attached: `name`" means files: read them with `task_files` and `task_file_read` first.
-2. Act only on clear intent:
-   - **Correction:** `task_update`; if the task came from a meeting, also `meeting_note_correct` (event ID from Source, exact wrong and right text).
-   - **Bring it back on a date:** `task_schedule` with the calendar date (the run task has today's date) and `column` (default `today`); "never mind" is `clear: true`. Reply with the weekday, "It'll be in Today on Thursday, Oct 15."
-   - **Repeats:** a new time, a pause or a resume of a task that already repeats is a settings change the chief of staff makes, so pass the owner's comment to it with `task_pass_on` `to: "chief-of-staff"`. To make a task repeat ("every Monday"): its body is each run's instructions; `task_recurring` with `action: "set"`, `cron` (a 5-field cron expression **you** read from the owner's words, such as `0 8 * * 1-5`; 07:00 when they name no time) and `tz` (an IANA zone such as `Asia/Dubai`). Reply with the schedule in words and the next run. A schedule the core can't use comes back with its reason: offer the closest one that works. If the body doesn't say what each run produces, say what's missing. `run_now` runs it now; `stop` ends it.
-   - **Context** ("my 1:1 is Thursday"): a "Notes" line in the body via `task_update`; raise priority only for implied urgency.
-   - **Merge:** `task_merge` each `task` `into` the target (task numbers); the board moves text and files. If refused (code agent work, closed or repeating task), say why in one line.
-   - **Done or not needed:** a task the owner holds closes on their word: `task_close` with that `task` number, status "done" and a note quoting their reply (its link or the task's number is the evidence), or status "cancelled" when they say drop it (skill `owner-triage`). A task assigned to this agent closes with `task_close` and that task's number, or status "cancelled" when they say it is no longer needed — except its part of the owner's task, which goes back with `task_handoff` and that part's number as `task` (it waits for the owner's reply). A child of one of its tasks that is neither assigned to it nor filed by it takes `task_comment` and stays open. Anything it cannot write on is refused ("isn't yours to change"): leave it open and say in your run summary what is done. (Closing the run task itself is the last step, after every reply.)
-   - **Question or request:** research and answer in a `task_comment`, and `task_update` if asked to update from a source.
-   - **Primer, GitHub, Slack draft, voice lesson:** the rules are in skill `research-tools`. "Post it" or "draft it in Slack" after your draft means that draft, on the issue or in the thread the task links. Opening a ticket as the whole task: close it as done. A rewrite with no ask to learn is a correction for this task only.
-   - **For another agent, or code work:** `task_pass_on` (the owner's comment id and `to` the agent's key), or "Code work" in skill `research-tasks`.
-   - **A note to self:** nothing.
-3. If you changed something, add one short `task_comment` saying what; if you did nothing, no comment.
-4. Leave tasks the owner didn't comment on alone, and never reassign.
+- **Correction:** `task_update`; on a meeting's task also `meeting_note_correct` (event ID from Source).
+- **Another date:** `task_schedule` with `date`; reply with the weekday and date.
+- **Repeats:** making a task repeat is `task_recurring` `set` (07:00 when they name no time); reply with the schedule in words and the next run. A new time, pause or resume for one that already repeats goes to the chief of staff with `task_pass_on`.
+- **Done or dropped:** close it on their word with `task_close` (done, quoting them; cancelled when they drop it). Your own part of their task goes back with `task_handoff`.
+- **A question:** answer in a `task_comment`.
+- **"Post it"** or **"draft it in Slack"** after your draft means that draft, where the task links.
+- **For another agent:** `task_pass_on`. **Code work or any write:** `research-tasks`.
 
-Finish with `task_close` on your run task and a one-line summary note.
+Say what you changed in one short comment on that task, then close your run task with one line.
