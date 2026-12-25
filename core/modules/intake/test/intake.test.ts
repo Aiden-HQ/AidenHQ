@@ -248,7 +248,7 @@ test("someone else's message is read with its conversation's previous messages: 
   h = await fresh();
   const A = { conversation: "direct", conversation_size: 2, mentions_owner: false, mentions_others: false, group_mention: false, reply_to_owner: false, owner_in_thread: false, owner_active_recent: false, external: false };
   const owners = { kind: "connector", connection: "slack", externalId: "U_OWNER", attestedOwner: true };
-  const line = (resource: string, ts: string, over: Record<string, unknown> = {}, o: { actor?: unknown } = {}) => logged("slack", "message", { resource, id: `${resource}:${ts}`, author: "U_DANA", author_name: "Dana", text: `line ${ts}`, addressing: A, ...over }, o);
+  const line = (resource: string, ts: string, over: Record<string, unknown> = {}, o: { actor?: unknown } = {}) => logged("slack", "message", { resource, id: `${resource}:${ts}`, author: "U_DANA", author_name: "Dana", text: `line ${ts}`, at: new Date(Math.round(Number(ts) * 1000)).toISOString(), addressing: A, ...over }, o);
   // A DM: two asks, a line from the day before (outside the window), then the owner's promise.
   const old = line("D7", "1796200000.000100");
   const ask1 = line("D7", "1796290000.000100", { text: "Can you review the deck?" });
