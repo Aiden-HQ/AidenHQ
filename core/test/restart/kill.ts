@@ -77,8 +77,19 @@ export async function gate() {
     async start(env: Record<string, string> = {}) {
       const p = Bun.spawn(["bun", worker], { env: workerEnv(env), stdout: "inherit", stderr: "inherit" });
       procs.add(p);
-      await until("the worker to start", async () => (await q("select 1 from public.test_markers where name = $1", [`ready:${env.WORKER ?? "w"}:${p.pid}`])).length > 0, 20_000);
-      return p;
+      const name = env.WORKER ?? "w";
+      await until("the worker to start", async () => (await q("select 1 from public.test_markers where name = $1", [`ready:${name}:${p.pid}`])).length > 0, 20_000);
+      // The worker commits its bound HTTP port before `ready`, so no test guesses a port another listener can take.
+      const [row] = await q("select name from public.test_markers where name like $1 order by at desc limit 1", [`port:${name}:${p.pid}:%`]);
+      const reported = row ? Number(row.name.split(":").pop()) : Number.NaN;
+      const valid = Number.isInteger(reported) && reported > 0 && reported <= 65_535;
+      if (!valid && (env.AIDENHQ_RELEASE || env.SANDBOX_LAUNCHER)) {
+        p.kill(9);
+        await p.exited;
+        procs.delete(p);
+        throw new Error(`the worker reported no HTTP port (marker: ${row?.name ?? "missing"})`);
+      }
+      return Object.assign(p, { port: valid ? reported : 0 });
     },
     async kill(p: ReturnType<typeof Bun.spawn>) {
       p.kill(9);
