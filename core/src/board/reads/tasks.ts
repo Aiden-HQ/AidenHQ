@@ -387,12 +387,12 @@ export async function issueRead(tx: Tx, i: BoardIn, id: string): Promise<IssueVi
   const modelPaused = attempts.rows.map((a) => modelPauseOf(a.waiting)).find(Boolean);
   const modelPausedOut = modelPaused ? { state: modelPaused.state, message: modelPaused.message.slice(0, 300) } : null;
   const chat = await tx.query(
-    `select g.key, g.name, t.settled_at is not null as settled, o.id as of_id, o.number as of_number, o.title as of_title from core.tasks t
+    `select g.key, g.name, coalesce(g.chat_task = t.id, false) as standing, o.id as of_id, o.number as of_number, o.title as of_title from core.tasks t
      left join core.agents g on g.workspace_id = t.workspace_id and g.id = t.chat_agent left join core.tasks o on o.workspace_id = t.workspace_id and o.id = t.aside_of
      where t.workspace_id = $1 and t.id = $2`,
     [i.ws, id],
   );
-  const c0 = z.object({ key: z.string().nullable(), name: z.string().nullable(), settled: z.boolean(), of_id: z.string().nullable(), of_number: Num.nullable(), of_title: z.string().nullable() }).parse(chat.rows[0]);
+  const c0 = z.object({ key: z.string().nullable(), name: z.string().nullable(), standing: z.boolean(), of_id: z.string().nullable(), of_number: Num.nullable(), of_title: z.string().nullable() }).parse(chat.rows[0]);
   const side = await tx.query("select id, number, title from core.tasks where workspace_id = $1 and aside_of = $2", [i.ws, id]);
   // How long each run a reply names ran: read for those runs by id, so a reply older than the 20 newest attempts keeps its link.
   const ran = new Map<string, { id: string; seconds: number }>();
@@ -431,7 +431,7 @@ export async function issueRead(tx: Tx, i: BoardIn, id: string): Promise<IssueVi
     ...(c0.key === null ? {} : { questions: (await questionsOf(tx, i.ws, id)).map(questionView) }),
     attempts: attempts.rows.map((a) => z.object({ id: z.string(), name: z.string(), state: z.string(), started_at: z.date(), ended_at: z.date().nullable(), why: z.string().nullable() }).transform((x) => ({ id: x.id, agent: x.name, state: x.state, startedAt: iso(x.started_at), endedAt: isoOrNull(x.ended_at), why: x.why })).parse(a)),
     mergedInto: merged?.rows[0] ? taskRefOf(merged.rows[0]) : null,
-    chat: c0.key !== null && c0.name !== null ? { agent: { key: c0.key, name: c0.name }, settled: c0.settled } : null,
+    chat: c0.key !== null && c0.name !== null ? { agent: { key: c0.key, name: c0.name }, standing: c0.standing } : null,
     aside: side.rows[0] ? taskRefOf(side.rows[0]) : null,
     asideOf: c0.of_id !== null && c0.of_number !== null && c0.of_title !== null ? { id: c0.of_id, identifier: identifier(c0.of_number), title: c0.of_title } : null,
     modelPaused: modelPausedOut,

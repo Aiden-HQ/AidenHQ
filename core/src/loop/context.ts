@@ -6,7 +6,7 @@ import { view as memoryView } from "../memory/index.ts";
 import { grantCounts, isOwnerPrincipal, policyFor, scopeOf } from "../policy/index.ts";
 import { grantOnly } from "../sandbox/index.ts";
 import type { Store, Tx } from "../store/index.ts";
-import type { AttemptCtx } from "../work/index.ts";
+import { listChats, type AttemptCtx } from "../work/index.ts";
 import type { Prompts } from "./prompts.ts";
 import type { CoreToolView } from "./core-kit.ts";
 import { render, ToolView, type Context, type Down, type Envelope, type Facts, type Line, type ModulePrompt } from "./render.ts";
@@ -21,6 +21,7 @@ import { loadOutsiderContext, outsiderToolNames, renderOutsider } from "./outsid
 
 const CHAT_HISTORY = 20;
 const CHAT_WINDOW_MS = 86_400_000;
+const RECENT_CHATS = 5;
 
 export type ContextDeps = {
   prompts: Prompts;
@@ -66,8 +67,8 @@ const ToolRow = z.object({
   egress: z.boolean().default(false),
 });
 const PromptRow = z.object({ module: z.string(), id: z.string(), text: z.string(), applies: z.unknown(), first: z.boolean() });
-const TaskRow = z.object({ title: z.string(), body: z.string(), ptitle: z.string().nullable(), pbody: z.string().nullable(), chat: z.boolean(), aside_of: z.string().nullable(), proof: z.boolean(), read_only: z.boolean() });
-const ItemRow = z.object({ work_item: z.string(), from_rev: z.coerce.bigint(), to_rev: z.coerce.bigint() });
+const TaskRow = z.object({ title: z.string(), body: z.string(), ptitle: z.string().nullable(), pbody: z.string().nullable(), chat: z.boolean(), chat_agent: z.string().nullable(), conversation: z.string().nullable(), aside_of: z.string().nullable(), proof: z.boolean(), read_only: z.boolean() });
+const ItemRow = z.object({ authority: z.enum(["owner", "external"]), work_item: z.string(), from_rev: z.coerce.bigint(), to_rev: z.coerce.bigint() });
 const CommentRow = z.object({ author: Actor, body: z.string(), kind: z.enum(["comment", "notice"]), from_task: z.string().nullable(), operator: z.boolean() });
 const Named = z.object({ id: z.string(), name: z.string() });
 const UserRow = Named.extend({ role: z.enum(["owner", "member"]) });
@@ -76,7 +77,7 @@ const Said = z.object({ kind: z.literal("comment"), body: z.string(), operator: 
 
 async function itemOf(tx: Tx, ref: Ref) {
   const { rows } = await tx.query(
-    `select a.work_item, wi.from_rev, wi.to_rev from core.attempts a join core.work_items wi on wi.workspace_id = a.workspace_id and wi.id = a.work_item
+    `select a.authority, a.work_item, wi.from_rev, wi.to_rev from core.attempts a join core.work_items wi on wi.workspace_id = a.workspace_id and wi.id = a.work_item
      where a.workspace_id = $1 and a.id = $2`,
     [ref.ws, ref.attempt],
   );
@@ -153,7 +154,7 @@ const ownTask = async (tx: Tx, ref: Ref) =>
   TaskRow.parse(
     (
       await tx.query(
-        `select t.title, t.body, p.title as ptitle, p.body as pbody, t.chat_agent is not null as chat, t.aside_of, coalesce(t.executor ? 'proof', false) as proof, t.read_only from core.tasks t
+        `select t.title, t.body, p.title as ptitle, p.body as pbody, t.chat_agent is not null as chat, t.chat_agent, t.conversation, t.aside_of, coalesce(t.executor ? 'proof', false) as proof, t.read_only from core.tasks t
          left join core.tasks p on p.workspace_id = t.workspace_id and p.id = t.parent_id where t.workspace_id = $1 and t.id = $2`,
         [ref.ws, ref.task],
       )
@@ -316,6 +317,10 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
   });
 
   const about = t.aside_of ? await asideText(tx, ref.ws, t.aside_of) : undefined;
+  // Other chats' titles are the owner's alone. They are listed only in the agent's own chat with no source conversation
+  // (others can read the reply in one), on a run whose every input has the owner's authority. A bound run never gets here.
+  const ownerChat = t.chat_agent === ref.agent && t.conversation === null && item.authority === "owner";
+  const recent = ownerChat ? await listChats(tx, ref.ws, ref.agent, { limit: RECENT_CHATS, except: ref.task, asOf: at }) : [];
   const index = d.skills();
   // The skills every agent gets (the owner's `agent_skills_all`) join its own list.
   const every = z.array(z.string()).catch([]).parse((await tx.query("select value from core.settings where workspace_id = $1 and key = 'agent_skills_all'", [ref.ws])).rows[0]?.value);
@@ -344,6 +349,7 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
       task: { title: t.title, body: t.body, ...(t.ptitle !== null ? { parent: { title: t.ptitle, body: t.pbody ?? "" } } : {}), ...(about ? { about } : {}) },
       sources: await sourcesOf(tools, d.guides()),
       down: await downOf(tx, ref.ws, tools),
+      recent,
       thread,
       ...(threadLeftOut ? { threadLeftOut } : {}),
       inputs,
