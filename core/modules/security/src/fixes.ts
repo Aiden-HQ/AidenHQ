@@ -42,12 +42,12 @@ export async function oweScanned(q: Query): Promise<void> {
   await owe(q, owedOf(left, (r) => `${text(r.target)} left the scan, which proves no fix: ${text(r.why)}.`));
 }
 
-/** An image replaced by one scanned in the same pass: what the new one still reports moves to its task, the rest is fixed. In the pass's transaction. */
+/** An image replaced by one scanned in the same pass: what the new one still reports, unless it was judged not affected there, moves to its task; the rest is fixed. In the pass's transaction. */
 export async function replaced(q: Query, from: string, to: string): Promise<void> {
   await owe(q, owedOf((await q(
     `with moved as (
        update findings n set fix = o.fix, fix_change = o.fix_change from findings o
-        where o.target = $1 and o.fix is not null and n.target = $2 and n.present and n.fix is null and (n.package, n.version, n.vuln_id) = (o.package, o.version, o.vuln_id)
+        where o.target = $1 and o.fix is not null and n.target = $2 and n.present and n.fix is null and n.verdict is distinct from 'not-affected' and (n.package, n.version, n.vuln_id) = (o.package, o.version, o.vuln_id)
        returning n.target, n.fix as whose),
      gone as (update findings set fix = null, fix_change = null where target = $1 and fix is not null returning target, old.fix as whose)
      select distinct target, whose from moved union select distinct target, whose from gone`,
