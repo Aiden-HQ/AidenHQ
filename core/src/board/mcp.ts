@@ -11,6 +11,7 @@ import { type Actor, errText, RECORD_DAYS, type Refusal, refuse, type UserId, ty
 import { FENCE_CLOSE, FENCE_OPEN } from "@aidenhq/core-sdk/fence";
 import { Subject, type Settings } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
+import { PER_CARD } from "./reads/common.ts";
 import { isRefusal, ownerCaller, rawRoute, refusalBody, type AnyRoute, type OwnerCall, type RawRoute } from "./route.ts";
 
 /** Every owner tool name, this phase's and later phases': a module page whose opener or tool takes one fails its manifest load. */
@@ -293,9 +294,11 @@ function boardTools(): OwnerTool[] {
         // Counts only: a module's own titles stay in the fenced data.
         const words = [stopped.length ? ` ${stopped.length} connection${stopped.length === 1 ? "" : "s"} stopped working: see the links in \`connections\`.` : "", connections.length > stopped.length ? ` ${connections.length - stopped.length} still to set up.` : ""].join("");
         // Every ask is on Home, cards included: cut and budgeted as a page from `needs_from` 0 is.
-        const { sent, kept } = previewRows(home.needs.rows);
+        // Home reads spare rows for its lists: an answer carries the first page of each.
+        const { sent, kept } = previewRows(home.needs.rows.slice(0, home.needs.asks + PER_CARD));
+        const waiting = { ...home.waiting, rows: home.waiting.rows.slice(0, PER_CARD) };
         const rest = sent.length < home.needs.total ? { next_offset: sent.length } : {};
-        return { text: `${home.needs.asks} need you, ${home.needs.total - home.needs.asks} to-dos, ${home.waiting.total} waiting on others.${words}`, data: { ...home, needs: { ...home.needs, rows: sent }, connections, ...rest, ...(kept.length ? { cut: kept } : {}) } };
+        return { text: `${home.needs.asks} need you, ${home.needs.total - home.needs.asks} to-dos, ${home.waiting.total} waiting on others.${words}`, data: { ...home, needs: { ...home.needs, rows: sent }, waiting, connections, ...rest, ...(kept.length ? { cut: kept } : {}) } };
       },
     }),
     ownerTool({

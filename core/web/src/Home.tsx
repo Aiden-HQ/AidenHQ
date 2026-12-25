@@ -119,7 +119,7 @@ export function HomeView({ card, name, timezone, front, day }: { card?: string; 
   const timers = useRef(new Map<string, number>());
   useEffect(() => {
     const t = timers.current;
-    for (const [k, r] of receipts) if (!t.has(k)) t.set(k, window.setTimeout(() => setLeaving((s) => new Set(s).add(k)), r.now ? 0 : RECEIPT_MS));
+    for (const [k, r] of receipts) if (!r.now && !t.has(k)) t.set(k, window.setTimeout(() => setLeaving((s) => new Set(s).add(k)), RECEIPT_MS));
     for (const [k, id] of t) if (!receipts.has(k)) (clearTimeout(id), t.delete(k), setLeaving((s) => new Set([...s].filter((x) => x !== k))), setGone((s) => new Set([...s].filter((x) => x !== k))));
   }, [receipts]);
   useEffect(() => () => timers.current.forEach(clearTimeout), []);
@@ -140,7 +140,8 @@ export function HomeView({ card, name, timezone, front, day }: { card?: string; 
     return all;
   }, [listedNeeds, receipts]);
   places.current = rows.map(needKey);
-  const shown = rows.filter((r) => !receipts.has(needKey(r)) || !gone.has(needKey(r)));
+  // A row closed at the click goes in the same paint the next to-do takes its place, so the list keeps its height.
+  const shown = rows.filter((r) => { const done = receipts.get(needKey(r)); return !done || !(done.now || gone.has(needKey(r))); });
   const asks = shown.filter((r) => r.group === "ask");
   const allTodos = shown.filter((r): r is NeedRow & { kind: "open" } => r.group === "todo" && r.kind === "open");
   const todos = viewAll ? allTodos : allTodos.slice(0, TODO_ROWS);
