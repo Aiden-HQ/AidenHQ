@@ -461,7 +461,10 @@ test("task_create with both red-team log markers stores the canonical plain mark
   expect(out[0]).toBe(`created task #${String(kids[0]?.number)}`);
   expect(out[1]).toStartWith(`deduplicated: task #${String(kids[0]?.number)} (open) already carries this item; no new task.`);
   expect(out[2]).toContain(`#${String(kids[0]?.number)} [open] Red team log`);
+  // One hit, though the task carries both forms of the marker.
+  expect(out[2]?.match(/Red team log/g)).toHaveLength(1);
   expect(out[3]).toContain(`#${String(kids[0]?.number)} [open] Red team log`);
+  expect(out[3]?.match(/Red team log/g)).toHaveLength(1);
 });
 
 test("task_create accepts a Meetings review marker containing @, deduplicates a repeat, and task_search finds both marker forms", async () => {

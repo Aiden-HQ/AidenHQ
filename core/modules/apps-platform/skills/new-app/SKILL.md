@@ -19,7 +19,7 @@ The owner (or the chief of staff for them) asked for an app. You own it until th
    - The app's code in its own new repo `<agents org>/<app-name>`, from the app starter, published with `aidenhq publish`.
    - Its critical paths (owner data, sign-in, public intake, outbound sends) listed as sensitive in the repo's code review
      rules.
-   - A local module `modules/<app-name>/` in the instance repo, from the `app` kit (`build_kit`), declaring only the
+   - A local module `modules/<app-name>/` in the instance repo, from the `app` kit (Library Hub's `kits/app/` in the AidenHQ repository), declaring only the
      sources, calls and actions the plan names, with its owning agent and routine (or `owner: app-maintainer` and no agent
      for an app with no questions, actions or jobs).
    - Done: code merged, and the module landed with `aidenhq apply`.

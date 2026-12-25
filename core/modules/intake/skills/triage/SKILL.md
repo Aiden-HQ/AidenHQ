@@ -29,7 +29,7 @@ A task's body starts with `Priority: medium.` (`high` is rare: a deadline today 
 
 People finish things away from where they were asked. Compare each message the owner wrote with the page's `owner_tasks`; one message may settle several. A `reaction` item is the owner's emoji on its `open_task`'s message: it can settle a to-do or a yes-or-no question, never a review.
 
-Close an owner task, whoever filed it, with `task_close` and a note linking the evidence, from any source you can read that is newer than the ask. The one who had to act must have done it for the same people: a promise or a similar topic is not completion. An ask withdrawn or overtaken is `cancelled`. When evidence is unclear or a read failed, leave it open.
+Close an owner task, whoever filed it, with `task_close` and a note linking the evidence, from any source you can read that is newer than the ask (and than the owner's reopening, if they reopened it). The one who had to act must have done it for the same people: a promise or a similar topic is not completion. An ask withdrawn or overtaken is `cancelled`. When evidence is unclear or a read failed, leave it open.
 
 ## By source
 

@@ -274,8 +274,8 @@ export const TASK_READS = {
     const rows = await read(async (tx) =>
       (
         await tx.query(
-          `select t.number, t.title, t.status from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id
-           where m.workspace_id = $1 and m.marker = any($2) and ($3::boolean or ${OPEN_TASK("t")})
+          `select t.number, t.title, t.status from core.tasks t
+           where t.workspace_id = $1 and t.id in (select task_id from core.task_markers where workspace_id = $1 and marker = any($2)) and ($3::boolean or ${OPEN_TASK("t")})
            order by ${CLOSED_TASK("t")}, case when ${CLOSED_TASK("t")} then -t.number else t.number end limit ${LIST_MAX}`,
           [ws, markerForms(p.marker ?? ""), p.closed === true],
         )
