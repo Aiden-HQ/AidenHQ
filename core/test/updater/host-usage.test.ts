@@ -20,7 +20,9 @@ function host() {
   const h = {
     files,
     consumed: [] as [string, number][],
-    ended: [] as [string, string][],
+    /** The launcher's lines: box, kind, and how long after now it was logged (ms). */
+    ended: [] as [string, string, number?][],
+    now: () => 0,
     journal: true,
     docker: true,
     inspect: true,
@@ -47,7 +49,10 @@ function host() {
       if (argv[1] === "inspect") return ok(JSON.stringify([...running].map(([Id, Labels]) => ({ Id, Name: "/x", RestartCount: 0, State: { Running: true, Restarting: false, ExitCode: 0, OOMKilled: false, FinishedAt: "0001-01-01T00:00:00Z" }, Config: { Image: "i", Labels } }))));
       if (argv[0] !== "journalctl") return ok("");
       if (!h.journal) return fail;
-      if (argv.includes("CONTAINER_NAME=aidenhq-launcher-1")) return ok(["launcher: sweep: other words", ...h.ended.map(([id, kind]) => endedLine(id, kind))].join("\n"));
+      if (argv.includes("CONTAINER_NAME=aidenhq-launcher-1")) {
+        const lines: [string, number][] = [["launcher: sweep: other words", -1000], ...h.ended.map(([id, kind, ms = -1000]): [string, number] => [endedLine(id, kind), ms])];
+        return ok(lines.map(([MESSAGE, ms]) => JSON.stringify({ MESSAGE, __REALTIME_TIMESTAMP: String((h.now() + ms) * 1000) })).join("\n"));
+      }
       return ok(h.consumed.map(([unit, s]) => JSON.stringify({ UNIT: unit, CPU_USAGE_NSEC: String(s * 1e9) })).join("\n"));
     },
   };
@@ -61,6 +66,7 @@ async function ticking() {
   const h = host();
   const t = world({ files: h.files, exec: h.exec });
   await t.w.telemetry.ensure();
+  h.now = () => t.clock.t;
   const usage = () => t.posts.flatMap((p) => p.events).filter((e) => e.kind === "host.usage");
   const tick = async () => {
     t.clock.t += HOUR;
@@ -130,6 +136,22 @@ test("a container gone between the listing and its counter counts once, from the
   for (const f of ["cpu.stat", "memory.current", "memory.stat"]) delete h.files[`/sys/fs/cgroup/system.slice/${scope(KERNEL)}/${f}`];
   h.consumed.push([scope(KERNEL), 136]);
   expect((await tick()).roles).toMatchObject({ kernel: { cpu_cores: 0.01, mem_bytes: 0 } });
+});
+
+test("a box the launcher logs after the cutoff keeps its CPU and role; one that only logged counts in the next window", async () => {
+  const { h, tick } = await ticking();
+  await tick();
+  h.consumed.push([scope(hex("c")), 360]);
+  h.ended.push([hex("c"), "session", 50], [hex("d"), "session", 50]);
+  expect(await tick()).toMatchObject({ agent_boxes: 1, roles: { agent: { cpu_cores: 0.1 } } });
+});
+
+test("cgroups that are not where Docker's systemd driver puts them read as null, finished boxes too", async () => {
+  const { h, tick } = await ticking();
+  for (const id of [PG, KERNEL]) for (const f of ["cpu.stat", "memory.current", "memory.stat"]) delete h.files[`/sys/fs/cgroup/system.slice/${scope(id)}/${f}`];
+  await tick();
+  h.ended.push([hex("c"), "session"]);
+  expect((await tick()).roles).toMatchObject({ agent: { cpu_cores: null }, kernel: { cpu_cores: null, mem_bytes: null } });
 });
 
 test("a reading Docker missed is taken at a later tick of the same hour", async () => {

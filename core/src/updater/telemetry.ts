@@ -8,7 +8,7 @@ import { z } from "zod";
 import { TelemetryHost, backoffMs, chunk, envOff, envOn, eventId, send, validEvents, wireRelease, type TelemetryEvent } from "../kinds/telemetry.ts";
 import { InFlight, type UpdaterState, interruption, phaseSeconds, runningOf, settled } from "./decide.ts";
 import { writeWhole } from "./durable.ts";
-import { UsageSnapshot } from "./host-usage.ts";
+import { UsageSnapshot } from "./telemetry-usage.ts";
 import type { hostReadings } from "./telemetry-host.ts";
 import { Busy, holdLock } from "./state.ts";
 

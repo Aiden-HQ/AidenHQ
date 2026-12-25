@@ -7,7 +7,7 @@ import { ContainerRole, type TelemetryEvent } from "../kinds/telemetry.ts";
 import { PROJECT } from "./compose.ts";
 import { InFlight, type UpdaterState } from "./decide.ts";
 import { containerHealth, inspectedWhole } from "./host-metrics.ts";
-import { hostUsage, hourStart, type UsageSnapshot } from "./host-usage.ts";
+import { hostUsage, hourStart, type UsageSnapshot } from "./telemetry-usage.ts";
 import type { Result } from "./host.ts";
 import { inFlight } from "./overdue.ts";
 

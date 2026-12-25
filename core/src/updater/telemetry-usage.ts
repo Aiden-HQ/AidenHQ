@@ -25,6 +25,7 @@ const scope = (id: string) => `docker-${id}.scope`;
 export const hourStart = (at: number): string => Hour.parse(new Date(Math.floor(at / 3_600_000) * 3_600_000).toISOString());
 const Listed = z.array(z.object({ Id: z.string(), State: z.object({ Running: z.boolean() }), Config: z.object({ Labels: z.record(z.string(), z.string()).nullish() }) }));
 const Consumed = z.object({ UNIT: z.string(), CPU_USAGE_NSEC: z.coerce.number() });
+const Logged = z.object({ MESSAGE: z.string(), __REALTIME_TIMESTAMP: z.coerce.number() });
 
 function roleOf(labels: Record<string, string>): Role | undefined {
   const kind = labels["aidenhq.kind"];
@@ -53,12 +54,13 @@ function counters(p: Probes, unit: string): { usec: number | null; mem: number |
   };
 }
 
-/** The CPU of every unit that ended in (from, to], and the role of each box the launcher saw end; null when the journal can't be read. */
-async function ended(p: Probes, from: number, to: number): Promise<{ usec: Map<string, number>; boxes: Map<string, Role> } | null> {
+/** The CPU of every unit that ended in (from, to], the role of each box the launcher saw end, and those it saw end by `to`; null when the
+ *  journal can't be read. The launcher's read is open-ended: it may log an exit just after the cutoff its unit's CPU falls before. */
+async function ended(p: Probes, from: number, to: number): Promise<{ usec: Map<string, number>; boxes: Map<string, Role>; left: string[] } | null> {
   const at = (ms: number) => `--since=@${(ms / 1000).toFixed(3)}`;
   const [consumed, launcher] = await Promise.all([
     p.run(["journalctl", "-q", "-o", "json", "--output-fields=UNIT,CPU_USAGE_NSEC", at(from), `--until=@${(to / 1000).toFixed(3)}`, "_PID=1", CONSUMED], { timeoutMs: 20_000 }),
-    p.run(["journalctl", "-q", "-o", "cat", at(from), `CONTAINER_NAME=${PROJECT}-launcher-1`], { timeoutMs: 20_000 }),
+    p.run(["journalctl", "-q", "-o", "json", "--output-fields=MESSAGE", at(from), `CONTAINER_NAME=${PROJECT}-launcher-1`], { timeoutMs: 20_000 }),
   ]);
   if (consumed.code !== 0 || launcher.code !== 0) return null;
   const usec = new Map<string, number>();
@@ -67,11 +69,16 @@ async function ended(p: Probes, from: number, to: number): Promise<{ usec: Map<s
     if (e.success) usec.set(e.data.UNIT, (usec.get(e.data.UNIT) ?? 0) + e.data.CPU_USAGE_NSEC / 1000);
   }
   const boxes = new Map<string, Role>();
-  for (const [, id, kind] of launcher.out.matchAll(/^launcher: ended ([0-9a-f]{64}) ([a-z]+)$/gm)) {
-    const role = KINDS[kind!];
-    if (role) boxes.set(scope(id!), role);
+  const left: string[] = [];
+  for (const line of launcher.out.split("\n").filter(Boolean)) {
+    const e = Logged.safeParse(JSON.parse(line)).data;
+    const [, id, kind] = /^launcher: ended ([0-9a-f]{64}) ([a-z]+)$/.exec(e?.MESSAGE ?? "") ?? [];
+    const role = KINDS[kind ?? ""];
+    if (!e || !role) continue;
+    boxes.set(scope(id!), role);
+    if (e.__REALTIME_TIMESTAMP <= to * 1000) left.push(scope(id!));
   }
-  return { usec, boxes };
+  return { usec, boxes, left };
 }
 
 /**
@@ -105,7 +112,10 @@ export async function hostUsage(p: Probes & { now(): number }, inspected: unknow
   const role = (r: Role) => used.get(r) ?? used.set(r, { cpu: gone ? 0 : null, mem: 0 }).get(r)!;
   const agents = new Set<string>();
   // Every unit that ran in the window: running now, ended with CPU logged, or seen to end by the launcher.
-  const units = new Set([...now.keys(), ...(gone?.usec.keys() ?? []), ...(gone?.boxes.keys() ?? [])]);
+  const units = new Set([...now.keys(), ...(gone?.usec.keys() ?? []), ...(gone?.left ?? [])]);
+  // Containers running but none readable: their cgroups are elsewhere (Docker's cgroupfs driver), so a finished one is unknown too.
+  const listed = [...now].filter(([unit]) => unit.startsWith("docker-"));
+  const blind = listed.length > 0 && listed.every(([, v]) => v.usec === null);
   for (const unit of units) {
     const live = now.get(unit);
     const r = live?.role ?? roles.get(unit) ?? prev?.units[unit]?.role ?? gone?.boxes.get(unit) ?? UNITS[unit];
@@ -116,7 +126,7 @@ export async function hostUsage(p: Probes & { now(): number }, inspected: unknow
     if (!gone || sum.cpu === null) continue;
     const before = prev!.units[unit];
     // A restart starts the counter again, and the earlier run's total is in the journal: ended + now - before covers it.
-    if ((live && live.usec === null) || (before && before.usec === null)) sum.cpu = null;
+    if ((live && live.usec === null) || (before && before.usec === null) || (blind && unit.startsWith("docker-"))) sum.cpu = null;
     else sum.cpu += Math.max(0, (live?.usec ?? 0) + (gone.usec.get(unit) ?? 0) - (before?.usec ?? 0));
   }
 

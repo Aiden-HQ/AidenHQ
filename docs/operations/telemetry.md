@@ -14,7 +14,7 @@ producers (the updater, the kernel, or both).
   AidenHQ's containers by role, host OOM kills), one `host.usage` an hour (below), and an `upgrade.problem` (check `box_network`) when its probe after an install or
   update finds the launcher's listeners unreachable from the box network or the kernel, and sends them itself outside the update lock. It lists
   the `telemetry` capability and `telemetry` (id, opt-out, host facts) on `GET /status`.
-- **AidenHQ's own CPU and memory** (`host.usage`, `core/src/updater/host-usage.ts`), read with `host.health`: numbers only,
+- **AidenHQ's own CPU and memory** (`host.usage`, `core/src/updater/telemetry-usage.ts`), read with `host.health`: numbers only,
   never the whole system's use. Per role: `postgres`, `kernel`, `caddy`, `launcher`, `gate`, `front`, `module` (every module
   service), `app`, `agent` (session and check boxes), `job` (module jobs and security scans), `runner` (CI runners), `claude`
   (the Claude plan's standing box), `updater` (its unit) and `docker` (dockerd and containerd: also image builds and pulls, and
@@ -31,6 +31,8 @@ producers (the updater, the kernel, or both).
   - `vcpus` and `mem_total_bytes`: the machine's size (on a Mac, the Lima VM's).
   - A value that can't be read is null, never 0. CPU and `agent_boxes` are null on the first reading, after a reboot, a gap over
     two hours or telemetry turned back on, and when the journal can't be read. No event goes out when Docker doesn't answer.
+  - Container readings assume Docker's systemd cgroup driver (the default on the supported hosts); under `cgroupfs` they are
+    null.
   - A hosted (Kubernetes) install has no updater and sends none.
 - **The kernel** (`core/src/lifecycle/telemetry.ts`) pages the event log (`connection.status` transitions and `upgrade.problem`)
   with one acknowledged cursor (`core.telemetry`) and adds `usage.daily` for each closed UTC day. Each UTC hour the kernel also logs one
