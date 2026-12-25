@@ -2,10 +2,10 @@ import { z } from "zod";
 import { AgentId, type UserId, type WorkspaceId, AGENT_FAILED, CLOSED_TASK, FAILED, OWED } from "../../kinds/index.ts";
 import type { Facts, Registry } from "../../modhost/index.ts";
 import { isEnvelope, minCell, offerStates, savedOffers, SPENT } from "../../policy/index.ts";
-import { trialRuns, unarmedSql } from "../../work/index.ts";
+import { listChats, trialRuns, unarmedSql } from "../../work/index.ts";
 import { zoneOr } from "../../schedule/index.ts";
 import type { Tx } from "../../store/index.ts";
-import type { AgentPage, AgentRun, AgentServices, Attention, BehindRow, ChatRow, GrantConnection, RosterAgent, Scorecard, TeammateCard, TeammateRow, Teammates, TeammateTrial } from "../contract.ts";
+import type { AgentPage, AgentRun, AgentServices, Attention, BehindRow, Chats, GrantConnection, RosterAgent, Scorecard, TeammateCard, TeammateRow, Teammates, TeammateTrial } from "../contract.ts";
 import { agentRef, identifier, iso, isoOrNull, Num, revsOf, revsSql, taskRef } from "./common.ts";
 import { needs } from "./needs.ts";
 
@@ -312,25 +312,12 @@ async function servicesOf(tx: Tx, ws: WorkspaceId, agent: string): Promise<Agent
   };
 }
 
-const ChatSql = z.object({ id: z.string(), number: Num, title: z.string(), status: z.string(), updated_at: z.date(), settled_at: z.date().nullable(), conversation_url: z.string().nullable(), source: z.string().nullable() });
-const CHAT_COLUMNS = "t.id, t.number, t.title, t.status, t.updated_at, t.settled_at, t.conversation_url, nullif(split_part(t.conversation, '|', 1), '') as source";
-
-/** The agent's chats: the channel chat (`current`, on every page) and a page of its others, active before settled, newest first. Side chats are listed on their task. */
-export async function chatsOf(tx: Tx, ws: WorkspaceId, key: string, page: { offset: number; limit: number }): Promise<{ current: string | null; currentRow: ChatRow | null; earlier: ChatRow[]; more: boolean } | undefined> {
-  const cur = await tx.query("select id, chat_task from core.agents where workspace_id = $1 and key = $2", [ws, key]);
-  if (!cur.rows[0]) return undefined;
-  const current = z.string().nullable().parse(cur.rows[0].chat_task);
-  const row = (x: unknown): ChatRow => {
-    const t = ChatSql.parse(x);
-    return { task: taskRef(t), open: t.status === "open" || t.status === "waiting_owner", settled: t.settled_at !== null, current: t.id === current, updatedAt: iso(t.updated_at), link: t.conversation_url, source: t.source };
-  };
-  const own = current ? await tx.query(`select ${CHAT_COLUMNS} from core.tasks t where t.workspace_id = $1 and t.id = $2`, [ws, current]) : undefined;
-  const { rows } = await tx.query(
-    `select ${CHAT_COLUMNS} from core.tasks t where t.workspace_id = $1 and t.chat_agent = $2 and t.aside_of is null and t.id is distinct from $3::uuid
-     order by (t.settled_at is not null or ${CLOSED_TASK("t")}), t.updated_at desc, t.id offset $4 limit $5`,
-    [ws, cur.rows[0].id, current, page.offset, page.limit + 1],
-  );
-  return { current, currentRow: own?.rows[0] ? row(own.rows[0]) : null, earlier: rows.slice(0, page.limit).map(row), more: rows.length > page.limit };
+/** A page of the agent's chats, newest first. */
+export async function chatsOf(tx: Tx, ws: WorkspaceId, key: string, page: { offset: number; limit: number }): Promise<Chats | undefined> {
+  const agent = await tx.query("select id from core.agents where workspace_id = $1 and key = $2", [ws, key]);
+  if (!agent.rows[0]) return undefined;
+  const rows = await listChats(tx, ws, AgentId.parse(agent.rows[0].id), { offset: page.offset, limit: page.limit + 1 });
+  return { rows: rows.slice(0, page.limit).map((c) => ({ task: taskRef(c), standing: c.standing, at: iso(c.at), link: c.link, source: c.source })), more: rows.length > page.limit };
 }
 
 /** Teammate keys in Get started's order: a declared `first` rank, then by key. Undefined without a registry. */

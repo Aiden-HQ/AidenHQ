@@ -168,7 +168,7 @@ export const CORE_DECLS = {
   },
   task_search: {
     access: "read", fenced: true,
-    text: "Find tasks you don't know by number (one you know by number: read it with task_get). Tasks, whoever filed them: those carrying a `marker` (such as source:<conversation>; with or without `source:`), or those matching `query` (the words of a request: look for a repeating task that already does it before making one). Open ones only; `closed: true` includes done and cancelled ones; `limit` at most 25 for a `query`. When someone refers to something said earlier that you can't see, add `messages: true` to `query` to search the messages themselves (your own chats, settled ones included, and tasks). Each hit starts with a link to where it was said: cite that link to the owner; its ids are only for reading it in full with task_get.",
+    text: "Find tasks you don't know by number (one you know by number: read it with task_get). Tasks, whoever filed them: those carrying a `marker` (such as source:<conversation>; with or without `source:`), or those matching `query` (the words of a request: look for a repeating task that already does it before making one). Open ones only; `closed: true` includes done and cancelled ones; `limit` at most 25 for a `query`. When someone refers to something said earlier that you can't see, add `messages: true` to `query` to search the messages themselves (your own chats and tasks). Each hit starts with a link to where it was said: cite that link to the owner; its ids are only for reading it in full with task_get.",
     // Either a marker (an exact lookup) or `query` (the request's words, matched against tasks' titles, descriptions and comments).
     schema: z.object({ marker: z.string().min(1).max(500).optional(), query: z.string().min(1).max(300).optional(), closed: z.boolean().optional(), messages: z.boolean().optional(), limit: z.number().int().min(1).max(25).optional() }),
   },
@@ -324,8 +324,8 @@ export const CORE_DECLS = {
   },
   fleet_costs: {
     access: "read", fenced: true, granted: true,
-    text: "Model spend per agent per day (UTC) over the last `days` (default 7, at most 31): calls, dollars and tokens. A call priced at nothing adds nothing, so rely on calls and tokens for volume.",
-    schema: z.object({ days: z.number().int().min(1).max(31).optional() }),
+    text: "Model spend per agent per day (UTC) over the last `days` (default 7, at most 31): calls, dollars and tokens. A call priced at nothing adds nothing, so rely on calls and tokens for volume. `summary: true` returns instead, on the owner's days: `spend_yesterday`, `average_7d` (per day, over the seven days before it, or as many as this install existed; the input `days` plays no part) and yesterday's `top_agents`. Each spend figure is what the ledger recorded, and its `state` is `complete`, `settling` (calls not yet priced, so it can rise) or `missing` (no day to read; not zero).",
+    schema: z.object({ days: z.number().int().min(1).max(31).optional(), summary: z.boolean().optional() }),
   },
   fleet_catalog: {
     access: "read", fenced: true, granted: true,

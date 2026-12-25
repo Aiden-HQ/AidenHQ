@@ -115,6 +115,14 @@ connection's vendor, so a module names only reads whose vendor may see the asker
   notice, and the requester is told (`tellRequester`); a router-placed task (`core.team_routes`) that never ran and waits on a busy member
   moves to a free member that scores strictly higher (`rebalance` in `src/work/rebalance.ts`, from the scheduler's due pass).
 
+## The owner's chats
+
+- A chat is a task that names its agent (`chat_agent`); `agents.chat_task` is the one chat channels land in, shown as
+  "Messages and updates". A chat is never finished or put away: lists show the newest last comment first (`listChats`,
+  `src/work/chats.ts`).
+- A run in the agent's own chat also reads the titles of its five other most recent chats (`src/loop/context.ts`). Only
+  when the chat has no source conversation (others read the reply there) and every input has the owner's authority.
+
 ## Dispatch rules
 
 - Dispatch rules the loop keeps (`src/work/decide.ts`, `src/work/tasks.ts`): an agent's comment starts work only for the

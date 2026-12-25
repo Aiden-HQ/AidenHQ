@@ -80,7 +80,7 @@ export async function seedBoard(w: World, state: State, post: Post, stop: AbortS
   // An ask that waits on the owner.
   await w.task(researcher, { title: "Shortlist a vendor for the launch" });
 
-  // Chats beside Aiden's standing one: an active one, one settled, and a side chat about the stalled export.
+  // Chats beside Aiden's standing one: two the owner started, and a side chat about the stalled export.
   w.bodies.set(aiden, async () => ({ reply: "Noted. I'll look into it and tell you what I find." }));
   const offsite = z.object({ task: TaskId }).parse(await post("/api/chats", { agent: "chief-of-staff", text: "Where should the offsite be this spring?" }));
   const budget = z.object({ task: TaskId }).parse(await post("/api/chats", { agent: "chief-of-staff", text: "Summarise last quarter's budget" }));
@@ -91,7 +91,6 @@ export async function seedBoard(w: World, state: State, post: Post, stop: AbortS
   await post(`/api/tasks/${stalled.id}/aside`, { text: "Why is the export slow?", agent: "chief-of-staff" });
   await w.settled(budget.task);
   await w.settled(offsite.task);
-  await post(`/api/chats/${budget.task}/settle`, { settled: true });
 
   // No approval card: a reviewed write is planned with the vendor credential, which the dev loop never holds.
   // Schedules.

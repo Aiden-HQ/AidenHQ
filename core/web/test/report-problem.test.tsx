@@ -76,14 +76,14 @@ describe("Board health", () => {
     stubApi((path, method) => {
       if (path === "/api/home") return answer({});
       if (path === "/api/decisions/d1/decide" && method === "POST") return answer({ code: "already_decided", why: "Already decided." }, 409);
-      if (path === "/api/agents/aiden/chat" && method === "POST") return answer({ code: "boom", why: "x" }, 500);
+      if (path === "/api/chats" && method === "POST") return answer({ code: "boom", why: "x" }, 500);
       if (path === "/api/tasks/t1/close" && method === "POST") return new Response("<html>bad gateway</html>", { status: 502 });
       if (path === "/api/fleet") return answer({});
       return undefined;
     });
     await api("GET /api/home");
     await api("POST /api/decisions/:id/decide", { params: { id: "d1" }, input: { verdict: "approve" } } as never).catch(() => undefined);
-    await api("POST /api/agents/:key/chat", { params: { key: "aiden" }, input: { text: "Fire Bob" } } as never).catch(() => undefined);
+    await api("POST /api/chats", { input: { text: "Fire Bob" } } as never).catch(() => undefined);
     // A gateway's 5xx on a write: the person is told it may have landed; telemetry counts it as failed.
     await api("POST /api/tasks/:id/close", { params: { id: "t1" }, input: {} } as never).catch(() => undefined);
     const c = takeCounts();

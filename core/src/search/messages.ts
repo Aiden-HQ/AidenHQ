@@ -14,7 +14,7 @@ const Row = z.object({ task: TaskId, number: z.coerce.number(), title: z.string(
 type MessageHit = Omit<z.infer<typeof Row>, "body" | "task"> & { snippet: string };
 
 /**
- * The newest messages holding every word of `q`, as `agent` may read them: all of its own chats (settled ones too), and
+ * The newest messages holding every word of `q`, as `agent` may read them: all of its own chats, and
  * every task that is no chat, except one serving a conversation with someone other than the owner that another agent holds.
  * Another agent's chats are never searched. `more`: older matches were cut at `limit`.
  */

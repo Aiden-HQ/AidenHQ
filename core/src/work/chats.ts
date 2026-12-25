@@ -1,14 +1,15 @@
 import { z } from "zod";
 import { recordNotice } from "../events/index.ts";
-import { Actor, AgentId, maskOwnerText, ownerSaid, refuse, TaskId, type Refusal, ARMED, OPEN_TASK } from "../kinds/index.ts";
+import { Actor, AgentId, maskOwnerText, ownerSaid, refuse, TaskId, type Refusal, type WorkspaceId } from "../kinds/index.ts";
+import type { Tx } from "../store/index.ts";
 import { cutTitle } from "../text/index.ts";
 import { leadAgent } from "./lead.ts";
 import { fleetWork } from "./owner-call.ts";
-import { authorityFor, comment, createTask, emit, quietChatTask, Report, type W } from "./tasks.ts";
+import { authorityFor, comment, createTask, quietChatTask, Report, type W } from "./tasks.ts";
 
 // The owner's chats: a chat is a task that names the agent it is with (`chat_agent`), and an agent has as many as the owner
-// starts. `agents.chat_task` is only the one chat a channel's messages land in (`chatTask`). Settling is the Board's own
-// state on a chat, never a close; a settled chat returns on its own when anything is said on it (`comment`).
+// starts. `agents.chat_task` is only the one chat a channel's messages land in (`chatTask`). A chat is never finished or
+// put away: the lists show the newest first (`listChats`).
 
 export type Said = { task: TaskId; comment: string };
 
@@ -31,6 +32,26 @@ export async function chatOf(w: Pick<W, "tx" | "ws">, task: TaskId): Promise<Cha
     [w.ws, task],
   );
   return z.object({ id: TaskId, number: z.coerce.number(), conversation: z.string().nullable(), channel: z.string().nullable(), thread: z.string().nullable(), assignee_agent_id: AgentId.nullable(), chat_agent: AgentId.nullable() }).optional().parse(rows[0]);
+}
+
+const Listed = z.object({ id: TaskId, number: z.coerce.number(), title: z.string(), link: z.string().nullable(), source: z.string().nullable(), standing: z.boolean(), at: z.date() });
+
+/**
+ * A page of an agent's chats, the newest word first (a chat nothing was said on yet by when it was made). `standing`: the
+ * one chat channels land in. Side chats are listed on their task, never here. `asOf`: as they stood then, so a retry reads the same.
+ */
+export async function listChats(tx: Tx, ws: WorkspaceId, agent: AgentId, o: { offset?: number; limit: number; except?: TaskId; asOf?: Date }): Promise<z.infer<typeof Listed>[]> {
+  const { rows } = await tx.query(
+    `select t.id, t.number, t.title, t.conversation_url as link, nullif(split_part(t.conversation, '|', 1), '') as source,
+            coalesce(g.chat_task = t.id, false) as standing, coalesce(c.at, t.created_at) as at
+     from core.tasks t
+     join core.agents g on g.workspace_id = t.workspace_id and g.id = t.chat_agent
+     left join lateral (select max(c.at) as at from core.comments c where c.workspace_id = t.workspace_id and c.task_id = t.id and c.at <= $6::timestamptz) c on true
+     where t.workspace_id = $1 and t.chat_agent = $2 and t.aside_of is null and t.id is distinct from $3::uuid and t.created_at <= $6::timestamptz
+     order by 7 desc, t.id offset $4 limit $5`,
+    [ws, agent, o.except ?? null, o.offset ?? 0, o.limit, o.asOf ?? 'infinity'],
+  );
+  return rows.map((r) => Listed.parse(r));
 }
 
 const NOTICE_MAX = 4_000;
@@ -85,7 +106,6 @@ export async function postResult(w: W, to: z.infer<typeof Reporting>, o: { task:
   if (own && !chat) return;
   if (!chat) return void (await recordNotice(w.tx, w.ws, { source: "core", key: o.effect.key, actor: o.actor, task: o.task, notice: { kind: "report", text: noticeText(w, to.number, text), dedupe_key: o.effect.key } }));
   await comment(w, chat, { body: text, by: o.actor, effect: o.effect, attach: true });
-  await w.tx.query("update core.tasks set settled_at = null where workspace_id = $1 and id = $2 and settled_at is not null", [w.ws, chat]);
   const on = via ? await chatOf(w, chat) : undefined;
   if (via && on?.chat_agent) await recordChatReply(w, { chat: on, agent: on.chat_agent, key: o.effect.key, actor: o.actor, text, via });
 }
@@ -166,37 +186,6 @@ export async function startChat(w: W, agent: AgentId, by: Actor, first: string, 
   const key = request ? `chat.start:${request}` : undefined;
   const task = await createTask(w, { title: cutTitle(line), assignee: { agent }, by, authority: await authorityFor(w, by), hold: true, chat: agent, ...(key ? { effect: { key, item: key } } : {}) });
   return { task, comment: await comment(w, task, { body: first, by, ...(key ? { effect: { key: `${key}:first`, item: key } } : {}) }) };
-}
-
-const Row = z.object({ chat_agent: z.string().nullable(), status: z.enum(["open", "waiting_owner", "done", "cancelled"]), settled_at: z.date().nullable() });
-
-/**
- * Settles a chat out of the active list, or brings it back. A chat is settled once it is at rest: no run, nothing waiting
- * on the owner or another task, and no work it handed out still running or waiting.
- */
-export async function settleChat(w: W, task: TaskId, settled: boolean, by: Actor): Promise<{ settled: boolean } | Refusal> {
-  const got = await w.tx.query("select chat_agent, status, settled_at from core.tasks where workspace_id = $1 and id = $2 for no key update", [w.ws, task]);
-  if (!got.rows[0]) return refuse("not_found", "no such chat");
-  const t = Row.parse(got.rows[0]);
-  if (!t.chat_agent) return refuse("not_a_chat", "only a chat is settled; a task is closed");
-  if (settled === (t.settled_at !== null)) return { settled };
-  if (settled) {
-    const busy = await w.tx.query(
-      // A turn that failed for good (`failed_rev`) runs again only with a retry or a new message: the chat is at rest. The
-      // stalled-work checks a chat's own `task_create` schedules (marked `check:`) are no work handed out.
-      `select exists (select 1 from core.attempts a where a.workspace_id = $1 and a.task_id = $2 and a.state = 'running')
-           or exists (select 1 from core.pending p where p.workspace_id = $1 and p.task_id = $2 and ${ARMED("p")})
-           or exists (select 1 from core.task_blockers b where b.workspace_id = $1 and b.task_id = $2) as busy,
-              exists (select 1 from core.tasks k where k.workspace_id = $1 and k.parent_id = $2 and ${OPEN_TASK("k")}
-                and not exists (select 1 from core.task_markers m where m.workspace_id = k.workspace_id and m.task_id = k.id and m.marker like 'check:%')) as handed`,
-      [w.ws, task],
-    );
-    if (t.status === "waiting_owner" || busy.rows[0]?.busy === true) return refuse("chat_busy", "this chat isn't finished: its agent is working or waiting on you or on another task");
-    if (busy.rows[0]?.handed === true) return refuse("chat_busy", "work handed out from here is still running or waiting on you");
-  }
-  await w.tx.query("update core.tasks set settled_at = case when $3 then now() end where workspace_id = $1 and id = $2", [w.ws, task, settled]);
-  await emit(w, settled ? "task.settled" : "task.unsettled", { actor: by, task });
-  return { settled };
 }
 
 /**

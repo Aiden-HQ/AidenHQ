@@ -354,7 +354,7 @@ async function decide(a: Record<string, unknown>, ctx: HostApi) {
       const stale = (p.d.outcome === "owner" || p.d.outcome === "alert") && !fromOwner(ev) && (await answeredAfter(q, cv, ev)) !== undefined;
       const kept: Outcome = stale ? "nothing" : p.d.outcome;
       const kind: Kind | undefined = kept === "owner" ? (fromOwner(ev) ? "todo" : "needs-response") : p.d.kind;
-      const refusal = kind === "needs-response" && kept === "owner" ? unaddressed(ev) : undefined;
+      const refusal = (kind === "needs-response" && kept === "owner") || (kept === "waiting" && p.ops?.some((o) => o.op === "create")) ? unaddressed(ev) : undefined;
       if (refusal) {
         (out.refused ??= []).push({ item: p.d.item, why: refusal });
         continue;
