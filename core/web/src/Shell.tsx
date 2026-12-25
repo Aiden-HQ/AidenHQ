@@ -4,7 +4,7 @@
 // page is App.tsx's.
 import { useEffect, useMemo, useRef, useState } from "react";
 import { peek } from "./cache";
-import { chatApi } from "./kernel-chat";
+import { chatApi, chatTitle } from "./kernel-chat";
 import { QUERIES } from "./queries";
 import { NAV, navOf, prefetchView, type NavView } from "./pages";
 import { CATEGORIES } from "./settings-layout";
@@ -295,7 +295,7 @@ function PaletteBody({ onClose, roster, onNewTask, tasks = [] }: PaletteProps) {
   const [earlier, setEarlier] = useState<{ agent: RosterAgent; id: string; title: string }[]>([]);
   useEffect(() => {
     let live = true;
-    void Promise.all(roster.filter(takesChat).map((a) => chatApi.chats(a.key).then((c) => c.earlier.map((e) => ({ agent: a, id: e.task.id, title: e.task.title })), () => []))).then((rows) => live && setEarlier(rows.flat()));
+    void Promise.all(roster.filter(takesChat).map((a) => chatApi.chats(a.key).then((c) => c.rows.map((e) => ({ agent: a, id: e.task.id, title: chatTitle(e) })), () => []))).then((rows) => live && setEarlier(rows.flat()));
     return () => void (live = false);
   }, [roster]);
   // The apps the apps platform runs, read each time the palette opens (none when that module is off).

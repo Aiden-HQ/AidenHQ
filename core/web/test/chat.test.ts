@@ -1,11 +1,10 @@
-// The chat on the Board contract (web/src/ChatPane.tsx, AskAiden.tsx): an agent's chats, each a task, the channel chat first,
-// live reply text from the task's stream replaced by the journaled comment, @teammate hand-offs, someone else's words
-// fenced, and the chat list with New chat, Archive and Unarchive.
+// The chat on the Board contract (web/src/ChatPane.tsx, AskAiden.tsx): an agent's chats, each a task, live reply text from the
+// task's stream replaced by the journaled comment, @teammate hand-offs, someone else's words fenced, and the chat list with
+// New chat.
 import { afterEach, describe, expect, it } from "bun:test";
 import { act, createElement } from "react";
 import { openAsk, resetAskForTest } from "../src/AskAiden";
 import { clearCache } from "../src/cache";
-import { AgentChat } from "../src/ChatPane";
 import { refetchMounted, resetEventsForTest } from "../src/events";
 import { answer, board, home, key, mountApp, settle } from "./app-fixture";
 import { stubGlobal } from "./stubs";
@@ -25,8 +24,8 @@ const TIE_PATH = "M50 72 L45 77 L50 99 L55 77 Z";
 const BADGE_PATH = "M58 84 L64 84 L64 92 L58 92 Z";
 const hasFacePath = (face: Element | null | undefined, path: string) => [...(face?.querySelectorAll("path") ?? [])].some((p) => p.getAttribute("d") === path);
 const agent = (key: string, name: string, face: Record<string, string | number> | null = null) => ({ id: `id-${key}`, key, name, model: "m", reportsTo: null, state: "idle", running: 0, queued: 0, workingSince: null, maxParallel: 1, schedules: [], lastRunAt: null, lastRunStatus: null, hasChat: true, teammate: { job: "Teammate job", sample: "", staff: [], face: face ? { kit: face } : null } });
-const chatRow = (id: string, title: string, o: Record<string, unknown> = {}) => ({ task: { id, identifier: `WOR-${id.length}`, title }, open: true, settled: false, current: false, updatedAt: "2026-12-01T08:00:00Z", link: null, ...o });
-const chats = (current: string | null, earlier: unknown[] = [], more = false) => ({ current, currentRow: current ? chatRow(current, "Chat with Aiden", { current: true }) : null, earlier, more });
+const chatRow = (id: string, title: string, o: Record<string, unknown> = {}) => ({ task: { id, identifier: `WOR-${id.length}`, title }, standing: false, at: "2026-12-01T08:00:00Z", link: null, source: null, ...o });
+const chats = (rows: unknown[] = [], more = false) => ({ rows, more });
 /** An agent's own page, as the Chat tab sits on it. */
 const agentPage = (key: string) => ({ profile: agent(key, key === "max" ? "Max" : "Aiden"), handbook: "", rules: null, grants: [], runs: [], tasks: [], behind: [], chatTask: null, settings: [], needs: { total: 0, rows: [] } });
 const agents = { roster: [agent("chief-of-staff", "Aiden", AIDEN_FACE_KIT), agent("max", "Max", MAX_FACE_KIT)], attention: { failed: [], idle: [], behind: [] } };
@@ -59,20 +58,21 @@ function routes(state: { thread: unknown }, extra: (path: string, method: string
     const own = extra(path, method, body);
     if (own !== undefined) return own;
     if (path === "/api/agents") return answer(agents);
-    if (path === "/api/agents/chief-of-staff/chats") return answer(chats("t-chat", [chatRow("t-old", "Planning the quarter", { open: false })]));
-    if (path === "/api/agents/max/chats") return answer({ current: "t-max", currentRow: chatRow("t-max", "Chat with Max", { current: true }), earlier: [], more: false });
+    if (path === "/api/agents/chief-of-staff/chats") return answer(chats([chatRow("t-chat", "Chat with Aiden", { standing: true }), chatRow("t-old", "Planning the quarter")]));
+    if (path === "/api/agents/max/chats") return answer(chats([chatRow("t-max", "Chat with Max", { standing: true })]));
     if (path === "/api/tasks/t-chat") return answer(state.thread);
     if (path === "/api/tasks/t-max") return answer(thread({ id: "t-max", identifier: "WOR-2", title: "Chat with Max", comments: [comment("m1", "me", "hi Max")] }));
-    if (/^\/api\/agents\/[^/]+\/chat$/.test(path) && method === "POST") return answer({ task: "t-chat", comment: "c9" });
+    if (path === "/api/chats" && method === "POST") return answer({ identifier: "WOR-2", task: "t-max", comment: "m1" });
     if (/^\/api\/tasks\/[^/]+\/comments$/.test(path) && method === "POST") return answer({ task: "t-chat", comment: "c9" });
     return undefined;
   };
 }
 const enter = (box: HTMLElement) => act(async () => box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
+/** Ask Aiden's panel, away from Home (whose box takes ⌘J), on Aiden's chat `t-chat`. */
 const open = async (state: { thread: unknown }, extra?: (path: string, method: string, body: unknown) => unknown, strict = false) => {
   stubGlobal("EventSource", FakeSource);
-  const m = await mountApp("#/", routes(state, extra), { strict });
-  await key("j", { metaKey: true });
+  const m = await mountApp("#/tasks", routes(state, extra), { strict });
+  await act(async () => openAsk({ chat: "t-chat" }));
   await settle();
   return m;
 };
@@ -84,7 +84,7 @@ const openFirstChat = (hash: string, homeRead?: () => Promise<Response>) => {
   stubGlobal("EventSource", FakeSource);
   return mountApp(hash, (path) => {
     if (path === "/api/agents") return answer(agents);
-    if (path === "/api/agents/chief-of-staff/chats") return answer(chats(null));
+    if (path === "/api/agents/chief-of-staff/chats") return answer(chats());
     if (path === "/api/agents/chief-of-staff") return answer(agentPage("chief-of-staff"));
     if (path === "/api/home" && homeRead) return homeRead();
     if (path === "/api/home") return answer({ ...home, getStarted: { phase: "open", steps: [], model: { ready, state: ready ? "ready" : "auth" }, teammate: null, reach: { set: false, transports: [], channels: [] }, represent: false, tips: { hidden: false, dismissed: [] } } });
@@ -114,16 +114,16 @@ describe("Aiden's first chat", () => {
   });
 
   it("with no model, keeps typed words unsent and returns to the new chat that holds them", async () => {
-    const { el, sent } = await openFirstChat("#/agents/t/chief-of-staff/c/new");
+    const { el, sent } = await openFirstChat("#/agents/t/chief-of-staff");
     const box = () => el.querySelector<HTMLTextAreaElement>(".mate-chat textarea")!;
     await typeInto(box(), "Chase Sam about the contract");
     await enter(box());
     await settle();
-    expect(location.hash).toBe("#/settings/model?then=agents%2Ft%2Fchief-of-staff%2Fc%2Fnew");
+    expect(location.hash).toBe("#/settings/model?then=agents%2Ft%2Fchief-of-staff");
     ready = true;
     await act(async () => void (await refetchMounted()));
     await settle();
-    expect(location.hash).toBe("#/agents/t/chief-of-staff/c/new");
+    expect(location.hash).toBe("#/agents/t/chief-of-staff");
     await settle();
     expect(box().value).toBe("Chase Sam about the contract");
     expect(sent.filter((s) => s.method === "POST" && s.path.includes("chat"))).toEqual([]);
@@ -156,23 +156,37 @@ describe("Aiden's first chat: what may be sent", () => {
 });
 
 describe("Ask Aiden", () => {
-  it("opens on ⌘J with focus in its composer, leaves the page usable, and closes on Escape", async () => {
-    const needs = { kind: "open", group: "todo", closes: true, link: null, title: "Reply to Sam", why: "yours to do", id: "t1", since: "2026-11-26T07:00:00Z", task: { id: "t1", identifier: "WOR-815", title: "Reply to Sam" }, agent: null };
-    const state = { thread: thread() };
-    const { el, sent } = await open(state, (path, method) => (path === "/api/home" && method === "GET" ? answer({ ...home, needs: { total: 1, asks: 0, rows: [needs] } }) : undefined));
+  it("opens on ⌘J as a new chat with the recent ones under it, focus in its composer, and closes on Escape", async () => {
+    stubGlobal("EventSource", FakeSource);
+    const { el } = await mountApp("#/tasks", routes({ thread: thread() }));
+    await key("j", { metaKey: true });
+    await settle();
     const panel = el.querySelector("#ask-aiden")!;
+    expect(panel.querySelector(".msg")).toBeNull();
+    expect([...panel.querySelectorAll(".ask-row b")].map((b) => b.textContent)).toEqual(["Messages and updates", "Planning the quarter"]);
     expect(panel.contains(document.activeElement)).toBe(true);
     expect(document.activeElement?.tagName).toBe("TEXTAREA");
-    // No backdrop: a Home button still works (a row's Reply opens its drawer; Dismiss acts in place).
-    const done = el.querySelector<HTMLButtonElement>("#need-open-t1 [aria-label^='Dismiss']")!;
-    await act(async () => done.click());
-    await settle();
-    expect(sent.some((s) => s.path === "/api/tasks/t1/close")).toBe(true);
-    (panel.querySelector("textarea") as HTMLTextAreaElement).focus();
     await key("Escape");
     await settle();
     expect(el.querySelector("#ask-aiden .ui-side:not(.leaving)")).toBeNull();
     expect(document.activeElement?.getAttribute("aria-controls")).toBe("ask-aiden");
+  });
+
+  it("lists five recent chats, then the older ones on request", async () => {
+    const rows = [1, 2, 3, 4, 5, 6, 7].map((n) => chatRow(`t-${n}`, `Chat ${n}`));
+    stubGlobal("EventSource", FakeSource);
+    const { el, sent } = await mountApp("#/tasks", routes({ thread: thread() }, (path) => (path === "/api/agents/chief-of-staff/chats" ? answer(chats(rows, true)) : path === "/api/agents/chief-of-staff/chats?offset=7" ? answer(chats([chatRow("t-8", "Chat 8")])) : undefined)));
+    await key("j", { metaKey: true });
+    await settle();
+    const shown = () => el.querySelectorAll("#ask-aiden .ask-row").length;
+    const older = () => act(async () => [...el.querySelectorAll<HTMLButtonElement>("#ask-aiden button")].find((b) => b.textContent === "Show older chats")!.click());
+    expect(shown()).toBe(5);
+    await older();
+    expect(shown()).toBe(7);
+    await older();
+    await settle();
+    expect(sent.some((s) => s.path === "/api/agents/chief-of-staff/chats?offset=7")).toBe(true);
+    expect(shown()).toBe(8);
   });
 
   it("uses the roster's manifest face in its header and keeps a teammate's distinct face", async () => {
@@ -187,39 +201,19 @@ describe("Ask Aiden", () => {
     expect(hasFacePath(header.querySelector(".ui-face"), TIE_PATH)).toBe(false);
   });
 
-  it("posts a message to the chat and lists the agent's chats, settled ones folded away", async () => {
-    const state = { thread: thread({ comments: [comment("c1", "me", "What needs me today?")] }) };
+  it("posts a message to the open chat, and New chat goes back to the list, the standing chat under its own name", async () => {
+    const state = { thread: thread({ comments: [comment("c1", "me", "What needs me today?")], chat: { agent: { key: "chief-of-staff", name: "Aiden" }, standing: true } }) };
     const { el, sent } = await open(state);
     expect(el.querySelector("#ask-aiden .msg.owner")?.textContent).toContain("What needs me today?");
     await typeInto(el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!, "Thanks");
     await enter(el.querySelector("#ask-aiden textarea")!);
     await settle();
     expect(sent.find((s) => s.path === "/api/tasks/t-chat/comments" && s.method === "POST")?.body).toEqual({ body: "Thanks", request: expect.stringMatching(UUID) });
-    await act(async () => el.querySelector<HTMLButtonElement>('#ask-aiden [aria-label="Chats"]')!.click());
+    expect(el.querySelector("#ask-aiden .conv-name")?.textContent).toBe("Messages and updates");
+    await act(async () => [...el.querySelectorAll<HTMLButtonElement>("#ask-aiden button")].find((b) => b.textContent === "New chat")!.click());
+    await settle();
     const rows = [...el.querySelectorAll<HTMLAnchorElement>("#ask-aiden .ask-row")];
     expect(rows.map((r) => r.getAttribute("href"))).toEqual(["#/agents/t/chief-of-staff/c/t-chat", "#/agents/t/chief-of-staff/c/t-old"]);
-    // The finished chat is under Archived, not in the active list.
-    expect(el.querySelector("#ask-aiden .ui-disc-btn")?.textContent).toContain("Archived (1)");
-    expect(el.querySelector("#ask-aiden .ask-history > ul.ask-list")?.textContent).not.toContain("Planning the quarter");
-  });
-
-  it("moves a first-message draft into the current chat when it is opened from history", async () => {
-    localStorage.setItem("draft:first:chief-of-staff", "unsent first");
-    const state = { current: null as string | null };
-    const { el } = await open({ thread: thread() }, (path) => (path === "/api/agents/chief-of-staff/chats" ? answer(chats(state.current)) : undefined));
-    await act(async () => el.querySelector<HTMLButtonElement>('#ask-aiden [aria-label="Chats"]')!.click());
-    await settle();
-    // Another view made the channel chat while the history is open.
-    state.current = "t-chat";
-    await act(async () => refetchMounted());
-    await settle();
-    const row = el.querySelector<HTMLAnchorElement>('#ask-aiden .ask-row[aria-current="page"]')!;
-    expect(row.getAttribute("href")).toBe("#/agents/t/chief-of-staff/c/t-chat");
-    await act(async () => row.click());
-    await settle();
-    expect(el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!.value).toBe("unsent first");
-    expect(localStorage.getItem("draft:t-chat")).toBe("unsent first");
-    expect(localStorage.getItem("draft:first:chief-of-staff")).toBeNull();
   });
 
   it("seeds the composer again when the same suggestion is asked for a second time", async () => {
@@ -251,7 +245,7 @@ describe("Ask Aiden", () => {
     await typeInto(el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!, "@Max look at #821");
     await enter(el.querySelector("#ask-aiden textarea")!);
     await settle();
-    expect(sent.find((s) => s.path === "/api/agents/max/chat" && s.method === "POST")?.body).toEqual({ body: "look at #821", request: expect.stringMatching(UUID) });
+    expect(sent.find((s) => s.path === "/api/chats" && s.method === "POST")?.body).toEqual({ agent: "max", text: "look at #821", request: expect.stringMatching(UUID) });
     expect(sent.some((s) => s.path === "/api/tasks/t-chat/comments" && s.method === "POST")).toBe(false);
     expect(el.querySelector("#ask-aiden")?.textContent).toContain("hi Max");
   });
@@ -267,7 +261,7 @@ describe("Ask Aiden", () => {
     await typeInto(el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!, "@Max look at #821");
     await enter(el.querySelector("#ask-aiden textarea")!);
     await settle();
-    expect(sent.find((s) => s.path === "/api/agents/max/chat" && s.method === "POST")?.body).toMatchObject({ body: "look at #821" });
+    expect(sent.find((s) => s.path === "/api/chats" && s.method === "POST")?.body).toMatchObject({ agent: "max", text: "look at #821" });
     expect(rosterReads()).toBe(before);
   });
 
@@ -497,35 +491,33 @@ describe("a chat that doesn't exist yet", () => {
   const freshAgents = { roster: [fresh], attention: { failed: [], idle: [], behind: [] } };
 
   it("offers the composer, and the first message makes the chat and opens its thread", async () => {
-    const state = { made: false, thread: thread({ comments: [comment("c1", "me", "hello")] }) };
+    const state = { thread: thread({ comments: [comment("c1", "me", "hello")] }) };
     stubGlobal("EventSource", FakeSource);
-    const { el, sent } = await mountApp("#/", (path, method) => {
+    const { el, sent } = await mountApp("#/tasks", (path, method) => {
       if (path === "/api/agents") return answer(freshAgents);
-      if (path === "/api/agents/chief-of-staff/chats") return answer(chats(state.made ? "t-chat" : null));
-      if (path === "/api/agents/chief-of-staff/chat" && method === "POST") return (state.made = true, answer({ task: "t-chat", comment: "c1" }));
+      if (path === "/api/agents/chief-of-staff/chats") return answer(chats());
+      if (path === "/api/chats" && method === "POST") return answer({ identifier: "WOR-1", task: "t-chat", comment: "c1" });
       if (path === "/api/tasks/t-chat") return answer(state.thread);
       return undefined;
     });
     await key("j", { metaKey: true });
     await settle();
     const box = el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!;
-    expect(box).not.toBeNull();
     await typeInto(box, "hello");
     await enter(box);
     await settle();
-    expect(sent.find((s) => s.path === "/api/agents/chief-of-staff/chat")?.body).toMatchObject({ body: "hello" });
-    expect(el.querySelector("#ask-aiden")?.textContent).toContain("hello");
-    expect(sent.some((s) => s.path === "/api/tasks/t-chat")).toBe(true);
+    expect(sent.find((s) => s.path === "/api/chats")?.body).toMatchObject({ agent: "chief-of-staff", text: "hello" });
+    expect(el.querySelector("#ask-aiden .msg.owner")?.textContent).toContain("hello");
   });
 
   it("shows the first message as a pending bubble until the kernel answers, then the thread replaces it", async () => {
     const state = { made: false, thread: thread({ comments: [comment("c1", "me", "hello")] }) };
     const reply = deferred<ReturnType<typeof answer>>();
     stubGlobal("EventSource", FakeSource);
-    const { el } = await mountApp("#/", (path, method) => {
+    const { el } = await mountApp("#/tasks", (path, method) => {
       if (path === "/api/agents") return answer(freshAgents);
-      if (path === "/api/agents/chief-of-staff/chats") return answer(chats(state.made ? "t-chat" : null));
-      if (path === "/api/agents/chief-of-staff/chat" && method === "POST") return reply.promise;
+      if (path === "/api/agents/chief-of-staff/chats") return answer(chats(state.made ? [chatRow("t-chat", "hello")] : []));
+      if (path === "/api/chats" && method === "POST") return reply.promise;
       if (path === "/api/tasks/t-chat") return answer(state.thread);
       return undefined;
     });
@@ -540,7 +532,7 @@ describe("a chat that doesn't exist yet", () => {
     expect(pending.textContent).toContain("Sending…");
     expect(box.readOnly || box.disabled).toBe(true);
     state.made = true;
-    await act(async () => reply.resolve(answer({ task: "t-chat", comment: "c1" })));
+    await act(async () => reply.resolve(answer({ identifier: "WOR-1", task: "t-chat", comment: "c1" })));
     await settle();
     expect(el.querySelector("#ask-aiden .msg.owner.pending")).toBeNull();
     const owners = [...el.querySelectorAll("#ask-aiden .msg.owner")];
@@ -552,13 +544,13 @@ describe("a chat that doesn't exist yet", () => {
     const state = { made: false, thread: thread({ comments: [comment("c1", "me", "hello")] }) };
     let calls = 0;
     stubGlobal("EventSource", FakeSource);
-    const { el, sent } = await mountApp("#/", (path, method) => {
+    const { el, sent } = await mountApp("#/tasks", (path, method) => {
       if (path === "/api/agents") return answer(freshAgents);
-      if (path === "/api/agents/chief-of-staff/chats") return answer(chats(state.made ? "t-chat" : null));
-      if (path === "/api/agents/chief-of-staff/chat" && method === "POST") {
+      if (path === "/api/agents/chief-of-staff/chats") return answer(chats(state.made ? [chatRow("t-chat", "hello")] : []));
+      if (path === "/api/chats" && method === "POST") {
         if (++calls === 1) return answer({ code: "room_closed", why: "the room is closed" }, 500);
         state.made = true;
-        return answer({ task: "t-chat", comment: "c1" });
+        return answer({ identifier: "WOR-1", task: "t-chat", comment: "c1" });
       }
       if (path === "/api/tasks/t-chat") return answer(state.thread);
       return undefined;
@@ -575,9 +567,9 @@ describe("a chat that doesn't exist yet", () => {
     expect(retry).not.toBeUndefined();
     await act(async () => retry.click());
     await settle();
-    const posts = sent.filter((s) => s.path === "/api/agents/chief-of-staff/chat" && s.method === "POST").map((s) => s.body as { body: string; request: string });
+    const posts = sent.filter((s) => s.path === "/api/chats" && s.method === "POST").map((s) => s.body as { agent: string; text: string; request: string });
     expect(posts).toHaveLength(2);
-    expect(posts[1]).toEqual({ body: "hello", request: posts[0]!.request });
+    expect(posts[1]).toEqual({ agent: "chief-of-staff", text: "hello", request: posts[0]!.request });
     expect(el.querySelector("#ask-aiden .msg.owner.pending")).toBeNull();
     expect(el.querySelector("#ask-aiden .msg.owner")?.textContent).toContain("hello");
   });
@@ -586,10 +578,10 @@ describe("a chat that doesn't exist yet", () => {
     const state = { made: false, thread: thread({ comments: [comment("c1", "me", "see the logs")] }) };
     const uploads: string[] = [];
     stubGlobal("EventSource", FakeSource);
-    const { el, sent } = await mountApp("#/", (path, method, body) => {
+    const { el, sent } = await mountApp("#/tasks", (path, method, body) => {
       if (path === "/api/agents") return answer(freshAgents);
-      if (path === "/api/agents/chief-of-staff/chats") return answer(chats(state.made ? "t-chat" : null));
-      if (path === "/api/agents/chief-of-staff/chat" && method === "POST") return (state.made = true, answer({ task: "t-chat", comment: "c1" }));
+      if (path === "/api/agents/chief-of-staff/chats") return answer(chats(state.made ? [chatRow("t-chat", "hello")] : []));
+      if (path === "/api/chats" && method === "POST") return (state.made = true, answer({ identifier: "WOR-1", task: "t-chat", comment: "c1" }));
       if (path === "/api/tasks/t-chat/attachments" && method === "POST") {
         const name = (body as { name: string }).name;
         uploads.push(name);
@@ -614,7 +606,7 @@ describe("a chat that doesn't exist yet", () => {
     await settle();
     expect(uploads.filter((n) => n === "build.log")).toHaveLength(1);
     expect(uploads.filter((n) => n === "screenshot.png")).toHaveLength(2);
-    const posts = sent.filter((s) => s.path === "/api/agents/chief-of-staff/chat" && s.method === "POST").map((s) => s.body as { request: string });
+    const posts = sent.filter((s) => s.path === "/api/chats" && s.method === "POST").map((s) => s.body as { request: string });
     // The words are in the chat already: Retry only sends the file the kernel hasn't taken.
     expect(posts).toHaveLength(1);
     expect(posts[0]!.request).toMatch(UUID);
@@ -626,10 +618,10 @@ describe("a chat that doesn't exist yet", () => {
     const state = { made: false, thread: thread({ comments: [comment("c1", "me", "see the log")] }) };
     let uploads = 0;
     stubGlobal("EventSource", FakeSource);
-    const { el } = await mountApp("#/", (path, method) => {
+    const { el } = await mountApp("#/tasks", (path, method) => {
       if (path === "/api/agents") return answer(freshAgents);
-      if (path === "/api/agents/chief-of-staff/chats") return answer(chats(state.made ? "t-chat" : null));
-      if (path === "/api/agents/chief-of-staff/chat" && method === "POST") return (state.made = true, answer({ task: "t-chat", comment: "c1" }));
+      if (path === "/api/agents/chief-of-staff/chats") return answer(chats(state.made ? [chatRow("t-chat", "hello")] : []));
+      if (path === "/api/chats" && method === "POST") return (state.made = true, answer({ identifier: "WOR-1", task: "t-chat", comment: "c1" }));
       if (path === "/api/tasks/t-chat/attachments" && method === "POST") return ++uploads === 1 ? answer({ code: "upload_failed", why: "upload refused" }, 422) : Promise.reject(new TypeError("Failed to fetch"));
       if (path === "/api/tasks/t-chat") return answer(state.thread);
       return undefined;
@@ -653,8 +645,8 @@ describe("a chat that doesn't exist yet", () => {
   /** Routes for a chat that does not exist yet: the first post makes it, `attachments` answers the file upload. */
   const firstChat = (state: { made: boolean; thread: unknown }, attachments: () => unknown) => (path: string, method: string) => {
     if (path === "/api/agents") return answer(freshAgents);
-    if (path === "/api/agents/chief-of-staff/chats") return answer(chats(state.made ? "t-chat" : null));
-    if (path === "/api/agents/chief-of-staff/chat" && method === "POST") return (state.made = true, answer({ task: "t-chat", comment: "c1" }));
+    if (path === "/api/agents/chief-of-staff/chats") return answer(chats(state.made ? [chatRow("t-chat", "hello")] : []));
+    if (path === "/api/chats" && method === "POST") return (state.made = true, answer({ identifier: "WOR-1", task: "t-chat", comment: "c1" }));
     if (path === "/api/tasks/t-chat/attachments" && method === "POST") return attachments();
     if (path === "/api/tasks/t-chat") return answer(state.thread);
     return undefined;
@@ -671,16 +663,16 @@ describe("a chat that doesn't exist yet", () => {
   it("starts the chat with a file alone: fixed words open it, then the file attaches", async () => {
     const state = { made: false, thread: thread({ comments: [comment("c1", "me", "Attached a file")], files: [{ id: "f1", name: "screenshot.png", size: 4 }] }) };
     stubGlobal("EventSource", FakeSource);
-    const { el, sent } = await mountApp("#/", firstChat(state, () => answer({ id: "f1" })));
+    const { el, sent } = await mountApp("#/tasks", firstChat(state, () => answer({ id: "f1" })));
     await pickScreenshot(el);
     await enter(el.querySelector("#ask-aiden textarea")!);
     await settle();
     const posts = sent.filter((s) => s.method === "POST").map((s) => s.path);
-    const chat = posts.indexOf("/api/agents/chief-of-staff/chat");
+    const chat = posts.indexOf("/api/chats");
     const attachment = posts.indexOf("/api/tasks/t-chat/attachments");
     expect(chat).toBeGreaterThanOrEqual(0);
     expect(attachment).toBeGreaterThan(chat);
-    expect(sent.find((s) => s.path === "/api/agents/chief-of-staff/chat")?.body).toEqual({ body: "Attached a file", request: expect.stringMatching(UUID) });
+    expect(sent.find((s) => s.path === "/api/chats")?.body).toEqual({ agent: "chief-of-staff", text: "Attached a file", request: expect.stringMatching(UUID) });
     expect(sent.find((s) => s.path === "/api/tasks/t-chat/attachments")?.body).toMatchObject({ name: "screenshot.png", mime: "image/png", data: btoa("shot") });
     expect(el.querySelector("#ask-aiden")?.textContent).toContain("Attached a file");
     expect(el.querySelector("#ask-aiden")?.textContent).not.toContain("screenshot.png");
@@ -691,7 +683,7 @@ describe("a chat that doesn't exist yet", () => {
     let release!: () => void;
     const upload = new Promise<void>((r) => (release = r));
     stubGlobal("EventSource", FakeSource);
-    const { el } = await mountApp("#/", firstChat(state, () => upload.then(() => answer({ code: "upload_failed", why: "upload refused" }, 422))));
+    const { el } = await mountApp("#/tasks", firstChat(state, () => upload.then(() => answer({ code: "upload_failed", why: "upload refused" }, 422))));
     await pickScreenshot(el);
     await typeInto(el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!, "see the log");
     await enter(el.querySelector("#ask-aiden textarea")!);
@@ -701,7 +693,7 @@ describe("a chat that doesn't exist yet", () => {
     release();
     await settle();
     // The words are in the chat already, so they are not still an unsent first-message draft.
-    expect(localStorage.getItem("draft:first:chief-of-staff")).toBeNull();
+    expect(localStorage.getItem("draft:new:chief-of-staff")).toBeNull();
     expect(el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!.value).toBe("");
     expect(el.querySelector("#ask-aiden .attach-chip")?.textContent).toContain("screenshot.png");
     expect(el.querySelector("#ask-aiden")?.textContent).toContain("Couldn't send: upload refused");
@@ -716,36 +708,37 @@ describe("a chat that doesn't exist yet", () => {
     expect(el.querySelector("#ask-aiden .attach-chip")?.textContent).toContain("screenshot.png");
   });
 
-  it("keeps the unsent first-message draft when the chat appears", async () => {
-    const state = { current: null as string | null };
+  it("leaves another tab's unsent words where they are when its own send lands", async () => {
+    const reply = deferred<ReturnType<typeof answer>>();
     stubGlobal("EventSource", FakeSource);
-    stubGlobal("fetch", async (path: string, init?: RequestInit) => {
-      if (path === "/api/agents/chief-of-staff/chats") return answer(chats(state.current));
-      if (path === "/api/tasks/t-chat") return answer(thread());
-      return answer({ error: `no route ${init?.method ?? "GET"} ${path}` }, 404);
+    const { el } = await mountApp("#/tasks", (path, method) => {
+      if (path === "/api/agents") return answer(freshAgents);
+      if (path === "/api/agents/chief-of-staff/chats") return answer(chats());
+      if (path === "/api/chats" && method === "POST") return reply.promise;
+      if (path === "/api/tasks/t-chat") return answer(thread({ comments: [comment("c1", "me", "hello")] }));
+      return undefined;
     });
-    const el = await mountNode(createElement(AgentChat, { agent: { key: "chief-of-staff", name: "Aiden" }, mates: [] }));
+    await key("j", { metaKey: true });
     await settle();
-    await typeInto(el.querySelector<HTMLTextAreaElement>("textarea")!, "keep these words");
-    expect(localStorage.getItem("draft:first:chief-of-staff")).toBe("keep these words");
-    // A message from another view made the chat: the pane reloads and shows the conversation.
-    state.current = "t-chat";
-    await act(async () => refetchMounted());
+    const box = el.querySelector<HTMLTextAreaElement>("#ask-aiden textarea")!;
+    await typeInto(box, "hello");
+    await enter(box);
+    localStorage.setItem("draft:new:chief-of-staff", "typed in the other tab");
+    await act(async () => reply.resolve(answer({ identifier: "WOR-1", task: "t-chat", comment: "c1" })));
     await settle();
-    expect(el.querySelector<HTMLTextAreaElement>("textarea")!.value).toBe("keep these words");
-    expect(localStorage.getItem("draft:t-chat")).toBe("keep these words");
+    expect(localStorage.getItem("draft:new:chief-of-staff")).toBe("typed in the other tab");
+    expect(localStorage.getItem("draft:t-chat")).toBeNull();
   });
-
 });
 
 describe("a new chat from a teammate's page", () => {
   it("shows its first message as a pending bubble until the kernel answers, then the thread replaces it", async () => {
     const state = { thread: thread({ comments: [comment("n1", "me", "Where is the offsite?")] }) };
     const reply = deferred<ReturnType<typeof answer>>();
-    const { el } = await mountApp("#/agents/t/chief-of-staff/c/new", (path, method) => {
+    const { el } = await mountApp("#/agents/t/chief-of-staff", (path, method) => {
       if (path === "/api/agents/chief-of-staff") return answer(agentPage("chief-of-staff"));
       if (path === "/api/agents") return answer(agents);
-      if (path === "/api/agents/chief-of-staff/chats") return answer(chats(null));
+      if (path === "/api/agents/chief-of-staff/chats") return answer(chats());
       if (path === "/api/chats" && method === "POST") return reply.promise;
       if (path === "/api/tasks/t-new") return answer(state.thread);
       return undefined;
@@ -770,10 +763,10 @@ describe("a new chat from a teammate's page", () => {
 
   it("starts it with a file alone: fixed words open it, then the file attaches and the chat opens", async () => {
     const state = { thread: thread({ comments: [comment("n1", "me", "Attached a file")], files: [{ id: "f1", name: "screenshot.png", size: 4 }] }) };
-    const { el, sent } = await mountApp("#/agents/t/chief-of-staff/c/new", (path, method) => {
+    const { el, sent } = await mountApp("#/agents/t/chief-of-staff", (path, method) => {
       if (path === "/api/agents/chief-of-staff") return answer(agentPage("chief-of-staff"));
       if (path === "/api/agents") return answer(agents);
-      if (path === "/api/agents/chief-of-staff/chats") return answer(chats(null));
+      if (path === "/api/agents/chief-of-staff/chats") return answer(chats());
       if (path === "/api/chats" && method === "POST") return answer({ identifier: "WOR-9", task: "t-new", comment: "n1" });
       if (path === "/api/tasks/t-new/attachments" && method === "POST") return answer({ id: "f1" });
       if (path === "/api/tasks/t-new") return answer(state.thread);
@@ -801,10 +794,10 @@ describe("a new chat from a teammate's page", () => {
   it("refuses a composer send while Retry is still in flight, so one Retry makes one chat", async () => {
     const reply = deferred<ReturnType<typeof answer>>();
     let calls = 0;
-    const { el, sent } = await mountApp("#/agents/t/chief-of-staff/c/new", (path, method) => {
+    const { el, sent } = await mountApp("#/agents/t/chief-of-staff", (path, method) => {
       if (path === "/api/agents/chief-of-staff") return answer(agentPage("chief-of-staff"));
       if (path === "/api/agents") return answer(agents);
-      if (path === "/api/agents/chief-of-staff/chats") return answer(chats(null));
+      if (path === "/api/agents/chief-of-staff/chats") return answer(chats());
       if (path === "/api/chats" && method === "POST") return ++calls === 1 ? answer({ code: "refused", why: "not right now" }, 409) : reply.promise;
       if (path === "/api/tasks/t-new") return answer(thread({ comments: [comment("n1", "me", "hello")] }));
       return undefined;
@@ -829,10 +822,10 @@ describe("a new chat from a teammate's page", () => {
   it("carries a newer draft into the chat when Retry resumes a failed attachment", async () => {
     const state = { thread: thread({ comments: [comment("n1", "me", "see the log")] }) };
     let uploads = 0;
-    const { el } = await mountApp("#/agents/t/chief-of-staff/c/new", (path, method) => {
+    const { el } = await mountApp("#/agents/t/chief-of-staff", (path, method) => {
       if (path === "/api/agents/chief-of-staff") return answer(agentPage("chief-of-staff"));
       if (path === "/api/agents") return answer(agents);
-      if (path === "/api/agents/chief-of-staff/chats") return answer(chats(null));
+      if (path === "/api/agents/chief-of-staff/chats") return answer(chats());
       if (path === "/api/chats" && method === "POST") return answer({ identifier: "WOR-9", task: "t-new", comment: "n1" });
       if (path === "/api/tasks/t-new/attachments" && method === "POST") return ++uploads === 1 ? answer({ code: "upload_failed", why: "upload refused" }, 422) : answer({ id: "f1" });
       if (path === "/api/tasks/t-new") return answer(state.thread);
@@ -869,7 +862,6 @@ describe("several chats", () => {
       if (path === "/api/tasks/t-new") return answer(thread(made));
       return undefined;
     }, true);
-    await act(async () => panel(el).querySelector<HTMLButtonElement>('[aria-label="Chats"]')!.click());
     await act(async () => [...panel(el).querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "New chat")!.click());
     await settle();
     const box = panel(el).querySelector<HTMLTextAreaElement>("textarea")!;
@@ -877,9 +869,8 @@ describe("several chats", () => {
     await enter(box);
     await settle();
     expect(sent.find((s) => s.path === "/api/chats")?.body).toEqual({ agent: "chief-of-staff", text: "Where is the offsite?", request: expect.stringMatching(UUID) });
-    // The new chat is open in the panel; the channel chat's thread is not touched.
+    // The new chat is open in the panel.
     expect(panel(el).textContent).toContain("Where is the offsite?");
-    expect(sent.some((s) => s.path === "/api/agents/chief-of-staff/chat")).toBe(false);
     // A message in it goes to that chat, by its own id.
     await typeInto(panel(el).querySelector<HTMLTextAreaElement>("textarea")!, "and the date?");
     await enter(panel(el).querySelector("textarea")!);
@@ -887,37 +878,22 @@ describe("several chats", () => {
     expect(sent.find((s) => s.path === "/api/tasks/t-new/comments")?.body).toEqual({ body: "and the date?", request: expect.stringMatching(UUID) });
   });
 
-  it("opens another chat from the list with its composer, and archives and unarchives it", async () => {
-    const old = { id: "t-old", identifier: "WOR-0", title: "Planning the quarter", comments: [comment("c1", "me", "plan Q1"), comment("c2", "agent", "Here is a plan.")], chat: { agent: { key: "chief-of-staff", name: "Aiden" }, settled: false } };
-    const state = { thread: thread(), settled: false };
-    const { el, sent } = await open(state, (path, method) => {
-      if (path === "/api/tasks/t-old") return answer(thread({ ...old, chat: { ...old.chat, settled: state.settled } }));
-      if (path === "/api/chats/t-old/settle" && method === "POST") return (state.settled = !state.settled, answer({ settled: state.settled }));
-      return undefined;
-    });
-    await act(async () => panel(el).querySelector<HTMLButtonElement>('[aria-label="Chats"]')!.click());
+  it("opens another chat from the list with its composer", async () => {
+    const old = thread({ id: "t-old", identifier: "WOR-0", title: "Planning the quarter", comments: [comment("c1", "me", "plan Q1"), comment("c2", "agent", "Here is a plan.")] });
+    const { el } = await open({ thread: thread() }, (path) => (path === "/api/tasks/t-old" ? answer(old) : undefined));
+    await act(async () => [...panel(el).querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "New chat")!.click());
+    await settle();
     await act(async () => panel(el).querySelector<HTMLAnchorElement>('a[href$="/c/t-old"]')!.click());
     await settle();
     expect(panel(el).textContent).toContain("Here is a plan.");
     expect(panel(el).querySelector("textarea")).not.toBeNull();
-    const button = (name: string) => [...panel(el).querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === name);
-    await act(async () => button("Archive")!.click());
-    await settle();
-    expect(sent.find((s) => s.path === "/api/chats/t-old/settle")?.body).toEqual({ settled: true });
-    expect(panel(el).textContent).toContain("Archived");
-    await act(async () => button("Unarchive")!.click());
-    await settle();
-    expect(sent.filter((s) => s.path === "/api/chats/t-old/settle").map((s) => s.body)).toEqual([{ settled: true }, { settled: false }]);
-    expect(button("Archive")).not.toBeUndefined();
   });
-
 });
 
 describe("audit: handoffs and late completions", () => {
   const panel = (el: Element) => el.querySelector("#ask-aiden")!;
   const click = (el: Element, label: string) => act(async () => [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === label)!.click());
   const newChat = async (el: Element) => {
-    await act(async () => panel(el).querySelector<HTMLButtonElement>('[aria-label="Chats"]')!.click());
     await click(panel(el), "New chat");
     await settle();
   };
@@ -929,22 +905,22 @@ describe("audit: handoffs and late completions", () => {
     await typeInto(box, "@Max look at #821");
     await enter(box);
     await settle();
-    expect(sent.find((s) => s.path === "/api/agents/max/chat" && s.method === "POST")?.body).toEqual({ body: "look at #821", request: expect.stringMatching(UUID) });
-    expect(sent.some((s) => s.path === "/api/chats" && s.method === "POST")).toBe(false);
+    expect(sent.find((s) => s.path === "/api/chats" && s.method === "POST")?.body).toEqual({ agent: "max", text: "look at #821", request: expect.stringMatching(UUID) });
+    expect(sent.filter((s) => s.path === "/api/chats" && s.method === "POST")).toHaveLength(1);
   });
 
   it("keeps a typed @teammate as the recipient while the roster is still loading", async () => {
     const gate = deferred<ReturnType<typeof answer>>();
     let held = false;
     stubGlobal("EventSource", FakeSource);
-    const { el, sent } = await mountApp("#/", (path, method, body) => {
+    const { el, sent } = await mountApp("#/tasks", (path, method, body) => {
       if (path === "/api/agents" && held) return gate.promise;
       return routes({ thread: thread() })(path, method, body);
     });
     // The roster read the panel opens with is the one that hangs.
     held = true;
     clearCache();
-    await key("j", { metaKey: true });
+    await act(async () => openAsk({ chat: "t-chat" }));
     await settle();
     const box = panel(el).querySelector<HTMLTextAreaElement>("textarea")!;
     await typeInto(box, "@Max look at #821");
@@ -953,15 +929,15 @@ describe("audit: handoffs and late completions", () => {
     expect(sent.some((s) => s.path === "/api/tasks/t-chat/comments" && s.method === "POST")).toBe(false);
     await act(async () => gate.resolve(answer(agents)));
     await settle();
-    expect(sent.find((s) => s.path === "/api/agents/max/chat" && s.method === "POST")?.body).toMatchObject({ body: "look at #821" });
+    expect(sent.find((s) => s.path === "/api/chats" && s.method === "POST")?.body).toMatchObject({ agent: "max", text: "look at #821" });
   });
 
   it("leaves the chat the owner opened while a handoff was sending", async () => {
     const reply = deferred<ReturnType<typeof answer>>();
     const state = { thread: thread() };
-    const old = thread({ id: "t-old", identifier: "WOR-0", title: "Planning the quarter", comments: [comment("o1", "me", "plan Q1")], chat: { agent: { key: "chief-of-staff", name: "Aiden" }, settled: false } });
+    const old = thread({ id: "t-old", identifier: "WOR-0", title: "Planning the quarter", comments: [comment("o1", "me", "plan Q1")], chat: { agent: { key: "chief-of-staff", name: "Aiden" }, standing: false } });
     const { el } = await open(state, (path, method) => {
-      if (path === "/api/agents/max/chat" && method === "POST") return reply.promise;
+      if (path === "/api/chats" && method === "POST") return reply.promise;
       if (path === "/api/tasks/t-old") return answer(old);
       return undefined;
     });
@@ -987,7 +963,8 @@ describe("audit: handoffs and late completions", () => {
     await typeInto(panel(el).querySelector<HTMLTextAreaElement>("textarea")!, "first");
     await enter(panel(el).querySelector("textarea")!);
     // The owner leaves, opens New chat again and writes something else while the first send is in flight.
-    await click(panel(el), "Main chat");
+    await act(async () => openAsk({ chat: "t-chat" }));
+    await settle();
     await newChat(el);
     await typeInto(panel(el).querySelector<HTMLTextAreaElement>("textarea")!, "second");
     await act(async () => reply.resolve(answer({ identifier: "WOR-9", task: "t-new", comment: "n1" })));
@@ -1019,44 +996,13 @@ describe("audit: handoffs and late completions", () => {
   });
 });
 
-describe("audit: a channel reassigned while open", () => {
-  it("asks for a first message again once the list says the agent has no chat", async () => {
-    const state = { current: null as string | null };
-    const max = { ...agent("max", "Max"), teammate: { job: "Teammate job", sample: "", staff: [], face: null } };
-    const sent = stubApi((path, method) => {
-      if (path === "/api/agents") return answer({ roster: [max], attention: { failed: [], idle: [], behind: [] } });
-      if (path === "/api/agents/max/chats") return answer(chats(state.current));
-      if (path === "/api/agents/max/chat" && method === "POST") return (state.current = "t-new", answer({ task: "t-new", comment: "n1" }));
-      if (path === "/api/tasks/t-new" && method === "GET") return answer(thread({ id: "t-new", identifier: "WOR-9", title: "A", comments: [comment("n1", "me", "hello")] }));
-      if (path === "/api/tasks/t-new/comments" && method === "POST") return answer({ task: "t-new", comment: "c9" });
-      return undefined;
-    });
-    stubGlobal("EventSource", FakeSource);
-    const el = await mountNode(createElement(AgentChat, { agent: { key: "max", name: "Max" }, mates: [] }));
-    await settle();
-    await typeInto(el.querySelector<HTMLTextAreaElement>("textarea")!, "hello");
-    await enter(el.querySelector("textarea")!);
-    await settle();
-    expect(el.textContent).toContain("hello");
-    // The task moves to another teammate: this agent's list has no current chat now.
-    state.current = null;
-    await act(async () => refetchMounted());
-    await settle();
-    await typeInto(el.querySelector<HTMLTextAreaElement>("textarea")!, "next");
-    await enter(el.querySelector("textarea")!);
-    await settle();
-    expect(sent.filter((s) => s.path === "/api/tasks/t-new/comments" && s.method === "POST")).toHaveLength(0);
-    expect(sent.filter((s) => s.path === "/api/agents/max/chat" && s.method === "POST")).toHaveLength(2);
-  });
-});
-
 describe("roster faces in the Chat tab", () => {
   it("uses the roster's manifest face for the chat speaker", async () => {
     stubGlobal("EventSource", FakeSource);
-    const { el } = await mountApp("#/agents/t/chief-of-staff", (path) => {
+    const { el } = await mountApp("#/agents/t/chief-of-staff/c/t-chat", (path) => {
       if (path === "/api/agents") return answer(agents);
       if (path === "/api/agents/chief-of-staff") return answer(agentPage("chief-of-staff"));
-      if (path === "/api/agents/chief-of-staff/chats") return answer(chats("t-chat"));
+      if (path === "/api/agents/chief-of-staff/chats") return answer(chats([chatRow("t-chat", "Chat with Aiden")]));
       if (path === "/api/tasks/t-chat") return answer(thread({ comments: [comment("c1", "me", "hello"), comment("c2", "agent", "Ready", "2026-12-06T08:01:00Z", "chief-of-staff")] }));
       return undefined;
     });
@@ -1072,7 +1018,7 @@ describe("roster faces in the Chat tab", () => {
     const roster = [alexA, alexB];
     const chat = thread({
       id: "t-alex", identifier: "WOR-3", title: "Chat with Alex",
-      chat: { agent: { key: "alex-b", name: "Alex" }, settled: false },
+      chat: { agent: { key: "alex-b", name: "Alex" }, standing: false },
       comments: [
         comment("c1", "me", "hello"),
         { ...comment("c2", "agent", "From B", "2026-12-06T08:01:00Z"), author: { kind: "agent", name: "Alex", key: "alex-b" } },
@@ -1080,10 +1026,10 @@ describe("roster faces in the Chat tab", () => {
         { ...comment("c4", "agent", "From elsewhere", "2026-12-06T08:03:00Z"), author: { kind: "agent", name: "Alex", key: "alex-unknown" } },
       ],
     });
-    const { el } = await mountApp("#/agents/t/alex-b", (path) => {
+    const { el } = await mountApp("#/agents/t/alex-b/c/t-alex", (path) => {
       if (path === "/api/agents") return answer({ roster, attention: { failed: [], idle: [], behind: [] } });
       if (path === "/api/agents/alex-b") return answer({ ...agentPage("alex-b"), profile: alexB });
-      if (path === "/api/agents/alex-b/chats") return answer(chats("t-alex"));
+      if (path === "/api/agents/alex-b/chats") return answer(chats([chatRow("t-alex", "Chat with Alex")]));
       if (path === "/api/tasks/t-alex") return answer(chat);
       return undefined;
     });

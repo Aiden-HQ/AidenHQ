@@ -1,8 +1,9 @@
 // Home (web/src/Home.tsx) on the kernel's contract shapes: the greeting counts what needs the owner, Needs-you rows are acted
 // on from the keyboard (J, K, E, S) with Later and Undo, the approval drawer approves or rejects with a reason, and the
 // team shows by name, job and state.
-import { describe, expect, it, vi } from "bun:test";
+import { afterEach, describe, expect, it, vi } from "bun:test";
 import { act, createElement } from "react";
+import { resetAskForTest } from "../src/AskAiden";
 import { HomeView } from "../src/Home";
 import { laterRef } from "../src/needs";
 import { clearCache, load, readAgain } from "../src/cache";
@@ -12,6 +13,8 @@ import { stubGlobal } from "./stubs";
 import { readFileSync } from "node:fs";
 import { until } from "../../test/until";
 import { mountNode, settle, toastAction, toastTexts, typeInto, unmount } from "./render";
+
+afterEach(resetAskForTest);
 
 const task = (n: number, title: string) => ({ id: `t${n}`, identifier: `WOR-${n}`, title });
 const agent = { key: "iris", name: "Iris" };
@@ -429,9 +432,9 @@ describe("Home", () => {
     expect([...el.querySelectorAll(".gs-title")].map((t) => t.textContent)).toEqual(["Connect a model", "See what needs your reply", "Choose where Aiden reaches you"]);
     expect(el.querySelector(".gs-count")?.textContent).toBe("Step 1 of 3");
     expect(el.querySelector("h1")?.textContent).toContain("First, give your team a model to think with.");
-    // Day one: the whole roster, and no Ask box before there is a model, no team line, Today or Tips.
+    // Day one: the whole roster, no team line, Today or Tips.
     expect(el.querySelector(".home-roster a[href='#/agents/t/iris']")?.textContent).toContain("App builder");
-    expect(el.querySelector(".gs-ask, .home-team-grid, [aria-label=Tips]")).toBeNull();
+    expect(el.querySelector(".home-team-grid, [aria-label=Tips]")).toBeNull();
     expect(el.querySelector(".gs-now .gs-actions")?.innerHTML).toContain("Connect a model");
     // The step's button stays on a phone: there is no layout here, so this holds the rule that collapsed the card at 390.
     expect(readFileSync(new URL("../src/get-started.css", import.meta.url), "utf8")).not.toMatch(/\.gs-hero[^}]*overflow: hidden/);
@@ -548,23 +551,20 @@ describe("Home", () => {
     }
   });
 
-  it("with nothing connected, the one primary step starts a chat with Aiden and opens it in Ask Aiden; with no model yet it waits", async () => {
+  it("with nothing connected, the one primary step starts a chat with Aiden and opens it in the chat box; with no model yet it waits", async () => {
     const steps = [{ id: "model" as const, state: "done" as const }, { id: "teammate" as const, state: "todo" as const }, { id: "reach" as const, state: "todo" as const }];
     const gs = (ready: boolean) => ({ phase: "open" as const, steps, model: { ready, state: "ready" as const }, teammate: null, reach: { set: false, transports: [], channels: [] }, represent: true, tips: { hidden: false, dismissed: [] as string[] } });
     const waiting = await mount(undefined, () => ({ ...base, getStarted: gs(false) }));
     expect(waiting.el.textContent).toContain("Connect a model first");
     expect([...waiting.el.querySelectorAll<HTMLButtonElement>(".gs-body button")].find((b) => b.textContent === "Show me which messages need my reply")?.disabled).toBe(true);
     unmount();
-    const opened: unknown[] = [];
-    const onAsk = (e: Event) => opened.push((e as CustomEvent).detail);
-    window.addEventListener("aidenhq:ask", onAsk);
-    const { el, sent } = await mount((path, method) => (path === "/api/chats" && method === "POST" ? answer({ identifier: "WOR-77", task: "task-77", comment: "c-1" }) : undefined), () => ({ ...base, getStarted: gs(true) }));
+    const chat = { id: "task-77", identifier: "WOR-77", title: "Show me which messages need my reply", status: "open", labels: [], comments: [], files: [], children: [], waiting: null, decisions: [], attempts: [], modelPaused: null, chat: { agent: { key: "chief-of-staff", name: "Aiden" }, standing: false } };
+    const { el, sent } = await mount((path, method) => (path === "/api/chats" && method === "POST" ? answer({ identifier: "WOR-77", task: "task-77", comment: "c-1" }) : path === "/api/tasks/task-77" ? answer(chat) : undefined), () => ({ ...base, getStarted: gs(true) }));
     expect(el.querySelectorAll(".gs-body button.primary")).toHaveLength(1);
     await act(async () => [...el.querySelectorAll<HTMLButtonElement>(".gs-body button")].find((b) => b.textContent === "Show me which messages need my reply")!.click());
     await settle();
-    window.removeEventListener("aidenhq:ask", onAsk);
     expect(post(sent, "/api/chats")[0]?.body).toMatchObject({ agent: "chief-of-staff", text: "Show me which messages need my reply" });
-    expect(opened).toEqual([{ chat: "task-77" }]);
+    expect(el.querySelector(".home-chat.open h2")?.textContent).toBe("Show me which messages need my reply");
   });
 
   it("when Aiden's chat can't start, the error shows and Open Connections becomes the one primary action", async () => {
@@ -681,7 +681,7 @@ describe("Home", () => {
       await pickBoth(el);
       await act(async () => button(el, "Review 2").click());
       await settle();
-      const dialog = document.querySelector("dialog")!;
+      const dialog = document.querySelector("dialog[open]")!;
       expect(button(dialog, "Approve all").disabled).toBe(true);
       await act(async () => hold!(undefined));
       await settle();

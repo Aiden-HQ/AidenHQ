@@ -1,0 +1,29 @@
+/* Home's chat box (HomeChat.tsx): the shared composer in one row at rest, then a card of one fixed height, whatever it holds. */
+.home-chat { position: relative; min-width: 0; }
+.home-chat .ws-main { --conv-w: 100cqi; --gutter: 14px; --indent: 0px; }
+.home-chat .ws-composer { position: static; }
+/* The greeting is for a chat with nothing on its way. */
+.home-chat .conv-inner:has(.msg) > .conv-empty { display: none; }
+
+.home-chat:not(.open) { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px 14px; }
+.home-chat:not(.open) .chatpane, .home-chat:not(.open) .ws-main { flex: none; background: none; }
+.home-chat:not(.open) :is(.conv-scroll, .starters, .composer-hint) { display: none; }
+/* A phone's box shows a message on its way, or one that wasn't sent. */
+.home-chat.pending:not(.open) .conv-scroll { display: block; }
+.home-chat:not(.open) .ws-composer { padding: 0; background: none; }
+.home-chat:not(.open) .composer-box { display: flex; flex-wrap: wrap; align-items: center; padding: 6px 8px 6px 12px; background: var(--surface); }
+.home-chat:not(.open) .composer-box textarea { flex: 1 1 10rem; width: auto; }
+.home-chat:not(.open) .composer-row { display: contents; }
+.home-chat:not(.open) .attach-list { flex-basis: 100%; }
+/* Offered names lie over the page, so typing "@" never moves it. */
+.home-chat:not(.open) .ws-composer .mention-offers { position: absolute; top: 100%; bottom: auto; left: 0; z-index: 5; }
+
+.home-chat.open { display: flex; flex-direction: column; height: clamp(360px, 60dvh, 560px); overflow: hidden; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); }
+.home-chat.open.grow { animation: home-chat-grow var(--medium) var(--ease-out); }
+@keyframes home-chat-grow { from { height: 60px; } }
+@media (prefers-reduced-motion: reduce) { .home-chat.open.grow { animation: none; } }
+.home-chat.open .ws-composer { padding: 8px 14px 12px; }
+.home-chat.open .composer-box textarea { max-height: 120px; }
+.home-chat.open .conv-empty { margin: 8px 0; }
+.home-chat-head { display: flex; flex: none; align-items: center; gap: 4px; padding: 6px 8px 6px 14px; border-bottom: 1px solid var(--border); }
+.home-chat-head h2 { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-md); font-weight: 600; }

@@ -133,7 +133,7 @@ and `.ui-split` for the work on the left and a rail of `Card`s with `Facts` on t
 | A teammate (an agent the owner talks to) | `TeammateChip` (face, "Name · Job"; `faceStateOf` for its state); a face alone: `Face` |
 | A block of Home | `SectionCard` (title, amber `count` of what needs the owner, `meta`, one `action`; `flush` for rows) |
 | What happened while the owner was away | `DigestList` (top three, "All N →") |
-| A conversation beside the page (Ask Aiden) | `SidePanel` (header face and actions, composer in `footer`) |
+| A conversation beside the page (Ask Aiden, off Home) | `SidePanel` (header face and actions, composer in `footer`) |
 | Progress through a short flow | `Stepper` ("Step 1 of 3 · label") |
 | A choice shown as cards | `OptionCard` (`radio` or `checkbox`, a real input) |
 | Detail most people skip | `Disclosure` |
@@ -188,7 +188,7 @@ or px font sizes outside `tokens.css`, and no class the kit replaced (`legacy-cl
 
 ## Home
 
-`Home.tsx`, one read (`GET /api/home`). While setup is left: the greeting with what is next, **Get started**, and the roster
+`Home.tsx`, one read (`GET /api/home`). Under the greeting, always, is the chat box ([Chats](#chats)). While setup is left: the greeting with what is next, **Get started**, and the roster
 (every teammate's face, opening that teammate). After it: a warning banner while no channel can reach the owner (one line,
 **Set up** opens Settings › Notifications; see [work](work.md#owner-notices)), the greeting, then two columns
 from 1180 px (one below it): the list card, what needs the owner, and a rail of what to know, **Today** over **You're waiting on**,
@@ -239,6 +239,23 @@ with no data is left out, never shown empty. A source that was never connected s
 - **Keys** (`needs.ts`): J/K move, Enter opens, E does the row's main action, X dismisses, S is Later. Off while typing or with another
   layer open. Later hides a row until 08:00 next day, per account, with Undo.
 
+## Chats
+
+A chat never needs finishing: there is no Done or Archive. Every chat started on the Board is a new one (`POST /api/chats`);
+follow-ups are typed where it is open. An agent's standing chat, where its Slack, Telegram and WhatsApp DMs continue, is
+listed as "Messages and updates".
+
+- **One open chat** per page load (the store in `AskAiden.tsx`), shared by Home's box and Ask Aiden; a reload starts at a new
+  chat. "@Name words" starts a new chat with that teammate and shows it; "@Name" alone opens their empty composer.
+- **Home's box** (`HomeChat.tsx`) rests as the composer in one row with "Recent chats" (a dialog). A send grows it once to
+  `clamp(360px, 60dvh, 560px)`, and its height never follows what is in it: the conversation scrolls inside. Its head has the
+  title, New chat, Open full page and Close (back to a new chat). Sending never scrolls the page. While Home is in front,
+  Ask Aiden (⌘J, the palette, a button on the page) focuses the box. On a phone the box stays a composer and a send opens the
+  chat's page.
+- **Ask Aiden** off Home is the same chat in a side panel; on a new chat the recent ones are listed under the composer.
+- **The list** (`ChatList.tsx`) is flat, newest first: ten at a time (five under the panel's composer), then "Show older
+  chats". A row links to Slack where the chat has a thread there.
+
 ## Tasks
 
 `Tasks.tsx` (`#/tasks`): a tool row (tabs, Project | Source | Agent filters, List | Board) over one card of sections.
@@ -265,8 +282,9 @@ teammates as "Name · Role" everywhere (`TeammateChip`: Home, Team, Add, chat he
 
 - **Team** (`#/agents`) is one page: a card per teammate with its state and at most one problem, then "Behind the scenes" with
   every helper. A teammate's chat is the **Chat tab** of its agent page (`#/agents/t/<key>`, with the other tabs under
-  `#/agents/all/<key>`). On a phone a chat is the whole screen under one header (back, face, name and job, search, "…"):
-  the menu holds the agent's other tabs, its chats and reach, New chat, the chat's Details, Last run and Archive, and Pause.
+  `#/agents/all/<key>`). The tab is a new chat's composer beside the agent's [chats](#chats);
+  `/c/<chat>` is one of them. On a phone a chat is the whole screen under one header (back, face, name and job, search, "…"):
+  the menu holds the agent's other tabs, its chats and reach, New chat, the chat's Details and Last run, and Pause.
   Pause pauses only the teammate; "Pause every agent" is one save, with Undo.
 - **Add** (`#/agents/add`) is one page. **Browse** describes a new agent or finds agents, repeating tasks and apps across
   sources; **Installed** (`?view=installed`) turns them on and off and sets them up, each opening its page. A module's kind is

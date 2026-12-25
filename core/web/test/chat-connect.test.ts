@@ -11,10 +11,10 @@ const open = async (connect: unknown, comments: unknown[]) => {
   // A relative link is only followed from a board address.
   (window as unknown as { happyDOM: { setURL: (u: string) => void } }).happyDOM.setURL("http://board.test/");
   stubGlobal("EventSource", class { addEventListener() {} close() {} });
-  const m = await mountApp("#/agents/t/chief-of-staff", (path) => {
-    if (path === "/api/agents/chief-of-staff/chats") return answer({ current: "t-chat", currentRow: null, earlier: [], more: false });
+  const m = await mountApp("#/agents/t/chief-of-staff/c/t-chat", (path) => {
+    if (path === "/api/agents/chief-of-staff/chats") return answer({ rows: [{ task: { id: "t-chat", identifier: "T-1", title: "Chat with Aiden" }, standing: true, at: "2026-12-06T08:00:00Z", link: null, source: null }], more: false });
     if (path === "/api/agents/chief-of-staff") return answer({ profile: { id: "a1", key: "chief-of-staff", name: "Aiden", hasChat: true, state: "idle", teammate: { job: "Chief of staff", face: null, sample: "", staff: [] }, now: [] }, needs: { rows: [], total: 0 }, tasks: [], behind: [], services: null });
-    if (path === "/api/tasks/t-chat") return answer({ id: "t-chat", identifier: "T-1", title: "Chat with Aiden", status: "open", labels: [], comments, files: [], children: [], waiting: null, decisions: [], attempts: [], modelPaused: null, chat: { agent: { key: "chief-of-staff", name: "Aiden" }, settled: false }, connect });
+    if (path === "/api/tasks/t-chat") return answer({ id: "t-chat", identifier: "T-1", title: "Chat with Aiden", status: "open", labels: [], comments, files: [], children: [], waiting: null, decisions: [], attempts: [], modelPaused: null, chat: { agent: { key: "chief-of-staff", name: "Aiden" }, standing: true }, connect });
     if (path === "/api/connections") return answer({ tiles: ["google_workspace", "microsoft_365"].map((name) => ({ name, module: name, title: name, signin: null, setup: null })), added: [], organisations: [], organisation: { chosen: null, suggested: null }, model: null });
     return undefined;
   });
@@ -31,13 +31,13 @@ describe("a chat on a phone", () => {
       expect(el.querySelector<HTMLElement>(".topbar")!.hidden).toBe(true);
       expect(el.querySelectorAll(".phone-head, .conv-head, .first-head, .ui-head")).toHaveLength(1);
       const head = el.querySelector(".phone-head")!;
-      expect(head.querySelector("a")!.getAttribute("href")).toBe("#/agents");
+      expect(head.querySelector("a")!.getAttribute("href")).toBe("#/agents/t/chief-of-staff");
       expect(head.querySelector("h1")!.textContent).toBe("Aiden");
-      expect(head.textContent).toContain("Chief of staff");
+      expect(head.textContent).toContain("Messages and updates");
       expect(head.querySelector('[aria-label="Search and jump"]')).not.toBeNull();
       await act(async () => head.querySelector<HTMLButtonElement>('[aria-label="More for Aiden"]')!.click());
       const items = [...head.querySelectorAll("[role=menuitem]")].map((x) => x.textContent);
-      for (const want of ["Settings", "All chats", "New chat", "Details", "Archive this chat", "Pause Aiden"]) expect(items).toContain(want);
+      for (const want of ["Settings", "All chats", "New chat", "Details", "Pause Aiden"]) expect(items).toContain(want);
       await act(async () => [...head.querySelectorAll<HTMLButtonElement>("[role=menuitem]")].find((x) => x.textContent === "All chats")!.click());
       await settle();
       expect(el.querySelector("dialog[open]")!.textContent).toContain("How to reach");
@@ -55,7 +55,7 @@ describe("a chat's connect request", () => {
     expect(el.textContent).not.toContain("Handbook");
     const card = el.querySelector(".connect-card")!;
     expect(card.textContent).toContain("Gmail isn't connected yet");
-    expect(card.querySelector("a")!.getAttribute("href")).toBe("#/connections/setup/google?step=audience&return=%23%2Fagents%2Ft%2Fchief-of-staff");
+    expect(card.querySelector("a")!.getAttribute("href")).toBe("#/connections/setup/google?step=audience&return=%23%2Fagents%2Ft%2Fchief-of-staff%2Fc%2Ft-chat");
   });
 
   it("leaves a failed sign-in for Outlook, saying what it needs first", async () => {

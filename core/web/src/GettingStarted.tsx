@@ -251,41 +251,6 @@ export function GetStartedCard({ gs, reload }: { gs: GetStarted; reload: () => P
   );
 }
 
-const STARTER = "Plan my week with me";
-const DRAFT = "draft:home-ask";
-const readDraft = () => {
-  try {
-    return localStorage.getItem(DRAFT) ?? "";
-    // ignore: no storage: the box starts empty
-  } catch {
-    return "";
-  }
-};
-const keepDraft = (text: string | null) => {
-  try {
-    if (text === null) localStorage.removeItem(DRAFT);
-    else localStorage.setItem(DRAFT, text);
-    // ignore: no storage: the draft isn't kept
-  } catch {}
-};
-
-/** Home's ask box: empty, with the suggested question as its placeholder, while the owner has no draft of their own (a draft survives a trip to another page). The suggestion button sends it; typed words only open Ask Aiden with them in the composer. Secondary while Get started is open (one primary per screen). */
-export function HomeAsk({ secondary }: { secondary: boolean }) {
-  const [text, setText] = useState(readDraft);
-  const edit = (t: string) => (setText(t), keepDraft(t));
-  const send = (words: string) => (keepDraft(null), openAsk({ text: words.trim() }), setText(""));
-  return (
-    <section className="gs-ask ui-card enter" aria-label="Ask Aiden">
-      <label className="gs-ask-label" htmlFor="home-ask">Ask Aiden</label>
-      <textarea id="home-ask" rows={2} value={text} placeholder={STARTER} onChange={(e) => edit(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && text.trim()) send(text); }} />
-      <div className="gs-actions">
-        <Button variant={secondary ? "default" : "primary"} className="press" disabled={!text.trim()} onClick={() => send(text)}>Ask Aiden</Button>
-        {!text.trim() && <Button variant="quiet" size="sm" onClick={() => send(STARTER)}>Try: {STARTER}</Button>}
-      </div>
-    </section>
-  );
-}
-
 // ------------------------------------------------------------------------------------------------------ tips
 
 interface Tip { id: string; title: string; text: ReactNode; action?: ReactNode }

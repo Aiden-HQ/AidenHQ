@@ -82,7 +82,7 @@ describe("Team", () => {
     expect(posts(sent, "/api/settings/undo")[0]!.body).toEqual({ revision: "rev-1" });
   });
 
-  it("opens a teammate's chat on its chat task, posts a message to that chat, and lists its chats with New chat, the finished ones settled", async () => {
+  it("opens a teammate's chat by its address, posts a message to it, and lists its chats with New chat, the standing one under its own name", async () => {
     const thread = {
       id: "t-chat", identifier: "WOR-1", title: "Chat with Aiden", status: "open", priority: "none", labels: [], assignee: "id-chief-of-staff", assigneeName: "Aiden", description: "", bucket: null, lane: null, files: [], parentRef: null, children: [], waiting: null, decisions: [], attempts: [], mergedInto: null,
       comments: [{ id: "c2", body: "Good morning", kind: "comment", author: { kind: "agent", name: "Aiden" }, untrusted: false, createdAt: "2026-12-07T07:01:00Z" }],
@@ -93,11 +93,9 @@ describe("Team", () => {
         if (p === "/api/tasks/t-chat") return thread;
         if (p === "/api/agents/chief-of-staff/chats")
           return {
-            current: "t-chat",
-            currentRow: { task: { id: "t-chat", identifier: "WOR-1", title: "Chat with Aiden" }, open: true, settled: false, current: true, updatedAt: "2026-12-07T07:01:00Z", link: null, source: null },
-            earlier: [
-              { task: { id: "t-new", identifier: "WOR-4", title: "Offsite plans" }, open: true, settled: false, current: false, updatedAt: "2026-12-06T00:00:00Z", link: "https://example.slack.com/archives/C1/p2", source: "slack" },
-              { task: { id: "t-old", identifier: "WOR-3", title: "Last week" }, open: true, settled: true, current: false, updatedAt: "2026-12-01T00:00:00Z", link: null, source: null },
+            rows: [
+              { task: { id: "t-chat", identifier: "WOR-1", title: "Chat with Aiden" }, standing: true, at: "2026-12-07T07:01:00Z", link: null, source: null },
+              { task: { id: "t-new", identifier: "WOR-4", title: "Offsite plans" }, standing: false, at: "2026-12-06T00:00:00Z", link: "https://example.slack.com/archives/C1/p2", source: "slack" },
             ],
             more: false,
           };
@@ -105,16 +103,12 @@ describe("Team", () => {
         return undefined;
       }),
     );
-    const el = await mount(createElement(AgentPage, { agentKey: "chief-of-staff", tab: "chat" }));
+    const el = await mount(createElement(AgentPage, { agentKey: "chief-of-staff", tab: "chat", chat: "t-chat" }));
     expect(el.textContent).toContain("Good morning");
-    // Its chats: the channel chat and the other active one are listed, the settled one is folded under Settled; New chat opens an empty one.
-    const lists = [...el.querySelectorAll(".mate-side ul.ask-list")];
-    expect(lists[0]?.textContent).toContain("Offsite plans");
-    expect(lists[0]?.textContent).not.toContain("Last week");
-    expect(lists[0]?.querySelector<HTMLAnchorElement>("a[href='https://example.slack.com/archives/C1/p2']")?.textContent).toBe("Open in Slack");
-    expect(el.querySelector(".mate-side .ui-disc-btn")?.textContent).toContain("Archived (1)");
-    expect(el.querySelector<HTMLAnchorElement>("a[href='#/agents/t/chief-of-staff/c/t-old']")).not.toBeNull();
-    expect(el.querySelector<HTMLAnchorElement>("a.btn[href='#/agents/t/chief-of-staff/c/new']")?.textContent).toBe("New chat");
+    const list = el.querySelector(".mate-side ul.ask-list")!;
+    expect([...list.querySelectorAll(".ask-row b")].map((x) => x.textContent)).toEqual(["Messages and updates", "Offsite plans"]);
+    expect(list.querySelector<HTMLAnchorElement>("a[href='https://example.slack.com/archives/C1/p2']")?.textContent).toBe("Open in Slack");
+    expect(el.querySelector<HTMLAnchorElement>("a.btn[href='#/agents/t/chief-of-staff']")?.textContent).toBe("New chat");
     const box = el.querySelector("textarea") as HTMLTextAreaElement;
     await typeInto(box, "What's next?");
     await act(async () => box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
