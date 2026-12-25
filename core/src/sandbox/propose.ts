@@ -430,6 +430,10 @@ export function proposeModule(d: ProposeDeps) {
       if (built.change_digest === undefined || p.change_digest !== built.change_digest) return refuse("pin_moved", "the module removal changed since this change was read: make the change again");
       const bad = reviewPartsRefusal({ ...p, change: built.change, change_digest: built.change_digest }, rendered);
       if (bad) return bad;
+    } else if (p.change_digest !== undefined) {
+      // The diff is already bound above; rule retirements carry a digest only when one was stored, so check it then.
+      const digest = built.change_digest ?? (typeof built.change === "string" ? changeDigest(built.change) : undefined);
+      if (p.change_digest !== digest) return refuse("pin_moved", "the retired rules changed since this change was read: make the change again");
     }
     return { already: false };
   }
