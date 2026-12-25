@@ -1182,6 +1182,8 @@ test("a module with events set aside gets one incident, closed once they are rep
     await s.w.core.subscriptions.health();
     expect(await incidentOf(s, "watcher")).toHaveLength(1);
     s.w.clock.offsetMs += 11 * 60_000;
+    // The check records the jump as a host sleep, so any event still unread would hold the incident open.
+    await drained(s, sub);
     await s.w.core.subscriptions.health();
     expect(await incidentOf(s, "watcher")).toHaveLength(0);
   }));
