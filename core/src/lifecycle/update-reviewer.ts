@@ -700,16 +700,12 @@ function codeDeletions(text: string): SqlDeletion[] {
     if (visited.has(literal)) continue;
     const chain: StringLiteral[] = [literal];
     visited.add(literal);
-    let prefixDynamic = false;
     let left = literal;
     for (;;) {
       const link = links.get(left);
       if (!link || link.left < 0) break;
       const prev = leftOperand.get(link.left);
-      if (!prev) {
-        prefixDynamic = true;
-        break;
-      }
+      if (!prev) break;
       if (visited.has(prev)) break;
       chain.unshift(prev);
       visited.add(prev);
@@ -732,7 +728,6 @@ function codeDeletions(text: string): SqlDeletion[] {
       visited.add(next);
       right = next;
     }
-    if (prefixDynamic) continue;
     if (chain.length === 1 && !suffixDynamic) out.push(...literalDeletions(literal));
     else out.push(...chainDeletions(chain, suffixDynamic, chars, lastPlus));
   }
