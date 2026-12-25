@@ -14,7 +14,7 @@ Otherwise work through `intake_items` until `done` and record every item with `i
 
 Judge the item's own ask or promise; earlier messages in the conversation were their own items.
 
-- **`nothing`** (most items): chatter, reactions to others, FYIs, receipts, announcements, bots and broadcasts, cold pitches, a promise naming no deliverable or action, and asks someone else or another bot already answered. A message in a channel, or a Telegram or WhatsApp group, that neither mentions the owner, replies to them nor sits in their thread is not their ask; nor is mail that only copies them (`cc_only`), unless it asks them by name.
+- **`nothing`** (most items): chatter, reactions to others, FYIs, receipts, announcements, bots and broadcasts, cold pitches, a promise naming no deliverable or action, and asks someone else or another bot already answered. A message in a channel, or a Telegram or WhatsApp group, that neither mentions the owner, replies to them nor sits in their thread is not their ask (it can still be an alert, a note, or news on a promise already open); nor is mail that only copies them (`cc_only`), unless it asks them by name.
 - **`owner`**, kind `needs-response`: a direct ask for the owner's own decision, answer, review, approval, signature or access (a DM, a mention, a reply to their message, mail addressed to them).
 - **`owner`**, kind `todo`: the owner's own concrete promise, even one made in answer to someone.
 - **`waiting`**: someone's concrete promise to the owner, or the owner's own concrete ask of someone that is still unanswered.
