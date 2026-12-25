@@ -15,17 +15,19 @@ apps:
     own_repo: AGENTS_ORG/kit # <agents org>/<app repo>
     branch: main
     owner: kit-agent
-    port: 8080 # a free host port (no other app's): the host side only
-    health: { url: "http://app:8080/api/health" } # the container side: the starter listens on 8080 whatever `port:` is
-    database: warehouse # its own schema app_<name>; drop it for an app with no data of its own
+    port: 8080 # a free host port: the platform publishes compose.yaml's 127.0.0.1:8080:8080 line on it; Open and the tailnet route use it. Only the web service publishes
+    health: { url: "http://app:8080/api/health" } # compose service and container port; may name another service (http://worker:9000/health). Without it a deploy is judged by containers staying up
+    database: warehouse # own role and schema app_<name> (dashes as underscores), URL at /run/secrets/DATABASE_URL; no database container of its own; the app migrates at startup
     sources: [] # warehouse sources it reads, e.g. [ github ]
     calls: {} # connection tools its code calls as the app, e.g. { github_official: [ pull_request_read ] }
     actions: [] # e.g. [ { name: nudge_reviewer, inputs: [ pr ], does: "Ping the requested reviewer about this PR" } ]
-    api: { callers: [kit-agent], paths: [/api/agent] } # the agent's write path into the app (app_api), only under /api/agent
+    # expose (default true): its own door behind the platform sign-in, owner only until shared. internet is outbound access.
+    # Sharing is the owner's: change it only when they asked for that exact change.
+    api: { callers: [kit-agent], paths: [/api/agent] } # agents write through app_api, never the database: only these callers (each granted apps app_api), only these paths; needs health.url
 agents:
   kit-agent:
     name: App Agent
-    description: "Owns one app's domain: answers questions asked in the app, carries out its actions and keeps its data current with a daily routine; does not deploy or repair the app (the DevOps Engineer does)."
+    description: "Owns one app's domain: answers questions asked in the app, carries out its actions and keeps its data current with a daily routine; does not deploy or repair the app (the App builder does)."
     reports_to: chief-of-staff
     skills: [tasks.delegate-work]
     connections:
@@ -40,7 +42,7 @@ routines:
     agent: kit-agent
     catch_up: latest
     description: |
-      Today is {{date}}. Follow "Each run" in your instructions for the app named in your handbook.
+      Today is {{date}}. Bring the app's data up to date and say what changed.
     concurrency: skip_if_active
     schedules:
       - { schedule: "0 7 * * *", timezone: "${settings.timezone}", label: "every morning" }

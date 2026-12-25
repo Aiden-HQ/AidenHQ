@@ -33,15 +33,6 @@ flowchart LR
   E -- "yes" --> F["Flag it for you at the top"]
 ```
 
-In words:
-
-1. It wakes on its weekday schedule, or when someone asks it to chase a repository.
-2. It reads the open pull requests that have a review requested and none given for 2 working days or more.
-3. For each, it finds the reviewers who haven't reviewed, and skips one nudged in the last 2 working days.
-4. It drafts one short nudge per reviewer, with all their pull requests in it.
-5. It reports a table (pull request, reviewer, waiting since) with the drafts below it.
-6. A pull request waiting 5+ working days, or a reviewer nudged twice, is flagged for you at the top.
-
 ## What it can read and change
 
 | | |
