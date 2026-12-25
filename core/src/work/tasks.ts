@@ -782,12 +782,11 @@ async function threadChat(w: W, agent: AgentId, by: Actor, o: ChatOpts & { conve
 
 async function findConversationChat(w: W, agent: AgentId, conversation: Conversation, lock: "" | "for no key update"): Promise<TaskId | undefined> {
   await lockChat(w.tx, w.ws, agent, conversation.key);
-  const hit = await w.tx.query(`select id, settled_at, assignee_agent_id from core.tasks where workspace_id = $1 and chat_agent = $2 and conversation = $3 ${lock}`, [w.ws, agent, conversation.key]);
+  const hit = await w.tx.query(`select id from core.tasks where workspace_id = $1 and chat_agent = $2 and conversation = $3 ${lock}`, [w.ws, agent, conversation.key]);
   if (!hit.rows[0]) return undefined;
   // The chat is the agent's again: the owner may have reassigned it to themselves (which keeps `chat_agent`), and a summons
   // to that agent is its next message. One chat per conversation keeps it that chat, never a second with the same key.
-  // A settled chat comes back with the message that names it, as any chat the owner says something on does.
-  await w.tx.query("update core.tasks set assignee_agent_id = $3, assignee_user_id = null, settled_at = null where workspace_id = $1 and id = $2 and (assignee_agent_id is distinct from $3 or settled_at is not null)", [w.ws, hit.rows[0].id, agent]);
+  await w.tx.query("update core.tasks set assignee_agent_id = $3, assignee_user_id = null where workspace_id = $1 and id = $2 and assignee_agent_id is distinct from $3", [w.ws, hit.rows[0].id, agent]);
   return TaskId.parse(hit.rows[0].id);
 }
 
@@ -1077,8 +1076,6 @@ export async function comment(w: W, task: TaskId, b: { body: string; by: Actor; 
     [w.ws, task, JSON.stringify(b.by), authority, body, operator],
   );
   const id = z.string().parse(rows[0]?.id);
-  // Anything said on a settled chat brings it back to the active list.
-  if (!b.attach) await w.tx.query("update core.tasks set settled_at = null where workspace_id = $1 and id = $2 and settled_at is not null", [w.ws, task]);
   await emit(w, "comment.added", { actor: b.by, task, body: { comment: id }, sourceId: `comment:${id}` });
   const fromTask = b.by.kind === "agent" ? await attemptTask(w, b.by.attempt) : undefined;
   const starts = b.by.kind !== "agent" || (await startsWork(w, task, b.by.agent));
@@ -1304,8 +1301,6 @@ export async function close(w: W, task: TaskId, as: "done" | "cancelled", by: Ac
   );
   for (const f of freed) {
     if (f.task === told || !f.agent) continue;
-    // A chat settled while it waited comes back with the wake.
-    if (!f.still) await w.tx.query("update core.tasks set settled_at = null where workspace_id = $1 and id = $2 and settled_at is not null", [w.ws, f.task]);
     // Each blocker's end is its own input, saying how it ended. One closing while others stay open is held (NEVER_RUNS): the
     // last one's wake brings every outcome together.
     // The wake carries the authority of the run that parked the task, and is keyed to this block, so a later one wakes again.

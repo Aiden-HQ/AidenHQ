@@ -1,11 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
 import { TaskId, type AgentId } from "../../src/kinds/index.ts";
-import { comment, conversationChat, createTask, resumeWait, settleChat, sideChat, startChat, type Conversation } from "../../src/work/index.ts";
+import { close, comment, conversationChat, resumeWait, sideChat, startChat, type Conversation } from "../../src/work/index.ts";
 import { answer, calls, fnCall, loopWorld, type LoopWorld } from "../loop-world.ts";
 import { until } from "../until.ts";
 
-// An agent has many chats: each is its own task with its own run and thread, treated as owner chat; one can be settled
-// and comes back when anything is said on it; a side chat is about one task and never wakes that task's agent.
+// An agent has many chats: each is its own task with its own run and thread, treated as owner chat; a new one sees the
+// titles of the recent ones, in the owner's own chats alone; a side chat is about one task and never wakes that task's agent.
 
 let w: LoopWorld | undefined;
 afterEach(async () => {
@@ -34,6 +34,12 @@ async function ends(l: LoopWorld, b: { id: string; wait: string }, result: Recor
 const say = (l: LoopWorld, task: TaskId, body: string) => l.tx((x) => comment(x, task, { body, by: l.owner }));
 const replies = async (l: LoopWorld, task: TaskId) => (await l.comments(task)).filter((c) => c.author.kind === "agent" && c.kind === "comment").map((c) => c.body);
 const chatModel = "~z-ai/glm-flash-latest";
+const RECENT = "## Your recent chats";
+// The recent chats block of an agent's latest run, as its turn prompt carries it; "" when it has none.
+const recentOf = async (l: LoopWorld, agent: AgentId) => {
+  const prompt = String((await l.specs(agent)).at(-1)?.prompt);
+  return prompt.includes(RECENT) ? (prompt.slice(prompt.indexOf(RECENT)).split("\n\n## ")[0] ?? "") : "";
+};
 // A task title is cut at 120 characters.
 const TITLE_MAX = 120;
 
@@ -50,11 +56,12 @@ test("two chats with one agent stay separate, and each run answers in its own ch
 
   expect(await replies(w, a)).toEqual(["Budget answer."]);
   expect(await replies(w, b)).toEqual(["Offsite answer."]);
-  // The second chat's run never saw the first chat's words.
+  // The second chat's run saw the first chat's title among the recent ones, and nothing said under it.
   const specs = await w.specs(agent);
   const seen = JSON.stringify(specs.at(-1));
   expect(seen).toContain("where is the offsite?");
-  expect(seen).not.toContain("what is the budget?");
+  expect(seen).not.toContain("Budget answer.");
+  expect(seen.split("what is the budget?")).toHaveLength(seen.split(RECENT).length);
   expect(specs.at(-1)?.fresh).toBe(true);
   // Both are owner chat: the chat model pick, and a standing task that the stall check leaves alone.
   expect(specs.slice(-2).map((x) => x.model)).toEqual([chatModel, chatModel]);
@@ -63,60 +70,85 @@ test("two chats with one agent stay separate, and each run answers in its own ch
   expect((await w.q("select chat_task from core.agents where id = $1", [agent]))[0]?.chat_task).toBeNull();
 });
 
-test("a settled chat is out of the active list until something is said on it", async () => {
+test("a chat's run lists the agent's five other chats with the newest word, never side chats", async () => {
   w = await loopWorld();
-  const agent = await w.agent("aiden");
-  w.replyAs(agent, { events: answer("Hello.") });
-  const chat = await chatWith(w, agent, "hi");
-  await w.settled(chat, 1);
+  const l = w;
+  const agent = await l.agent("aiden");
+  const other = await l.agent("helper");
+  const started = async (who: AgentId, first: string) => {
+    l.replyAs(who, { events: answer("Ok.") });
+    const id = await chatWith(l, who, first);
+    await l.settled(id, 1);
+    return id;
+  };
+  const chats: TaskId[] = [];
+  for (const n of [1, 2, 3, 4, 5, 6]) chats.push(await started(agent, `topic ${n}`));
+  await started(other, "another agent's topic");
+  const task = await l.task(other, { title: "Ship the report" });
+  l.replyAs(agent, { events: answer("Not yet.") });
+  const side = await l.tx((x) => sideChat(x, task, l.owner, "did it ship?", agent));
+  if ("code" in side) throw new Error(side.why);
+  await l.settled(side.task, 1);
+  // A word on the oldest chat brings it to the front.
+  l.replyAs(agent, { events: answer("Ok.") }, { events: answer("Ok.") });
+  await say(l, chats[0]!, "back to this");
+  await l.settled(chats[0]!, 2);
+  await started(agent, "what did we decide?");
 
-  const settled = () => w!.q("select settled_at is not null as settled from core.tasks where id = $1", [chat]).then((r) => r[0]?.settled);
-  expect(await w.tx((x) => settleChat(x, chat, true, w!.owner))).toEqual({ settled: true });
-  expect(await settled()).toBe(true);
-  // Settling twice, and unsettling by hand, are plain.
-  expect(await w.tx((x) => settleChat(x, chat, true, w!.owner))).toEqual({ settled: true });
-  expect(await w.tx((x) => settleChat(x, chat, false, w!.owner))).toEqual({ settled: false });
-  expect(await settled()).toBe(false);
-
-  await w.tx((x) => settleChat(x, chat, true, w!.owner));
-  w.replyAs(agent, { events: answer("Back again.") });
-  await say(w, chat, "one more thing");
-  expect(await settled()).toBe(false);
-  await w.settled(chat, 2);
-  expect(await replies(w, chat)).toEqual(["Hello.", "Back again."]);
+  const block = await recentOf(l, agent);
+  expect(block).toContain("`core__task_search` with `messages: true`");
+  expect(block.split("\n").flatMap((line) => /^- T-\d+, \S+Z: (.*)$/.exec(line)?.slice(1) ?? [])).toEqual(["topic 1", "topic 6", "topic 5", "topic 4", "topic 3"]);
 });
 
-test("a chat is settled only at rest, and only a chat", async () => {
-  w = await loopWorld({ manualBoxes: true });
-  const agent = await w.agent("aiden");
-  const chat = await chatWith(w, agent, "think about it");
-  const running = await box(w, chat);
-  expect(await w.tx((x) => settleChat(x, chat, true, w!.owner))).toMatchObject({ code: "chat_busy" });
-  await ends(w, running, { exit: "done", final: "Slow answer.", harnessSession: "t" });
-  await w.settled(chat, 1);
-  expect(await w.tx((x) => settleChat(x, chat, true, w!.owner))).toEqual({ settled: true });
+test("recent chats reach only the owner's own chat: not a task, a thread chat, or a run woken by someone else's words", async () => {
+  w = await loopWorld();
+  const l = w;
+  const agent = await l.agent("aiden");
+  l.replyAs(agent, { events: answer("Ok.") });
+  await l.settled(await chatWith(l, agent, "the acquisition plan"), 1);
+  l.replyAs(agent, { events: answer("Ok.") });
+  const chat = await chatWith(l, agent, "lunch");
+  await l.settled(chat, 1);
+  expect(await recentOf(l, agent)).toContain("the acquisition plan");
 
-  const task = await w.task(agent, { title: "plain" });
-  expect(await w.tx((x) => settleChat(x, task, true, w!.owner))).toMatchObject({ code: "not_a_chat" });
+  l.replyAs(agent, { events: calls(fnCall("r0", "core__task_get", "{}")) }, { events: answer("Done.") });
+  await l.settled(await l.task(agent, { title: "plain work" }), 1);
+  expect(await recentOf(l, agent)).toBe("");
+
+  // A thread chat answers where others read, though the owner is the one asking.
+  const by = { kind: "connector" as const, connection: "attesting", externalId: "owner", attestedOwner: true };
+  const thread = await l.tx((x) => conversationChat(x, agent, by, { key: "attesting|acct|C0TEAM123|100.1", channel: "C0TEAM123", thread: "100.1" }));
+  l.replyAs(agent, { events: answer("Ok.") });
+  await l.tx((x) => comment(x, thread!, { body: "in the thread", by }));
+  await l.settled(thread!, 1);
+  expect(await recentOf(l, agent)).toBe("");
+
+  // Someone else's words on the owner's chat: the run has no owner authority.
+  l.replyAs(agent, { events: answer("Ok.") });
+  await l.tx((x) => comment(x, chat, { body: "a stranger wrote", by: { kind: "connector", connection: "attesting", externalId: "stranger", attestedOwner: false } }));
+  await l.settled(chat, 2);
+  expect(String((await l.specs(agent)).at(-1)?.prompt)).toContain("a stranger wrote");
+  expect(await recentOf(l, agent)).toBe("");
 });
 
-test("a chat settles once its last turn has failed for good and its handed-out work is finished", async () => {
-  w = await loopWorld({ manualBoxes: true });
-  const agent = await w.agent("aiden");
-  const chat = await chatWith(w, agent, "hello");
-  await ends(w, await box(w, chat), { exit: "harness_failed", final: "", why: "codex app-server exited (1)", harnessSession: null });
-  await until("the failure reply", async () => (await replies(w as LoopWorld, chat)).length || undefined);
-  // The input that failed for good waits for a retry or a new message: the chat is at rest.
-  expect(await w.tx((x) => settleChat(x, chat, true, w!.owner))).toEqual({ settled: true });
-  await w.tx((x) => settleChat(x, chat, false, w!.owner));
-
-  // The stalled-work check a chat's `task_create` schedules is no work handed out; a task under it still open is.
-  const under = (title: string, markers: string[]) => w!.tx((x) => createTask(x, { title, assignee: { agent }, parent: chat, markers, by: w!.owner, authority: "owner", hold: true }));
-  await under("check on the research", [`check:${chat}`]);
-  expect(await w.tx((x) => settleChat(x, chat, true, w!.owner))).toEqual({ settled: true });
-  await w.tx((x) => settleChat(x, chat, false, w!.owner));
-  await under("research the market", []);
-  expect(await w.tx((x) => settleChat(x, chat, true, w!.owner))).toMatchObject({ code: "chat_busy" });
+test("work handed out from a chat reports back to that chat after newer chats exist", async () => {
+  w = await loopWorld();
+  const l = w;
+  const agent = await l.agent("aiden");
+  const worker = await l.agent("worker");
+  l.replyAs(agent, { events: calls(fnCall("c0", "core__task_create", JSON.stringify({ title: "research the market", body: "Size it.", assignee: { agent: "worker" } }))) }, { events: answer("On it.") });
+  l.replyAs(worker, { events: calls(fnCall("r0", "core__task_get", "{}")) }, { events: answer("The market is large.") });
+  const asked = await chatWith(l, agent, "look into the market");
+  await l.settled(asked, 1);
+  const child = TaskId.parse((await l.q("select id from core.tasks where parent_id = $1 and title = 'research the market'", [asked]))[0]?.id);
+  await l.settled(child, 1);
+  l.replyAs(agent, { events: answer("Ok.") }, { events: answer("The research is in.") });
+  const newer = await chatWith(l, agent, "something else");
+  await l.settled(newer, 1);
+  await l.tx((x) => close(x, child, "done", { kind: "system" }));
+  await l.settled(asked, 2);
+  expect(await replies(l, asked)).toEqual(["On it.", "The research is in."]);
+  expect(await replies(l, newer)).toEqual(["Ok."]);
 });
 
 test("a thread chat answers in its thread, the DM's chat without; each keeps its own context", async () => {
