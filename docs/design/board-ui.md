@@ -171,7 +171,7 @@ of its own.
 
 The motion classes, on tokens: `.enter` arrives rising `--enter-y` over `--medium` (stagger siblings with `style={{"--i": n}}`,
 `--stagger` apart); `.lift` rises `--lift-y` with `--shadow-hover` on hover; `.press` shrinks to `--press-scale` while pressed.
-Panes slide in over `--medium` and leave over `--fast`; a `Disclosure` and a receipt collapse over `--medium`. A Home row leaves over `--instant`, and a dismissed or ticked-off one at the click: the kernel's refusal brings it back. That is the
+Panes slide in over `--medium` and leave over `--fast`; a `Disclosure` and a receipt collapse over `--medium`. A Home row leaves over `--instant`; a dismissed or ticked-off one goes at the click with no collapse, and the next to-do takes its place in the same paint, so the list keeps its height (Home reads more rows than it shows). The kernel's refusal brings it back. That is the
 whole vocabulary: enter, lift, press, pane slide, collapse, with one `prefers-reduced-motion` block in `ui.css`. A face's own motion (a working bob and glance, a needs-you ring,
 a blink) is CSS too, so reduced motion stills it on its resting frame.
 
@@ -205,7 +205,8 @@ with no data is left out, never shown empty. A source that was never connected s
   - **Your to-dos**: the owner's own tasks: first those a blocked agent task waits on ("An agent is waiting"), then any an agent
     filed under its own task, `needs-response` and, after setup, the tasks of Today, once each; put-off rows and `waiting-on`
     tasks are out. The first ten show, "Show more" reads on. A tick closes the task as done and × dismisses it, each with
-    Undo; on a touch screen "⋯" opens the drawer, which has Later.
+    Undo; on a touch screen "⋯" opens the drawer, which has Later. Here and in Tasks' Mine, tasks the owner has not ranked go newest first by
+    number, which no edit changes, so a list never reorders by itself.
   - **Dismiss** closes a row's task as cancelled, with Undo (Reopen on an agent's task), on every row whose task can close (`NeedRow.closes`): the owner's
     tasks, questions, failed and stopped work. A chat never closes, so its rows have no Dismiss.
 - **Parked work** (`board/reads/stopped.ts`) is the owner's own (filed by them on the Board or from a connected app, or

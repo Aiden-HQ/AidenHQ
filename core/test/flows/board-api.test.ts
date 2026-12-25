@@ -149,8 +149,8 @@ test("the owner's tasks are to-dos, a blocked agent task's first, unless raised 
   await x.q("update core.workspaces set onboarded_at = now() where id = $1", [x.ws]);
   const home = await read();
   expect([home.greeting.needs, home.needs.total, home.needs.asks]).toEqual([1, 15, 1]);
-  // The ask and the first ten to-dos.
-  expect(home.needs.rows.map((r) => r.group)).toEqual(["ask", ...Array.from({ length: 10 }, () => "todo")]);
+  // The ask and every to-do.
+  expect(home.needs.rows.map((r) => r.group)).toEqual(["ask", ...Array.from({ length: 14 }, () => "todo")]);
   expect(home.needs.rows.slice(0, 2).map((r) => [r.task.id, r.why, r.chip, r.closes])).toEqual([[raised, "raised to you: the agents could not settle it", undefined, true], [blocker, "yours to do", "An agent is waiting", true]]);
   const all = z.object({ rows: z.array(z.object({ group: z.string(), task: z.object({ id: z.string() }) })) }).parse((await x.call("GET", "/api/home/needs?limit=50")).body);
   expect(all.rows.find((r) => r.task.id === blocking)?.group).toBe("todo");
@@ -1021,6 +1021,26 @@ test("order ranks the owner's tasks of one bucket, and the board reads them in t
   const back = await x.call("POST", "/api/board/order", { input: { ids: [stays], move: { task: stays, bucket: "today", planOn: null, since: "2026-12-01" } } });
   expect(back.status).toBe(200);
   expect((await x.q("select bucket_since::text as since from core.tasks where id = $1", [stays]))[0]).toEqual({ since: "2026-12-01" });
+});
+
+test("a list the owner has not ranked keeps its order: through equal times, an edit to one of its tasks and a close", async () => {
+  const x = await open();
+  const made: string[] = [];
+  for (let i = 0; i < 6; i++) made.push(z.object({ id: z.string() }).parse((await x.call("POST", "/api/tasks", { input: { title: `Task ${i}`, assignee: "me", labels: ["needs-response"] } })).body).id);
+  const Tasks = z.array(z.object({ id: z.string() }));
+  const lists = async () => {
+    const board = z.object({ buckets: z.object({ triage: Tasks }) }).parse((await x.call("GET", "/api/board")).body).buckets.triage.map((t) => t.id);
+    const home = z.object({ needs: z.object({ rows: Tasks }) }).parse((await x.call("GET", "/api/home")).body).needs.rows.map((t) => t.id);
+    return { board, home };
+  };
+  const newest = made.toReversed();
+  await x.q("update core.tasks set updated_at = '2026-12-01T00:00:00Z' where id = any($1::uuid[])", [made]);
+  expect(await lists()).toEqual({ board: newest, home: newest });
+  await x.q("update core.tasks set updated_at = now() where id = $1", [made[1]]);
+  expect(await lists()).toEqual({ board: newest, home: newest });
+  expect((await x.call("POST", "/api/tasks/:id/close", { params: { id: made[3]! }, input: { as: "cancelled" } })).status).toBe(200);
+  const left = newest.filter((id) => id !== made[3]);
+  expect(await lists()).toEqual({ board: left, home: left });
 });
 
 test("plan, merge, read, snooze, seen and search from the Board", async () => {

@@ -8,6 +8,8 @@ export const Num = z.coerce.number();
 export const Day = 86_400_000;
 /** How many of a Home card's items are listed before the rest. */
 export const PER_CARD = 10;
+/** The rows a Home list reads: more than it shows, so the next one takes a closed row's place at once. */
+export const HOME_ROWS = 3 * PER_CARD;
 const ModelPause = z.object({ kind: z.literal("model"), state: z.enum(["quota", "auth"]), message: z.string() });
 /** The provider plan pause a run's wait record carries (written by the attempt's `sleepUntil`), or none. */
 export const modelPauseOf = (waiting: unknown) => {

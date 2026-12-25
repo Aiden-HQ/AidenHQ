@@ -84,7 +84,7 @@ const needsBody = (today: string, parked: string) => `with n as (
   )`;
 // `$8` widens the page by the number of asks: the first read holds every ask, then `limit` to-dos.
 const NEEDS = `${needsBody("$7", "$9")} select *, count(*) over () as total, count(*) filter (where rank < 3) over () as asks from n where ($6::text is null or agent_key = $6)
-  order by rank, ord nulls last, since desc, id offset $4 limit $5 + case when $8 then (select count(*) from n where rank < 3 and ($6::text is null or agent_key = $6)) else 0 end`;
+  order by rank, ord nulls last, case when rank = 3 then number end desc, since desc, id offset $4 limit $5 + case when $8 then (select count(*) from n where rank < 3 and ($6::text is null or agent_key = $6)) else 0 end`;
 const NEEDS_COUNT = `${needsBody("$5", "$6")} select count(*) as total, count(*) filter (where rank < 3) as asks from n where ($4::text is null or agent_key = $4)`;
 
 const TASK_FACTS = `select t.id, t.chat_agent is not null as chat, t.labels, t.bucket, t.bucket_since::text as bucket_since, t.plan_on::text as plan_on, p.name as project,

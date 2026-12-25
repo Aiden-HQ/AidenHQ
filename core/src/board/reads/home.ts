@@ -6,7 +6,7 @@ import type { StatusFacts } from "../ports.ts";
 import type { Registry } from "../../modhost/index.ts";
 import type { GetStarted, Home, Question, Today, TodayRead, Waiting } from "../contract.ts";
 import { recommended, teamStrip } from "./agents.ts";
-import { Day, identifier, iso, modelPauseOf, Num, PER_CARD, taskRef, awake } from "./common.ts";
+import { Day, identifier, iso, modelPauseOf, Num, HOME_ROWS, taskRef, awake } from "./common.ts";
 import { needs } from "./needs.ts";
 
 
@@ -14,7 +14,7 @@ async function waiting(tx: Tx, ws: WorkspaceId, user: UserId, now: Date): Promis
   const { rows } = await tx.query(
     `select t.id, t.number, t.title, t.created_at, t.updated_at, count(*) over () as total from core.tasks t
      where t.workspace_id = $1 and t.assignee_user_id = $2 and t.status = 'open' and 'waiting-on' = any(t.labels) and t.merged_into is null and ${awake("'task:' || t.id")}
-     order by t.updated_at asc limit ${PER_CARD}`,
+     order by t.updated_at asc, t.number limit ${HOME_ROWS}`,
     [ws, user, now],
   );
   const list: Waiting[] = [];
@@ -62,7 +62,7 @@ async function brief(tx: Tx, ws: WorkspaceId): Promise<Home["brief"]> {
 
 type HomeIn = { ws: WorkspaceId; user: UserId; now: Date; status?: StatusFacts | undefined; today?: Today | undefined; todayRead?: TodayRead | undefined; order?: string[] | undefined; staff?: ReadonlyMap<string, string[]> | undefined; reg?: Registry | undefined };
 export async function homeRead(tx: Tx, i: HomeIn): Promise<Home> {
-  const n = await needs(tx, i.ws, i.user, i.now, { offset: 0, limit: PER_CARD, everyAsk: true });
+  const n = await needs(tx, i.ws, i.user, i.now, { offset: 0, limit: HOME_ROWS, everyAsk: true });
   const b = await brief(tx, i.ws);
   const team = await teamStrip(tx, i.ws, i.reg);
   return {
