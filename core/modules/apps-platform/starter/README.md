@@ -2,13 +2,13 @@
 
 What every new app's repo starts from: **Vite + React + TypeScript, Tailwind CSS 4 and shadcn/ui** (Radix primitives,
 lucide icons), served by a small Node server (one runtime dependency, `pg`, for the data helpers). It works like a modern product out of the box and
-meets the design system's floors (the product's `core/modules/apps-platform/design-system/`): a sample top-bar shell, a page header, a summary that counts what the filters show, filters that apply as they change
+meets the design system's floors (`/opt/aidenhq/design-system/` in an agent computer): a sample top-bar shell, a page header, a summary that counts what the filters show, filters that apply as they change
 and live in the URL, a sortable table, details in a sheet that Back closes, toasts with Undo, and loading, error, empty,
 no-match and unknown-value states, in light and dark and every palette and preset. Everything beyond that page is a
 library to import from: an app's build carries only what it imports (the e2e test checks the example's bundle).
 
 Copy this folder into the new repo (without `node_modules`, `dist`, `catalog.html` and `src/catalog/`), add the CI template
-(`core/modules/ci/template/`), then replace the sample data, the example page and the shell with what fits the app. The shell, the example and the
+(the ci module's app template), then replace the sample data, the example page and the shell with what fits the app. The shell, the example and the
 blocks are a starting point, not a required look.
 
 ```sh
@@ -52,7 +52,7 @@ bun run catalog   # the starter's dev-only component catalog (catalog.html): eve
 ## Data
 
 An app with `database: warehouse` has its own login and schema on the warehouse (`/run/secrets/DATABASE_URL`, its `search_path`
-is its own schema), and may declare `sources: [github]` to read those sources' views (`modules/apps-platform/README.md`).
+is its own schema), and may declare `sources: [github]` to read those sources' views.
 
 - **`src/server/db.ts`**: `sql` (a tagged template: `${value}` is always a parameter, `${sql`...`}` splices a fragment), `query(sql`...`)`
   (rows), `db()` (the `pg` pool) and `ready()`, which applies `migrations/*.sql` once each in file-name order (`001_create_items.sql`,
@@ -143,4 +143,3 @@ stay out unless an app needs them (guidelines: the stack).
   `ui-review` can screenshot it. Remove it with the sample data, and give the real app a seed mode instead: `bun run
   preview` serves the app with fixture data (an in-memory store, no database) on port 4173, and `playwright.config.ts`
   starts it for `bun run screens`.
-- A shared app also follows the product's `docs/design/access.md`, "What a shared app must do" (the identity check is in place).

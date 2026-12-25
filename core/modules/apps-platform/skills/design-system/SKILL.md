@@ -1,27 +1,47 @@
 ---
 name: design-system
-description: "Guides building or changing the UI of an AidenHQ app or the board on the app starter (Vite + React + shadcn/ui + Tailwind) and the design system: theme, building blocks, guidelines, review checklist, matching a mockup. Use for any page, component, style or new app."
+description: "How we build and check an app's UI and platform plumbing: the app starter, the design system, our look and the UI checks. Use for any app code, page, component, style, mockup or new app."
 ---
 
-# AidenHQ apps: the starter and the design system
+# Apps: the starter and the design system
 
-Two folders hold the rules; read them:
+- **Start from what's there.** `/opt/aidenhq/app-starter/` is what a new app is copied from (its `README.md` says how);
+  its `AGENTS.md` holds an app repo's own rules and stays in the copy. `/opt/aidenhq/design-system/` holds the floors
+  (`guidelines.md`), what blocks a UI PR (`review-checklist.md`) and re-theming and migration (`README.md`).
+- **An older app** whose `AGENTS.md` lacks the platform rules: `references/platform-contract.md`.
 
-- `/opt/aidenhq/app-starter/` (in the product repo `core/modules/apps-platform/starter/`): `AGENTS.md` is the build guide
-  (map, commands, testing, the UI rules, "Before a UI PR"), `README.md` the longer tour and what's where.
-- `/opt/aidenhq/design-system/` (`core/modules/apps-platform/design-system/`): `guidelines.md` (the floors),
-  `review-checklist.md` (what blocks a UI PR, and the Self-review), `README.md` (re-theming, updating, and moving an
-  existing app to the starter when its UI is next touched).
+## Our look
 
-**The look** (the default; change it when the owner states another preference, their saved preference wins): Stripe's polish and Linear's crispness, with more colour. Buttons, inputs and cards use
-moderate corner radius; badges, avatars and switches may be round. Dense but calm, little wasted space. Fluid from a phone to 2560.
+The default; a preference the owner states wins.
 
-**A new app:** copy the starter into the app's repo as its `README.md` says (it names what to leave out and adds the
-CI template), replace the sample data and example page with the app's own, and keep the identity check (`aidenhq-identity.mjs`
-around the handler in `server.mjs`).
+- Stripe's polish on Linear's crisp, efficient layout, with more colour.
+- Rich, purposeful colour: the categories people scan by get their own hues, status reads at a glance.
+- Real depth where layers meet: subtle shadows, tinted surfaces, a gradient where it earns attention.
+- Moderate corners on buttons, inputs and cards (badges, avatars and switches may be round). Normal-size type.
+- Dense but calm: plenty on screen, little wasted space, fluid from a phone to 2560.
+- Crafted detail: hover and focus states, tabular numbers, aligned baselines, real icons. Every screen looks finished
+  and specific to its app.
 
-**A mockup is the spec** (starter `AGENTS.md`); its files are in the task's `.aidenhq/files/`. Without one, build from the
-starter's patterns and say so in your reply; with one, report what still differs after comparing screenshots.
+## A mockup is the spec
 
-**Before you finish:** the starter's "Before a UI PR"; open every screenshot `bun run screens` wrote, fix what looks wrong
-and name the screenshots in your report; note the `design-system version:` lines of `tokens.css` and `shadcn.css` in the PR.
+Its files are on the task (`.aidenhq/files/`). Build from them, compare side by side, and say what still differs.
+Without one, build from the starter's patterns and say so.
+
+## Look at it before you finish
+
+- `bun run screens` runs the seeded preview, screenshots the pages in light and dark into `.aidenhq/out/`, runs `e2e/`
+  and stops the app (`SCREENS=/,/items bun run screens` for some pages). An app without this setup gets it from the
+  starter in your PR.
+- Include the worst case (`?seed=worst`: long diacritic name, very long email, one-letter name, missing field, counts of
+  1 and 1,284, empty list).
+- Then the engine's checks, from the app's folder after `bun run build`:
+
+  ```sh
+  PORT=4173 node server.mjs & pid=$!; sleep 2
+  ui-review capture http://127.0.0.1:4173 --widths 1280 --themes light --out .aidenhq/out/review; shots=$?
+  ui-review routes http://127.0.0.1:4173 --out .aidenhq/out/routes; routes=$?
+  kill $pid; [ "$shots" -eq 0 ] && [ "$routes" -eq 0 ]
+  ```
+
+  Done is nothing blocking in either `report.md`, every control under "To look at" visibly acting, and the screenshots
+  opened and attached. `agent-browser` serves a quick ad hoc look.
