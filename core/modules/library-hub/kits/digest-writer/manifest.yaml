@@ -25,7 +25,7 @@ routines:
     agent: kit
     catch_up: latest
     description: |
-      Today is {{date}}. Follow "Each run" in your instructions and post the digest to this task.
+      Today is {{date}}. Post the digest of your sources to this task.
     concurrency: skip_if_active
     schedules:
       - { schedule: "0 8 * * *", timezone: "${settings.timezone}", label: "every morning" }
