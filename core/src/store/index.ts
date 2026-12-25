@@ -8,7 +8,7 @@ import { backoff } from "@aidenhq/core-sdk";
 export { cut, LIMIT, list, type List } from "./list.ts";
 export { lockNumbering, lockDeclarations, lockPart, lockChat, lockBlockers, lockTeam, tryLockRoutine, lockRoutinesOf, lockAppsReconcile, lockIncident, lockSigninPage, lockSpendPage, lockAutonomy, lockRevisions, lockHostRevisions, lockNotice, lockNotifyBrake, lockSpendKey, lockOutsideAdmit, lockBoundStart, lockMemory, lockAgentsRead, lockAppRole, lockAppRoute, lockAppThread, lockSummon, lockKeyWraps, lockSetupLink, lockProof, lockAppSchema, lockFiling, lockVolume, tryLockVolume, lockCredentials } from "./locks.ts";
 import { lockMigrations } from "./locks.ts";
-export { setBySql } from "./set-by.ts";
+export { moduleOnSetBySql, onSwitchChanged, onSwitchRevisions, setBySql } from "./set-by.ts";
 export { RESERVED_TABLES, scopesEmpty, sourceEmpty, type RowsQuery } from "./source-probe.ts";
 export type Tx = pg.PoolClient;
 /** Every workspace of the install. */

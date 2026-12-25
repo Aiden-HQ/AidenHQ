@@ -3,7 +3,7 @@ import type { SecretProbe } from "../../sdk/src/manifest.ts";
 import { isMap } from "../../sdk/src/util.ts";
 import { Actor, Authority, refuse, type AgentId, type AttemptRef, type Refusal, type UserId, type WorkspaceId, ownerSaid } from "../kinds/index.ts";
 import { holds, lowest } from "../policy/index.ts";
-import type { Tx } from "../store/index.ts";
+import { onSwitchChanged, onSwitchRevisions, type Tx } from "../store/index.ts";
 import type { ReviewHook } from "../writes/index.ts";
 import type { ModuleFacts } from "./catalog.ts";
 import { classifySave, ModuleValue, shapeProblem, subjectKey, type ClassifyInput, type Rating, type Subject } from "./decide.ts";
@@ -117,14 +117,9 @@ export async function lastRevision(tx: Tx, ws: WorkspaceId, key: string) {
 /** Whether the revision that last changed the module's `on` switch turned it off and was made by an agent other than `selfAgent`. */
 async function offByOther(tx: Tx, ws: WorkspaceId, key: string, selfAgent?: AgentId): Promise<boolean> {
   const { rows } = await tx.query(
-    `with revs as (
-       select c.rev, r.by, c.before, c.after, lag(c.before) over (order by c.rev desc) as newer_before
-       from core.revision_changes c join core.revisions r on r.workspace_id = c.workspace_id and r.id = c.revision_id
-       where c.workspace_id = $1 and c.subject_key = $2
-     )
-     select by from revs
-     where coalesce((after->>'on')::boolean, (newer_before->>'on')::boolean, false) is distinct from (before->>'on')::boolean
-     order by rev desc limit 1`,
+    `select r.by from (${onSwitchRevisions("$1", "$2")}) x
+     join core.revisions r on r.workspace_id = $1 and r.id = x.revision_id
+     where ${onSwitchChanged("x")} order by x.rev desc limit 1`,
     [ws, key],
   );
   const last = z.object({ by: Actor }).safeParse(rows[0]);

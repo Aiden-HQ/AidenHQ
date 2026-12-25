@@ -1,7 +1,7 @@
 import { clip, parseJson } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { sourceFleetLists } from "../sources/index.ts";
-import { list, setBySql, type List, type Tx } from "../store/index.ts";
+import { list, moduleOnSetBySql, setBySql, type List, type Tx } from "../store/index.ts";
 import { isEnvelope, SPENT } from "../policy/index.ts";
 import { dayIn, NEVER_RUNS } from "../schedule/index.ts";
 import { detectorLists, HOUR, TITLE, type DetectorLists } from "./fleet-detector.ts";
@@ -676,7 +676,7 @@ export async function agentReview(
   const row = (
     await tx.query(
       `select a.id, a.key, a.name, a.enabled, ${setBySql("a.workspace_id", "'agent:' || a.id::text || ':enabled'")} as enabled_by,
-              a.module, m.enabled as module_enabled, ${setBySql("m.workspace_id", "'module:' || m.name")} as module_enabled_by,
+              a.module, m.enabled as module_enabled, ${moduleOnSetBySql("m.workspace_id", "'module:' || m.name")} as module_enabled_by,
               a.handbook, a.rules, a.skills, a.description
        from core.agents a left join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module
        where a.workspace_id = $1 and a.key = $2`,
@@ -1031,7 +1031,7 @@ export async function fleetCatalog(tx: Tx, ws: string) {
      from core.agents a left join core.agents r on r.workspace_id = a.workspace_id and r.id = a.reports_to where a.workspace_id = $1 order by a.key`,
     [ws],
   );
-  const modules = await tx.query(`select m.name, m.tier, m.state, m.enabled, ${setBySql("m.workspace_id", "'module:' || m.name")} as enabled_by from core.modules m where m.workspace_id = $1 order by m.name`, [ws]);
+  const modules = await tx.query(`select m.name, m.tier, m.state, m.enabled, ${moduleOnSetBySql("m.workspace_id", "'module:' || m.name")} as enabled_by from core.modules m where m.workspace_id = $1 order by m.name`, [ws]);
   const apps = await tx.query("select name, module, owner, enabled from core.apps where workspace_id = $1 order by name", [ws]);
   const connections = await tx.query("select name, module, status from core.connections where workspace_id = $1 order by name", [ws]);
   return {
