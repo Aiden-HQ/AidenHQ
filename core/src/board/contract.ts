@@ -1337,9 +1337,11 @@ export const ConnectStarted = z.union([
   z.object({ device: z.object({ code: z.string(), verifyUrl: z.string(), expiresAt: z.number().optional() }) }),
   // `expiresAt` (epoch ms) the step stays good; `interval` seconds between reads of `GET /api/connections/:id/pair`.
   z.object({ pair: PairStep.extend({ expiresAt: z.number().optional(), interval: z.number().optional() }) }),
+  // The connection's on-demand service is being started: read `GET .../pair` until it leaves `starting`, then connect again.
+  z.object({ starting: z.literal(true) }),
 ]);
 /** A pairing in progress: waiting (its current step: a QR code refreshes, a wrong password asks again with `why`), linked, or failed. */
-const PairState = z.object({ state: z.enum(["waiting", "linked", "failed"]), step: PairStep.optional(), account: z.string().optional(), why: z.string().optional() });
+const PairState = z.object({ state: z.enum(["starting", "start_failed", "waiting", "linked", "failed"]), step: PairStep.optional(), account: z.string().optional(), why: z.string().optional() });
 const PairSubmit = z.object({ value: z.string().min(1).max(256) });
 /**
  * `code`: what the vendor showed after sign-in (Claude's paste-back); `url`: the address a loopback sign-in ended on.

@@ -463,7 +463,7 @@ export async function runKernel(env: Env): Promise<void> {
     void gate.whenOpen().then(async () => {
       // A key the install was given (seeded, or imported into the vault) that nothing has checked yet: checked here, so
       // the team starts on it without anyone pressing Test.
-      const worked = () => core.store.tx((tx) => modelHasWorked(tx, ws));
+      const worked = async () => (await core.store.pool.query(`select ${modelHasWorked("$1::uuid")} as worked`, [ws])).rows[0]?.worked === true;
       // A check that fails (the provider not answering) is made again until a model works.
       const checkKey = async () => {
         if (await worked()) return clearInterval(keyRecheck);
@@ -543,7 +543,7 @@ export async function runKernel(env: Env): Promise<void> {
         if (outages.length || retryAll) await resume(checked).catch((err: unknown) => kernelLog("error", "kernel", "re-checking a saved sign-in failed", err));
         await host.signin.attestAdapters({ checked }).catch((err: unknown) => kernelLog("error", "kernel", "asking the adapters whether they are signed in failed", err));
         void rechecking.run(checked).catch((err: unknown) => kernelLog("error", "kernel", "re-checking a connection's problem failed", err));
-        // A vendor that has not answered for a day reaches the owner, once a day.
+        // A vendor that has not answered for a day reaches the owner, once per outage.
         await host.signin.reportOutages({ now: Date.now() }).catch((err: unknown) => kernelLog("error", "kernel", "telling the owner of a vendor outage failed", err));
         // A module the install added that is refused at load is the fleet's incident, whether or not the updater answers.
         await checkRefusedModules({ store: core.store, ws, run: core.incidents }).catch((err: unknown) => kernelLog("error", "kernel", "checking the refused modules failed", err));

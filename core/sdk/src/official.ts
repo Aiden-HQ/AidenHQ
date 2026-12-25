@@ -6,3 +6,6 @@ export { closedIssues, issueRefs } from "./issue-refs.ts";
 export * from "./linked.ts";
 export * from "./maintained-repos.ts";
 export { renderTelegram } from "./telegram-text.ts";
+
+/** Whether a vendor's HTTP status is a permanent refusal: a 4xx other than 408 (timeout) and 429 (rate limit), which a retry may clear. */
+export const permanentHttpStatus = (status: number): boolean => status >= 400 && status < 500 && status !== 408 && status !== 429;

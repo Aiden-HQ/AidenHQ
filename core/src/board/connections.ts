@@ -160,17 +160,12 @@ export async function providerReadiness(store: Pick<Store, "pool">, ws: Workspac
 }
 
 /**
- * Whether a model has ever worked on the install: a provider connected now or once (`last_ok_at`), or a call one answered
+ * The SQL condition that a model has ever worked on the install (`ws`: its workspace expression): a provider connected now or once (`last_ok_at`), or a call one answered
  * (kept after a disconnect clears the connection's row). Until then no agent run starts (`WorkDeps.modelWorked`).
  */
-export async function modelHasWorked(tx: Pick<Tx, "query">, ws: WorkspaceId): Promise<boolean> {
-  const { rows } = await tx.query(
-    `select exists (select 1 from core.connections where workspace_id = $1 and name = any($2::text[]) and (status = 'connected' or last_ok_at is not null))
-       or exists (select 1 from core.spend where workspace_id = $1 and outcome = 'ok') as worked`,
-    [ws, PROVIDER_CONNECTIONS],
-  );
-  return rows[0]?.worked === true;
-}
+export const modelHasWorked = (ws: string): string =>
+  `(exists (select 1 from core.connections mc where mc.workspace_id = ${ws} and mc.name in (${PROVIDER_CONNECTIONS.map((p) => `'${p}'`).join(", ")}) and (mc.status = 'connected' or mc.last_ok_at is not null))
+    or exists (select 1 from core.spend ms where ms.workspace_id = ${ws} and ms.outcome = 'ok'))`;
 
 const CHANNELS = { kind: "setting", key: "channels" } as const;
 const MODEL_PROVIDER = { kind: "setting", key: "model_provider" } as const;
@@ -406,6 +401,7 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     // A loopback return may not load in this browser: the owner pastes the address it ended on into Test.
     if ("url" in r) return r.route.via === "loopback" ? { url: r.url, paste: "url" as const } : { url: r.url };
     if ("device" in r) return { device: r.device };
+    if ("starting" in r) return r;
     const { expires_in: seconds, interval, ...step } = r.pair;
     return { pair: { ...step, ...(seconds ? { expiresAt: Date.now() + seconds * 1000 } : {}), ...(interval ? { interval } : {}) } };
   });

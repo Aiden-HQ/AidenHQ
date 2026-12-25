@@ -1,6 +1,7 @@
-import { callNow, defineModule, describeTool, readSetting, sourceOps, z, type HostApi, type ModuleDef } from "@aidenhq/core-sdk";
+import { authNeedOf, callNow, defineModule, describeTool, isRefused, readSetting, sourceOps, z, type HostApi, type ModuleDef } from "@aidenhq/core-sdk";
+import { permanentHttpStatus } from "@aidenhq/core-sdk/official";
 import { calendarReads } from "./calendar.ts";
-import { client, gmailRoot, Profile, Refused, type Api } from "./client.ts";
+import { client, gmailRoot, GoogleApiError, Profile, rateLimited, Refused, type Api } from "./client.ts";
 import type { Ctx, Read, Write } from "./tool.ts";
 import { docsReads } from "./docs.ts";
 import { calendarWrites } from "./calendar-writes.ts";
@@ -38,13 +39,34 @@ export function google(api: Api): ModuleDef {
     gmail: gmailSource({ now: callNow, api, addresses: async (ctx) => parseAddresses(await readSetting(ctx, "google_agent_addresses")), labels: async (ctx) => labelNames(await ctx.host("points.read", { point: "labels" })) }),
     docs: docsSource({ now: callNow, api }),
   });
+  // A write's hook or plan reads Google before the kernel checks and sends it: a permanent Google refusal (or a lapsed
+  // sign-in) is the module's own refusal, so a subscription records it instead of retrying the same batch forever.
+  const refusalOf = (err: unknown): Refused | undefined => {
+    if (isRefused(err)) return err;
+    if (err instanceof GoogleApiError && permanentHttpStatus(err.status) && !rateLimited(err)) return new Refused(err.message);
+    const need = authNeedOf(err);
+    return need ? new Refused(need.message) : undefined;
+  };
   return defineModule({
     ops: { source: sources },
     tools: {
       [CONNECTION]: Object.fromEntries(Object.entries(reads).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => t.run(input, ctxOf(ctx))])),
       [SUMMARIES]: Object.fromEntries(Object.entries(summaryTools).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => t.run(input, ctx)])),
     },
-    plans: { [CONNECTION]: Object.fromEntries(Object.entries(writes).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => t.plan(input, ctxOf(ctx))])) },
+    plans: {
+      [CONNECTION]: Object.fromEntries(
+        Object.entries(writes).map(([name, t]) => [
+          name,
+          async (input: unknown, ctx: HostApi) => {
+            try {
+              return await t.plan(input, ctxOf(ctx));
+            } catch (err) {
+              throw refusalOf(err) ?? err;
+            }
+          },
+        ]),
+      ),
+    },
     hooks: {
       tools: () => ({
         [CONNECTION]: Object.fromEntries([...Object.entries(reads), ...Object.entries(writes)].map(([name, t]) => [name, describeTool(t)])),
@@ -57,7 +79,8 @@ export function google(api: Api): ModuleDef {
         try {
           return { args: await fill(c.data.args, ctxOf(ctx), c.data.recheck) };
         } catch (err) {
-          if (err instanceof Refused) return { refuse: err.message };
+          const refused = refusalOf(err);
+          if (refused) return { refuse: refused.message };
           throw err;
         }
       },

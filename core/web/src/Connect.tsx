@@ -269,9 +269,12 @@ const minutes = (ms: number) => (ms < 60_000 ? "under a minute" : `${Math.ceil(m
  * An adapter's pairing (`POST /api/connections/:id/connect` answers a `pair` step; `GET .../pair` follows it): a QR code that
  * refreshes while it waits, the two-step password the adapter asks for (`.../pair/submit`, passed on and never kept), or, for
  * the owner's number, a code typed in the vendor's app. A failed or expired link says why and offers a new code. Closing cancels.
+ * A connection whose service starts on demand answers `starting` first: the code follows once it is up.
  */
 export function DeviceSignIn({ c, label, phone, onClose }: { c: Connectable; label: string; phone?: boolean; onClose: () => void }) {
   const [started, setStarted] = useState(false);
+  const [booting, setBooting] = useState(false);
+  const [bootFailed, setBootFailed] = useState(false);
   const [link, setLink] = useState("");
   const [secret, setSecret] = useState<PairStep | null>(null);
   const [value, setValue] = useState("");
@@ -286,6 +289,8 @@ export function DeviceSignIn({ c, label, phone, onClose }: { c: Connectable; lab
   const [every, setEvery] = useState(2);
   const [copied, setCopied] = useState(false);
   const lastOk = useRef(Date.now());
+  // Closed: an answer still on its way starts nothing.
+  const gone = useRef(false);
   const say = (e: unknown) => setProblem(errText(e));
 
   const start = () => {
@@ -295,9 +300,14 @@ export function DeviceSignIn({ c, label, phone, onClose }: { c: Connectable; lab
     setWrong("");
     setTyped(null);
     setByPhone(false);
-    connectionsApi.pair(c.id).then(
+    setBootFailed(false);
+    connectionsApi.connect(c.id).then(
       (r) => {
+        if (gone.current) return void connectionsApi.pairCancel(c.id).catch(() => {});
         lastOk.current = Date.now();
+        if ("starting" in r) return setBooting(true);
+        if (!("pair" in r)) return setProblem("This connection doesn't pair: reload the page.");
+        setBooting(false);
         setLink(r.pair.kind === "qr" ? (r.pair.value ?? "") : "");
         setEvery(r.pair.interval ?? 2);
         setStarted(true);
@@ -308,11 +318,65 @@ export function DeviceSignIn({ c, label, phone, onClose }: { c: Connectable; lab
   useEffect(start, [c.id]);
 
   useEffect(() => {
+    if (!booting) return;
+    // One request at a time, and nothing once startup is over: a second "ready" would reset the code already shown.
+    // A request with no answer in 10 s no longer holds the next one back.
+    let asked = 0;
+    let over = false;
+    const fail = (e: unknown) => {
+      if (over || Date.now() - lastOk.current < 60_000) return;
+      over = true;
+      setBooting(false);
+      setBootFailed(true);
+      say(e);
+    };
+    const t = setInterval(() => {
+      if (over) return;
+      if (asked) {
+        if (Date.now() - asked < 10_000) return;
+        fail(new Error("The server didn't answer."));
+      }
+      asked = Date.now();
+      void connectionsApi.pairState(c.id).then(
+        (p) => {
+          asked = 0;
+          if (over || gone.current) return;
+          lastOk.current = Date.now();
+          if (p.state === "starting") return;
+          over = true;
+          if (p.state === "linked") return onClose();
+          setBooting(false);
+          if (p.state === "start_failed") return (setBootFailed(true), setProblem(p.why ?? "It didn't start."));
+          // It answers now: the pairing step follows.
+          start();
+        },
+        (e) => {
+          asked = 0;
+          fail(e);
+        },
+      );
+    }, 2000);
+    return () => {
+      over = true;
+      clearInterval(t);
+    };
+  }, [booting, c.id]);
+
+  useEffect(() => {
     if (!started) return;
+    // A blip keeps polling while it answered lately (a QR code refreshes).
+    const lost = () => {
+      if (Date.now() - lastOk.current < 60_000) return;
+      setStarted(false);
+      setTyped(null);
+      setProblem("Couldn't check the sign-in. Get a new code to try again.");
+    };
     const t = setInterval(() => {
       setNow(Date.now());
       void connectionsApi.pairState(c.id).then(
         (p) => {
+          // An adapter that stopped answering mid-pairing reads as a start still under way: the same blip.
+          if (p.state === "starting" || p.state === "start_failed") return lost();
           lastOk.current = Date.now();
           if (p.state === "linked") return onClose();
           if (p.state === "failed") {
@@ -328,21 +392,16 @@ export function DeviceSignIn({ c, label, phone, onClose }: { c: Connectable; lab
             if (p.why) setWrong(p.why);
           } else setSecret(null);
         },
-        () => {
-          // A blip keeps polling while it answered lately (a QR code refreshes).
-          if (Date.now() - lastOk.current < 60_000) return;
-          setStarted(false);
-          setTyped(null);
-          setProblem("Couldn't check the sign-in. Get a new code to try again.");
-        },
+        lost,
       );
     }, Math.max(2, every) * 1000);
     return () => clearInterval(t);
   }, [started, c.id, every]);
 
   const close = () => {
+    gone.current = true;
     // best effort: an unfinished pairing ends by itself
-    if (started) void connectionsApi.pairCancel(c.id).catch(() => {});
+    if (started || booting) void connectionsApi.pairCancel(c.id).catch(() => {});
     onClose();
   };
   const submit = () => {
@@ -374,13 +433,19 @@ export function DeviceSignIn({ c, label, phone, onClose }: { c: Connectable; lab
           <Button onClick={close}>Cancel</Button>
           {secret ? (
             <Button variant="primary" disabled={busy || !value} onClick={submit}>{busy ? "Checking…" : "Submit"}</Button>
-          ) : !started ? (
-            <Button variant="primary" disabled={busy} onClick={start}>{busy ? "Getting a code…" : "Get a new code"}</Button>
+          ) : !started && !booting ? (
+            <Button variant="primary" disabled={busy} onClick={start}>{bootFailed ? "Try again" : busy ? "Getting a code…" : "Get a new code"}</Button>
           ) : null}
         </>
       }
     >
       {problem && <Banner tone="danger">{problem}</Banner>}
+      {booting && (
+        <div className="devsign" role="status">
+          <p className="devsign-lead">Starting up. This takes a few seconds the first time.</p>
+          <p className="devsign-wait"><span className="devsign-pulse" aria-hidden /> The code appears here by itself</p>
+        </div>
+      )}
       {started && secret && (
         <form className="devsign" onSubmit={(e) => (e.preventDefault(), submit())}>
           <label className="ui-field">

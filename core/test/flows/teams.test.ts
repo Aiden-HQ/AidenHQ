@@ -250,6 +250,12 @@ test("a never-started task on a busy member moves to a free one that scores high
     expect(await assignee(x, behind)).toBe(kenji);
     // A comment from outside queues behind the task for Kenji; it moves with the task, still external.
     await x.tx((t) => comment(t, behind, { body: "also check the signup", by: external }));
+    // A team that is gone ranks nobody: the task is set aside until its next look, never due again at once.
+    expect(await saveTeams(settings, x.ws, {})).toMatchObject({ revision: expect.any(String) });
+    await x.q("update core.agents set enabled = true, template = 'engineer', module = 'engineering' where id = any($1)", [[kenji, amara]]);
+    await x.q("update core.team_routes set checked = null");
+    await until("the route without a team is set aside", async () => (await x.q("select 1 from core.team_routes where task_id = $1 and checked is not null", [behind])).length === 1);
+    expect(await assignee(x, behind)).toBe(kenji);
     // The team's weights change: the repo no longer outweighs his load.
     expect(await saveTeams(settings, x.ws, team({ repo: 0, continuity: 0, load: 1 }))).toMatchObject({ revision: expect.any(String) });
     await x.q("update core.team_routes set checked = null");

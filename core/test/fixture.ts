@@ -55,6 +55,8 @@ export type WorldOpts = {
   // The upgrade check's re-check of a held notice before the digest sends it.
   upgradeReview?: Parameters<typeof startCore>[1]["upgradeReview"];
   leaseSeconds?: number;
+  // The due check's pace: a test that proves the check itself turns the backstop off.
+  dueClock?: Parameters<typeof startCore>[1]["dueClock"];
   modules?: Omit<ModuleHostOpts, "ws" | "checkSecret">;
   // The models the kernel's own calls run on (default: none, so it makes none).
   models?: Parameters<typeof startCore>[1]["models"];
@@ -144,6 +146,7 @@ export async function world(o: WorldOpts = {}) {
     attests: o.attests ?? ((c) => c === "attesting"),
     ...(o.modelWorked ? { modelWorked: o.modelWorked } : {}),
     leaseSeconds: o.leaseSeconds ?? 30,
+    ...(o.dueClock ? { dueClock: o.dueClock } : {}),
     ...(o.loop ? { loop: o.loop } : failedReply ? { loop: () => ({ body, failedReply }) } : {}),
     retry: { attempts: o.attempts ?? 2, baseSeconds: 0 },
     ...(o.replyExpiryMs ? { replyExpiryMs: o.replyExpiryMs } : {}),

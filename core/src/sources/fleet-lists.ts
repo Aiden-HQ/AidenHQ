@@ -207,7 +207,7 @@ export async function sourceFleetLists(tx: Tx, ws: string, now: Date) {
       ? await list(
       tx,
       Silent,
-      `with hb as (select at, boot, coalesce(events, '[]'::jsonb) as events from core.kernel_heartbeat where workspace_id = $1),
+      `with hb as (select boot, scheduler_at, coalesce(events, '[]'::jsonb) as events from core.kernel_heartbeat where workspace_id = $1),
        -- A scope waits for its account's rate-limit pause too, so a vendor's long wait is not a stall.
        eligible as (select s.source, s.account, s.account || '/' || s.scope as run_scope, s.every_ms, case when s.next_at is not null then greatest(s.next_at, a.paused_until) end as next_at, s.live_run,
                            coalesce(s.live_since, a.live_since) as start_at
@@ -272,10 +272,10 @@ export async function sourceFleetLists(tx: Tx, ws: string, now: Date) {
                               and m.prev_at + make_interval(secs => m.ms::double precision / 1000.0) >= g.starts
                               and m.at - make_interval(secs => m.ms::double precision / 1000.0) <= coalesce(g.ends, $2)
                               and (g.ends is not null or m.at >= $2 - interval '10 minutes')) as slept,
-                       -- The scheduler ticked through the gap, as the kernel's own heartbeat shows. (No heartbeat at all is
+                       -- The scheduler ticked through the gap, as its own beat shows. (No scheduler beat at all is
                        -- not this: a fresh kernel that has not written one yet only excuses a gap through a boot mark.)
-                       g.ends is null and (h.at is null or h.at < $2 - interval '2 minutes') as stale,
-                       g.ends is null and (h.at is null or h.at < g.starts) as unheard
+                       g.ends is null and (h.scheduler_at is null or h.scheduler_at < $2 - interval '2 minutes') as stale,
+                       g.ends is null and (h.scheduler_at is null or h.scheduler_at < g.starts) as unheard
                 from gaps g left join hb h on true cross join pg)
        select s.starts as since, s.ends as until, floor(extract(epoch from coalesce(s.ends, $2) - s.starts) * 1000)::bigint as gap_ms,
          -- Only the host-not-running evidence excuses a gap: a boot or suspend mark in it, or the kernel/postgres starting
@@ -289,7 +289,7 @@ export async function sourceFleetLists(tx: Tx, ws: string, now: Date) {
               when coalesce(s.stale, false) then 'the kernel heartbeat stopped while the process ran: the scheduler is not ticking'
               when coalesce(s.unheard, false) then 'no kernel heartbeat through the gap'
               else null end as reason,
-         h.boot as kernel_boot, h.at as heartbeat_at, pg.started as postgres_started_at,
+         h.boot as kernel_boot, h.scheduler_at as heartbeat_at, pg.started as postgres_started_at,
          (select max(r.at) from core_meta.reopened r where r.at between s.starts and coalesce(s.ends, $2)) as applied_at
        from stop s left join hb h on true cross join pg
        order by s.starts`,

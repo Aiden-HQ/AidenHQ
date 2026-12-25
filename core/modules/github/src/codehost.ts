@@ -3,7 +3,7 @@ import { RepoInput, z, type HostApi, REPO_NAME } from "@aidenhq/core-sdk";
 import { AUTHORITIES, closedIssues, DECISION_LABEL } from "@aidenhq/core-sdk/official";
 import { branchArg, errorDetail, HttpError, Refused, request, SHA, splitRepo, UNTRUSTED, writtenBy, type GitHub } from "./client.ts";
 import { parse } from "./json.ts";
-import { checkSummary, checksOf, decide, HOLD_LABEL, isHold, MergeState, UNCHECKED, type Path, type Review, type Rollup } from "./merge-rule.ts";
+import { checkSummary, checksOf, decide, EXCEPTIONS, HOLD_LABEL, isHold, MergeState, UNCHECKED, type Path, type Review, type Rollup } from "./merge-rule.ts";
 import { openMemberComments } from "./member-comments.ts";
 import { reviewCommentId, threads } from "./reads.ts";
 import { MUTATIONS } from "./writes.ts";
@@ -34,7 +34,7 @@ const number = z.number().int().min(1).max(9_999_999_999);
 
 const Ok = z.object({ ok: z.literal(true) });
 // What code review says beside its verdict: its important findings still open and the head's risk tier, when it knows them.
-const Facts = { open_important: z.number().int().min(0).optional(), tier: z.string().optional() };
+const Facts = { open_important: z.number().int().min(0).optional(), tier: z.string().optional(), reviewed_head: z.string().optional() };
 const Verdict = z.union([z.object({ none: z.literal(true) }), z.object({ verdict: z.literal("pass"), ...Facts }), z.object({ verdict: z.literal("wait"), reasons: z.array(z.object({ text: z.string() })), ...Facts })]);
 type ReviewView = { review: Review; findings: number | null; tier: string | null };
 
@@ -50,7 +50,7 @@ async function stillApproved(gh: GitHub, owner: string, name: string, number: nu
   for (const r of rows) {
     const got = await gh.raw(`/repos/${owner}/${name}/pulls/${number}/reviews/${r.id}`);
     // A lookup that failed any other way is no answer: the state read fails rather than say the approval is gone.
-    if (got.status >= 300 && got.status !== 404) throw new HttpError(got.status, `GitHub ${got.status} for GET review ${r.id} of ${owner}/${name}#${number}: ${errorDetail(parse(got.body))}`);
+    if (got.status >= 300 && got.status !== 404) throw new HttpError(got.status, `GitHub ${got.status} for GET review ${r.id} of ${owner}/${name}#${number}: ${errorDetail(parse(got.body))}`, got.app !== undefined);
     if (got.status < 300 && z.looseObject({ state: z.string() }).safeParse(parse(got.body)).data?.state === "APPROVED") held = true;
     else await ctx.db.query("delete from app_approvals where repo = $1 and number = $2 and review_id = $3", [`${owner}/${name}`.toLowerCase(), number, r.id]);
   }
@@ -65,7 +65,7 @@ export async function reviewOf(ctx: HostApi, repo: string, number: number, head:
   // No code review module answers (turned off, or failed to load): no verdict, so nothing merges.
   if ("none" in v.data) return { review: { verdict: "wait", reasons: ["no code review module is on to give its verdict, and merging needs one"] }, findings: null, tier: null };
   const facts = { findings: v.data.open_important ?? null, tier: v.data.tier ?? null };
-  return v.data.verdict === "pass" ? { review: { verdict: "pass" }, ...facts } : { review: { verdict: "wait", reasons: v.data.reasons.map((r) => r.text) }, ...facts };
+  return v.data.verdict === "pass" ? { review: { verdict: "pass", reviewedHead: v.data.reviewed_head }, ...facts } : { review: { verdict: "wait", reasons: v.data.reasons.map((r) => r.text) }, ...facts };
 }
 const HostRefusal = z.object({ kind: z.literal("refused"), why: z.string() });
 
@@ -152,12 +152,54 @@ async function changedPaths(gh: GitHub, at: { owner: string; name: string; numbe
     if (all.files.some((f) => f.status === "renamed" && !f.previous_filename)) throw new Error("a renamed file has no source path");
     files.previousPaths = all.files.flatMap((f) => (f.previous_filename ? [f.previous_filename] : []));
     if (cut) {
-      files.nodes = all.files.map((f) => ({ path: f.filename, changeType: f.status === "renamed" ? "RENAMED" : null }));
+      files.nodes = all.files.map((f) => ({ path: f.filename, changeType: f.status === "renamed" ? "RENAMED" : f.status === "removed" ? "DELETED" : f.status === "added" ? "ADDED" : null }));
       files.pageInfo = { hasNextPage: all.cut };
     }
   } catch {
     files.previousPaths = undefined;
   }
+}
+
+/** A read GitHub refuses leaves the text unread, so a person can still approve; a timeout, an outage or a rate limit is asked again. */
+const unread = (err: unknown): undefined => {
+  if (err instanceof HttpError && err.status < 500 && err.status !== 408) return undefined;
+  throw err;
+};
+
+/** The exceptions file's text at `ref`; undefined where GitHub sends none. */
+async function exceptionsAt(gh: GitHub, at: { owner: string; name: string }, ref: string): Promise<string | undefined> {
+  const file = z.looseObject({ content: z.string(), encoding: z.literal("base64") }).safeParse(await gh.get(`/repos/${at.owner}/${at.name}/contents/${EXCEPTIONS}`, { ref }).catch(unread));
+  return file.success ? Buffer.from(file.data.content, "base64").toString("utf8") : undefined;
+}
+
+/** The exceptions file at the PR's merge base, never the base branch's tip: an entry the base changed since is not this PR's. */
+async function exceptionsBefore(gh: GitHub, at: { owner: string; name: string }, pr: NonNullable<NonNullable<MergeState["repository"]>["pullRequest"]>): Promise<string | undefined> {
+  const since = z.looseObject({ merge_base_commit: z.looseObject({ sha: z.string() }) }).safeParse(await gh.get(`/repos/${at.owner}/${at.name}/compare/${encodeURIComponent(pr.baseRefName)}...${pr.headRefOid}`, { per_page: 1 }).catch(unread));
+  return since.success ? exceptionsAt(gh, at, since.data.merge_base_commit.sha) : undefined;
+}
+
+/** For a PR that changes the exceptions file: its text at the merge base and at the head, for the merge rule to tell what it adds. */
+async function readExceptionsChange(gh: GitHub, at: { owner: string; name: string }, pr: NonNullable<NonNullable<MergeState["repository"]>["pullRequest"]>): Promise<void> {
+  const files = pr.files;
+  const node = files?.nodes.find((f) => f.path === EXCEPTIONS);
+  if (!files || pr.state !== "OPEN" || (!node && !files.previousPaths?.includes(EXCEPTIONS))) return;
+  // Deleted or renamed away, it adds nothing.
+  if (!node || node.changeType === "DELETED") {
+    files.exceptions = { base: "", head: "" };
+    return;
+  }
+  const added = node.changeType === "ADDED" || node.changeType === "RENAMED";
+  const [base, head] = await Promise.all([added ? "" : exceptionsBefore(gh, at, pr), exceptionsAt(gh, at, pr.headRefOid)]);
+  if (base !== undefined && head !== undefined) files.exceptions = { base, head };
+}
+
+/** `reviewOf` for a merge decision: where the PR changes the exceptions file and an older head was the last reviewed, the file as that head had it. */
+async function reviewForMerge(gh: GitHub, ctx: HostApi, at: { owner: string; name: string; number: number }, state: MergeState, head: string): Promise<ReviewView> {
+  const seen = await reviewOf(ctx, `${at.owner}/${at.name}`, at.number, head);
+  const exceptions = state.repository?.pullRequest?.files?.exceptions;
+  const older = seen.review !== "unchecked" && seen.review.verdict === "pass" && seen.review.reviewedHead !== head ? seen.review.reviewedHead : undefined;
+  if (exceptions && older) exceptions.reviewed = await exceptionsAt(gh, at, older);
+  return seen;
 }
 
 /** The merge state, a writer's opinions, the head's checks and the changed files paged in full. `contexts: false` skips paging
@@ -167,6 +209,7 @@ async function mergeStateOf(gh: GitHub, at: { owner: string; name: string; numbe
   const state = MergeState.parse(await gh.graphql("merge_state", { owner, name, number }));
   const pr = state.repository?.pullRequest;
   if (contexts && pr?.files) await changedPaths(gh, { owner, name, number }, pr.files);
+  if (contexts && pr) await readExceptionsChange(gh, { owner, name }, pr);
   // A writer's latest opinion past the first hundred: the same query, from its cursor (the rest of the state is read again, and unused).
   for (let page = 0; page < REVIEW_PAGES && pr?.latestOpinionatedReviews?.pageInfo?.hasNextPage; page++) {
     const more = MergeState.parse(await gh.graphql("merge_state", { owner, name, number, after: pr.latestOpinionatedReviews.pageInfo.endCursor })).repository?.pullRequest?.latestOpinionatedReviews;
@@ -307,7 +350,7 @@ async function remindedBetween(gh: GitHub, owner: string, name: string, n: numbe
   for (let page = 1; page <= NOTE_PAGES; page++) {
     const path = `/repos/${owner}/${name}/issues/${n}/comments`;
     const got = await gh.raw(path, { since: r.since, per_page: 100, page });
-    if (got.status >= 300) throw new HttpError(got.status, `GitHub ${got.status} for GET ${path}: ${errorDetail(parse(got.body))}`);
+    if (got.status >= 300) throw new HttpError(got.status, `GitHub ${got.status} for GET ${path}: ${errorDetail(parse(got.body))}`, got.app !== undefined);
     const rows = z.array(NoteRow).parse(parse(got.body));
     for (const c of rows.filter((x) => (x.body ?? "").startsWith(mark) && Date.parse(x.created_at) >= from && Date.parse(x.created_at) <= to)) {
       if (await writtenBy(gh, c, cache)) return true;
@@ -708,7 +751,7 @@ export const codehostReads: Record<string, Read> = {
       const pr = state.repository?.pullRequest;
       if (!pr) throw new Refused(`${owner}/${name}#${a.number} not found`);
       const open = pr.state === "OPEN";
-      const seen = open ? await reviewOf(ctx, `${owner}/${name}`, a.number, pr.headRefOid) : { review: "unchecked" as const, findings: null, tier: null };
+      const seen = open ? await reviewForMerge(gh, ctx, { owner, name, number: a.number }, state, pr.headRefOid) : { review: "unchecked" as const, findings: null, tier: null };
       const path = open ? await pathOf(gh, owner, name, state) : { queue: false };
       const comments = a.comments ? await openMemberComments(gh, ctx, owner, name, a.number, a.comments) : undefined;
       // The review threads still open (a repo may require them resolved to merge): each with the comment github_pr_thread_resolve names.
@@ -894,7 +937,7 @@ export const codehostWrites: Record<string, Write> = {
       const path = await pathOf(gh, owner, name, state);
       // GitHub's side first: a PR that can't merge anyway says why without asking code review.
       const pre = decide(state, a.head, "unchecked", path, a.stop_label);
-      const d = pre.do === "wait" && pre.why === UNCHECKED ? decide(state, a.head, (await reviewOf(ctx, `${owner}/${name}`, a.number, a.head)).review, path, a.stop_label) : pre;
+      const d = pre.do === "wait" && pre.why === UNCHECKED ? decide(state, a.head, (await reviewForMerge(gh, ctx, { owner, name, number: a.number }, state, a.head)).review, path, a.stop_label) : pre;
       if (d.do !== "merge") throw new Refused(`${d.do === "done" ? "done" : d.do}: ${owner}/${name}#${a.number} ${d.why}`);
       if ((await appApprovals(ctx, `${owner}/${name}`, a.number, a.head)).stale) throw new Refused(`wait: ${owner}/${name}#${a.number} ${STALE_APPROVAL}`);
       const { mark: kept, pr_id: _id, ...rest } = a;

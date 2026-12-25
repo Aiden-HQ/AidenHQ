@@ -222,13 +222,13 @@ test("a capability's argument hook and plan see the call's outside facts, and th
   const plain = { ...ref, attempt: AttemptId.parse("run-unbound") };
   expect(await s.host.tools.prepare(plain, { ...hold, ws, args: { probe: "x" } })).toEqual({ args: { probe: "x", seen: "none" } });
   expect(await s.host.tools.prepare(plain, { ...hold, ws, args: { probe: "refuse" } })).toMatchObject({ kind: "refused", why: "words from the module" });
-  // Bound, a hook's refusal and a plan's failure reach the run only in the kernel's words.
+  // Bound, a hook's refusal and a plan's transient failure reach the run only in the kernel's words; the plan keeps its retryable code.
   expect(await s.host.tools.prepare(ref, { ...hold, ws, args: { probe: "refuse" } })).toEqual({ kind: "refused", code: "capability_refused", why: "peer.hold refused the call" });
-  expect(await s.host.tools.render?.(ref, { ...hold, args: { probe: "fail" } })).toEqual({ kind: "refused", code: "capability_refused", why: "peer.hold refused the call" });
+  expect(await s.host.tools.render?.(ref, { ...hold, args: { probe: "fail" } })).toEqual({ kind: "refused", code: "plan_unavailable", why: "peer.hold could not be planned right now" });
   // So does a write that is no capability (a reply's own tool), from its hook or its plan.
   const note = { connection: "peer", tool: "note" };
   expect(await s.host.tools.prepare(ref, { ...note, ws, args: { probe: "refuse" } })).toEqual({ kind: "refused", code: "capability_refused", why: "peer.note refused the call" });
-  expect(await s.host.tools.render?.(ref, { ...note, args: {} })).toEqual({ kind: "refused", code: "capability_refused", why: "peer.note refused the call" });
+  expect(await s.host.tools.render?.(ref, { ...note, args: {} })).toEqual({ kind: "refused", code: "plan_unavailable", why: "peer.note could not be planned right now" });
   // A read whose module answers it refuses in its own words: the bound run reads only the kernel's.
   await s.q("update core.tools set outside = $2 where workspace_id = $1 and connection = 'svc' and tool = 'peek'", [s.ws, JSON.stringify({ version: 1, max: "anyone", credential: "owner", release: "conversation", consequential: false, transitions: [], args: { type: "object", properties: { day: { type: "string" } } }, releases: "x", result: { type: "object" } })]);
   try {

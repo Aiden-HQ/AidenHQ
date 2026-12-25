@@ -137,6 +137,11 @@ export type ScopeState = {
   coveredTo: Date | null;
   // Where the live page sequence under way began, committed with its paged cursor.
   seqFrom: Date | null;
+  // When the live walk last committed a page and the doorbell count that read saw: live keeps its cadence while a history walk waits.
+  liveAt: Date | null;
+  liveWakes: number;
+  // When a baseline history walk next runs after yielding, so live keeps its own cadence meanwhile.
+  historyRetryAt: Date | null;
   // Owed (C1): the earliest unproven point not yet claimed by a walk; one merged range to now.
   owedFrom: Date | null;
   historyDays: number;
@@ -160,13 +165,20 @@ export type ScopeState = {
 
 type SourceShape = { cursor: "time" | "token"; overlapMs: number };
 
+// While a history walk is pending, live is due on its own cadence, an unfinished live sequence, or a doorbell ring.
+const liveDue = (s: Pick<ScopeState, "state" | "everyMs" | "liveAt" | "liveWakes" | "seqFrom" | "wakes">, now: Date): boolean =>
+  s.state !== "history" || s.liveAt === null || s.seqFrom !== null
+    || (s.everyMs > 0 && now.getTime() - s.liveAt.getTime() >= s.everyMs) || (s.wakes ?? 0) > s.liveWakes;
+
 // Which walk a pass step reads. Live and a pending history walk take turns (`last` is the walk the previous step read), so
-// neither a busy live feed nor a long walk starves the other; a walk waiting out its own retry clock leaves live alone.
-// `held` are the walks that yielded and wait on their own clock inside this pass: the other walk goes on.
-export function walkOf(s: Pick<ScopeState, "state" | "resync">, o: { liveDone: boolean; last?: Walk | undefined; now: Date; held?: readonly Walk[] | undefined }): Walk | undefined {
+// neither a busy live feed nor a long walk starves the other; while a history walk is pending, live runs only when its own
+// cadence is due, an earlier live sequence is unfinished, or the doorbell rang. `held` are the walks that yielded and wait on
+// their own clock inside this pass: the other walk goes on.
+export function walkOf(s: Pick<ScopeState, "state" | "resync" | "everyMs" | "liveAt" | "liveWakes" | "seqFrom" | "wakes" | "historyRetryAt">, o: { liveDone: boolean; last?: Walk | undefined; now: Date; held?: readonly Walk[] | undefined }): Walk | undefined {
   const held = o.held ?? [];
-  const live = !o.liveDone && !held.includes("live");
-  const history = s.state === "history" && !(s.resync?.retryAt !== undefined && Date.parse(s.resync.retryAt) > o.now.getTime()) && !held.includes("history");
+  const live = !o.liveDone && liveDue(s, o.now) && !held.includes("live");
+  const retry = s.resync?.retryAt !== undefined ? Date.parse(s.resync.retryAt) : s.historyRetryAt?.getTime();
+  const history = s.state === "history" && !(retry !== undefined && retry > o.now.getTime()) && !held.includes("history");
   if (history && (!live || o.last === "live")) return "history";
   return live ? "live" : undefined;
 }
@@ -213,8 +225,9 @@ export type ScopeEvent =
   // S2: the pass's first step took the live cursor (and the history cursor when history is wanted).
   | { kind: "started"; run: string; live: Cursor; history: Cursor | null; liveSince: Date }
   // S3 (+ S6b): a page of `walk` committed. `fetchedAt` is when the page's fetch began; `seqFrom` when the live page sequence
-  // it ends began (unknown when the sequence started in an earlier pass). `unread`: the module read nothing from the vendor.
-  | { kind: "committed"; run: string; walk: Walk; next: Cursor | undefined; done: boolean; high: Date | null; fetchedAt: Date; seqFrom?: Date | undefined; lost?: { from: string; to: string; why?: string | undefined }[]; unread?: true }
+  // it ends began (unknown when the sequence started in an earlier pass); `wakes` the doorbell count the live read began at.
+  // `unread`: the module read nothing from the vendor.
+  | { kind: "committed"; run: string; walk: Walk; next: Cursor | undefined; done: boolean; high: Date | null; fetchedAt: Date; seqFrom?: Date | undefined; wakes?: number; lost?: { from: string; to: string; why?: string | undefined }[]; unread?: true }
   // S4: the history listing was refused; its page restarts inside the same frozen range.
   | { kind: "repaired"; run: string; cursor: Cursor }
   // S4: a walk's page cursor was refused; its listing restarts from page 1 with the same head and no gap.
@@ -244,9 +257,9 @@ export type ScopeEvent =
   // scope's activation, coverage and debt for its return.
   | { kind: "retired"; purge: boolean; why?: string; bulk?: boolean; gap?: Date | null }
   // S9: the pass ended; `unfinished` when a walk stopped before `done`.
-  // `wakes`: the doorbell count the pass saw before its last live read.
   // `walkYieldMs`: a recovery walk yielded for its own clock, leaving live polling on its cadence.
-  | { kind: "ended"; run: string; unfinished: boolean; delayMs?: number; walkYieldMs?: number; wakes?: number }
+  // `liveWaitMs`/`historyWaitMs`: how long a yielded walk of that kind is held; `delayMs`: the account's own wait.
+  | { kind: "ended"; run: string; unfinished: boolean; delayMs?: number; walkYieldMs?: number; liveWaitMs?: number; historyWaitMs?: number }
   // S10: the run died without ending the pass.
   | { kind: "lost"; run: string }
   // A run that found its account paused before reading anything gives the scope back: no pass happened, so none is recorded,
@@ -286,7 +299,7 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
     const back = s && s.owedFrom !== null;
     return {
       state: {
-        state: "starting", retire: e.retire, liveSince: back ? s.liveSince : null, live: null, history: null, highCommitted: null, coveredTo: back ? s.coveredTo : null, seqFrom: null,
+        state: "starting", retire: e.retire, liveSince: back ? s.liveSince : null, live: null, history: null, highCommitted: null, coveredTo: back ? s.coveredTo : null, seqFrom: null, liveAt: null, liveWakes: 0, historyRetryAt: null,
         owedFrom: minDate(back ? s.owedFrom : null, e.owe), historyDays: e.historyDays, pageRestarts: [], baselineFrom: back ? s.baselineFrom : (e.owe ?? null), baselineCursor: back ? s.baselineCursor : null, everyMs: e.everyMs, resync: null, nextAt: now, liveRun: null, fails: 0,
         lastError: null, auth: null, retiredAt: null,
       },
@@ -322,7 +335,7 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
         const cursor = e.next ?? (s.live && e.done ? dropPage(s.live) : s.live);
         // Coverage moves only when a read sequence finished, to where it began.
         const covered = e.done && !e.unread && e.seqFrom ? maxDate(s.coveredTo, e.seqFrom) : s.coveredTo;
-        next = { ...next, live: cursor, highCommitted: maxDate(s.highCommitted, e.high), coveredTo: covered, seqFrom: e.done ? null : (e.seqFrom ?? s.seqFrom) };
+        next = { ...next, live: cursor, highCommitted: maxDate(s.highCommitted, e.high), coveredTo: covered, seqFrom: e.done ? null : (e.seqFrom ?? s.seqFrom), liveAt: now, ...(e.wakes === undefined ? {} : { liveWakes: e.wakes }) };
       } else if (e.done) {
         // A walk that read nothing cannot claim the range was resynced; it ends the walk and leaves any open gap for Resync.
         if (s.resync && !e.unread) {
@@ -330,10 +343,10 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
           effects.push({ kind: "event", event: "source.resynced", body: { from: s.resync.from, to: s.resync.to } }, { kind: "resolve_window", from: s.resync.from, to: s.resync.to, except });
           effects.push({ kind: "disposition", d: { outcome: "resynced", why: `resynced ${s.resync.from} to ${s.resync.to}`, detail: { from: s.resync.from, to: s.resync.to } } });
         }
-        next = { ...next, state: "live", history: null, resync: null };
+        next = { ...next, state: "live", history: null, resync: null, historyRetryAt: null };
       } else {
         const { retryAt: _r, fails: _f, ...walk } = s.resync ?? { from: "", to: "" };
-        next = { ...next, history: e.next ?? s.history, resync: s.resync ? { ...walk, ...(lost.length && s.resync.owed ? { lost: [...(s.resync.lost ?? []), ...lost.map(({ from, to }) => ({ from, to }))] } : {}) } : null };
+        next = { ...next, history: e.next ?? s.history, historyRetryAt: null, resync: s.resync ? { ...walk, ...(lost.length && s.resync.owed ? { lost: [...(s.resync.lost ?? []), ...lost.map(({ from, to }) => ({ from, to }))] } : {}) } : null };
       }
       for (const l of lost) {
         effects.push({ kind: "disposition", d: { outcome: "window_expired", why: l.why ?? `the vendor can no longer list ${l.from} to ${l.to}`, detail: { from: l.from, to: l.to } } });
@@ -383,7 +396,7 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
     case "claim": {
       if (!mine || s.state !== "live" || s.owedFrom === null || s.resync !== null) return { refused: "nothing to claim" };
       const from = s.owedFrom.toISOString();
-      return { state: { ...s, state: "history", history: { kind: "time", high: from }, resync: { from, to: e.to.toISOString(), id: e.id, owed: true, lost: [], startedAt: now.toISOString() }, owedFrom: null }, effects: [] };
+      return { state: { ...s, state: "history", history: { kind: "time", high: from }, historyRetryAt: null, resync: { from, to: e.to.toISOString(), id: e.id, owed: true, lost: [], startedAt: now.toISOString() }, owedFrom: null }, effects: [] };
     }
     case "walkFailed": {
       if (!mine || s.state !== "history" || !s.resync) return { refused: "superseded" };
@@ -453,7 +466,7 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
       // A kept cursor keeps its checkpoints.
       // A starting scope keeps any range it already owes (Day 0, or created after activation): its rebuild is a silent
       // baseline, and the recovery walk reads the debt afterward.
-      return { state: { ...s, state: e.history ? "history" : "live", liveSince: e.liveSince, live: e.live, seqFrom: e.kept ? s.seqFrom : null, history: e.history, pageRestarts: [], baselineCursor: null, baselineFrom: e.history ? new Date(e.from) : s.baselineFrom, resync: e.history ? { from: e.from, to: e.to, startedAt: now.toISOString() } : null, nextAt: now, liveRun: null, highCommitted: e.kept ? s.highCommitted : null, coveredTo: e.kept ? s.coveredTo : null, owedFrom: e.kept || s.state === "starting" ? s.owedFrom : null, fails: 0, lastError: null, auth: null, retiredAt: null }, effects: [] };
+      return { state: { ...s, state: e.history ? "history" : "live", liveSince: e.liveSince, live: e.live, seqFrom: e.kept ? s.seqFrom : null, liveAt: null, liveWakes: 0, historyRetryAt: null, history: e.history, pageRestarts: [], baselineCursor: null, baselineFrom: e.history ? new Date(e.from) : s.baselineFrom, resync: e.history ? { from: e.from, to: e.to, startedAt: now.toISOString() } : null, nextAt: now, liveRun: null, highCommitted: e.kept ? s.highCommitted : null, coveredTo: e.kept ? s.coveredTo : null, owedFrom: e.kept || s.state === "starting" ? s.owedFrom : null, fails: 0, lastError: null, auth: null, retiredAt: null }, effects: [] };
     }
     case "retired": {
       if (s.state === "retired") return { refused: "already retired" };
@@ -467,36 +480,36 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
       // A silent baseline in flight (no owed walk) keeps its cursor while the scope is retired: its return resumes the
       // walk, so the records it had not reached are still read. A purge forgets it with the rows.
       const baselineCursor = e.gap !== undefined && !e.purge && s.resync === null ? s.history : null;
-      return { state: { ...s, state: "retired", retiredAt: now, liveRun: null, nextAt: null, history: null, resync: null, pageRestarts: [], baselineCursor, auth: null, owedFrom }, effects };
+      return { state: { ...s, state: "retired", retiredAt: now, liveRun: null, nextAt: null, history: null, historyRetryAt: null, resync: null, pageRestarts: [], baselineCursor, auth: null, owedFrom }, effects };
     }
     case "ended": {
       if (!mine) return { refused: "superseded" };
-      if (s.state === "history" && s.resync !== null && e.walkYieldMs !== undefined) {
-        const until = new Date(now.getTime() + e.walkYieldMs);
-        const cadence = s.everyMs === 0 ? null : new Date(now.getTime() + s.everyMs);
-        const woken = e.wakes !== undefined && (s.wakes ?? 0) > e.wakes ? now : null;
-        // A live read unfinished beside the walk yields sooner than the walk's own clock.
-        const pending = e.delayMs !== undefined && Number.isFinite(e.delayMs) ? new Date(now.getTime() + Math.max(1, e.delayMs)) : null;
-        const next = minDate(cadence, until, woken, pending);
-        const held = s.nextAt && s.nextAt > now ? s.nextAt.getTime() : 0;
-        const nextAt = next ? new Date(Math.max(next.getTime(), held)) : next;
-        return {
-          state: { ...s, resync: { ...s.resync, retryAt: until.toISOString() }, liveRun: null, nextAt },
-          effects: [{ kind: "ingest_run", status: null, finished: !e.unfinished }],
-        };
-      }
-      const cadence = e.unfinished ? now : s.everyMs === 0 ? null : new Date(now.getTime() + s.everyMs);
+      // A history walk that yielded waits on its own clock; live keeps its cadence meanwhile.
+      const until = s.state === "history" && e.walkYieldMs !== undefined ? new Date(now.getTime() + e.walkYieldMs) : undefined;
+      const pendingWake = (s.wakes ?? 0) > s.liveWakes;
+      const cadence = s.everyMs > 0 && s.liveAt !== null ? new Date(s.liveAt.getTime() + s.everyMs) : null;
+      const liveNext = s.state === "history"
+        ? liveDue(s, now)
+          ? new Date(now.getTime() + (e.liveWaitMs ?? 0))
+          : cadence
+        : e.unfinished || pendingWake ? new Date(now.getTime() + (e.liveWaitMs ?? 0))
+        : s.everyMs === 0 ? null : new Date(now.getTime() + s.everyMs);
+      // A recovery walk keeps its retry clock in `resync`; a baseline walk keeps it in `historyRetryAt`.
+      const saved = s.state === "history" ? s.resync?.retryAt ?? s.historyRetryAt?.toISOString() : undefined;
+      const retryAt = until ?? (saved !== undefined ? new Date(saved) : null);
+      const historyNext = s.state !== "history" ? null
+        : e.historyWaitMs !== undefined ? new Date(now.getTime() + Math.max(1, e.historyWaitMs))
+        : retryAt !== null && retryAt > now ? retryAt : now;
       // Owed work with no walk in flight is due now (a walk to claim); a walk waiting out its own retry is due when that ends,
       // and debt that came meanwhile waits for it (the walk's end claims it).
-      const owed = s.owedFrom !== null && s.resync === null && s.state !== "needs_authorization" ? now : null;
-      const walk = s.resync?.retryAt !== undefined ? new Date(s.resync.retryAt) : null;
-      // The doorbell rang after the pass last read the live feed: what it announced is read by the next pass, now.
-      const woken = e.wakes !== undefined && (s.wakes ?? 0) > e.wakes ? now : null;
-      const next = minDate(cadence, owed, walk, woken);
+      const owed = s.state === "live" && s.owedFrom !== null && s.resync === null ? now : null;
+      const next = minDate(liveNext, historyNext, owed);
       // A vendor that asked for a pause on a good page, or a rate limit this scope met, is not called again before it.
       const held = s.nextAt && s.nextAt > now ? s.nextAt.getTime() : 0;
       const nextAt = next ? new Date(Math.max(next.getTime(), held, e.delayMs ? now.getTime() + e.delayMs : 0)) : next;
-      return { state: { ...s, liveRun: null, nextAt }, effects: [{ kind: "ingest_run", status: null, finished: !e.unfinished }] };
+      const resync = until !== undefined && s.resync !== null ? { ...s.resync, retryAt: until.toISOString() } : s.resync;
+      const historyRetryAt = until !== undefined && s.resync === null ? until : s.historyRetryAt;
+      return { state: { ...s, resync, historyRetryAt, liveRun: null, nextAt }, effects: [{ kind: "ingest_run", status: null, finished: !e.unfinished }] };
     }
     case "released": {
       if (!mine) return { refused: "superseded" };

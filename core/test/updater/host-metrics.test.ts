@@ -1,7 +1,7 @@
 // The host's container metrics leave the machine as labels (Prometheus keeps them, every agent the monitoring connection serves can
 // query them): a crashed container's log tail is masked before it is published. Driven through wire's host-metrics round.
 import { expect, test } from "bun:test";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { wire } from "../../src/updater/index.ts";
@@ -18,6 +18,18 @@ const crashed = {
   Config: { Image: "img", Labels: { "com.docker.compose.project": "aidenhq", "com.docker.compose.service": "kernel" } },
 };
 
+/** The settings the kernel last pushed, with monitoring on or off. */
+const monitoring = (dir: string, on: boolean) => writeFileSync(join(dir, "config.json"), JSON.stringify({ auto_update: true, timezone: "UTC", deadman_url: null, foreign_enabled: on ? ["monitoring"] : [], revision: "" }));
+
+test("with monitoring off a round runs nothing", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "host-metrics-"));
+  monitoring(dir, false);
+  const ran: string[] = [];
+  const exec: Exec = async (argv) => (ran.push(argv.join(" ")), { code: 0, out: "", err: "" });
+  await wire({ source: source(), dir, say: () => {}, exec }).hostMetrics();
+  expect(ran).toEqual([]);
+});
+
 /** One metrics round whose crashed container logged `logs`; returns the tail label that was published. */
 async function publishedTail(logs: string): Promise<string> {
   const dir = mkdtempSync(join(tmpdir(), "host-metrics-"));
@@ -30,6 +42,7 @@ async function publishedTail(logs: string): Promise<string> {
     if (key === "docker logs") return { code: 0, out: logs, err: "" };
     throw new Error(`unexpected ${argv.join(" ")}`);
   };
+  monitoring(dir, true);
   await wire({ source: source(), dir, say: () => {}, exec }).hostMetrics();
   const line = readFileSync(join(dir, "containers.prom"), "utf8").split("\n").find((l) => l.startsWith("aidenhq_container_last_exit") && l.includes(`id="/system.slice/docker-c1.scope"`)) ?? "";
   return line.match(/tail="((?:\\.|[^"])*)"/)?.[1] ?? "";

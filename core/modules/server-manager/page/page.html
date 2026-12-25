@@ -358,6 +358,17 @@
     drawn = true;
   }
 
+  // The SSH service starts with the first saved server, so it may not answer yet: say so and ask again for a minute.
+  let startingSince = 0;
+  const note = (title, text, ...more) => $("rows").replaceChildren(h("div", { className: "card" }, h("div", { className: "empty", role: "status" }, h("b", { textContent: title + " " }), text, ...more)));
+  function starting(why) {
+    startingSince ||= Date.now();
+    if (Date.now() - startingSince < 60000) { note("Starting the server manager…", "This takes a few seconds the first time. Your servers appear here by themselves."); return setTimeout(load, 2000); }
+    const again = h("button", { type: "button", className: "primary", textContent: "Try again" });
+    again.addEventListener("click", () => { startingSince = 0; load(); });
+    note("The server manager didn't start.", why + " ", again);
+  }
+
   async function load() {
     try {
       cfg = await tool("server_manager_config", {});
@@ -372,7 +383,10 @@
       drafts = {}; added = []; lastGood = { drafts: {}, removing: new Set(), added: [] }; removing = new Set(); proposedBefore = false; discardRefused = false; draw();
       $("discardbtn").hidden = !saved.length;
       if (saved.length) say(`${saved.length === 1 ? "A saved server has a problem and isn't listed" : saved.length + " saved servers have problems and aren't listed"}: ${saved.map((p) => `${p.field} ${p.message}`).join("; ")}. Edits are held until you remove it: this page won't drop it unseen.`, true);
-    } catch (e) { say(e.message, true); }
+    } catch (e) {
+      if (String(e.message).includes("did not answer")) return starting(e.message);
+      say(e.message, true);
+    }
   }
   start("server-manager", load);
 </script>

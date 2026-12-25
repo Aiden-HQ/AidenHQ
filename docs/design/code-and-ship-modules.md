@@ -17,6 +17,7 @@ Smaller code-host modules: github, ship, maintainer, design, approval-carry and 
 ## Ship, the Maintainer and Design pages
 
 - Ship, the Maintainer and Design (`core/modules/{ship,maintainer,design}/`) each serve a board page (`src/page.html`, `pages:` in the manifest) over their own tools: Ship's (`ship_config`, `ship_status`, `ship_propose`) holds one repo's draft at a time plus the kill switch (`ship_propose` proposes one repo per call; an agent's `ship_configure` saves); the Maintainer's edits `maintainer_repos` (the github module's setting) whole through `maintainer_configure` (a read that only proposes); Design's (UI testing) lists apps with their last pass, starts and stops passes, shows recent runs and proposes the whole apps list through `design_configure` (a read that only proposes), with the `ui_logins` sign-ins panel limited to the fields the secret's shape holds. The frame route inlines the page kit (`src/board/page-kit.css|js`) and `ModuleView.tsx` answers a frame's tool call as an MCP result (`structuredContent`), which the kit reads.
+- A wait only a person's review ends (Ship's `approval` waits; which supply-chain exception changes are one: [supply-chain](../operations/supply-chain.md)) on a fleet PR (a task's, the owner's app code, Dependabot's) is told to the owner once per head as a `decision` notice with the PR's link, since GitHub's own review request can reach nobody; a member's PR handed to Ship is the team's ordinary review and pages no one.
 
 ## Approval carry-forward
 

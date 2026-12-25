@@ -46,7 +46,7 @@ const RETRYABLE_CALLS = new Set(["github:github.github_product_issue"]);
 
 export type Keyed = { effect: Effect; n: number; result?: ToolResult };
 export type KeyOf = (position: string, n: number) => string;
-export const refusedResult = (r: Refusal): ToolResult => ({ kind: "refused", code: r.code, why: r.why });
+export const refusedResult = (r: Refusal): ToolResult => ({ kind: "refused", code: r.code, why: r.why, ...(r.retryAt === undefined ? {} : { retryAt: r.retryAt }) });
 
 
 export type ApplyCtx = {
@@ -605,8 +605,8 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
         // A retryable result for a named call stays with the module that hears `call.outcome`; any other failure leaves its
         // refused disposition for operators.
         const tracked = RETRYABLE_CALLS.has(`${s.module}:${e.connection}.${e.tool}`);
-        const retryable = e.ref !== undefined && tracked
-          && (result?.kind === "unknown" || (result?.kind === "refused" && result.code === "spend_limit"));
+        const retryable = (result?.kind === "refused" && result.code === "plan_unavailable")
+          || (e.ref !== undefined && tracked && (result?.kind === "unknown" || (result?.kind === "refused" && result.code === "spend_limit")));
         if (result && result.kind !== "ok" && !retryable) await refused(e, `${e.connection} ${e.tool} ${result.kind === "refused" ? `refused (${result.code}): ${result.why}` : result.kind === "failed" ? `failed: ${result.error}` : "delivery unknown"}`);
         // The module hears how a call it named (`ref`) ended: its own emitted event, once per effect.
         if (result && e.ref !== undefined) {

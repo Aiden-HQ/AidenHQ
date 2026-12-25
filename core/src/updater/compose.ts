@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { CoreManifest } from "./decide.ts";
-import { reserveBytes, type ModuleServiceSpec } from "../kinds/index.ts";
+import { reserveBytes, type ModuleServiceSpec, idleServices } from "../kinds/index.ts";
 import { TRUSTED_WEB, trustedOf, type TrustedWeb } from "./trusted-web.ts";
 import { hasModuleNetwork, isModuleServices, moduleNetwork, placeModuleServices, renderModuleServices, vaultFiles } from "./module-services.ts";
 
@@ -297,7 +297,9 @@ export function planCompose(m: CoreManifest, e: Exposure | Gateway, o: { launche
       stop_grace_period: "120s",
       env_file: [`${paths.opt}/postgres.env`],
       volumes: [`${paths.data}/postgres:/var/lib/postgresql`],
-      healthcheck: { test: ["CMD-SHELL", 'pg_isready -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"'], interval: "2s", timeout: "3s", retries: 30 },
+      // Each check is a new process in the container: every 2 s only while starting (start_period's failures count nothing), then
+      // every 30 s. A start still failing after 150 s (start_period, then retries) is unhealthy.
+      healthcheck: { test: ["CMD-SHELL", 'pg_isready -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"'], start_period: "60s", start_interval: "2s", interval: "30s", timeout: "3s", retries: 3 },
       networks: ["internal"],
       logging: log,
     },
@@ -404,6 +406,9 @@ export function planCompose(m: CoreManifest, e: Exposure | Gateway, o: { launche
       for (const v of r.volumes) named[v] = {};
       continue;
     }
+    // An adapter nobody has linked yet (on demand) is left out; its data volume stays on the host.
+    const adapter = Foreign.safeParse(m.foreign[name]).data?.adapter?.service;
+    if (adapter && idleServices(o.foreignEnv?.[name]).has(adapter)) continue;
     const f = foreignService(m, name, paths, o.workspace, o.foreignEnv?.[name]);
     services[name] = f.service;
     for (const v of f.volumes) named[v] = {};

@@ -29,8 +29,8 @@ Part 3; [conventions-code.md](conventions-code.md) (rule ids, how to cite them) 
   - A package the distro marks no-DSA never reaches its security pocket, so the build-time upgrade cannot clear its
     CVEs. That package may be pinned from the release's backports pocket in that image's Dockerfile, for that source
     package only, with its `# apt-source:` line, exact versions and a `.github/supply-chain-exceptions.yaml` entry; its
-    pin, source line and lint allowance are removed once the distro ships the fix. `core/Dockerfile`'s curl pin is the
-    one such exception.
+    pin, source line and lint allowance are removed once the distro ships the fix. The curl pins in `core/Dockerfile` and
+    `core/modules/browser/service/Dockerfile` are the two such exceptions.
   - Dependabot (cooldown 7), `npm-age.ts` and `pins.ts` (CI; exceptions in `.github/supply-chain-exceptions.yaml`, read
     from the head; a pin that can't be dated is a warning) and gitleaks (`.gitleaks.toml`) enforce it. The scripts live
     once, in the app CI template; `scripts/sync-shared.ts` copies `best-version.ts` to the github service.

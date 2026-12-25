@@ -13,7 +13,7 @@ const flush = async () => {
   for (let i = 0; i < 20; i++) await act(async () => void (await until(5)));
 };
 
-type Answer = [number, unknown];
+type Answer = [number, unknown] | Promise<[number, unknown]>;
 async function open(routes: Record<string, (body: unknown) => Answer>, phone = false) {
   const sent: { method: string; path: string; body: unknown }[] = [];
   stubGlobal("fetch", vi.fn(async (url: string, init?: { method?: string; body?: string }) => {
@@ -21,7 +21,7 @@ async function open(routes: Record<string, (body: unknown) => Answer>, phone = f
     const method = init?.method ?? "GET";
     const body = init?.body ? JSON.parse(init.body) : undefined;
     sent.push({ method, path, body });
-    const [status, json] = routes[`${method} ${path}`]?.(body) ?? [404, { code: "nope", why: "no such route" }];
+    const [status, json] = await (routes[`${method} ${path}`]?.(body) ?? [404, { code: "nope", why: "no such route" }]);
     return { ok: status < 400, status, text: async () => JSON.stringify(json) };
   }));
   // The dialog's 2 s polls run at once: the sequence is what is tested, not the clock.
@@ -78,5 +78,69 @@ describe("pairing", () => {
     await flush();
     expect(d.el.querySelector("output")?.textContent).toBe("ABCD-EFGH");
     expect(d.sent.find((s) => s.body && (s.body as { phone?: string }).phone)?.body).toMatchObject({ phone: "+447700900123" });
+  });
+
+  it("says the service is starting, follows with the code by itself, and offers Try again when the start fails", async () => {
+    let up = false;
+    let failed = true;
+    const d = await open({
+      [`POST ${C}/connect`]: () => [200, up ? { pair: { kind: "qr", value: "tg://login?token=1", interval: 2 } } : { starting: true }],
+      [`GET ${C}/pair`]: () => [200, up ? step("qr") : failed ? { state: "start_failed", why: "It didn't start: its image could not be pulled" } : { state: "starting" }],
+    });
+    const button = (label: string) => [...d.el.querySelectorAll("button")].find((b) => b.textContent === label);
+    expect(d.el.textContent).toContain("It didn't start: its image could not be pulled");
+    failed = false;
+    await act(async () => button("Try again")!.click());
+    await flush();
+    expect(d.el.textContent).toContain("Starting up.");
+    up = true;
+    await flush();
+    expect(d.el.querySelector("svg.devsign-qr")).not.toBeNull();
+  });
+
+  it("offers a new code when the adapter stops answering mid-pairing and stays gone", async () => {
+    let gone = false;
+    const d = await open({
+      [`POST ${C}/connect`]: () => [200, { pair: { kind: "qr", value: "tg://login?token=1", interval: 2 } }],
+      [`GET ${C}/pair`]: () => [200, gone ? { state: "start_failed", why: "It didn't start within 2 minutes." } : step("qr")],
+    });
+    gone = true;
+    await flush();
+    expect(d.el.querySelector("svg.devsign-qr")).not.toBeNull();
+    const at = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => at + 61_000);
+    await flush();
+    expect(d.el.textContent).toContain("Couldn't check the sign-in.");
+  });
+
+  it("asks for the start one request at a time, so one late ready reply shows one code", async () => {
+    let up = false;
+    const held: (() => void)[] = [];
+    const d = await open({
+      [`POST ${C}/connect`]: () => [200, up ? { pair: { kind: "qr", value: "tg://login?token=1", interval: 2 } } : { starting: true }],
+      [`GET ${C}/pair`]: () => (up ? [200, step("qr")] : new Promise<[number, unknown]>((answer) => held.push(() => answer([200, step("qr")])))),
+    });
+    // Several intervals pass while the first request is slow.
+    await flush();
+    expect(held.length).toBe(1);
+    up = true;
+    await act(async () => held.forEach((answer) => answer()));
+    await flush();
+    expect(d.sent.filter((s) => s.path === `${C}/connect`)).toHaveLength(2);
+    expect(d.el.querySelector("svg.devsign-qr")).not.toBeNull();
+  });
+
+  it("asks again when a startup request never answers", async () => {
+    let asked = 0;
+    let up = false;
+    const d = await open({
+      [`POST ${C}/connect`]: () => [200, up ? { pair: { kind: "qr", value: "tg://login?token=1", interval: 2 } } : { starting: true }],
+      [`GET ${C}/pair`]: () => (++asked === 1 ? new Promise<[number, unknown]>(() => {}) : [200, step("qr")]),
+    });
+    up = true;
+    const at = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => at + 11_000);
+    await flush();
+    expect(d.el.querySelector("svg.devsign-qr")).not.toBeNull();
   });
 });

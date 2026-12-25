@@ -9,7 +9,7 @@ import { DUE, problemCalls, problemsOwed } from "./upgrade.ts";
 // with the unit's own transaction, and the pass's answer includes the one `github.due` that continues what remains.
 
 const StoredEffect = z.discriminatedUnion("kind", [
-  z.object({ position: z.string(), kind: z.literal("call"), connection: z.string(), tool: z.string(), args: z.unknown(), ref: z.string().optional() }),
+  z.object({ position: z.string(), kind: z.literal("call"), connection: z.string(), tool: z.string(), args: z.unknown(), ref: z.string().optional(), key: z.string().min(3).max(200).optional(), of: z.array(z.string()).optional() }),
   z.object({ position: z.string(), kind: z.literal("emit"), event: z.string(), body: z.unknown() }),
 ]);
 const storedEffects = (v: unknown): Effect[] => z.array(StoredEffect).parse(v);

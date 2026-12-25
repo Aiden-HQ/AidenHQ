@@ -32,11 +32,14 @@ export type WorkDeps = {
   waits?(task: TaskId): Promise<boolean>;
   // Whether a model has ever worked on the install. Until one has, no agent run starts and routines file nothing: what is
   // owed waits, and starts on the next pass after one works. A model that stops later pauses runs as ever. Absent, one has.
-  modelWorked?(tx: Tx, ws: WorkspaceId): Promise<boolean>;
+  // The SQL condition on a workspace expression, so what waits for a model is not due either.
+  modelWorked?(ws: string): string;
 };
 export type W = WorkDeps & { tx: Tx; ws: WorkspaceId };
+/** The SQL condition that a model has worked in workspace `ws`. */
+export const modelWorkedSql = (d: Pick<WorkDeps, "modelWorked">, ws: string): string => d.modelWorked?.(ws) ?? "true";
 /** True while the install still waits for its first working model (`modelWorked`). */
-export const awaitsModel = async (w: W): Promise<boolean> => (w.modelWorked ? !(await w.modelWorked(w.tx, w.ws)) : false);
+export const awaitsModel = async (w: W): Promise<boolean> => (w.modelWorked ? (await w.tx.query(`select ${w.modelWorked("$1::uuid")} as worked`, [w.ws])).rows[0]?.worked !== true : false);
 export const AttemptInput = z.object({ ws: WorkspaceId, agent: AgentId, task: TaskId, item: z.string() });
 
 const big = z.coerce.bigint();

@@ -426,13 +426,14 @@ test("a lease that expired under a slow keeper is its holder's until another run
     await s.api.keep();
     const [l] = s.pusher.listens;
     if (!l) throw new Error("listen did not start");
+    // The keeper's renewal has not landed for longer than the lease, and nobody else has taken it.
+    await s.w.q("update core.source_accounts set lease_until = now() - interval '1 second' where source = 'test'");
+    s.w.clock.offsetMs += 61_000;
+    expect(l.holds()).toBe(true);
+    expect(await s.listenPush(message(nowTs()))).toEqual({ committed: true });
+    // Started only now: a runtime's keeper takes an expired lease as soon as it boots.
     const other = await secondRuntime(s);
     try {
-      // The keeper's renewal has not landed for longer than the lease, and nobody else has taken it.
-      await s.w.q("update core.source_accounts set lease_until = now() - interval '1 second' where source = 'test'");
-      s.w.clock.offsetMs += 61_000;
-      expect(l.holds()).toBe(true);
-      expect(await s.listenPush(message(nowTs()))).toEqual({ committed: true });
       // Now the other runtime takes it: the first one's pushes are refused at once, and its next pass ends the listen.
       other.clock.offsetMs += 61_000;
       await other.api.keep();
@@ -489,6 +490,8 @@ test("a route's body cap holds whether or not the length is declared", async () 
 
 test("one lease holder", async () => {
   const s = await setup();
+  // The first runtime holds the lease before there is another to take it: each keeper passes as its runtime starts.
+  await s.api.keep();
   const { core: second, api: api2, pusher: other, clock } = await secondRuntime(s);
   try {
     await s.api.keep();

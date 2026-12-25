@@ -52,7 +52,7 @@ bot is never shared (a bot token is the app's one install in a workspace), so ad
    answer within the connection's own time is unavailable, and a caller's end is no evidence. One unavailable exchange is a blip and changes nothing: the connection reads "Not answering" only once two in a row found no answer with no answer between (counted in memory per connection, so a restart forgets it; any answer resets it). A refused sign-in (unauthorized) is never counted: it asks for a reconnect at once. A 401 renews the exact credential
    sent, once, under its account lock: a read goes again with the replacement, a write never does. An unavailable vendor reads
    "Not answering, retrying" (no Reconnect); the minute pass rechecks it four at a time, 30 s each, backing off 1 to 30 minutes.
-   After 24 hours it reads "Not answering" under Needs you, and the owner hears once a day. A saved token or a refresh is
+   After 24 hours it reads "Not answering" under Needs you, and the owner is told once per outage; after that it shows on the Connections page alone. A saved token or a refresh is
    never proof it is back: a probe, an MCP tool list, an adapter's pairing or a real call is.
 
 A fresh install shows each vendor with its honest path: "Sign in" where possible, else "Create a small app" with the

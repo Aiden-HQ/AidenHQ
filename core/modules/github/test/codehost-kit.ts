@@ -37,10 +37,10 @@ export function branchPrs(r: Seen, prs: (branch: string) => { number: number; re
 }
 export const isBranchQuery = (r: Seen) => path(r) === "/graphql" && String(json(r).query).includes("associatedPullRequests");
 
-// Code review as the merge rule reads it: PR 8 still has open findings, every other PR passes.
+// Code review as the merge rule reads it: PR 8 still has open findings, PR 13 passes on the review of an older head, the others on their own.
 export const REVIEW = {
   manifest: "provides: [review_gate]\nworker: { entry: src/main.ts }",
-  main: `export default { ops: { review: (rest, input) => input.number === 8 ? { verdict: "wait", reasons: [{ code: "open_findings", text: "2 open findings" }] } : input.number === 12 ? { verdict: "wait", reasons: [{ code: "findings", text: "2 important findings open" }], open_important: 2, tier: "sensitive" } : { verdict: "pass", reasons: [] } } };`,
+  main: `export default { ops: { review: (rest, input) => input.number === 8 ? { verdict: "wait", reasons: [{ code: "open_findings", text: "2 open findings" }] } : input.number === 12 ? { verdict: "wait", reasons: [{ code: "findings", text: "2 important findings open" }], open_important: 2, tier: "sensitive" } : { verdict: "pass", reasons: [], reviewed_head: input.number === 13 ? "f".repeat(40) : input.head } } };`,
 };
 
 // A module that merges from its own code (Ship): the merge is the code host's gated write (`tools.gated`), so a module that

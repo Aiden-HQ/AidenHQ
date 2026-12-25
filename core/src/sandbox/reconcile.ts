@@ -166,7 +166,8 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
 
   async function tick() {
     const live = await liveRows();
-    const runs = new Map((await d.launcher.runs()).map((v) => [v.id, v]));
+    // No live row, no container to read (finished runs' are removed from their rows, below).
+    const runs = new Map(live.length ? (await d.launcher.runs()).map((v) => [v.id, v]) : []);
     // Running computers per workspace: rows the launcher has a container for, whatever their kind.
     const busy = new Map<string, number>();
     // A row whose launch the launcher is still staging (images, a base) holds a computer too.

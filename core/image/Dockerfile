@@ -6,8 +6,8 @@
 FROM node:24.24.0-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS node
 RUN npm install -g npm@12.2.3 && npm --version | grep -qx 12.2.3
 # syft and grype at pinned versions: a check run's inventory (bin/aidenhq-sbom) and its CVE match.
-FROM anchore/syft:v1.57.2@sha256:e97e20b6e6d1699c60296b66ab337941724f9bd06ac279d893eda89601fc4b2a AS syft
-FROM anchore/grype:v0.122.1@sha256:661583704a253c0448ed63998b5ea2cd9d5a76ee71eedc4aed439b8ce3e93a1c AS grype
+FROM anchore/syft:v1.58.0@sha256:1be4f32a53fdf0e20751603b88a26853044648089a017cc5cad7f5778a9fda03 AS syft
+FROM anchore/grype:v0.124.0@sha256:4a04a5aa499cf7b31034a7a64adc098d642ab35b76535db878503dfacf8e9a77 AS grype
 
 FROM debian:sid-slim@sha256:221cb1673dc474811ff69c5d40750ad1c7043b45df553072709a58328b6a156e
 LABEL aidenhq.keep=true
@@ -40,10 +40,10 @@ COPY --from=oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0
 RUN ln -s bun /usr/local/bin/bunx && bunx --version | grep -qx 1.4.5
 # Chrome for Testing, checksummed: ui-review's and the runner's screenshot evidence.
 RUN case "$(dpkg --print-architecture)" in \
-      amd64) cft=linux64 sum=6cd5523dce2a8fe69e1578f36602afcee2ddda3d89ca8030abe25d60929353f7 ;; \
-      arm64) cft=linux-arm64 sum=18368baabebfa6cef247752a0c2778f431ed03c3940f64befea8b8fe2cee6d10 ;; \
+      amd64) cft=linux64 sum=6b10f4a9d82f26bff4c2ad4884f3ff955245de7cd8c9ec0745eee485fdd2f4eb ;; \
+      arm64) cft=linux-arm64 sum=e843c235a8544e90d5db31d8113d49b3cffc40e57e3701280791a455c2994b5d ;; \
     esac \
- && curl -fsSLo /tmp/chrome.zip "https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.107/$cft/chrome-$cft.zip" \
+ && curl -fsSLo /tmp/chrome.zip "https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.112/$cft/chrome-$cft.zip" \
  && echo "$sum  /tmp/chrome.zip" | sha256sum -c - \
  && unzip -q /tmp/chrome.zip -d /tmp && mv "/tmp/chrome-$cft" /opt/chrome && rm /tmp/chrome.zip \
  && chmod -R a+rX /opt/chrome && /opt/chrome/chrome --version
@@ -58,15 +58,15 @@ RUN case "$(dpkg --print-architecture)" in \
  && echo "$sum  /tmp/uv.tgz" | sha256sum -c - \
  && tar -xzf /tmp/uv.tgz -C /usr/local/bin --strip-components=1 && rm /tmp/uv.tgz \
  && chmod 755 /usr/local/bin/uv /usr/local/bin/uvx && uv --version | grep -q '^uv 0\.13\.13'
-# gh 2.106.1 (the checksummed release .deb), for reading: bin/gh (/usr/local/bin/gh) hands it a read token per call (/usr/local/bin/gh comes before /usr/bin/gh on every PATH). No login, config or token is stored.
+# gh 2.108.0 (the checksummed release .deb), for reading: bin/gh (/usr/local/bin/gh) hands it a read token per call (/usr/local/bin/gh comes before /usr/bin/gh on every PATH). No login, config or token is stored.
 RUN case "$(dpkg --print-architecture)" in \
-      amd64) sum=a59bff59fb9652db1047e4574d0cdfb8be907fbc46921edea60555b3a43abcf8 ;; \
-      arm64) sum=082b4873a77da76115128a6e5ee1682bfdf18514068ab9023fd45cd1452e839a ;; \
+      amd64) sum=76a64c047e63e296c7dc193ec56918dd852b6da8f1dbeeab5e60eb1faed01b7f ;; \
+      arm64) sum=dc79baf37de1cd59e48ea51176ab2e2f86822da14fc1f7aec7a9c5f6792843ac ;; \
     esac \
- && curl -fsSLo /tmp/gh.deb "https://github.com/cli/cli/releases/download/v2.106.1/gh_2.106.1_linux_$(dpkg --print-architecture).deb" \
+ && curl -fsSLo /tmp/gh.deb "https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_linux_$(dpkg --print-architecture).deb" \
  && echo "$sum  /tmp/gh.deb" | sha256sum -c - \
  && apt-get update --error-on=any && apt-get install -y --no-install-recommends /tmp/gh.deb && rm -f /tmp/gh.deb && rm -rf /var/lib/apt/lists/* \
- && /usr/bin/gh --version | grep -q 2.106.1
+ && /usr/bin/gh --version | grep -q 2.108.0
 # rustup-init 1.29.3 (checksummed) installs the toolchain into /opt/rust, always the latest stable minus one (1.99.0 while 1.100 is stable: a crate's newest MSRV is rarely the newest release); CARGO_HOME stays under the user's HOME.
 ENV RUSTUP_HOME=/opt/rust/rustup
 RUN case "$(dpkg --print-architecture)" in \
@@ -91,7 +91,8 @@ RUN cd /opt/gitleaks \
  && mkdir -p /tmp/gl/leak /tmp/gl/clean && printf 'aws_access_key_id = AKIA3%s\n' EXAMPLE7K2Q4WNZ > /tmp/gl/leak/credentials && printf 'a note, no secrets\n' > /tmp/gl/clean/notes.txt \
  && ! gitleaks dir /tmp/gl/leak --no-banner --redact --exit-code 1 >/dev/null 2>&1 && gitleaks dir /tmp/gl/clean --no-banner --redact --exit-code 1 && rm -rf /tmp/gl
 # ---- Global npm installs (in /usr/local, readable by all) ----
-RUN npm i -g --allow-scripts=agent-browser agent-browser@0.45.0 && npm cache clean --force
+RUN npm i -g --allow-scripts=agent-browser agent-browser@0.45.1 \
+ && agent-browser --version | grep -qx 'agent-browser 0\.45\.1' && npm cache clean --force
 # pnpm 12.27.0 (its vendored tar is 8.1.0) and typescript 7.2.0-dev.20261209.1 (its tsc embeds go1.27.5): the assertions fail the build on anything else.
 RUN npm i -g --allow-scripts=pnpm pnpm@12.27.0 typescript@7.2.0-dev.20261209.1 \
  && pnpm --version | grep -qx 12.27.0 && jq -r .version "$(npm root -g)/pnpm/dist/node_modules/tar/package.json" | grep -qx 8.1.0 \

@@ -8,6 +8,8 @@ import { z } from "zod";
 import { TelemetryHost, backoffMs, chunk, envOff, envOn, eventId, send, validEvents, wireRelease, type TelemetryEvent } from "../kinds/telemetry.ts";
 import { InFlight, type UpdaterState, interruption, phaseSeconds, runningOf, settled } from "./decide.ts";
 import { writeWhole } from "./durable.ts";
+import { UsageSnapshot } from "./telemetry-usage.ts";
+import type { hostReadings } from "./telemetry-host.ts";
 import { Busy, holdLock } from "./state.ts";
 
 type Env = Record<string, string | undefined>;
@@ -34,6 +36,8 @@ const Journal = z.object({
   daily: z.string().nullable().default(null),
   /** The UTC hour the last `host.health` described. */
   health: z.string().nullable().default(null),
+  /** The last `host.usage` reading's counters; cleared with what waits, so no average spans a time telemetry was off. */
+  usage: UsageSnapshot.nullable().default(null).catch(null),
   /** The owner's setting as the last settings push carried it: the gate's one source (config.json's value only until a push records one). */
   consent: z.boolean().nullable().default(null),
   /** The owner's last consent change the kernel named (an opaque token): a new one is a boundary even when the value is the same. */
@@ -68,8 +72,8 @@ type TelemetryDeps = {
   state: () => Promise<UpdaterState | null>;
   retryPending: () => Promise<boolean>;
   available: () => string | null;
-  /** The hour that just closed as `host.health` (telemetry-host.ts), or null before the disk job's first reading. */
-  hostHealth?: () => Promise<Omit<Extract<TelemetryEvent, { kind: "host.health" }>, "id"> | null>;
+  /** This hour's `host.health` and `host.usage` (telemetry-host.ts). */
+  hostReadings?: (prev: UsageSnapshot | null) => Promise<Awaited<ReturnType<typeof hostReadings>>>;
 };
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -233,6 +237,7 @@ export function productTelemetry(d: TelemetryDeps) {
     j.gap = null;
     j.failures = 0;
     j.next_at = null;
+    j.usage = null;
   };
 
   /** telemetry.json, made or brought up to date (under the lock): a clone re-rolls the id and drops the copied journal's pending work. */
@@ -459,10 +464,10 @@ export function productTelemetry(d: TelemetryDeps) {
       await refreshDocker();
       const day = iso().slice(0, 10);
       const thisHour = new Date(Math.floor(d.now() / 3_600_000) * 3_600_000).toISOString();
-      // Probed once an hour, and only while telemetry is on (judged again when the reading is journaled).
+      // Probed once an hour (again the next tick for whichever of the two readings is missing), and only while telemetry is on (judged again when the reading is journaled).
       const before = readJournal();
       const known = readIdentity();
-      const pendingHealth = d.hostHealth && known && !gate(known, before).off && before.health !== thisHour ? await d.hostHealth().catch((e: unknown) => (console.error("updater: reading host health failed:", e), null)) : null;
+      const readings = d.hostReadings && known && !gate(known, before).off && (before.health !== thisHour || before.usage?.hour !== thisHour) ? await d.hostReadings(before.usage).catch((e: unknown) => (console.error("updater: reading host health failed:", e), null)) : null;
       const s = await d.state();
       const daily = { auto_update: d.settings().auto_update, retry_pending: await d.retryPending(), latest_seen: wireRelease(d.available()) };
       await locked(() => {
@@ -473,9 +478,15 @@ export function productTelemetry(d: TelemetryDeps) {
           add(j, id, { kind: "host.daily", id: eventId(["host.daily", id.install_id, day]), at: iso(), day, running: wireRelease(s ? runningOf(s)?.release : null), phase: s?.phase ?? "none", ...daily });
           j.daily = day;
         }
-        if (!gate(id, j).off && pendingHealth && j.health !== pendingHealth.hour) {
-          add(j, id, { ...pendingHealth, id: eventId(["host.health", id.install_id, pendingHealth.hour]) });
-          j.health = pendingHealth.hour;
+        const { health, usage } = (!gate(id, j).off && readings) || {};
+        if (health && j.health !== health.hour) {
+          add(j, id, { ...health, id: eventId(["host.health", id.install_id, health.hour]) });
+          j.health = health.hour;
+        }
+        // A reading from before a consent change that landed meanwhile is no base for the next average.
+        if (usage && j.usage?.hour !== usage.snapshot.hour && j.boundary === before.boundary) {
+          add(j, id, { ...usage.event, id: eventId(["host.usage", id.install_id, usage.snapshot.hour]) });
+          j.usage = usage.snapshot;
         }
         save(jPath, j);
       });

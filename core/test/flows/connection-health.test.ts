@@ -217,7 +217,7 @@ test("a hung vendor never holds up another's recovery", async () => {
   expect((await pass).sort()).toEqual(["sgn-dyn", "sgn-loop"]);
 });
 
-test("the outage notice comes once a day after 24 h, and an answer resets the clock", async () => {
+test("the outage notice comes once per outage after 24 h, and an answer resets the clock", async () => {
   const c = await connected();
   const ws = c.s.w.ws;
   const hour = 3_600_000;
@@ -227,14 +227,15 @@ test("the outage notice comes once a day after 24 h, and an answer resets the cl
   const report = (now: number) => c.s.w.host.signin.reportOutages({ now });
   expect(await report(t0 + 23 * hour)).toEqual([]);
   expect(await report(t0 + 24 * hour)).toEqual(["sgn-dyn"]);
-  await report(t0 + 25 * hour);
-  expect(await notices()).toBe(1);
+  expect(await report(t0 + 25 * hour)).toEqual([]);
   await report(t0 + 48 * hour);
-  expect(await notices()).toBe(2);
-  // An answer ends the outage; a new one starts its own day.
+  expect(await notices()).toBe(1);
+  // An answer ends the outage; a new one starts its own day and is told again.
   expect(await c.read()).toMatchObject({ kind: "ok" });
   await c.s.w.q("update core.connections set status = 'problem', problem = 'not answering', outage_since = $2 where workspace_id = $1 and name = 'sgn-dyn'", [ws, new Date(t0 + 49 * hour)]);
   expect(await report(t0 + 50 * hour)).toEqual([]);
+  expect(await report(t0 + 73 * hour)).toEqual(["sgn-dyn"]);
+  expect(await notices()).toBe(2);
 });
 
 test("a second account's trouble leaves the connection's health to its default account", async () => {

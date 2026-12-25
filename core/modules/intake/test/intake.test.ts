@@ -123,7 +123,7 @@ test("a batch settles in code: rows written once, effects bound to positions and
   // Each item to judge waits in the queue (the dispatcher the work pass ran claimed them for the agent).
   expect(await sql(h, "select id from intake.items where state = 'queued' order by id")).toEqual([{ id: "google_workspace:owner@example.com:m1" }, { id: "google_workspace:owner@example.com:m2" }, { id: "slack:C1:1765000000.000100" }]);
   // The label routes to the owner under the route's own filing key, from the event that labelled it.
-  expect(await ops(h, "route:gmail:label:t9")).toEqual([expect.objectContaining({ op: "create", key: routeKey("gmail:label:t9"), position: lab, owner: true, labels: ["todo", "email"], markers: ["source:gmail:t9"], evidence: { origin: { connection: "google_workspace", account: "owner@example.com", resource: "owner@example.com", thread: "t9", message: "a:t9:label:5", at: T0 }, conv: "gmail:t9", account: "owner@example.com" } })]);
+  expect(await ops(h, "route:gmail:label:t9")).toEqual([expect.objectContaining({ op: "create", key: routeKey("gmail:label:t9"), position: lab, owner: true, labels: ["todo", "email"], markers: ["source:gmail:t9"], evidence: { origin: { connection: "google_workspace", account: "owner@example.com", resource: "owner@example.com", kind: "label_added", thread: "t9", message: "a:t9:label:5", at: T0 }, conv: "gmail:t9", account: "owner@example.com" } })]);
   // The same item delivered again at a later position is not settled again.
   expect(await batch(h, [{ ...events[0], position: String(pos++) }])).toEqual([]);
 }, 60_000);
@@ -494,27 +494,134 @@ test("a sender rule routes to a teammate through the keyed task writer; a target
 
 test("the owner's reassignment teaches a sender rule at once; one to a teammate who can't take it is recorded with the reason", async () => {
   h = await fresh();
-  const una = await coreTask(h, { markers: ["source:slack:C1:1"], key: "intake:conv:c1", evidence: { conv: "slack:C1:1", key: "slack|author|U7", name: "Una" } });
-  const ops6 = await coreTask(h, { markers: ["source:gmail:t6"], key: "intake:conv:t6", evidence: { conv: "gmail:t6", key: "google_workspace|author|ops@acme.com", name: "Ops" } });
+  const una = await coreTask(h, { markers: ["source:slack:C1:1"], key: "intake:conv:c1", evidence: { conv: "slack:C1:1", key: "slack|author|U7", origin: { connection: "slack", resource: "C1", kind: "message", message: "1" }, name: "Una" } });
+  const ops6 = await coreTask(h, { markers: ["source:gmail:t6"], key: "intake:conv:t6", evidence: { conv: "gmail:t6", key: "google_workspace|author|ops@acme.com", origin: { connection: "google_workspace", resource: "owner@example.com", kind: "message", message: "t6" }, name: "Ops" } });
   const owner = { kind: "owner", user: randomUUID() };
   await batch(h, [logged("core", "task.assigned", { number: una.number, to: "engineer", markers: [] }, { taskId: una.id, actor: owner })], "on_task");
   expect(await sql(h, "select origin, action, key, name from intake.rules")).toEqual([{ origin: "owner", action: "route:engineer", key: "slack|author|U7", name: "Una" }]);
+  expect(await sql(h, "select match from intake.rules")).toEqual([{ match: { connection: "slack", author: ["U7"] } }]);
+  // Slack's source names no kinds, so its rule stays source-wide: another kind from the same sender still routes to the teammate.
+  await batch(h, [logged("slack", "reaction_added", { resource: "C1", id: "C1:1:reaction_added:1", thread: "1", author: "U7" })]);
+  expect(await sql(h, "select object, action, rule from intake.processed where object like '%reaction_added%'")).toEqual([{ object: "slack:C1:1:reaction_added:1", action: "route", rule: expect.stringMatching(/^assign:/) }]);
   // An agent's reassignment teaches nothing; one the teammate can't take is refused with why.
   await batch(h, [logged("core", "task.assigned", { number: ops6.number, to: "engineer", markers: [] }, { taskId: ops6.id, actor: { kind: "agent", agent: randomUUID() } })], "on_task");
   await batch(h, [logged("core", "task.assigned", { number: ops6.number, to: "engineer", markers: [] }, { taskId: ops6.id, actor: owner })], "on_task");
   expect(await sql(h, "select key, target, reason from intake.rejections")).toEqual([{ key: "google_workspace|author|ops@acme.com", target: "engineer", reason: "it can't read google_workspace" }]);
   expect((await tool(h, "intake_rules", {})).ok).toMatchObject({ rejected: [expect.objectContaining({ target: "engineer" })] });
+  // A task filed from a Drive event teaches a Drive-scoped rule; the same sender's mail rule stays its own.
+  const doc = await coreTask(h, {
+    markers: ["source:drive:doc1"],
+    key: "intake:conv:doc1",
+    evidence: { conv: "drive:doc1", key: "google_workspace|author|dana@acme.com", origin: { connection: "google_workspace", resource: "owner@example.com", kind: "drive_file", message: "doc1" }, name: "Dana" },
+  });
+  const mailTask = await coreTask(h, {
+    markers: ["source:gmail:t12"],
+    key: "intake:conv:t12",
+    evidence: { conv: "gmail:t12", key: "google_workspace|author|dana@acme.com", origin: { connection: "google_workspace", resource: "owner@example.com", kind: "message", message: "m12" }, name: "Dana" },
+  });
+  await batch(h, [
+    logged("core", "task.assigned", { number: doc.number, to: "google-reader", markers: [] }, { taskId: doc.id, actor: owner }),
+    logged("core", "task.assigned", { number: mailTask.number, to: "google-reader", markers: [] }, { taskId: mailTask.id, actor: owner }),
+  ], "on_task");
+  expect(await sql(h, "select key, match from intake.rules where action = 'route:google-reader' order by match->'kind'")).toEqual([
+    { key: "google_workspace|author|dana@acme.com", match: { connection: "google_workspace", kind: ["drive_file"], author: ["dana@acme.com"] } },
+    { key: "google_workspace|author|dana@acme.com", match: { connection: "google_workspace", kind: ["message", "label_added", "label_removed"], author: ["dana@acme.com"] } },
+  ]);
+  await batch(h, [
+    logged("google_workspace", "drive_file", { resource: "owner@example.com", id: "owner@example.com:doc7", thread: "doc7", author: "dana@acme.com", author_name: "Dana", text: "Q4 plan" }),
+    mail("m13", { thread: "t13", author: "dana@acme.com" }),
+  ]);
+  expect(await sql(h, "select object, action, rule from intake.processed where object like '%doc7' or object like '%m13' order by object")).toEqual([
+    { object: "google_workspace:owner@example.com:doc7", action: "route", rule: expect.stringMatching(/^assign:/) },
+    { object: "google_workspace:owner@example.com:m13", action: "route", rule: expect.stringMatching(/^assign:/) },
+  ]);
+  // An ignore rule for the sender replaces the mail-scoped rule but leaves the Drive-scoped rule alone.
+  expect((await tool(h, "intake_rule_add", { key: "google_workspace|author|dana@acme.com", name: "Dana" })).ok).toMatchObject({ id: expect.any(Number) });
+  expect(await sql(h, "select match from intake.rules where key = 'google_workspace|author|dana@acme.com' order by match->'kind' nulls last")).toEqual([
+    { match: { connection: "google_workspace", kind: ["drive_file"], author: ["dana@acme.com"] } },
+    { match: { connection: "google_workspace", author: ["dana@acme.com"] } },
+  ]);
+  await batch(h, [
+    mail("m14", { thread: "t14", author: "dana@acme.com" }),
+    logged("google_workspace", "drive_file", { resource: "owner@example.com", id: "owner@example.com:doc8", thread: "doc8", author: "dana@acme.com", author_name: "Dana", text: "Q4 plan" }),
+  ]);
+  expect(await sql(h, "select object, action, rule from intake.processed where object like '%doc8' or object like '%m14' order by object")).toEqual([
+    { object: "google_workspace:owner@example.com:doc8", action: "route", rule: expect.stringMatching(/^assign:/) },
+    { object: "google_workspace:owner@example.com:m14", action: "drop", rule: "page:google_workspace|author|dana@acme.com" },
+  ]);
+  // A later reassignment for that sender's mail replaces the ignore rule, still keeping the Drive rule.
+  const again = await coreTask(h, {
+    markers: ["source:gmail:t15"],
+    key: "intake:conv:t15",
+    evidence: { conv: "gmail:t15", key: "google_workspace|author|dana@acme.com", origin: { connection: "google_workspace", resource: "owner@example.com", kind: "message", message: "m15" }, name: "Dana" },
+  });
+  await batch(h, [logged("core", "task.assigned", { number: again.number, to: "google-reader", markers: [] }, { taskId: again.id, actor: owner })], "on_task");
+  expect(await sql(h, "select match from intake.rules where key = 'google_workspace|author|dana@acme.com' order by match->'kind'")).toEqual([
+    { match: { connection: "google_workspace", kind: ["drive_file"], author: ["dana@acme.com"] } },
+    { match: { connection: "google_workspace", kind: ["message", "label_added", "label_removed"], author: ["dana@acme.com"] } },
+  ]);
 }, 60_000);
 
-test("a rule contribution routes as declared", async () => {
+test("reassigning a task preserves the kinds an existing owner rule still covers", async () => {
+  h = await fresh();
+  await sql(h, "insert into intake.rules (origin, match, action, key, source) values ('owner', $1, 'drop', $2, $3)", [
+    JSON.stringify({ connection: "google_workspace", kind: ["message", "calendar_reply"], author: ["dana@acme.com"] }),
+    "google_workspace|author|dana@acme.com",
+    "page:google_workspace|author|dana@acme.com",
+  ]);
+  const t = await coreTask(h, {
+    markers: ["source:gmail:t16"],
+    key: "intake:conv:t16",
+    evidence: { conv: "gmail:t16", key: "google_workspace|author|dana@acme.com", origin: { connection: "google_workspace", resource: "owner@example.com", kind: "message", message: "m16" }, name: "Dana" },
+  });
+  await batch(h, [logged("core", "task.assigned", { number: t.number, to: "google-reader", markers: [] }, { taskId: t.id, actor: { kind: "owner", user: randomUUID() } })], "on_task");
+  // The new mail rule takes messages; the earlier rule keeps the calendar reply it still covers.
+  expect(await sql(h, "select match, action from intake.rules where key = 'google_workspace|author|dana@acme.com' order by match->'kind'")).toEqual([
+    { match: { connection: "google_workspace", kind: ["calendar_reply"], author: ["dana@acme.com"] }, action: "drop" },
+    { match: { connection: "google_workspace", kind: ["message", "label_added", "label_removed"], author: ["dana@acme.com"] }, action: "route:google-reader" },
+  ]);
+}, 60_000);
+
+test("reassigning a task whose evidence names no kind replaces its unscoped sender rule", async () => {
+  h = await fresh();
+  await sql(h, "insert into intake.rules (origin, match, action, key, source) values ('owner', $1, 'route:owner', 'slack|author|U9', 'assign:old:1')", [JSON.stringify({ connection: "slack", author: ["U9"] })]);
+  const t = await coreTask(h, { markers: ["source:slack:C8:1"], key: "intake:conv:c8", evidence: { conv: "slack:C8:1", key: "slack|author|U9", name: "Una" } });
+  await batch(h, [logged("core", "task.assigned", { number: t.number, to: "engineer", markers: [] }, { taskId: t.id, actor: { kind: "owner", user: randomUUID() } })], "on_task");
+  expect(await sql(h, "select action, source from intake.rules where key = 'slack|author|U9'")).toEqual([{ action: "route:engineer", source: expect.stringMatching(/^assign:/) }]);
+}, 60_000);
+
+test("an owner sender rule for mail does not route a Drive file on the same connection", async () => {
+  h = await fresh();
+  await sql(h, "insert into intake.rules (origin, match, action, key, source) values ('owner', $1, 'route:owner', $2, $3)", [
+    JSON.stringify({ connection: "google_workspace", author: ["dana@acme.com"] }),
+    "google_workspace|author|dana@acme.com",
+    "page:google_workspace|author|dana@acme.com",
+  ]);
+  const drive = logged("google_workspace", "drive_file", { resource: "owner@example.com", id: "owner@example.com:doc1", thread: "doc1", author: "dana@acme.com", author_name: "Dana", text: "Q4 plan" });
+  await batch(h, [drive, mail("m12", { author: "dana@acme.com" })]);
+  expect(await sql(h, "select object, action, rule from intake.processed order by object")).toEqual([
+    { object: "google_workspace:owner@example.com:doc1", action: "leave", rule: "module:calendar:leave-drive-files" },
+    { object: "google_workspace:owner@example.com:m12", action: "route", rule: "page:google_workspace|author|dana@acme.com" },
+  ]);
+  expect(await sql(h, "select 1 from intake.items where id like '%doc1%'")).toEqual([]);
+  expect(await ops(h, "route:gmail:t1")).toEqual([expect.objectContaining({ op: "create", owner: true })]);
+}, 60_000);
+
+test("a rule contribution routes as declared; an owner mail rule does not override another kind's leave", async () => {
   h = await fresh();
   const reply = (id: string) => logged("google_workspace", "calendar_reply", { resource: "owner@example.com", id: `owner@example.com:${id}`, thread: id, author: "dana@acme.com" });
   await batch(h, [reply("m7")]);
   expect(await sql(h, "select action, rule from intake.processed")).toEqual([{ action: "leave", rule: "module:calendar:leave-replies" }]);
-  // The owner's own rule comes before it.
+  // The owner's sender rule targets messages, so the calendar reply still leaves to its module; the same sender's mail drops.
   expect((await tool(h, "intake_rule_add", { key: "google_workspace|author|dana@acme.com", name: "Dana" })).ok).toMatchObject({ id: expect.any(Number) });
   await batch(h, [reply("m8")]);
-  expect(await sql(h, "select action, rule from intake.processed where object like '%m8'")).toEqual([{ action: "drop", rule: "page:google_workspace|author|dana@acme.com" }]);
+  expect(await sql(h, "select action, rule from intake.processed where object like '%m8'")).toEqual([{ action: "leave", rule: "module:calendar:leave-replies" }]);
+  await batch(h, [mail("m10")]);
+  expect(await sql(h, "select action, rule from intake.processed where object like '%m10'")).toEqual([{ action: "drop", rule: "page:google_workspace|author|dana@acme.com" }]);
+  // A rule explicitly scoped to the event kind comes before the module's rule.
+  await sql(h, "insert into intake.rules (origin, match, action, key, source) values ('owner', $1, 'drop', null, 'page:calendar-reply')", [JSON.stringify({ connection: "google_workspace", kind: ["calendar_reply"], author: ["dana@acme.com"] })]);
+  await batch(h, [reply("m9")]);
+  expect(await sql(h, "select action, rule from intake.processed where object like '%m9'")).toEqual([{ action: "drop", rule: "page:calendar-reply" }]);
 }, 60_000);
 
 test("the agent's outcomes: a filed task becomes the conversation's, an answered ask files nothing, and twenty agreeing decisions learn no rule", async () => {
@@ -529,7 +636,7 @@ test("the agent's outcomes: a filed task becomes the conversation's, an answered
   expect((await tool(h, "intake_decide", { decisions: [{ item: "google_workspace:i1", outcome: "owner", body: "Dana asks you to sign off." }] })).ok).toMatchObject({ decided: 0, refused: [{ item: "google_workspace:i1", why: expect.stringMatching(/missing title$/) }] });
   expect((await tool(h, "intake_decide", { decisions: [{ item: "google_workspace:i1", outcome: "agent", agent: "engineer", title: "Reply to Dana: sign-off" }] })).ok).toMatchObject({ decided: 0, refused: [{ item: "google_workspace:i1", why: expect.stringMatching(/missing body$/) }] });
   expect(await tool(h, "intake_decide", { decisions: [{ item: "google_workspace:i1", outcome: "owner", kind: "needs-response", title: "Reply to Dana: sign-off", body: "Dana asks you to sign off." }] })).toEqual({ ok: { decided: 1, already: [], unknown: [] } });
-  expect(await ops(h, "google_workspace:i1")).toEqual([expect.objectContaining({ op: "create", owner: true, title: "Reply to Dana: sign-off", markers: ["source:gmail:t1"], evidence: { origin: { connection: "google_workspace", account: "owner@example.com", resource: "owner@example.com", thread: "t1", message: "i1", at: T0 }, conv: "gmail:t1", key: "google_workspace|author|dana@acme.com", author: "dana@acme.com", account: "owner@example.com" } })]);
+  expect(await ops(h, "google_workspace:i1")).toEqual([expect.objectContaining({ op: "create", owner: true, title: "Reply to Dana: sign-off", markers: ["source:gmail:t1"], evidence: { origin: { connection: "google_workspace", account: "owner@example.com", resource: "owner@example.com", kind: "message", thread: "t1", message: "i1", at: T0 }, conv: "gmail:t1", key: "google_workspace|author|dana@acme.com", author: "dana@acme.com", account: "owner@example.com" } })]);
   expect((await tool(h, "intake_decide", { decisions: [{ item: "google_workspace:i1", outcome: "nothing" }, { item: "nope", outcome: "nothing" }] })).ok).toMatchObject({ decided: 0, already: ["google_workspace:i1"], unknown: ["nope"] });
   // The owner wrote in the thread after the ask: an `owner` outcome is kept as nothing.
   await seedItem(h, "google_workspace:i2", ev("i2", { thread: "t3", at: "2026-12-06T09:00:00Z" }), "gmail:t3");

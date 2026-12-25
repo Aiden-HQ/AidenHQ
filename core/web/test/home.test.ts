@@ -10,6 +10,7 @@ import { QUERIES } from "../src/queries";
 import type { Home } from "../src/kernel-home";
 import { stubGlobal } from "./stubs";
 import { readFileSync } from "node:fs";
+import { until } from "../../test/until";
 import { mountNode, settle, toastAction, toastTexts, typeInto, unmount } from "./render";
 
 const task = (n: number, title: string) => ({ id: `t${n}`, identifier: `WOR-${n}`, title });
@@ -162,6 +163,28 @@ describe("Home", () => {
     await act(async () => toastAction()!.run());
     await settle();
     expect(post(sent, "/api/tasks/t1/reopen")).toHaveLength(1);
+  });
+
+  it("a dismissed row leaves before the kernel answers, and comes back with the drawer's draft when it refuses", async () => {
+    const question = { ...ask, closes: true, kind: "answer" as const, title: "Which week?", why: "asked you a question", id: "t2", wait: "w", since: "2026-12-07T07:00:00Z", task: task(2, "Plan"), agent, question: { text: "Which week?", untrusted: true as const }, options: [], questions: [{ question: "Which week?", options: [] }] };
+    let refuse = (): void => {};
+    const { el, sent } = await mount((path) => (path === "/api/tasks/t2/close" ? new Promise((r) => (refuse = () => r(answer({ code: "conflict", why: "it changed" }, 409)))) : undefined), only(question));
+    const shows = (what: string, ok: () => boolean) => until(what, async () => (await act(async () => {}), ok()));
+    const draft = () => el.querySelector<HTMLTextAreaElement>(".home-drawer textarea, .home-drawer input");
+    await act(async () => byText(el.querySelector("#need-answer-t2")!, "Answer").click());
+    await shows("the drawer's form", () => !!draft());
+    await typeInto(draft()!, "The second one");
+    await act(async () => byText(el.querySelector(".home-drawer")!, "Dismiss").click());
+    await shows("the row leaving", () => !!el.querySelector("#need-answer-t2.need-out"));
+    await act(async () => void el.querySelector("#need-answer-t2")!.dispatchEvent(new Event("animationend", { bubbles: true })));
+    expect(el.querySelector("#need-answer-t2")).toBeNull();
+    await act(async () => byText(el.querySelector(".home-drawer")!, "Send answer").click());
+    await shows("the answer refused", () => el.querySelector(".home-drawer")!.textContent!.includes("Not sent: this is being closed"));
+    await act(async () => refuse());
+    await shows("the row back", () => !!el.querySelector("#need-answer-t2:not(.need-out)"));
+    expect(draft()!.value).toBe("The second one");
+    expect(sent.filter((s) => s.method === "POST").map((s) => s.path)).toEqual(["/api/tasks/t2/close"]);
+    expect(toastTexts().at(-1)).toBe("Already handled, or it changed");
   });
 
   it("folds finished meetings away, one tap from view", async () => {

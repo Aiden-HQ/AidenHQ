@@ -11,8 +11,8 @@ import { CODE, onceEvery, OWNER_REPOS_SETTING, ownerRepoList, refuse, secretValu
 import { AGENT_KEY, channelReceipts, moduleRetention, appPasses, appSources, asText, createGate, gateSecret, PASS_DOOR, markSignedOut, READ_MAX, readModuleSecret, readsOf, mountAppCalls, mountSignin, startModuleHost, type GateDeps, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
 import { EMBEDDING_MODEL, keyedTurn, type Models } from "../models/index.ts";
 import { startSearchIndexer, type SearchPorts } from "../search/index.ts";
-import { createNotices, type Channel, type HeldReview, type Notices, liveChannels } from "../notify/index.ts";
-import { serialLane, singleFlight } from "../proc/index.ts";
+import { createNotices, type Channel, type HeldReview, type Notices } from "../notify/index.ts";
+import { dueClock, type DueClock, serialLane, singleFlight } from "../proc/index.ts";
 import { admitSettle, authorize, authorizeAgent, billedCall, cutoverUnboundClaims, OUTSIDE_ROUTE, refreshAudience, refreshPrincipal, type AdmissionDeps, type AdmitDecision, type AudienceDeps, type ClaimRef, modelStep, readTotals, reconcileSpend, reserveKeyed, settle, spendMeter, settleEstimates, type BilledOpts, type GenerationLookup, type KeyedBilling, type LimitsOf, type TrueUp } from "../policy/index.ts";
 import { CORE_CONNECTION, coreToolRows, createSettings, NO_MODULES, phoneDecides, reviewWrapper, seedDefault, signatureOf, startHostApply, summonsOn, startSettingsView, type Settings, type SettingsPorts, type SettingsView, type UpdaterClient } from "../settings/index.ts";
 import { routineDue } from "./routine-due.ts";
@@ -23,7 +23,7 @@ import { sourceReplayOps, sourceReplayToolRow, SOURCE_REPLAY } from "./source-re
 import { zoneOr } from "../schedule/index.ts";
 import { fallbackReplyAllowed, isSummonReply, reactions, reactTarget, replyChainFor, settleSummon, spawnSettle, startRouter, summonReplyTo } from "../conversation/index.ts";
 import { z } from "zod";
-import { fedEntries, applySchema, recordConnection, accountsHandler, connectAccount, disconnectAccount, owe, oweAccountTx, drainPasses, dueNow, pausePasses, wake, spawnAccountsSync, mountWebhooks, push, reconcileAll, reconcileScopes, replay, replayEnvelopes, resync, scopesRowsGone, sourceReader, sourcesRetention, warehouseReader, startListeners, type LoadedSource, type SourceCalls, type SourceCoverage, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via , type Summon } from "../sources/index.ts";
+import { fedEntries, applySchema, recordConnection, accountsHandler, connectAccount, disconnectAccount, owe, oweAccountTx, drainPasses, dueNow, sourceStep, pausePasses, wake, spawnAccountsSync, mountWebhooks, push, reconcileAll, reconcileScopes, replay, replayEnvelopes, resync, scopesRowsGone, sourceReader, sourcesRetention, warehouseReader, startListeners, type LoadedSource, type SourceCalls, type SourceCoverage, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via , type Summon } from "../sources/index.ts";
 import type { AgentCalls, AgentInbox, AgentRuns, GatewayDeps, GitCache } from "../sandbox/index.ts";
 import { migrate, openStore, workspaces, type Store, type Tx } from "../store/index.ts";
 import { appEffectKey, createWrites, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
@@ -64,6 +64,8 @@ type CoreDeps = {
   attests?(connection: string): boolean;
   /** Whether a model has ever worked on the install (`WorkDeps.modelWorked`); absent, one has. */
   modelWorked?: WorkDeps["modelWorked"];
+  /** The due check's pace (tests). */
+  dueClock?: Parameters<typeof dueClock>[1];
   leaseSeconds?: number;
   retry?: { attempts: number; baseSeconds: number };
   replyExpiryMs?: number;
@@ -230,6 +232,8 @@ export async function startCore(
   identity: Identity;
   incidents: IncidentPort;
   engine: Engine;
+  /** The kinds of timed work the due check covers. */
+  timedWork: DueClock["kinds"];
   work: WorkDeps;
   writes: Writes;
   billing: Billing;
@@ -648,6 +652,8 @@ export async function startCore(
   // The accounts signed in to a connection, for the sources on it; undefined when it signs nobody in.
   const signedIn: SignedIn = async (c) => (host?.credentials.signsIn(c) ? (await host.credentials.accounts(c)).map((a) => a.account) : await host?.pairedAccounts(c));
   const opened = deps.reopen ? deps.reopen.whenOpen() : Promise.resolve();
+  // One check a second for all the kernel's timed work.
+  const clock = dueClock(store.pool, deps.dueClock);
   const started = await startEngine(
     store,
     (engine) => {
@@ -708,7 +714,7 @@ export async function startCore(
       const summon = settleSummon({ ...work, store, summonOf, summonsOn, signature: (ws) => signatureOf(view, ws, DEFAULT_SIGNATURE), calls: { summonCheck }, systemWrite: (ws, x) => w.systemWrite(ws, x), admission: deps.admission ?? ((ws, claim, ask) => admitSettle(admission, ws, claim, ask)) });
       return { attempt, summon, ...(sd ? { accounts: accountsHandler(sd, signedIn) } : {}) };
     },
-    { leaseSeconds: deps.leaseSeconds ?? LEASE_SECONDS, retry: deps.retry ?? ATTEMPT_RETRY, ...(deps.reopen ? { open: opened } : {}) },
+    { leaseSeconds: deps.leaseSeconds ?? LEASE_SECONDS, retry: deps.retry ?? ATTEMPT_RETRY, clock, ...(deps.reopen ? { open: opened } : {}) },
   );
   if (!writes) throw new Error("runtime: the engine started without building its handlers");
   // Owner notices: the intake follows the log's `notice.owner` events and delivers each through a channel's system write.
@@ -728,7 +734,8 @@ export async function startCore(
     notices = createNotices({
       store,
       ws,
-      channels: () => liveChannels(store.pool, ws, channels()),
+      channels,
+      clock,
       moduleOf: (connection) => host.registry.connection(connection)?.module.name,
       setting: (key) => view.get(ws, key),
       phoneDecides: (tx, call) => phoneDecides(tx, ws, call, settings.catalog(ws)),
@@ -863,6 +870,7 @@ export async function startCore(
       void queueAccountSync(sd.loaded(), `start:${crypto.randomUUID()}`).catch((err: unknown) => log("error", "sources", "the start-up account sync could not be queued", err));
     }
     const scheduler = startScheduler(store, work, {
+      clock,
       ...(deps.moduleTicks === false ? { ticks: false } : {}),
       reconcile: async () => {
         await reconcileSpend(store, deps.trueUp);
@@ -887,11 +895,7 @@ export async function startCore(
         appsFollow?.kick();
         if (sd && !sourcesReconcile.busy && sourcesDue()) void sourcesReconcile.run().catch((err: unknown) => log("error", "sources", "reconcile failed", err));
       },
-      ...(sd
-        ? {
-            due: () => dueNow(sd),
-          }
-        : {}),
+      ...(sd ? { due: [sourceStep(sd)] } : {}),
       ...(sd || reconciler || host
         ? {
             retain: async () => {
@@ -903,8 +907,8 @@ export async function startCore(
         : {}),
     });
     const cports = { ...consumerPorts({ ...(host ? { host } : {}), writes: () => writes, sources: () => [...sourceList.values()], tapDeps: (ws) => (writes ? { decide: writes.decide, covers: (tx, call) => phoneDecides(tx, ws, call, settings.catalog(ws)) } : undefined) }), ...(deps.consumer && deps.sources ? { ...deps.consumer, workspace: deps.sources.ws } : {}) };
-    const consumer = startConsumer(store, work, { route: router.pass, replayRoute: router.replay, ports: cports });
-    const health = cports.workspace ? startDeliveryHealth(store, work, { ws: cports.workspace, gate: consumerGate(host), delivery: consumer.delivery, ready: scheduler.booted }) : undefined;
+    const consumer = startConsumer(store, work, { clock, route: router, replayRoute: router.replay, ports: cports });
+    const health = cports.workspace ? startDeliveryHealth(store, work, { ws: cports.workspace, gate: consumerGate(host), delivery: consumer.delivery, ready: scheduler.booted, heartbeat: scheduler.heartbeat }) : undefined;
     // Owner notices send like every other writer: only once the kernel is open.
     notices?.start();
     return { scheduler, consumer, health, hostApply: startHostApply(store, ports, deps.updater, { now: base.now, ...(deps.hostStartup === false ? { startup: false } : {}) }) };
@@ -973,7 +977,7 @@ export async function startCore(
     billing,
   };
   // A Board without search options still keeps a keyword-only index.
-  const indexer = searchOpts || deps.board ? startSearchIndexer(store, searchPorts) : undefined;
+  const indexer = searchOpts || deps.board ? startSearchIndexer(store, searchPorts, { clock }) : undefined;
   // The Board runs beside the module host, the sources and the notices it serves: production always has them.
   // The module host brings the sources, the notices and the apps gate with it (checked at the start).
   if (deps.board && !(http && boardPart && mods && host && sd && notices && gate)) throw new Error("runtime: the Board needs the listener, its part, the module host, the sources and the notices");
@@ -1023,6 +1027,7 @@ export async function startCore(
     agentCalls,
     agentInbox: loop?.agentInbox,
     engine: started.engine,
+    timedWork: clock.kinds,
     work,
     writes,
     billing,

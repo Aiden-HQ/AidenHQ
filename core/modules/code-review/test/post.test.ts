@@ -57,3 +57,51 @@ test("a finding sits where the review run placed it: on its line, on its file, o
   expect(body).toContain("fixed: f3 what changed");
   expect(body).not.toContain("fixed: f2 what changed");
 });
+
+test("a no-line important finding stays in the table and body, names its id, and creates no comment or diff link", () => {
+  const noPath: Stored = { ...imp("n1", "", 0), title: "No path finding" };
+  const pathOnly: Stored = { ...imp("n2", "src/a.ts", 0), title: "Path only finding", place: "file" };
+  const { body, comments } = render(base, [{ ...imp("f1", "src/a.ts", 10), place: "line" }, noPath, pathOnly]);
+  expect(body).toContain("🔴 3 important · **blocks the merge**");
+  expect(body).toContain("| 🔴 | No path finding | `no line` |");
+  expect(body).toContain("| 🔴 | Path only finding | `a.ts (no line)` |");
+  expect(body).toContain("fixed: n1 what changed");
+  expect(body).toContain("fixed: n2 what changed");
+  expect(body).not.toContain("a.ts:0");
+  expect(body).not.toContain("src/a.ts:0");
+  const anchor = createHash("sha256").update("src/a.ts").digest("hex");
+  expect(body).not.toContain(`files#diff-${anchor})`);
+  expect(comments).toHaveLength(1);
+  expect(comments![0]!.finding).toBe("f1");
+});
+
+test("every no-line finding keeps its explanation and answer id in the review body", () => {
+  const findings = Array.from({ length: 6 }, (_, i) => ({ ...imp(`n${i}`, "", 0), title: `No-line finding ${i}`, why: `Failure scenario: case ${i} breaks.` }));
+  const { body, comments } = render(base, findings);
+  expect(comments).toBeUndefined();
+  expect(body).toContain("🔴 6 important");
+  for (let i = 0; i < findings.length; i++) {
+    expect(body).toContain(`<summary>🔴 No-line finding ${i} \`no line\``);
+    expect(body).toContain(`Failure scenario: case ${i} breaks.`);
+    expect(body).toContain(`fixed: n${i} what changed`);
+  }
+});
+
+test("long detail blocks leave room for every overflow answer id and the footer", () => {
+  const findings = Array.from({ length: 70 }, (_, i) => ({ ...imp(`id-${i}-end`, "", 0), title: `No-line finding ${i}`, why: `Failure scenario: ${"x".repeat(4000)}` }));
+  const { body } = render(base, findings);
+  expect(body.length).toBeLessThanOrEqual(59_000);
+  expect(body).toContain("more:");
+  expect(body).toContain("<sub>`aaaaaaa` · whole PR</sub>");
+  for (const f of findings) expect(body).toContain(f.id);
+});
+
+test("an all-overflow body keeps the footer and every answer id", () => {
+  const longPath = `src/${"deep/".repeat(180)}file.ts`;
+  const findings = Array.from({ length: 80 }, (_, i) => ({ ...imp(`id-${i}-end`, `${longPath}${i}`, 0), title: `No-line finding ${i}`, why: "Failure scenario: breaks." }));
+  const { body } = render(base, findings);
+  expect(body.length).toBeLessThanOrEqual(59_000);
+  expect(body).toContain("more:");
+  expect(body).toContain("<sub>`aaaaaaa` · whole PR</sub>");
+  for (const f of findings) expect(body).toContain(f.id);
+});

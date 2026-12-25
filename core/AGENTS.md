@@ -87,6 +87,8 @@ The core: Postgres 18 and TypeScript on Bun. A standalone package with its own `
   Module API 3.31 adds `calls.migrate_from`: the agent a module's calls ran as before it moved to `calls.as`; on the
   first publish that creates `as`, the owner's saved enablement and grant restrictions on `migrate_from` carry over and
   the calls' tools its declaration drops are retracted.
+  Module API 3.32 adds `on_demand`: a service (`{connection}` or `{setting}`) or an adapter (`on_demand: true`) that runs only
+  once the owner sets it up (`docs/design/updater-and-release.md`, services run when used).
 - `core/modules/<m>/manifest.yaml` is a protocol 2 module; `core/modules/defaults.json` is the default bundle.
 
 ## Where each area is documented

@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
+import { Refused } from "@aidenhq/core-sdk";
 import { carriesFingerprint, filedReport, EVIDENCE as evidenceSchema, normaliseFingerprint, productReads, productWrites, proveProductIssue } from "../src/product.ts";
 import type { Ctx } from "../src/tool.ts";
 
@@ -72,6 +73,16 @@ test("long fingerprints that normalise close together stay distinct", () => {
   expect(a).not.toBe(b);
   expect(a).toMatch(/^product-bug:[a-z0-9][a-z0-9-]{2,79}$/);
   expect(normaliseFingerprint("product-bug:telegram-typing")).not.toBe(normaliseFingerprint("product-bug:telegram-typing-indicator"));
+});
+
+test("a deterministic fingerprint scan cap is refused, not treated as a transient fault", async () => {
+  const items = Array.from({ length: 100 }, (_, i) => ({ number: i + 1, html_url: `https://github.com/upstream-org/product/issues/${i + 1}`, state: "open", body: "no marker" }));
+  const gh = { get: async () => ({ total_count: 250, items }) } as never;
+  const err = await issue
+    .plan({ fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "It restarts.", evidence: EVIDENCE }, { gh, ctx: ctxOf().ctx })
+    .then(() => undefined, (e: unknown) => e);
+  expect(err).toBeInstanceOf(Refused);
+  expect(err instanceof Error ? err.message : "").toContain("matched more than 200 issues");
 });
 
 test("the args hook files the normalised fingerprint and scrubs this instance's names and hosts out of the report", async () => {

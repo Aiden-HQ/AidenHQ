@@ -2,8 +2,8 @@ import { createHash } from "node:crypto";
 import { Service, whenKeys } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { append, recordNotice } from "../events/index.ts";
-import { Actor, Authority, HostConfig, HostResult, WorkspaceId, log } from "../kinds/index.ts";
-import { asEnv, connectedValue, doorService, KERNEL_DIGEST, moduleServices, SERVICE_CORE_SETTINGS } from "../modhost/index.ts";
+import { Actor, Authority, HostConfig, HostResult, IDLE_SERVICES, WorkspaceId, log } from "../kinds/index.ts";
+import { asEnv, connectedValue, doorService, inUse, KERNEL_DIGEST, moduleServices, SERVICE_CORE_SETTINGS } from "../modhost/index.ts";
 import { serialLane } from "../proc/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { SettingsPorts } from "./kinds.ts";
@@ -132,6 +132,12 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
       }
       foreignEnv[m.name] = values;
     }
+    // An official module's on-demand services nobody has set up are named, so the updater leaves them out.
+    for (const m of ports.modules(ws).filter((x) => x.tier === "official" && foreign.includes(x.name) && x.onDemand?.length)) {
+      const idle: string[] = [];
+      for (const s of m.onDemand ?? []) if (!(await inUse(tx, ws, s.needs, asOf))) idle.push(s.service);
+      if (idle.length) foreignEnv[m.name] = { ...foreignEnv[m.name], [IDLE_SERVICES]: idle.join(",") };
+    }
     // A module's own service reads the settings the catalog gives that module and the owner's name and email, as of r.
     const services = await moduleServices(tx, ws, own, async (module, key) => (ctx.catalog.decl(key)?.module === module ? asOf(key) : undefined), asOf);
     // The module door exists while an enabled official module serves a `share` service (the gate's own predicate, on these values): 8447 follows it.
@@ -204,6 +210,22 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
     else await failed(r, res.detail ?? "the updater could not apply it");
   }
 
+  // Setups asked for and not linked yet, as `<connection> <when>`: read after a body in its transaction, so none it holds is missed.
+  const onDemandConnections = (ws: WorkspaceId) => ports.modules(ws).flatMap((m) => (m.onDemand ?? []).flatMap((s) => ("connection" in s.needs ? [s.needs.connection] : [])));
+  const PENDING_SETUP = "workspace_id = $1 and name = any($2) and setup_started_at is not null and last_ok_at is null and status <> 'connected'";
+  const placed = new Set<string>();
+  const attempts = async (tx: Tx, ws: WorkspaceId): Promise<string[]> =>
+    (await tx.query(`select name || ' ' || setup_started_at as attempt from core.connections where ${PENDING_SETUP}`, [ws, onDemandConnections(ws)])).rows.map((r) => String(r.attempt));
+  // A push failed: the setups it held that the host never ran are withdrawn and told on their own Connect dialog, so the rest goes through.
+  async function withdraw(ws: WorkspaceId, tried: string[], detail: string): Promise<boolean> {
+    const fresh = tried.filter((a) => !placed.has(a));
+    if (!fresh.length) return false;
+    const r = await store.pool.query(`update core.connections set setup_started_at = null, setup_problem = $4 where ${PENDING_SETUP} and name || ' ' || setup_started_at = any($3)`, [ws, onDemandConnections(ws), fresh, detail]);
+    return (r.rowCount ?? 0) > 0;
+  }
+
+  const bodyAndSetups = (r: Pending) => store.tx(async (tx) => ({ b: await body(tx, r), tried: await attempts(tx, r.workspace_id) }));
+
   async function pass(): Promise<void> {
     if (!updater) return;
     const lock = await store.pool.connect();
@@ -225,19 +247,23 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
     if (!updater || (startup ? o.startup === false : lastSent === null)) return;
     const row = (await store.pool.query("select w.id as workspace_id, coalesce((select max(seq) from core.revisions v where v.workspace_id = w.id), 0) as seq from core.workspaces w order by w.created_at limit 1")).rows[0];
     if (!row) return;
-    const b = await store.tx((tx) => body(tx, Pending.parse({ workspace_id: row.workspace_id, id: startup ? "startup" : `hosts:${Date.now()}`, seq: row.seq, by: { kind: "system" }, authority: "owner", via: "updater", undoes: null })));
+    const ws = WorkspaceId.parse(row.workspace_id);
+    const { b, tried } = await bodyAndSetups(Pending.parse({ workspace_id: row.workspace_id, id: startup ? "startup" : `hosts:${Date.now()}`, seq: row.seq, by: { kind: "system" }, authority: "owner", via: "updater", undoes: null }));
     if (!startup && signature(b) === lastSent) return;
     const res = HostResult.safeParse(await updater.config(b));
     if (res.success && res.data.state === "applied") {
       started = true;
       lastSent = signature(b);
+      for (const a of tried) placed.add(a);
     } else log("error", "settings", `the updater did not take the ${startup ? "startup" : "host"} state${startup || !res.success ? "" : ` (${res.data.detail ?? "failed"})`}; it is pushed again at the next pass`);
+    if (!res.success || res.data.state !== "failed") return;
+    const detail = (res.data.detail ?? "it gave no reason").slice(0, 500);
+    if (await withdraw(ws, tried, detail)) return;
     // No revision settles for this state (a module just turned on, whose service can't start), so the owner hears it here: once a
     // day for one state, whichever kernel tries it.
-    if (!res.success || res.data.state !== "failed") return;
-    const text = `The server could not start what your apps and connections need: ${(res.data.detail ?? "it gave no reason").slice(0, 500)}. It is tried again every minute.`;
+    const text = `The server could not start what your apps and connections need: ${detail}. It is tried again every minute.`;
     const key = `host-failed:${createHash("sha256").update(signature(b)).digest("hex").slice(0, 16)}:${now().toISOString().slice(0, 10)}`;
-    await store.tx((tx) => recordNotice(tx, WorkspaceId.parse(row.workspace_id), { source: "core", key, actor: { kind: "system" }, notice: { kind: "alert", text } }));
+    await store.tx((tx) => recordNotice(tx, ws, { source: "core", key, actor: { kind: "system" }, notice: { kind: "alert", text } }));
   }
 
   async function drain(): Promise<void> {
@@ -249,7 +275,9 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
     const done = st.config ? HostResult.safeParse(st.config).data : undefined;
     if (done) {
       const r = (await pendingRows()).find((p) => p.id === done.revision);
-      if (r) await settle(r, done);
+      // A failure whose answer never arrived withdraws its setups too, and the revision is pushed again below.
+      const retry = r && done.state === "failed" && (await withdraw(r.workspace_id, await store.tx((tx) => attempts(tx, r.workspace_id)), (done.detail ?? "it gave no reason").slice(0, 500)));
+      if (r && !retry) await settle(r, done);
     }
     for (;;) {
       if (closed) return;
@@ -270,15 +298,20 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
         return true;
       });
       if (superseded) continue;
-      const b = await store.tx((tx) => body(tx, r));
+      const { b, tried } = await bodyAndSetups(r);
       // Only an answer for this revision settles it; anything else leaves it pending for the next pass's status check.
       const res = HostResult.safeParse(await updater.config(b));
       if (!res.success || res.data.revision !== r.id) {
         log("error", "settings", `the updater answered ${res.success ? `for revision ${res.data.revision}` : "malformed"} while applying ${r.id}; it stays pending`);
         return;
       }
+      // A setup the owner just started is withdrawn first and the revision pushed again without it: its failure never undoes their settings.
+      if (res.data.state === "failed" && (await withdraw(r.workspace_id, tried, (res.data.detail ?? "it gave no reason").slice(0, 500)))) continue;
       await settle(r, res.data);
-      if (res.data.state === "applied") lastSent = signature(b);
+      if (res.data.state === "applied") {
+        lastSent = signature(b);
+        for (const a of tried) placed.add(a);
+      }
     }
   }
 
@@ -293,6 +326,8 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
   const sub = store.listen("core_settings", { notify: () => void kick(), reconnected: () => void kick() });
   const timer = setInterval(() => void kick(), o.pollMs ?? 60_000);
   void kick();
+  // A save made after that pass and before the listener was up notified nobody.
+  void sub.then(kick, () => undefined);
   return {
     kick,
     async close() {

@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import { type AgentId } from "../../src/kinds/index.ts";
 import { fleetStatus } from "../../src/work/index.ts";
 import { type FakeVendor } from "../fixtures/fake-source.ts";
-import type { FetchResult } from "@aidenhq/core-sdk";
+import type { FetchFrom, FetchResult } from "@aidenhq/core-sdk";
 import { until } from "../until.ts";
 import type { ToolResult } from "../../src/writes/index.ts";
 import { MIN, HOUR, DAY, type S, run, account, duePassOf } from "../fixtures/sources-pass.ts";
@@ -412,15 +412,29 @@ test("a baseline walk that yields waits on its own clock while the scope's live 
     };
     v.script.push(hold);
     await s.connect();
-    await until("the pass ended with the baseline held back", async () => {
+    const held = await until("the pass ended with the baseline held back", async () => {
       const sc = await s.scope();
-      return sc.live_run === null && sc.state === "history" && new Date(sc.next_at).getTime() - s.now().getTime() > 2 * HOUR && sc;
+      return sc.live_run === null && sc.state === "history" && sc.history_retry_at !== null && sc;
     });
+    // The walk keeps its three-hour retry clock; live keeps its own one-minute cadence.
+    expect(new Date(held.history_retry_at).getTime() - s.now().getTime()).toBeGreaterThan(2 * HOUR);
+    expect(new Date(held.next_at).getTime() - s.now().getTime()).toBeLessThan(2 * MIN);
     const modes = v.log.filter((l) => l.startsWith("fetch:")).map((l) => l.split(":")[2]);
     expect(modes.filter((m) => m === "history")).toHaveLength(1);
     // Live read every page after the baseline yielded, in the same pass.
     expect(modes.lastIndexOf("live")).toBeGreaterThan(modes.indexOf("history"));
     expect(Number((await s.w.q("select count(*) as n from src_test.message"))[0].n)).toBe(5);
+    // A live pass at its cadence does not retry the baseline walk before its own clock.
+    const live = v.log.filter((l) => l.startsWith("fetch:c1:live")).length;
+    s.w.clock.offsetMs += 2 * MIN;
+    await s.api.due();
+    await until("live polled again on its cadence", async () => v.log.filter((l) => l.startsWith("fetch:c1:live")).length > live && (await s.scope()).live_run === null);
+    expect(v.log.filter((l) => l.startsWith("fetch:c1:history"))).toHaveLength(1);
+    expect((await s.scope()).state).toBe("history");
+    // The walk resumes at its own three-hour clock.
+    s.w.clock.offsetMs += 3 * HOUR;
+    await s.api.due();
+    await until("the baseline walk resumed", async () => v.log.filter((l) => l.startsWith("fetch:c1:history")).length > 1 && (await s.scope()).live_run === null);
   }), 30_000);
 
 test("a yielded recovery walk retries at the slot wait, not everyMs or a walkFailed backoff", () =>
@@ -431,8 +445,8 @@ test("a yielded recovery walk retries at the slot wait, not everyMs or a walkFai
     const from = new Date(s.now().getTime() - DAY).toISOString();
     expect(await s.api.replayScope(s.w.ws, "test", "acct", "c1", from)).toMatchObject({ from });
     const wait = 5 * MIN;
-    // The live read goes first; the recovery walk then yields before it can start a vendor call.
-    v.script.push(() => undefined, (f) => ({ page: { items: [], done: false, next: { kind: "time", high: "since" in f ? f.since : new Date(s.now()).toISOString(), page: "1" }, yieldMs: wait } }));
+    // Live is not due at its day cadence, so the recovery walk goes first and yields before it can start a vendor call.
+    v.script.push((f, mode) => (mode === "history" ? { page: { items: [], done: false, next: { kind: "time", high: "since" in f ? f.since : new Date(s.now()).toISOString(), page: "1" }, yieldMs: wait } } : undefined));
     await s.api.due();
     const yielded = await until("the recovery walk yielded", async () => {
       const row = await s.scope();
@@ -462,7 +476,8 @@ test("a yielded recovery walk keeps live polling on the scope's cadence while it
     const from = new Date(s.now().getTime() - DAY).toISOString();
     expect(await s.api.replayScope(s.w.ws, "test", "acct", "c1", from)).toMatchObject({ from });
     const wait = 20 * MIN;
-    v.script.push(() => undefined, (f) => ({ page: { items: [], done: false, next: { kind: "time", high: "since" in f ? f.since : new Date(s.now()).toISOString(), page: "1" }, yieldMs: wait } }));
+    // Live is not due at its five-minute cadence, so the recovery walk goes first and yields for its slot.
+    v.script.push((f, mode) => (mode === "history" ? { page: { items: [], done: false, next: { kind: "time", high: "since" in f ? f.since : new Date(s.now()).toISOString(), page: "1" }, yieldMs: wait } } : undefined));
     await s.api.due();
     const yielded = await until("the recovery walk yielded", async () => {
       const row = await s.scope();
@@ -483,10 +498,12 @@ test("a yielded recovery walk keeps live polling on the scope's cadence while it
   }), 30_000);
 
 test("a yielded recovery walk resumes an unfinished live read at the live read's own deadline", () =>
-  run({ historyDays: 7, scopes: [{ scope: "c1", retire: "keep", requiredBy: ["intake"], everyMs: HOUR }] }, async (s, v) => {
+  run({ historyDays: 7, scopes: [{ scope: "c1", retire: "keep", requiredBy: ["intake"], everyMs: 30 * MIN }] }, async (s, v) => {
     await s.connect();
     await s.idle("c1");
     await until("the first walk settled", async () => (await s.scope()).state === "live" && (await s.scope()).resync === null && (await s.scope()).live_run === null);
+    // Due at its own cadence, live runs before the recovery walk and yields mid-read.
+    s.w.clock.offsetMs += 30 * MIN + 1_000;
     const from = new Date(s.now().getTime() - DAY).toISOString();
     expect(await s.api.replayScope(s.w.ws, "test", "acct", "c1", from)).toMatchObject({ from });
     const liveWait = 1_000;
@@ -509,6 +526,43 @@ test("a yielded recovery walk resumes an unfinished live read at the live read's
     await s.api.due();
     await until("the live poll resumes at its slot", async () => v.log.slice(before).some((l) => l.startsWith("fetch:c1:live")));
     expect(v.log.slice(before).filter((l) => l.startsWith("fetch:c1:history"))).toHaveLength(0);
+  }), 30_000);
+
+test("a recovery walk yielding on its short clock does not poll live again before everyMs, and a doorbell wakes live at once", () =>
+  run({ historyDays: 7, scopes: [{ scope: "c1", retire: "keep", requiredBy: ["intake"], everyMs: HOUR }] }, async (s, v) => {
+    await s.connect();
+    await s.idle("c1");
+    await until("the first walk settled", async () => (await s.scope()).state === "live" && (await s.scope()).resync === null && (await s.scope()).live_run === null);
+    const live = () => v.log.filter((l) => l.startsWith("fetch:c1:live")).length;
+    const history = () => v.log.filter((l) => l.startsWith("fetch:c1:history")).length;
+    const from = new Date(s.now().getTime() - DAY).toISOString();
+    expect(await s.api.replayScope(s.w.ws, "test", "acct", "c1", from)).toMatchObject({ from });
+    // Every history read yields for 20 s, the short retry a vendor's pacing gives.
+    const holding = (f: FetchFrom, mode: "live" | "history") => {
+      v.script.unshift(holding);
+      return mode === "history" ? { page: { items: [], done: false, next: { kind: "time" as const, high: "until" in f ? f.until : "since" in f ? f.since : new Date(s.now()).toISOString(), page: "1" }, yieldMs: 20_000 } } : undefined;
+    };
+    v.script.push(holding);
+    const [liveBefore, historyBefore] = [live(), history()];
+    await s.api.due();
+    const yielded = await until("the recovery walk yielded", async () => {
+      const row = await s.scope();
+      return row.state === "history" && row.live_run === null && row.resync?.retryAt !== undefined && row;
+    });
+    expect(Date.parse(yielded.resync.retryAt) - s.now().getTime()).toBeGreaterThanOrEqual(19_000);
+    expect(new Date(yielded.next_at).getTime() - s.now().getTime()).toBeLessThan(21_000);
+    expect(live()).toBe(liveBefore);
+    expect(history()).toBe(historyBefore + 1);
+    // One short retry later the walk runs again and live still has not.
+    s.w.clock.offsetMs += 21_000;
+    await s.api.due();
+    await until("the walk retried", async () => history() > historyBefore + 1 && (await s.scope()).live_run === null);
+    expect(live()).toBe(liveBefore);
+    // A doorbell runs live at once, between the walk's retries.
+    await s.w.q("update core.source_accounts set lease_holder = $1, lease_until = now() - interval '1 minute' where source = 'test' and account = 'acct'", [s.api.holder]);
+    expect(await s.api.wake(s.w.ws, "test", "acct")).toBe(true);
+    await until("the doorbell ran live", async () => live() > liveBefore && (await s.scope()).live_run === null);
+    expect((await s.scope()).state).toBe("history");
   }), 30_000);
 
 test("fleet_status lists an unfinished history walk and an overdue scope as incomplete coverage with their age", () =>

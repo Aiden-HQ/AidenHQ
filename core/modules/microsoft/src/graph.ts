@@ -31,6 +31,15 @@ export class GraphError extends Error {
   }
 }
 
+// Graph throttles as a 429, but an application-level throttle can arrive as a 403 naming its code and sending no
+// Retry-After.
+const THROTTLE_CODES = new Set(["applicationthrottled", "userthrottled", "tenantthrottled", "toomanyrequests", "activitylimitreached", "mailboxconcurrency"]);
+
+/** Whether Graph refused the call for throttling: a 429, or a 403 naming a throttle code or asking for a wait. */
+export const throttled = (err: unknown): boolean =>
+  err instanceof GraphError &&
+  (err.status === 429 || (err.status === 403 && (err.retryAfterMs !== undefined || THROTTLE_CODES.has((err.code ?? "").toLowerCase()))));
+
 const ErrorBody = z.looseObject({ error: z.looseObject({ message: z.string().optional(), code: z.string().optional() }) });
 
 function problem(status: number, body: string, headers: Record<string, string>, now: number): GraphError {

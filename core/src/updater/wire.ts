@@ -32,7 +32,7 @@ import { hostSetup, type Roots } from "./setup.ts";
 import { Busy, STATE_DIR, chainStore, cutoverStore, fileStore, type StateStore } from "./state.ts";
 import { productTelemetry } from "./telemetry.ts";
 import { syncLauncherRules } from "./launcher-firewall.ts";
-import { hostHealth } from "./telemetry-host.ts";
+import { hostReadings } from "./telemetry-host.ts";
 import { legacyLeftovers } from "./legacy-host.ts";
 import { reclaimLegacy } from "./legacy-reclaim.ts";
 import { hostProbe, verifyRoute } from "./route.ts";
@@ -102,7 +102,7 @@ export function wire(o: { telemetry?: TelemetryOpts; paths?: Paths; source?: Rel
     retryPending: async () => Object.keys(await store.retries()).length > 0,
     available: () => available?.release ?? null,
     // The health jobs' own last disk reading and /live probe: nothing is measured twice.
-    hostHealth: () => hostHealth({ now, disk: () => health.diskNow(), live: () => healthDeps.live(), state: () => store.read(), run: exec, readFile: o.telemetry?.readFile ?? readHostFile }),
+    hostReadings: (prev) => hostReadings({ now, disk: () => health.diskNow(), live: () => healthDeps.live(), state: () => store.read(), run: exec, readFile: o.telemetry?.readFile ?? readHostFile }, prev),
   });
   const compose = ["docker", "compose", "-p", PROJECT, "-f", join(paths.opt, "compose.yaml")];
   // The host facts a route check reads (`ss`, `tailscale`, `ufw`) are bounded: a hung one fails the check, never holds the health tick.
@@ -686,7 +686,8 @@ export function wire(o: { telemetry?: TelemetryOpts; paths?: Paths; source?: Rel
 
   // The host metrics monitoring's rules join on (host-metrics.ts): one round, run every 30 s by `serve`.
   const containerExits: ContainerExits = new Map();
-  const hostMetrics = () => writeHostMetrics({ run: exec, dir: textfileDir(exec), write: writeTextfile, containerExits });
+  const textfiles = textfileDir(exec);
+  const hostMetrics = () => writeHostMetrics({ run: exec, dir: async () => (cfg.read().foreign_enabled.includes("monitoring") ? textfiles() : null), write: writeTextfile, containerExits });
 
   // Grafana's Viewer token, whole under the updater's lock and only while no update is unfinished: it writes the vault through the kernel
   // image, a database writer an update's quiesce does not see. A busy lock skips the round.

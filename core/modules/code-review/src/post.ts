@@ -10,11 +10,11 @@ import { backoffSecs, POST_CONFIRM, POST_CONFIRM_MS } from "./coverage.ts";
 import { storeTail } from "./delivery.ts";
 import { cover, markDue, type Tx } from "./state.ts";
 import type { CallEffect } from "./status.ts";
+import { hasLocation, whereOf } from "../recipe/findings.ts";
 
 const ICON = { important: "\u{1F534}", nit: "\u{1F7E1}", pre_existing: "\u{1F7E3}" } as const;
 // The github tool takes at most 50 line comments.
 const COMMENTS_MAX = 50;
-const LISTED_MAX = 4;
 // The tool refuses a body over 60,000 characters.
 const BODY_MAX = 59_000;
 
@@ -31,14 +31,17 @@ export function whyOf(why: string): string {
   return s && /\p{L}{2,}/u.test(s) ? `Failure scenario: ${s}` : why;
 }
 
-const block = (f: Stored) => `<details><summary>${ICON.important} ${plain(f.title, 160)} ${code(`${f.path}:${f.line}`)}</summary>\n\n${plain(whyOf(f.why), 800)}\n\nAnswer in a PR comment: ${code(`fixed: ${f.id} what changed`)} (or \`disputed\`, \`by design\`, \`won't fix\` with the reason)\n\n</details>`;
+const block = (f: Stored) => {
+  const evidence = f.evidence.slice(0, 500);
+  return `<details><summary>${ICON.important} ${plain(f.title, 160)} ${code(whereOf(f))}</summary>\n\n${plain(whyOf(f.why), 800)}${evidence ? `\n\n${fence(plain(evidence, 500))}` : ""}\n\nAnswer in a PR comment: ${code(`fixed: ${f.id} what changed`)} (or \`disputed\`, \`by design\`, \`won't fix\` with the reason)\n\n</details>`;
+};
 
 function comment(f: Stored, run: string): string {
   const evidence = f.evidence.slice(0, 500);
   return [
     `<!-- aidenhq-review-run: ${run} -->`,
     `<!-- aidenhq-finding: ${f.id} -->`,
-    `${ICON[f.severity]} **Important:** ${plain(f.title, 200)}${f.place === "file" ? ` ${code(`${f.path}:${f.line}`)}` : ""}`,
+    `${ICON[f.severity]} **Important:** ${plain(f.title, 200)}${f.place === "file" && hasLocation(f) ? ` ${code(whereOf(f))}` : ""}`,
     "",
     `<details><summary>Why flagged</summary>\n\n${plain(whyOf(f.why), 800)}${evidence ? `\n\n${fence(plain(evidence, 500))}` : ""}\n\n</details>`,
     "",
@@ -57,7 +60,7 @@ export function modelName(model: string): string {
 }
 
 /** Where a line comment sits in the pull request's Files tab: GitHub's own anchor (the path's SHA-256, then the new-side line), so a table row can link its finding before the comment exists. */
-const diffLink = (repo: string, number: number, f: Stored) => `https://github.com/${repo}/pull/${number}/files#diff-${createHash("sha256").update(f.path).digest("hex")}${f.place === "line" ? `R${f.line}` : ""}`;
+const diffLink = (repo: string, number: number, f: Stored) => `https://github.com/${repo}/pull/${number}/files#diff-${createHash("sha256").update(f.path).digest("hex")}${f.place === "line" && hasLocation(f) ? `R${f.line}` : ""}`;
 const cell = (s: string) => s.replace(/\|/g, "\\|").replace(/\s*\n\s*/g, " ");
 
 const tierOf = (v: string) => (v === "skip" || v === "trivial" || v === "standard" || v === "sensitive" ? v : undefined);
@@ -66,7 +69,7 @@ export type Review = { repo: string; number: number; head: string; run: string; 
 /** The review's one post: the important findings as a table (each with a comment on the diff links it: on its line, or on its file for a line the diff doesn't show), the ones in no file the PR changes also explained below, and the smaller notes counted (they stay on the board). */
 export function render(r: Review, findings: Stored[]): PostArgs {
   const important = findings.filter((f) => f.severity === "important");
-  const placed = important.filter((f) => f.path.length <= 500 && f.place).slice(0, COMMENTS_MAX);
+  const placed = important.filter((f) => hasLocation(f) && f.path.length <= 500 && f.place).slice(0, COMMENTS_MAX);
   const ids = new Set(placed.map((f) => f.id));
   const loose = important.filter((f) => !ids.has(f.id));
   const smaller = findings.length - important.length;
@@ -75,10 +78,10 @@ export function render(r: Review, findings: Stored[]): PostArgs {
   const blocks = !r.gated ? "" : important.length ? " · **blocks the merge** until each important one is fixed or answered" : " · doesn't block the merge";
   const row = (f: Stored) => {
     const t = cell(plain(f.title, 160));
-    return `| ${ICON.important} | ${ids.has(f.id) ? `[${t}](${diffLink(r.repo, r.number, f)})` : t} | ${code(`${f.path.split("/").pop()}:${f.line}`)} |`;
+    return `| ${ICON.important} | ${ids.has(f.id) ? `[${t}](${diffLink(r.repo, r.number, f)})` : t} | ${code(whereOf(f, true))} |`;
   };
   const risk = r.tier ? `Risk: ${TIER[r.tier][0]} **${TIER[r.tier][1]}**${r.tierWhy ? ` · ${plain(r.tierWhy.replace(/[`\r\n]/g, " "), 300).replace(/[\\*_~]/g, "\\$&")}` : ""}` : "";
-  const body = [
+  const top = [
     `<!-- aidenhq-review: ${JSON.stringify(counts)} -->`,
     `<!-- aidenhq-review-run: ${r.run} -->`,
     `### Aiden review${r.model ? ` · ${modelName(r.model)}${r.effort ? ` (${plain(r.effort, 20)})` : ""}` : ""}`,
@@ -88,16 +91,38 @@ export function render(r: Review, findings: Stored[]): PostArgs {
     ...(smaller ? ["", `${smaller} smaller ${smaller === 1 ? "note" : "notes"} on the board's Reviews page, not posted here.`] : []),
     ...(r.partial ? ["", `> **Partial review:** ${plain(r.partial, 300)}. Comment \`aiden review\` to review it again.`] : []),
     ...(important.length ? ["", ["| | Finding | Where |", "|---|---|---|", ...important.map(row)].join("\n")] : []),
-    ...loose.slice(0, LISTED_MAX).flatMap((f) => ["", block(f)]),
-    ...(loose.length > LISTED_MAX ? ["", `${loose.length - LISTED_MAX} more: ${loose.slice(LISTED_MAX, LISTED_MAX + 20).map((f) => `${plain(f.title, 100)} ${code(`${f.path}:${f.line}`)} ${code(f.id)}`).join(" · ")}${loose.length > LISTED_MAX + 20 ? `, and ${loose.length - LISTED_MAX - 20} more on the board's Reviews page` : ""}`] : []),
+  ];
+  const bottom = [
     ...(r.first ? ["", `<details><summary>Commands</summary>\n\n${COMMANDS}\n\n</details>`] : []),
     "",
     `<sub>${code(r.head.slice(0, 7))} · ${r.since ? `changes since ${code(r.since.slice(0, 7))}` : "whole PR"}</sub>`,
-  ].join("\n").slice(0, BODY_MAX);
+  ];
+  const compactOf = (items: Stored[], titleMax: number) => `${items.length} more: ${items.map((f) => titleMax < 0 ? code(f.id) : `${plain(f.title, titleMax)} ${code(whereOf(f))} ${code(f.id)}`).join(" · ")}`;
+  const overflowOf = (items: Stored[]) => (items.length ? ["", compactOf(items, 100)] : []);
+  const details: string[] = [], compact: Stored[] = [];
+  for (let i = 0; i < loose.length; i++) {
+    const part = ["", block(loose[i]!)];
+    // Reserve room for the compact entries of every finding not yet detailed, and the footer, before admitting a detail block.
+    const withDetail = [...top, ...details, ...part, ...overflowOf([...compact, ...loose.slice(i + 1)]), ...bottom].join("\n");
+    if (withDetail.length <= BODY_MAX) details.push(...part); else compact.push(loose[i]!);
+  }
+  let body = [...top, ...details, ...overflowOf(compact), ...bottom].join("\n");
+  if (body.length > BODY_MAX && compact.length) {
+    const head = [...top, ...details].join("\n"), foot = bottom.join("\n");
+    // Compact entries keep every answer id; only their titles and paths give way to the footer and the body limit.
+    for (const titleMax of [40, 0, -1]) {
+      body = [head, "", compactOf(compact, titleMax), foot].join("\n");
+      if (body.length <= BODY_MAX) break;
+    }
+  }
+  body = body.slice(0, BODY_MAX);
   return { repo: r.repo, number: r.number, commit_id: r.head, event: "comment", body, ...(placed.length ? { comments: placed.map((f) => ({ finding: f.id, path: f.path, ...(f.place === "line" ? { line: f.line } : {}), body: comment(f, r.run) })) } : {}) };
 }
 
-const stored = (x: Record<string, unknown>): Stored => ({ id: text(x.id), severity: x.severity === "nit" || x.severity === "pre_existing" ? x.severity : "important", path: text(x.path), line: Number(x.line), title: text(x.title), why: text(x.why), evidence: text(x.evidence), place: x.place === "line" || x.place === "file" ? x.place : undefined });
+const stored = (x: Record<string, unknown>): Stored => {
+  const path = text(x.path), line = Number(x.line);
+  return { id: text(x.id), severity: x.severity === "nit" || x.severity === "pre_existing" ? x.severity : "important", path, line: hasLocation({ path, line }) ? line : 0, title: text(x.title), why: text(x.why), evidence: text(x.evidence), place: x.place === "line" || x.place === "file" ? x.place : undefined };
+};
 
 /** The posts a finished PR review owes, read from the run's own rows (none for an audit or an unknown run): the review with its body, then each placed finding as its own line or file comment, so one GitHub can't place refuses that comment alone (see `unplacedOf`). */
 async function postOf(ctx: HostApi, run: string, position: string, tries: number, tx: { query: HostApi["db"]["query"] }): Promise<CallEffect[]> {

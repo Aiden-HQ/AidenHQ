@@ -678,25 +678,30 @@ function scripted(batches: ({ id: string; text: string }[] | Error)[]) {
   return { inbox, acked, polls };
 }
 
-async function turn(env: Record<string, string>, inbox: Inbox, resume: string | null = null) {
+async function turn(env: Record<string, string>, inbox: Inbox, resume: string | null = null, opts: { deadlineMs?: number; gate?: (eventsFile: string) => Promise<void> } = {}) {
   const state = mkdtempSync(join(tmp, "home-"));
   const work = mkdtempSync(join(tmp, "work-"));
   const log = join(tmp, `steers-${Math.random().toString(36).slice(2)}.jsonl`);
+  const eventsFile = join(tmp, `events-${Math.random().toString(36).slice(2)}.jsonl`);
   writeFileSync(log, "");
-  const saved = { path: process.env.PATH, ...Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]])), FAKE_CODEX_LOG: process.env.FAKE_CODEX_LOG };
+  writeFileSync(eventsFile, "");
+  const saved = { path: process.env.PATH, ...Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]])), FAKE_CODEX_LOG: process.env.FAKE_CODEX_LOG, FAKE_CODEX_EVENTS: process.env.FAKE_CODEX_EVENTS };
   process.env.PATH = `${fakeBin}:${saved.path}`;
-  Object.assign(process.env, env, { FAKE_CODEX_LOG: log });
+  Object.assign(process.env, env, { FAKE_CODEX_LOG: log, FAKE_CODEX_EVENTS: eventsFile });
   const steps: string[] = [];
   const facts: ProgressFact[] = [];
   const said: string[] = [];
   const deltas: string[] = [];
   try {
-    const result = await codex.run(agentSpec({ kernelUrl: "http://127.0.0.1:1" }), {
-      workdir: work, stateDir: state, resume, prompt: "go", deadline: new Date(Date.now() + 30_000), token: "tok", abort: new AbortController().signal,
+    const running = codex.run(agentSpec({ kernelUrl: "http://127.0.0.1:1" }), {
+      workdir: work, stateDir: state, resume, prompt: "go", deadline: new Date(Date.now() + (opts.deadlineMs ?? 30_000)), token: "tok", abort: new AbortController().signal,
       progress: (l) => said.push(l), step: (t) => steps.push(t), fact: (f) => void (f.step ? steps.push(f.line) : facts.push(f)), log() {}, inbox, delta: (t) => deltas.push(t),
     });
+    if (opts.gate) await opts.gate(eventsFile);
+    const result = await running;
     const steers = readFileSync(log, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
-    return { result, steps, facts, said, steers, deltas, state };
+    const events = readFileSync(eventsFile, "utf8").split("\n").filter(Boolean).map((l) => z.object({ name: z.string(), at: z.number() }).parse(JSON.parse(l)));
+    return { result, steps, facts, said, steers, deltas, state, events };
   } finally {
     process.env.PATH = saved.path;
     for (const k of Object.keys(env)) {
@@ -704,6 +709,7 @@ async function turn(env: Record<string, string>, inbox: Inbox, resume: string | 
       else process.env[k] = saved[k as keyof typeof saved];
     }
     if (saved.FAKE_CODEX_LOG === undefined) delete process.env.FAKE_CODEX_LOG;
+    if (saved.FAKE_CODEX_EVENTS === undefined) delete process.env.FAKE_CODEX_EVENTS;
   }
 }
 
@@ -875,3 +881,89 @@ test("an interrupted turn with no error keeps its thread and is marked interrupt
   expect(terminal.result.interrupted).toBeUndefined();
   expect(terminal.result.final).toContain("the provider rejected the request");
 });
+
+// Codex starts the thread's aidenhq MCP server asynchronously: a turn sent first runs without the kernel's tool catalog.
+test("a turn waits for the aidenhq MCP server to report ready, on a fresh thread and a resumed one", async () => {
+  for (const resume of [null, "thr-1"]) {
+    const gate = join(tmp, `mcp-gate-${Math.random().toString(36).slice(2)}`);
+    const r = await turn(
+      { FAKE_CODEX_MODE: "mcp-gated", FAKE_CODEX_MCP_GATE: gate, FAKE_CODEX_HOLD_MS: "50" },
+      scripted([]).inbox,
+      resume,
+      {
+        gate: async (eventsFile) => {
+          await until("the aidenhq MCP starting status", async () => readFileSync(eventsFile, "utf8").includes('"mcp-starting"'));
+          expect(readFileSync(eventsFile, "utf8")).not.toContain('"turn/start"');
+          writeFileSync(gate, "go");
+        },
+      },
+    );
+    expect(r.result).toMatchObject({ exit: "done", session: "thr-1" });
+    expect(r.events.map((e) => e.name)).toEqual([resume ? "thread/resume" : "thread/start", "mcp-starting", "mcp-ready", "turn/start"]);
+  }
+});
+
+test("an immediately ready aidenhq MCP server lets the turn start at once", async () => {
+  const r = await turn({ FAKE_CODEX_MODE: "steer", FAKE_CODEX_STEERS: "0", FAKE_CODEX_HOLD_MS: "50" }, scripted([]).inbox);
+  expect(r.result).toMatchObject({ exit: "done", final: "all done", session: "thr-1" });
+  expect(r.events.map((e) => e.name)).toEqual(["thread/start", "mcp-starting", "mcp-ready", "turn/start"]);
+});
+
+test("a ready reported before the thread response or thread-wide still lets the turn start", async () => {
+  for (const [mode, first] of [["mcp-early-ready", "mcp-ready"], ["mcp-null-ready", "mcp-null-ready"]] as const) {
+    const r = await turn({ FAKE_CODEX_MODE: mode, FAKE_CODEX_STEERS: "0", FAKE_CODEX_HOLD_MS: "50" }, scripted([]).inbox);
+    expect(r.result).toMatchObject({ exit: "done", session: "thr-1" });
+    expect(r.events.map((e) => e.name)).toEqual([first, "thread/start", "turn/start"]);
+  }
+});
+
+test("an exact-thread MCP status wins over a thread-wide ready", async () => {
+  const gate = join(tmp, `mcp-gate-${Math.random().toString(36).slice(2)}`);
+  const r = await turn(
+    { FAKE_CODEX_MODE: "mcp-null-than-exact", FAKE_CODEX_MCP_GATE: gate, FAKE_CODEX_HOLD_MS: "50" },
+    scripted([]).inbox,
+    null,
+    {
+      gate: async (eventsFile) => {
+        await until("the exact thread's MCP starting status", async () => readFileSync(eventsFile, "utf8").includes('"mcp-starting"'));
+        expect(readFileSync(eventsFile, "utf8")).not.toContain('"turn/start"');
+        writeFileSync(gate, "go");
+      },
+    },
+  );
+  expect(r.result).toMatchObject({ exit: "done", session: "thr-1" });
+  expect(r.events.map((e) => e.name)).toEqual(["mcp-null-ready", "mcp-starting", "thread/start", "mcp-ready", "turn/start"]);
+});
+
+test("an aidenhq MCP startup failure fails the run without starting a turn, keeping a resumed thread", async () => {
+  const rows = [
+    { mode: "mcp-failed", resume: null, final: "the aidenhq MCP server failed: MCP client for `aidenhq` failed to start: connection refused", tail: "mcp-failed" },
+    { mode: "mcp-failed", resume: "thr-1", final: "the aidenhq MCP server failed: MCP client for `aidenhq` failed to start: connection refused", tail: "mcp-failed" },
+    { mode: "mcp-error", resume: null, final: "MCP client for `aidenhq` failed to start: backend down", tail: "mcp-error" },
+  ] as const;
+  for (const row of rows) {
+    const r = await turn({ FAKE_CODEX_MODE: row.mode }, scripted([]).inbox, row.resume);
+    expect(r.result.exit).toBe("failed");
+    expect(r.result.final).toContain(row.final);
+    expect(r.result.session).toBe(row.resume);
+    expect(r.result.preTurn).toBe(true);
+    if (row.resume === null) expect(loadSession(r.state)).toBeNull();
+    expect(r.events.map((e) => e.name)).toEqual([row.resume ? "thread/resume" : "thread/start", "mcp-starting", row.tail]);
+  }
+});
+
+test("Codex exiting while the aidenhq MCP server starts fails the run without a turn", async () => {
+  const r = await turn({ FAKE_CODEX_MODE: "mcp-exit" }, scripted([]).inbox);
+  expect(r.result.exit).toBe("failed");
+  expect(r.result.final).toContain("codex app-server exited (7)");
+  expect(r.result.preTurn).toBe(true);
+  expect(r.events.map((e) => e.name)).toEqual(["thread/start", "mcp-starting"]);
+});
+
+test("an aidenhq MCP server that never becomes ready hits the run deadline without starting a turn", async () => {
+  const r = await turn({ FAKE_CODEX_MODE: "mcp-hang" }, scripted([]).inbox, "thr-1", { deadlineMs: 3000 });
+  expect(r.result.exit).toBe("timeout");
+  expect(r.result.final).toContain("the aidenhq MCP server did not become ready before the deadline");
+  expect(r.result.session).toBe("thr-1");
+  expect(r.events.map((e) => e.name)).toEqual(["thread/resume", "mcp-starting"]);
+}, 30_000);

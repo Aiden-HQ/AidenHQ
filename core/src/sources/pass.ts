@@ -4,7 +4,7 @@ import { z } from "zod";
 import { handler, type Engine } from "../engine/index.ts";
 import { append, lockHead } from "../events/index.ts";
 import { AgentId, AttemptId, errText, type Refusal, refuse, type SourceKey, WorkspaceId, log } from "../kinds/index.ts";
-import { keyedSerial, within } from "../proc/index.ts";
+import { dueRows, keyedSerial, within, type DueRows, type DueStep } from "../proc/index.ts";
 import { scopesEmpty, sourceEmpty, type RowsQuery, type Store, type Tx } from "../store/index.ts";
 import { applyEffects, CHUNK, commitPage, disposition, loadScope, STATE_MAX, subjectOf, transition } from "./commit.ts";
 import { accountLimit, emitsEvents, fedOf, fetchFrom, gapFrom, hasHistory, historyStart, RELIVED, OPEN_PASSES, RATE_LIMIT_MIN_MS, required, walkOf, type ScopeEvent, type ScopeState, type Walk } from "./decide.ts";
@@ -81,8 +81,6 @@ type StepOut = {
   relived?: Walk;
   // The step committed a page for the walk, proving the cursor it last read.
   committed?: true;
-  // A live step: the doorbell count read before its fetch.
-  wakes?: number;
 };
 
 const keyOf = (src: LoadedSource, account: string, scope: string): SourceKey => ({ source: src.decl.name, connection: src.connection, account, scope });
@@ -294,8 +292,7 @@ async function runPass(deps: SourcesDeps, input: PassInput, ctx: PassCtx): Promi
     let delayMs: number | undefined;
     let walkYieldMs: number | undefined;
     let measured: StepOut["measured"];
-    let seen: number | undefined;
-    let woken = false;
+    let wakeNow = false;
     // A walk that yielded waits on its own clock (a rate floor, a module holding it back): the other walk reads on meanwhile.
     const holds: Partial<Record<Walk, number>> = {};
     const heldWalks = (): Walk[] => (["live", "history"] as const).filter((w) => (holds[w] ?? 0) > deps.now().getTime());
@@ -308,7 +305,6 @@ async function runPass(deps: SourcesDeps, input: PassInput, ctx: PassCtx): Promi
       if (out.committed && out.walk) relived.delete(out.walk);
       if (out.stop) return;
       if (out.walk === "live" && out.done) liveDone = true;
-      if (out.walk === "live" && out.wakes !== undefined) seen = out.wakes;
       if (out.measured) measured = out.measured;
       if (out.walkYieldMs !== undefined) walkYieldMs = out.walkYieldMs;
       if (out.delayMs !== undefined) {
@@ -321,7 +317,7 @@ async function runPass(deps: SourcesDeps, input: PassInput, ctx: PassCtx): Promi
       }
       const s = await deps.store.tx((tx) => loadScope(tx, input.ws, key, { lock: false }));
       // The doorbell rang since the last live read: live takes its turn again, between a walk's pages too.
-      if (liveDone && seen !== undefined && (s?.wakes ?? 0) > seen) liveDone = false;
+      if (liveDone && (s?.wakes ?? 0) > (s?.liveWakes ?? 0)) liveDone = false;
       if (!s || s.liveRun !== ctx.runId) break;
       // Nothing left to read: the pass ends, and a walk still holding keeps its wait.
       if (walkOf(s, { liveDone, last, now: deps.now() }) === undefined && !claimable(s)) {
@@ -329,12 +325,8 @@ async function runPass(deps: SourcesDeps, input: PassInput, ctx: PassCtx): Promi
         if (left > 0) delayMs = left;
         break;
       }
-      // Every walk left is holding: the pass ends, and the next starts no earlier than the first walk to be free.
-      if (walkOf(s, { liveDone, last, now: deps.now(), held: heldWalks() }) === undefined && !claimable(s)) {
-        const pending: Walk[] = [...(liveDone ? [] : ["live" as const]), ...(walkOf(s, { liveDone: true, now: deps.now() }) === "history" ? ["history" as const] : [])];
-        delayMs = Math.max(0, Math.min(...pending.map((w) => holds[w] ?? 0)) - deps.now().getTime());
-        break;
-      }
+      // Every walk left is holding: the pass ends, and each held walk's remaining wait is its own next turn.
+      if (walkOf(s, { liveDone, last, now: deps.now(), held: heldWalks() }) === undefined && !claimable(s)) break;
     }
     if (overrun()) return void (await recordOverrun());
     await passTx(deps, async (tx) => {
@@ -346,14 +338,19 @@ async function runPass(deps: SourcesDeps, input: PassInput, ctx: PassCtx): Promi
         return;
       }
       // A walk waiting out its own retry is not unfinished work: the scope is due at the earlier of that retry and its cadence.
-      const walkWaits = s?.resync?.retryAt !== undefined && Date.parse(s.resync.retryAt) > deps.now().getTime();
+      const retryAt = s?.resync?.retryAt ?? s?.historyRetryAt?.toISOString();
+      const walkWaits = retryAt !== undefined && Date.parse(retryAt) > deps.now().getTime();
       const unfinished = !liveDone || (s?.state === "history" && !walkWaits);
       const m = measured ? { ...(measured.total === undefined ? {} : { total: measured.total }), ...(measured.fetched === undefined ? {} : { fetched: measured.fetched }) } : undefined;
-      await transition(tx, input.ws, key, s, { kind: "ended", run: ctx.runId, unfinished, ...(delayMs === undefined ? {} : { delayMs }), ...(walkYieldMs === undefined ? {} : { walkYieldMs }), ...(seen === undefined ? {} : { wakes: seen }) }, { decl: src.decl, now: deps.now(), startedAt: began, rows, ...(m ? { measured: m } : {}) });
-      woken = seen !== undefined && (s?.wakes ?? 0) > seen;
+      const nowMs = deps.now().getTime();
+      const waitOf = (w: Walk): number | undefined => ((holds[w] ?? 0) > nowMs ? (holds[w] ?? 0) - nowMs : undefined);
+      const liveWaitMs = waitOf("live");
+      const historyWaitMs = waitOf("history");
+      const step = await transition(tx, input.ws, key, s, { kind: "ended", run: ctx.runId, unfinished, ...(delayMs === undefined ? {} : { delayMs }), ...(walkYieldMs === undefined ? {} : { walkYieldMs }), ...(liveWaitMs === undefined ? {} : { liveWaitMs }), ...(historyWaitMs === undefined ? {} : { historyWaitMs }) }, { decl: src.decl, now: deps.now(), startedAt: began, rows, ...(m ? { measured: m } : {}) });
+      // A doorbell still unconsumed that ended due now starts its pass at once, not at the scheduler's next tick.
+      wakeNow = (s?.wakes ?? 0) > (s?.liveWakes ?? 0) && !("kind" in step) && step.nextAt !== null && step.nextAt.getTime() <= deps.now().getTime();
     });
-    // Ended due at once (the doorbell rang after the last live read): its next pass starts now, not at the scheduler's next tick.
-    if (woken) void dueNow(deps).catch((err: unknown) => log("error", "sources", `the due pass after ${label} failed`, err));
+    if (wakeNow) void dueNow(deps).catch((err: unknown) => log("error", "sources", `the due pass after ${label} failed`, err));
   };
   // The claim (120 s) must outlive every wait a pass makes, a database lock included.
   const beat = setInterval(() => void ctx.heartbeat().catch(() => undefined), HEARTBEAT_MS);
@@ -499,7 +496,7 @@ async function pageStep(deps: SourcesDeps, ctx: PassCtx, ws: WorkspaceId, src: L
     // A yielded read that sent nothing proves nothing and has nothing to commit: hold the walk for the slot it was told to wait.
     if (page.unread === true && !page.done && page.items.length === 0 && page.yieldMs !== undefined && page.yieldMs > 0 && page.retryAfterMs === undefined
       && page.state === undefined && page.lost === undefined && page.measured === undefined && sameCursor(readCursor, page.next)) {
-      return { walk, done: false, stop: false, rows: 0, delayMs: page.yieldMs, ...(walk === "history" && s.resync !== null ? { walkYieldMs: page.yieldMs } : {}), ...(walk === "live" ? { wakes: s.wakes ?? 0 } : {}) };
+      return { walk, done: false, stop: false, rows: 0, delayMs: page.yieldMs, ...(walk === "history" ? { walkYieldMs: page.yieldMs } : {}) };
     }
     // Checked before the first chunk commits, so a refused page lands nothing.
     if (page.state) {
@@ -525,7 +522,7 @@ async function pageStep(deps: SourcesDeps, ctx: PassCtx, ws: WorkspaceId, src: L
         const guardCursor = walk === "live" ? (cur?.live ?? null) : (cur?.history ?? null);
         // Only the first chunk is bound to the cursor this step read; later chunks follow the ones just committed.
         const c: Cursor | null = i === 0 ? readCursor : guardCursor;
-        return commitPage(tx, ws, key, last ? { ...page, items: chunk } : { items: chunk, done: false }, { kind: "pass", run: ctx.runId, walk, readCursor: c }, { decl: src.decl, attests: deps.attests(src.connection), writes, now: deps.now(), startedAt: began, fetchedAt, ...(last && seqFrom ? { seqFrom } : {}) });
+        return commitPage(tx, ws, key, last ? { ...page, items: chunk } : { items: chunk, done: false }, { kind: "pass", run: ctx.runId, walk, readCursor: c }, { decl: src.decl, attests: deps.attests(src.connection), writes, now: deps.now(), startedAt: began, fetchedAt, ...(last && seqFrom ? { seqFrom } : {}), ...(walk === "live" ? { wakes: s.wakes ?? 0 } : {}) });
       });
       if ("kind" in out) {
         if (out.code === "too_large") {
@@ -542,9 +539,9 @@ async function pageStep(deps: SourcesDeps, ctx: PassCtx, ws: WorkspaceId, src: L
     if (page.retryAfterMs) await limitAccount(deps, ws, key, { retryAfterMs: page.retryAfterMs, slow: false });
     else if (!page.unread) await paceUp(deps, ws, key, fetchedAt);
     const delay = page.retryAfterMs ?? page.yieldMs;
-    const walkYieldMs = walk === "history" && s.resync !== null && page.yieldMs !== undefined && page.yieldMs > 0 && page.retryAfterMs === undefined ? page.yieldMs : undefined;
+    const walkYieldMs = walk === "history" && page.yieldMs !== undefined && page.yieldMs > 0 && page.retryAfterMs === undefined ? page.yieldMs : undefined;
     const measured = page.measured ? { ...(page.measured.total === undefined ? {} : { total: page.measured.total }), ...(page.measured.fetched === undefined ? {} : { fetched: page.measured.fetched }) } : undefined;
-    return { walk, committed: true, done: page.done, stop: false, rows, ...(walk === "live" ? { wakes: s.wakes ?? 0 } : {}), ...(delay === undefined ? {} : { delayMs: delay }), ...(walkYieldMs === undefined ? {} : { walkYieldMs }), ...(page.retryAfterMs ? { account: true } : {}), ...(measured ? { measured } : {}) };
+    return { walk, committed: true, done: page.done, stop: false, rows, ...(delay === undefined ? {} : { delayMs: delay }), ...(walkYieldMs === undefined ? {} : { walkYieldMs }), ...(page.retryAfterMs ? { account: true } : {}), ...(measured ? { measured } : {}) };
   } catch (err) {
     if (err instanceof StartNeedsAuthorization) return needsAuth(err.need, "live");
     return fail(errText(err).slice(0, 500));
@@ -687,29 +684,45 @@ export async function wake(deps: SourcesDeps, ws: WorkspaceId, source: string, a
   return true;
 }
 
-// The scheduler's due pass: one pass per due scope, claimed in the transaction that sets `live_run`, so a scope never has
-// two passes and there is no second poller loop. Passes that died without ending release their scope once their claim expires.
-async function dueSources(deps: SourcesDeps): Promise<void> {
-  const now = deps.now();
-  // Only loaded sources on connected connections are candidates, so ineligible rows never crowd the batch. A paused account's
-  // scopes wait for the pause, and an account's start only up to its room (its bound less its passes in flight), oldest due first.
+// Only loaded sources on connected connections are candidates, so ineligible rows never crowd the batch. A paused account's
+// scopes wait for the pause, and an account's start only up to its room (its bound less its passes in flight), oldest due first.
+const scopesDue = (deps: SourcesDeps): DueRows => (bind) => {
   const loaded = deps.loaded();
-  const { rows } = await deps.store.pool.query(
-    `with running as (
+  if (paused.has(deps) || !loaded.length) return undefined;
+  const now = deps.now();
+  return `with running as (
        select workspace_id, source, account, count(*) as n from core.source_scopes where live_run is not null group by 1, 2, 3),
      due as (
-       select s.workspace_id, s.source, s.account, s.scope, s.next_at, least(a.max_passes, $4::int) - coalesce(f.n, 0) as room,
+       select s.workspace_id, s.source, s.account, s.scope, s.next_at, least(a.max_passes, ${bind(OPEN_PASSES)}::int) - coalesce(f.n, 0) as room,
          row_number() over (partition by s.workspace_id, s.source, s.account order by s.next_at, s.scope) as n
        from core.source_scopes s
        join core.source_accounts a using (workspace_id, source, account)
        left join running f using (workspace_id, source, account)
-       join unnest($2::text[], $3::text[]) as l(source, connection) on l.source = s.source
+       join unnest(${bind(loaded.map((l) => l.decl.name))}::text[], ${bind(loaded.map((l) => l.connection))}::text[]) as l(source, connection) on l.source = s.source
        join core.connections c on c.workspace_id = s.workspace_id and c.name = l.connection and (c.status = 'connected' or c.outage_since is not null)
-       where s.state in ('starting', 'history', 'live', 'needs_authorization') and s.live_run is null and s.next_at <= $1 and a.live and a.disconnected_at is null
-         and (a.paused_until is null or a.paused_until <= $1))
-     select workspace_id, source, account, scope from due where n <= room order by next_at, scope`,
-    [now, loaded.map((l) => l.decl.name), loaded.map((l) => l.connection), OPEN_PASSES],
-  );
+       where s.state in ('starting', 'history', 'live', 'needs_authorization') and s.live_run is null and s.next_at <= ${bind(now)} and a.live and a.disconnected_at is null
+         and (a.paused_until is null or a.paused_until <= ${bind(now)}))
+     select workspace_id, source, account, scope from due where n <= room order by next_at, scope`;
+};
+// S10: a pass killed without ending (its kernel died) stops renewing its claim; once the claim expires the scope is released.
+const claimsExpired = (deps: SourcesDeps): DueRows => (bind) => {
+  const loaded = deps.loaded();
+  return loaded.length
+    ? `select s.workspace_id, s.source, s.account, s.scope, s.live_run from core.source_scopes s where s.live_run is not null and s.live_until < now() and s.source = any(${bind(loaded.map((l) => l.decl.name))}::text[]) limit 500`
+    : undefined;
+};
+/** The scheduler's step for the sources: due while `dueNow` has either to work on. */
+export const sourceStep = (deps: SourcesDeps): DueStep => ({
+  name: "sources",
+  due: (bind) => [scopesDue(deps), claimsExpired(deps)].flatMap((due) => ((q) => (q ? [`(select 1 from (${q}) q limit 1)`] : []))(due(bind))).join(" union all ") || undefined,
+  run: () => dueNow(deps),
+});
+
+// The due pass: one pass per due scope, claimed in the transaction that sets `live_run`, so a scope never has
+// two passes and there is no second poller loop. Passes that died without ending release their scope once their claim expires.
+async function dueSources(deps: SourcesDeps): Promise<void> {
+  const now = deps.now();
+  const rows = await dueRows(deps.store.pool, scopesDue(deps));
   const Due = z.object({ workspace_id: WorkspaceId, source: z.string(), account: z.string(), scope: z.string() });
   for (const r of rows.map((x) => Due.parse(x))) {
     const src = deps.source(r.source);
@@ -738,9 +751,7 @@ async function dueSources(deps: SourcesDeps): Promise<void> {
     if (claimed && paused.has(deps)) await passTx(deps, (tx) => transitionLocked(tx, r.workspace_id, keyOf(src, r.account, r.scope), { kind: "released", run: claimed.id }, { decl: src.decl, now: deps.now() }));
     else if (claimed) launch(deps, claimed.input, claimed.id);
   }
-  // S10: a pass killed without ending (its kernel died) stops renewing its claim; once the claim expires the scope is released.
-  const orphans = await deps.store.pool.query("select s.workspace_id, s.source, s.account, s.scope, s.live_run from core.source_scopes s where s.live_run is not null and s.live_until < now() limit 500");
-  for (const o of orphans.rows.map((x) => Due.extend({ live_run: z.string() }).parse(x))) {
+  for (const o of (await dueRows(deps.store.pool, claimsExpired(deps))).map((x) => Due.extend({ live_run: z.string() }).parse(x))) {
     const src = deps.source(o.source);
     if (!src) continue;
     const key = keyOf(src, o.account, o.scope);

@@ -1,7 +1,7 @@
 // Reads of Intake's own schema (mod_intake) and its points, shared by the subscriber and the tools. Writes from the
 // subscriber are returned as upsert effects; the tools write directly inside their own call.
 import type { HostApi } from "@aidenhq/core-sdk";
-import { BUILTIN, type Ctx, type Ev, type Marker, type Match, type Origin, type Rule, type SourceDecl } from "./rules.ts";
+import { BUILTIN, ownerRemainder, type Ctx, type Ev, type Marker, type Match, type Origin, type Rule, type SourceDecl } from "./rules.ts";
 import { Addressing, isMap } from "@aidenhq/core-sdk";
 
 type Query = HostApi["db"]["query"];
@@ -80,8 +80,9 @@ export async function sourceDecls(host: HostApi["host"]): Promise<SourceDecl[]> 
     const connection = s(e.entry.connection), prefix = s(e.entry.prefix), label = s(e.entry.label);
     if (!connection || !prefix || !label) return [];
     const conv = s(e.entry.conv);
+    const kind = strs(e.entry.kind);
     const clear = isMap(e.entry.clear) && s(e.entry.clear.tool) && isMap(e.entry.clear.args) ? { tool: String(e.entry.clear.tool), args: { ...e.entry.clear.args } } : undefined;
-    return [{ connection, prefix, label, ...(e.entry.channels === false ? { channels: false } : {}), ...(conv ? { conv } : {}), ...(clear ? { clear } : {}) }];
+    return [{ connection, prefix, label, ...(e.entry.channels === false ? { channels: false } : {}), ...(conv ? { conv } : {}), ...(kind?.length ? { kind } : {}), ...(clear ? { clear } : {}) }];
   });
 }
 
@@ -218,6 +219,18 @@ export async function teammateGap(host: HostApi["host"]): Promise<(agent: string
 }
 
 export type Base = Omit<Ctx, "marker">;
+
+/** Removes or narrows earlier owner rules for one key whose kinds the new rule replaces. */
+export async function replaceOwnerRules(q: Query, b: Base, o: { key: string; source: string; match: Match }): Promise<void> {
+  const connection = o.key.split("|")[0] ?? "";
+  const existing = (await q("select id, match from rules where key = $1 and source <> $2", [o.key, o.source])).rows;
+  for (const row of existing) {
+    const left = ownerRemainder(asMatch(row.match), o.match, connection, b);
+    if (!left) await q("delete from rules where id = $1", [Number(row.id)]);
+    else if (left.narrowed) await q("update rules set match = $1 where id = $2", [JSON.stringify(left.match), Number(row.id)]);
+  }
+}
+
 /** The rules in their order (owner, module, builtin), the source names and the directory for the connections. */
 export async function base(ctx: HostApi, q: Query, connections: string[] = []): Promise<Base> {
   const [stored, mod, sources, refuse, labels] = await Promise.all([storedRules(q), moduleRules(ctx.host), sourceDecls(ctx.host), refuser(ctx.host, connections), signalLabels(ctx.host)]);

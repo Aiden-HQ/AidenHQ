@@ -15,7 +15,7 @@ The release image, the updater, how module services are placed, and what the ker
   `ServerSteps` what only a server's does: its own binary, packages, route check and the prune; the kernel's AppArmor and seccomp profiles are
   in `src/updater/profiles/`). `bun run test:image` builds the image and proves the worker boundary (Linux, AppArmor; CI job `core-image`).
   The updater also writes monitoring's host metrics (`src/updater/host-metrics.ts`): `units.prom` and
-  `containers.prom` into the monitoring textfile volume every 30 s, the series `modules/monitoring/prometheus/rules.yml` and the Containers dashboard join on
+  `containers.prom` into the monitoring textfile volume every 30 s while the monitoring module is on, the series `modules/monitoring/prometheus/rules.yml` and the Containers dashboard join on
   (`test/updater/host-metrics.test.ts` reads the rules and the dashboard for what must be written).
 
 ## Upgrade and deploy reporting, diagnosis, AppArmor
@@ -39,7 +39,7 @@ The release image, the updater, how module services are placed, and what the ker
   code, so the owner is told (one info notice naming it and its Modules page, where its loader text stays), never filed. A
   local or third-party agent or routine is counted, never named. The github module files it on the repository the release came from
   (`github_product_issue` with `upstream`, whatever `github_product_repo` names) as its `calls.as` identity (`src/upgrade.ts`: dedupe by fingerprint, so a known issue gets a
-  comment). A retryable `spend_limit` refusal (including a pre-code refusal that named the cap in its text) or `unknown` delivery
+  comment). A retryable `spend_limit` or `plan_unavailable` refusal (including a pre-code spend-limit refusal that named the cap in its text) or `unknown` delivery
   clears the pass claim: the first retry is due on the next minute tick, and repeated failures back off to an hour in
   `mod_github.upgrade_problems`. A migration clears claims a pre-code spend-limit refusal left set, unless a later delivery
   already filed the fingerprint; it fails rather than skipping when the migrating role cannot update the module table, since
@@ -79,6 +79,14 @@ The release image, the updater, how module services are placed, and what the ker
   never attached to a placed network in compose (that would recreate it mid-push): `joinModuleNetworks` (`src/updater/host.ts`) runs
   `docker network connect --gw-priority -1` (a plain join moves the kernel's default route onto the module's bridge) after every `up` and on each health tick. An official module's services are the release's `foreign.<module>.services` in `release-pins.json`
   (`src/updater/module-services.ts`: images, vault files, read-only host mounts, loopback ports and volume owners); `test/updater/module-services.test.ts` keeps them in step with the manifests.
+- **Services run when used** (module API 3.32): a service declaring `on_demand: {connection}` or `{setting}`, and an adapter whose
+  transport says `on_demand: true` (WhatsApp, the Telegram account, Server manager's SSH service), runs only while in use: the setting
+  lists something, or the connection is connected, was ever connected (a lapsed link keeps its service) or had Connect pressed within
+  the hour. The kernel names what is not in use (`foreign_env.<module>["@idle"]`; a local or third-party service is left out of
+  `module_services`), so a config with no such list runs everything: an upgrade renders the previous kernel's push and stops
+  nothing. Its image is still pulled and its vault keys made while the module is on. Connect stamps `setup_started_at` and answers
+  `starting`; the Board follows with the pairing step, and a failed apply records `setup_problem` and offers Try again. Disconnect,
+  Cancel before a first link and an emptied setting stop the service; its volume stays.
 - A release service with `isolated: {bridge, subnet}` in `release-pins.json` (the browser) runs only under gVisor, on a named bridge of
   its own with a fixed address. `core/launcher/computer-net.sh` puts its nft rule in place (`PEER`): the Internet is open; the host, LAN,
   tailnet, metadata and every bridge member are not, and only a connection to the service itself is let in. Fixed addresses take the

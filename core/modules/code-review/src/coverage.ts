@@ -97,6 +97,15 @@ export function need(cfg: TierCfg, runs: Run[], head: string, auto: boolean): Ne
   return { moment: "push", slots: mandatory(cfg.on_push).map((c) => slotOf("push", c, at, auto)), holds, rounds };
 }
 
+/**
+ * The head the PR's newest posted mandatory review covered, whole or in part: `head` itself when one did (a bare base merge's carried
+ * review included). Undefined when no such review exists on this base branch. A head can pass while an older one is the last reviewed.
+ */
+export const reviewedHead = (runs: Run[], head: string): string | undefined => {
+  const reviews = runs.filter((r) => r.mandatory !== false && !r.otherBase && good(r));
+  return (reviews.find((r) => r.head === head) ?? newest(reviews))?.head;
+};
+
 /** The one backoff schedule: 5 minutes, doubling to an hour, for a failed review, a refused post and a thread resolve that did not land. */
 const RETRY = { firstMs: 5 * 60_000, maxMs: 60 * 60_000 };
 /** The wait after the failure or refusal that `n` earlier ones preceded (0: the first). */

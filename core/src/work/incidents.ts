@@ -217,21 +217,59 @@ function REACHABLE(via: string, dep: string): string {
 
 const Stalled = z.object({ workspace_id: WorkspaceId, id: TaskId, agent: AgentId, progress: z.date() });
 /** Open incident tasks an agent holds with nothing to wait for, with when they last moved: created, an attempt, a person's or agent's comment, or an escalation. */
-const stalledRows = async (q: Pick<Tx, "query">, before: Date, task?: TaskId) =>
+const stalledRows = async (q: Pick<Tx, "query">, before: Date, one?: z.infer<typeof Stalled>) =>
   (
     await q.query(
-      `select * from (
+      // The effects are read once: matched per task, under this collation the key patterns scan the whole table each time.
+      `with incident as materialized (
+         select workspace_id, substr(effect_key, 15)::uuid as task from core.effects
+         where ($3::uuid is null or workspace_id = $3) and effect_key like 'incident-task:%' and ($2::uuid is null or effect_key = 'incident-task:' || $2::uuid::text)),
+       stall as materialized (
+         select workspace_id, split_part(effect_key, ':', 2) as task, max((result->>'at')::timestamptz) as at
+         from core.effects where ($3::uuid is null or workspace_id = $3) and effect_key like 'incident-stall:' || coalesce($2::uuid::text, '%') || ':%' group by 1, 2)
+       select * from (
          select t.workspace_id, t.id, t.assignee_agent_id as agent,
            greatest(t.created_at,
              coalesce((select max(greatest(a.started_at, coalesce(a.ended_at, a.started_at))) from core.attempts a where a.workspace_id = t.workspace_id and a.task_id = t.id), t.created_at),
              coalesce((select max(c.at) from core.comments c where c.workspace_id = t.workspace_id and c.task_id = t.id and c.kind = 'comment' and c.author->>'kind' <> 'system'), t.created_at),
-             coalesce((select max((e.result->>'at')::timestamptz) from core.effects e where e.workspace_id = t.workspace_id and e.effect_key like 'incident-stall:' || t.id::text || ':%'), t.created_at)) as progress
-         from core.tasks t join core.effects fx on fx.workspace_id = t.workspace_id and fx.effect_key = 'incident-task:' || t.id::text
+             coalesce(s.at, t.created_at)) as progress
+         from incident i join core.tasks t on t.workspace_id = i.workspace_id and t.id = i.task
+           left join stall s on s.workspace_id = t.workspace_id and s.task = t.id::text
          where t.assignee_agent_id is not null and ($2::uuid is null or t.id = $2) and ${NOT_WAITING}) s
        where progress < $1 order by progress limit 200`,
-      [before, task ?? null],
+      [before, one?.id ?? null, one?.workspace_id ?? null],
     )
   ).rows.map((x) => Stalled.parse(x));
+
+/**
+ * A module that is off watches nothing, so it can never report a recovery: what it raised closes, and its episodes are forgotten, so a
+ * problem it still sees once back on opens anew. A send the owner must settle first waits.
+ */
+export async function closeOffModuleIncidents(store: Store, deps: WorkDeps): Promise<void> {
+  // Its health episode ends too, whether or not its task is still open.
+  await store.pool.query("delete from core.module_health h using core.modules m where m.workspace_id = h.workspace_id and m.name = h.module and not m.enabled");
+  const open = (task: string) => `select t.workspace_id, t.id, m.name, fx.result from core.modules m
+     join core.task_markers k on k.workspace_id = m.workspace_id and k.marker = 'incident-of:' || m.name
+     join core.tasks t on t.workspace_id = k.workspace_id and t.id = k.task_id and ${OPEN_TASK("t")}
+     join core.effects fx on fx.workspace_id = t.workspace_id and fx.effect_key = 'incident-task:' || t.id::text and fx.result->>'producer' = m.name
+     where not m.enabled and t.waiting_on->>'kind' is distinct from 'delivery' and ${task}`;
+  const Row = z.object({ workspace_id: WorkspaceId, id: TaskId, name: z.string(), result: Rec });
+  for (const c of (await store.pool.query(`${open("true")} limit 200`)).rows.map((r) => Row.parse(r))) {
+    // One task's contested lock or failure never skips the incidents after it.
+    await store.tx(async (tx) => {
+      const w: W = { ...deps, tx, ws: c.workspace_id };
+      await tx.query("set local statement_timeout = '30000 ms'");
+      await tx.query("set local lock_timeout = '10000 ms'");
+      await lock(w, c.name, c.result.cause);
+      // Rechecked under the locks: switched on again, closed or waiting on a delivery since the scan.
+      if (!(await tx.query(`${open("t.workspace_id = $1 and t.id = $2")} for share of m for no key update of t`, [w.ws, c.id])).rowCount) return;
+      const key = `incident-module-off:${c.id}:${deps.now().getTime()}`;
+      await notice(w, c.id, { body: `Closed: the ${c.name} module is off, so it no longer watches this.`, by: { kind: "system" }, effectKey: key, item: "incident" });
+      await close(w, c.id, "cancelled", { kind: "system" }, { key: `${key}|close`, item: "incident" });
+      await tx.query("delete from core.effects where workspace_id = $1 and effect_key = $2", [w.ws, receipt(c.name, c.result.cause, c.result.episode)]);
+    }).catch((e: unknown) => log("error", "scheduler", `could not close ${c.name}'s incident ${c.id}`, e));
+  }
+}
 
 /**
  * Wakes, then moves on, an incident repair that shows no progress. Stage 1 (an hour without progress): a notice and a wake for the
@@ -253,7 +291,7 @@ export async function stalledIncidents(store: Store, deps: WorkDeps): Promise<nu
       await tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [c.workspace_id, c.id]);
       // Rechecked under the lock: it may have moved, been reassigned or closed since the scan.
       const now2 = deps.now();
-      const [cur] = await stalledRows(tx, new Date(now2.getTime() - STALL_MS), c.id);
+      const [cur] = await stalledRows(tx, new Date(now2.getTime() - STALL_MS), c);
       if (!cur) return;
       if (!gaps.has(c.workspace_id)) {
         const hb = await kernelHeartbeat(tx, c.workspace_id, now2);

@@ -119,7 +119,7 @@ export function HomeView({ card, name, timezone, front, day }: { card?: string; 
   const timers = useRef(new Map<string, number>());
   useEffect(() => {
     const t = timers.current;
-    for (const k of receipts.keys()) if (!t.has(k)) t.set(k, window.setTimeout(() => setLeaving((s) => new Set(s).add(k)), RECEIPT_MS));
+    for (const [k, r] of receipts) if (!t.has(k)) t.set(k, window.setTimeout(() => setLeaving((s) => new Set(s).add(k)), r.now ? 0 : RECEIPT_MS));
     for (const [k, id] of t) if (!receipts.has(k)) (clearTimeout(id), t.delete(k), setLeaving((s) => new Set([...s].filter((x) => x !== k))), setGone((s) => new Set([...s].filter((x) => x !== k))));
   }, [receipts]);
   useEffect(() => () => timers.current.forEach(clearTimeout), []);
@@ -163,6 +163,7 @@ export function HomeView({ card, name, timezone, front, day }: { card?: string; 
   const stopSelecting = () => (setSelecting(false), setTicked(new Set()), setReviewing(false), setRejectAsk(false), setReason(""));
   const tick = (k: string) => setTicked((t) => { const n = new Set(t); if (n.has(k)) n.delete(k); else n.add(k); return n; });
 
+  const paneReceipt = pane?.kind === "row" ? receipts.get(pane.key) : undefined;
   const paneRow = pane?.kind === "row" ? rows.find((r): r is OneRow => r.kind !== "stopped" && needKey(r) === pane.key) : undefined;
   const paneWaiting = pane?.kind === "waiting" ? waitingOn.rows.find((w) => w.id === pane.id) : undefined;
 
@@ -190,11 +191,29 @@ export function HomeView({ card, name, timezone, front, day }: { card?: string; 
       throw e;
     }
   };
+  /** Closes a row's task: the row leaves at the click, and comes back with the error if the close is refused. */
+  const closeNow = async (row: NeedRow, task: string, as: "done" | "cancelled", text: string, what: string) => {
+    const k = needKey(row);
+    receipt(row, { text, now: true, saving: true });
+    await attempt(what, () => tasksApi.close(task, as)).catch((e) => { receipt(row, null); throw e; });
+    setReceipts((m) => { const r = m.get(k); return r ? new Map(m).set(k, { ...r, saving: false }) : m; });
+    undoClose(row, task, as === "done" ? "done" : "dismissed");
+  };
   // An agent's task comes back open, its question or failure gone: that is said as what it is.
   const undoClose = (row: NeedRow, task: string, how: string) => toast(`${row.title} · ${how}`, { label: row.group === "todo" ? "Undo" : "Reopen", run: () => void tasksApi.reopen(task).then(() => (receipt(row, null), reload()), (e) => fail(e, "undo")) });
+  /** Refuses words for a row being closed: the drawer's form says so and keeps them. */
+  const stillOpen = (row: NeedRow) => {
+    if (receipts.has(needKey(row))) throw new Error("Not sent: this is being closed");
+  };
   const acts: Acts = {
-    answer: (row, text) => attempt("answer", () => answerTask(row.task.id, text, row.wait)).then(() => receipt(row, { text: `Sent: ${text}` })),
-    tapped: (row, option) => attempt("answer", () => homeApi.answer(row.id, option)).then(() => receipt(row, { text: `Answered: ${row.question.options[option] ?? ""}` })),
+    answer: async (row, text) => {
+      stillOpen(row);
+      await attempt("answer", () => answerTask(row.task.id, text, row.wait)).then(() => receipt(row, { text: `Sent: ${text}` }));
+    },
+    tapped: async (row, option) => {
+      stillOpen(row);
+      await attempt("answer", () => homeApi.answer(row.id, option)).then(() => receipt(row, { text: `Answered: ${row.question.options[option] ?? ""}` }));
+    },
     decided: (row, as) => receipt(row, { text: as === "approve" ? "Approved" : "Rejected" }),
     later: async (row, date) => {
       const ref = laterRef(row);
@@ -212,22 +231,21 @@ export function HomeView({ card, name, timezone, front, day }: { card?: string; 
       const act = doneAction(row);
       if (!act) return setPane({ kind: "row", key: needKey(row) });
       if (act === "done" && row.kind === "open") {
+        // A to-do ticked off can be taken back, as on Tasks.
+        if (row.group === "todo") return closeNow(row, row.task.id, "done", "Marked done", "do that");
         await attempt("do that", () => tasksApi.close(row.task.id, "done"));
         receipt(row, { text: "Marked done" });
-        // A to-do ticked off can be taken back, as on Tasks.
-        if (row.group === "todo") undoClose(row, row.task.id, "done");
       }
       else if (act === "retry") await acts.retry(row);
     },
     reply: async (row, text, said = "Comment sent") => {
-      if (!receipts.has(needKey(row))) await attempt("send that", () => tasksApi.comment(row.task.id, text)).then(() => receipt(row, { text: said }));
+      stillOpen(row);
+      await attempt("send that", () => tasksApi.comment(row.task.id, text)).then(() => receipt(row, { text: said }));
     },
     dismiss: async (row) => {
       const task = row.closes ? row.task : null;
       if (receipts.has(needKey(row)) || !task) return;
-      await attempt("dismiss", () => tasksApi.close(task.id, "cancelled"));
-      receipt(row, { text: "Dismissed" });
-      undoClose(row, task.id, "dismissed");
+      await closeNow(row, task.id, "cancelled", "Dismissed", "dismiss");
     },
     retry: async (row) => {
       if (row.kind !== "failed") return;
@@ -308,7 +326,7 @@ export function HomeView({ card, name, timezone, front, day }: { card?: string; 
   // A row opens in a right drawer over the page (a full-screen sheet on a phone): Home underneath keeps its layout.
   const detail =
     pane?.kind === "row" && paneRow ? (
-      <RowDetail key={`row:${pane.key}`} row={paneRow} timezone={timezone} onClose={closePane} receipt={receipts.get(needKey(paneRow))} acts={acts} />
+      <RowDetail key={`row:${pane.key}`} row={paneRow} timezone={timezone} onClose={closePane} receipt={paneReceipt?.saving ? undefined : paneReceipt} acts={acts} />
     ) : pane?.kind === "waiting" && paneWaiting ? (
       <WaitingDetail key={`waiting:${pane.id}`} w={paneWaiting} timezone={timezone} onClose={closePane} close={waitingOn.close} later={waitingOn.later} />
     ) : pane?.kind === "card" ? (

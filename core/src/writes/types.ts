@@ -29,7 +29,7 @@ export type ToolCall = { connection: string; tool: string; args: unknown; accoun
 // `unreached`: a failed write the vendor proved could not reach its destination as this connection's identity (or one with no
 // credential at all): nothing was sent, and a routed send may try its next leg.
 // `account` (a read's): the account the module host actually read as, after resolving a mailbox address or the default.
-export type ToolResult = { kind: "ok"; result: unknown; account?: string } | { kind: "refused"; code: string; why: string } | { kind: "failed"; error: string; unauthorized?: true; retryAt?: number; answered?: true; unreached?: true } | { kind: "unknown" };
+export type ToolResult = { kind: "ok"; result: unknown; account?: string } | { kind: "refused"; code: string; why: string; retryAt?: number } | { kind: "failed"; error: string; unauthorized?: true; retryAt?: number; answered?: true; unreached?: true } | { kind: "unknown" };
 // `detachDecision` (owner chat, boxes): a send the gate escalates is held by a self-task and the call returns at once, so the
 // calling task never waits on the owner.
 // `resume`: the self-task holding a detached decision sends that write after the owner approved it.

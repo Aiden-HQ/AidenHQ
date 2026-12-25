@@ -13,7 +13,7 @@ export function registerCodeOps(host: ModuleHost): void {
 
 const FACTS_MS = 20_000;
 const ReviewAsk = HostFns["codehost.review_gate"].args;
-const ReviewVerdict = z.looseObject({ verdict: z.enum(["pass", "wait"]), reasons: z.array(z.looseObject({ code: z.string(), text: z.string() })), open_important: z.number().int().min(0).optional(), tier: z.string().max(40).optional() });
+const ReviewVerdict = z.looseObject({ verdict: z.enum(["pass", "wait"]), reasons: z.array(z.looseObject({ code: z.string(), text: z.string() })), open_important: z.number().int().min(0).optional(), tier: z.string().max(40).optional(), reviewed_head: z.string().regex(/^[0-9a-f]{40}$/).optional() });
 
 /** `codehost.review_gate`, asked by the code host's merges whether or not this core composes the code part. */
 export function bindReviewGate(host: ModuleHost): void {
@@ -33,7 +33,7 @@ export function bindReviewGate(host: ModuleHost): void {
       const v = ReviewVerdict.safeParse(r.value);
       if (!v.success) throw new HostRefused(`${m.name}'s verdict is out of shape`);
       // Its important findings still open and the head's tier, when it says them: facts for the merge's caller, never the verdict.
-      return { verdict: v.data.verdict, reasons: v.data.reasons.map((x) => ({ code: x.code, text: x.text })), ...(v.data.open_important === undefined ? {} : { open_important: v.data.open_important }), ...(v.data.tier === undefined ? {} : { tier: v.data.tier }) };
+      return { verdict: v.data.verdict, reasons: v.data.reasons.map((x) => ({ code: x.code, text: x.text })), ...(v.data.open_important === undefined ? {} : { open_important: v.data.open_important }), ...(v.data.tier === undefined ? {} : { tier: v.data.tier }), ...(v.data.reviewed_head === undefined ? {} : { reviewed_head: v.data.reviewed_head }) };
     },
     codeHost,
   );

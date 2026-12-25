@@ -1,6 +1,6 @@
 protocol: 2
 version: 1.0.0
-core: ^3.24.0
+core: ^3.32.0
 name: whatsapp
 title: WhatsApp
 description: "Your own WhatsApp account as a linked device: every chat is stored and triaged for what you owe or are asked, agents read and (reviewed) send as you, and you can chat with Aiden in a WhatsApp group of your own. Unofficial: WhatsApp may restrict accounts that use it."
@@ -12,6 +12,7 @@ connections:
     transport:
       kind: adapter
       service: whatsapp-live
+      on_demand: true
     guide: "Your WhatsApp as you: chats, stored history (the last 30 days at link time, then live), search, a message with its reply context; reviewed sends. Search src_whatsapp in the warehouse for older or cross-chat questions."
     health:
       tool: whatsapp_owner

@@ -11,6 +11,9 @@ title: Monitoring
 description: Keeps an eye on this server and your agents. Every alert opens a task for the Fleet Steward (Aiden when it is off) that closes itself once the alert has really cleared; critical ones also tell you in one line.
 requires:
   - chief-of-staff
+# Five always-on containers: off until the owner turns it on.
+opt_in: true
+turn_on_note: "Adds five always-on containers that watch this server and draw its graphs. They use memory and processor time all the time."
 settings:
   # mcp-grafana's MCP address: the kernel's address for the service on the module's network (`serviceName`), which the release's
   # `--allowed-hosts` names too.
@@ -143,7 +146,7 @@ services:
     volume: true
     limits: { memory: 512m, cpus: 1 }
   mcp-grafana:
-    image: ghcr.io/aiden-hq/monitoring-mcp-grafana@sha256:c7bcffd3b75b8e48c356981135d0b3f19183695a84872e3bbf9e006fe53547d9
+    image: ghcr.io/aiden-hq/monitoring-mcp-grafana@sha256:086877001fc273a580809844b3a3f754d81014ace8aa3a3150dfab54309ac99b
     port: 8000
     command:
       - --transport

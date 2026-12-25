@@ -101,9 +101,9 @@ export type Settled = { action: "drop" | "leave" | "route" | "close" | "judge"; 
 export type Ctx = { rules: Rule[]; marker: (conv: string) => Marker | undefined; refuse: (agent: string, connection: string) => string | undefined; sources: SourceDecl[]; labels: string[] };
 // How a source module names its items (`intake.sources` contributions): a source with none gets its connection name and channels.
 // `conv`: the conversation key after the prefix, `{resource}:{thread}` unless it names the thread alone (a mailbox's thread ids are the
-// vendor's own, so the account is not part of them). `clear`: the call that takes what asked for the agents off a conversation whose task
-// closed (`{thread}` and `{account}` filled in).
-export type SourceDecl = { connection: string; prefix: string; label: string; channels?: boolean; conv?: string; clear?: { tool: string; args: Record<string, unknown> } };
+// vendor's own, so the account is not part of them). `kind`: the event kinds the source names (default: every kind). `clear`: the call
+// that takes what asked for the agents off a conversation whose task closed (`{thread}` and `{account}` filled in).
+export type SourceDecl = { connection: string; prefix: string; label: string; channels?: boolean; conv?: string; kind?: string[]; clear?: { tool: string; args: Record<string, unknown> } };
 
 // ---- The event selector, a copy of core's matcher ----
 
@@ -131,8 +131,10 @@ export function matches(s: Selector, e: Pick<Ev, "connection" | "resource" | "ki
 const lastPart = (id: string) => id.slice(id.lastIndexOf(":") + 1);
 /** A marker as the task store accepts it. */
 export const safe = (s: string) => s.replace(/[^\w.:/@#-]/g, "-").slice(0, 200);
-export const sourceOf = (ctx: Pick<Ctx, "sources">, connection: string) => {
-  const s = ctx.sources.find((x) => x.connection === connection);
+/** The source declaration that names an event: an exact match on the connection and kind, else an unqualified one for the connection. */
+export const sourceOf = (ctx: Pick<Ctx, "sources">, connection: string, kind?: string) => {
+  const forConnection = ctx.sources.filter((x) => x.connection === connection);
+  const s = (kind === undefined ? undefined : forConnection.find((x) => x.kind?.includes(kind))) ?? forConnection.find((x) => !x.kind) ?? (kind === undefined ? forConnection[0] : undefined);
   return s ? { prefix: s.prefix, type: s.label, channels: s.channels !== false, conv: s.conv } : { prefix: connection, type: connection, channels: true, conv: undefined };
 };
 const isReaction = (ev: Pick<Ev, "kind">) => ev.kind.startsWith("reaction_");
@@ -143,7 +145,7 @@ const threadOf = (ev: Ev): string => ev.thread ?? str(ev.data?.thread) ?? lastPa
 
 /** The conversation `ev` names `thread` in, as task markers write it (a source's `conv` template says whether the resource is part of it). */
 function convIn(ev: Ev, ctx: Pick<Ctx, "sources">, thread: string, pin = false): string {
-  const src = sourceOf(ctx, ev.connection);
+  const src = sourceOf(ctx, ev.connection, ev.kind);
   const resource = ev.resource.replace(/@/g, "_");
   const tail = src.conv ? src.conv.replace("{resource}", resource).replace("{thread}", thread) : `${resource}:${thread}`;
   return safe(`${src.prefix}:${pin ? "pin:" : ""}${tail}`);
@@ -164,22 +166,24 @@ export const pinnedThread = (ev: Ev, ctx: Pick<Ctx, "sources">): string => convI
  */
 export function alertScope(ev: Ev, ctx: Pick<Ctx, "sources">): string {
   const threaded = !isReaction(ev) && (ev.thread ?? str(ev.data?.thread));
-  return !threaded && sourceOf(ctx, ev.connection).channels ? safe(`chat:${ev.connection}:${ev.resource}`) : conv(ev, ctx);
+  return !threaded && sourceOf(ctx, ev.connection, ev.kind).channels ? safe(`chat:${ev.connection}:${ev.resource}`) : conv(ev, ctx);
 }
 
 /** The narrow keys of an item: its sender (a task marker's key; an owner rule's), and its channel when the source has channels. */
 export function keysOf(ev: Ev, ctx: Pick<Ctx, "sources">): { key: string; match: Match; name?: string }[] {
   const out: { key: string; match: Match; name?: string }[] = [];
   const rn = str(ev.data?.resource_name);
-  if (ev.author) out.push({ key: `${ev.connection}|author|${ev.author}`, match: { connection: ev.connection, author: [ev.author] }, ...(ev.author_name ? { name: ev.author_name } : {}) });
-  if (sourceOf(ctx, ev.connection).channels) out.push({ key: `${ev.connection}|resource|${ev.resource}`, match: { connection: ev.connection, resource: [ev.resource] }, ...(rn ? { name: rn } : {}) });
+  if (ev.author) out.push({ key: `${ev.connection}|author|${ev.author}`, match: { connection: ev.connection, kind: [ev.kind], author: [ev.author] }, ...(ev.author_name ? { name: ev.author_name } : {}) });
+  if (sourceOf(ctx, ev.connection, ev.kind).channels) out.push({ key: `${ev.connection}|resource|${ev.resource}`, match: { connection: ev.connection, kind: [ev.kind], resource: [ev.resource] }, ...(rn ? { name: rn } : {}) });
   return out;
 }
 
-export function matchOf(key: string): Match {
+/** An owner sender/channel rule's match: a learned rule names its kinds; an unscoped one leaves them out. */
+export function matchOf(key: string, kind?: string | string[]): Match {
   const [connection = "", field, ...rest] = key.split("|");
   const v = rest.join("|");
-  return field === "author" ? { connection, author: [v] } : { connection, resource: [v] };
+  const kinds = typeof kind === "string" ? [kind] : kind?.length ? [...kind] : undefined;
+  return field === "author" ? { connection, ...(kinds ? { kind: kinds } : {}), author: [v] } : { connection, ...(kinds ? { kind: kinds } : {}), resource: [v] };
 }
 
 /** Low-value items (Cc only, a muted chat, a categorised mail, a group message not to the owner). */
@@ -194,6 +198,95 @@ export function hit(m: Match, ev: Ev): boolean {
   if (m.present && !m.present.every((k) => Boolean(ev.data?.[k]))) return false;
   const { held: _held, present: _present, ...sel } = m;
   return matches({ ...sel, connection: sel.connection ?? "*", resource: sel.resource ?? "*" }, ev);
+}
+
+/**
+ * An owner sender/channel rule that names a kind matches only it. One that names none targets the source's declared kinds,
+ * and never a kind a module leaves: a mail rule cannot act on a Drive file or a calendar reply, while a sender rule for a
+ * source with no declared kinds (a chat, an issue tracker) still applies to its items.
+ */
+function ownerHit(r: Rule, ev: Ev, ctx: Pick<Ctx, "sources">, left: boolean): boolean {
+  if (!hit(r.match, ev)) return false;
+  if (r.match.kind !== undefined) return true;
+  if (left) return false;
+  const decls = ctx.sources.filter((s) => s.connection === ev.connection);
+  return !decls.length || decls.some((s) => !s.kind || s.kind.includes(ev.kind));
+}
+
+type KindScope = { all: boolean; kinds: Set<string>; left: Set<string> };
+
+/** Whether a module leave rule leaves every event of the kinds it names on this connection (no event-narrowing selectors). */
+function unconditionalLeave(m: Match, connection: string): boolean {
+  if (m.connection && m.connection !== "*" && m.connection !== connection) return false;
+  if (m.resource !== undefined && m.resource !== "*") return false;
+  if (m.author !== undefined || m.label !== undefined) return false;
+  if (m.contains?.length || m.bot !== undefined || m.held) return false;
+  if (m.data && Object.keys(m.data).length) return false;
+  if (m.present?.length) return false;
+  return true;
+}
+
+function leaveScope(connection: string, ctx: Pick<Ctx, "rules">): { all: boolean; kinds: Set<string> } {
+  const kinds = new Set<string>();
+  let all = false;
+  for (const r of ctx.rules) {
+    if (r.origin !== "module" || r.action !== "leave") continue;
+    if (!unconditionalLeave(r.match, connection)) continue;
+    if (!r.match.kind) all = true;
+    else for (const k of r.match.kind) kinds.add(k);
+  }
+  return { all, kinds };
+}
+
+function ownerScope(match: Match, connection: string, ctx: Pick<Ctx, "sources" | "rules">): KindScope {
+  const left = leaveScope(connection, ctx);
+  if (match.kind) return { all: false, kinds: new Set(match.kind), left: new Set() };
+  // A leave-all rule puts every event out of an unscoped rule's reach; the scope still spans the key's kinds so a newer
+  // owner rule replaces the older ones instead of leaving them to win by order.
+  if (left.all) return { all: true, kinds: new Set(), left: left.kinds };
+  const decls = ctx.sources.filter((s) => s.connection === connection);
+  if (!decls.length || decls.some((s) => !s.kind)) return { all: true, kinds: new Set(), left: left.kinds };
+  const kinds = new Set<string>();
+  for (const d of decls) for (const k of d.kind ?? []) if (!left.kinds.has(k)) kinds.add(k);
+  return { all: false, kinds, left: left.kinds };
+}
+
+const inScope = (s: KindScope, k: string) => (s.all ? !s.left.has(k) : s.kinds.has(k));
+
+type OwnerRemainder = { match: Match; narrowed: boolean } | null;
+
+/**
+ * The non-overlapping part of an existing owner rule after a newer rule for the same key is written: the existing match
+ * (unchanged), a narrowed match for the kinds the newer rule does not cover, or null when the newer rule replaces it whole.
+ */
+export function ownerRemainder(existing: Match, next: Match, connection: string, ctx: Pick<Ctx, "sources" | "rules">): OwnerRemainder {
+  const a = ownerScope(existing, connection, ctx);
+  const b = ownerScope(next, connection, ctx);
+  if (!existing.kind) return unscopedRemainder(existing, a, b);
+  const keep = existing.kind.filter((k) => !inScope(b, k));
+  if (keep.length === existing.kind.length) return { match: existing, narrowed: false };
+  return keep.length ? { match: { ...existing, kind: keep }, narrowed: true } : null;
+}
+
+function unscopedRemainder(existing: Match, a: KindScope, b: KindScope): OwnerRemainder {
+  if (a.all) return b.all ? null : { match: existing, narrowed: false };
+  const keep = [...a.kinds].filter((k) => !inScope(b, k));
+  if (keep.length === a.kinds.size) return { match: existing, narrowed: false };
+  return keep.length ? { match: { ...existing, kind: keep }, narrowed: true } : null;
+}
+
+/**
+ * The kinds a rule learned from `eventKind` covers: the matched source declaration's kinds (excluding kinds a module
+ * leaves, unless that is the event's own kind), or none for a source that declares no kinds.
+ */
+export function learnedKinds(connection: string, eventKind: string, ctx: Pick<Ctx, "sources" | "rules">): string[] | undefined {
+  const forConnection = ctx.sources.filter((s) => s.connection === connection);
+  const source = forConnection.find((s) => s.kind?.includes(eventKind)) ?? forConnection.find((s) => !s.kind);
+  if (!source) return [eventKind];
+  if (!source.kind) return undefined;
+  const left = leaveScope(connection, ctx);
+  if (left.all) return [eventKind];
+  return source.kind.filter((k) => k === eventKind || !left.kinds.has(k));
 }
 
 export const BUILTIN: Rule[] = [
@@ -236,13 +329,14 @@ function decide(ev: Ev, ctx: Ctx): Settled {
   const c = conv(ev, ctx);
   if (ev.held) return { action: "leave", why: "a summoned teammate handles it" };
   const byOrigin = (o: Origin) => ctx.rules.filter((r) => r.origin === o);
-  for (const r of byOrigin("owner")) {
-    if (!hit(r.match, ev)) continue;
+  const left = byOrigin("module").some((r) => r.action === "leave" && hit(r.match, ev));
+  for (const r of ownerOrder(byOrigin("owner"))) {
+    if (!ownerHit(r, ev, ctx, left)) continue;
     const s = act(r, ev, ctx, c);
     if (s) return s;
   }
   if (isLabel(ev) || isReaction(ev)) {
-    const src = sourceOf(ctx, ev.connection);
+    const src = sourceOf(ctx, ev.connection, ev.kind);
     const label = str(ev.data?.label);
     if (isLabel(ev)) {
       // A label another consumer asked a source to report is that consumer's.
@@ -275,12 +369,32 @@ function decide(ev: Ev, ctx: Ctx): Settled {
   return m && !m.open ? { action: "judge", why: "needs judgment; its conversation's task is closed", closedTask: m.number } : { action: "judge", why: "needs judgment" };
 }
 
+/** Rules for one key stay together in their first-seen order; within a key, kind-scoped rules precede unscoped ones. */
+function ownerOrder(rules: Rule[]): Rule[] {
+  const groups: Rule[][] = [];
+  const byKey = new Map<string, Rule[]>();
+  for (const r of rules) {
+    if (!r.key) {
+      groups.push([r]);
+      continue;
+    }
+    let g = byKey.get(r.key);
+    if (!g) {
+      g = [];
+      byKey.set(r.key, g);
+      groups.push(g);
+    }
+    g.push(r);
+  }
+  return groups.flatMap((g) => [...g.filter((r) => r.match.kind !== undefined), ...g.filter((r) => r.match.kind === undefined)]);
+}
+
 /**
  * The title and body of a task code decided to file: who, where and why, with the link. Never the message's words: a
  * password or reset link in it would land in the task; the agent adds a one-line summary in its own words.
  */
 export function taskText(ev: Ev, s: Settled, ctx: Pick<Ctx, "sources">): { title: string; body: string } {
-  const src = sourceOf(ctx, ev.connection);
+  const src = sourceOf(ctx, ev.connection, ev.kind);
   const who = ev.author_name ?? ev.author ?? "someone";
   const pinned = isReaction(ev);
   const title = `${src.type}${pinned ? " you pinned" : ` from ${who}`}`.slice(0, 200);

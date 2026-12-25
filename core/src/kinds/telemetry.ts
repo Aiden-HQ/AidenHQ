@@ -163,6 +163,12 @@ export const LATENCY_BUCKETS_MS = [10, 50, 100, 250, 500, 1_000, 2_500, 5_000, 1
 const LivenessBuckets = z.array(Count).length(LATENCY_BUCKETS_MS.length + 1);
 /** An AidenHQ container by its role: the release's own services by name, a module's or an app's only as that. */
 export const ContainerRole = z.enum(["postgres", "kernel", "caddy", "launcher", "gate", "front", "module", "app"]);
+/**
+ * What `host.usage` splits AidenHQ's CPU and memory into: the container roles, the launcher's boxes (`agent`: sessions and checks,
+ * `job`: module jobs and security scans, `runner`: CI runners, `claude`: the Claude plan's standing box), the updater's unit and
+ * Docker's (dockerd and containerd).
+ */
+export const UsageRole = z.enum([...ContainerRole.options, "agent", "job", "runner", "claude", "updater", "docker"]);
 
 const ErrorFingerprint = z.strictObject({
   ...base,
@@ -231,6 +237,23 @@ const HostHealth = z.strictObject({
   containers: z.array(z.strictObject({ role: ContainerRole, running: z.boolean(), restarts: Count, exit_code: z.number().int().min(0).max(255).nullable(), oom_killed: z.boolean() })).max(100),
   // The host kernel's out-of-memory kills since boot (/proc/vmstat), null where unreadable.
   oom_kills: Count.nullable(),
+});
+
+// AidenHQ's own CPU and memory, one reading taken in each hour (at `at`), never the whole system's.
+const HostUsage = z.strictObject({
+  ...base,
+  kind: z.literal("host.usage"),
+  hour: Hour,
+  // The seconds before `at` the CPU averages and `agent_boxes` cover (since the previous reading); null when there is none to
+  // measure from (the first reading, a reboot, a gap) or the journal can't be read.
+  window_s: Seconds.nullable(),
+  // The machine's size.
+  vcpus: z.number().int().min(1).max(4096).nullable(),
+  mem_total_bytes: Bytes.nullable(),
+  // Agent boxes that ran at any time in the window.
+  agent_boxes: Count.nullable(),
+  // Per role that ran: average CPU cores over the window, and the bytes held at `at` without reclaimable file cache.
+  roles: z.partialRecord(UsageRole, z.strictObject({ cpu_cores: z.number().min(0).max(4096).nullable(), mem_bytes: Bytes.nullable() })),
 });
 
 // The Board's own health over one UTC hour (`at` is the hour's start): a fixed catalogue of meaningful actions, each as outcome
@@ -462,7 +485,7 @@ const SetupMilestone = z.strictObject({
   after_s: Seconds,
 });
 
-export const Event = z.discriminatedUnion("kind", [UpdateOutcome, HostDaily, ConnectionTransition, UpgradeProblem, UsageDaily, Gap, ErrorFingerprint, KernelLiveness, HostHealth, BoardHealth, OwnerDaily, WorkDaily, AppsDaily, RunHourly, ModelHourly, ToolHourly, SetupMilestone]);
+export const Event = z.discriminatedUnion("kind", [UpdateOutcome, HostDaily, ConnectionTransition, UpgradeProblem, UsageDaily, Gap, ErrorFingerprint, KernelLiveness, HostHealth, HostUsage, BoardHealth, OwnerDaily, WorkDaily, AppsDaily, RunHourly, ModelHourly, ToolHourly, SetupMilestone]);
 export type TelemetryEvent = z.infer<typeof Event>;
 type EventKind = TelemetryEvent["kind"];
 
@@ -477,6 +500,7 @@ const PRODUCERS: Record<EventKind, readonly z.infer<typeof Producer>[]> = {
   "error.fingerprint": ["kernel"],
   "kernel.liveness": ["kernel"],
   "host.health": ["updater"],
+  "host.usage": ["updater"],
   "board.health": ["kernel"],
   "owner.daily": ["kernel"],
   "work.daily": ["kernel"],

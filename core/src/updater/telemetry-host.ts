@@ -3,17 +3,17 @@
 // kernel's /live, the update in flight (overdue.ts) and the containers (host-metrics.ts `containerHealth`, never their logs). The
 // kernel's own liveness is the kernel's to send: this event never stands in for it.
 import { z } from "zod";
-import { ContainerRole, Hour, type TelemetryEvent } from "../kinds/telemetry.ts";
+import { ContainerRole, type TelemetryEvent } from "../kinds/telemetry.ts";
 import { PROJECT } from "./compose.ts";
 import { InFlight, type UpdaterState } from "./decide.ts";
-import { containerHealth } from "./host-metrics.ts";
+import { containerHealth, inspectedWhole } from "./host-metrics.ts";
+import { hostUsage, hourStart, type UsageSnapshot } from "./telemetry-usage.ts";
 import type { Result } from "./host.ts";
 import { inFlight } from "./overdue.ts";
 
 type HostHealth = Extract<TelemetryEvent, { kind: "host.health" }>;
 const GB = 1e9;
 const MAX_SECONDS = 86_400 * 366;
-const HOUR_MS = 3_600_000;
 
 /** The host kernel's out-of-memory kills since boot, from /proc/vmstat's `oom_kill`; null when the line is absent or unreadable. */
 function oomKills(vmstat: string | null): number | null {
@@ -22,25 +22,21 @@ function oomKills(vmstat: string | null): number | null {
 }
 
 /**
- * AidenHQ's own containers (the release's compose project and the launcher's apps), read once an hour with two filtered listings
- * and one inspect; null when Docker does not answer (the event then carries none).
+ * AidenHQ's own containers (the release's compose project and the launcher's boxes), read once an hour with two filtered listings
+ * and one inspect; null when Docker does not answer.
  */
-async function aidenhqContainers(run: (argv: string[], o?: { timeoutMs?: number }) => Promise<Result>): Promise<ReturnType<typeof containerHealth> | null> {
+async function aidenhqContainers(run: (argv: string[], o?: { timeoutMs?: number }) => Promise<Result>): Promise<unknown[] | null> {
   const ids = new Set<string>();
-  for (const label of [`com.docker.compose.project=${PROJECT}`, "aidenhq.kind=app"]) {
+  for (const label of [`com.docker.compose.project=${PROJECT}`, "aidenhq.kind"]) {
     const r = await run(["docker", "ps", "-aq", "--no-trunc", "--filter", `label=${label}`], { timeoutMs: 15_000 });
     if (r.code !== 0) return null;
     for (const id of r.out.split("\n").map((l) => l.trim()).filter(Boolean)) ids.add(id);
   }
   if (!ids.size) return [];
   const inspected = await run(["docker", "inspect", ...ids], { timeoutMs: 20_000 });
-  // A container removed between the listing and the inspect: docker still prints the rest.
-  if (!inspected.out.trimStart().startsWith("[")) return null;
-  return containerHealth(JSON.parse(inspected.out));
+  if (!inspectedWhole(inspected)) return null;
+  return z.array(z.unknown()).parse(JSON.parse(inspected.out));
 }
-
-/** The UTC hour `at` falls in. */
-const hourStart = (at: number): string => Hour.parse(new Date(Math.floor(at / HOUR_MS) * HOUR_MS).toISOString());
 
 type Facts = {
   /** When the reading was taken, and the start of the hour it was taken in (one reading an hour). */
@@ -84,11 +80,17 @@ type Probes = {
   readFile(path: string): string | null;
 };
 
-/** One reading of the host as `host.health`, taken now and labelled with the hour it falls in (the updater queues one an hour). */
-export async function hostHealth(p: Probes): Promise<Omit<HostHealth, "id"> | null> {
+/**
+ * One reading of the host, taken now and labelled with the hour it falls in (the updater queues one of each an hour): `host.health`,
+ * and `host.usage` measured from the previous reading's snapshot.
+ */
+export async function hostReadings(p: Probes, prev: UsageSnapshot | null) {
   const at = p.now();
   // ignore: an unanswered probe reads as down / unknown, never a failed hour.
-  const [live, state, containers] = await Promise.all([p.live().catch(() => false), p.state().catch(() => null), aidenhqContainers(p.run).catch(() => null)]);
+  const [live, state, inspected] = await Promise.all([p.live().catch(() => false), p.state().catch(() => null), aidenhqContainers(p.run).catch(() => null)]);
   const u = inFlight(state, at);
-  return hostHealthEvent({ at: new Date(at).toISOString(), hour: hourStart(at), disk: p.disk(), kernelLive: live, update: u, containers: containers ?? [], vmstat: p.readFile("/proc/vmstat") });
+  const health = hostHealthEvent({ at: new Date(at).toISOString(), hour: hourStart(at), disk: p.disk(), kernelLive: live, update: u, containers: inspected ? containerHealth(inspected) : [], vmstat: p.readFile("/proc/vmstat") });
+  // No listing, no usage: sums without the containers would read as idle.
+  const usage = inspected ? await hostUsage(p, inspected, prev).catch((e: unknown) => (console.error("updater: reading AidenHQ's CPU and memory failed:", e), null)) : null;
+  return { health, usage };
 }

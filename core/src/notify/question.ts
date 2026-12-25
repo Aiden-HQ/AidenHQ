@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { append, lockHead, recordNotice } from "../events/index.ts";
 import { refuse, TaskId, type Refusal, type WorkspaceId } from "../kinds/index.ts";
+import type { DueStep } from "../proc/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { QUESTION_RECEIPT } from "../work/index.ts";
 import { deciderOf, type Decider } from "../writes/index.ts";
@@ -95,11 +96,14 @@ export async function answerQuestion(tx: Tx, ws: WorkspaceId, a: QuestionAnswer)
   return refuse("not_pending", endedText((await load(tx, ws, { id: a.id })) ?? q));
 }
 
-/** Ends every question past its deadline; run by each notice pass, seconds apart. */
-export async function expireQuestions(store: Store, ws: WorkspaceId): Promise<void> {
-  const { rows } = await store.pool.query("select id from core.owner_questions where workspace_id = $1 and state = 'open' and expires_at <= clock_timestamp()", [ws]);
-  for (const r of rows) await store.tx((tx) => end(tx, ws, String(r.id), { state: "expired" }));
-}
+/** The notice lane's step that ends every question past its deadline. */
+export const expireQuestions = (store: Store, ws: WorkspaceId): DueStep => ({
+  name: "questions",
+  due: (bind) => `select id from core.owner_questions where workspace_id = ${bind(ws)} and state = 'open' and expires_at <= clock_timestamp()`,
+  run: async (rows) => {
+    for (const r of rows) await store.tx((tx) => end(tx, ws, String(r.id), { state: "expired" }));
+  },
+});
 
 export const loadQuestion = (tx: Pick<Tx, "query">, ws: WorkspaceId, id: string) => load(tx, ws, { id });
 
