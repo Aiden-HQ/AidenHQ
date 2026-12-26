@@ -273,10 +273,11 @@ async function stuckSchedules(q: Q, ws: WorkspaceId, now: Date): Promise<Problem
 /** Five or more failed or refused runs of one kind in one module since the release opened; an end the machinery made, or a model
  *  provider or network that failed the run's last call, is no run's failure. */
 async function failedRuns(q: Q, ws: WorkspaceId, opened: Date): Promise<Problem[]> {
+  // The last call counts even when nothing says how it ended: an older failure it retried did not end the run.
   const rows = await q(
     `select a.module, m.tier, t.state, t.why, t.outcome->>'code' as outcome_code, lc.outcome as call_outcome, lc.http_status as call_status, lc.provider as call_provider, count(*)::int as n from core.attempts t join core.agents a on a.workspace_id = t.workspace_id and a.id = t.agent_id
        left join core.modules m on m.workspace_id = t.workspace_id and m.name = a.module
-       left join lateral (select s.outcome, s.http_status, s.provider from core.spend s where s.workspace_id = t.workspace_id and s.attempt_id = t.id and s.outcome is not null
+       left join lateral (select s.outcome, s.http_status, s.provider from core.spend s where s.workspace_id = t.workspace_id and s.attempt_id = t.id and s.model is not null
                            order by s.at desc limit 1) lc on true
       where t.workspace_id = $1 and (t.state = 'refused' or ${AGENT_FAILED("t")}) and t.started_at >= $2 group by 1, 2, 3, 4, 5, 6, 7, 8`,
     [ws, opened],

@@ -1771,8 +1771,8 @@ test("runs failed by a provider or network outage raise no upgrade problem; a re
   await owner("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'fleet-steward', 'official', 'd', 'loaded')", [w.ws]);
   const agent = await w.agent("fleet-steward", false, "fleet-steward");
   const task = await w.task(agent, { title: "a task whose model calls fail" });
-  const lastCall = (outcome: string, status: number | null, provider = "openrouter") =>
-    w.q("insert into core.spend (workspace_id, attempt_id, effect_key, step, status, cost_usd, model, outcome, http_status, provider) values ($1, $2, $2, 'run', 'settled', 0, 'm', $3, $4, $5)", [w.ws, `upgrade-problems:${attempt}`, outcome, status, provider]);
+  const lastCall = (outcome: string | null, status: number | null, provider = "openrouter") =>
+    w.q("insert into core.spend (workspace_id, attempt_id, effect_key, step, status, cost_usd, model, outcome, http_status, provider, at) values ($1, $2, $2, 'run', 'settled', 0, 'm', $3, $4, $5, clock_timestamp())", [w.ws, `upgrade-problems:${attempt}`, outcome, status, provider]);
   for (let i = 0; i < 6; i++) {
     await failedRun(w, agent, task, "the harness failed: stream disconnected", { code: "harness_failed" });
     await lastCall("transient", null);
@@ -1789,9 +1789,13 @@ test("runs failed by a provider or network outage raise no upgrade problem; a re
     await failedRun(w, agent, task, "the harness failed: the provider refused the request", { code: "harness_failed" });
     await lastCall(outcome, 400, provider);
   }
+  // A run that ended while its retry was still out did not end on the failure before it.
+  await failedRun(w, agent, task, "the harness failed: codex app-server exited", { code: "harness_failed" });
+  await lastCall("transient", null);
+  await lastCall(null, null);
   now.setTime(now.getTime() + 11 * MIN);
   await check.run(RELEASE, PRODUCT);
-  expect(await logs()).toEqual(["5 runs ended harness_failed since the update (model_error: 5)"]);
+  expect(await logs()).toEqual(["6 runs ended harness_failed since the update (model_error: 5, harness_exit: 1)"]);
 }, 30_000);
 
 // 2026-12-12: a held "file it" link outlived its problem. `tell()` records an `info` notice for the digest; the digest must
