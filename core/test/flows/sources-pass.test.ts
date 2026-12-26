@@ -122,25 +122,119 @@ test("a refused page cursor restarts the listing from page 1 with the same head,
     expect((await s.dispositions()).map((x) => x.outcome)).toEqual(["repaired"]);
   }), 30_000);
 
-test("a vendor that refuses every page cursor restarts once, then fails naming the refused page cursor", () =>
+test("a persistent page-cursor refusal backs off without the refused page tokens wedging later passes", () =>
   run({ pageSize: 1 }, async (s, v) => {
     await s.connect();
     await s.idle();
     const t = s.now().getTime();
     for (const id of ["a", "b"]) v.add("c1", id, t + 1000);
-    const refusePage = (from: FetchFrom, mode: "live" | "history") => {
+    // Every fresh page 1 answers with the same page cursor, and the vendor refuses it every time.
+    const refusePage = (from: FetchFrom, mode: "live" | "history"): FetchResult | undefined => {
+      if (mode !== "live") return undefined;
       v.script.unshift(refusePage);
-      return mode === "live" && from.page !== undefined ? { cursorInvalid: true as const } : undefined;
+      if (from.page !== undefined) return { cursorInvalid: true as const };
+      return { page: { items: [], done: false, next: { kind: "time" as const, high: new Date(t + 1000).toISOString(), page: "1" } } };
     };
     v.script.push(refusePage);
     await s.nextPass();
     const sc = await s.scope();
-    expect(sc.fails).toBe(1);
-    expect(sc.last_error).toBe("the vendor refused the page cursor 1");
+    expect(sc.fails).toBe(0);
+    expect(sc.last_error).toBeNull();
     expect(sc.live_run).toBeNull();
+    expect(sc.page_refusals).toEqual([{ walk: "live", page: "1", refusals: 2 }]);
+    expect(new Date(sc.next_at).getTime()).toBeGreaterThan(s.now().getTime() + MIN);
     // A refused page never relives the head or records a gap.
     expect(v.log.filter((l) => l === "start:c1:now").length).toBe(1);
     expect(Number((await s.w.q("select count(*) as n from src_meta.ingest_run where status = 'gap'"))[0].n)).toBe(0);
+    // The refusal is recorded on the non-error pass, and the scope is not a failing source.
+    const row = (await s.w.q("select error, status, detail from src_meta.ingest_run where source = 'test' and scope = 'acct/c1' order by finished_at desc, id desc limit 1"))[0];
+    expect(row).toMatchObject({ error: null, status: null });
+    expect(String(row.detail)).toContain("the vendor refused the page cursor 1");
+    const fleet = await s.w.tx((x) => fleetStatus(x.tx, x.ws, s.now()));
+    expect(fleet.failing_sources.items.map((r) => r.scope)).not.toContain("c1");
+    expect(fleet.incomplete_sources.items.map((r) => r.scope)).not.toContain("acct/c1");
+    // A later pass after the backoff is not wedged: once the vendor answers, the listing completes and clears the refusal.
+    v.script.length = 0;
+    s.w.clock.offsetMs += HOUR + 2 * MIN;
+    await s.nextPass();
+    expect(await s.events()).toEqual(["acct/message:c1/a", "acct/message:c1/b"]);
+    expect(await s.scope()).toMatchObject({ fails: 0, last_error: null, page_refusals: [] });
+  }), 30_000);
+
+test("a restarted listing's fresh page 1 cursor gets its own single restart", () =>
+  run({ pageSize: 1 }, async (s, v) => {
+    await s.connect();
+    await s.idle();
+    let fresh = 0;
+    let refused1 = false;
+    let refused2 = false;
+    const page = (cursor?: string): FetchResult => ({ page: { items: [], done: cursor === undefined, ...(cursor === undefined ? {} : { next: { kind: "time" as const, high: s.now().toISOString(), page: cursor } }) } });
+    const refuseEach = (from: FetchFrom, mode: "live" | "history"): FetchResult | undefined => {
+      if (mode !== "live") return undefined;
+      v.script.unshift(refuseEach);
+      if (from.page === undefined) {
+        fresh++;
+        return page(fresh === 3 ? undefined : fresh === 1 ? "c1" : "c2");
+      }
+      if (from.page === "c1" && !refused1) { refused1 = true; return { cursorInvalid: true as const }; }
+      if (from.page === "c2" && !refused2) { refused2 = true; return { cursorInvalid: true as const }; }
+      return page(undefined);
+    };
+    v.script.push(refuseEach);
+    await s.nextPass();
+    const sc = await s.scope();
+    expect(sc.fails).toBe(0);
+    expect(sc.last_error).toBeNull();
+    expect(sc.page_refusals).toEqual([]);
+    expect([fresh, refused1, refused2]).toEqual([3, true, true]);
+    expect((await s.dispositions()).map((x) => x.outcome)).toEqual(["repaired", "repaired"]);
+  }), 30_000);
+
+test("a listing that alternates refused page tokens backs off rather than restarting forever", () =>
+  run({ pageSize: 1 }, async (s, v) => {
+    await s.connect();
+    await s.idle();
+    let fresh = 0;
+    const refuse = (from: FetchFrom, mode: "live" | "history"): FetchResult | undefined => {
+      if (mode !== "live") return undefined;
+      v.script.unshift(refuse);
+      if (from.page !== undefined) return { cursorInvalid: true as const };
+      fresh++;
+      return { page: { items: [], done: false, next: { kind: "time" as const, high: s.now().toISOString(), page: fresh % 2 === 1 ? "a" : "b" } } };
+    };
+    v.script.push(refuse);
+    await s.nextPass();
+    const sc = await s.scope();
+    // The listing alternated a, b, a: each refused token restarted once, and the repeated a backed the scope off.
+    expect(fresh).toBe(3);
+    expect(sc.fails).toBe(0);
+    expect(sc.last_error).toBeNull();
+    expect(new Date(sc.next_at).getTime()).toBeGreaterThan(s.now().getTime() + MIN);
+    expect(sc.page_refusals).toEqual([{ walk: "live", page: "a", refusals: 2 }, { walk: "live", page: "b", refusals: 1 }]);
+  }), 30_000);
+
+test("a listing that refuses a fresh page token on every restart hits the restart bound and backs off", () =>
+  run({ pageSize: 1 }, async (s, v) => {
+    await s.connect();
+    await s.idle();
+    let fresh = 0;
+    const refuse = (from: FetchFrom, mode: "live" | "history"): FetchResult | undefined => {
+      if (mode !== "live") return undefined;
+      v.script.unshift(refuse);
+      if (from.page !== undefined) return { cursorInvalid: true as const };
+      fresh++;
+      return { page: { items: [], done: false, next: { kind: "time" as const, high: s.now().toISOString(), page: `t${fresh}` } } };
+    };
+    v.script.push(refuse);
+    await s.nextPass();
+    const sc = await s.scope();
+    // Four distinct tokens restarted the listing; the fifth hit the bound and backed the scope off.
+    expect(fresh).toBe(5);
+    expect(sc.fails).toBe(0);
+    expect(sc.last_error).toBeNull();
+    expect(new Date(sc.next_at).getTime()).toBeGreaterThan(s.now().getTime() + MIN);
+    expect(sc.page_refusals).toHaveLength(4);
+    expect(sc.page_refusals).toContainEqual({ walk: "live", page: "t5", refusals: 2 });
   }), 30_000);
 
 test("a page restart attempt survives a pass that yields before retrying the refused cursor", () =>
@@ -169,9 +263,11 @@ test("a page restart attempt survives a pass that yields before retrying the ref
     expect((await s.scope()).fails).toBe(0);
     await s.nextPass();
     const sc = await s.scope();
-    expect(sc.fails).toBe(1);
-    expect(sc.last_error).toBe("the vendor refused the page cursor 1");
+    expect(sc.fails).toBe(0);
+    expect(sc.last_error).toBeNull();
     expect(sc.live_run).toBeNull();
+    expect(sc.page_refusals).toEqual([{ walk: "live", page: "1", refusals: 2 }]);
+    expect(new Date(sc.next_at).getTime()).toBeGreaterThan(s.now().getTime() + MIN);
     expect(v.log.filter((l) => l === "start:c1:now").length).toBe(1);
     expect((await s.dispositions()).map((x) => x.outcome)).toEqual(["repaired"]);
   }), 30_000);

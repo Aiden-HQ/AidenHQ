@@ -7,7 +7,7 @@ import { AgentId, AttemptId, errText, type Refusal, refuse, type SourceKey, Work
 import { dueRows, keyedSerial, within, type DueRows, type DueStep } from "../proc/index.ts";
 import { scopesEmpty, sourceEmpty, type RowsQuery, type Store, type Tx } from "../store/index.ts";
 import { applyEffects, CHUNK, commitPage, disposition, loadScope, STATE_MAX, subjectOf, transition } from "./commit.ts";
-import { accountLimit, emitsEvents, fedOf, fetchFrom, gapFrom, hasHistory, historyStart, RELIVED, OPEN_PASSES, RATE_LIMIT_MIN_MS, required, walkOf, type ScopeEvent, type ScopeState, type Walk } from "./decide.ts";
+import { accountLimit, emitsEvents, fedOf, fetchFrom, gapFrom, hasHistory, historyStart, PAGE_RESTARTS, RELIVED, OPEN_PASSES, RATE_LIMIT_MIN_MS, required, walkOf, type ScopeEvent, type ScopeState, type Walk } from "./decide.ts";
 
 type SourceEntry = NonNullable<Manifest["sources"]>[string];
 export type SourceWebhook = NonNullable<SourceEntry["webhook"]>;
@@ -77,6 +77,8 @@ type StepOut = {
   // admission, within the account's bound.
   account?: boolean;
   measured?: { total?: number; fetched?: number };
+  // A non-error note for the pass's ingest row (a vendor refusal the scope backed off from).
+  detail?: string;
   // The step replaced a dead live cursor: a second refusal in the same pass is the vendor refusing a fresh one.
   relived?: Walk;
   // The step committed a page for the walk, proving the cursor it last read.
@@ -291,6 +293,7 @@ async function runPass(deps: SourcesDeps, input: PassInput, ctx: PassCtx): Promi
     const relived = new Set<Walk>();
     let delayMs: number | undefined;
     let walkYieldMs: number | undefined;
+    let detail: string | undefined;
     let measured: StepOut["measured"];
     let wakeNow = false;
     // A walk that yielded waits on its own clock (a rate floor, a module holding it back): the other walk reads on meanwhile.
@@ -307,6 +310,7 @@ async function runPass(deps: SourcesDeps, input: PassInput, ctx: PassCtx): Promi
       if (out.walk === "live" && out.done) liveDone = true;
       if (out.measured) measured = out.measured;
       if (out.walkYieldMs !== undefined) walkYieldMs = out.walkYieldMs;
+      if (out.detail !== undefined) detail = out.detail;
       if (out.delayMs !== undefined) {
         // The wait belongs to the walk that asked for it; the account's ends the pass.
         if (out.walk && !out.account) holds[out.walk] = deps.now().getTime() + out.delayMs;
@@ -346,7 +350,7 @@ async function runPass(deps: SourcesDeps, input: PassInput, ctx: PassCtx): Promi
       const waitOf = (w: Walk): number | undefined => ((holds[w] ?? 0) > nowMs ? (holds[w] ?? 0) - nowMs : undefined);
       const liveWaitMs = waitOf("live");
       const historyWaitMs = waitOf("history");
-      const step = await transition(tx, input.ws, key, s, { kind: "ended", run: ctx.runId, unfinished, ...(delayMs === undefined ? {} : { delayMs }), ...(walkYieldMs === undefined ? {} : { walkYieldMs }), ...(liveWaitMs === undefined ? {} : { liveWaitMs }), ...(historyWaitMs === undefined ? {} : { historyWaitMs }) }, { decl: src.decl, now: deps.now(), startedAt: began, rows, ...(m ? { measured: m } : {}) });
+      const step = await transition(tx, input.ws, key, s, { kind: "ended", run: ctx.runId, unfinished, ...(delayMs === undefined ? {} : { delayMs }), ...(walkYieldMs === undefined ? {} : { walkYieldMs }), ...(liveWaitMs === undefined ? {} : { liveWaitMs }), ...(historyWaitMs === undefined ? {} : { historyWaitMs }), ...(detail === undefined ? {} : { detail }) }, { decl: src.decl, now: deps.now(), startedAt: began, rows, ...(m ? { measured: m } : {}) });
       // A doorbell still unconsumed that ended due now starts its pass at once, not at the scheduler's next tick.
       wakeNow = (s?.wakes ?? 0) > (s?.liveWakes ?? 0) && !("kind" in step) && step.nextAt !== null && step.nextAt.getTime() <= deps.now().getTime();
     });
@@ -477,15 +481,21 @@ async function pageStep(deps: SourcesDeps, ctx: PassCtx, ws: WorkspaceId, src: L
     if ("needsAuthorization" in r) return needsAuth(r.needsAuthorization, walk);
     if ("cursorInvalid" in r) {
       // A refused pagination cursor restarts this walk's listing from page 1 with the same head; only a refused head relives
-      // or repairs as before. The restart is kept in the scope row until the listing completes, so a vendor that refuses
-      // every page cursor fails and backs off instead of restarting again each pass.
+      // or repairs as before. The restart is bounded per refused page token, so a fresh page 1's cursor gets its own single
+      // restart; a second refusal of the same token backs off without failing the scope.
       if (readCursor?.page !== undefined) {
-        if (s.pageRestarts.includes(walk)) {
-          const error = `the vendor refused the page cursor ${readCursor.page}`;
+        const page = readCursor.page;
+        const error = `the vendor refused the page cursor ${page}`;
+        const prior = s.pageRefusals.some((r) => r.walk === walk && r.page === page);
+        const restarts = s.pageRefusals.filter((r) => r.walk === walk).length;
+        if (prior || restarts >= PAGE_RESTARTS) {
           if (walk === "history" && s.resync?.owed) return walkFail(error);
-          return fail(error);
+          const refused = await apply({ kind: "pageRefused", run: ctx.runId, walk, page });
+          if ("kind" in refused) return stop;
+          const waitMs = refused.nextAt ? Math.max(1, refused.nextAt.getTime() - deps.now().getTime()) : undefined;
+          return { walk, done: false, stop: false, rows: 0, detail: `${error}; its listing backs off`, ...(waitMs === undefined ? {} : { delayMs: waitMs }) };
         }
-        const restarted = await apply({ kind: "restarted", run: ctx.runId, walk, page: readCursor.page });
+        const restarted = await apply({ kind: "restarted", run: ctx.runId, walk, page });
         return "kind" in restarted ? stop : { walk, done: false, stop: false, rows: 0 };
       }
       return await repair(deps, ctx, ws, src, key, s, walk, deadline(), turn.relived.has(walk) || (walk === "live" && s.lastError === RELIVED));
@@ -670,11 +680,14 @@ export function dueNow(deps: SourcesDeps): Promise<void> {
 
 // The doorbell (`sources.wake`): the source's listen saw its feed take a new update. Every scope of the account counts the ring,
 // so a pass that read the feed before it reads again; an idle healthy scope is due now, and the due pass runs at once. A scope
-// backed off by a failure or waiting on authorization keeps its wait. Only the listen holding the account's lease may ring.
+// backed off by a failure, a repeated page-cursor refusal or waiting on authorization keeps its wait. Only the listen holding
+// the account's lease may ring.
 export async function wake(deps: SourcesDeps, ws: WorkspaceId, source: string, account: string, holder: string): Promise<boolean> {
   const r = await deps.store.pool.query(
     `update core.source_scopes s set wakes = s.wakes + 1,
-       next_at = case when s.live_run is null and s.state in ('live', 'history') and s.fails = 0 and s.auth is null then least(coalesce(s.next_at, $4), $4) else s.next_at end
+       next_at = case when s.live_run is null and s.state in ('live', 'history') and s.fails = 0 and s.auth is null
+           and not exists (select 1 from jsonb_array_elements(s.page_refusals) r where (r->>'refusals')::int >= 2)
+         then least(coalesce(s.next_at, $4), $4) else s.next_at end
      where s.workspace_id = $1 and s.source = $2 and s.account = $3 and s.state <> 'retired'
        and exists (select 1 from core.source_accounts a where a.workspace_id = s.workspace_id and a.source = s.source and a.account = s.account and a.lease_holder = $5 and a.live and a.disconnected_at is null)`,
     [ws, source, account, deps.now(), holder],
