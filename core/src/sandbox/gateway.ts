@@ -533,7 +533,8 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
     }
     rememberAvoided(avoidKey, upstream);
     const now = second.inspect?.();
-    if (now?.called && now.generation) remember(CALLED, avoidKey, now.generation);
+    // One let go on its first words may still call a tool.
+    if (now?.generation && (now.called || !retried.whole)) remember(CALLED, avoidKey, now.generation);
     log("warn", "sandbox gateway", `${upstream} answered a tool call without its required arguments; asked again without it, and this run avoids it from now on`);
     return replay(second.res, retried);
   }
