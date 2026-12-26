@@ -6,8 +6,8 @@ tools: [ security.finding_next, security.finding_verdict, core.task_create, core
 
 # Security triage
 
-`finding_next` gives the next group with its evidence, `finding_verdict` takes your judgment and files the fix. Stop when nothing
-waits or your run is getting long; what is left comes back next run.
+`finding_next` gives the next group with its evidence, `finding_verdict` takes your judgment and files the fix. A high finding
+waits for you only once a release fixes it. Stop when nothing waits or your run is getting long; what is left comes back next run.
 
 Three questions for each group:
 

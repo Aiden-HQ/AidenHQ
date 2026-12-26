@@ -33,6 +33,12 @@ export function imageRepository(target: string): string | null {
   return ref || null;
 }
 
+/** Where a target's fix goes: an image by its name, as every release gives it a new digest; anything else is itself. The `place` column (migration 0019) follows the same rule. */
+export function placeOf(target: string): string {
+  const repo = imageRepository(target);
+  return repo ? `image:${repo}` : target;
+}
+
 export function settle(result: ScanResult, present: readonly string[], nowMs: number): Plan {
   const plan: Plan = { sync: [], retire: [], unverified: [], skipped: [], stale: null, failure: null };
   const fresh = result.finishedAt !== null && nowMs - Date.parse(result.finishedAt) < STALE_MS;
