@@ -1,10 +1,11 @@
-// One fix task per target, kept in step with its confirmed findings. What a verdict or a scan changes is owed in its own
+// One fix task per place (an image by its name, across its digests; else the target; `follow_ups.target` holds it), kept in step with its confirmed findings. What a verdict or a scan changes is owed in its own
 // transaction (`follow_ups`); the work pass files, updates or closes the task and forgets the debt only once the task shows the
 // revision it was told, so a crash or a lost effect is asked again under the same key and never makes a second task.
 import { text, z, type Effect, type HostApi } from "@aidenhq/core-sdk";
 import { readMaintainedRepos } from "@aidenhq/core-sdk/official";
 import { EXPLOITED } from "./exploited.ts";
 import { imageFix, imageNote } from "./image-source.ts";
+import { placeOf } from "./settle.ts";
 
 type Query = HostApi["db"]["query"];
 type Owed = { target: string; whose: string; news: string | null };
@@ -35,22 +36,22 @@ const owedOf = (rows: Record<string, unknown>[], news: (r: Record<string, unknow
 /** What a scan pass changed for the fix tasks: a resolved finding leaves its task, one whose target left the scan stays, unproven. In the pass's transaction. */
 export async function oweScanned(q: Query): Promise<void> {
   await owe(q, owedOf((await q(
-    `with gone as (update findings set fix = null, fix_change = null where fix is not null and not present and out_of_scope_reason is null returning target, old.fix as whose)
-     select distinct target, whose from gone`,
+    `with gone as (update findings set fix = null, fix_change = null where fix is not null and not present and out_of_scope_reason is null returning place, old.fix as whose)
+     select distinct place as target, whose from gone`,
   )).rows));
-  const left = (await q("select distinct target, fix as whose, out_of_scope_reason as why from findings where fix is not null and out_of_scope_reason is not null and changed_at = now()")).rows;
-  await owe(q, owedOf(left, (r) => `${text(r.target)} left the scan, which proves no fix: ${text(r.why)}.`));
+  const left = (await q("select distinct place as target, target as scanned, fix as whose, out_of_scope_reason as why from findings where fix is not null and out_of_scope_reason is not null and changed_at = now()")).rows;
+  await owe(q, owedOf(left, (r) => `${text(r.scanned)} left the scan, which proves no fix: ${text(r.why)}.`));
 }
 
-/** An image replaced by one scanned in the same pass: what the new one still reports, unless it was judged not affected there, moves to its task; the rest is fixed. In the pass's transaction. */
+/** An image replaced by one scanned in the same pass: what the new one still reports, unless it was judged not affected there, keeps its fix; the rest is fixed. In the pass's transaction. */
 export async function replaced(q: Query, from: string, to: string): Promise<void> {
   await owe(q, owedOf((await q(
     `with moved as (
        update findings n set fix = o.fix, fix_change = o.fix_change from findings o
         where o.target = $1 and o.fix is not null and n.target = $2 and n.present and n.fix is null and n.verdict is distinct from 'not-affected' and (n.package, n.version, n.vuln_id) = (o.package, o.version, o.vuln_id)
-       returning n.target, n.fix as whose),
-     gone as (update findings set fix = null, fix_change = null where target = $1 and fix is not null returning target, old.fix as whose)
-     select distinct target, whose from moved union select distinct target, whose from gone`,
+       returning n.place, n.fix as whose),
+     gone as (update findings set fix = null, fix_change = null where target = $1 and fix is not null returning place, old.fix as whose)
+     select place as target, whose from moved union select place, whose from gone`,
     [from, to],
   )).rows));
 }
@@ -107,7 +108,7 @@ function taskFor(target: string, route: Route, findings: Record<string, unknown>
       `${lead} The scan closes this task once it no longer finds any of them.`,
       target.startsWith("image:") ? imageNote(target) : "",
       ...[...changes].slice(0, CHANGES).map(paragraph),
-      `${more > 0 ? `And ${more} more changes. ` : ""}Every finding with its full evidence: src_security.findings where target = '${target}' and present.`,
+      `${more > 0 ? `And ${more} more changes. ` : ""}Every finding with its full evidence: src_security.findings where target in (${[...new Set(findings.filter((f) => f.present === true).map((f) => `'${text(f.target)}'`))].slice(0, LISTED).join(", ") || `'${target}'`}) and present.`,
     ].filter(Boolean).join("\n\n"),
     priority: findings.some((f) => f.exploited === true) ? "urgent" : findings.some((f) => f.severity === "critical") ? "high" : "medium",
   };
@@ -119,7 +120,7 @@ const isOpen = (tasks: Found, key: string): boolean => tasks.some((t) => (t.stat
 
 /** Owes a target whose open task is no longer where its fix goes, as its repository's setting changed since. */
 async function oweMoved(ctx: HostApi, policy: Policy): Promise<void> {
-  const targets = (await ctx.db.query("select distinct target from findings f where fix = 'fleet' and not exists (select 1 from follow_ups o where o.target = f.target and o.whose = f.fix)")).rows;
+  const targets = (await ctx.db.query("select distinct place as target from findings f where fix = 'fleet' and not exists (select 1 from follow_ups o where o.target = f.place and o.whose = f.fix)")).rows;
   for (const { target: t } of targets) {
     const target = text(t);
     const repo = await repoOf(ctx, target);
@@ -139,10 +140,10 @@ export async function fileFixes(ctx: HostApi, position: string): Promise<Effect[
     const target = text(r.target);
     const routes: Route[] = r.whose === "owner" ? ["owner"] : ["fleet", "private"];
     const tasks = await tasksOf(ctx, target, routes);
-    const findings = (await q(`select f.*, ${EXPLOITED} as exploited from findings f where f.target = $1 and f.fix = $2 order by exploited desc, array_position(array['critical', 'high', 'medium', 'low'], f.severity), f.package, f.vuln_id`, [target, r.whose])).rows;
+    const findings = (await q(`select f.*, ${EXPLOITED} as exploited from findings f where f.place = $1 and f.fix = $2 order by exploited desc, array_position(array['critical', 'high', 'medium', 'low'], f.severity), f.package, f.vuln_id`, [target, r.whose])).rows;
     const repo = await repoOf(ctx, target);
-    // Not knowing whether the finding may reach GitHub, it waits for the next pass.
-    if (findings.length && r.whose === "fleet" && (unplaced(target, repo) || (repo && !policy))) continue;
+    // Not knowing whether the finding may reach GitHub, it waits for the next pass; so does an earlier digest's task, which its image's own replaces.
+    if ((findings.length || placeOf(target) !== target) && r.whose === "fleet" && (unplaced(target, repo) || (repo && !policy))) continue;
     const route: Route = r.whose === "owner" ? "owner" : repo && policy && !policy(repo) ? "private" : "fleet";
     const key = keyOf(route, target);
     const stale = routes.filter((x) => (x !== route || !findings.length) && isOpen(tasks, keyOf(x, target)));
@@ -154,7 +155,9 @@ export async function fileFixes(ctx: HostApi, position: string): Promise<Effect[
     for (const x of stale) {
       out.push({ position, kind: "close_keyed", key: keyOf(x, target), ...(findings.length
         ? { as: "cancelled", body: `Moved: whether ${repo} takes security fix pull requests changed, so this fix has a new task.` }
-        : { as: "done", body: "The scan no longer finds anything this task covered here." }) });
+        : placeOf(target) !== target
+          ? { as: "cancelled", body: `Replaced: ${placeOf(target)} has one fix task across its releases now. What you noted here is still worth reading there.` }
+          : { as: "done", body: "The scan no longer finds anything this task covered here." }) });
     }
     if (!findings.length) continue;
     const open = isOpen(tasks, key);

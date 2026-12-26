@@ -13,7 +13,8 @@ One short read that tells the owner whether anything needs them.
   scan missed becomes a task with the change it needs.
 - **Your own verdicts.** List each `not-affected` on a critical or high finding in `src_security.findings` with its reason, so the
   owner can check nobody talked you out of a real one.
-- **What is open.** Tasks labelled `security` and their age, then new medium and low findings by target. A medium one in something the
+- **What is open.** Tasks labelled `security` and their age, then new medium and low findings by target, and high ones no
+  release fixes yet. A medium one in something the
   internet reaches, such as a web server or a sign-in library, gets a task with the change it needs. A fix nobody is moving gets
   moving.
 

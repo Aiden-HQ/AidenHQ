@@ -13,10 +13,10 @@ type Row = Record<string, unknown>;
 // More targets than this come as the next group.
 const GROUP = 15;
 // A Zero Wire briefing of the last 30 days (`zerowire z`) that names the finding's vulnerability: evidence, whatever it says of exploitation.
-const NAMES_IT = "z.ingested_at >= now() - interval '30 days' and (f.vuln_id = any(z.cves) or f.aliases && z.cves)";
-// Unjudged and urgent, exploited with something its verdict did not see, or named by a briefing no verdict has seen.
+export const NAMES_IT = "z.ingested_at >= now() - interval '30 days' and (f.vuln_id = any(z.cves) or f.aliases && z.cves)";
+// Unjudged and worth a judgment now (a high one only once a release fixes it, as until then there is nothing to do), exploited with something its verdict did not see, or named by a briefing no verdict has seen.
 const WAITING = `f.present and f.out_of_scope_reason is null and (
-  (f.verdict is null and (f.severity in ('critical', 'high') or ${EXPLOITED}))
+  (f.verdict is null and (f.severity = 'critical' or (f.severity = 'high' and coalesce(f.fixed_version, '') <> '') or ${EXPLOITED}))
   or (f.verdict is not null and ${EXPLOITED} and f.seq is distinct from f.at_seq)
   or exists (select 1 from zerowire z where ${NAMES_IT} and z.seq > coalesce(f.at_seq, 0)))`;
 const RANK = `case when ${EXPLOITED} then 0 else 10 end + case f.severity when 'critical' then 0 when 'high' then 1 when 'medium' then 2 when 'low' then 3 else 4 end`;
@@ -123,8 +123,8 @@ export async function findingVerdict(input: unknown, ctx: HostApi): Promise<{ ve
     );
     await owe(query, rows.flatMap((r) => [
       // A task that covered it before loses it.
-      ...(r.fix && r.fix !== fix ? [{ target: text(r.target), whose: text(r.fix), news: null }] : []),
-      ...(fix ? [{ target: text(r.target), whose: fix, news: `Confirmed: ${text(r.severity)} ${text(r.vuln_id)} in ${text(r.package)} ${text(r.version)}${r.exploited === true ? ", exploited" : ""}.` }] : []),
+      ...(r.fix && r.fix !== fix ? [{ target: text(r.place), whose: text(r.fix), news: null }] : []),
+      ...(fix ? [{ target: text(r.place), whose: fix, news: `Confirmed: ${text(r.severity)} ${text(r.vuln_id)} in ${text(r.package)} ${text(r.version)}${r.exploited === true ? ", exploited" : ""}.` }] : []),
     ]));
     const waiting = await waitingGroups(query);
     return { targets: rows.map((r) => text(r.target)), waiting, now: waiting === 0 || rows.some((r) => r.exploited === true) };
