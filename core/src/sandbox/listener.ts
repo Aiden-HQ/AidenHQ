@@ -117,7 +117,7 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
       }
       if (c.kind !== "session") return { c, spec: undefined };
       const { rows } = await tx.query(
-        "select spec, provider, agent_id::text as agent_id, case when run_state ? 'spendLimit' then coalesce(run_state->'spendLimit'->>'id', '') end as spend_limit_id, case when (run_state->'streak'->>'n')::int > 1 then concat(run_state->'streak'->>'call', ':', run_state->'streak'->>'n') end as repeat from core.sandboxes where workspace_id = $1 and id = $2 and gen = $3",
+        "select spec, provider, agent_id::text as agent_id, case when run_state ? 'spendLimit' then coalesce(run_state->'spendLimit'->>'id', '') end as spend_limit_id, case when (run_state->'streak'->>'n')::int > 1 then run_state->>'calls' end as repeat from core.sandboxes where workspace_id = $1 and id = $2 and gen = $3",
         [c.ws, c.sandbox, c.gen],
       );
       if (!rows[0]) return { refused: "ended" };
