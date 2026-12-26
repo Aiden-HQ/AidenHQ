@@ -498,12 +498,15 @@ connections:
             - POST /repos/[^/]+/[^/]+/issues/\d+/labels
             - DELETE /repos/[^/]+/[^/]+/issues/\d+/labels/[^/]+
             - (POST|DELETE) /repos/[^/]+/[^/]+/issues/\d+/assignees
+            - POST /graphql
           content: { arg: body, at: /body, route: "PATCH /repos/[^/]+/[^/]+/issues/\\d+" }
-          only: { body: [body, state, state_reason, status, labels, assignees] }
+          only: { body: [body, state, state_reason, status, labels, assignees, query, variables] }
           allowed:
             /state: [open, closed]
             /state_reason: [completed, not_planned, reopened]
             /status: [Backlog]
+            /query: ["mutation\\(\\$issueId: ID!\\) \\{ reopenIssue\\(input: \\{ issueId: \\$issueId \\}\\) \\{ issue \\{ id state \\} \\} \\}"]
+            /variables/issueId: ["[A-Za-z0-9+/=_-]{1,200}"]
       github_pr_review:
         recheck: true
         signs: [body, "comments[].body"]
@@ -580,6 +583,7 @@ connections:
             - POST /repos/[^/]+/[^/]+/issues
             - POST /repos/[^/]+/[^/]+/issues/\d+/comments
             - PATCH /repos/[^/]+/[^/]+/issues/\d+
+            - POST /graphql
           content: { arg: body, at: /body, route: "POST /repos/[^/]+/[^/]+/issues(?:/\\d+/comments)?" }
           only:
             body:
@@ -588,10 +592,14 @@ connections:
               - { at: state, route: "PATCH /repos/[^/]+/[^/]+/issues/\\d+" }
               - { at: state_reason, route: "PATCH /repos/[^/]+/[^/]+/issues/\\d+" }
               - { at: status, route: "PATCH /repos/[^/]+/[^/]+/issues/\\d+" }
+              - { at: query, route: "POST /graphql" }
+              - { at: variables, route: "POST /graphql" }
           allowed:
             /state: [open]
             /state_reason: [reopened]
             /status: [Backlog]
+            /query: ["mutation\\(\\$issueId: ID!\\) \\{ reopenIssue\\(input: \\{ issueId: \\$issueId \\}\\) \\{ issue \\{ id state \\} \\} \\}"]
+            /variables/issueId: ["[A-Za-z0-9+/=_-]{1,200}"]
       github_issue_label:
         none: changes an issue's labels; it carries no text
         verify:
@@ -607,12 +615,15 @@ connections:
           routes:
             - POST /repos/[^/]+/[^/]+/issues/\d+/comments
             - PATCH /repos/[^/]+/[^/]+/issues/\d+
+            - POST /graphql
           content: { arg: note, at: /body, route: "POST /repos/[^/]+/[^/]+/issues/\\d+/comments" }
-          only: { body: [body, state, state_reason, status] }
+          only: { body: [body, state, state_reason, status, query, variables] }
           allowed:
             /state: [open, closed]
             /state_reason: [completed, not_planned, reopened]
             /status: [Backlog]
+            /query: ["mutation\\(\\$issueId: ID!\\) \\{ reopenIssue\\(input: \\{ issueId: \\$issueId \\}\\) \\{ issue \\{ id state \\} \\} \\}"]
+            /variables/issueId: ["[A-Za-z0-9+/=_-]{1,200}"]
       # The Maintainer's verdict: a comment the code composes (citation line, explanation, marker), and the labels and close the
       # repo's settings call for. A sweep verdict's eligibility is read from GitHub again right before sending.
       github_issue_verdict:

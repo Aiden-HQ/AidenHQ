@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { RepoInput, z, type HostApi } from "@aidenhq/core-sdk";
 import { ACTIONS, AUTHORITIES, BUILD_LABEL, closedIssues, DECISION_LABEL, entriesOf, labelIs, parseRepos, readMaintainedRepos, TRIAGE, TRUST_ROLES, VERDICT_LABELS, VERDICTS, type MaintainedRepo } from "@aidenhq/core-sdk/official";
-import { HttpError, MEMBERS, rawOf, Refused, reopenFor, request, type GitHub, type IssueStatus } from "./client.ts";
+import { HttpError, MEMBERS, rawOf, Refused, reopenFor, reopenPlan, request, type GitHub, type IssueStatus } from "./client.ts";
 import { decisionGate, CITE_HELP } from "./decision-gate.ts";
 import { filedReport, instanceOrigin, signedClean } from "./product.ts";
 import { labelNames } from "./reads.ts";
@@ -142,7 +142,7 @@ const latestLabel = (events: LabelEvent[], label: string): LabelEvent | undefine
   return e?.action === "labeled" ? e : undefined;
 };
 
-type GhIssue = { number: number; title: string; html_url: string; updated_at: string; state: string; state_reason?: string | null; status?: IssueStatus; body?: string | null; labels: (string | { name: string })[]; pull_request?: unknown };
+type GhIssue = { number: number; node_id?: string; title: string; html_url: string; updated_at: string; state: string; state_reason?: string | null; status?: IssueStatus; body?: string | null; labels: (string | { name: string })[]; pull_request?: unknown };
 
 /** The issue's current fix-label state; an untrusted label refuses, so nothing acts on a stranger's word. */
 export async function assertTrusted(gh: GitHub, r: MaintainedRepo, number: number): Promise<{ labels: string[]; pull_request: boolean }> {
@@ -639,7 +639,7 @@ export const maintainerWrites: Record<string, Write> = {
     },
   ),
   github_issue_state: write(
-    "Close a maintained repo's issue as completed or not_planned, or reopen it. A `note` is posted as a comment, signed by you, before the state change; reopening refuses one. An issue already in the requested state is refused (a closed issue keeps its reason: reopening it to change the reason would file its work again); comment on it with github_issue_comment instead. A note closing an issue cites its PR as owner/name#number. Refused when the issue's current fix label is untrusted, and on a pull request (github_issue_comment answers pull requests).",
+    "Close a maintained repo's issue as completed or not_planned, or reopen it. A `note` is posted as a comment, signed by you, before the state change; reopening refuses one. Reopening a Done-status issue this account cannot choose a status on uses GitHub's reopen; an account that can neither choose a status nor reopen is refused. An issue already in the requested state is refused (a closed issue keeps its reason: reopening it to change the reason would file its work again); comment on it with github_issue_comment instead. A note closing an issue cites its PR as owner/name#number. Refused when the issue's current fix label is untrusted, and on a pull request (github_issue_comment answers pull requests).",
     StateArgs,
     async (a, { gh, ctx }) => {
       const r = await target(ctx, a.repo);
@@ -658,7 +658,14 @@ export const maintainerWrites: Record<string, Write> = {
       const requests = [];
       if (a.note !== undefined) outside(a.note, "comment");
       if (a.note !== undefined) requests.push(request("POST", `${base}/comments`, { body: a.note }));
-      requests.push(request("PATCH", base, a.state === "closed" ? { state: "closed", state_reason: a.reason ?? "completed" } : (await reopenFor(gh, ctx, { owner: r.owner, name: r.name, number: a.number, status: cur.status, app: read.app })).body));
+      if (a.state === "closed") {
+        requests.push(request("PATCH", base, { state: "closed", state_reason: a.reason ?? "completed" }));
+      } else {
+        const reopen = await reopenFor(gh, ctx, { owner: r.owner, name: r.name, number: a.number, status: cur.status, nodeId: cur.node_id, app: read.app });
+        if (reopen.rule === "none") throw new Refused(`this account cannot reopen #${a.number}: it cannot choose an issue status and cannot reopen the issue`);
+        const req = reopenPlan(reopen, base);
+        if (req) requests.push(req);
+      }
       return { requests };
     },
     // The note as it will be posted: owner data replaced, as on every maintained repo's public text.

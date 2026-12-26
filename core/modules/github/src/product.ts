@@ -1,7 +1,7 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { isMap, numberedRef, z, type HostApi } from "@aidenhq/core-sdk";
 import { noInstanceDetails, withoutInstanceDetails } from "@aidenhq/core-sdk/official";
-import { ISSUE_STATUS, isReopenBody, NAME, rawOf, Refused, REOPEN, reopenFor, reopenMatches, request, type GitHub, type IssueStatus, type Reopen } from "./client.ts";
+import { ISSUE_STATUS, isReopenBody, isReopenPatch, isReopenRequest, NAME, rawOf, Refused, reopenFor, reopenMatches, reopenPlan, request, type GitHub, type IssueStatus, type Reopen } from "./client.ts";
 import { cutText, noSecrets, ownerTerms, productPublic, REPORT_MAX, scrubModule, scrubProblems, scrubText, withoutSecrets } from "./scrub.ts";
 import { read, write, type Ctx, type Read, type Write } from "./tool.ts";
 
@@ -192,7 +192,7 @@ const ProofPlan = z.looseObject({
   report: ProofReport.optional(),
 });
 const ProofArgs = z.looseObject({ fingerprint: z.string().min(1), body: z.string().min(1) });
-const ProofIssue = z.looseObject({ number: z.number().int().positive(), html_url: z.string(), state: z.string(), state_reason: z.string().nullable().optional(), status: ISSUE_STATUS, closed_at: z.string().nullable().optional(), body: z.string().nullable().optional() });
+const ProofIssue = z.looseObject({ number: z.number().int().positive(), node_id: z.string().optional(), html_url: z.string(), state: z.string(), state_reason: z.string().nullable().optional(), status: ISSUE_STATUS, closed_at: z.string().nullable().optional(), body: z.string().nullable().optional() });
 type ProofHit = z.infer<typeof ProofIssue>;
 
 const plainText = (text: string): string => text.replace(/\r\n?/g, "\n").trim();
@@ -231,15 +231,17 @@ function reopenFrom(plan: z.infer<typeof ProofPlan>, owner: string, name: string
   const requests = plan.requests ?? [];
   if (plan.report?.reopened !== true || requests.length !== 2) return undefined;
   const [comment, reopen] = requests;
-  if (comment?.method !== "POST" || reopen?.method !== "PATCH") return undefined;
+  if (!comment || !reopen || comment.method !== "POST") return undefined;
   const base = `/repos/${owner}/${name}/issues/`;
   const commentPath = pathOf(comment.path);
-  const reopenPath = pathOf(reopen.path);
-  if (!commentPath || !reopenPath || !commentPath.startsWith(base) || !commentPath.endsWith("/comments")) return undefined;
-  const issue = reopenPath.startsWith(base) ? reopenPath.slice(base.length) : "";
+  if (!commentPath || !commentPath.startsWith(base) || !commentPath.endsWith("/comments")) return undefined;
+  const issue = commentPath.slice(base.length, -"/comments".length);
   if (!/^\d+$/.test(issue) || commentPath !== `${base}${issue}/comments`) return undefined;
-  if (!isReopenBody(reopen.body)) return undefined;
-  return { number: Number(issue), body: reopen.body };
+  const reopenPath = pathOf(reopen.path);
+  if (!reopenPath || !isReopenBody(reopen.body)) return undefined;
+  if (reopenPath === `${base}${issue}` && reopen.method === "PATCH" && isReopenPatch(reopen.body)) return { number: Number(issue), body: reopen.body };
+  if (reopenPath === "/graphql" && reopen.method === "POST" && isReopenRequest(reopen.body)) return { number: Number(issue), body: reopen.body };
+  return undefined;
 }
 
 /** An issue as proof reads it: the REST answer and the App that sent it. */
@@ -311,8 +313,8 @@ export async function proveProductIssue(args: unknown, rendered: unknown, c: Ctx
       if (issue.state === "open") return { state: "delivered", result: result(issue) };
       const reopen = reopenFrom(p.data, owner, name);
       if (issue.state !== "closed" || issue.state_reason !== "completed" || reopen === undefined || reopen.number !== number) return undefined;
-      // A status-less pre-fix plan would replay the 422, while a status-less plan for an author without triage is the right one.
-      if (!reopenMatches(reopen.body, await reopenFor(c.gh, c.ctx, { owner, name, number, status: issue.status, app }))) return undefined;
+      // A stored state-only PATCH for a closed-category status would replay the 422; resume only the reopen this actor may send.
+      if (!reopenMatches(reopen.body, await reopenFor(c.gh, c.ctx, { owner, name, number, status: issue.status, nodeId: issue.node_id, app }))) return undefined;
       // An issue closed at or after this comment may have been reopened by our PATCH and closed again.
       const commentAt = typeof comments.created_at === "string" ? Date.parse(comments.created_at) : NaN;
       const closedAt = typeof issue.closed_at === "string" ? Date.parse(issue.closed_at) : NaN;
@@ -388,7 +390,7 @@ const COMPOSED = z.object({ ...REPORT, body: z.string().min(1).max(60_000) });
 
 export const productWrites: Record<string, Write> = {
   github_product_issue: write(
-    "Report a product defect on the product repo, the one way to report one (the github_product_repo setting; with `upstream`, the repository this install's release came from), signed by you. Deduped by `fingerprint`: the issue carrying it (an open one first, else the latest closed one) gets the report as a comment (deduplicated: true, with its state); an issue closed as completed is reopened after the comment, so the recurrence has an owner (state: open, reopened: true), while a not_planned or duplicate closure is left closed. Only a new fingerprint opens an issue with `title` (no label: the Maintainer triages it like any issue). Dedupe is the only limiter: every new defect is filed. A defect is AidenHQ itself misbehaving, with evidence: a tool that keeps failing (fingerprint `<connection>-<tool>-<code>`), a step only this server's host can run (host Docker, `sudo`, a root unit: where it is and why a sandbox cannot run it), a wake that was missed, or two failed attempts at one repair whose cause is AidenHQ. Where GitHub is not connected, `github_issue_link` makes the prefilled link instead. `comments_on` (`#600`, or `owner/name#600` naming the product repo) targets an existing open issue: the report is posted there whatever its fingerprint, and the fingerprint recorded so a later report with it dedupes to the same issue; a closed, missing or other-repo target is refused. The result says where it went: `deduplicated` (true, with the issue's `state`, when the report went to an existing issue as a comment), the issue's `number` (and its `url` when it was an existing one), and for `comments_on`, `via: \"comments_on\"`; beside them GitHub's own answer for the last write: a new or reopened issue's `html_url`, or a comment's `id` and `html_url` when the issue was only commented on. The report is `body` plus `evidence` (module, product version, reproduction, log lines), then opaque instance and agent ids and the fingerprint. The fingerprint is normalised before it is filed (lowercased, each run outside \`[a-z0-9-]\` one hyphen, cut past the schema's length with a hash so two long slugs stay distinct). Public to the product repo's readers and can't be edited or deleted from here, so this instance's own names and hosts, and emails, IPs, account and chat ids, uuids and credentials, are rewritten out of the title, body and evidence before it is sent; anything the rewrite cannot reach (a credential) is still refused: redact and file again.",
+    "Report a product defect on the product repo, the one way to report one (the github_product_repo setting; with `upstream`, the repository this install's release came from), signed by you. Deduped by `fingerprint`: the issue carrying it (an open one first, else the latest closed one) gets the report as a comment (deduplicated: true, with its state); an issue closed as completed is reopened after the comment when this account can reopen it (state: open, reopened: true), else the comment stands and the report is `{deduplicated: true, state: \"closed\"}` so a new issue can be filed; a not_planned or duplicate closure is left closed. Only a new fingerprint opens an issue with `title` (no label: the Maintainer triages it like any issue). Dedupe is the only limiter: every new defect is filed. A defect is AidenHQ itself misbehaving, with evidence: a tool that keeps failing (fingerprint `<connection>-<tool>-<code>`), a step only this server's host can run (host Docker, `sudo`, a root unit: where it is and why a sandbox cannot run it), a wake that was missed, or two failed attempts at one repair whose cause is AidenHQ. Where GitHub is not connected, `github_issue_link` makes the prefilled link instead. `comments_on` (`#600`, or `owner/name#600` naming the product repo) targets an existing open issue: the report is posted there whatever its fingerprint, and the fingerprint recorded so a later report with it dedupes to the same issue; a closed, missing or other-repo target is refused. The result says where it went: `deduplicated` (true, with the issue's `state`, when the report went to an existing issue as a comment), the issue's `number` (and its `url` when it was an existing one), and for `comments_on`, `via: \"comments_on\"`; beside them GitHub's own answer for the last write: a new or reopened issue's `html_url`, or a comment's `id` and `html_url` when the issue was only commented on. The report is `body` plus `evidence` (module, product version, reproduction, log lines), then opaque instance and agent ids and the fingerprint. The fingerprint is normalised before it is filed (lowercased, each run outside \`[a-z0-9-]\` one hyphen, cut past the schema's length with a hash so two long slugs stay distinct). Public to the product repo's readers and can't be edited or deleted from here, so this instance's own names and hosts, and emails, IPs, account and chat ids, uuids and credentials, are rewritten out of the title, body and evidence before it is sent; anything the rewrite cannot reach (a credential) is still refused: redact and file again.",
     COMPOSED,
     async (a, { gh, ctx }) => {
       const { repo, terms } = await product(ctx, a.upstream === true);
@@ -409,21 +411,23 @@ export const productWrites: Record<string, Write> = {
       const all = await byFingerprint(gh, owner, name, a.fingerprint);
       const hit = all.find((i) => i.state === "open") ?? [...all].sort((x, y) => y.number - x.number)[0];
       // Reopen a completed closure after its comment (a failed comment leaves it closed); other closures stay closed.
-      const reopen = hit !== undefined && hit.state === "closed" && hit.state_reason === "completed";
+      const reopenWanted = hit !== undefined && hit.state === "closed" && hit.state_reason === "completed";
       const base = hit === undefined ? "" : `/repos/${owner}/${name}/issues/${hit.number}`;
-      let reopenBody: Reopen["body"] = REOPEN;
-      if (reopen && hit) {
+      let reopen: Reopen | undefined;
+      const requests = hit ? [request("POST", `${base}/comments`, { body: a.body })] : [request("POST", `/repos/${owner}/${name}/issues`, { title: a.title, body: a.body })];
+      if (reopenWanted && hit) {
         const read = await rawOf(gh, base);
         // as: GitHub's documented issue answer.
-        const current = read.body as { status?: IssueStatus };
-        reopenBody = (await reopenFor(gh, ctx, { owner, name, number: hit.number, status: current.status, app: read.app })).body;
+        const current = read.body as { status?: IssueStatus; node_id?: string };
+        reopen = await reopenFor(gh, ctx, { owner, name, number: hit.number, status: current.status, nodeId: current.node_id, app: read.app });
+        const plan = reopenPlan(reopen, base);
+        if (plan) requests.push(plan);
       }
+      const reopened = reopen !== undefined && reopen.rule !== "none";
       return {
-        requests: hit
-          ? [request("POST", `${base}/comments`, { body: a.body }), ...(reopen ? [request("PATCH", base, reopenBody)] : [])]
-          : [request("POST", `/repos/${owner}/${name}/issues`, { title: a.title, body: a.body })],
+        requests,
         // Where it went: a hit's issue and state (a reopened issue's answer is its PATCH, else its new comment), or a new issue (its own number).
-        report: hit ? { deduplicated: true, number: hit.number, state: reopen ? "open" : hit.state, ...(reopen ? { reopened: true } : {}), url: hit.html_url } : { deduplicated: false },
+        report: hit ? { deduplicated: true, number: hit.number, state: reopened ? "open" : hit.state, ...(reopened ? { reopened: true } : {}), url: hit.html_url } : { deduplicated: false },
       };
     },
     // What the reviewer approves and the kernel signs is the report as it will be posted: the fingerprint normalised, the

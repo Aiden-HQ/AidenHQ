@@ -11,15 +11,15 @@ import { write, type Write } from "./tool.ts";
 // kernel checks against the signed arguments (the manifest's `verify`) and sends itself. The kernel signs the text; a
 // review is never an approval, so an agent's review never counts as a person's.
 
-// The GraphQL mutations a plan may send (the manifest pins `/query` to exactly these). A write's result is its last answer,
-// so the project mutations select the issue's number and link back.
+// The GraphQL mutations a plan may send besides the issue reopen (client.ts `REOPEN_MUTATION`; the manifest pins `/query`
+// to exactly these). A write's result is its last answer, so the project mutations select the issue's number and link back.
 export const MUTATIONS = {
   addItem: "mutation($project: ID!, $content: ID!) { addProjectV2ItemById(input: { projectId: $project, contentId: $content }) { item { id content { ... on Issue { number url } } } } }",
   setStatus: "mutation($project: ID!, $item: ID!, $field: ID!, $option: String!) { updateProjectV2ItemFieldValue(input: { projectId: $project, itemId: $item, fieldId: $field, value: { singleSelectOptionId: $option } }) { projectV2Item { id content { ... on Issue { number url } } } } }",
   resolve: "mutation($thread: ID!) { resolveReviewThread(input: { threadId: $thread }) { thread { id isResolved } } }",
 } as const;
 
-type Issue = { number: number; html_url: string; state: string; status?: IssueStatus; body?: string | null; user?: { login: string }; labels: (string | { name: string })[]; pull_request?: unknown; performed_via_github_app?: { id: number } | null };
+type Issue = { number: number; node_id?: string; html_url: string; state: string; status?: IssueStatus; body?: string | null; user?: { login: string }; labels: (string | { name: string })[]; pull_request?: unknown; performed_via_github_app?: { id: number } | null };
 
 /** "🔍  Triage" and "triage" are the same status. */
 const statusKey = (s: string) => s.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
@@ -186,7 +186,7 @@ export const writes: Record<string, Write> = {
     },
   ),
   github_issue_update: write(
-    "Change a GitHub issue: replace its body (signed by you; only on an issue AidenHQ wrote whose first line is the new body's marker, an HTML comment), close it (as completed or not planned) or reopen it, add or remove labels, assign or unassign people. Labels and assignees also work on pull requests; closing one or replacing its text doesn't. Labels must already exist.",
+    "Change a GitHub issue: replace its body (signed by you; only on an issue AidenHQ wrote whose first line is the new body's marker, an HTML comment), close it (as completed or not planned) or reopen it, add or remove labels, assign or unassign people. Reopening a Done-status issue this account cannot choose a status on uses GitHub's reopen; an account that can neither choose a status nor reopen is refused. Labels and assignees also work on pull requests; closing one or replacing its text doesn't. Labels must already exist.",
     updateInput,
     async (a, { gh, ctx }) => {
       if (a.body !== undefined) outside(a.body, "issue");
@@ -205,15 +205,21 @@ export const writes: Record<string, Write> = {
       if (a.body !== undefined && !(mine && marker && endsLinkingUs(issue.body ?? "") && (issue.body ?? "").split("\n")[0]?.trim() === marker)) throw new Refused(`#${r.number} isn't an AidenHQ issue holding the marker line that opens the new body (an HTML comment); its text isn't replaced`);
       const current = labelNames(issue);
       const remove = (a.remove_labels ?? []).map((l) => current.find((c) => c.toLowerCase() === l.trim().toLowerCase())).filter((l): l is string => Boolean(l));
-      const stateChange = a.state && a.state !== issue.state ? (a.state === "closed" ? { state: "closed", state_reason: a.reason ?? "completed" } : (await reopenFor(gh, ctx, { owner: r.owner, name: r.repo, number: r.number, status: issue.status, app: read.app })).body) : {};
+      const reopen = a.state === "open" && issue.state !== "open" ? await reopenFor(gh, ctx, { owner: r.owner, name: r.repo, number: r.number, status: issue.status, nodeId: issue.node_id, app: read.app }) : undefined;
+      if (reopen?.rule === "none") throw new Refused(`this account cannot reopen #${r.number}: it cannot choose an issue status and cannot reopen the issue`);
+      const patch: Record<string, unknown> = {};
+      if (a.body !== undefined) patch["body"] = a.body;
+      if (a.state === "closed" && issue.state !== "closed") Object.assign(patch, { state: "closed", state_reason: a.reason ?? "completed" });
+      if (reopen?.rule === "ignore" || reopen?.rule === "backlog") Object.assign(patch, reopen.body);
       // A pull request's label write needs `pull_requests` too; an ordinary issue's needs only `issues`.
       const labelPermissions = issue.pull_request ? ["issues", "pull_requests"] : ["issues"];
       const requests = [];
-      if (a.body !== undefined || Object.keys(stateChange).length) requests.push(request("PATCH", base, { ...(a.body !== undefined ? { body: a.body } : {}), ...stateChange }));
+      if (Object.keys(patch).length) requests.push(request("PATCH", base, patch));
       if (a.add_labels?.length) requests.push(request("POST", `${base}/labels`, { labels: a.add_labels }, labelPermissions));
       for (const l of remove) requests.push(request("DELETE", `${base}/labels/${encodeURIComponent(l)}`, undefined, labelPermissions));
       if (a.add_assignees?.length) requests.push(request("POST", `${base}/assignees`, { assignees: a.add_assignees }));
       if (a.remove_assignees?.length) requests.push(request("DELETE", `${base}/assignees`, { assignees: a.remove_assignees }));
+      if (reopen?.rule === "reopen") requests.push(request("POST", "/graphql", reopen.request));
       if (!requests.length) throw new Refused(`nothing to change on #${r.number}`);
       if (requests.length > 10) throw new Refused(`that is ${requests.length} changes in one call, over the 10 a write may make: split it`);
       return { requests };

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
 import { Refused } from "@aidenhq/core-sdk";
+import { REOPEN_MUTATION } from "../src/client.ts";
 import { carriesFingerprint, filedReport, EVIDENCE as evidenceSchema, normaliseFingerprint, productReads, productWrites, proveProductIssue } from "../src/product.ts";
 import type { Ctx } from "../src/tool.ts";
 
@@ -172,8 +173,8 @@ test("the plan opens the issue with the scrubbed title and body and the normalis
 test("a stored reopen plan resumes only when its body can be sent by the actor now", async () => {
   const body = "Report.\n\n<!-- Report-Mark: 0123456789abcdef0123456789abcdef -->\nOrigin: instance=aaaaaaaaaaaa agent=bbbbbbbbbbbb\n\nproduct-bug:boot-loop\n\nSent by assistant from [AidenHQ](https://aidenhq.ai)";
   const args = { fingerprint: "product-bug:boot-loop", body };
-  const issue = { number: 41, html_url: "https://github.com/upstream-org/product/issues/41", state: "closed", state_reason: "completed", status: { name: "Done", category: "completed" }, closed_at: "2026-12-15T12:00:00Z", body: "Earlier.\n\nproduct-bug:boot-loop" };
-  const gh = (canSet: boolean) => ({
+  const issue = { number: 41, node_id: "I_41", html_url: "https://github.com/upstream-org/product/issues/41", state: "closed", state_reason: "completed", status: { name: "Done", category: "completed" }, closed_at: "2026-12-15T12:00:00Z", body: "Earlier.\n\nproduct-bug:boot-loop" };
+  const gh = (canSet: boolean, canReopen: boolean) => ({
     raw: async (path: string) => {
       if (path === "/repos/upstream-org/product/issues/41") return { status: 200, headers: {}, body: JSON.stringify(issue) };
       throw new Error(`unexpected read ${path}`);
@@ -182,25 +183,28 @@ test("a stored reopen plan resumes only when its body can be sent by the actor n
       if (path === "/repos/upstream-org/product/issues/41/comments") return [{ body, created_at: "2026-12-16T19:00:00Z" }];
       throw new Error(`unexpected read ${path}`);
     },
-    graphql: async () => ({ repository: { issue: { viewerCanSetStatus: canSet } } }),
+    graphql: async () => ({ repository: { issue: { viewerCanSetStatus: canSet, viewerCanReopen: canReopen } } }),
   });
-  const c = (canSet: boolean) => ({ gh: gh(canSet) as never, ctx: ctxOf({ terms: [] }).ctx });
-  const plan = (reopen: unknown) => ({
-    requests: [
-      { method: "POST", path: "/repos/upstream-org/product/issues/41/comments", body: { body } },
-      { method: "PATCH", path: "/repos/upstream-org/product/issues/41", body: reopen },
-    ],
+  const c = (canSet: boolean, canReopen = true) => ({ gh: gh(canSet, canReopen) as never, ctx: ctxOf({ terms: [] }).ctx });
+  const plan = (reopen: { method: string; path: string; body: unknown }) => ({
+    requests: [{ method: "POST", path: "/repos/upstream-org/product/issues/41/comments", body: { body } }, reopen],
     report: { deduplicated: true, number: 41, state: "open", reopened: true, url: issue.html_url },
   });
-  // An actor who can choose a status resumes only a status-only Backlog plan: the old combined body and a pre-fix
-  // status-less plan would replay the 422, so neither is offered for resume.
-  expect(await proveProductIssue(args, plan({ status: "Backlog" }), c(true))).toEqual({ state: "resume", from: 1 });
-  expect(await proveProductIssue(args, plan({ state: "open", state_reason: "reopened" }), c(true))).toBeUndefined();
-  expect(await proveProductIssue(args, plan({ state: "open", state_reason: "reopened", status: "Backlog" }), c(true))).toBeUndefined();
-  // An issue author without triage reopens only with a status-less body; a status plan is refused.
-  expect(await proveProductIssue(args, plan({ state: "open", state_reason: "reopened" }), c(false))).toEqual({ state: "resume", from: 1 });
-  expect(await proveProductIssue(args, plan({ status: "Backlog" }), c(false))).toBeUndefined();
-  expect(await proveProductIssue(args, plan({ state: "open", state_reason: "reopened", status: "Backlog" }), c(false))).toBeUndefined();
+  const patch = (body: unknown) => ({ method: "PATCH", path: "/repos/upstream-org/product/issues/41", body });
+  const graphql = { method: "POST", path: "/graphql", body: { query: REOPEN_MUTATION, variables: { issueId: "I_41" } } };
+  // An actor who can choose a status resumes only a status-only Backlog plan: the old combined body, a state-only PATCH
+  // and a GraphQL reopen would all send the wrong shape.
+  expect(await proveProductIssue(args, plan(patch({ status: "Backlog" })), c(true))).toEqual({ state: "resume", from: 1 });
+  expect(await proveProductIssue(args, plan(patch({ state: "open", state_reason: "reopened" })), c(true))).toBeUndefined();
+  expect(await proveProductIssue(args, plan(patch({ state: "open", state_reason: "reopened", status: "Backlog" })), c(true))).toBeUndefined();
+  expect(await proveProductIssue(args, plan(graphql), c(true))).toBeUndefined();
+  // An actor who cannot choose a status resumes only the GraphQL reopen: a stored state-only PATCH for a Done issue would
+  // replay GitHub's 422.
+  expect(await proveProductIssue(args, plan(graphql), c(false))).toEqual({ state: "resume", from: 1 });
+  expect(await proveProductIssue(args, plan(patch({ state: "open", state_reason: "reopened" })), c(false))).toBeUndefined();
+  expect(await proveProductIssue(args, plan(patch({ status: "Backlog" })), c(false))).toBeUndefined();
+  // An actor who can neither choose a status nor reopen resumes nothing.
+  for (const stored of [patch({ state: "open", state_reason: "reopened" }), patch({ status: "Backlog" }), graphql]) expect(await proveProductIssue(args, plan(stored), c(false, false))).toBeUndefined();
 });
 
 test("the answer says where the report went: a new issue, or an existing one it commented on (deduplicated, with its state), or comments_on", async () => {
@@ -217,25 +221,43 @@ test("the answer says where the report went: a new issue, or an existing one it 
   expect(hit.requests[0]?.path).toBe("/repos/upstream-org/product/issues/41/comments");
   expect(hit.report).toEqual({ deduplicated: true, number: 41, state: "closed", url: closed.html_url });
   // A completed closure is reopened after the comment, so the report reaches the work again.
-  const completedIssue = { ...closed, state_reason: "completed", status: { name: "Done", category: "completed" } };
-  const reopened = (canSet: boolean) => ({
+  const completedIssue = { ...closed, node_id: "I_41", state_reason: "completed", status: { name: "Done", category: "completed" } };
+  const reopened = (canSet: boolean, canReopen: boolean) => ({
     get: async () => ({ items: [completedIssue] }),
     raw: async () => ({ status: 200, headers: {}, body: JSON.stringify(completedIssue) }),
     graphql: async (doc: string, vars: unknown) => {
       expect([doc, vars]).toEqual(["issue_status", { owner: "upstream-org", name: "product", number: 41 }]);
-      return { repository: { issue: { viewerCanSetStatus: canSet } } };
+      return { repository: { issue: { viewerCanSetStatus: canSet, viewerCanReopen: canReopen } } };
     },
   });
-  const completed = await planned(reopened(true));
+  const completed = await planned(reopened(true, true));
   expect(completed.requests.map((r) => [r.method, r.path])).toEqual([
     ["POST", "/repos/upstream-org/product/issues/41/comments"],
     ["PATCH", "/repos/upstream-org/product/issues/41"],
   ]);
   expect(completed.requests[1]?.body).toEqual({ status: "Backlog" });
   expect(completed.report).toEqual({ deduplicated: true, number: 41, state: "open", reopened: true, url: closed.html_url });
-  // An issue's author without triage reopens without choosing a status.
-  const author = await planned(reopened(false));
-  expect(author.requests[1]?.body).toEqual({ state: "open", state_reason: "reopened" });
+  // An issue's author without triage reopens a Done issue with GitHub's GraphQL reopenIssue, which takes no status.
+  const author = await planned(reopened(false, true));
+  expect(author.requests.map((r) => [r.method, r.path])).toEqual([
+    ["POST", "/repos/upstream-org/product/issues/41/comments"],
+    ["POST", "/graphql"],
+  ]);
+  expect(author.requests[1]?.body).toEqual({ query: REOPEN_MUTATION, variables: { issueId: "I_41" } });
+  expect(author.report).toEqual({ deduplicated: true, number: 41, state: "open", reopened: true, url: closed.html_url });
+  // An account that cannot choose a status or reopen is not given a doomed reopen: the report stays closed on the issue.
+  const blocked = await planned(reopened(false, false));
+  expect(blocked.requests.map((r) => [r.method, r.path])).toEqual([["POST", "/repos/upstream-org/product/issues/41/comments"]]);
+  expect(blocked.report).toEqual({ deduplicated: true, number: 41, state: "closed", url: closed.html_url });
+  // A status-null issue (a repository without issue statuses) still reopens with the state-only PATCH, without GraphQL.
+  const noStatus = { ...closed, node_id: "I_41", state_reason: "completed", status: null };
+  const bare = await planned({ get: async () => ({ items: [noStatus] }), raw: async () => ({ status: 200, headers: {}, body: JSON.stringify(noStatus) }) });
+  expect(bare.requests.map((r) => [r.method, r.path])).toEqual([
+    ["POST", "/repos/upstream-org/product/issues/41/comments"],
+    ["PATCH", "/repos/upstream-org/product/issues/41"],
+  ]);
+  expect(bare.requests[1]?.body).toEqual({ state: "open", state_reason: "reopened" });
+  expect(bare.report).toEqual({ deduplicated: true, number: 41, state: "open", reopened: true, url: closed.html_url });
   // A deliberate not_planned or duplicate closure (or one with no reason) is left closed: the comment alone.
   for (const state_reason of ["not_planned", "duplicate", null]) {
     const left = await planned({ get: async () => ({ items: [{ ...closed, state_reason }] }) });
