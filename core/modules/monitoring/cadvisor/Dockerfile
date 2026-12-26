@@ -1,6 +1,6 @@
 # cAdvisor v0.61.1 built from its tagged source with Go 1.27.5 and current Go modules. Upstream's prebuilt binary (and
 # v0.62.0's) is cut with go1.25.14 and golang.org/x/net v0.57.0, which carry critical GO-2026-6612 and other High
-# findings (x/crypto, x/text, klauspost/compress, grpc); this rebuild clears them. CGO_ENABLED=0 keeps the binary static
+# findings (x/crypto, x/text, klauspost/compress, grpc, otel); this rebuild clears them. CGO_ENABLED=0 keeps the binary static
 # and needs no libpfm: the monitoring command never sets --perf_events_config, so cAdvisor disables perf events. Both
 # downloads are verified by sha256 per architecture (amd64 and arm64); toolchain, sources and downloader are deleted in
 # the same layer.
@@ -35,7 +35,10 @@ RUN set -eux; \
       golang.org/x/crypto@v0.60.0 \
       golang.org/x/text@v0.44.0 \
       github.com/klauspost/compress@v1.20.2 \
-      google.golang.org/grpc@v1.83.2; \
+      google.golang.org/grpc@v1.83.2 \
+      go.opentelemetry.io/otel@v1.48.0 \
+      go.opentelemetry.io/otel/metric@v1.48.0 \
+      go.opentelemetry.io/otel/trace@v1.48.0; \
     CGO_ENABLED=0 /tmp/cad-build/go/bin/go build -tags=netgo -trimpath \
       -ldflags="-s -w -X github.com/google/cadvisor/lib/version.Version=v0.61.1 -X github.com/google/cadvisor/lib/version.Revision=ddc2d54" \
       -o /usr/bin/cadvisor .; \
