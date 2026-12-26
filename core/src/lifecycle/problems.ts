@@ -52,8 +52,13 @@ const COVERAGE = "upgrade-problems:";
 // Refusals that are the owner's settings or the run being replaced, not a defect.
 // A run refused because its authority changed under it (a setting, a freeze) is the kernel working as meant, not a defect.
 const NOT_A_DEFECT = new Set(["superseded", "spend_limit", "task_limit", "paused", "stale_authority"]);
-// A model call that ended so failed at the provider, its account or the network, whatever release made it; a refused `request` may be ours.
-const OUTSIDE = new Set(["transient", "quota", "auth"]);
+/** The provider, its account or the network failed the run's last model call, whatever release made it; a refused `request` may be ours. */
+const outside = (code: string, call: { outcome: unknown; provider: unknown }): boolean =>
+  call.outcome === "quota" || call.outcome === "auth"
+  // The Claude plan's calls read `transient` for any end of the harness they don't know.
+  || (call.outcome === "transient" && call.provider !== "claude")
+  // A sent call that got no answer, which the run named as its end: a stopped session's stand-in row is `ambiguous` too.
+  || (call.outcome === "ambiguous" && code === "provider");
 
 /** What product telemetry sends of a problem (lifecycle/telemetry.ts): literals and official names set where the problem is built, never read back from its text. */
 type ProblemTel = { check: "module" | "settings" | "connection" | "schedule" | "runs"; module: string; subject: string | null; run_end: "failed" | "harness_failed" | "refused" | null };
@@ -289,8 +294,9 @@ async function failedRuns(q: Q, ws: WorkspaceId, opened: Date): Promise<Problem[
       : outcome === "harness_failed" || /^harness_failed\b/.test(why) ? "harness_failed"
       : "failed";
     if (NOT_A_DEFECT.has(code) || why === "stopped by the owner") continue;
-    const cause = r.state === "refused" ? null : runCause(outcome || null, String(r.state), { outcome: r.call_outcome, status: r.call_status, provider: r.call_provider });
-    if (cause?.startsWith("model_") && OUTSIDE.has(String(r.call_outcome))) continue;
+    const call = { outcome: r.call_outcome, status: r.call_status, provider: r.call_provider };
+    const cause = r.state === "refused" ? null : runCause(outcome || null, String(r.state), call);
+    if (cause?.startsWith("model_") && outside(outcome, call)) continue;
     const official = r.tier === "official";
     // Counted per real module; a local or third-party one is named only by its tier once it passes the threshold.
     const k = `${String(r.module)}\0${code}`;

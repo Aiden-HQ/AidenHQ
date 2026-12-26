@@ -1771,20 +1771,23 @@ test("runs failed by a provider or network outage raise no upgrade problem; a re
   await owner("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'fleet-steward', 'official', 'd', 'loaded')", [w.ws]);
   const agent = await w.agent("fleet-steward", false, "fleet-steward");
   const task = await w.task(agent, { title: "a task whose model calls fail" });
-  const lastCall = (outcome: string, status: number | null) =>
-    w.q("insert into core.spend (workspace_id, attempt_id, effect_key, step, status, cost_usd, model, outcome, http_status, provider) values ($1, $2, $2, 'run', 'settled', 0, 'm', $3, $4, 'openrouter')", [w.ws, `upgrade-problems:${attempt}`, outcome, status]);
+  const lastCall = (outcome: string, status: number | null, provider = "openrouter") =>
+    w.q("insert into core.spend (workspace_id, attempt_id, effect_key, step, status, cost_usd, model, outcome, http_status, provider) values ($1, $2, $2, 'run', 'settled', 0, 'm', $3, $4, $5)", [w.ws, `upgrade-problems:${attempt}`, outcome, status, provider]);
   for (let i = 0; i < 6; i++) {
     await failedRun(w, agent, task, "the harness failed: stream disconnected", { code: "harness_failed" });
     await lastCall("transient", null);
+    await failedRun(w, agent, task, "the provider did not answer", { code: "provider" });
+    await lastCall("ambiguous", null);
   }
   const now = new Date();
   const check = upgradeProblems({ store: w.core.store, ws: w.ws, owner: ownerNotice(w.core.store, w.ws, "info"), repo: () => "Aiden-HQ/AidenHQ", now: () => now });
   const logs = async () => (await w.q("select body->>'log' as l from events.log where kind = 'upgrade.problem'")).map((r) => r.l);
   await check.run(RELEASE, PRODUCT);
   expect(await logs()).toEqual([]);
-  for (let i = 0; i < 5; i++) {
+  // The Claude plan reads any end it doesn't know as `transient`: that may be the release's.
+  for (const [outcome, provider] of [["request"], ["request"], ["request"], ["transient", "claude"], ["transient", "claude"]] as const) {
     await failedRun(w, agent, task, "the harness failed: the provider refused the request", { code: "harness_failed" });
-    await lastCall("request", 400);
+    await lastCall(outcome, 400, provider);
   }
   now.setTime(now.getTime() + 11 * MIN);
   await check.run(RELEASE, PRODUCT);
