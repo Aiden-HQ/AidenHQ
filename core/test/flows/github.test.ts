@@ -194,8 +194,8 @@ test("an issue's body is replaced only on an AidenHQ issue with its marker; labe
 test("reopening a closed issue replaces its Done status when the actor can choose one", async () => {
   g = await pool("bare");
   g.vendor.state.answer = (r) => {
-    if (r.method === "GET" && path(r) === "/repos/acme/api/issues/3") return { status: 200, body: { number: 3, html_url: "u", state: "closed", state_reason: "completed", status: { name: "Done", category: "completed" }, body: null, labels: [] } };
-    if (path(r) === "/graphql") return { status: 200, body: { data: { repository: { issue: { viewerCanSetStatus: true } } } } };
+    if (r.method === "GET" && path(r) === "/repos/acme/api/issues/3") return { status: 200, body: { number: 3, node_id: "I_3", html_url: "u", state: "closed", state_reason: "completed", status: { name: "Done", category: "completed" }, body: null, labels: [] } };
+    if (path(r) === "/graphql") return { status: 200, body: { data: { repository: { issue: { viewerCanSetStatus: true, viewerCanReopen: true } } } } };
     return { status: 200, body: { number: 3, html_url: "u", state: "open", state_reason: "reopened" } };
   };
   expect(await g.call("github_issue_update", { url: "acme/api#3", state: "open" })).toMatchObject({ kind: "ok" });
@@ -204,11 +204,59 @@ test("reopening a closed issue replaces its Done status when the actor can choos
   expect(json(patch)).toEqual({ status: "Backlog" });
 }, 60_000);
 
-test("an issue author without triage reopens without choosing a status", async () => {
+test("an issue author without triage reopens a Done issue with GitHub's GraphQL reopenIssue", async () => {
   g = await pool("bare");
   g.vendor.state.answer = (r) => {
-    if (r.method === "GET" && path(r) === "/repos/acme/api/issues/3") return { status: 200, body: { number: 3, html_url: "u", state: "closed", state_reason: "completed", status: { name: "Done", category: "completed" }, body: null, labels: [] } };
-    if (path(r) === "/graphql") return { status: 200, body: { data: { repository: { issue: { viewerCanSetStatus: false } } } } };
+    if (r.method === "GET" && path(r) === "/repos/acme/api/issues/3") return { status: 200, body: { number: 3, node_id: "MDU6SXNzdWUz", html_url: "u", state: "closed", state_reason: "completed", status: { name: "Done", category: "completed" }, body: null, labels: [] } };
+    if (path(r) === "/graphql" && String(json(r).query).startsWith("mutation")) return { status: 200, body: { data: { reopenIssue: { issue: { id: "MDU6SXNzdWUz", state: "OPEN" } } } } };
+    if (path(r) === "/graphql") return { status: 200, body: { data: { repository: { issue: { viewerCanSetStatus: false, viewerCanReopen: true } } } } };
+    return { status: 200, body: {} };
+  };
+  expect(await g.call("github_issue_update", { url: "acme/api#3", state: "open" })).toMatchObject({ kind: "ok" });
+  const [reopen] = writes(g);
+  expect(`${reopen?.method} ${path(reopen!)}`).toBe("POST /graphql");
+  expect(json(reopen).variables).toEqual({ issueId: "MDU6SXNzdWUz" });
+  expect(String(json(reopen).query)).toContain("reopenIssue(input: { issueId: $issueId })");
+}, 60_000);
+
+test("an account that can neither choose a status nor reopen is refused with nothing sent", async () => {
+  g = await pool("bare");
+  g.vendor.state.answer = (r) => {
+    if (r.method === "GET" && path(r) === "/repos/acme/api/issues/3") return { status: 200, body: { number: 3, node_id: "I_3", html_url: "u", state: "closed", state_reason: "completed", status: { name: "Done", category: "completed" }, body: null, labels: [] } };
+    if (path(r) === "/graphql") return { status: 200, body: { data: { repository: { issue: { viewerCanSetStatus: false, viewerCanReopen: false } } } } };
+    return { status: 200, body: {} };
+  };
+  expect(await g.call("github_issue_update", { url: "acme/api#3", state: "open" })).toMatchObject({ kind: "refused", why: expect.stringContaining("cannot reopen #3") });
+  expect(writes(g)).toEqual([]);
+}, 60_000);
+
+test("labels and assignees before a GraphQL reopen stay one accepted plan", async () => {
+  g = await pool("bare");
+  g.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (r.method === "GET" && p === "/repos/acme/api/issues/3") return { status: 200, body: { number: 3, node_id: "I_3", html_url: "u", state: "closed", state_reason: "completed", status: { name: "Done", category: "completed" }, body: null, labels: [] } };
+    if (p === "/repos/acme/api/labels") return { status: 200, body: [{ name: "bug" }] };
+    if (p === "/graphql" && String(json(r).query).startsWith("mutation")) return { status: 200, body: { data: { reopenIssue: { issue: { id: "I_3", state: "OPEN" } } } } };
+    if (p === "/graphql") return { status: 200, body: { data: { repository: { issue: { viewerCanSetStatus: false, viewerCanReopen: true } } } } };
+    return { status: 200, body: {} };
+  };
+  expect(await g.call("github_issue_update", { url: "acme/api#3", state: "open", add_labels: ["Bug"], add_assignees: ["ann"] })).toMatchObject({ kind: "ok" });
+  const sent = writes(g);
+  expect(sent.map((r) => `${r.method} ${path(r)}`)).toEqual([
+    "POST /repos/acme/api/issues/3/labels",
+    "POST /repos/acme/api/issues/3/assignees",
+    "POST /graphql",
+  ]);
+  expect(json(sent[0])).toEqual({ labels: ["bug"] });
+  expect(json(sent[1])).toEqual({ assignees: ["ann"] });
+  expect(json(sent[2]).variables).toEqual({ issueId: "I_3" });
+}, 60_000);
+
+test("a status-null issue still reopens with the state-only PATCH", async () => {
+  g = await pool("bare");
+  g.vendor.state.answer = (r) => {
+    if (r.method === "GET" && path(r) === "/repos/acme/api/issues/3") return { status: 200, body: { number: 3, node_id: "I_3", html_url: "u", state: "closed", state_reason: "completed", status: null, body: null, labels: [] } };
+    if (path(r) === "/graphql") return { status: 200, body: { data: { repository: { issue: { viewerCanSetStatus: false, viewerCanReopen: false } } } } };
     return { status: 200, body: { number: 3, html_url: "u", state: "open", state_reason: "reopened" } };
   };
   expect(await g.call("github_issue_update", { url: "acme/api#3", state: "open" })).toMatchObject({ kind: "ok" });
@@ -253,10 +301,10 @@ test("a product bug scrubs owner data out of the report, refuses what the rewrit
   expect(text.startsWith("The kernel restarts in a loop after update.\n\n**Module:** kernel@abc1234")).toBe(true);
   expect(text).toMatch(/Origin: instance=[0-9a-f]{12} agent=[0-9a-f]{12}\n\nproduct-bug:boot-loop\n\nSent by assistant/);
   // A completed closure is reopened after the comment, in one plan the gate accepts.
-  const completed = { number: 43, html_url: "https://github.com/acme/product/issues/43", state: "closed", state_reason: "completed", status: { name: "Done", category: "completed" }, body: "report\n\nproduct-bug:boot-loop" };
+  const completed = { number: 43, node_id: "I_43", html_url: "https://github.com/acme/product/issues/43", state: "closed", state_reason: "completed", status: { name: "Done", category: "completed" }, body: "report\n\nproduct-bug:boot-loop" };
   g.vendor.state.answer = (r) => {
     if (path(r) === "/search/issues") return { status: 200, body: { items: [completed] } };
-    if (path(r) === "/graphql") return { status: 200, body: { data: { repository: { issue: { viewerCanSetStatus: true } } } } };
+    if (path(r) === "/graphql") return { status: 200, body: { data: { repository: { issue: { viewerCanSetStatus: true, viewerCanReopen: true } } } } };
     if (r.method === "GET" && path(r) === "/repos/acme/product/issues/43") return { status: 200, body: completed };
     if (r.method === "POST") return { status: 201, body: { id: 78, html_url: "https://github.com/acme/product/issues/43#issuecomment-78" } };
     return { status: 200, body: { id: 4300, html_url: "https://github.com/acme/product/issues/43" } };
@@ -314,6 +362,37 @@ test("a product bug scrubs owner data out of the report, refuses what the rewrit
   const closed = await g.call("github_product_issue_status", { fingerprints: ["product-bug:boot-loop"] });
   expect(closed).toMatchObject({ kind: "ok", result: { issues: [{ number: 52, state: "closed", state_reason: "completed" }] } });
   expect(JSON.stringify(closed)).not.toContain("fixed_in");
+}, 60_000);
+
+test("a product report on a Done issue reopens through GraphQL when the account has no status permission, and comments only when it cannot reopen", async () => {
+  g = await pool("bare");
+  await g.setting("github_product_repo", "acme/product");
+  const issue = { number: 43, node_id: "I_43", html_url: "https://github.com/acme/product/issues/43", state: "closed", state_reason: "completed", status: { name: "Done", category: "completed" }, body: "Earlier.\n\nproduct-bug:boot-loop" };
+  let canReopen = true;
+  let patches = 0;
+  let comments = 0;
+  g.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/search/issues") return { status: 200, body: { items: [issue] } };
+    if (p === "/graphql" && String(json(r).query).startsWith("mutation")) return { status: 200, body: { data: { reopenIssue: { issue: { id: "I_43", state: "OPEN" } } } } };
+    if (p === "/graphql") return { status: 200, body: { data: { repository: { issue: { viewerCanSetStatus: false, viewerCanReopen: canReopen } } } } };
+    if (r.method === "GET" && p === "/repos/acme/product/issues/43") return { status: 200, body: issue };
+    if (r.method === "POST" && p === "/repos/acme/product/issues/43/comments") return (comments++, { status: 201, body: { id: comments, html_url: `${issue.html_url}#issuecomment-${comments}` } });
+    if (r.method === "PATCH" && p === "/repos/acme/product/issues/43") return (patches++, { status: 200, body: issue });
+    return { status: 404, body: {} };
+  };
+  const evidence = { module: "kernel", version: "abc1234", reproduction: "1. run it", log: "boom" };
+  expect(await g.call("github_product_issue", { fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "Still restarts.", evidence })).toMatchObject({ kind: "ok", result: { deduplicated: true, number: 43, state: "open", reopened: true } });
+  expect(writes(g).map((r) => `${r.method} ${path(r)}`)).toEqual(["POST /repos/acme/product/issues/43/comments", "POST /graphql"]);
+  expect(json(writes(g)[1]).variables).toEqual({ issueId: "I_43" });
+  expect(patches).toBe(0);
+  // When the account can neither choose a status nor reopen, the report is only a comment on the closed issue.
+  canReopen = false;
+  const before = writes(g).length;
+  const closed = await g.call("github_product_issue", { fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "Still restarts.", evidence });
+  expect(closed).toMatchObject({ kind: "ok", result: { deduplicated: true, number: 43, state: "closed" } });
+  expect(closed).not.toMatchObject({ result: { reopened: true } });
+  expect(writes(g).slice(before).map((r) => `${r.method} ${path(r)}`)).toEqual(["POST /repos/acme/product/issues/43/comments"]);
 }, 60_000);
 
 test("a plan whose read GitHub permanently refuses fails as plan_failed, while a transient vendor fault stays plan_unavailable", async () => {

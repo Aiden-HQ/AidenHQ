@@ -25,13 +25,25 @@ export const branchArg = z.string().min(1).max(255).regex(/^(?!-|\/)(?!.*\.\.)[^
 export const encodeRef = (b: string) => b.split("/").map(encodeURIComponent).join("/");
 /** The author associations GitHub gives a repository's own people. */
 export const MEMBERS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
-/** GitHub's issue reopen body: `state: "open"` with `state_reason: "reopened"`. Used where no closed-category status needs
- *  replacing, or an issue's author without triage reopens without choosing one (GitHub sets the default open status);
- *  repositories without issue statuses ignore `status` and use it too. A closed-category status is replaced by choosing
- *  `status` in the same PATCH (`REOPEN_STATUS`): GitHub sets state/state_reason from `status` itself, and a `state_reason`
- *  beside it must match the status (Backlog's is null, so `reopened` conflicts and the PATCH is a 422). */
-export const REOPEN = { state: "open", state_reason: "reopened" } as const;
+/** GitHub's issue reopen body: `state: "open"` with `state_reason: "reopened"`. Used only where no closed-category status
+ *  needs replacing (status null or open-category, or a repository without issue statuses): GitHub refuses it on a
+ *  closed-category status for a viewer that cannot choose a status (422). A closed-category status is replaced by choosing
+ *  `status` in the same PATCH (`REOPEN_STATUS`) when the actor can, else reopened without a status through GraphQL
+ *  (`REOPEN_MUTATION`). */
+const REOPEN = { state: "open", state_reason: "reopened" } as const;
 const REOPEN_STATUS = { status: "Backlog" } as const;
+/** The GraphQL mutation that reopens an issue without choosing a status: GitHub sets the default open status, and the
+ *  actor needs permission to reopen (an issue's author has it with read access). */
+export const REOPEN_MUTATION = "mutation($issueId: ID!) { reopenIssue(input: { issueId: $issueId }) { issue { id state } } }";
+type ReopenRequest = { query: typeof REOPEN_MUTATION; variables: { issueId: string } };
+const reopenRequest = (issueId: string): ReopenRequest => ({ query: REOPEN_MUTATION, variables: { issueId } });
+
+/** Whether a value is the GraphQL reopen request this module sends. */
+export function isReopenRequest(stored: unknown): stored is ReopenRequest {
+  if (!isMap(stored) || Object.keys(stored).length !== 2 || stored["query"] !== REOPEN_MUTATION || !isMap(stored["variables"])) return false;
+  const vars = stored["variables"];
+  return Object.keys(vars).length === 1 && typeof vars["issueId"] === "string" && vars["issueId"] !== "";
+}
 
 /** An issue's status as GitHub's issue answer carries it: `category` is stable (completed, not_planned, duplicate,
  *  backlog, planned, started); null where the repository has no issue statuses or the issue has none. */
@@ -46,49 +58,66 @@ export async function rawOf(gh: GitHub, path: string, query?: Record<string, str
   return { body: parse(r.body), ...(r.app !== undefined ? { app: r.app } : {}) };
 }
 
-/** Where and for whom a reopen is planned: the issue, its current status, and the App that sent the read (if any). */
-type ReopenAt = { owner: string; name: string; number: number; status: IssueStatus; app?: string | undefined };
+/** Where and for whom a reopen is planned: the issue, its current status and node id, and the App that sent the read. */
+type ReopenAt = { owner: string; name: string; number: number; status: IssueStatus; nodeId?: string | undefined; app?: string | undefined };
 
-/** Whether the actor that will send this reopen may choose an issue's status: the install's App (when the read went as
- *  it and the repository isn't one whose writes go as the owner's sign-in), else the sign-in's triage access. */
-async function canChooseStatus(gh: GitHub, ctx: HostApi, at: ReopenAt): Promise<boolean> {
+/** Whether the actor that will send this reopen may choose an issue's status and whether it may reopen the issue at all:
+ *  the install's App (when the read went as it and the repository isn't one whose writes go as the owner's sign-in) may
+ *  choose a status; otherwise the sign-in's own permissions answer both. */
+async function statusAccess(gh: GitHub, ctx: HostApi, at: ReopenAt): Promise<{ choose: boolean; reopen: boolean }> {
   if (at.app !== undefined) {
     const s = z.object({ github_human_repos: z.object({ value: z.unknown() }).optional() }).parse(await ctx.host("settings.read", { keys: ["github_human_repos"] }));
     const listed = Array.isArray(s.github_human_repos?.value) && s.github_human_repos.value.some((r) => typeof r === "string" && r.toLowerCase() === `${at.owner}/${at.name}`.toLowerCase());
-    if (!listed) return true;
+    if (!listed) return { choose: true, reopen: true };
   }
-  const d = z.object({ repository: z.object({ issue: z.object({ viewerCanSetStatus: z.boolean() }).nullable() }).nullable() }).parse(await gh.graphql("issue_status", { owner: at.owner, name: at.name, number: at.number }));
-  return d.repository?.issue?.viewerCanSetStatus === true;
+  const d = z
+    .object({ repository: z.object({ issue: z.object({ viewerCanSetStatus: z.boolean().nullish(), viewerCanReopen: z.boolean().nullish() }).nullable() }).nullable() })
+    .parse(await gh.graphql("issue_status", { owner: at.owner, name: at.name, number: at.number }));
+  return { choose: d.repository?.issue?.viewerCanSetStatus === true, reopen: d.repository?.issue?.viewerCanReopen === true };
 }
 
-/** Whether a reopen PATCH body is one this module sends: the status-only Backlog body or the state-only reopen body. */
+/** Whether a stored reopen body is one of the PATCH bodies (the state-only reopen or the status-only Backlog). */
+export const isReopenPatch = (stored: unknown): boolean => isDeepStrictEqual(stored, REOPEN_STATUS) || isDeepStrictEqual(stored, REOPEN);
+
+/** Whether a stored reopen body is one this module sends: a PATCH body or the GraphQL reopen request. */
 export function isReopenBody(stored: unknown): boolean {
-  return isDeepStrictEqual(stored, REOPEN_STATUS) || isDeepStrictEqual(stored, REOPEN);
+  return isReopenPatch(stored) || isReopenRequest(stored);
 }
 
-/** What a reopen PATCH may carry: `ignore` when no closed-category status needs replacing (a state-only reopen), `backlog`
- *  when the actor can choose a status and must replace it with the status-only Backlog body, `absent` when the actor cannot
- *  choose one (an issue's author without triage reopens without a status; GitHub sets the default open status). */
-export type Reopen = { body: typeof REOPEN | typeof REOPEN_STATUS; rule: "ignore" | "absent" | "backlog" };
+/** How a reopen is planned: `ignore` when no closed-category status needs replacing (a state-only PATCH), `backlog` when
+ *  the actor can choose a status and must replace it with the status-only Backlog PATCH, `reopen` when it cannot choose one
+ *  but can reopen (GraphQL reopenIssue, which takes no status), or `none` when it can neither (nothing is planned). */
+export type Reopen =
+  | { rule: "ignore"; body: typeof REOPEN }
+  | { rule: "backlog"; body: typeof REOPEN_STATUS }
+  | { rule: "reopen"; request: ReopenRequest }
+  | { rule: "none" };
 
-/** The reopen body for an issue. */
+/** The reopen for an issue. */
 export async function reopenFor(gh: GitHub, ctx: HostApi, at: ReopenAt): Promise<Reopen> {
   const needs = at.status?.category != null && !OPEN_STATUS.has(at.status.category);
-  if (!needs) return { body: REOPEN, rule: "ignore" };
-  return (await canChooseStatus(gh, ctx, at)) ? { body: REOPEN_STATUS, rule: "backlog" } : { body: REOPEN, rule: "absent" };
+  if (!needs) return { rule: "ignore", body: REOPEN };
+  const access = await statusAccess(gh, ctx, at);
+  if (access.choose) return { rule: "backlog", body: REOPEN_STATUS };
+  if (!access.reopen) return { rule: "none" };
+  if (!at.nodeId) throw new Refused(`#${at.number}: GitHub returned no node id, so it cannot be reopened without choosing a status: nothing was sent`);
+  return { rule: "reopen", request: reopenRequest(at.nodeId) };
 }
 
-/** Whether a stored reopen body can be sent now: the status-only Backlog body exactly where the actor may choose a status,
- *  else the state-only reopen body (a pre-fix combined or status-less body would replay the 422). */
+/** Whether a stored reopen body can be sent now: exactly the shape the actor's permission calls for. A state-only PATCH for
+ *  a closed-category status would replay GitHub's 422, so it never matches there. */
 export function reopenMatches(stored: unknown, now: Reopen): boolean {
   switch (now.rule) {
     case "backlog":
       return isDeepStrictEqual(stored, REOPEN_STATUS);
-    case "absent":
     case "ignore":
       return isDeepStrictEqual(stored, REOPEN);
+    case "reopen":
+      return isDeepStrictEqual(stored, now.request);
+    case "none":
+      return false;
     default: {
-      const never: never = now.rule;
+      const never: never = now;
       return never;
     }
   }
@@ -266,6 +295,10 @@ export async function writtenBy(gh: GitHub, c: Authored, cache: { login?: string
 
 /** A JSON write request, optionally narrowed to the route permissions it needs. */
 export const request = (method: string, path: PlanRequest["path"], body?: unknown, permissions?: string[]): PlanRequest => ({ method, path, ...(body === undefined ? {} : { headers: { "content-type": "application/json" }, body }), ...(permissions === undefined ? {} : { permissions }) });
+
+/** The plan request that applies a reopen, or undefined when the actor cannot reopen (rule "none"). */
+export const reopenPlan = (r: Reopen, base: string): PlanRequest | undefined =>
+  r.rule === "none" ? undefined : r.rule === "reopen" ? request("POST", "/graphql", r.request) : request("PATCH", base, r.body);
 
 /** The answer GitHub gives a write's read, or why it can't be read: a refusal (the request is wrong) stays thrown. */
 export async function optional<T>(fn: () => Promise<T>): Promise<{ value?: T; error?: string }> {
