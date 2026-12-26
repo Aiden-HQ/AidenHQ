@@ -1,6 +1,9 @@
-# cAdvisor's binary on Alpine 3.24: the upstream image's Alpine 3.23 base lags 3.24's patched packages.
-FROM ghcr.io/google/cadvisor:v0.61.1@sha256:4929b70e82079d001d0028b85d6a4dd25ad4666b719455c9542b983489963916 AS upstream
-
+# cAdvisor v0.61.1 built from its tagged source with Go 1.27.5 and current Go modules. Upstream's prebuilt binary (and
+# v0.62.0's) is cut with go1.25.14 and golang.org/x/net v0.57.0, which carry critical GO-2026-6612 and other High
+# findings (x/crypto, x/text, klauspost/compress, grpc); this rebuild clears them. CGO_ENABLED=0 keeps the binary static
+# and needs no libpfm: the monitoring command never sets --perf_events_config, so cAdvisor disables perf events. Both
+# downloads are verified by sha256 per architecture (amd64 and arm64); toolchain, sources and downloader are deleted in
+# the same layer.
 FROM alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 ARG SECURITY_REFRESH=unset
 # Keyed to the version the apk layers must install: Docker reuses an unchanged `RUN apk upgrade` (and the `apk add` below it) from an earlier build.
@@ -12,14 +15,34 @@ RUN apk add --no-cache libc6-compat device-mapper findutils ndctl thin-provision
     echo 'hosts: files mdns4_minimal [NOTFOUND=return] dns mdns4' >> /etc/nsswitch.conf && \
     rm -rf /var/cache/apk/*
 
-# libipmctl stays off (google/cadvisor#3482). libpfm's files are named one by one, not globbed: image-scan can only prove a
-# build-stage exception while every COPY out of the stage names a path that can't hold it.
-COPY --from=upstream /usr/local/lib/libpfm.so /usr/local/lib/libpfm.so
-COPY --from=upstream /usr/local/lib/libpfm.so.4 /usr/local/lib/libpfm.so.4
-COPY --from=upstream /usr/local/lib/libpfm.so.4.10.1 /usr/local/lib/libpfm.so.4.10.1
-COPY --from=upstream /usr/bin/cadvisor /usr/bin/cadvisor
-COPY --from=upstream /usr/bin/entrypoint.sh /usr/bin/entrypoint.sh
-COPY --from=upstream /usr/bin/healthcheck.sh /usr/bin/healthcheck.sh
+RUN set -eux; \
+    case "$(apk --print-arch)" in \
+      x86_64) goarch=amd64; gosum=174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91 ;; \
+      aarch64) goarch=arm64; gosum=6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb ;; \
+      *) echo "unsupported architecture: $(apk --print-arch)" >&2; exit 1 ;; \
+    esac; \
+    mkdir -p /tmp/cad-build; \
+    wget -q -O /tmp/cad-build/go.tar.gz "https://go.dev/dl/go1.27.5.linux-$goarch.tar.gz"; \
+    echo "$gosum  /tmp/cad-build/go.tar.gz" | sha256sum -c -; \
+    wget -q -O /tmp/cad-build/cadvisor.tar.gz "https://github.com/google/cadvisor/archive/refs/tags/v0.61.1.tar.gz"; \
+    echo "fbb23e259c3939dcf7ed9aaff2bdc217356f4aaf578541d2d46fbc12a9789ce2  /tmp/cad-build/cadvisor.tar.gz" | sha256sum -c -; \
+    tar -xzf /tmp/cad-build/go.tar.gz -C /tmp/cad-build; \
+    tar -xzf /tmp/cad-build/cadvisor.tar.gz -C /tmp/cad-build; \
+    cd /tmp/cad-build/cadvisor-0.61.1/cmd; \
+    export HOME=/tmp GOROOT=/tmp/cad-build/go GOTOOLCHAIN=local GOTELEMETRY=off GOPATH=/tmp/cad-build/gopath GOCACHE=/tmp/cad-build/cache; \
+    /tmp/cad-build/go/bin/go get \
+      golang.org/x/net@v0.64.0 \
+      golang.org/x/crypto@v0.60.0 \
+      golang.org/x/text@v0.44.0 \
+      github.com/klauspost/compress@v1.20.2 \
+      google.golang.org/grpc@v1.83.2; \
+    CGO_ENABLED=0 /tmp/cad-build/go/bin/go build -tags=netgo -trimpath \
+      -ldflags="-s -w -X github.com/google/cadvisor/lib/version.Version=v0.61.1 -X github.com/google/cadvisor/lib/version.Revision=ddc2d54" \
+      -o /usr/bin/cadvisor .; \
+    install -m 0755 /tmp/cad-build/cadvisor-0.61.1/deploy/entrypoint.sh /usr/bin/entrypoint.sh; \
+    install -m 0755 /tmp/cad-build/cadvisor-0.61.1/deploy/healthcheck.sh /usr/bin/healthcheck.sh; \
+    cd /; \
+    rm -rf /tmp/cad-build
 
 EXPOSE 8080
 
