@@ -7,7 +7,7 @@ import { tasksApi } from "./kernel-tasks";
 import type { Thread } from "./kernel-chat";
 import { Logo } from "./Logo";
 import { Markdown } from "./markdown";
-import { QUERIES, chatsQuery } from "./queries";
+import { QUERIES } from "./queries";
 import { useQuery } from "./cache";
 import { Button, LinkButton } from "./ui";
 import { clockTime, errText } from "./util";
@@ -31,12 +31,11 @@ const causeOf = (module: string, label: string, why: string): { text: string; st
 
 export function ConnectCard({ view, task, agentKey, reload }: { view: ChatConnectView; task: string; agentKey: string; reload: () => unknown }) {
   const tiles = useQuery(QUERIES.connections);
-  const chats = useQuery(chatsQuery(agentKey));
   const [cancelled, setCancelled] = useState(false);
   // The connection whose requirements are being read before leaving for it.
   const [picked, setPicked] = useState<string | null>(null);
   if (!view.options.length) return null;
-  const chat = `#/agents/t/${agentKey}${chats.data?.current === task ? "" : `/c/${task}`}`;
+  const chat = `#/agents/t/${agentKey}/c/${task}`;
   const tileOf = (o: Option) => tiles.data?.tiles.find((t) => t.name === o.connection);
   // The press that opens the sign-in: the dialog closing without a connection says so, after a fresh read.
   const closed = () => void Promise.resolve(reload()).then(() => setCancelled(true));

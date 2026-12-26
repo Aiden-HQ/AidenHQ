@@ -1,8 +1,7 @@
 // The chat pane: a conversation with one agent. A chat is a task whose comments are the thread; an agent has many, and its
-// channel chat is `chat_task`. A message is a comment from the owner and the reply streams in as it is written, then the
-// journaled reply replaces it. A chat is settled out of the active list and comes back when anything is said on it. Shown on a
-// agent page's Chat tab (AgentChat.tsx), in Ask Aiden (AskAiden.tsx) and as a task's side chat (Drawer.tsx).
-import { CHAT_WORD } from "../../sdk/src/state-names";
+// standing chat is the one channels land in. A message is a comment from the owner and the reply streams in as it is written,
+// then the journaled reply replaces it. Shown on an agent page's Chat tab (AgentChat.tsx), in Ask Aiden (AskAiden.tsx), in
+// Home's box (HomeChat.tsx) and as a task's side chat (SideChat.tsx).
 import { CopyReply, FailedRun, ReplyFiles, stepWords, type Step } from "./ChatReply";
 import { ReadAloud } from "./ReadAloud";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -15,11 +14,11 @@ import { CloseIcon } from "./components";
 import { agentReplies, addDelta, foldNotes, lineOf, liveOf, prefixOf, ranFor, shortTitle, type Line, type Stream } from "./conversation";
 import { isTeammate } from "./kernel-agents";
 import { answerTask, StaleAnswer, tasksApi } from "./kernel-tasks";
-import { chatApi, sendRequests, streamPath, type RosterAgent, type Thread } from "./kernel-chat";
+import { STANDING_CHAT, chatApi, sendRequests, streamPath, type RosterAgent, type Thread } from "./kernel-chat";
 import { HttpStatusError, SignInRequired } from "./kernel";
 import { Markdown } from "./markdown";
-import { QUERIES, chatsQuery, threadQuery } from "./queries";
-import { useQuery } from "./cache";
+import { QUERIES, threadQuery } from "./queries";
+import { load as readNow, useQuery } from "./cache";
 import { SkeletonLines } from "./Skeleton";
 import { Composer, UnconfirmedSend, jobOf, type Mate } from "./Composer";
 import { carryDraft, carryDraftFiles, dropDraft, dropDraftFile } from "./drafts";
@@ -52,9 +51,9 @@ const Speaker = ({ name, agentKey, size, mates }: { name: string; agentKey?: str
 // ------------------------------------------------------------------ the conversation
 
 /** The phone's one header for a chat, drawn by the agent page: it takes this chat's title and actions in place of `conv-head`. */
-export type ChatHead = (chat: { title?: string; archived?: boolean; items: MenuItem[] }) => React.ReactNode;
+export type ChatHead = (chat: { title?: string; items: MenuItem[] }) => React.ReactNode;
 
-type Chat = { header?: ChatHead; agent: { key: string; name: string }; mates: Mate[]; /** The page of a teammate's chats, or Ask Aiden's sheet (`WORDS`). */ variant?: "page" | "sheet"; /** A message the caller takes instead (Ask Aiden: "@Max …" goes to Max's chat); true when it did. */ intercept?: (text: string, files: File[]) => Promise<boolean>; /** Words to put in the composer once (a bumped `n` seeds again), and example asks for the empty chat. */ seed?: { text: string; n: number }; /** Called with the seed's `n` once a composer started from it. */ onSeeded?: (n: number) => void; starters?: string[]; /** The empty chat's words. */ empty?: React.ReactNode; /** What an empty chat opens with, over `empty` and `starters`. */ opening?: Opening; /** A draft key whose words seed this chat's composer when its own key is empty (a channel chat keeps its first-message draft). */ draftFrom?: string };
+type Chat = { header?: ChatHead; agent: { key: string; name: string }; mates: Mate[]; /** The page of a teammate's chats, or a narrow pane (Ask Aiden, Home's box). */ variant?: "page" | "sheet"; /** A message the caller takes instead ("@Max …" goes to a chat with Max); true when it did. */ intercept?: (text: string, files: File[]) => Promise<boolean>; /** Whether the composer takes focus as it appears; on a computer by default. */ autoFocus?: boolean; /** The empty chat's words. */ empty?: React.ReactNode; /** What an empty chat opens with, over `empty`. */ opening?: Opening };
 
 /** A chat nothing has been said in yet: its greeting, its example asks, and what choosing one does beyond filling the box. */
 export type Opening = { greeting: React.ReactNode; starters: string[]; needsModel?: () => void; waiting?: boolean };
@@ -93,8 +92,8 @@ export function PendingBubble({ text, files, state, error, failedLabel = "Not se
   );
 }
 
-/** One chat's thread, with its composer, live reply text and the Archive / Unarchive button. */
-export function Conversation({ agent: asked, task, mates, header, variant = "page", intercept, seed, onSeeded, starters, empty, opening, draftFrom }: Chat & { task: string }) {
+/** One chat's thread, with its composer and live reply text. */
+export function Conversation({ agent: asked, task, mates, header, variant = "page", intercept, autoFocus, empty, opening }: Chat & { task: string }) {
   const shows = SHOWS[variant];
   const mobile = useMobile();
   const query = useQuery(threadQuery(task));
@@ -174,19 +173,6 @@ export function Conversation({ agent: asked, task, mates, header, variant = "pag
     return answerTask(task, text, wait).then(() => load(), (e) => (e instanceof StaleAnswer && void load(), Promise.reject(e)));
   };
   const retry = () => tasksApi.retry(task).then(() => load(), (e: Error) => toast(`Couldn't retry: ${e.message}`));
-  // Archive only at rest: the kernel says so when the agent is working or waits on the owner, and that is shown as it is said.
-  const [settling, setSettling] = useState(false);
-  const settle = async (settled: boolean) => {
-    setSettling(true);
-    try {
-      await chatApi.settle(task, settled);
-      await Promise.resolve(load());
-    } catch (e) {
-      toast(`Couldn't ${(settled ? CHAT_WORD.archive : CHAT_WORD.unarchive).toLowerCase()} this chat: ${errText(e)}`);
-    } finally {
-      setSettling(false);
-    }
-  };
   // Stops the run in progress; the refusal (a delivery still unsettled) is said as it is.
   const stop = async () => {
     try {
@@ -211,8 +197,6 @@ export function Conversation({ agent: asked, task, mates, header, variant = "pag
   );
 
   const lines = useMemo(() => foldNotes((thread?.comments ?? []).map(lineOf)), [thread?.comments]);
-  // A finished chat has no Archive button: it is listed as archived already, and a message sent in it opens it again.
-  const closed = thread?.status === "done" || thread?.status === "cancelled";
   const lastAgentComment = useMemo(() => thread?.comments.findLast((c) => c.author.kind === "agent" && c.kind === "comment"), [thread?.comments]);
   const lastAgent = lastAgentComment?.id;
   const state = thread ? liveOf(thread) : "idle";
@@ -261,29 +245,21 @@ export function Conversation({ agent: asked, task, mates, header, variant = "pag
     [lines, mates, prefix, task, thread?.files, notRight, connect, carried, carriedAt],
   );
 
-  const archived = !!thread?.chat?.settled || closed;
-  const archivable = thread?.chat && !thread.asideOf && !closed ? thread.chat : null;
+  const title = thread ? (thread.chat?.standing ? STANDING_CHAT : thread.title) : undefined;
   const lastRun = thread && shows.attempts ? thread.attempts[0] : undefined;
   const head = header ? header({
-    ...(thread ? { title: shortTitle(thread.title) } : {}),
-    archived,
+    ...(title ? { title: shortTitle(title) } : {}),
     items: [
       ...(thread ? [{ label: thread.decisions.length ? `Details (${thread.decisions.length} to approve)` : "Details", onSelect: () => setSheet(true) }] : []),
       ...(lastRun ? [{ label: "Last run", onSelect: () => go(`#/r/${lastRun.id}`) }] : []),
-      ...(archivable && !settling ? [{ label: `${archivable.settled ? CHAT_WORD.unarchive : CHAT_WORD.archive} this chat`, onSelect: () => void settle(!archivable.settled) }] : []),
     ],
   }) : (
     <header className="conv-head">
       {shows.face && <Speaker name={agent.name} agentKey={agent.key} size={32} mates={mates} />}
       <span className="conv-who">
-        <span className="conv-name" title={thread?.title}>{thread ? shortTitle(thread.title) : agent.name}</span>
-        <span className="conv-title">{agent.name}{jobOf(mates, agent.key) && ` · ${jobOf(mates, agent.key)}`}{archived && <Tag tone="neutral">{CHAT_WORD.archived}</Tag>}</span>
+        <span className="conv-name" title={title}>{title ? shortTitle(title) : agent.name}</span>
+        <span className="conv-title">{agent.name}{jobOf(mates, agent.key) && ` · ${jobOf(mates, agent.key)}`}</span>
       </span>
-      {thread?.chat && !thread.asideOf && !closed && (
-        <button className="btn" disabled={settling} onClick={() => void settle(!thread.chat!.settled)} title={thread.chat.settled ? "Back to the active chats" : "Out of the active chats until something is said on it"}>
-          {thread.chat.settled ? CHAT_WORD.unarchive : CHAT_WORD.archive}
-        </button>
-      )}
       {thread && thread.attempts.length > 0 && shows.attempts && (
         <a className="btn last-run-btn" href={`#/r/${thread.attempts[0]!.id}`} title="The trace of this chat's latest run">Last run</a>
       )}
@@ -362,7 +338,7 @@ export function Conversation({ agent: asked, task, mates, header, variant = "pag
         </div>
         {!atEnd && <button className="jump-end" onClick={toEnd} aria-label="Jump to the latest message">↓</button>}
         <LiveRow state={state} name={agent.name} since={thread.attempts[0]?.startedAt} step={step?.step} why={thread.attempts[0]?.why} failure={thread.failure} streaming={!!stream?.text} retry={retry} stop={stop} decisions={thread.decisions.length} paused={thread.modelPaused} reading={connect?.read === "reading"} />
-        <Composer key={seed?.n ?? 0} initialText={seed?.text} onSeeded={seed ? () => onSeeded?.(seed.n) : undefined} starters={thread.questions?.length ? undefined : opening && !lines.length && !sending.length ? opening.starters : starters} needsModel={!lines.length && !sending.length ? opening?.needsModel : undefined} waiting={!lines.length && !sending.length && opening?.waiting} handoff={!!intercept} placeholder={`Message ${agent.name}`} draftKey={`draft:${task}`} draftFrom={draftFrom} crew={mates.filter((m) => m.key !== agent.key)} autoFocus={!mobile} onSend={send} dropZone />
+        <Composer starters={!thread.questions?.length && !lines.length && !sending.length ? opening?.starters : undefined} needsModel={!lines.length && !sending.length ? opening?.needsModel : undefined} waiting={!lines.length && !sending.length && opening?.waiting} handoff={!!intercept} placeholder={`Message ${agent.name}`} draftKey={`draft:${task}`} crew={mates.filter((m) => m.key !== agent.key)} autoFocus={autoFocus ?? !mobile} onSend={send} dropZone />
       </section>
       {!mobile && sheet && (
         <aside className="ws-panel" aria-label="Details">
@@ -382,48 +358,21 @@ export function Conversation({ agent: asked, task, mates, header, variant = "pag
   );
 }
 
-/** The agent's current chat: its chat task, found through the agent. The `sheet` variant (Ask Aiden) drops the header's face. */
-export function AgentChat({ agent, header, ...rest }: Chat) {
-  const chats = useQuery(chatsQuery(agent.key));
-  // The chat task is made by the first message (the kernel's POST /api/agents/:key/chat): until then `current` is null.
-  // It stands only against the chat list it was made beside: a later list is the kernel's word (a reassigned channel has none).
-  const [made, setMade] = useState<{ task: string; base: unknown } | null>(null);
-  // The first message's chat can appear while its files are still landing: replacing the composer would lose them, and the
-  // error an upload failed with. Keep it until the send lands (or, after a failure, until the owner gives up).
-  const [opening, setOpening] = useState(false);
-  const latest = useRef(chats.data);
-  latest.current = chats.data;
-  const current = made && chats.data === made.base ? made.task : chats.data?.current ?? null;
-  if (current && !opening) return <Conversation key={current} agent={agent} task={current} header={header} {...rest} draftFrom={`draft:first:${agent.key}`} />;
-  return (
-    <ChatFrame>
-      {header?.({ items: [] })}
-      {chats.error ? (
-        <div className="alert">Couldn't open {agent.name}'s chat: {chats.error} <button className="link-btn" onClick={() => void chats.reload()}>Retry</button></div>
-      ) : chats.data ? (
-        <FirstMessage agent={agent} {...rest} draftKey={`draft:first:${agent.key}`} onOpening={setOpening} started={(task) => (setMade({ task, base: latest.current }), setOpening(false), void chats.reload())} />
-      ) : (
-        <div className="sk-conv" role="status" aria-label="Opening the chat"><SkeletonLines lines={3} /></div>
-      )}
-    </ChatFrame>
-  );
-}
-
 /** The words of a first message that is files alone, so a file name stays attachment data rather than the owner's message. */
 const filesOnly = (n: number) => (n === 1 ? "Attached a file" : `Attached ${n} files`);
 
 /**
- * A chat that doesn't exist yet: the composer alone. Its first message makes the chat, then the pane shows the thread. `fresh` makes a
- * chat beside the agent's others (`chats.start`); otherwise the message goes to the agent's channel chat (`chat.send`), which it makes.
- * `draftKey` keeps the unsent words.
+ * A chat that doesn't exist yet: the composer alone. Its first message makes the chat (`chats.start`), then the caller shows
+ * the thread. The unsent words are kept per agent.
  */
-export function FirstMessage({ agent, mates, draftKey, fresh, intercept, seed, onSeeded, starters, empty, opening, started, onOpening }: Pick<Chat, "agent" | "mates" | "intercept" | "seed" | "onSeeded" | "starters" | "empty" | "opening"> & { draftKey: string; fresh?: boolean; started: (task: string) => void; /** True while the first message's files are still landing. */ onOpening?: (opening: boolean) => void }) {
+export function FirstMessage({ agent, mates, intercept, autoFocus, seed, onSeeded, empty, opening, started, onPending, below }: Pick<Chat, "agent" | "mates" | "intercept" | "autoFocus" | "empty" | "opening"> & { /** Words to put in the composer once (a bumped `n` seeds again). */ seed?: { text: string; n: number }; /** Called with the seed's `n` once a composer started from it. */ onSeeded?: (n: number) => void; started: (task: string) => void; /** True while a message is shown on its way or not sent: the chat holds more than a composer. */ onPending?: (pending: boolean) => void; /** Shown under the composer while nothing is on its way. */ below?: React.ReactNode }) {
+  const draftKey = `draft:new:${agent.key}`;
   const mobile = useMobile();
   const requests = useRef(sendRequests());
   // The words the kernel has taken: the composer drops them from its own state at once, not only from storage.
   const [accepted, setAccepted] = useState<{ text: string; n: number } | undefined>(undefined);
   const acceptedN = useRef(0);
-  // A fresh chat is opened only if this view is still the one showing: the owner may have moved on while the first message was in flight.
+  // The chat is opened only if this view is still the one showing: the owner may have moved on while the first message was in flight.
   const here = useRef(true);
   // Set in the effect itself: StrictMode runs it, its cleanup and it again, and the second run must find the view live.
   useEffect(() => {
@@ -439,9 +388,12 @@ export function FirstMessage({ agent, mates, draftKey, fresh, intercept, seed, o
   const [pending, setPending] = useState<Pending | null>(null);
   // A retry has no composer send to carry its note, so it says here when the answer can't be confirmed.
   const [notice, setNotice] = useState("");
+  // Before paint, so a box that grows on a send grows with the bubble.
+  const holds = !!(pending || unattached);
+  useLayoutEffect(() => onPending?.(holds), [holds]);
   // Retry sits outside the composer's own busy state, so both share this guard: one send is on its way at a time.
   const inflight = useRef(false);
-  const send = async (text: string, files: File[], attached = 0, resume?: string) => {
+  const send = async (text: string, files: File[], attached = 0, resume?: string, retried = false) => {
     if (!text.trim() && !files.length) return;
     if (inflight.current) throw new Error("Wait for the message already on its way.");
     inflight.current = true;
@@ -454,7 +406,6 @@ export function FirstMessage({ agent, mates, draftKey, fresh, intercept, seed, o
       const body = text.trim() || filesOnly(files.length);
       setPending(p);
       setNotice("");
-      onOpening?.(true);
       setUnattached(null);
       // The chat the words already made when a file after them failed: what is sent now goes into it, never into a second chat.
       if (existing) {
@@ -465,10 +416,8 @@ export function FirstMessage({ agent, mates, draftKey, fresh, intercept, seed, o
         setAccepted({ text, n: ++acceptedN.current });
       } else if (!resume) {
         const request = requests.current.idFor(body);
-        const r = fresh ? await chatApi.start(agent.key, body, request) : await chatApi.send(agent.key, body, request);
-        // The kernel has the words: they are not an unsent draft any more, even if a file after them fails. Otherwise the chat
-        // this opens would import them again from the first-message (or, if another view already opened the chat, task) key
-        // and could send them twice.
+        const r = await chatApi.start(agent.key, body, request);
+        // The kernel has the words: they are not an unsent draft any more, even if a file after them fails.
         dropDraft(draftKey, text);
         dropDraft(`draft:${r.task}`, text);
         setAccepted({ text, n: ++acceptedN.current });
@@ -480,9 +429,9 @@ export function FirstMessage({ agent, mates, draftKey, fresh, intercept, seed, o
       // that landed is never uploaded twice.
       const target = task;
       if (!target) throw new Error("The chat was not created.");
-      // The chat exists now, so words typed while the send was on its way belong to it: on a Retry that resumes the chat a
-      // failed attachment left, that is the only place the owner's newer draft can follow them.
-      if (here.current) carryDraft(draftKey, `draft:${target}`, text);
+      // Words typed after a failure belong to the chat a Retry opens. A first send's composer is read-only, so words under
+      // this key then are another tab's and stay.
+      if (here.current && (retried || existing)) carryDraft(draftKey, `draft:${target}`, text);
       let done = attached;
       for (const f of files.slice(attached)) {
         await chatApi.attach(target, f);
@@ -490,8 +439,10 @@ export function FirstMessage({ agent, mates, draftKey, fresh, intercept, seed, o
         setPending((now) => (now?.id === p.id ? { ...now, attached: done } : now));
       }
       requests.current.landed();
-      onOpening?.(false);
-      if (!fresh || here.current) started(target);
+      // Read first, so the chat opens on its message: a loading skeleton would take the composer and the cursor away.
+      // ignore: the chat reads itself again, and says so, when it opens
+      if (here.current) await readNow(threadQuery(target)).catch(() => {});
+      if (here.current) started(target);
     } catch (e) {
       // An upload that got no answer may have landed: keep the words with the composer rather than offering a Retry that
       // could attach the same file twice. The words themselves are idempotent, so a failed send is safe to retry.
@@ -501,10 +452,8 @@ export function FirstMessage({ agent, mates, draftKey, fresh, intercept, seed, o
         throw new UnconfirmedSend("Couldn't confirm a file reached Aiden; check the chat before sending again.");
       }
       setPending((now) => (now?.id === p.id ? { ...now, state: "failed", error: errText(e) } : now));
-      // The words went through, so the chat exists: keep its composer for the failed file, but let the owner into it. A
-      // send that failed outright may still have made a chat, so stop holding the pane on the composer in that case.
+      // The words went through, so the chat exists: keep its composer for the failed file, but let the owner into it.
       if (task) setUnattached(task);
-      else onOpening?.(false);
       throw e;
     } finally {
       inflight.current = false;
@@ -512,7 +461,7 @@ export function FirstMessage({ agent, mates, draftKey, fresh, intercept, seed, o
   };
   const retry = (p: Pending) => {
     setNotice("");
-    void send(p.text, p.files, p.attached, p.task).catch((e: Error) => {
+    void send(p.text, p.files, p.attached, p.task, true).catch((e: Error) => {
       if (e instanceof UnconfirmedSend) setNotice(e.message);
     });
   };
@@ -520,7 +469,7 @@ export function FirstMessage({ agent, mates, draftKey, fresh, intercept, seed, o
     <>
       <div className="conv-scroll">
         <div className="conv-inner">
-          <div className="conv-empty muted">{opening?.greeting ?? empty ?? (fresh ? `A new chat with ${agent.name}. Your first message starts it; your other chats stay as they are.` : `Say hello to ${agent.name}: the first message starts your chat.`)}</div>
+          <div className="conv-empty muted">{opening?.greeting ?? empty ?? `A new chat with ${agent.name}.`}</div>
           {pending && <PendingBubble text={pending.text} files={pending.files.map((f) => f.name)} state={pending.state} error={pending.error} failedLabel={pending.landed ? "Attachment not sent" : undefined} retry={() => retry(pending)} />}
         </div>
       </div>
@@ -528,7 +477,8 @@ export function FirstMessage({ agent, mates, draftKey, fresh, intercept, seed, o
         <div className="alert">Your message was sent, but a file didn't attach. <button className="link-btn" onClick={() => (carryDraft(draftKey, `draft:${unattached}`, ""), carryDraftFiles(draftKey, `draft:${unattached}`), dropDraftFile(draftKey), started(unattached))}>Open the chat</button></div>
       )}
       {notice && <div className="alert" role="status">{notice}</div>}
-      <Composer key={`${agent.key}:${seed?.n ?? 0}`} initialText={seed?.text} onSeeded={seed ? () => onSeeded?.(seed.n) : undefined} starters={opening && !pending ? opening.starters : starters} needsModel={opening?.needsModel} waiting={opening?.waiting} handoff={!!intercept} placeholder={`Message ${agent.name}`} draftKey={draftKey} crew={mates.filter((m) => m.key !== agent.key)} autoFocus={!mobile} onSend={send} accepted={accepted} locked={pending?.state === "sending"} />
+      <Composer key={`${agent.key}:${seed?.n ?? 0}`} initialText={seed?.text} onSeeded={seed ? () => onSeeded?.(seed.n) : undefined} starters={pending ? undefined : opening?.starters} needsModel={opening?.needsModel} waiting={opening?.waiting} handoff={!!intercept} placeholder={`Message ${agent.name}`} draftKey={draftKey} crew={mates.filter((m) => m.key !== agent.key)} autoFocus={autoFocus ?? !mobile} onSend={send} accepted={accepted} locked={pending?.state === "sending"} />
+      {!pending && below}
     </>
   );
 }

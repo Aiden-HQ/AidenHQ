@@ -170,7 +170,6 @@ agents:
     skills:
       - chief-of-staff.recurring-reports
       - chief-of-staff.research-tasks
-      - chief-of-staff.research-tools
       - chief-of-staff.task-replies
       - google.calendar-changes?
       - google.gmail-writes?
@@ -339,11 +338,9 @@ routines:
     agent: chief-of-staff
     catch_up: latest
     description: |
-      Today is {{date}}. Prepare today's daily brief following skill `daily-brief`: gather open tasks and
-      today's calendar, create or update today's "Daily Brief" task, close yesterday's,
-      then close this task with a one-line summary. When there is no earlier Daily Brief (the first one, run as
-      onboarding finishes), add what already runs and what each unconnected connection would add (`fleet_catalog`), and
-      that the owner turns any routine off with Pause on its module page or by asking you.
+      Today is {{date}}. Prepare the owner's daily brief (skill `daily-brief`). On the first one, run as onboarding
+      finishes, also say what already runs, what each unconnected connection would add (`fleet_catalog`), and that they
+      can Pause any routine on its module page or ask you to.
     concurrency: skip_if_active
     after_setup: true
     after_connect: google_workspace
@@ -356,9 +353,7 @@ routines:
     agent: assistant
     description: |
       Today is {{date}}. Process replies on: {{tasks}}
-      Follow "B. Processing the user's replies" in your instructions: act on clear intent only, with task_update, task_schedule,
-      task_recurring, task_merge, task_close and task_comment, and the GitHub, Primer and meeting-note writes that section names.
-      Then close this task with one line saying what you did.
+      Follow your skill task-replies.
     concurrency: always_enqueue
 prompts:
   - id: how-we-work
@@ -371,14 +366,6 @@ prompts:
         - core.task_comment
         - core.notify
         - core.task_create
-  - id: progress
-    file: prompts/progress.md
-    order: first
-    when:
-      fields:
-        profile: crew
-      tools_any:
-        - core.task_comment
   - id: replying
     file: prompts/replying.md
     order: first

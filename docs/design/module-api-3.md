@@ -1,5 +1,7 @@
 # Module API 3
 
+Versioning, loading and what each later minor added: [module-contract.md](module-contract.md).
+
 Module API 3.0.0 is the first major after the public module contract was versioned (ADR 0027,
 [R:design.module-api]). It removes contract surface that nothing used or that misled authors. It also reshapes a few
 manifest keys into one form each. No module loses a power: whatever an official, local or third-party module could do on

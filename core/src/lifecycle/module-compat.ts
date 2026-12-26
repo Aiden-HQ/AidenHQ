@@ -99,6 +99,33 @@ export async function checkRefusedModules(d: { store: Store; ws: WorkspaceId; ru
   await reconcile(d.run, d.ws, { prefix: "refused:", wanted, evidence: "the module loads now, or it was removed or turned off" });
 }
 
+type SkillLister = { name: string; tier: "official" | Tier; manifest: { agents?: Record<string, { skills?: readonly string[] | undefined }> | undefined } };
+
+/**
+ * A skill an added module's agent lists that no loaded module has (retired, renamed or a typo): the agent runs without it. A local
+ * module is the fleet's incident until it drops it; a third-party one is the owner's news. `skill?` is never missed.
+ */
+export async function checkMissingSkills(d: { store: Store; ws: WorkspaceId; run: IncidentPort; modules: Iterable<SkillLister>; skills: ReadonlyMap<string, unknown> }): Promise<void> {
+  const wanted: Wanted = new Map();
+  for (const m of d.modules) {
+    if (m.tier === "official") continue;
+    const missing = Object.entries(m.manifest.agents ?? {}).flatMap(([agent, a]) => (a.skills ?? []).filter((s) => !s.endsWith("?") && !d.skills.has(s)).map((s) => `${agent}: ${s}`));
+    if (!missing.length) continue;
+    const list = clip(missing.join(", "), WHY_MAX);
+    if (m.tier === "third-party") {
+      await tellOwner(d.store, d.ws, m.name, list, `The third-party module ${m.name} lists skills that no module has, so its agents run without them (${list}). A newer version of it fixes this (Library).`);
+      continue;
+    }
+    wanted.set(`skills:${m.name}`, {
+      key: hash(list),
+      cause: `skills:${m.name}`,
+      title: `The local module ${m.name} lists a skill no module has`,
+      body: `Agents of the local module ${m.name} run without these skills, which no loaded module has: ${list}. Drop each from the agent's \`skills:\` in modules/${m.name}/manifest.yaml, or name the skill that replaced it, with a reviewed change (\`aidenhq apply\` from a computer). ${PINS}`,
+    });
+  }
+  await reconcile(d.run, d.ws, { prefix: "skills:", wanted, evidence: "every skill its agents list is loaded now, or the module was removed or turned off" });
+}
+
 /**
  * An incident for each enabled local module that runs (not refused: that is its own incident) while the instance's main holds
  * changes to what its pin installs beyond its running pin, so they do not run: the fleet's to pin through the reviewed

@@ -45,6 +45,5 @@ routines:
     agent: grader
     concurrency: skip_if_active
     description: |
-      Each input is a task that just closed (`task.done`, its number in the event), whose agent finished its last run and left a report. Read it
-      with core__task_get, then follow your handbook: call grading_record once with the task's number, a verdict and one sentence. Finish with a count line.
+      Each input is a task that just closed. Grade it as your handbook says, then finish with a count line.
     event: { connection: core, resource: "*", kind: [task.done], data: { holds_write: false, reported: true, last_run: done } }

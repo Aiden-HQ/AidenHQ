@@ -3,7 +3,7 @@ import { z } from "zod";
 import { TaskId } from "../../src/kinds/index.ts";
 import { boardWorld, type BoardWorld } from "../board-world.ts";
 
-// The Board's chat routes: several chats per agent, settling and bringing one back, and the side chat beside a task.
+// The Board's chat routes: several chats per agent, listed newest first, and the side chat beside a task.
 
 let w: BoardWorld | undefined;
 afterEach(async () => {
@@ -12,9 +12,9 @@ afterEach(async () => {
 });
 
 const Made = z.object({ identifier: z.string(), task: z.string(), comment: z.string() });
-const Row = z.object({ task: z.object({ id: z.string() }), open: z.boolean(), settled: z.boolean(), current: z.boolean(), link: z.string().nullable(), source: z.string().nullable() });
-const Listed = z.object({ current: z.string().nullable(), currentRow: Row.nullable(), earlier: z.array(Row) });
-const chats = async (x: BoardWorld, key: string) => Listed.parse((await x.call("GET", "/api/agents/:key/chats", { params: { key } })).body);
+const Row = z.object({ task: z.object({ id: z.string() }), standing: z.boolean(), at: z.string(), link: z.string().nullable(), source: z.string().nullable() });
+const Listed = z.object({ rows: z.array(Row), more: z.boolean() });
+const chats = async (x: BoardWorld, key: string, input?: { offset?: number; limit?: number }) => Listed.parse((await x.call("GET", "/api/agents/:key/chats", { params: { key }, ...(input ? { input } : {}) })).body);
 const newChat = async (x: BoardWorld, agent: string, text: string) => TaskId.parse(Made.parse((await x.call("POST", "/api/chats", { input: { agent, text } })).body).task);
 
 test("an agent's chats are separate tasks, listed beside its channel chat", async () => {
@@ -32,13 +32,14 @@ test("an agent's chats are separate tasks, listed beside its channel chat", asyn
   expect((await x.q("select task_id, body from core.comments where task_id = any($1::uuid[]) order by task_id", [[a, b]])).map((c) => [c.task_id, c.body]).sort()).toEqual([[a, "What is the budget?\nPlease be brief"], [b, "Where is the offsite?"]].sort());
 
   // Neither is the channel chat: the agent's own message route makes that one, beside them.
-  expect(await chats(x, "helper")).toMatchObject({ current: null, currentRow: null, earlier: [{ current: false }, { current: false }] });
+  expect((await chats(x, "helper")).rows.map((r) => r.standing)).toEqual([false, false]);
   const channel = z.object({ task: z.string() }).parse((await x.call("POST", "/api/agents/:key/chat", { params: { key: "helper" }, input: { body: "hi" } })).body).task;
   const listed = await chats(x, "helper");
-  expect([listed.current, listed.currentRow?.task.id]).toEqual([channel, channel]);
-  expect(listed.earlier.map((r) => r.task.id).sort()).toEqual([a, b].sort());
+  expect(listed.rows.map((r) => [r.task.id, r.standing])).toEqual([[channel, true], [b, false], [a, false]]);
+  expect((await x.call("GET", "/api/tasks/:id", { params: { id: channel } })).body).toMatchObject({ chat: { agent: { key: "helper" }, standing: true } });
+  expect((await x.call("GET", "/api/tasks/:id", { params: { id: a } })).body).toMatchObject({ chat: { standing: false } });
   // Another agent's chats are its own.
-  expect((await chats(x, "chief-of-staff")).earlier).toEqual([]);
+  expect((await chats(x, "chief-of-staff")).rows).toEqual([]);
   // A chat is no entry on the Tasks boards.
   expect(JSON.stringify((await x.call("GET", "/api/board")).body)).not.toContain(a);
   // A turned-off teammate takes no new chat.
@@ -52,12 +53,12 @@ test("a chat made for a Slack thread lists with a link back to the thread", asyn
   const chat = await newChat(x, "helper", "Plan the offsite");
   await x.q("update core.tasks set conversation = $2, conversation_channel = 'C0TEAM', conversation_thread = '1712345678.123456', conversation_url = $3 where id = $1", [chat, "slack|acct|C0TEAM|1712345678.123456", "https://example.slack.com/archives/C0TEAM/p1712345678123456"]);
   const listed = await chats(x, "helper");
-  expect(listed.earlier.find((r) => r.task.id === chat)?.link).toBe("https://example.slack.com/archives/C0TEAM/p1712345678123456");
+  expect(listed.rows.find((r) => r.task.id === chat)?.link).toBe("https://example.slack.com/archives/C0TEAM/p1712345678123456");
   // The link says where it opens: the conversation's connection.
-  expect(listed.earlier.find((r) => r.task.id === chat)?.source).toBe("slack");
+  expect(listed.rows.find((r) => r.task.id === chat)?.source).toBe("slack");
   // A Board chat has no source conversation, so no link.
-  expect(listed.earlier.find((r) => r.task.id === chat)?.current).toBe(false);
-  expect((await chats(x, "helper")).earlier.filter((r) => r.link !== null)).toHaveLength(1);
+  expect(listed.rows.find((r) => r.task.id === chat)?.standing).toBe(false);
+  expect((await chats(x, "helper")).rows.filter((r) => r.link !== null)).toHaveLength(1);
   expect(agent).toBeTruthy();
 });
 
@@ -70,17 +71,26 @@ test("an agent comment carries its agent key for identity-based faces", async ()
   expect(read.comments.find((c) => c.body === "reply")?.author).toMatchObject({ kind: "agent", name: "helper", key: "helper" });
 });
 
-test("chats are listed a page at a time, and a reassigned chat follows its agent", async () => {
+test("chats are listed by their last word, a page at a time, and a reassigned chat follows its agent", async () => {
   const x = (w = await boardWorld());
   await x.agent("helper");
   const other = await x.agent("other");
   const made = [await newChat(x, "helper", "one"), await newChat(x, "helper", "two"), await newChat(x, "helper", "three")];
-  const page = async (offset: number, limit: number) => Listed.extend({ more: z.boolean() }).parse((await x.call("GET", "/api/agents/:key/chats", { params: { key: "helper" }, input: { offset, limit } })).body);
-  const first = await page(0, 2);
-  expect([first.earlier.length, first.more]).toEqual([2, true]);
-  const second = await page(2, 2);
-  expect([second.earlier.length, second.more]).toEqual([1, false]);
-  expect([...first.earlier, ...second.earlier].map((r) => r.task.id).sort()).toEqual([...made].sort());
+  // Made long ago and never written in: its creation time places it, last.
+  const silent = await newChat(x, "helper", "silent");
+  await x.settled(silent);
+  await x.q("delete from core.inputs where task_id = $1", [silent]);
+  await x.q("delete from core.comments where task_id = $1", [silent]);
+  await x.q("update core.tasks set created_at = now() - interval '1 day' where id = $1", [silent]);
+  await x.call("POST", "/api/tasks/:id/comments", { params: { id: made[0]! }, input: { body: "one more thing" } });
+  const first = await chats(x, "helper", { limit: 2 });
+  expect([first.rows.map((r) => r.task.id), first.more]).toEqual([[made[0]!, made[2]!], true]);
+  const second = await chats(x, "helper", { offset: 2, limit: 2 });
+  expect([second.rows.map((r) => r.task.id), second.more]).toEqual([[made[1]!, silent], false]);
+  // Ten to a page unless asked otherwise.
+  for (let n = 0; n < 7; n++) await newChat(x, "helper", `more ${n}`);
+  const page = await chats(x, "helper");
+  expect([page.rows.length, page.more]).toEqual([10, true]);
 
   // Reassigning a chat moves it to that agent's chats; to the owner it keeps its agent.
   await x.call("POST", "/api/tasks/:id/assign", { params: { id: made[0]! }, input: { to: other } });
@@ -124,35 +134,16 @@ test("starting a chat is once per request, and an open chat is no idle work", as
   expect(agents.attention.idle).toEqual([]);
 });
 
-test("a settled chat leaves the active list and comes back when reopened", async () => {
+test("a message sent twice with one request id is posted once", async () => {
   const x = (w = await boardWorld());
   await x.agent("helper");
   const chat = await newChat(x, "helper", "Plan the week");
   await x.settled(chat);
-  const state = async () => (await chats(x, "helper")).earlier.find((r) => r.task.id === chat);
-  expect(await state()).toMatchObject({ open: true, settled: false });
-
-  expect((await x.call("POST", "/api/chats/:id/settle", { params: { id: chat }, input: { settled: true } })).body).toEqual({ settled: true });
-  expect(await state()).toMatchObject({ settled: true });
-  expect((await x.call("GET", "/api/tasks/:id", { params: { id: chat } })).body).toMatchObject({ chat: { agent: { key: "helper" }, settled: true } });
-
-  // A message sent twice with one request id is posted once.
   const request = crypto.randomUUID();
   const say = () => x.call("POST", "/api/tasks/:id/comments", { params: { id: chat }, input: { body: "ping", request } });
   const [first, again] = [await say(), await say()];
   expect(again.body).toEqual(first.body);
   expect((await x.q("select count(*)::int as n from core.comments where task_id = $1 and body = 'ping'", [chat]))[0]?.n).toBe(1);
-  await x.call("POST", "/api/chats/:id/settle", { params: { id: chat }, input: { settled: true } });
-  // Bringing it back by hand, and by saying something on it.
-  expect((await x.call("POST", "/api/chats/:id/settle", { params: { id: chat }, input: { settled: false } })).body).toEqual({ settled: false });
-  expect(await state()).toMatchObject({ settled: false });
-  await x.call("POST", "/api/chats/:id/settle", { params: { id: chat }, input: { settled: true } });
-  expect((await x.call("POST", "/api/tasks/:id/comments", { params: { id: chat }, input: { body: "one more thing" } })).status).toBe(200);
-  expect(await state()).toMatchObject({ settled: false });
-
-  // Only a chat settles; a task is closed.
-  const task = await x.task(await x.agent("worker"), { title: "plain" });
-  expect(await x.call("POST", "/api/chats/:id/settle", { params: { id: task }, input: { settled: true } })).toMatchObject({ status: 422, body: { code: "not_a_chat" } });
 });
 
 test("a side chat on a task is linked to it and visible from it", async () => {
@@ -176,7 +167,7 @@ test("a side chat on a task is linked to it and visible from it", async () => {
   expect((await x.call("GET", "/api/tasks/:id", { params: { id: task } })).body).toMatchObject({ aside: { id: side.task } });
   expect((await x.call("GET", "/api/tasks/:id", { params: { id: side.task } })).body).toMatchObject({ asideOf: { id: task }, chat: { agent: { key: "chief-of-staff" } } });
   // It is no entry in the chief of staff's chats, and a side chat has none of its own.
-  expect((await chats(x, "chief-of-staff")).earlier).toEqual([]);
+  expect((await chats(x, "chief-of-staff")).rows).toEqual([]);
 
   // Asking in it posts nothing on the task and does not run the task's agent.
   await x.settled(TaskId.parse(side.task));

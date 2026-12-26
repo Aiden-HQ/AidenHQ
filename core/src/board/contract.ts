@@ -339,8 +339,8 @@ export const IssueView = Card.extend({
   questions: z.array(OwnerQuestion).optional(),
   attempts: z.array(AttemptRow),
   mergedInto: TaskRef.nullable(),
-  /** An owner chat: the agent it is with and whether it is settled. */
-  chat: z.object({ agent: z.object({ key: z.string(), name: z.string() }), settled: z.boolean() }).nullable(),
+  /** An owner chat: the agent it is with, and whether it is the one channels land in. */
+  chat: z.object({ agent: z.object({ key: z.string(), name: z.string() }), standing: z.boolean() }).nullable(),
   /** The side chat about this task, and (on a side chat) the task it is about. */
   aside: TaskRef.nullable(),
   asideOf: TaskRef.nullable(),
@@ -404,8 +404,6 @@ const StopRun = z.object({ run: Id.optional() });
 // `request`: made once per send and resent on a retry, so a chat is started once.
 const NewChat = z.object({ text: z.string().trim().min(1).max(20_000), agent: z.string().max(80).optional(), request: z.uuid().optional() });
 const NewChatOut = z.object({ identifier: z.string(), task: Id, comment: Id });
-const ChatSettle = z.object({ settled: z.boolean() });
-const ChatSettled = z.object({ settled: z.boolean() });
 // `agent`: the key of the agent that answers (the front agent, Aiden unless named), as for a new chat.
 const SideChatAsk = z.object({ text: z.string().trim().min(1).max(20_000), agent: z.string().max(80).optional() });
 export const SideChat = z.object({ task: Id, identifier: z.string(), comment: Id });
@@ -657,18 +655,15 @@ export const AgentPage = z.object({
 });
 export type AgentPage = z.infer<typeof AgentPage>;
 /**
- * `settled`: out of the active list until something is said on it. `current`: the one chat channels land in.
- * `link`: the chat's own conversation in its source (a Slack thread's permalink), when it has one.
+ * `standing`: the one chat channels land in (the Board's "Messages and updates"). `at`: its last comment, else when it was made.
+ * `link`: the chat's conversation in its source (a Slack thread); `source`: that source's connection, for the link's words.
  */
-/** `link`: the chat's conversation in its source (a Slack thread); `source`: that source's connection, for the link's words. */
-export const ChatRow = z.object({ task: TaskRef, open: z.boolean(), settled: z.boolean(), current: z.boolean(), updatedAt: At, link: z.string().nullable(), source: z.string().nullable() });
+export const ChatRow = z.object({ task: TaskRef, standing: z.boolean(), at: At, link: z.string().nullable(), source: z.string().nullable() });
 export type ChatRow = z.infer<typeof ChatRow>;
-/**
- * An agent's chats, active before settled, newest first: `currentRow` is the channel chat, `earlier` every other one (side chats are on their task).
- * `more`: older chats follow past this page (`offset` in `ChatsPage`).
- */
-export const Chats = z.object({ current: Id.nullable(), currentRow: ChatRow.nullable(), earlier: z.array(ChatRow), more: z.boolean() });
-const ChatsPage = z.object({ offset: z.coerce.number().int().min(0).default(0), limit: z.coerce.number().int().min(1).max(100).default(50) });
+/** An agent's chats, newest first (side chats are on their task). `more`: older chats follow past this page (`offset` in `ChatsPage`). */
+export const Chats = z.object({ rows: z.array(ChatRow), more: z.boolean() });
+export type Chats = z.infer<typeof Chats>;
+const ChatsPage = z.object({ offset: z.coerce.number().int().min(0).default(0), limit: z.coerce.number().int().min(1).max(100).default(10) });
 
 // --- Agents door: teammates, memory, scorecard, stop now, a module page's contents ---
 /** `ref` is `<module>:<key>`, what start takes; `connections` are its module's connections not yet connected. */
@@ -1621,7 +1616,6 @@ export const ROUTES = {
   "GET /api/agents/:key": { auth: "session", input: NoInput, output: AgentPage },
   "GET /api/agents/:key/chats": { auth: "session", input: ChatsPage, output: Chats },
   "POST /api/chats": { auth: "session", input: NewChat, output: NewChatOut },
-  "POST /api/chats/:id/settle": { auth: "session", input: ChatSettle, output: ChatSettled },
   "POST /api/agents/:key/chat": { auth: "session", input: ChatMessage, output: Posted },
   "GET /api/agents/:key/memory": { auth: "session", input: NoInput, output: AgentMemory },
   "GET /api/agents/:key/scorecard": { auth: "session", input: NoInput, output: Scorecard },

@@ -73,13 +73,13 @@ export function imageFix(target: string): ImageFix {
   return { kind: "unknown", change: "find what builds this image (the release's `docker images` on the host and core/release-pins.json) before editing a Dockerfile; a Dockerfile no release builds changes nothing" };
 }
 
-/** The lines a fix task for an `image:` target opens with. */
-export function imageNote(target: string, scanned = false): string {
+/** Where the fix of an `image:` target the scan lists goes, for its judge and its fix task. */
+export function imageNote(target: string): string {
   const f = imageFix(target);
   switch (f.kind) {
     case "built": return `Build source: ${f.dockerfile} (image ${f.image}). ${f.change}.`;
     case "pinned": return `Pinned image ${f.image}${f.source ? ` (built from ${f.source})` : ""}. ${f.change}.`;
-    case "retired": return scanned ? `This release deploys no such image (${f.why}), yet the latest scan lists it running: check \`docker ps\` on the host before any work.` : `Not deployed: ${f.why}. Nothing to fix.`;
+    case "retired": return `This release deploys no such image (${f.why}), yet the latest scan lists it running: check \`docker ps\` on the host before any work.`;
     case "unknown": return `Build source unknown: ${f.change}.`;
   }
 }

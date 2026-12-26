@@ -65,7 +65,7 @@ export const DECLARED = {
     },
     meeting_match: {
       description:
-        "Match a source to its calendar occurrence. Pass the events you listed in its calendar_window (calendar_status unavailable if the calendar could not be read: the source stays pending). calendar_complete: true only when those events cover the whole window — calendar_list_events caps its reply and does not flag truncation, so list a long window in chunks and combine them. A late carry beyond the first-write window is refused without a complete calendar. Code scores and decides: matched, needs_review with numbered candidates for the owner, or unmatched when no candidate is corroborated beyond temporal proximity (then read the source and resolve a real meeting note with choice off_calendar; an incomplete calendar must be completed first). Optional hints: other title guesses and people named in the text.",
+        "Match a source to its calendar occurrence. Pass the events you listed in its calendar_window (calendar_status unavailable if the calendar could not be read: the source stays pending). calendar_complete: true only when those events cover the whole window — calendar_list_events caps its reply and does not flag truncation, so list a long window in chunks and combine them. It takes at most 200 events: when the window holds more, pass 200 with calendar_complete false. A late carry beyond the first-write window is refused without a complete calendar. Code scores and decides: matched, needs_review with numbered candidates for the owner, or unmatched when no candidate is corroborated beyond temporal proximity (then read the source and resolve a real meeting note with choice off_calendar; an incomplete calendar must be completed first). Optional hints: other title guesses and people named in the text.",
       input_schema: objectSchema(
         {
           source_id: id,
@@ -84,7 +84,7 @@ export const DECLARED = {
     },
     meeting_publish: {
       description:
-        "Publish a matched source's meeting note from your extraction (summary, decisions, actions with owner and deadline, open questions, context, people, topics). Leave extraction out only for a document with no usable text (a stub note), to re-render the stored one, or when source_read says `draft_kept` (publishes the extraction already kept for this revision). An off-calendar meeting takes a short title, defaulting to its document title. Publishing again replaces the note; each action keeps its key for the life of the meeting. Per action: `mine` true when the owner is its owner, `owed_to_owner` true when the owner is due its deliverable or asked for it or agreed to track it, `asked_by_owner` true when the owner is the one who gave the instruction, `due` its deadline as an ISO date (against the meeting's date), and `same_as` the key of a known_action it restates (a later document of the same meeting). Pass `known_rev` from the source's `known_rev`: the publish is refused when the meeting was published since.",
+        "Publish a matched source's meeting note from your extraction (summary, decisions, actions with owner and deadline, open questions, context, people, topics). Leave extraction out only for a document with no usable text (a stub note), to re-render the stored one, or when source_read says `draft_kept` (publishes the extraction already kept for this revision). An off-calendar meeting takes a short title, defaulting to its document title. The answer's `owner_tasks` are the owner's open to-dos from before the meeting, which it may have settled (`owner_tasks_more` counts those left out: `task_search` a decision's subject for one). Publishing again replaces the note; each action keeps its key for the life of the meeting. Per action: `mine` true when the owner is its owner, `owed_to_owner` true when the owner is due its deliverable or asked for it or agreed to track it, `asked_by_owner` true when the owner is the one who gave the instruction, `due` its deadline as an ISO date (against the meeting's date), and `same_as` the key of a known_action it restates (a later document of the same meeting). Pass `known_rev` from the source's `known_rev`: the publish is refused when the meeting was published since.",
       input_schema: objectSchema({ source_id: id, extraction, title: text(120), known_rev: { type: "integer", minimum: 0 } }, ["source_id"]),
     },
     meeting_note_correct: {
@@ -114,7 +114,7 @@ export const DECLARED = {
       ),
     },
     meeting_notes_search: {
-      description: "Search published meeting notes by words in their title or text, newest first: each with its id and an excerpt.",
+      description: "Search published meeting notes whose title or text has every word of the query, in any order, newest first: each with its id and an excerpt. Fewer words find more.",
       input_schema: objectSchema({ query: { type: "string", minLength: 2, maxLength: 200 }, limit: { type: "integer", minimum: 1, maximum: 50 } }, ["query"]),
     },
     meeting_note_read: {

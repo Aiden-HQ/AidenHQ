@@ -1,26 +1,12 @@
 ---
 name: owner-recheck
-description: "Rechecks this run's slice of the owner's stale tasks against their PRs and sources, and closes or cancels each on evidence. Use on the \"Owner tasks: re-triage\" run (every 6 hours)."
+description: "Rechecks a slice of the owner's stale tasks and closes or cancels each on evidence. Use on the Owner tasks re-triage run."
 tools: [ core.owner_tasks_recheck, core.task_get, core.task_close ]
 ---
 
 # Owner-task recheck
 
-Call `owner_tasks_recheck` once: it returns this run's slice, at most 20 of the owner's open tasks untouched for 48 hours,
-least recently checked first, and marks them checked so the next run takes the next slice. Closing follows the
-`owner-triage` skill's "Closing on evidence". For each task:
+Call `owner_tasks_recheck` once. Tasks it shows as `closed` are done. For each other one, read the task and its source, and close or cancel it on evidence as skill `owner-triage` says.
 
-1. A task the reply shows as `closed` (`done` or `cancelled`): code closed it already, on a hint it computed from the item's
-   state and the owner's own reviews (`asks` marks the item the filer's `PR:` line names; `finishes` says what settles it, each
-   at or after `asked_at`; a comment or a request for changes settles a review ask only as the hint says, a merge ask only its
-   merge). Count it; touch nothing. With `asked_at` null (older than the event history) no time is decisive and code closes
-   nothing: read the task's comments for a reopen first. A link with no state (`linked_unavailable`) leaves the task open.
-2. Any other task: `task_get` it, then read its source (the `Source:` link or marker) and, where it points elsewhere, the related
-   sources you can read: the conversation's later messages, the email thread, the calendar event, a linked issue or PR. Close it
-   on evidence, cancel it when withdrawn or a duplicate, or leave it open. `owner_accounts` names the owner's own account on each
-   connection (their GitHub login, for one). A name match alone is not evidence: code review posts through that account, so a
-   review or comment carrying an `aidenhq-review-run` marker is ours, not the owner's.
-3. Each source read once per run: tasks from the same conversation or repository share one read.
-
-Then `task_close` the run task with the counts: checked, closed, cancelled, left open, and `due` (the tasks still waiting
-their turn). The run does nothing else: placing and preparing tasks are their filers' and the chief of staff's.
+- Before leaving one open, look where the owner may have finished it: their messages to the same people in other chats, who reacted on the ask, and a couple of short meeting-note searches. A promise or a similar topic is not completion.
+- A name is not proof it was the owner: a review or comment carrying `aidenhq-review-run` is ours, posted through their account.

@@ -126,7 +126,8 @@ export function findFns(d: { store: Store; ws: WorkspaceId; registry: Pick<Regis
       run: (call, args) => d.store.tx((tx) => answerOf(tx, d.ws, call.module.name, TaskId.parse(HostFns["tasks.answer"].args.parse(args).task))),
     },
     // Tasks by their markers and filings (C4), newest first, a page at a time: by filing `keys`, by plain `markers` (a
-    // conversation), by `task` id, by `number`, by `label` (open only), or by an obligation's `counterparty` address (open only). Each comes with
+    // conversation), by `task` id, by `number`, by `label` (open only), by an obligation's `counterparty` address (open only), or every
+    // open one the owner holds (`owner_open`; never a chat or a routine's own task). Each comes with
     // its status, assignee (an agent's key, or "owner") with the assignee's module and template, labels and filings with their evidence
     // (origin, counterparty, due), for every module alike.
     "tasks.find": {
@@ -147,11 +148,12 @@ export function findFns(d: { store: Store; ws: WorkspaceId; registry: Pick<Regis
                when $3::text[] is not null then exists (select 1 from core.task_markers m where m.workspace_id = t.workspace_id and m.task_id = t.id and m.marker = any($3))
                when $4::uuid is not null then t.id = $4
                when $8::bigint is not null then t.number = $8
+               when $9::boolean then ${OPEN_TASK("t")} and t.schedule_id is null and t.chat_agent is null and exists (select 1 from core.users u where u.workspace_id = t.workspace_id and u.id = t.assignee_user_id and u.role = 'owner')
                when $5::text is not null then $5 = any(t.labels) and ${OPEN_TASK("t")}
                else ${OPEN_TASK("t")} and exists (select 1 from core.task_markers m where m.workspace_id = t.workspace_id and m.task_id = t.id and m.filer is not null and m.evidence->'counterparty'->>'address' = $6)
              end
            order by t.number desc limit ${PAGE + 1}`,
-          [d.ws, a.keys ?? null, a.markers ?? null, a.task ?? null, a.label ?? null, a.counterparty ?? null, after, a.number === undefined ? null : String(a.number)],
+          [d.ws, a.keys ?? null, a.markers ?? null, a.task ?? null, a.label ?? null, a.counterparty ?? null, after, a.number === undefined ? null : String(a.number), a.owner_open === true],
         );
         const page = rows.slice(0, PAGE).map((r): FoundTask => ({
           task: String(r.id),

@@ -33,7 +33,8 @@ const MATERIAL: Record<"app" | "teammate", Source[]> = {
   app: [
     { title: "tasks/skills/look-first/SKILL.md", file: "tasks/skills/look-first/SKILL.md" },
     { title: "apps-platform/skills/new-app/SKILL.md#A new app", file: "apps-platform/skills/new-app/SKILL.md", heading: "A new app" },
-    { title: "apps-platform/skills/new-app/references/apps.md", file: "apps-platform/skills/new-app/references/apps.md" },
+    { title: "apps-platform/starter/AGENTS.md", file: "apps-platform/starter/AGENTS.md" },
+    { title: "apps-platform/skills/design-system/references/platform-contract.md", file: "apps-platform/skills/design-system/references/platform-contract.md" },
     { title: "apps-platform/design-system/guidelines.md", file: "apps-platform/design-system/guidelines.md" },
     { title: "apps-platform/design-system/review-checklist.md", file: "apps-platform/design-system/review-checklist.md" },
   ],
@@ -42,7 +43,6 @@ const MATERIAL: Record<"app" | "teammate", Source[]> = {
     { title: "agent-builder/skills/design-doc/SKILL.md", file: "agent-builder/skills/design-doc/SKILL.md" },
     { title: "agent-builder/skills/design-doc/references/template.md", file: "agent-builder/skills/design-doc/references/template.md" },
     { title: "agent-builder/skills/agent-design/SKILL.md", file: "agent-builder/skills/agent-design/SKILL.md" },
-    { title: "agent-builder/skills/agent-definition/SKILL.md", file: "agent-builder/skills/agent-definition/SKILL.md" },
     { title: "agent-anatomy.md", file: "agent-anatomy.md" },
     { title: "agent-builder/templates/README.md", file: "agent-builder/templates/README.md" },
   ],

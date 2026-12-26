@@ -53,7 +53,5 @@ export const WRITE_STATE = {
   notRun: "Not run",
 } as const;
 
-export const CHAT_WORD = { archive: "Archive", archived: "Archived", unarchive: "Unarchive" } as const;
-
 /** Get started's first job, asked in a chat: the Board sends it, and the kernel knows that chat by it. */
 export const NEEDS_REPLY = "Show me which messages need my reply";

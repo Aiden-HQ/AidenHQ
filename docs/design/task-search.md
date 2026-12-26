@@ -72,7 +72,7 @@ An agent finds something said earlier by its words, past what its context and `t
 
 - Postgres full text over `core.comments` (comments and notices), on the `comments_words` index; a message is indexed up to
   its first 100,000 characters, HTML comments left out. The words are read as the task query reads them: all of them, in one message. No embeddings.
-- Scope: the calling agent's own chats (settled ones too), and every task that is no chat, except one serving a conversation
+- Scope: the calling agent's own chats, and every task that is no chat, except one serving a conversation
   with someone other than the owner (a `service` or `represent` policy) that another agent holds. Another agent's chats are
   never searched.
 - The newest matches first, 10 unless `limit` says (at most 25): a ready link to the chat or task that holds the message (what

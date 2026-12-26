@@ -12,7 +12,8 @@ import { doneAction, needAgents, needHref, needKey, laterRef, useNeedsKeys, type
 import { useHome } from "./queries";
 import { channelName } from "./channel-names";
 import { clearDelivered, hereId, pushSupported } from "./phone";
-import { GetStartedCard, HomeAsk, ModelPauseCard, setupHeadline, Tips } from "./GettingStarted";
+import { HomeChat } from "./HomeChat";
+import { GetStartedCard, ModelPauseCard, setupHeadline, Tips } from "./GettingStarted";
 import { Roster, TeamTiles } from "./HomeTeam";
 import { AskRow, StoppedRow, TodoRow } from "./HomeRows";
 import { Bone } from "./Skeleton";
@@ -340,6 +341,7 @@ export function HomeView({ card, name, timezone, front, day }: { card?: string; 
         <h1>{setup ? `${hello} ${setupHeadline(gs!)}` : hello}</h1>
         <p className="home-date">{date}</p>
       </header>
+      <HomeChat front={front} />
       {/* Said until it is fixed: nothing sent to the owner arrives anywhere else. */}
       {unreached && (
         <Banner tone="warn" action={<LinkButton size="sm" href="#/settings/notifications">Set up</LinkButton>}>
@@ -354,7 +356,6 @@ export function HomeView({ card, name, timezone, front, day }: { card?: string; 
       {gs && <GetStartedCard gs={gs} reload={reload} />}
       {/* A pause stays on Home through setup and after it, until the cause is fixed, not only a notice that goes once seen. */}
       {gs && <ModelPauseCard model={gs.model} />}
-      {setup && gs?.model.ready && <HomeAsk secondary />}
       <div className="home-cols">
       {showList && (
         <section className="home-list enter" style={cssVars({ "--i": 3 })} aria-label="Your list">
@@ -555,6 +556,7 @@ function HomeSkeleton({ error, retry, painted, name }: { error: string; retry: (
         </Banner>
       )}
       {painted && !error && <Banner>Showing what this device last saw, from {timeIn(undefined, new Date(painted.asOf))}. Updating…</Banner>}
+      <Bone h={50} className="home-bone" />
       <div className="home-cols" aria-busy="true" aria-label="Loading">
         <Bone h={460} className="home-bone" />
         <div className="home-rail">

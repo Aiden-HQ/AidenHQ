@@ -3,8 +3,8 @@
 The Coach is a job of the Fleet Steward (`core/modules/fleet-steward`), not a separate agent. It reviews whether other agents'
 ongoing output is right (not just whether runs succeeded) and files the cheapest durable fix through the usual tiers.
 
-- **Skills:** `agent-review` (the review), `review-digest` (weekly owner digest), `handbook-prune` (weekly dead-text task).
-  Routines `coach-review` (every 6 hours), `coach-digest`, `coach-prune` in `manifest.yaml`.
+- **Skills:** `agent-review` (the review), `review-digest` (weekly owner digest), `knowledge-lint` (dead and stale text).
+  The routines are in `manifest.yaml`.
 - **Reads (code, `core/src/work/fleet-steward.ts`):** `coach_due` picks at most 3 agents per run (new agents often, others
   weekly, plus any with a health flag that changed or an owner correction); `fleet_status` gives the evidence for each;
   `coach_record` keeps the review log `coach_due` reads. Code decides who is due; the model judges.

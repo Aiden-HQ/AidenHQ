@@ -273,7 +273,7 @@ test("task_search finds a task by the words of a request, open ones unless asked
   expect(out[3]).toContain("not both");
 });
 
-test("task_search with messages finds an old message in the agent's own settled chat and tasks, never another agent's chat", async () => {
+test("task_search with messages finds an old message in the agent's own chat and tasks, never another agent's chat", async () => {
   w = await fresh();
   const { agent: aiden, chat } = await chatAgent(w, "aiden");
   const { chat: theirs } = await chatAgent(w, "other");
@@ -282,7 +282,6 @@ test("task_search with messages finds an old message in the agent's own settled 
   await said(chat, `${"Earlier words. ".repeat(500)}The zeppelin budget is nine thousand. <!-- hidden zeppelin note -->${" Later words.".repeat(500)}`);
   await said(theirs, "My zeppelin password hint");
   await said(task, "The zeppelin contract renews in May");
-  await w.q("update core.tasks set settled_at = now() where id = $1", [chat]);
   w.replyAs(aiden, { events: calls(call("s1", "core__task_search", { query: "zeppel", messages: true })) }, { events: calls(call("s2", "core__task_search", { query: "hidden", messages: true })) }, { events: answer("Looked.") });
   const run = await w.task(aiden, { title: "look" });
   await w.settled(run);

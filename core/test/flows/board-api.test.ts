@@ -914,7 +914,7 @@ test("task mutations: create, comment, close, reopen, attach, retry, chat; only 
   expect(first.status).toBe(200);
   const chat = z.object({ task: z.string() }).parse(first.body).task;
   expect((await x.call("POST", "/api/agents/:key/chat", { params: { key: "helper" }, input: { body: "again" } })).body).toMatchObject({ task: chat });
-  expect((await x.call("GET", "/api/agents/:key/chats", { params: { key: "helper" } })).body).toMatchObject({ current: chat, earlier: [] });
+  expect((await x.call("GET", "/api/agents/:key/chats", { params: { key: "helper" } })).body).toMatchObject({ rows: [{ task: { id: chat }, standing: true }], more: false });
   // A turned-off teammate gets no chat.
   const off = await x.agent("napping");
   await x.q("update core.agents set enabled = false where id = $1", [off]);

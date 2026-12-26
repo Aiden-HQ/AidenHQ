@@ -26,7 +26,7 @@ routines:
     agent: kit
     catch_up: latest
     description: |
-      Today is {{date}}. Follow "Each run" in your instructions for pull requests waiting on review.
+      Today is {{date}}. Chase the pull requests waiting on review.
     concurrency: skip_if_active
     schedules:
       - { schedule: "0 10 * * 1-5", timezone: "${settings.timezone}", label: "weekday morning" }

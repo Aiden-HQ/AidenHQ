@@ -244,6 +244,39 @@ test("a later top-level ask in the same Slack DM is offered its open task, and n
   expect(rest.items.find((i) => i.item === reaction)?.open_task).toBeUndefined();
 }, 60_000);
 
+test("a page with the owner's own message lists their open to-dos from anywhere older than it, its people's first; a page without one lists none", async () => {
+  h = await fresh();
+  const at = async (t: { id: string; number: number }, when: string, labels: string[] = ["needs-response"]) => {
+    await h.q("update core.tasks set created_at = $2, labels = $3 where id = $1", [t.id, when, labels]);
+    return t.number;
+  };
+  const dana = await at(await coreTask(h, { markers: ["source:slack:D12:1.1"], key: "intake:item:a", evidence: { author: "U_DANA", name: "Dana", origin: { connection: "slack", at: "2026-12-01T00:00:00Z" } } }), "2026-12-08T00:00:00Z");
+  const mail1 = await at(await coreTask(h, { markers: ["source:gmail:t7"] }), "2026-12-03T00:00:00Z", []);
+  await at(await coreTask(h, { markers: ["source:gmail:t8"], closed: true }), "2026-12-02T00:00:00Z");
+  await at(await coreTask(h, { markers: ["source:gmail:t9"], key: "intake:ob:b" }), "2026-12-02T00:00:00Z", ["waiting-on"]);
+  await at(await coreTask(h, { markers: ["source:gmail:t10"] }), "2026-12-07T00:00:00Z");
+  const said = (id: string, over: Record<string, unknown>) => logged("slack", "message", { resource: "G9", id: `G9:${id}`, author: "U_LEE", text: "ok", ...over });
+  await batch(h, [said("1796305163.000200", {})]);
+  await claimQueued(h);
+  expect((await tool(h, "intake_items", {})).ok).not.toHaveProperty("owner_tasks");
+  await batch(h, [said("1796305164.000300", { author: "U_OWNER", from_owner: true, parties: ["U_DANA", "U_LEE"], text: "All done" })]);
+  await claimQueued(h);
+  expect(((await tool(h, "intake_items", {})).ok as { owner_tasks: unknown }).owner_tasks).toEqual([
+    { number: dana, title: "Email from Dana", from: "Dana", since: "2026-12-01T00:00:00.000Z" },
+    { number: mail1, title: "Email from Dana", since: "2026-12-03T00:00:00.000Z" },
+  ]);
+}, 60_000);
+
+test("the owner's emoji is judged on a message whose to-do is open, and dropped anywhere else", async () => {
+  h = await fresh();
+  const t = await coreTask(h, { markers: ["source:slack:D12:1796229458.000100"], key: "intake:item:a", evidence: { author: "U_DANA" } });
+  const react = (ts: string) => logged("slack", "reaction", { resource: "D12", id: `D12:${ts}:reaction:white_check_mark:1796305163.1`, author: "U_OWNER", thread: ts, text: ":white_check_mark: added", data: { emoji: "white_check_mark" } });
+  await batch(h, [react("1796229458.000100"), react("1796229459.000100")]);
+  await claimQueued(h);
+  const read = (await tool(h, "intake_items", {})).ok as { items: Record<string, unknown>[] };
+  expect(read.items.map((i) => [i.kind, i.open_task])).toEqual([["reaction", String(t.number)]]);
+}, 60_000);
+
 test("an open task of another thread in the channel, for the same people in the last 72 hours, is offered as related", async () => {
   h = await fresh();
   const chan = (ts: string, over: Record<string, unknown> = {}) => logged("slack", "message", { resource: "C12", id: `C12:${ts}`, thread: ts, author: "U_DANA", author_name: "Dana", text: "Can you sign this off?", ...over });
@@ -699,10 +732,15 @@ test("addressing facts decide where an ask of the owner can be filed: a big grou
   expect((await tool(h, "intake_items", {})).ok).toMatchObject({ items: expect.arrayContaining([expect.objectContaining({ item: "slack:big", addressing: A })]) });
   const r = (await tool(h, "intake_decide", { decisions: ["big", "named", "chan", "dm", "unsized", "small", "large", "unknown"].map((i) => ({ item: `slack:${i}`, outcome: "owner", ...ask })) })).ok;
   expect(r).toMatchObject({ decided: 5, refused: [
-    { item: "slack:big", why: expect.stringContaining("not an ask of the owner: a message in a group of 7") },
+    { item: "slack:big", why: expect.stringContaining("not addressed to the owner: a message in a group of 7") },
     { item: "slack:large", why: expect.stringContaining("a message in a channel of 200") },
     { item: "slack:unknown", why: expect.stringContaining("a message in a channel that") },
   ] });
+  // Nor is a promise made there one to the owner; the owner's own ask of someone there still waits on them.
+  const waits = { outcome: "waiting", waiting: [{ title: "Lucca: the release notes" }] };
+  await seedItem(h, "slack:asked", slack("C0LARGE:1796675811.000100", { ...A, conversation: "channel", conversation_size: 200 }, { resource: "C0LARGE", from_owner: true, author: "U_OWNER", parties: ["U_LUCCA"] }), "slack:C0LARGE:1796675811.000100");
+  await seedItem(h, "slack:promised", slack("D0DM:1796675812.000100", { ...A, conversation: "direct", conversation_size: 2 }, { resource: "D0DM" }), "slack:D0DM:1796675812.000100");
+  expect((await tool(h, "intake_decide", { decisions: ["large", "asked", "promised"].map((i) => ({ item: `slack:${i}`, ...waits })) })).ok).toMatchObject({ decided: 2, refused: [{ item: "slack:large", why: expect.stringContaining("not addressed to the owner") }] });
   // Refused, it stays this run's to decide again: nothing is allowed.
   expect((await tool(h, "intake_decide", { decisions: [{ item: "slack:big", outcome: "nothing" }] })).ok).toMatchObject({ decided: 1 });
   expect(await sql(h, "select outcome from intake.items where id = 'slack:big'")).toEqual([{ outcome: "nothing" }]);

@@ -98,11 +98,12 @@ function prepareHome(home: string, handbook: string, skillsFrom: string, skills:
 
 /**
  * The note for a repository that has instructions of its own at its root: the run's folder is /workspace, so the harness
- * never reads them unless the agent looks. Nothing when the repo has neither `AGENTS.md` nor `CLAUDE.md`.
+ * never reads them unless the agent looks. `AGENTS.md` is canonical (`AGENTS.override.md` over it), `CLAUDE.md` is read when
+ * there is neither.
  */
 export function repoInstructions(repo: string, dest: string): string | undefined {
-  const files = (existsSync(join(dest, "AGENTS.override.md")) ? ["AGENTS.override.md", "CLAUDE.md"] : ["AGENTS.md", "CLAUDE.md"]).filter((f) => existsSync(join(dest, f)));
-  return files.length ? `\`${repo}\` at ${dest} has its own instructions: read ${files.map((f) => `${dest}/${f}`).join(" and ")} first; a nested AGENTS.md applies to its folder.` : undefined;
+  const file = ["AGENTS.override.md", "AGENTS.md", "CLAUDE.md"].find((f) => existsSync(join(dest, f)));
+  return file ? `\`${repo}\` at ${dest} has its own instructions: read ${dest}/${file} first; a nested AGENTS.md applies to its folder.` : undefined;
 }
 
 /**

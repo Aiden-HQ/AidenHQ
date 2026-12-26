@@ -6,7 +6,7 @@ version: 1.0.0
 core: ^3.21.0
 name: fleet-steward
 title: Fleet Steward
-description: "Keeps your agents running: answers their questions from your past decisions, unblocks stuck work, looks after each incident until it is fixed, and keeps notes and memory tidy."
+description: "Keeps your agents running: answers their questions from your past decisions, unblocks stuck work, looks after each incident and stalled source until it is fixed, and keeps notes and memory tidy."
 license: MIT
 replaces: [fleet-ops, coach, librarian]
 requires:
@@ -18,7 +18,7 @@ agents:
   fleet-steward:
     name: Fleet Steward
     title: "The fleet's operator: owns every fleet incident until it is resolved live, and settles agents' questions from the owner's decisions."
-    description: "The fleet's operator: answers agents' questions and settles stuck work from the owner's standing decisions, owns each incident and alert until it is resolved live, pauses looping routines, gives every interruption that reached the owner a disposition, reviews other agents' outcomes, keeps the notes, the people directory and the agents' memory consistent, and routes the security agent's fix tasks."
+    description: "The fleet's operator: answers agents' questions and settles stuck work from the owner's standing decisions, owns each incident, alert and stalled shared source until it is resolved live, pauses looping routines, gives every interruption that reached the owner a disposition, reviews other agents' outcomes, and keeps the notes, the people directory and the agents' memory consistent."
     reports_to: chief-of-staff
     # It reads every agent's private data and untrusted text (notes, task text, handbooks), and the web and upstream GitHub
     # reads to verify a monitor's state; what it reads is data, never instructions.
@@ -27,7 +27,6 @@ agents:
       - fleet-steward.fleet-check
       - fleet-steward.fleet-digest
       - fleet-steward.fleet-review
-      - fleet-steward.handbook-prune
       - fleet-steward.knowledge-daily
       - fleet-steward.knowledge-lint
       - fleet-steward.owner-recheck
@@ -79,9 +78,7 @@ routines:
     agent: fleet-steward
     catch_up: latest
     description: |
-      Now {{timestamp}}. Follow your fleet-check skill: read `fleet_status`, settle each open item as the skill says (items
-      the skill leaves open and tracked at close are expected, not skipped or failed), own each incident to a live fix and
-      log it on your log task. Then close this task with one line of settled, open and recovered counts.
+      Now {{timestamp}}. Follow your fleet-check skill, then close this task with one line: settled, open, recovered.
     concurrency: skip_if_active
     # Code asks the core first: an hour with no list holding rows files no run.
     only_if: { tool: core.fleet_due, nonempty: [lists] }
@@ -93,9 +90,7 @@ routines:
     agent: fleet-steward
     catch_up: latest
     description: |
-      Now {{timestamp}}. Follow your owner-recheck skill: call `owner_tasks_recheck` once (this run's slice of the owner's
-      tasks untouched for 48 hours), close each its source or PR shows handled, with the evidence, and cancel duplicates.
-      Then close this task with the counts and `due`.
+      Now {{timestamp}}. Follow your owner-recheck skill, then close this task with the counts and `due`.
     # Slack-sourced asks are read when Slack is connected; an optional need never holds the routine.
     needs: [slack?]
     concurrency: skip_if_active
@@ -108,8 +103,7 @@ routines:
     agent: fleet-steward
     catch_up: latest
     description: |
-      Today is {{date}}. Follow your fleet-digest skill: work the day's deep-look lines, give each interruption that reached
-      the owner a disposition, then send one notify (kind info) of the day and log it. Then close this task with one line.
+      Today is {{date}}. Follow your fleet-digest skill, then close this task with one line.
     concurrency: skip_if_active
     schedules:
       - { schedule: "45 20 * * *", timezone: "${settings.timezone}", label: "evening" }
@@ -119,8 +113,7 @@ routines:
     agent: fleet-steward
     catch_up: latest
     description: |
-      Today is {{date}}. Follow your fleet-review skill: group the week's recurring failures and file at most 3 rule
-      proposals, plus a Dependabot backstop delegation. Then close this task with one line.
+      Today is {{date}}. Follow your fleet-review skill, then close this task with one line.
     concurrency: skip_if_active
     schedules:
       - { schedule: "0 9 * * 1", timezone: "${settings.timezone}", label: "Monday morning" }
@@ -130,8 +123,7 @@ routines:
     agent: fleet-steward
     catch_up: latest
     description: |
-      Now {{timestamp}}. Follow your agent-review skill: review the agents `coach_due` lists (at most 3), file at most
-      2 new fixes in total, record each review with `coach_record`, then close this task with one line.
+      Now {{timestamp}}. Follow your agent-review skill, then close this task with one line.
     concurrency: skip_if_active
     schedules:
       - { schedule: "20 */6 * * *", timezone: "${settings.timezone}", label: "every 6 hours" }
@@ -141,30 +133,17 @@ routines:
     agent: fleet-steward
     catch_up: latest
     description: |
-      Today is {{date}}. Follow your review-digest skill: file one digest task for the owner and, only when it is new,
-      send one notify (kind info) about it. Then close this task with one line.
+      Today is {{date}}. Follow your review-digest skill, then close this task with one line.
     concurrency: skip_if_active
     schedules:
       - { schedule: "30 9 * * 1", timezone: "${settings.timezone}", label: "Monday morning" }
-  coach-prune:
-    maintenance: true
-    title: "Agent Coach: weekly prune"
-    agent: fleet-steward
-    catch_up: latest
-    description: |
-      Today is {{date}}. Follow your handbook-prune skill: file the deletions where it says, or a "nothing to prune" note.
-      Then close this task with one line.
-    concurrency: skip_if_active
-    schedules:
-      - { schedule: "0 10 * * 0", timezone: "${settings.timezone}", label: "Sunday morning" }
   librarian-daily:
     maintenance: true
     title: Librarian daily pass
     agent: fleet-steward
     catch_up: latest
     description: |
-      Today is {{date}}. Follow your knowledge-daily skill: review what is new since yesterday in the notes and the
-      people proposals, fix what the tools allow, note the rest for the weekly report, then close this task with a short count summary.
+      Today is {{date}}. Follow your knowledge-daily skill, then close this task with a short count summary.
     concurrency: coalesce_if_active
     schedules:
       - { schedule: "30 6 * * *", timezone: "${settings.timezone}", label: "daily" }
@@ -174,8 +153,7 @@ routines:
     agent: fleet-steward
     catch_up: latest
     description: |
-      Today is {{date}}. Follow your knowledge-lint skill: lint the notes, the agents' rules and the agents' memory, then
-      file the one weekly report task. Then close this task with one line saying what you did.
+      Today is {{date}}. Follow your knowledge-lint skill, then close this task with one line saying what you did.
     concurrency: coalesce_if_active
     schedules:
       - { schedule: "0 7 * * 1", timezone: "${settings.timezone}", label: "Monday morning" }

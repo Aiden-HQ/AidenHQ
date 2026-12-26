@@ -52,9 +52,8 @@ test("the manifest's defaults, the tools' defaults and every setting the page ed
   expect(problems(DEFAULTS)).toEqual({});
   expect(problem("aria_working_hours", { ...(DEFAULTS.aria_working_hours as object), mon: "18:00-09:00" })).toMatch(/ends before/);
   expect(problem("aria_optimizer_prompt", "a\nb")).toBe(problem("aria_optimizer_prompt", "x".repeat(501)));
-  // The nightly tidy-up is declared paused; its brief is the owner's saved prompt, read live.
+  // The nightly tidy-up is declared paused.
   expect(manifest.routines["optimize-calendar"]).toMatchObject({ status: "paused", schedules: [{ schedule: "0 2 * * *" }] });
-  expect(manifest.routines["optimize-calendar"]!.description).toContain("aria_optimizer_prompt");
 });
 
 test("prefill: four weeks of meetings give hours covering at least 90% of them", () => {

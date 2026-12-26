@@ -313,6 +313,9 @@ test("waiting files the owner's obligation once per thing owed; the same promise
   const read = (await call(x, "intake_items", {}, ref2)) as { items: { item: string; open_waiting?: { key: string }[] }[] };
   const listed = read.items.find((i) => i.item === item("m5"))?.open_waiting ?? [];
   expect(listed.map((o) => o.key)).toEqual([obKey(item("m4"), 1)]);
+  // Said where the owner is not addressed, it files nothing new, yet still joins the open obligation.
+  await rows(x, "update intake.items set ev = ev || jsonb_build_object('addressing', $2::jsonb) where id = $1", [item("m5"), JSON.stringify({ conversation: "channel", conversation_size: 200, mentions_owner: false, mentions_others: false, group_mention: false, reply_to_owner: false, owner_in_thread: false, owner_active_recent: false, external: false })]);
+  expect(await call(x, "intake_decide", { decisions: [{ item: item("m5"), outcome: "waiting", waiting: [{ title: "Dana: another thing" }] }] }, ref2)).toMatchObject({ decided: 0, refused: [{ item: item("m5"), why: expect.stringContaining("not addressed to the owner") }] });
   // `same` joins an obligation only with the party who owes it.
   expect(await call(x, "intake_decide", { decisions: [{ item: item("m5"), outcome: "waiting", waiting: [{ party: "unknown", title: "The contract", text: "The contract again.", same: obKey(item("m4"), 1) }] }] }, ref2)).toMatchObject({ decided: 0, refused: [{ item: item("m5") }] });
   expect(await call(x, "intake_decide", { decisions: [{ item: item("m5"), outcome: "waiting", waiting: [{ party: "dana@acme.com", title: "Dana: the contract", text: "Dana restated the contract for Friday.", same: obKey(item("m4"), 1) }] }] }, ref2)).toMatchObject({ decided: 1 });

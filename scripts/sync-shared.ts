@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Copies shared files where a separate build context, a recipe folder or a skill needs its own byte-identical copy;
+// Copies shared files where a separate build context or a recipe folder needs its own byte-identical copy;
 // scripts/lint/cross-file.ts (`bun run lint`) fails when one drifts.
 //   node scripts/sync-shared.ts
 import { copyFileSync, mkdirSync, readdirSync } from "node:fs";
@@ -13,9 +13,6 @@ export const SHARED: Record<string, string[]> = {
   // The new core's check recipes run from their own folder alone (no imports across modules, no node_modules): Ship's repair's copy
   // of the approval judge's Responses reader sits beside its recipe; the computer image's ui-review (its own build context) holds one too.
   "core/modules/approval-carry/recipe/responses.ts": ["core/modules/ship/recipe/responses.ts", "core/image/ui-review/responses.ts"],
-  // The product's engineering rules, in the `aidenhq-product` skill (an agent working on the product elsewhere than its checkout reads
-  // them there; every other repository follows its own). The only copies of rule text outside docs/conventions-*.md; the rule-ids check skips them.
-  ...Object.fromEntries(["code", "design", "web", "core-store", "core-runtime", "core-modules", "core-sandbox"].map((p) => [`docs/conventions-${p}.md`, [`core/modules/engineering/skills/aidenhq-product/references/conventions-${p}.md`]])),
   // A stored login's bounded vocabulary (spellings, unwrapping): the kernel's session check reads it by path, and the sign-in
   // job's request guard ships in the computer image (its own build context, so it holds a copy).
   "core/src/text/hidden.ts": ["core/image/ui-review/hidden.ts"],

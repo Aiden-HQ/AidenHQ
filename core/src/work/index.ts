@@ -1,7 +1,7 @@
 export { BUCKETS, edit, PRIORITIES, markRead, merge, order, plan, skipStep, snooze, taskBucket, taskBucketSql, tips, type Plan } from "./board.ts";
 export { annotateClosedTasks } from "./stale-refs.ts";
 export { answerOf, askNotice, attemptHandler, ONE_RUN, boxAttempt, itemOwner, type AttemptBody, type AttemptCtx, type ReplyTarget, type Unfinished } from "./attempt.ts";
-export { agentReview, codeAgentIn, connectionGrants, fleetCatalog, fleetCosts, fleetStatus, isAgentReviewCursor, isGrantsCursor, unarmedTaskIds } from "./fleet.ts";
+export { agentReview, codeAgentIn, connectionGrants, fleetCatalog, fleetCosts, fleetStatus, fleetSummary, isAgentReviewCursor, isGrantsCursor, unarmedTaskIds } from "./fleet.ts";
 export { type WorklistPorts, blockedCycles } from "./fleet-detector.ts";
 export { coachDue, fleetDue, linkedAsks, linkedSaid, ownerCards, ownerRecheck, readLinked, recheckRows, RecheckSlice, recordReview, unstampRecheck, reviewHistory } from "./fleet-steward.ts";
 export { block } from "./blockers.ts";
@@ -15,9 +15,10 @@ export { Selector } from "@aidenhq/core-sdk";
 export { HandlerBreach, HandlerRetry, WorkerRestarted, originalsOf, startConsumer, type ConsumerPorts, type ModuleGate } from "./subscribe/deliver.ts";
 export { QUESTION_RECEIPT } from "./subscribe/effects.ts";
 export { resync, dropParked, parkSubscriptions, resumeRoutineSubscriptions, retractRoutineSubscriptions, syncModuleSubscriptions, syncRoutineSubscription } from "./subscribe/routines.ts";
-export { postOperatorAsk, settleChat, sideChat, startChat } from "./chats.ts";
+export { listChats, postOperatorAsk, sideChat, startChat } from "./chats.ts";
 export { leadAgent } from "./lead.ts";
 export { assign, attach, attachOnce, authorityFor, chatTask, quietChatTask, close, comment, conversationChat, conversationKey, correct, createAgent, createTask, emit, enqueue, eventConversation, notice, recur, reopen, resumeWait, retry, startsWork, stop, stopRecurring, unblock, tellRequester, waitOn, type Conversation, type W, type WorkDeps } from "./tasks.ts";
+export { filingKey } from "./tasks.ts";
 export { attachFiling, attachFilingToTask } from "./tasks.ts"; // test seam: the Open Loops flow files evidence and adoptions through the kernel's own task writer
 export { claimEffect, claimOnce, recordEffect } from "../engine/index.ts";
 export { resumeCapped, resumeInstallLimit } from "./capped.ts";

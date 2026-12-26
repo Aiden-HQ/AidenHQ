@@ -31,10 +31,6 @@
 .gs-skip { margin: 0; justify-self: start; }
 
 /* Ask Aiden: an empty box whose placeholder is the suggested question. */
-.ui-card.gs-ask { gap: 10px; padding: clamp(16px, 1.4vw, 24px); }
-.gs-ask-label { font-size: var(--text-body); font-weight: 600; }
-.gs-ask textarea { width: 100%; min-height: 72px; padding: 10px 12px; font: inherit; font-size: var(--text-input); line-height: 1.45; color: var(--text); background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--radius-md); resize: vertical; }
-.gs-ask textarea:focus-visible { outline: none; box-shadow: var(--ring); border-color: var(--accent); }
 
 /* The first look runs in the background. */
 .gs-look { font-size: var(--text-body); }

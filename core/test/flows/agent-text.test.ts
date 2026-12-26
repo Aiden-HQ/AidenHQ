@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 
 // The text agents read (core prompts, and each module's prompts, skills, handbooks and manifest): it names core tools only (a retired
-// tool name costs a refused call or a guess). The Steward's library skills (fleet-check, agent-review, handbook-prune) are among them.
+// tool name costs a refused call or a guess).
 
 const LEGACY = [
   "task_finish",

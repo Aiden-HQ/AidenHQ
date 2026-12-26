@@ -11,7 +11,7 @@ tools or lint. The tests that assert handbook or skill text are updated to the n
 
 **Tech Stack:** Markdown skills; Bun tests (`bun test`), `bun run aidenhq:fast-check`, `node scripts/ci-local.ts`.
 
-**Spec:** `docs/design/fleet-engineer-guidance.md`
+**Spec:** removed; `core/modules/agent-anatomy.md` says how agent guidance is written now.
 
 ## Global Constraints
 

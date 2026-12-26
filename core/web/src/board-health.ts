@@ -13,7 +13,7 @@ const ACTIONS: Partial<Record<RouteKey, BoardActionName>> = {
   "POST /api/tasks": "task.create",
   "POST /api/tasks/:id/comments": "task.comment",
   "POST /api/tasks/:id/close": "task.close",
-  "POST /api/agents/:key/chat": "chat.send",
+  "POST /api/chats": "chat.send",
   "POST /api/decisions/:id/decide": "approval.decide",
   "POST /api/connections/:id/connect": "connection.connect",
   "POST /api/settings": "setting.save",

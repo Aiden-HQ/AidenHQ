@@ -543,8 +543,6 @@ test("every agent searches and reads the web unless its declaration turns it off
   h = await world({ official: root({ "model-tools": join(import.meta.dir, "../../modules/model-tools"), pair }) });
   expect(await grantsOf(h, "open-bot")).toEqual(["web.fetch", "web.search"]);
   expect(await grantsOf(h, "closed-bot")).toEqual([]);
-  // The web prompt reaches the agents that hold the tools.
-  expect((await h.q("select applies from core.module_prompts where module = 'model-tools' and id = 'web'"))[0]?.applies).toEqual({ when: { tools_any: ["web.search", "web.fetch"] } });
 }, 60_000);
 
 test("a subscribes block that stops parsing refuses its module loudly, as any manifest error does", async () => {

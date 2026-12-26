@@ -1,5 +1,5 @@
 // The chat's calls on the kernel's Board API (core/src/board/routes.ts). A chat is a task that names its agent, whose comments
-// are the conversation; an agent has as many as the owner starts, and `chat_task` is the one channels land in. Ids in paths
+// are the conversation; an agent has as many as the owner starts, and the standing one is where channels land. Ids in paths
 // are task ids (uuids), never identifiers.
 import { api, path, type C, type Of } from "./kernel";
 
@@ -10,6 +10,10 @@ export type SideChat = Of<typeof C.SideChat>;
 export type CommentView = Of<typeof C.CommentView>;
 export type RosterAgent = Of<typeof C.RosterAgent>;
 export type DecisionRow = Of<typeof C.DecisionRow>;
+
+/** A chat as a list names it: the standing one has its own name, whatever its task is titled. */
+export const STANDING_CHAT = "Messages and updates";
+export const chatTitle = (c: ChatRow) => (c.standing ? STANDING_CHAT : c.task.title);
 
 const base64 = async (file: File) => {
   const bytes = new Uint8Array(await file.arrayBuffer());
@@ -38,16 +42,12 @@ export function sendRequests() {
 }
 
 export const chatApi = {
-  /** An agent's chats: the channel chat (`current`, `currentRow`) and a page of the others in `earlier` (`more`: older ones follow from `offset`), active before settled, newest first. */
-  chats: (agent: string, offset = 0) => (offset ? api("GET /api/agents/:key/chats", { params: { key: agent }, input: { offset } }) : api("GET /api/agents/:key/chats", { params: { key: agent } })),
+  /** A page of an agent's chats, newest first (`more`: older ones follow from `offset`). */
+  chats: (agent: string, offset = 0, limit?: number) => api("GET /api/agents/:key/chats", { params: { key: agent }, ...(offset || limit ? { input: { ...(offset ? { offset } : {}), ...(limit ? { limit } : {}) } } : {}) }),
   /** The first message of a new chat with the agent (made beside its others). `request` is made once per send and resent on a retry: a repeat returns the chat already made. */
   start: (agent: string, text: string, request?: string) => api("POST /api/chats", { input: { agent, text, ...(request ? { request } : {}) } }),
-  /** Out of the active list once the chat is at rest (refused while it works), or back. Anything said on it brings it back by itself. */
-  settle: (task: string, settled: boolean) => api("POST /api/chats/:id/settle", { params: { id: task }, input: { settled } }),
   /** A question about a task, in its side chat with `agent` (made by the first one): nothing is posted on the task and its agent is not woken. */
   ask: (task: string, text: string, agent: string) => api("POST /api/tasks/:id/aside", { params: { id: task }, input: { text, agent } }),
-  /** A message from the owner to the agent's channel chat (made by the first one): where an @-handoff lands. `request` as for `say`. */
-  send: (agent: string, body: string, request: string) => api("POST /api/agents/:key/chat", { params: { key: agent }, input: { body, request } }),
   /** "Not right": the owner's correction, tied to the agent reply it names. It wakes the agent. */
   notRight: (task: string, text: string, reply: string) => api("POST /api/tasks/:id/not-right", { params: { id: task }, input: { text, reply } }),
   attach: async (task: string, file: File) =>
