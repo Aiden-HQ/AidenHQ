@@ -235,6 +235,10 @@ test("a verdict follows its image only while the finding is as it was judged, an
   await scan(image(2, { fixed_version: "3.0.9" }), [{ guid: "zw-9", title: "CVE-1", cves: ["CVE-1"], exploitation: "Exploited." }]);
   await scan(image(3, { fixed_version: "3.0.9" }));
   expect(await next()).toMatchObject({ waiting: 2 });
+  // So does one that became likely to be exploited in the scan that brought the digest.
+  for (let g = await next(); g.waiting; g = await next()) await judge(g, { verdict: "not-affected", change: undefined });
+  await scan(image(4, { fixed_version: "3.0.9", epss: 0.4 }));
+  expect(await next()).toMatchObject({ waiting: 1, vuln_id: "CVE-2", exploited: true });
 });
 
 test("a high finding waits for a judgment only once a release fixes it; a critical one always does", async () => {
@@ -248,7 +252,7 @@ test("a high finding waits for a judgment only once a release fixes it; a critic
 
 test("an upgrade moves the fix tasks of an image's digests to its one task", async () => {
   h = await fresh();
-  const targets = ["image:ghcr.io/a/web:v1@sha256:1", "image:host:5000/web@sha256:2", "image:sha256:abc", "image:db:17", "image:plain@sha256:3", "host", "app:notes"];
+  const targets = ["image:ghcr.io/aiden-hq/aidenhq:v1@sha256:1", "image:host:5000/web@sha256:2", "image:sha256:abc", "image:db:17", "image:plain@sha256:3", "host", "app:notes"];
   await scan(Object.fromEntries(targets.map((t) => [t, [finding(t, "CVE-1")]])));
   expect((await sql(h, "select target, place from mod_security.findings order by target")).map((r) => [r.target, r.place])).toEqual([...targets].sort().map((t) => [t, placeOf(t)]));
   await judge(await next());
@@ -258,6 +262,12 @@ test("an upgrade moves the fix tasks of an image's digests to its one task", asy
   const id = (await sql(h, `insert into core.tasks (workspace_id, number, title, status, created_by, created_authority, assignee_agent_id, filed_by) values ($1, 9001, 'old', 'open', '{"kind":"system"}', 'owner', $2, 'security') returning id`, [h.ws, agent]))[0]?.id;
   await sql(h, "insert into core.task_markers (workspace_id, task_id, marker, filer, role) values ($1, $2, $3, 'security', 'owner')", [h.ws, id, `security:fix:fleet:${first}`]);
   await upgradePlaces();
+  // The old task stays while its replacement can't be filed.
+  await saveSetting(h, "github_product_repo", "fleet/product");
+  await securityPrs(h, "unreadable");
+  await tick();
+  expect(await sql(h, "select status from core.tasks where number = 9001")).toEqual([{ status: "open" }]);
+  await securityPrs(h, false);
   await tick();
   await tick();
   expect(await sql(h, "select status from core.tasks where number = 9001")).toEqual([{ status: "cancelled" }]);

@@ -222,6 +222,7 @@ const CARRY_VERDICT = `update findings n
   where f.target = $1 and f.verdict is not null and f.seq = f.at_seq and n.finding_id = s.finding_id
     and (n.package, n.version, n.vuln_id) = (f.package, f.version, f.vuln_id)
     and (n.severity, n.fixed_version, n.fix_state, n.kev, n.kev_added) is not distinct from (f.at_severity, f.at_fixed_version, f.at_fix_state, f.at_kev, f.at_kev_added)
+    and (coalesce(n.epss, 0) >= 0.1) = (coalesce(f.epss, 0) >= 0.1)
     and not exists (select 1 from zerowire z where ${NAMES_IT} and z.seq > f.at_seq)`;
 
 async function retire(q: Query, r: { target: string; replacement: string | null; reason: string; carried: string[] }, now: Date): Promise<number> {

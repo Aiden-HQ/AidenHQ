@@ -108,7 +108,7 @@ function taskFor(target: string, route: Route, findings: Record<string, unknown>
       `${lead} The scan closes this task once it no longer finds any of them.`,
       target.startsWith("image:") ? imageNote(target) : "",
       ...[...changes].slice(0, CHANGES).map(paragraph),
-      `${more > 0 ? `And ${more} more changes. ` : ""}Every finding with its full evidence: src_security.findings where target in (${[...new Set(findings.map((f) => `'${text(f.target)}'`))].join(", ")}) and present.`,
+      `${more > 0 ? `And ${more} more changes. ` : ""}Every finding with its full evidence: src_security.findings where target in (${[...new Set(findings.filter((f) => f.present === true).map((f) => `'${text(f.target)}'`))].slice(0, LISTED).join(", ") || `'${target}'`}) and present.`,
     ].filter(Boolean).join("\n\n"),
     priority: findings.some((f) => f.exploited === true) ? "urgent" : findings.some((f) => f.severity === "critical") ? "high" : "medium",
   };
@@ -142,8 +142,8 @@ export async function fileFixes(ctx: HostApi, position: string): Promise<Effect[
     const tasks = await tasksOf(ctx, target, routes);
     const findings = (await q(`select f.*, ${EXPLOITED} as exploited from findings f where f.place = $1 and f.fix = $2 order by exploited desc, array_position(array['critical', 'high', 'medium', 'low'], f.severity), f.package, f.vuln_id`, [target, r.whose])).rows;
     const repo = await repoOf(ctx, target);
-    // Not knowing whether the finding may reach GitHub, it waits for the next pass.
-    if (findings.length && r.whose === "fleet" && (unplaced(target, repo) || (repo && !policy))) continue;
+    // Not knowing whether the finding may reach GitHub, it waits for the next pass; so does an earlier digest's task, which its image's own replaces.
+    if ((findings.length || placeOf(target) !== target) && r.whose === "fleet" && (unplaced(target, repo) || (repo && !policy))) continue;
     const route: Route = r.whose === "owner" ? "owner" : repo && policy && !policy(repo) ? "private" : "fleet";
     const key = keyOf(route, target);
     const stale = routes.filter((x) => (x !== route || !findings.length) && isOpen(tasks, keyOf(x, target)));
