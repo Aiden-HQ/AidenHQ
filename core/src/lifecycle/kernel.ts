@@ -20,7 +20,7 @@ import { MIGRATION_FILE, migrate, openStore, type Store } from "../store/index.t
 import type { Writes } from "../writes/index.ts";
 import { drain, markDrain } from "./drain.ts";
 import { createLifecycle, mountLifecycle } from "./open.ts";
-import { checkPinDrift, checkRefusedModules } from "./module-compat.ts";
+import { checkMissingSkills, checkPinDrift, checkRefusedModules } from "./module-compat.ts";
 import { singleFlight, within } from "../proc/index.ts";
 import { ownerNotice, ownerUpdates, startUpdates, updaterFor } from "./updates.ts";
 import { upgradeProblems } from "./problems.ts";
@@ -547,6 +547,7 @@ export async function runKernel(env: Env): Promise<void> {
         await host.signin.reportOutages({ now: Date.now() }).catch((err: unknown) => kernelLog("error", "kernel", "telling the owner of a vendor outage failed", err));
         // A module the install added that is refused at load is the fleet's incident, whether or not the updater answers.
         await checkRefusedModules({ store: core.store, ws, run: core.incidents }).catch((err: unknown) => kernelLog("error", "kernel", "checking the refused modules failed", err));
+        await checkMissingSkills({ store: core.store, ws, run: core.incidents, modules: host.registry.modules.values(), skills: host.skills() }).catch((err: unknown) => kernelLog("error", "kernel", "checking the modules' skills failed", err));
       });
       const attest = () => {
         refreshAdapters(host);

@@ -73,7 +73,7 @@ Tests are end-to-end flows with almost no unit tests ([R:code.seam-tests]); they
 
 ## What a good change looks like
 
-Read [CLAUDE.md](CLAUDE.md) and the conventions (`docs/conventions-*.md`; [code](docs/conventions-code.md) first) before you start; they are also the guide coding agents follow. Each rule is MUST or SHOULD and cited by id. In short:
+Read [AGENTS.md](AGENTS.md) and the conventions (`docs/conventions-*.md`; [code](docs/conventions-code.md) first) before you start; they are also the guide coding agents follow. Each rule is MUST or SHOULD and cited by id. In short:
 
 - **Generic core** (`[R:design.generic-core]`).
 - **Gates in code.** Writes, approvals and access checks are enforced below the model. Don't move a gate into a

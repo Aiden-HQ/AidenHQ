@@ -12,11 +12,8 @@ agents:
     reports_to: chief-of-staff
     skills:
       - agent-builder.agent-build-flow
-      - agent-builder.agent-definition
       - agent-builder.agent-design
       - agent-builder.design-doc
-      - tasks.supply-chain
-      - tasks.engineering-standards
       - tasks.write-code
       - primer.primer-docs?
       - tasks.delegate-work

@@ -52,7 +52,6 @@ agents:
     description: Validates issues labelled for a fix on the maintained repositories, hands the fixes to the code agent, follows each through its merge, labels owner-authority decisions needs-decision and carries out a trusted collaborator's decision.
     reports_to: chief-of-staff
     skills:
-      - maintainer.report-product-bug
       - maintainer.triage
       - maintainer.resolved-check
       - tasks.delegate-work
@@ -111,8 +110,8 @@ routines:
     agent: maintainer
     catch_up: latest
     description: |
-      Today is {{date}}. Follow "Getting better" in your instructions: read your own recent runs and file at most one task proposing a change to
-      this handbook or its checks (task_create; you edit nothing yourself). Then close this task with one line.
+      Today is {{date}}. Read your recent runs for wrong verdicts and misses, and file at most one task proposing a change to
+      your handbook or checks (you edit neither). Then close this task with one line.
     concurrency: skip_if_active
     needs:
       - github

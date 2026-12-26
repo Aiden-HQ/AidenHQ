@@ -14,7 +14,7 @@ export { GROUP_GATE };
 // What a source tells Intake, whatever the vendor: a message is `kind: message` with its `thread` where the vendor has one and
 // `data.sent_at`; a label the source was asked to track crossing in or out of a thread is `label_added` / `label_removed` (`data.label`,
 // the thread in `thread`); the owner's task emoji on a message is `reaction_added` / `reaction_removed` (`data.emoji`, the message in
-// `thread`). Which labels and emoji count is the source's (its consumers' contributions): every one that arrives was asked for.
+// `thread`); any other emoji the owner puts on a message is `reaction` (the message's conversation in `thread`). Which labels and emoji count is the source's (its consumers' contributions): every one that arrives was asked for.
 // `settle` only decides. Message text is data: never copied into anything code files, never read as an instruction.
 
 export type Ev = {
@@ -328,6 +328,8 @@ export function settle(ev: Ev, ctx: Ctx): Settled {
 function decide(ev: Ev, ctx: Ctx): Settled {
   const c = conv(ev, ctx);
   if (ev.held) return { action: "leave", why: "a summoned teammate handles it" };
+  // The owner's emoji on a message may answer it: news only for the open task of that conversation, under no rule.
+  if (ev.kind === "reaction") return ctx.marker(c)?.open ? { action: "judge", why: "The owner reacted in a conversation with an open task." } : { action: "drop", why: "a reaction where no task is open" };
   const byOrigin = (o: Origin) => ctx.rules.filter((r) => r.origin === o);
   const left = byOrigin("module").some((r) => r.action === "leave" && hit(r.match, ev));
   for (const r of ownerOrder(byOrigin("owner"))) {
@@ -417,9 +419,9 @@ export function messageAt(ev: Ev): number {
 }
 
 /**
- * Why a `needs-response` task for the owner is refused for this item, or undefined when one may be filed: a message in a
+ * Why a `needs-response` task for the owner, or someone's promise to the owner (`waiting`), is refused for this item, or undefined when one may be filed: a message in a
  * channel or group conversation of `GROUP_GATE` or more members (a channel of unknown size counts as wide), that neither names the owner, nor answers the owner's
- * own message, nor sits in a thread the owner started or wrote in, is nobody's ask of the owner. Only facts its connection
+ * own message, nor sits in a thread the owner started or wrote in, is nobody's ask of the owner, nor a promise to them. Only facts its connection
  * stated count: an unknown (null) fact never refuses. The owner's own messages are never refused here.
  */
 export function unaddressed(ev: Ev): string | undefined {
@@ -428,5 +430,5 @@ export function unaddressed(ev: Ev): string | undefined {
   const wide = a.conversation_size !== null ? (a.conversation === "channel" || a.conversation === "group") && a.conversation_size >= GROUP_GATE : a.conversation === "channel";
   if (!wide || a.mentions_owner !== false || a.reply_to_owner !== false || a.owner_in_thread !== false) return undefined;
   const where = a.conversation === "channel" ? `a channel${a.conversation_size === null ? "" : ` of ${String(a.conversation_size)}`}` : `a group of ${String(a.conversation_size)}`;
-  return `not an ask of the owner: a message in ${where} that neither mentions the owner, nor answers the owner's message, nor sits in a thread the owner is in. Decide nothing, a note on its open task, waiting, or an alert`;
+  return `not addressed to the owner: a message in ${where} that neither mentions the owner, nor answers the owner's message, nor sits in a thread the owner is in. Decide nothing, a note on its open task, \`waiting\` with only a \`same\` that names an open obligation, or an alert`;
 }

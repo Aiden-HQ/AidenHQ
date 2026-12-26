@@ -5,7 +5,7 @@ import { check as test, assert } from "./lib.ts";
 import { SHARED, repo } from "../sync-shared.ts";
 import { TITLE } from "../community.ts";
 
-// A separate build context, recipe folder or skill holds a byte-identical copy of the shared file.
+// A separate build context or recipe folder holds a byte-identical copy of the shared file.
 test("every copy of shared code is the shared one (run node scripts/sync-shared.ts)", () => {
   for (const [canonical, copies] of Object.entries(SHARED)) {
     const want = readFileSync(join(repo, canonical), "utf8");

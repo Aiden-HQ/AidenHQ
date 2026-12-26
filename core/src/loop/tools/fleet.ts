@@ -3,8 +3,9 @@ import { AgentId, CATALOG_SECTIONS, TaskId } from "../../kinds/index.ts";
 import { view as memoryView } from "../../memory/index.ts";
 import { holds } from "../../policy/index.ts";
 import { within } from "../../proc/index.ts";
+import { zoneOr } from "../../schedule/index.ts";
 import { LIMIT, type Tx } from "../../store/index.ts";
-import { agentReview, askConnect, fleetStatus, isAgentReviewCursor, isGrantsCursor, unarmedTaskIds, type AttemptCtx, claimOnce, codeAgentIn, fleetCatalog, connectionGrants, fleetCosts, runNow, FRESH_MS, myChat, ownerWords, coachDue, linkedAsks, linkedSaid, readLinked, unstampRecheck, ownerCards, ownerRecheck, recheckRows, RecheckSlice, recordReview, reviewHistory } from "../../work/index.ts";
+import { agentReview, askConnect, fleetStatus, isAgentReviewCursor, isGrantsCursor, unarmedTaskIds, type AttemptCtx, claimOnce, codeAgentIn, fleetCatalog, connectionGrants, fleetCosts, fleetSummary, runNow, FRESH_MS, myChat, ownerWords, coachDue, linkedAsks, linkedSaid, readLinked, unstampRecheck, ownerCards, ownerRecheck, recheckRows, RecheckSlice, recordReview, reviewHistory } from "../../work/index.ts";
 import { error, ok, refOf, stale, type Handlers, infoById, infoByNumber, type SetupGuide, task, answer, isRefusal, refused } from "../core-kit.ts";
 
 // The fleet's tools: its status, cost, catalog and control, and the settler's own tools
@@ -160,6 +161,7 @@ export const FLEET_HANDLERS = {
     return ok(p.agent === undefined ? fitted(r.status, { deploy: r.deploy ?? "not known: this install has no updater" }) : fitted(r.agent));
   },
   fleet_costs: task(async ({ e, ws, read }, p) => {
+    if (p.summary) return ok(JSON.stringify(await read((tx) => fleetSummary(tx, ws, e.now(), zoneOr(e.facts().timezone)))));
     const rows = await read((tx) => fleetCosts(tx, ws, e.now(), p.days ?? 7));
     return ok(JSON.stringify(rows));
   }),

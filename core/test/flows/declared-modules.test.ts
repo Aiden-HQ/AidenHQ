@@ -77,7 +77,7 @@ test("aiden and the researcher load with handbook, skills, prompts and grants", 
   expect(await grantsOf("assistant")).not.toContain("core.change_settings");
   // Prompts: the `order: first` ones are marked first, and Aiden's settling prompt reaches only Aiden.
   const prompts = await h.q("select id, first, applies from core.module_prompts where module = 'chief-of-staff' order by id");
-  expect(prompts.filter((p) => p.first).map((p) => p.id)).toEqual(["asking", "how-we-work", "progress", "replying"]);
+  expect(prompts.filter((p) => p.first).map((p) => p.id)).toEqual(["asking", "how-we-work", "replying"]);
   expect(prompts.find((p) => p.id === "deciding")?.applies).toEqual({ when: { fields: { key: "chief-of-staff" } } });
   // Get started finishing runs the onboarding brief once (Google connecting already ran its after_connect one).
   const briefs = async () => (await h.q("select 1 from core.tasks where title = 'Prepare daily brief'")).length;

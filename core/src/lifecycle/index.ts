@@ -13,7 +13,7 @@ export { HOUR_KIND, errorRow, hourEvents, startHealthTelemetry, tableName } from
 export { startTelemetry, type PrivacyState } from "./telemetry.ts";
 export { startBoardHealth } from "./telemetry-board.ts";
 export { reportProblems } from "./telemetry-report.ts";
-export { checkNextRelease, checkPinDrift, checkRefusedModules, type AddedModule, type NextRelease } from "./module-compat.ts";
+export { checkMissingSkills, checkNextRelease, checkPinDrift, checkRefusedModules, type AddedModule, type NextRelease } from "./module-compat.ts";
 export { runProvision } from "./provision.ts";
 export { runReset, runSetupLink, withVault } from "./links.ts";
 export { runKeyWraps, runOpenWraps, runServerRewrap } from "./key-wraps.ts";

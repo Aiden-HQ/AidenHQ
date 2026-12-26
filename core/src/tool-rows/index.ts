@@ -28,11 +28,11 @@ export const REPEAT_CORE = { reads: plain("read"), writes: plain("write") };
 export const WEB = "web";
 export const WEB_TOOLS = {
   search: {
-    text: "Search the public web: the answer, with the link to each page it cites. Put only public words in the query, never private content.",
+    text: "Search the public web: the answer, with the link to each page it cites. Put only public words in the query: never quotes, message text, internal details or contact details.",
     schema: z.object({ query: z.string().min(1).max(1_000) }),
   },
   fetch: {
-    text: "Read one public web page (http or https) as text, in parts of 12,000 characters: pass the `from` the last part names for the next.",
+    text: "Read one public web page (http or https) as text, in parts of 12,000 characters: pass the `from` the last part names for the next. A read-only view, so sign-ins, forms and clicking need a computer. Never put private content in the URL.",
     // `from`: where the next part of a long page starts, as the last part said.
     schema: z.object({ url: z.string().url().max(2_000), from: z.number().int().min(0).optional() }),
   },

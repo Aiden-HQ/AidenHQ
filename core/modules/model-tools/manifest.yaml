@@ -9,20 +9,3 @@ default_grants:
   - id: web
     tools: [web.search, web.fetch]
     unless: { fields: { web_search: disabled } }
-prompts:
-  - id: advisor
-    file: prompts/advisor.md
-    when:
-      tools:
-        - core.advisor_ask
-  - id: fanout
-    file: prompts/fanout.md
-    when:
-      tools:
-        - core.fanout_map
-  - id: web
-    file: prompts/web.md
-    when:
-      tools_any:
-        - web.search
-        - web.fetch

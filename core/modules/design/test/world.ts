@@ -30,7 +30,7 @@ worker: { entry: src/main.ts }`,
     sends: { github_issue_comment: { none: "a stand-in that sends nothing" }, github_issue_create: { none: "a stand-in that sends nothing" }, github_issue_update: { none: "a stand-in that sends nothing" } }
 worker: { entry: src/main.ts }`,
   },
-  tasks: { manifest: "", skills: ["delegate-work", "supply-chain", "engineering-standards", "write-code"] },
+  tasks: { manifest: "", skills: ["delegate-work", "write-code"] },
   board: { manifest: "" },
 };
 

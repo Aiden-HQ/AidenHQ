@@ -3,6 +3,7 @@
 import type { HostApi } from "@aidenhq/core-sdk";
 import { alertScope, eventFiles, fromOwner, matchOf, messageAt, unaddressed, type Ev } from "./rules.ts";
 import { asEv, base, sourceDecls, teammateGap, find, isOpen, markers, replaceOwnerRules, storedRules, type Found, type Row } from "./store.ts";
+import { ownerTasks } from "@aidenhq/core-sdk/official";
 import { alert, chatTask, DECIDED, evidenceOf, filingMarkers, findingMarkers, itemKey, obKey, owe, relatedTask, type Op } from "./subscriber.ts";
 import { isMap, Refused } from "@aidenhq/core-sdk";
 
@@ -150,7 +151,10 @@ async function items(a: Record<string, unknown>, ctx: HostApi) {
     }
     await q("update items set reader = $2, reader_fence = $3 where id = any($1)", [out.map((i) => i.item), run.attempt, run.fence]);
     const more = rows.length > out.length;
-    return { items: out, ...(more && next ? { next } : {}), done: !more };
+    // What the owner wrote may settle an ask made anywhere: their open to-dos, once a page, those about its people first.
+    const wrote = rows.slice(0, out.length).flatMap((r) => asEv(r.ev) ?? []).filter((ev) => fromOwner(ev));
+    const todos = wrote.length ? await ownerTasks(ctx.host, { before: Math.max(...wrote.map((ev) => messageAt(ev) || 0)), people: wrote.flatMap((ev) => ev.parties ?? []) }) : {};
+    return { items: out, ...todos, ...(more && next ? { next } : {}), done: !more };
   });
 }
 
@@ -350,7 +354,7 @@ async function decide(a: Record<string, unknown>, ctx: HostApi) {
       const stale = (p.d.outcome === "owner" || p.d.outcome === "alert") && !fromOwner(ev) && (await answeredAfter(q, cv, ev)) !== undefined;
       const kept: Outcome = stale ? "nothing" : p.d.outcome;
       const kind: Kind | undefined = kept === "owner" ? (fromOwner(ev) ? "todo" : "needs-response") : p.d.kind;
-      const refusal = kind === "needs-response" && kept === "owner" ? unaddressed(ev) : undefined;
+      const refusal = (kind === "needs-response" && kept === "owner") || (kept === "waiting" && p.ops?.some((o) => o.op === "create")) ? unaddressed(ev) : undefined;
       if (refusal) {
         (out.refused ??= []).push({ item: p.d.item, why: refusal });
         continue;

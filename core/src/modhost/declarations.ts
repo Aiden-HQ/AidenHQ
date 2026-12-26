@@ -88,9 +88,8 @@ const WEB_FETCH = "web.fetch";
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 const bare = (key: string) => key.replace(/\?$/, "");
 const optional = (key: string) => key.endsWith("?");
-/** An agent's listed skills as it holds them: `module.skill?` is held only while that skill is loaded (as `connection?` is), the rest as listed. */
-const heldSkills = (listed: readonly string[] | undefined, index: SkillIndex): string[] =>
-  (listed ?? []).flatMap((s) => (optional(s) ? (index.has(bare(s)) ? [bare(s)] : []) : [s]));
+/** An agent's listed skills as it holds them: only the loaded ones. A missing one never refuses the module (lifecycle reports it). */
+const heldSkills = (listed: readonly string[] | undefined, index: SkillIndex): string[] => (listed ?? []).map(bare).filter((s) => index.has(s));
 // A path a manifest names: a plain file in the module's own verified tree (never under node_modules, which the digest
 // skips), read by the kernel only after its real path is checked.
 const inside = (m: LoadedModule, rel: string, what: string): string => {
@@ -188,7 +187,6 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
   const created = new Set<string>();
   const agentIds = new Map<string, AgentId>();
   for (const [key, a] of agents) {
-    for (const s of a.skills ?? []) if (!optional(s) && !skills.has(s)) refuse(`agent ${key} lists skill ${s}, which no loaded module has: add skills/${s.split(".")[1] ?? s}/SKILL.md to module ${s.split(".")[0] ?? "?"}, or drop it (write ${s}? to use it only while its module is loaded)`);
     const handbook = readFileSync(inside(m, `agents/${key}/AGENTS.md`, `agent ${key}'s handbook`), "utf8").trim();
     const rules = rulesFor(m, key, o.instance);
     const up = await tx.query(

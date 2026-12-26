@@ -7,7 +7,7 @@ import { scheduleProblem } from "../settings/index.ts";
 import { REPEAT_CORE } from "../tool-rows/index.ts";
 import { facts } from "../memory/index.ts";
 import { answerQuestion } from "../notify/index.ts";
-import { assign, attach, authorityFor, chatTask, close, comment, correct, createRepeat, createTask, edit, leadAgent, markRead, merge, order, plan, recur, repeatWords, reopen, retry, runNow, retryTrial, runTrial, settleChat, sideChat, skipStep, snooze, startChat, tips, stop, stopRecurring, type Plan, type W } from "../work/index.ts";
+import { assign, attach, authorityFor, chatTask, close, comment, correct, createRepeat, createTask, edit, leadAgent, markRead, merge, order, plan, recur, repeatWords, reopen, retry, runNow, retryTrial, runTrial, sideChat, skipStep, snooze, startChat, tips, stop, stopRecurring, type Plan, type W } from "../work/index.ts";
 import { Board, Bucket, CostsWindow, Home, Priority, Teammates, type SettingRow } from "./contract.ts";
 import type { BoardDeps, BoxProofRow } from "./ports.ts";
 import { agentPageRest, attention, chatsOf, connectionAccess, roster, scorecard, teammateOrder, teammateStaff, teammates, trialOf } from "./reads/agents.ts";
@@ -435,12 +435,6 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       const said = await startChat(w(tx, ctx.ws), agent, o.by, ctx.input.text, ctx.input.request);
       if ("code" in said) return said;
       return { identifier: await identifierOf(tx, ctx.ws, said.task), ...said };
-    })),
-    // Out of the active list once the chat is at rest, or back; anything said on it brings it back by itself.
-    on("POST /api/chats/:id/settle", (ctx) =>
-    asOwner(ctx, async (tx, o) => {
-      const t = await taskIn(tx, ctx.ws, ctx.params.id);
-      return t ? settleChat(w(tx, ctx.ws), t.id, ctx.input.settled, o.by) : notFound("chat");
     })),
     // A message to a teammate is the owner's comment on that agent's chat task: the thread is the history. The first
     // message makes the chat (its creation input held, so the message's input starts the one run).

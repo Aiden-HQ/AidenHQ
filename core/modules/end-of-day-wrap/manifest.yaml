@@ -35,15 +35,9 @@ routines:
     schedules:
       - schedule: "0 18 * * 1-5"
     description: |
-      Today is {{date}}, now {{timestamp}}. Wrap up the owner's day.
-
-      Read:
-      1. Done today: `task_list` with `done_since` this morning (owner-local midnight, as an ISO time with its offset): the tasks completed today.
-      2. This morning's plan: `task_search` for today's "${settings.end_of_day_brief_title}" task, `task_get` it, and read its Needs you list. Slipped: items on it that are still open, and open tasks the owner pinned to today.
-      3. Tomorrow: `calendar_list_events` for tomorrow (skip declined and all-day events), and the highest-priority open tasks the owner must act on: for each bucket `triage`, `today`, `tomorrow`, `later`, `backlog`, call `task_list` with that `bucket`, `all: true` and `details: true`, following every `cursor` page to the end; rank them by stated deadline (from the title or description), then priority, then age.
-      4. Promises made today (when Slack is connected): `slack_read_user_profile` for the owner's id, then `slack_search_public_and_private` with `from:<id> after:<today>` for things the owner said they would do ("I'll send", "will share"); at most 2, quoted in a few words.
-      Every count comes from the lists you read in this run.
-
-      Message shape: the headline first in **bold** ("6 done, 2 slipped"), then Done (the three most notable), Slipped (identifiers), Tomorrow's top 3 (a meeting counts with its time, a task by identifier), then promises made. At most 5 lines on a phone.
-      Send every day. A failed read is named in one line.
-      Finish with one `notify` call (kind `info`; the owner changes or pauses it on its Library page), then close this task with `task_close` (status `done`) and a one-line note.
+      Today is {{date}}, now {{timestamp}}. Wrap up the owner's day: what got done, what slipped, tomorrow's top three, and what they promised today.
+      Done is `task_list` with `done_since` their local midnight. Slipped is what is still open from the Needs you list of today's "${settings.end_of_day_brief_title}" task, and open tasks pinned to today.
+      For the top three, weigh tomorrow's meetings with their open tasks: every bucket (`triage`, `today`, `tomorrow`, `later`, `backlog`), each `task_list` with that `bucket`, `all: true` and `details: true`, following every `cursor`.
+      With Slack connected, name up to two things they said they would do today.
+      Send every day, the counts first in **bold**, at most 5 lines on a phone. Name a read that failed.
+      Finish with one `notify` (kind `info`), then `task_close` (status `done`) with a one-line note.

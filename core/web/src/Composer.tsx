@@ -15,24 +15,17 @@ export type Mate = { key: string; name: string; job?: string; face?: { src?: str
 export const jobOf = (mates: Mate[], key: string) => mates.find((m) => m.key === key)?.job;
 const handleOf = (a: Mate) => a.name.replace(/\s+/g, "");
 
-type ComposerProps = { initialText?: string; /** Called once when the box started from `initialText`. */ onSeeded?: () => void; placeholder: string; draftKey: string; /** A draft key whose words seed the box when its own key is empty, then move to its own key (a channel chat that has just been made). */ draftFrom?: string; /** Words the kernel has accepted (a bumped `n` clears them again): an attachment that failed after them keeps its file. */ accepted?: { text: string; n: number }; crew?: Mate[]; autoFocus?: boolean; onSend: (text: string, files: File[]) => Promise<void>; starters?: string[]; /** No model can answer yet: a chosen starter or a send goes here instead, and the words stay in the box. */ needsModel?: () => void; /** Whether a model can answer is not known yet: nothing is sent until it is. */ waiting?: boolean; /** The caller takes an "@name" message as a handoff (`onSend` intercepts it). */ handoff?: boolean; dropZone?: boolean; /** A send the composer didn't start (a pending bubble's Retry) is in flight: nothing new is typed or attached meanwhile. */ locked?: boolean };
+type ComposerProps = { initialText?: string; /** Called once when the box started from `initialText`. */ onSeeded?: () => void; placeholder: string; draftKey: string; /** Words the kernel has accepted (a bumped `n` clears them again): an attachment that failed after them keeps its file. */ accepted?: { text: string; n: number }; crew?: Mate[]; autoFocus?: boolean; onSend: (text: string, files: File[]) => Promise<void>; starters?: string[]; /** No model can answer yet: a chosen starter or a send goes here instead, and the words stay in the box. */ needsModel?: () => void; /** Whether a model can answer is not known yet: nothing is sent until it is. */ waiting?: boolean; /** The caller takes an "@name" message as a handoff (`onSend` intercepts it). */ handoff?: boolean; dropZone?: boolean; /** A send the composer didn't start (a pending bubble's Retry) is in flight: nothing new is typed or attached meanwhile. */ locked?: boolean };
 
 export function Composer(props: ComposerProps) {
   // A draft key names one draft: changing it remounts the box, so its words and files belong to the key it shows.
   return <ComposerBox key={props.draftKey} {...props} />;
 }
 
-function ComposerBox({ initialText, onSeeded, placeholder, draftKey, draftFrom, accepted, crew = [], autoFocus, onSend, starters = [], needsModel, waiting, handoff, dropZone, locked }: ComposerProps) {
+function ComposerBox({ initialText, onSeeded, placeholder, draftKey, accepted, crew = [], autoFocus, onSend, starters = [], needsModel, waiting, handoff, dropZone, locked }: ComposerProps) {
   const mobile = useMobile();
-  // The words taken from `draftFrom`, removed from it once they are saved under this box's own key.
-  const migrated = useRef<string | null>(null);
-  // A fallback that only arrives after the box mounts (the chat list naming this the current chat) seeds an empty box once.
-  const checkedFrom = useRef<string | null>(draftFrom ?? null);
   const [text, setText] = useState(() => {
-    const own = savedDraft(draftKey);
-    const from = own ? "" : savedDraft(draftFrom);
-    if (from) migrated.current = from;
-    const draft = own || from;
+    const draft = savedDraft(draftKey);
     // Words handed in (a module's message, a prefilled ask) go after the unsent draft, never over it.
     return initialText ? (draft.trim() ? `${draft.trimEnd()}\n\n${initialText}` : initialText) : draft;
   });
@@ -55,27 +48,13 @@ function ComposerBox({ initialText, onSeeded, placeholder, draftKey, draftFrom, 
     try {
       if (text) localStorage.setItem(draftKey, text);
       else if (localStorage.getItem(draftKey) === shown.current) localStorage.removeItem(draftKey);
-      const from = migrated.current;
-      migrated.current = null;
-      if (from && draftFrom && localStorage.getItem(draftFrom) === from) localStorage.removeItem(draftFrom);
     // ignore: no storage: the draft isn't kept
     } catch {}
     shown.current = text;
-  }, [draftKey, text, draftFrom]);
+  }, [draftKey, text]);
   useEffect(() => {
     saveDraftFiles(draftKey, files);
   }, [draftKey, files]);
-  useEffect(() => {
-    if (!draftFrom || checkedFrom.current === draftFrom) return;
-    checkedFrom.current = draftFrom;
-    const from = savedDraft(draftFrom);
-    if (!from) return;
-    setText((t) => {
-      if (t) return t;
-      migrated.current = from;
-      return from;
-    });
-  }, [draftFrom]);
   // The kernel has the words: an accepted first message clears them from the live box too, leaving the file that failed
   // after them (and its error) to retry, where clearing storage alone left them to be saved again by an edit.
   useEffect(() => {
@@ -94,6 +73,13 @@ function ComposerBox({ initialText, onSeeded, placeholder, draftKey, draftFrom, 
     el.style.height = "auto";
     el.style.height = `${Math.min(el.scrollHeight, Math.round(window.innerHeight * 0.4))}px`;
   }, [text]);
+  // Focus without scrolling the page to the box (the `autoFocus` attribute would), a frame later: a panel opening around
+  // the composer notes what had focus first, to give it back.
+  useEffect(() => {
+    if (!autoFocus) return;
+    const t = requestAnimationFrame(() => box.current?.focus({ preventScroll: true }));
+    return () => cancelAnimationFrame(t);
+  }, []);
   // Drop anywhere on the conversation, not only on the box.
   useEffect(() => {
     if (!dropZone) return;
@@ -201,7 +187,6 @@ function ComposerBox({ initialText, onSeeded, placeholder, draftKey, draftFrom, 
           ref={box}
           rows={1}
           readOnly={busy || locked}
-          autoFocus={autoFocus}
           placeholder={placeholder}
           value={text}
           onChange={(e) => (setText(e.target.value), setCaret(e.target.selectionStart))}

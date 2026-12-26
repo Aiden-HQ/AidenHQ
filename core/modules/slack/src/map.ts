@@ -338,7 +338,11 @@ export const pinEvent = (pin: Pin, kind: "reaction_added" | "reaction_removed", 
   data: { emoji: TASK_EMOJI, ...(tsDate(pin.ts) ? { sent_at: tsDate(pin.ts) } : {}), target: { channel: pin.channel, ts: pin.ts } },
 });
 
-// The owner's task emoji added or removed on a message; anyone else's reaction or another emoji is no event.
+// The emoji that acknowledges a summons, by an agent on the owner's own sign-in too: it says "seen", never an answer.
+export const ACK_EMOJI = "eyes";
+
+// The owner's task emoji added or removed on a message (a pin), or any other emoji they added (a `reaction`, which may answer the
+// message; like a pin it is not attested as theirs, since an agent can react on their sign-in). Anyone else's reaction, another emoji taken back and the acknowledgement are no event.
 function reactionEvent(ev: Obj | undefined, owner: string | undefined, team: string): SourceEvent | null | undefined {
   const kind = str(ev?.type);
   if (kind !== "reaction_added" && kind !== "reaction_removed") return undefined;
@@ -346,8 +350,14 @@ function reactionEvent(ev: Obj | undefined, owner: string | undefined, team: str
   const channel = str(item?.channel);
   const ts = str(item?.ts);
   const at = str(ev?.event_ts);
-  if (!owner || str(ev?.user) !== owner || str(ev?.reaction) !== TASK_EMOJI || str(item?.type) !== "message" || !channel || !ts || !at) return null;
-  return pinEvent({ channel, ts }, kind, at, owner, team);
+  if (!owner || str(ev?.user) !== owner || str(item?.type) !== "message" || !channel || !ts || !at) return null;
+  const emoji = str(ev?.reaction);
+  if (emoji === TASK_EMOJI) return pinEvent({ channel, ts }, kind, at, owner, team);
+  if (!emoji || emoji === ACK_EMOJI || kind === "reaction_removed") return null;
+  return {
+    connection: "slack", ns: team, resource: channel, id: `${eventId(channel, ts)}:reaction:${emoji}:${at}`, kind: "reaction", author: owner,
+    text: `:${emoji}: added to the message ${ts}`, bot: false, url: permalink(channel, ts), thread: ts, data: { emoji, target: { channel, ts } },
+  };
 }
 
 // A message's identity is its channel and ts inside the team (the event's `ns`); an edit is a revision of it (`edited.ts`).

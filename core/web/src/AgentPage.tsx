@@ -1,12 +1,12 @@
 // An agent's page (#/agents/all/<key>/<tab>): who it is and what it is doing, what waits on you, its tasks, what happened
 // (Activity), its handbook and its settings. Every edit here is a setting saved at once, with "Saved · Undo". A teammate also has
 // a Chat tab, at its own address (#/agents/t/<key>[/c/<chat>]), so a link to its chat opens this page on it.
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AgentActivity } from "./AgentActivity";
 import { AgentChatTab, ChatCard, ChatSide } from "./AgentChat";
 import { AgentHandbook } from "./AgentHandbook";
 import { AgentSettings } from "./AgentSettings";
-import { CHAT_WORD, NEEDS_YOU, WORK_STATE } from "../../sdk/src/state-names";
+import { NEEDS_YOU, WORK_STATE } from "../../sdk/src/state-names";
 import type { ChatHead } from "./ChatPane";
 import { usdFine as usd } from "./format";
 import { agentChange, agentRev, agentsApi, takesChat, teammateOf, type AgentPage as AgentView, type BehindRow, type Scorecard } from "./kernel-agents";
@@ -45,8 +45,11 @@ export function AgentPage({ agentKey, tab, chat, text, onSearch }: { agentKey: s
   const pages = useQuery(QUERIES.pages).data?.pages;
   // Aiden's first chat is one column with one header: the tabs and the side column come with a second chat.
   const chats = useQuery(chatsQuery(agentKey));
-  const mayBeFirst = agentKey === "chief-of-staff" && tab === "chat" && !chat;
-  const first = mayBeFirst && !!chats.data && !chats.data.earlier.length && !chats.data.more;
+  const mayBeFirst = agentKey === "chief-of-staff" && tab === "chat";
+  // Held while its first message is being sent: the list may name the new chat before the page opens it, and a second layout would drop the composer.
+  const begun = useRef(false);
+  begun.current = mayBeFirst && !chat && (begun.current || chats.data?.rows.length === 0);
+  const first = begun.current || (mayBeFirst && !!chats.data && !chats.data.more && chats.data.rows.length <= 1 && chats.data.rows.every((r) => r.task.id === chat));
   // One reload for what this page and the roster behind the sidebar show, after a save or an event.
   const reload = useCallback(() => Promise.all([load(), roster.reload()]), [load, roster.reload]);
   const live = useLiveSave(reload);
@@ -98,16 +101,16 @@ export function AgentPage({ agentKey, tab, chat, text, onSearch }: { agentKey: s
   const menu = [{ label: paused ? `Resume ${p.name}` : `Pause ${p.name}`, onSelect: () => void pause() }, ...(paused ? [] : [{ label: `Pause and stop ${p.name} now`, onSelect: () => void stop() }])];
   const saved = <div className="agp-saved"><SavedReceipt live={live} />{note && live.receipt && <span className="agp-note" role="status"> {note}</span>}</div>;
   const tabItems = TABS.map(([t, label]) => ({ label, onSelect: () => go(tabHref(p.key, t)) }));
-  const newChat = { label: "New chat", onSelect: () => go(`#/agents/t/${p.key}/c/new`) };
+  const newChat = { label: "New chat", onSelect: () => go(tabHref(p.key, "chat")) };
   if (onSearch && tab === "chat" && chatTab) {
-    // Another chat says which it is where the job stands, and Back returns to the main one.
+    // A chat says which it is where the job stands, and Back returns to a new one.
     const header: ChatHead = (c) => (
       <header className="phone-head">
-        <a className="icon-btn" href={chat ? tabHref(p.key, "chat") : "#/agents"} aria-label={chat ? "Back to the main chat" : "Back to your team"}><Icon name="back" size={22} /></a>
+        <a className="icon-btn" href={chat ? tabHref(p.key, "chat") : "#/agents"} aria-label={chat ? "Back to a new chat" : "Back to your team"}><Icon name="back" size={22} /></a>
         <Face seed={p.key} {...faceProps(teammateOf(p)?.face)} state={faceStateOf(p)} size={36} label={p.name} />
         <span className="phone-head-who">
           <h1>{p.name}</h1>
-          <span>{[paused ? WORK_STATE.paused : null, (chat && c.title) || teammateOf(p)?.job, c.archived ? CHAT_WORD.archived : null].filter(Boolean).join(" · ")}</span>
+          <span>{[paused ? WORK_STATE.paused : null, (chat && c.title) || teammateOf(p)?.job].filter(Boolean).join(" · ")}</span>
         </span>
         <button type="button" className="icon-btn" onClick={onSearch} aria-label="Search and jump"><Icon name="search" size={20} /></button>
         <Menu label={`More for ${p.name}`} items={[...tabItems, ...own.map((x) => ({ label: ownName(x), onSelect: () => go(`#/agents/m/${x.id}`) })), { label: "All chats", onSelect: () => setSheet(true) }, newChat, ...c.items, ...menu]} />
@@ -134,7 +137,7 @@ export function AgentPage({ agentKey, tab, chat, text, onSearch }: { agentKey: s
           <Menu label={`More for ${p.name}`} items={[newChat, ...tabItems, ...menu]} />
         </header>
         {saved}
-        <ChatCard key={text ?? ""} a={p} text={text} />
+        <ChatCard key={text ?? ""} a={p} chat={chat} text={text} />
       </main>
     );
   return (

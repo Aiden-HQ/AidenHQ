@@ -592,7 +592,7 @@ describe("the task drawer", () => {
   });
 
   it("offers Try again on a failed chat task, which the board's work list leaves out", async () => {
-    const chat = { agent: { key: "iris", name: "Iris" }, settled: false };
+    const chat = { agent: { key: "iris", name: "Iris" }, standing: false };
     const attempts = [{ id: "run-1", agent: "Iris", state: "failed", startedAt: "2026-12-06T08:00:00Z", endedAt: "2026-12-06T08:01:00Z", why: "boom" }];
     const { sent } = await mount("task", (path, method) => (method === "GET" && path === `/api/tasks/${uuid(1)}` ? answer(issue({ assignee: "agent-1", assigneeName: "Iris", failed: true, chat, attempts })) : undefined));
     await click([...document.querySelectorAll<HTMLButtonElement>(".drawer-head button")].find((b) => b.textContent === "Try again"));
@@ -691,7 +691,7 @@ describe("the task drawer", () => {
   // The side chat on the task page: `onAside` answers a post to the aside route; once `state.aside` is set the task reports its chat.
   const chatId = uuid(50);
   const state = { aside: null as object | null };
-  const asideThread = { ...issue({ id: chatId, identifier: "WOR-50", title: "About WOR-1: Triage the inbox" }), assignee: "chief-of-staff", assigneeName: "Aiden", chat: { agent: { key: "chief-of-staff", name: "Aiden" }, settled: false }, asideOf: { id: uuid(1), identifier: "WOR-1", title: "Triage the inbox" }, comments: [{ id: "q1", body: "why is it stuck?", kind: "comment", author: { kind: "me", name: "You" }, untrusted: false, createdAt: "2026-12-07T08:00:00Z" }] };
+  const asideThread = { ...issue({ id: chatId, identifier: "WOR-50", title: "About WOR-1: Triage the inbox" }), assignee: "chief-of-staff", assigneeName: "Aiden", chat: { agent: { key: "chief-of-staff", name: "Aiden" }, standing: false }, asideOf: { id: uuid(1), identifier: "WOR-1", title: "Triage the inbox" }, comments: [{ id: "q1", body: "why is it stuck?", kind: "comment", author: { kind: "me", name: "You" }, untrusted: false, createdAt: "2026-12-07T08:00:00Z" }] };
   const accepted = () => ((state.aside = { id: chatId, identifier: "WOR-50", title: asideThread.title }), answer({ task: chatId, identifier: "WOR-50", comment: "q1" }));
   const refused = () => answer({ code: "refused", why: "not right now" }, 409);
   const lost = () => Promise.reject(new TypeError("Failed to fetch"));
