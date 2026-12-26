@@ -1771,8 +1771,9 @@ test("runs failed by a provider or network outage raise no upgrade problem; a re
   await owner("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'fleet-steward', 'official', 'd', 'loaded')", [w.ws]);
   const agent = await w.agent("fleet-steward", false, "fleet-steward");
   const task = await w.task(agent, { title: "a task whose model calls fail" });
+  // Beside the box's own envelope, which is no model call; a call may name no model.
   const lastCall = (outcome: string | null, status: number | null, provider = "openrouter") =>
-    w.q("insert into core.spend (workspace_id, attempt_id, effect_key, step, status, cost_usd, model, outcome, http_status, provider, at) values ($1, $2, $2, 'run', 'settled', 0, 'm', $3, $4, $5, clock_timestamp())", [w.ws, `upgrade-problems:${attempt}`, outcome, status, provider]);
+    w.q("insert into core.spend (workspace_id, attempt_id, effect_key, step, status, cost_usd, component, outcome, http_status, provider, at) values ($1, $2, $2, 'run', 'settled', 0, null, $3, $4, $5, clock_timestamp()), ($1, $2, $2 || ':box', 'run', 'settled', 0, 'sandbox', null, null, null, clock_timestamp() + interval '1 second')", [w.ws, `upgrade-problems:${attempt}`, outcome, status, provider]);
   for (let i = 0; i < 6; i++) {
     await failedRun(w, agent, task, "the harness failed: stream disconnected", { code: "harness_failed" });
     await lastCall("transient", null);
