@@ -289,6 +289,7 @@ export function emitsEvents(e: Pick<ScopeEvent, "kind"> & { walk?: Walk; done?: 
 const running = (s: ScopeState) => s.state === "starting" || s.state === "history" || s.state === "live" || s.state === "needs_authorization";
 // A scope past the bound: it waits on the owner and retries only on the backoff (or when they reconnect or reset it).
 const backedOff = (s: Pick<ScopeState, "auth">) => (s.auth?.fails ?? 0) >= AUTH_FAILS;
+const livePageRefusing = (s: Pick<ScopeState, "pageRefusals">) => s.pageRefusals.some((r) => r.walk === "live" && r.refusals >= 2);
 const minDate = (...ds: (Date | null | undefined)[]): Date | null => ds.reduce<Date | null>((m, d) => (d && (!m || d < m) ? d : m), null);
 // The debt a dropped walk owes back, folded into the owed range.
 const foldWalk = (s: Pick<ScopeState, "owedFrom" | "resync">): Date | null => minDate(s.owedFrom, s.resync?.owed ? new Date(s.resync.from) : null);
@@ -299,10 +300,11 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
       // A faster cadence (or a one-time scope made recurring) holds from now: a healthy idle scope waiting out the old, longer
       // wait is due by the new one. A failing or refused scope keeps its backoff.
       const due = new Date(now.getTime() + e.everyMs);
-      const sooner = e.everyMs > 0 && (s.everyMs === 0 || e.everyMs < s.everyMs) && (s.state === "live" || s.state === "history") && s.liveRun === null && s.fails === 0 && s.auth === null && (s.nextAt === null || s.nextAt > due);
+      const pageWait = s.nextAt !== null && s.nextAt > now && livePageRefusing(s);
+      const sooner = e.everyMs > 0 && (s.everyMs === 0 || e.everyMs < s.everyMs) && (s.state === "live" || s.state === "history") && s.liveRun === null && s.fails === 0 && s.auth === null && !pageWait && (s.nextAt === null || s.nextAt > due);
       // A first connect whose scopes an ordinary listing declared first still owes its Day-0 window: fold the debt in and
       // make a healthy idle scope walk it now.
-      const owed = e.owe ? { owedFrom: minDate(s.owedFrom, e.owe), baselineFrom: s.baselineFrom ?? e.owe, ...(s.liveRun === null && s.fails === 0 && s.auth === null ? { nextAt: minDate(s.nextAt, now) } : {}) } : {};
+      const owed = e.owe ? { owedFrom: minDate(s.owedFrom, e.owe), baselineFrom: s.baselineFrom ?? e.owe, ...(s.liveRun === null && s.fails === 0 && s.auth === null && !pageWait ? { nextAt: minDate(s.nextAt, now) } : {}) } : {};
       return { state: { ...s, retire: e.retire, historyDays: e.historyDays, everyMs: e.everyMs, ...(sooner ? { nextAt: due } : {}), ...owed }, effects: [] };
     }
     // A scope back from a disconnect keeps its activation, coverage and debt; any other restart is a fresh activation.
@@ -407,12 +409,17 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
         const victim = walkRefusals.reduce((a, b) => (b.refusals < a.refusals ? b : a));
         pageRefusals = s.pageRefusals.map((r) => (r.walk === victim.walk && r.page === victim.page ? { walk: e.walk, page: e.page, refusals } : r));
       }
+      const retryAt = new Date(now.getTime() + backoff(refusals, s.everyMs));
       return {
         state: {
           ...s,
           [e.walk === "live" ? "live" : "history"]: dropPage(cursor),
           pageRefusals,
-          nextAt: new Date(now.getTime() + backoff(refusals, s.everyMs)),
+          ...(e.walk === "live"
+            ? { nextAt: retryAt }
+            : s.resync
+              ? { resync: { ...s.resync, retryAt: retryAt.toISOString() } }
+              : { historyRetryAt: retryAt }),
         },
         effects: [],
       };
@@ -432,7 +439,7 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
       const owedFrom = minDate(s.owedFrom, e.from);
       // A retired scope keeps the debt for its return; a running pass ends into it; an idle scope is due now unless a backoff holds.
       if (s.state === "retired" || s.liveRun !== null) return { state: { ...s, owedFrom }, effects: [] };
-      const waiting = backedOff(s) || s.state === "needs_authorization" || (s.fails > 0 && s.nextAt !== null && s.nextAt > now);
+      const waiting = backedOff(s) || s.state === "needs_authorization" || (s.nextAt !== null && s.nextAt > now && (s.fails > 0 || livePageRefusing(s)));
       return { state: { ...s, owedFrom, nextAt: waiting ? s.nextAt : minDate(s.nextAt, now) }, effects: [] };
     }
     case "claim": {

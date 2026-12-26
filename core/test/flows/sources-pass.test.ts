@@ -161,6 +161,40 @@ test("a persistent page-cursor refusal backs off without the refused page tokens
     expect(await s.scope()).toMatchObject({ fails: 0, last_error: null, page_refusals: [] });
   }), 30_000);
 
+test("a replay recorded during a live page-cursor refusal keeps its backoff", () =>
+  run({ pageSize: 1 }, async (s, v) => {
+    await s.connect();
+    await s.idle();
+    const t = s.now().getTime();
+    for (const id of ["a", "b"]) v.add("c1", id, t + 1000);
+    const refuse = (from: FetchFrom, mode: "live" | "history"): FetchResult | undefined => {
+      v.script.unshift(refuse);
+      if (mode !== "live") return undefined;
+      if (from.page !== undefined) return { cursorInvalid: true as const };
+      return { page: { items: [], done: false, next: { kind: "time" as const, high: new Date(t + 1000).toISOString(), page: "1" } } };
+    };
+    v.script.push(refuse);
+    await s.nextPass();
+    const held = await s.scope();
+    const until = new Date(held.next_at).getTime();
+    expect(until).toBeGreaterThan(s.now().getTime());
+    expect(held.page_refusals).toEqual([{ walk: "live", page: "1", refusals: 2 }]);
+    const runs = Number(held.runs);
+    const fetches = v.log.filter((l) => l.startsWith("fetch:")).length;
+    const from = new Date(s.now().getTime() - HOUR).toISOString();
+    expect(await s.api.replayScope(s.w.ws, "test", "acct", "c1", from)).toMatchObject({ from });
+    const owing = await s.scope();
+    expect(owing.owed_from).not.toBeNull();
+    expect(new Date(owing.next_at).getTime()).toBe(until);
+    await s.api.due();
+    expect(Number((await s.scope()).runs)).toBe(runs);
+    expect(v.log.filter((l) => l.startsWith("fetch:")).length).toBe(fetches);
+    v.script.length = 0;
+    s.w.clock.offsetMs += Math.max(0, until - s.now().getTime()) + 1000;
+    await s.settled();
+    expect((await s.scope()).owed_from).toBeNull();
+  }), 30_000);
+
 test("a restarted listing's fresh page 1 cursor gets its own single restart", () =>
   run({ pageSize: 1 }, async (s, v) => {
     await s.connect();
@@ -300,6 +334,42 @@ test("a refused history page cursor restarts the walk inside the same frozen ran
     expect(walked.every((l) => l.includes(`"since":"${from}"`))).toBe(true);
     expect(v.log.filter((l) => l === "start:c1:now").length).toBe(0);
     expect((await s.dispositions()).map((x) => x.outcome)).toContain("resynced");
+  }), 30_000);
+
+test("a baseline history page-cursor refusal waits on the history clock without delaying live polling", () =>
+  run({ historyDays: HISTORY_ALL_DAYS, pageSize: 1 }, async (s, v) => {
+    const t0 = s.now().getTime();
+    for (let i = 0; i < 3; i++) v.add("c1", `old${i}`, t0 - (400 - i) * DAY);
+    const refuse = (from: FetchFrom, mode: "live" | "history"): FetchResult | undefined => {
+      v.script.unshift(refuse);
+      return mode === "history" && from.page !== undefined ? { cursorInvalid: true as const } : undefined;
+    };
+    v.script.push(refuse);
+    await s.connect();
+    const held = await until("the baseline waits on the history clock", async () => {
+      const sc = await s.scope();
+      return sc.live_run === null && sc.history_retry_at !== null && sc.page_refusals.some((r: { walk: string; refusals: number }) => r.walk === "history" && r.refusals >= 2) ? sc : undefined;
+    });
+    const liveWait = new Date(held.next_at).getTime() - s.now().getTime();
+    const historyWait = new Date(held.history_retry_at).getTime() - s.now().getTime();
+    expect(held.state).toBe("history");
+    expect(held.page_refusals).toContainEqual({ walk: "history", page: "1", refusals: 2 });
+    expect(liveWait).toBeGreaterThan(0);
+    expect(historyWait).toBeGreaterThan(liveWait);
+    const liveBefore = v.log.filter((l) => l.includes(":live:")).length;
+    const historyBefore = v.log.filter((l) => l.includes(":history:")).length;
+    s.w.clock.offsetMs += liveWait + 1000;
+    await s.api.due();
+    await until("live polls during the baseline backoff", async () => v.log.filter((l) => l.includes(":live:")).length > liveBefore && (await s.scope()).live_run === null);
+    expect(v.log.filter((l) => l.includes(":history:")).length).toBe(historyBefore);
+    // A successful live page carries its own cursor, not the baseline walk's longer wait.
+    expect((await s.scope()).page_refusals).toContainEqual({ walk: "history", page: "1", refusals: 2 });
+    v.script.length = 0;
+    const remaining = new Date(held.history_retry_at).getTime() - s.now().getTime();
+    expect(remaining).toBeGreaterThan(0);
+    s.w.clock.offsetMs += remaining + 1000;
+    await s.api.due();
+    await until("the baseline retries at its own clock", async () => v.log.filter((l) => l.includes(":history:")).length > historyBefore && (await s.scope()).live_run === null);
   }), 30_000);
 
 test("a vendor that refuses every history page cursor backs off the owed walk and leaves live alone", () =>

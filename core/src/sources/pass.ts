@@ -492,7 +492,7 @@ async function pageStep(deps: SourcesDeps, ctx: PassCtx, ws: WorkspaceId, src: L
           if (walk === "history" && s.resync?.owed) return walkFail(error);
           const refused = await apply({ kind: "pageRefused", run: ctx.runId, walk, page });
           if ("kind" in refused) return stop;
-          const waitMs = refused.nextAt ? Math.max(1, refused.nextAt.getTime() - deps.now().getTime()) : undefined;
+          const waitMs = walk === "live" && refused.nextAt ? Math.max(1, refused.nextAt.getTime() - deps.now().getTime()) : undefined;
           return { walk, done: false, stop: false, rows: 0, detail: `${error}; its listing backs off`, ...(waitMs === undefined ? {} : { delayMs: waitMs }) };
         }
         const restarted = await apply({ kind: "restarted", run: ctx.runId, walk, page });
@@ -680,13 +680,13 @@ export function dueNow(deps: SourcesDeps): Promise<void> {
 
 // The doorbell (`sources.wake`): the source's listen saw its feed take a new update. Every scope of the account counts the ring,
 // so a pass that read the feed before it reads again; an idle healthy scope is due now, and the due pass runs at once. A scope
-// backed off by a failure, a repeated page-cursor refusal or waiting on authorization keeps its wait. Only the listen holding
-// the account's lease may ring.
+// backed off by a failure, a repeated live page-cursor refusal or waiting on authorization keeps its wait. Only the listen
+// holding the account's lease may ring.
 export async function wake(deps: SourcesDeps, ws: WorkspaceId, source: string, account: string, holder: string): Promise<boolean> {
   const r = await deps.store.pool.query(
     `update core.source_scopes s set wakes = s.wakes + 1,
        next_at = case when s.live_run is null and s.state in ('live', 'history') and s.fails = 0 and s.auth is null
-           and not exists (select 1 from jsonb_array_elements(s.page_refusals) r where (r->>'refusals')::int >= 2)
+           and not exists (select 1 from jsonb_array_elements(s.page_refusals) r where r->>'walk' = 'live' and (r->>'refusals')::int >= 2)
          then least(coalesce(s.next_at, $4), $4) else s.next_at end
      where s.workspace_id = $1 and s.source = $2 and s.account = $3 and s.state <> 'retired'
        and exists (select 1 from core.source_accounts a where a.workspace_id = s.workspace_id and a.source = s.source and a.account = s.account and a.lease_holder = $5 and a.live and a.disconnected_at is null)`,
