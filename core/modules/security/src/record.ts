@@ -214,14 +214,16 @@ async function syncTarget(q: Query, t: { target: string; findings: Finding[]; fr
   return written;
 }
 
-// A verdict follows its image to the next digest, with its date, while the finding is as it was judged and nothing new was said of it.
+// A verdict follows its image to the next digest, with its date, while the finding is as and where it was judged and nothing
+// new was said of it. Where the image's digests were judged apart, a fix outlives a not-affected.
 const CARRY_VERDICT = `update findings n
   set verdict=f.verdict, verdict_reason=f.verdict_reason, verdict_by=f.verdict_by, verdict_at=f.verdict_at, at_severity=f.at_severity, at_fixed_version=f.at_fixed_version, at_fix_state=f.at_fix_state,
       at_present=true, at_kev=f.at_kev, at_kev_added=f.at_kev_added, seq=s.seq, at_seq=s.seq, changed_at=now()
   from findings f, (select finding_id, nextval('seq') as seq from findings where target = $2 and present and verdict is null) s
   where f.target = $1 and f.verdict is not null and f.seq = f.at_seq and n.finding_id = s.finding_id
     and (n.package, n.version, n.vuln_id) = (f.package, f.version, f.vuln_id)
-    and (n.severity, n.fixed_version, n.fix_state, n.kev, n.kev_added) is not distinct from (f.at_severity, f.at_fixed_version, f.at_fix_state, f.at_kev, f.at_kev_added)
+    and (n.severity, n.fixed_version, n.fix_state, n.kev, n.kev_added, n.locations) is not distinct from (f.at_severity, f.at_fixed_version, f.at_fix_state, f.at_kev, f.at_kev_added, f.locations)
+    and not (f.verdict = 'not-affected' and exists (select 1 from findings c where c.place = n.place and c.fix is not null and (c.package, c.version, c.vuln_id) = (n.package, n.version, n.vuln_id)))
     and (coalesce(n.epss, 0) >= 0.1) = (coalesce(f.epss, 0) >= 0.1)
     and not exists (select 1 from zerowire z where ${NAMES_IT} and z.seq > f.at_seq)`;
 

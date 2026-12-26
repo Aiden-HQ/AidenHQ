@@ -239,6 +239,21 @@ test("a verdict follows its image only while the finding is as it was judged, an
   for (let g = await next(); g.waiting; g = await next()) await judge(g, { verdict: "not-affected", change: undefined });
   await scan(image(4, { fixed_version: "3.0.9", epss: 0.4 }));
   expect(await next()).toMatchObject({ waiting: 1, vuln_id: "CVE-2", exploited: true });
+  // Or one whose package is somewhere new.
+  await scan(image(5, { fixed_version: "3.0.9", epss: 0.4 }));
+  for (let g = await next(); g.waiting; g = await next()) await judge(g, { verdict: "not-affected", change: undefined });
+  await scan(image(6, { fixed_version: "3.0.9", epss: 0.4, locations: ["/app/server"] }));
+  expect(await next()).toMatchObject({ waiting: 1, vuln_id: "CVE-2" });
+});
+
+test("two digests judged apart keep the fix when one image replaces both", async () => {
+  h = await fresh();
+  const t = (n: number) => `image:web@sha256:${n}`;
+  await scan({ [t(1)]: [finding(t(1), "CVE-1")], [t(2)]: [finding(t(2), "CVE-1")] });
+  await judge(await next(), { verdict: "not-affected", change: undefined, targets: [t(1)] });
+  await judge(await next());
+  await scan({ [t(3)]: [finding(t(3), "CVE-1")] });
+  expect(await sql(h, "select verdict, fix from mod_security.findings where target = $1", [t(3)])).toEqual([{ verdict: "confirmed", fix: "fleet" }]);
 });
 
 test("a high finding waits for a judgment only once a release fixes it; a critical one always does", async () => {

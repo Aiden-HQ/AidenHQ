@@ -4,6 +4,6 @@ alter table findings add column place text generated always as (
   else target end) stored;
 drop index findings_fix;
 create index findings_fix on findings (place, fix) where fix is not null;
--- A task filed for one digest closes, and its image's own is filed.
-insert into follow_ups (target, whose) select distinct target, fix from findings where fix is not null and place <> target on conflict do nothing;
+-- An image's own task is filed first, then the ones filed for its digests close.
 insert into follow_ups (target, whose) select distinct place, fix from findings where fix is not null on conflict do nothing;
+insert into follow_ups (target, whose) select distinct target, fix from findings where fix is not null and place <> target on conflict do nothing;
