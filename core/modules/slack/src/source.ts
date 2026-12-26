@@ -783,13 +783,15 @@ async function channelPage(env: Env, me: Me, channel: string, from: From, state:
 }
 
 const PIN_PAGE_SIZE = 200;
-// Slack's numbered paging block, when a `reactions.list` answer carries one: the page it is on and the page size.
-type Paging = { page: number; pages: number; count: number };
+// Slack's numbered paging when its answer supplies it: the page a listing is on, how many pages it has when Slack reported
+// them (null when Slack sent no page count), and the page size.
+type Paging = { page: number; pages: number | null; count: number };
 function pagingOf(v: unknown): Paging | undefined {
   if (!isObj(v)) return undefined;
   const page = Number(v.page);
-  const pages = Number(v.pages);
-  if (!Number.isFinite(page) || !Number.isFinite(pages)) return undefined;
+  if (!Number.isFinite(page)) return undefined;
+  const pages = v.pages === undefined || v.pages === null ? null : Number(v.pages);
+  if (pages !== null && !Number.isFinite(pages)) return undefined;
   const count = Number(v.count ?? v.per_page);
   return { page, pages, count: Number.isFinite(count) && count > 0 ? count : PIN_PAGE_SIZE };
 }
@@ -813,24 +815,20 @@ async function pinsPage(env: Env, me: Me, from: From, state: State) {
   const saved = resumed ? pagingOf(state[key("paging")]) : undefined;
   const list = (cursor?: string, page?: { page: number; count: number }) =>
     env.api("reactions.list", { full: "true", ...(cursor !== undefined ? { limit: String(PIN_PAGE_SIZE), cursor } : page ? { count: String(page.count), page: String(page.page) } : { limit: String(PIN_PAGE_SIZE) }) });
-  // The numbered page this request represents, when the listing is known to page by number.
-  let requestedPage: number | undefined;
   let r: Obj;
   if (from.page?.startsWith("c:")) {
     try {
       r = await list(at);
     } catch (err) {
-      // A refused cursor page continues the same listing by number when an earlier page reported numbered paging; without one
-      // (or when the numbered page is refused too) the kernel restarts or backs off on the accurate refusal.
+      // A refused cursor page continues by number only from a numbered position Slack itself supplied.
       if (!(err instanceof SlackError && err.code === "invalid_cursor" && saved)) throw err;
-      requestedPage = saved.page + 1;
-      r = await list(undefined, { page: requestedPage, count: saved.count });
+      r = await list(undefined, { page: saved.page + 1, count: saved.count });
     }
   } else if (from.page?.startsWith("p:")) {
-    requestedPage = Number(at);
-    r = await list(undefined, { page: requestedPage, count: saved?.count ?? PIN_PAGE_SIZE });
+    r = await list(undefined, { page: Number(at), count: saved?.count ?? PIN_PAGE_SIZE });
   } else {
-    r = await list();
+    // Start every listing by number, so Slack reports numbered paging and a refused cursor can fall back to the next page.
+    r = await list(undefined, { page: 1, count: PIN_PAGE_SIZE });
   }
   // A listing that is not whole proves nothing: a pin missing from it is not a pin removed.
   if (!Array.isArray(r.items)) throw new SlackError("reactions.list", "no_items");
@@ -842,11 +840,14 @@ async function pinsPage(env: Env, me: Me, from: From, state: State) {
     if (x.type === "message" && mine && str(x.channel) && str(m.ts)) found.add(`${String(x.channel)}:${String(m.ts)}`);
   }
   const next = str(isObj(r.response_metadata) ? r.response_metadata.next_cursor : undefined);
-  const paging = pagingOf(r.paging) ?? (saved && requestedPage !== undefined ? { ...saved, page: requestedPage } : undefined);
-  const numbered = paging && paging.page < paging.pages ? `p:${paging.page + 1}` : undefined;
-  const more = next ? `c:${next}` : numbered;
+  const paging = pagingOf(r.paging);
+  const numbered = paging && paging.pages !== null && paging.page < paging.pages ? `p:${paging.page + 1}` : undefined;
+  const more = numbered ?? (next ? `c:${next}` : undefined);
   const readAt = resumed ? Number(strings(state[key("readAt")])[0] ?? now) : now;
-  if (more) return { items: [], done: false as const, cursor: more, state: { set: { [key("found")]: [...found], [key("readAt")]: [String(readAt)], ...(paging ? { [key("paging")]: paging } : {}) } } };
+  if (more) {
+    const set: Record<string, Json> = { [key("found")]: [...found], [key("readAt")]: [String(readAt)], ...(paging ? { [key("paging")]: paging } : {}) };
+    return { items: [], done: false as const, cursor: more, state: { set, ...(!paging && saved ? { del: [key("paging")] } : {}) } };
+  }
   const held = new Set(Object.keys(state).filter((k) => k.startsWith(PIN)).map((k) => k.slice(PIN.length)));
   const initial = state.pinsRead === undefined;
   const items: Item[] = [];

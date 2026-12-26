@@ -120,6 +120,13 @@ function authBackoff(fails: number): number {
 // cadence; from it on it is backed off and its state is `needs_authorization`.
 type AuthState = AuthNeed & { fails: number; walk: Walk };
 
+// A page token a walk's listing already restarted from page 1 after, and how many times it has been refused (a repeated
+// refusal backs off instead of restarting again).
+type PageRefusal = { walk: Walk; page: string; refusals: number };
+
+/** The most distinct refused page tokens a walk's listing restarts from page 1 for before it backs off. */
+export const PAGE_RESTARTS = 4;
+
 // A history walk's frozen range. With `owed`, a recovery walk: it announces, its claim is fenced by `id`, it keeps the
 // ranges its reads could not serve (`lost`) and its own retry clock (`retryAt`, `fails`), so a failing walk never holds up
 // live intake. Without it, the silent re-baseline of a retired or empty scope (or the first-connect history window).
@@ -145,8 +152,8 @@ export type ScopeState = {
   // Owed (C1): the earliest unproven point not yet claimed by a walk; one merged range to now.
   owedFrom: Date | null;
   historyDays: number;
-  // Walks whose listing already restarted from page 1 after a refused pagination cursor: one restart per listing.
-  pageRestarts: Walk[];
+  // The page cursors each walk's listing already restarted from page 1 after, with how many times each was refused.
+  pageRefusals: PageRefusal[];
   // Where the baseline walk started (1970 for all history); kept after the walk ends.
   baselineFrom: Date | null;
   // A silent baseline's last page, kept while its scope is retired, so a reconnect resumes the walk instead of losing it.
@@ -232,6 +239,8 @@ export type ScopeEvent =
   | { kind: "repaired"; run: string; cursor: Cursor }
   // S4: a walk's page cursor was refused; its listing restarts from page 1 with the same head and no gap.
   | { kind: "restarted"; run: string; walk: Walk; page: string }
+  // S4: the same page cursor was refused again after its restart; the listing backs off without failing the scope.
+  | { kind: "pageRefused"; run: string; walk: Walk; page: string }
   // S4: the live cursor was refused; `live` is a fresh one from now, and everything since the last proven boundary is owed.
   | { kind: "relived"; run: string; live: Cursor; gap: Date | null }
   // A gap (C1): a reconnect, a pause, a connector's signal, an owner's or agent's replay "from T". Widens the owed range.
@@ -259,7 +268,8 @@ export type ScopeEvent =
   // S9: the pass ended; `unfinished` when a walk stopped before `done`.
   // `walkYieldMs`: a recovery walk yielded for its own clock, leaving live polling on its cadence.
   // `liveWaitMs`/`historyWaitMs`: how long a yielded walk of that kind is held; `delayMs`: the account's own wait.
-  | { kind: "ended"; run: string; unfinished: boolean; delayMs?: number; walkYieldMs?: number; liveWaitMs?: number; historyWaitMs?: number }
+  // `detail`: a non-error note recorded on the pass's ingest row (a vendor refusal the scope backed off from).
+  | { kind: "ended"; run: string; unfinished: boolean; delayMs?: number; walkYieldMs?: number; liveWaitMs?: number; historyWaitMs?: number; detail?: string }
   // S10: the run died without ending the pass.
   | { kind: "lost"; run: string }
   // A run that found its account paused before reading anything gives the scope back: no pass happened, so none is recorded,
@@ -279,6 +289,7 @@ export function emitsEvents(e: Pick<ScopeEvent, "kind"> & { walk?: Walk; done?: 
 const running = (s: ScopeState) => s.state === "starting" || s.state === "history" || s.state === "live" || s.state === "needs_authorization";
 // A scope past the bound: it waits on the owner and retries only on the backoff (or when they reconnect or reset it).
 const backedOff = (s: Pick<ScopeState, "auth">) => (s.auth?.fails ?? 0) >= AUTH_FAILS;
+const livePageRefusing = (s: Pick<ScopeState, "pageRefusals">) => s.pageRefusals.some((r) => r.walk === "live" && r.refusals >= 2);
 const minDate = (...ds: (Date | null | undefined)[]): Date | null => ds.reduce<Date | null>((m, d) => (d && (!m || d < m) ? d : m), null);
 // The debt a dropped walk owes back, folded into the owed range.
 const foldWalk = (s: Pick<ScopeState, "owedFrom" | "resync">): Date | null => minDate(s.owedFrom, s.resync?.owed ? new Date(s.resync.from) : null);
@@ -289,10 +300,11 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
       // A faster cadence (or a one-time scope made recurring) holds from now: a healthy idle scope waiting out the old, longer
       // wait is due by the new one. A failing or refused scope keeps its backoff.
       const due = new Date(now.getTime() + e.everyMs);
-      const sooner = e.everyMs > 0 && (s.everyMs === 0 || e.everyMs < s.everyMs) && (s.state === "live" || s.state === "history") && s.liveRun === null && s.fails === 0 && s.auth === null && (s.nextAt === null || s.nextAt > due);
+      const pageWait = s.nextAt !== null && s.nextAt > now && livePageRefusing(s);
+      const sooner = e.everyMs > 0 && (s.everyMs === 0 || e.everyMs < s.everyMs) && (s.state === "live" || s.state === "history") && s.liveRun === null && s.fails === 0 && s.auth === null && !pageWait && (s.nextAt === null || s.nextAt > due);
       // A first connect whose scopes an ordinary listing declared first still owes its Day-0 window: fold the debt in and
       // make a healthy idle scope walk it now.
-      const owed = e.owe ? { owedFrom: minDate(s.owedFrom, e.owe), baselineFrom: s.baselineFrom ?? e.owe, ...(s.liveRun === null && s.fails === 0 && s.auth === null ? { nextAt: minDate(s.nextAt, now) } : {}) } : {};
+      const owed = e.owe ? { owedFrom: minDate(s.owedFrom, e.owe), baselineFrom: s.baselineFrom ?? e.owe, ...(s.liveRun === null && s.fails === 0 && s.auth === null && !pageWait ? { nextAt: minDate(s.nextAt, now) } : {}) } : {};
       return { state: { ...s, retire: e.retire, historyDays: e.historyDays, everyMs: e.everyMs, ...(sooner ? { nextAt: due } : {}), ...owed }, effects: [] };
     }
     // A scope back from a disconnect keeps its activation, coverage and debt; any other restart is a fresh activation.
@@ -300,7 +312,7 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
     return {
       state: {
         state: "starting", retire: e.retire, liveSince: back ? s.liveSince : null, live: null, history: null, highCommitted: null, coveredTo: back ? s.coveredTo : null, seqFrom: null, liveAt: null, liveWakes: 0, historyRetryAt: null,
-        owedFrom: minDate(back ? s.owedFrom : null, e.owe), historyDays: e.historyDays, pageRestarts: [], baselineFrom: back ? s.baselineFrom : (e.owe ?? null), baselineCursor: back ? s.baselineCursor : null, everyMs: e.everyMs, resync: null, nextAt: now, liveRun: null, fails: 0,
+        owedFrom: minDate(back ? s.owedFrom : null, e.owe), historyDays: e.historyDays, pageRefusals: [], baselineFrom: back ? s.baselineFrom : (e.owe ?? null), baselineCursor: back ? s.baselineCursor : null, everyMs: e.everyMs, resync: null, nextAt: now, liveRun: null, fails: 0,
         lastError: null, auth: null, retiredAt: null,
       },
       effects: [],
@@ -319,7 +331,7 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
       const resume = hasHistory(s.historyDays) && s.baselineFrom?.getTime() === historyStart(s.historyDays, start).getTime() ? s.baselineCursor : null;
       const history = resume ?? (hasHistory(s.historyDays) && s.liveSince === null && s.owedFrom === null ? e.history : null);
       // `liveSince` is the instant before the live cursor was taken, so anything the cursor reads forward is news.
-      return { state: { ...s, state: history ? "history" : "live", live: e.live, seqFrom: null, history, pageRestarts: [], baselineCursor: null, baselineFrom: resume ? s.baselineFrom : history ? historyStart(s.historyDays, s.liveSince ?? e.liveSince) : s.baselineFrom, liveSince: s.liveSince ?? e.liveSince, fails: 0, lastError: null, auth: null }, effects: [] };
+      return { state: { ...s, state: history ? "history" : "live", live: e.live, seqFrom: null, history, pageRefusals: [], baselineCursor: null, baselineFrom: resume ? s.baselineFrom : history ? historyStart(s.historyDays, s.liveSince ?? e.liveSince) : s.baselineFrom, liveSince: s.liveSince ?? e.liveSince, fails: 0, lastError: null, auth: null }, effects: [] };
     }
     case "committed": {
       if (!mine || !running(s)) return { refused: "superseded" };
@@ -329,7 +341,7 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
       // and a page the module read nothing for is no answer at all.
       const clear = s.auth === null || (s.auth.walk === e.walk && !e.unread);
       // Only a live page proves a replaced live cursor; a walk's page leaves that mark.
-      let next: ScopeState = { ...s, fails: 0, lastError: e.walk === "history" && s.lastError === RELIVED ? RELIVED : null, pageRestarts: e.done ? withoutRestart(s.pageRestarts, e.walk) : s.pageRestarts, ...(clear ? { auth: null } : {}), ...(s.state === "needs_authorization" && clear ? { state: "live" as const } : {}) };
+      let next: ScopeState = { ...s, fails: 0, lastError: e.walk === "history" && s.lastError === RELIVED ? RELIVED : null, pageRefusals: e.done ? withoutRefusal(s.pageRefusals, e.walk) : s.pageRefusals, ...(clear ? { auth: null } : {}), ...(s.state === "needs_authorization" && clear ? { state: "live" as const } : {}) };
       const lost = e.lost ?? [];
       if (e.walk === "live") {
         const cursor = e.next ?? (s.live && e.done ? dropPage(s.live) : s.live);
@@ -358,7 +370,7 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
       if (!mine || s.state !== "history") return { refused: "superseded" };
       // The walk keeps its id and frozen range; only its page restarts.
       return {
-        state: { ...s, history: e.cursor, pageRestarts: withoutRestart(s.pageRestarts, "history") },
+        state: { ...s, history: e.cursor, pageRefusals: withoutRefusal(s.pageRefusals, "history") },
         effects: [
           { kind: "disposition", d: { outcome: "repaired", why: "the history cursor was refused; its walk restarts its page", detail: { walk: "history" } } },
           { kind: "ingest_run", status: "gap", detail: "history cursor refused; re-reading the walk's range from its start" },
@@ -371,15 +383,52 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
       if (!cursor) return { refused: "no cursor to restart" };
       // A pagination cursor is not the head: the head keeps its position and the listing restarts from page 1 in place.
       return {
-        state: { ...s, [e.walk === "live" ? "live" : "history"]: dropPage(cursor), pageRestarts: [...withoutRestart(s.pageRestarts, e.walk), e.walk] },
+        state: {
+          ...s,
+          [e.walk === "live" ? "live" : "history"]: dropPage(cursor),
+          pageRefusals: [...s.pageRefusals.filter((r) => !(r.walk === e.walk && r.page === e.page)), { walk: e.walk, page: e.page, refusals: 1 }],
+        },
         effects: [{ kind: "disposition", d: { outcome: "repaired", why: `the ${e.walk} page cursor was refused; its listing restarts from its first page`, detail: { walk: e.walk, page: e.page } } }],
+      };
+    }
+    case "pageRefused": {
+      if (!mine || !running(s)) return { refused: "superseded" };
+      const cursor = e.walk === "live" ? s.live : s.history;
+      if (!cursor) return { refused: "no cursor to restart" };
+      const walkRefusals = s.pageRefusals.filter((r) => r.walk === e.walk);
+      const prior = walkRefusals.find((r) => r.page === e.page);
+      const refusals = prior ? prior.refusals + 1 : Math.max(2, ...walkRefusals.map((r) => r.refusals + 1));
+      // The same page token was refused after its restart, or the listing hit its restart bound with a fresh token: drop
+      // the page so a later pass tries page 1 again, keep the refusal bounded, and back the scope off without a failure.
+      let pageRefusals: PageRefusal[];
+      if (prior !== undefined) {
+        pageRefusals = s.pageRefusals.map((r) => (r.walk === e.walk && r.page === e.page ? { ...r, refusals } : r));
+      } else if (walkRefusals.length < PAGE_RESTARTS) {
+        pageRefusals = [...s.pageRefusals, { walk: e.walk, page: e.page, refusals }];
+      } else {
+        const victim = walkRefusals.reduce((a, b) => (b.refusals < a.refusals ? b : a));
+        pageRefusals = s.pageRefusals.map((r) => (r.walk === victim.walk && r.page === victim.page ? { walk: e.walk, page: e.page, refusals } : r));
+      }
+      const retryAt = new Date(now.getTime() + backoff(refusals, s.everyMs));
+      return {
+        state: {
+          ...s,
+          [e.walk === "live" ? "live" : "history"]: dropPage(cursor),
+          pageRefusals,
+          ...(e.walk === "live"
+            ? { nextAt: retryAt }
+            : s.resync
+              ? { resync: { ...s.resync, retryAt: retryAt.toISOString() } }
+              : { historyRetryAt: retryAt }),
+        },
+        effects: [],
       };
     }
     case "relived": {
       if (!mine || !running(s)) return { refused: "superseded" };
       // The replacement reads forward from now; what the dead cursor had not proven is owed and read back by a walk.
       return {
-        state: { ...s, live: e.live, seqFrom: null, owedFrom: minDate(s.owedFrom, e.gap), lastError: RELIVED, pageRestarts: withoutRestart(s.pageRestarts, "live") },
+        state: { ...s, live: e.live, seqFrom: null, owedFrom: minDate(s.owedFrom, e.gap), lastError: RELIVED, pageRefusals: withoutRefusal(s.pageRefusals, "live") },
         effects: [
           { kind: "disposition", d: { outcome: "repaired", why: "the live cursor was refused and replaced; its gap is owed", detail: { walk: "live" } } },
           { kind: "ingest_run", status: "gap", detail: "live cursor refused; reading on from now and recovering the gap" },
@@ -390,7 +439,7 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
       const owedFrom = minDate(s.owedFrom, e.from);
       // A retired scope keeps the debt for its return; a running pass ends into it; an idle scope is due now unless a backoff holds.
       if (s.state === "retired" || s.liveRun !== null) return { state: { ...s, owedFrom }, effects: [] };
-      const waiting = backedOff(s) || s.state === "needs_authorization" || (s.fails > 0 && s.nextAt !== null && s.nextAt > now);
+      const waiting = backedOff(s) || s.state === "needs_authorization" || (s.nextAt !== null && s.nextAt > now && (s.fails > 0 || livePageRefusing(s)));
       return { state: { ...s, owedFrom, nextAt: waiting ? s.nextAt : minDate(s.nextAt, now) }, effects: [] };
     }
     case "claim": {
@@ -447,13 +496,13 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
       // The scope polls at its normal cadence now. A history walk it was partway through is dropped (the live cursor is still
       // good, so no range is lost).
       const state = s.state === "needs_authorization" ? "live" : s.state;
-      return { state: { ...s, state, auth: null, fails: 0, lastError: null, history: state === "history" ? s.history : null, resync: state === "history" ? s.resync : null, pageRestarts: state === "history" ? s.pageRestarts : withoutRestart(s.pageRestarts, "history"), nextAt: now }, effects: [] };
+      return { state: { ...s, state, auth: null, fails: 0, lastError: null, history: state === "history" ? s.history : null, resync: state === "history" ? s.resync : null, pageRefusals: state === "history" ? s.pageRefusals : withoutRefusal(s.pageRefusals, "history"), nextAt: now }, effects: [] };
     }
     case "expired": {
       if (!mine || !running(s) || !s.live) return { refused: "superseded" };
       // What the vendor no longer lists is recorded with its bounds; the scope reads on.
       return {
-        state: { ...s, state: s.state === "history" ? "live" : s.state, liveRun: null, nextAt: now, history: null, resync: null, pageRestarts: withoutRestart(s.pageRestarts, "history") },
+        state: { ...s, state: s.state === "history" ? "live" : s.state, liveRun: null, nextAt: now, history: null, resync: null, pageRefusals: withoutRefusal(s.pageRefusals, "history") },
         effects: [
           { kind: "disposition", d: { outcome: "window_expired", why: e.why, detail: { from: e.from, to: e.to } } },
           { kind: "event", event: "source.resync_needed", body: { from: e.from, to: e.to } },
@@ -466,7 +515,7 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
       // A kept cursor keeps its checkpoints.
       // A starting scope keeps any range it already owes (Day 0, or created after activation): its rebuild is a silent
       // baseline, and the recovery walk reads the debt afterward.
-      return { state: { ...s, state: e.history ? "history" : "live", liveSince: e.liveSince, live: e.live, seqFrom: e.kept ? s.seqFrom : null, liveAt: null, liveWakes: 0, historyRetryAt: null, history: e.history, pageRestarts: [], baselineCursor: null, baselineFrom: e.history ? new Date(e.from) : s.baselineFrom, resync: e.history ? { from: e.from, to: e.to, startedAt: now.toISOString() } : null, nextAt: now, liveRun: null, highCommitted: e.kept ? s.highCommitted : null, coveredTo: e.kept ? s.coveredTo : null, owedFrom: e.kept || s.state === "starting" ? s.owedFrom : null, fails: 0, lastError: null, auth: null, retiredAt: null }, effects: [] };
+      return { state: { ...s, state: e.history ? "history" : "live", liveSince: e.liveSince, live: e.live, seqFrom: e.kept ? s.seqFrom : null, liveAt: null, liveWakes: 0, historyRetryAt: null, history: e.history, pageRefusals: [], baselineCursor: null, baselineFrom: e.history ? new Date(e.from) : s.baselineFrom, resync: e.history ? { from: e.from, to: e.to, startedAt: now.toISOString() } : null, nextAt: now, liveRun: null, highCommitted: e.kept ? s.highCommitted : null, coveredTo: e.kept ? s.coveredTo : null, owedFrom: e.kept || s.state === "starting" ? s.owedFrom : null, fails: 0, lastError: null, auth: null, retiredAt: null }, effects: [] };
     }
     case "retired": {
       if (s.state === "retired") return { refused: "already retired" };
@@ -480,7 +529,7 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
       // A silent baseline in flight (no owed walk) keeps its cursor while the scope is retired: its return resumes the
       // walk, so the records it had not reached are still read. A purge forgets it with the rows.
       const baselineCursor = e.gap !== undefined && !e.purge && s.resync === null ? s.history : null;
-      return { state: { ...s, state: "retired", retiredAt: now, liveRun: null, nextAt: null, history: null, historyRetryAt: null, resync: null, pageRestarts: [], baselineCursor, auth: null, owedFrom }, effects };
+      return { state: { ...s, state: "retired", retiredAt: now, liveRun: null, nextAt: null, history: null, historyRetryAt: null, resync: null, pageRefusals: [], baselineCursor, auth: null, owedFrom }, effects };
     }
     case "ended": {
       if (!mine) return { refused: "superseded" };
@@ -509,7 +558,7 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
       const nextAt = next ? new Date(Math.max(next.getTime(), held, e.delayMs ? now.getTime() + e.delayMs : 0)) : next;
       const resync = until !== undefined && s.resync !== null ? { ...s.resync, retryAt: until.toISOString() } : s.resync;
       const historyRetryAt = until !== undefined && s.resync === null ? until : s.historyRetryAt;
-      return { state: { ...s, resync, historyRetryAt, liveRun: null, nextAt }, effects: [{ kind: "ingest_run", status: null, finished: !e.unfinished }] };
+      return { state: { ...s, resync, historyRetryAt, liveRun: null, nextAt }, effects: [{ kind: "ingest_run", status: null, ...(e.detail === undefined ? {} : { detail: e.detail }), finished: !e.unfinished }] };
     }
     case "released": {
       if (!mine) return { refused: "superseded" };
@@ -531,5 +580,5 @@ const dropPage = (c: Cursor): Cursor => {
   const { page: _page, ...rest } = c;
   return rest;
 };
-const withoutRestart = (restarts: readonly Walk[], walk: Walk): Walk[] => restarts.filter((w) => w !== walk);
+const withoutRefusal = (refusals: readonly PageRefusal[], walk: Walk): PageRefusal[] => refusals.filter((r) => r.walk !== walk);
 const maxDate = (a: Date | null, b: Date | null) => (a && b ? (a > b ? a : b) : (a ?? b));

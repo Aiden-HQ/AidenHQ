@@ -1669,6 +1669,7 @@ test("pins: a restarted listing discards pins seen on the abandoned pages", asyn
     api: async (method, params = {}) => {
       if (method !== "reactions.list") throw new Error(`no ${method}`);
       if (params.cursor === "p3") throw new SlackError(method, "invalid_cursor");
+      if (params.page === "3") throw new SlackError(method, "invalid_cursor");
       if (params.cursor === "p2") return { ok: true, items: [pin("C2", C2)], response_metadata: { next_cursor: "p3" } };
       listing++;
       // The abandoned listing saw C1 then C2; C2 is unpinned before the restarted listing reads C1 alone.
@@ -1710,6 +1711,7 @@ test("pins: a restarted listing never announces a pin the live feed already remo
       if (method !== "reactions.list") throw new Error(`no ${method}`);
       if (params.cursor === "p2") return { ok: true, items: [pin("C2", C2)], response_metadata: { next_cursor: "p3" } };
       if (params.cursor === "p3") throw new SlackError(method, "invalid_cursor");
+      if (params.page === "3") throw new SlackError(method, "invalid_cursor");
       listing++;
       return listing === 1
         ? { ok: true, items: [pin("C1", C1)], response_metadata: { next_cursor: "p2" } }
@@ -1729,7 +1731,32 @@ test("pins: a restarted listing never announces a pin the live feed already remo
   expect(restarted.page.items).toEqual([]);
 });
 
-test("pins: a refused cursor page continues through numbered paging and completes the listing", async () => {
+test("pins: a cursor-only page that is refused restarts rather than guessing a numbered page", async () => {
+  const C1 = "1701000400.000100";
+  const asks: Record<string, string>[] = [];
+  const env: Env = {
+    ...tapeEnv(),
+    api: async (method, params = {}) => {
+      if (method !== "reactions.list") throw new Error(`no ${method}`);
+      asks.push(params);
+      if (params.cursor === "p2") throw new SlackError(method, "invalid_cursor");
+      // The first page was asked by number, but Slack answered with only a cursor and no paging block.
+      return { ok: true, items: [pin("C1", C1)], response_metadata: { next_cursor: "p2" } };
+    },
+  };
+  const first = await fetchScope(env, "reactions:T1", from("reactions:T1"), {});
+  if (!("page" in first)) throw new Error("no page");
+  expect(first.page).toMatchObject({ done: false, items: [], next: { page: "c:p2" } });
+  // The cursor page is refused; without a numbered position from Slack the kernel must restart the listing.
+  const second = await fetchScope(env, "reactions:T1", from("reactions:T1", "c:p2"), held(first.page.state));
+  expect(second).toEqual({ cursorInvalid: true });
+  expect(asks).toEqual([
+    { full: "true", count: "200", page: "1" },
+    { full: "true", limit: "200", cursor: "p2" },
+  ]);
+});
+
+test("pins: numbered paging wins over a cursor in the same answer", async () => {
   const C1 = "1701000400.000100";
   const C2 = "1701000500.000100";
   const C3 = "1701000600.000100";
@@ -1739,7 +1766,6 @@ test("pins: a refused cursor page continues through numbered paging and complete
     api: async (method, params = {}) => {
       if (method !== "reactions.list") throw new Error(`no ${method}`);
       asks.push(params);
-      if (params.cursor === "p2") throw new SlackError(method, "invalid_cursor");
       if (params.page === "2") return { ok: true, items: [pin("C2", C2)], paging: { page: 2, pages: 3, count: 1 } };
       if (params.page === "3") return { ok: true, items: [pin("C3", C3)], paging: { page: 3, pages: 3, count: 1 } };
       return { ok: true, items: [pin("C1", C1)], response_metadata: { next_cursor: "p2" }, paging: { page: 1, pages: 3, count: 1 } };
@@ -1747,9 +1773,8 @@ test("pins: a refused cursor page continues through numbered paging and complete
   };
   const first = await fetchScope(env, "reactions:T1", from("reactions:T1"), {});
   if (!("page" in first)) throw new Error("no page");
-  expect(first.page).toMatchObject({ done: false, items: [], next: { page: "c:p2" } });
-  // The cursor page is refused; the same listing continues at numbered page 2 with the page size the first page reported.
-  const second = await fetchScope(env, "reactions:T1", from("reactions:T1", "c:p2"), held(first.page.state));
+  expect(first.page).toMatchObject({ done: false, items: [], next: { page: "p:2" } });
+  const second = await fetchScope(env, "reactions:T1", from("reactions:T1", "p:2"), held(first.page.state));
   if (!("page" in second)) throw new Error("no page");
   expect(second.page).toMatchObject({ done: false, items: [], next: { page: "p:3" } });
   const third = await fetchScope(env, "reactions:T1", from("reactions:T1", "p:3"), held(second.page.state, held(first.page.state)));
@@ -1761,8 +1786,7 @@ test("pins: a refused cursor page continues through numbered paging and complete
     { channel: "C3", ts: C3 },
   ]);
   expect(asks).toEqual([
-    { full: "true", limit: "200" },
-    { full: "true", limit: "200", cursor: "p2" },
+    { full: "true", count: "200", page: "1" },
     { full: "true", count: "1", page: "2" },
     { full: "true", count: "1", page: "3" },
   ]);
@@ -1778,7 +1802,7 @@ test("pins: a cursor page that answers without a paging block invents no numbere
       if (method !== "reactions.list") throw new Error(`no ${method}`);
       asks.push(params);
       if (params.cursor === "p2") return { ok: true, items: [pin("C2", C2)] };
-      return { ok: true, items: [pin("C1", C1)], response_metadata: { next_cursor: "p2" }, paging: { page: 1, pages: 3, count: 1 } };
+      return { ok: true, items: [pin("C1", C1)], response_metadata: { next_cursor: "p2" } };
     },
   };
   const first = await fetchScope(env, "reactions:T1", from("reactions:T1"), {});
@@ -1793,27 +1817,55 @@ test("pins: a cursor page that answers without a paging block invents no numbere
     { channel: "C2", ts: C2 },
   ]);
   expect(asks).toEqual([
-    { full: "true", limit: "200" },
+    { full: "true", count: "200", page: "1" },
     { full: "true", limit: "200", cursor: "p2" },
   ]);
 });
 
-test("pins: a refused cursor page with no numbered paging is an invalid cursor, never a guessed page", async () => {
+test("pins: a cursor-only page clears Slack's earlier numbered position before a later refusal", async () => {
   const C1 = "1701000400.000100";
+  const C2 = "1701000500.000100";
   const asks: Record<string, string>[] = [];
   const env: Env = {
     ...tapeEnv(),
     api: async (method, params = {}) => {
       if (method !== "reactions.list") throw new Error(`no ${method}`);
       asks.push(params);
-      if (params.cursor === "p2") throw new SlackError(method, "invalid_cursor");
-      return { ok: true, items: [pin("C1", C1)], response_metadata: { next_cursor: "p2" } };
+      if (params.cursor === "p3") throw new SlackError(method, "invalid_cursor");
+      if (params.cursor === "p2") return { ok: true, items: [pin("C2", C2)], response_metadata: { next_cursor: "p3" } };
+      // Slack supplied page 1 but no page count, then continued by cursor without any paging block.
+      return { ok: true, items: [pin("C1", C1)], response_metadata: { next_cursor: "p2" }, paging: { page: 1, pages: null, count: 200 } };
     },
   };
   const first = await fetchScope(env, "reactions:T1", from("reactions:T1"), {});
   if (!("page" in first)) throw new Error("no page");
-  expect(await fetchScope(env, "reactions:T1", from("reactions:T1", "c:p2"), held(first.page.state))).toEqual({ cursorInvalid: true });
-  expect(asks).toEqual([{ full: "true", limit: "200" }, { full: "true", limit: "200", cursor: "p2" }]);
+  expect(first.page).toMatchObject({ done: false, next: { page: "c:p2" } });
+  const second = await fetchScope(env, "reactions:T1", from("reactions:T1", "c:p2"), held(first.page.state));
+  if (!("page" in second)) throw new Error("no page");
+  expect(second.page).toMatchObject({ done: false, next: { page: "c:p3" } });
+  expect(second.page.state?.del).toEqual(["live.paging"]);
+  const state = held(second.page.state, held(first.page.state));
+  expect(state["live.paging"]).toBeUndefined();
+  expect(await fetchScope(env, "reactions:T1", from("reactions:T1", "c:p3"), state)).toEqual({ cursorInvalid: true });
+  expect(asks).toEqual([
+    { full: "true", count: "200", page: "1" },
+    { full: "true", limit: "200", cursor: "p2" },
+    { full: "true", limit: "200", cursor: "p3" },
+  ]);
+});
+
+test("pins: a refused cursor page with no known paging is an invalid cursor, never a guessed page", async () => {
+  const asks: Record<string, string>[] = [];
+  const env: Env = {
+    ...tapeEnv(),
+    api: async (method, params = {}) => {
+      if (method !== "reactions.list") throw new Error(`no ${method}`);
+      asks.push(params);
+      throw new SlackError(method, "invalid_cursor");
+    },
+  };
+  expect(await fetchScope(env, "reactions:T1", from("reactions:T1", "c:p2"), {})).toEqual({ cursorInvalid: true });
+  expect(asks).toEqual([{ full: "true", limit: "200", cursor: "p2" }]);
 });
 
 test("pins: a refused numbered page is an invalid cursor too, never a loop", async () => {
@@ -1821,13 +1873,14 @@ test("pins: a refused numbered page is an invalid cursor too, never a loop", asy
     ...tapeEnv(),
     api: async (method, params = {}) => {
       if (method !== "reactions.list") throw new Error(`no ${method}`);
-      if (params.cursor === "p2" || params.page !== undefined) throw new SlackError(method, "invalid_cursor");
+      if (params.cursor === "p2" || params.page === "2") throw new SlackError(method, "invalid_cursor");
       return { ok: true, items: [pin("C1", "1701000400.000100")], response_metadata: { next_cursor: "p2" }, paging: { page: 1, pages: 2, count: 1 } };
     },
   };
   const first = await fetchScope(env, "reactions:T1", from("reactions:T1"), {});
   if (!("page" in first)) throw new Error("no page");
-  expect(await fetchScope(env, "reactions:T1", from("reactions:T1", "c:p2"), held(first.page.state))).toEqual({ cursorInvalid: true });
+  expect(first.page).toMatchObject({ done: false, items: [], next: { page: "p:2" } });
+  expect(await fetchScope(env, "reactions:T1", from("reactions:T1", "p:2"), held(first.page.state))).toEqual({ cursorInvalid: true });
 });
 
 test("with nobody to attest as the owner, nothing is announced as theirs", async () => {
