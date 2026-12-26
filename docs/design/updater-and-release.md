@@ -30,8 +30,9 @@ The release image, the updater, how module services are placed, and what the ker
   10 minutes, beside the loop and never failing it. Each problem its tables show (an enabled official module refused at load, a connection
   connected under the release before and not after, half an hour in and on two passes in a row so a one-pass blip is not filed
   (`core.upgrade_baseline`, kept by every pass; on the first release with the check, the last status events), a schedule that should
-  run two hours past its slot, five or more failed or refused runs of one kind in one module (a refusal for changed authority or a
-  run stopped by its task's spend cap is not one)) is one
+  run two hours past its slot, five or more failed or refused runs of one kind in one module (a refusal for changed authority, a
+  run stopped by its task's spend cap, or one whose last model call failed at the provider or on the network is not one; the
+  line counts the rest by cause)) is one
   `upgrade.problem` event, kept once per fingerprint (`product-bug:upgrade-<kind>-<subject>`) per release in
   `core.upgrade_problems`. Its words are built from a closed vocabulary: official modules, connections, settings and routines
   by name, and an official module's load error with quoted text taken out. An enabled

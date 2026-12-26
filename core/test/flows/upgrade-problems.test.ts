@@ -1763,6 +1763,42 @@ test("five harness-failed runs of a module raise its harness_failed problem, not
   expect(problems).toEqual(["product-bug:upgrade-runs-fleet-steward-harness-failed"]);
 }, 30_000);
 
+test("runs failed by a provider or network outage raise no upgrade problem; a refused request does, with its cause", async () => {
+  const w = await world();
+  close = w.close;
+  const owner: Q = async (sql, p = []) => (await w.db.owner.pool.query(sql, p)).rows;
+  await opened(owner);
+  await owner("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'fleet-steward', 'official', 'd', 'loaded')", [w.ws]);
+  const agent = await w.agent("fleet-steward", false, "fleet-steward");
+  const task = await w.task(agent, { title: "a task whose model calls fail" });
+  // Beside the box's own envelope, which is no model call; a call may name no model.
+  const lastCall = (outcome: string | null, status: number | null, provider = "openrouter") =>
+    w.q("insert into core.spend (workspace_id, attempt_id, effect_key, step, status, cost_usd, component, outcome, http_status, provider, at) values ($1, $2, $2, 'run', 'settled', 0, null, $3, $4, $5, clock_timestamp()), ($1, $2, $2 || ':box', 'run', 'settled', 0, 'sandbox', null, null, null, clock_timestamp() + interval '1 second')", [w.ws, `upgrade-problems:${attempt}`, outcome, status, provider]);
+  for (let i = 0; i < 6; i++) {
+    await failedRun(w, agent, task, "the harness failed: stream disconnected", { code: "harness_failed" });
+    await lastCall("transient", null);
+    await failedRun(w, agent, task, "the provider did not answer", { code: "provider" });
+    await lastCall("ambiguous", null);
+  }
+  const now = new Date();
+  const check = upgradeProblems({ store: w.core.store, ws: w.ws, owner: ownerNotice(w.core.store, w.ws, "info"), repo: () => "Aiden-HQ/AidenHQ", now: () => now });
+  const logs = async () => (await w.q("select body->>'log' as l from events.log where kind = 'upgrade.problem'")).map((r) => r.l);
+  await check.run(RELEASE, PRODUCT);
+  expect(await logs()).toEqual([]);
+  // The Claude plan reads any end it doesn't know as `transient`: that may be the release's.
+  for (const [outcome, provider] of [["request"], ["request"], ["request"], ["transient", "claude"], ["transient", "claude"]] as const) {
+    await failedRun(w, agent, task, "the harness failed: the provider refused the request", { code: "harness_failed" });
+    await lastCall(outcome, 400, provider);
+  }
+  // A run that ended while its retry was still out did not end on the failure before it.
+  await failedRun(w, agent, task, "the harness failed: codex app-server exited", { code: "harness_failed" });
+  await lastCall("transient", null);
+  await lastCall(null, null);
+  now.setTime(now.getTime() + 11 * MIN);
+  await check.run(RELEASE, PRODUCT);
+  expect(await logs()).toEqual(["6 runs ended harness_failed since the update (model_error: 5, harness_exit: 1)"]);
+}, 30_000);
+
 // 2026-12-12: a held "file it" link outlived its problem. `tell()` records an `info` notice for the digest; the digest must
 // re-check it at the flush, because the update loop's last pass can be ten minutes earlier. Synthetic data.
 const holdToday = (w: HostWorld) =>
