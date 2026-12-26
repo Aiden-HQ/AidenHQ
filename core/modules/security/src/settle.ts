@@ -11,7 +11,7 @@ export type Plan = {
   unverified: { target: string; why: string }[];
   skipped: { target: string; why: string }[];
   stale: string | null;
-  /** Set when a fresh batch listed targets and scanned none: the pass is recorded failed, though its retirements stand. */
+  /** Set when the anchor check failed, or a fresh batch did not scan the host or any target: the pass is recorded failed, though what it did settle stands. */
   failure: string | null;
 };
 
@@ -88,10 +88,14 @@ export function settle(result: ScanResult, present: readonly string[], nowMs: nu
       }
     }
   }
+  const host = plan.skipped.find((s) => s.target === "host");
   if (anchorPrefix) {
     plan.failure = `failed: ${anchorPrefix}; host and image findings are unverified`;
   } else if (fresh && clean.size === 0 && plan.skipped.length > 0) {
     plan.failure = `failed: no target scanned (${plan.skipped.length} targets: ${[...new Set(plan.skipped.map((s) => causeOf(s.why)))].slice(0, 5).join(", ")})`;
+  } else if (fresh && host) {
+    // Another target's clean scan says nothing of the server's own packages.
+    plan.failure = `failed: the host was not scanned (${causeOf(host.why)}); its findings are unverified`;
   }
   return plan;
 }
