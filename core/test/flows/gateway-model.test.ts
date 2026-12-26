@@ -928,6 +928,36 @@ test("an upstream that drops a required tool argument is asked around once, and 
   expect(w.or.requests[2]?.body["provider"]).toEqual({ ...ZDR_ROUTING, ignore: ["badhost"] });
 });
 
+test("a call repeated for the same answer moves the run to another upstream, once per repeat", async () => {
+  const w = await world();
+  // `calls`: how many tool calls the run made, the last `n` of them the same.
+  const streak = (calls: number, n: number) => w.db.owner.pool.query("update core.sandboxes set run_state = jsonb_build_object('calls', $1::int, 'streak', jsonb_build_object('call', 'c', 'answer', 'a', 'n', $2::int))", [calls, n]);
+  const mcp = { ...fnCall("c", "intake_decide", "{}"), namespace: "mcp__aidenhq" };
+  const reply = (id: string, item: Record<string, unknown> = mcp) => ({ ...sse({ type: "response.created", response: { id } }, { type: "response.output_item.done", item }, { type: "response.completed", response: { id, usage: { input_tokens: 1, output_tokens: 1, cost: 0.01 } } }), headers: { "x-generation-id": id } });
+  const ask = async () => void (await (await w.post("/api/v1/responses", { model: MODEL, input: "a", stream: true })).text());
+  w.or.served("gen-r1", "BadHost", "badhost");
+  w.or.served("gen-r2", "GoodHost", "goodhost");
+  const noRoute = { status: 404, body: JSON.stringify({ error: { code: 404, message: "No allowed providers" } }) };
+  w.or.reply(reply("gen-r1"), reply("gen-review", fnCall("s", "exec_command", "{}")), reply("gen-r2"), reply("gen-r2"), noRoute, reply("gen-r4"), reply("gen-r5"));
+  // A first answer is no repeat.
+  await streak(1, 1);
+  await ask();
+  // Another answer of the run's (a shell call, a self-review) is not where the repeat came from.
+  await ask();
+  await streak(2, 2);
+  await ask();
+  // The harness's own tools leave the streak as it was: the upstream that took over is kept.
+  await ask();
+  const sent = () => w.or.requests.map((r) => r.body["provider"]);
+  const bad = { ...ZDR_ROUTING, ignore: ["badhost"] };
+  expect(sent()).toEqual([ZDR_ROUTING, ZDR_ROUTING, bad, bad]);
+  // The same call repeated in a later streak is a new repeat. With no upstream left the run takes any, and does not try this repeat again.
+  await streak(5, 2);
+  await ask();
+  await ask();
+  expect(sent().slice(4)).toEqual([{ ...ZDR_ROUTING, ignore: ["badhost", "goodhost"] }, ZDR_ROUTING, ZDR_ROUTING]);
+});
+
 test("a re-ask no upstream can serve replays the first answer and leaves the model available", async () => {
   const w = await world({ gw: { holdMs: 2_000 } });
   const ns = (n: number) => ({ type: "namespace", name: "mcp__aidenhq", tools: Array.from({ length: n }, (_, i) => ({ type: "function", name: `t${i}`, parameters: { type: "object", properties: {} } })) });
