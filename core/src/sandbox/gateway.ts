@@ -109,6 +109,8 @@ function usageTap(sse: boolean, onGeneration: (id: string) => Promise<void>, onF
   // The tools an answer called without the arguments their schemas require, by name.
   const lost: string[] = [];
   const checked = new Set<string>();
+  // The answer called one of the kernel's own tools, which a harness lists as its MCP server's.
+  let called = false;
   // Events that are not a failure: a stream that sent any may be running at the vendor, ids or no ids (a plan names none of ours).
   let started = 0;
   let tokened = false;
@@ -161,6 +163,7 @@ function usageTap(sse: boolean, onGeneration: (id: string) => Promise<void>, onF
       const id = typeof it["call_id"] === "string" ? it["call_id"] : `#${lost.length}:${String(it["name"])}`;
       if (checked.has(id)) continue;
       checked.add(id);
+      called ||= String(it["namespace"] ?? it["name"]).startsWith("mcp__");
       if (needs.has(`${typeof it["namespace"] === "string" ? it["namespace"] : ""}/${String(it["name"])}`) && noArguments(it["arguments"])) lost.push(String(it["name"]));
     }
     if (failure && !errored && !whole) started++;
@@ -206,6 +209,7 @@ function usageTap(sse: boolean, onGeneration: (id: string) => Promise<void>, onF
     unbilled,
     failure: () => failedData,
     lost: () => lost,
+    called: () => called,
     // A stream's final usage has arrived, or the vendor refused it (the answer's billing is known before its last event goes on).
     reported: () => usage !== undefined || unbilled(),
     end(): Promise<{ gen: string | undefined; usage: Usage | undefined; unbilled: boolean }> {
@@ -413,10 +417,8 @@ const pause = (ms: number, signal: AbortSignal) =>
   });
 
 // The answer as it ended: what the hold needs to judge it, read after the body is drained.
-type Inspect = () => { generation: string | undefined; lost: string[]; failure: string | undefined };
-// `answer`: its generation, known once its headers or stream name it.
-type Answer = { generation?: string };
-type Out = { res: Response; inspect?: Inspect; answer?: Answer } | { retry: { afterMs?: number | undefined } } | { reask: true };
+type Inspect = () => { generation: string | undefined; lost: string[]; called: boolean; failure: string | undefined };
+type Out = { res: Response; inspect?: Inspect } | { retry: { afterMs?: number | undefined } } | { reask: true };
 
 export async function forwardModel(call: { confirm?: boolean; env: SpendRef; models: readonly string[] | null; route: ModelRoute; req: Request; token: string; web?: boolean; toolless?: boolean; provider?: BoxProvider; affinity?: string; repeat?: string; paused?(p: Pause): Promise<void>; failed?(kind: ModelErrorKind, message: string): Promise<void>; refused?(code: string, why: string): Promise<void>; admitted?(): Promise<void> }, d: GatewayDeps): Promise<Response> {
   const { env, models, route, req } = call;
@@ -468,17 +470,15 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
   // its answer is held and asked around once. A request that carried `deferred_tools` stays on the pass-through path.
   const mayLose = provider === "openrouter" && route === "responses" && needs.size > 0;
   const read = (status: number, text: string): Classified => d.classify?.(provider, status, text) ?? byStatus(status, text);
-  if (call.repeat !== undefined && key && LEARNED.get(avoidKey)?.repeat !== call.repeat) {
-    await avoidRepeating(key);
+  if (call.repeat !== undefined && key && AVOIDED.get(avoidKey)?.repeat !== call.repeat) {
+    await avoidRepeating(call.repeat, key);
     if (req.signal.aborted) return error(499, "client_closed_request", "the client closed the request");
-    learn(avoidKey, { repeat: call.repeat });
   }
   for (let n = 1; ; ) {
     const out = await attempt();
     if ("res" in out) {
       // A confirming probe that the provider took clears what the first probe remembered: the model is back.
       if (call.confirm && out.res.ok) memory.remove(scope("unavailable"), model);
-      if (key && out.res.ok) learn(avoidKey, { answer: out.answer });
       if (mayLose && body["deferred_tools"] === undefined && out.res.ok && out.res.body && out.inspect) return await askAround(out.res, out.res.body, out.inspect);
       return out.res;
     }
@@ -493,12 +493,12 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
 
   // An upstream can drop part of a call's arguments (a field inside a list), which no schema check here sees: the model means the
   // whole call, the tool answers the same refusal, and the caller's affinity keeps it on that upstream. Once per repeat, since the
-  // harness's own tools do not end one.
-  async function avoidRepeating(bearer: string): Promise<void> {
-    const generation = LEARNED.get(avoidKey)?.answer?.generation;
+  // harness's own tools do not end one; an upstream OpenRouter did not name is asked for again on the next call.
+  async function avoidRepeating(repeat: string, bearer: string): Promise<void> {
+    const generation = CALLED.get(avoidKey);
     const upstream = generation ? await servedBy({ upstream: d.upstream ?? OPENROUTER, key: bearer, generation, deadlineMs: 5_000, signal: req.signal }) : undefined;
-    if (!upstream) return;
-    rememberAvoided(avoidKey, upstream);
+    if (!upstream || req.signal.aborted) return;
+    rememberAvoided(avoidKey, upstream, repeat);
     log("warn", "sandbox gateway", `${upstream} wrote the same tool call again for the same answer: this run avoids it from now on`);
   }
 
@@ -514,7 +514,7 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
       return replay(first, held);
     }
     if (req.signal.aborted) return replay(first, held);
-    const avoid = [...new Set([...(LEARNED.get(avoidKey)?.upstreams ?? []), upstream])];
+    const avoid = [...new Set([...(AVOIDED.get(avoidKey)?.upstreams ?? []), upstream])];
     const second = await attempt(avoid, true, d.holdMs ?? HOLD_MS);
     // No other upstream would take it (or the retry failed): the first answer goes on, and the run keeps its routing.
     if (!("res" in second) || !second.res.ok || !second.res.body) {
@@ -532,7 +532,8 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
       return replay(first, held);
     }
     rememberAvoided(avoidKey, upstream);
-    learn(avoidKey, { answer: second.answer });
+    const now = second.inspect?.();
+    if (now?.called && now.generation) remember(CALLED, avoidKey, now.generation);
     log("warn", "sandbox gateway", `${upstream} answered a tool call without its required arguments; asked again without it, and this run avoids it from now on`);
     return replay(second.res, retried);
   }
@@ -553,7 +554,7 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
       return { res: provider === "openrouter" ? error(503, "no_upstream_key", "no OpenRouter key is set for this install") : error(503, "no_provider", `this kernel serves no ${provider} calls`) };
     }
     // ZDR is written last, so nothing in the body can unset it; the run's learned upstreams are ignored beside it.
-    const ignored = [...new Set([...(LEARNED.get(avoidKey)?.upstreams ?? []), ...avoid])];
+    const ignored = [...new Set([...(AVOIDED.get(avoidKey)?.upstreams ?? []), ...avoid])];
     const sent = provider === "openrouter" ? { ...body, provider: { ...ZDR_ROUTING, ...(ignored.length ? { ignore: ignored } : {}) } } : body;
     const t0 = Date.now();
     let firstAt: number | undefined;
@@ -592,10 +593,9 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
     const cut = new AbortController();
     const limit = deadlines({ firstMs, idleMs: d.idleMs ?? STREAM_IDLE_MS, cut: () => cut.abort(new Error("the model's stream went quiet")) });
     let generation: string | undefined;
-    const answer: Answer = {};
     const stamp = async (id: string) => {
       if (generation) return;
-      generation = answer.generation = id;
+      generation = id;
       await d.store.tx((tx) => stampGeneration(tx, c, id));
     };
 
@@ -656,7 +656,7 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
       // A no-route answer may be this run's own learned exclusion's doing (the only other upstream is down): forget the
       // learned upstreams and ask once more without them, rather than ending the run on a route it could still take.
       if (kind === "model_unavailable" && !quiet && ignored.length) {
-        learn(avoidKey, { upstreams: [] });
+        forgetAvoided(avoidKey);
         return { reask: true };
       }
       // Our own exclusion may be the only reason a route is gone: that is not the model's account-wide availability.
@@ -688,6 +688,8 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
     const settleOutcome = (): string => outcomeOf(false);
     const finish = async () => {
       const { usage, unbilled } = await tap.end();
+      // A fallback's answer counts once it is the one the box gets.
+      if (key && !quiet && generation && tap.called()) remember(CALLED, avoidKey, generation);
       if (tap.lost().length) void recordLostArguments(d.store, env.ws, { affinity: call.affinity, model, tools: tap.lost(), offered: functionCount(body["tools"]) });
       if (usage) {
         const p = d.price(model, provider);
@@ -762,7 +764,7 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
           // A no-route failure in the stream may be this run's own learned exclusion's doing: ask once more without them.
           if (r.kind === "model_unavailable" && !quiet && ignored.length) {
             await d.store.tx((tx) => releaseUnstarted(tx, c, rec(r.kind, res.status)));
-            learn(avoidKey, { upstreams: [] });
+            forgetAvoided(avoidKey);
             return { reask: true };
           }
           if (lowerBound(r)) {
@@ -856,25 +858,26 @@ export async function forwardModel(call: { confirm?: boolean; env: SpendRef; mod
     // A non-streamed answer has no first output: its one deadline is for the whole body, and `settle` ends it.
     return {
       res: new Response(stream, { status: res.status, headers: { "content-type": res.headers.get("content-type") ?? (streamed ? "text/event-stream" : "application/json"), "cache-control": "no-cache" } }),
-      inspect: () => ({ generation, lost: tap.lost(), failure }),
-      answer,
+      inspect: () => ({ generation, lost: tap.lost(), called: tap.called(), failure }),
     };
   }
 }
 
-// What each run learned (keyed by its envelope): the upstreams it avoids, from its own lost-argument answers and repeated calls, the
-// last answer it was given and the last repeat acted on. The run heard from longest ago is forgotten past the cap.
-type Learned = { upstreams: string[]; answer?: Answer | undefined; repeat?: string | undefined };
-const LEARNED = new Map<string, Learned>();
-const LEARNED_MAX = 1000;
-function learn(key: string, now: Partial<Learned>): void {
-  const next = { upstreams: [], ...LEARNED.get(key), ...now };
-  LEARNED.delete(key);
-  LEARNED.set(key, next);
-  if (LEARNED.size > LEARNED_MAX) LEARNED.delete(LEARNED.keys().next().value ?? "");
+// Kept per run, keyed by its envelope; the run heard from longest ago is forgotten past the cap.
+const RUNS_MAX = 1000;
+function remember<T>(runs: Map<string, T>, key: string, now: T): void {
+  runs.delete(key);
+  runs.set(key, now);
+  if (runs.size > RUNS_MAX) runs.delete(runs.keys().next().value ?? "");
 }
+// The generation that last called one of the kernel's tools: the one a repeated call came from.
+const CALLED = new Map<string, string>();
+// The upstreams a run avoids, learned from its own lost-argument answers and repeated calls (`repeat`: the last one acted on).
+const AVOIDED = new Map<string, { upstreams: string[]; repeat?: string | undefined }>();
 // Merged with what the run learned meanwhile (another call may have retried at the same time).
-const rememberAvoided = (key: string, upstream: string): void => learn(key, { upstreams: [...new Set([...(LEARNED.get(key)?.upstreams ?? []), upstream])] });
+const rememberAvoided = (key: string, upstream: string, repeat = AVOIDED.get(key)?.repeat): void =>
+  remember(AVOIDED, key, { upstreams: [...new Set([...(AVOIDED.get(key)?.upstreams ?? []), upstream])], repeat });
+const forgetAvoided = (key: string): void => remember(AVOIDED, key, { upstreams: [], repeat: AVOIDED.get(key)?.repeat });
 
 // Text the model writes for a reader ends the hold at once (its harness shows it live): that answer goes on unjudged.
 const VISIBLE_TEXT = "response.output_text.delta";
