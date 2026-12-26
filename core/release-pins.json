@@ -3,7 +3,7 @@
     "postgres": "docker.io/pgvector/pgvector@sha256:63e9cea029fb69c2afb405eadc3e39e40d0619028d7745d203c04fd3352d3f2d",
     "caddy": "docker.io/library/caddy@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7",
     "monitoring-node-exporter": "ghcr.io/aiden-hq/monitoring-node-exporter@sha256:c64813deb96799a16c747330ff24280733d12f30166ab76f4a22edfe24493f80",
-    "monitoring-cadvisor": "ghcr.io/aiden-hq/monitoring-cadvisor@sha256:dd6539635934799a0a4e6e3039286b8079d2ac5cd2465a7046cab7d08e28f9da",
+    "monitoring-cadvisor": "ghcr.io/aiden-hq/monitoring-cadvisor@sha256:9256e5d548fe108c156f6cd3e1ef87f90b001488aa54c7278ff2eae4c43cc2be",
     "monitoring-mcp-grafana": "ghcr.io/aiden-hq/monitoring-mcp-grafana@sha256:086877001fc273a580809844b3a3f754d81014ace8aa3a3150dfab54309ac99b"
   },
   "foreign": {

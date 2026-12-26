@@ -117,7 +117,7 @@ services:
       - --collector.filesystem.mount-points-exclude=^/(dev|proc|run|sys|var/lib/docker/.+|var/lib/containerd/.+|home/.+/\.config/aidenhq)($|/)
     limits: { memory: 128m, cpus: 0.5 }
   cadvisor:
-    image: ghcr.io/aiden-hq/monitoring-cadvisor@sha256:dd6539635934799a0a4e6e3039286b8079d2ac5cd2465a7046cab7d08e28f9da
+    image: ghcr.io/aiden-hq/monitoring-cadvisor@sha256:9256e5d548fe108c156f6cd3e1ef87f90b001488aa54c7278ff2eae4c43cc2be
     port: 8080
     command:
       - --docker_only=false
