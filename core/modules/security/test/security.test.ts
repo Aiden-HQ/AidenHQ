@@ -77,6 +77,19 @@ test("a pass that scanned no target is recorded failed and keeps the findings it
   expect(status.ok.open).toEqual({ high: 1 });
 });
 
+test("a host inventory that failed beside a clean target fails the pass and keeps the host's findings; the clean target still settles", async () => {
+  h = await fresh();
+  const host = finding({ target: "host", target_kind: "host", finding_id: "h1" });
+  const repo = finding({ target: "repo:instance", target_kind: "repo", finding_id: "r1" });
+  const pass = (hostScan: Record<string, unknown>, repoFindings: unknown[]) => ({ finishedAt: FRESH, imagesComplete: true, targets: [{ target: "host", ...hostScan }, { target: "repo:instance", findings: repoFindings }], zerowire: [] });
+  const present = () => rows(h, "select target, present from mod_security.findings order by target");
+  expect(await scanned(h, pass({ findings: [host] }, [repo]))).toMatchObject({ ok: { failure: null } });
+  expect(await scanned(h, pass({ error: "host could not inventory host: 502 Bad Gateway" }, []))).toMatchObject({ ok: { failure: "failed: the host was not scanned (502 Bad Gateway); its findings are unverified" } });
+  expect(await present()).toEqual([{ target: "host", present: true }, { target: "repo:instance", present: false }]);
+  expect(await scanned(h, pass({ findings: [] }, []))).toMatchObject({ ok: { failure: null } });
+  expect(await present()).toEqual([{ target: "host", present: false }, { target: "repo:instance", present: false }]);
+});
+
 test("an image absent from a complete batch retires, against its replacement when one was scanned", async () => {
   h = await fresh();
   const old = "image:aidenhq/board:1";
