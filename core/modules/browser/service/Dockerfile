@@ -1,7 +1,7 @@
 # Built from core/modules: one headed Chromium with a kept profile, its screen on a unix-socket VNC server, and what stands in front of
 # it as the only way in. Two services run this image: the browser module's bridge (the default command) and the calls module's Meet
 # service, which adds a sound server and the speech model's runtime (sherpa-onnx).
-FROM oven/bun:1.5.0@sha256:01967713f1169462f5d7a800801b3371a1061262bb44b9425a9049cee5d8eed8 AS bun
+FROM oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 AS bun
 
 FROM bun AS deps
 WORKDIR /app

@@ -3,7 +3,7 @@
 # (`docker buildx build --file core/Dockerfile .`) for linux/amd64 and linux/arm64; ENTRYPOINT is `aidenhq` (core/bin/aidenhq.ts).
 # Pins: the base by its multi-arch index digest (Bun 1.4.5 on Debian 13). Debian packages take the distro's security upgrade at build time,
 # except the bounded no-DSA curl exception in the final stage.
-FROM oven/bun:1.5.0@sha256:01967713f1169462f5d7a800801b3371a1061262bb44b9425a9049cee5d8eed8 AS base
+FROM oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 AS base
 
 # The Board web, built once.
 FROM base AS web

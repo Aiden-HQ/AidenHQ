@@ -1,6 +1,6 @@
 # The runner's test image: the real runner and hooks on a small base, with the fake harness named by AIDENHQ_HARNESS_MODULE.
 # Built from the repository root by core/test/sandbox/runner.test.ts. No model, no Chrome, no toolchains.
-FROM oven/bun:1.5.0@sha256:01967713f1169462f5d7a800801b3371a1061262bb44b9425a9049cee5d8eed8
+FROM oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18
 RUN apt-get update && apt-get install -y --no-install-recommends git libnss-wrapper && rm -rf /var/lib/apt/lists/*
 WORKDIR /opt/aidenhq
 COPY core/image/runtime/package.json core/image/runtime/bun.lock core/image/runtime/bunfig.toml ./

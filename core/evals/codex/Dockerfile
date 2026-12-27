@@ -4,7 +4,7 @@
 # Codex's shell runs in the box itself. No recording holds a shell line, so the commands that read outside the box (gh, curl,
 # wget) are not here; the box's read tools a Codex line uses (rg, jq, ps) and git are, as in the product's image.
 FROM node:24.24.0-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS node
-FROM oven/bun:1.5.0@sha256:01967713f1169462f5d7a800801b3371a1061262bb44b9425a9049cee5d8eed8
+FROM oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18
 ARG SECURITY_REFRESH=unset
 RUN apt-get update --error-on=any && apt-get upgrade -y --with-new-pkgs && apt-get install -y --no-install-recommends git libnss-wrapper ripgrep jq procps && rm -rf /var/lib/apt/lists/*
 COPY --from=node /usr/local /usr/local
