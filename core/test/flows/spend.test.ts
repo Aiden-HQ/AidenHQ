@@ -798,7 +798,16 @@ test("the meter reads the money spent again after a minute; a call in flight nev
   const x = await fresh();
   let clock = Date.now();
   let reads = 0;
-  const meter = spendMeter(x.db.store, async (tx, lim) => ((reads += 1), readTotals(tx, lim)), { now: () => clock });
+  const held = Promise.withResolvers<void>();
+  const meter = spendMeter(
+    x.db.store,
+    async (tx, lim) => {
+      reads += 1;
+      if (reads === 2) await held.promise;
+      return readTotals(tx, lim);
+    },
+    { now: () => clock },
+  );
   const l: Limits = { dayUsd: 1, monthUsd: 100, timezone: sameDayZone(), meter };
   const total = async () => (await x.db.store.tx((tx) => meter.totals(tx, l))).day;
   expect(await keyed(x, "a", 5, l)).toMatchObject({ fresh: true });
@@ -809,7 +818,9 @@ test("the meter reads the money spent again after a minute; a call in flight nev
   expect(await total()).toBe(0);
   clock += 1_000;
   await total();
-  await meter.reconcile(l);
+  const joined = meter.reconcile(l);
+  held.resolve();
+  await joined;
   expect(await total()).toBeCloseTo(1.2, 6);
   expect(await keyed(x, "c", 0.01, l)).toMatchObject({ code: "spend_limit" });
   expect(reads).toBe(2);
