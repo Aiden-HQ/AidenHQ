@@ -44,6 +44,7 @@ routines:
     title: Grade closed tasks
     agent: grader
     concurrency: skip_if_active
+    # Its next runs read its last messages: a verdict repeated there becomes the pattern for the ones after it.
     description: |
-      Each input is a task that just closed. Grade it as your handbook says, then finish with a count line.
+      Each input is a task that just closed. Grade it as your handbook says, then finish with how many you graded and nothing else.
     event: { connection: core, resource: "*", kind: [task.done], data: { holds_write: false, reported: true, last_run: done } }
