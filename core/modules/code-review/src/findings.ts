@@ -34,7 +34,9 @@ export function answerOf(body: string): { word: Word; reason: string } | undefin
   return word && REASON.test(reason.replace(/^in\s+[0-9a-f]{7,40}\s*:/i, "")) ? { word, reason } : undefined;
 }
 
-const normalizeReason = (reason: string): string => reason.trim().replace(LEADING_WORD, "");
+const stripAnswerPrefixes = (reason: string): string => reason.trim().replace(LEADING_WORD, "");
+const normalizeReason = (reason: string): string => stripAnswerPrefixes(reason).replace(/^in\s+(?=[0-9a-f]{7,40}\s*:)/i, "");
+const COMMIT_REASON = /^[0-9a-f]{7,40}\s*:/i;
 
 /** The normalized outcome and stored reason an answer writes. A `reply` caps a long reason after prefix normalization instead of refusing it. */
 function answerClaim(w: { word: string; reason: string; reply?: boolean }): { word: Word; outcome: "fixed" | "dismissed"; claim: string } {
@@ -61,27 +63,42 @@ export async function answer(tx: Tx, at: { repo: string; number: number; id: str
   return r.rowCount > 0;
 }
 
-/** The stored outcome_reason values that mean this answer: the full claim, its 1500-character cap, and a reply's 1400-character raw cap. */
-function storedClaims(w: { word: string; reason: string }): { outcome: "fixed" | "dismissed"; claims: string[] } {
+/** The stored outcome_reason values that mean this answer: full claims, and reply-only caps or pre-normalization forms. */
+function storedClaims(w: { word: string; reason: string }): { outcome: "fixed" | "dismissed"; claims: string[]; replyClaims: string[] } {
   const { word, outcome, claim } = answerClaim(w);
   const normalized = normalizeReason(w.reason);
+  const oldNormalized = stripAnswerPrefixes(w.reason);
   // A stored reply holds its raw reason capped at 1400 before repeated answer words are stripped.
-  const replyClaim = (raw: string) => {
-    const reason = normalizeReason(raw.trim().slice(0, 1400));
+  const replyClaim = (raw: string, keepCommitPrefix = false) => {
+    const reason = (keepCommitPrefix ? stripAnswerPrefixes : normalizeReason)(raw.trim().slice(0, 1400));
     return `${word}: ${reason}`.slice(0, 1500);
   };
+  const claims = [claim, claim.slice(0, 1500)];
+  const replyClaims = [w.reason, normalized].map((raw) => replyClaim(raw));
+  // Before commit forms were normalized, an answer kept the original `in <sha>: …` reason after the word.
+  const oldReasons = new Set<string>();
+  if (oldNormalized !== normalized) oldReasons.add(oldNormalized);
+  if (COMMIT_REASON.test(normalized)) oldReasons.add(`in ${normalized}`);
+  for (const reason of oldReasons) {
+    if (reason.length <= 1500) claims.push(`${word}: ${reason}`);
+    else replyClaims.push(`${word}: ${reason.slice(0, 1500)}`);
+    replyClaims.push(replyClaim(reason, true));
+  }
+  replyClaims.push(replyClaim(w.reason, true));
+  const claimed = new Set(claims);
   return {
     outcome,
-    claims: [...new Set([claim, claim.slice(0, 1500), ...[w.reason, normalized].map(replyClaim)])],
+    claims: [...claimed],
+    replyClaims: [...new Set(replyClaims)].filter((candidate) => !claimed.has(candidate)),
   };
 }
 
 /** Whether a finding is already closed with exactly this normalized answer (a repeated resolve is a no-op). */
 export async function answeredWith(tx: Tx, at: { repo: string; number: number; id: string }, w: { word: string; reason: string }): Promise<boolean> {
-  const { outcome, claims } = storedClaims(w);
+  const { outcome, claims, replyClaims } = storedClaims(w);
   return Boolean((await tx.query(
-    "select 1 from findings where repo = $1 and number = $2 and id = $3 and outcome = $4 and outcome_reason = any($5::text[])",
-    [at.repo, at.number, at.id, outcome, claims],
+    "select 1 from findings where repo = $1 and number = $2 and id = $3 and outcome = $4 and (outcome_reason = any($5::text[]) or (outcome_by like 'reply:%' and outcome_reason = any($6::text[])))",
+    [at.repo, at.number, at.id, outcome, claims, replyClaims],
   )).rowCount);
 }
 

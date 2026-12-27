@@ -104,6 +104,34 @@ test("a repeated answer compares the full normalized reason and recognizes pre-c
   // A tool resolve that repeats its answer word normalizes to the same reply before that old cap.
   await h.db.owner.pool.query(`update ${T}.findings set outcome = 'dismissed', outcome_at = now(), outcome_reason = $1, outcome_by = 'reply:dev' where repo = $2 and number = 7 and id = 'f3'`, [oldReply, REPO]);
   expect(await resolve("f3", "by design", `by design: ${long}`)).toEqual({ ok: { resolved: "f3" } });
+  // A finding closed before commit forms were normalized stored the `in` after the answer word.
+  const stored = (id: string, reason: string, outcome: string, by = "reply:dev") => h.db.owner.pool.query(
+    `update ${T}.findings set outcome = $1, outcome_at = now(), outcome_reason = $2, outcome_by = $3 where repo = $4 and number = 7 and id = $5`,
+    [outcome, reason, by, REPO, id],
+  );
+  await stored("f2", "fixed: in abc1234: moved the check", "fixed");
+  expect(await resolve("f2", "fixed", "abc1234: moved the check")).toEqual({ ok: { resolved: "f2" } });
+  // A current reply capped its normalized reason at 1500 before adding the word; an older reply capped its raw reason at 1400.
+  const commit = `abc1234: ${"moved the check".padEnd(1490, "a")}x`;
+  const oldCommit = `in ${commit}`;
+  await stored("f2", `fixed: ${oldCommit.slice(0, 1500)}`, "fixed");
+  expect(await resolve("f2", "fixed", commit)).toEqual({ ok: { resolved: "f2" } });
+  await stored("f3", `fixed: ${oldCommit.slice(0, 1400)}`, "fixed");
+  expect(await resolve("f3", "fixed", commit)).toEqual({ ok: { resolved: "f3" } });
+  // A complete 1500-character tool claim is a different answer from a longer reason that only matches after truncation.
+  const whole = `in abc1234: ${"moved the check".padEnd(1480, "a")}x`;
+  await stored("f2", `fixed: ${whole}`, "fixed", "agent test");
+  expect(await resolve("f2", "fixed", whole)).toEqual({ ok: { resolved: "f2" } });
+  expect(await resolve("f2", "fixed", `${whole.slice(3)}abc`)).toMatchObject({ error: expect.stringContaining("isn't open") });
+  // Pre-change tool rows preserve the original commit-prefix case and match the exact same resolve.
+  const upper = `IN abc1234: ${"moved the check".padEnd(1487, "a")}x`;
+  await stored("f2", `fixed: ${upper}`, "fixed", "agent test");
+  expect(await resolve("f2", "fixed", upper)).toEqual({ ok: { resolved: "f2" } });
+  // A full tool reason is a different answer from a longer reason that only matches after a reply's 1500-character cap.
+  const full = `in abc1234: ${"moved the check".padEnd(1487, "a")}x`;
+  await stored("f2", `fixed: ${full}`, "fixed", "agent test");
+  expect(await resolve("f2", "fixed", full)).toEqual({ ok: { resolved: "f2" } });
+  expect(await resolve("f2", "fixed", `${full.slice(3)}abc`)).toMatchObject({ error: expect.stringContaining("isn't open") });
 });
 
 test("bulk off, review still fed", async () => {
