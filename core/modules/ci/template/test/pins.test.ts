@@ -27,6 +27,11 @@ test("pins: unpinned images, actions, installs and undeclared apt pins fail; new
   // A release download tagged by a variable the file sets is the pin of that value.
   const viaVar = scanFile("ops/lib/tool.sh", 'TOOL_VERSION=1.2.3\ncurl -fsSL -o f "https://github.com/acme/tool/releases/download/tool-v$TOOL_VERSION/f"\n');
   assert.deepEqual(viaVar.pins.map((p) => [p.kind, p.package, p.version]), [["github-release", "acme/tool", "tool-v1.2.3"]]);
+  // A GitHub tag archive is a release pin too; a branch archive is not.
+  const archive = scanFile("x/Dockerfile", `FROM alpine:3.25@sha256:${"a".repeat(64)}\nRUN curl -fsSL -o t.tgz "https://github.com/acme/tool/archive/refs/tags/v1.2.3.tar.gz" && curl -fsSL -o z.zip https://github.com/acme/tool/archive/refs/tags/v1.2.4.zip; curl -fsSL -o b.tgz https://github.com/acme/tool/archive/refs/heads/v9.9.9.tar.gz\n`);
+  assert.deepEqual(archive.pins.filter((p) => p.kind === "github-release").map((p) => [p.kind, p.package, p.version]), [["github-release", "acme/tool", "v1.2.3"], ["github-release", "acme/tool", "v1.2.4"]]);
+  const archiveVar = scanFile("ops/tool.sh", 'TAG=2.0.0\ncurl -fsSLo t.tgz "https://github.com/acme/tool/archive/refs/tags/v$TAG.tar.gz"\n');
+  assert.deepEqual(archiveVar.pins.map((p) => [p.kind, p.package, p.version]), [["github-release", "acme/tool", "v2.0.0"]]);
   // An apt pin is dated from the sources declared above it; none declared is an error that says which line to add.
   const sh = scanFile("ops/setup.sh", [
     "apt-get install -y jq",
