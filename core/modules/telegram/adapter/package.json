@@ -22,7 +22,7 @@
   },
   "devDependencies": {
     "@prebuilt-tdlib/types": "0.1008072.0",
-    "@types/bun": "1.5.0",
+    "@types/bun": "1.4.5",
     "typescript": "7.1.2"
   }
 }
