@@ -97,14 +97,22 @@ async function adopt(q: Query, ctx: HostApi, t: Found, chase: Chase[]): Promise<
   const askedAt = Number.isFinite(asked) ? new Date(asked) : Number.isFinite(created) ? new Date(created) : new Date();
   const first = addWorkdays(askedAt, days, timezone);
   const next = Number.isFinite(due) && due < first.getTime() ? new Date(due) : first;
+  // A reopen does not carry the old ask date: a future deadline is kept, or a future quiet-period end when it comes first; a passed deadline is due at once.
+  const nowMs = Date.now();
+  const quietNext = first.getTime() > nowMs ? first : null;
+  const dueNext = Number.isFinite(due) ? (due > nowMs ? new Date(due) : null) : undefined;
+  const reopened = dueNext === undefined ? quietNext : dueNext && quietNext && quietNext.getTime() < dueNext.getTime() ? quietNext : dueNext;
   await q(
     `insert into obligations (task_id, number, key, conn, account, resource, conv, thread, url, party_name, party_addr, asked_at, due_at, next_at)
      values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
      on conflict (task_id) do update set closed_at = null, number = excluded.number, due_at = excluded.due_at,
-       next_at = case when obligations.closed_at is not null then excluded.next_at else obligations.next_at end,
-       fails = case when obligations.closed_at is not null then 0 else obligations.fails end`,
+       next_at = case when obligations.closed_at is not null then coalesce($15::timestamptz, now()) else obligations.next_at end,
+       fails = case when obligations.closed_at is not null then 0 else obligations.fails end,
+       claim = case when obligations.closed_at is not null then null else obligations.claim end,
+       claim_until = case when obligations.closed_at is not null then null else obligations.claim_until end,
+       decision = case when obligations.closed_at is not null then null else obligations.decision end`,
     [t.task, t.number, f.key, str(origin.connection) ?? entry?.connection ?? null, str(origin.account) ?? str(ev.account) ?? null, parts.resource ?? null, conv ?? null,
-      parts.thread ?? null, str(origin.url) ?? null, str(party.name) ?? null, str(party.address)?.toLowerCase() ?? null, askedAt.toISOString(), Number.isFinite(due) ? new Date(due).toISOString() : null, next.toISOString()],
+      parts.thread ?? null, str(origin.url) ?? null, str(party.name) ?? null, str(party.address)?.toLowerCase() ?? null, askedAt.toISOString(), Number.isFinite(due) ? new Date(due).toISOString() : null, next.toISOString(), reopened?.toISOString() ?? null],
   );
   // Origins it already carries (adopted late, or its filing event came first) are evidence from the start.
   await fold(q, t);
@@ -120,7 +128,7 @@ async function onTaskWork(q: Query, ctx: HostApi, getChase: () => Promise<Chase[
   }
   if (e.kind === "task.owner_replied") {
     // The owner's own words on an obligation (a snooze, a decline, news): the agent judges it now.
-    const { rowCount } = await q("update obligations set evidence = evidence || $2::jsonb, rev = rev + 1, decision = null, next_at = '-infinity' where task_id = $1 and closed_at is null", [e.taskId, JSON.stringify([{ at: e.at ?? new Date().toISOString(), by: "owner", kind: "owner_note", item: e.position }])]);
+    const { rowCount } = await q("update obligations set evidence = evidence || $2::jsonb, rev = rev + 1, decision = null, next_at = '-infinity', claim = null, claim_until = null where task_id = $1 and closed_at is null", [e.taskId, JSON.stringify([{ at: e.at ?? new Date().toISOString(), by: "owner", kind: "owner_note", item: e.position }])]);
     return rowCount ? [{ kind: "emit", event: DUE, body: {} }] : [];
   }
   const [t] = await findTasks(ctx, { task: e.taskId });
@@ -154,7 +162,7 @@ async function fold(q: Query, t: Found): Promise<number | undefined> {
       const origin = Object.fromEntries(["connection", "account", "resource", "thread", "message", "url", "at"].flatMap((k) => (str(o[k]) ? [[k, String(o[k])]] : [])));
       return { at, by: party?.toLowerCase() ?? "someone", kind: "origin", item: f.key, origin };
     });
-  if (added.length) await q("update obligations set evidence = evidence || $2::jsonb, rev = rev + 1, decision = null, next_at = '-infinity' where task_id = $1", [t.task, JSON.stringify(added)]);
+  if (added.length) await q("update obligations set evidence = evidence || $2::jsonb, rev = rev + 1, decision = null, next_at = '-infinity', claim = null, claim_until = null where task_id = $1", [t.task, JSON.stringify(added)]);
   return added.length;
 }
 
@@ -187,7 +195,7 @@ async function onItemWork(q: Query, getChase: () => Promise<Chase[]>, e: Deliver
     if (Date.parse(at) <= Date.parse(r.asked_at instanceof Date ? r.asked_at.toISOString() : String(r.asked_at))) continue;
     const ref = object || e.position;
     if (Array.isArray(r.evidence) && r.evidence.some((x) => isMap(x) && x.item === ref)) continue;
-    await q("update obligations set evidence = evidence || $2::jsonb, rev = rev + 1, decision = null, next_at = '-infinity' where task_id = $1", [r.task_id, JSON.stringify([{ at, by: author ?? "someone", kind: "reply", item: ref }])]);
+    await q("update obligations set evidence = evidence || $2::jsonb, rev = rev + 1, decision = null, next_at = '-infinity', claim = null, claim_until = null where task_id = $1", [r.task_id, JSON.stringify([{ at, by: author ?? "someone", kind: "reply", item: ref }])]);
     hit = true;
   }
   return hit ? [{ kind: "emit", event: DUE, body: {} }] : [];
@@ -209,7 +217,11 @@ async function repair(q: Query, ctx: HostApi, getChase: () => Promise<Chase[]>):
     if (!have.has(t.task)) out.push(...(await adopt(q, ctx, t, await getChase())));
   }
   const ids = open.map((t) => t.task);
-  await q("update obligations set closed_at = now(), next_at = null, claim = null, claim_until = null where closed_at is null and task_id <> all($1::text[])", [ids]);
+  await q("update obligations set closed_at = now(), next_at = null, claim = null, claim_until = null, decision = null where closed_at is null and task_id <> all($1::text[])", [ids]);
+  // A closed row carries no schedule, claim or judgment forward. A claim without a lease is cleared on a row the claim step
+  // will not take; a due one is reclaimed there and counted as a failed ask.
+  await q("update obligations set next_at = null, claim = null, claim_until = null, decision = null where closed_at is not null and (next_at is not null or claim is not null or claim_until is not null or decision is not null)");
+  await q("update obligations set claim = null, claim_until = null where closed_at is null and claim is not null and claim_until is null and (decision is not null or next_at is null or next_at > now())");
   return { out, more };
 }
 
@@ -314,11 +326,11 @@ async function ownWork(q: Query, ctx: HostApi, position: string, o: { tick: bool
   // Rows handed to this position before (a retried batch) go again; then the rows that are due, claimed.
   let full = false;
   if (room()) {
-    // A claim is one attempt; only a claim that expired without a judgment is a failed ask.
-    const failedAsk = "case when claim is not null and claim_until < now() then 1 else 0 end";
+    // A claim is one attempt; a claim that expired (or lost its lease) without a judgment is a failed ask.
+    const failedAsk = "case when claim is not null and (claim_until is null or claim_until < now()) then 1 else 0 end";
     const claimed = await q(
       `update obligations set claim = $1, claim_until = now() + make_interval(mins => ${LEASE_MIN}), fails = fails + ${failedAsk}, next_at = now() + make_interval(mins => greatest(${LEASE_MIN}, least(power(2, least(fails + ${failedAsk}, 6))::int, 60)))
-       where task_id in (select task_id from obligations where closed_at is null and decision is null and next_at <= now() and (claim is null or claim_until < now())
+       where task_id in (select task_id from obligations where closed_at is null and decision is null and next_at <= now() and (claim is null or claim_until is null or claim_until < now())
          order by next_at limit ${PASS_ROWS} for update skip locked) returning task_id`,
       [position],
     );
