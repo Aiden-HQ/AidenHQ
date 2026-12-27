@@ -21,8 +21,8 @@ export type CodeHost = {
   as(repo: string, access: Access, o?: { owner?: boolean }): Promise<{ token: string; as: "app" | "owner" | "anonymous" }>;
   /** Whether the install can reach `repo` as itself: the App is installed, or the owner's sign-in sees it (with `write`, may push to it). */
   reachable(repo: string, o?: { fresh?: boolean; write?: boolean }): Promise<boolean>;
-  /** Whether `repo` is publicly readable (unauthenticated on GitHub); false when private, missing or the lookup fails. */
-  isPublic(repo: string): Promise<boolean>;
+  /** Whether `repo` is publicly readable (unauthenticated on GitHub): public, not-public (private or missing), or unknown when the lookup is inconclusive. */
+  visibility(repo: string): Promise<RepoVisibility>;
   /**
    * One commit GitHub makes and signs on `branch` as the owner's own sign-in, never the App (`createCommitOnBranch`, which takes
    * no author: the token's account is it): `files` written and `deletions` removed on `expected`, the branch's tip. `create`: the
@@ -31,6 +31,7 @@ export type CodeHost = {
    */
   ownerCommit?(repo: string, c: OwnerCommit): Promise<{ sha: string } | { refused: string } | { unanswered: string }>;
 };
+export type RepoVisibility = "public" | "not-public" | "unknown";
 type OwnerCommit = { branch: string; expected: string; create: boolean; message: string; files: Record<string, Buffer>; deletions: string[] };
 // The one way a caller asks for a credential: an access kind, mapped here to the installation token's `permissions` (the
 // local arm needs none). A new caller (the GitHub add-on's issue, PR and actions writes) adds its kind to this map; there
@@ -147,9 +148,9 @@ export function githubCodeHost(secret: (name: string) => string | undefined, o: 
   // What the owner's sign-in sees of a repository (`null`: not at all; else whether it may push), by sign-in and repository.
   const seen = new Map<string, { push: boolean | null; at: number }>();
   // Whether a repository is public, by repository: an unauthenticated lookup, kept so repeated asks for one upstream repo
-  // don't spend GitHub's shared rate limit.
-  const publics = new Map<string, { public: boolean; at: number }>();
-  const publicsPending = new Map<string, Promise<boolean>>();
+  // don't spend GitHub's shared rate limit. An inconclusive answer is kept no longer than the call.
+  const publics = new Map<string, { visibility: RepoVisibility; at: number }>();
+  const publicsPending = new Map<string, Promise<RepoVisibility>>();
   // Writes GitHub refused for a permission the token lacked, by App, repository, operation and permissions: told once, not retried until REFUSAL_MS passes.
   const refusals = new Map<string, number>();
   const refusalKey = (repo: string, permissions: Record<string, string>, operation: string) =>
@@ -341,20 +342,20 @@ export function githubCodeHost(secret: (name: string) => string | undefined, o: 
       }
       return push !== null && (!o.write || push);
     },
-    async isPublic(repo) {
+    async visibility(repo) {
       const k = repo.toLowerCase();
       const hit = publics.get(k);
-      if (hit && now() - hit.at < (hit.public ? LOOKUP_MS : MISS_MS)) return hit.public;
+      if (hit && now() - hit.at < (hit.visibility === "public" ? LOOKUP_MS : MISS_MS)) return hit.visibility;
       return single(publicsPending, k, async () => {
         try {
           const [owner, name] = repoParts(repo);
-          // Unauthenticated: a private repository answers 404 as a missing one does.
+          // Unauthenticated: a private repository answers 404 as a missing one does; rate limits, 5xx and the rest say nothing definite.
           const r = await fetchImpl(`${api}/repos/${owner}/${name}`, { headers: headers(), signal: AbortSignal.timeout(5_000) });
-          const open = r.status === 200;
-          publics.set(k, { public: open, at: now() });
-          return open;
+          const seen: RepoVisibility = r.status === 200 ? "public" : r.status === 404 ? "not-public" : "unknown";
+          if (seen !== "unknown") publics.set(k, { visibility: seen, at: now() });
+          return seen;
         } catch {
-          return false;
+          return "unknown";
         }
       });
     },
@@ -445,7 +446,7 @@ export function localCodeHost(dir: string): CodeHost {
         return false;
       }
     },
-    isPublic: async () => false,
+    visibility: async () => "not-public",
     remote: path,
     // Change requests on this server are 3b's codehost-local; until it binds publish facts, none is open.
     openPulls: async () => [],
@@ -464,7 +465,7 @@ export function codeHostFor(o: { local: CodeHost; github?: CodeHost }): CodeHost
     token: (repo, access) => pick(repo).token(repo, access),
     as: (repo, access, ao) => pick(repo).as(repo, access, ao),
     reachable: async (repo, ro) => (repoParts(repo)[0] === "local" || o.github ? pick(repo).reachable(repo, ro) : false),
-    isPublic: async (repo) => (repoParts(repo)[0] === "local" || o.github ? pick(repo).isPublic(repo) : false),
+    visibility: async (repo) => (repoParts(repo)[0] === "local" || o.github ? pick(repo).visibility(repo) : "unknown"),
     remote: (repo) => pick(repo).remote(repo),
     openPulls: (repo, branch) => pick(repo).openPulls(repo, branch),
     ownerCommit: async (repo, c) => {

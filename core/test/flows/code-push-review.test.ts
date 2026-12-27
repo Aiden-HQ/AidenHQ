@@ -51,7 +51,7 @@ const aliasRepo = (local: CodeHost, from: string, to: string): CodeHost => {
     as: (repo, access, o) => local.as(at(repo), access, o),
     reachable: (repo, o) => local.reachable(at(repo), o),
     openPulls: (repo, branch) => local.openPulls(at(repo), branch),
-    isPublic: (repo) => local.isPublic(at(repo)),
+    visibility: (repo) => local.visibility(at(repo)),
   };
 };
 

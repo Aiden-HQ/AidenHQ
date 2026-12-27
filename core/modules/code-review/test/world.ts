@@ -130,7 +130,7 @@ export async function bootReviewWorld(): Promise<ReviewWorld> {
   h.host.registerOpNamespace("page", z.string().regex(/^[a-z][a-z0-9-]{0,30}$/));
   // The kernel's real check host functions and check rows, with no launcher: a test ends a check as the reconciler would (finishCheck).
   const store = h.core.store, limits = h.core.settings.limits;
-  const reach: CodeHost = { reachable: async () => true, as: async () => ({ token: "", as: "app" }), defaultBranch: async () => "main", token: async () => ({ token: "", expiresAt: new Date(8.64e15) }), remote: (r) => r, isPublic: async () => false, openPulls: async () => [] };
+  const reach: CodeHost = { reachable: async () => true, as: async () => ({ token: "", as: "app" }), defaultBranch: async () => "main", token: async () => ({ token: "", expiresAt: new Date(8.64e15) }), remote: (r) => r, visibility: async () => "not-public", openPulls: async () => [] };
   bindCheckFns(h.host, {
     store, ws: h.ws, codeHost: reach,
     checks: {

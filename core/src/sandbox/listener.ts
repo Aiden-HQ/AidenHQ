@@ -7,7 +7,7 @@ import type { AttemptRef, SandboxId } from "../kinds/index.ts";
 import { BOX_BODY_MAX, Hint, KERNEL_ANSWER, LAUNCHER_HEADER, SANDBOX_ENDED, sessionRowError, SessionRow } from "../../launcher/protocol.ts";
 import type { Identity } from "../identity/index.ts";
 import type { Store } from "../store/index.ts";
-import { AppGap, repoParts, repoScope, scopeRefusal, type AppGapKind, type CodeHost } from "./codehost.ts";
+import { AppGap, repoParts, repoScope, scopeRefusal, type AppGapKind, type CodeHost, type RepoVisibility } from "./codehost.ts";
 import { forwardModel, modelList, type BoxProvider, type GatewayDeps, type ModelRoute, type Pause } from "./gateway.ts";
 import { authorize } from "../policy/index.ts";
 import { CheckSpec } from "./check.ts";
@@ -266,12 +266,17 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
         !(instance && instance.toLowerCase() === repo.toLowerCase()) &&
         !(await d.tokenRefusal(who.c))
       ) {
-        const isPublic = await d.codeHost.isPublic(repo).catch(() => false);
+        const visibility = await d.codeHost.visibility(repo).catch((): RepoVisibility => "unknown");
         // The lookup awaited GitHub: the repository may have been added meanwhile, and the GitHub gate may have closed
         // (autonomy off, a recipe-scoped run, or the run becoming untrusted), so read both again before touching the need.
         const again = await caller(req);
-        if (again && !again.c.untrusted && !d.listed(repo) && !(await d.tokenRefusal(again.c)))
-          await d.scopeNeed(repo, !isPublic).catch((err: unknown) => log("error", "sandbox", "the repository-list need was not recorded:", err));
+        if (again && !again.c.untrusted && !d.listed(repo) && !(await d.tokenRefusal(again.c))) {
+          // Only a confirmed private or missing repository asks the owner to add it; a public one clears an earlier need, and an
+          // inconclusive lookup leaves the need and its notice untouched.
+          const needed = visibility === "public" ? false : visibility === "not-public" ? true : undefined;
+          if (needed !== undefined)
+            await d.scopeNeed(repo, needed).catch((err: unknown) => log("error", "sandbox", "the repository-list need was not recorded:", err));
+        }
       }
       return status(out.code === "unavailable" ? 503 : 403, out.why);
     }
