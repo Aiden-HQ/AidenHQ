@@ -382,6 +382,12 @@ export async function deliveryTrouble(tx: Tx, ws: string, now: Date, gate: Modul
 // A row asked for this many times and still owed keeps failing, however short its current wait.
 const WORKLIST_FAILING = 5;
 
+// Legacy rows may still carry timestamptz ±infinity, which pg-types parses as ±Infinity rather than Dates: map them to concrete
+// sentinels that sort first/last.
+const WorklistOldest = z
+  .union([z.date(), z.literal(-Infinity), z.literal(Infinity)])
+  .transform((oldest) => (oldest instanceof Date ? oldest : new Date(oldest < 0 ? 0 : "9999-12-31T23:59:59.999Z")));
+
 /**
  * A module's declared worklist rows due longer than their grace ago (its own dispatcher owes them), or still owed after
  * `fails` asks (its work keeps being refused). Names are validated by the manifest.
@@ -393,7 +399,7 @@ async function staleWorklist(gate: WorklistPorts, now: Date): Promise<DetectorLi
     const rows = await gate
       .readOwn?.(w.module, `select min("${w.due}") filter (where "${w.due}" <= $1 or ${failing}) as oldest, count(*) filter (where "${w.due}" <= $1)::int as owed, count(*) filter (where ${failing})::int as failing from "${w.table}" where "${w.due}" is not null`, [new Date(now.getTime() - w.grace_min * 60_000)])
       .catch(() => []);
-    const r = z.object({ oldest: z.date(), owed: z.number().int().nonnegative(), failing: z.number().int().nonnegative() }).safeParse(rows?.[0]);
+    const r = z.object({ oldest: WorklistOldest, owed: z.number().int().nonnegative(), failing: z.number().int().nonnegative() }).safeParse(rows?.[0]);
     if (r.success && (r.data.owed > 0 || r.data.failing > 0)) out.push({ module: w.module, table: w.table, ...r.data });
   }
   return out.sort((a, b) => a.oldest.getTime() - b.oldest.getTime());

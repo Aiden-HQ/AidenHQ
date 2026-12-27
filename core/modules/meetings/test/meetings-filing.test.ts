@@ -174,7 +174,7 @@ test("a Drive document the log announced is an owed file until it is registered 
   expect((await store(h, "select file_id from mod_meetings.files order by file_id")).map((r) => r.file_id)).toEqual(["notes"]);
   await store(h, "delete from mod_meetings.files");
   await h.host.workers.invoke("meetings", "subscriber:meetings.on_drive", { events: [event("doc-1", "2026-12-07T06:50:00Z", "r1")] }, 20_000);
-  expect(await store(h, "select file_id, account, title, listed_revision, read_revision, read_at is null as unread, next_at < now() as due from mod_meetings.files")).toEqual([{ file_id: "doc-1", account: "owner@example.test", title: "Launch review - Transcript", listed_revision: "r1", read_revision: null, unread: true, due: true }]);
+  expect(await store(h, "select file_id, account, title, listed_revision, read_revision, read_at is null as unread, next_at < now() as due, next_at > now() - interval '1 minute' as recent from mod_meetings.files")).toEqual([{ file_id: "doc-1", account: "owner@example.test", title: "Launch review - Transcript", listed_revision: "r1", read_revision: null, unread: true, due: true, recent: true }]);
   // Registering reads the announced revision: nothing is owed until a newer revision is announced.
   await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-1" } }]);
   expect(await store(h, "select next_at, listed_revision, read_revision from mod_meetings.files")).toEqual([{ next_at: null, listed_revision: "r1", read_revision: "r1" }]);

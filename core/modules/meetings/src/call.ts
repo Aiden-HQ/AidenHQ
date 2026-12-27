@@ -28,7 +28,7 @@ export async function onCall(q: Query, body: unknown): Promise<boolean> {
   await lockRevs(q);
   await lockFile(q, fileId);
   const ins = await q(
-    `insert into sources (id, file_id, version, title, modified_at, content, content_hash, hints, next_at) values ($1, $2, $3, $4, $5, $6, $7, '{}', '-infinity')
+    `insert into sources (id, file_id, version, title, modified_at, content, content_hash, hints, next_at) values ($1, $2, $3, $4, $5, $6, $7, '{}', now())
      on conflict (file_id, content_hash) do nothing`,
     [id, fileId, hash.slice(0, 12), title, str(b.ended) || start, content, hash],
   );
