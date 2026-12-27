@@ -97,9 +97,11 @@ async function adopt(q: Query, ctx: HostApi, t: Found, chase: Chase[]): Promise<
   const askedAt = Number.isFinite(asked) ? new Date(asked) : Number.isFinite(created) ? new Date(created) : new Date();
   const first = addWorkdays(askedAt, days, timezone);
   const next = Number.isFinite(due) && due < first.getTime() ? new Date(due) : first;
-  // A reopen does not carry the old ask date: a future deadline or quiet period is kept, and a passed one is due at once.
+  // A reopen does not carry the old ask date: a future deadline is kept, or a future quiet-period end when it comes first; a passed deadline is due at once.
   const nowMs = Date.now();
-  const reopened = Number.isFinite(due) ? (due > nowMs ? new Date(due) : null) : first.getTime() > nowMs ? first : null;
+  const quietNext = first.getTime() > nowMs ? first : null;
+  const dueNext = Number.isFinite(due) ? (due > nowMs ? new Date(due) : null) : undefined;
+  const reopened = dueNext === undefined ? quietNext : dueNext && quietNext && quietNext.getTime() < dueNext.getTime() ? quietNext : dueNext;
   await q(
     `insert into obligations (task_id, number, key, conn, account, resource, conv, thread, url, party_name, party_addr, asked_at, due_at, next_at)
      values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)

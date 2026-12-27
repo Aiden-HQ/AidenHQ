@@ -4,6 +4,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { PassCut, type HostApi } from "@aidenhq/core-sdk";
+import type pg from "pg";
 import { append } from "../../../src/events/index.ts";
 import { AgentId, type TaskId } from "../../../src/kinds/index.ts";
 import { consumerGate } from "../../../src/runtime/index.ts";
@@ -214,6 +215,69 @@ test("new evidence on a claimed row clears its claim, so the next tick reclaims 
   expect(await stale()).toBeUndefined();
 }, 180_000);
 
+test("a thread read that finishes after its claim was invalidated leaves the row's read result alone", async () => {
+  h = await loopsWorld();
+  const x = h;
+  const party = { name: "Sam", address: "u-sam" };
+  // Holds the row while loops_due reads its thread, so the read's result update waits until the row changes underneath it.
+  const raceRead = async (key: string, claim: string, change: (c: pg.PoolClient) => Promise<void>) => {
+    const c = await x.db.owner.pool.connect();
+    try {
+      await c.query("begin");
+      await c.query("select 1 from mod_open_loops.obligations where key = $1 for update", [key]);
+      const due = asAgent(x, [{ tool: "loops_due", args: { claim } }]);
+      await until("the read result to wait on the held row", async () =>
+        (await rows(x, "select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and query like '%update obligations set unaddressable%'")).length > 0 || undefined,
+      );
+      await change(c);
+      await c.query("commit");
+      await due;
+    } finally {
+      await c.query("rollback").catch(() => undefined);
+      c.release();
+    }
+  };
+
+  // A failing read from the old claim must not stick: it would block the newer run's judgment.
+  await waitingOn(x, "stale-fail", { origin: { ...ORIGIN, conversation: "slack:CFAIL:1700000000.000100", thread: "1700000000.000100" }, counterparty: party });
+  await settled(x, "the failing-read row exists", async () => Boolean(await obligation(x, "test:stale-fail")));
+  await rows(x, "update mod_open_loops.obligations set next_at = now() + interval '2 days', claim = null, claim_until = null where key = $1", ["test:stale-fail"]);
+  const failedClaim = await handOff(x, "test:stale-fail", "stale-fail-1");
+  const beforeFail = await obligation(x, "test:stale-fail");
+  await raceRead("test:stale-fail", failedClaim, async (c) => {
+    // A reply arrives while the read is in flight: the claim is cleared and the revision moves before the result lands.
+    await c.query(
+      "update mod_open_loops.obligations set evidence = evidence || $2::jsonb, rev = rev + 1, decision = null, next_at = '-infinity', claim = null, claim_until = null where key = $1",
+      ["test:stale-fail", JSON.stringify([{ at: new Date().toISOString(), by: "u-sam", kind: "reply", item: "C1:1700000000.000800" }])],
+    );
+  });
+  const afterFail = await obligation(x, "test:stale-fail");
+  expect(Number(afterFail.rev)).toBe(Number(beforeFail.rev) + 1);
+  expect(afterFail.claim).toBeNull();
+  expect(afterFail.read_failed).toBeNull();
+  expect(afterFail.unaddressable).toBeNull();
+  expect(afterFail.evidence).toEqual([expect.objectContaining({ kind: "reply", item: "C1:1700000000.000800" })]);
+
+  // A late successful read does not erase the newer run's read failure on the same row either.
+  await waitingOn(x, "stale-ok", { origin: ORIGIN, counterparty: party });
+  await settled(x, "the succeeding-read row exists", async () => Boolean(await obligation(x, "test:stale-ok")));
+  await rows(x, "update mod_open_loops.obligations set next_at = now() + interval '2 days', claim = null, claim_until = null where key = $1", ["test:stale-ok"]);
+  const okClaim = await handOff(x, "test:stale-ok", "stale-ok-1");
+  const beforeOk = await obligation(x, "test:stale-ok");
+  await raceRead("test:stale-ok", okClaim, async (c) => {
+    // The row was re-claimed and read with a failure while the older successful read was still in flight.
+    await c.query(
+      "update mod_open_loops.obligations set rev = rev + 1, claim = 'newer-claim', claim_until = now() + interval '30 minutes', read_failed = 'channel_not_found', next_at = now() + interval '1 day' where key = $1",
+      ["test:stale-ok"],
+    );
+  });
+  const afterOk = await obligation(x, "test:stale-ok");
+  expect(Number(afterOk.rev)).toBe(Number(beforeOk.rev) + 1);
+  expect(afterOk.claim).toBe("newer-claim");
+  expect(afterOk.read_failed).toBe("channel_not_found");
+  expect(Date.parse(String(afterOk.next_at))).toBeGreaterThan(Date.now());
+}, 180_000);
+
 test("a row whose claim keeps expiring reaches failing >= 5 and stays out of owed while claimed", async () => {
   h = await loopsWorld();
   const x = h;
@@ -315,6 +379,22 @@ test("reopening a closed row clears its claim and schedules from now, or from a 
   const overdue = await obligation(x, "test:reopen-overdue");
   expect(overdue.claim).toBeTruthy();
   expect(overdue.claim).not.toBe("leftover");
+
+  // A reopened loop with a future deadline and an earlier future quiet-period end keeps the quiet-period check.
+  const quietDay = new Date(Date.now() + 10 * 86_400_000).toISOString().slice(0, 10);
+  const quietId = await waitingOn(x, "reopen-quiet", { origin: { ...ORIGIN, at: new Date().toISOString() }, counterparty: party, due: quietDay });
+  await settled(x, "the quiet-period row exists", async () => Boolean(await obligation(x, "test:reopen-quiet")));
+  const quietBefore = await obligation(x, "test:reopen-quiet");
+  expect(Date.parse(String(quietBefore.next_at))).toBeLessThan(Date.parse(String(quietBefore.due_at)));
+  await x.tx((w) => close(w, quietId, "done", { kind: "system" }));
+  await settled(x, "the quiet-period loop closes", async () => Boolean((await obligation(x, "test:reopen-quiet")).closed_at));
+  await x.tx((w) => reopen(w, quietId, { by: x.owner, authority: "owner" }));
+  await settled(x, "the quiet-period loop reopens", async () => {
+    const row = await obligation(x, "test:reopen-quiet");
+    return row.closed_at == null && Number(row.fails) === 0;
+  });
+  const quietReopened = await obligation(x, "test:reopen-quiet");
+  expect(new Date(quietReopened.next_at).getTime()).toBe(new Date(quietBefore.next_at).getTime());
 }, 180_000);
 
 test("reopening a closed loop resets its failures, while refiling an open loop keeps them", async () => {
