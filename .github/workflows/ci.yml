@@ -461,13 +461,15 @@ jobs:
           mv "$RUNNER_TEMP/gl.ignore" .gitleaksignore
           "$RUNNER_TEMP/gitleaks" git --redact --exit-code 1 --ignore-gitleaks-allow --config "$RUNNER_TEMP/gl.toml" \
             --log-opts "${base}..${HEAD_SHA} --diff-merges=first-parent" .
-      # The monitoring rules (core's), checked with the image core/modules/monitoring/prometheus/Dockerfile pins. The checker comes from the
-      # commit the change is based on -- the PR's base, main for a merge train, or main's own tree on a push to main -- never
-      # the head, like the suite map: this step runs code from the image, so a PR able to choose the
-      # image could point it at a promtool that exits 0 and skip the rules. Only the rules under test come from the head; a
-      # change to the Dockerfile still runs on main's push with its own image. `test rules` also runs `check rules`
-      # internally; both are run so a malformed rule file fails with promtool's own message before a test does. A pull request
-      # that leaves core/modules/monitoring/prometheus alone skips all three steps (a push to main or a merge train always checks them).
+      # The monitoring rules (core's), checked with the official prom/prometheus image of the version
+      # core/modules/monitoring/prometheus/Dockerfile builds from source, named by .github/ci/promtool-image.sh. The checker comes
+      # from the commit the change is based on -- the PR's base, main for a merge train, or main's own tree on a push to main --
+      # never the head, like the suite map: this step runs code from the image, so a PR able to choose the image could point it at
+      # a promtool that exits 0 and skip the rules. (A base before that file landed falls back to the image its Dockerfile pinned.)
+      # Only the rules under test come from the head; a change to the Dockerfile still runs on main's push with its own image.
+      # `test rules` also runs `check rules` internally; both are run so a malformed rule file fails with promtool's own message
+      # before a test does. A pull request that leaves core/modules/monitoring/prometheus alone skips all three steps (a push to
+      # main or a merge train always checks them).
       # Folded into `policy` (no PR code runs here, the history is already checked out): one runner start fewer.
       - name: promtool image
         id: promtool
@@ -482,13 +484,18 @@ jobs:
             echo "the monitoring rules are unchanged: promtool skipped"
             exit 0
           fi
+          # The promtool is the digest-pinned official image of the Prometheus version the Dockerfile builds from source
+          # (.github/ci/promtool-image.sh). Read from the commit the change is based on (the PR's base, main on a merge train, main's
+          # own tree on a push to main), never the head, so a PR can't pick it; a base before that file landed (the PR adding it)
+          # falls back to the image its Dockerfile pinned then.
           if [ -n "${PR_BASE:-}" ]; then
-            image=$(git show "$PR_BASE:core/modules/monitoring/prometheus/Dockerfile" | sed -n 's/^FROM \([^ ]*\).*/\1/p' | head -n 1)
+            image=$(git show "$PR_BASE:.github/ci/promtool-image.sh" 2>/dev/null | sed -n 's/^PROMTOOL_IMAGE="\(.*\)"$/\1/p' || true)
+            [ -n "$image" ] || image=$(git show "$PR_BASE:core/modules/monitoring/prometheus/Dockerfile" | sed -n 's/^FROM \([^ ]*\).*/\1/p' | head -n 1)
           else
-            image=$(sed -n 's/^FROM \([^ ]*\).*/\1/p' core/modules/monitoring/prometheus/Dockerfile | head -n 1)
+            image=$(sed -n 's/^PROMTOOL_IMAGE="\(.*\)"$/\1/p' .github/ci/promtool-image.sh)
           fi
-          # A digest is what makes the image immutable: the base's Dockerfile is pinned (the policy job dates a change to it),
-          # and an unpinned one must fail here rather than resolve a mutable tag.
+          # A digest is what makes the image immutable: the base's promtool-image.sh (or Dockerfile before it) is pinned (the
+          # policy job dates a change to it), and an unpinned one must fail here rather than resolve a mutable tag.
           case "$image" in
             *@sha256:*) ;;
             *) echo "::error::promtool image ${image:-<none>} is not digest-pinned"; exit 1 ;;
