@@ -56,6 +56,8 @@ test("the slow tiers run only for their own paths; the restart tests also for th
   assert.equal(tierFor(map, "bench", null), true);
   assert.equal(tierFor(map, "helm", ["deploy/helm/core/values.yaml"]), true);
   assert.equal(tierFor(map, "helm", ["core/src/store/index.ts"]), false);
+  assert.equal(tierFor(map, "caddy", ["core/caddy/go.mod"]), true);
+  assert.equal(tierFor(map, "caddy", ["core/src/store/index.ts"]), false);
   assert.equal(coreScope(map, ["core/test/sandbox/gate.test.ts", "core/Dockerfile"]), "none");
 });
 

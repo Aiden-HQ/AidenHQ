@@ -353,7 +353,8 @@ jobs:
   # The images this change could alter, for image-scan: each Dockerfile it changes, or whose directory gets a changed dependency
   # manifest or lockfile. Every one is listed, whatever its FROM: a FROM that can't be resolved fails the scan, never skips it.
   # It also decides which tier jobs start (areas.json `tiers`, select.ts tier), so a tier with nothing to do takes no runner: the
-  # sandbox, the release image and the chart for a change under their paths; the wake bench in the nightly only.
+  # sandbox, the release image, the caddy source build and the chart for a change under their paths; the wake bench in the
+  # nightly only.
   images:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -364,6 +365,7 @@ jobs:
       sandbox: ${{ steps.tiers.outputs.sandbox }}
       image: ${{ steps.tiers.outputs.image }}
       helm: ${{ steps.tiers.outputs.helm }}
+      caddy: ${{ steps.tiers.outputs.caddy }}
       core-tiers: ${{ steps.tiers.outputs.core-tiers }}
     env:
       HEAD_SHA: ${{ github.sha }}
@@ -395,10 +397,10 @@ jobs:
         run: |
           BASE=$(bash .github/ci/base.sh); export BASE
           tier() { local r; r=$(node .github/ci/select.ts tier "$1") && case "$r" in yes|no) echo "$r" ;; *) return 1 ;; esac; }
-          sandbox=$(tier sandbox); image=$(tier image); helm=$(tier helm)
+          sandbox=$(tier sandbox); image=$(tier image); helm=$(tier helm); caddy=$(tier caddy)
           core=$(jq -cn --arg b "${NIGHTLY:+yes}" '[if $b == "yes" then "bench" else empty end]')
-          echo "Tiers: sandbox=$sandbox image=$image helm=$helm core=$core"
-          { echo "sandbox=$sandbox"; echo "image=$image"; echo "helm=$helm"; echo "core-tiers=$core"; } >> "$GITHUB_OUTPUT"
+          echo "Tiers: sandbox=$sandbox image=$image helm=$helm caddy=$caddy core=$core"
+          { echo "sandbox=$sandbox"; echo "image=$image"; echo "helm=$helm"; echo "caddy=$caddy"; echo "core-tiers=$core"; } >> "$GITHUB_OUTPUT"
 
   # The 7-day rule (lockfile entries, images, actions, apt packages and global installs this change adds or alters must be
   # 7+ days old, unless an owner-approved security exception in .github/supply-chain-exceptions.yaml (read from the head)
@@ -658,6 +660,25 @@ jobs:
           bash .github/ci/tool.sh https://github.com/yannh/kubeconform/releases/download/v0.7.0/kubeconform-linux-amd64.tar.gz c31518ddd122663b3f3aa874cfe8178cb0988de944f29c74a0b9260920d115d3 kubeconform
       - run: deploy/helm/core/tests/render.sh
 
+  # The Caddy image (core/caddy/Dockerfile) is built from source against the committed core/caddy/go.mod and go.sum with Go
+  # 1.27.5 and `-mod=readonly`, and no other job builds it: a Dependabot update that emptied the manifest passed CI and broke
+  # the release cut's caddy image. Builds the Dockerfile itself for amd64 and cross-builds its committed modules for arm64,
+  # for a change under its paths (`images` decides). Runs PR code with no token or secret.
+  core-caddy:
+    name: core-caddy
+    needs: images
+    if: needs.images.outputs.caddy == 'yes'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build core/caddy/Dockerfile (amd64) and cross-build its modules for arm64
+        run: bash .github/ci/caddy-build.sh
+
   ci-required:
     # The nightly posts `nightly-required`, never `ci-required`: the release judge trusts the newest `ci-required` on a sha, and the
     # nightly has no push range for the secret scan. core's merge rule matches this exact expression (the name a cancelled run leaves).
@@ -665,7 +686,7 @@ jobs:
     # No check from a run that judged nothing: a cancelled run's jobs are `cancelled`, not failed, and its aggregate would turn
     # that into a red check on the head. A run with a failed job is not cancelled and still posts `failure`.
     if: ${{ !cancelled() }}
-    needs: [images, policy, suites, plan, core-pg, tiers, core-tier, image-scan, helm-core]
+    needs: [images, policy, suites, plan, core-pg, tiers, core-tier, image-scan, helm-core, core-caddy]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -719,7 +740,7 @@ jobs:
             if [ -n "$gaps" ]; then echo "$gaps"; exit 1; fi
             echo "core-pg coverage: $(ls -d "$COVERAGE_DIR"/*/ 2>/dev/null | wc -l) legs ran all $(echo "$planned" | wc -l) planned files"
           fi
-          echo "$RESULTS" | jq -e '(.images.result == "success") and (.policy.result == "success") and (.plan.result == "success") and ([.suites, .["core-pg"], .tiers, .["core-tier"], .["image-scan"], .["helm-core"]] | all(.result | IN("success", "skipped")))' >/dev/null
+          echo "$RESULTS" | jq -e '(.images.result == "success") and (.policy.result == "success") and (.plan.result == "success") and ([.suites, .["core-pg"], .tiers, .["core-tier"], .["image-scan"], .["helm-core"], .["core-caddy"]] | all(.result | IN("success", "skipped")))' >/dev/null
 
   # A red nightly (or any red full run of main) is loud: one open issue labelled nightly-ci collects the failures.
   nightly-alert:
