@@ -15,7 +15,14 @@ const Paragraph = z
   .loose();
 type DocsParagraph = z.infer<typeof Paragraph>;
 
-const DocsStructural = z
+// The explicit recursive types keep Zod's inferred types from instantiating infinitely (TS5115).
+type DocsStructural = {
+  startIndex?: number | undefined;
+  endIndex?: number | undefined;
+  paragraph?: DocsParagraph | undefined;
+  table?: { tableRows?: { tableCells?: { content?: DocsStructural[] | undefined }[] | undefined }[] | undefined } | undefined;
+};
+const DocsStructural: z.ZodType<DocsStructural> = z
   .object({
     startIndex: z.number().optional(),
     endIndex: z.number().optional(),
@@ -48,9 +55,13 @@ const DocsStructural = z
     },
   })
   .loose();
-type DocsStructural = z.infer<typeof DocsStructural>;
 
-const DocsTab = z
+type DocsTab = {
+  tabProperties?: { tabId?: string | undefined; title?: string | undefined } | undefined;
+  documentTab?: { body?: { content?: DocsStructural[] | undefined } | undefined } | undefined;
+  childTabs?: DocsTab[] | undefined;
+};
+const DocsTab: z.ZodType<DocsTab> = z
   .object({
     tabProperties: z.object({ tabId: z.string().optional(), title: z.string().optional() }).loose().optional(),
     documentTab: z.object({ body: z.object({ content: z.array(DocsStructural).optional() }).loose().optional() }).loose().optional(),
@@ -59,7 +70,6 @@ const DocsTab = z
     },
   })
   .loose();
-type DocsTab = z.infer<typeof DocsTab>;
 
 /** `documents.get` with `includeTabsContent`. */
 export const DocsDocument = z.object({ documentId: z.string(), title: z.string(), revisionId: z.string().optional(), tabs: z.array(DocsTab).optional() }).loose();
