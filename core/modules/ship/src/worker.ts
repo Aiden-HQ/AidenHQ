@@ -1,6 +1,6 @@
 // Ship's worker: its tools, its push-gate answer, and its subscribers. A delivery is one event handled once, by its position
 // (`deliveries`): the rows it changes and the effects it owes commit together, so a re-delivery returns exactly what the first did.
-import { defineModule, deliverBatch, deliverOnce, EVENT_BUDGET_MS, isPassCut, passRead, passRoom, RetryAt, z, type HostApi } from "@aidenhq/core-sdk";
+import { defineModule, deliverEach, deliverOnce, EVENT_BUDGET_MS, isPassCut, passRead, passRoom, RetryAt, z, type HostApi } from "@aidenhq/core-sdk";
 import { DUE_PRS, onTick, passTx } from "./duties.ts";
 import { reportHealth } from "./health.ts";
 import { onGithub, onState, onTask, storedEffects, type Effect, type Query } from "./intake.ts";
@@ -84,18 +84,18 @@ export async function handle(handler: string, input: unknown, ctx: HostApi): Pro
     return p.success ? [{ position: p.data.position, kind: p.data.kind, raw: v }] : [];
   });
   const last = events.at(-1)?.position;
-  // The event handlers are database work only, one transaction a batch. A delivery stored before they were may hold calls:
-  // an event delivery returns none.
+  // The event handlers are database work only, one transaction an event under the event budget. A delivery stored before they
+  // were may hold calls: an event delivery returns none.
   const noCalls = (effects: unknown) => storedEffects(effects).filter((x) => x.kind !== "call");
   if (handler === "on_state") {
-    await deliverBatch(ctx, events, noCalls, async (e, tx) => {
+    await deliverEach(ctx, events, noCalls, async (e, tx) => {
       await onState(tx.query, e.raw);
       return [];
     });
     return wake(ctx.db.query, last);
   }
   if (handler === "on_github" || handler === "on_task") {
-    const out = await deliverBatch(ctx, events, noCalls, (e, tx) => (handler === "on_github" ? onGithub(tx.query, e.raw) : onTask(tx.query, e.raw)));
+    const out = await deliverEach(ctx, events, noCalls, (e, tx) => (handler === "on_github" ? onGithub(tx.query, e.raw) : onTask(tx.query, e.raw)));
     return [...out, ...(await wake(ctx.db.query, last))];
   }
   if (handler !== "on_ship") throw new Error(`ship has no subscriber ${handler}`);
@@ -115,31 +115,44 @@ async function work(ctx: HostApi, events: { position: string; kind: string | und
   const out: Effect[] = [];
   let outcome = false;
   let dueAsked = false;
-  let handled = 0;
+  let fresh = 0;
   const batchStarted = performance.now();
+  // A stalled receipt read must not spend the time the pass keeps to answer: an outcome's read always keeps the reserve and
+  // defers when there is no room; a work event still checks its stored answer with no room, so one short call can return what
+  // it reached.
+  const readPrior = async (position: string, keepReserve = false) => {
+    const read = () => ctx.db.query("select effects from deliveries where position = $1", [position]);
+    const query = keepReserve || passRoom(ctx) ? passRead(ctx, "reading ship's delivery receipt", read) : read();
+    return query.then(
+      (r) => r.rows[0],
+      (err: unknown) => {
+        if (isPassCut(err)) throw new RetryAt("ship: the pass ran out of room reading its receipt: it runs again shortly", Date.now() + 1_000);
+        throw err;
+      },
+    );
+  };
   for (const e of events) {
-    // Between events: the batch's own budget and the delivery's reserve decide, whether or not the last event returned anything. Each
-    // event's delivery row is already stored, so the retry skips it and starts here.
-    if (handled > 0 && (performance.now() - batchStarted >= EVENT_BUDGET_MS || !passRoom(ctx))) {
+    // Between events: once a fresh event was handled, the batch's own budget and the delivery's reserve decide whether the next
+    // starts here or in the next call. A replayed receipt is not work, so it neither spends the budget nor hands the rest back.
+    if (fresh > 0 && (performance.now() - batchStarted >= EVENT_BUDGET_MS || !passRoom(ctx))) {
       throw new RetryAt(`ship: the batch's budget is used up at ${e.position}: the rest runs in the next call`, Date.now());
     }
     if (e.kind === "call.outcome") {
       outcome = true;
-      try {
-        out.push(...(await passTx(ctx, "recording a ship outcome", (q) => deliverOnce(q, e.position, stored, () => onOutcome(q, e.raw)))));
-      } catch (err) {
-        if (isPassCut(err)) throw new RetryAt("ship: the pass ran out of room recording an outcome: it runs again shortly", Date.now() + 1_000);
-        throw err;
+      const prior = await readPrior(e.position, true);
+      if (prior) {
+        out.push(...stored(prior.effects));
+      } else {
+        try {
+          out.push(...(await passTx(ctx, "recording a ship outcome", (q) => deliverOnce(q, e.position, stored, () => onOutcome(q, e.raw)))));
+          fresh++;
+        } catch (err) {
+          if (isPassCut(err)) throw new RetryAt("ship: the pass ran out of room recording an outcome: it runs again shortly", Date.now() + 1_000);
+          throw err;
+        }
       }
     } else {
-      const readPrior = () => ctx.db.query("select effects from deliveries where position = $1", [e.position]);
-      const prior = await (passRoom(ctx) ? passRead(ctx, "reading ship's delivery receipt", readPrior) : readPrior()).then(
-        (r) => r.rows[0],
-        (err: unknown) => {
-          if (isPassCut(err)) throw new RetryAt("ship: the pass ran out of room reading its receipt: it runs again shortly", Date.now() + 1_000);
-          throw err;
-        },
-      );
+      const prior = await readPrior(e.position);
       const pass = prior ? { effects: stored(prior.effects), more: false, failed: false } : await onTick(ctx, e.raw, cfg, e.kind === DUE, out.length);
       const mine = pass.effects;
       // A full page asks for the next pass directly, unless something in it failed (the tick then tries again, so a failing read never loops).
@@ -154,10 +167,10 @@ async function work(ctx: HostApi, events: { position: string; kind: string | und
           if (isPassCut(err)) throw new RetryAt("ship: the pass ran out of room storing its answer: it runs again shortly", Date.now() + 1_000);
           throw err;
         }
+        fresh++;
       }
       out.push(...mine);
     }
-    handled++;
   }
   // An outcome that made a PR due asks for a pass too.
   return outcome
