@@ -111,12 +111,24 @@ test("a repeated answer compares the full normalized reason and recognizes pre-c
   );
   await stored("f2", "fixed: in abc1234: moved the check", "fixed");
   expect(await resolve("f2", "fixed", "abc1234: moved the check")).toEqual({ ok: { resolved: "f2" } });
+  // The legacy prefix kept whatever spelling and spacing the reply used.
+  await stored("f2", "fixed: IN abc1234: moved the check", "fixed");
+  expect(await resolve("f2", "fixed", "abc1234: moved the check")).toEqual({ ok: { resolved: "f2" } });
+  await stored("f3", "fixed: in   abc1234: moved the check", "fixed");
+  expect(await resolve("f3", "fixed", "abc1234: moved the check")).toEqual({ ok: { resolved: "f3" } });
+  await stored("f2", "fixed: IN abc1234: moved the check", "fixed", "agent test");
+  expect(await resolve("f2", "fixed", "abc1234: moved the check")).toEqual({ ok: { resolved: "f2" } });
   // A current reply capped its normalized reason at 1500 before adding the word; an older reply capped its raw reason at 1400.
   const commit = `abc1234: ${"moved the check".padEnd(1490, "a")}x`;
   const oldCommit = `in ${commit}`;
   await stored("f2", `fixed: ${oldCommit.slice(0, 1500)}`, "fixed");
   expect(await resolve("f2", "fixed", commit)).toEqual({ ok: { resolved: "f2" } });
   await stored("f3", `fixed: ${oldCommit.slice(0, 1400)}`, "fixed");
+  expect(await resolve("f3", "fixed", commit)).toEqual({ ok: { resolved: "f3" } });
+  // A capped reply may have kept an uppercase or spaced `in` prefix; the cap still counted it.
+  await stored("f2", `fixed: ${`IN ${commit}`.slice(0, 1500)}`, "fixed");
+  expect(await resolve("f2", "fixed", commit)).toEqual({ ok: { resolved: "f2" } });
+  await stored("f3", `fixed: ${`IN   ${commit}`.slice(0, 1400)}`, "fixed");
   expect(await resolve("f3", "fixed", commit)).toEqual({ ok: { resolved: "f3" } });
   // A complete 1500-character tool claim is a different answer from a longer reason that only matches after truncation.
   const whole = `in abc1234: ${"moved the check".padEnd(1480, "a")}x`;
@@ -127,6 +139,8 @@ test("a repeated answer compares the full normalized reason and recognizes pre-c
   const upper = `IN abc1234: ${"moved the check".padEnd(1487, "a")}x`;
   await stored("f2", `fixed: ${upper}`, "fixed", "agent test");
   expect(await resolve("f2", "fixed", upper)).toEqual({ ok: { resolved: "f2" } });
+  expect(await resolve("f2", "fixed", upper.slice(3))).toEqual({ ok: { resolved: "f2" } });
+  expect(await resolve("f2", "fixed", `${upper.slice(3)}abc`)).toMatchObject({ error: expect.stringContaining("isn't open") });
   // A full tool reason is a different answer from a longer reason that only matches after a reply's 1500-character cap.
   const full = `in abc1234: ${"moved the check".padEnd(1487, "a")}x`;
   await stored("f2", `fixed: ${full}`, "fixed", "agent test");

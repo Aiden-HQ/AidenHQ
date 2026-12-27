@@ -1,6 +1,6 @@
 // A finding's outcome: an answer (fixed, disputed, by design, won't fix, with a reason) closes it at once, with no
 // recheck of the claim; the owner's dismissal does too.
-import { Refused, type HostApi } from "@aidenhq/core-sdk";
+import { Refused, text, type HostApi } from "@aidenhq/core-sdk";
 
 export const WORDS = ["fixed", "disputed", "by design", "won't fix"] as const;
 export type Word = (typeof WORDS)[number];
@@ -36,7 +36,7 @@ export function answerOf(body: string): { word: Word; reason: string } | undefin
 
 const stripAnswerPrefixes = (reason: string): string => reason.trim().replace(LEADING_WORD, "");
 const normalizeReason = (reason: string): string => stripAnswerPrefixes(reason).replace(/^in\s+(?=[0-9a-f]{7,40}\s*:)/i, "");
-const COMMIT_REASON = /^[0-9a-f]{7,40}\s*:/i;
+const STORED_COMMIT = /^in\s+(?=[0-9a-f]{7,40}\s*:)/i;
 
 /** The normalized outcome and stored reason an answer writes. A `reply` caps a long reason after prefix normalization instead of refusing it. */
 function answerClaim(w: { word: string; reason: string; reply?: boolean }): { word: Word; outcome: "fixed" | "dismissed"; claim: string } {
@@ -63,43 +63,49 @@ export async function answer(tx: Tx, at: { repo: string; number: number; id: str
   return r.rowCount > 0;
 }
 
-/** The stored outcome_reason values that mean this answer: full claims, and reply-only caps or pre-normalization forms. */
-function storedClaims(w: { word: string; reason: string }): { outcome: "fixed" | "dismissed"; claims: string[]; replyClaims: string[] } {
+/** The stored outcome_reason values that mean this answer: current claims and older reply caps. */
+function storedClaims(w: { word: string; reason: string }): { word: Word; outcome: "fixed" | "dismissed"; normalized: string; leading: number; claims: string[]; replyClaims: string[] } {
   const { word, outcome, claim } = answerClaim(w);
   const normalized = normalizeReason(w.reason);
-  const oldNormalized = stripAnswerPrefixes(w.reason);
   // A stored reply holds its raw reason capped at 1400 before repeated answer words are stripped.
-  const replyClaim = (raw: string, keepCommitPrefix = false) => {
-    const reason = (keepCommitPrefix ? stripAnswerPrefixes : normalizeReason)(raw.trim().slice(0, 1400));
-    return `${word}: ${reason}`.slice(0, 1500);
-  };
-  const claims = [claim, claim.slice(0, 1500)];
-  const replyClaims = [w.reason, normalized].map((raw) => replyClaim(raw));
-  // Before commit forms were normalized, an answer kept the original `in <sha>: …` reason after the word.
-  const oldReasons = new Set<string>();
-  if (oldNormalized !== normalized) oldReasons.add(oldNormalized);
-  if (COMMIT_REASON.test(normalized)) oldReasons.add(`in ${normalized}`);
-  for (const reason of oldReasons) {
-    if (reason.length <= 1500) claims.push(`${word}: ${reason}`);
-    else replyClaims.push(`${word}: ${reason.slice(0, 1500)}`);
-    replyClaims.push(replyClaim(reason, true));
-  }
-  replyClaims.push(replyClaim(w.reason, true));
-  const claimed = new Set(claims);
-  return {
-    outcome,
-    claims: [...claimed],
-    replyClaims: [...new Set(replyClaims)].filter((candidate) => !claimed.has(candidate)),
-  };
+  const replyClaim = (raw: string) => `${word}: ${normalizeReason(raw.trim().slice(0, 1400))}`.slice(0, 1500);
+  const claims = [...new Set([claim, claim.slice(0, 1500)])];
+  const replyClaims = [...new Set([w.reason, normalized].map(replyClaim))].filter((candidate) => !claims.includes(candidate));
+  // How much of a raw reason the pre-change answer stripped as repeated answer words after capping it.
+  const leading = w.reason.trim().length - stripAnswerPrefixes(w.reason).length;
+  return { word, outcome, normalized, leading, claims, replyClaims };
+}
+
+/** Whether a stored reason is this answer when it kept a pre-change commit form (`in <sha>: …`, in any spelling) and, as a reply, an older cap that counted it. */
+function storedCommitMatches(stored: string, answer: { word: Word; normalized: string; leading: number }, reply: boolean): boolean {
+  const { word, normalized, leading } = answer;
+  const head = `${word}: `;
+  if (!stored.startsWith(head)) return false;
+  const payload = stored.slice(head.length);
+  const prefix = STORED_COMMIT.exec(payload);
+  if (!prefix) return false;
+  const rest = payload.slice(prefix[0].length);
+  if (rest === normalized) return true;
+  if (!reply) return false;
+  // A reply capped its reason at 1500 (or the raw reply at 1400 before repeated words were stripped), then added the answer word.
+  const kept = prefix[0].length;
+  const oldCap = 1400 - leading - kept;
+  return (oldCap >= 0 && rest === normalized.slice(0, oldCap)) || rest === normalized.slice(0, 1500 - kept);
 }
 
 /** Whether a finding is already closed with exactly this normalized answer (a repeated resolve is a no-op). */
 export async function answeredWith(tx: Tx, at: { repo: string; number: number; id: string }, w: { word: string; reason: string }): Promise<boolean> {
-  const { outcome, claims, replyClaims } = storedClaims(w);
-  return Boolean((await tx.query(
-    "select 1 from findings where repo = $1 and number = $2 and id = $3 and outcome = $4 and (outcome_reason = any($5::text[]) or (outcome_by like 'reply:%' and outcome_reason = any($6::text[])))",
-    [at.repo, at.number, at.id, outcome, claims, replyClaims],
-  )).rowCount);
+  const { word, outcome, normalized, leading, claims, replyClaims } = storedClaims(w);
+  const row = (await tx.query(
+    "select outcome, outcome_reason, outcome_by from findings where repo = $1 and number = $2 and id = $3",
+    [at.repo, at.number, at.id],
+  )).rows[0];
+  if (!row || text(row.outcome) !== outcome) return false;
+  const stored = text(row.outcome_reason);
+  if (claims.includes(stored)) return true;
+  const reply = text(row.outcome_by).startsWith("reply:");
+  if (reply && replyClaims.includes(stored)) return true;
+  return storedCommitMatches(stored, { word, normalized, leading }, reply);
 }
 
 /** An answered or dismissed finding's review thread, queued for the work pass to resolve (`resolveThreads`), however it was answered. */
