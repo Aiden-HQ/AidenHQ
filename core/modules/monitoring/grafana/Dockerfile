@@ -3,12 +3,28 @@
 # The digest-pinned upstream Grafana image supplies only the Grafana payload, so the final stage runs on a newer Alpine base
 # than the upstream image ships. SECURITY_REFRESH busts the upgrade layer weekly. scripts/lint/image-policy.ts requires it
 # before the upgrade in the same stage, with no per-package pins or version floors here.
-FROM grafana/grafana:13.4.0@sha256:0dcf4655bb133fe9f477dadc16c89b28d3da234b4598221ea693c391ac0d68b2 AS upstream
+FROM grafana/grafana:13.4.1@sha256:5733544633c2af3000acf7cb689848aaa9a87f8562d15e3f27b3f0f1341263a7 AS upstream
 
-# The upstream image ends as user 472. Its bundled Tempo datasource plugin carries github.com/grafana/tempo <2.10.3, and
-# monitoring provisions only Prometheus, so delete it as root before copying the payload out.
+# The upstream image ends as user 472. Monitoring provisions only Prometheus and its dashboards use built-in panels, so
+# delete the unused bundled datasource plugins as root before copying the payload out. Keep prometheus exactly as upstream
+# ships it: Grafana checks its signed MANIFEST.txt at load, so it must never be rebuilt or replaced here.
 USER root
-RUN rm -rf /usr/share/grafana/data/plugins-bundled/tempo
+RUN rm -rf \
+    /usr/share/grafana/data/plugins-bundled/canvas \
+    /usr/share/grafana/data/plugins-bundled/cloudwatch \
+    /usr/share/grafana/data/plugins-bundled/elasticsearch \
+    /usr/share/grafana/data/plugins-bundled/grafana-azure-monitor-datasource \
+    /usr/share/grafana/data/plugins-bundled/grafana-postgresql-datasource \
+    /usr/share/grafana/data/plugins-bundled/grafana-pyroscope-datasource \
+    /usr/share/grafana/data/plugins-bundled/influxdb \
+    /usr/share/grafana/data/plugins-bundled/jaeger \
+    /usr/share/grafana/data/plugins-bundled/loki \
+    /usr/share/grafana/data/plugins-bundled/mssql \
+    /usr/share/grafana/data/plugins-bundled/mysql \
+    /usr/share/grafana/data/plugins-bundled/opentsdb \
+    /usr/share/grafana/data/plugins-bundled/stackdriver \
+    /usr/share/grafana/data/plugins-bundled/tempo \
+    /usr/share/grafana/data/plugins-bundled/zipkin
 
 # Grafana ships a glibc compatibility payload on x86_64 only; stage it so arm64 builds, whose upstream image lacks it, copy
 # an empty directory instead of failing on a missing path.
@@ -20,7 +36,7 @@ RUN set -eux; \
       ln -s /usr/glibc-compat/lib/ld-linux-x86-64.so.2 /glibc/lib64/ld-linux-x86-64.so.2; \
     fi
 
-# Alpine 3.25: its main repo carries curl/libcurl 8.24.0-r0; the upstream Grafana 13.4.0 image still builds on Alpine 3.24
+# Alpine 3.25: its main repo carries curl/libcurl 8.24.0-r0; the upstream Grafana 13.4.1 image still builds on Alpine 3.24
 # (curl/libcurl 8.23.0-r0). Nothing from the upstream stage's package database is copied out.
 FROM alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 ARG SECURITY_REFRESH=unset
