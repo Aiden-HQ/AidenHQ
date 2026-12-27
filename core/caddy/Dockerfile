@@ -2,11 +2,14 @@
 # embeds go1.27.3, golang.org/x/net v0.60.0 and github.com/klauspost/compress v1.20.1, which carry HIGH
 # GO-2026-6860/-7037/-7038/-7051/-7052 and GHSA-fpmh-frq8-7rj8. Build with Caddy's release tags; verify the
 # toolchain, source and default Caddyfile/index assets by sha256 and delete the build tree in the same layer.
+# go.mod and go.sum hold the resolved Go modules, committed beside this Dockerfile so image-scan sees them.
 FROM alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 ARG SECURITY_REFRESH=unset
 RUN apk upgrade --no-cache
 
 RUN apk add --no-cache ca-certificates curl libcap mailcap
+
+COPY go.mod go.sum /tmp/caddy-build/
 
 RUN set -eux; \
     case "$(apk --print-arch)" in \
@@ -27,11 +30,9 @@ RUN set -eux; \
     tar -xzf /tmp/caddy-build/go.tar.gz -C /tmp/caddy-build; \
     tar -xzf /tmp/caddy-build/caddy.tar.gz -C /tmp/caddy-build; \
     cd /tmp/caddy-build/caddy-2.11.9; \
+    cp /tmp/caddy-build/go.mod /tmp/caddy-build/go.sum .; \
     export HOME=/tmp GOROOT=/tmp/caddy-build/go GOTOOLCHAIN=local GOTELEMETRY=off GOPATH=/tmp/caddy-build/gopath GOCACHE=/tmp/caddy-build/cache; \
-    /tmp/caddy-build/go/bin/go get \
-      golang.org/x/net@v0.64.0 \
-      github.com/klauspost/compress@v1.20.2; \
-    CGO_ENABLED=0 /tmp/caddy-build/go/bin/go build -tags="nobadger nomysql nopgx" -trimpath \
+    CGO_ENABLED=0 /tmp/caddy-build/go/bin/go build -mod=readonly -tags="nobadger nomysql nopgx" -trimpath \
       -ldflags="-s -w -X github.com/caddyserver/caddy/v2.CustomVersion=v2.11.9" \
       -o /usr/bin/caddy ./cmd/caddy; \
     install -m 0644 /tmp/caddy-build/Caddyfile /etc/caddy/Caddyfile; \
