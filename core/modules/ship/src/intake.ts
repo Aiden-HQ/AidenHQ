@@ -446,19 +446,36 @@ export async function onState(q: Query, raw: unknown): Promise<void> {
   // The first snapshot Ship sees of a repo counts as its baseline (a baseline logged before Ship read snapshots is never delivered).
   const baseline = !prior || s.reason === "baseline" || s.reason === "loss";
   if (baseline) {
-    for (const pr of s.prs) if (!/\[bot\]$/i.test(pr.author)) await q("insert into watched (repo, number, author, draft, activity) values ($1, $2, $3, $4, now()) on conflict do nothing", [repo, pr.number, pr.author.toLowerCase(), pr.draft]);
+    const people = s.prs.filter((pr) => !/\[bot\]$/i.test(pr.author));
+    if (people.length) {
+      await q(
+        `insert into watched (repo, number, author, draft, activity)
+         select $1, p.number, p.author, p.draft, now() from unnest($2::int[], $3::text[], $4::boolean[]) as p(number, author, draft)
+         on conflict do nothing`,
+        [repo, people.map((pr) => pr.number), people.map((pr) => pr.author.toLowerCase()), people.map((pr) => pr.draft)],
+      );
+    }
   }
   const open = s.prs.map((pr) => pr.number);
   // Only the PRs Ship holds are fingerprinted: no other is ever made due.
   const held = new Set((await q("select number from adoptions where repo = $1 and state <> 'closed'", [repo])).rows.map((r) => Number(r.number)));
   const was = new Map((await q("select number, fp from seen where repo = $1", [repo])).rows.map((r) => [Number(r.number), String(r.fp)]));
-  const changed: number[] = [];
-  for (const pr of s.prs.filter((x) => held.has(x.number))) {
+  const prints = new Map<number, string>();
+  for (const pr of s.prs) {
+    if (!held.has(pr.number)) continue;
     const fp = createHash("sha256").update(JSON.stringify([pr.head, pr.draft, pr.base_ref, pr.labels, pr.reviews, pr.checks, pr.statuses])).digest("hex").slice(0, 32);
     if (was.get(pr.number) === fp) continue;
-    changed.push(pr.number);
-    await q("insert into seen (repo, number, fp) values ($1, $2, $3) on conflict (repo, number) do update set fp = excluded.fp", [repo, pr.number, fp]);
+    prints.set(pr.number, fp);
   }
+  if (prints.size) {
+    await q(
+      `insert into seen (repo, number, fp)
+       select $1, x.number, x.fp from unnest($2::int[], $3::text[]) as x(number, fp)
+       on conflict (repo, number) do update set fp = excluded.fp`,
+      [repo, [...prints.keys()], [...prints.values()]],
+    );
+  }
+  const changed = [...prints.keys()];
   await q("delete from seen where repo = $1 and not (number = any($2))", [repo, open.filter((n) => held.has(n))]);
   const moved = prior && String(prior.tip) !== s.default_tip ? s.prs.filter((pr) => pr.base_ref === s.default_branch).map((pr) => pr.number) : [];
   const { rows } = await q(

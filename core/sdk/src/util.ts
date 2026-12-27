@@ -46,13 +46,15 @@ export async function deliverOnce<E>(query: HostApi["db"]["query"], position: st
 /** The receipt key of an event: with a `scope` (the handler, when a module's handlers share the `deliveries` table and one event may reach two of them) `<scope>|<position>`. */
 const receipt = (scope: string, position: string) => (scope ? `${scope}|${position}` : position);
 
-/** How long a subscriber call starts new events before it hands the rest back: well inside the kernel's 30 s per call. */
-export const EVENT_BUDGET_MS = 10_000;
+/** How long a subscriber call starts new events before it hands the rest back: under the kernel's 5 s event deadline, leaving
+ *  room for the event in hand and the answer, and still well inside a work pass's 30 s. */
+export const EVENT_BUDGET_MS = 4_000;
 
 /**
  * A subscriber batch, each event in its own transaction and handled once (`deliverOnce`). Past `budgetMs` of the call, once at
- * least one event was handled afresh, the rest are handed back as `RetryAt(now)`: the kernel runs the batch again at once
- * without counting a try, the handled events replay from their rows, and a slow batch never meets the call's deadline.
+ * least one event was handled afresh, the rest are handed back as `RetryAt(now)`: a work pass runs the batch again at once
+ * without counting a try, an event delivery counts it as a failure and runs one event at a time, and either replays what
+ * committed from its rows. The check is only before a fresh event, so a one-event batch never hands back a retry.
  */
 export async function deliverEach<V extends { position: string }, E>(
   ctx: { db: Pick<HostApi["db"], "tx"> },

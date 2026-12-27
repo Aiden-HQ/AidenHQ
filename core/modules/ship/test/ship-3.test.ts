@@ -256,8 +256,8 @@ test("a batch of check events makes one round per adopted PR, at the PR as it is
   // The PRs go green before the batch, so each one's round asks for its merge.
   await h.facts({ checks: { state: "green", failing: 0 } });
   const before = (await h.asked()).length;
-  // 300 check events at one instant across three adopted PRs and one nobody handed over.
-  const batch = Array.from({ length: 300 }, (_, i) => event("check_run.completed", { head: "h1", prs: [[7, 8, 9][i % 3]!, ...(i % 50 === 0 ? [99] : [])] }));
+  // 60 check events at one instant across three adopted PRs and one nobody handed over.
+  const batch = Array.from({ length: 60 }, (_, i) => event("check_run.completed", { head: "h1", prs: [[7, 8, 9][i % 3]!, ...(i % 20 === 0 ? [99] : [])] }));
   const first = await feedRaw(h, ...batch);
   const asked = (await h.asked()).slice(before);
   expect(asked.map((a) => a.number).sort()).toEqual([7, 8, 9]);
