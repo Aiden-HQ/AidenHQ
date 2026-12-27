@@ -1,8 +1,8 @@
 # The alert rules' behaviour (docs/design/monitoring.md, "Alerts and routing"):
 #   promtool test rules core/modules/monitoring/prometheus/rules.test.yml
 # The `policy` job of .github/workflows/ci.yml runs `promtool check rules` and `promtool test rules` on every pull request head
-# and push to main, with the prom/prometheus image core/modules/monitoring/prometheus/Dockerfile pins at the base commit (never the
-# head's, which a PR controls).
+# and push to main, with the prom/prometheus image of the version the Dockerfile builds from source (.github/ci/promtool-image.sh)
+# at the base commit (never the head's, which a PR controls).
 # Prometheus's own rule test: synthetic series in, alerts out at each eval time.
 rule_files:
   - rules.yml
