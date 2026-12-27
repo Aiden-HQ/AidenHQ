@@ -9,9 +9,6 @@
 #   - { id: <GHSA-…, CVE-… or GO-…>, image: <name[:tag]@sha256:…, always pinned by digest>, reason: "…" }
 # Owner approval 2026-11-16 (lean-core unit 2b moved these images, all already running, into Dockerfiles, where the scan sees them).
 accepted:
-  # caddy:2.11.9: Caddy 2.11.9 (the newest release, 2026-11-05), the public HTTPS front door (U2, #316): reverse proxy only, no templates, no request-body decoding. Owner approval 2026-11-17.
-  - { id: GO-2026-6860, image: caddy:2.11.9@sha256:4851e54a46b206517c574821bb5cc67f170d2156041e9fbc4c9193b45e84a75b, reason: "owner-approved 2026-11-17: x/net/html text-node coalescing; the front door parses no HTML; no release of this image fixes it yet" }
-  - { id: GHSA-fpmh-frq8-7rj8, image: caddy:2.11.9@sha256:4851e54a46b206517c574821bb5cc67f170d2156041e9fbc4c9193b45e84a75b, reason: "owner-approved 2026-11-17: klauspost/compress zstd decoder (grype now reports it as GHSA-fpmh-frq8-7rj8, formerly GO-2026-6865); the front door decodes no request bodies; no release of this image fixes it yet" }
   # Owner approval 2026-11-20 (Alpine openssl Highs in caddy 2.11.9 and grafana 13.3): dropped 2026-11-29 once both images upgrade their Alpine packages — grafana in #2178, caddy in #2177.
   # npm 12.2.3 (core/image) and 11.21.3 (core/modules/ci/runner), installed on this node stage, bundle tar 7.5.22. Both are the newest npm releases
   # (2026-11-18) and npm main still pins tar ^7.5.22; tar 8 under npm breaks install and pack (tested), and 7.5.24 fixes one id only.
