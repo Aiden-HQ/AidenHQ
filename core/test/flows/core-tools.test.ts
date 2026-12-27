@@ -420,7 +420,7 @@ test("task_create routes a security finding on the product repo upstream, keepin
     openPulls: async () => [],
     as: async () => ({ token: "", as: "anonymous" }),
     reachable: async (repo) => reachable.has(repo.toLowerCase()),
-    isPublic: async () => false,
+    visibility: async () => "not-public",
   };
   const product = "Aiden-HQ/AidenHQ";
   w = await alone({
