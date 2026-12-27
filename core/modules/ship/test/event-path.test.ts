@@ -1,5 +1,5 @@
-import { expect, test } from "bun:test";
-import { z } from "@aidenhq/core-sdk";
+import { expect, setSystemTime, spyOn, test } from "bun:test";
+import { EVENT_BUDGET_MS, PASS_RESERVE_MS, retryAtOf, z, type HostApi } from "@aidenhq/core-sdk";
 import { sharedWorld } from "../../../test/shared-world.ts";
 import { strictModuleApi } from "../../../test/module-strict.ts";
 import { until } from "../../../test/until.ts";
@@ -628,4 +628,193 @@ test("a work pass whose database read stalls past its room stops, leaves the PR 
   expect((await h.db.owner.pool.query("select state from mod_ship.adoptions where number = 900")).rows).toEqual([{ state: "active" }]);
   // Let the cut transaction meet its rollback before the world resets its rows.
   await until("the cut transaction to settle", async () => (await h.db.owner.pool.query("select count(*)::int as n from pg_stat_activity where usename like 'mod_%_r_ship' and state <> 'idle'")).rows[0]?.n === 0, 5_000);
+});
+
+test("a multi-event ship batch past the event budget hands the rest back after one fresh event committed", async () => {
+  h = await fresh();
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: "cautious" } });
+  const numbers = [1101, 1102, 1103];
+  await h.db.owner.pool.query("insert into mod_ship.adoptions (repo, number, state, via, head) select $1, n, 'active', 'label', 'h1' from unnest($2::int[]) as n", [REPO, numbers]);
+  const events = numbers.map((n, i) => ({
+    position: String(77_100 + i), source: "github", kind: "check_run.completed", actor: { kind: "connector", connection: "github" },
+    body: { resource: REPO, data: { prs: [n], head: "h1" } },
+  }));
+  const { ctx } = strictModuleApi(h, "ship", 5_000);
+  const today = Date.now();
+  let commits = 0;
+  const timed: HostApi = {
+    ...ctx,
+    db: {
+      ...ctx.db,
+      tx: async <T>(fn: (tx: { query: HostApi["db"]["query"] }) => Promise<T>): Promise<T> => {
+        const out = await ctx.db.tx(fn);
+        if (++commits === 1) setSystemTime(new Date(today + EVENT_BUDGET_MS + 1));
+        return out;
+      },
+    },
+  };
+  let thrown: unknown;
+  let atRetry = 0;
+  try {
+    thrown = await handle("on_github", { events }, timed).then(() => undefined, (e: unknown) => e);
+    atRetry = Date.now();
+  } finally {
+    setSystemTime();
+  }
+  expect(retryAtOf(thrown)).toBeNumber();
+  expect(EVENT_BUDGET_MS).toBeLessThan(5_000);
+  expect(atRetry).toBeLessThan(today + 5_000);
+  // Only the first event's rows and receipt committed; the rest never started.
+  expect((await h.db.owner.pool.query("select position from mod_ship.deliveries order by position")).rows).toEqual([{ position: "77100" }]);
+  expect((await h.db.owner.pool.query("select number from mod_ship.due where number = any($1::int[]) order by number", [numbers])).rows).toEqual([{ number: 1101 }]);
+  // The retry replays that receipt and handles the rest, one transaction per event.
+  const second = strictModuleApi(h, "ship", 5_000).ctx;
+  let transactions = 0;
+  const counted: HostApi = {
+    ...second,
+    db: {
+      ...second.db,
+      tx: <T>(fn: (tx: { query: HostApi["db"]["query"] }) => Promise<T>) => {
+        transactions++;
+        return second.db.tx(fn);
+      },
+    },
+  };
+  expect(await handle("on_github", { events }, counted)).toEqual([{ position: "77102", kind: "emit", event: "ship.due", body: {} }]);
+  expect(transactions).toBe(events.length);
+  expect((await h.db.owner.pool.query("select position from mod_ship.deliveries order by position")).rows).toEqual([{ position: "77100" }, { position: "77101" }, { position: "77102" }]);
+  expect((await h.db.owner.pool.query("select number from mod_ship.due where number = any($1) order by number", [numbers])).rows).toEqual(numbers.map((number) => ({ number })));
+});
+
+test("an on_state snapshot writes its baseline watch and changed fingerprints set-based, a few queries for many PRs", async () => {
+  h = await fresh();
+  const numbers = Array.from({ length: 40 }, (_, i) => 1200 + i);
+  const held = numbers.slice(0, 20);
+  await h.db.owner.pool.query("insert into mod_ship.adoptions (repo, number, state, via, head) select $1, n, 'active', 'label', 'h1' from unnest($2::int[]) as n", [REPO, held]);
+  await h.db.owner.pool.query("insert into mod_ship.due (repo, number, next_at) select $1, n, null from unnest($2::int[]) as n", [REPO, held]);
+  const prs = numbers.map((number, i) => ({
+    number, head: "h1", base_ref: "main", draft: i % 3 === 0,
+    author: i % 4 === 0 ? `bot${i}[bot]` : `Dev${i}`,
+    labels: [], reviews: "", checks: { state: "pending", failed: [] }, statuses: {},
+  }));
+  const { ctx } = strictModuleApi(h, "ship", 5_000);
+  const sql: string[] = [];
+  const track = (q: HostApi["db"]["query"]): HostApi["db"]["query"] => (text, params) => {
+    sql.push(text);
+    return q(text, params);
+  };
+  const counted: HostApi = {
+    ...ctx,
+    db: {
+      query: track(ctx.db.query),
+      tx: <T>(fn: (tx: { query: HostApi["db"]["query"] }) => Promise<T>) => ctx.db.tx((tx) => fn({ query: track(tx.query) })),
+    },
+  };
+  const snapshot = (position: string, reason: string, entries: typeof prs) => ({
+    position, source: "github", kind: "github.pr_state", actor: { kind: "connector", connection: "github" },
+    body: { resource: REPO, data: { v: 1, reason, fingerprint: "f", at: new Date().toISOString(), default_branch: "main", default_tip: "b1", prs: entries } },
+  });
+  expect(await handle("on_state", { events: [snapshot("78001", "baseline", prs)] }, counted)).toEqual([{ position: "78001", kind: "emit", event: "ship.due", body: {} }]);
+  expect(sql.filter((s) => s.includes("insert into watched"))).toHaveLength(1);
+  expect(sql.filter((s) => s.includes("insert into seen"))).toHaveLength(1);
+  expect(sql.length).toBeLessThan(15);
+  // Every person's PR is watched (lower-cased author), no bot's; every held PR is fingerprinted.
+  expect((await h.db.owner.pool.query("select number, author, draft from mod_ship.watched order by number")).rows).toEqual(
+    prs.filter((pr) => !/\[bot\]$/i.test(pr.author)).map((pr) => ({ number: pr.number, author: pr.author.toLowerCase(), draft: pr.draft })),
+  );
+  expect((await h.db.owner.pool.query("select number from mod_ship.seen order by number")).rows).toEqual(held.map((number) => ({ number })));
+  const before = (await h.db.owner.pool.query("select fp from mod_ship.seen where number = $1", [held[0]])).rows[0]?.fp;
+  // One held PR's entry changed: one upsert touches seen, the watch is left alone.
+  sql.length = 0;
+  const changed = prs.map((pr) => (pr.number === held[0] ? { ...pr, head: "h2" } : pr));
+  expect(await handle("on_state", { events: [snapshot("78002", "change", changed)] }, counted)).toEqual([{ position: "78002", kind: "emit", event: "ship.due", body: {} }]);
+  expect(sql.filter((s) => s.includes("insert into watched"))).toHaveLength(0);
+  expect(sql.filter((s) => s.includes("insert into seen"))).toHaveLength(1);
+  expect(sql.length).toBeLessThan(15);
+  const after = (await h.db.owner.pool.query("select fp from mod_ship.seen where number = $1", [held[0]])).rows[0]?.fp;
+  expect(after).not.toBe(before);
+});
+
+test("replaying a stored work receipt past the budget still reaches the fresh event", async () => {
+  h = await fresh();
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: "cautious" } });
+  await h.db.owner.pool.query("insert into mod_ship.deliveries (position, effects) values ('84000', '[]')");
+  const events = [84_000, 84_001].map((position) => ({ position: String(position), source: "ship", kind: "ship.due", actor: { kind: "system" }, body: {} }));
+  const { ctx } = strictModuleApi(h, "ship", 30_000);
+  const realNow = performance.now;
+  let elapsed = 0;
+  const clock = spyOn(performance, "now").mockImplementation(() => realNow() + elapsed);
+  let reads = 0;
+  const timed: HostApi = {
+    ...ctx,
+    host: (async (fn: string) => {
+      if (fn === "settings.read") {
+        return {
+          ship: { value: { defaults: "cautious", repos: { [REPO]: "cautious" } }, rev: 1 },
+          ship_paused: { value: false, rev: 1 },
+          ship_fleet: { value: [], rev: 1 },
+          github_fleet_org: { value: "", rev: 1 },
+          code_agent: { value: "engineer", rev: 1 },
+        };
+      }
+      if (fn === "incident.open") return { open: [] };
+      return {};
+    }) as HostApi["host"],
+    db: {
+      ...ctx.db,
+      query: async (sql, params) => {
+        const out = await ctx.db.query(sql, params);
+        if (++reads === 1) elapsed = EVENT_BUDGET_MS + 1;
+        return out;
+      },
+    },
+  };
+  try {
+    expect(await handle("on_ship", { events }, timed)).toEqual([]);
+  } finally {
+    clock.mockRestore();
+  }
+  expect((await h.db.owner.pool.query("select position from mod_ship.deliveries order by position")).rows).toEqual([{ position: "84000" }, { position: "84001" }]);
+});
+
+test("a call outcome whose receipt read has no pass room left defers instead of spending the reserve", async () => {
+  h = await fresh();
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: "cautious" } });
+  await h.db.owner.pool.query("insert into mod_ship.deliveries (position, effects) values ('85000', '[]')");
+  const { ctx } = strictModuleApi(h, "ship", 30_000);
+  const host = (async (fn: string) => {
+    if (fn === "settings.read") {
+      return {
+        ship: { value: { defaults: "cautious", repos: { [REPO]: "cautious" } }, rev: 1 },
+        ship_paused: { value: false, rev: 1 },
+        ship_fleet: { value: [], rev: 1 },
+        github_fleet_org: { value: "", rev: 1 },
+        code_agent: { value: "engineer", rev: 1 },
+      };
+    }
+    return {};
+  }) as HostApi["host"];
+  const deadline = Date.now() + PASS_RESERVE_MS - 100;
+  let reads = 0;
+  const timed: HostApi = {
+    ...ctx,
+    call: { ...ctx.call, deadline: () => deadline },
+    host,
+    db: {
+      ...ctx.db,
+      query: async (sql, params) => {
+        reads++;
+        return ctx.db.query(sql, params);
+      },
+    },
+  };
+  const event = {
+    position: "85000", source: "ship", kind: "call.outcome", actor: { kind: "system" },
+    body: { position: "1", ref: `quiet-close:${REPO}#77`, connection: "github", tool: "pr_close", outcome: "delivered" },
+  };
+  const thrown = await handle("on_ship", { events: [event] }, timed).then(() => undefined, (e: unknown) => e);
+  expect(retryAtOf(thrown)).toBeNumber();
+  // The unbounded fallback would have started the read inside the reserve; the next pass reads the stored receipt.
+  expect(reads).toBe(0);
+  expect(await handle("on_ship", { events: [event] }, { ...ctx, host })).toEqual([]);
 });

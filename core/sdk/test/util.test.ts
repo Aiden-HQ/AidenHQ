@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { callingAgent, deliverEach, deliverOnce, isMap, NeedsAuthorization, readTool, REPO_NAME, retryAtOf, sourceOps, type HostApi, type SourceImpl } from "../src/index.ts";
+import { callingAgent, deliverEach, deliverOnce, EVENT_BUDGET_MS, isMap, NeedsAuthorization, readTool, REPO_NAME, retryAtOf, sourceOps, type HostApi, type SourceImpl } from "../src/index.ts";
 
 test("REPO_NAME is owner/name", () => {
   expect(["acme/api", "a-b.c/d_e.f"].every((r) => REPO_NAME.test(r))).toBe(true);
@@ -55,6 +55,12 @@ test("deliverEach hands a batch past its budget back, and the retry replays what
   expect(handled).toEqual(["1", "2", "3"]);
   // Within its budget a batch is handled whole in one call.
   expect(await deliverEach(ctx, [{ position: "4" }, { position: "5" }], stored, work)).toEqual([{ at: "4" }, { at: "5" }]);
+  // A fresh one-event batch is never handed back, even with its budget spent.
+  expect(await deliverEach(ctx, [{ position: "6" }], stored, work, 0)).toEqual([{ at: "6" }]);
+});
+
+test("the default event budget stays under the kernel's 5 s event deadline", () => {
+  expect(EVENT_BUDGET_MS).toBeLessThan(5_000);
 });
 
 test("readTool unwraps a tool's ok answer and throws on anything else", async () => {
