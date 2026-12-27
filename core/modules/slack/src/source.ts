@@ -816,22 +816,32 @@ async function pinsPage(env: Env, me: Me, from: From, state: State) {
   const list = (cursor?: string, page?: { page: number; count: number }) =>
     env.api("reactions.list", { full: "true", ...(cursor !== undefined ? { limit: String(PIN_PAGE_SIZE), cursor } : page ? { count: String(page.count), page: String(page.page) } : { limit: String(PIN_PAGE_SIZE) }) });
   let r: Obj;
+  // A listing whose cursor Slack refuses can end with the pages already read when there is no numbered page to continue by.
+  let partial = false;
+  let numberedRequest = from.page?.startsWith("p:") === true;
   if (from.page?.startsWith("c:")) {
     try {
       r = await list(at);
     } catch (err) {
-      // A refused cursor page continues by number only from a numbered position Slack itself supplied.
-      if (!(err instanceof SlackError && err.code === "invalid_cursor" && saved)) throw err;
-      r = await list(undefined, { page: saved.page + 1, count: saved.count });
+      if (!(err instanceof SlackError && err.code === "invalid_cursor")) throw err;
+      // A refused cursor page continues by number only from a numbered position Slack itself supplied with a next page.
+      if (saved && (saved.pages === null || saved.page < saved.pages)) {
+        numberedRequest = true;
+        r = await list(undefined, { page: saved.page + 1, count: saved.count });
+      } else {
+        partial = true;
+        r = {};
+      }
     }
   } else if (from.page?.startsWith("p:")) {
     r = await list(undefined, { page: Number(at), count: saved?.count ?? PIN_PAGE_SIZE });
   } else {
     // Start every listing by number, so Slack reports numbered paging and a refused cursor can fall back to the next page.
+    numberedRequest = true;
     r = await list(undefined, { page: 1, count: PIN_PAGE_SIZE });
   }
   // A listing that is not whole proves nothing: a pin missing from it is not a pin removed.
-  if (!Array.isArray(r.items)) throw new SlackError("reactions.list", "no_items");
+  if (!partial && !Array.isArray(r.items)) throw new SlackError("reactions.list", "no_items");
   // Continuing a listing keeps what its earlier pages found; a fresh listing starts empty (see `del` on completion).
   const found = new Set(resumed ? strings(state[key("found")]) : []);
   for (const x of objs(r.items)) {
@@ -841,8 +851,10 @@ async function pinsPage(env: Env, me: Me, from: From, state: State) {
   }
   const next = str(isObj(r.response_metadata) ? r.response_metadata.next_cursor : undefined);
   const paging = pagingOf(r.paging);
-  const numbered = paging && paging.pages !== null && paging.page < paging.pages ? `p:${paging.page + 1}` : undefined;
-  const more = numbered ?? (next ? `c:${next}` : undefined);
+  // A numbered answer that does not advance Slack's page is not progress either: end the listing rather than follow its cursor.
+  if (numberedRequest && saved !== undefined && paging !== undefined && paging.page <= saved.page) partial = true;
+  const numbered = !partial && paging && paging.pages !== null && paging.page < paging.pages ? `p:${paging.page + 1}` : undefined;
+  const more = partial ? undefined : numbered ?? (next ? `c:${next}` : undefined);
   const readAt = resumed ? Number(strings(state[key("readAt")])[0] ?? now) : now;
   if (more) {
     const set: Record<string, Json> = { [key("found")]: [...found], [key("readAt")]: [String(readAt)], ...(paging ? { [key("paging")]: paging } : {}) };
@@ -861,7 +873,8 @@ async function pinsPage(env: Env, me: Me, from: From, state: State) {
     items.push({ at: initial ? (tsDate(ts) ?? iso(readAt)) : iso(readAt), events: [pinEvent({ channel, ts }, "reaction_added", tsAt(readAt), owner, team, "seen", await rootOf(env.read, team, channel, ts))], requiredBy: ["intake"] });
     set[PIN + k] = true;
   }
-  for (const k of held) {
+  // A partial listing proves nothing removed: only the pages it read are known.
+  for (const k of partial ? [] : held) {
     if (found.has(k)) continue;
     const [channel = "", ts = ""] = k.split(/:(.+)/);
     items.push({ at: iso(readAt), events: [pinEvent({ channel, ts }, "reaction_removed", tsAt(readAt), owner, team, "seen", await rootOf(env.read, team, channel, ts))], requiredBy: ["intake"] });
