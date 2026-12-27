@@ -1,5 +1,5 @@
 import { expect, setSystemTime, spyOn, test } from "bun:test";
-import { EVENT_BUDGET_MS, retryAtOf, z, type HostApi } from "@aidenhq/core-sdk";
+import { EVENT_BUDGET_MS, PASS_RESERVE_MS, retryAtOf, z, type HostApi } from "@aidenhq/core-sdk";
 import { sharedWorld } from "../../../test/shared-world.ts";
 import { strictModuleApi } from "../../../test/module-strict.ts";
 import { until } from "../../../test/until.ts";
@@ -775,4 +775,46 @@ test("replaying a stored work receipt past the budget still reaches the fresh ev
     clock.mockRestore();
   }
   expect((await h.db.owner.pool.query("select position from mod_ship.deliveries order by position")).rows).toEqual([{ position: "84000" }, { position: "84001" }]);
+});
+
+test("a call outcome whose receipt read has no pass room left defers instead of spending the reserve", async () => {
+  h = await fresh();
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: "cautious" } });
+  await h.db.owner.pool.query("insert into mod_ship.deliveries (position, effects) values ('85000', '[]')");
+  const { ctx } = strictModuleApi(h, "ship", 30_000);
+  const host = (async (fn: string) => {
+    if (fn === "settings.read") {
+      return {
+        ship: { value: { defaults: "cautious", repos: { [REPO]: "cautious" } }, rev: 1 },
+        ship_paused: { value: false, rev: 1 },
+        ship_fleet: { value: [], rev: 1 },
+        github_fleet_org: { value: "", rev: 1 },
+        code_agent: { value: "engineer", rev: 1 },
+      };
+    }
+    return {};
+  }) as HostApi["host"];
+  const deadline = Date.now() + PASS_RESERVE_MS - 100;
+  let reads = 0;
+  const timed: HostApi = {
+    ...ctx,
+    call: { ...ctx.call, deadline: () => deadline },
+    host,
+    db: {
+      ...ctx.db,
+      query: async (sql, params) => {
+        reads++;
+        return ctx.db.query(sql, params);
+      },
+    },
+  };
+  const event = {
+    position: "85000", source: "ship", kind: "call.outcome", actor: { kind: "system" },
+    body: { position: "1", ref: `quiet-close:${REPO}#77`, connection: "github", tool: "pr_close", outcome: "delivered" },
+  };
+  const thrown = await handle("on_ship", { events: [event] }, timed).then(() => undefined, (e: unknown) => e);
+  expect(retryAtOf(thrown)).toBeNumber();
+  // The unbounded fallback would have started the read inside the reserve; the next pass reads the stored receipt.
+  expect(reads).toBe(0);
+  expect(await handle("on_ship", { events: [event] }, { ...ctx, host })).toEqual([]);
 });

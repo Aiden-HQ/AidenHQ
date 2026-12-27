@@ -117,9 +117,13 @@ async function work(ctx: HostApi, events: { position: string; kind: string | und
   let dueAsked = false;
   let fresh = 0;
   const batchStarted = performance.now();
-  const readPrior = async (position: string) => {
+  // A stalled receipt read must not spend the time the pass keeps to answer: an outcome's read always keeps the reserve and
+  // defers when there is no room; a work event still checks its stored answer with no room, so one short call can return what
+  // it reached.
+  const readPrior = async (position: string, keepReserve = false) => {
     const read = () => ctx.db.query("select effects from deliveries where position = $1", [position]);
-    return (passRoom(ctx) ? passRead(ctx, "reading ship's delivery receipt", read) : read()).then(
+    const query = keepReserve || passRoom(ctx) ? passRead(ctx, "reading ship's delivery receipt", read) : read();
+    return query.then(
       (r) => r.rows[0],
       (err: unknown) => {
         if (isPassCut(err)) throw new RetryAt("ship: the pass ran out of room reading its receipt: it runs again shortly", Date.now() + 1_000);
@@ -135,7 +139,7 @@ async function work(ctx: HostApi, events: { position: string; kind: string | und
     }
     if (e.kind === "call.outcome") {
       outcome = true;
-      const prior = await readPrior(e.position);
+      const prior = await readPrior(e.position, true);
       if (prior) {
         out.push(...stored(prior.effects));
       } else {
