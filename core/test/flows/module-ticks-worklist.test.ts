@@ -118,6 +118,20 @@ test("rows due past the grace list the module; a recent or null due does not; a 
     // A row asked for again and again lists the module however recently it fell due.
     await l.db.owner.pool.query('update "mod_chaser".items set fails = 5 where next_at is not null');
     expect(await stale()).toEqual([{ module: "chaser", table: "items", oldest: ago(2), owed: 0, failing: 1 }]);
+    // A '-infinity' due row (work waiting on the owner) is past grace, not absent: it counts as owed, maps to the
+    // earliest concrete instant, and lists the module alongside a past-due row.
+    await l.db.owner.pool.query('delete from "mod_chaser".items');
+    const epoch = new Date(0).toISOString();
+    await l.db.owner.pool.query(`insert into "mod_chaser".items (next_at) values ('-infinity'), ($1)`, [ago(15)]);
+    expect(await stale()).toEqual([{ module: "chaser", table: "items", oldest: epoch, owed: 2, failing: 0 }]);
+    // Only '-infinity' owed rows still list the module with a valid Date and count every row.
+    await l.db.owner.pool.query('delete from "mod_chaser".items');
+    await l.db.owner.pool.query(`insert into "mod_chaser".items (next_at) values ('-infinity'), ('-infinity')`);
+    expect(await stale()).toEqual([{ module: "chaser", table: "items", oldest: epoch, owed: 2, failing: 0 }]);
+    // A failing row due at 'infinity' still lists the module, sorted after concrete dates.
+    await l.db.owner.pool.query('delete from "mod_chaser".items');
+    await l.db.owner.pool.query(`insert into "mod_chaser".items (next_at, fails) values ('infinity', 5)`);
+    expect(await stale()).toEqual([{ module: "chaser", table: "items", oldest: "9999-12-31T23:59:59.999Z", owed: 0, failing: 1 }]);
     const refused = await l.q("select state, why from core.modules where name = 'broken'");
     expect(refused[0]?.state).not.toBe("loaded");
     expect(String(refused[0]?.why)).toContain("worklist items.next_at is not a timestamptz column");
