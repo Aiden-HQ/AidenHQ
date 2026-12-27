@@ -17,7 +17,7 @@
 //                 more. A pin with no declaration fails with the line to add; an unpinned install in a command that declares
 //                 a repository fails too.
 // Dated (only pins a change adds or alters, against the base): images, actions, npm, PyPI, apt pins, GitHub release
-// downloads, and digest-pinned image strings in code. Each must be 7+ days old or be a security exception in
+// downloads and tag archives, and digest-pinned image strings in code. Each must be 7+ days old or be a security exception in
 // .github/supply-chain-exceptions.yaml read from the head, so a fix and its exception land in one PR and the code review
 // covers both (`ecosystem` docker, github-action, npm, pypi, apt or github-release; `package`, `version`, `advisory`,
 // `reason`). A pin that can't be dated (a registry with no push record, a lookup error, an apt pin no declared
@@ -215,6 +215,10 @@ function commands(text: string, at: string, state: State, pins: Pin[], problems:
   for (const m of cmd.matchAll(/https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/releases\/download\/([^/\s"'$]+)\//g)) {
     pins.push({ kind: "github-release", name: m[1]!, package: m[1]!, version: m[2], at });
   }
+  // A tag archive is the same release pin in another form: `github.com/<owner>/<repo>/archive/refs/tags/<tag>.tar.gz`.
+  for (const m of cmd.matchAll(/https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/archive\/refs\/tags\/([^/\s"'$;&|)]+?)\.(?:tar\.gz|zip)/g)) {
+    pins.push({ kind: "github-release", name: m[1]!, package: m[1]!, version: m[2]!, at });
+  }
 }
 
 /**
@@ -323,9 +327,9 @@ function modulePins(path: string, text: string): { pins: Pin[]; problems: string
  * digests, not apt sources.
  */
 export function scanFile(path: string, text: string): { pins: Pin[]; problems: string[]; apt: string[] } {
-  // A release download whose tag names a variable the file sets on a line of its own (`V=1.2.3` ... `releases/download/v$V/`) is the pin of that value.
+  // A download whose tag names a variable the file sets on a line of its own (`V=1.2.3` ... `releases/download/v$V/`) is the pin of that value.
   const vars = new Map([...text.matchAll(/^([A-Z][A-Z0-9_]*)=([\w.-]+)$/gm)].map((m) => [m[1]!, m[2]!]));
-  if (vars.size) text = text.replace(/(releases\/download\/)([^/\s"']+)/g, (_, dir: string, tag: string) => dir + tag.replace(/\$\{?([A-Z][A-Z0-9_]*)\}?/g, (v, k: string) => vars.get(k) ?? v));
+  if (vars.size) text = text.replace(/((?:releases\/download|archive\/refs\/tags)\/)([^/\s"']+)/g, (_, dir: string, tag: string) => dir + tag.replace(/\$\{?([A-Z][A-Z0-9_]*)\}?/g, (v, k: string) => vars.get(k) ?? v));
   if (MODULE.test(path)) return { ...modulePins(path, text), apt: [] };
   const pins: Pin[] = [], problems: string[] = [];
   const apt: string[] = [];
