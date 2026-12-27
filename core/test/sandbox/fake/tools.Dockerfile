@@ -2,7 +2,7 @@
 # for Testing that core/image/Dockerfile installs (same version and checksums; core/test/sandbox/runner.test.ts fails when they differ).
 # Only the libraries a headless Chrome loads (no GTK, icons or fonts: this image prints no page, it dumps its DOM), so the build is quick.
 # Built from the repository root by core/test/sandbox/runner.test.ts. No model, no toolchains.
-FROM oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18
+FROM oven/bun:1.5.0@sha256:01967713f1169462f5d7a800801b3371a1061262bb44b9425a9049cee5d8eed8
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates curl unzip jq openssl git \
       libxcb-shm0 libx11-xcb1 libx11-6 libxcb1 libxext6 libxrandr2 libxcomposite1 libxdamage1 libxfixes3 \

@@ -1,20 +1,20 @@
 # Built from core/modules: one headed Chromium with a kept profile, its screen on a unix-socket VNC server, and what stands in front of
 # it as the only way in. Two services run this image: the browser module's bridge (the default command) and the calls module's Meet
 # service, which adds a sound server and the speech model's runtime (sherpa-onnx).
-FROM oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 AS bun
+FROM oven/bun:1.5.0@sha256:01967713f1169462f5d7a800801b3371a1061262bb44b9425a9049cee5d8eed8 AS bun
 
 FROM bun AS deps
 WORKDIR /app
 COPY browser/service/package.json browser/service/bun.lock ./
 RUN bun install --frozen-lockfile --production
 
-FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS nl
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS nl
 ARG SECURITY_REFRESH=0
 RUN apt-get update && apt-get -y upgrade && apt-get install -y --no-install-recommends gcc libc6-dev
 COPY calls/service/nl.c /nl.c
 RUN gcc -shared -fPIC -O2 -Wall -Werror -o /nl.so /nl.c
 
-FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 # A release build passes a fresh value so the security upgrades are not served from a stale layer.
 ARG SECURITY_REFRESH=0
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get -y upgrade && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \

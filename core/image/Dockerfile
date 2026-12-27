@@ -3,13 +3,13 @@
 # token is ever baked in or mounted: the box's one credential is its sandbox token. Repos arrive as kernel bundles; `gh` reads with a per-call, repo-narrowed read token the kernel hands only its own child process (bin/gh).
 # Layer order: slow, stable layers first; the runner and configs last.
 # Pins: every FROM by digest; every download checksummed. Debian packages take the distro's security upgrade at build time.
-FROM node:24.24.0-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS node
+FROM node:24.24.0-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS node
 RUN npm install -g npm@12.2.3 && npm --version | grep -qx 12.2.3
 # syft and grype at pinned versions: a check run's inventory (bin/aidenhq-sbom) and its CVE match.
 FROM anchore/syft:v1.58.0@sha256:1be4f32a53fdf0e20751603b88a26853044648089a017cc5cad7f5778a9fda03 AS syft
 FROM anchore/grype:v0.124.0@sha256:4a04a5aa499cf7b31034a7a64adc098d642ab35b76535db878503dfacf8e9a77 AS grype
 
-FROM debian:sid-slim@sha256:221cb1673dc474811ff69c5d40750ad1c7043b45df553072709a58328b6a156e
+FROM debian:sid-slim@sha256:519babd7eb8bea95d110bfcd2c322c1a4ddb453dcba0aec454073917eec5d28a
 LABEL aidenhq.keep=true
 # The distro's security upgrade, at build time (no per-package pins or floors); SECURITY_REFRESH is the one value a rebuild changes to re-run it.
 ARG SECURITY_REFRESH=unset

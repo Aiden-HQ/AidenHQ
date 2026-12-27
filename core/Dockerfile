@@ -3,7 +3,7 @@
 # (`docker buildx build --file core/Dockerfile .`) for linux/amd64 and linux/arm64; ENTRYPOINT is `aidenhq` (core/bin/aidenhq.ts).
 # Pins: the base by its multi-arch index digest (Bun 1.4.5 on Debian 13). Debian packages take the distro's security upgrade at build time,
 # except the bounded no-DSA curl exception in the final stage.
-FROM oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 AS base
+FROM oven/bun:1.5.0@sha256:01967713f1169462f5d7a800801b3371a1061262bb44b9425a9049cee5d8eed8 AS base
 
 # The Board web, built once.
 FROM base AS web
@@ -24,7 +24,7 @@ RUN bun install --frozen-lockfile --ignore-scripts --production
 
 # docker:29-cli's buildx v0.39.1 pins github.com/moby/go-archive v0.2.0 (GHSA-hfg8-hc9c-6c3h) and no newer buildx
 # release exists: build the plugin from the v0.39.1 tag with go-archive raised to v0.3.0 (core/buildx/go.mod, go.sum).
-FROM golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS buildx
+FROM golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e AS buildx
 WORKDIR /src
 COPY core/buildx/go.mod core/buildx/go.sum ./
 RUN go mod download

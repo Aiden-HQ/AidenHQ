@@ -4,7 +4,7 @@
 # and needs no libpfm: the monitoring command never sets --perf_events_config, so cAdvisor disables perf events. Both
 # downloads are verified by sha256 per architecture (amd64 and arm64); toolchain, sources and downloader are deleted in
 # the same layer.
-FROM alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+FROM alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 ARG SECURITY_REFRESH=unset
 # Keyed to the version the apk layers must install: Docker reuses an unchanged `RUN apk upgrade` (and the `apk add` below it) from an earlier build.
 RUN echo 'krb5-libs runtime: 1.22.4-r0'

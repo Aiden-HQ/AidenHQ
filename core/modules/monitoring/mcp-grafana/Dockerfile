@@ -2,7 +2,7 @@
 # statically linked) and its CA trust store are copied in, onto a digest-pinned Debian sid base that takes the security upgrade.
 FROM grafana/mcp-grafana:2.10.0@sha256:9386f8f1779b6bdbe25e50b54754348bbea39f1e37894f4e1601c18e2cef983d AS upstream
 
-FROM debian:sid-slim@sha256:221cb1673dc474811ff69c5d40750ad1c7043b45df553072709a58328b6a156e
+FROM debian:sid-slim@sha256:519babd7eb8bea95d110bfcd2c322c1a4ddb453dcba0aec454073917eec5d28a
 ARG SECURITY_REFRESH=unset
 RUN apt-get update --error-on=any && apt-get upgrade -y --with-new-pkgs && rm -rf /var/lib/apt/lists/*
 # sid-slim ships no CA certificates and the server calls Grafana over TLS: take the upstream image's bundle.
