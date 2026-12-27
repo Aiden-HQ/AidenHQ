@@ -3,7 +3,7 @@
 # GO-2026-7037/-7038/-7051/-7052 and busybox CVE-2026-38753/-38754/-38755; this rebuild clears them. CGO_ENABLED=0 matches
 # upstream's Linux build and keeps the binary static. Both downloads are verified by sha256 per architecture (amd64 and
 # arm64); toolchain, sources and downloader are deleted in the same layer.
-FROM alpine:3.25.0@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+FROM alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 ARG SECURITY_REFRESH=unset
 RUN apk upgrade --no-cache
 RUN set -eux; \

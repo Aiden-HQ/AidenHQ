@@ -3,7 +3,7 @@
 #   docker build -f core/evals/codex/Dockerfile -t aidenhq-codex-eval:dev .
 # Codex's shell runs in the box itself. No recording holds a shell line, so the commands that read outside the box (gh, curl,
 # wget) are not here; the box's read tools a Codex line uses (rg, jq, ps) and git are, as in the product's image.
-FROM node:24.23.0-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f AS node
+FROM node:24.24.0-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS node
 FROM oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18
 ARG SECURITY_REFRESH=unset
 RUN apt-get update --error-on=any && apt-get upgrade -y --with-new-pkgs && apt-get install -y --no-install-recommends git libnss-wrapper ripgrep jq procps && rm -rf /var/lib/apt/lists/*

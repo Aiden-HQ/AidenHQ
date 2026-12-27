@@ -24,7 +24,7 @@ RUN bun install --frozen-lockfile --ignore-scripts --production
 
 # docker:29-cli's buildx v0.39.1 pins github.com/moby/go-archive v0.2.0 (GHSA-hfg8-hc9c-6c3h) and no newer buildx
 # release exists: build the plugin from the v0.39.1 tag with go-archive raised to v0.3.0 (core/buildx/go.mod, go.sum).
-FROM golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS buildx
+FROM golang:1.27.5-bookworm@sha256:d545147393d9f53226bb60624f0f53a6173493c9d3eb456ec800e15b9152036e AS buildx
 WORKDIR /src
 COPY core/buildx/go.mod core/buildx/go.sum ./
 RUN go mod download
