@@ -118,8 +118,8 @@ test("rows due past the grace list the module; a recent or null due does not; a 
     // A row asked for again and again lists the module however recently it fell due.
     await l.db.owner.pool.query('update "mod_chaser".items set fails = 5 where next_at is not null');
     expect(await stale()).toEqual([{ module: "chaser", table: "items", oldest: ago(2), owed: 0, failing: 1 }]);
-    // A '-infinity' due row (work waiting on the owner) is past grace, not absent: it counts as owed, maps to the
-    // earliest concrete instant, and lists the module alongside a past-due row.
+    // A legacy '-infinity' due row is past grace, not absent: it counts as owed, maps to the earliest concrete
+    // instant, and lists the module alongside a past-due row.
     await l.db.owner.pool.query('delete from "mod_chaser".items');
     const epoch = new Date(0).toISOString();
     await l.db.owner.pool.query(`insert into "mod_chaser".items (next_at) values ('-infinity'), ($1)`, [ago(15)]);

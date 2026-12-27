@@ -137,7 +137,7 @@ async function decide(input: unknown, ctx: HostApi): Promise<Dict> {
     if (sharedDraftGone) {
       await q(
         `update obligations
-            set draft = null, chased_at = null, next_at = '-infinity',
+            set draft = null, chased_at = null, next_at = now(),
                 rev = case when claim is not distinct from $2 then rev else rev + 1 end,
                 claim = case when claim is not distinct from $2 then claim else null end,
                 claim_until = case when claim is not distinct from $2 then claim_until else null end
@@ -148,7 +148,7 @@ async function decide(input: unknown, ctx: HostApi): Promise<Dict> {
     }
     if (a.outcome === "delivered") {
       // The dispatcher closes the task by key with this note, and the task's own event settles the row.
-      await q("update obligations set decision = $2, judged_at = now(), next_at = '-infinity', claim = null, claim_until = null, draft = null, chased_at = null where task_id = $1", [r.task_id, JSON.stringify({ outcome: "delivered", ...(a.note ? { note: a.note.slice(0, 500) } : {}) })]);
+      await q("update obligations set decision = $2, judged_at = now(), next_at = now(), claim = null, claim_until = null, draft = null, chased_at = null where task_id = $1", [r.task_id, JSON.stringify({ outcome: "delivered", ...(a.note ? { note: a.note.slice(0, 500) } : {}) })]);
       return { settled: true, next: "closing its task" };
     }
     const days = a.days !== undefined ? a.days : Number.isFinite(quietDays) && quietDays >= 1 ? Math.floor(quietDays) : 2;

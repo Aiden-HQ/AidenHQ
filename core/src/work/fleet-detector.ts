@@ -382,7 +382,8 @@ export async function deliveryTrouble(tx: Tx, ws: string, now: Date, gate: Modul
 // A row asked for this many times and still owed keeps failing, however short its current wait.
 const WORKLIST_FAILING = 5;
 
-// pg-types parses timestamptz ±infinity as the numbers ±Infinity, not Dates: map them to concrete sentinels that sort first/last.
+// Legacy rows may still carry timestamptz ±infinity, which pg-types parses as ±Infinity rather than Dates: map them to concrete
+// sentinels that sort first/last.
 const WorklistOldest = z
   .union([z.date(), z.literal(-Infinity), z.literal(Infinity)])
   .transform((oldest) => (oldest instanceof Date ? oldest : new Date(oldest < 0 ? 0 : "9999-12-31T23:59:59.999Z")));

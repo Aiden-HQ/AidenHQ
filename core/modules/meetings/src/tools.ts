@@ -551,7 +551,7 @@ async function register(input: unknown, ctx: HostApi): Promise<Dict> {
     await lockFile(q, a.file_id);
     const id = `${a.file_id}@${hash.slice(0, 12)}`;
     const ins = await q(
-      `insert into sources (id, file_id, version, account, title, modified_at, web_link, content, content_hash, hints, next_at) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, '-infinity')
+      `insert into sources (id, file_id, version, account, title, modified_at, web_link, content, content_hash, hints, next_at) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now())
        on conflict (file_id, content_hash) do nothing returning id`,
       [id, a.file_id, doc.revision, doc.account ?? null, title, modified, str(doc.file.webViewLink) ?? null, doc.text, hash,
         JSON.stringify(hints)],
@@ -577,9 +577,9 @@ async function register(input: unknown, ctx: HostApi): Promise<Dict> {
          next_at = case
            when files.listed_revision is null then null
            when revision_comparable(files.listed_revision, excluded.read_revision)
-             then case when revision_newer(files.listed_revision, excluded.read_revision) then '-infinity'::timestamptz else null end
+             then case when revision_newer(files.listed_revision, excluded.read_revision) then now() else null end
            when files.read_revision = excluded.read_revision and files.announced_at < $6::timestamptz then null
-           else '-infinity'::timestamptz end`,
+           else now() end`,
       [a.file_id, doc.account ?? a.account ?? null, title, modified, readRevision, readStartedAt],
     );
     const { rows } = await q("select * from sources where file_id = $1 and content_hash = $2", [a.file_id, hash]);
@@ -1187,7 +1187,7 @@ async function saveNote(q: Query, m: Meeting, title: string, x: Extraction, time
   );
   await q("update meetings set pub_rev = rev where id = $1", [m.id]);
   // Owed to the filer (C3): the dispatcher files its actions as tasks and settles it once the core shows every key.
-  await q("insert into publications (meeting_id, rev, actions, next_at) values ($1, $2, $3, '-infinity')", [m.id, up[0]?.rev, JSON.stringify(x.actions)]);
+  await q("insert into publications (meeting_id, rev, actions, next_at) values ($1, $2, $3, now())", [m.id, up[0]?.rev, JSON.stringify(x.actions)]);
   return kept ? "kept_user_edits" : "published";
 }
 

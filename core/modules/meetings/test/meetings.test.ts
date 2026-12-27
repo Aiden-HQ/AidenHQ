@@ -439,6 +439,35 @@ test("the 0013 migration makes sources waiting on the matcher due now and leaves
   expect(((scan?.work ?? []) as Dict[]).map((w) => w.source_id)).toEqual(["h-pending", "h-unmatched", "h-matched", "h-review-matcher", "h-review-owner"]);
 }, 60_000);
 
+test("the 0015 migration turns legacy worklist sentinels into real due times without disturbing live claims", async () => {
+  h = await fresh("worklist-due-migration");
+  await store(h, `
+    insert into mod_meetings.meetings (id, title, start_at, end_at) values ('m-due', 'Due', now(), now());
+    insert into mod_meetings.files (file_id, next_at, claim_until) values
+      ('file-claimed', '-infinity', now() + interval '20 minutes'),
+      ('file-open', '-infinity', null);
+    insert into mod_meetings.sources (id, file_id, version, title, modified_at, content, content_hash, status, next_at, claim_until) values
+      ('source-claimed', 'doc-claimed', 'r1', 'Doc', now(), 'c', 'h-claimed', 'pending', '-infinity', now() + interval '20 minutes'),
+      ('source-open', 'doc-open', 'r1', 'Doc', now(), 'c', 'h-open', 'pending', '-infinity', null);
+    insert into mod_meetings.publications (meeting_id, rev, actions, next_at, claim_until) values
+      ('m-due', 1, '[]', '-infinity', now() + interval '20 minutes');
+  `);
+  const migration = readFileSync(new URL("../migrations/0015_worklist_due.sql", import.meta.url), "utf8");
+  await store(h, `set local search_path = mod_meetings;\n${migration}`);
+  const checks = "next_at = '-infinity'::timestamptz as legacy, next_at > now() - interval '1 minute' as recent, claim_until > now() as live_claim";
+  expect(await store(h, `select file_id, ${checks} from mod_meetings.files order by file_id`)).toEqual([
+    { file_id: "file-claimed", legacy: false, recent: true, live_claim: true },
+    { file_id: "file-open", legacy: false, recent: true, live_claim: null },
+  ]);
+  expect(await store(h, `select id, ${checks} from mod_meetings.sources order by id`)).toEqual([
+    { id: "source-claimed", legacy: false, recent: true, live_claim: true },
+    { id: "source-open", legacy: false, recent: true, live_claim: null },
+  ]);
+  expect(await store(h, `select meeting_id, ${checks} from mod_meetings.publications`)).toEqual([
+    { meeting_id: "m-due", legacy: false, recent: true, live_claim: true },
+  ]);
+}, 60_000);
+
 test("the 0011 backfill settles a file read at its last announcement and keeps a later listing owed until it is read again", async () => {
   h = await fresh("file-revisions-migration");
   await store(h, `

@@ -442,7 +442,7 @@ async function onDrive(q: Query, e: Delivered): Promise<Out[]> {
   const announced = str(b.revision);
   // Only a revision newer than the one already announced is news, and it is owed only while newer than what was read.
   await q(
-    `insert into files (file_id, account, title, listed_at, listed_revision, announced_at, next_at) values ($1, $2, $3, $4, $5, clock_timestamp(), '-infinity')
+    `insert into files (file_id, account, title, listed_at, listed_revision, announced_at, next_at) values ($1, $2, $3, $4, $5, clock_timestamp(), now())
      on conflict (file_id) do update set account = coalesce(excluded.account, files.account), title = excluded.title,
        listed_at = greatest(files.listed_at, excluded.listed_at),
        listed_revision = case when excluded.listed_revision is null then files.listed_revision
@@ -454,11 +454,11 @@ async function onDrive(q: Query, e: Delivered): Promise<Out[]> {
        next_at = case when excluded.listed_revision is not null
            and (files.listed_revision is null or revision_newer(excluded.listed_revision, files.listed_revision))
            and (files.read_revision is null or revision_newer(excluded.listed_revision, files.read_revision))
-         then '-infinity'::timestamptz
+         then now()
          when excluded.listed_revision is null
            and files.listed_revision is null
            and excluded.listed_at > coalesce(files.read_at, '-infinity'::timestamptz)
-         then '-infinity'::timestamptz else files.next_at end`,
+         then now() else files.next_at end`,
     [fileId, str(data.account) ?? null, str(b.text) ?? null, listed, announced ?? null],
   );
   return [{ kind: "emit", event: DUE, body: {} }];
@@ -471,7 +471,7 @@ async function onPublished(q: Query, e: Delivered): Promise<Out[]> {
   const meeting = str(b.resource) ?? str(b.object);
   const rev = typeof data.rev === "number" ? data.rev : Number(str(b.revision));
   if (!meeting || !Number.isFinite(rev)) return [];
-  await q("update publications set position = coalesce(position, $3), next_at = case when filed_at is null then '-infinity'::timestamptz else next_at end where meeting_id = $1 and rev = $2", [meeting, rev, e.position]);
+  await q("update publications set position = coalesce(position, $3), next_at = case when filed_at is null then now() else next_at end where meeting_id = $1 and rev = $2", [meeting, rev, e.position]);
   return [{ kind: "emit", event: DUE, body: {} }, ...(await callNoted(q, meeting))];
 }
 

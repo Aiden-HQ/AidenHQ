@@ -120,7 +120,7 @@ async function onTaskWork(q: Query, ctx: HostApi, getChase: () => Promise<Chase[
   }
   if (e.kind === "task.owner_replied") {
     // The owner's own words on an obligation (a snooze, a decline, news): the agent judges it now.
-    const { rowCount } = await q("update obligations set evidence = evidence || $2::jsonb, rev = rev + 1, decision = null, next_at = '-infinity' where task_id = $1 and closed_at is null", [e.taskId, JSON.stringify([{ at: e.at ?? new Date().toISOString(), by: "owner", kind: "owner_note", item: e.position }])]);
+    const { rowCount } = await q("update obligations set evidence = evidence || $2::jsonb, rev = rev + 1, decision = null, next_at = now() where task_id = $1 and closed_at is null", [e.taskId, JSON.stringify([{ at: e.at ?? new Date().toISOString(), by: "owner", kind: "owner_note", item: e.position }])]);
     return rowCount ? [{ kind: "emit", event: DUE, body: {} }] : [];
   }
   const [t] = await findTasks(ctx, { task: e.taskId });
@@ -154,7 +154,7 @@ async function fold(q: Query, t: Found): Promise<number | undefined> {
       const origin = Object.fromEntries(["connection", "account", "resource", "thread", "message", "url", "at"].flatMap((k) => (str(o[k]) ? [[k, String(o[k])]] : [])));
       return { at, by: party?.toLowerCase() ?? "someone", kind: "origin", item: f.key, origin };
     });
-  if (added.length) await q("update obligations set evidence = evidence || $2::jsonb, rev = rev + 1, decision = null, next_at = '-infinity' where task_id = $1", [t.task, JSON.stringify(added)]);
+  if (added.length) await q("update obligations set evidence = evidence || $2::jsonb, rev = rev + 1, decision = null, next_at = now() where task_id = $1", [t.task, JSON.stringify(added)]);
   return added.length;
 }
 
@@ -187,7 +187,7 @@ async function onItemWork(q: Query, getChase: () => Promise<Chase[]>, e: Deliver
     if (Date.parse(at) <= Date.parse(r.asked_at instanceof Date ? r.asked_at.toISOString() : String(r.asked_at))) continue;
     const ref = object || e.position;
     if (Array.isArray(r.evidence) && r.evidence.some((x) => isMap(x) && x.item === ref)) continue;
-    await q("update obligations set evidence = evidence || $2::jsonb, rev = rev + 1, decision = null, next_at = '-infinity' where task_id = $1", [r.task_id, JSON.stringify([{ at, by: author ?? "someone", kind: "reply", item: ref }])]);
+    await q("update obligations set evidence = evidence || $2::jsonb, rev = rev + 1, decision = null, next_at = now() where task_id = $1", [r.task_id, JSON.stringify([{ at, by: author ?? "someone", kind: "reply", item: ref }])]);
     hit = true;
   }
   return hit ? [{ kind: "emit", event: DUE, body: {} }] : [];
