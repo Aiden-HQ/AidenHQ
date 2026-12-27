@@ -8,6 +8,12 @@ const pins = JSON.parse(readFileSync(join(root, "core/release-pins.json"), "utf8
 
 test("every image the release pins has a fix path naming its pin, and a Dockerfile of ours it names exists", () => {
   for (const [key, ref] of Object.entries(pins.images)) {
+    // Caddy is rebuilt from source in core/caddy/Dockerfile at every release: the upstream pin is only the fallback, never
+    // the fix, so a finding on it points at the Dockerfile.
+    if (key === "caddy") {
+      expect(imageFix(`image:${ref}`)).toMatchObject({ kind: "built", image: "caddy", dockerfile: "core/caddy/Dockerfile" });
+      continue;
+    }
     const f = imageFix(`image:${ref}`);
     expect(f).toMatchObject({ kind: "pinned", image: key, pin: `core/release-pins.json images.${key}` });
     if (f.kind === "pinned" && f.source) expect(() => readFileSync(join(root, f.source as string))).not.toThrow();
@@ -24,15 +30,15 @@ test("the release-built images name the Dockerfile that builds them, and it exis
   expect(imageFix("image:aidenhq/computer:2109e5f86dcb")).toMatchObject({ kind: "built", dockerfile: "core/image/Dockerfile" });
 });
 
-test("the upstream Caddy base pin and the derived release image get distinct remediation", () => {
-  // A finding on the upstream image is fixed by a base-digest bump; the derived image is built from that base at the next cut and
-  // its digest is injected, never pinned in images.caddy.
+test("an upstream Caddy finding and the release-built Caddy image both point at the source build", () => {
+  // Upstream Caddy is no longer a base of the release image: core/caddy/Dockerfile builds Caddy from source, so whichever
+  // Caddy image a host reports, the fix edits that Dockerfile and the next release rebuilds aidenhq-caddy from it.
   const upstream = imageFix("image:docker.io/library/caddy@sha256:" + "d".repeat(64));
-  expect(upstream).toMatchObject({ kind: "pinned", image: "caddy", pin: "core/release-pins.json images.caddy" });
-  expect(upstream).not.toHaveProperty("source");
-  if (upstream.kind === "pinned") {
-    expect(upstream.change).toContain("published base image");
-    expect(upstream.change).not.toContain("publish the rebuilt image");
+  expect(upstream).toMatchObject({ kind: "built", image: "caddy", dockerfile: "core/caddy/Dockerfile" });
+  expect(upstream).not.toHaveProperty("pin");
+  if (upstream.kind === "built") {
+    expect(upstream.change).toContain("core/caddy/Dockerfile");
+    expect(upstream.change).not.toContain("release-pins.json");
   }
   const derived = imageFix("image:ghcr.io/aiden-hq/aidenhq-caddy@sha256:" + "e".repeat(64));
   expect(derived).toMatchObject({ kind: "built", image: "caddy", dockerfile: "core/caddy/Dockerfile" });
