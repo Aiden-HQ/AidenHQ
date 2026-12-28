@@ -1,6 +1,6 @@
 // The module's tools. Reads answer from its rows; the writes are its own: a check's result and the post's outcome
 // (granted to the PR reviewer), an answer to a finding, and the owner's dismissal.
-import { text, type HostApi, isMap, numberedRef, Refused, repoName, repoNumberArgs, REPO_EXAMPLE } from "@aidenhq/core-sdk";
+import { text, type HostApi, isMap, numberedIntent, numberedRef, Refused, repoName, repoNumberArgs, REPO_EXAMPLE } from "@aidenhq/core-sdk";
 import { authorKind, classify, factsOf, tooMany, TOO_MANY_FILES, type FileChange } from "../recipe/tiers.ts";
 import { awaitsAdd, comboEfforts, entryOf, label, readConfig, type Entry } from "./config.ts";
 import { answer, answeredWith, dismiss, FINDING_ID } from "./findings.ts";
@@ -29,6 +29,9 @@ async function findingAt(a: unknown, ctx: HostApi): Promise<{ repo: string; numb
   const given = isMap(a) ? a : {};
   const noNumber = given.number === undefined || given.number === null || given.number === "";
   if (!noNumber || numberedRef(given.repo)) return { ...ref(given), id };
+  // A malformed pull request address (e.g. .../pull/08 or ...#ref) must not be read as its plain repository: the fallback
+  // below could otherwise resolve or dismiss a finding on a different pull request of that repository.
+  if (numberedIntent(given.repo)) throw new Refused("repo is not a valid pull request address: give owner/name with number, or a pull request's address (https://github.com/acme/api/pull/12)");
   const repo = typeof given.repo === "string" ? repoName(given.repo)?.toLowerCase() : undefined;
   if (!repo) return { ...ref(given), id };
   const { rows } = await ctx.db.query("select number from findings where repo = $1 and id = $2 order by number", [repo, id]);

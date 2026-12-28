@@ -395,7 +395,8 @@ A combo marked `mandatory` gates its repo's merges (the gated list is under Risk
   still works. Any other reply is conversation.
 - **PR references.** `code_review_findings`, `code_review_gate` and `code_review_review_fork` require `number` unless `repo` is a
   pull request's address. `code_review_resolve` and `code_review_dismiss` also accept a plain repo with the finding's `id` when
-  that id is on exactly one PR there; the same id on several PRs requires `number`.
+  that id is on exactly one PR there; the same id on several PRs requires `number`. A pull request address that does not parse
+  as one is refused, never read as its repository.
 - **Verdict.** `code_review_gate` (the op `review:gate` the merge rule asks): `pass` once each mandatory reviewer that reviewed the head has a run there that is done
   (whole, partial or carried), and no gating finding is open; else `wait` with each reason and how it unblocks (not started, the
   PR moved, queued or running, skipped, failed, not posted, spend limit, findings open). A mandatory review that

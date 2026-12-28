@@ -1,10 +1,10 @@
 import { z } from "zod";
 import { Refused } from "./util.ts";
-import { REPO_EXAMPLE, inOrgs, numberedRef, orgOf, repoName } from "./repo-name.ts";
+import { REPO_EXAMPLE, inOrgs, NUMBERED_REF, numberedIntent, numberedRef, orgOf, repoName } from "./repo-name.ts";
 
 // The argument helpers over the one parser (repo-name.ts, which has no imports so the computer's CLI and the board's page can run it too).
 
-export { REPO_EXAMPLE, inOrgs, numberedRef, orgOf, repoName };
+export { REPO_EXAMPLE, inOrgs, NUMBERED_REF, numberedIntent, numberedRef, orgOf, repoName };
 
 /** `repoName`, refusing with the accepted forms when the value is none; `label` names the argument in the words. */
 export function repoArg(input: unknown, label = "repo"): string {

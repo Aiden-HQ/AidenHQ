@@ -1,4 +1,4 @@
-import { defineModule, isMap, objectSchema } from "@aidenhq/core-sdk";
+import { defineModule, isMap, NUMBERED_REF, objectSchema } from "@aidenhq/core-sdk";
 import { readConfig } from "./config.ts";
 import { ENGINE_NAMES } from "../recipe/engine-types.ts";
 import { oneoff, runsOf } from "./oneoff.ts";
@@ -15,8 +15,7 @@ import { onPostOutcome } from "./work.ts";
 const COMBO = objectSchema({ engine: { enum: ENGINE_NAMES }, model: { type: "string" }, effort: { type: "string" } }, ["engine", "model", "effort"]);
 // The tools whose arguments an agent needs spelled out.
 const REPO = { type: "string", description: "owner/name or the repository's GitHub address; a pull request's tools also take its full address (https://github.com/owner/name/pull/12), then number may be left out" };
-// The JSON-schema form of `numberedRef`: a pull request or issue address, so number may be left out.
-const NUMBERED = String.raw`^\s*(?:[\w.-]{1,100}/[\w.-]{1,100}(?:\.git)?/?#\d{1,10}|(?:(?:[Hh][Tt][Tt][Pp][Ss]?://)?(?:[Ww]{3}\.)?[Gg][Ii][Tt][Hh][Uu][Bb]\.[Cc][Oo][Mm]/|(?:[Ss][Ss][Hh]://)?[Gg][Ii][Tt]@[Gg][Ii][Tt][Hh][Uu][Bb]\.[Cc][Oo][Mm][:/])?[\w.-]{1,100}/[\w.-]{1,100}(?:\.git)?/(?:pull|issues)/[1-9]\d{0,9}(?:[/?#]\S*)?)\s*$`;
+// The SDK's JSON-schema form of `numberedRef`: a pull request or issue address, so number may be left out.
 const NUMBER = { type: "integer", minimum: 1, description: "the pull request's number; required unless repo is the pull request's address" };
 const NUMBER_FOR_FINDING = { type: "integer", minimum: 1, description: "the pull request's number; optional when repo is the pull request's address or id names one pull request in repo" };
 const PR_INPUT = (fields: Record<string, unknown> = {}, required: string[] = []) => {
@@ -25,7 +24,7 @@ const PR_INPUT = (fields: Record<string, unknown> = {}, required: string[] = [])
     ...objectSchema(properties, ["repo", ...required]),
     anyOf: [
       objectSchema(properties, ["repo", "number", ...required]),
-      objectSchema({ ...properties, repo: { ...REPO, pattern: NUMBERED } }, ["repo", ...required]),
+      objectSchema({ ...properties, repo: { ...REPO, pattern: NUMBERED_REF.source } }, ["repo", ...required]),
     ],
   };
 };

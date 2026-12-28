@@ -51,6 +51,28 @@ export function numberedRef(input: unknown): { repo: string; number: number; kin
   return { repo: `${s.owner}/${s.name}`, number: Number(n), kind: kind === "pull" ? "pull" : "issue" };
 }
 
+// The JSON-schema `pattern` for a numbered reference: the forms `numberedRef` reads, held to it by `repo-ref.test.ts`.
+const PART_SRC = String.raw`[\w.-]{1,100}`;
+const GH_SRC = String.raw`[Gg][Ii][Tt][Hh][Uu][Bb]\.[Cc][Oo][Mm]`;
+const GH_URL_SRC = String.raw`(?:(?:[Hh][Tt][Tt][Pp][Ss]?://)?(?:[Ww]{3}\.)?${GH_SRC}/|(?:[Ss][Ss][Hh]://)?[Gg][Ii][Tt]@${GH_SRC}[:/])`;
+const OWNER_SRC = String.raw`(?!(?:\.{1,2})/)${PART_SRC}`;
+const NAME_SRC = String.raw`(?!(?:\.{1,2}|\.git)(?:[/?#]|$))${PART_SRC}(?:\.git)?`;
+const SSH_URL_SRC = String.raw`[Ss][Ss][Hh]://[Gg][Ii][Tt]@${GH_SRC}[:/]`;
+const HASH_EXCLUDED_SRC = String.raw`(?:[Hh][Tt][Tt][Pp][Ss]?:|[Ww]{3}\.|${GH_SRC}|[Gg][Ii][Tt]@)`;
+const PAGES_SRC = [...PAGES].join("|");
+/** A pull request or issue reference in the forms `numberedRef` reads, for a tool's JSON-schema `pattern`. */
+export const NUMBERED_REF = new RegExp(
+  String.raw`^\s*(?:(?!${HASH_EXCLUDED_SRC})${OWNER_SRC}/${NAME_SRC}/*#\d{1,10}|${SSH_URL_SRC}${OWNER_SRC}/${NAME_SRC}(?:/(?:${PAGES_SRC})(?:/[^?#\s]*)?)?/*#\d{1,10}|(?:${GH_URL_SRC}${OWNER_SRC}/${NAME_SRC}|(?!${GH_URL_SRC})${OWNER_SRC}/${NAME_SRC})/(?:pull|issues)/[1-9]\d{0,9}(?:[/?#]\S*)?)\s*$`,
+);
+
+/** Whether a value aims at a pull request or issue even when it is malformed: a `/pull/…` or `/issues/…` page, or a `#` ref. */
+export function numberedIntent(input: unknown): boolean {
+  if (typeof input !== "string") return false;
+  if (input.includes("#")) return true;
+  const [kind] = split(input, true)?.rest ?? [];
+  return kind === "pull" || kind === "issues";
+}
+
 /** A repository setting's value as people paste it, saved as `owner/name`s: a text of space-separated repositories or a list of them. A word that is no repository stays as it is, for the setting's pattern to refuse. */
 export function repoValue(v: unknown): unknown {
   const one = (x: string) => repoName(x) ?? x;

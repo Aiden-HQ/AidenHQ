@@ -48,11 +48,13 @@ test("PR-scoped tools require number unless repo is a pull request address", () 
     `https://github.com/${REPO}/pull/7/files?diff=split#top`,
     `http://www.github.com/${REPO}/issues/7/`,
     `git@github.com:${REPO}.git/pull/7`,
+    `ssh://git@github.com/${REPO}#7`,
+    `ssh://git@github.com:${REPO}.git#7`,
   ]) {
     expect(numberedRef(repo), repo).toBeDefined();
     expect(gate.safeParse({ repo, head: A }).success, repo).toBe(true);
   }
-  for (const repo of [`${REPO}`, `https://github.com/${REPO}`, `https://github.com/${REPO}/tree/main`, `https://github.com/${REPO}#7`, `https://gitlab.com/${REPO}/pull/7`]) {
+  for (const repo of [`${REPO}`, `https://github.com/${REPO}`, `https://github.com/${REPO}/tree/main`, `https://github.com/${REPO}#7`, `https://github.com/./${REPO}/pull/7`, `https://github.com/../${REPO}/pull/7`, `https://github.com/${REPO}/pull/0`, `https://github.com/${REPO}/pull/08`, `https://gitlab.com/${REPO}/pull/7`]) {
     expect(numberedRef(repo), repo).toBeUndefined();
     expect(gate.safeParse({ repo, head: A }).success, repo).toBe(false);
   }
@@ -138,7 +140,14 @@ test("a finding id names its pull request when the repo has it on one PR and the
   const [t7] = await deliver(h, event("pull_request.opened", A));
   await finish(h, t7!.markers[0]!.replace("review:", ""), [imp("f1"), imp("f2"), { ...imp("n1"), severity: "nit" }]);
   expect(await tool(h, "code_review_findings", { repo: `https://github.com/${REPO}/pull/7` })).toEqual(await tool(h, "code_review_findings", { repo: REPO, number: 7 }));
-  // A plain repository and a unique finding id name its PR for resolve and dismiss.
+  // A malformed pull request address is refused, never read as the plain repository and resolved on another PR.
+  for (const repo of [`https://github.com/${REPO}/pull/08`, `https://github.com/${REPO}/pull/0`, `https://github.com/${REPO}#7`, `${REPO}#abc`]) {
+    expect(await tool(h, "code_review_resolve", { repo, id: "f1", word: "fixed", reason: "moved the check" }), repo).toMatchObject({ error: expect.stringContaining("not a valid pull request address") });
+    expect(await tool(h, "code_review_dismiss", { repo, id: "n1", reason: "noise" }, "owner"), repo).toMatchObject({ error: expect.stringContaining("not a valid pull request address") });
+  }
+  expect(await rows(h, `select count(*)::int as n from ${T}.findings where outcome is not null`)).toEqual([{ n: 0 }]);
+  // A plain repository, a pull request's address and a valid numbered reference name its PR for resolve and dismiss.
+  expect(await tool(h, "code_review_resolve", { repo: `ssh://git@github.com/${REPO}#7`, id: "f1", word: "fixed", reason: "moved the check before the write" })).toEqual({ ok: { resolved: "f1" } });
   expect(await tool(h, "code_review_resolve", { repo: REPO, id: "f1", word: "fixed", reason: "moved the check before the write" })).toEqual({ ok: { resolved: "f1" } });
   expect(await tool(h, "code_review_resolve", { repo: `https://github.com/${REPO}`, id: "f1", word: "fixed", reason: "moved the check before the write" })).toEqual({ ok: { resolved: "f1" } });
   expect(await tool(h, "code_review_resolve", { repo: `https://github.com/${REPO}/pull/7`, id: "f2", word: "by design", reason: "the retry is bounded by the caller" })).toEqual({ ok: { resolved: "f2" } });
