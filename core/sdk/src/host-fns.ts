@@ -157,6 +157,7 @@ export const HostFns = {
   "agents.directory": fn(z.object({ connections: z.array(z.string().min(1)).max(50).default([]) }), z.array(z.looseObject({ key: z.string(), name: z.string(), description: z.string(), enabled: z.boolean(), reads: z.array(z.string()) }))),
   "writes.found": fn(Found, z.looseObject({ task: z.string(), agent: z.string(), open: z.boolean() }).nullable()),
   "writes.pending": fn(Found, z.boolean()),
+  "writes.unknown": fn(Found, z.boolean()),
   "writes.echo": fn(z.strictObject({ target: z.string().regex(/^[\w:.-]{1,200}$/), text: z.string().min(1).max(262_144) }), z.looseObject({ echo: z.enum(["own", "pending", "none"]), task: z.string().optional() })),
   "tasks.find": fn(
     z

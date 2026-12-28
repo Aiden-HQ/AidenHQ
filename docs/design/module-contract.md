@@ -110,3 +110,5 @@ one refuses that name until it is renamed. A module's data lives in `mod_<name>`
 - Module API 3.32 adds `on_demand`: a service (`{connection}` or `{setting}`) or an adapter (`on_demand: true`) that
   runs only once the owner sets it up (`docs/design/updater-and-release.md`, services run when used).
 - Module API 3.33 adds `tasks.find`'s `owner_open: true`: every open task the owner holds, whoever filed it.
+- Module API 3.34 adds the host function `writes.unknown`: whether a module's own write of one of the named tools whose
+  arguments contain a given text is in an unknown state (the vendor may or may not have acted).

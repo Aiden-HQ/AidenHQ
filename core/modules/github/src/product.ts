@@ -227,6 +227,17 @@ function planTarget(plan: z.infer<typeof ProofPlan>): { owner: string; name: str
   return undefined;
 }
 
+/** The closed issue a plan opens a successor for, or undefined for every other plan (a comment on an open issue, a reopen, a new issue). */
+function successorTargetOf(rendered: unknown): number | undefined {
+  const p = ProofPlan.safeParse(rendered);
+  if (!p.success || p.data.report?.successor_of === undefined) return undefined;
+  const requests = p.data.requests ?? [];
+  if (requests.length !== 1) return undefined;
+  const req = requests[0];
+  if (!req || req.method !== "POST" || !/^\/repos\/[^/]+\/[^/]+\/issues$/.test(pathOf(req.path) ?? "")) return undefined;
+  return p.data.report.successor_of;
+}
+
 /** The remaining reopen request in an approved comment-then-reopen plan: its issue number and body, or undefined for any other shape. */
 function reopenFrom(plan: z.infer<typeof ProofPlan>, owner: string, name: string): { number: number; body: unknown } | undefined {
   const requests = plan.requests ?? [];
@@ -338,7 +349,15 @@ async function claimSuccessor(gh: GitHub, ctx: HostApi, owner: string, name: str
           const got = await rawOf(gh, `/repos/${owner}/${name}/issues/${number}`);
           const issue = ProofIssue.safeParse(got.body);
           const has = (text: unknown) => carriesFingerprint(text, fingerprint);
-          if (issue.success) carries = has(issue.data.body) || (await commentsMatch(gh, owner, name, number, has))?.matched === true;
+          if (issue.success) {
+            carries = has(issue.data.body);
+            if (!carries) {
+              const found = await commentsMatch(gh, owner, name, number, has);
+              // More than 2,000 comments without a match does not prove the fingerprint is absent: keep the claim.
+              if (found === undefined) return "wait";
+              carries = found.matched;
+            }
+          }
         } catch (err) {
           if (!(err instanceof HttpError && (err.status === 404 || err.status === 410))) throw err;
         }
@@ -350,10 +369,13 @@ async function claimSuccessor(gh: GitHub, ctx: HostApi, owner: string, name: str
       // This exact write already holds the claim (a repeated check before the same send).
       if (existing.mark === mark) return "claimed";
       if (existing.fresh === true) return "wait";
-      // A write with this claim's mark still sending, or already delivered without its issue recorded, is not abandoned.
+      // A write with this claim's mark still sending, its delivery unknown, or already delivered without its issue recorded
+      // is not abandoned: retain the claim until that write is proven delivered or not applied.
       if (typeof existing.mark === "string" && existing.mark !== "") {
-        const found = { tools: ["github_product_issue"], contains: existing.mark };
+        const contains = /[0-9a-f]{32}/.exec(existing.mark)?.[0] ?? existing.mark;
+        const found = { tools: ["github_product_issue"], contains };
         if (await ctx.host("writes.pending", found)) return "wait";
+        if (await ctx.host("writes.unknown", found)) return "wait";
         if (await ctx.host("writes.found", found)) return "wait";
       }
       const taken = await ctx.db.query("update product_successors set mark = $4, claimed_at = now() where repo = $1 and fingerprint = $2 and target = $3 and issue is null and mark is not distinct from $5 and claimed_at <= now() - interval '15 minutes' returning target", [repo, fingerprint, target, mark, existing.mark]);
@@ -385,15 +407,23 @@ export async function recordProductSuccessor(args: unknown, result: unknown, ctx
   await ctx.db.query("update product_successors set issue = $4 where repo = $1 and fingerprint = $2 and target = $3 and issue is null", [linked.repo.toLowerCase(), fingerprint, r.data.successor_of, r.data.number]);
 }
 
-/** `hook:answered`: a definite 4xx answer to a create-issue request made no issue. If exactly one successor claim for the
- *  repository is in flight, release it so a corrected retry need not wait out the claim lease. */
-export async function releaseProductSuccessor(ctx: HostApi, owner: string, name: string): Promise<void> {
-  const repo = `${owner}/${name}`.toLowerCase();
-  const { rows } = await ctx.db.query("select fingerprint, target from product_successors where repo = $1 and issue is null", [repo]);
-  if (rows.length !== 1) return;
-  const row = rows[0];
-  if (!row) return;
-  await ctx.db.query("delete from product_successors where repo = $1 and fingerprint = $2 and target = $3 and issue is null", [repo, row.fingerprint, row.target]);
+/** `hook:answered`: a definite 4xx answer to a create-issue request made no issue. Release only the claim belonging to
+ *  that write, named by its fingerprint and proof mark, so a corrected retry need not wait out the claim lease and another
+ *  in-flight successor in the same repository keeps its claim. */
+export async function releaseProductSuccessor(ctx: HostApi, owner: string, name: string, args: unknown): Promise<void> {
+  const a = z.looseObject({ fingerprint: z.string().min(1), body: z.string().min(1) }).safeParse(args);
+  if (!a.success) return;
+  let fingerprint: string;
+  try {
+    fingerprint = normaliseFingerprint(a.data.fingerprint);
+  } catch {
+    return;
+  }
+  const linked = recurrenceOf(a.data.body);
+  if (!linked || linked.repo.toLowerCase() !== `${owner}/${name}`.toLowerCase()) return;
+  const mark = reportMarkOf(a.data.body, fingerprint);
+  if (!mark) return;
+  await ctx.db.query("delete from product_successors where repo = $1 and fingerprint = $2 and target = $3 and mark = $4 and issue is null", [linked.repo.toLowerCase(), fingerprint, linked.number, mark]);
 }
 
 /** This write's mark from the paragraph just above the composed origin and fingerprint (never from text inside the report). */
@@ -591,12 +621,15 @@ export const productWrites: Record<string, Write> = {
     // What the reviewer approves and the kernel signs is the report as it will be posted: the fingerprint normalised, the
     // title and text with this instance's names and hosts rewritten out, and the privacy check on the scrubbed result (an
     // email, IP, id or credential the scrub cannot rewrite still refuses).
-    async (a, { gh, ctx }, recheck) => {
+    async (a, { gh, ctx }, recheck, rendered) => {
       // Right before sending, a planned successor claims its target and rechecks that the target still cannot be reopened;
       // nothing was claimed while the write was only prepared, so a refused or cancelled write blocks no later one.
       if (recheck) {
         const linked = recurrenceOf(a.body);
         if (!linked) return a;
+        // Only a plan that opens a successor claims the target. A report prepared as a successor whose plan switched to
+        // commenting on an already-open successor (another call filed it after preparation) is sent as that comment.
+        if (rendered !== undefined && successorTargetOf(rendered) !== linked.number) return a;
         const slash = linked.repo.indexOf("/");
         const owner = linked.repo.slice(0, slash);
         const name = linked.repo.slice(slash + 1);

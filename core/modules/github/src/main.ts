@@ -149,19 +149,19 @@ export function github(api: Api, rates: Rates = shared): ModuleDef {
       // GitHub's answer to a write sent with the sign-in: an organization's single sign-on or app restriction is a need the
       // owner is told, and a success clears it.
       answered: async (input, ctx) => {
-        const c = z.object({ connection: z.string(), tool: z.string(), status: z.number(), headers: z.record(z.string(), z.string()), body: z.string(), path: z.string() }).safeParse(input);
+        const c = z.object({ connection: z.string(), tool: z.string(), args: z.unknown().optional(), status: z.number(), headers: z.record(z.string(), z.string()), body: z.string(), path: z.string() }).safeParse(input);
         if (c.success && c.data.connection === CONNECTION) {
           await noteAnswer(ctx, c.data.path, c.data);
-          // A definite 4xx to a create-issue request made no issue: release the one successor claim in that repository.
+          // A definite 4xx to a create-issue request made no issue: release only that write's successor claim.
           if (c.data.tool === "github_product_issue" && c.data.status >= 400 && c.data.status < 500) {
             const at = c.data.path.match(/^\/repos\/([^/]+)\/([^/]+)\/issues$/);
-            if (at?.[1] && at[2]) await releaseProductSuccessor(ctx, at[1], at[2]);
+            if (at?.[1] && at[2]) await releaseProductSuccessor(ctx, at[1], at[2], c.data.args);
           }
         }
         return {};
       },
       args: async (input, ctx) => {
-        const c = z.object({ connection: z.string(), tool: z.string(), args: z.record(z.string(), z.unknown()), recheck: z.boolean().optional() }).safeParse(input);
+        const c = z.object({ connection: z.string(), tool: z.string(), args: z.record(z.string(), z.unknown()), recheck: z.boolean().optional(), rendered: z.unknown().optional() }).safeParse(input);
         if (!c.success || ![CONNECTION, CHECKER, APPROVE].includes(c.data.connection)) return {};
         const fill = c.data.connection === CONNECTION ? writes[c.data.tool]?.args : c.data.connection === CHECKER ? checkerWrites[c.data.tool]?.args : approveWrites[c.data.tool]?.args;
         try {
@@ -169,7 +169,7 @@ export function github(api: Api, rates: Rates = shared): ModuleDef {
           const given = canonicalArgs(c.data.args);
           const args = isMap(given) ? given : c.data.args;
           if (!fill) return args === c.data.args ? {} : { args };
-          return { args: await fill(args, ctxOf(ctx), c.data.recheck === true) };
+          return { args: await fill(args, ctxOf(ctx), c.data.recheck === true, c.data.rendered) };
         } catch (err) {
           const refused = refusalOf(err);
           if (refused) return { refuse: refused.message };
