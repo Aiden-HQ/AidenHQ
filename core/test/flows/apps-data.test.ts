@@ -216,7 +216,13 @@ test("app_query reads api.reads for any granted agent; app_api only for declared
   // One signer (app-identity.ts agentSigner): the same `idp` as an app identity's agent token.
   expect(claims(post)).toMatchObject({ sub: "agent:tracker-bot", role: "admin", methods: ["POST"], path: "/api/agent/items", idp: "aidenhq-apps" });
   expect(JSON.stringify(done)).not.toContain(post.headers["x-aidenhq-identity"] ?? "no token");
-  expect(await a.write("app_api", { name: "tracker", method: "POST", path: "/api/public/x" })).toMatchObject({ ok: false, error: expect.stringContaining("isn't under tracker's agent API paths") });
+  // A read path is refused before dispatch and the refusal names app_query; an out-of-scope path does not.
+  const sentBeforeRead = a.sent.length;
+  expect(await a.write("app_api", { name: "tracker", method: "GET", path: "/api/read/items" })).toMatchObject({ ok: false, error: expect.stringContaining("app_query") });
+  expect(a.sent).toHaveLength(sentBeforeRead);
+  const publicRefusal = await a.write("app_api", { name: "tracker", method: "POST", path: "/api/public/x" });
+  expect(publicRefusal).toMatchObject({ ok: false, error: expect.stringContaining("isn't under tracker's agent API paths") });
+  expect(JSON.stringify(publicRefusal)).not.toContain("app_query");
   // An object caller keeps to its one route; as member a plain caller reaches the app's member paths.
   const scoped = a.as("scoped-bot");
   await a.write("app_api", { name: "tracker", method: "POST", path: "/api/agent/items/7/close" }, scoped);

@@ -59,7 +59,9 @@ function checkPath(app: ApiDecl & { api: NonNullable<ApiDecl["api"]> }, path: st
   const grant = `the app grants api.paths (${appPaths})${member ? `, member_paths (${memberPaths})` : ""}`;
   const sameAsApp = paths.length === roots.length && paths.every((g, i) => g === roots[i]);
   const own = sameAsApp ? "" : `, and a call must also be under the caller's own paths (${paths.join(", ")})`;
-  throw new Error(`${path} isn't under ${app.name}'s agent API paths for this caller: ${grant}${own}`);
+  const reads = app.api.reads ?? [];
+  const readNote = reads.some((r) => under(p, r)) ? `; GET reads under api.reads use app_query (${reads.join(", ")})` : "";
+  throw new Error(`${path} isn't under ${app.name}'s agent API paths for this caller: ${grant}${own}${readNote}`);
 }
 
 /** Refuses an `app_api` call unless `callerKey` is a listed caller and the path (and method) is in its grant. */
