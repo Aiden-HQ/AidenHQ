@@ -164,13 +164,17 @@ The apps-platform module (`core/modules/apps-platform/src/warehouse.ts`) gives a
   volume: a grant revoked before the write withholds the file, one revoked during the write removes the file it wrote, refuses
   the result and advances no cursor, and no connection or row lock is held across the write.
 - `source_ack(view, cursor)`: advances the cursor to what `source_new` or `source_export` returned, after the rows were
-  handled. A `source_export` cursor is its last exported row's `${seq}.${filter}` token, so one ack covers the whole batch;
+  handled. Each cursor is bound to the exact view and filter of the call that returned it: it may only be acked for that
+  same view and filter, never reused across views or filters. The cursor token names the view that issued it (`<view>:<seq>`
+  unfiltered, `<view>:<seq>.<filter>` filtered); a cross-view or wrong-filter ack is refused before any write, and a
+  cross-view refusal names the view that issued the cursor and says to fetch the requested view again with `source_new` and
+  ack the cursor it returns. A `source_export` cursor is its last exported row's token, so one ack covers the whole batch;
   only a complete file records its last row as served, so an interrupted or retried export advances nothing and repeats rows
   at worst. Export files stay in the task's workspace until its volume is reclaimed or the agent removes them.
 
 The views `source_new` serves are the `VIEWS` table built from the contributed sources. Cursors live in `src_meta.cursor`, keyed
 by the agent's identity (the kernel's assertion, never a tool argument), the view and the filter (`filter_key`: empty when
-unfiltered, else a hash of the scopes and `q`, carried in the cursor token as `<seq>.<key>`), and only the apps-platform module writes them.
+unfiltered, else a hash of the scopes and `q`, carried in the cursor token as `<view>:<seq>` or `<view>:<seq>.<key>`), and only the apps-platform module writes them.
 Acking a filtered read therefore never moves another read's cursor past rows it didn't return; a filtered read starts after the
 later of its own cursor and the unfiltered one. GitHub project scopes hash their canonical `org/number` key, and a read also
 consults the pre-canonical spelling so an existing mixed-case cursor keeps its position. A channel, repo or project with no row in any view of that source is refused,

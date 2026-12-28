@@ -6,7 +6,7 @@ import { appRequests, appRoles, appRoleSet, requestDrop, requestMine, requestNew
 import { runRequest, runResult } from "./run.ts";
 import { Refused } from "./util.ts";
 import { waitingReplies } from "./waiting.ts";
-import { sourceAck, sourceNew, sourceSample, warehouseQuery } from "./warehouse.ts";
+import { SOURCE_CURSOR_MAX, sourceAck, sourceNew, sourceSample, warehouseQuery } from "./warehouse.ts";
 import { sourceExport } from "./source-export.ts";
 
 // The apps connection's data tools (E2c): an app's own API, the warehouse, in-app requests and people roles, one-off scripts and
@@ -232,7 +232,7 @@ export const dataDeclared: Record<string, { description: string; input_schema: u
     ),
   },
   source_ack: {
-    description: "Advance your cursor on a source view to the cursor source_new or source_export returned, once you have handled those rows. A filtered read has its own cursor: acking it never skips rows another filter has not read.",
-    input_schema: objectSchema({ view, cursor: { type: "string", maxLength: 40 } }, ["view", "cursor"]),
+    description: "Advance your cursor on a source view to the cursor source_new or source_export returned, once you have handled those rows. Each cursor is bound to the exact view and filter of the source_new or source_export call that returned it: ack it only for that same view and filter, never reuse it across views or filters. A filtered read has its own cursor: acking it never skips rows another filter has not read. If ack is refused, fetch the requested view again with source_new (or source_export) and ack the cursor it returns.",
+    input_schema: objectSchema({ view, cursor: { type: "string", maxLength: SOURCE_CURSOR_MAX } }, ["view", "cursor"]),
   },
 };

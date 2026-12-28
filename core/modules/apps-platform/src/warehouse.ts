@@ -19,7 +19,12 @@ const SOURCE_ROW_CHARS = 3_000;
 const PAGE_CHARS = 12_000;
 // A warehouse_query row's JSON is cut here, so one row (escaped, if cut) and its continuation always fit what the model reads.
 const ROW_CHARS = 6_000;
-const VIEW = /^(src_[a-z0-9_]+)\.([a-z_][a-z0-9_]*)$/;
+const SCHEMA_PART = "src_[a-z0-9_]+";
+const VIEW_PART = "[a-z_][a-z0-9_]*";
+const VIEW = new RegExp(`^(${SCHEMA_PART})\\.(${VIEW_PART})$`);
+export const SOURCE_VIEW_MAX = 100;
+// `<view>:<seq>[.<filter>]`: a view up to SOURCE_VIEW_MAX characters, an 18-digit seq and a 16-hex filter key.
+export const SOURCE_CURSOR_MAX = SOURCE_VIEW_MAX + 1 + 18 + 1 + 16;
 const ident = (s: string) => `"${s.replaceAll('"', '""')}"`;
 const rowText = (alias: string, chars = ROW_CHARS) => `left((to_jsonb(${alias}) - 'tsv')::text, ${chars})`;
 // Wraps a query whose rows are (n, r): r a row's JSON text, n its order. Postgres keeps a running byte total and sends r only
@@ -151,7 +156,11 @@ export function cursorKeys(s: Stream, f: Filter): { key: string; keys: string[] 
   const raw = s.schema === "src_github" && (f.projects ?? []).some((v) => canonicalProject(v) !== v) ? rawFilterKey(f) : key;
   return { key, keys: [...new Set(["", key, raw])] };
 }
-const TOKEN = /^(\d{1,18})(?:\.([0-9a-f]{16}))?$/;
+const TOKEN = new RegExp(`^(${SCHEMA_PART}\\.${VIEW_PART}):(\\d{1,18})(?:\\.([0-9a-f]{16}))?$`);
+/** The cursor token names the view that issued it and its filter key, so source_ack can bind a cursor to that view and filter. */
+export function cursorToken(view: string, seq: string, key: string): string {
+  return `${view}:${seq}${key ? `.${key}` : ""}`;
+}
 
 /** The WHERE of a read: after the cursor (or, with none yet, ingested in the last day), filtered, baseline rows left out unless asked. */
 function whereOf(s: Stream, f: Filter, cursor: number | null, p: (x: unknown) => string): string {
@@ -250,7 +259,7 @@ export async function checkScopes(ctx: HostApi, s: Stream, f: Filter, siblings: 
   if (bad.length) throw new Refused(`${s.schema}.${s.view}: nothing ingested for ${bad.join("; ")}. Filter only by values that exist (look them up with warehouse_query); nothing was read.`);
 }
 
-const NewArgs = Filter.extend({ view: z.string().max(100), limit: z.number().int().min(1).max(500).optional() }).strict();
+const NewArgs = Filter.extend({ view: z.string().max(SOURCE_VIEW_MAX), limit: z.number().int().min(1).max(500).optional() }).strict();
 
 /** Rows of a view new since the caller's own cursor for that filter; the caller acks the returned cursor once the rows are handled. */
 export async function sourceNew(input: unknown, ctx: HostApi): Promise<unknown> {
@@ -258,13 +267,14 @@ export async function sourceNew(input: unknown, ctx: HostApi): Promise<unknown> 
   const limit = asked ?? 100;
   const agent = (await who(ctx)).key;
   const { stream: s, siblings } = await pick(ctx, view);
+  const canonical = `${s.schema}.${s.view}`;
   const { key, keys } = cursorKeys(s, filter);
   newRowsSql(s, filter, null, limit);
   // A view may keep a null tsv column only so views over it keep working (it has rows, none searchable): q on it would read nothing and say nothing.
   if (filter.q && (await read(ctx, `SELECT EXISTS (SELECT 1 FROM ${ident(s.schema)}.${ident(s.view)}) AND NOT EXISTS (SELECT 1 FROM ${ident(s.schema)}.${ident(s.view)} WHERE tsv IS NOT NULL) AS never`))[0]?.never) throw new Refused(`${s.schema}.${s.view} has no full-text column; q works on views with a tsv column`);
   await checkScopes(ctx, s, filter, siblings);
   // A filtered read starts after the later of its own cursor and the unfiltered one (whose reads covered every scope), or a day back.
-  const cur = await ctx.db.query("select seq from cursors where agent = $1 and view = $2 and filter_key = ANY($3::text[])", [agent, view, keys]);
+  const cur = await ctx.db.query("select seq from cursors where agent = $1 and view = $2 and filter_key = ANY($3::text[])", [agent, canonical, keys]);
   // A view's rows are never deleted, so its seq only grows: a stored cursor past the newest seq cannot be a read position
   // in this view, and would keep `seq > cursor` false forever.
   const top = await read(ctx, `SELECT max(seq) AS seq FROM ${ident(s.schema)}.${ident(s.view)}`);
@@ -294,13 +304,13 @@ export async function sourceNew(input: unknown, ctx: HostApi): Promise<unknown> 
     await ctx.db.query(
       `insert into served_cursors (agent, view, filter_key, seq) values ($1, $2, $3, $4::bigint)
        on conflict (agent, view, filter_key) do update set seq = case when served_cursors.seq > $5::bigint then excluded.seq else greatest(served_cursors.seq, excluded.seq) end, updated_at = now()`,
-      [agent, view, key, seq, newest],
+      [agent, canonical, key, seq, newest],
     );
   }
   return {
     rows: got.rows,
     // Ack this once the rows are handled; the next call with the same filter starts after it.
-    cursor: seq !== null && key ? `${seq}.${key}` : seq,
+    cursor: seq !== null ? cursorToken(canonical, seq, key) : null,
     capped,
     ...(got.cut && !trimmed ? { byte_cap: SOURCE_BYTES } : {}),
     page_chars: PAGE_CHARS,
@@ -311,34 +321,41 @@ export async function sourceNew(input: unknown, ctx: HostApi): Promise<unknown> 
   };
 }
 
-const AckArgs = z.strictObject({ view: z.string().max(100), cursor: z.string().max(40) });
+const AckArgs = z.strictObject({ view: z.string().max(SOURCE_VIEW_MAX), cursor: z.string().max(SOURCE_CURSOR_MAX) });
 
 /** Moves the caller's own cursor over a view forward to the cursor source_new returned. It never touches another agent's. */
 export async function sourceAck(input: unknown, ctx: HostApi): Promise<{ view: string; cursor: string }> {
   const a = parse(AckArgs, input, "source_ack");
   const agent = (await who(ctx)).key;
   const { stream: s } = await pick(ctx, a.view);
+  const canonical = `${s.schema}.${s.view}`;
   const m = TOKEN.exec(a.cursor);
-  if (!m) throw new Refused("cursor must be the cursor source_new returned");
+  if (!m) throw new Refused(`cursor must be the cursor source_new returned; call source_new for ${a.view} and ack the cursor it returns`);
+  const cursorView = m[1] ?? "";
+  const seqText = m[2] ?? "";
+  const filterKey = m[3] ?? "";
+  if (cursorView !== canonical) {
+    throw new Refused(`cursor ${a.cursor} was served for ${cursorView}, not ${a.view}; call source_new for ${a.view} and ack the cursor it returns`);
+  }
+  const seq = Number(seqText);
   // A cursor past the view's newest row is not a position in it: refuse it, so a bad ack can't wedge the read again.
   const top = await read(ctx, `SELECT max(seq) AS seq FROM ${ident(s.schema)}.${ident(s.view)}`);
   const newest = top[0]?.seq == null ? null : Number(top[0].seq);
-  if (newest === null || Number(m[1]) > newest) throw new Refused(`cursor is past the newest row in ${a.view}; pass the cursor source_new returned`);
-  const filterKey = m[2] ?? "";
-  const served = await ctx.db.query("select seq from served_cursors where agent = $1 and view = $2 and filter_key = $3", [agent, a.view, filterKey]);
+  if (newest === null || seq > newest) throw new Refused(`cursor is past the newest row in ${a.view}; pass the cursor source_new returned`);
+  const served = await ctx.db.query("select seq from served_cursors where agent = $1 and view = $2 and filter_key = $3", [agent, canonical, filterKey]);
   const servedRaw = served.rows.length ? Number(served.rows[0]?.seq) : null;
   // A position above the view's newest row is stale (a seq reset): it guards nothing in this epoch, so it cannot authorise an ack.
   const servedSeq = servedRaw !== null && servedRaw <= newest ? servedRaw : null;
-  if (servedSeq !== null && Number(m[1]) > servedSeq) {
+  if (servedSeq !== null && seq > servedSeq) {
     throw new Refused(`cursor is past what source_new served for ${a.view} (${filterKey ? `filter ${filterKey}` : "unfiltered"}); pass the cursor source_new returned`);
   }
   if (servedSeq === null) {
     // No read has served this cursor in this epoch: only a position the agent already acked may be repeated, so a warehouse_query read
     // (or any ack source_new never returned) cannot move the cursor past rows the agent was not served.
-    const cur = await ctx.db.query("select seq from cursors where agent = $1 and view = $2 and filter_key = $3", [agent, a.view, filterKey]);
+    const cur = await ctx.db.query("select seq from cursors where agent = $1 and view = $2 and filter_key = $3", [agent, canonical, filterKey]);
     const storedRaw = cur.rows.length ? Number(cur.rows[0]?.seq) : null;
     const storedSeq = storedRaw !== null && storedRaw <= newest ? storedRaw : null;
-    if (storedSeq === null || Number(m[1]) > storedSeq) {
+    if (storedSeq === null || seq > storedSeq) {
       throw new Refused(`no source_new read has served a cursor for ${a.view} (${filterKey ? `filter ${filterKey}` : "unfiltered"}) yet; call source_new and ack the cursor it returns`);
     }
   }
@@ -346,7 +363,7 @@ export async function sourceAck(input: unknown, ctx: HostApi): Promise<{ view: s
   await ctx.db.query(
     `insert into cursors (agent, view, filter_key, seq) values ($1, $2, $3, $4::bigint)
      on conflict (agent, view, filter_key) do update set seq = case when cursors.seq > $5::bigint then excluded.seq else greatest(cursors.seq, excluded.seq) end, updated_at = now()`,
-    [agent, a.view, m[2] ?? "", m[1], newest],
+    [agent, canonical, filterKey, seqText, newest],
   );
   return { view: a.view, cursor: a.cursor };
 }
