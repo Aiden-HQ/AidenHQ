@@ -13,7 +13,7 @@ const eventOf = (v: unknown): CalendarEvent | undefined =>
     : undefined;
 
 /** Keeps the transcript as a source revision; true when it is new. A call rejoined later sends it again, longer. */
-export async function onCall(q: Query, body: unknown): Promise<boolean> {
+export async function onCall(q: Query, body: unknown, timezone = "UTC"): Promise<boolean> {
   const b = isMap(body) ? body : {};
   const call = str(b.call);
   const content = str(b.text);
@@ -35,7 +35,7 @@ export async function onCall(q: Query, body: unknown): Promise<boolean> {
   if (!ins.rowCount) return false;
   await q("update sources set status = 'superseded', next_at = null, claim = null where file_id = $1 and id <> $2 and status in ('pending', 'matched', 'unmatched', 'needs_review', 'failed')", [fileId, id]);
   if (!event) return true;
-  await link(q, id, await upsertMeeting(q, event, []));
+  await link(q, id, await upsertMeeting(q, event, [], { timezone }));
   const candidate = { event_id: event.id, title: event.title, start: event.start, end: event.end, score: 1, components: { temporal: 1, title: 1, attendees: 0, filename: 0, link: 1 }, explicit_link: true, notes: [], event };
   await saveDecision(q, { source_id: id, status: "matched", score: 1, event_id: event.id, candidates: [candidate], explanation: "Aiden took these notes in this meeting's call.", decided_by: "matcher" });
   await setStatus(q, id, "matched", "taken in the meeting's own call");
