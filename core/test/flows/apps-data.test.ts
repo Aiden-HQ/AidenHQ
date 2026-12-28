@@ -230,6 +230,10 @@ test("app_query reads api.reads for any granted agent; app_api only for declared
   expect(await a.write("app_api", { name: "tracker", method: "POST", path: "/api/agent/items" }, scoped)).toMatchObject({ ok: false, error: expect.stringContaining("caller's own paths") });
   await a.write("app_api", { name: "tracker", method: "POST", path: "/api/public/vote", role: "member" });
   expect(claims(a.sent.at(-1) ?? first)).toMatchObject({ role: "member", path: "/api/public/vote" });
+  // An authorized member call can still GET a read path, keeping response headers that app_query does not return.
+  const memberRead = await a.write("app_api", { name: "tracker", method: "GET", path: "/api/read/items", role: "member" });
+  expect(memberRead).toMatchObject({ status: 200, headers: { "x-app": "1" } });
+  expect(claims(a.sent.at(-1) ?? first)).toMatchObject({ role: "member", methods: ["GET"], path: "/api/read/items" });
   // Paths: a member keeps the caller gate and its traversal check; a route entry is a method and whole segments; a bare entry is a prefix on a segment boundary.
   const asMember = (name: string, path: string, who = a.as("tracker-bot")) => a.write("app_api", { name, method: "POST", path, role: "member" }, who);
   expect(await asMember("tracker", "/api/public/x", a.as("reader-bot"))).toMatchObject({ ok: false, error: expect.stringContaining("may not call") });
