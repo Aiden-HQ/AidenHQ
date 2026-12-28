@@ -200,6 +200,8 @@ export function createNotices(d: Deps) {
     const key = sha256(`${n.task ?? ""}\n${n.dedupe_key === undefined ? `text:${n.text}` : `key:${n.dedupe_key}`}`);
     // One writer per key at a time, so two notices with the same words can't both pass the dedupe.
     await lockNotice(tx, d.ws, key);
+    // A held-back reply notice is stale once its task is closed: one whose event reached intake after the close starts hidden.
+    const closedAsk = n.source.startsWith("core:ask:") && n.task !== undefined && !(await tx.query(`select 1 from core.tasks where workspace_id = $1 and id = $2 and ${OPEN_TASK()} for share`, [d.ws, n.task])).rowCount;
     // A notice with one-tap answers asks the owner something: muting news never hides it.
     const muted = n.kind === "info" && !n.questions && d.setting("notify_fyi") === "mute";
     // A notice with options waits for no digest: the owner is asked something.
@@ -207,7 +209,7 @@ export function createNotices(d: Deps) {
     // Words still held for the digest don't stand in for a notice that goes now: nothing has reached the owner yet.
     const seen = routine ? ["queued", "delivered", "unknown", "digest", "digested"] : ["queued", "delivered", "unknown"];
     const dup = !muted && (await tx.query("select 1 from core.notices where workspace_id = $1 and dedupe_key = $2 and state = any($3::text[]) and created_at > $4", [d.ws, key, seen, new Date(now().getTime() - DEDUPE_MS)])).rowCount !== 0;
-    const state = muted ? "muted" : dup ? "duplicate" : routine ? "digest" : "queued";
+    const state = closedAsk ? "duplicate" : muted ? "muted" : dup ? "duplicate" : routine ? "digest" : "queued";
     // A reply goes first to the channel it answers, in every round, not to wherever the owner wrote last.
     const prefer = (n.via ? d.moduleOf(n.via) : undefined) ?? null;
     const order = promote(channelOrder(d.setting("channels"), all, n.kind, last).map((c) => c.module), prefer, all);

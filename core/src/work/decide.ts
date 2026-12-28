@@ -15,6 +15,7 @@ export type WaitOn =
   | { kind: "decision"; run?: string | undefined; wait: string; decision: string; write?: WriteId | undefined }
   | { kind: "delivery"; run: string; wait: string; write: WriteId };
 export type Status = "open" | "waiting_owner" | "done" | "cancelled";
+export const isOpenTask = (status: string | null | undefined): boolean => status === "open" || status === "waiting_owner";
 export type Assignee = { agent: AgentId } | { user: UserId };
 // Who filed the task: an agent's `task_create`, or a module's subscriber (a module is not an agent, so it gets an event, not a part).
 export type Filer = { kind: "agent"; agent: AgentId } | { kind: "module"; module: string };
