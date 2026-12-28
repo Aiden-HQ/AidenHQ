@@ -184,7 +184,7 @@ test("the board's Review fork PR queues the head's required reviews, which a one
   expect(queued.length).toBeGreaterThan(0);
   expect(queued.every((r) => r.kind === "command" && r.mandatory === true)).toBe(true);
   // Asking again queues nothing more.
-  expect(await tool(h, "code_review_review_fork", { repo: REPO, number: 7 }, "owner")).toMatchObject({ ok: { queued: 0 } });
+  expect(await tool(h, "code_review_review_fork", { repo: `https://github.com/${REPO}/pull/7` }, "owner")).toMatchObject({ ok: { queued: 0 } });
   // Once it has finished, a second request is a fresh review of the head, never the finished run it would replay.
   await h.db.owner.pool.query(`update ${T}.runs set status = 'done', posted = 'posted' where repo = $1 and number = 7`, [REPO]);
   expect(await tool(h, "code_review_review_fork", { repo: REPO, number: 7 }, "owner")).toMatchObject({ ok: { queued: 1 } });

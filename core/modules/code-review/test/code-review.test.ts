@@ -1,16 +1,65 @@
 import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
+import { numberedRef } from "@aidenhq/core-sdk";
+import { z } from "zod";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
 import { until } from "../../../test/until.ts";
 import { entryOf, readConfig } from "../src/config.ts";
 import { POST_CONFIRM_MS } from "../src/coverage.ts";
+import { DECLARED } from "../src/worker.ts";
 import { callOutcome, deliverPr, drain, finishCheck, newRuns, postOutcome, postOutcomeLogged, setLive, setMarkers, settle, tick, workPass, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
 import { A, B, C, REPO, STANDARD, TRIVIAL, WATCHED, tool, op, T, rows, nextPos, event, deliver, failTwice, callsOf, gate, finish, imp, SMALL, startedTrivial, comment, started } from "./review-helpers.ts";
 
 // Code review's journeys, part 1 of 3 (one file runs its journeys one at a time, so the parts run side by side). One world for the file, emptied before each journey; journeys use their own PRs and filter what they read.
 const fresh = sharedWorld(bootReviewWorld, resetReviewWorld);
 let h: ReviewWorld;
+
+test("PR-scoped tools require number unless repo is a pull request address", () => {
+  const parse = (schema: unknown) => z.fromJSONSchema(JSON.parse(JSON.stringify(schema)));
+  const findings = parse(DECLARED.code_review.code_review_findings.input_schema);
+  const gate = parse(DECLARED.code_review.code_review_gate.input_schema);
+  const fork = parse(DECLARED.code_review.code_review_review_fork.input_schema);
+  const resolve = parse(DECLARED.code_review.code_review_resolve.input_schema);
+  const dismiss = parse(DECLARED.code_review.code_review_dismiss.input_schema);
+  const pull = `https://github.com/${REPO}/pull/7`;
+  // The root stays an object schema for providers that require parameters to be objects.
+  for (const declared of [DECLARED.code_review.code_review_findings, DECLARED.code_review.code_review_gate, DECLARED.code_review.code_review_review_fork]) expect(declared.input_schema.type).toBe("object");
+  // Findings, the gate and review_fork have no finding id to derive the PR from: a plain repo needs number.
+  expect(findings.safeParse({ repo: REPO }).success).toBe(false);
+  expect(findings.safeParse({ repo: REPO, number: 7 }).success).toBe(true);
+  expect(findings.safeParse({ repo: pull }).success).toBe(true);
+  expect(gate.safeParse({ repo: REPO, head: A }).success).toBe(false);
+  expect(gate.safeParse({ repo: REPO, number: 7, head: A }).success).toBe(true);
+  expect(gate.safeParse({ repo: pull, head: A }).success).toBe(true);
+  expect(fork.safeParse({ repo: REPO }).success).toBe(false);
+  expect(fork.safeParse({ repo: REPO, number: 7 }).success).toBe(true);
+  expect(fork.safeParse({ repo: pull }).success).toBe(true);
+  // Every numbered form is accepted; a plain repository address without a PR path is not.
+  expect(gate.safeParse({ repo: `${REPO}#7`, head: A }).success).toBe(true);
+  expect(gate.safeParse({ repo: `https://github.com/${REPO}/issues/7`, head: A }).success).toBe(true);
+  expect(gate.safeParse({ repo: `https://github.com/${REPO}`, head: A }).success).toBe(false);
+  // The schema's numbered-address form and the runtime parser agree on accepted and refused forms.
+  for (const repo of [
+    `${REPO}#7`,
+    ` ${REPO}#7 `,
+    `https://github.com/${REPO}/pull/7`,
+    `  https://github.com/${REPO}/pull/7  `,
+    `https://github.com/${REPO}/pull/7/files?diff=split#top`,
+    `http://www.github.com/${REPO}/issues/7/`,
+    `git@github.com:${REPO}.git/pull/7`,
+  ]) {
+    expect(numberedRef(repo), repo).toBeDefined();
+    expect(gate.safeParse({ repo, head: A }).success, repo).toBe(true);
+  }
+  for (const repo of [`${REPO}`, `https://github.com/${REPO}`, `https://github.com/${REPO}/tree/main`, `https://github.com/${REPO}#7`, `https://gitlab.com/${REPO}/pull/7`]) {
+    expect(numberedRef(repo), repo).toBeUndefined();
+    expect(gate.safeParse({ repo, head: A }).success, repo).toBe(false);
+  }
+  // Resolve and dismiss can derive the PR from a unique finding id, so their schema keeps number optional.
+  expect(resolve.safeParse({ repo: REPO, id: "f1", word: "fixed", reason: "moved the check" }).success).toBe(true);
+  expect(dismiss.safeParse({ repo: REPO, id: "f1", reason: "noise" }).success).toBe(true);
+});
 
 test("a PR is reviewed once per round and a push round is capped", async () => {
   h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
@@ -82,6 +131,32 @@ test("a disposition closes a finding", async () => {
   expect(await tool(h, "code_review_resolve", { repo: REPO, number: 7, id: "n1", word: "disputed", reason: "--" })).toMatchObject({ error: expect.stringContaining("reason says") });
   // The owner's dismissal closes one too.
   expect(await tool(h, "code_review_dismiss", { repo: REPO, number: 7, id: "n1", reason: "noise" }, "owner")).toEqual({ ok: { dismissed: "n1" } });
+});
+
+test("a finding id names its pull request when the repo has it on one PR and the number is left out", async () => {
+  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const [t7] = await deliver(h, event("pull_request.opened", A));
+  await finish(h, t7!.markers[0]!.replace("review:", ""), [imp("f1"), imp("f2"), { ...imp("n1"), severity: "nit" }]);
+  expect(await tool(h, "code_review_findings", { repo: `https://github.com/${REPO}/pull/7` })).toEqual(await tool(h, "code_review_findings", { repo: REPO, number: 7 }));
+  // A plain repository and a unique finding id name its PR for resolve and dismiss.
+  expect(await tool(h, "code_review_resolve", { repo: REPO, id: "f1", word: "fixed", reason: "moved the check before the write" })).toEqual({ ok: { resolved: "f1" } });
+  expect(await tool(h, "code_review_resolve", { repo: `https://github.com/${REPO}`, id: "f1", word: "fixed", reason: "moved the check before the write" })).toEqual({ ok: { resolved: "f1" } });
+  expect(await tool(h, "code_review_resolve", { repo: `https://github.com/${REPO}/pull/7`, id: "f2", word: "by design", reason: "the retry is bounded by the caller" })).toEqual({ ok: { resolved: "f2" } });
+  expect(await tool(h, "code_review_dismiss", { repo: REPO, id: "n1", reason: "noise" }, "owner")).toEqual({ ok: { dismissed: "n1" } });
+  expect(await tool(h, "code_review_resolve", { repo: REPO, id: "missing", word: "fixed", reason: "moved the check" })).toMatchObject({ error: expect.stringContaining("no matching finding") });
+  // A pull request's address beside a number that disagrees is refused, not resolved by either.
+  expect(await tool(h, "code_review_resolve", { repo: `https://github.com/${REPO}/pull/7`, number: 8, id: "f1", word: "fixed", reason: "moved the check" })).toMatchObject({ error: expect.stringContaining("repo names #7") });
+  // Two PRs in the repo with the same id cannot be told apart without the number: resolve and dismiss refuse it.
+  const [t8] = await deliver(h, event("pull_request.opened", B, { number: 8 }));
+  await finish(h, t8!.markers[0]!.replace("review:", ""), [imp("f1")]);
+  const resolveAmbiguous = await tool(h, "code_review_resolve", { repo: REPO, id: "f1", word: "fixed", reason: "moved the check before the write" });
+  const ambiguousError = "error" in resolveAmbiguous ? resolveAmbiguous.error : "";
+  expect(ambiguousError).toContain("several");
+  expect(ambiguousError).toContain("number");
+  expect(await tool(h, "code_review_dismiss", { repo: REPO, id: "f1", reason: "noise" }, "owner")).toMatchObject({ error: expect.stringContaining("several") });
+  // An explicit number still resolves the PR it names; the repo-only call still sees the repeated id (closed PR 7 counts).
+  expect(await tool(h, "code_review_resolve", { repo: REPO, number: 8, id: "f1", word: "fixed", reason: "moved the check before the write" })).toEqual({ ok: { resolved: "f1" } });
+  expect(await tool(h, "code_review_resolve", { repo: REPO, id: "f1", word: "fixed", reason: "moved the check before the write" })).toMatchObject({ error: expect.stringContaining("several") });
 });
 
 test("a repeated answer compares the full normalized reason and recognizes pre-change reply truncation", async () => {
