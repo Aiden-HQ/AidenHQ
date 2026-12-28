@@ -993,7 +993,11 @@ test("a rescheduled offered occurrence keeps a late Gemini notes carry matched t
   const [rematched] = await run(h, [{ tool: "meeting_match", args: { source_id: v2Id, calendar_status: "ok", calendar_complete: true, events: [moved] } }]);
   expect(rematched).toMatchObject({ status: "matched", event_id: meeting.id });
   expect(await store(h, `select meeting_id from mod_meetings.meeting_sources where source_id = '${v2Id}'`)).toEqual([{ meeting_id: meeting.id }]);
-  expect(await store(h, `select note, note_hash from mod_meetings.meetings where id = '${meeting.id}'`)).toEqual([before]);
+  const [after] = await store(h, `select note, note_hash from mod_meetings.meetings where id = '${meeting.id}'`);
+  expect(after?.note_hash).not.toBe(before?.note_hash);
+  expect(String(after?.note)).toContain("2026-01-07 17:55–18:25 (UTC)");
+  expect(String(after?.note)).not.toContain("2026-01-06 17:55–18:25 (UTC)");
+  expect(String(after?.note)).toContain(EXTRACTION.summary);
   expect(await store(h, `select to_char(start_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as start_at from mod_meetings.meetings where id = '${meeting.id}'`)).toEqual([{ start_at: "2026-01-07T17:55:00.000Z" }]);
 }, 90_000);
 

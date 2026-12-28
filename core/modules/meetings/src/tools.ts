@@ -6,10 +6,10 @@ import { createHash } from "node:crypto";
 import { canonicalJson, str, type HostApi, isMap, Refused } from "@aidenhq/core-sdk";
 import { ownerTasks } from "@aidenhq/core-sdk/official";
 import { type Action, type Extraction, hasUsableText, inline, keyedActions, stubExtraction, withoutKeys } from "./extraction.ts";
-import { actionLine, actionLines, comparableActionLine, noteActionLines, renderNote } from "./note.ts";
+import { actionLine, actionLines, comparableActionLine, generatedNoteRefusal, headerLine, NOTE_EDIT_SURFACE, noteActionLines } from "./note.ts";
 import { meetDocKind, parseMeetDocTitle } from "./parse.ts";
 import { dateRulesOut, decide, fitsWindow, type MatchConfig, scoreCandidates, WINDOW_MS } from "./score.ts";
-import { decision, type Decision, type Hints, link, lockFile, lockRevs, meeting, meetingOfSource, orphan, type Meeting, type Query, refreshMeeting, revisionComparable, revisionNewer, saveDecision, setStatus, source, sourceOf, type Source, type StoredCandidate, unlink, upsertMeeting } from "./store.ts";
+import { decision, type Decision, type Hints, link, lockFile, lockRevs, meeting, meetingOfSource, orphan, type Meeting, type Query, refreshMeeting, refreshPublishedNote, renderMeetingNote, revisionComparable, revisionNewer, saveDecision, setStatus, source, sourceOf, type Source, type StoredCandidate, unlink, upsertMeeting } from "./store.ts";
 import { normalizeTokens, sharedTokens, titleSimilarity } from "./text.ts";
 import { localParts, MINUTE, toIso } from "./time.ts";
 import type { CalendarEvent, MatchHints, ScoredCandidate, SourceEvidence } from "./types.ts";
@@ -289,6 +289,21 @@ function offeredOccurrence(prior: PriorMeeting, events: CalendarEvent[]): Occurr
  * `unavailable` when the event cannot be read for another reason, so the match waits for the calendar instead of trusting
  * the stored row.
  */
+function calendarEventOf(r: unknown, id: string): CalendarEvent | "unavailable" {
+  if (!isMap(r) || r.kind !== "ok") return "unavailable";
+  let body: unknown = r.result;
+  if (typeof body === "string") {
+    try {
+      body = JSON.parse(body);
+    } catch {
+      return "unavailable";
+    }
+  }
+  return isMap(body) && body.id === id && typeof body.title === "string" && typeof body.start === "string" && typeof body.end === "string" && Array.isArray(body.attendees) && Array.isArray(body.attachments)
+    ? stored<CalendarEvent>(body)
+    : "unavailable";
+}
+
 async function linkedCalendarEvent(ctx: HostApi, s: Source, offered: CalendarEvent[]): Promise<CalendarEvent | "unavailable" | undefined> {
   if (["processed", "ignored", "superseded"].includes(s.status)) return undefined;
   const q = ctx.db.query;
@@ -300,19 +315,7 @@ async function linkedCalendarEvent(ctx: HostApi, s: Source, offered: CalendarEve
   if (id === undefined || offered.some((e) => e.id === id)) return undefined;
   const r = await ctx.tools.call("google_workspace", "calendar_get_event", { id, ...(s.account ? { account: s.account } : {}) });
   if (!isMap(r)) return "unavailable";
-  if (r.kind === "ok") {
-    let body: unknown = r.result;
-    if (typeof body === "string") {
-      try {
-        body = JSON.parse(body);
-      } catch {
-        return "unavailable";
-      }
-    }
-    return isMap(body) && body.id === id && typeof body.title === "string" && typeof body.start === "string" && typeof body.end === "string" && Array.isArray(body.attendees) && Array.isArray(body.attachments)
-      ? stored<CalendarEvent>(body)
-      : "unavailable";
-  }
+  if (r.kind === "ok") return calendarEventOf(r, id);
   const why = String(r.why ?? r.error ?? "");
   if (/Google API 404\b/.test(why)) {
     const prior = links.find((l) => l.id === id);
@@ -698,7 +701,7 @@ async function match(input: unknown, ctx: HostApi): Promise<Dict> {
     if (pinned && pinnedFits) {
       // A retained match keeps the meeting's current title, times and guests from the calendar, as a late carry does.
       const offered = priorLinked && calendarStatus === "ok" ? calendarEvents.find((e) => e.id === priorLinked.id && !e.all_day && e.status !== "cancelled") : undefined;
-      if (offered) await refreshMeeting(q, offered, cfg.self.emails);
+      if (offered) await refreshMeeting(q, offered, cfg.self.emails, cfg.timezone);
       return { source_id: s.id, status: prior.status, event_id: prior.event_id, explanation: prior.explanation };
     }
     const staleDecision = pinned && !pinnedFits ? prior : undefined;
@@ -746,7 +749,7 @@ async function match(input: unknown, ctx: HostApi): Promise<Dict> {
             : `A later revision of the dated notes of "${carry.title}", after the first-write window: its title date still matches.`
           : `A later revision of the document of "${carry.title}", written while it still fits that meeting.`;
       // A late carry decided on the offered occurrence keeps the meeting's current title, times and guests.
-      const carriedId = carryInfo?.offered ? await refreshMeeting(q, carryInfo.offered, cfg.self.emails) : carry.id;
+      const carriedId = carryInfo?.offered ? await refreshMeeting(q, carryInfo.offered, cfg.self.emails, cfg.timezone) : carry.id;
       await link(q, s.id, carriedId);
       await saveDecision(q, { source_id: s.id, status: "matched", score: null, event_id: carriedId, candidates: [], explanation, decided_by: "matcher" });
       await setStatus(q, s.id, "matched", "carried forward from the document's earlier revision");
@@ -796,7 +799,7 @@ async function match(input: unknown, ctx: HostApi): Promise<Dict> {
     const empty = !hasUsableText(s.content);
     const ignoredEmpty = empty && d.status === "unmatched";
     if (d.status === "matched" && chosen) {
-      await link(q, s.id, await upsertMeeting(q, chosen, cfg.self.emails));
+      await link(q, s.id, await upsertMeeting(q, chosen, cfg.self.emails, { timezone: cfg.timezone }));
       await setStatus(q, s.id, "matched", empty ? "no usable text; publishes a stub note" : undefined);
     } else if (d.status === "needs_review") {
       await setStatus(q, s.id, "needs_review", explanation.slice(0, 500));
@@ -1032,7 +1035,10 @@ async function resolve(input: unknown, ctx: HostApi): Promise<Dict> {
       const title = parseMeetDocTitle(s.title, cfg.timezone).title ?? s.title;
       const { start, dated } = offCalendarTiming(s);
       const id = `${UNSCHEDULED}${s.id}`;
-      await upsertMeeting(q, { id, title: "", start, end: start, attendees: [], attachments: [] }, cfg.self.emails, { id, title, start, end: new Date(Date.parse(start) + 30 * MINUTE).toISOString(), timezone: cfg.timezone, dated });
+      await upsertMeeting(q, { id, title: "", start, end: start, attendees: [], attachments: [] }, cfg.self.emails, {
+        timezone: cfg.timezone,
+        unscheduled: { id, title, start, end: new Date(Date.parse(start) + 30 * MINUTE).toISOString(), timezone: cfg.timezone, dated },
+      });
       await link(q, s.id, id);
       // Off-calendar by document title alone: the title is never the owner's words.
       await q("update sources set user_note = null where id = $1", [s.id]);
@@ -1045,7 +1051,10 @@ async function resolve(input: unknown, ctx: HostApi): Promise<Dict> {
       if (!note) refuse("say who it was with and what it was about in note: the owner's own words name the meeting");
       const { start, dated } = offCalendarTiming(s);
       const id = `${UNSCHEDULED}${s.id}`;
-      await upsertMeeting(q, { id, title: "", start, end: start, attendees: [], attachments: [] }, cfg.self.emails, { id, title: note.slice(0, 120), start, end: new Date(Date.parse(start) + 30 * MINUTE).toISOString(), timezone: cfg.timezone, dated });
+      await upsertMeeting(q, { id, title: "", start, end: start, attendees: [], attachments: [] }, cfg.self.emails, {
+        timezone: cfg.timezone,
+        unscheduled: { id, title: note.slice(0, 120), start, end: new Date(Date.parse(start) + 30 * MINUTE).toISOString(), timezone: cfg.timezone, dated },
+      });
       await link(q, s.id, id);
       await q("update sources set user_note = $2 where id = $1", [s.id, note]);
       await saveDecision(q, { source_id: s.id, status: "matched", score: null, event_id: id, candidates: d?.candidates ?? [], explanation: "Not on the calendar, as the owner said.", decided_by: "owner" });
@@ -1068,7 +1077,7 @@ async function resolve(input: unknown, ctx: HostApi): Promise<Dict> {
     if (!occurrenceFitsSource(s, occurrenceOf(c.start, c.end, c.event), cfg)) {
       refuse("this stored candidate no longer fits this source revision's dates (rematch_required): call meeting_match with the current calendar events first, then resolve");
     }
-    await link(q, s.id, await upsertMeeting(q, c.event, cfg.self.emails));
+    await link(q, s.id, await upsertMeeting(q, c.event, cfg.self.emails, { timezone: cfg.timezone }));
     await saveDecision(q, { source_id: s.id, status: "matched", score: c.score, event_id: c.event_id, candidates: d?.candidates ?? [], explanation: `The owner chose "${c.title}".`, decided_by: "owner" });
     await setStatus(q, s.id, "matched", "the owner's choice");
     return { source_id: s.id, status: "matched", event_id: c.event_id, next_step: "read the source and call meeting_publish" };
@@ -1130,7 +1139,7 @@ async function publish(input: unknown, ctx: HostApi): Promise<Dict> {
     // revisions were superseded.
     const { rows: left } = await q("select distinct l.meeting_id from meeting_sources l join sources o on o.id = l.source_id where o.file_id = $1 and o.seq < $2 and l.meeting_id <> $3", [s.file_id, s.seq, m.id]);
     for (const r of left) await orphan(q, String(r.meeting_id));
-    const changed = await saveNote(q, m, title, x, cfg.timezone);
+    const changed = await saveNote(q, m, x, { title, timezone: cfg.timezone });
     met = m.start_at;
     return { source_id: s.id, meeting_id: m.id, title, actions: x.actions.length, state: changed };
   });
@@ -1167,14 +1176,9 @@ async function assertHandEditedActionsAccounted(q: Query, m: Meeting, x: Extract
  * the note changed or was never published. A note the owner edited by hand stays as written (`kept_user_edits`, as the vault
  * kept it): nothing of it is rendered over, while a new extraction and its actions are still stored and announced. Answers what happened.
  */
-async function saveNote(q: Query, m: Meeting, title: string, x: Extraction, timezone: string): Promise<"published" | "unchanged" | "kept_user_edits"> {
-  const { rows } = await q("select s.title, s.web_link from sources s join meeting_sources l on l.source_id = s.id where l.meeting_id = $1 and s.status not in ('superseded', 'ignored') order by s.seq", [m.id]);
-  const note = renderNote(
-    { title, start_at: m.start_at, end_at: m.end_at, timezone: m.timezone ?? timezone, attendees: m.attendees.map((p) => p.name ?? p.email ?? "").filter(Boolean), html_link: m.html_link ?? null },
-    x,
-    rows.map((r) => ({ label: String(r.title), link: typeof r.web_link === "string" ? r.web_link : null })),
-  );
-  const hash = sha256(note);
+async function saveNote(q: Query, m: Meeting, x: Extraction, o: { title: string; timezone: string; titleEdited?: boolean }): Promise<"published" | "unchanged" | "kept_user_edits"> {
+  const { title, timezone, titleEdited = false } = o;
+  const { note, hash } = await renderMeetingNote(q, m, x, { timezone, title });
   // The extraction carries what the note leaves out (each action's quote): a change to it is a change too.
   // A note the owner edited by hand keeps its text and hash: only the extraction (and so the actions) moves on.
   const kept = m.note_edited === true && m.note !== undefined;
@@ -1182,8 +1186,8 @@ async function saveNote(q: Query, m: Meeting, title: string, x: Extraction, time
   if (same) return kept ? "kept_user_edits" : "unchanged";
   await lockRevs(q);
   const { rows: up } = await q(
-    "update meetings set title = $2, extraction = $3, note = $4, note_hash = $5, published_at = coalesce(published_at, now()), deleted = false, rev = nextval('meetings_rev'), changed_at = now() where id = $1 returning rev",
-    [m.id, title, JSON.stringify(x), kept ? m.note : note, kept ? m.note_hash : hash],
+    "update meetings set title = $2, extraction = $3, note = $4, note_hash = $5, title_edited = title_edited or $6, published_at = coalesce(published_at, now()), deleted = false, rev = nextval('meetings_rev'), changed_at = now() where id = $1 returning rev",
+    [m.id, title, JSON.stringify(x), kept ? m.note : note, kept ? m.note_hash : hash, titleEdited],
   );
   await q("update meetings set pub_rev = rev where id = $1", [m.id]);
   // Owed to the filer (C3): the dispatcher files its actions as tasks and settles it once the core shows every key.
@@ -1198,7 +1202,7 @@ async function correct(input: unknown, ctx: HostApi): Promise<Dict> {
     await lockRevs(q);
     await q("select 1 from meetings where id = $1 for update", [a.meeting_id]);
     const m = await meeting(q, a.meeting_id);
-    if (!m?.published_at || !m.extraction) refuse(`meeting ${a.meeting_id} has no published note`);
+    if (!m?.published_at || !m.extraction || m.note === undefined) refuse(`meeting ${a.meeting_id} has no published note`);
     // On the decoded values: the title and the extraction's text fields, including each action's deadline wording. Kinds and
     // action keys stay, and the note is rendered again from them, so a later publish keeps the correction.
     let replaced = 0;
@@ -1240,10 +1244,97 @@ async function correct(input: unknown, ctx: HostApi): Promise<Dict> {
       topics: x.topics.map(fix),
     };
     const title = fix(m.title);
-    if (!replaced) refuse("that text is not in the meeting's note");
+    if (!replaced) {
+      if (!m.note.includes(a.find)) refuse("that text is not in the meeting's note");
+      if (m.note_edited === true) refuse("that text is in the note the owner edited by hand; meeting_note_correct edits only the title and extraction fields and leaves a hand-edited note as written");
+      const header = headerLine({
+        start_at: m.start_at,
+        end_at: m.end_at,
+        timezone: m.timezone ?? cfg.timezone,
+        attendees: m.attendees.map((p) => p.name ?? p.email ?? "").filter(Boolean),
+      });
+      refuse(generatedNoteRefusal(m.note, a.find, header));
+    }
     // A note the owner edited by hand keeps its text; the structured fields (the actions' owners, the title) are still corrected.
-    const state = await saveNote(q, m, title, next, cfg.timezone);
+    const state = await saveNote(q, m, next, { title, timezone: cfg.timezone, titleEdited: title !== m.title });
     return { meeting_id: m.id, replaced, ...(state === "kept_user_edits" ? { note: "the note the owner edited by hand is unchanged; the stored summary, actions and title are corrected" } : {}) };
+  });
+}
+
+/** Unlinks one live source from a published meeting's note without tombstoning the meeting or re-queueing the source. */
+async function unlinkSource(input: unknown, ctx: HostApi): Promise<Dict> {
+  const a = checked<{ meeting_id: string; source_id: string }>(input);
+  const { cfg } = await owner(ctx);
+  return ctx.db.tx(async ({ query: q }) => {
+    await lockRevs(q);
+    await q("select 1 from meetings where id = $1 for update", [a.meeting_id]);
+    const m = await meeting(q, a.meeting_id);
+    if (!m?.published_at || m.note === undefined) refuse(`meeting ${a.meeting_id} has no published note`);
+    const s = await source(q, a.source_id);
+    if (!s) refuse(`no source ${a.source_id}`);
+    if (s.status !== "processed") refuse(`source ${a.source_id} is ${s.status}: only a processed source linked to a published meeting can be unlinked from its note; set aside an unpublished revision with source_set_aside`);
+    const linked = await q("select 1 from meeting_sources where meeting_id = $1 and source_id = $2", [a.meeting_id, a.source_id]);
+    if (!linked.rowCount) refuse(`source ${a.source_id} is not linked to meeting ${a.meeting_id}`);
+    const { rows: live } = await q(
+      "select s.id from meeting_sources l join sources s on s.id = l.source_id where l.meeting_id = $1 and s.status not in ('superseded', 'ignored')",
+      [a.meeting_id],
+    );
+    if (live.length <= 1) refuse(`source ${a.source_id} is the meeting's last live source: unlinking it would tombstone the meeting; keep one live source linked`);
+    const kept = m.note_edited === true;
+    const extraction = m.extraction;
+    if (!kept && !extraction) refuse(`meeting ${a.meeting_id} has no stored extraction to re-render the note from`);
+    await q("delete from meeting_sources where meeting_id = $1 and source_id = $2", [a.meeting_id, a.source_id]);
+    await setStatus(q, s.id, "processed", "unlinked from the meeting's note");
+    if (kept) return { meeting_id: m.id, source_id: s.id, status: "unlinked", note: "the note the owner edited by hand is unchanged; the source was unlinked" };
+    if (!extraction) refuse(`meeting ${a.meeting_id} has no stored extraction to re-render the note from`);
+    const changed = await refreshPublishedNote(q, m, cfg.timezone);
+    if (changed) await q("update meetings set rev = nextval('meetings_rev'), changed_at = now() where id = $1", [m.id]);
+    return { meeting_id: m.id, source_id: s.id, status: "unlinked" };
+  });
+}
+
+/** Refreshes a published calendar meeting's record from its current Google Calendar event, re-rendering its note. */
+async function refreshMeetingFromCalendar(input: unknown, ctx: HostApi): Promise<Dict> {
+  const a = checked<{ meeting_id: string }>(input);
+  const { cfg } = await owner(ctx);
+  const q = ctx.db.query;
+  const m = await meeting(q, a.meeting_id);
+  if (!m?.published_at) refuse(`meeting ${a.meeting_id} is not published`);
+  if (m.deleted) refuse(`meeting ${a.meeting_id} is retired: it lost its last live source`);
+  if (m.id.startsWith(UNSCHEDULED)) refuse("an off-calendar meeting has no calendar event to refresh from");
+  const { rows: accounts } = await q(
+    "select s.account from meeting_sources l join sources s on s.id = l.source_id where l.meeting_id = $1 and s.account is not null order by s.seq desc limit 1",
+    [m.id],
+  );
+  const account = str(accounts[0]?.account);
+  const got = await ctx.tools.call("google_workspace", "calendar_get_event", { id: m.id, ...(account ? { account } : {}) });
+  const event = calendarEventOf(got, m.id);
+  if (event === "unavailable") {
+    const why = isMap(got) ? String(got.why ?? got.error ?? "") : "";
+    if (/Google API 404\b/.test(why)) refuse(`the calendar event for meeting ${m.id} no longer exists`);
+    refuse(`could not read the calendar event for meeting ${m.id}: ${why || "calendar unavailable"}`);
+  }
+  if (event.status === "cancelled") refuse(`the calendar event for meeting ${m.id} is cancelled`);
+  return ctx.db.tx(async ({ query: tq }) => {
+    await lockRevs(tq);
+    await tq("select 1 from meetings where id = $1 for update", [m.id]);
+    const before = await meeting(tq, m.id);
+    if (!before?.published_at) refuse(`meeting ${a.meeting_id} is not published`);
+    if (before.deleted) refuse(`meeting ${a.meeting_id} is retired: it lost its last live source`);
+    await refreshMeeting(tq, event, cfg.self.emails, cfg.timezone);
+    const refreshed = await meeting(tq, m.id);
+    const changed = refreshed ? await refreshPublishedNote(tq, refreshed, cfg.timezone) : false;
+    if (changed) await tq("update meetings set rev = nextval('meetings_rev'), changed_at = now() where id = $1", [m.id]);
+    const after = await meeting(tq, m.id);
+    return {
+      meeting_id: m.id,
+      title: after?.title,
+      start_at: after?.start_at,
+      end_at: after?.end_at,
+      timezone: after?.timezone ?? null,
+      note_changed: after?.note_hash !== before.note_hash,
+      ...(before.note_edited === true ? { note: "the note the owner edited by hand is unchanged; the meeting record was refreshed" } : {}),
+    };
   });
 }
 
@@ -1329,9 +1420,24 @@ async function noteRead(input: unknown, ctx: HostApi): Promise<Dict> {
   const a = checked<{ meeting_id: string; offset?: number }>(input);
   const m = await meeting(ctx.db.query, a.meeting_id);
   if (m?.note === undefined) refuse(`meeting ${a.meeting_id} has no published note`);
+  const { rows: linked } = await ctx.db.query(
+    "select s.id, s.title, s.web_link, s.status from sources s join meeting_sources l on l.source_id = s.id where l.meeting_id = $1 and s.status not in ('superseded', 'ignored') order by s.seq",
+    [m.id],
+  );
   const offset = a.offset ?? 0;
   const chunk = m.note.slice(offset, offset + READ_PAGE);
-  return { meeting_id: m.id, title: m.title, start_at: m.start_at, deleted: m.deleted, total_chars: m.note.length, next_offset: offset + chunk.length < m.note.length ? offset + chunk.length : null, notice: UNTRUSTED, content: fence(chunk, `meeting:${m.id}`) };
+  return {
+    meeting_id: m.id,
+    title: m.title,
+    start_at: m.start_at,
+    deleted: m.deleted,
+    total_chars: m.note.length,
+    next_offset: offset + chunk.length < m.note.length ? offset + chunk.length : null,
+    sources: linked.map((r) => ({ source_id: String(r.id), label: String(r.title), ...(typeof r.web_link === "string" ? { link: r.web_link } : {}), status: String(r.status) })),
+    edit_surface: NOTE_EDIT_SURFACE,
+    notice: UNTRUSTED,
+    content: fence(chunk, `meeting:${m.id}`),
+  };
 }
 
 /** One published meeting's actions, each with its key and whether it was already filed as a task. */
@@ -1371,6 +1477,8 @@ export const meetingsTools = {
   meeting_resolve: answering(resolve),
   meeting_publish: answering(publish),
   meeting_note_correct: answering(correct),
+  meeting_source_unlink: answering(unlinkSource),
+  meeting_refresh: answering(refreshMeetingFromCalendar),
   source_mark_failed: answering(markFailed),
   source_set_aside: answering(setAside),
   source_set_aside_file: answering(setAsideFile),

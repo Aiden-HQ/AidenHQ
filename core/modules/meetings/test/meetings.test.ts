@@ -9,7 +9,7 @@ import { taskFor } from "../src/subscriber.ts";
 import { createTask } from "../../../src/work/index.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
 import { meetingsWorld } from "./world.ts";
-import { type Dict, EVENT, startedDaysAgo, OTHER, EXTRACTION, attempt, run, connect, store, tick, published, HAND_ACTIONS, handEdit, HAND_ROWS, dana, WORKLIST, sha256, A_SHA, worklistShape, ledger, worklist } from "./meetings-kit.ts";
+import { type Dict, EVENT, startedDaysAgo, OTHER, EXTRACTION, attempt, run, connect, store, tick, published, HAND_ACTIONS, handEdit, HAND_ROWS, dana, WORKLIST, sha256, A_SHA, worklistShape, ledger, worklist, setCalendarEvent } from "./meetings-kit.ts";
 
 // One world for the journeys that only call tools, emptied before each; they use their own ids and read only theirs. A journey that runs
 // the source's passes moves the world's clock and the source's jobs, which a restore does not rewind: each boots a world of its own (listed first).
@@ -813,4 +813,256 @@ test("a correction to an action's deadline in a hand-edited note corrects the ex
   expect(actions[0]).toMatchObject({ owner: "Sam Owner", deadline: "Monday" });
   expect(actions[0]).not.toHaveProperty("due");
   expect(actions[1]).toMatchObject({ owner: "Dana Example", deadline: null });
+}, 60_000);
+
+test("a published note exposes its edit surface and every rendered line stays clear of the false not-in-note refusal", async () => {
+  h = await fresh();
+  const [transcript, notes] = await run(h, [
+    { tool: "source_register_drive_document", args: { file_id: "doc-1" } },
+    { tool: "source_register_drive_document", args: { file_id: "doc-notes" } },
+  ]);
+  const tid = String(transcript?.source_id);
+  const nid = String(notes?.source_id);
+  const extraction = { ...EXTRACTION, decisions: [{ text: "Ship the beta on Monday", kind: "probable" as const }] };
+  await run(h, [
+    { tool: "meeting_match", args: { source_id: tid, calendar_status: "ok", events: [EVENT] } },
+    { tool: "meeting_publish", args: { source_id: tid, extraction } },
+    { tool: "meeting_match", args: { source_id: nid, calendar_status: "ok", events: [EVENT] } },
+    { tool: "meeting_publish", args: { source_id: nid, extraction } },
+  ]);
+  const [read] = await run(h, [{ tool: "meeting_note_read", args: { meeting_id: "evt-1" } }]);
+  expect(read?.edit_surface).toEqual({
+    editable: ["title", "summary", "decisions", "actions", "open_questions", "context", "people"],
+    generated: ["date/time/timezone/attendees header", "## Source section", "section headings", "list/checkbox/em-dash formatting", "(probable) prefixes", "None recorded"],
+  });
+  expect(read?.sources).toMatchObject([
+    { source_id: tid, link: "https://docs.example.test/doc-1", status: "processed" },
+    { source_id: nid, link: "https://docs.example.test/doc-notes", status: "processed" },
+  ]);
+  const content = String(read?.content);
+  const note = content.slice(content.indexOf("\n") + 1, content.lastIndexOf("\n"));
+  const lines = note.split("\n").filter((line) => line.trim().length > 0);
+  const results = await run(
+    h,
+    lines.map((line) => ({ tool: "meeting_note_correct", args: { meeting_id: "evt-1", find: line, replace: line } })),
+  );
+  for (const result of results) expect(String(result?.refused ?? "")).not.toContain("not in the meeting's note");
+  const refusedFor = (line: string) => String(results[lines.indexOf(line)]?.refused ?? "");
+  expect(refusedFor(lines.find((line) => line.startsWith("# ")) ?? "")).toMatch(/title/i);
+  expect(refusedFor(lines.find((line) => /^\d{4}-\d{2}-\d{2} /.test(line)) ?? "")).toMatch(/header.*meeting_refresh/i);
+  expect(refusedFor("## Summary")).toMatch(/heading/i);
+  expect(refusedFor("## Source")).toMatch(/meeting_source_unlink/);
+  expect(refusedFor(lines.find((line) => line.startsWith("- Google Drive:")) ?? "")).toMatch(/meeting_source_unlink.*sources/);
+  expect(refusedFor(lines.find((line) => line.startsWith("- [ ] ")) ?? "")).toMatch(/formatting/i);
+  expect(refusedFor(lines.find((line) => line.startsWith("- (probable)")) ?? "")).toMatch(/probable/i);
+  expect(refusedFor("- None recorded")).toMatch(/None recorded/);
+  const [marker] = await run(h, [{ tool: "meeting_note_correct", args: { meeting_id: "evt-1", find: "- ", replace: "" } }]);
+  expect(String(marker?.refused)).toMatch(/list|formatting/i);
+  expect(String(marker?.refused)).not.toContain("not in the meeting's note");
+  expect(await store(h, "select note from mod_meetings.meetings where id = 'evt-1'")).toEqual([{ note }]);
+
+  const [titleFix, bodyFix] = await run(h, [
+    { tool: "meeting_note_correct", args: { meeting_id: "evt-1", find: "Launch review", replace: "Launch review final" } },
+    { tool: "meeting_note_correct", args: { meeting_id: "evt-1", find: "Monday", replace: "Tuesday" } },
+  ]);
+  expect(titleFix).toMatchObject({ meeting_id: "evt-1" });
+  expect(bodyFix).toMatchObject({ meeting_id: "evt-1" });
+  expect(String((await store(h, "select note from mod_meetings.meetings where id = 'evt-1'"))[0]?.note)).toContain("# Launch review final");
+  expect(await store(h, "select title from mod_meetings.meetings where id = 'evt-1'")).toEqual([{ title: "Launch review final" }]);
+}, 60_000);
+
+test("a meeting-row refresh re-renders a published note, while a hand-edited note stays as written", async () => {
+  h = await fresh();
+  const [first, second] = await run(h, [
+    { tool: "source_register_drive_document", args: { file_id: "doc-1" } },
+    { tool: "source_register_drive_document", args: { file_id: "doc-notes" } },
+  ]);
+  const firstId = String(first?.source_id);
+  const secondId = String(second?.source_id);
+  await run(h, [
+    { tool: "meeting_match", args: { source_id: firstId, calendar_status: "ok", events: [EVENT] } },
+    { tool: "meeting_publish", args: { source_id: firstId, extraction: EXTRACTION } },
+    { tool: "meeting_match", args: { source_id: secondId, calendar_status: "ok", events: [EVENT] } },
+  ]);
+  const [before] = await store(h, "select note, note_hash, extraction from mod_meetings.meetings where id = 'evt-1'");
+  expect(String(before?.note)).not.toContain("doc-notes");
+  const moved = {
+    ...EVENT,
+    title: "Launch review rescheduled",
+    start: "2026-12-07T06:30:00Z",
+    end: "2026-12-07T07:15:00Z",
+    timezone: "Asia/Dubai",
+    attendees: [...EVENT.attendees, { name: "Bob Example", email: "bob@example.test" }],
+    html_link: "https://calendar.example.test/evt-1",
+  };
+  const [refreshed] = await run(h, [{ tool: "meeting_match", args: { source_id: secondId, calendar_status: "ok", events: [moved] } }]);
+  expect(refreshed).toMatchObject({ status: "matched", event_id: "evt-1" });
+  const [after] = await store(h, "select note, note_hash, extraction, title from mod_meetings.meetings where id = 'evt-1'");
+  expect(after?.note_hash).not.toBe(before?.note_hash);
+  expect(String(after?.note)).toContain("# Launch review rescheduled");
+  expect(String(after?.note)).toContain("2026-12-07 10:30–11:15 (Asia/Dubai) · Dana Example, Bob Example");
+  expect(String(after?.note)).toContain("- calendar: https://calendar.example.test/evt-1");
+  expect(String(after?.note)).toContain("doc-notes");
+  expect(after?.extraction).toEqual(before?.extraction);
+  const [readAfter] = await run(h, [{ tool: "meeting_note_read", args: { meeting_id: "evt-1" } }]);
+  const calendarLine = String(readAfter?.content).split("\n").find((line) => line.startsWith("- calendar:")) ?? "";
+  expect(calendarLine).toBe("- calendar: https://calendar.example.test/evt-1");
+  const [calendarFix] = await run(h, [{ tool: "meeting_note_correct", args: { meeting_id: "evt-1", find: calendarLine, replace: "" } }]);
+  expect(String(calendarFix?.refused)).toMatch(/calendar/i);
+  expect(String(calendarFix?.refused)).not.toContain("not in the meeting's note");
+
+  const handWritten = await handEdit(h, HAND_ACTIONS);
+  const movedAgain = { ...moved, title: "Launch review moved again", start: "2026-12-07T07:00:00Z", end: "2026-12-07T07:45:00Z" };
+  await run(h, [{ tool: "meeting_match", args: { source_id: secondId, calendar_status: "ok", events: [movedAgain] } }]);
+  expect(await store(h, "select note, note_hash, title from mod_meetings.meetings where id = 'evt-1'")).toEqual([
+    { note: handWritten, note_hash: "edited", title: "Launch review moved again" },
+  ]);
+}, 60_000);
+
+test("unlinking a duplicate Drive source removes its Source line, survives a re-render, and refuses the last live source", async () => {
+  h = await fresh();
+  const [first, second] = await run(h, [
+    { tool: "source_register_drive_document", args: { file_id: "doc-1" } },
+    { tool: "source_register_drive_document", args: { file_id: "doc-notes" } },
+  ]);
+  const firstId = String(first?.source_id);
+  const secondId = String(second?.source_id);
+  await run(h, [
+    { tool: "meeting_match", args: { source_id: firstId, calendar_status: "ok", events: [EVENT] } },
+    { tool: "meeting_publish", args: { source_id: firstId, extraction: EXTRACTION } },
+    { tool: "meeting_match", args: { source_id: secondId, calendar_status: "ok", events: [EVENT] } },
+    { tool: "meeting_publish", args: { source_id: secondId, extraction: EXTRACTION } },
+  ]);
+  const [before] = await store(h, "select note from mod_meetings.meetings where id = 'evt-1'");
+  expect(String(before?.note)).toContain("doc-1");
+  expect(String(before?.note)).toContain("doc-notes");
+  const [read] = await run(h, [{ tool: "meeting_note_read", args: { meeting_id: "evt-1" } }]);
+  const linked = (read?.sources ?? []) as Dict[];
+  const duplicate = linked.find((s) => String(s.link).endsWith("/doc-notes"));
+  expect(duplicate).toMatchObject({ source_id: secondId, status: "processed" });
+
+  const [unlinked] = await run(h, [{ tool: "meeting_source_unlink", args: { meeting_id: "evt-1", source_id: String(duplicate?.source_id) } }]);
+  expect(unlinked).toMatchObject({ meeting_id: "evt-1", source_id: secondId, status: "unlinked" });
+  const [afterUnlink] = await store(h, "select note, deleted from mod_meetings.meetings where id = 'evt-1'");
+  expect(afterUnlink?.deleted).toBe(false);
+  expect(String(afterUnlink?.note)).toContain("doc-1");
+  expect(String(afterUnlink?.note)).not.toContain("doc-notes");
+  expect(await store(h, `select status, next_at from mod_meetings.sources where id = '${secondId}'`)).toEqual([{ status: "processed", next_at: null }]);
+  expect(await store(h, `select meeting_id from mod_meetings.meeting_sources where source_id = '${secondId}'`)).toEqual([]);
+  const [afterRead] = await run(h, [{ tool: "meeting_note_read", args: { meeting_id: "evt-1" } }]);
+  expect(((afterRead?.sources ?? []) as Dict[]).map((s) => s.source_id)).toEqual([firstId]);
+
+  const [republished] = await run(h, [{ tool: "meeting_publish", args: { source_id: firstId, extraction: { ...EXTRACTION, summary: "The team re-published after dedupe." } } }]);
+  expect(republished).toMatchObject({ meeting_id: "evt-1", state: "published" });
+  const republishedNote = String((await store(h, "select note from mod_meetings.meetings where id = 'evt-1'"))[0]?.note);
+  expect(republishedNote).toContain("The team re-published after dedupe.");
+  expect(republishedNote).not.toContain("doc-notes");
+
+  const [refused] = await run(h, [{ tool: "meeting_source_unlink", args: { meeting_id: "evt-1", source_id: firstId } }]);
+  expect(String(refused?.refused)).toMatch(/last live source/);
+  expect(await store(h, "select deleted from mod_meetings.meetings where id = 'evt-1'")).toEqual([{ deleted: false }]);
+  expect(await store(h, "select count(*)::int as n from mod_meetings.meeting_sources where meeting_id = 'evt-1'")).toEqual([{ n: 1 }]);
+  const [scan] = await run(h, [{ tool: "meetings_scan", args: {} }]);
+  expect(((scan?.work ?? []) as Dict[]).some((w) => w.source_id === secondId)).toBe(false);
+}, 60_000);
+
+test("unlinking a source leaves a hand-edited note as written and still keeps the source processed", async () => {
+  h = await fresh();
+  const [first, second] = await run(h, [
+    { tool: "source_register_drive_document", args: { file_id: "doc-1" } },
+    { tool: "source_register_drive_document", args: { file_id: "doc-notes" } },
+  ]);
+  const firstId = String(first?.source_id);
+  const secondId = String(second?.source_id);
+  await run(h, [
+    { tool: "meeting_match", args: { source_id: firstId, calendar_status: "ok", events: [EVENT] } },
+    { tool: "meeting_publish", args: { source_id: firstId, extraction: EXTRACTION } },
+    { tool: "meeting_match", args: { source_id: secondId, calendar_status: "ok", events: [EVENT] } },
+    { tool: "meeting_publish", args: { source_id: secondId, extraction: EXTRACTION } },
+  ]);
+  const handWritten = await handEdit(h, HAND_ACTIONS);
+  const [unlinked] = await run(h, [{ tool: "meeting_source_unlink", args: { meeting_id: "evt-1", source_id: secondId } }]);
+  expect(unlinked).toMatchObject({ meeting_id: "evt-1", source_id: secondId, status: "unlinked" });
+  expect(String(unlinked?.note)).toMatch(/hand is unchanged/i);
+  expect(await store(h, "select note, note_hash from mod_meetings.meetings where id = 'evt-1'")).toEqual([{ note: handWritten, note_hash: "edited" }]);
+  expect(await store(h, `select status, next_at from mod_meetings.sources where id = '${secondId}'`)).toEqual([{ status: "processed", next_at: null }]);
+  expect(await store(h, `select meeting_id from mod_meetings.meeting_sources where source_id = '${secondId}'`)).toEqual([]);
+}, 60_000);
+
+test("unlinking refuses a matched source whose revision has not been published", async () => {
+  h = await fresh();
+  const [first, second] = await run(h, [
+    { tool: "source_register_drive_document", args: { file_id: "doc-1" } },
+    { tool: "source_register_drive_document", args: { file_id: "doc-notes" } },
+  ]);
+  const firstId = String(first?.source_id);
+  const secondId = String(second?.source_id);
+  await run(h, [
+    { tool: "meeting_match", args: { source_id: firstId, calendar_status: "ok", events: [EVENT] } },
+    { tool: "meeting_publish", args: { source_id: firstId, extraction: EXTRACTION } },
+    { tool: "meeting_match", args: { source_id: secondId, calendar_status: "ok", events: [EVENT] } },
+  ]);
+  const [refused] = await run(h, [{ tool: "meeting_source_unlink", args: { meeting_id: "evt-1", source_id: secondId } }]);
+  expect(String(refused?.refused)).toMatch(/only a processed source/);
+  expect(await store(h, `select status from mod_meetings.sources where id = '${secondId}'`)).toEqual([{ status: "matched" }]);
+  expect(await store(h, `select meeting_id from mod_meetings.meeting_sources where source_id = '${secondId}'`)).toEqual([{ meeting_id: "evt-1" }]);
+}, 60_000);
+
+test("meeting_refresh re-renders a published note from its calendar event and preserves a corrected title", async () => {
+  h = await fresh();
+  const [reg] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-1" } }]);
+  const id = String(reg?.source_id);
+  await run(h, [
+    { tool: "meeting_match", args: { source_id: id, calendar_status: "ok", events: [EVENT] } },
+    { tool: "meeting_publish", args: { source_id: id, extraction: EXTRACTION } },
+  ]);
+  await store(h, "update mod_meetings.meetings set note = replace(note, '2026-12-07 06:00–06:45', '2026-12-07 05:00–05:45'), note_hash = 'stale' where id = 'evt-1'");
+  const [repaired] = await run(h, [{ tool: "meeting_refresh", args: { meeting_id: "evt-1" } }]);
+  expect(repaired).toMatchObject({ meeting_id: "evt-1", note_changed: true });
+  const [repairedNote] = await store(h, "select note, note_hash from mod_meetings.meetings where id = 'evt-1'");
+  expect(String(repairedNote?.note)).toContain("2026-12-07 06:00–06:45 (UTC)");
+  expect(String(repairedNote?.note)).not.toContain("2026-12-07 05:00–05:45 (UTC)");
+  expect(repairedNote?.note_hash).not.toBe("stale");
+
+  const moved = {
+    ...EVENT,
+    title: "Launch review rescheduled",
+    start: "2026-12-07T06:30:00Z",
+    end: "2026-12-07T07:15:00Z",
+    timezone: "Asia/Dubai",
+    attendees: [...EVENT.attendees, { name: "Bob Example", email: "bob@example.test" }],
+    html_link: "https://calendar.example.test/evt-1",
+  };
+  await setCalendarEvent(h, "evt-1", moved);
+  const [refreshed] = await run(h, [{ tool: "meeting_refresh", args: { meeting_id: "evt-1" } }]);
+  expect(refreshed).toMatchObject({ meeting_id: "evt-1", title: "Launch review rescheduled", timezone: "Asia/Dubai", note_changed: true });
+  const [after] = await store(h, "select note, note_hash, extraction from mod_meetings.meetings where id = 'evt-1'");
+  expect(String(after?.note)).toContain("# Launch review rescheduled");
+  expect(String(after?.note)).toContain("2026-12-07 10:30–11:15 (Asia/Dubai) · Dana Example, Bob Example");
+  expect(String(after?.note)).toContain("- calendar: https://calendar.example.test/evt-1");
+
+  const [titleFix] = await run(h, [{ tool: "meeting_note_correct", args: { meeting_id: "evt-1", find: "Launch review rescheduled", replace: "Launch review final" } }]);
+  expect(titleFix).toMatchObject({ meeting_id: "evt-1" });
+  const movedAgain = {
+    ...moved,
+    title: "Calendar title should not overwrite",
+    start: "2026-12-07T07:00:00Z",
+    end: "2026-12-07T07:45:00Z",
+    attendees: [...EVENT.attendees, { name: "Alex Smith", email: "alex@example.test" }],
+  };
+  await setCalendarEvent(h, "evt-1", movedAgain);
+  const [again] = await run(h, [{ tool: "meeting_refresh", args: { meeting_id: "evt-1" } }]);
+  expect(again).toMatchObject({ meeting_id: "evt-1", title: "Launch review final", note_changed: true });
+  const [final] = await store(h, "select note, title, extraction from mod_meetings.meetings where id = 'evt-1'");
+  expect(final?.title).toBe("Launch review final");
+  const finalNote = String(final?.note);
+  expect(finalNote).toContain("# Launch review final");
+  expect(finalNote).toContain("2026-12-07 11:00–11:45 (Asia/Dubai) · Dana Example, Alex Smith");
+  expect(finalNote).not.toContain("Calendar title should not overwrite");
+  expect(final?.extraction).toEqual(after?.extraction);
+
+  await store(h, "update mod_meetings.meetings set deleted = true where id = 'evt-1'");
+  const [retired] = await run(h, [{ tool: "meeting_refresh", args: { meeting_id: "evt-1" } }]);
+  expect(String(retired?.refused)).toMatch(/retired/);
+  expect(await store(h, "select deleted from mod_meetings.meetings where id = 'evt-1'")).toEqual([{ deleted: true }]);
 }, 60_000);

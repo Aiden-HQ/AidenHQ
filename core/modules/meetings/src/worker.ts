@@ -88,8 +88,19 @@ export const DECLARED = {
       input_schema: objectSchema({ source_id: id, extraction, title: text(120), known_rev: { type: "integer", minimum: 0 } }, ["source_id"]),
     },
     meeting_note_correct: {
-      description: "Correct a published note: replace every occurrence of find (exact text in the note) with replace, in the note and the extraction it came from.",
+      description:
+        "Correct a published note by replacing every occurrence of find with replace in the editable title and extraction wording (summary, decisions, actions including owner/action/deadline/source_quote, open questions, context, people, topics). The date/time/timezone/attendees header, ## Source section, section headings, list/checkbox/em-dash formatting, (probable) prefixes and None recorded are generated: the header follows the meeting record/calendar event (update the calendar event, then call meeting_refresh to re-render the note), and Source lines change through meeting_source_unlink. Editing generated lines is refused with the field and operation that changes it.",
       input_schema: objectSchema({ meeting_id: id, find: { type: "string", minLength: 2, maxLength: 500 }, replace: text(500) }, ["meeting_id", "find", "replace"]),
+    },
+    meeting_source_unlink: {
+      description:
+        "Unlink one processed source from a published meeting's note: removes its Google Drive line, re-renders the note unless it was hand-edited, and keeps the source processed so it is not queued again. Pass the source_id from meeting_note_read's sources field. Refused if the source is not linked to the meeting, is not processed (set aside an unpublished revision with source_set_aside), or is the meeting's last live source (which would tombstone the meeting).",
+      input_schema: objectSchema({ meeting_id: id, source_id: id }, ["meeting_id", "source_id"]),
+    },
+    meeting_refresh: {
+      description:
+        "Refresh a published calendar meeting's record from its current Google Calendar event (title, start/end, timezone, attendees and calendar link) and re-render its note unless the note was hand-edited. Preserves a title corrected with meeting_note_correct. Refused for an off-calendar meeting or when the event cannot be read.",
+      input_schema: objectSchema({ meeting_id: id }, ["meeting_id"]),
     },
     source_mark_failed: {
       description: "Mark a source failed with the reason (a document you could not extract). It is listed again after a backoff; nothing is given up on.",
@@ -118,7 +129,8 @@ export const DECLARED = {
       input_schema: objectSchema({ query: { type: "string", minLength: 2, maxLength: 200 }, limit: { type: "integer", minimum: 1, maximum: 50 } }, ["query"]),
     },
     meeting_note_read: {
-      description: "One page of a published meeting's note, fenced as untrusted data. Read on with offset = next_offset until it is null.",
+      description:
+        "One page of a published meeting's note, fenced as untrusted data, with `sources` (the live linked source IDs, labels, links and statuses used by the ## Source section) and edit_surface: the title and extraction wording (summary, decisions, actions, open questions, context, people) are editable with meeting_note_correct; the date/time/timezone/attendees header, ## Source section, section headings, list/checkbox/em-dash formatting, (probable) prefixes and None recorded are generated (the header follows the meeting record/calendar event and meeting_refresh; Source lines follow linked sources and meeting_source_unlink). Read on with offset = next_offset until it is null.",
       input_schema: objectSchema({ meeting_id: id, offset }, ["meeting_id"]),
     },
     meeting_actions: {

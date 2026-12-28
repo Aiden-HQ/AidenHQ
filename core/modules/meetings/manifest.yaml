@@ -18,13 +18,15 @@ connections:
     guide: "Nora's meeting notes and the Meet documents they came from. Built in: nothing to connect."
     tools:
       read: [meetings_scan, source_read, meeting_notes_search, meeting_note_read, meeting_actions]
-      write: [source_register_drive_document, meeting_match, meeting_resolve, meeting_publish, meeting_note_correct, source_mark_failed, source_set_aside, source_set_aside_file]
+      write: [source_register_drive_document, meeting_match, meeting_resolve, meeting_publish, meeting_note_correct, meeting_source_unlink, meeting_refresh, source_mark_failed, source_set_aside, source_set_aside_file]
     sends:
       source_register_drive_document: { none: "keeps a copy of a Drive document in Meetings' own store; nothing leaves the workspace" }
       meeting_match: { none: "records which meeting a document is; nothing leaves the workspace" }
       meeting_resolve: { none: "records the owner's answer; nothing leaves the workspace" }
       meeting_publish: { none: "stores the meeting's note in Meetings' own store; nothing leaves the workspace" }
       meeting_note_correct: { none: "edits a note in Meetings' own store; nothing leaves the workspace" }
+      meeting_source_unlink: { none: "unlinks a source in Meetings' own store; nothing leaves the workspace" }
+      meeting_refresh: { none: "refreshes a meeting record in Meetings' own store; nothing leaves the workspace" }
       source_mark_failed: { none: "marks a document failed in Meetings' own store; nothing leaves the workspace" }
       source_set_aside: { none: "keeps a document set aside in Meetings' own store; nothing leaves the workspace" }
       source_set_aside_file: { none: "keeps a Drive document set aside in Meetings' own store; nothing leaves the workspace" }

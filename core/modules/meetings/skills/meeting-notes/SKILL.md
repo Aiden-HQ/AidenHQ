@@ -13,6 +13,7 @@ Start with `meetings_scan` on the run's claim: register each new document, then 
 - A recurring meeting's running notes: extract only that date's section.
 - A `user_note` is the owner's own word on who and what, and outranks the transcript.
 - **Extract** what was really agreed: concrete actions, each once; a deadline only when stated; open discussion as open questions. The calendar's spelling of names wins, and a garbled speaker name near the owner's is the owner.
+- **Correcting a note:** `meeting_note_correct` edits the title and extraction wording. The date/time/timezone/attendees header follows the meeting record and calendar event; after the calendar event changes, call `meeting_refresh` to re-render a published note. `meeting_note_read` lists the live linked source IDs in `sources`; to remove a duplicate Drive source line, call `meeting_source_unlink` with its `meeting_id` and `source_id` (processed only; set aside an unpublished revision with `source_set_aside`; the last live source cannot be unlinked).
 - **Close what the meeting settled:** a publish returns `owner_tasks`. Close, as skill `owner-triage` says, each one the notes show the owner answered, decided or finished, citing the meeting and date. A topic only discussed settles nothing.
 - A defect that blocks a document goes once on the Fleet Steward's log (the task marked `fleet-steward:log`; read its comments first). Leave that source, do the rest, and retry after a repair.
 
