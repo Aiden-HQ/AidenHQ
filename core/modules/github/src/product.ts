@@ -629,6 +629,8 @@ export const productWrites: Record<string, Write> = {
         if (!linked) return a;
         // Only a plan that opens a successor claims the target. A report prepared as a successor whose plan switched to
         // commenting on an already-open successor (another call filed it after preparation) is sent as that comment.
+        // Without its stored plan the report cannot be told from a comment, so refuse rather than claim or send blindly.
+        if (rendered === undefined) throw new Refused("the plan for this report is missing, so its successor cannot be checked: call github_product_issue again");
         if (successorTargetOf(rendered) !== linked.number) return a;
         const slash = linked.repo.indexOf("/");
         const owner = linked.repo.slice(0, slash);

@@ -395,9 +395,11 @@ test("a recorded successor dedupes before search catches up, and a competing pre
     await expect(issue.args!(successorArgs, held, true, successorPlan)).rejects.toThrow(/already being filed/);
   }
   // The plan decides what is sent: a report prepared as a successor whose plan switched to commenting on the already-open
-  // successor sends that comment, not a successor claim; a plan that still opens a successor is refused while one exists.
+  // successor sends that comment, not a successor claim; a plan that still opens a successor is refused while one exists,
+  // and a recheck without its stored plan refuses rather than claim or send blindly.
   await expect(issue.args!(successorArgs, withClaims("recorded"), true, deduped)).resolves.toEqual(successorArgs);
   await expect(issue.args!(successorArgs, withClaims("recorded"), true, successorPlan)).rejects.toThrow(/already being filed/);
+  await expect(issue.args!(successorArgs, withClaims("stale"), true)).rejects.toThrow(/plan for this report is missing/);
   // The status read reports a recorded successor even when GitHub's search still returns only the closed predecessor.
   const openSuccessor = successor(successorBody);
   const statusGh = {
