@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { lockHead } from "../events/index.ts";
 import { isBound, OPEN_TASK, TaskId, type AgentId, type AnswerVerdict, type WorkspaceId } from "../kinds/index.ts";
 import { policyFor, recordDecision } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
@@ -6,13 +7,16 @@ import type { AskSeams } from "../writes/index.ts";
 import { gateVerdict, isOpenTask, NO_EFFECT, replyReservation, type GateField } from "./decide.ts";
 
 // One reply and one consequential action per ask, each owned by the effect key of the write that makes it, and settled by that
-// write's terminal move in the same transaction. The ask's row lock orders competing senders: one takes it, the rest drop.
+// write's terminal move in the same transaction. Reservations and closes take the workspace event head before the ask row;
+// terminal write moves append their event first, so every ask lock takes the same order and competing senders serialize on it.
 
 type Reservation = "owned" | "lost";
 type ActionClaim = { capability: string; version: number; resource: string; transition: string; argsDigest: string };
 
 /** How long a reservation may stand with no write recorded under its key before another sender may take it. */
 const REPLY_LEASE_MS = 15 * 60_000;
+
+const ASK_SOURCE = /^core:ask:([0-9a-f-]{36})(?::[0-9a-f-]{36})?$/;
 
 const AskRow = z.object({ state: z.enum(["open", "reserved", "sent", "unknown", "dropped"]), holds: z.string().nullable(), reserved_at: z.date().nullable(), holder: z.string().nullable(), holder_live: z.boolean(), mine: z.string().nullable(), gated: z.boolean(), now: z.date() });
 
@@ -22,6 +26,7 @@ const AskRow = z.object({ state: z.enum(["open", "reserved", "sent", "unknown", 
  * the thread again: a person who answered since its gate passed drops the ask, and the reply with it.
  */
 async function reserveReply(tx: Tx, ws: WorkspaceId, ask: string, effect: string): Promise<Reservation> {
+  await lockHead(tx, ws);
   const { rows } = await tx.query(
     `select a.reply_state as state, a.reply_effect as holds, a.reserved_at, h.state as holder, coalesce(ha.state = 'running', true) as holder_live, m.state as mine,
             coalesce(m.state = 'intent' and m.rules->>'gated' = 'true', false) as gated, now() as now
@@ -48,6 +53,7 @@ async function reserveReply(tx: Tx, ws: WorkspaceId, ask: string, effect: string
 
 /** The ask's one consequential action, owned by this effect key; a replay with the same key and digest reuses it, anything else is refused. */
 async function reserveAction(tx: Tx, ws: WorkspaceId, ask: string, effect: string, action: ActionClaim): Promise<Reservation> {
+  await lockHead(tx, ws);
   const ins = await tx.query(
     `insert into core.request_actions (workspace_id, ask_id, effect_key, capability, version, resource, transition, args_digest)
      values ($1, $2, $3, $4, $5, $6, $7, $8) on conflict (workspace_id, ask_id) do nothing returning id`,
@@ -130,7 +136,7 @@ async function threadSince(db: Pick<Tx, "query">, ws: WorkspaceId, ask: string):
 type Review = (n: { subject: string | null; source: string; text: string }, context: { id: string; stale: boolean }) => Promise<{ text: string } | { drop: true } | undefined>;
 export function askReview(store: Store, ws: WorkspaceId): Review {
   return async (n, context) => {
-    const id = /^core:ask:([0-9a-f-]{36})$/.exec(n.source)?.[1];
+    const id = ASK_SOURCE.exec(n.source)?.[1];
     if (!id) return undefined;
     const { rows } = await store.pool.query(
       `select a.reply_state, n.task_id, t.status as task_status
@@ -157,7 +163,9 @@ async function openTaskReferences(tx: Tx, ws: WorkspaceId, ask: string, task: Ta
        union all select task_id from core.work_items where workspace_id = $1 and ask_id = $2
        union all select task_id from core.task_blockers where workspace_id = $1 and ask_id = $2
        union all select task_id from core.writes where workspace_id = $1 and ask_id = $2
-       union all select n.task_id from core.notices n join core.asks k on k.workspace_id = n.workspace_id and n.source = 'core:ask:' || k.id::text where n.workspace_id = $1 and k.id = $2 and n.task_id is not null
+       union all select n.task_id from core.notices n
+        where n.workspace_id = $1 and n.task_id is not null
+          and (n.source = 'core:ask:' || $2::text or n.source like 'core:ask:' || $2::text || ':%')
      )
      select 1 from refs r join core.tasks t on t.workspace_id = $1 and t.id = r.task_id
       where r.task_id <> $3 and ${OPEN_TASK("t")}
@@ -169,9 +177,10 @@ async function openTaskReferences(tx: Tx, ws: WorkspaceId, ask: string, task: Ta
 
 /** Closing a task without a reply hides its held-back-reply digest lines and drops the open asks only it could answer. */
 export async function dropClosedTaskAsks(tx: Tx, ws: WorkspaceId, task: TaskId): Promise<void> {
+  await lockHead(tx, ws);
   const hidden = await tx.query("update core.notices set state = 'duplicate' where workspace_id = $1 and task_id = $2 and source like 'core:ask:%' and state in ('digest', 'muted') returning source", [ws, task]);
   const noticed = hidden.rows.flatMap((r) => {
-    const id = /^core:ask:([0-9a-f-]{36})$/.exec(String(r.source))?.[1];
+    const id = ASK_SOURCE.exec(String(r.source))?.[1];
     return id ? [id] : [];
   });
   // Lock the closing task's open or reserved asks in id order, so closes and reply settlements on a shared ask serialize.

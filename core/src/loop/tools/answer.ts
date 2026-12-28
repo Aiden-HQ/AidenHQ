@@ -24,7 +24,7 @@ export const ANSWER_HANDLERS = {
           (await w.tx.query("select a.reply_state, t.status from core.asks a join core.tasks t on t.workspace_id = a.workspace_id and t.id = $3 where a.workspace_id = $1 and a.id = $2", [ws, g.ask, a.task])).rows[0],
         );
         if (r.reply_state === "sent" || r.reply_state === "dropped" || !isOpenTask(r.status)) return;
-        await recordNotice(w.tx, ws, { source: "core", key: `ask:${g.ask}`, actor: { kind: "system" }, task: a.task, notice: { kind: "info", text: `${g.name} held back a reply on task #${g.number}: ${why}.` } });
+        await recordNotice(w.tx, ws, { source: "core", key: `ask:${g.ask}:${a.task}`, actor: { kind: "system" }, task: a.task, notice: { kind: "info", text: `${g.name} held back a reply on task #${g.number}: ${why}.` } });
       });
       return ok(`not posted: ${why}. Nothing goes to the person. End your turn with exactly NO_REPLY.`);
     };

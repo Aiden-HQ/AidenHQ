@@ -170,11 +170,12 @@ const linkAsk = async (x: HostWorld, task: TaskId, agent: AgentId, ask: string) 
   await x.q("insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, state, ask_id) values ($1, $2, $3, $4, $2, $2, 'owner', 'done', $5)", [x.ws, item, agent, task, ask]);
 };
 const holdReply = (x: HostWorld, task: TaskId, ask: string, number: number) =>
-  x.db.store.tx((tx) => recordNotice(tx, x.ws, { source: "core", key: `ask:${ask}`, actor: { kind: "system" }, task, notice: { kind: "info", text: heldReply(number) } }));
+  x.db.store.tx((tx) => recordNotice(tx, x.ws, { source: "core", key: `ask:${ask}:${task}`, actor: { kind: "system" }, task, notice: { kind: "info", text: heldReply(number) } }));
 const recent = async (x: HostWorld) => x.db.store.tx(async (tx) => (await recentNotices(tx, x.ws, new Date(), 50)).map((r) => r.notice));
 const taskNumber = async (x: HostWorld, task: TaskId) => Number((await x.q("select number from core.tasks where workspace_id = $1 and id = $2", [x.ws, task]))[0]?.number);
 const askState = async (x: HostWorld, ask: string) => String((await x.q("select reply_state from core.asks where workspace_id = $1 and id = $2", [x.ws, ask]))[0]?.reply_state);
-const noticeState = async (x: HostWorld, ask: string) => String((await x.q("select state from core.notices where workspace_id = $1 and source = $2", [x.ws, `core:ask:${ask}`]))[0]?.state);
+const noticeState = async (x: HostWorld, task: TaskId, ask: string) =>
+  String((await x.q("select state from core.notices where workspace_id = $1 and task_id = $2 and (source = $3 or source like $4) order by created_at desc limit 1", [x.ws, task, `core:ask:${ask}`, `core:ask:${ask}:%`]))[0]?.state);
 const paths = () => (vendor?.seen ?? []).map((r) => r.path);
 const spendLimitText = (task: number, agent = "Tess") =>
   `Task #${task}: ${agent}'s run was refused: the install's spend limit is reached (raise it in Settings to go on)`;
@@ -735,8 +736,8 @@ async function heldReplyAfterClose(status: "done" | "cancelled") {
   expect((await recent(x)).map((r) => r.text)).toEqual([heldReply(openNumber)]);
   expect(await askState(x, closedAsk)).toBe("dropped");
   expect(await askState(x, openAskRow)).toBe("open");
-  expect(await noticeState(x, closedAsk)).toBe("duplicate");
-  expect(await noticeState(x, openAskRow)).toBe("digest");
+  expect(await noticeState(x, closedTask, closedAsk)).toBe("duplicate");
+  expect(await noticeState(x, openTask, openAskRow)).toBe("digest");
   // The next digest carries the open task's line and not the closed one's.
   nextMorning(x);
   await pass(x);
@@ -767,7 +768,7 @@ test("the digest re-check drops a held-back reply notice once its task is no lon
   await x.q("update core.tasks set status = 'cancelled' where workspace_id = $1 and id = $2", [x.ws, closedTask]);
   nextMorning(x);
   await pass(x);
-  expect(await noticeState(x, closedAsk)).toBe("duplicate");
+  expect(await noticeState(x, closedTask, closedAsk)).toBe("duplicate");
   const digest = (await notices(x)).find((r) => r.kind === "report");
   expect(String(digest?.text)).toContain(heldReply(openNumber));
   expect(String(digest?.text)).not.toContain(heldReply(closedNumber));
@@ -786,8 +787,35 @@ test("a held-back reply event intaken after its task closes starts hidden", asyn
   await holdReply(x, task, ask, await taskNumber(x, task));
   await x.tx((w) => close(w, task, "cancelled", { kind: "system" }));
   await pass(x);
-  expect(await noticeState(x, ask)).toBe("duplicate");
+  expect(await noticeState(x, task, ask)).toBe("duplicate");
   expect((await recent(x)).map((n) => n.task)).not.toContain(task);
+}, 60_000);
+
+test("a shared ask can record a new held-back notice after the task that recorded the first one closes", async () => {
+  const { x } = await world();
+  await digestSent(x);
+  const agent = await x.agent("shared-held-reply");
+  const [closedTask, openTask] = [await x.task(agent, { title: "Closed" }), await x.task(agent, { title: "Open" })];
+  await x.settled(closedTask);
+  await x.settled(openTask);
+  const ask = await openAsk(x);
+  await linkAsk(x, closedTask, agent, ask);
+  await linkAsk(x, openTask, agent, ask);
+  const [closedNumber, openNumber] = [await taskNumber(x, closedTask), await taskNumber(x, openTask)];
+  await holdReply(x, closedTask, ask, closedNumber);
+  await pass(x);
+  await x.tx((w) => close(w, closedTask, "done", { kind: "system" }));
+  expect(await askState(x, ask)).toBe("open");
+  expect(await noticeState(x, closedTask, ask)).toBe("duplicate");
+  await holdReply(x, openTask, ask, openNumber);
+  await pass(x);
+  expect(await noticeState(x, openTask, ask)).toBe("digest");
+  nextMorning(x);
+  await pass(x);
+  const digest = (await notices(x)).find((r) => r.kind === "report");
+  expect(String(digest?.text)).toContain(heldReply(openNumber));
+  expect(String(digest?.text)).not.toContain(heldReply(closedNumber));
+  await x.tx((w) => close(w, openTask, "done", { kind: "system" }));
 }, 60_000);
 
 test("slack create-app is an owner write, and the new app's credentials are saved for the sign-in, never recorded", async () => {

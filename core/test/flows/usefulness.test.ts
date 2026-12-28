@@ -102,7 +102,7 @@ test("through the run: a reply that fails the gate posts nothing, notes the task
   const out = await r.call("core__answer", { kind: "answer", confidence: "medium", evidence: [], new: true, text: "Probably Friday." });
   expect(out.text).toContain("not posted: its confidence was medium");
   expect(await l.q("select body from core.comments where task_id = $1 and body like 'Reply not posted:%'", [r.task])).toEqual([{ body: "Reply not posted: its confidence was medium." }]);
-  const notices = await l.q("select body->>'kind' as kind, body->>'text' as text from events.log where kind = 'notice.owner' and source_id = $1", [`ask:${r.ask}`]);
+  const notices = await l.q("select body->>'kind' as kind, body->>'text' as text from events.log where kind = 'notice.owner' and source_id = $1", [`ask:${r.ask}:${r.task}`]);
   expect(notices).toEqual([{ kind: "info", text: expect.stringContaining("held back a reply on task #") }]);
   expect(await l.q("select 1 from core.writes where task_id = $1", [r.task])).toEqual([]);
 }, 60_000);
