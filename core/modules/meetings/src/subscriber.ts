@@ -147,6 +147,11 @@ async function ownerSettings(ctx: Pick<HostApi, "call">, host: HostApi["host"]):
   return { ...(name ? { name } : {}), timezone: at("timezone") ?? "UTC" };
 }
 
+/** The owner's timezone for an event delivery, whose deadline has no room for a pass reserve. */
+async function callTimezone(host: HostApi["host"]): Promise<string> {
+  const got = await host("settings.read", { keys: ["timezone"] });
+  return (isMap(got) && isMap(got.timezone) ? str(got.timezone.value) : undefined) ?? "UTC";
+}
 
 /**
  * One action as the task code files for it: the owner's own (`meeting-action`), or another person's commitment (`waiting-on`),
@@ -491,6 +496,7 @@ async function callNoted(q: Query, meetingId: string): Promise<Out[]> {
 export async function handle(handler: string, input: unknown, ctx: HostApi): Promise<Effect[]> {
   if (handler !== "on_drive" && handler !== "on_call" && handler !== "own") throw new Error(`meetings has no subscriber ${handler}`);
   const events = isMap(input) && Array.isArray(input.events) ? input.events.filter(isDelivered) : [];
+  const timezone = handler === "on_call" && events.length ? await callTimezone(ctx.host) : "UTC";
   // One dispatcher pass a batch, at its first wake.
   const wake = events.find((e) => e.kind === DUE || e.kind === TICK)?.position;
   if (handler === "own" && wake !== undefined) return ownBatch(ctx, events, wake);
@@ -500,7 +506,7 @@ export async function handle(handler: string, input: unknown, ctx: HostApi): Pro
     stored,
     async (e, { query: q }) => {
       // A new source is work: the pass hands it to Nora now rather than at the next tick.
-      if (handler === "on_call") return tag(e.position, (await onCall(q, e.body)) ? [{ kind: "emit", event: DUE, body: {} }] : []);
+      if (handler === "on_call") return tag(e.position, (await onCall(q, e.body, timezone)) ? [{ kind: "emit", event: DUE, body: {} }] : []);
       return tag(e.position, handler === "on_drive" ? await onDrive(q, e) : e.kind === "meeting_published" ? await onPublished(q, e) : []);
     },
     handler,

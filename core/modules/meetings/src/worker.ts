@@ -99,7 +99,7 @@ export const DECLARED = {
     },
     meeting_refresh: {
       description:
-        "Refresh a published calendar meeting's record from its current Google Calendar event (title, start/end, timezone, attendees and calendar link) and re-render its note unless the note was hand-edited. Preserves a title corrected with meeting_note_correct. Refused for an off-calendar meeting or when the event cannot be read.",
+        "Refresh a published calendar meeting's record from its current Google Calendar event (title, start/end, timezone, attendees and calendar link) and re-render its note unless the note was hand-edited. Preserves a title corrected with meeting_note_correct. Refused for an off-calendar meeting, an all-day or cancelled calendar event, or when the event cannot be read.",
       input_schema: objectSchema({ meeting_id: id }, ["meeting_id"]),
     },
     source_mark_failed: {
@@ -130,7 +130,7 @@ export const DECLARED = {
     },
     meeting_note_read: {
       description:
-        "One page of a published meeting's note, fenced as untrusted data, with `sources` (the live linked source IDs, labels, links and statuses used by the ## Source section) and edit_surface: the title and extraction wording (summary, decisions, actions, open questions, context, people) are editable with meeting_note_correct; the date/time/timezone/attendees header, ## Source section, section headings, list/checkbox/em-dash formatting, (probable) prefixes and None recorded are generated (the header follows the meeting record/calendar event and meeting_refresh; Source lines follow linked sources and meeting_source_unlink). Read on with offset = next_offset until it is null.",
+        "One page of a published meeting's note, fenced as untrusted data, with `sources` (the published linked source IDs, labels, links and statuses behind the ## Source section) and edit_surface: the title and extraction wording (summary, decisions, actions, open questions, context, people) are editable with meeting_note_correct; the date/time/timezone/attendees header, ## Source section, section headings, list/checkbox/em-dash formatting, (probable) prefixes and None recorded are generated (the header follows the meeting record/calendar event and meeting_refresh; Source lines follow linked sources and meeting_source_unlink). Read on with offset = next_offset until it is null.",
       input_schema: objectSchema({ meeting_id: id, offset }, ["meeting_id"]),
     },
     meeting_actions: {

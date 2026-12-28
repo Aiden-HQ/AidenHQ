@@ -8,6 +8,7 @@ import { DECLARED } from "../src/worker.ts";
 import { taskFor } from "../src/subscriber.ts";
 import { createTask } from "../../../src/work/index.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
+import { saveSetting } from "../../../test/module-world.ts";
 import { meetingsWorld } from "./world.ts";
 import { type Dict, EVENT, startedDaysAgo, OTHER, EXTRACTION, attempt, run, connect, store, tick, published, HAND_ACTIONS, handEdit, HAND_ROWS, dana, WORKLIST, sha256, A_SHA, worklistShape, ledger, worklist, setCalendarEvent } from "./meetings-kit.ts";
 
@@ -902,7 +903,8 @@ test("a meeting-row refresh re-renders a published note, while a hand-edited not
   expect(String(after?.note)).toContain("# Launch review rescheduled");
   expect(String(after?.note)).toContain("2026-12-07 10:30–11:15 (Asia/Dubai) · Dana Example, Bob Example");
   expect(String(after?.note)).toContain("- calendar: https://calendar.example.test/evt-1");
-  expect(String(after?.note)).toContain("doc-notes");
+  expect(String(after?.note)).toContain("doc-1");
+  expect(String(after?.note)).not.toContain("doc-notes");
   expect(after?.extraction).toEqual(before?.extraction);
   const [readAfter] = await run(h, [{ tool: "meeting_note_read", args: { meeting_id: "evt-1" } }]);
   const calendarLine = String(readAfter?.content).split("\n").find((line) => line.startsWith("- calendar:")) ?? "";
@@ -1024,6 +1026,14 @@ test("meeting_refresh re-renders a published note from its calendar event and pr
   expect(String(repairedNote?.note)).not.toContain("2026-12-07 05:00–05:45 (UTC)");
   expect(repairedNote?.note_hash).not.toBe("stale");
 
+  const allDay = { ...EVENT, all_day: true, title: "Launch review (all day)", start: "2026-12-07", end: "2026-12-08" };
+  await setCalendarEvent(h, "evt-1", allDay);
+  const [allDayRefused] = await run(h, [{ tool: "meeting_refresh", args: { meeting_id: "evt-1" } }]);
+  expect(String(allDayRefused?.refused)).toMatch(/all-day/i);
+  expect(await store(h, `select to_char(start_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as start_at, title from mod_meetings.meetings where id = 'evt-1'`)).toEqual([
+    { start_at: "2026-12-07T06:00:00.000Z", title: "Launch review" },
+  ]);
+
   const moved = {
     ...EVENT,
     title: "Launch review rescheduled",
@@ -1065,4 +1075,61 @@ test("meeting_refresh re-renders a published note from its calendar event and pr
   const [retired] = await run(h, [{ tool: "meeting_refresh", args: { meeting_id: "evt-1" } }]);
   expect(String(retired?.refused)).toMatch(/retired/);
   expect(await store(h, "select deleted from mod_meetings.meetings where id = 'evt-1'")).toEqual([{ deleted: true }]);
+}, 60_000);
+
+test("a refresh never cites a matched revision that is not published, even after it is set aside", async () => {
+  h = await fresh();
+  const [first, second] = await run(h, [
+    { tool: "source_register_drive_document", args: { file_id: "doc-1" } },
+    { tool: "source_register_drive_document", args: { file_id: "doc-notes" } },
+  ]);
+  const firstId = String(first?.source_id);
+  const secondId = String(second?.source_id);
+  await run(h, [
+    { tool: "meeting_match", args: { source_id: firstId, calendar_status: "ok", events: [EVENT] } },
+    { tool: "meeting_publish", args: { source_id: firstId, extraction: EXTRACTION } },
+    { tool: "meeting_match", args: { source_id: secondId, calendar_status: "ok", events: [EVENT] } },
+  ]);
+  const [readBefore] = await run(h, [{ tool: "meeting_note_read", args: { meeting_id: "evt-1" } }]);
+  expect(((readBefore?.sources ?? []) as Dict[]).map((s) => s.source_id)).toEqual([firstId]);
+  const moved = { ...EVENT, title: "Launch review rescheduled", start: "2026-12-07T06:30:00Z", end: "2026-12-07T07:15:00Z" };
+  await setCalendarEvent(h, "evt-1", moved);
+  const [refreshed] = await run(h, [{ tool: "meeting_refresh", args: { meeting_id: "evt-1" } }]);
+  expect(refreshed).toMatchObject({ meeting_id: "evt-1", note_changed: true });
+  expect(String((await store(h, "select note from mod_meetings.meetings where id = 'evt-1'"))[0]?.note)).not.toContain("doc-notes");
+
+  const [aside] = await run(h, [{ tool: "source_set_aside", args: { source_id: secondId, reason: "duplicate notes document" } }]);
+  expect(aside).toMatchObject({ source_id: secondId, status: "ignored" });
+  await setCalendarEvent(h, "evt-1", { ...moved, start: "2026-12-07T07:00:00Z", end: "2026-12-07T07:45:00Z" });
+  await run(h, [{ tool: "meeting_refresh", args: { meeting_id: "evt-1" } }]);
+  const [row] = await store(h, "select note, deleted from mod_meetings.meetings where id = 'evt-1'");
+  expect(row?.deleted).toBe(false);
+  expect(String(row?.note)).toContain("doc-1");
+  expect(String(row?.note)).not.toContain("doc-notes");
+}, 60_000);
+
+test("a call-ended refresh keeps the owner's timezone when the calendar event has none", async () => {
+  h = await fresh();
+  await saveSetting(h, "timezone", "Asia/Dubai");
+  const [reg] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-1" } }]);
+  const id = String(reg?.source_id);
+  await run(h, [
+    { tool: "meeting_match", args: { source_id: id, calendar_status: "ok", events: [EVENT] } },
+    { tool: "meeting_publish", args: { source_id: id, extraction: EXTRACTION } },
+  ]);
+  expect(String((await store(h, "select note from mod_meetings.meetings where id = 'evt-1'"))[0]?.note)).toContain("2026-12-07 10:00–10:45 (Asia/Dubai)");
+  const moved = { ...EVENT, start: "2026-12-07T06:30:00Z", end: "2026-12-07T07:15:00Z" };
+  const r = await h.host.workers.invoke("meetings", "subscriber:meetings.on_call", {
+    events: [{
+      position: "call-ended-1",
+      source: "calls",
+      connection: "meetings",
+      kind: "calls.ended",
+      body: { call: "call-1", title: "Launch review", start: "2026-12-07T06:00:00Z", ended: "2026-12-07T06:45:00Z", event: moved, text: "Dana Example: The launch checklist is ready." },
+    }],
+  }, 20_000);
+  if (!("ok" in r)) throw new Error(`subscriber failed: ${r.why}`);
+  const [after] = await store(h, "select note from mod_meetings.meetings where id = 'evt-1'");
+  expect(String(after?.note)).toContain("2026-12-07 10:30–11:15 (Asia/Dubai)");
+  expect(String(after?.note)).not.toContain("(UTC)");
 }, 60_000);

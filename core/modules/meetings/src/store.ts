@@ -176,7 +176,7 @@ export async function meeting(q: Query, id: string): Promise<Meeting | undefined
 /** Renders a meeting's note from its extraction and the sources still behind it. */
 export async function renderMeetingNote(q: Query, m: Meeting, x: Extraction, o: { timezone: string; title?: string }): Promise<{ note: string; hash: string }> {
   const { rows } = await q(
-    "select s.title, s.web_link from sources s join meeting_sources l on l.source_id = s.id where l.meeting_id = $1 and s.status not in ('superseded', 'ignored') order by s.seq",
+    "select s.title, s.web_link from sources s join meeting_sources l on l.source_id = s.id where l.meeting_id = $1 and s.status = 'processed' order by s.seq",
     [m.id],
   );
   const note = renderNote(

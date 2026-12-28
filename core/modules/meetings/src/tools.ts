@@ -1315,6 +1315,7 @@ async function refreshMeetingFromCalendar(input: unknown, ctx: HostApi): Promise
     refuse(`could not read the calendar event for meeting ${m.id}: ${why || "calendar unavailable"}`);
   }
   if (event.status === "cancelled") refuse(`the calendar event for meeting ${m.id} is cancelled`);
+  if (event.all_day) refuse(`the calendar event for meeting ${m.id} is an all-day event: meeting_refresh refreshes a timed meeting only`);
   return ctx.db.tx(async ({ query: tq }) => {
     await lockRevs(tq);
     await tq("select 1 from meetings where id = $1 for update", [m.id]);
@@ -1421,7 +1422,7 @@ async function noteRead(input: unknown, ctx: HostApi): Promise<Dict> {
   const m = await meeting(ctx.db.query, a.meeting_id);
   if (m?.note === undefined) refuse(`meeting ${a.meeting_id} has no published note`);
   const { rows: linked } = await ctx.db.query(
-    "select s.id, s.title, s.web_link, s.status from sources s join meeting_sources l on l.source_id = s.id where l.meeting_id = $1 and s.status not in ('superseded', 'ignored') order by s.seq",
+    "select s.id, s.title, s.web_link, s.status from sources s join meeting_sources l on l.source_id = s.id where l.meeting_id = $1 and s.status = 'processed' order by s.seq",
     [m.id],
   );
   const offset = a.offset ?? 0;
