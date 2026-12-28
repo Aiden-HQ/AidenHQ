@@ -7,14 +7,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { generateVAPIDKeys } from "web-push";
 import { append, recordNotice, type OwnerNotice } from "../../src/events/index.ts";
-import { TaskId } from "../../src/kinds/index.ts";
+import { type AgentId, TaskId } from "../../src/kinds/index.ts";
+import { recentNotices } from "../../src/notify/index.ts";
+import { recordAsk } from "../../src/policy/index.ts";
 import { netPolicy } from "../../src/modhost/index.ts";
 import { fakeHttp } from "../fakes/http-vendor.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
 import { boardPart } from "../../src/board/index.ts";
 import { AttemptId } from "../../src/kinds/index.ts";
-import { block, createTask, fleetStatus } from "../../src/work/index.ts";
+import { block, close, createTask, fleetStatus } from "../../src/work/index.ts";
 
 // Owner notices end to end: a `notice.owner` event becomes a `core.notices` row and is delivered through the channels'
 // `send_notice` tools as system writes, against fake vendors. The real slack and channel-push modules run unchanged
@@ -158,6 +160,21 @@ const pass = async (x: HostWorld) => {
   await notices.pass();
 };
 const notices = (x: HostWorld) => x.q("select * from core.notices where workspace_id = $1 order by created_at", [x.ws]);
+const heldReply = (number: number) => `Aiden held back a reply on task #${number}: its confidence was medium.`;
+const askPrincipal = { subject: { issuer: "slack:T1", id: "U-asker" }, represents: null, org: "T1", email: null, team: true, verifiedAt: new Date().toISOString(), delegation: null };
+const openAsk = (x: HostWorld) =>
+  x.tx((w) => recordAsk(w.tx, w.ws, { key: `ask:${++n}`, position: 999_999_999n, principal: askPrincipal, conversation: "chat|acct|C1|", message: "m", at: new Date() })).then((r) => r.id);
+const linkAsk = async (x: HostWorld, task: TaskId, agent: AgentId, ask: string) => {
+  const item = `ask-link:${++n}`;
+  await x.q("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key, ask_id) values ($1, $2, $3, $4, 0, 1, $2, $5)", [x.ws, item, agent, task, ask]);
+  await x.q("insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, state, ask_id) values ($1, $2, $3, $4, $2, $2, 'owner', 'done', $5)", [x.ws, item, agent, task, ask]);
+};
+const holdReply = (x: HostWorld, task: TaskId, ask: string, number: number) =>
+  x.db.store.tx((tx) => recordNotice(tx, x.ws, { source: "core", key: `ask:${ask}`, actor: { kind: "system" }, task, notice: { kind: "info", text: heldReply(number) } }));
+const recent = async (x: HostWorld) => x.db.store.tx(async (tx) => (await recentNotices(tx, x.ws, new Date(), 50)).map((r) => r.notice));
+const taskNumber = async (x: HostWorld, task: TaskId) => Number((await x.q("select number from core.tasks where workspace_id = $1 and id = $2", [x.ws, task]))[0]?.number);
+const askState = async (x: HostWorld, ask: string) => String((await x.q("select reply_state from core.asks where workspace_id = $1 and id = $2", [x.ws, ask]))[0]?.reply_state);
+const noticeState = async (x: HostWorld, ask: string) => String((await x.q("select state from core.notices where workspace_id = $1 and source = $2", [x.ws, `core:ask:${ask}`]))[0]?.state);
 const paths = () => (vendor?.seen ?? []).map((r) => r.path);
 const spendLimitText = (task: number, agent = "Tess") =>
   `Task #${task}: ${agent}'s run was refused: the install's spend limit is reached (raise it in Settings to go on)`;
@@ -697,6 +714,81 @@ test("the digest lists a notice once, and not at all when the owner was already 
   expect(String(digest?.text)).toBe("Digest: 4 updates\n\n- GitHub org agglayer needs SSO.\n- Brief updated: two items settled.\n- Nothing else repeats.\n- Disk space is back.");
   expect(rows.filter((r) => r.state === "duplicate").length).toBe(4);
 });
+
+async function heldReplyAfterClose(status: "done" | "cancelled") {
+  const { x } = await world();
+  await digestSent(x);
+  const agent = await x.agent(`held-reply-${status}`);
+  const [closedTask, openTask] = [await x.task(agent, { title: "Closed" }), await x.task(agent, { title: "Still open" })];
+  await x.settled(closedTask);
+  await x.settled(openTask);
+  const [closedAsk, openAskRow] = [await openAsk(x), await openAsk(x)];
+  await linkAsk(x, closedTask, agent, closedAsk);
+  await linkAsk(x, openTask, agent, openAskRow);
+  const [closedNumber, openNumber] = [await taskNumber(x, closedTask), await taskNumber(x, openTask)];
+  await holdReply(x, closedTask, closedAsk, closedNumber);
+  await holdReply(x, openTask, openAskRow, openNumber);
+  await pass(x);
+  expect((await recent(x)).map((r) => r.text).sort()).toEqual([heldReply(closedNumber), heldReply(openNumber)].sort());
+  await x.tx((w) => close(w, closedTask, status, { kind: "system" }));
+  // Immediate: notify_recent no longer shows the closed task's line, and its ask is dropped. The open task's stay.
+  expect((await recent(x)).map((r) => r.text)).toEqual([heldReply(openNumber)]);
+  expect(await askState(x, closedAsk)).toBe("dropped");
+  expect(await askState(x, openAskRow)).toBe("open");
+  expect(await noticeState(x, closedAsk)).toBe("duplicate");
+  expect(await noticeState(x, openAskRow)).toBe("digest");
+  // The next digest carries the open task's line and not the closed one's.
+  nextMorning(x);
+  await pass(x);
+  const digest = (await notices(x)).find((r) => r.kind === "report");
+  expect(String(digest?.text)).toContain(heldReply(openNumber));
+  expect(String(digest?.text)).not.toContain(heldReply(closedNumber));
+  await x.tx((w) => close(w, openTask, "done", { kind: "system" }));
+}
+
+test("closing a task hides its held-back reply notice and drops its ask, leaving another open task's ask and notice", () => heldReplyAfterClose("done"), 60_000);
+test("cancelling a task hides its held-back reply notice and drops its ask, leaving another open task's ask and notice", () => heldReplyAfterClose("cancelled"), 60_000);
+
+test("the digest re-check drops a held-back reply notice once its task is no longer open", async () => {
+  const { x } = await world();
+  await digestSent(x);
+  const agent = await x.agent("stale-held-reply");
+  const [closedTask, openTask] = [await x.task(agent, { title: "Cancelled" }), await x.task(agent, { title: "Open" })];
+  await x.settled(closedTask);
+  await x.settled(openTask);
+  const [closedAsk, openAskRow] = [await openAsk(x), await openAsk(x)];
+  await linkAsk(x, closedTask, agent, closedAsk);
+  await linkAsk(x, openTask, agent, openAskRow);
+  const [closedNumber, openNumber] = [await taskNumber(x, closedTask), await taskNumber(x, openTask)];
+  await holdReply(x, closedTask, closedAsk, closedNumber);
+  await holdReply(x, openTask, openAskRow, openNumber);
+  await pass(x);
+  // A held row whose task closed before the close-path cleanup (or before this fix): the digest re-check drops it.
+  await x.q("update core.tasks set status = 'cancelled' where workspace_id = $1 and id = $2", [x.ws, closedTask]);
+  nextMorning(x);
+  await pass(x);
+  expect(await noticeState(x, closedAsk)).toBe("duplicate");
+  const digest = (await notices(x)).find((r) => r.kind === "report");
+  expect(String(digest?.text)).toContain(heldReply(openNumber));
+  expect(String(digest?.text)).not.toContain(heldReply(closedNumber));
+  await x.q("update core.asks set reply_state = 'dropped' where workspace_id = $1 and id = $2", [x.ws, closedAsk]);
+  await x.tx((w) => close(w, openTask, "done", { kind: "system" }));
+}, 60_000);
+
+test("a held-back reply event intaken after its task closes starts hidden", async () => {
+  const { x } = await world();
+  await digestSent(x);
+  const agent = await x.agent("late-intake");
+  const task = await x.task(agent, { title: "Closed before intake" });
+  await x.settled(task);
+  const ask = await openAsk(x);
+  await linkAsk(x, task, agent, ask);
+  await holdReply(x, task, ask, await taskNumber(x, task));
+  await x.tx((w) => close(w, task, "cancelled", { kind: "system" }));
+  await pass(x);
+  expect(await noticeState(x, ask)).toBe("duplicate");
+  expect((await recent(x)).map((n) => n.task)).not.toContain(task);
+}, 60_000);
 
 test("slack create-app is an owner write, and the new app's credentials are saved for the sign-in, never recorded", async () => {
   // On a board at an https IPv4 address: Slack refuses an IP as a redirect host, so the app is made with the sign-in name.

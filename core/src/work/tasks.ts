@@ -9,6 +9,7 @@ import { taskTitle } from "../text/index.ts";
 import { lockChat, lockNumbering, lockPart, type Tx } from "../store/index.ts";
 import { cancelForRun, type TaskWaits } from "../writes/index.ts";
 import { routeTo } from "./teams.ts";
+import { dropClosedTaskAsks } from "./asks.ts";
 import { FAULTS, pendingStep, taskStep, type Assignee, type Filer, type PendingEvent, type PendingState, type Requester, type TaskEffect, type TaskEvent, type TaskState, type WaitOn } from "./decide.ts";
 import { requesterOf, type Purpose, type Route } from "./requester.ts";
 import { linkTasks } from "./stale-refs.ts";
@@ -353,6 +354,7 @@ export async function applyTask(w: W, task: TaskId, e: TaskEvent, actor?: Actor,
      where workspace_id = $1 and id = $2`,
     [w.ws, task, state.status, state.waiting ? JSON.stringify(state.waiting) : null, "agent" in state.assignee ? state.assignee.agent : null, "user" in state.assignee ? state.assignee.user : null],
   );
+  if (e.kind === "close") await dropClosedTaskAsks(w.tx, w.ws, task);
   for (const fx of effects) await applyTaskEffect(w, task, fx, actor, due, hold, provenance);
   return state;
 }

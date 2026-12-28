@@ -727,7 +727,7 @@ export async function startCore(
     const asked = askReview(store, ws);
     const spend = spendLimitReview(store, ws, limits);
     const review: HeldReview = async (n, context) => {
-      if (n.source.startsWith("core:ask:")) return asked(n);
+      if (n.source.startsWith("core:ask:")) return asked(n, context);
       const spendReview = await spend(n, context);
       return spendReview === undefined ? upgradeReview?.(n, context) : spendReview;
     };

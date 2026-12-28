@@ -1,8 +1,9 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import { randomUUID } from "node:crypto";
 import { append } from "../../src/events/index.ts";
-import { SandboxId, WorkspaceId, type AgentId, type AnswerVerdict, type Principal } from "../../src/kinds/index.ts";
+import { SandboxId, WorkspaceId, type AgentId, type AnswerVerdict, type Principal, type TaskId } from "../../src/kinds/index.ts";
 import { openAskThread, recordAsk, recordPolicy } from "../../src/policy/index.ts";
-import { askReview, askSeams, gateAnswer, itemOwner } from "../../src/work/index.ts";
+import { askReview, askSeams, close, createTask, gateAnswer, itemOwner } from "../../src/work/index.ts";
 import { loopWorld, type LoopWorld } from "../loop-world.ts";
 import { until } from "../until.ts";
 
@@ -22,6 +23,7 @@ const ASKER = "U-asker";
 const asker: Principal = { subject: { issuer: "slack:T1", id: ASKER }, represents: null, org: "T1", email: null, team: true, verifiedAt: new Date().toISOString(), delegation: null };
 const good: AnswerVerdict = { kind: "answer", confidence: "high", evidence: ["rel:r1"], new: true, text: "The release ships Friday." };
 const ws = () => WorkspaceId.parse(l.ws);
+const reviewNotice = (review: ReturnType<typeof askReview>, n: { subject: string | null; source: string; text: string }, id = randomUUID()) => review(n, { id, stale: false });
 
 // A line in a chat source's conversation, as the event log holds it.
 let n = 0;
@@ -34,6 +36,12 @@ const post = async (m: { resource?: string; thread?: string; author?: string; bo
 };
 const askOf = async (line: { id: string; position: bigint }, policy?: string) =>
   (await l.tx((w) => recordAsk(w.tx, w.ws, { key: `chat|${line.id}`, position: line.position, principal: asker, conversation: "chat|acct|C1|", message: line.id, at: new Date(), ...(policy ? { policy } : {}) }))).id;
+const linkAsk = async (task: TaskId, agent: AgentId, ask: string, key: string) => {
+  const item = `ask-link:${key}:${++n}`;
+  await l.q("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key, ask_id) values ($1, $2, $3, $4, 0, 1, $2, $5)", [l.ws, item, agent, task, ask]);
+  await l.q("insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, state, ask_id) values ($1, $2, $3, $4, $2, $2, 'owner', 'done', $5)", [l.ws, item, agent, task, ask]);
+  return item;
+};
 
 // An agent's attempt waiting on its box.
 async function onBox(key: string, grants: string[] = []) {
@@ -150,20 +158,20 @@ test("connector-shaped threads: a Slack DM's thread reply, a Telegram thread in 
   // Slack: a DM's top-level message is `D1:1700.1`; a reply in its thread names only the ts.
   const dm = await askOf(await raw({ id: "D1:1700.1", resource: "D1", author: ASKER, addressing: { conversation: "direct" } }));
   await raw({ id: "D1:1700.2", resource: "D1", author: "U-owner", thread: "1700.1" });
-  expect(await review(held(dm))).toEqual({ drop: true });
+  expect(await reviewNotice(review, held(dm))).toEqual({ drop: true });
   // A direct conversation is answered anywhere in it, even when the ask was itself a reply in a thread.
   const tdm = await askOf(await raw({ id: "777:9", resource: "777", author: ASKER, data: { thread: "5" }, addressing: { conversation: "direct" } }));
   await raw({ id: "777:10", resource: "777", author: "U-owner" });
-  expect(await review(held(tdm))).toEqual({ drop: true });
+  expect(await reviewNotice(review, held(tdm))).toEqual({ drop: true });
   // Telegram: a group's reply chain sits in `data.thread`, the root's message id.
   const tg = await askOf(await raw({ id: "-100:42", resource: "-100", author: ASKER, data: { thread: "42" } }));
-  expect(await review(held(tg))).toEqual({ text: "line" });
+  expect(await reviewNotice(review, held(tg))).toEqual({ text: "line" });
   await raw({ id: "-100:43", resource: "-100", author: "U-other", data: { thread: "42" } });
-  expect(await review(held(tg))).toEqual({ drop: true });
+  expect(await reviewNotice(review, held(tg))).toEqual({ drop: true });
   // An edit of a message written before the ask is no answer.
   const ch = await askOf(await raw({ id: "C5:1.0", resource: "C5", author: ASKER, thread: "1.0" }));
   await raw({ id: "C5:0.5", resource: "C5", author: "U-other", thread: "1.0", revision: "2.0" });
-  expect(await review(held(ch))).toEqual({ text: "line" });
+  expect(await reviewNotice(review, held(ch))).toEqual({ text: "line" });
 }, 60_000);
 
 test("a gated reply about to be claimed reads the thread again", async () => {
@@ -190,21 +198,79 @@ test("in a direct conversation any later line from another person is an answer",
   const ask = await askOf(line);
   const review = askReview(l.core.store, ws());
   const held = { subject: null, source: `core:ask:${ask}`, text: "Aiden held back a reply on task #3: its confidence was medium." };
-  expect(await review(held)).toEqual({ text: held.text });
+  expect(await reviewNotice(review, held)).toEqual({ text: held.text });
   await post({ resource: "D1", author: "U-owner" });
-  expect(await review(held)).toEqual({ drop: true });
+  expect(await reviewNotice(review, held)).toEqual({ drop: true });
 }, 60_000);
 
 test("the digest line of a held reply goes once the ask has an answer", async () => {
   const r = await represented("rep-digest");
   const review = askReview(l.core.store, ws());
   const held = { subject: null, source: `core:ask:${r.ask}`, text: "line" };
-  expect(await review(held)).toEqual({ text: "line" });
+  expect(await reviewNotice(review, held)).toEqual({ text: "line" });
   // Another source is not the ask review's.
-  expect(await review({ ...held, source: "core:notice:x" })).toBeUndefined();
+  expect(await reviewNotice(review, { ...held, source: "core:notice:x" })).toBeUndefined();
   // A reply that went (another agent's, or this one's later) drops it.
   await l.q("update core.asks set reply_state = 'sent', reply_effect = 'other:reply', reserved_at = now() where id = $1", [r.ask]);
-  expect(await review(held)).toEqual({ drop: true });
+  expect(await reviewNotice(review, held)).toEqual({ drop: true });
+}, 60_000);
+
+test("closing a task drops the open ask only it answers, never one another open task references", async () => {
+  const agent = await l.agent("drop-task-asks");
+  const sole = await l.task(agent, { title: "Sole" });
+  const first = await l.task(agent, { title: "First" });
+  const second = await l.task(agent, { title: "Second" });
+  const soleAsk = await askOf(await post());
+  const sharedAsk = await askOf(await post());
+  await linkAsk(sole, agent, soleAsk, "sole");
+  await linkAsk(first, agent, sharedAsk, "first");
+  await linkAsk(second, agent, sharedAsk, "second");
+  await l.tx((w) => close(w, sole, "done", { kind: "system" }));
+  expect((await stateOf(soleAsk))?.reply_state).toBe("dropped");
+  // Another open task still references the ask, so closing one task does not drop it.
+  await l.tx((w) => close(w, first, "cancelled", { kind: "system" }));
+  expect((await stateOf(sharedAsk))?.reply_state).toBe("open");
+  await l.tx((w) => close(w, second, "done", { kind: "system" }));
+  expect((await stateOf(sharedAsk))?.reply_state).toBe("dropped");
+}, 60_000);
+
+test("a failed reply reservation on a closed task drops the ask instead of reopening it", async () => {
+  const agent = await l.agent("settle-closed-ask");
+  const task = await l.task(agent, { title: "Closed with a reserved reply" });
+  const ask = await askOf(await post());
+  const attempt = await linkAsk(task, agent, ask, "reserved");
+  expect(await reserve(ask, "late-fail")).toBe("owned");
+  const w = (
+    await l.q(
+      "insert into core.writes (workspace_id, connection, tool, args, digest, effect_key, authority, state, ask_id, task_id, attempt_id, agent_id) values ($1, 'chat', 'reply', '{}', 'd', 'late-fail', 'external', 'intent', $2, $3, $4, $5) returning id",
+      [l.ws, ask, task, attempt, agent],
+    )
+  )[0]?.id as string;
+  await l.tx((x) => close(x, task, "cancelled", { kind: "system" }));
+  expect((await stateOf(ask))?.reply_state).toBe("reserved");
+  await settle(w, "failed");
+  expect((await stateOf(ask))?.reply_state).toBe("dropped");
+}, 60_000);
+
+test("two tasks sharing an ask closed together still drop the ask", async () => {
+  const agent = await l.agent("close-shared-ask");
+  const first = await l.task(agent, { title: "First" });
+  const second = await l.task(agent, { title: "Second" });
+  const ask = await askOf(await post());
+  await linkAsk(first, agent, ask, "both-a");
+  await linkAsk(second, agent, ask, "both-b");
+  await Promise.all([l.tx((w) => close(w, first, "done", { kind: "system" })), l.tx((w) => close(w, second, "cancelled", { kind: "system" }))]);
+  expect((await stateOf(ask))?.reply_state).toBe("dropped");
+}, 60_000);
+
+test("closing an owner-assigned task finds an ask left on a prior agent's input", async () => {
+  const agent = await l.agent("prior-agent-input");
+  const task = await l.tx((w) => createTask(w, { title: "Owner task", assignee: { user: l.ownerId }, by: l.owner, authority: "owner" }));
+  const ask = await askOf(await post());
+  await l.q("insert into core.pending (workspace_id, agent_id, task_id) values ($1, $2, $3) on conflict do nothing", [l.ws, agent, task]);
+  await l.q("insert into core.inputs (workspace_id, id, agent_id, task_id, revision, sender, authority, body, ask_id) values ($1, gen_random_uuid(), $2, $3, 1, '{\"kind\":\"system\"}', 'owner', '{}', $4)", [l.ws, agent, task, ask]);
+  await l.tx((w) => close(w, task, "cancelled", { kind: "system" }));
+  expect((await stateOf(ask))?.reply_state).toBe("dropped");
 }, 60_000);
 
 // The seams the write record calls, on the ask's row: a write's effect key owns the reply.
