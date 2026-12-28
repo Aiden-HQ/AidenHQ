@@ -2,10 +2,12 @@
 // model and effort are the only things we choose. Its output is mapped to our findings here; review.ts places, dedupes and caps them.
 //   codex:       `codex exec review --base <base>` (Codex's review mode; its structured review is the session's ExitedReviewMode).
 //                Priority P0-P2 is important, P3 a nit.
-//   claude-code: Claude Code's built-in `/code-review <effort> <base>..HEAD` skill. Its forked reviewer's last message is the skill's own
-//                output contract: a JSON array of { file, line, summary, failure_scenario, severity } (medium and up), one line per
-//                finding `path:line — important|pre_existing|nit — text`, or `path:line — severity` with the text below it, or a table
-//                row (`| path:line | severity | text |`) (low), or `(none)` (alone or first, then prose) / `[]`. Anything else is no review.
+//   claude-code: Claude Code's built-in `/code-review <effort> <base>..HEAD` skill. A leading `REVIEW.md wasn't followed: …` (or
+//                `This repository has a REVIEW.md, but this review does not follow it: …`) notice is ignored before parsing its forked
+//                reviewer's last message, the skill's own output contract: a JSON array of { file, line, summary, failure_scenario,
+//                severity } (medium and up), one line per finding `path:line — important|pre_existing|nit — text`, or `path:line —
+//                severity` with the text below it, or a table row (`| path:line | severity | text |`) (low), or a standalone `(none)`
+//                / `[]`. Anything else is no review.
 //   codegenie:   `codegenie review --base <base> --head <head> --format json` (its own planning and verification): critical, high and
 //                medium are important, low a nit. Its working tree is the trusted base (it reads codegenie.toml from there).
 // Every engine runs in its own throwaway clone of the box's history (snapshot), with no credential but the run's capped model token
@@ -528,9 +530,12 @@ function jsonFindings(source: string, rel: (p: string) => string): EngineResult 
   }) };
 }
 
+// Claude Code /code-review prepends this notice when the repo has a REVIEW.md and project docs are off; it is not part of the answer.
+const REVIEW_NOTICE = /^(?:REVIEW\.md wasn['’]t followed:|This repository has a REVIEW\.md, but this review does not follow it:)[^\n]*(?:\n|$)/i;
+
 /** The /code-review skill's own answer as our findings, or undefined when it isn't one of its output shapes. */
 export function skillFindings(message: string, rel: (p: string) => string): EngineResult | undefined {
-  const text = message.trim();
+  const text = message.trim().replace(REVIEW_NOTICE, "").trim();
   if (/^\(none\)$/i.test(text)) return { findings: [] };
   // An unfenced JSON array is the answer itself; read it before scanning its string contents as prose.
   if (text.startsWith("[")) {
@@ -588,8 +593,10 @@ export function skillFindings(message: string, rel: (p: string) => string): Engi
   // A JSON answer is read when no line or table finding was: a finding's own fenced example must not replace it.
   const encoded = /```(?:json)?\s*\n([\s\S]*?)\n```/.exec(text)?.[1];
   if (encoded !== undefined) return jsonFindings(encoded, rel);
-  // `(none)` as the first line then prose (the reviewer says what it read): no findings, only once no finding shape was found above.
-  return /^\(none\)\s*\n/i.test(text) && !/^\s*[[{]/m.test(text) ? { findings: [] } : undefined;
+  // A standalone `(none)` (alone, before prose, or after a summary) is no findings, once no finding shape, unreadable finding line
+  // or unfenced JSON was found.
+  const none = lines.some((line, i) => !inFence[i] && /^\s*\(none\)\s*$/i.test(line));
+  return none && unreadable === 0 && !/^\s*[[{]/m.test(text) ? { findings: [] } : undefined;
 }
 
 /** The skill's forked reviewer's last message: its transcript, the task named `/code-review` in the stream. */

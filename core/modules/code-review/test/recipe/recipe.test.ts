@@ -437,6 +437,13 @@ echo '${JSON.stringify({ type: "result", subtype: "success", is_error: false, re
   assert.deepEqual(skillFindings("(none)\na.js:2 — important — Off by one.", (p) => p)?.findings.map((f) => f.line), [2], "(none) beside a finding line keeps the finding, never drops it");
   assert.equal(skillFindings("(none yet, still reading)", (p) => p), undefined);
   assert.equal(skillFindings("I could not read the target.", (p) => p), undefined, "anything else is no review");
+  const reviewNotice = "REVIEW.md wasn't followed: this session doesn't load the project's CLAUDE.md, so it doesn't follow REVIEW.md either.";
+  assert.deepEqual(skillFindings(`${reviewNotice}\n\n(none)\n\nThe reviewed range has one hunk.`, (p) => p)?.findings, [], "the REVIEW.md notice before (none) and prose is no findings");
+  assert.deepEqual(skillFindings(`${reviewNotice}\n\n(none)`, (p) => p)?.findings, [], "the REVIEW.md notice before (none) alone is no findings");
+  assert.deepEqual(skillFindings(`${reviewNotice}\n\na.js:2 — important — Off by one.`, (p) => p)?.findings.map((f) => [f.severity, f.path, f.line, f.why]), [["important", "a.js", 2, "Off by one."]], "a finding after the REVIEW.md notice still parses");
+  assert.equal(skillFindings(`${reviewNotice}\n\nI read the reviewed range and found nothing worth reporting.`, (p) => p), undefined, "the REVIEW.md notice before plain prose is still no review");
+  const alternateNotice = "This repository has a REVIEW.md, but this review does not follow it: project docs are off.";
+  assert.deepEqual(skillFindings(`${alternateNotice}\n\nI read the non-test diff and found nothing.\n(none)\nNo issues.`, (p) => p)?.findings, [], "the alternate REVIEW.md notice is dropped and a standalone (none) after a summary is no findings");
   assert.deepEqual(skillFindings("a.js:2 — Important — Off by one.", (p) => p)?.findings.map((f) => f.severity), ["important"], "its words in any case");
   // The real low-effort shapes: tilde lines and ranges, parenthetical context, bold/bullet/prose intros, severity-first and file-only locations.
   const scratchPrefix = "/tmp/review-scratch/repo/";
