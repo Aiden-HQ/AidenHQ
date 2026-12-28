@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { inOrgs, numberedRef, orgOf, repoArg, repoName, repoNumberArgs } from "../src/index.ts";
+import { inOrgs, NUMBERED_REF, numberedIntent, numberedRef, orgOf, repoArg, repoName, repoNumberArgs } from "../src/index.ts";
 import { repoValue } from "../src/repo-name.ts";
 
 // The kit's copy, taken from page-kit.js between its markers.
@@ -76,6 +76,64 @@ test("numberedRef reads a pull request's or issue's address", () => {
   expect(numberedRef("https://github.com/acme/api/tree/main")).toBeUndefined();
   expect(numberedRef("https://gitlab.com/acme/api/pull/1")).toBeUndefined();
   expect(numberedRef("acme/api")).toBeUndefined();
+});
+
+test("the numbered-reference schema pattern reads the same forms as numberedRef", () => {
+  const accept = [
+    "acme/api#12",
+    "  acme/api#12  ",
+    "acme/api.git#12",
+    "acme/api/#12",
+    "https://github.com/acme/api/pull/12",
+    "https://github.com/acme/api/pull/12/files?diff=split#top",
+    "http://www.github.com/acme/api/issues/7/",
+    "github.com/acme/api/pull/12",
+    "git@github.com:acme/api.git/pull/12",
+    "ssh://git@github.com/acme/api/pull/12",
+    "ssh://git@github.com/acme/api#12",
+    "ssh://git@github.com:acme/api.git#12",
+    "ssh://git@github.com/acme/api/tree/main#12",
+    "acme/api/pull/12",
+    "acme/api/issues/12/",
+    "acme/api#0",
+  ];
+  for (const input of accept) {
+    expect(numberedRef(input), input).toBeDefined();
+    expect(NUMBERED_REF.test(input), input).toBe(true);
+  }
+  const refuse = [
+    "acme/api",
+    "https://github.com/acme/api",
+    "https://github.com/acme/api/tree/main",
+    "https://github.com/acme/api#12",
+    "https://github.com/acme#12",
+    "www.github.com/acme#12",
+    "git@github.com:acme/api#12",
+    "https://gitlab.com/acme/api/pull/12",
+    "https://github.com/./api/pull/12",
+    "https://github.com/../api/pull/12",
+    "https://github.com/acme/.git/pull/12",
+    "https://github.com/acme/api/pull/0",
+    "https://github.com/acme/api/pull/08",
+    "https://github.com/acme/api/pull/abc",
+    "acme/api/pull/08",
+    "acme/api/issues",
+    "acme/api#",
+    "acme/api #12",
+  ];
+  for (const input of refuse) {
+    expect(numberedRef(input), input).toBeUndefined();
+    expect(NUMBERED_REF.test(input), input).toBe(false);
+  }
+});
+
+test("numberedIntent recognizes pull request and issue addresses even when malformed", () => {
+  for (const input of ["https://github.com/acme/api/pull/08", "https://github.com/acme/api/pull", "https://github.com/acme/api/issues/0", "https://github.com/acme/api#12", "acme/api#12", "acme/api#abc"]) {
+    expect(numberedIntent(input), input).toBe(true);
+  }
+  for (const input of ["acme/api", "https://github.com/acme/api", "https://github.com/acme/api/tree/main", "https://github.com/acme/api/pulls", "https://gitlab.com/acme/api/pull/12", "", null, 12]) {
+    expect(numberedIntent(input), String(input)).toBe(false);
+  }
 });
 
 test("the argument helpers refuse with an accepted example", () => {

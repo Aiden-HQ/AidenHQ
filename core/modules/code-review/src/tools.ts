@@ -1,6 +1,6 @@
 // The module's tools. Reads answer from its rows; the writes are its own: a check's result and the post's outcome
 // (granted to the PR reviewer), an answer to a finding, and the owner's dismissal.
-import { text, type HostApi, isMap, Refused, repoName, repoNumberArgs, REPO_EXAMPLE } from "@aidenhq/core-sdk";
+import { text, type HostApi, isMap, numberedIntent, numberedRef, Refused, repoName, repoNumberArgs, REPO_EXAMPLE } from "@aidenhq/core-sdk";
 import { authorKind, classify, factsOf, tooMany, TOO_MANY_FILES, type FileChange } from "../recipe/tiers.ts";
 import { awaitsAdd, comboEfforts, entryOf, label, readConfig, type Entry } from "./config.ts";
 import { answer, answeredWith, dismiss, FINDING_ID } from "./findings.ts";
@@ -11,7 +11,7 @@ import { askPass } from "./delivery.ts";
 import { factsFor, markDue, type Tx } from "./state.ts";
 import { owe } from "./events.ts";
 
-// `repo` is owner/name in any form people paste, or the pull request's full address (then `number` may be left out).
+// `repo` is owner/name in any form people paste, or a pull request's address (then `number` may be left out).
 function ref(a: unknown): { repo: string; number: number } {
   const at = repoNumberArgs(isMap(a) ? a : {});
   return { repo: at.repo.toLowerCase(), number: at.number };
@@ -22,6 +22,23 @@ const findingId = (a: unknown) => {
   return id;
 };
 const by = (ctx: HostApi) => (ctx.call.ref ? `agent ${ctx.call.ref.agent}` : "owner");
+
+/** A finding's PR: named by `number` or a pull request address, else by an id that appears on exactly one PR of a plain repository. */
+async function findingAt(a: unknown, ctx: HostApi): Promise<{ repo: string; number: number; id: string }> {
+  const id = findingId(a);
+  const given = isMap(a) ? a : {};
+  const noNumber = given.number === undefined || given.number === null || given.number === "";
+  if (!noNumber || numberedRef(given.repo)) return { ...ref(given), id };
+  // A malformed pull request address (e.g. .../pull/08 or ...#ref) must not be read as its plain repository: the fallback
+  // below could otherwise resolve or dismiss a finding on a different pull request of that repository.
+  if (numberedIntent(given.repo)) throw new Refused("repo is not a valid pull request address: give owner/name with number, or a pull request's address (https://github.com/acme/api/pull/12)");
+  const repo = typeof given.repo === "string" ? repoName(given.repo)?.toLowerCase() : undefined;
+  if (!repo) return { ...ref(given), id };
+  const { rows } = await ctx.db.query("select number from findings where repo = $1 and id = $2 order by number", [repo, id]);
+  if (rows.length === 1) return { repo, number: Number(rows[0]?.number), id };
+  if (rows.length > 1) throw new Refused(`finding ${id} is on several pull requests in ${repo}: give the pull request's number`);
+  throw new Refused(`no matching finding ${id} on ${repo}: give the pull request's number`);
+}
 
 /** The verdict for a PR head: what the merge rule and the review status read. */
 export async function gate(input: unknown, ctx: HostApi) {
@@ -123,14 +140,14 @@ async function close(
 
 /** An agent's answer to an open finding, stored with no GitHub write. */
 export const codeReviewResolve = async (a: unknown, ctx: HostApi) => {
-  const at = { ...ref(a), id: findingId(a) };
+  const at = await findingAt(a, ctx);
   const w = { word: isMap(a) ? text(a.word) : "", reason: isMap(a) ? text(a.reason) : "" };
   await close(ctx, at, (tx) => answer(tx, at, w, by(ctx)), (tx) => answeredWith(tx, at, w));
   return { resolved: at.id };
 };
 
 export const codeReviewDismiss = async (a: unknown, ctx: HostApi) => {
-  const at = { ...ref(a), id: findingId(a) };
+  const at = await findingAt(a, ctx);
   await close(ctx, at, (tx) => dismiss(tx, at, isMap(a) ? text(a.reason) : "", by(ctx)));
   return { dismissed: at.id };
 };
