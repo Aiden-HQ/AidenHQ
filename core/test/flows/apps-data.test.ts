@@ -480,6 +480,15 @@ test("source_ack refuses a cursor served for another view or filter, naming the 
       error: expect.stringContaining(`no source_new read has served a cursor for src_test.messages (filter ${key(["C21"])}) yet`),
     });
     expect(await cursorRows("tracker-bot", "src_test.messages")).toEqual([]);
+
+    // A cursor below another view's served position (which covers it) also names that view.
+    const range = (await a.read("source_new", { view: "src_test.messages_c21" }, filterAgent)) as { cursor: string };
+    expect(range.cursor).toBe("6");
+    expect(await a.write("source_ack", { view: "src_test.messages_all", cursor: "3" }, filterAgent)).toMatchObject({
+      ok: false,
+      error: expect.stringContaining(`cursor 3 was served for src_test.messages_c21, not src_test.messages_all; call source_new for src_test.messages_all and ack the cursor it returns`),
+    });
+    expect(await cursorRows("tracker-bot", "src_test.messages_all")).toEqual([]);
   } finally {
     await a.db.owner.pool.query("drop view if exists src_test.messages_all, src_test.messages_c20, src_test.messages_c21");
   }
