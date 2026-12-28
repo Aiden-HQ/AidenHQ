@@ -24,3 +24,7 @@ Only a trusted answer decides: check the comment with `github_decision_comment`,
 ## A fleet-filed issue after an update
 
 If that release is still the one running, rerun the report's read-only reproduction. Only when the conditions it names actually occurred and nothing went wrong is it `invalid`, "not reproduced on <release>". Otherwise leave it and say so.
+
+## A live check
+
+Before reopening or filing a successor, check that the running release contains the closing fix: `github_issue_read` names the closing PR, and its change read at `fleet_status`'s deployed `product` commit shows whether the fix is in. When the fix has merged but is not in the running release yet, reproduction is expected: leave the issue closed, file nothing, and report the live check as pending the deployment that carries it. When the running release contains the fix and the defect still happens, the issue that carries it must be open when you finish. Reopen a completed closure with `github_issue_state` (state open); if it is still closed, file a successor with `github_product_issue` in the repo that holds it (default, `upstream` when it is the upstream repo, else `ask` on the task) using a fresh fingerprint for the same defect, linking the closed issue and its fix, and recording the closed issue's fingerprint on the successor with a `comments_on` report. A duplicate or not-planned closure keeps its reason. Label a real bug per the `triage` skill. A comment on a closed issue does not track the defect; never end the task on only that.
