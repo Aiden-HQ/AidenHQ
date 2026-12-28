@@ -6,8 +6,8 @@
 //                `This repository has a REVIEW.md, but this review does not follow it: …`) notice is ignored before parsing its forked
 //                reviewer's last message, the skill's own output contract: a JSON array of { file, line, summary, failure_scenario,
 //                severity } (medium and up), one line per finding `path:line — important|pre_existing|nit — text`, or `path:line —
-//                severity` with the text below it, or a table row (`| path:line | severity | text |`) (low), or a standalone `(none)`
-//                / `[]`. Anything else is no review.
+//                severity` with the text below it, or a table row (`| path:line | severity | text |`) (low), or a leading standalone
+//                `(none)` / `[]`. Anything else is no review.
 //   codegenie:   `codegenie review --base <base> --head <head> --format json` (its own planning and verification): critical, high and
 //                medium are important, low a nit. Its working tree is the trusted base (it reads codegenie.toml from there).
 // Every engine runs in its own throwaway clone of the box's history (snapshot), with no credential but the run's capped model token
@@ -230,6 +230,11 @@ const LOCATION_TOKEN = new RegExp(PATH_TOKEN, "g");
 const PREFIX = /^(?:#{1,6}\s+|\d+[.)]\s+|[-*+]\s+|\*\*[^*\n]+\*\*\s*[-*+]\s+)\s*/;
 /** A sibling-level numbered or bulleted list marker, whose located item with no severity is an unreadable finding. */
 const LIST_MARKER = /^(?:\d+[.)]|[-*+])[ \t]+/;
+const COVERAGE_HEADING = /^\s*#{1,6}\s+(?:(?:files?|locations?)\s+reviewed|reviewed\s+(?:files?|locations?)|coverage)\b.*$/i;
+const COVERAGE_LABEL = /^\s*(?:(?:files?|locations?)\s+reviewed|reviewed\s+(?:files?|locations?)|coverage)\s*:?\s*$/i;
+const NONE = /^\s*\(none\)\s*$/i;
+const SECTION_LABEL = /^\s*(?:\*\*|__)?[A-Za-z][^:\n]{0,60}:\s*(?:\*\*|__)?\s*$/;
+const SEVERITY_LIKE = /^(?:\*\*|`)?(?:important|pre_existing|nit|critical|high|medium|low|major|minor|blocker|warning|info|p\d+)(?:\*\*|`)?$/i;
 /** The severity-first form: `important: path:line — text`, `important path:line — text` or `nit — path:line — text`. */
 const SEVERITY_FIRST = new RegExp(`^(${SEVERITY_TOKEN})(?:[ \\t]*:[ \\t]*|[ \\t]+(?:[—–-]+[ \\t]*)?|[ \\t]*[—–-]+[ \\t]+)`);
 /** `path:line — severity — text`, `path:line — severity: text`, `path:line: `wrapped` severity: text`, or a severity with text below. */
@@ -501,11 +506,25 @@ function unreadableLine(line: string): boolean {
   return malformedLine(line) || severitylessListLine(line);
 }
 
+function tableCells(line: string): string[] | undefined {
+  const row = TABLE_ROW.exec(line);
+  return row?.[1]?.split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, "|"));
+}
+
+/** A finding-shaped table row that the parser cannot read. */
+function unreadableTableLine(line: string): boolean {
+  const cells = tableCells(line);
+  if (!cells) return false;
+  const at = cells.findIndex((c) => LOCATION_CELL.test(c));
+  if (at < 0) return false;
+  const other = cells.filter((c, i) => i !== at && c);
+  return other.some((c) => SEVERITY_LIKE.test(c));
+}
+
 /** A table row carrying `path:line`, a severity and the finding's text. */
 function tableLine(line: string, rel: (p: string) => string): RawFinding | undefined {
-  const row = TABLE_ROW.exec(line);
-  if (!row) return undefined;
-  const cells = row[1]!.split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, "|"));
+  const cells = tableCells(line);
+  if (!cells) return undefined;
   const at = cells.findIndex((c) => LOCATION_CELL.test(c));
   if (at < 0) return undefined;
   const severities = cells.map((c) => severityOf(c));
@@ -530,6 +549,41 @@ function jsonFindings(source: string, rel: (p: string) => string): EngineResult 
   }) };
 }
 
+/** Whether each line belongs to an explicit coverage heading or list. */
+function coverageLines(lines: string[], inFence: boolean[]): boolean[] {
+  const covered = lines.map(() => false);
+  let section = false, list = false;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (inFence[i]) continue;
+    if (headingLevel(line) !== undefined) {
+      section = COVERAGE_HEADING.test(line);
+      list = false;
+      covered[i] = section;
+      continue;
+    }
+    if (COVERAGE_LABEL.test(line)) {
+      list = true;
+      covered[i] = true;
+      continue;
+    }
+    if (SECTION_LABEL.test(line)) {
+      section = false;
+      list = false;
+      continue;
+    }
+    if (list) {
+      if (!line.trim() || LIST_MARKER.test(line) || TABLE_ROW.test(line)) {
+        covered[i] = true;
+        continue;
+      }
+      list = false;
+    }
+    covered[i] = section;
+  }
+  return covered;
+}
+
 // Claude Code /code-review prepends this notice when the repo has a REVIEW.md and project docs are off; it is not part of the answer.
 const REVIEW_NOTICE = /^(?:REVIEW\.md wasn['’]t followed:|This repository has a REVIEW\.md, but this review does not follow it:)[^\n]*(?:\n|$)/i;
 
@@ -544,18 +598,21 @@ export function skillFindings(message: string, rel: (p: string) => string): Engi
   }
   const lines = text.split("\n");
   const inFence = fenceMask(lines);
+  const covered = coverageLines(lines, inFence);
   const found: RawFinding[] = [];
   let unreadable = 0;
+  const leadingNone = NONE.test(lines[0] ?? "");
   for (let i = 0; i < lines.length; i++) {
     if (inFence[i]) continue;
     if (TABLE_ROW.test(lines[i]!)) {
       const table = tableLine(lines[i]!, rel);
       if (table) found.push(table);
+      else if (unreadableTableLine(lines[i]!)) unreadable++;
       continue;
     }
     const parsed = parseLine(lines[i]!);
     if (!parsed) {
-      if (unreadableLine(lines[i]!)) unreadable++;
+      if (covered[i] ? malformedLine(lines[i]!) : unreadableLine(lines[i]!)) unreadable++;
       continue;
     }
     let body = parsed.text;
@@ -593,10 +650,9 @@ export function skillFindings(message: string, rel: (p: string) => string): Engi
   // A JSON answer is read when no line or table finding was: a finding's own fenced example must not replace it.
   const encoded = /```(?:json)?\s*\n([\s\S]*?)\n```/.exec(text)?.[1];
   if (encoded !== undefined) return jsonFindings(encoded, rel);
-  // A standalone `(none)` (alone, before prose, or after a summary) is no findings, once no finding shape, unreadable finding line
-  // or unfenced JSON was found.
-  const none = lines.some((line, i) => !inFence[i] && /^\s*\(none\)\s*$/i.test(line));
-  return none && unreadable === 0 && !/^\s*[[{]/m.test(text) ? { findings: [] } : undefined;
+  // A leading `(none)` is no findings once no finding shape, unreadable finding line or unfenced JSON was found. A `(none)`
+  // after prose or a section is not the findings verdict.
+  return leadingNone && unreadable === 0 && !/^\s*[[{]/m.test(text) ? { findings: [] } : undefined;
 }
 
 /** The skill's forked reviewer's last message: its transcript, the task named `/code-review` in the stream. */

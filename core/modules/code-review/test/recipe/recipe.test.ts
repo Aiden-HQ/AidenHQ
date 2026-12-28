@@ -443,7 +443,22 @@ echo '${JSON.stringify({ type: "result", subtype: "success", is_error: false, re
   assert.deepEqual(skillFindings(`${reviewNotice}\n\na.js:2 — important — Off by one.`, (p) => p)?.findings.map((f) => [f.severity, f.path, f.line, f.why]), [["important", "a.js", 2, "Off by one."]], "a finding after the REVIEW.md notice still parses");
   assert.equal(skillFindings(`${reviewNotice}\n\nI read the reviewed range and found nothing worth reporting.`, (p) => p), undefined, "the REVIEW.md notice before plain prose is still no review");
   const alternateNotice = "This repository has a REVIEW.md, but this review does not follow it: project docs are off.";
-  assert.deepEqual(skillFindings(`${alternateNotice}\n\nI read the non-test diff and found nothing.\n(none)\nNo issues.`, (p) => p)?.findings, [], "the alternate REVIEW.md notice is dropped and a standalone (none) after a summary is no findings");
+  assert.deepEqual(skillFindings(`${alternateNotice}\n\n(none)\n\nI read the non-test diff and found nothing.\nNo issues.`, (p) => p)?.findings, [], "the alternate REVIEW.md notice is dropped and a leading (none) is no findings");
+  assert.equal(skillFindings(`${alternateNotice}\n\nI read the non-test diff and found nothing.\n(none)\nNo issues.`, (p) => p), undefined, "a (none) after a summary is not the leading verdict");
+  assert.deepEqual(skillFindings("(none)\n\nFiles reviewed:\n- src/foo.ts:10 — Checked the loop.", (p) => p)?.findings, [], "a leading (none) keeps an explicit coverage list clean");
+  assert.deepEqual(skillFindings("(none)\n\n## Files reviewed\n- src/foo.ts:10 — Checked the loop.", (p) => p)?.findings, [], "a leading (none) keeps a coverage section clean");
+  assert.equal(skillFindings("I reviewed the diff.\n\n## Tests\n(none)", (p) => p), undefined, "a later section's (none) is not the findings verdict");
+  assert.equal(skillFindings("| `src/a.ts:1` | high | Bad. |\n\n## Tests\n(none)", (p) => p), undefined, "an unsupported finding row cannot be hidden by a later (none)");
+  assert.equal(skillFindings("| `src/a.ts:1` | high | Bad. |\n\n(none)", (p) => p), undefined, "an unsupported finding row prevents a leading (none) from passing");
+  assert.equal(skillFindings("Review failed: could not read the diff.\nTests:\n(none)", (p) => p), undefined, "a plain section label stops a later (none) from being leading");
+  assert.equal(skillFindings("Review failed: could not read the diff.\n(none)", (p) => p), undefined, "a failure statement stops a later (none) from being leading");
+  assert.deepEqual(skillFindings("(none)\n\nFiles reviewed:\n| `src/foo.ts:10` | Checked | Loop looks correct |", (p) => p)?.findings, [], "a coverage table stays clean");
+  assert.deepEqual(skillFindings("(none)\n\n| `src/app.ts:12` | ok | looks fine |", (p) => p)?.findings, [], "a non-finding table stays clean");
+  const coveredMalformed = skillFindings("a.js:2 — important — Off by one.\n## Coverage and remaining findings\n- b.js:3 — important —", (p) => p);
+  assert.equal(coveredMalformed?.incomplete, "1 unreadable finding in Claude Code's answer", "coverage context never hides a malformed finding");
+  assert.equal(skillFindings("(none)\n\nFiles reviewed:\n| `src/a.ts:1` | high | Bad. |", (p) => p), undefined, "coverage context never hides a malformed finding row");
+  const coveredThenFindings = skillFindings("a.js:2 — important — Off by one.\n\n## Coverage\n- src/b.ts:5 — Request always fails\nFindings:\n- src/c.ts:6 — Request always fails", (p) => p);
+  assert.equal(coveredThenFindings?.incomplete, "1 unreadable finding in Claude Code's answer", "a plain section label ends coverage context");
   assert.deepEqual(skillFindings("a.js:2 — Important — Off by one.", (p) => p)?.findings.map((f) => f.severity), ["important"], "its words in any case");
   // The real low-effort shapes: tilde lines and ranges, parenthetical context, bold/bullet/prose intros, severity-first and file-only locations.
   const scratchPrefix = "/tmp/review-scratch/repo/";
