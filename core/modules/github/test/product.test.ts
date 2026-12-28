@@ -15,7 +15,8 @@ function statusCtx(deadline: number) {
   const settings = { github_product_repo: { value: "upstream-org/product" }, github_owner_terms: { value: [] } };
   const ctx = {
     call: { id: "c1", signal: new AbortController().signal, deadline: () => deadline },
-    host: async (fn: string) => (fn === "settings.read" ? settings : {}),
+    host: async (fn: string) => (fn === "settings.read" ? settings : fn === "writes.pending" ? false : fn === "writes.found" ? null : {}),
+    db: { query: async () => ({ rows: [], rowCount: 0 }) },
   };
   return ctx as never;
 }
@@ -32,7 +33,8 @@ function ctxOf(o: { repo?: string; terms?: string[]; name?: string; email?: stri
     db: { query: async () => ({ rows: [{ salt: "a".repeat(64) }], rowCount: 1 }), tx: async (f: (q: unknown) => unknown) => f({ query: async () => ({ rows: [] }) }) },
     host: async (fn: string) => (fn === "settings.read" ? settings : {}),
   };
-  return { gh: {} as never, ctx: ctx as never };
+  const gh = { get: async (path: string) => (path === "/search/issues" ? { total_count: 0, items: [] } : {}) };
+  return { gh: gh as never, ctx: ctx as never };
 }
 
 const EVIDENCE = { module: "kernel", version: "abc1234", reproduction: "1. run it", log: "boom" };
@@ -245,10 +247,25 @@ test("the answer says where the report went: a new issue, or an existing one it 
   ]);
   expect(author.requests[1]?.body).toEqual({ query: REOPEN_MUTATION, variables: { issueId: "I_41" } });
   expect(author.report).toEqual({ deduplicated: true, number: 41, state: "open", reopened: true, url: closed.html_url });
-  // An account that cannot choose a status or reopen is not given a doomed reopen: the report stays closed on the issue.
-  const blocked = await planned(reopened(false, false));
-  expect(blocked.requests.map((r) => [r.method, r.path])).toEqual([["POST", "/repos/upstream-org/product/issues/41/comments"]]);
-  expect(blocked.report).toEqual({ deduplicated: true, number: 41, state: "closed", url: closed.html_url });
+  // An account that cannot choose a status or reopen is not given a doomed reopen: the report opens one linked successor.
+  const blockedGh = reopened(false, false);
+  const blockedArgs = await issue.args!({ fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "It restarts.", evidence: EVIDENCE }, { gh: blockedGh as never, ctx }, false);
+  const blocked = await planned(blockedGh, blockedArgs);
+  expect(blocked.requests.map((r) => [r.method, r.path])).toEqual([["POST", "/repos/upstream-org/product/issues"]]);
+  const successorBody = String((blocked.requests[0]?.body as { body?: unknown })?.body);
+  expect(successorBody.startsWith("**Recurrence of closed upstream-org/product#41** <!-- aidenhq:recurrence -->\n\nIt restarts.")).toBe(true);
+  expect(successorBody).toContain("**Module:** kernel@abc1234");
+  expect(successorBody.endsWith("\n\nproduct-bug:boot-loop")).toBe(true);
+  expect(blocked.report).toEqual({ deduplicated: true, state: "open", successor_of: 41 });
+  // A report prepared before the target became unreopenable carries no link, so the plan refuses rather than open an unlinked successor.
+  await expect(planned(blockedGh, args)).rejects.toThrow(/prepared without a successor link/);
+  // A report prepared as a successor is refused if the target can now be reopened instead.
+  await expect(planned(reopened(true, true), blockedArgs)).rejects.toThrow(/changed while this report was prepared/);
+  // Right before sending, the successor rechecks the target and claims its one creation.
+  await expect(issue.args!(blockedArgs, { gh: blockedGh as never, ctx }, true)).resolves.toEqual(blockedArgs);
+  await expect(issue.args!(blockedArgs, { gh: reopened(true, true) as never, ctx }, true)).rejects.toThrow(/can now be reopened/);
+  const nowOpen = { ...completedIssue, state: "open", state_reason: "reopened", status: { name: "Backlog", category: "backlog" } };
+  await expect(issue.args!(blockedArgs, { gh: { get: async () => ({ items: [] }), raw: async () => ({ status: 200, headers: {}, body: JSON.stringify(nowOpen) }), graphql: async () => ({}) } as never, ctx }, true)).rejects.toThrow(/no longer closed as completed/);
   // A status-null issue (a repository without issue statuses) still reopens with the state-only PATCH, without GraphQL.
   const noStatus = { ...closed, node_id: "I_41", state_reason: "completed", status: null };
   const bare = await planned({ get: async () => ({ items: [noStatus] }), raw: async () => ({ status: 200, headers: {}, body: JSON.stringify(noStatus) }) });
@@ -270,6 +287,119 @@ test("the answer says where the report went: a new issue, or an existing one it 
   const on = await planned({ get: async () => ({ state: "open", html_url: "https://github.com/upstream-org/product/issues/600" }) }, named);
   expect(on.report).toEqual({ deduplicated: false, via: "comments_on", number: 600, state: "open", url: "https://github.com/upstream-org/product/issues/600" });
   expect(issue.description).toContain("(deduplicated: true, with its state)");
+  expect(issue.description).toContain("successor_of");
+});
+
+test("a successor plan is proved only by an open issue carrying this write's signed report", async () => {
+  const body = `**Recurrence of closed upstream-org/product#41** <!-- aidenhq:recurrence -->\n\nReport.\n\n<!-- Report-Mark: 0123456789abcdef0123456789abcdef -->\nOrigin: instance=aaaaaaaaaaaa agent=bbbbbbbbbbbb\n\nproduct-bug:boot-loop\n\nSent by assistant from [AidenHQ](https://aidenhq.ai)`;
+  const args = { fingerprint: "product-bug:boot-loop", body };
+  const plan = {
+    requests: [{ method: "POST", path: "/repos/upstream-org/product/issues", body: { title: "Boot loop", body } }],
+    report: { deduplicated: true, state: "open", successor_of: 41 },
+  };
+  const closedTarget = { number: 41, html_url: "https://github.com/upstream-org/product/issues/41", state: "closed", state_reason: "completed", status: { name: "Done", category: "completed" }, body: "Earlier.\n\nproduct-bug:boot-loop" };
+  const successor = (state: string) => ({ number: 50, node_id: "I_50", html_url: "https://github.com/upstream-org/product/issues/50", state, state_reason: state === "closed" ? "completed" : null, status: { name: state === "open" ? "Backlog" : "Done", category: state === "open" ? "backlog" : "completed" }, body });
+  const gh = (state: string) => ({
+    get: async (path: string) => {
+      if (path === "/search/issues") return { items: [closedTarget, successor(state)] };
+      if (path === "/repos/upstream-org/product/issues/41/comments") return [];
+      if (path === "/repos/upstream-org/product/issues/50/comments") return [];
+      throw new Error(`unexpected read ${path}`);
+    },
+    raw: async (path: string) => {
+      if (path === "/repos/upstream-org/product/issues/41") return { status: 200, headers: {}, body: JSON.stringify(closedTarget) };
+      if (path === "/repos/upstream-org/product/issues/50") return { status: 200, headers: {}, body: JSON.stringify(successor(state)) };
+      throw new Error(`unexpected read ${path}`);
+    },
+  });
+  const c = (state: string) => ({ gh: gh(state) as never, ctx: ctxOf({ terms: [] }).ctx });
+  expect(await proveProductIssue(args, plan, c("open"))).toEqual({ state: "delivered", result: { deduplicated: true, number: 50, url: "https://github.com/upstream-org/product/issues/50", state: "open", successor_of: 41 } });
+  // A successor that is closed again does not prove the recurrence is recorded as an open issue.
+  expect(await proveProductIssue(args, plan, c("closed"))).toBeUndefined();
+});
+
+test("a recorded successor dedupes before search catches up, and a competing predecessor waits", async () => {
+  const closed = { number: 41, node_id: "I_41", html_url: "https://github.com/upstream-org/product/issues/41", state: "closed", state_reason: "completed", status: { name: "Done", category: "completed" }, body: "Earlier.\n\nproduct-bug:boot-loop" };
+  const successor = (body: string) => ({ number: 50, node_id: "I_50", html_url: "https://github.com/upstream-org/product/issues/50", state: "open", state_reason: null, status: { name: "Backlog", category: "backlog" }, body });
+  let successorBody = "";
+  const gh = {
+    get: async (path: string) => {
+      if (path === "/search/issues") return { items: [closed] };
+      if (path.endsWith("/comments")) return [];
+      throw new Error(`unexpected get ${path}`);
+    },
+    raw: async (path: string) => {
+      if (path === "/repos/upstream-org/product/issues/41") return { status: 200, headers: {}, body: JSON.stringify(closed) };
+      if (path === "/repos/upstream-org/product/issues/50") return { status: 200, headers: {}, body: JSON.stringify(successor(successorBody)) };
+      throw new Error(`unexpected raw ${path}`);
+    },
+    graphql: async () => ({ repository: { issue: { viewerCanSetStatus: false, viewerCanReopen: false } } }),
+  };
+  const withClaims = (claim: "none" | "inflight" | "stale" | "recorded" | "own", ownMark = "") => {
+    const base = ctxOf({ terms: [] });
+    const inner = base.ctx as unknown as { db: unknown; host: (fn: string) => Promise<unknown> };
+    const baseHost = inner.host;
+    inner.host = async (fn: string) => (fn === "writes.pending" ? false : fn === "writes.found" ? null : baseHost(fn));
+    inner.db = {
+      tx: async (f: (q: unknown) => unknown) => f({ query: async () => ({ rows: [] }) }),
+      query: async (sql: string) => {
+        if (sql.startsWith("select issue from product_successors")) return { rows: claim === "recorded" ? [{ issue: 50 }] : [], rowCount: 1 };
+        if (sql.startsWith("select issue, mark, claimed_at")) {
+          if (claim === "own") return { rows: [{ issue: null, mark: ownMark, fresh: true }], rowCount: 1 };
+          return { rows: claim === "inflight" || claim === "stale" ? [{ issue: null, mark: "Report-Mark: 0123456789abcdef0123456789abcdef", fresh: claim === "inflight" }] : [], rowCount: 1 };
+        }
+        if (sql.startsWith("insert into product_successors")) return { rows: claim === "none" ? [{ target: 41 }] : [], rowCount: claim === "none" ? 1 : 0 };
+        if (sql.startsWith("update product_successors")) return { rows: claim === "stale" ? [{ target: 41 }] : [], rowCount: claim === "stale" ? 1 : 0 };
+        return { rows: [{ salt: "a".repeat(64) }], rowCount: 1 };
+      },
+    };
+    return { gh: gh as never, ctx: base.ctx };
+  };
+  const successorArgs = await issue.args!({ fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "It restarts.", evidence: EVIDENCE }, withClaims("none"), false);
+  successorBody = String(successorArgs.body);
+  expect(successorBody.startsWith("**Recurrence of closed upstream-org/product#41** <!-- aidenhq:recurrence -->")).toBe(true);
+  // An open successor already recorded for the fingerprint wins over the lagging search: the recurrence is a comment on it.
+  const deduped = (await issue.plan(successorArgs, withClaims("recorded"))) as { requests: { method: string; path: string }[]; report: unknown };
+  expect(deduped.requests.map((r) => [r.method, r.path])).toEqual([["POST", "/repos/upstream-org/product/issues/50/comments"]]);
+  expect(deduped.report).toEqual({ deduplicated: true, number: 50, state: "open", url: "https://github.com/upstream-org/product/issues/50" });
+  // Before sending, another call's claim still in flight (or one whose successor already landed) refuses rather than open a second.
+  await expect(issue.args!(successorArgs, withClaims("inflight"), true)).rejects.toThrow(/already being filed/);
+  await expect(issue.args!(successorArgs, withClaims("recorded"), true)).rejects.toThrow(/already being filed/);
+  // A claim whose lease expired is taken over, and the successor is opened.
+  await expect(issue.args!(successorArgs, withClaims("stale"), true)).resolves.toEqual(successorArgs);
+  // A repeated pre-send check of this same write owns its claim again.
+  const ownMark = /Report-Mark: [0-9a-f]{32}/.exec(successorBody)?.[0] ?? "";
+  await expect(issue.args!(successorArgs, withClaims("own", ownMark), true)).resolves.toEqual(successorArgs);
+  // A stale claim is not taken over while its write is still sending or delivered but unrecorded.
+  for (const active of ["pending", "found"] as const) {
+    const held = withClaims("stale");
+    const inner = held.ctx as unknown as { host: (fn: string) => Promise<unknown> };
+    const prior = inner.host;
+    inner.host = async (fn: string) => (fn === "writes.pending" ? active === "pending" : fn === "writes.found" ? (active === "found" ? { task: "t", agent: "a", open: true } : null) : prior(fn));
+    await expect(issue.args!(successorArgs, held, true)).rejects.toThrow(/already being filed/);
+  }
+  // The status read reports a recorded successor even when GitHub's search still returns only the closed predecessor.
+  const openSuccessor = successor(successorBody);
+  const statusGh = {
+    get: async (path: string) => {
+      if (path === "/search/issues") return { total_count: 1, items: [{ number: 41, html_url: closed.html_url, state: "closed", state_reason: "completed", body: closed.body }] };
+      if (path.endsWith("/events")) return [];
+      throw new Error(`unexpected get ${path}`);
+    },
+    raw: async (path: string) => {
+      if (path === "/repos/upstream-org/product/issues/50") return { status: 200, headers: {}, body: JSON.stringify(openSuccessor) };
+      throw new Error(`unexpected raw ${path}`);
+    },
+  };
+  const statusBase = statusCtx(Date.now() + 5_000) as unknown as { db: { query: (sql: string) => Promise<{ rows: unknown[] }> } };
+  statusBase.db = { query: async () => ({ rows: [{ issue: 50 }] }) };
+  const statusResult = await status.run({ fingerprints: ["product-bug:boot-loop"] }, { gh: statusGh as never, ctx: statusBase as never });
+  expect(statusResult).toEqual({
+    issues: expect.arrayContaining([
+      { fingerprint: "product-bug:boot-loop", number: 50, url: "https://github.com/upstream-org/product/issues/50", state: "open", state_reason: null },
+      { fingerprint: "product-bug:boot-loop", number: 41, url: "https://github.com/upstream-org/product/issues/41", state: "closed", state_reason: "completed" },
+    ]),
+  });
 });
 
 test("a private key in the report cannot swallow the origin and the fingerprint marker", async () => {

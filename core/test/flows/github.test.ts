@@ -4,6 +4,7 @@ import { normaliseFingerprint } from "../../modules/github/src/product.ts";
 import { WriteId } from "../../src/kinds/index.ts";
 import { echoOf } from "../../src/writes/index.ts";
 import { sharedGithub, CONN, type GithubWorld } from "../github-world.ts";
+import { until } from "../until.ts";
 
 // The github module on the new core, through its real worker code against a fake GitHub: reads use the connection's
 // credential, and each write reaches GitHub exactly as signed and checked. Synthetic data only.
@@ -364,21 +365,35 @@ test("a product bug scrubs owner data out of the report, refuses what the rewrit
   expect(JSON.stringify(closed)).not.toContain("fixed_in");
 }, 60_000);
 
-test("a product report on a Done issue reopens through GraphQL when the account has no status permission, and comments only when it cannot reopen", async () => {
+test("a product report on a Done issue reopens through GraphQL when the account has no status permission, and opens one linked successor when it cannot reopen", async () => {
   g = await pool("bare");
   await g.setting("github_product_repo", "acme/product");
   const issue = { number: 43, node_id: "I_43", html_url: "https://github.com/acme/product/issues/43", state: "closed", state_reason: "completed", status: { name: "Done", category: "completed" }, body: "Earlier.\n\nproduct-bug:boot-loop" };
+  const issues: { number: number; node_id: string; html_url: string; state: string; state_reason: string | null; status: { name: string; category: string }; body: string }[] = [issue];
   let canReopen = true;
   let patches = 0;
   let comments = 0;
+  let created = 0;
   g.vendor.state.answer = (r) => {
     const p = path(r);
-    if (p === "/search/issues") return { status: 200, body: { items: [issue] } };
+    if (p === "/search/issues") return { status: 200, body: { items: issues.map((i) => ({ number: i.number, html_url: i.html_url, state: i.state, state_reason: i.state_reason ?? null, body: i.body })) } };
     if (p === "/graphql" && String(json(r).query).startsWith("mutation")) return { status: 200, body: { data: { reopenIssue: { issue: { id: "I_43", state: "OPEN" } } } } };
     if (p === "/graphql") return { status: 200, body: { data: { repository: { issue: { viewerCanSetStatus: false, viewerCanReopen: canReopen } } } } };
-    if (r.method === "GET" && p === "/repos/acme/product/issues/43") return { status: 200, body: issue };
-    if (r.method === "POST" && p === "/repos/acme/product/issues/43/comments") return (comments++, { status: 201, body: { id: comments, html_url: `${issue.html_url}#issuecomment-${comments}` } });
+    const at = p.match(/^\/repos\/acme\/product\/issues\/(\d+)$/);
+    if (r.method === "GET" && at) {
+      const found = issues.find((i) => i.number === Number(at[1]));
+      return found ? { status: 200, body: found } : { status: 404, body: {} };
+    }
+    if (r.method === "POST" && /^\/repos\/acme\/product\/issues\/\d+\/comments$/.test(p)) return (comments++, { status: 201, body: { id: comments, html_url: `${p.replace("/comments", "")}#issuecomment-${comments}` } });
     if (r.method === "PATCH" && p === "/repos/acme/product/issues/43") return (patches++, { status: 200, body: issue });
+    if (r.method === "POST" && p === "/repos/acme/product/issues") {
+      const sent = json(r) as { title: string; body: string };
+      const number = 50 + created;
+      created++;
+      const successor = { number, node_id: `I_${number}`, html_url: `https://github.com/acme/product/issues/${number}`, state: "open", state_reason: null, status: { name: "Backlog", category: "backlog" }, body: sent.body };
+      issues.push(successor);
+      return { status: 201, body: successor };
+    }
     return { status: 404, body: {} };
   };
   const evidence = { module: "kernel", version: "abc1234", reproduction: "1. run it", log: "boom" };
@@ -386,13 +401,158 @@ test("a product report on a Done issue reopens through GraphQL when the account 
   expect(writes(g).map((r) => `${r.method} ${path(r)}`)).toEqual(["POST /repos/acme/product/issues/43/comments", "POST /graphql"]);
   expect(json(writes(g)[1]).variables).toEqual({ issueId: "I_43" });
   expect(patches).toBe(0);
-  // When the account can neither choose a status nor reopen, the report is only a comment on the closed issue.
+  expect(created).toBe(0);
+  // When the account can neither choose a status nor reopen, one open successor linked to the closed issue carries the report.
   canReopen = false;
   const before = writes(g).length;
   const closed = await g.call("github_product_issue", { fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "Still restarts.", evidence });
-  expect(closed).toMatchObject({ kind: "ok", result: { deduplicated: true, number: 43, state: "closed" } });
+  expect(closed).toMatchObject({ kind: "ok", result: { deduplicated: true, number: 50, state: "open", successor_of: 43 } });
   expect(closed).not.toMatchObject({ result: { reopened: true } });
-  expect(writes(g).slice(before).map((r) => `${r.method} ${path(r)}`)).toEqual(["POST /repos/acme/product/issues/43/comments"]);
+  const createdWrites = writes(g).slice(before);
+  expect(createdWrites.map((r) => `${r.method} ${path(r)}`)).toEqual(["POST /repos/acme/product/issues"]);
+  const successorBody = String(json(createdWrites[0]).body);
+  expect(successorBody.startsWith("**Recurrence of closed acme/product#43** <!-- aidenhq:recurrence -->\n\nStill restarts.")).toBe(true);
+  expect(successorBody).toContain("**Module:** kernel@abc1234");
+  expect(successorBody).toContain("boom");
+  expect(successorBody).toContain("\n\nproduct-bug:boot-loop\n\nSent by ");
+  expect(created).toBe(1);
+  expect(issues.filter((i) => i.state === "open")).toHaveLength(1);
+  // A later recurrence on the same fingerprint comments on the open successor instead of opening another issue.
+  const retryBefore = writes(g).length;
+  expect(await g.call("github_product_issue", { fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "Restarts again.", evidence })).toMatchObject({ kind: "ok", result: { deduplicated: true, number: 50, state: "open" } });
+  expect(writes(g).slice(retryBefore).map((r) => `${r.method} ${path(r)}`)).toEqual(["POST /repos/acme/product/issues/50/comments"]);
+  expect(created).toBe(1);
+}, 60_000);
+
+test("a successor recorded for a closed issue dedupes a recurrence before GitHub's search indexes it", async () => {
+  g = await pool("bare");
+  await g.setting("github_product_repo", "acme/product");
+  const issue = { number: 43, node_id: "I_43", html_url: "https://github.com/acme/product/issues/43", state: "closed", state_reason: "completed", status: { name: "Done", category: "completed" }, body: "Earlier.\n\nproduct-bug:boot-loop" };
+  const successor = { number: 50, node_id: "I_50", html_url: "https://github.com/acme/product/issues/50", state: "open", state_reason: null, status: { name: "Backlog", category: "backlog" }, body: "" };
+  let successorBody = "";
+  let created = 0;
+  g.vendor.state.answer = (r) => {
+    const p = path(r);
+    // Search stays on the closed issue: the recorded successor is what makes a retry dedupe.
+    if (p === "/search/issues") return { status: 200, body: { items: [issue] } };
+    if (p === "/graphql") return { status: 200, body: { data: { repository: { issue: { viewerCanSetStatus: false, viewerCanReopen: false } } } } };
+    const at = p.match(/^\/repos\/acme\/product\/issues\/(\d+)$/);
+    if (r.method === "GET" && at) {
+      if (Number(at[1]) === 43) return { status: 200, body: issue };
+      if (Number(at[1]) === 50) return { status: 200, body: { ...successor, body: successorBody } };
+      return { status: 404, body: {} };
+    }
+    if (r.method === "POST" && p === "/repos/acme/product/issues") {
+      successorBody = String(json(r).body);
+      created++;
+      return { status: 201, body: { ...successor, body: successorBody } };
+    }
+    if (r.method === "POST" && p === "/repos/acme/product/issues/50/comments") return { status: 201, body: { id: 1, html_url: `${successor.html_url}#issuecomment-1` } };
+    return { status: 404, body: {} };
+  };
+  const evidence = { module: "kernel", version: "abc1234", reproduction: "1. run it", log: "boom" };
+  expect(await g.call("github_product_issue", { fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "Still restarts.", evidence })).toMatchObject({ kind: "ok", result: { deduplicated: true, number: 50, state: "open", successor_of: 43 } });
+  expect(created).toBe(1);
+  expect(await g.call("github_product_issue", { fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "Still restarts again.", evidence })).toMatchObject({ kind: "ok", result: { deduplicated: true, number: 50, state: "open" } });
+  expect(created).toBe(1);
+  expect(writes(g).filter((r) => path(r) === "/repos/acme/product/issues")).toHaveLength(1);
+}, 60_000);
+
+test("two concurrent recurrences on a closed-completed issue open exactly one successor", async () => {
+  g = await pool("bare");
+  const w = g;
+  await g.setting("github_product_repo", "acme/product");
+  const second = await g.h.agent("assistant2");
+  await g.h.q("insert into core.grants (workspace_id, agent_id, connection, tool) select workspace_id, $2, connection, tool from core.tools where workspace_id = $1 and connection like 'github%'", [g.h.ws, second]);
+  const issue = { number: 43, node_id: "I_43", html_url: "https://github.com/acme/product/issues/43", state: "closed", state_reason: "completed", status: { name: "Done", category: "completed" }, body: "Earlier.\n\nproduct-bug:boot-loop" };
+  const issues: { number: number; node_id: string; html_url: string; state: string; state_reason: string | null; status: { name: string; category: string }; body: string }[] = [issue];
+  let created = 0;
+  g.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/search/issues") return { status: 200, body: { items: issues.map((i) => ({ number: i.number, html_url: i.html_url, state: i.state, state_reason: i.state_reason, body: i.body })) } };
+    if (p === "/graphql") return { status: 200, body: { data: { repository: { issue: { viewerCanSetStatus: false, viewerCanReopen: false } } } } };
+    const at = p.match(/^\/repos\/acme\/product\/issues\/(\d+)$/);
+    if (r.method === "GET" && at) {
+      const found = issues.find((i) => i.number === Number(at[1]));
+      return found ? { status: 200, body: found } : { status: 404, body: {} };
+    }
+    if (r.method === "POST" && p === "/repos/acme/product/issues") {
+      const sent = json(r) as { title: string; body: string };
+      const number = 50 + created;
+      created++;
+      const successor = { number, node_id: `I_${number}`, html_url: `https://github.com/acme/product/issues/${number}`, state: "open", state_reason: null, status: { name: "Backlog", category: "backlog" }, body: sent.body };
+      issues.push(successor);
+      return { status: 201, body: successor };
+    }
+    if (r.method === "POST" && p.endsWith("/comments")) return { status: 201, body: { id: 1, html_url: `${p}#issuecomment-1` } };
+    return { status: 404, body: {} };
+  };
+  const evidence = { module: "kernel", version: "abc1234", reproduction: "1. run it", log: "boom" };
+  const callAs = async (agent: typeof second, title: string) => {
+    let result: Awaited<ReturnType<GithubWorld["call"]>> | undefined;
+    w.h.bodies.set(agent, async (a) => ((result = await a.tool("github_product_issue", { connection: CONN, tool: "github_product_issue", args: { fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "Still restarts.", evidence } })), {}));
+    await w.h.task(agent, { title });
+    return until(`${title} to answer`, async () => result, 20_000);
+  };
+  const [one, two] = await Promise.all([callAs(w.agent, "recurrence one"), callAs(second, "recurrence two")]);
+  expect(created).toBe(1);
+  expect(issues.filter((i) => i.state === "open")).toHaveLength(1);
+  expect([one, two].filter((r) => r.kind === "ok").length).toBeGreaterThanOrEqual(1);
+  for (const r of [one, two]) if (r.kind === "ok") expect(r).toMatchObject({ result: { number: 50, state: "open" } });
+}, 60_000);
+
+test("a successor GitHub refuses is never reported recorded", async () => {
+  g = await pool("bare");
+  await g.setting("github_product_repo", "acme/product");
+  const issue = { number: 43, node_id: "I_43", html_url: "https://github.com/acme/product/issues/43", state: "closed", state_reason: "completed", status: { name: "Done", category: "completed" }, body: "Earlier.\n\nproduct-bug:boot-loop" };
+  let allow = false;
+  let created = 0;
+  let createdBody = "";
+  g.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/search/issues") return { status: 200, body: { items: [issue] } };
+    if (p === "/graphql") return { status: 200, body: { data: { repository: { issue: { viewerCanSetStatus: false, viewerCanReopen: false } } } } };
+    if (r.method === "GET" && p === "/repos/acme/product/issues/43") return { status: 200, body: issue };
+    if (r.method === "GET" && p === "/repos/acme/product/issues/50") return { status: 200, body: { number: 50, node_id: "I_50", html_url: "https://github.com/acme/product/issues/50", state: "open", state_reason: null, status: { name: "Backlog", category: "backlog" }, body: createdBody } };
+    if (r.method === "POST" && p === "/repos/acme/product/issues") {
+      if (!allow) return { status: 403, body: { message: "Resource not accessible by integration" } };
+      created++;
+      createdBody = String(json(r).body);
+      return { status: 201, body: { number: 50, node_id: "I_50", html_url: "https://github.com/acme/product/issues/50", state: "open", state_reason: null, status: { name: "Backlog", category: "backlog" }, body: createdBody } };
+    }
+    return { status: 404, body: {} };
+  };
+  const evidence = { module: "kernel", version: "abc1234", reproduction: "1. run it", log: "boom" };
+  const result = await g.call("github_product_issue", { fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "Still restarts.", evidence });
+  expect(result).not.toMatchObject({ kind: "ok" });
+  expect(result).toMatchObject({ kind: expect.stringMatching(/failed|refused/) });
+  expect(await g.h.q("select state from core.writes where tool = 'github_product_issue'")).toEqual([{ state: "failed" }]);
+  // A definite refusal released the claim, so a retry files the successor without waiting out the claim lease.
+  allow = true;
+  expect(await g.call("github_product_issue", { fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "Still restarts.", evidence })).toMatchObject({ kind: "ok", result: { deduplicated: true, number: 50, state: "open", successor_of: 43 } });
+  expect(created).toBe(1);
+}, 60_000);
+
+test("a recurrence whose reopen is refused after the comment is not reported recorded", async () => {
+  g = await pool("bare");
+  await g.setting("github_product_repo", "acme/product");
+  const issue = { number: 43, node_id: "I_43", html_url: "https://github.com/acme/product/issues/43", state: "closed", state_reason: "completed", status: { name: "Done", category: "completed" }, body: "Earlier.\n\nproduct-bug:boot-loop" };
+  let comments = 0;
+  let patches = 0;
+  g.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/search/issues") return { status: 200, body: { items: [issue] } };
+    if (p === "/graphql") return { status: 200, body: { data: { repository: { issue: { viewerCanSetStatus: true, viewerCanReopen: false } } } } };
+    if (r.method === "GET" && p === "/repos/acme/product/issues/43") return { status: 200, body: issue };
+    if (r.method === "POST" && p === "/repos/acme/product/issues/43/comments") return (comments++, { status: 201, body: { id: comments, html_url: `${issue.html_url}#issuecomment-${comments}` } });
+    if (r.method === "PATCH" && p === "/repos/acme/product/issues/43") return (patches++, { status: 403, body: { message: "Resource not accessible by integration" } });
+    return { status: 404, body: {} };
+  };
+  const evidence = { module: "kernel", version: "abc1234", reproduction: "1. run it", log: "boom" };
+  expect(await g.call("github_product_issue", { fingerprint: "product-bug:boot-loop", title: "Boot loop", body: "Still restarts.", evidence })).toEqual({ kind: "unknown" });
+  expect(comments).toBe(1);
+  expect(patches).toBe(1);
+  expect(await g.h.q("select state from core.writes where tool = 'github_product_issue'")).toEqual([{ state: "unknown" }]);
 }, 60_000);
 
 test("a plan whose read GitHub permanently refuses fails as plan_failed, while a transient vendor fault stays plan_unavailable", async () => {

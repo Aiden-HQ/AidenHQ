@@ -576,6 +576,7 @@ connections:
           routes:
             - POST /repos/[^/]+/[^/]+/actions/runs/\d+/rerun
       github_product_issue:
+        recheck: true
         signs: body
         verify:
           format: json

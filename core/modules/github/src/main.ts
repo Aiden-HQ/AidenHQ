@@ -9,7 +9,7 @@ import { maintainerReads, maintainerWrites, securityPrRepos, validateRepos } fro
 import { repoOf, unknownRepoHint } from "./known.ts";
 import { noteAnswer } from "./needs.ts";
 import { rates as shared, type Rates } from "./rate.ts";
-import { linkReads, productReads, productWrites } from "./product.ts";
+import { linkReads, productReads, productWrites, releaseProductSuccessor } from "./product.ts";
 import { reads as coreReads } from "./reads.ts";
 import { proveRepair, repairReads, repairWrites } from "./repair.ts";
 import { shareReads, shareWrites } from "./share.ts";
@@ -149,8 +149,15 @@ export function github(api: Api, rates: Rates = shared): ModuleDef {
       // GitHub's answer to a write sent with the sign-in: an organization's single sign-on or app restriction is a need the
       // owner is told, and a success clears it.
       answered: async (input, ctx) => {
-        const c = z.object({ connection: z.string(), status: z.number(), headers: z.record(z.string(), z.string()), body: z.string(), path: z.string() }).safeParse(input);
-        if (c.success && c.data.connection === CONNECTION) await noteAnswer(ctx, c.data.path, c.data);
+        const c = z.object({ connection: z.string(), tool: z.string(), status: z.number(), headers: z.record(z.string(), z.string()), body: z.string(), path: z.string() }).safeParse(input);
+        if (c.success && c.data.connection === CONNECTION) {
+          await noteAnswer(ctx, c.data.path, c.data);
+          // A definite 4xx to a create-issue request made no issue: release the one successor claim in that repository.
+          if (c.data.tool === "github_product_issue" && c.data.status >= 400 && c.data.status < 500) {
+            const at = c.data.path.match(/^\/repos\/([^/]+)\/([^/]+)\/issues$/);
+            if (at?.[1] && at[2]) await releaseProductSuccessor(ctx, at[1], at[2]);
+          }
+        }
         return {};
       },
       args: async (input, ctx) => {
