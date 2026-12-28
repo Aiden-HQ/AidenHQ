@@ -7,7 +7,7 @@ import { checkSummary, checksOf, decide, EXCEPTIONS, HOLD_LABEL, isHold, MergeSt
 import { openMemberComments } from "./member-comments.ts";
 import { reviewCommentId, threads } from "./reads.ts";
 import { MUTATIONS } from "./writes.ts";
-import { proveProductIssue, publicTerms, signedClean } from "./product.ts";
+import { proveProductIssue, publicTerms, recordProductSuccessor, signedClean } from "./product.ts";
 import { publicText } from "./scrub.ts";
 import { RateLimitedRead } from "./rate.ts";
 import { sweepable, sweepView } from "./sweep.ts";
@@ -1252,6 +1252,7 @@ const Created = z.looseObject({ number: z.number().int().positive() });
  *  never the attempt that happened to send it, such as a chat's self-task resuming an owner's decision). */
 export async function recordDelivered(tool: string, args: unknown, result: unknown, task: string | null, ctx: HostApi): Promise<void> {
   await announce(tool, args, result, ctx);
+  if (tool === "github_product_issue") return recordProductSuccessor(args, result, ctx);
   if (tool === "pr_hold") return recordLift(args, ctx);
   if (tool === "pr_approve") return recordApproval(args, result, ctx);
   if (tool !== "pr_open") return;

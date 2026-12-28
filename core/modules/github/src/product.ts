@@ -1,7 +1,7 @@
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { isMap, numberedRef, z, type HostApi } from "@aidenhq/core-sdk";
 import { noInstanceDetails, withoutInstanceDetails } from "@aidenhq/core-sdk/official";
-import { ISSUE_STATUS, isReopenBody, isReopenPatch, isReopenRequest, NAME, rawOf, Refused, reopenFor, reopenMatches, reopenPlan, request, type GitHub, type IssueStatus, type Reopen } from "./client.ts";
+import { HttpError, ISSUE_STATUS, isReopenBody, isReopenPatch, isReopenRequest, NAME, rawOf, Refused, reopenFor, reopenMatches, reopenPlan, request, type GitHub, type IssueStatus, type Reopen } from "./client.ts";
 import { cutText, noSecrets, ownerTerms, productPublic, REPORT_MAX, scrubModule, scrubProblems, scrubText, withoutSecrets } from "./scrub.ts";
 import { read, write, type Ctx, type Read, type Write } from "./tool.ts";
 
@@ -112,7 +112,7 @@ export async function instanceOrigin(ctx: HostApi): Promise<string | undefined> 
   return typeof instance === "string" ? instance : undefined;
 }
 
-type Hit = { number: number; html_url: string; state: string; state_reason?: string | null; body?: string | null };
+type Hit = { number: number; html_url: string; state: string; state_reason?: string | null | undefined; body?: string | null | undefined };
 
 const SEARCH_PAGE = 100;
 const SEARCH_MAX = 200;
@@ -185,6 +185,7 @@ const ProofReport = z.looseObject({
   url: z.string().optional(),
   state: z.string().optional(),
   reopened: z.boolean().optional(),
+  successor_of: z.number().int().positive().optional(),
   via: z.literal("comments_on").optional(),
 });
 const ProofPlan = z.looseObject({
@@ -226,6 +227,17 @@ function planTarget(plan: z.infer<typeof ProofPlan>): { owner: string; name: str
   return undefined;
 }
 
+/** The closed issue a plan opens a successor for, or undefined for every other plan (a comment on an open issue, a reopen, a new issue). */
+function successorTargetOf(rendered: unknown): number | undefined {
+  const p = ProofPlan.safeParse(rendered);
+  if (!p.success || p.data.report?.successor_of === undefined) return undefined;
+  const requests = p.data.requests ?? [];
+  if (requests.length !== 1) return undefined;
+  const req = requests[0];
+  if (!req || req.method !== "POST" || !/^\/repos\/[^/]+\/[^/]+\/issues$/.test(pathOf(req.path) ?? "")) return undefined;
+  return p.data.report.successor_of;
+}
+
 /** The remaining reopen request in an approved comment-then-reopen plan: its issue number and body, or undefined for any other shape. */
 function reopenFrom(plan: z.infer<typeof ProofPlan>, owner: string, name: string): { number: number; body: unknown } | undefined {
   const requests = plan.requests ?? [];
@@ -251,6 +263,169 @@ async function proofIssue(gh: GitHub, owner: string, name: string, number: numbe
   return issue.success ? { issue: issue.data, ...(got.app !== undefined ? { app: got.app } : {}) } : undefined;
 }
 
+// A successor issue opens with this visible link to the closed issue it replaces, and a hidden marker so a prepared body is
+// recognised as carrying it (and a report that merely quotes the wording is not). The link also names the repository the
+// successor is filed in, so delivery records the claim against the repository actually written, not a setting changed later.
+const recurrenceHeader = (repo: string, number: number): string => `**Recurrence of closed ${repo}#${number}** <!-- aidenhq:recurrence -->\n\n`;
+const RECURRENCE = /^\*\*Recurrence of closed ([A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100})#(\d+)\*\* <!-- aidenhq:recurrence -->\n\n/;
+const recurrenceOf = (body: string): { repo: string; number: number } | undefined => {
+  const m = RECURRENCE.exec(body);
+  return m && m[1] && m[2] ? { repo: m[1], number: Number(m[2]) } : undefined;
+};
+
+// How a report is placed for its fingerprint: a new issue, a comment on a match, a comment then reopen of a closed-completed
+// match, or (when this account can neither choose an open status nor reopen it) one linked successor.
+type Placement =
+  | { kind: "new" }
+  | { kind: "comment"; hit: Hit }
+  | { kind: "reopen"; hit: Hit; reopen: Exclude<Reopen, { rule: "none" }> }
+  | { kind: "successor"; hit: Hit };
+
+/** Successors this install already filed for the fingerprint, read directly so retries and concurrent calls dedupe to them
+ *  even before GitHub's search indexes them. */
+async function claimedIssues(ctx: HostApi, gh: GitHub, owner: string, name: string, fingerprint: string): Promise<Hit[]> {
+  const { rows } = await ctx.db.query("select issue from product_successors where repo = $1 and fingerprint = $2 and issue is not null order by issue", [`${owner}/${name}`.toLowerCase(), fingerprint]);
+  const out: Hit[] = [];
+  const carries = (text: unknown) => carriesFingerprint(text, fingerprint);
+  for (const row of rows) {
+    const number = Number(row.issue);
+    if (!Number.isInteger(number) || number <= 0) continue;
+    let got: { body: unknown };
+    try {
+      got = await rawOf(gh, `/repos/${owner}/${name}/issues/${number}`);
+    } catch (err) {
+      if (err instanceof HttpError && (err.status === 404 || err.status === 410)) continue;
+      throw err;
+    }
+    const issue = ProofIssue.safeParse(got.body);
+    if (!issue.success) continue;
+    if (carries(issue.data.body)) {
+      out.push(issue.data);
+      continue;
+    }
+    const found = await commentsMatch(gh, owner, name, number, carries);
+    if (found === undefined) throw new Refused(`#${number}: more than 2000 comments to check; cannot tell whether it carries ${fingerprint}`);
+    if (found.matched) out.push(issue.data);
+  }
+  return out;
+}
+
+/** Where a report with this fingerprint goes, from the issue carrying it and this account's reopen permissions. */
+async function placementOf(gh: GitHub, ctx: HostApi, owner: string, name: string, fingerprint: string): Promise<Placement> {
+  const all = await byFingerprint(gh, owner, name, fingerprint);
+  // A recorded successor read directly is fresher than GitHub's search copy of the same issue.
+  for (const known of await claimedIssues(ctx, gh, owner, name, fingerprint)) {
+    const at = all.findIndex((i) => i.number === known.number);
+    if (at >= 0) all[at] = known;
+    else all.push(known);
+  }
+  const hit = all.find((i) => i.state === "open") ?? [...all].sort((x, y) => y.number - x.number)[0];
+  if (!hit) return { kind: "new" };
+  if (hit.state !== "closed" || hit.state_reason !== "completed") return { kind: "comment", hit };
+  const base = `/repos/${owner}/${name}/issues/${hit.number}`;
+  const read = await rawOf(gh, base);
+  // A direct read is fresher than search: a reopened issue takes the comment path rather than a successor.
+  const got = ProofIssue.safeParse(read.body);
+  const live: Hit = got.success ? got.data : hit;
+  if (live.state !== "closed" || live.state_reason !== "completed") return { kind: "comment", hit: live };
+  const current = z.object({ status: ISSUE_STATUS, node_id: z.string().optional() }).safeParse(read.body);
+  const reopen = await reopenFor(gh, ctx, { owner, name, number: live.number, status: got.success ? got.data.status : current.data?.status, nodeId: got.success ? got.data.node_id : current.data?.node_id, app: read.app });
+  return reopen.rule === "none" ? { kind: "successor", hit: live } : { kind: "reopen", hit: live, reopen };
+}
+
+/** Claims the right to open the one successor for a closed target. A claim another call is still filing (`issue` unset and
+ *  younger than the claim lease, or a write with its mark still sending or delivered) makes this call wait; only a stale
+ *  claim with no such write is taken over. A recorded successor is cleared only after reading it again and finding it no
+ *  longer carries the fingerprint. */
+async function claimSuccessor(gh: GitHub, ctx: HostApi, owner: string, name: string, fingerprint: string, target: number, mark: string): Promise<"claimed" | "wait"> {
+  const repo = `${owner}/${name}`.toLowerCase();
+  for (let tries = 0; tries < 2; tries++) {
+    const existing = (await ctx.db.query("select issue, mark, claimed_at > now() - interval '15 minutes' as fresh from product_successors where repo = $1 and fingerprint = $2 and target = $3", [repo, fingerprint, target])).rows[0];
+    if (existing) {
+      if (existing.issue != null) {
+        const number = Number(existing.issue);
+        let carries = false;
+        try {
+          const got = await rawOf(gh, `/repos/${owner}/${name}/issues/${number}`);
+          const issue = ProofIssue.safeParse(got.body);
+          const has = (text: unknown) => carriesFingerprint(text, fingerprint);
+          if (issue.success) {
+            carries = has(issue.data.body);
+            if (!carries) {
+              const found = await commentsMatch(gh, owner, name, number, has);
+              // More than 2,000 comments without a match does not prove the fingerprint is absent: keep the claim.
+              if (found === undefined) return "wait";
+              carries = found.matched;
+            }
+          }
+        } catch (err) {
+          if (!(err instanceof HttpError && (err.status === 404 || err.status === 410))) throw err;
+        }
+        // A successor that landed after placement was read is used, not replaced: a retry finds it.
+        if (carries) return "wait";
+        const freed = await ctx.db.query("update product_successors set issue = null, mark = $4, claimed_at = now() where repo = $1 and fingerprint = $2 and target = $3 and issue = $5 returning target", [repo, fingerprint, target, mark, existing.issue]);
+        return freed.rowCount ? "claimed" : "wait";
+      }
+      // This exact write already holds the claim (a repeated check before the same send).
+      if (existing.mark === mark) return "claimed";
+      if (existing.fresh === true) return "wait";
+      // A write with this claim's mark still sending, its delivery unknown, or already delivered without its issue recorded
+      // is not abandoned: retain the claim until that write is proven delivered or not applied.
+      if (typeof existing.mark === "string" && existing.mark !== "") {
+        const contains = /[0-9a-f]{32}/.exec(existing.mark)?.[0] ?? existing.mark;
+        const found = { tools: ["github_product_issue"], contains };
+        if (await ctx.host("writes.pending", found)) return "wait";
+        if (await ctx.host("writes.unknown", found)) return "wait";
+        if (await ctx.host("writes.found", found)) return "wait";
+      }
+      const taken = await ctx.db.query("update product_successors set mark = $4, claimed_at = now() where repo = $1 and fingerprint = $2 and target = $3 and issue is null and mark is not distinct from $5 and claimed_at <= now() - interval '15 minutes' returning target", [repo, fingerprint, target, mark, existing.mark]);
+      return taken.rowCount ? "claimed" : "wait";
+    }
+    const inserted = await ctx.db.query("insert into product_successors (repo, fingerprint, target, mark) values ($1, $2, $3, $4) on conflict (repo, fingerprint, target) do nothing returning target", [repo, fingerprint, target, mark]);
+    if (inserted.rowCount) return "claimed";
+  }
+  return "wait";
+}
+
+const SuccessorArgs = z.looseObject({ fingerprint: z.string().min(1), body: z.string().min(1) });
+const SuccessorResult = z.looseObject({ successor_of: z.number().int().positive(), number: z.number().int().positive(), state: z.string().optional() });
+
+/** `hook:delivered`: a successor GitHub confirmed is recorded with its number, so retries and concurrent calls dedupe to it
+ *  before GitHub's search catches up. */
+export async function recordProductSuccessor(args: unknown, result: unknown, ctx: HostApi): Promise<void> {
+  const a = SuccessorArgs.safeParse(args);
+  const r = SuccessorResult.safeParse(result);
+  if (!a.success || !r.success || r.data.state !== "open") return;
+  const linked = recurrenceOf(a.data.body);
+  if (!linked || linked.number !== r.data.successor_of) return;
+  let fingerprint: string;
+  try {
+    fingerprint = normaliseFingerprint(a.data.fingerprint);
+  } catch {
+    return;
+  }
+  await ctx.db.query("update product_successors set issue = $4 where repo = $1 and fingerprint = $2 and target = $3 and issue is null", [linked.repo.toLowerCase(), fingerprint, r.data.successor_of, r.data.number]);
+}
+
+/** `hook:answered`: a definite 4xx answer to a create-issue request made no issue. Release only the claim belonging to
+ *  that write, named by its fingerprint and proof mark, so a corrected retry need not wait out the claim lease and another
+ *  in-flight successor in the same repository keeps its claim. */
+export async function releaseProductSuccessor(ctx: HostApi, owner: string, name: string, args: unknown): Promise<void> {
+  const a = z.looseObject({ fingerprint: z.string().min(1), body: z.string().min(1) }).safeParse(args);
+  if (!a.success) return;
+  let fingerprint: string;
+  try {
+    fingerprint = normaliseFingerprint(a.data.fingerprint);
+  } catch {
+    return;
+  }
+  const linked = recurrenceOf(a.data.body);
+  if (!linked || linked.repo.toLowerCase() !== `${owner}/${name}`.toLowerCase()) return;
+  const mark = reportMarkOf(a.data.body, fingerprint);
+  if (!mark) return;
+  await ctx.db.query("delete from product_successors where repo = $1 and fingerprint = $2 and target = $3 and mark = $4 and issue is null", [linked.repo.toLowerCase(), fingerprint, linked.number, mark]);
+}
+
 /** This write's mark from the paragraph just above the composed origin and fingerprint (never from text inside the report). */
 function reportMarkOf(body: string, fingerprint: string): string | undefined {
   const paragraphs = plainText(body).split(/\n[ \t]*\n/).map((p) => p.trim());
@@ -273,7 +448,7 @@ function reportMatcher(body: string, mark: string): (text: unknown) => boolean {
   };
 }
 
-type ProductResult = { deduplicated: boolean; number: number; url: string; state: string; reopened?: true; via?: "comments_on" };
+type ProductResult = { deduplicated: boolean; number: number; url: string; state: string; reopened?: true; successor_of?: number; via?: "comments_on" };
 type ProductProof = { state: "delivered"; result: ProductResult } | { state: "resume"; from: number };
 
 /** What a `github_product_issue` write whose answer was lost did: this write's signed report is on the resulting issue or
@@ -304,6 +479,7 @@ export async function proveProductIssue(args: unknown, rendered: unknown, c: Ctx
     url: report.url ?? issue.html_url,
     state: report.state ?? issue.state,
     ...(report.reopened === true ? { reopened: true as const } : {}),
+    ...(report.successor_of !== undefined ? { successor_of: report.successor_of } : {}),
     ...(report.via === "comments_on" ? { via: "comments_on" as const } : {}),
   });
   const proven = async (issue: ProofHit, app: string | undefined, number: number): Promise<ProductProof | undefined> => {
@@ -319,6 +495,12 @@ export async function proveProductIssue(args: unknown, rendered: unknown, c: Ctx
       const commentAt = typeof comments.created_at === "string" ? Date.parse(comments.created_at) : NaN;
       const closedAt = typeof issue.closed_at === "string" ? Date.parse(issue.closed_at) : NaN;
       return !Number.isNaN(commentAt) && !Number.isNaN(closedAt) && closedAt < commentAt ? { state: "resume", from: 1 } : undefined;
+    }
+    if (report.successor_of !== undefined) {
+      const linked = recurrenceOf(a.data.body);
+      return linked?.number === report.successor_of && linked.repo.toLowerCase() === `${owner}/${name}`.toLowerCase() && issue.state === "open" && matches(issue.body)
+        ? { state: "delivered", result: result(issue) }
+        : undefined;
     }
     const there = matches(issue.body) || (await commentsMatch(c.gh, owner, name, number, matches))?.matched === true;
     return there ? { state: "delivered", result: result(issue) } : undefined;
@@ -390,7 +572,7 @@ const COMPOSED = z.object({ ...REPORT, body: z.string().min(1).max(60_000) });
 
 export const productWrites: Record<string, Write> = {
   github_product_issue: write(
-    "Report a product defect on the product repo, the one way to report one (the github_product_repo setting; with `upstream`, the repository this install's release came from), signed by you. Deduped by `fingerprint`: the issue carrying it (an open one first, else the latest closed one) gets the report as a comment (deduplicated: true, with its state); an issue closed as completed is reopened after the comment when this account can reopen it (state: open, reopened: true), else the comment stands and the report is `{deduplicated: true, state: \"closed\"}` so a new issue can be filed; a not_planned or duplicate closure is left closed. Only a new fingerprint opens an issue with `title` (no label: the Maintainer triages it like any issue). Dedupe is the only limiter: every new defect is filed. A defect is AidenHQ itself misbehaving, with evidence: a tool that keeps failing (fingerprint `<connection>-<tool>-<code>`), a step only this server's host can run (host Docker, `sudo`, a root unit: where it is and why a sandbox cannot run it), a wake that was missed, or two failed attempts at one repair whose cause is AidenHQ. Where GitHub is not connected, `github_issue_link` makes the prefilled link instead. `comments_on` (`#600`, or `owner/name#600` naming the product repo) targets an existing open issue: the report is posted there whatever its fingerprint, and the fingerprint recorded so a later report with it dedupes to the same issue; a closed, missing or other-repo target is refused. The result says where it went: `deduplicated` (true, with the issue's `state`, when the report went to an existing issue as a comment), the issue's `number` (and its `url` when it was an existing one), and for `comments_on`, `via: \"comments_on\"`; beside them GitHub's own answer for the last write: a new or reopened issue's `html_url`, or a comment's `id` and `html_url` when the issue was only commented on. The report is `body` plus `evidence` (module, product version, reproduction, log lines), then opaque instance and agent ids and the fingerprint. The fingerprint is normalised before it is filed (lowercased, each run outside \`[a-z0-9-]\` one hyphen, cut past the schema's length with a hash so two long slugs stay distinct). Public to the product repo's readers and can't be edited or deleted from here, so this instance's own names and hosts, and emails, IPs, account and chat ids, uuids and credentials, are rewritten out of the title, body and evidence before it is sent; anything the rewrite cannot reach (a credential) is still refused: redact and file again.",
+    "Report a product defect on the product repo, the one way to report one (the github_product_repo setting; with `upstream`, the repository this install's release came from), signed by you. Deduped by `fingerprint`: the issue carrying it (an open one first, else the latest closed one) gets the report as a comment (deduplicated: true, with its state); an issue closed as completed is reopened after the comment when this account can choose an open status or reopen it (state: open, reopened: true); when it can neither, the module opens one open successor issue linked to the closed issue and carrying the same report and fingerprint (deduplicated: true, state: open, successor_of: the closed issue's number), so a recurrence always ends with an open issue; a not_planned or duplicate closure is left closed. Only a new fingerprint opens an issue with `title` (no label: the Maintainer triages it like any issue). Dedupe is the only limiter: every new defect is filed. A defect is AidenHQ itself misbehaving, with evidence: a tool that keeps failing (fingerprint `<connection>-<tool>-<code>`), a step only this server's host can run (host Docker, `sudo`, a root unit: where it is and why a sandbox cannot run it), a wake that was missed, or two failed attempts at one repair whose cause is AidenHQ. Where GitHub is not connected, `github_issue_link` makes the prefilled link instead. `comments_on` (`#600`, or `owner/name#600` naming the product repo) targets an existing open issue: the report is posted there whatever its fingerprint, and the fingerprint recorded so a later report with it dedupes to the same issue; a closed, missing or other-repo target is refused. The result says where it went: `deduplicated` (true, with the issue's `state`, when the report went to an existing issue as a comment or to a linked successor), the issue's `number` (and its `url` when it was an existing one), `successor_of` when a successor was opened for a closed issue, and for `comments_on`, `via: \"comments_on\"`; beside them GitHub's own answer for the last write: a new, reopened or successor issue's `html_url`, or a comment's `id` and `html_url` when the issue was only commented on. The report is `body` plus `evidence` (module, product version, reproduction, log lines), then opaque instance and agent ids and the fingerprint. The fingerprint is normalised before it is filed (lowercased, each run outside \`[a-z0-9-]\` one hyphen, cut past the schema's length with a hash so two long slugs stay distinct). Public to the product repo's readers and can't be edited or deleted from here, so this instance's own names and hosts, and emails, IPs, account and chat ids, uuids and credentials, are rewritten out of the title, body and evidence before it is sent; anything the rewrite cannot reach (a credential) is still refused: redact and file again.",
     COMPOSED,
     async (a, { gh, ctx }) => {
       const { repo, terms } = await product(ctx, a.upstream === true);
@@ -408,32 +590,61 @@ export const productWrites: Record<string, Write> = {
         if (t.state !== "open") throw new Refused(`comments_on #${number} is ${t.state ?? "not open"}: a report goes to an open issue`);
         return { requests: [request("POST", `/repos/${owner}/${name}/issues/${number}/comments`, { body: a.body })], report: { deduplicated: false, via: "comments_on", number, state: "open", ...(t.html_url ? { url: t.html_url } : {}) } };
       }
-      const all = await byFingerprint(gh, owner, name, a.fingerprint);
-      const hit = all.find((i) => i.state === "open") ?? [...all].sort((x, y) => y.number - x.number)[0];
-      // Reopen a completed closure after its comment (a failed comment leaves it closed); other closures stay closed.
-      const reopenWanted = hit !== undefined && hit.state === "closed" && hit.state_reason === "completed";
-      const base = hit === undefined ? "" : `/repos/${owner}/${name}/issues/${hit.number}`;
-      let reopen: Reopen | undefined;
-      const requests = hit ? [request("POST", `${base}/comments`, { body: a.body })] : [request("POST", `/repos/${owner}/${name}/issues`, { title: a.title, body: a.body })];
-      if (reopenWanted && hit) {
-        const read = await rawOf(gh, base);
-        // as: GitHub's documented issue answer.
-        const current = read.body as { status?: IssueStatus; node_id?: string };
-        reopen = await reopenFor(gh, ctx, { owner, name, number: hit.number, status: current.status, nodeId: current.node_id, app: read.app });
-        const plan = reopenPlan(reopen, base);
-        if (plan) requests.push(plan);
+      const placement = await placementOf(gh, ctx, owner, name, a.fingerprint);
+      const linked = recurrenceOf(a.body);
+      if (linked !== undefined && linked.repo.toLowerCase() !== `${owner}/${name}`.toLowerCase()) throw new Refused("the product repository changed while this report was prepared: call github_product_issue again");
+      if (placement.kind === "successor") {
+        const target = placement.hit.number;
+        if (linked?.number !== target) throw new Refused(`#${target} is closed as completed and cannot be reopened; this report was prepared without a successor link for it, so call github_product_issue again to file the linked successor`);
+        return {
+          requests: [request("POST", `/repos/${owner}/${name}/issues`, { title: a.title, body: a.body })],
+          report: { deduplicated: true, state: "open", successor_of: target },
+        };
       }
-      const reopened = reopen !== undefined && reopen.rule !== "none";
+      if (linked !== undefined && (placement.kind === "new" || placement.hit.number === linked.number)) throw new Refused(`#${linked.number} changed while this report was prepared: call github_product_issue again`);
+      if (placement.kind === "new") return { requests: [request("POST", `/repos/${owner}/${name}/issues`, { title: a.title, body: a.body })], report: { deduplicated: false } };
+      const base = `/repos/${owner}/${name}/issues/${placement.hit.number}`;
+      if (placement.kind === "comment") {
+        return {
+          requests: [request("POST", `${base}/comments`, { body: a.body })],
+          report: { deduplicated: true, number: placement.hit.number, state: placement.hit.state, url: placement.hit.html_url },
+        };
+      }
+      const reopen = reopenPlan(placement.reopen, base);
+      if (!reopen) throw new Refused(`#${placement.hit.number}: no reopen request could be planned`);
+      // Reopen a completed closure after its comment (a failed reopen leaves the write unknown, never recorded as open).
       return {
-        requests,
-        // Where it went: a hit's issue and state (a reopened issue's answer is its PATCH, else its new comment), or a new issue (its own number).
-        report: hit ? { deduplicated: true, number: hit.number, state: reopened ? "open" : hit.state, ...(reopened ? { reopened: true } : {}), url: hit.html_url } : { deduplicated: false },
+        requests: [request("POST", `${base}/comments`, { body: a.body }), reopen],
+        report: { deduplicated: true, number: placement.hit.number, state: "open", reopened: true, url: placement.hit.html_url },
       };
     },
     // What the reviewer approves and the kernel signs is the report as it will be posted: the fingerprint normalised, the
     // title and text with this instance's names and hosts rewritten out, and the privacy check on the scrubbed result (an
     // email, IP, id or credential the scrub cannot rewrite still refuses).
-    async (a, { ctx }) => {
+    async (a, { gh, ctx }, recheck, rendered) => {
+      // Right before sending, a planned successor claims its target and rechecks that the target still cannot be reopened;
+      // nothing was claimed while the write was only prepared, so a refused or cancelled write blocks no later one.
+      if (recheck) {
+        const linked = recurrenceOf(a.body);
+        if (!linked) return a;
+        // Only a plan that opens a successor claims the target. A report prepared as a successor whose plan switched to
+        // commenting on an already-open successor (another call filed it after preparation) is sent as that comment.
+        // Without its stored plan the report cannot be told from a comment, so refuse rather than claim or send blindly.
+        if (rendered === undefined) throw new Refused("the plan for this report is missing, so its successor cannot be checked: call github_product_issue again");
+        if (successorTargetOf(rendered) !== linked.number) return a;
+        const slash = linked.repo.indexOf("/");
+        const owner = linked.repo.slice(0, slash);
+        const name = linked.repo.slice(slash + 1);
+        const read = await rawOf(gh, `/repos/${owner}/${name}/issues/${linked.number}`);
+        const got = ProofIssue.safeParse(read.body);
+        if (!got.success || got.data.state !== "closed" || got.data.state_reason !== "completed") throw new Refused(`#${linked.number} is no longer closed as completed: call github_product_issue again`);
+        const reopen = await reopenFor(gh, ctx, { owner, name, number: linked.number, status: got.data.status, nodeId: got.data.node_id, app: read.app });
+        if (reopen.rule !== "none") throw new Refused(`#${linked.number} can now be reopened: call github_product_issue again`);
+        const mark = reportMarkOf(a.body, a.fingerprint);
+        if (!mark) throw new Refused("the report's proof mark is missing, so its successor cannot be deduplicated: nothing was filed");
+        if ((await claimSuccessor(gh, ctx, owner, name, a.fingerprint, linked.number, mark)) === "wait") throw new Refused(`a successor issue for #${linked.number} is already being filed; retry shortly`);
+        return a;
+      }
       const { repo, terms } = await product(ctx, a.upstream === true);
       const fingerprint = normaliseFingerprint(a.fingerprint);
       const effect = ctx.call.effectKey;
@@ -449,13 +660,18 @@ export const productWrites: Record<string, Write> = {
       // `module` is a slug, not prose: a rewrite to `[redacted]` would fail its schema, so it gets a schema-valid stand-in.
       const evidence = { ...a.evidence, module: scrubModule(a.evidence.module, terms), reproduction: cutText(clean(a.evidence.reproduction), REPORT_MAX.reproduction), log: cutText(clean(a.evidence.log), REPORT_MAX.log) };
       const report = reportBody({ ...a, title, body: text, evidence });
-      const body = `${report}\n\n${reportMark(effect)}\nOrigin: ${await originOf(ctx)}\n\n${fingerprint}`;
+      const reportOnly = `${report}\n\n${reportMark(effect)}\nOrigin: ${await originOf(ctx)}\n\n${fingerprint}`;
       // The raw fingerprint too: normalising `product-bug:192.168.1.10-unreachable` would hide the address from the IP check.
-      const hits = scrubProblems([a.fingerprint, fingerprint, title, body].join("\n"), terms);
+      const hits = scrubProblems([a.fingerprint, fingerprint, title, reportOnly].join("\n"), terms);
       if (hits.length) throw new Refused(`owner data can't go into a public issue; redact these and file again: ${hits.join("; ")}`);
       // The composed report, evidence included, as written and as GitHub shows it.
-      noSecrets(`${title}\n${body}`, "issue");
+      noSecrets(`${title}\n${reportOnly}`, "issue");
       if (a.comments_on !== undefined) commentsOnTarget(repo[0], repo[1], a.comments_on);
+      // A recurrence of a closed-completed issue this account cannot reopen opens a linked successor, so the signed report
+      // itself opens with the link to the closed issue.
+      const placement = a.comments_on === undefined ? await placementOf(gh, ctx, repo[0], repo[1], fingerprint) : undefined;
+      const head = placement?.kind === "successor" ? recurrenceHeader(repo.join("/"), placement.hit.number) : "";
+      const body = `${head}${reportOnly}`;
       // The product repo's threads are public: the instance's hosts and home paths in a log are taken out too (the same
       // rewrite the connector makes), so a report naming one files with it redacted rather than being refused. The scrubbed
       // fields are what the reviewer reads and the kernel signs, so the reviewer, the signature and the connector see one text.
@@ -502,7 +718,18 @@ export const productReads: Record<string, Read> = {
       const checkOne = async (raw: string, fingerprint: string, endsAt: number) => {
         try {
           const rows: StatusIssue[] = [];
-          const hits = await within(byFingerprint(gh, owner, name, fingerprint), endsAt - Date.now());
+          const hits = await within(
+            (async () => {
+              const found = await byFingerprint(gh, owner, name, fingerprint);
+              for (const known of await claimedIssues(ctx, gh, owner, name, fingerprint)) {
+                const at = found.findIndex((i) => i.number === known.number);
+                if (at >= 0) found[at] = known;
+                else found.push(known);
+              }
+              return found;
+            })(),
+            endsAt - Date.now(),
+          );
           if (hits === undefined) return { raw, why: "GitHub did not answer before the lookup's deadline" };
           for (const i of hits) {
             let fixed_in: string | undefined;

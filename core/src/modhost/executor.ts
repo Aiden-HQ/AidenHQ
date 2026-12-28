@@ -243,10 +243,11 @@ export function createExecutor(d: Deps): Executor {
   // Writes of one `serial` group: each one's recheck and send finish before the next one's recheck starts.
   const inSerial = serialQueue();
 
-  // A tool that declares `recheck`: its `hook:args` again, with the stored arguments, right before the first request. A
-  // refusal, a failure or any change sends nothing; it only ever vetoes, so what is sent stays what was decided.
+  // A tool that declares `recheck`: its `hook:args` again, with the stored arguments and the plan it is about to send, right
+  // before the first request. A refusal, a failure or any change sends nothing; it only ever vetoes, so what is sent stays
+  // what was decided.
   async function recheck(r: Row, m: LoadedModule): Promise<string | undefined> {
-    const out = await d.workers.invoke(m.name, "hook:args", { connection: r.connection, tool: r.tool, args: r.args, ...(r.account ? { account: r.account } : {}), recheck: true }, timeoutOf(r.connection), callOpts(r, m));
+    const out = await d.workers.invoke(m.name, "hook:args", { connection: r.connection, tool: r.tool, args: r.args, ...(r.rendered !== null ? { rendered: r.rendered } : {}), ...(r.account ? { account: r.account } : {}), recheck: true }, timeoutOf(r.connection), callOpts(r, m));
     if (!("ok" in out)) return `the last check before sending could not run, so nothing was sent: ${out.why}`;
     if (isMap(out.value) && typeof out.value.refuse === "string") return `no longer allowed, so nothing was sent: ${out.value.refuse}`;
     if (isMap(out.value) && "args" in out.value && !isDeepStrictEqual(out.value.args, r.args)) return "what this write does changed since it was decided, so nothing was sent: ask for it again";
@@ -264,7 +265,8 @@ export function createExecutor(d: Deps): Executor {
   async function answered(r: Row, answer: { status: number; headers: Record<string, string>; body: string; path: string }): Promise<void> {
     const m = d.registry.connection(r.connection)?.module;
     if (!m?.bundle) return;
-    const out = await d.workers.invoke(m.name, "hook:answered", { connection: r.connection, tool: r.tool, ...answer }, timeoutOf(r.connection), callOpts(r, m));
+    // The answer names the write's own arguments too, so a module can release what that write claimed (never another's).
+    const out = await d.workers.invoke(m.name, "hook:answered", { connection: r.connection, tool: r.tool, args: r.args, ...answer }, timeoutOf(r.connection), callOpts(r, m));
     if (!("ok" in out) && out.error !== "no_handler") log("error", "executor", `${r.connection}.${r.tool}'s hook:answered failed: ${out.why}`);
   }
 
