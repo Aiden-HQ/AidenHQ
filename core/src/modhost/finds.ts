@@ -106,6 +106,22 @@ export function findFns(d: { store: Store; ws: WorkspaceId; registry: Pick<Regis
         return rows.length > 0;
       },
     },
+    // Whether a write of the module's own connections by one of `tools` whose request names `contains` is in an unknown state:
+    // the vendor may or may not have acted, so an event or retry cannot be told from its effect.
+    "writes.unknown": {
+      db: true,
+      args: HostFns["writes.unknown"].args,
+      declared,
+      async run(call, args): Promise<boolean> {
+        const a = HostFns["writes.unknown"].args.parse(args);
+        const own = Object.keys(call.module.manifest.connections ?? {});
+        const { rows } = await d.store.pool.query(
+          "select 1 from core.writes w where w.workspace_id = $1 and w.connection = any($2) and w.tool = any($3) and w.state = 'unknown' and strpos(w.args::text, $4) > 0 limit 1",
+          [d.ws, own, a.tools, a.contains],
+        );
+        return rows.length > 0;
+      },
+    },
     // Whether text the module's source reports at `target` is the echo of one of its own connections' writes (N16): `own` once
     // that write's answer names the target and its text matches, `pending` while a write with that text is still being sent.
     "writes.echo": {
