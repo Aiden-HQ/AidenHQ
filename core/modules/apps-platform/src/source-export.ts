@@ -1,6 +1,6 @@
 import type { HostApi } from "@aidenhq/core-sdk";
 import { z } from "@aidenhq/core-sdk";
-import { checkScopes, cursorKeys, cursorToken, exportRowsSql, Filter, pick, readCursor, recordServed } from "./warehouse.ts";
+import { checkScopes, cursorKeys, cursorToken, exportRowsSql, Filter, pick, readCursor, recordServed, SOURCE_VIEW_MAX } from "./warehouse.ts";
 import { parse, who } from "./util.ts";
 
 // The bulk path for a large backlog: one call writes a bounded batch of a filtered view to a JSON Lines file in the calling
@@ -16,7 +16,7 @@ const EXPORT_BYTES_MIN = 256 * 1024;
 const EXPORT_BYTES_MAX = 32 * 1024 * 1024;
 
 const ExportArgs = Filter.extend({
-  view: z.string().max(100),
+  view: z.string().max(SOURCE_VIEW_MAX),
   rows: z.number().int().min(1).max(EXPORT_ROWS_MAX).optional(),
   bytes: z.number().int().min(EXPORT_BYTES_MIN).max(EXPORT_BYTES_MAX).optional(),
 }).strict();

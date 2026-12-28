@@ -22,6 +22,9 @@ const ROW_CHARS = 6_000;
 const SCHEMA_PART = "src_[a-z0-9_]+";
 const VIEW_PART = "[a-z_][a-z0-9_]*";
 const VIEW = new RegExp(`^(${SCHEMA_PART})\\.(${VIEW_PART})$`);
+export const SOURCE_VIEW_MAX = 100;
+// `<view>:<seq>[.<filter>]`: a view up to SOURCE_VIEW_MAX characters, an 18-digit seq and a 16-hex filter key.
+export const SOURCE_CURSOR_MAX = SOURCE_VIEW_MAX + 1 + 18 + 1 + 16;
 const ident = (s: string) => `"${s.replaceAll('"', '""')}"`;
 const rowText = (alias: string, chars = ROW_CHARS) => `left((to_jsonb(${alias}) - 'tsv')::text, ${chars})`;
 // Wraps a query whose rows are (n, r): r a row's JSON text, n its order. Postgres keeps a running byte total and sends r only
@@ -256,7 +259,7 @@ export async function checkScopes(ctx: HostApi, s: Stream, f: Filter, siblings: 
   if (bad.length) throw new Refused(`${s.schema}.${s.view}: nothing ingested for ${bad.join("; ")}. Filter only by values that exist (look them up with warehouse_query); nothing was read.`);
 }
 
-const NewArgs = Filter.extend({ view: z.string().max(100), limit: z.number().int().min(1).max(500).optional() }).strict();
+const NewArgs = Filter.extend({ view: z.string().max(SOURCE_VIEW_MAX), limit: z.number().int().min(1).max(500).optional() }).strict();
 
 /** Rows of a view new since the caller's own cursor for that filter; the caller acks the returned cursor once the rows are handled. */
 export async function sourceNew(input: unknown, ctx: HostApi): Promise<unknown> {
@@ -318,7 +321,7 @@ export async function sourceNew(input: unknown, ctx: HostApi): Promise<unknown> 
   };
 }
 
-const AckArgs = z.strictObject({ view: z.string().max(100), cursor: z.string().max(160) });
+const AckArgs = z.strictObject({ view: z.string().max(SOURCE_VIEW_MAX), cursor: z.string().max(SOURCE_CURSOR_MAX) });
 
 /** Moves the caller's own cursor over a view forward to the cursor source_new returned. It never touches another agent's. */
 export async function sourceAck(input: unknown, ctx: HostApi): Promise<{ view: string; cursor: string }> {
