@@ -232,7 +232,7 @@ export const dataDeclared: Record<string, { description: string; input_schema: u
     ),
   },
   source_ack: {
-    description: "Advance your cursor on a source view to the cursor source_new or source_export returned, once you have handled those rows. A filtered read has its own cursor: acking it never skips rows another filter has not read.",
+    description: "Advance your cursor on a source view to the cursor source_new or source_export returned, once you have handled those rows. Each cursor is bound to the exact view and filter of the source_new or source_export call that returned it: ack it only for that same view and filter, never reuse it across views or filters. A filtered read has its own cursor: acking it never skips rows another filter has not read. If ack is refused, fetch the requested view again with source_new (or source_export) and ack the cursor it returns.",
     input_schema: objectSchema({ view, cursor: { type: "string", maxLength: 40 } }, ["view", "cursor"]),
   },
 };

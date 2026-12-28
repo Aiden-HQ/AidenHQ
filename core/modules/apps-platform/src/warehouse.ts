@@ -313,6 +313,20 @@ export async function sourceNew(input: unknown, ctx: HostApi): Promise<unknown> 
 
 const AckArgs = z.strictObject({ view: z.string().max(100), cursor: z.string().max(40) });
 
+/** The view that served this cursor to the agent elsewhere, if one did: served_cursors is a high-watermark per view and filter, so a served position covering the cursor counts. */
+async function servedElsewhere(ctx: HostApi, o: { agent: string; view: string; filterKey: string; seq: string }): Promise<string | null> {
+  const { agent, view, filterKey, seq } = o;
+  const r = await ctx.db.query(
+    `select view from served_cursors
+     where agent = $1 and view <> $2 and filter_key = $3 and seq >= $4::bigint
+     order by (seq = $4::bigint) desc, seq asc, updated_at desc
+     limit 1`,
+    [agent, view, filterKey, seq],
+  );
+  const v = r.rows[0]?.view;
+  return v == null ? null : String(v);
+}
+
 /** Moves the caller's own cursor over a view forward to the cursor source_new returned. It never touches another agent's. */
 export async function sourceAck(input: unknown, ctx: HostApi): Promise<{ view: string; cursor: string }> {
   const a = parse(AckArgs, input, "source_ack");
@@ -320,17 +334,23 @@ export async function sourceAck(input: unknown, ctx: HostApi): Promise<{ view: s
   const { stream: s } = await pick(ctx, a.view);
   const m = TOKEN.exec(a.cursor);
   if (!m) throw new Refused("cursor must be the cursor source_new returned");
+  const seqText = m[1] ?? "";
+  const seq = Number(seqText);
+  const filterKey = m[2] ?? "";
+  const refuse = async (fallback: string): Promise<never> => {
+    const served = await servedElsewhere(ctx, { agent, view: a.view, filterKey, seq: seqText });
+    throw new Refused(served ? `cursor ${a.cursor} was served for ${served}, not ${a.view}; call source_new for ${a.view} and ack the cursor it returns` : fallback);
+  };
   // A cursor past the view's newest row is not a position in it: refuse it, so a bad ack can't wedge the read again.
   const top = await read(ctx, `SELECT max(seq) AS seq FROM ${ident(s.schema)}.${ident(s.view)}`);
   const newest = top[0]?.seq == null ? null : Number(top[0].seq);
-  if (newest === null || Number(m[1]) > newest) throw new Refused(`cursor is past the newest row in ${a.view}; pass the cursor source_new returned`);
-  const filterKey = m[2] ?? "";
+  if (newest === null || seq > newest) return refuse(`cursor is past the newest row in ${a.view}; pass the cursor source_new returned`);
   const served = await ctx.db.query("select seq from served_cursors where agent = $1 and view = $2 and filter_key = $3", [agent, a.view, filterKey]);
   const servedRaw = served.rows.length ? Number(served.rows[0]?.seq) : null;
   // A position above the view's newest row is stale (a seq reset): it guards nothing in this epoch, so it cannot authorise an ack.
   const servedSeq = servedRaw !== null && servedRaw <= newest ? servedRaw : null;
-  if (servedSeq !== null && Number(m[1]) > servedSeq) {
-    throw new Refused(`cursor is past what source_new served for ${a.view} (${filterKey ? `filter ${filterKey}` : "unfiltered"}); pass the cursor source_new returned`);
+  if (servedSeq !== null && seq > servedSeq) {
+    return refuse(`cursor is past what source_new served for ${a.view} (${filterKey ? `filter ${filterKey}` : "unfiltered"}); pass the cursor source_new returned`);
   }
   if (servedSeq === null) {
     // No read has served this cursor in this epoch: only a position the agent already acked may be repeated, so a warehouse_query read
@@ -338,8 +358,8 @@ export async function sourceAck(input: unknown, ctx: HostApi): Promise<{ view: s
     const cur = await ctx.db.query("select seq from cursors where agent = $1 and view = $2 and filter_key = $3", [agent, a.view, filterKey]);
     const storedRaw = cur.rows.length ? Number(cur.rows[0]?.seq) : null;
     const storedSeq = storedRaw !== null && storedRaw <= newest ? storedRaw : null;
-    if (storedSeq === null || Number(m[1]) > storedSeq) {
-      throw new Refused(`no source_new read has served a cursor for ${a.view} (${filterKey ? `filter ${filterKey}` : "unfiltered"}) yet; call source_new and ack the cursor it returns`);
+    if (storedSeq === null || seq > storedSeq) {
+      return refuse(`no source_new read has served a cursor for ${a.view} (${filterKey ? `filter ${filterKey}` : "unfiltered"}) yet; call source_new and ack the cursor it returns`);
     }
   }
   // Forward only, but a stored position already past the view's newest row (a seq reset or a foreign value) is replaced.

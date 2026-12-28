@@ -164,9 +164,13 @@ The apps-platform module (`core/modules/apps-platform/src/warehouse.ts`) gives a
   volume: a grant revoked before the write withholds the file, one revoked during the write removes the file it wrote, refuses
   the result and advances no cursor, and no connection or row lock is held across the write.
 - `source_ack(view, cursor)`: advances the cursor to what `source_new` or `source_export` returned, after the rows were
-  handled. A `source_export` cursor is its last exported row's `${seq}.${filter}` token, so one ack covers the whole batch;
-  only a complete file records its last row as served, so an interrupted or retried export advances nothing and repeats rows
-  at worst. Export files stay in the task's workspace until its volume is reclaimed or the agent removes them.
+  handled. Each cursor is bound to the exact view and filter of the call that returned it: it may only be acked for that
+  same view and filter, never reused across views or filters. A cross-view or wrong-filter ack is refused before any write,
+  and when the same agent was served that cursor for another view the refusal names the serving view and says to fetch the
+  requested view again with `source_new` and ack the cursor it returns. A `source_export` cursor is its last exported row's
+  `${seq}.${filter}` token, so one ack covers the whole batch; only a complete file records its last row as served, so an
+  interrupted or retried export advances nothing and repeats rows at worst. Export files stay in the task's workspace until
+  its volume is reclaimed or the agent removes them.
 
 The views `source_new` serves are the `VIEWS` table built from the contributed sources. Cursors live in `src_meta.cursor`, keyed
 by the agent's identity (the kernel's assertion, never a tool argument), the view and the filter (`filter_key`: empty when

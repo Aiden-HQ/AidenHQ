@@ -411,6 +411,80 @@ test("the warehouse reads as the agents' reader, and each agent keeps its own cu
   expect(await a.write("source_ack", { view: "src_test.messages", cursor: resumed.cursor }, fresh)).toEqual({ view: "src_test.messages", cursor: resumed.cursor });
 }, 120_000);
 
+test("source_ack refuses a cursor served for another view or filter, naming the serving view and writing no cursor", async () => {
+  const a = await dataWorld();
+  const agent = a.as("reader-bot");
+  const cursorRows = (who: string, view: string) =>
+    a.mod("select filter_key, seq::int as seq from <m>.cursors where agent = $1 and view = $2 order by filter_key", [who, view]);
+  const key = (channels: string[]) =>
+    createHash("sha256").update(JSON.stringify({ channels: [...new Set(channels)].sort(), repos: [], projects: [], q: "" })).digest("hex").slice(0, 16);
+  await a.db.owner.pool.query(
+    `create view src_test.messages_c20 as select channel_id, ts, user_id, text, deleted, baseline, seq from src_test.message where channel_id = 'C20'`,
+  );
+  await a.db.owner.pool.query(
+    `create view src_test.messages_c21 as select channel_id, ts, user_id, text, deleted, baseline, seq from src_test.message where channel_id = 'C21'`,
+  );
+  await a.db.owner.pool.query("grant select on src_test.messages_c20, src_test.messages_c21 to agents_open");
+  try {
+    for (const [channel, ts, text] of [["C20", "1", "m1"], ["C20", "2", "m2"], ["C21", "3", "m3"]] as const) await message(a, channel, ts, text);
+    // A cursor past the requested view's newest row, but served for another view, names the serving view.
+    const full = (await a.read("source_new", { view: "src_test.messages" }, agent)) as { cursor: string };
+    expect(full.cursor).toBe("3");
+    expect(await a.write("source_ack", { view: "src_test.messages_c20", cursor: full.cursor }, agent)).toMatchObject({
+      ok: false,
+      error: expect.stringContaining(`cursor 3 was served for src_test.messages, not src_test.messages_c20; call source_new for src_test.messages_c20 and ack the cursor it returns`),
+    });
+    expect(await cursorRows("reader-bot", "src_test.messages_c20")).toEqual([]);
+    expect(await cursorRows("reader-bot", "src_test.messages")).toEqual([]);
+
+    // A cursor within the requested view's range but never served for it still names the view that served it.
+    await a.db.owner.pool.query(
+      `create view src_test.messages_all as select channel_id, ts, user_id, text, deleted, baseline, seq from src_test.message`,
+    );
+    await a.db.owner.pool.query("grant select on src_test.messages_all to agents_open");
+    expect(await a.write("source_ack", { view: "src_test.messages_all", cursor: full.cursor }, agent)).toMatchObject({
+      ok: false,
+      error: expect.stringContaining(`cursor 3 was served for src_test.messages, not src_test.messages_all; call source_new for src_test.messages_all and ack the cursor it returns`),
+    });
+    expect(await cursorRows("reader-bot", "src_test.messages_all")).toEqual([]);
+
+    // More rows: the full view's served position (3) is now below its newest row (6), and another view served 6.
+    for (const [channel, ts, text] of [["C20", "4", "m4"], ["C20", "5", "m5"], ["C21", "6", "m6"]] as const) await message(a, channel, ts, text);
+    const c21 = (await a.read("source_new", { view: "src_test.messages_c21" }, agent)) as { cursor: string };
+    expect(c21.cursor).toBe("6");
+    expect(await a.write("source_ack", { view: "src_test.messages", cursor: c21.cursor }, agent)).toMatchObject({
+      ok: false,
+      error: expect.stringContaining(`cursor 6 was served for src_test.messages_c21, not src_test.messages; call source_new for src_test.messages and ack the cursor it returns`),
+    });
+    expect(await cursorRows("reader-bot", "src_test.messages")).toEqual([]);
+
+    // A filtered cursor whose filter key was not served for the requested view names the view that served it.
+    const c20 = (await a.read("source_new", { view: "src_test.messages_c20", channels: ["C20"] }, agent)) as { cursor: string };
+    expect(c20.cursor).toBe(`5.${key(["C20"])}`);
+    expect(await a.write("source_ack", { view: "src_test.messages", cursor: c20.cursor }, agent)).toMatchObject({
+      ok: false,
+      error: expect.stringContaining(`cursor ${c20.cursor} was served for src_test.messages_c20, not src_test.messages; call source_new for src_test.messages and ack the cursor it returns`),
+    });
+    expect(await cursorRows("reader-bot", "src_test.messages")).toEqual([]);
+
+    // An unfiltered cursor when only a filtered read was served is refused, as is a different filter's key.
+    const filterAgent = a.as("tracker-bot");
+    const filtered = (await a.read("source_new", { view: "src_test.messages", channels: ["C20"] }, filterAgent)) as { cursor: string };
+    expect(filtered.cursor).toBe(`5.${key(["C20"])}`);
+    expect(await a.write("source_ack", { view: "src_test.messages", cursor: String(filtered.cursor.split(".")[0]) }, filterAgent)).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("no source_new read has served a cursor for src_test.messages (unfiltered) yet"),
+    });
+    expect(await a.write("source_ack", { view: "src_test.messages", cursor: `5.${key(["C21"])}` }, filterAgent)).toMatchObject({
+      ok: false,
+      error: expect.stringContaining(`no source_new read has served a cursor for src_test.messages (filter ${key(["C21"])}) yet`),
+    });
+    expect(await cursorRows("tracker-bot", "src_test.messages")).toEqual([]);
+  } finally {
+    await a.db.owner.pool.query("drop view if exists src_test.messages_all, src_test.messages_c20, src_test.messages_c21");
+  }
+}, 120_000);
+
 test("a source_new projects filter reaches a canonical board key from either owner casing, while other scopes stay exact", async () => {
   const a = await dataWorld();
   await a.db.owner.pool.query(
