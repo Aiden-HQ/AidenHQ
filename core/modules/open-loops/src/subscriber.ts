@@ -102,15 +102,13 @@ async function adopt(q: Query, ctx: HostApi, t: Found, chase: Chase[]): Promise<
   const quietNext = first.getTime() > nowMs ? first : null;
   const dueNext = Number.isFinite(due) ? (due > nowMs ? new Date(due) : null) : undefined;
   const reopened = dueNext === undefined ? quietNext : dueNext && quietNext && quietNext.getTime() < dueNext.getTime() ? quietNext : dueNext;
+  await q("update obligations set claim = null, claim_until = null, decision = null where task_id = $1 and closed_at is not null", [t.task]);
   await q(
     `insert into obligations (task_id, number, key, conn, account, resource, conv, thread, url, party_name, party_addr, asked_at, due_at, next_at)
      values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
      on conflict (task_id) do update set closed_at = null, number = excluded.number, due_at = excluded.due_at,
        next_at = case when obligations.closed_at is not null then coalesce($15::timestamptz, now()) else obligations.next_at end,
-       fails = case when obligations.closed_at is not null then 0 else obligations.fails end,
-       claim = case when obligations.closed_at is not null then null else obligations.claim end,
-       claim_until = case when obligations.closed_at is not null then null else obligations.claim_until end,
-       decision = case when obligations.closed_at is not null then null else obligations.decision end`,
+       fails = case when obligations.closed_at is not null then 0 else obligations.fails end`,
     [t.task, t.number, f.key, str(origin.connection) ?? entry?.connection ?? null, str(origin.account) ?? str(ev.account) ?? null, parts.resource ?? null, conv ?? null,
       parts.thread ?? null, str(origin.url) ?? null, str(party.name) ?? null, str(party.address)?.toLowerCase() ?? null, askedAt.toISOString(), Number.isFinite(due) ? new Date(due).toISOString() : null, next.toISOString(), reopened?.toISOString() ?? null],
   );

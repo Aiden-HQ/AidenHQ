@@ -327,7 +327,7 @@ test("reopening a closed row clears its claim and schedules from now, or from a 
   await settled(x, "the future-due row exists", async () => Boolean(await obligation(x, "test:reopen-due")));
   await x.tx((w) => close(w, dueId, "done", { kind: "system" }));
   await settled(x, "the future-due loop closes", async () => Boolean((await obligation(x, "test:reopen-due")).closed_at));
-  await rows(x, "update mod_open_loops.obligations set fails = 3, claim = 'leftover', claim_until = now() + interval '1 hour' where key = $1", ["test:reopen-due"]);
+  await rows(x, "update mod_open_loops.obligations set fails = 3, claim = 'leftover', claim_until = now() + interval '1 hour', decision = '{\"outcome\":\"delivered\"}'::jsonb where key = $1", ["test:reopen-due"]);
   await x.tx((w) => reopen(w, dueId, { by: x.owner, authority: "owner" }));
   await settled(x, "the future-due loop reopens after its deadline", async () => {
     const row = await obligation(x, "test:reopen-due");
@@ -338,12 +338,13 @@ test("reopening a closed row clears its claim and schedules from now, or from a 
   expect(new Date(future.next_at).toISOString()).toBe(dueIso);
   expect(future.claim).toBeNull();
   expect(future.claim_until).toBeNull();
+  expect(future.decision).toBeNull();
 
   // A reopened loop whose ask is old and has no deadline is not left on the old ask date.
   await waitingOn(x, "reopen-now", { origin: { ...ORIGIN, at: "2026-12-01T09:00:00Z" }, counterparty: party });
   await settled(x, "the old-ask row exists", async () => Boolean(await obligation(x, "test:reopen-now")));
   // The task stays open while its row is closed, so repair reopens the row on the tick.
-  await rows(x, "update mod_open_loops.obligations set closed_at = now(), fails = 3, claim = 'leftover', claim_until = now() + interval '1 hour', next_at = now() - interval '1 hour' where key = $1", ["test:reopen-now"]);
+  await rows(x, "update mod_open_loops.obligations set closed_at = now(), fails = 3, claim = 'leftover', claim_until = now() + interval '1 hour', decision = '{\"outcome\":\"delivered\"}'::jsonb, next_at = now() - interval '1 hour' where key = $1", ["test:reopen-now"]);
   await tick(x, "reopen-now-1");
   await settled(x, "the old-ask row reopens", async () => {
     const row = await obligation(x, "test:reopen-now");
@@ -370,7 +371,7 @@ test("reopening a closed row clears its claim and schedules from now, or from a 
     due: overdueDay,
   });
   await settled(x, "the overdue-deadline row exists", async () => Boolean(await obligation(x, "test:reopen-overdue")));
-  await rows(x, "update mod_open_loops.obligations set closed_at = now(), next_at = now() + interval '2 days', fails = 2, claim = 'leftover', claim_until = now() + interval '1 hour' where key = $1", ["test:reopen-overdue"]);
+  await rows(x, "update mod_open_loops.obligations set closed_at = now(), next_at = now() + interval '2 days', fails = 2, claim = 'leftover', claim_until = now() + interval '1 hour', decision = '{\"outcome\":\"delivered\"}'::jsonb where key = $1", ["test:reopen-overdue"]);
   await tick(x, "reopen-overdue-1");
   await settled(x, "the overdue-deadline row reopens", async () => {
     const row = await obligation(x, "test:reopen-overdue");
@@ -413,7 +414,8 @@ test("reopening a closed loop resets its failures, while refiling an open loop k
     return row.closed_at == null && Number(row.fails) === 0;
   });
   const reopened = await obligation(x, "test:reopen");
-  await rows(x, "update mod_open_loops.obligations set fails = 4 where key = $1", ["test:reopen"]);
+  await rows(x, "update mod_open_loops.obligations set fails = 4, claim = 'held', claim_until = now() + interval '1 hour', decision = '{\"outcome\":\"waiting\"}'::jsonb where key = $1", ["test:reopen"]);
+  const held = await obligation(x, "test:reopen");
   const refile = (evidence: Dict) =>
     x.tx((w) =>
       createTask(w, {
@@ -429,6 +431,9 @@ test("reopening a closed loop resets its failures, while refiling an open loop k
   await settled(x, "the open row's deadline refreshes", async () => new Date((await obligation(x, "test:reopen")).due_at).toISOString() === "2026-12-02T00:00:00.000Z");
   const after = await obligation(x, "test:reopen");
   expect(after.fails).toBe(4);
+  expect(after.claim).toBe(held.claim);
+  expect(after.claim_until).toEqual(held.claim_until);
+  expect(after.decision).toEqual(held.decision);
   expect(new Date(after.next_at).getTime()).toBe(new Date(reopened.next_at).getTime());
 }, 180_000);
 
