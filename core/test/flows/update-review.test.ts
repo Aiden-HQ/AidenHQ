@@ -308,15 +308,15 @@ test("INSERT ... ON CONFLICT DO UPDATE SET clearings are declared from the updat
   await r(target);
   const section = sectionOf(asked[0]!);
   expect(section).toContain("core/modules/open-loops/src/subscriber.ts");
-  expect(section).toContain("- update set decision = null");
-  expect(section).toContain("- update set claim = case when obligations.closed_at is not null then null else obligations.claim end, decision = case when obligations.closed_at is not null then null else obligations.decision end");
-  expect(section).toContain("- update set claim = null");
-  expect(section).toContain("- update set due_at = null");
+  expect(section).toContain("- update obligations set decision = null");
+  expect(section).toContain("- update obligations set claim = case when obligations.closed_at is not null then null else obligations.claim end, decision = case when obligations.closed_at is not null then null else obligations.decision end");
+  expect(section).toContain("- update obligations set claim = null");
+  expect(section).toContain("- update obligations set due_at = null");
   expect(section).not.toContain("excluded.decision");
   expect(section).not.toContain("obligations.decision is null");
   expect(section).not.toContain("insert into obligations");
   expect(section).toContain("core/migrations/0013_conflict.sql");
-  expect(section).toContain("- update set decision = null;");
+  expect(section).toContain("- update obligations set decision = null;");
 });
 
 test("an ON CONFLICT clearing stays declared when a hunk edits an earlier line of the upsert", async () => {
@@ -338,7 +338,23 @@ test("an ON CONFLICT clearing stays declared when a hunk edits an earlier line o
   await r(target);
   const section = sectionOf(asked[0]!);
   expect(section).toContain("core/modules/open-loops/src/subscriber.ts");
-  expect(section).toContain("- update set decision = case when obligations.closed_at is not null then null else obligations.decision end");
+  expect(section).toContain("- update obligations set decision = case when obligations.closed_at is not null then null else obligations.decision end");
+});
+
+test("an upsert declaration names its target table and declares a deletion in its prefix", async () => {
+  const diff = addedMigration("core/migrations/0016_upsert_prefix.sql", [
+    "insert into archive with moved as (delete from records returning id) select id, null from moved on conflict (id) do update set note = null;",
+    'insert into "Core"."Audit" (id, note) values (1, null) on conflict (id) do update set note = null;',
+    "insert into archive (id, note) values (1, null) on conflict (id) do update set note = excluded.note;",
+  ]);
+  const { r, asked } = reviewer(verdict({ decision: "approve", reason_code: "clean", reason: "ordinary" }), diff);
+  await r(target);
+  const section = sectionOf(asked[0]!);
+  expect(section).toContain("core/migrations/0016_upsert_prefix.sql");
+  expect(section).toContain("- delete from records returning id) select id, null from moved on conflict (id) do");
+  expect(section).toContain("- update archive set note = null;");
+  expect(section).toContain('- update "Core"."Audit" set note = null;');
+  expect(section).not.toContain("excluded.note");
 });
 
 test("CASE results that assign NULL declare a clearing, while WHEN-only NULL checks and non-NULL results stay undeclared", async () => {
@@ -374,6 +390,35 @@ test("CASE results that assign NULL declare a clearing, while WHEN-only NULL che
   expect(section).not.toContain("|| 'x'");
   expect(section).not.toContain("rows.commented");
   expect(section).not.toContain("rows.quoted");
+});
+
+test("CASE without ELSE declares the implicit NULL result, while CASEs with ELSE and non-NULL results stay undeclared", async () => {
+  const diff = addedMigration("core/migrations/0017_case_implicit.sql", [
+    "update rows set decision = case when rows.active then rows.decision end where id = 1;",
+    "update rows set decision = case when rows.active then 'kept' end where id = 2;",
+    "update rows set decision = case rows.state when 'closed' then 'kept' end where id = 3;",
+    "update rows set decision = case when rows.active then 'kept' end::text where id = 4;",
+    "update rows set decision = case when rows.active then case when rows.pending then 'a' else 'b' end end where id = 5;",
+    "update rows set decision = case when rows.active then 'kept' else null end where id = 6;",
+    "update rows set decision = case when rows.active then 'kept' else 'other' end where id = 7;",
+    "update rows set decision = case when rows.active then rows.decision else rows.other end where id = 8;",
+    "update rows set decision = case when rows.active then 'kept' end || 'x' where id = 9;",
+    "update rows set decision = case when rows.active then case when rows.pending then 'a' else 'b' end else 'c' end where id = 10;",
+  ]);
+  const { r, asked } = reviewer(verdict({ decision: "approve", reason_code: "clean", reason: "ordinary" }), diff);
+  await r(target);
+  const section = sectionOf(asked[0]!);
+  expect(section).toContain("core/migrations/0017_case_implicit.sql");
+  expect(section).toContain("- update rows set decision = case when rows.active then rows.decision end where id = 1;");
+  expect(section).toContain("- update rows set decision = case when rows.active then 'kept' end where id = 2;");
+  expect(section).toContain("- update rows set decision = case rows.state when 'closed' then 'kept' end where id = 3;");
+  expect(section).toContain("- update rows set decision = case when rows.active then 'kept' end::text where id = 4;");
+  expect(section).toContain("- update rows set decision = case when rows.active then case when rows.pending then 'a' else 'b' end end where id = 5;");
+  expect(section).toContain("- update rows set decision = case when rows.active then 'kept' else null end where id = 6;");
+  expect(section).not.toContain("where id = 7;");
+  expect(section).not.toContain("where id = 8;");
+  expect(section).not.toContain("where id = 9;");
+  expect(section).not.toContain("where id = 10;");
 });
 
 test("changed migrations declare UPDATE clears from hunk context, while ordinary updates and WHERE null checks are not", async () => {

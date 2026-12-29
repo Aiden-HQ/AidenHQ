@@ -21,6 +21,7 @@ const DATA_DELETION_START = /^(?:delete\s+from|truncate|drop\s+(?:table|schema)|
 const PROCEDURAL_SQL = /^(?:do|create\s+(?:or\s+replace\s+)?(?:function|procedure))\b/i;
 const DYNAMIC_SQL = /\bexecute\b|\bformat\s*\(/i;
 const SQL_STATEMENT_START = /^(?:delete\s+from\s+[\w"\[`$]|truncate\s+(?:only\s+|table\s+)?[\w"\[`$]|drop\s+(?:table|schema)\s+(?:if\s+exists\s+)?[\w"\[`$]|alter\s+table\s+[\w"\[`$]|update\s+[\w"\[`$]|with\s+[\w"\[`$]|do\s+[\w$'"]|create\s+(?:or\s+replace\s+)?(?:function|procedure)\b)/i;
+const INSERT_TARGET = /^\s*insert\s+into\s+(?:only\s+)?((?:"[^"]+"|[A-Za-z_][\w$]*)(?:\s*\.\s*(?:"[^"]+"|[A-Za-z_][\w$]*))*)/i;
 const STATEMENT_MAX = 1_000;
 const COMPACT_MAX = 160;
 const DELETIONS_MAX = 20_000;
@@ -318,6 +319,7 @@ function caseClearsNull(code: string, text: string, at: number): boolean {
   let nested = 0;
   let result = -1;
   let clears = false;
+  let hasElse = false;
   const check = (end: number) => {
     if (result >= 0 && isNullValue(code.slice(result, end), text.slice(result, end))) clears = true;
     result = -1;
@@ -333,11 +335,12 @@ function caseClearsNull(code: string, text: string, at: number): boolean {
     else if (word === "end") {
       if (nested === 0) {
         check(i);
-        return clears && castsOnly(code.slice(end), text.slice(end));
+        return (clears || !hasElse) && castsOnly(code.slice(end), text.slice(end));
       }
       nested--;
     } else if (nested === 0 && (word === "then" || word === "else" || word === "when")) {
       check(i);
+      if (word === "else") hasElse = true;
       if (word !== "when") result = end;
     }
     i = end;
@@ -480,7 +483,7 @@ function bodyDeletions(sql: string, base: number): SqlDeletion[] {
       const text = squash(chunk.text.slice(match.index));
       if (DATA_DELETION_START.test(text)) out.push({ text, start: chunk.start + match.index, end: chunk.end });
     } else if (updateAt !== undefined) {
-      out.push({ text: squash(chunk.text.slice(updateAt)), start: chunk.start + updateAt, end: chunk.end });
+      out.push({ text: upsertUpdate(chunk.text.slice(0, updateAt), chunk.text.slice(updateAt)), start: chunk.start + updateAt, end: chunk.end });
     }
     if (DYNAMIC_SQL.test(chunk.code)) {
       for (const body of chunk.dollars) out.push(...bodyDeletions(body.text, body.start));
@@ -488,6 +491,13 @@ function bodyDeletions(sql: string, base: number): SqlDeletion[] {
     }
   }
   return out;
+}
+
+function upsertUpdate(prefix: string, updateText: string): string {
+  const update = squash(updateText);
+  const target = INSERT_TARGET.exec(prefix)?.[1];
+  if (!target) return update;
+  return update.replace(/^(\w+)/, (word) => `${word} ${target}`);
 }
 
 function sqlDeletions(sql: string, base: number): SqlDeletion[] {
@@ -502,7 +512,12 @@ function sqlDeletions(sql: string, base: number): SqlDeletion[] {
       for (const body of chunk.dollars) out.push(...bodyDeletions(body.text, body.start));
       if (!chunk.dollars.length) for (const body of chunk.quotes) out.push(...bodyDeletions(body.text, body.start));
     } else if (updateAt !== undefined && !SQL_STATEMENT_START.test(statement) && /\bdo\s*$/i.test(chunk.code.slice(0, updateAt))) {
-      out.push({ text: squash(chunk.text.slice(updateAt)), start, end: chunk.end });
+      const prefix = chunk.code.slice(0, updateAt);
+      const prefixDeletion = DATA_DELETION.exec(prefix);
+      if (prefixDeletion) {
+        out.push({ text: squash(chunk.text.slice(prefixDeletion.index, updateAt)), start: chunk.start + prefixDeletion.index, end: chunk.end });
+      }
+      out.push({ text: upsertUpdate(chunk.text.slice(0, updateAt), chunk.text.slice(updateAt)), start, end: chunk.end });
     } else if (DATA_DELETION.test(chunk.code) || updateAt !== undefined) {
       out.push({ text: statement, start, end: chunk.end });
     }
