@@ -317,6 +317,28 @@ test("INSERT ... ON CONFLICT DO UPDATE SET clearings are declared from the updat
   expect(section).toContain("- update set decision = null;");
 });
 
+test("an ON CONFLICT clearing stays declared when a hunk edits an earlier line of the upsert", async () => {
+  const diff = [
+    "diff --git a/core/modules/open-loops/src/subscriber.ts b/core/modules/open-loops/src/subscriber.ts",
+    "index 1111111..2222222 100644",
+    "--- a/core/modules/open-loops/src/subscriber.ts",
+    "+++ b/core/modules/open-loops/src/subscriber.ts",
+    "@@ -1,6 +1,6 @@",
+    " await q(`",
+    "   insert into obligations (task_id, decision)",
+    "-  values ($1, $2)",
+    "+  values ($1, $3)",
+    "   on conflict (task_id) do update set",
+    "     decision = case when obligations.closed_at is not null then null else obligations.decision end",
+    " `, [task, decision]);",
+  ].join("\n") + "\n";
+  const { r, asked } = reviewer(verdict({ decision: "approve", reason_code: "clean", reason: "ordinary" }), diff);
+  await r(target);
+  const section = sectionOf(asked[0]!);
+  expect(section).toContain("core/modules/open-loops/src/subscriber.ts");
+  expect(section).toContain("- update set decision = case when obligations.closed_at is not null then null else obligations.decision end");
+});
+
 test("CASE results that assign NULL declare a clearing, while WHEN-only NULL checks and non-NULL results stay undeclared", async () => {
   const diff = addedMigration("core/migrations/0012_case_clears.sql", [
     "update rows set decision = case when rows.closed_at is not null then null else rows.decision end where id = 1;",
@@ -331,6 +353,7 @@ test("CASE results that assign NULL declare a clearing, while WHEN-only NULL che
     "update rows set decision = case when rows.closed_at is not null then null else rows.decision end || 'x' where id = 10;",
     "-- update rows set decision = case when rows.commented then null else rows.decision end;",
     "update rows set note = $$case when rows.quoted then null else rows.decision end$$ where id = 11;",
+    "update rows set decision = case when rows.old_decision is distinct from rows.decision then null else rows.decision end where id = 12;",
   ]);
   const { r, asked } = reviewer(verdict({ decision: "approve", reason_code: "clean", reason: "ordinary" }), diff);
   await r(target);
@@ -342,6 +365,7 @@ test("CASE results that assign NULL declare a clearing, while WHEN-only NULL che
   expect(section).toContain("- update rows set decision = case when rows.closed_at is not null then (case when rows.pending then null else rows.decision end) else rows.decision end where id = 4;");
   expect(section).toContain("- update rows set decision = case when rows.closed_at is not null then null else rows.decision end::text where id = 5;");
   expect(section).toContain("- update rows set decision = case rows.state when 'closed' then null else rows.decision end where id = 6;");
+  expect(section).toContain("- update rows set decision = case when rows.old_decision is distinct from rows.decision then null else rows.decision end where id = 12;");
   expect(section).not.toContain("rows.decision is null");
   expect(section).not.toContain("then 'a' else 'b'");
   expect(section).not.toContain("case when a then null else b end");

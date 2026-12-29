@@ -375,6 +375,7 @@ function assignsNull(code: string, text: string, tupleTarget: boolean): boolean 
 
 function setAssignsNull(code: string, text: string, from: number): boolean {
   let depth = 0;
+  let cases = 0;
   let firstNonSpace = "";
   let eq = -1;
   let i = from;
@@ -413,7 +414,9 @@ function setAssignsNull(code: string, text: string, from: number): boolean {
     if (isIdentStart(c) && !isIdentPart(code.charAt(i - 1))) {
       const end = wordEnd(code, i);
       const word = code.slice(i, end).toLowerCase();
-      if (word === "where" || word === "from" || word === "returning") return clears(i);
+      if (word === "case") cases++;
+      else if (word === "end" && cases > 0) cases--;
+      else if (cases === 0 && (word === "where" || word === "from" || word === "returning")) return clears(i);
       i = end;
       continue;
     }
@@ -498,7 +501,7 @@ function sqlDeletions(sql: string, base: number): SqlDeletion[] {
       for (const body of chunk.dollars) out.push(...bodyDeletions(body.text, body.start));
       if (!chunk.dollars.length) for (const body of chunk.quotes) out.push(...bodyDeletions(body.text, body.start));
     } else if (updateAt !== undefined && /^insert\s+into\b/i.test(statement) && /\bdo\s*$/i.test(chunk.code.slice(0, updateAt))) {
-      out.push({ text: squash(chunk.text.slice(updateAt)), start: chunk.start + updateAt, end: chunk.end });
+      out.push({ text: squash(chunk.text.slice(updateAt)), start, end: chunk.end });
     } else if (DATA_DELETION.test(chunk.code) || updateAt !== undefined) {
       out.push({ text: statement, start, end: chunk.end });
     }
