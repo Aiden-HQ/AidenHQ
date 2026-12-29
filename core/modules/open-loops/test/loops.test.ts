@@ -10,7 +10,7 @@ import { AgentId, type TaskId } from "../../../src/kinds/index.ts";
 import { consumerGate } from "../../../src/runtime/index.ts";
 import type { ToolResult } from "../../../src/writes/index.ts";
 import { attachFiling, attachFilingToTask, close, comment, createTask, fleetStatus, reopen } from "../../../src/work/index.ts";
-import type { HostWorld } from "../../../test/modhost-world.ts";
+import { holdModule, type HostWorld } from "../../../test/modhost-world.ts";
 import { moduleDb, strictModuleApi } from "../../../test/module-strict.ts";
 import { until } from "../../../test/until.ts";
 import { handle } from "../src/subscriber.ts";
@@ -603,6 +603,7 @@ test("withdrawing a shared draft clears and re-chases the other open loops in th
     const [done] = await asAgent(x, [{ tool: "loop_decide", args: { claim: sameClaim, rev: loop.rev, key: loop.key, outcome: "chased", draft: "d-same" } }]);
     expect(done?.settled).toBe(true);
   }
+  await holdModule(x, "open-loops");
   await deliveredItem(x, { source: "google_workspace", connection: "google_workspace", kind: "message", at: laterIso(), body: { thread: "t-same", id: "m-same-1", author: "sam@example.test", text: "Sending it now." } });
   const claimAgain = String((await claimed(x, "test:same-a")).claim);
   expect((await obligation(x, "test:same-b")).claim).toBe(claimAgain);
