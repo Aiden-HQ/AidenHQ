@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { createUpdateReviewer, githubDiff, ownerUpdates, reviewUpdate, updateRefusals, type UpdateTarget } from "../../src/lifecycle/index.ts";
 import { WorkspaceId } from "../../src/kinds/index.ts";
 import { withDb } from "../harness.ts";
@@ -317,6 +318,19 @@ test("INSERT ... ON CONFLICT DO UPDATE SET clearings are declared from the updat
   expect(section).not.toContain("insert into obligations");
   expect(section).toContain("core/migrations/0013_conflict.sql");
   expect(section).toContain("- update obligations set decision = null;");
+});
+
+test("the Open Loops reopen clearing is declared as an anchored UPDATE for older reviewers", async () => {
+  const path = "core/modules/open-loops/src/subscriber.ts";
+  const source = readFileSync(new URL("../../modules/open-loops/src/subscriber.ts", import.meta.url), "utf8").trimEnd().split("\n");
+  const { r, asked } = reviewer(verdict({ decision: "approve", reason_code: "clean", reason: "ordinary" }), addedMigration(path, source));
+  await r(target);
+  const section = sectionOf(asked[0]!);
+  expect(section).toContain(path);
+  expect(section).toContain("- update obligations set claim = null, claim_until = null, decision = null where task_id = $1 and closed_at is not null");
+  expect(section).not.toContain("claim = case when obligations.closed_at");
+  expect(section).not.toContain("claim_until = case when obligations.closed_at");
+  expect(section).not.toContain("decision = case when obligations.closed_at");
 });
 
 test("an ON CONFLICT clearing stays declared when a hunk edits an earlier line of the upsert", async () => {
