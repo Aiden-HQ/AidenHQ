@@ -107,7 +107,7 @@ services:
     volume: true
     limits: { memory: 1g, cpus: 1 }
   node-exporter:
-    image: ghcr.io/aiden-hq/monitoring-node-exporter@sha256:c64813deb96799a16c747330ff24280733d12f30166ab76f4a22edfe24493f80
+    image: ghcr.io/aiden-hq/monitoring-node-exporter@sha256:40704e3767cb5eb1ec4e1fd6f34ebaf69f93d9176f6d0cc57eafcf21a5961fdb
     port: 9100
     command:
       - --path.rootfs=/host
