@@ -296,6 +296,7 @@ test("INSERT ... ON CONFLICT DO UPDATE SET clearings are declared from the updat
       'await q("insert into obligations (task_id, decision) values ($1, $2) on conflict (task_id) do update set decision = null", [task, decision]);',
       'await q("insert into obligations (task_id, claim, decision) values ($1, $2, $3) on conflict (task_id) do update set claim = case when obligations.closed_at is not null then null else obligations.claim end, decision = case when obligations.closed_at is not null then null else obligations.decision end", [task, claim, decision]);',
       'await q("insert into obligations (task_id, claim) values ($1, $2) on conflict (task_id) do /* reopen */ update set claim = null", [task, claim]);',
+      'await q("insert into obligations (task_id, due_at) values ($1, $2) " + "on conflict (task_id) do update set due_at = null", [task, dueAt]);',
       'await q("insert into obligations (task_id, decision) values ($1, $2) on conflict (task_id) do update set decision = excluded.decision", [task, decision]);',
       'await q("insert into obligations (task_id, decision) values ($1, $2) on conflict (task_id) do update set decision = case when obligations.decision is null then \'x\' else \'y\' end", [task, decision]);',
     ]),
@@ -310,6 +311,7 @@ test("INSERT ... ON CONFLICT DO UPDATE SET clearings are declared from the updat
   expect(section).toContain("- update set decision = null");
   expect(section).toContain("- update set claim = case when obligations.closed_at is not null then null else obligations.claim end, decision = case when obligations.closed_at is not null then null else obligations.decision end");
   expect(section).toContain("- update set claim = null");
+  expect(section).toContain("- update set due_at = null");
   expect(section).not.toContain("excluded.decision");
   expect(section).not.toContain("obligations.decision is null");
   expect(section).not.toContain("insert into obligations");

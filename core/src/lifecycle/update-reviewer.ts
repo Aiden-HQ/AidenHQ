@@ -20,6 +20,7 @@ const DATA_DELETION = /\b(?:delete\s+from|truncate|drop\s+(?:table|schema)|alter
 const DATA_DELETION_START = /^(?:delete\s+from|truncate|drop\s+(?:table|schema)|alter\s+table\b[^;]*?\bdrop\s+column)\b/i;
 const PROCEDURAL_SQL = /^(?:do|create\s+(?:or\s+replace\s+)?(?:function|procedure))\b/i;
 const DYNAMIC_SQL = /\bexecute\b|\bformat\s*\(/i;
+const SQL_STATEMENT_START = /^(?:delete\s+from\s+[\w"\[`$]|truncate\s+(?:only\s+|table\s+)?[\w"\[`$]|drop\s+(?:table|schema)\s+(?:if\s+exists\s+)?[\w"\[`$]|alter\s+table\s+[\w"\[`$]|update\s+[\w"\[`$]|with\s+[\w"\[`$]|do\s+[\w$'"]|create\s+(?:or\s+replace\s+)?(?:function|procedure)\b)/i;
 const STATEMENT_MAX = 1_000;
 const COMPACT_MAX = 160;
 const DELETIONS_MAX = 20_000;
@@ -500,7 +501,7 @@ function sqlDeletions(sql: string, base: number): SqlDeletion[] {
     } else if (PROCEDURAL_SQL.test(statement)) {
       for (const body of chunk.dollars) out.push(...bodyDeletions(body.text, body.start));
       if (!chunk.dollars.length) for (const body of chunk.quotes) out.push(...bodyDeletions(body.text, body.start));
-    } else if (updateAt !== undefined && /^insert\s+into\b/i.test(statement) && /\bdo\s*$/i.test(chunk.code.slice(0, updateAt))) {
+    } else if (updateAt !== undefined && !SQL_STATEMENT_START.test(statement) && /\bdo\s*$/i.test(chunk.code.slice(0, updateAt))) {
       out.push({ text: squash(chunk.text.slice(updateAt)), start, end: chunk.end });
     } else if (DATA_DELETION.test(chunk.code) || updateAt !== undefined) {
       out.push({ text: statement, start, end: chunk.end });
@@ -513,8 +514,6 @@ type HunkLine = { text: string; added: boolean };
 type DeletionFile = { path: string; statements: string[]; start: number; end: number };
 type DecodedString = { text: string[]; starts: number[]; ends: number[] };
 type StringLiteral = { text: string; starts: number[]; ends: number[]; open: number; close: number };
-
-const SQL_STATEMENT_START = /^(?:delete\s+from\s+[\w"\[`$]|truncate\s+(?:only\s+|table\s+)?[\w"\[`$]|drop\s+(?:table|schema)\s+(?:if\s+exists\s+)?[\w"\[`$]|alter\s+table\s+[\w"\[`$]|update\s+[\w"\[`$]|with\s+[\w"\[`$]|do\s+[\w$'"]|create\s+(?:or\s+replace\s+)?(?:function|procedure)\b)/i;
 
 function anchoredDeletions(deletions: SqlDeletion[]): SqlDeletion[] {
   return deletions.filter((deletion) => SQL_STATEMENT_START.test(deletion.text));
