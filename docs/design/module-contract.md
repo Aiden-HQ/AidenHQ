@@ -112,3 +112,7 @@ one refuses that name until it is renamed. A module's data lives in `mod_<name>`
 - Module API 3.33 adds `tasks.find`'s `owner_open: true`: every open task the owner holds, whoever filed it.
 - Module API 3.34 adds the host function `writes.unknown`: whether a module's own write of one of the named tools whose
   arguments contain a given text is in an unknown state (the vendor may or may not have acted).
+- Module API 3.35 adds an optional `preserve(scope, requiredBy?)` callback to a source's `scopes()`: it reports scope names or
+  delimiter-ended prefixes whose vendor listing was incomplete, with the policy that would apply if it succeeded, so the
+  kernel keeps the matching existing scopes untouched or retires them when the owner's policy no longer needs them
+  (`docs/design/sources.md`).

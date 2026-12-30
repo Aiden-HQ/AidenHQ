@@ -749,6 +749,62 @@ test("connect, disconnect and reconnect run through the scheduler", () =>
     expect(v.log.filter((l) => l.startsWith("fetch:")).length).toBe(fetches);
   }), 30_000);
 
+test("an incomplete scope listing keeps existing scopes under its preserved names or prefixes and settles them on a later listing", () =>
+  run(
+    {
+      scopes: [
+        { scope: "keep:a", retire: "keep", requiredBy: ["intake"] },
+        { scope: "keep:b", retire: "keep", requiredBy: ["intake"] },
+        { scope: "keep:b2", retire: "keep", requiredBy: ["intake"] },
+        { scope: "pref:x", retire: "keep", requiredBy: ["intake"] },
+        { scope: "gone:c", retire: "keep", requiredBy: ["intake"] },
+      ],
+    },
+    async (s, v) => {
+      await s.connect();
+      for (const scope of ["keep:a", "keep:b", "keep:b2", "pref:x", "gone:c"]) await s.idle(scope);
+      const declared = v.scopes;
+      v.calls.scopes = async () => ({ scopes: declared.filter((d) => d.scope === "keep:a"), preserve: [{ scope: "keep:b" }, { scope: "pref:" }] });
+      await s.api.reconcile(s.w.ws, "test", "acct");
+      expect((await s.scope("keep:a")).state).toBe("live");
+      expect((await s.scope("keep:b")).state).toBe("live");
+      expect((await s.scope("pref:x")).state).toBe("live");
+      expect((await s.scope("keep:b2")).state).toBe("retired");
+      expect((await s.scope("gone:c")).state).toBe("retired");
+      // A complete listing without keep:b or pref:x now retires both.
+      v.calls.scopes = async () => ({ scopes: declared.filter((d) => d.scope === "keep:a"), preserve: [] });
+      await s.api.reconcile(s.w.ws, "test", "acct");
+      expect((await s.scope("keep:b")).state).toBe("retired");
+      expect((await s.scope("pref:x")).state).toBe("retired");
+    },
+  ), 30_000);
+
+test("a preserved scope still retires when the owner's ingestion policy no longer needs it", () =>
+  run(
+    {
+      bulk: true,
+      scopes: [
+        { scope: "keep:a", retire: "keep", requiredBy: ["intake"] },
+        { scope: "bulk:a", retire: "keep" },
+      ],
+    },
+    async (s, v) => {
+      await s.connect();
+      await s.idle("keep:a");
+      await s.idle("bulk:a");
+      s.needs.bulk = false;
+      // Overlapping policies disagree: an exact scope still needed by a feature stays even when a broad prefix is bulk-only.
+      v.calls.scopes = async () => ({ scopes: [], preserve: [{ scope: "keep:", requiredBy: [] }, { scope: "keep:a", requiredBy: ["intake"] }, { scope: "bulk:a", requiredBy: [] }] });
+      await s.api.reconcile(s.w.ws, "test", "acct");
+      // Bulk ingest is off and no app declares the source: the bulk-only scope goes, the feature's stays.
+      expect((await s.scope("keep:a")).state).toBe("live");
+      expect((await s.scope("bulk:a")).state).toBe("retired");
+      s.needs.features.delete("intake");
+      await s.api.reconcile(s.w.ws, "test", "acct");
+      expect((await s.scope("keep:a")).state).toBe("retired");
+    },
+  ), 30_000);
+
 test("rate limit honours Retry-After, and plain failures in a row back off from the cadence, doubling", () =>
   run({}, async (s, v) => {
     await s.connect();

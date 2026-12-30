@@ -1,4 +1,4 @@
-import { isoZ, NeedsAuthorization, z, type FetchFrom, type FetchResult, type Json, type ScopeDecl, type StartResult } from "@aidenhq/core-sdk";
+import { isoZ, NeedsAuthorization, z, type FetchFrom, type FetchResult, type Json, type PreserveScope, type ScopeDecl, type StartResult } from "@aidenhq/core-sdk";
 import { client, CursorRejected, OVERLAP_MS, RateLimited, sec, Yield, type Config, type Deps, type Gh, type Read, type Tuning } from "./api.ts";
 import { DECL } from "./decl.ts";
 import { emailsFetch } from "./emails.ts";
@@ -46,16 +46,18 @@ export function githubSource(deps: Deps, tuning: Tuning = {}) {
   return {
     decl: DECL,
 
-    async scopes(_account: string): Promise<ScopeDecl[]> {
+    async scopes(_account: string, preserve?: PreserveScope): Promise<ScopeDecl[]> {
       // A few listing pages per account, read like a tool's: holding them off would drop the account's scopes for the pass.
       const gh = client(deps, rates, "call");
       const out: ScopeDecl[] = [];
-      for (const repo of await watchedRepos(gh, deps.config, deps.warn)) out.push({ scope: `feed:${repo.toLowerCase()}`, retire: "keep", historyDays: 0, everyMs: FEED_EVERY_MS, requiredBy: ["@feeds"] });
+      for (const repo of await watchedRepos(gh, deps.config, deps.warn, undefined, preserve)) out.push({ scope: `feed:${repo.toLowerCase()}`, retire: "keep", historyDays: 0, everyMs: FEED_EVERY_MS, requiredBy: ["@feeds"] });
       // An app's own branch is read whatever else is watched (a repo the feed also reads announces a default-branch move twice;
-      // the apps platform takes a commit once). A lookup that fails costs only these scopes this time (`keep` holds their tips).
+      // the apps platform takes a commit once). A lookup that fails leaves existing branch scopes and their tips as they are.
       try {
         for (const b of (await deps.config.deployBranches?.()) ?? []) if (onGitHub(b.repo) && BRANCH.test(b.branch)) out.push({ scope: `branch:${b.repo.toLowerCase()}@${b.branch}`, retire: "keep", historyDays: 0, everyMs: FEED_EVERY_MS, requiredBy: ["@feeds"] });
       } catch (err) {
+        // The whole branch list failed, so no narrower prefix can say which branch scopes are unsettled.
+        preserve?.("branch:", ["@feeds"]);
         deps.warn?.(`github: no app branch scopes this time: ${err instanceof Error ? err.message : String(err)}`);
       }
       const orgs = (await deps.config.orgs()).filter((o) => NAME.test(o));
@@ -69,17 +71,24 @@ export function githubSource(deps: Deps, tuning: Tuning = {}) {
       } catch (err) {
         deps.warn?.(`github: no repo activity this time, so every repo keeps the default cadence: ${err instanceof Error ? err.message : String(err)}`);
       }
-      const owners = [...new Set([...orgs, ...(await deps.config.coverage()).map((e) => e.split("/")[0] ?? "")].filter((o) => NAME.test(o)))];
+      const coverage = await deps.config.coverage();
+      const owners = [...new Set([...orgs, ...coverage.map((e) => e.split("/")[0] ?? "")].filter((o) => NAME.test(o)))];
       for (const owner of owners) {
-        // An owner whose repos can't be listed (renamed, access lost) loses only its own warehouse scopes this time: the scopes
-        // already found, the feeds above all, still reach the host. `keep` leaves its stored scopes in place.
-        try {
-          for (const repo of await coveredRepos(gh, owner, await deps.config.coverage())) {
-            const everyMs = cadenceOf(active.get(repo.toLowerCase()), DECL.everyMs, now());
-            out.push({ scope: `velocity:${repo.toLowerCase()}`, retire: "keep", historyDays: VELOCITY_DAYS, ...(everyMs === undefined ? {} : { everyMs }) });
-          }
-        } catch (err) {
-          deps.warn?.(`github: no warehouse scopes for ${owner} this time: ${err instanceof Error ? err.message : String(err)}`);
+        // An owner whose repos can't be listed keeps its existing warehouse scopes until the next listing: the scopes already
+        // found, the feeds above all, still reach the host.
+        const listed = await coveredRepos(gh, owner, coverage);
+        for (const repo of listed.repos) {
+          const everyMs = cadenceOf(active.get(repo.toLowerCase()), DECL.everyMs, now());
+          out.push({ scope: `velocity:${repo.toLowerCase()}`, retire: "keep", historyDays: VELOCITY_DAYS, ...(everyMs === undefined ? {} : { everyMs }) });
+        }
+        if (listed.failed !== undefined) {
+          preserve?.(`velocity:${owner.toLowerCase()}/`, []);
+          deps.warn?.(`github: no warehouse scopes for ${owner} this time: ${listed.failed}`);
+        }
+        // A named coverage repo whose own lookup failed is the only velocity scope unsettled: explicitly removed repos still retire.
+        for (const repo of listed.unresolved) {
+          preserve?.(`velocity:${repo}`, []);
+          deps.warn?.(`github: no warehouse scope for ${repo} this time`);
         }
       }
       return out;
@@ -188,9 +197,13 @@ function repoCovered(r: unknown, named = false): boolean {
   return dig(r, "disabled") !== true && (named || (dig(r, "fork") !== true && dig(r, "archived") !== true));
 }
 
+// What a repository listing established, and what it could not settle: the whole owner's repos when `failed`, and each
+// named coverage entry whose own lookup failed.
+type RepoListing = { repos: string[]; failed: string | undefined; unresolved: string[] };
+
 // The repos of `owner` the velocity data covers: no entry for it (or an empty setting) means all of its repos (forks and
 // archived ones apart); named `owner/repo` entries only those.
-async function coveredRepos(gh: Gh, owner: string, coverage: string[]): Promise<string[]> {
+async function coveredRepos(gh: Gh, owner: string, coverage: string[]): Promise<RepoListing> {
   const mine = coverage.map((e) => e.toLowerCase()).filter((e) => e === owner.toLowerCase() || e.startsWith(`${owner.toLowerCase()}/`));
   const whole = !coverage.length || mine.includes(owner.toLowerCase());
   const repos = new Map<string, string>();
@@ -213,43 +226,60 @@ async function coveredRepos(gh: Gh, owner: string, coverage: string[]): Promise<
     }
     return found;
   }
+  let failed: string | undefined;
   if (whole) {
-    const acct = await gh.read(`/users/${owner}`);
-    if (acct.status !== 200) throw new Error(`couldn't read the GitHub account ${owner} (GitHub said ${acct.status})`);
-    if (dig(acct.body, "type") !== "User") await listing(`/orgs/${owner}/repos?type=all`);
-    // /users/<login>/repos shows a user's public repos only, even to that user: the signed-in user's own account lists through /user/repos.
-    else if (!(await listing(`/user/repos?affiliation=owner`, (r) => str(dig(r, "owner", "login")).toLowerCase() === owner.toLowerCase()))) await listing(`/users/${owner}/repos?type=owner`);
+    try {
+      const acct = await gh.read(`/users/${owner}`);
+      // A 404 is GitHub's confirmed answer that the account does not exist (renamed or deleted): it has no repos, so its
+      // derived scopes may retire. Every other non-200 is an incomplete listing.
+      const gone = acct.status === 404;
+      if (!gone && acct.status !== 200) throw new Error(`couldn't read the GitHub account ${owner} (GitHub said ${acct.status})`);
+      if (!gone) {
+        if (dig(acct.body, "type") !== "User") await listing(`/orgs/${owner}/repos?type=all`);
+        // /users/<login>/repos shows a user's public repos only, even to that user: the signed-in user's own account lists through /user/repos.
+        else if (!(await listing(`/user/repos?affiliation=owner`, (r) => str(dig(r, "owner", "login")).toLowerCase() === owner.toLowerCase()))) await listing(`/users/${owner}/repos?type=owner`);
+      }
+    } catch (err) {
+      failed = err instanceof Error ? err.message : String(err);
+    }
   }
+  const unresolved: string[] = [];
   for (const e of mine) {
     if (e === owner.toLowerCase() || repos.has(e)) continue;
     // A named repo that is gone (renamed, deleted, no longer visible) is skipped, not a failure of every other scope.
-    const r = await gh.read(`/repos/${e}`);
-    if (r.status === 404) continue;
-    if (r.status >= 300) throw new Error(`GitHub GET /repos/${e}: ${r.status}`);
-    add(r.body, true);
+    try {
+      const r = await gh.read(`/repos/${e}`);
+      if (r.status === 404) continue;
+      if (r.status >= 300) throw new Error(`GitHub GET /repos/${e}: ${r.status}`);
+      add(r.body, true);
+    } catch {
+      unresolved.push(e);
+    }
   }
-  return [...repos.values()];
+  return { repos: [...repos.values()], failed, unresolved };
 }
 
 /**
  * The repos the change feed watches: the one definition `scopes()` declares feeds from and `feedWatches` answers with. The
  * repos the settings name, and every live, non-fork repo of each watched org (listed as the owner's sign-in, so an
  * App-covered repository read is no evidence the feed watches it). An org that can't be listed costs only its own repos this
- * time (warned; `keep` holds their scopes). `only`: the one repo asked about, so an org is listed only when it owns it.
+ * time: `preserve` gets its `feed:<org>/` prefix so existing scopes stay, and it warns. `only`: the one repo asked about,
+ * so an org is listed only when it owns it.
  */
-export async function watchedRepos(gh: Gh, config: Config, warn: ((m: string) => void) | undefined, only?: string): Promise<string[]> {
+export async function watchedRepos(gh: Gh, config: Config, warn: ((m: string) => void) | undefined, only?: string, preserve?: PreserveScope): Promise<string[]> {
   const out = new Map<string, string>();
   for (const repo of await config.repos()) if (onGitHub(repo)) out.set(repo.toLowerCase(), repo);
   const owner = only?.split("/")[0]?.toLowerCase();
   for (const org of (await config.watchedOrgs?.()) ?? []) {
     if (!NAME.test(org) || (owner !== undefined && org.toLowerCase() !== owner) || (only !== undefined && out.has(only.toLowerCase()))) continue;
-    try {
-      for (const repo of await coveredRepos(gh, org, [])) if (!out.has(repo.toLowerCase())) out.set(repo.toLowerCase(), repo);
-    } catch (err) {
+    const listed = await coveredRepos(gh, org, []);
+    if (listed.failed !== undefined) {
       // One repo asked about gets the failure (a wait must not read "not watched" from an outage); the scopes pass carries on.
-      if (only !== undefined) throw err;
-      warn?.(`github: no feeds for the org ${org} this time: ${err instanceof Error ? err.message : String(err)}`);
+      if (only !== undefined) throw new Error(listed.failed);
+      preserve?.(`feed:${org.toLowerCase()}/`, ["@feeds"]);
+      warn?.(`github: no feeds for the org ${org} this time: ${listed.failed}`);
     }
+    for (const repo of listed.repos) if (!out.has(repo.toLowerCase())) out.set(repo.toLowerCase(), repo);
   }
   return [...out.values()];
 }
