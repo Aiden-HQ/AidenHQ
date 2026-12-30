@@ -126,19 +126,31 @@ async function history(r: Box, h: { main?: Files; remote?: { ref: string; files:
 }
 
 const CI = ".github/workflows/ci.yml";
+const NEW_CI = ".github/workflows/lint.yml";
 const DEPENDABOT = ".github/dependabot.yml";
+const BIG = "x".repeat(160_000) + "\n";
 const reviewDiffs: { title: string; review: "approve" | "reject"; main?: Files; remote?: { ref: "branch" | "topic"; files: Files; fromMain?: true }; merged?: string[]; mergeMain?: true; upload: Files; calls: { name: string; tool: string }[]; first: string; reviews?: string[]; tip: "head" | "from" | "set" | null; contains: string[]; excludes?: string[] }[] = [
   // A topic branch on the remote already changes a workflow; the upload starts there and adds an unrelated file.
   { title: "a push is classified and reviewed against the default branch, with its diff", review: "reject", remote: { ref: "topic", files: { [CI]: "on: push\n" } }, upload: { NOTES: "x\n" }, calls: [{ name: "a", tool: "publish" }, { name: "b", tool: "publish_reviewed" }], first: "needs_review", reviews: ["publish_reviewed"], tip: null, contains: [CI] },
   // The PR branch changes a workflow (tier 1) and is on the remote; the default branch then gains a file far past the review's size.
-  { title: "merging a large default branch into a small PR branch publishes: only the branch's own change counts", review: "approve", main: { BIG: "x".repeat(400_000) + "\n" }, remote: { ref: "branch", files: { [CI]: "on: push\n" } }, mergeMain: true, upload: { NOTES: "x\n" }, calls: [{ name: "a", tool: "publish_reviewed" }], first: "ok", tip: "set", contains: [CI], excludes: ["BIG"] },
+  { title: "merging a large default branch into a small PR branch publishes: only what the push adds counts", review: "approve", main: { BIG: "x".repeat(400_000) + "\n" }, remote: { ref: "branch", files: { [CI]: "on: push\n" } }, mergeMain: true, upload: { NOTES: "x\n", [NEW_CI]: "on: push\n" }, calls: [{ name: "a", tool: "publish_reviewed" }], first: "ok", tip: "set", contains: ["NOTES", NEW_CI], excludes: ["BIG", CI] },
   // The remote branch already changes a workflow; the upload puts it back as the default branch has it.
-  { title: "a change to the branch's own tip is reviewed even when it matches the default branch", review: "reject", main: { [CI]: "on: push\n" }, remote: { ref: "branch", files: { [CI]: "on: [push, pull_request]\n" }, fromMain: true }, upload: { [CI]: "on: push\n" }, calls: [{ name: "a", tool: "publish" }], first: "needs_review", tip: "from", contains: [] },
+  { title: "a change to the branch's own tip is reviewed even when it matches the default branch", review: "approve", main: { [CI]: "on: push\n" }, remote: { ref: "branch", files: { [CI]: "on: [push, pull_request]\n" }, fromMain: true }, upload: { [CI]: "on: push\n" }, calls: [{ name: "a", tool: "publish" }, { name: "b", tool: "publish_reviewed" }], first: "needs_review", reviews: ["publish_reviewed"], tip: "head", contains: [CI] },
+  // A pre-existing branch diff past DIFF_MAX does not block a small reviewed fix on top.
+  { title: "a pre-existing branch diff over the review cap does not block a small reviewed fix", review: "approve", remote: { ref: "branch", files: { "go.sum": BIG } }, upload: { NOTES: "x\n", [NEW_CI]: "on: push\n" }, calls: [{ name: "a", tool: "publish_reviewed" }], first: "ok", tip: "head", contains: ["NOTES", NEW_CI], excludes: ["go.sum"] },
+  // The review cap still applies to what the push itself adds.
+  { title: "a reviewed push whose own change is over the review cap is refused", review: "approve", remote: { ref: "branch", files: { "go.sum": "old\n" } }, upload: { [NEW_CI]: "on: push\n", "big.patch": BIG }, calls: [{ name: "a", tool: "publish_reviewed" }], first: "too_large_to_review", tip: "from", contains: [] },
+  // NUL-separated paths keep leading whitespace through the path filters.
+  { title: "a changed path with leading whitespace stays in the reviewed diff", review: "approve", remote: { ref: "branch", files: { "shifted.txt": "x\n" } }, upload: { [NEW_CI]: "on: push\n", " lead.txt": "x\n" }, calls: [{ name: "a", tool: "publish_reviewed" }], first: "ok", tip: "head", contains: [NEW_CI, " lead.txt"], excludes: ["shifted.txt"] },
+  // Pre-existing workflow changes on the branch do not route a push that adds only code through review.
+  { title: "a pre-existing workflow change on the branch does not review a push that adds only code", review: "reject", remote: { ref: "branch", files: { "go.sum": BIG, [CI]: "on: push\n" } }, upload: { NOTES: "x\n" }, calls: [{ name: "a", tool: "publish" }], first: "ok", reviews: [], tip: "head", contains: [] },
+  // A merge that brings only the default branch's workflow change adds no path this push changed on its own.
+  { title: "a push that only merges a workflow change from the default branch adds nothing to review", review: "reject", main: { [NEW_CI]: "on: push\n" }, remote: { ref: "branch", files: { [CI]: "on: push\n" } }, mergeMain: true, upload: {}, calls: [{ name: "a", tool: "publish" }], first: "ok", reviews: [], tip: "head", contains: [] },
   // The branch's own tip has a .github file the default branch does not: deleting it is this push's change to review, however far the
   // default branch has advanced (more than a reviewed diff may carry).
   { title: "a reviewed push that merged a far-advanced default branch keeps its own changes", review: "approve", main: Object.fromEntries(Array.from({ length: 220 }, (_, i) => [`docs/upstream-${i}.txt`, `${"x".repeat(1024)}\n`])), remote: { ref: "branch", files: { [DEPENDABOT]: "version: 2\n" } }, merged: [DEPENDABOT], upload: { [CI]: "on: push\n" }, calls: [{ name: "a", tool: "publish_reviewed" }], first: "ok", tip: "head", contains: ["dependabot.yml", CI], excludes: ["upstream-0.txt"] },
   // The branch's own tip has a workflow the default branch does not, and a file it later loses.
-  { title: "a branch's own changes stay reviewed when the push merged the default branch", review: "approve", main: { UPSTREAM: "x\n" }, remote: { ref: "branch", files: { [CI]: "on: workflow_dispatch\n", [DEPENDABOT]: "version: 2\n" } }, merged: [DEPENDABOT], upload: { VERSION: "v1\n" }, calls: [{ name: "a", tool: "publish_reviewed" }], first: "ok", tip: "head", contains: [CI, "dependabot.yml"], excludes: ["UPSTREAM"] },
+  { title: "a branch path the push drops is still reviewed when it merged the default branch", review: "approve", main: { UPSTREAM: "x\n" }, remote: { ref: "branch", files: { [CI]: "on: workflow_dispatch\n", [DEPENDABOT]: "version: 2\n" } }, merged: [DEPENDABOT], upload: { VERSION: "v1\n" }, calls: [{ name: "a", tool: "publish_reviewed" }], first: "ok", tip: "head", contains: ["dependabot.yml", "VERSION"], excludes: ["UPSTREAM", CI] },
 ];
 test.each(reviewDiffs)("$title", async (row) => {
   const r = await boxRig({ review: row.review });

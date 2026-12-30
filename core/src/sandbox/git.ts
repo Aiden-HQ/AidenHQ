@@ -442,8 +442,10 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
       let diff = "";
       let cut = false;
       for (const f of from) {
-        // No renames: a file moved counts at both paths.
-        for (const p of (await ok(repo, ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", f ?? EMPTY_TREE, head, ...spec])).split("\0")) if (p) files.add(p);
+        // No renames: a file moved counts at both paths. Read the NUL-separated names raw: a name may start or end in whitespace.
+        const listed = await git(repo, ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", f ?? EMPTY_TREE, head, ...spec]);
+        if (listed.code !== 0) throw new Error(`git diff on ${repo} failed: ${listed.err.trim().slice(0, 300)}`);
+        for (const p of listed.out.toString("utf8").split("\0")) if (p) files.add(p);
         if (cut) continue;
         const room = max - diff.length;
         // `--binary`: a binary file travels whole as a base85 patch, so the diff stays lossless and NUL-free (it is stored

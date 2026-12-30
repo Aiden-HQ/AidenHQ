@@ -278,3 +278,44 @@ test("tier 1 pushes go to the reviewer", async () => {
   expect(said(p.got.get("c"))).not.toBe("ok");
   expect(await tip(r, branch)).toBeNull();
 }, 60_000);
+
+test("a default branch that moves between prepare and execute refuses a changed reviewed diff", async () => {
+  let calls = 0;
+  let r: Box | undefined;
+  const moved = await boxRig({
+    review: "approve",
+    facts: {
+      facts: async () => {
+        if (++calls === 2 && r) {
+          await git(r.work, "checkout", "-q", "main");
+          await Bun.write(join(r.work, "DATA"), "m2\n");
+          await git(r.work, "add", "-A");
+          await git(r.work, "commit", "-q", "-m", "main moved");
+          await git(r.work, "push", "-q", join(r.remotes, "demo.git"), "main:refs/heads/main");
+          await r.cache.fetch("local/demo");
+        }
+        return {};
+      },
+    },
+  });
+  r = moved;
+  const p = await engineer(moved);
+  const branch = `agent/${p.number}/deps`;
+  // The default branch changes DATA, which the upload merges; the push itself also adds a reviewed workflow file.
+  await git(r.work, "checkout", "-q", "-B", "main", r.base);
+  await Bun.write(join(r.work, "DATA"), "m1\n");
+  await git(r.work, "add", "-A");
+  await git(r.work, "commit", "-q", "-m", "main change");
+  await git(r.work, "push", "-q", join(r.remotes, "demo.git"), "main:refs/heads/main");
+  await git(r.work, "checkout", "-q", "-B", "branch", r.base);
+  await Bun.write(join(r.work, "BRANCH"), "b\n");
+  await git(r.work, "add", "-A");
+  await git(r.work, "commit", "-q", "-m", "branch change");
+  const from = await git(r.work, "rev-parse", "HEAD");
+  await git(r.work, "push", "-q", join(r.remotes, "demo.git"), `HEAD:refs/heads/${branch}`);
+  await p.upload({ branch, from, merge: "main", files: { ".github/workflows/lint.yml": "on: push\n" } });
+  await p.push({ name: "p1", tool: "publish_reviewed", branch });
+  expect(said(p.got.get("p1"))).toBe("failed");
+  expect(p.got.get("p1")?.text).toContain("reviewed diff changed");
+  expect(await tip(r, branch)).toBe(from);
+}, 60_000);
