@@ -58,7 +58,7 @@ self-replacement included). A night chain still stops when `auto_update` is turn
 hop, a hop the review refused (nothing is filed, so the two hours pass) or a check that finds nothing waiting ends it, so a
 release promoted later waits for its own night. The kernel keeps the review and its refusals. The review refuses explicit malice only; a release's own data changes
 are product work. A refused release is one incident for the Fleet Steward (`updateRefusals` in `core/src/lifecycle/updates.ts`), not
-a page: it closes once that release or a newer one is installed and healthy, and only the owner can Retry it.
+a page: it closes once the newest refused release, or a later one, is installed and healthy, and only the owner can Retry it.
 
 The updater picks the release:
 
