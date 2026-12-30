@@ -412,16 +412,15 @@ async function finish(q: Query, e: Ev, n: number, r: Row, f: Facts, s: Settings,
   const soonest = decided.kind === "wait" ? Math.min(decided.in ?? Infinity, w?.recheck ?? Infinity, w?.bound ?? Infinity) : Infinity;
   const inMs = decided.kind === "wait" ? (Number.isFinite(soonest) ? soonest : null) : decided.kind === "ask" && decided.ask === "settle" ? refusedWait(1) : AFTER_ACTION_MS;
   const sticky = code === "paused" || code === "off" || inMs === null;
-  // Not while GitHub's merge state is still unknown (`settling`), which clears by itself.
-  const forOwner = decided.kind === "wait" && TELL_OWNER.has(decided.code) && f.state === "open" && !f.settling && (r.task !== null || f.published || !member(r)) ? decided : undefined;
+  const forOwner = decided.kind === "wait" && TELL_OWNER.has(decided.code) && f.state === "open" && (r.task !== null || f.published || !member(r)) ? decided : undefined;
   const stored = await q(
     `update adoptions set wait_code = $3, wait_why = $4, wait_since = case when wait_key is distinct from $5 then now() else wait_since end, wait_key = $5
        where repo = $1 and number = $2 returning (extract(epoch from now() - wait_since) * 1000)::float8 as age`,
     // Its own key, so the age the owner is told at never includes another of a person's waits.
     [repo, n, code, waiting?.why ?? null, `${f.head}:${r.generation}:${forOwner ? "owner_review" : owner}`],
   );
-  // Once a head, whichever approval wait it is.
-  const untold = forOwner && r.owner_told !== f.head ? forOwner : undefined;
+  // Once a head, whichever approval wait it is; not while GitHub's merge state is still unknown (`settling`), which clears by itself.
+  const untold = forOwner && !f.settling && r.owner_told !== f.head ? forOwner : undefined;
   const tellIn = untold ? TELL_OWNER_AFTER_MS - Number(stored.rows[0]?.age) : Infinity;
   const nextIn = tellIn > 0 ? Math.min(inMs ?? 0, Math.ceil(tellIn)) : (inMs ?? 0);
   await q("update due set next_at = case when $3 then null else now() + $4 * interval '1 millisecond' end where repo = $1 and number = $2", [repo, n, sticky, Math.max(0, Math.round(nextIn))]);
