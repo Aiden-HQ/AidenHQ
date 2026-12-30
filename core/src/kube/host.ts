@@ -458,6 +458,7 @@ export function kubeHost(o: KubeHostOpts): KubeHost {
       const s = statfsSync(root);
       return { free: s.bavail * s.bsize, total: s.blocks * s.bsize };
     },
+    directPortConflict: async () => undefined,
     dbBytes: async () => Number((await o.sql("select pg_database_size(current_database())::bigint as n"))[0]?.n ?? 0),
     missingImageBytes: async () => 0,
     images: async (release) => neededImages(release, (await store.host()).config?.foreign_enabled ?? []),

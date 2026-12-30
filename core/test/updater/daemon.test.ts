@@ -58,6 +58,37 @@ test("networkUp lays the CI runners' network beside the computers': legacy's val
   expect(calls.at(-1)?.argv).toEqual(["docker", "rm", "-f", "abc"]);
 });
 
+test("the direct kernel port conflicts only when another process holds it; this install's own mapping is allowed", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-port-"));
+  let ps = "other|other|web|127.0.0.1:3122->3000/tcp\n";
+  let ss = "";
+  const host = dockerHost({
+    packages: async () => undefined,
+    paths: { ...Paths, opt: dir },
+    exec: async (argv) => {
+      if (argv[0] === "docker" && argv[1] === "ps") return { code: 0, out: ps, err: "" };
+      if (argv[0] === "ss") return { code: 0, out: ss, err: "" };
+      return { code: 0, out: "", err: "" };
+    },
+    state: async () => ({ exposure: { mode: "local", lan: false }, launcher: true }),
+    verifyRoute: async () => ({ ok: true }),
+    selfReplace: async () => undefined,
+    drain: async () => undefined,
+    busy: async () => 0,
+  });
+  expect(await host.directPortConflict()).toContain("127.0.0.1:3122 is already in use");
+  ps = "aidenhq-kernel-1|aidenhq|kernel|127.0.0.1:3122->3000/tcp\n";
+  expect(await host.directPortConflict()).toBeUndefined();
+  ps = "aidenhq-caddy-1|aidenhq|caddy|100.64.0.7:3122->3122/tcp\n";
+  ss = "LISTEN 0 4096 100.64.0.7:3122 0.0.0.0:*\n";
+  expect(await host.directPortConflict()).toBeUndefined();
+  ps = "";
+  ss = "LISTEN 0 4096 127.0.0.1:3122 0.0.0.0:*\n";
+  expect(await host.directPortConflict()).toContain("127.0.0.1:3122 is already in use");
+  ss = "LISTEN 0 4096 127.0.0.1:3121 0.0.0.0:*\n";
+  expect(await host.directPortConflict()).toBeUndefined();
+});
+
 test("the reserve prune through the host throws what failed, after every step ran", async () => {
   const data = mkdtempSync(join(tmpdir(), "ahq-docker-data-"));
   mkdirSync(join(data, "launcher"));

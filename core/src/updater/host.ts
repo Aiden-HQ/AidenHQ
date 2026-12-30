@@ -11,7 +11,7 @@ import { CoreManifest } from "./decide.ts";
 import { launcherPreparing, releaseDigests } from "./images.ts";
 import { pruneBuildCache, reclaim } from "./reclaim.ts";
 import { BASELINE_MIGRATION, HELD_APPS_FILE, HELD_APPS_MAX_AGE_MS, HeldApps, errText, readyState, serviceName, until, type ModuleServiceSpec } from "../kinds/index.ts";
-import { BOX_NET, HEADER, PROJECT, Paths, RESERVED, UID, masterKeyFile, provisionPlan, renderCompose, type Exposure, type Front } from "./compose.ts";
+import { BOX_NET, HEADER, KERNEL_DIRECT_PORT, PROJECT, Paths, RESERVED, UID, masterKeyFile, provisionPlan, renderCompose, type Exposure, type Front } from "./compose.ts";
 import { composeServices } from "./health.ts";
 import { renderCaddy, renderFrontCaddy } from "./caddy.ts";
 import { TRUSTED_WEB, freeTailscalePort, trustedOf, type TrustedWeb } from "./trusted-web.ts";
@@ -1269,6 +1269,28 @@ export function dockerHost(o: DockerHostOpts): DockerHost {
       mkdirSync(paths.data, { recursive: true });
       const s = statfs(paths.data);
       return { free: s.bavail * s.bsize, total: s.blocks * s.bsize };
+    },
+
+    // The launcher publishes the kernel's direct route on this loopback port; a foreign holder would make Docker fail after the
+    // running release had already stopped. Our own kernel's mapping is allowed, and so is a binding on another host address.
+    async directPortConflict() {
+      const direct = `127.0.0.1:${KERNEL_DIRECT_PORT}`;
+      const ps = await run(["docker", "ps", "--filter", `publish=${KERNEL_DIRECT_PORT}`, "--format", '{{.Names}}|{{.Label "com.docker.compose.project"}}|{{.Label "com.docker.compose.service"}}|{{.Ports}}']);
+      const overlaps = (ports: string) => ports.split(", ").some((p) => new RegExp(`^(?:127\\.0\\.0\\.1|0\\.0\\.0\\.0|\\*|\\[::\\]|\\[::ffff:127\\.0\\.0\\.1\\]):${KERNEL_DIRECT_PORT}->`).test(p));
+      const rows = ps.code === 0 ? ps.out.split("\n").filter(Boolean).map((line) => {
+        const [, proj = "", service = "", ...ports] = line.split("|");
+        return { project: proj, service, ports: ports.join("|") };
+      }) : [];
+      if (rows.some((r) => !(r.project === project && r.service === "kernel") && overlaps(r.ports))) return `the launcher's kernel port ${direct} is already in use by another process; free it and try the update again`;
+      if (rows.some((r) => r.project === project && r.service === "kernel" && overlaps(r.ports))) return undefined;
+      const listening = await run(["ss", "-ltnH"]);
+      if (listening.code !== 0) return undefined;
+      const held = listening.out.split("\n").some((line) => {
+        const local = line.trim().split(/\s+/)[3] ?? "";
+        const at = local.lastIndexOf(":");
+        return at > 0 && Number(local.slice(at + 1)) === KERNEL_DIRECT_PORT && ["127.0.0.1", "0.0.0.0", "*", "[::]", "[::ffff:127.0.0.1]"].includes(local.slice(0, at));
+      });
+      return held ? `the launcher's kernel port ${direct} is already in use by another process; free it and try the update again` : undefined;
     },
 
     async dbBytes() {

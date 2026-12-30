@@ -11,6 +11,8 @@ import { boxServer } from "../../launcher/forward.ts";
 import { launchInputs, runArgs } from "../../launcher/kinds.ts";
 import { containerName, KERNEL_ANSWER, LABEL, PutRun } from "../../launcher/protocol.ts";
 import { type Box, type LaunchInputs, podName, type Runtime } from "../../launcher/runtime.ts";
+import { planCompose } from "../../src/updater/index.ts";
+import { manifest } from "../updater/world.ts";
 
 // ── docker: the launcher's socket is a file bind: once Docker recreates its socket, only a restart of the launcher container reaches the
 // new one, so the sweep exits on exactly that failure and the restart policy brings it back.
@@ -148,6 +150,27 @@ const listen = async (s: http.Server) => {
   await new Promise<void>((r) => s.listen(0, "127.0.0.1", r));
   return (s.address() as AddressInfo).port;
 };
+
+test("box forwarding reaches the kernel's direct loopback port, not the board's Caddy proxy", async () => {
+  const plan = planCompose(manifest(), { mode: "local", lan: false }, { launcher: true });
+  const kernel = plan.services.kernel as unknown as { ports?: string[] };
+  const launcher = plan.services.launcher as unknown as { environment?: Record<string, string> };
+  const published = /^127\.0\.0\.1:(\d+):3000$/.exec(kernel.ports?.[0] ?? "");
+  expect(published).not.toBeNull();
+  expect(launcher.environment?.KERNEL_URL).toBe(`http://127.0.0.1:${published?.[1]}`);
+  expect(launcher.environment?.KERNEL_URL).not.toBe("http://127.0.0.1:3121");
+
+  const seen: { path: string; launcher: string | undefined }[] = [];
+  const direct = http.createServer((req, res) => {
+    seen.push({ path: req.url ?? "", launcher: typeof req.headers["x-aidenhq-launcher"] === "string" ? req.headers["x-aidenhq-launcher"] : undefined });
+    res.writeHead(200, { [KERNEL_ANSWER]: "1" }).end("ok");
+  });
+  const port = await listen(direct);
+  const box = await listen(boxServer({ kernelUrl: `http://127.0.0.1:${port}`, key: "launcher-key" }));
+  const r = await fetch(`http://127.0.0.1:${box}/api/v1/models`, { headers: { authorization: "Bearer box-token" } });
+  expect([r.status, await r.text()]).toEqual([200, "ok"]);
+  expect(seen).toEqual([{ path: "/sandbox/api/v1/models", launcher: "launcher-key" }]);
+});
 
 test("a read cut before its answer is sent again; a cut write is not", async () => {
   const seen: string[] = [];

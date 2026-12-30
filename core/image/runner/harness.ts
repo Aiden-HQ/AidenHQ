@@ -1,7 +1,8 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { chmodSync, closeSync, constants, cpSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { KERNEL_ANSWER, redactTokens, SANDBOX_ENDED, type ProgressFact, type SessionSpec } from "../../launcher/protocol.ts";
+import { z } from "zod";
+import { KERNEL_ANSWER, KERNEL_WAIT_MS, redactTokens, SANDBOX_ENDED, type ProgressFact, type SessionSpec } from "../../launcher/protocol.ts";
 import { killGroup } from "./proc.ts";
 import { clip } from "./steps.ts";
 
@@ -167,6 +168,8 @@ const CONTINUE = "You were interrupted by a restart. Your working tree is as you
 /** Codex could not compact the thread before sampling the model: a resumed turn cannot recover on it. */
 export const PRE_SAMPLING_COMPACT = /Failed to run pre-sampling compact/i;
 const STDERR_TAIL = 64 * 1024;
+export const MCP_ASK_MS = KERNEL_WAIT_MS + 10_000;
+const KernelUnreachable = z.object({ error: z.object({ type: z.literal("kernel_unreachable"), message: z.string().min(1) }) });
 /** The stderr diagnostic line naming a pre-sampling compaction failure, clipped for the run's failure text. */
 const compactionDiagnostic = (stderr: string): string | undefined => {
   const line = stderr.split("\n").map((l) => l.trim()).find((l) => l && PRE_SAMPLING_COMPACT.test(l));
@@ -244,14 +247,26 @@ export async function mcpReady(url: string, token: string, o: { deadline: Date; 
     if (o.abort.aborted) throw new Error("the run was stopped before its tools were served");
     const left = o.deadline.getTime() - Date.now();
     if (left <= 0) throw new Error("the kernel never served this run's tools");
-    // Each ask is bounded by the run's deadline and its stop, so one that never answers cannot outlive either.
-    const signal = AbortSignal.any([o.abort, AbortSignal.timeout(Math.min(left, 30_000))]);
+    // Outwait the launcher's hold so its terminal 502 reaches this check instead of aborting as another retry.
+    const signal = AbortSignal.any([o.abort, AbortSignal.timeout(Math.min(left, MCP_ASK_MS))]);
     const r = await fetch(`${url}/mcp`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json, text/event-stream" }, body, signal }).catch(() => undefined);
-    await r?.body?.cancel().catch(() => undefined);
     if (r && r.status !== 503) {
-      if (!r.ok) throw new Error(`the kernel refused this run's tools (${r.status})`);
+      if (!r.ok) {
+        const said = await r.text().catch(() => "");
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(said);
+        } catch {
+          parsed = undefined;
+        }
+        const unreachable = r.status === 502 && !r.headers.has(KERNEL_ANSWER) ? KernelUnreachable.safeParse(parsed) : undefined;
+        if (unreachable?.success) throw new Error(unreachable.data.error.message);
+        throw new Error(`the kernel refused this run's tools (${r.status})`);
+      }
+      await r.body?.cancel().catch(() => undefined);
       return;
     }
+    await r?.body?.cancel().catch(() => undefined);
     if (!said) o.progress("waiting for the run's tools");
     await new Promise((ok) => setTimeout(ok, 1000));
   }
