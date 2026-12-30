@@ -1,5 +1,5 @@
 import http from "node:http";
-import { BOX_BODY_MAX, KERNEL_ANSWER, LAUNCHER_HEADER } from "./protocol.ts";
+import { BOX_BODY_MAX, KERNEL_ANSWER, KERNEL_WAIT_MS, LAUNCHER_HEADER } from "./protocol.ts";
 
 // The box-side listener: the only address a box can reach on the host. It passes the box's calls to the kernel under
 // `/sandbox/` with the box's bearer unchanged and the launcher's key beside it. The launcher verifies no token: the kernel does.
@@ -24,8 +24,6 @@ const APP_HOST = /^([a-z][a-z0-9-]{1,30})\.app-session\.localhost(?::\d{1,5})?$/
 const APP_DROP = new Set(["connection", "keep-alive", "proxy-connection", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade", "host", "authorization", "content-length"]);
 
 const HELD_MAX = 256 * 1024 * 1024;
-// A kernel restart: the old listener closed, the next not yet bound.
-const WAIT_MS = 2 * 60_000;
 // Resends back off from `retryMs`, doubling, to this.
 const RETRY_MAX_MS = 15_000;
 // What a proxy in front of the kernel answers while the kernel is down: without the kernel's own header, the kernel never gave it.
@@ -33,7 +31,7 @@ const PROXY_DOWN = new Set([502, 503, 504]);
 
 type Opts = { kernelUrl: string; key: string; waitMs?: number; retryMs?: number; heldMax?: number };
 
-export function boxServer({ kernelUrl, key, waitMs = WAIT_MS, retryMs = 1000, heldMax = HELD_MAX }: Opts) {
+export function boxServer({ kernelUrl, key, waitMs = KERNEL_WAIT_MS, retryMs = 1000, heldMax = HELD_MAX }: Opts) {
   const target = new URL(kernelUrl);
   let held = 0;
   const fail = (res: http.ServerResponse, status: number, type: string, message: string) => {
@@ -97,7 +95,7 @@ export function boxServer({ kernelUrl, key, waitMs = WAIT_MS, retryMs = 1000, he
         if (Date.now() >= giveUpAt) return false;
         if (!holding) console.error(`launcher: ${why} for ${req.method} ${url.pathname}: holding the call until it answers`);
         holding = true;
-        setTimeout(send, delay);
+        setTimeout(send, Math.min(delay, giveUpAt - Date.now()));
         delay = Math.min(delay * 2, RETRY_MAX_MS);
         return true;
       };

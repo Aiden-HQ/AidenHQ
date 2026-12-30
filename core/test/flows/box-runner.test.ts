@@ -8,13 +8,14 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import { AgentSessionSpec, KERNEL_ANSWER, type ProgressFact, SessionResult, SessionSpec } from "../../launcher/protocol.ts";
+import { boxServer } from "../../launcher/forward.ts";
+import { AgentSessionSpec, KERNEL_ANSWER, KERNEL_WAIT_MS, type ProgressFact, SessionResult, SessionSpec } from "../../launcher/protocol.ts";
 import { ListenerUnreachable, listenerReachable, mcpReady, runAgent, type AgentRunOpts } from "../../image/runner/agent.ts";
 import { BundleUnavailable } from "../../image/runner/clone.ts";
 import { kernelInbox, kernelStream } from "../../image/runner/kernel.ts";
 import { CODEX_MODEL_CATALOG, codex, codexArgv, toollessCatalog } from "../../image/runner/harness-codex.ts";
 import { OPENROUTER_PICKS } from "../fake-openrouter.ts";
-import { loadSession, saveSession, type Harness, type HarnessOpts, type HarnessResult, type Inbox } from "../../image/runner/harness.ts";
+import { loadSession, MCP_ASK_MS, saveSession, type Harness, type HarnessOpts, type HarnessResult, type Inbox } from "../../image/runner/harness.ts";
 import { until } from "../until.ts";
 import { withArg } from "../../image/runner/steps.ts";
 
@@ -623,11 +624,43 @@ test("a turn starts only once the kernel serves the run's tools: it waits throug
   expect(busy).toBeLessThan(0);
   expect(said).toEqual(["waiting for the run's tools"]);
   const refused = Bun.serve({ port: 0, fetch: () => new Response("no", { status: 403 }) });
+  const kernel502 = Bun.serve({ port: 0, fetch: () => new Response("no", { status: 502, headers: { [KERNEL_ANSWER]: "1" } }) });
   try {
     await expect(mcpReady(`http://127.0.0.1:${refused.port}`, "tok", { deadline: new Date(Date.now() + 30_000), abort: abort.signal, progress() {} })).rejects.toThrow("refused");
+    await expect(mcpReady(`http://127.0.0.1:${kernel502.port}`, "tok", { deadline: new Date(Date.now() + 30_000), abort: abort.signal, progress() {} })).rejects.toThrow("the kernel refused this run's tools (502)");
   } finally {
     void refused.stop(true);
+    void kernel502.stop(true);
   }
+}, 30_000);
+
+test("mcpReady outwaits the launcher's hold and surfaces its unreachable-kernel answer instead of retrying", async () => {
+  const gone = Bun.serve({ port: 0, fetch: () => new Response("") });
+  const gonePort = gone.port;
+  void gone.stop(true);
+  const box = boxServer({ kernelUrl: `http://127.0.0.1:${gonePort}`, key: "launcher-key", waitMs: 50, retryMs: 10 });
+  await new Promise<void>((ok, no) => {
+    box.once("error", no);
+    box.listen(0, "127.0.0.1", ok);
+  });
+  const address = box.address();
+  if (!address || typeof address === "string") throw new Error("the box listener has no port");
+  const timeout = AbortSignal.timeout;
+  let asked = 0;
+  AbortSignal.timeout = (ms) => {
+    asked = ms;
+    return timeout(ms);
+  };
+  try {
+    await expect(
+      mcpReady(`http://127.0.0.1:${address.port}`, "box-token", { deadline: new Date(Date.now() + 10 * 60_000), abort: new AbortController().signal, progress() {} }),
+    ).rejects.toThrow("the kernel is unreachable");
+  } finally {
+    AbortSignal.timeout = timeout;
+    box.close();
+  }
+  expect(asked).toBe(MCP_ASK_MS);
+  expect(MCP_ASK_MS).toBeGreaterThan(KERNEL_WAIT_MS);
 }, 30_000);
 
 test("a listener that never accepts a connection ends the run as unreachable before anything goes through it; one that accepts does not", async () => {

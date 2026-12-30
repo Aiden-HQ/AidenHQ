@@ -96,6 +96,7 @@ export function fakeHost(log: string[], o: { installed?: number; digest?: string
     restoreEnded: async () => rec("restoreEnded"),
     heldChecks: async (r) => rec("heldChecks", r),
     disk: async () => (rec("disk"), { free: 500e9, total: 1000e9 }),
+    directPortConflict: async () => undefined,
     dbBytes: async () => (rec("dbBytes"), 1e9),
     missingImageBytes: async () => (rec("missingImageBytes"), 2e9),
     images: async (m) => Object.values(m.images),

@@ -495,6 +495,9 @@ export const LAUNCHER_HEADER = "x-aidenhq-launcher";
 // Every answer of the kernel's box route carries this header: an answer without it (a proxy's 502 while the kernel restarts) is one the
 // kernel never gave, which the launcher's box listener holds and resends only where nothing can have run twice (launcher/forward.ts).
 export const KERNEL_ANSWER = "x-aidenhq-kernel";
+// How long the launcher holds a box call while the kernel is unreachable (launcher/forward.ts): a harness must outwait it to read the
+// launcher's terminal 502 instead of retrying a request that was still being held.
+export const KERNEL_WAIT_MS = 2 * 60_000;
 // A box's session is over for good (its generation replaced, its work item gone, its record unreadable): the 410 the runner reads as
 // terminal. A harness may still retry it a few times; the kernel's stop of that generation is what ends the box.
 export const SANDBOX_ENDED = "sandbox_ended";

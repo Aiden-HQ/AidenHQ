@@ -37,6 +37,8 @@ export interface Host {
    * rendered are running, and the board's loopback route answers with this release's held (or, for a force run, ready) identity.
    * Throws naming the first failed check. */
   heldChecks(release: string, force: boolean): Promise<void>;
+  /** Why the loopback port for the launcher's direct kernel route is unavailable, or undefined when it is free or already this install's kernel. */
+  directPortConflict(): Promise<string | undefined>;
   /** The pre-upgrade dump: written as a new generation, checked, then published (the newest `KEEP` generations stay); a failure leaves
    *  the published one. `into` another dumps folder (the owner's backup, which keeps one); `add` writes more files into the generation
    *  (given its digest) before it is published. */
@@ -373,6 +375,8 @@ async function step(host: Host, store: StateStore, s: UpdaterState, run: Run): P
         return { ok: true, restart: true };
       }
       case "preflight": {
+        const conflict = await host.directPortConflict();
+        if (conflict) return { ok: false, why: conflict };
         const due = dumpDue(s.to, await host.installedSchema());
         const missingImages = await host.missingImageBytes(await host.images(s.to));
         const check = async () => preflight({ ...(await host.disk()), missingImages, dbBytes: due ? await host.dbBytes() : 0, dumpDue: due });

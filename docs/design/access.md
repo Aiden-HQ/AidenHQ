@@ -59,7 +59,9 @@ the host; the owner sets that key on the Board (Settings, Board access, Tailnet 
   the way boxes and the kernel do; one that does not answer is an alert naming the firewall (firewalld needs nothing: Docker
   puts its bridges in an accepting zone).
 - **Caddy.** One container, its admin API off, HTTP/1.1 and HTTP/2 only. For every upstream it deletes `Forwarded`, the other
-  `X-Forwarded-*` it doesn't set and `Tailscale-User-*`.
+  `X-Forwarded-*` it doesn't set and `Tailscale-User-*`. It is the board's front door, not the launcher's route to the
+  kernel: the launcher reaches the kernel over a loopback-only port (`127.0.0.1:3122`), while box routes still require the
+  launcher's key and the box's sandbox token.
 - **Public certificate.** Let's Encrypt over TLS-ALPN-01 on 443 (the HTTP challenge is off, so there is no listener on 80);
   `default_sni` names the IP for clients that send no SNI. An app door's name (`<app>.<ip-with-dashes>.sslip.io`) is ordered on
   demand, only for names the gate approves ([app-doors.md](app-doors.md)).

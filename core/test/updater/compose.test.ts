@@ -45,6 +45,15 @@ test("only the launcher mounts the Docker socket, and only the kernel mounts the
   expect(JSON.stringify(services.launcher)).toContain("10.231.10.1:8200");
 });
 
+test("the launcher reaches the kernel directly on loopback, not through Caddy's board proxy", () => {
+  const { services } = render(exposures.local!, true);
+  expect(services.kernel?.ports).toEqual(["127.0.0.1:3122:3000"]);
+  expect((services.launcher as unknown as { environment?: Record<string, string> }).environment?.KERNEL_URL).toBe("http://127.0.0.1:3122");
+  expect(services.caddy?.ports).toContain("127.0.0.1:3121:3121");
+  // No launcher, no direct kernel port published.
+  expect(render(exposures.local!, false).services.kernel?.ports).toBeUndefined();
+});
+
 test("a foreign-runtime module's service is added only when enabled, with named volumes and no host path", () => {
   const withVoice = manifest({
     images: { ...m.images, "voice-whisper": `ghcr.io/aiden-hq/voice-whisper@sha256:${h("7")}` },

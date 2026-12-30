@@ -110,6 +110,15 @@ describe("runUpgrade", () => {
     expect(full.hostCalls()).not.toContain("stop");
   });
 
+  test("an occupied direct kernel port fails preflight before stopping the running release", async () => {
+    const w = setup();
+    w.host.directPortConflict = async () => "the launcher's kernel port 127.0.0.1:3122 is already in use by another process";
+    const s = await runUpgrade(w.host, w.store, TARGET, opts);
+    expect(s).toMatchObject({ phase: "failed", last: "preflight", why: expect.stringContaining("127.0.0.1:3122") });
+    expect(w.hostCalls()).not.toContain("stop");
+    expect(w.hostCalls()).not.toContain("quiesce");
+  });
+
   test("rollback after migrate: the dump is restored, the previous release starts, one alert", async () => {
     const w = setup();
     w.host.fail.prepared = "not prepared within 180 s";

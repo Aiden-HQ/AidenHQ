@@ -45,6 +45,8 @@ export const PROJECT = "aidenhq";
 /** The user the images run as; the vault view and every volume belong to it. */
 export const UID = 10001;
 const BOARD_PORT = 3121;
+/** The loopback port the host-network launcher uses to reach the kernel directly, never through the board's Caddy proxy. */
+export const KERNEL_DIRECT_PORT = 3122;
 const APPS_PORT = 3130;
 /** Caddy's own listener for the apps' doors reached from a LAN or tailnet (published on the host's address there as 3130). */
 const APPS_OUTSIDE_PORT = 3132;
@@ -317,6 +319,8 @@ export function planCompose(m: CoreManifest, e: Exposure | Gateway, o: { launche
       // The container files, the master key and the updater's socket directory are the kernel process's alone: the worker's sandbox binds none.
       volumes: [`${paths.secrets}:${paths.secrets}`, `${masterKeyFile(paths)}:${masterKeyFile(paths)}:ro`, `${paths.run}/updater:${paths.run}/updater`, `${paths.data}/kernel:${paths.data}/kernel`, ...(o.launcher && m.images.computer ? [`${paths.data}/launcher/key:/run/launcher/key:ro`] : [])],
       tmpfs: ["/run/kernel:uid=10001,gid=10001,mode=0700"],
+      // The launcher runs on the host network and must reach box routes even while Caddy is stopped.
+      ...(o.launcher ? { ports: [`127.0.0.1:${KERNEL_DIRECT_PORT}:${KERNEL_PORT}`] } : {}),
       // What bubblewrap needs to build a worker's namespaces and a fresh /proc under Docker: a profile that allows `userns`, `mount`
       // and `pivot_root`, a seccomp profile that allows the namespace and mount calls, and an unmasked /proc. No added capability.
       security_opt: ["apparmor=aidenhq-kernel", `seccomp=${paths.opt}/kernel-seccomp.json`, "systempaths=unconfined"],
@@ -376,7 +380,7 @@ export function planCompose(m: CoreManifest, e: Exposure | Gateway, o: { launche
         // The release's own images: a security scan covers them only where the install may push to the product source.
         LAUNCHER_PRODUCT_IMAGES: Object.values(m.images).join(","),
         LAUNCHER_COMPOSE_PROJECT: PROJECT,
-        KERNEL_URL: `http://127.0.0.1:${BOARD_PORT}`,
+        KERNEL_URL: `http://127.0.0.1:${KERNEL_DIRECT_PORT}`,
         // The apps' networks join the gate and Postgres by container name; the pool is the one the gate also reads.
         LAUNCHER_APP_MEMBERS: `gate=${GATE_CONTAINER},postgres=${POSTGRES_CONTAINER}`,
         LAUNCHER_APP_POOL: APP_POOL,
