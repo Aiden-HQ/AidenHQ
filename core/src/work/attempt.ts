@@ -350,7 +350,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
           const { rows } = await w.tx.query("select outcome from core.attempts where workspace_id = $1 and id = $2", [w.ws, ref.attempt]);
           return { done: z.unknown().parse(rows[0]?.outcome) };
         }
-        if (up.rows[0]?.inserted) await w.tx.query("update core.agents set first_run_at = now() where workspace_id = $1 and id = $2 and first_run_at is null", [w.ws, i.agent]);
+        const inserted = up.rows[0]?.inserted === true;
         ref.authority = Authority.parse(up.rows[0]?.authority);
         const { rows } = await w.tx.query(
           `select t.status, t.assignee_agent_id, g.enabled, g.name from core.tasks t, core.agents g
@@ -360,10 +360,10 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
         const verdict = admit({ task: { assignee: rows[0]?.assignee_agent_id ?? null, status: String(rows[0]?.status) }, agent: i.agent, enabled: rows[0]?.enabled === true });
         if (verdict.kind === "refused") return { done: await end(w, ref, { state: "refused", why: verdict.code, actor }) };
         // A bound attempt starts only within the outsider concurrency limits.
-        const policy = up.rows[0]?.inserted ? await policyFor(w.tx, { ws: w.ws, policy: z.uuid().nullable().parse(up.rows[0]?.policy_id ?? null) }) : null;
+        const policy = inserted ? await policyFor(w.tx, { ws: w.ws, policy: z.uuid().nullable().parse(up.rows[0]?.policy_id ?? null) }) : null;
         if (isBound(policy) && !(await boundStart(w.tx, w.ws, policy)).ok) return { done: await end(w, ref, { state: "refused", why: "request_limit", actor }) };
         const gen = z.number().parse((await w.tx.query("select exec_gen from core.work_items where workspace_id = $1 and id = $2", [w.ws, i.item])).rows[0]?.exec_gen);
-        if (up.rows[0]?.inserted) {
+        if (inserted) {
           // A retried execution of the same work item gets its own unarmed report. Release the module's previous episode claim; a
           // requester report (`to` anything else) stays once per item, so only the filing module is told again.
           if (gen > 0) await w.tx.query("delete from core.effects where workspace_id = $1 and effect_key = $2 and result->>'to' = 'module'", [w.ws, episodeKey(i.item)]);
@@ -371,6 +371,16 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
         }
         return { verdict, agentName: z.string().parse(rows[0]?.name), gen };
       });
+      // In its own transaction: the entry holds the event head, and writing the agent row under it inverts with a head-then-agent write.
+      // Recompute from retained attempts so a missed write repairs on the next entry, and keep the earliest known run.
+      await tx((w) =>
+        w.tx.query(
+          `update core.agents a set first_run_at = x.at
+           from (select min(started_at) as at from core.attempts where workspace_id = $1 and agent_id = $2) x
+           where a.workspace_id = $1 and a.id = $2 and x.at is not null and (a.first_run_at is null or a.first_run_at > x.at)`,
+          [w.ws, i.agent],
+        ),
+      );
       if ("done" in entry) return entry.done;
 
       const key = (name: string) => ({ key: effectKey(i.item, name), item: i.item });
