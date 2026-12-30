@@ -363,7 +363,12 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
     // The note is a courtesy: past a short wait, or on a failure, the rows go without it.
     const left = Math.min(1_000, call.deadline - Date.now() - 500);
     // ignore: the rows are the answer
-    const not_kept = named.length && left > 0 ? await Promise.race([notKept(d.store.pool, d.ws, named).catch(() => []), Bun.sleep(left).then(() => [])]) : [];
+    const not_kept = named.length && left > 0 ? await Promise.race([d.store
+      .tx(async (tx) => {
+        await tx.query("select set_config('statement_timeout', $1, true)", [`${left}ms`]);
+        return notKept(tx, d.ws, named);
+      })
+      .catch(() => []), Bun.sleep(left).then(() => [])]) : [];
     return { rows, not_kept };
   });
 

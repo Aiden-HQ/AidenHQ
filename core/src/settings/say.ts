@@ -21,7 +21,7 @@ function moved(before: unknown, after: unknown): string {
 
 export const Effective = z.array(z.object({ key: z.string(), before: z.unknown(), after: z.unknown() }));
 type Effective = z.infer<typeof Effective>[number];
-// Structured data read as lines loses its exact keys and types.
+// Structured data read as lines loses its exact keys and types; a list item never holds a line break (the save refuses it).
 const exact = (v: unknown): boolean => typeof v !== "object" || v === null || (Array.isArray(v) && v.every((x) => typeof x !== "object"));
 type Said = { title: string; label: string; value: string; doc?: string | undefined };
 
