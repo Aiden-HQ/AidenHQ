@@ -195,7 +195,10 @@ export function claudeBox(d: Deps) {
     // Never a word of the process's streams in the launcher's log: they are the owner's conversation and login.
     const pid = pidFile();
     const { cmd, env } = claudeExec(run, pid);
-    const child = await d.rt.exec(box, cmd, { stdin: true, env });
+    const child = await d.rt.exec(box, cmd, { stdin: true, env }).catch((e: unknown) => {
+      open--;
+      throw e;
+    });
     const startedAt = Date.now();
     child.stdin.on("error", () => undefined);
     let done = false;
@@ -231,6 +234,8 @@ export function claudeBox(d: Deps) {
     };
     socket.on("end", cancel);
     socket.on("close", cancel);
+    // It left while the runtime started the run.
+    if (gone || socket.destroyed) cancel();
     const send = (type: number) => (b: Buffer) => {
       if (!socket.write(frame(type, b))) {
         child.stdout.pause();

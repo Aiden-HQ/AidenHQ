@@ -10,6 +10,8 @@ import { DATA_ROOT, OWNER, OWNER_LABEL } from "./names.ts";
 import { mountingOf, scriptPod, volumeSubPath } from "./pods.ts";
 
 const REMOVE_MS = 10 * 60_000;
+// A stopped script's pod is gone within its second of grace; past this the pod itself still says the volume is held.
+const GONE_MS = 30_000;
 const ended = (p: Obj) => p.status?.phase === "Succeeded" || p.status?.phase === "Failed";
 
 // The host is root with only CHOWN and FOWNER: it deletes what its own user owns, and a folder of another user's, or one with no
@@ -27,6 +29,11 @@ export function kubeVolumes(k: KubeClient, o: { placement: Placement; registry: 
   const folder = (name: string) => join(root, volumeSubPath(name));
   // The pod that mounts a volume; one that ended holds nothing.
   const holder = async (name: string) => (await k.list("pods", { [OWNER_LABEL]: OWNER })).find((p) => !ended(p) && mountingOf(p.spec)?.data.some((m) => m.subPath === volumeSubPath(name)))?.metadata.name;
+  // Deleted with a grace period, a pod leaves the API only once its container has stopped: the volume is not let go before.
+  const drop = async (pod: string) => {
+    await k.delete("pods", pod, { graceSeconds: 1 });
+    for (const end = Date.now() + GONE_MS; (await k.get("pods", pod)) && Date.now() < end; ) await Bun.sleep(o.pollMs ?? 500);
+  };
   return {
     exists: async (name) => existsSync(folder(name)),
     inUse: async (name) => (await holder(name)) !== undefined,
@@ -45,7 +52,7 @@ export function kubeVolumes(k: KubeClient, o: { placement: Placement; registry: 
       const pod = podName(s.name);
       const end = Date.now() + s.timeoutMs;
       // One an earlier host left behind.
-      await k.delete("pods", pod, { graceSeconds: 0 });
+      await drop(pod);
       try {
         let p: Obj | null = await k.create("pods", scriptPod(s, { pod, placement: o.placement, registry: o.registry, gen: o.gen?.() ?? 0, dataRoot: root }));
         while (p && !ended(p)) {
@@ -60,7 +67,7 @@ export function kubeVolumes(k: KubeClient, o: { placement: Placement; registry: 
         for await (const c of k.logs(pod, { tailLines: 20 })) output += c;
         return { exitCode: p.status?.containerStatuses?.[0]?.state?.terminated?.exitCode ?? null, output: output.trim() };
       } finally {
-        await k.delete("pods", pod, { graceSeconds: 0 });
+        await drop(pod);
       }
     },
   };

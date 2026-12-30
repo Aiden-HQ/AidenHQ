@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { controlServer } from "../../launcher/api.ts";
 import { loadConfig } from "../../launcher/config.ts";
+import { PutRun } from "../../launcher/protocol.ts";
 import { kubeRuntime, podName, type LaunchInputs } from "../../src/kube/index.ts";
 import { launcherClient } from "../../src/sandbox/index.ts";
 import { until } from "../until.ts";
@@ -118,6 +119,19 @@ test("the package cache is capped only while no box runs on it", async () => {
   k.setPod("aidenhq-sbx-t1-g1", "Succeeded", 0);
   await client.capPackageCache(IMAGE, 1e9);
   expect(k.writes).toEqual([`create pods/${CAP}`, `delete pods/${CAP}`]);
+});
+
+test("a session launch takes the cache over from a cap still running", async () => {
+  script = () => ({ phase: "Running" });
+  const capped = client.capPackageCache(IMAGE, 1e9);
+  await until("the cap's pod", async () => (await k.get("pods", CAP)) ?? undefined);
+  const deadlineAt = new Date(Date.now() + 3_600_000).toISOString();
+  const sessionJson = { sandbox: "t2", mode: "agent", prompt: "p", handbook: "", fresh: true, web: true, repos: [], agent: "Aiden", harness: "codex", model: "m", effort: "high", models: ["m"], skills: [], deadlineAt, kernelUrl: "http://kernel.invalid" };
+  const run = PutRun.parse({ gen: 1, spec: { kind: "session", image: IMAGE, token: "t", limits: { memoryMb: 256, cpus: 1, pids: 256 }, deadlineAt, sessionJson } });
+  expect(await client.put("t2", run)).toMatchObject({ id: "t2", state: "running" });
+  await capped;
+  const writes = k.writes.filter((w) => /pods\//.test(w));
+  expect(writes).toEqual([`create pods/${CAP}`, `delete pods/${CAP}`, "create pods/aidenhq-sbx-t2-g1"]);
 });
 
 test("an export goes into the running session's own workspace, its bytes given to the pod as a read-only file", async () => {

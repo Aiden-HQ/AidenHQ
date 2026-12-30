@@ -309,9 +309,11 @@ export function kubeHost(o: KubeHostOpts): KubeHost {
       const all = (await deployments()).filter((n) => n !== "postgres");
       for (const n of all) await scale(n, 0);
       for (const d of await k.list("deployments", APPS)) await scale(d.metadata.name, 0);
-      if (x.all) for (const p of await k.list("pods", { [OWNER_LABEL]: OWNER, [PART_LABEL]: "box" })) await k.delete("pods", p.metadata.name, { graceSeconds: 10 });
+      // Boxes, and the scripts on their volumes.
+      const boxes = async () => (x.all ? [...(await k.list("pods", { [OWNER_LABEL]: OWNER, [PART_LABEL]: "box" })), ...(await k.list("pods", { [OWNER_LABEL]: OWNER, [PART_LABEL]: "volume" }))] : []);
+      for (const p of await boxes()) await k.delete("pods", p.metadata.name, { graceSeconds: 10 });
       await waitFor("the stopped pods to exit", wait, async () => {
-        const left = [...(await k.list("pods", RELEASE)), ...(await k.list("pods", APPS)), ...(x.all ? await k.list("pods", { [OWNER_LABEL]: OWNER, [PART_LABEL]: "box" }) : [])];
+        const left = [...(await k.list("pods", RELEASE)), ...(await k.list("pods", APPS)), ...(await boxes())];
         return left.every((p) => p.metadata.labels?.[COMPONENT_LABEL] === "postgres");
       });
     },
