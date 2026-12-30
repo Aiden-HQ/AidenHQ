@@ -181,13 +181,20 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
     if (!remoteBefore) {
       changes = await git.publishes(repo, head, [mb], DIFF_MAX);
     } else {
+      const baseBefore = await git.mergeBase(repo, remoteBefore, defaultBranch);
       // Paths the branch itself changed before this push: one the head puts back as the default has it is still reviewed.
-      const earlier = new Set((await git.publishes(repo, remoteBefore, [await git.mergeBase(repo, remoteBefore, defaultBranch)], 0)).files);
-      // A path this push touches, where the head matches the default branch and the branch had not changed it before, only
-      // came in by merging the default branch: neither review nor size should carry it.
-      const [delta, differs] = await Promise.all([git.publishes(repo, head, [remoteBefore], 0), git.publishes(repo, head, [defaultTip ?? null], 0)]);
-      const differsSet = new Set(differs.files);
-      const kept = delta.files.filter((f) => differsSet.has(f) || earlier.has(f));
+      const earlier = new Set((await git.publishes(repo, remoteBefore, [baseBefore], 0)).files);
+      const delta = await git.publishes(repo, head, [remoteBefore], 0);
+      // A path this push touches counts unless merging the default branch brought it in unchanged: it changed between the
+      // merge base the branch had before and the one it has now, the branch had not changed it before, and head took the
+      // merged default's version as it is.
+      let kept = delta.files;
+      if (mb && baseBefore && mb !== baseBefore && (await git.descends(repo, baseBefore, mb))) {
+        const [upstream, resolved] = await Promise.all([git.publishes(repo, mb, [baseBefore], 0), git.publishes(repo, head, [mb], 0)]);
+        const merged = new Set(upstream.files);
+        const own = new Set(resolved.files);
+        kept = delta.files.filter((f) => !merged.has(f) || earlier.has(f) || own.has(f));
+      }
       // The paths always count for the publish rules; only the patch text is capped, and pathspecs are chunked so a large
       // push stays under the command-line size limit.
       let diff = "";

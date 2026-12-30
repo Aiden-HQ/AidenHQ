@@ -279,7 +279,7 @@ test("tier 1 pushes go to the reviewer", async () => {
   expect(await tip(r, branch)).toBeNull();
 }, 60_000);
 
-test("a default branch that moves between prepare and execute refuses a changed reviewed diff", async () => {
+test("a default branch that moves between prepare and execute keeps the reviewed diff", async () => {
   let calls = 0;
   let r: Box | undefined;
   const moved = await boxRig({
@@ -313,9 +313,11 @@ test("a default branch that moves between prepare and execute refuses a changed 
   await git(r.work, "commit", "-q", "-m", "branch change");
   const from = await git(r.work, "rev-parse", "HEAD");
   await git(r.work, "push", "-q", join(r.remotes, "demo.git"), `HEAD:refs/heads/${branch}`);
-  await p.upload({ branch, from, merge: "main", files: { ".github/workflows/lint.yml": "on: push\n" } });
+  const head = await p.upload({ branch, from, merge: "main", files: { ".github/workflows/lint.yml": "on: push\n" } });
   await p.push({ name: "p1", tool: "publish_reviewed", branch });
-  expect(said(p.got.get("p1"))).toBe("failed");
-  expect(p.got.get("p1")?.text).toContain("reviewed diff changed");
-  expect(await tip(r, branch)).toBe(from);
+  expect(said(p.got.get("p1"))).toBe("ok");
+  const seen = moved.reviewed[0] as { diff: string };
+  expect(seen.diff).toContain(".github/workflows/lint.yml");
+  expect(seen.diff).not.toContain("DATA");
+  expect(await tip(r, branch)).toBe(head);
 }, 60_000);
