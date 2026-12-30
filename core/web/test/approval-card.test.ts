@@ -76,11 +76,12 @@ it("puts the content first, then the full request and the explanation behind clo
   expect(el.querySelector("details.approval-more")?.textContent).toContain("Apply a change to the fleet's configuration (commit f9b55c2b5461)");
 });
 
-it("renders neutral words when no summary is available", async () => {
+it("leaves the summary out when there is none: the card already says it", async () => {
   stubGlobal("fetch", vi.fn(async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ ...explanation(false), summary: null }) })));
   const el = await mountNode(createElement("ul", null, createElement(ApprovalCard, { d, open: () => {}, inline: true })));
   await act(async () => void (await new Promise((r) => setTimeout(r, 20))));
-  expect(el.querySelector(".approval-summary")?.textContent).toContain("An agent asks for your approval.");
+  expect(el.querySelector(".write-card")).not.toBeNull();
+  expect(el.querySelector(".approval-summary")).toBeNull();
 });
 
 it("shows the ask the request came from, fenced as someone else's words", async () => {

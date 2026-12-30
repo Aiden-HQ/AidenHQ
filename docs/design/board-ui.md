@@ -224,7 +224,9 @@ with no data is left out, never shown empty. A source that was never connected s
   Each row's words come from the kernel (`NeedRow.title` and `why`; failed and stopped work use `reads/failure.ts`); a task
   whose runs failed is counted once however many wait for a retry, and asks and cards are never merged.
 - **A card shows the content first** (`board/reads/write-card.ts`): To, From, Subject and text for a send, the event's
-  fields, else every argument by name. **Approve is one tap only when the kernel marks the card `complete`**: every argument
+  fields, else every argument by name. A settings change shows what it changes in words (`settings/say.ts` binds them into
+  the request when it is filed, so a phone's notice and the AI reviewer read the same), a fleet operation its sentence, and
+  nested data reads as labelled lines. **Approve is one tap only when the kernel marks the card `complete`**: every argument
   is on it, unshortened and readable. An argument the layout does not know, an id that points at content held elsewhere,
   nested data, attachments, a cut value, hidden characters or a plan with more than one changing request make it
   incomplete, and Approve stays off until "Show full

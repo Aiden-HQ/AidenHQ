@@ -694,7 +694,7 @@ test("a summary being written for a pending decision is not handed to a decided 
 });
 
 // The words the card shows when no model summary stands, and the model's own words before and after the owner decides.
-const NEUTRAL = { why: "An agent asks for your approval.", what: "An agent asks to send on chat.", needed: "Your approval is needed before it runs." };
+const NEUTRAL = { why: "An agent asks for your approval.", what: expect.stringMatching(/ asks: .+\?$/), needed: "Your approval is needed before it runs." };
 const PENDING = { why: "You must decide whether an agent may remove a message from your account." };
 const APPROVED = { why: "You approved the removal of a message from your account." };
 type Step = { act?: (x: BoardWorld, ids: { write: string; decision: string }) => Promise<unknown>; shows: Record<string, string> };
@@ -724,6 +724,29 @@ test.each<[string, Parameters<typeof summaryWorld>[0], Step[], number]>([
     expect(r).toMatchObject({ status: 200, body: { summary: step.shows } });
   }
   expect(m.calls).toHaveLength(calls);
+});
+
+test("a settings change and a fleet operation read as words on their card, never the kernel's bound data", async () => {
+  const { x, task } = await cardWorld();
+  const write = (await x.q("select id from core.writes where task_id = $1", [task]))[0].id;
+  const Card = z.object({ card: z.object({ title: z.string(), fields: z.array(z.object({ label: z.string(), value: z.string() })), complete: z.boolean() }), ownerReason: z.string().nullable() });
+  const cardFor = async (connection: string, args: unknown) => {
+    await x.q("update core.writes set connection = $2, args = $3 where id = $1", [write, connection, JSON.stringify(args)]);
+    return Card.parse((await x.call("GET", "/api/writes/:id", { params: { id: write } })).body);
+  };
+  const says = { title: "Change “Synced organizations”?", rows: [{ label: "Synced organizations", value: "Add acme", whole: true }] };
+  const args = { changes: [{ base: 0, value: ["acme"], subject: { kind: "setting", key: "acme_orgs" } }], bound: { rating: "owner_only", actor: "a-1", effective: [], says } };
+  // The reviewer's reason is the review's alone while the card is open, not the owner's too.
+  expect(await cardFor("core", args)).toEqual({ card: { title: says.title, fields: [{ label: "Synced organizations", value: "Add acme" }], complete: true }, ownerReason: null });
+  // A value cut short, or one that hides characters, has to be read in the full request.
+  expect((await cardFor("core", { ...args, bound: { says: { ...says, rows: [{ ...says.rows[0], whole: false }] } } })).card.complete).toBe(false);
+  expect((await cardFor("core", { ...args, bound: { says: { ...says, rows: [{ ...says.rows[0], value: "Add ac\u202Eme" }] } } })).card.complete).toBe(false);
+  // Another connection's arguments can't borrow the kernel's words.
+  expect((await cardFor("chat", args)).card.title).not.toBe(says.title);
+  expect((await cardFor("core", { op: "stop_run", bound: { agent: "a-1", sentence: "Stop the running run of task T-5, leaving it open." } })).card).toEqual({ title: "Stop the running run of task T-5, leaving it open?", fields: [{ label: "What it does", value: "Stop the running run of task T-5, leaving it open." }], complete: false });
+  const nested = (await cardFor("chat", { filter: { from: "acme", limits: { days: 3 } } })).card;
+  expect(nested.fields.find((f) => f.label === "Filter")?.value).toBe("From: acme\nLimits:\n  Days: 3");
+  expect(nested.complete).toBe(false);
 });
 
 test("a write the reviewer rejected is explained as refused, with its reason", async () => {

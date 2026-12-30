@@ -35,8 +35,11 @@ const capped = (inner: string, bytes: number, keepFirst = false) =>
      SELECT n, r, sum(octet_length(r)) OVER (ORDER BY n ROWS UNBOUNDED PRECEDING) AS total FROM (${inner}) a
    ) b ORDER BY n`;
 
-const Rows = z.object({ rows: z.array(z.record(z.string(), z.unknown())) });
-const read = async (ctx: HostApi, sql: string, params: unknown[] = [], searchPath?: string[]) => Rows.parse(await ctx.host("warehouse.read", { sql, params, ...(searchPath ? { search_path: searchPath } : {}) })).rows;
+const Rows = z.object({ rows: z.array(z.record(z.string(), z.unknown())), not_kept: z.array(z.string()).default([]) });
+const answer = async (ctx: HostApi, sql: string, params: unknown[] = [], searchPath?: string[]) => Rows.parse(await ctx.host("warehouse.read", { sql, params, ...(searchPath ? { search_path: searchPath } : {}) }));
+const read = async (...a: Parameters<typeof answer>) => (await answer(...a)).rows;
+// Said beside an empty answer, so an agent never takes a copy nobody set up for lost data to restore.
+const notKept = (schemas: string[]) => (schemas.length ? `${schemas.join(", ")} ${schemas.length > 1 ? "hold" : "holds"} nothing because the owner keeps no saved copy of ${schemas.length > 1 ? "them" : "it"} here. That is a choice, not a fault: nothing to repair, monitor or propose. Read the source live with its own tools.` : undefined);
 // The apps platform's own schema, where the people tables live: agents' SQL finds `people_identities` there unqualified.
 async function ownSchema(ctx: HostApi): Promise<string> {
   const r = await ctx.db.query("select current_schema() as s");
@@ -68,12 +71,13 @@ export async function warehouseQuery(input: unknown, ctx: HostApi): Promise<unkn
   // The cursor is applied before the row and byte caps, so every row of the result is reachable; the first row always comes.
   const from = a.cursor ?? 0;
   const inner = `SELECT row_number() OVER () AS n, ${rowText("_q")} AS r FROM (${body}\n) _q OFFSET ${from} LIMIT ${ROWS + 1}`;
-  const raw = await read(ctx, capped(inner, BYTES, true), [], [await ownSchema(ctx), "src_meta"]);
+  const { rows: raw, not_kept } = await answer(ctx, capped(inner, BYTES, true), [], [await ownSchema(ctx), "src_meta"]);
+  const note = notKept(not_kept);
   const got = parseRows(raw.slice(0, ROWS));
   const page = pageRows(got.rows, { ...(a.limit ? { limit: a.limit } : {}) });
   const next = from + page.rows.length;
   const more = page.rows.length < got.rows.length || got.cut || raw.length > ROWS;
-  return { rows: page.rows, truncated: page.rows.some((x) => "_truncated_row" in x), ...(more ? { more: `more rows: call again with cursor ${next}` } : {}) };
+  return { rows: page.rows, ...(note ? { note } : {}), truncated: page.rows.some((x) => "_truncated_row" in x), ...(more ? { more: `more rows: call again with cursor ${next}` } : {}) };
 }
 
 // ---- Source streams ----
@@ -256,6 +260,9 @@ export async function checkScopes(ctx: HostApi, s: Stream, f: Filter, siblings: 
     }
     if (missing.length > 5) bad.push(`and ${missing.length - 5} more`);
   }
+  const any = bad.length ? await answer(ctx, `SELECT 1 FROM ${ident(s.schema)}.${ident(s.view)} LIMIT 1`) : undefined;
+  const none = any && !any.rows.length ? notKept(any.not_kept) : undefined;
+  if (none) throw new Refused(none);
   if (bad.length) throw new Refused(`${s.schema}.${s.view}: nothing ingested for ${bad.join("; ")}. Filter only by values that exist (look them up with warehouse_query); nothing was read.`);
 }
 
@@ -282,7 +289,8 @@ export async function sourceNew(input: unknown, ctx: HostApi): Promise<unknown> 
   const stored = cur.rows.length ? Math.max(...cur.rows.map((r) => Number(r.seq))) : null;
   const cursor = stored !== null && (newest === null || stored > newest) ? null : stored;
   const q = newRowsSql(s, filter, cursor, limit);
-  const raw = await read(ctx, q.text, q.values);
+  const { rows: raw, not_kept } = await answer(ctx, q.text, q.values);
+  const note = notKept(not_kept);
   const parsed = parseRows(raw);
   // Rows are kept while the page stays within PAGE_CHARS (the first always is): the rest come on the next read, after the ack.
   let kept = 0;
@@ -309,6 +317,7 @@ export async function sourceNew(input: unknown, ctx: HostApi): Promise<unknown> 
   }
   return {
     rows: got.rows,
+    ...(note ? { note } : {}),
     // Ack this once the rows are handled; the next call with the same filter starts after it.
     cursor: seq !== null ? cursorToken(canonical, seq, key) : null,
     capped,

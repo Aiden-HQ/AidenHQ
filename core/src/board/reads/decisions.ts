@@ -159,10 +159,11 @@ export async function explain(tx: Tx, ws: WorkspaceId, id: string, full = false)
     card: cardOf(r),
     sentence: `${r.agent_name ?? "An agent"} wants to ${r.tool} on ${r.connection}`,
     summary: cachedSummary(r.summary, summaryState(kind, r.d_state, r.state)),
-    decider: { kind, words: who === "owner" ? "You" : who === "reviewer" ? "The AI reviewer" : who === "code" ? "Code, with no review" : r.d_state === "pending" ? "You, when you decide" : "No one" },
+    decider: { kind, words: who === "owner" ? "You" : who === "reviewer" ? "The AI reviewer" : who === "code" ? "Code, with no review" : r.d_state === "pending" ? "You" : "No one" },
     path,
     review: refusedWhy ? { note: refusedWhy, concern: true } : (note ?? null),
-    ownerReason: r.d_reason,
+    // An open card's reason is the reviewer's, already in `review`.
+    ownerReason: who === "owner" ? r.d_reason : null,
     asked: text.success && text.data.body ? fence(text.data.body.slice(0, 2000), !(text.data.by_kind === "user" && text.data.created_authority === "owner")) : null,
     request: {
       connection: r.connection,

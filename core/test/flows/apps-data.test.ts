@@ -318,6 +318,23 @@ test("an app reaches no apps tool through its calls: the apps connection opens n
 const message = (a: DataWorld, channel: string, ts: string, text: string, baseline = false) =>
   a.db.owner.pool.query("insert into src_test.message (workspace_id, channel_id, ts, user_id, text, baseline, deleted) values ($1, $2, $3, 'U1', $4, $5, false)", [a.ws, channel, ts, text, baseline]);
 
+test("a source nobody set up says so beside its empty answer, and only while its saved copy is off", async () => {
+  const a = await dataWorld();
+  const q = (sql: string) => a.read("warehouse_query", { sql }) as Promise<{ rows: unknown[]; note?: string }>;
+  // As an agent meets it: through the view, or through the catalog.
+  for (const sql of ["select count(*)::int as n from src_test.messages", "select relname from pg_stat_all_tables where schemaname = 'src_test'"]) expect((await q(sql)).note).toContain("a choice, not a fault");
+  expect(((await a.read("source_new", { view: "src_test.messages" }, a.as("reader-bot"))) as { note?: string }).note).toContain("src_test holds nothing");
+  expect(await a.fails(() => a.read("source_new", { view: "src_test.messages", channels: ["C9"] }, a.as("reader-bot")))).toContain("a choice, not a fault");
+  expect((await q("select 1 as one")).note).toBeUndefined();
+  // Rows, or a copy that is on and still empty (which may be a real fault), are never explained away.
+  const module = (await a.q("select module from core.source_schemas where schema = 'src_test'"))[0].module;
+  await a.q("insert into core.connections (workspace_id, name, module, transport, status, bulk_ingest) select workspace_id, 'kept', module, '{\"kind\":\"http\"}', 'connected', true from core.source_schemas where schema = 'src_test'");
+  expect((await q("select count(*)::int as n from src_test.messages")).note).toBeUndefined();
+  await a.q("delete from core.connections where name = 'kept' and module = $1", [module]);
+  await message(a, "C1", "1", "first");
+  expect((await q("select count(*)::int as n from src_test.messages")).note).toBeUndefined();
+});
+
 test("the warehouse reads as the agents' reader, and each agent keeps its own cursor", async () => {
   const a = await dataWorld();
   await message(a, "C1", "1", "old backfill", true);

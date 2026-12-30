@@ -4,7 +4,7 @@ import { randomBytes } from "node:crypto";
 import { APP_BODY_CAP, APP_REQUEST_MAX, type AppRequest, AppRequestRefused, type AppPort, AppResponse } from "../../launcher/protocol.ts";
 import type { AttemptRef, WorkspaceId } from "../kinds/index.ts";
 import { accessView, GATE_HEADER, HostRefused, knownRoles, setRole, type LiveCall, type LoadedModule, type ModuleHost, type Vault } from "../modhost/index.ts";
-import type { warehouseReader } from "../sources/index.ts";
+import { notKept, type warehouseReader } from "../sources/index.ts";
 import { lockAppRole, type Store } from "../store/index.ts";
 import { agentProbes, authorize, checkRead, METHODS } from "./app-api.ts";
 import { appGone, firstDeployPending } from "./app-gone.ts";
@@ -358,7 +358,9 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
   // The warehouse read: one statement as the agents' reader login (the views granted to agents, nothing else).
   add("warehouse.read", HostFns["warehouse.read"].args, async (call, a) => {
     const rows = await d.reader.query(a.sql, a.params, { timeoutMs: Math.min(15_000, Math.max(1, call.deadline - Date.now())), ...(a.search_path ? { searchPath: a.search_path } : {}) });
-    return { rows };
+    // A source nobody set up answers like an empty one, which reads as lost data: name it, so the tool can say so.
+    const named = [...new Set([a.sql, ...a.params.filter((p) => typeof p === "string")].flatMap((t) => t.match(/\bsrc_[a-z0-9_]+\b/g) ?? []))];
+    return { rows, not_kept: await notKept(d.store.pool, d.ws, named) };
   });
 
   // A bulk export's file: the calling attempt's own workspace, never a path or box the module names. The kernel checks the box

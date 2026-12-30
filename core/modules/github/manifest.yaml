@@ -939,7 +939,7 @@ settings:
       - owner
   github_orgs:
     title: Synced organizations and users
-    doc: "Organizations and users whose issues, pull requests and Projects boards are copied into the warehouse (bulk ingest)."
+    doc: "Organizations and users whose issues, pull requests and Projects boards are copied to this server for search. This server also trusts them: it can build apps from their repositories and run their CI."
     type: array
     default: []
     pattern: ^[A-Za-z0-9_.-]{1,100}$

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { changeWords } from "../kinds/index.ts";
 
 // Approve and Reject go only beside the whole request: its text must fit one phone notification (as a JSON string).
 const WHOLE_BYTES = 2_400;
@@ -29,11 +30,13 @@ function sends(rendered: unknown, args: unknown): string {
  * the account, and what each vendor request does), or a pointer to the Board when it won't
  * fit one notification (`whole: false`, so no buttons). A phone's tap is checked against this same text.
  */
-export function decisionText(summary: string, w: { args: unknown; rendered: unknown; account: string | null; reason: string | null }): { text: string; whole: boolean } {
+export function decisionText(summary: string, w: { connection: string; args: unknown; rendered: unknown; account: string | null; reason: string | null }): { text: string; whole: boolean } {
   const on = w.account && w.account !== "default" ? ` (account ${w.account})` : "";
   const why = w.reason ? `${summary}\nWhy it needs you: ${w.reason.slice(0, 1_000)}` : summary;
+  const change = changeWords(w.connection, w.args);
+  const request = change?.rows.every((r) => r.whole) ? `${change.title}\n${change.rows.map((r) => `${r.label}: ${r.value}`).join("\n")}` : `Request${on}: ${JSON.stringify(w.args) ?? "null"}`;
   const sent = w.rendered === null || w.rendered === undefined ? "" : `\nSends: ${sends(w.rendered, w.args)}`;
-  const whole = `${why}\nRequest${on}: ${JSON.stringify(w.args) ?? "null"}${sent}`;
+  const whole = `${why}\n${request}${sent}`;
   return fitsNotice(whole) ? { text: whole, whole: true } : { text: `${why}\nThe request is too long for a notification: open it on the Board to read it and decide.`, whole: false };
 }
 

@@ -9,7 +9,7 @@ import { decisionText } from "./text.ts";
 // where it was made on a notification it must name that notification's text, which has to be the kernel's own for this
 // decision, so a look-alike notice another writer drew never carries a decision. The decision itself binds the digest.
 
-const Shown = z.object({ args: z.unknown(), rendered: z.unknown(), account: z.string().nullable(), reason: z.string().nullable(), text: z.string() });
+const Shown = z.object({ connection: z.string(), args: z.unknown(), rendered: z.unknown(), account: z.string().nullable(), reason: z.string().nullable(), text: z.string() });
 const Known = z.object({ connection: z.string(), tool: z.string(), pending: z.boolean(), digest: z.string() });
 
 export type TapDeps = {
@@ -34,7 +34,7 @@ type Tap = {
 // The text each of a decision's notifications shows now: the kernel's summary and the request, whole or a pointer to the Board.
 export async function shownTexts(tx: Tx, ws: WorkspaceId, id: string): Promise<{ text: string; whole: boolean }[]> {
   const { rows } = await tx.query(
-    `select w.args, w.rendered, w.account, n.text,
+    `select w.connection, w.args, w.rendered, w.account, n.text,
      (select e.body->>'reason' from events.log e where e.workspace_id = x.workspace_id and e.source = 'core' and e.source_id = 'decision.opened:' || x.id::text) as reason from core.decisions x join core.writes w on w.workspace_id = x.workspace_id and w.id = x.write_id
      join core.notices n on n.workspace_id = x.workspace_id and n.decision_id = x.id where x.workspace_id = $1 and x.id = $2`,
     [ws, id],
