@@ -21,6 +21,29 @@ test("the legacy meeting-notes migration is a no-op when src_meetings.meeting is
   await w.db.owner.pool.query(MIGRATION);
 });
 
+test("the legacy meeting-notes migration is a no-op on an old-shape table without workspace_id", async () => {
+  const w = await fresh();
+  await w.db.owner.tx(async (tx) => {
+    await tx.query("create schema src_meetings");
+    await tx.query(
+      "create table src_meetings.meeting (meeting_id text primary key, calendar_event_id text, deleted boolean not null default false)",
+    );
+    await tx.query(
+      `insert into src_meetings.meeting (meeting_id, calendar_event_id, deleted) values
+         ('mtg_3ba01321a96349b0819b', '2s8f0mldscpu5us05gddve73ak', false),
+         ('2s8f0mldscpu5us05gddve73ak', '2s8f0mldscpu5us05gddve73ak', false)`,
+    );
+  });
+
+  await w.db.owner.pool.query(MIGRATION);
+
+  const rows = (await w.db.owner.pool.query("select meeting_id, calendar_event_id from src_meetings.meeting order by meeting_id")).rows;
+  expect(rows).toEqual([
+    { meeting_id: "2s8f0mldscpu5us05gddve73ak", calendar_event_id: "2s8f0mldscpu5us05gddve73ak" },
+    { meeting_id: "mtg_3ba01321a96349b0819b", calendar_event_id: "2s8f0mldscpu5us05gddve73ak" },
+  ]);
+});
+
 test("the legacy meeting-notes migration deletes a legacy mtg_ row only when a live row for its calendar event exists", async () => {
   const w = await fresh();
   const other = "00000000-0000-4000-8000-000000000001";

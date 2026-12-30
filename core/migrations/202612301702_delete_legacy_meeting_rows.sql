@@ -4,6 +4,22 @@
 do $$
 begin
   if to_regclass('src_meetings.meeting') is null then return; end if;
+  if not exists (
+    select 1
+    from pg_attribute a
+    join pg_class c on c.oid = a.attrelid
+    join pg_namespace n on n.oid = c.relnamespace
+    where n.nspname = 'src_meetings'
+      and c.relname = 'meeting'
+      and c.relkind in ('r', 'p')
+      and a.attnum > 0
+      and not a.attisdropped
+      and a.attname in ('workspace_id', 'meeting_id', 'calendar_event_id', 'deleted')
+    group by c.oid
+    having count(*) = 4
+  ) then
+    return;
+  end if;
   delete from src_meetings.meeting as legacy
   where legacy.meeting_id ~ '^mtg_[0-9a-f]{20}$'
     and legacy.calendar_event_id is distinct from legacy.meeting_id
