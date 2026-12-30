@@ -33,6 +33,27 @@ function github(o: { installed?: Record<string, Record<string, string>>; visible
 const host = (g: ReturnType<typeof github>, o: { app?: boolean; owner?: string } = {}) =>
   githubCodeHost((n) => (o.app === false ? undefined : ({ "github-app/app_id": "12345", "github-app/key.pem": KEY } as Record<string, string>)[n]), { api: "https://api.test", fetchImpl: g.fetchImpl, ...(o.owner ? { owner: async () => o.owner } : {}) });
 
+test("an owner commit refusal keeps GitHub's words so the push path classifies a repository rule", async () => {
+  const fetchImpl = Object.assign(
+    async (input: string | URL | Request) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/graphql") {
+        return Response.json({
+          errors: [
+            { message: "remote: error: GH006: Protected branch update failed for refs/heads/agent/1/x. https://docs.github.com/branches" },
+            { message: "At least 1 approving review is required by reviewers with write access." },
+          ],
+        });
+      }
+      return Response.json({ default_branch: "main" });
+    },
+    { preconnect: () => undefined },
+  );
+  const h = githubCodeHost(() => undefined, { api: "https://api.test", fetchImpl, owner: async () => "owner-token" });
+  const got = await h.ownerCommit?.("acme/api", { branch: "agent/1/x", expected: "a".repeat(40), create: false, message: "fix: a", files: {}, deletions: [] });
+  expect(got).toEqual({ refused: expect.stringContaining("GH006: Protected branch update failed") });
+});
+
 test("the App's credential where it is installed; the owner's sign-in where it is not; a read needs neither", async () => {
   const g = github({ installed: { "acme/api": WRITE } });
   const h = host(g, { owner: "owner-token" });

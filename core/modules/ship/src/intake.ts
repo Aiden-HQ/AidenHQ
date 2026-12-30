@@ -273,6 +273,7 @@ async function isStopped(q: Query, repo: string, n: number): Promise<boolean> {
 
 const CoreEv = z.object({ position: z.string(), kind: z.string(), taskId: z.string().optional(), body: z.object({ markers: z.array(z.string()).default([]) }).loose().nullish().transform((v) => v ?? { markers: [] }) });
 const Pushed = z.object({ repo: z.string(), branch: z.string(), head: z.string() }).loose();
+const Refused = z.object({ repo: z.string(), branch: z.string(), before: z.string().nullable().optional(), head: z.string(), code: z.string(), reason: z.string() }).loose();
 
 /** The core's task events: a task carrying one of Ship's markers is that fix's task; its push, its run's start and end, its close and
  *  the kernel's word that it has nothing left to wake it (`task.unarmed`) make its PR due now. */
@@ -301,7 +302,19 @@ export async function onTask(q: Query, raw: unknown): Promise<Effect[]> {
   if (e.data.kind === "code.pushed") {
     const p = Pushed.safeParse(e.data.body);
     if (!p.success) return [];
-    const { rows } = await q("update fixes f set pushed = $2 from adoptions a where f.task = $1 and f.run <> 'ended' and a.repo = f.repo and a.number = f.number and a.repo = lower($3) and a.head_ref = $4 returning f.repo, f.number", [id, p.data.head, p.data.repo, p.data.branch]);
+    // A later push that landed supersedes any earlier refusal on the same fix.
+    const { rows } = await q("update fixes f set pushed = $2, refused = null, refused_code = null, refused_at = null, refused_head = null from adoptions a where f.task = $1 and f.run <> 'ended' and a.repo = f.repo and a.number = f.number and a.repo = lower($3) and a.head_ref = $4 returning f.repo, f.number", [id, p.data.head, p.data.repo, p.data.branch]);
+    return dueAll(q, rows);
+  }
+  // A fix task's publish the remote refused on a repository rule: recorded on the fix, so the round holds the PR for a person
+  // at this head instead of asking the Engineer again.
+  if (e.data.kind === "code.publish_refused") {
+    const p = Refused.safeParse(e.data.body);
+    if (!p.success) return [];
+    const { rows } = await q(
+      "update fixes f set refused = $2, refused_code = $3, refused_head = $4, refused_at = $5 from adoptions a where f.task = $1 and a.repo = f.repo and a.number = f.number and f.repo = lower($6) and a.head_ref = $7 returning f.repo, f.number",
+      [id, p.data.reason, p.data.code, p.data.head, p.data.before ?? null, p.data.repo, p.data.branch],
+    );
     return dueAll(q, rows);
   }
   // A reopened task is at work again: its fix no longer ended, so the PR waits for it rather than merging or filing a second one.

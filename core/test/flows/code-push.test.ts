@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { z } from "zod";
 
 import { type CodeHost } from "../../src/sandbox/index.ts";
-import { boxRig, closeLive, engineer, executor, git, live, pushed, run, runCleanup, said, tip, type Box } from "./code-push-kit.ts";
+import { boxRig, closeLive, engineer, executor, git, live, pushed, refused, run, runCleanup, said, tip, type Box } from "./code-push-kit.ts";
 
 // The code connection's writes through the write record, on real Postgres and real git, the remotes local bare repos (the
 // local arm needs no token). A publish is an Engineer's run's `code.publish`: its computer uploaded the branch (a bundle the
@@ -207,10 +207,13 @@ test("a changed fact before sending pushes nothing", async () => {
   // The tip moved after the last check: the lease refuses it at the remote.
   expect(said(q.got.get("p1"))).toBe("failed");
   expect(q.got.get("p1")?.text).toMatch(new RegExp(`refs/heads/agent/${q.number}/topic.*\\[reject`));
+  // A branch that moved keeps its retry wording, and no repository-rule refusal is recorded.
+  expect(q.got.get("p1")?.text).toContain("merge the remote branch in or publish again");
+  expect(await refused(moved.x)).toEqual([]);
   expect(await tip(moved, `agent/${q.number}/topic`)).toBe(moved.base);
 }, 60_000);
 
-test("a signed-commits refusal says the repository requires signed commits", async () => {
+test("a signed-commits refusal says the repository requires signed commits, names the owner-listed path, and records the refusal", async () => {
   const r = await boxRig();
   const p = await engineer(r);
   const hook = join(r.remotes, "demo.git", "hooks", "pre-receive");
@@ -218,7 +221,17 @@ test("a signed-commits refusal says the repository requires signed commits", asy
   await p.upload({ branch: `agent/${p.number}/topic` });
   await p.push({ name: "p1", branch: `agent/${p.number}/topic` });
   expect(said(p.got.get("p1"))).toBe("failed");
-  expect(p.got.get("p1")?.text).toMatch(/GH013: Repository rule violations found.*the repository requires signed commits/s);
+  const text = p.got.get("p1")?.text ?? "";
+  expect(text).toMatch(/GH013: Repository rule violations found.*the repository requires signed commits/is);
+  expect(text).toContain("github_human_repos");
+  expect(text).toContain("a person must push");
+  expect(text).not.toContain("merge the remote branch in or publish again");
+  expect(await refused(r.x)).toEqual([
+    expect.objectContaining({
+      task_id: p.task,
+      body: expect.objectContaining({ repo: "local/demo", branch: `agent/${p.number}/topic`, head: expect.stringMatching(/^[0-9a-f]{40}$/), code: "signed_commits", reason: expect.stringContaining("GH013") }),
+    }),
+  ]);
   expect(await tip(r, `agent/${p.number}/topic`)).toBeNull();
 }, 60_000);
 
@@ -232,11 +245,17 @@ test("a ruleset refusal keeps the specific violation in the error", async () => 
     '  echo "error: GH013: Repository rule violations found for refs/heads/agent/topic" >&2',
     '  echo "" >&2',
     '  echo "- GITHUB PUSH PROTECTION" >&2',
+    '  echo "  ——————————————————————————————————————————————————————————————" >&2',
     '  echo "  Resolve the following violations before pushing again" >&2',
     '  echo "" >&2',
-    '  echo "    - Push cannot contain secrets" >&2',
-    '  echo "      - commit: abcdef" >&2',
-    '  echo "        path: core/config.ts:7" >&2',
+    '  echo "  To learn more about push protection and the rules that block a push," >&2',
+    '  echo "  read the documentation linked below before retrying this branch." >&2',
+    '  echo "  (?) Learn how to resolve a blocked push" >&2',
+    '  echo "  https://docs.github.com/code-security/secret-scanning/working-with-secret-scanning-and-push-protection/working-with-push-protection-from-the-command-line#resolving-a-blocked-push" >&2',
+    '  echo "" >&2',
+    '  echo "  - Push cannot contain secrets" >&2',
+    '  echo "    - commit: abcdef" >&2',
+    '  echo "      path: core/config.ts:7" >&2',
     "  exit 1",
     "done",
     "",
@@ -244,7 +263,19 @@ test("a ruleset refusal keeps the specific violation in the error", async () => 
   await p.upload({ branch: `agent/${p.number}/topic` });
   await p.push({ name: "p1", branch: `agent/${p.number}/topic` });
   expect(said(p.got.get("p1"))).toBe("failed");
-  expect(p.got.get("p1")?.text).toMatch(/GH013: Repository rule violations found.*Push cannot contain secrets/s);
+  const text = p.got.get("p1")?.text ?? "";
+  expect(text).toMatch(/GH013: Repository rule violations found.*Push cannot contain secrets/s);
+  expect(text).toContain("path: core/config.ts:7");
+  expect(text).not.toContain("merge the remote branch in or publish again");
+  expect(await refused(r.x)).toEqual([
+    expect.objectContaining({
+      task_id: p.task,
+      body: expect.objectContaining({
+        code: "repository_rule",
+        reason: expect.stringMatching(/Push cannot contain secrets[\s\S]*path: core\/config\.ts:7/),
+      }),
+    }),
+  ]);
   expect(await tip(r, `agent/${p.number}/topic`)).toBeNull();
 }, 60_000);
 

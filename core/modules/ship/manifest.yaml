@@ -139,7 +139,7 @@ subscribes:
   core:
     handler: on_task
     filter:
-      kind: [task.created, task.done, task.cancelled, task.reopened, task.unarmed, check.finished, attempt.started, attempt.done, attempt.failed, attempt.refused, attempt.stopped, code.pushed, settings.changed]
+      kind: [task.created, task.done, task.cancelled, task.reopened, task.unarmed, check.finished, attempt.started, attempt.done, attempt.failed, attempt.refused, attempt.stopped, code.pushed, code.publish_refused, settings.changed]
   github:
     handler: on_github
     filter:

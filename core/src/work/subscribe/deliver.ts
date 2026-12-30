@@ -66,7 +66,7 @@ const PUBLIC_CORE = new Set(["task.created", "task.assigned", "task.owner_replie
 // A run starting or ending on a task, or a filing added to an open task (its keys, filers and roles: a second origin of the same
 // obligation): reaches a module subscription only when its selector names the kind (a module that owns the work can end a task
 // whose cause is gone before it works), as does the reply a task waited on (`task.replied`); a `core` subscription naming no kinds never gets it.
-const NAMED_CORE = new Set(["attempt.started", "attempt.done", "attempt.failed", "attempt.refused", "attempt.stopped", "code.pushed", "task.unarmed", "task.filed", "task.replied"]);
+const NAMED_CORE = new Set(["attempt.started", "attempt.done", "attempt.failed", "attempt.refused", "attempt.stopped", "code.pushed", "code.publish_refused", "task.unarmed", "task.filed", "task.replied"]);
 // `task.unarmed` (a task left with nothing armed, work/unarmed.ts) is addressed: only the module its body names, the one that filed the task, takes it.
 const ADDRESSED = "task.unarmed";
 // A module subscription naming `core` also reads `settings.changed`, narrowed to the setting keys that module declares
@@ -265,13 +265,16 @@ export function moduleSelects(e: Logged, filter: Selector, module: string): { co
   return matches(filter, selected(e, connection)) ? { connection, source, settings } : undefined;
 }
 
+/** The kernel's publish receipts: each reaches only the module whose own subscriber filed the task it names. */
+const OWNED_CORE = new Set(["code.pushed", "code.publish_refused"]);
+
 /**
- * Delivery's ownership gate, applied to the events `moduleSelects()` takes: a `code.pushed` receipt reaches only the module
- * whose own subscriber filed the task it names. A taskless push, an unknown task or another module's task reaches none.
- * Every other event is unaffected.
+ * Delivery's ownership gate, applied to the events `moduleSelects()` takes: a `code.pushed` receipt or a
+ * `code.publish_refused` refusal reaches only the module whose own subscriber filed the task it names. A taskless push,
+ * an unknown task or another module's task reaches none. Every other event is unaffected.
  */
 export async function moduleOwnsEvent(tx: Tx, ws: WorkspaceId, module: string, e: Logged): Promise<boolean> {
-  if (e.source !== "core" || e.kind !== "code.pushed") return true;
+  if (e.source !== "core" || !OWNED_CORE.has(e.kind)) return true;
   if (!e.taskId) return false;
   const { rowCount } = await tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and filed_by = $3", [ws, e.taskId, module]);
   return (rowCount ?? 0) > 0;

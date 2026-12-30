@@ -37,6 +37,8 @@ export type Book = {
   retargeted: boolean;
   /** The fixes filed at this head (this hand-off) that cover what is wanted now, all ended with nothing pushed: how many, and how long ago the last ended. A covering one still open is `busy`. */
   fixEnded: { n: number; counted: number; agoMs: number; rest: { n: number; agoMs: number } | null } | null;
+  /** A Ship-filed fix at this head whose publish GitHub refused (its code and reason); a repository-rule refusal holds the PR for a person. */
+  publishRefused: { code: string; reason: string } | null;
   /** A Ship-filed fix task still open on the PR (one at a time, whatever head it was asked at): at work, not started yet, or its run ended and its grace runs (ms left). */
   busy: { kind: "working"; leftMs?: number } | { kind: "queued"; leftMs: number } | { kind: "settling"; leftMs: number } | { kind: "capped" } | null;
   /** What the approval check says while it fails (null when it doesn't, or the module isn't answering). */
@@ -123,6 +125,7 @@ export const WAITS = {
   carry_unread: { owner: "checker", bound: HOUR },
   repair: { owner: "ship", bound: HOUR },
   repair_held: { owner: "person", bound: null, hold: true },
+  publish_refused: { owner: "person", bound: null, hold: true },
 } as const satisfies Record<string, { owner: Owner; bound: number | null; hold?: true; quiet?: true; cap?: true; recheck?: number }>;
 export type WaitCode = keyof typeof WAITS;
 /** A stored wait code, read back (a code no longer in the table reads as none). */
@@ -211,6 +214,8 @@ const emptied = (b: Pick<Book, "fixEnded">, fixes: Fix[]) => b.fixEnded !== null
 /** The fix kinds the repo's caps and the empty-fix bound cover: findings are never capped (owner, 11-22 and 12-10). */
 export const CAPPED_FIXES: Fix[] = ["ci", "conflicts", "intent"];
 const cappedKind = (k: Fix) => CAPPED_FIXES.includes(k);
+/** The publish refusals that name a repository rule (signed commits, a protected branch): a person pushes, never a retry. */
+export const RULE_REFUSALS = ["signed_commits", "repository_rule"];
 
 /** The repo's caps, which bound only CI, conflict and intent fixes: findings are never capped. */
 function capped(s: Settings, b: Book, fixes: Fix[]): string | undefined {
@@ -258,6 +263,9 @@ export function decide(s: Settings, b: Book & { stopped: boolean }, f: Facts, pa
   if (b.intentUnverified) return wait("intent_unverified", b.intentUnverified);
   const fixes = wantedAll(s, f, b);
   const fix = fixes[0];
+  // A fix whose publish GitHub refused on a repository rule (signed commits, a protected branch) cannot land from the
+  // Engineer: hold for a person with GitHub's reason at this head, never ask again until a new head (or a hand-off).
+  if (fix && b.publishRefused && RULE_REFUSALS.includes(b.publishRefused.code)) return wait("publish_refused", `GitHub refused the fix's publish: ${b.publishRefused.reason}`);
   // A fix asked at this head that ended with nothing pushed is asked again, after a wait that doubles each time.
   // Once the empty-fix bound holds the capped work back, only the other work's own ended tasks set the wait.
   if (fix && b.fixEnded) {

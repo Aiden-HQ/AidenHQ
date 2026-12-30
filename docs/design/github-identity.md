@@ -91,6 +91,15 @@ and reads there.
   are neutral (`Open-Mark:`, `Merge-Mark:`), naming no product.
 - **No sign-in.** A publish to a listed repository with no GitHub sign-in connected is refused when prepared
   (`owner_signin_needed`, naming the setting), before anything is uploaded to GitHub; a write is refused when filed.
+- **Refused publish.** A push or owner commit GitHub refuses on a repository rule (a ruleset's GH013, a protected branch's
+  GH006, or a signed-commits requirement) keeps the actionable part of GitHub's words, not only a ruleset heading, and
+  never ends with the branch-move retry words: where the repository requires signed commits, the error says an unsigned
+  agent push to that branch cannot land, and that a person must push a signed commit or, for a git push, the repository be
+  listed in `github_human_repos` so the push goes out as the owner's GitHub sign-in. The kernel records a repository-rule
+  refusal (`code.publish_refused`: the task, the refused commit, the code
+  and GitHub's reason) for the module that filed the task. Ship records it on the fix and, at a
+  repository-rule refusal, holds the PR for a person at that head whatever the fix kind, filing no further fix until a new
+  head (or a hand-off) clears it; a moved branch or another refusal keeps the fix retry.
 - **Authorship stays provable.** The write record still names the agent and task. The change feed treats the sign-in's
   unsigned text as the agent's when a write receipt (`writes.echo`) matches it at that node, so an agent's PR there never
   carries the owner's authority.
