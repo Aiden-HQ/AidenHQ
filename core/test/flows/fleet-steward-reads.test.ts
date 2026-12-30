@@ -75,7 +75,7 @@ test("coach_due's list: a new agent every run, daily until day 9, then weekly; a
   await r.started(fresh, 10);
   await r.started(young, 5 * 24);
   const ct = await r.started(corrected, 30 * 24);
-  // `old` has no known first run: weekly. Day 5 is daily, so a review 10 hours ago is enough; one 23 hours ago is not.
+  // `old` has no known first run: excluded. Day 5 is daily, so a review 10 hours ago is enough; one 23 hours ago is not.
   await r.review(young, 10);
   await r.review(old, 2, "inconclusive");
   await r.review(corrected, 24);
@@ -88,8 +88,44 @@ test("coach_due's list: a new agent every run, daily until day 9, then weekly; a
   await r.review(young, 23);
   await r.review(old, 13, "inconclusive");
   const next = await r.due();
-  expect(next.due.map((d) => [d.agent_key, d.reasons])).toEqual([["old", ["weekly: never reviewed"]], ["fresh", ["new: every run for its first 2 days"]], ["young", ["new: daily until day 9"]]]);
+  expect(next.due.map((d) => [d.agent_key, d.reasons])).toEqual([["fresh", ["new: every run for its first 2 days"]], ["young", ["new: daily until day 9"]]]);
   expect(next.waiting).toBe(0);
+}, 60_000);
+
+test("coach_due skips internal and never-run agents without taking a slot or waiting; a first run starts the new-agent cadence and an older real first run is weekly", async () => {
+  w = await world();
+  const steward = await w.agent("steward", true);
+  const [internal, never, fresh, older, oldest] = [await w.agent("internal"), await w.agent("never"), await w.agent("fresh"), await w.agent("older"), await w.agent("oldest")];
+  const r = await coachRig(steward);
+  await r.started(steward, 30 * 24);
+  await r.review(steward, 24);
+  // Internal has a real first run and no review: weekly due if it were a candidate.
+  await r.started(internal, 30 * 24);
+  await w.q("update core.agents set internal = true where id = $1", [internal]);
+  // Never has no first run; an inconclusive record past the cooldown would otherwise make it weekly due.
+  await r.review(never, 13, "inconclusive");
+  // Three candidates fill the 3 slots: two older agents with real first runs (weekly) and one new agent.
+  await r.started(older, 30 * 24);
+  await r.review(older, 8 * 24);
+  await r.started(oldest, 30 * 24);
+  await r.review(oldest, 10 * 24);
+  await r.started(fresh, 10);
+  const first = await r.due();
+  expect(first.due.map((d) => [d.agent_key, d.reasons])).toEqual([
+    ["oldest", ["weekly: last review over 7 days ago"]],
+    ["fresh", ["new: every run for its first 2 days"]],
+    ["older", ["weekly: last review over 7 days ago"]],
+  ]);
+  expect(first.waiting).toBe(0);
+  // A first run brings the once-never-run agent into the new-agent cadence.
+  await r.started(never, 1);
+  const second = await r.due();
+  expect(second.due.map((d) => [d.agent_key, d.reasons])).toEqual([
+    ["oldest", ["weekly: last review over 7 days ago"]],
+    ["fresh", ["new: every run for its first 2 days"]],
+    ["never", ["new: every run for its first 2 days"]],
+  ]);
+  expect(second.waiting).toBe(1);
 }, 60_000);
 
 test("coach_due takes at most 3: the oldest weekly review first, then the triggered ones; the rest wait", async () => {

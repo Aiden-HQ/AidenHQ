@@ -5,9 +5,10 @@ ongoing output is right (not just whether runs succeeded) and files the cheapest
 
 - **Skills:** `agent-review` (the review), `review-digest` (weekly owner digest), `knowledge-lint` (dead and stale text).
   The routines are in `manifest.yaml`.
-- **Reads (code, `core/src/work/fleet-steward.ts`):** `coach_due` picks at most 3 agents per run (new agents often, others
-  weekly, plus any with a health flag that changed or an owner correction); `fleet_status` gives the evidence for each;
-  `coach_record` keeps the review log `coach_due` reads. Code decides who is due; the model judges.
+- **Reads (code, `core/src/work/fleet-steward.ts`):** `coach_due` picks at most 3 agents per run among enabled,
+  non-internal agents with at least one run (new agents often, others weekly, plus any with a health flag that changed or
+  an owner correction); `fleet_status` gives the evidence for each; `coach_record` keeps the review log `coach_due` reads.
+  Code decides who is due; the model judges.
 - **A review** checks purpose, output quality (precision), misses (recall), inputs, behaviour and cost, feedback, and
   instructions, then re-checks earlier fixes. No evidence means `inconclusive`, never a defect. Fixes carry a marker
   `coach:<agent>:<slug>`, at most 2 new ones per run.

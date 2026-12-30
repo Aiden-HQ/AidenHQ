@@ -108,18 +108,19 @@ interface DueInput {
 }
 export interface Due { agent_key: string; agent_id: string; name: string; reasons: string[]; last_reviewed: string | null }
 
-/** Who is due, at most `cap`: the oldest weekly review first (a reserved slot), then new and triggered agents (a correction or health-flag change since the last review), then more weekly ones, the caller included. An inconclusive review starts a cooldown and is never the weekly one. */
+/** Who is due, at most `cap`: the oldest weekly review first (a reserved slot), then new and triggered agents (a correction or health-flag change since the last review), then more weekly ones, the caller included. Agents with no first run are skipped; an inconclusive review starts a cooldown and is never the weekly one. */
 function dueList(i: DueInput): { due: Due[]; waiting: number } {
   const t = i.now;
   const rows: (Due & { weekly: boolean; other: boolean; since: number; created: number })[] = [];
   for (const a of i.agents) {
+    const created = a.createdAt ? Date.parse(a.createdAt) : NaN;
+    if (!Number.isFinite(created)) continue;
     const mine = i.reviews.filter((r) => r.agentId === a.id).sort((x, y) => x.at.localeCompare(y.at));
     const latest = mine.at(-1);
     if (latest?.outcome === "inconclusive" && t - Date.parse(latest.at) < COOLDOWN) continue;
     const lastOk = mine.filter((r) => r.outcome === "reviewed").at(-1)?.at ?? null;
     const since = lastOk ? Date.parse(lastOk) : t - LOOKBACK;
-    const created = a.createdAt ? Date.parse(a.createdAt) : NaN;
-    const age = Number.isFinite(created) ? t - created : Infinity;
+    const age = t - created;
     const reasons: string[] = [];
     if (age < NEW_EVERY_RUN) reasons.push("new: every run for its first 2 days");
     else if (age < NEW_DAILY && (!lastOk || t - Date.parse(lastOk) > DAILY)) reasons.push("new: daily until day 9");
@@ -132,7 +133,7 @@ function dueList(i: DueInput): { due: Due[]; waiting: number } {
     if (flags.length) reasons.push(`health flag changed since the last review: ${flags.slice(0, 3).join(", ")}`);
     if (!reasons.length) continue;
     // Ordered by the last record of any outcome: an agent that keeps coming back inconclusive doesn't hog the reserved slot.
-    rows.push({ agent_key: a.key, agent_id: a.id, name: a.name, reasons, last_reviewed: lastOk, weekly, other: reasons.length > (weekly ? 1 : 0), since: latest ? Date.parse(latest.at) : -Infinity, created: Number.isFinite(created) ? created : -Infinity });
+    rows.push({ agent_key: a.key, agent_id: a.id, name: a.name, reasons, last_reviewed: lastOk, weekly, other: reasons.length > (weekly ? 1 : 0), since: latest ? Date.parse(latest.at) : -Infinity, created });
   }
   const oldest = (x: (typeof rows)[number], y: (typeof rows)[number]) => x.since - y.since || x.created - y.created || x.agent_key.localeCompare(y.agent_key);
   const weekly = rows.filter((r) => r.weekly).sort(oldest);
@@ -165,14 +166,14 @@ async function healthFlags(tx: Tx, ws: string, since: Date): Promise<{ agentId: 
   return rows.map((r) => Flag.parse(r)).map((r) => ({ agentId: r.agent_id, key: r.key, at: r.at.toISOString() }));
 }
 
-/** The agents to review this run: enabled agents (the caller included), each one's age from its first
- * run, the caller's own review log, the owner's corrections on each agent's tasks and its health flags. */
+/** The agents to review this run: enabled, non-internal agents with a first run (the caller included), each one's age
+ * from its first run, the caller's own review log, the owner's corrections on each agent's tasks and its health flags. */
 export async function coachDue(tx: Tx, ws: string, caller: string, now: Date) {
   const t = now.getTime();
   const agents = (
     await tx.query(
       `select a.id, a.key, a.name, (select min(x.started_at) from core.attempts x where x.workspace_id = a.workspace_id and x.agent_id = a.id) as created
-       from core.agents a where a.workspace_id = $1 and a.enabled order by a.key`,
+       from core.agents a where a.workspace_id = $1 and a.enabled and not a.internal order by a.key`,
       [ws],
     )
   ).rows.map((r) => DueAgent.parse(r)).map((r) => ({ id: r.id, key: r.key, name: r.name, createdAt: r.created?.toISOString() ?? null }));
