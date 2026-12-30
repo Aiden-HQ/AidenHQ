@@ -30,10 +30,9 @@ check Google asks for; only `/signin/done` closes that one.
 1. It opens the link, turns the microphone on (so speech needs no click) and the camera off, and presses Join, then Join again where Meet asks a second
    time because the call is recorded or written down. It never joins as a guest: Meet asking for a name, or "Verify it's you", means
    the account is signed out.
-2. It posts the notice. Where that does not stand (the host turned chat off, or Meet delivers nothing from an account outside the
-   host's organisation, which shows only after sending), the call is `introducing` until the module has said the same words aloud,
-   whole, through `/say`, with the microphone seen as on before and after; after two minutes without that it leaves (`unheard`). Captions are turned on, and chat and people read, only
-   after one of the two. A message written before is never passed on.
+2. It says and types nothing on the way in: the owner tells people, and the account's name can say it is an AI. Captions are turned on, and
+   chat and people read, once it is in the call. A message written before it came is never passed on: that is every one the chat shows in the
+   first 5 seconds after it opens.
 3. It follows the call by reading the page four times a second. A caption is revised until 1.5 s pass with no change; what the same person
    says next is a new line. A chat message waits up to 3 s for words that had not settled when it came, so events are
    in the order things happened. The agent's own captions and messages are left out.
@@ -42,7 +41,7 @@ check Google asks for; only `/signin/done` closes that one.
 
 Every step looks for its effect: a message counts as sent only once it shows, and one sent that never shows is `unknown` and not sent again.
 After a restart the seat is empty and events number from 1 under a new `boot`; it never rejoins by itself. A call whose connection or
-page is gone for ten seconds ends as `lost`; the module may ask it back in with `again`, and then nothing is said on the way in.
+page is gone for ten seconds ends as `lost`; the module may ask it back in.
 
 **A page it does not know** on the way in, once it has stood for five seconds, is reported as `stuck` with its words and buttons, five
 times a call at most. `POST /press` presses one of those buttons, and only while the page is still none of the known ones: never on a
@@ -61,7 +60,7 @@ name alone. So the service also writes down what the call plays, in its own cont
 one line for each thing said (`together.ts`):
 
 - **Our words** come about a second after a stretch of speech ends (half a second of quiet, then the model). `words.ts` is a program of its
-  own that lives as long as the call and gets sound only once the agent has said what it is. The model is told to expect the agent's name.
+  own that lives as long as the call and gets sound only once the agent is in the call. The model is told to expect the agent's name.
 - **The captions** say who is speaking: the person whose caption changed meanwhile, by its words when there are several. Where none shows
   it, each stretch is "Someone", a new person each time, so nobody's words go on with another's. The name counts when
   either source caught it. A caption we did not hear ourselves is kept as a line of its own; one that repeats our words is dropped.
@@ -89,6 +88,11 @@ The model is NVIDIA's Parakeet TDT 0.6B v3 (25 European languages) through sherp
 
 Rumble 2 Flash (1.1 s), Qwen3-ASR 0.6B (1.5 s), Moonshine Base and Parakeet Redux did worse in a first round. Cohere's is worth another look
 once a released sherpa-onnx runs it (2.0.4 does not) and it can be told a name.
+
+Telegram's TinyASR (its English model, told the name) was measured beside Parakeet on 30 December 2026, with a rebuilt set of the same
+kind. On two processor threads of a busy server its typical wait is 0.07 s against 0.76 s, in 0.15 GB of memory against 1.1 GB. It has
+28.7% wrong words on real clips against 16.4%, mostly words left out, and 67 of 72 requests noticed against 69. More threads
+do not make Parakeet faster there. TinyASR also knows languages Parakeet does not, such as Hindi and Arabic; those are not measured here.
 
 **Sound.** What the call plays is also measured for loudness. Speech waits for 0.6 s of quiet and stops when somebody
 talks (about 100 ms of sound above -45 dB, so steady loud noise counts as talking too). When the host mutes the agent it stays muted.

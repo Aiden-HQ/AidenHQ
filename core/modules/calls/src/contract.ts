@@ -5,16 +5,13 @@ import { z } from "zod";
 const Id = z.string().min(1).max(200);
 const Text = z.string().regex(/\S/);
 
-/** `introducing`: in the call, where the chat did not take the notice. Nothing is read until POST /say has said what it is aloud. */
-export const CallState = z.enum(["idle", "signing_in", "joining", "waiting", "introducing", "in_call", "leaving"]);
+export const CallState = z.enum(["idle", "signing_in", "joining", "waiting", "in_call", "leaving"]);
 export const Reason = z.enum([
   /** Google itself turned the attempt down ("You can't join this video call", a wrong code). */
   "refused",
   /** The host said no, or nobody answered in time. */
   "not_admitted",
   "bot_check", "signed_out", "removed", "ended", "left", "asked_to_leave",
-  /** It could say what it is neither in the chat nor aloud. */
-  "unheard",
   /** The connection or the page went away in mid-call. */
   "lost",
   /** The page is not one this service knows: Google changed it, or it shows something new. */
@@ -43,10 +40,9 @@ export const Status = z.strictObject({
 
 export const MEET_URL = /^https:\/\/meet\.google\.com\/([a-z]{3}-[a-z]{4}-[a-z]{3})(?:[?#].*)?$/;
 /**
- * POST /join: 202, or 409 when busy. `name` is what people call the agent, for "<name>, leave". `again`: it was in this call a moment
- * ago and has said what it is, so nothing is said on the way in.
+ * POST /join: 202, or 409 when busy. `name` is what people call the agent, for "<name>, leave".
  */
-export const JoinRequest = z.strictObject({ id: Id, url: z.string().regex(MEET_URL), notice: Text.max(2_000), name: z.string().min(1).max(60).default("Aiden"), again: z.literal(true).optional() });
+export const JoinRequest = z.strictObject({ id: Id, url: z.string().regex(MEET_URL), name: z.string().min(1).max(60).default("Aiden") });
 /** POST /signin. `url`: opens this call instead of Google's sign-in, for a person to do a check themselves; closed by /signin/done. */
 export const SignInRequest = z.strictObject({ url: z.string().regex(MEET_URL).optional() });
 /** POST /press: one of the buttons the last `stuck` listed. */

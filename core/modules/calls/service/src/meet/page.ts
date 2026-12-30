@@ -2,23 +2,23 @@
 import { account } from "./account.ts";
 import { heard, leave, look, nameBefore, press, setUp, view } from "./call.ts";
 import { captions, captionsOn } from "./captions.ts";
-import { beginChat, chatOpen, newMessages, send } from "./chat.ts";
+import { chatOpen, newMessages, send } from "./chat.ts";
 import { iAm, people } from "./people.ts";
 
 let begun = false;
 
 const meet = {
   account, heard, look, leave, press, send, setUp, view,
-  /** Once Aiden has said what it is; `me` is its account's name, where that is known. */
-  begin(notice: string, me: string): void {
+  /** Once Aiden is in; `me` is its account's name, where that is known. */
+  begin(me: string): void {
     iAm(nameBefore(), me);
-    beginChat(notice);
+    chatOpen();
     begun = true;
   },
   /** Everything new since the last time. Only after `begin`. */
   read() {
     // A page that Meet loaded again has forgotten what was written before that.
-    if (!begun) throw new Error("nothing is read before Aiden says what it is");
+    if (!begun) throw new Error("nothing is read before Aiden is in the call");
     return { captions: captionsOn(), chat: chatOpen(), lines: captions(), messages: newMessages(), present: people() };
   },
 };

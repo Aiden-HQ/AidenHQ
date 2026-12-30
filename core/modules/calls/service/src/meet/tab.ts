@@ -76,7 +76,7 @@ export async function openTab(url: string) {
         return { result: "unknown", reason: "not_shown" };
       }
     },
-    begin: (notice: string, me: string) => run(call("begin", notice, me)),
+    begin: (me: string) => run(call("begin", me)),
     view: async () => View.parse(await run(call("view"))),
     press: async (button: string) => z.boolean().parse(await run(call("press", button))),
     account: async () => Account.optional().parse(await run(call("account"))),

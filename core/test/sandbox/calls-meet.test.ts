@@ -17,7 +17,6 @@ const image = `${run}:latest`;
 const token = "test-credential";
 const dir = mkdtempSync(join(tmpdir(), "ahq-calls-"));
 const auth = { authorization: `Bearer ${token}` };
-const NOTICE = "Hello, I am Aiden, an AI. I take notes for Sam. Type \"Aiden, leave\" and I go.";
 const URL_OF_CALL = "https://meet.google.com/abc-defg-hij";
 
 function docker(...args: string[]): string {
@@ -116,7 +115,7 @@ async function startCall(setup: Record<string, string> = {}, again?: string): Pr
   await idle();
   await fetch(`${google}/setup`, { method: "POST", body: JSON.stringify(setup) });
   const id = again ?? `call-${++calls}`;
-  expect((await post("/join", { id, url: URL_OF_CALL, notice: NOTICE, ...(again ? { again: true } : {}) })).status).toBe(202);
+  expect((await post("/join", { id, url: URL_OF_CALL })).status).toBe(202);
   return id;
 }
 async function entered(id: string): Promise<void> {
@@ -157,7 +156,7 @@ test("Aiden joins only with its account, which a person signs in by hand with no
   await signIn();
   expect(await status()).toMatchObject({ state: "signing_in" });
   expect(spawnSync("docker", ["exec", run, "curl", "-s", "http://127.0.0.1:9222/json/version"]).status).toBe(7);
-  expect((await post("/join", { id: "early", url: URL_OF_CALL, notice: NOTICE })).status).toBe(409);
+  expect((await post("/join", { id: "early", url: URL_OF_CALL })).status).toBe(409);
   expect((await post("/signin/done")).status).toBe(200);
   expect(await idle()).toEqual({ state: "idle", signed_in: true, address: "aiden@example.com" });
 
@@ -166,12 +165,12 @@ test("Aiden joins only with its account, which a person signs in by hand with no
   expect(await idle()).toEqual({ state: "idle", signed_in: true, address: "aiden@example.com" });
 }, 300_000);
 
-test("it says what it is before it reads anything, then hears captions and chat, and answers in the chat", async () => {
+test("it joins without a word, then hears captions and chat, and answers in the chat", async () => {
   const id = await inCall();
   const lobby = await sawPage("the join", (s) => "joining" in s);
   expect(lobby).toEqual({ joining: { mic: "false", camera: "true" } });
   // Past the second question about joining, and with the bubble over the captions button closed first.
-  expect((await pageSaw()).filter((s) => ["agreed", "typed", "covered", "captions"].some((k) => k in s))).toEqual([{ agreed: true }, { typed: NOTICE }, { covered: false }, { captions: true }]);
+  expect((await pageSaw()).filter((s) => ["agreed", "typed", "covered", "captions"].some((k) => k in s))).toEqual([{ agreed: true }, { covered: false }, { captions: true }]);
 
   // Meet corrects a line, redraws it, and goes on in the same row after a pause.
   await act("tile", { id: "ann", name: "Ann", photo: "ann" });
@@ -217,7 +216,7 @@ test("it says what it is before it reads anything, then hears captions and chat,
   expect(await chat(id, "two", "this one is swallowed")).toEqual({ result: "unknown", reason: "not_shown" });
   expect(await chat(id, "three", "long ".repeat(200))).toEqual({ result: "not_sent", reason: "too_long" });
   expect(await chat("another-call", "four", "hello")).toEqual({ result: "not_sent", reason: "not_in_call" });
-  expect((await pageSaw()).filter((s) => "typed" in s)).toHaveLength(3);
+  expect((await pageSaw()).filter((s) => "typed" in s)).toHaveLength(2);
   expect(await status()).toMatchObject({ state: "in_call", call: { id, captions: true, chat: true } });
 
   expect(log.filter(caption("Thanks"))).toHaveLength(1);
@@ -225,7 +224,7 @@ test("it says what it is before it reads anything, then hears captions and chat,
   expect(await ending(id)).toBe("asked_to_leave");
   await sawPage("Aiden leave", (s) => s.left === true);
   const read = log.flatMap((e) => ("text" in e && "call" in e && e.call === id ? [e.text] : []));
-  expect(read.filter((t) => /before the notice|my own words|I take notes|The plan is/.test(t))).toEqual([]);
+  expect(read.filter((t) => /before it came|my own words|The plan is/.test(t))).toEqual([]);
   await idle();
   expect(docker("exec", run, "sh", "-c", "cat /proc/[0-9]*/comm")).not.toMatch(/chromium|pulseaudio/);
 }, 300_000);
@@ -302,8 +301,11 @@ test("the waiting room, in a page in another language, and every way a call does
   await act("caption", { key: 1, who: "Uwe", photo: "uwe", text: "Guten Morgen" });
   await heard("a caption", caption("Guten Morgen"));
   await act("caption", { key: 2, who: "Ich", photo: "me", text: "Meine eigenen Worte" });
-  await act("message", { who: "Uwe", text: "Hallo Aiden" });
-  await heard("a message", (e) => e.type === "chat" && e.call === id && e.text === "Hallo Aiden");
+  // What the chat shows at first counts as written before it came, so it is written until it is read.
+  await until("a message", async () => {
+    await act("message", { who: "Uwe", text: "Hallo Aiden" });
+    return heard("it", (e) => e.type === "chat" && e.call === id && e.text === "Hallo Aiden", 1_000).catch(() => undefined);
+  }, 40_000);
   expect(await chat(id, "de", "Hallo Uwe")).toEqual({ result: "sent" });
   await heard("who is there", (e) => e.type === "people" && e.call === id && e.people !== null);
   expect(log.some((e) => e.type === "caption" && e.text === "Meine eigenen Worte")).toBe(false);
@@ -321,33 +323,17 @@ test("the waiting room, in a page in another language, and every way a call does
   expect((await status()).signed_in).toBe(false);
 }, 300_000);
 
-test("where the chat delivers nothing it reads and hears nothing until it has said what it is aloud", async () => {
+test("where the chat delivers nothing it joins without a word, and hears and speaks", async () => {
   for (const how of ["refused", "off"]) {
     const id = await startCall({ chat: how });
-    await heard("the way in without a chat", isState(id, "introducing"));
-    await sawPage("the voice line", (s) => s.listening === true);
-    await act("message", { who: "Bob", text: "said before it spoke" });
-    expect((await pageSaw()).some((s) => s.captions === true)).toBe(false);
-    expect(await say(id, `intro-${how}`, 700)).toEqual({ result: "spoken" });
     await entered(id);
     if (how === "refused") expect(await chat(id, "after", "hello")).toEqual({ result: "not_sent", reason: "refused" });
     await act("caption", { key: 1, who: "Ann", photo: "ann", text: "Welcome" });
     await heard("a caption", caption("Welcome"));
-    expect(log.some((e) => e.type === "chat" && e.call === id)).toBe(false);
+    await sawPage("the voice line", (s) => s.listening === true);
+    expect(await say(id, `answer-${how}`, 700)).toEqual({ result: "spoken" });
     await leave(id);
   }
-}, 300_000);
-
-test("what it says of itself counts only with its microphone seen as on", async () => {
-  const id = await startCall({ chat: "refused", mic: "hidden" });
-  await heard("the way in", isState(id, "introducing"));
-  await sawPage("the voice line", (s) => s.listening === true);
-  expect(await say(id, "unseen", 700)).toEqual({ result: "not_started", reason: "muted" });
-  expect(await status()).toMatchObject({ state: "introducing" });
-  await act("showMic");
-  expect(await say(id, "seen", 700)).toEqual({ result: "spoken" });
-  await entered(id);
-  await leave(id);
 }, 300_000);
 
 test("captions that don't come on, or go away and stay away, are reported once each time", async () => {
@@ -378,7 +364,7 @@ test("a page it does not know is reported with its buttons, and only one of thos
   await leave(id);
 }, 300_000);
 
-test("a lost connection ends the call as lost; asked in again it types nothing new and passes on no old message", async () => {
+test("a lost connection ends the call as lost; asked in again it passes on no old message", async () => {
   const id = await inCall();
   await act("caption", { key: 1, who: "Ann", photo: "ann", text: "You lost your network connection, Bob?" });
   await heard("the caption", caption("You lost your network connection, Bob?"));

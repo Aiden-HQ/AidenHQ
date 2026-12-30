@@ -108,7 +108,6 @@ async function tap(text: string, option: string): Promise<void> {
 const notices = async () => (await sql("select body->>'text' as text from events.log where kind = 'notice.owner' and position > $1 order by position", [since])).map((r) => String(r.text));
 const notice = (what: string, text: RegExp) => until(what, async () => (await notices()).find((t) => text.test(t)), 15_000);
 let since = "0";
-const INTRO = `Hi, I'm Aiden, Sam Owner's AI assistant. I'm taking notes. Say my name to ask me something, or "Aiden, leave" and I'll go.`;
 const HERE = "Are you on “";
 const YES = "Yes, that's me";
 const SHARE = "Share this in the call?";
@@ -362,32 +361,15 @@ test("pause and resume notes, and leave, said aloud", async () => {
   expect((await sql("select questions from mod_calls.calls"))[0]?.questions).toEqual([]);
 });
 
-test("where the chat takes nothing it says what it is aloud, answers typed questions aloud, and sends links to the owner's own chat", async () => {
+test("where the chat takes nothing it joins without a word, answers typed questions aloud, and sends links to the owner's own chat", async () => {
   await start();
-  const ends = [{ result: "interrupted" as const }];
-  meet.speaks = () => ends.shift() ?? { result: "spoken" };
   meet.chat = "refused";
-  meet.happens({ type: "state", state: "introducing" });
-  await told(`said: ${INTRO} (stopped)`, `said: ${INTRO}`);
   meet.happens({ type: "state", state: "in_call" });
   meet.people("Tom Hill");
-  meet.types("m1", "Tom Hill", "Aiden, when is the launch?");
-  await told("said: On Friday.");
   caption("Tom Hill", "Aiden, share the link.");
   await told("said: That's better read, so I've sent it to Sam Owner's chat with me.");
   expect(await notice("the link in the owner's chat", /docs\.example/)).toBe("From the call you're in:\n\nIt is at https://docs.example.test/plan");
-});
-
-test("a listener that starts while it is being introduced says it, once", async () => {
-  await start();
-  meet.chat = "refused";
-  // The event itself went to the listener before this one: only the row tells.
-  await sql("update mod_calls.calls set phase = 'introducing' where state = 'live'");
-  meet.people();
-  meet.people("Tom Hill");
-  await told(`said: ${INTRO}`);
-  meet.happens({ type: "state", state: "in_call" });
-  caption("Tom Hill", "Aiden, when is the launch?");
+  meet.types("m1", "Tom Hill", "Aiden, when is the launch?");
   await told("said: On Friday.");
 });
 
@@ -450,7 +432,7 @@ test("a call that breaks off is gone back into, up to three times, saying nothin
     expect((await sql("select people from mod_calls.calls"))[0]?.people).toBeNull();
     meet.happens({ type: "state", state: "in_call" });
   }
-  expect(meet.joins.map((j) => [j.id, j.again])).toEqual([[meet.joins[0]?.id, undefined], ...Array(3).fill([meet.joins[0]?.id, true])]);
+  expect(meet.joins.map((j) => j.id)).toEqual(Array(4).fill(meet.joins[0]?.id));
   meet.people("Tom Hill");
   caption("Tom Hill", "Aiden, when is the launch?");
   await told("said: On Friday.");
