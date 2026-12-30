@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { HostApi, ModuleDef } from "./module.ts";
 import type { Json } from "./source.ts";
 import { parseJson } from "./protocol.ts";
-import { AuthNeed, Envelope, JsonSchema, type FetchFrom, type FetchResult, type Page, type ScopeDecl, type SourceDecl, type StartResult, type Table, type WebhookResult } from "./source.ts";
+import { AuthNeed, Envelope, JsonSchema, type FetchFrom, type FetchResult, type Page, type PreservedScope, type ScopeDecl, type SourceDecl, type StartResult, type Table, type WebhookResult } from "./source.ts";
 
 // What a module's source implements, and the one adapter that serves it as the `source` ops the kernel invokes. A
 // source maps vendor answers to items; the kernel owns cursors, history, the store and events.
@@ -12,9 +12,14 @@ import { AuthNeed, Envelope, JsonSchema, type FetchFrom, type FetchResult, type 
 // and a replay reads at the time its tape was recorded).
 export type SourceScope = { account: string; scope: string; now?: Date };
 
+/** A source whose vendor listing is incomplete calls this with a scope name, or a prefix ending in `:`, `/` or `@`, and the
+ *  `requiredBy` policy that would apply if the listing succeeded (when known): existing matching scopes keep their state
+ *  while the policy needs them, and are left untouched when the policy is unknown. */
+export type PreserveScope = (scope: string, requiredBy?: readonly string[]) => void;
+
 export type SourceImpl = {
   decl: SourceDecl;
-  scopes(account: string, ctx: HostApi): Promise<ScopeDecl[]>;
+  scopes(account: string, ctx: HostApi, preserve?: PreserveScope): Promise<ScopeDecl[]>;
   start(at: SourceScope, since: Date | "now", ctx: HostApi): Promise<StartResult>;
   fetch(at: SourceScope, from: FetchFrom, mode: "live" | "history", state: Record<string, Json>, ctx: HostApi): Promise<Page>;
   // A pushed source maps one delivery (a verified request, or a frame its `listen` pushed) to its account, scope and items.
@@ -98,8 +103,14 @@ export function sourceOps(sources: Record<string, SourceImpl>): NonNullable<Modu
     switch (op) {
       case "decl":
         return { decl: impl.decl, listen: impl.listen !== undefined };
-      case "scopes":
-        return impl.scopes(Account.parse(input).account, ctx);
+      case "scopes": {
+        const preserve: PreservedScope[] = [];
+        const scopes = await impl.scopes(Account.parse(input).account, ctx, (scope, requiredBy) => {
+          const entry = { scope, ...(requiredBy === undefined ? {} : { requiredBy: [...requiredBy] }) };
+          if (!preserve.some((p) => p.scope === entry.scope && JSON.stringify(p.requiredBy) === JSON.stringify(entry.requiredBy))) preserve.push(entry);
+        });
+        return preserve.length ? { scopes, preserve } : scopes;
+      }
       case "start": {
         const a = Start.parse(input);
         const start = () => impl.start({ account: a.account, scope: a.scope, ...(a.now === undefined ? {} : { now: new Date(a.now) }) }, a.since === "now" ? "now" : new Date(a.since), ctx);

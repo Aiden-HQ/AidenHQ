@@ -92,7 +92,14 @@ export async function sourceOp(rest: string, input: unknown, ctx: HostApi): Prom
   const kernelNow = op === "start" ? Start.parse(input).now : op === "fetch" ? Fetch.parse(input).now : undefined;
   const source = githubSource({ http: watched(ctx), now: () => (kernelNow ? Date.parse(kernelNow) : Date.now()), config: configOf(ctx), appLogin: async () => z.object({ login: z.string() }).nullable().parse(await ctx.host("app.identity", {}))?.login, echo: async (target, text) => Echoed.parse(await ctx.host("writes.echo", { target, text })).echo, rates, warn: (m) => process.stderr.write(`${m}\n`) });
   if (op === "decl") return { decl: source.decl, listen: false };
-  if (op === "scopes") return source.scopes(z.object({ account: z.string() }).parse(input).account);
+  if (op === "scopes") {
+    const preserve: { scope: string; requiredBy?: string[] }[] = [];
+    const scopes = await source.scopes(z.object({ account: z.string() }).parse(input).account, (scope, requiredBy) => {
+      const entry = { scope, ...(requiredBy === undefined ? {} : { requiredBy: [...requiredBy] }) };
+      if (!preserve.some((p) => p.scope === entry.scope && JSON.stringify(p.requiredBy) === JSON.stringify(entry.requiredBy))) preserve.push(entry);
+    });
+    return preserve.length ? { scopes, preserve } : scopes;
+  }
   if (op === "start") {
     const a = Start.parse(input);
     return source.start(a.scope, a.since === "now" ? "now" : new Date(a.since));

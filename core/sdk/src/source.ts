@@ -105,6 +105,26 @@ export const ScopeDecl = z.strictObject({
 });
 export type ScopeDecl = z.infer<typeof ScopeDecl>;
 
+// What a source op answers for `scopes`: the declarations now, or the declarations beside `preserve`, the scope names or
+// scope prefixes ending in `:`, `/` or `@` whose listing was incomplete (a network error, a 5xx, a refused read), with the
+// `requiredBy` policy that would apply if the listing succeeded (when known): existing scopes matching one keep their state
+// while the policy still needs them, and are left untouched when the policy is unknown. A successful listing (a confirmed
+// 404, an empty result) is complete.
+export const PreservedScope = z.strictObject({
+  scope: z.string().min(1).max(500),
+  requiredBy: z.array(z.string().min(1)).optional(),
+});
+export type PreservedScope = { scope: string; requiredBy?: string[] | undefined };
+
+export const ScopesResult = z.union([
+  z.array(ScopeDecl),
+  z.strictObject({
+    scopes: z.array(ScopeDecl),
+    preserve: z.array(PreservedScope).optional(),
+  }),
+]);
+export type ScopesResult = ScopeDecl[] | { scopes: ScopeDecl[]; preserve?: PreservedScope[] | undefined };
+
 // Who a message is addressed to, as its connection knows it: routing facts in code, each `null` when the source cannot say
 // (never guessed). `conversation`: a one-to-one DM, a group chat, or a channel; `conversation_size`: its members when known;
 // `mentions_owner`: names the owner by user id; `group_mention`: a group handle (`@here`, a user group); `reply_to_owner`:

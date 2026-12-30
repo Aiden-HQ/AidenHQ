@@ -69,7 +69,9 @@ behind or has a gap.
   no window: its first read is a silent baseline from 1970-01-01, never a Day-0 owed walk, and `baseline_from` records the
   start it used; a disconnect partway through that baseline keeps its last page, and the reconnect resumes it before
   reading the gap. A scope the vendor created during a gap (`ScopeDecl.created` after activation) still owes from its
-  creation, as news, whichever history mode it declares; a scope only newly kept starts silent at now. An account pause owes
+  creation, as news, whichever history mode it declares; a scope only newly kept starts silent at now. An incomplete first
+  listing leaves Day 0 open: a scope it missed still owes the account's history window when a later listing declares it,
+  and a full listing settles Day 0. An account pause owes
   from coverage. A connector says what its own feed could not prove with `sources.gap({scopes?, from?})`. A reconnect keeps
   activation and bumps the account's listing `epoch`: a scope listing taken before it retires nothing.
 - **Doorbell.** A pulled source whose vendor pushes to a local queue (an adapter's `updateFeed`: Telegram, WhatsApp), written
@@ -101,7 +103,12 @@ behind or has a gap.
 - **Retired.** A scope the source no longer declares, or one bulk ingest left out, is `retired`: its rows follow its
   `retire` (`keep` or `purge`), and its latest retirement record keeps the reason and whether bulk ingest dropped it. The
   Board and Resync read that record; pressing Resync on a retired scope the source still declares restores bulk intent and
-  re-baselines it. A scope the source no longer declares stays retired.
+  re-baselines it. A scope the source no longer declares stays retired. A source whose `scopes()` cannot finish a vendor
+  listing calls its `preserve(scope, requiredBy?)` callback with the scope names or prefixes it could not settle (a prefix
+  ends in `:`, `/` or `@`, for example `velocity:acme/`) and the policy that would apply if it succeeded: existing scopes
+  matching one stay as they are while that policy needs them (and untouched when the policy is unknown), neither retired nor
+  purged, and the next reconcile lists again. A successful listing — a confirmed 404, or an empty result — is complete and
+  retires what it no longer declares.
 - **Resync.** On a running scope, Resync owes from a given instant or the open `window_expired` range's start, and the
   recovery walk reads it back announcing; on an empty scope, a newly declared `starting` one, or a retired one the source
   still declares it re-baselines (silently) from the scope's own live cursor and the source's history walk, keeping the

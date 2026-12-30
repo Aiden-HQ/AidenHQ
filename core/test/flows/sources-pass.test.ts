@@ -749,6 +749,112 @@ test("connect, disconnect and reconnect run through the scheduler", () =>
     expect(v.log.filter((l) => l.startsWith("fetch:")).length).toBe(fetches);
   }), 30_000);
 
+test("an incomplete scope listing keeps existing scopes under its preserved names or prefixes and settles them on a later listing", () =>
+  run(
+    {
+      scopes: [
+        { scope: "keep:a", retire: "keep", requiredBy: ["intake"] },
+        { scope: "keep:b", retire: "keep", requiredBy: ["intake"] },
+        { scope: "keep:b2", retire: "keep", requiredBy: ["intake"] },
+        { scope: "pref:x", retire: "keep", requiredBy: ["intake"] },
+        { scope: "gone:c", retire: "keep", requiredBy: ["intake"] },
+      ],
+    },
+    async (s, v) => {
+      await s.connect();
+      for (const scope of ["keep:a", "keep:b", "keep:b2", "pref:x", "gone:c"]) await s.idle(scope);
+      const declared = v.scopes;
+      v.calls.scopes = async () => ({ scopes: declared.filter((d) => d.scope === "keep:a"), preserve: [{ scope: "keep:b" }, { scope: "pref:" }] });
+      await s.api.reconcile(s.w.ws, "test", "acct");
+      expect((await s.scope("keep:a")).state).toBe("live");
+      expect((await s.scope("keep:b")).state).toBe("live");
+      expect((await s.scope("pref:x")).state).toBe("live");
+      expect((await s.scope("keep:b2")).state).toBe("retired");
+      expect((await s.scope("gone:c")).state).toBe("retired");
+      // A complete listing without keep:b or pref:x now retires both.
+      v.calls.scopes = async () => ({ scopes: declared.filter((d) => d.scope === "keep:a"), preserve: [] });
+      await s.api.reconcile(s.w.ws, "test", "acct");
+      expect((await s.scope("keep:b")).state).toBe("retired");
+      expect((await s.scope("pref:x")).state).toBe("retired");
+    },
+  ), 30_000);
+
+test("a preserved scope still retires when the owner's ingestion policy no longer needs it", () =>
+  run(
+    {
+      bulk: true,
+      scopes: [
+        { scope: "keep:a", retire: "keep", requiredBy: ["intake"] },
+        { scope: "bulk:a", retire: "keep" },
+      ],
+    },
+    async (s, v) => {
+      await s.connect();
+      await s.idle("keep:a");
+      await s.idle("bulk:a");
+      s.needs.bulk = false;
+      // Overlapping policies disagree: an exact scope still needed by a feature stays even when a broad prefix is bulk-only.
+      v.calls.scopes = async () => ({ scopes: [], preserve: [{ scope: "keep:", requiredBy: [] }, { scope: "keep:a", requiredBy: ["intake"] }, { scope: "bulk:a", requiredBy: [] }] });
+      await s.api.reconcile(s.w.ws, "test", "acct");
+      // Bulk ingest is off and no app declares the source: the bulk-only scope goes, the feature's stays.
+      expect((await s.scope("keep:a")).state).toBe("live");
+      expect((await s.scope("bulk:a")).state).toBe("retired");
+      s.needs.features.delete("intake");
+      await s.api.reconcile(s.w.ws, "test", "acct");
+      expect((await s.scope("keep:a")).state).toBe("retired");
+    },
+  ), 30_000);
+
+test("a preserved scope another policy still needs stays even when its own declaration is filtered out", () =>
+  run(
+    {
+      scopes: [{ scope: "keep:a", retire: "keep", requiredBy: ["intake"] }],
+    },
+    async (s, v) => {
+      await s.connect();
+      await s.idle("keep:a");
+      // One listing declares keep:a for bulk ingest only; an incomplete overlapping listing preserves it for intake.
+      v.calls.scopes = async () => ({ scopes: [{ scope: "keep:a", retire: "keep", requiredBy: [] }], preserve: [{ scope: "keep:a", requiredBy: ["intake"] }] });
+      await s.api.reconcile(s.w.ws, "test", "acct");
+      expect((await s.scope("keep:a")).state).toBe("live");
+      // A complete listing that no longer needs it retires it as bulk-dropped.
+      v.calls.scopes = async () => [{ scope: "keep:a", retire: "keep", requiredBy: [] }];
+      await s.api.reconcile(s.w.ws, "test", "acct");
+      expect((await s.scope("keep:a")).state).toBe("retired");
+    },
+  ), 30_000);
+
+test("a scope missed by an incomplete first listing still owes Day 0 when a later listing declares it", () =>
+  run(
+    {
+      historyDays: 7,
+      scopes: [
+        { scope: "c1", retire: "keep", requiredBy: ["intake"] },
+        { scope: "c2", retire: "keep", requiredBy: ["intake"] },
+      ],
+    },
+    async (s, v) => {
+      const t0 = s.now().getTime();
+      v.add("c1", "old1", t0 - 3 * DAY);
+      v.add("c2", "old2", t0 - 3 * DAY);
+      const declared = [...v.scopes];
+      v.calls.scopes = async () => ({ scopes: declared.filter((d) => d.scope === "c1"), preserve: [{ scope: "c2", requiredBy: ["intake"] }] });
+      await s.connect();
+      const activation = new Date((await s.w.q("select live_since from core.source_accounts where source = 'test' and account = 'acct'"))[0].live_since);
+      const floor = new Date(activation.getTime() - 7 * DAY).toISOString();
+      expect(new Date((await s.scope("c1")).baseline_from).toISOString()).toBe(floor);
+      expect(await s.scope("c2")).toBeUndefined();
+      // The listing recovers: c2 is declared and still owes the account's Day-0 window.
+      v.calls.scopes = async () => declared;
+      await s.api.reconcile(s.w.ws, "test", "acct");
+      expect(new Date((await s.scope("c2")).owed_from).toISOString()).toBe(floor);
+      expect(new Date((await s.scope("c2")).baseline_from).toISOString()).toBe(floor);
+      await s.settled("c2");
+      const old2 = (await s.w.q("select body->>'day0' as day0, body->>'recovered' as recovered from events.log where source = 'test' and body->>'id' like '%old2'"))[0];
+      expect(old2).toEqual({ day0: "true", recovered: "true" });
+    },
+  ), 30_000);
+
 test("rate limit honours Retry-After, and plain failures in a row back off from the cadence, doubling", () =>
   run({}, async (s, v) => {
     await s.connect();

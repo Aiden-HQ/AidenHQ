@@ -10,7 +10,9 @@ test("an app's deploy branch is its own scope: the first read is a baseline, a m
   expect((await source.scopes("default")).map((s) => ({ scope: s.scope, requiredBy: s.requiredBy }))).toEqual([{ scope: "branch:acme/dash@release/v2", requiredBy: ["@feeds"] }]);
   // A lookup that fails leaves the other scopes listed.
   const failing = githubSource({ http: gh.http, now: () => Date.parse("2026-12-01T12:00:00Z"), config: { ...config({ repos: ["acme/api"] }), deployBranches: async () => Promise.reject(new Error("apps down")) } });
-  expect((await failing.scopes("default")).map((s) => s.scope)).toEqual(["feed:acme/api"]);
+  const preserved: { scope: string; requiredBy?: string[] }[] = [];
+  expect((await failing.scopes("default", (scope, requiredBy) => preserved.push({ scope, ...(requiredBy ? { requiredBy: [...requiredBy] } : {}) }))).map((s) => s.scope)).toEqual(["feed:acme/api"]);
+  expect(preserved).toEqual([{ scope: "branch:", requiredBy: ["@feeds"] }]);
   const scope = "branch:acme/dash@release/v2";
   gh.set("/repos/acme/dash/branches/release%2Fv2", { commit: { sha: "a".repeat(40) } });
   let state: Record<string, unknown> = {};

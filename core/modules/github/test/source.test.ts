@@ -28,7 +28,14 @@ async function setup(o: Opts = {}) {
   const reads: { jobs?: (repo: string, ids: string[]) => Promise<{ run_id: string; jobs_attempt: number }[]>; activity?: () => Promise<{ repo: string; baselined: boolean; last_at: string | null }[]> } = {};
   const source = githubSource({ http: gh.http, now, config: { ...config({ orgs: o.orgs ?? [], coverage: o.coverage ?? [], repos: o.repos ?? [], ...(o.fleet ? { fleet: o.fleet } : {}) }), jobsRead: (repo, ids) => (reads.jobs ? reads.jobs(repo, ids) : Promise.resolve([])), activity: o.activity ?? (() => (reads.activity ? reads.activity() : Promise.resolve([]))) } }, { page: o.page ?? 25, window: o.window ?? 1000, searchPage: o.searchPage ?? 100, searchPages: o.searchPages ?? 10 });
   const calls: SourceCalls = {
-    scopes: (_s, account) => source.scopes(account),
+    scopes: async (_s, account) => {
+      const preserve: { scope: string; requiredBy?: string[] }[] = [];
+      const scopes = await source.scopes(account, (scope, requiredBy) => {
+        const entry = { scope, ...(requiredBy === undefined ? {} : { requiredBy: [...requiredBy] }) };
+        if (!preserve.some((p) => p.scope === entry.scope && JSON.stringify(p.requiredBy) === JSON.stringify(entry.requiredBy))) preserve.push(entry);
+      });
+      return preserve.length ? { scopes, preserve } : scopes;
+    },
     start: (_s, _a, scope, since) => source.start(scope, since),
     fetch: (_s, _a, scope, from, mode, state) => source.fetch(scope, from, mode, state),
     summonCheck: async () => "ok",
@@ -199,7 +206,7 @@ const githubImpl = (now: () => Date): SourceImpl => {
   };
   return {
     decl: DECL,
-    scopes: (account, ctx) => source(ctx, {}).scopes(account),
+    scopes: (account, ctx, preserve) => source(ctx, {}).scopes(account, preserve),
     start: (at, since, ctx) => source(ctx, at).start(at.scope, since),
     fetch: async (at, from, mode, state, ctx) => page(await source(ctx, at).fetch(at.scope, from, mode, state)),
   };
@@ -475,6 +482,96 @@ test("a quiet repo is declared at a slow cadence and the active one at the sourc
     expect(Object.values(await every())).toEqual([undefined, undefined, undefined]);
   });
 });
+
+test("a transient failed repo listing leaves live velocity and feed scopes untouched, and a successful empty listing still retires them", () =>
+  run({ orgs: ["o"], coverage: [], fleet: "o" }, async (s) => {
+    s.gh.set("/users/o", { type: "Organization" });
+    s.gh.set("/orgs/o/repos?type=all&per_page=100&page=1", [{ full_name: "o/r" }]);
+    expect(await s.api.connect(s.w.ws, "github", "acct")).toBeUndefined();
+    await s.w.q(
+      `update core.source_scopes set state = 'live', live_since = now(), covered_to = now(), next_at = now() + interval '1 hour',
+         live_run = 'run-1', live_until = now() + interval '10 minutes', module_state = '{"kept":true}'::jsonb,
+         live = case when scope like 'feed:%' then '{"kind":"token","token":"etag-1"}'::jsonb else '{"kind":"time","high":"2026-11-30T00:00:00Z"}'::jsonb end
+       where scope in ('feed:o/r', 'velocity:o/r')`,
+    );
+    const derived = () => s.w.q("select scope, state, live, covered_to, module_state, live_run, retired_at from core.source_scopes where scope in ('feed:o/r', 'velocity:o/r') order by scope");
+    const before = await derived();
+    expect(before.map((r) => r.state)).toEqual(["live", "live"]);
+    // A network failure on the account lookup fails both listings: both scopes stay as they were.
+    s.gh.failures.push((req) => {
+      if (new URL(req.url).pathname !== "/users/o") return undefined;
+      throw new Error("getaddrinfo EAI_AGAIN api.github.com");
+    });
+    expect(await s.api.reconcile(s.w.ws, "github", "acct")).toBeUndefined();
+    expect(await derived()).toEqual(before);
+    s.gh.failures.length = 0;
+    // A 5xx on the org repo listing is the same: no scope is retired.
+    s.gh.failures.push((req) => (new URL(req.url).pathname === "/orgs/o/repos" ? { status: 503, headers: {}, body: JSON.stringify({ message: "unavailable" }) } : undefined));
+    expect(await s.api.reconcile(s.w.ws, "github", "acct")).toBeUndefined();
+    expect(await derived()).toEqual(before);
+    s.gh.failures.length = 0;
+    // A successful listing that no longer returns the repo retires both.
+    s.gh.set("/orgs/o/repos?type=all&per_page=100&page=1", []);
+    expect(await s.api.reconcile(s.w.ws, "github", "acct")).toBeUndefined();
+    expect((await derived()).map((r) => r.state)).toEqual(["retired", "retired"]);
+  }));
+
+test("a failed named repo lookup keeps its live velocity scope, and a confirmed 404 retires it", () =>
+  run({ coverage: ["o/r"], fleet: "o" }, async (s) => {
+    s.gh.set("/users/o", { type: "Organization" });
+    s.gh.set("/orgs/o/repos?type=all&per_page=100&page=1", [{ full_name: "o/r" }]);
+    s.gh.set("/repos/o/r", { full_name: "o/r", default_branch: "main" });
+    expect(await s.api.connect(s.w.ws, "github", "acct")).toBeUndefined();
+    await s.w.q(
+      `update core.source_scopes set state = 'live', live_since = now(), covered_to = now(), next_at = now() + interval '1 hour', module_state = '{"kept":true}'::jsonb,
+         live = case when scope like 'feed:%' then '{"kind":"token","token":"etag-1"}'::jsonb else '{"kind":"time","high":"2026-11-30T00:00:00Z"}'::jsonb end
+       where scope in ('feed:o/r', 'velocity:o/r')`,
+    );
+    const velocity = () => s.w.q("select scope, state, live, covered_to, module_state, retired_at from core.source_scopes where scope = 'velocity:o/r'").then((rows) => rows[0]);
+    const before = await velocity();
+    s.gh.failures.push((req) => (new URL(req.url).pathname === "/repos/o/r" ? { status: 502, headers: {}, body: JSON.stringify({ message: "bad gateway" }) } : undefined));
+    expect(await s.api.reconcile(s.w.ws, "github", "acct")).toBeUndefined();
+    expect(await velocity()).toEqual(before);
+    s.gh.failures.length = 0;
+    // GitHub confirms the named repo is gone: the scope retires.
+    s.gh.failures.push((req) => (new URL(req.url).pathname === "/repos/o/r" ? { status: 404, headers: {}, body: JSON.stringify({ message: "Not Found" }) } : undefined));
+    expect(await s.api.reconcile(s.w.ws, "github", "acct")).toBeUndefined();
+    expect((await velocity()).state).toBe("retired");
+    // The watched org's feed scope is still declared by a successful listing.
+    expect((await s.scope("feed:o/r")).state).toBe("live");
+  }));
+
+test("a failed named coverage lookup preserves only that repo, so a repo removed from coverage still retires", async () => {
+  const gh = fakeGithub();
+  const coverage = ["o/old"];
+  const source = githubSource({ http: gh.http, now: () => T, config: config({ coverage }) });
+  gh.set("/repos/o/old", { full_name: "o/old", default_branch: "main" });
+  gh.set("/repos/o/new", { full_name: "o/new", default_branch: "main" });
+  const preserved: string[] = [];
+  expect((await source.scopes("acct", (scope) => preserved.push(scope))).map((x) => x.scope)).toEqual(["velocity:o/old"]);
+  expect(preserved).toEqual([]);
+  coverage.splice(0, 1, "o/new");
+  gh.failures.push((req) => (new URL(req.url).pathname === "/repos/o/new" ? { status: 503, headers: {}, body: JSON.stringify({ message: "unavailable" }) } : undefined));
+  preserved.length = 0;
+  expect((await source.scopes("acct", (scope) => preserved.push(scope))).map((x) => x.scope)).toEqual([]);
+  expect(preserved).toEqual(["velocity:o/new"]);
+});
+
+test("a transient listing failure during connect still connects the account, and the next reconcile declares the derived scopes", () =>
+  run({ orgs: ["o"], coverage: [], fleet: "o" }, async (s) => {
+    s.gh.set("/users/o", { type: "Organization" });
+    s.gh.set("/orgs/o/repos?type=all&per_page=100&page=1", [{ full_name: "o/r" }]);
+    s.gh.failures.push((req) => {
+      if (new URL(req.url).pathname !== "/users/o") return undefined;
+      throw new Error("getaddrinfo EAI_AGAIN api.github.com");
+    });
+    expect(await s.api.connect(s.w.ws, "github", "acct")).toBeUndefined();
+    expect((await s.w.q("select live_since, disconnected_at from core.source_accounts where account = 'acct'"))[0]).toMatchObject({ live_since: expect.anything(), disconnected_at: null });
+    expect((await s.w.q("select scope from core.source_scopes where state <> 'retired' order by scope")).map((r) => r.scope)).toEqual(["org:o"]);
+    s.gh.failures.length = 0;
+    expect(await s.api.reconcile(s.w.ws, "github", "acct")).toBeUndefined();
+    expect((await s.w.q("select scope from core.source_scopes where state <> 'retired' order by scope")).map((r) => r.scope)).toEqual(["feed:o/r", "org:o", "velocity:o/r"]);
+  }));
 
 test("a quiet repo is declared slow through the warehouse read and returns to the source's cadence when something new lands", () =>
   run({ coverage: ["o/r"] }, async (s) => {
