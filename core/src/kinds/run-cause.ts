@@ -13,8 +13,8 @@ const OWN_CAUSE: Record<string, RunCause> = {
 /** End codes that say only that the run stopped: the model gateway's last answer for the attempt tells why. */
 const VAGUE = new Set(["failed", "provider", "no_progress", "harness_failed", "fault", "error", "engine_retries", "no_reply", "no_call", "text_as_call"]);
 const NOT_A_FAILURE = new Set(["done", "superseded"]);
-/** End codes that are the owner's settings or the run being replaced, not something that went wrong. */
-export const NOT_A_DEFECT: ReadonlySet<string> = new Set(["superseded", "spend_limit", "task_limit", "paused", "stale_authority"]);
+/** End codes that are the owner's settings (an agent turned off, a limit) or the run being replaced, not something that went wrong. */
+export const NOT_A_DEFECT: ReadonlySet<string> = new Set(["superseded", "spend_limit", "task_limit", "paused", "stale_authority", "agent_off", "request_limit"]);
 
 /** Each cause in the owner's words. */
 export const RUN_CAUSE_SAYS: Record<RunCause, string> = {

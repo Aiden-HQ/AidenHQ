@@ -265,13 +265,16 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
           await a.step(`${T(turn)}:pause-notice`, async () => {
             const hour = d.now().toISOString().slice(0, 13);
             d.log(pause.kind === "auth" ? "codex: a model call was refused for its key or sign-in; the run ends" : "codex: model calls paused (quota)", { agent: a.agent, task: a.task, attempt: a.attempt, provider_said: pause.message.slice(0, 200) });
+            // The provider the paused turn ran on: the owner may have switched since.
+            const ran = (await store.pool.query("select provider from core.sandboxes where workspace_id = $1 and id = $2", [a.ws, sandboxIdOf(a.item, T(turn))])).rows[0]?.provider;
+            const on = PROVIDER_IDS.find((p) => p === ran) ?? provider;
             await store.tx((tx) =>
               recordNotice(tx, a.ws, {
                 source: "core",
                 key: `quota:${pause.kind}:${hour}`,
                 actor: { kind: "agent", agent: a.agent, attempt: a.attempt },
                 task: a.task,
-                notice: { kind: "alert", text: pause.kind === "auth" ? AUTH_ALERT : quotaAlert(pause, provider) },
+                notice: { kind: "alert", text: pause.kind === "auth" ? AUTH_ALERT : quotaAlert(pause, on) },
               }),
             );
             return true;

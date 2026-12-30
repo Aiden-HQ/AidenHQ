@@ -440,6 +440,8 @@ async function stillWaiting(tx: Tx, ws: WorkspaceId, at: Date): Promise<string |
 const FAILED_RUNS = 5;
 const FAILED_SHARE = 1 / 3;
 
+const EndedRuns = z.array(z.object({ state: z.string(), code: z.string().nullable(), by_owner: z.boolean(), outcome: z.string().nullable(), status: z.number().nullable(), provider: z.string().nullable(), n: z.number().int() }));
+
 /** The day's failed runs and their most common cause, when enough of them failed to tell the owner. A stop someone meant is no failure. */
 async function failedRuns(tx: Tx, ws: WorkspaceId, at: Date): Promise<string | undefined> {
   const { rows } = await tx.query(
@@ -454,12 +456,10 @@ async function failedRuns(tx: Tx, ws: WorkspaceId, at: Date): Promise<string | u
   let ended = 0;
   let failed = 0;
   const causes = new Map<RunCause, number>();
-  for (const r of rows) {
-    const n = Number(r.n);
+  for (const { n, code, ...r } of EndedRuns.parse(rows)) {
     ended += n;
-    const code = r.code === null ? null : String(r.code);
-    if (r.by_owner === true || (code !== null && (code === "stopped" || NOT_A_DEFECT.has(code) || code.startsWith(CAP_REFUSAL)))) continue;
-    const cause = runCause(code, String(r.state), { outcome: r.outcome, status: r.status, provider: r.provider });
+    if (r.by_owner || (code !== null && (code === "stopped" || NOT_A_DEFECT.has(code) || code.startsWith(CAP_REFUSAL)))) continue;
+    const cause = runCause(code, r.state, { outcome: r.outcome, status: r.status, provider: r.provider });
     if (!cause) continue;
     failed += n;
     causes.set(cause, (causes.get(cause) ?? 0) + n);
