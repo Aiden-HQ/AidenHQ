@@ -1134,14 +1134,15 @@ const NOT_KEPT = "That is the owner's choice, not a fault: empty tables are expe
 
 /**
  * The source schemas among `named` that hold nothing because nobody set them up: applied, no row, no scope that reads history,
- * and "Keep a saved copy" off for the module's connection. With it on, an empty source is a gap or a fault, never named here.
+ * and "Keep a saved copy" off for its connection. With it on, an empty source is a gap or a fault, never named here.
  */
 export async function notKept(q: RowsQuery, ws: WorkspaceId, named: readonly string[]): Promise<string[]> {
   if (!named.length) return [];
   const { rows } = await q.query(
     `select c.source, c.schema from core.source_schemas c where c.workspace_id = $1 and c.schema = any($2::text[])
        and not exists (select 1 from core.source_scopes s where s.workspace_id = c.workspace_id and s.source = c.source and s.state <> 'retired' and s.history_days <> 0)
-       and not exists (select 1 from core.connections n where n.workspace_id = c.workspace_id and n.module = c.module and n.bulk_ingest) order by c.schema`,
+       and not exists (select 1 from core.connections n where n.workspace_id = c.workspace_id and n.bulk_ingest
+         and (n.name = c.connection or (c.connection is null and n.module = c.module))) order by c.schema`,
     [ws, named],
   );
   const out: string[] = [];

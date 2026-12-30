@@ -253,6 +253,23 @@ test("the rating ignores what the agent claims", async () => {
   expect(box.seen[0]).not.toHaveProperty("ownerOnly");
 });
 
+test("a change is approvable from its words only when they are exact: a moved order is shown, nested or hidden text needs the full request", async () => {
+  const { x, box } = await open();
+  await x.addModule(moduleFacts("forge", { settings: { forge_order: { title: "Order", type: "array", default: ["a", "b"], writers: ["owner"] }, forge_map: { title: "Map", type: "object", default: {}, writers: ["owner"] }, forge_name: { title: "Name", type: "string", default: "", writers: ["owner"] } } }));
+  const agent = await agentWith(x);
+  const said = async (key: string, value: unknown) => {
+    const n = box.seen.length;
+    await call(x, agent, "change_authority", { changes: [set(key, value)] });
+    const args = await until("the review", async () => box.seen[n]);
+    return z.object({ bound: z.object({ says: z.object({ rows: z.array(z.object({ value: z.string(), whole: z.boolean() })) }) }) }).parse(args).bound.says.rows[0];
+  };
+  const moved = await said("forge_order", ["b", "c", "a"]);
+  expect(moved?.value).toBe("From:\na\nb\nTo:\nb\nc\na");
+  expect(moved?.whole).toBe(true);
+  expect((await said("forge_map", { "acme-prod": "x" }))?.whole).toBe(false);
+  expect((await said("forge_name", "ac\u202Eme"))?.whole).toBe(false);
+});
+
 test("a change is bound with what it does in words: names and gains, never keys and ids", async () => {
   const { x, box } = await open();
   await x.addModule(moduleFacts("forge", { settings: { forge_orgs: { title: "Synced organizations", doc: "Copied to this server.", type: "array", default: [], writers: ["owner"] } } }));

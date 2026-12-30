@@ -1,7 +1,10 @@
 // The words a settings change is bound with (settings/say.ts writes them), and how any value reads as plain lines.
 import { z } from "zod";
 
-/** `whole`: the value is all of it. */
+// Controls (a tab and a newline aside), bidirectional overrides, zero-width and tag characters.
+export const HIDDEN_CHARS = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u00AD\u180E\u200B-\u200F\u2028-\u202E\u2060-\u2069\uFEFF\u{E0000}-\u{E007F}]/u;
+
+/** `whole`: the value is all of it, exactly and readably; only then may it be approved without the full request. */
 export const ChangeWords = z.object({ title: z.string(), rows: z.array(z.object({ label: z.string(), value: z.string(), whole: z.boolean() })) });
 export type ChangeWords = z.infer<typeof ChangeWords>;
 /** The words bound into a core tool's arguments, if it is a settings change that carries them. */

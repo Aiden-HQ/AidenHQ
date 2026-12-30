@@ -360,7 +360,11 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
     const rows = await d.reader.query(a.sql, a.params, { timeoutMs: Math.min(15_000, Math.max(1, call.deadline - Date.now())), ...(a.search_path ? { searchPath: a.search_path } : {}) });
     // A source nobody set up answers like an empty one, which reads as lost data: name it, so the tool can say so.
     const named = [...new Set([a.sql, ...a.params.filter((p) => typeof p === "string")].flatMap((t) => t.match(/\bsrc_[a-z0-9_]+\b/g) ?? []))];
-    return { rows, not_kept: await notKept(d.store.pool, d.ws, named) };
+    // The note is a courtesy: past a short wait, or on a failure, the rows go without it.
+    const left = Math.min(1_000, call.deadline - Date.now() - 500);
+    // ignore: the rows are the answer
+    const not_kept = named.length && left > 0 ? await Promise.race([notKept(d.store.pool, d.ws, named).catch(() => []), Bun.sleep(left).then(() => [])]) : [];
+    return { rows, not_kept };
   });
 
   // A bulk export's file: the calling attempt's own workspace, never a path or box the module names. The kernel checks the box

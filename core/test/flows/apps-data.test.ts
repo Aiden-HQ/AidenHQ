@@ -327,10 +327,10 @@ test("a source nobody set up says so beside its empty answer, and only while its
   expect(await a.fails(() => a.read("source_new", { view: "src_test.messages", channels: ["C9"] }, a.as("reader-bot")))).toContain("a choice, not a fault");
   expect((await q("select 1 as one")).note).toBeUndefined();
   // Rows, or a copy that is on and still empty (which may be a real fault), are never explained away.
-  const module = (await a.q("select module from core.source_schemas where schema = 'src_test'"))[0].module;
-  await a.q("insert into core.connections (workspace_id, name, module, transport, status, bulk_ingest) select workspace_id, 'kept', module, '{\"kind\":\"http\"}', 'connected', true from core.source_schemas where schema = 'src_test'");
+  await a.q("insert into core.connections (workspace_id, name, module, transport, status, bulk_ingest) select workspace_id, coalesce(connection, 'kept'), module, '{\"kind\":\"http\"}', 'connected', true from core.source_schemas where schema = 'src_test' on conflict (workspace_id, name) do update set bulk_ingest = true");
   expect((await q("select count(*)::int as n from src_test.messages")).note).toBeUndefined();
-  await a.q("delete from core.connections where name = 'kept' and module = $1", [module]);
+  await a.q("update core.connections set bulk_ingest = false");
+  expect((await q("select count(*)::int as n from src_test.messages")).note).toContain("a choice");
   await message(a, "C1", "1", "first");
   expect((await q("select count(*)::int as n from src_test.messages")).note).toBeUndefined();
 });
