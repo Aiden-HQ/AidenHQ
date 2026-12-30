@@ -53,6 +53,7 @@ async function coachRig(steward: AgentId) {
   const started = async (agent: AgentId, hoursAgo: number) => {
     const t = await quiet(x, agent, `${agent}'s work`);
     await x.q("update core.attempts set started_at = $2 where task_id = $1", [t, at(hoursAgo)]);
+    await x.q("update core.agents set first_run_at = $2 where id = $1", [agent, at(hoursAgo)]);
     return t;
   };
   const review = (agent: AgentId, hoursAgo: number, outcome: "reviewed" | "inconclusive" = "reviewed") =>
@@ -126,6 +127,15 @@ test("coach_due skips internal and never-run agents without taking a slot or wai
     ["never", ["new: every run for its first 2 days"]],
   ]);
   expect(second.waiting).toBe(1);
+  // Retention deleting every attempt row does not make a previously run agent look never-run.
+  await w.q("delete from core.attempts where agent_id = $1", [oldest]);
+  const third = await r.due();
+  expect(third.due.map((d) => [d.agent_key, d.reasons])).toEqual([
+    ["oldest", ["weekly: last review over 7 days ago"]],
+    ["fresh", ["new: every run for its first 2 days"]],
+    ["never", ["new: every run for its first 2 days"]],
+  ]);
+  expect(third.waiting).toBe(1);
 }, 60_000);
 
 test("coach_due takes at most 3: the oldest weekly review first, then the triggered ones; the rest wait", async () => {

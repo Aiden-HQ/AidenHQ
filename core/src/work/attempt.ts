@@ -350,6 +350,7 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
           const { rows } = await w.tx.query("select outcome from core.attempts where workspace_id = $1 and id = $2", [w.ws, ref.attempt]);
           return { done: z.unknown().parse(rows[0]?.outcome) };
         }
+        if (up.rows[0]?.inserted) await w.tx.query("update core.agents set first_run_at = now() where workspace_id = $1 and id = $2 and first_run_at is null", [w.ws, i.agent]);
         ref.authority = Authority.parse(up.rows[0]?.authority);
         const { rows } = await w.tx.query(
           `select t.status, t.assignee_agent_id, g.enabled, g.name from core.tasks t, core.agents g

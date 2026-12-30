@@ -170,9 +170,10 @@ async function healthFlags(tx: Tx, ws: string, since: Date): Promise<{ agentId: 
  * from its first run, the caller's own review log, the owner's corrections on each agent's tasks and its health flags. */
 export async function coachDue(tx: Tx, ws: string, caller: string, now: Date) {
   const t = now.getTime();
+  // The durable first run survives attempt retention; retained attempts cover runs from before the marker.
   const agents = (
     await tx.query(
-      `select a.id, a.key, a.name, (select min(x.started_at) from core.attempts x where x.workspace_id = a.workspace_id and x.agent_id = a.id) as created
+      `select a.id, a.key, a.name, least(a.first_run_at, (select min(x.started_at) from core.attempts x where x.workspace_id = a.workspace_id and x.agent_id = a.id)) as created
        from core.agents a where a.workspace_id = $1 and a.enabled and not a.internal order by a.key`,
       [ws],
     )
