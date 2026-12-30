@@ -349,7 +349,7 @@ export const CORE_DECLS = {
   },
   coach_due: {
     access: "read", fenced: true, granted: true, settler: true,
-    text: "The agents to review this run (at most 3, in order), computed in code from agent ages (from each one's first run), your review log, owner corrections and health-flag changes (an agent whose last 3 runs failed, or a task of its whose runs failed the same way 3 times in 30 minutes): each with its reasons and last review, you included. `waiting` counts the due agents left for a later run. With `history: true` it reads your review records of the last 7 days instead (agent, outcome, findings, filed, note), newest first, 30 a page: pass `more_before` back as `before` for the rest. For the weekly digest.",
+    text: "Due agents to review (at most 3, in order): enabled, non-internal agents with at least one run, chosen from agent ages (from the first run), your review log, owner corrections and health-flag changes (last 3 runs failed, or a task's runs failed the same way 3 times in 30 minutes); each with reasons and last review, you included. `waiting` counts due agents left for a later run. With `history: true` it reads your review records of the last 7 days instead (agent, outcome, findings, filed, note), newest first, 30 a page: pass `more_before` back as `before` for the rest. For the weekly digest.",
     schema: z.object({ history: z.boolean().optional(), before: z.iso.datetime({ offset: true }).optional() }),
   },
   coach_record: {
