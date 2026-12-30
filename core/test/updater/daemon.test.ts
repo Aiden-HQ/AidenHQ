@@ -77,6 +77,16 @@ test("the direct kernel port conflicts only when another process holds it; this 
     busy: async () => 0,
   });
   expect(await host.directPortConflict()).toContain("127.0.0.1:3122 is already in use");
+  ps = "other|other|web|127.0.0.1:3120-3125->3120-3125/tcp\n";
+  expect(await host.directPortConflict()).toContain("127.0.0.1:3122 is already in use");
+  ps = "other|other|web|0.0.0.0:3000-3200->3000-3200/tcp\n";
+  expect(await host.directPortConflict()).toContain("127.0.0.1:3122 is already in use");
+  ps = "other|other|web|127.0.0.1:3100-3110->3100-3110/tcp\n";
+  expect(await host.directPortConflict()).toBeUndefined();
+  ps = "other|other|web|100.64.0.7:3120-3125->3120-3125/tcp\n";
+  expect(await host.directPortConflict()).toBeUndefined();
+  ps = "other|other|web|0.0.0.0:3122->3122/udp\n";
+  expect(await host.directPortConflict()).toBeUndefined();
   ps = "aidenhq-kernel-1|aidenhq|kernel|127.0.0.1:3122->3000/tcp\n";
   expect(await host.directPortConflict()).toBeUndefined();
   ps = "aidenhq-caddy-1|aidenhq|caddy|100.64.0.7:3122->3122/tcp\n";
