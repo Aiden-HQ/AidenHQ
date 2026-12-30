@@ -207,6 +207,7 @@ describe("holds", () => {
     expect(w.k.must("deployments", "kernel").spec.replicas).toBe(0);
     expect((await call(w, "POST", "/hold", { owner: "operator", reason: "again" }).then((x) => x.json())) as unknown).toEqual({ hold: "operator", revision });
     expect((await call(w, "POST", "/offboard")).status).toBe(200);
+    await w.rec.paused();
     expect((await call(w, "POST", "/resume", { owner: "operator", revision })).status).toBe(409);
     expect((await call(w, "PUT", "/config", { revision: "r1", auto_update: true, timezone: "UTC", exposure: "gateway", foreign_enabled: [] })).status).toBe(409);
     expect(w.k.must("deployments", "postgres").spec.replicas).toBe(0);

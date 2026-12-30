@@ -124,7 +124,9 @@ export function hostApi(o: { k: KubeClient; store: KubeStore; host: KubeHost; re
       }
       if (req.method === "GET" && pathname === "/holds") return json({ holds: await store.holds(), offboarded: (await store.host()).offboarded });
       if (req.method === "POST" && pathname === "/offboard") {
-        await rec.offboard();
+        const { done } = await rec.offboard();
+        // The platform hears a stop that failed, and asks again; the kernel is answered before it is stopped.
+        if (platform) await done;
         return json({ offboarded: true });
       }
       // While held, no settings push changes what runs: the kernel keeps its revision pending and pushes again.

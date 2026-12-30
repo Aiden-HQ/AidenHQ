@@ -4,7 +4,6 @@
 // `primer_platform_domain` is seeded before the kernel ever loads it); a key nobody declares fails loudly.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { z } from "zod";
 import { parseManifest, type Manifest } from "@aidenhq/core-sdk";
 import { WorkspaceId } from "../kinds/index.ts";
 import { createSettings, manifestFacts, NO_MODULES, type ModuleFacts } from "../settings/index.ts";
@@ -61,9 +60,14 @@ export async function seedSettings(env: Env, values: Record<string, unknown>): P
     }
     // An OIDC install has no first run to make its owner: the person the platform names is it, bound to the provider's subject at their
     // first sign-in.
-    const email = z.email().safeParse(values.owner_email);
-    if (values.login === "oidc" && email.success)
-      await store.pool.query("insert into core.users (workspace_id, email, name, role) select $1, lower($2), split_part($2, '@', 1), 'owner' where not exists (select 1 from core.users where workspace_id = $1 and role = 'owner')", [ws, email.data]);
+    await store.pool.query(
+      `insert into core.users (workspace_id, email, name, role)
+       select e.workspace_id, lower(e.value #>> '{}'), split_part(e.value #>> '{}', '@', 1), 'owner' from core.settings e
+       join core.settings l on l.workspace_id = e.workspace_id and l.key = 'login' and l.value #>> '{}' = 'oidc'
+       where e.workspace_id = $1 and e.key = 'owner_email' and e.value #>> '{}' <> ''
+         and not exists (select 1 from core.users u where u.workspace_id = e.workspace_id and u.role = 'owner')`,
+      [ws],
+    );
     return out;
   } finally {
     await store.close();
