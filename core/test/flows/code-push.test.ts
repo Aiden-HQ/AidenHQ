@@ -245,11 +245,17 @@ test("a ruleset refusal keeps the specific violation in the error", async () => 
     '  echo "error: GH013: Repository rule violations found for refs/heads/agent/topic" >&2',
     '  echo "" >&2',
     '  echo "- GITHUB PUSH PROTECTION" >&2',
+    '  echo "  ——————————————————————————————————————————————————————————————" >&2',
     '  echo "  Resolve the following violations before pushing again" >&2',
     '  echo "" >&2',
-    '  echo "    - Push cannot contain secrets" >&2',
-    '  echo "      - commit: abcdef" >&2',
-    '  echo "        path: core/config.ts:7" >&2',
+    '  echo "  To learn more about push protection and the rules that block a push," >&2',
+    '  echo "  read the documentation linked below before retrying this branch." >&2',
+    '  echo "  (?) Learn how to resolve a blocked push" >&2',
+    '  echo "  https://docs.github.com/code-security/secret-scanning/working-with-secret-scanning-and-push-protection/working-with-push-protection-from-the-command-line#resolving-a-blocked-push" >&2',
+    '  echo "" >&2',
+    '  echo "  - Push cannot contain secrets" >&2',
+    '  echo "    - commit: abcdef" >&2',
+    '  echo "      path: core/config.ts:7" >&2',
     "  exit 1",
     "done",
     "",
@@ -259,8 +265,17 @@ test("a ruleset refusal keeps the specific violation in the error", async () => 
   expect(said(p.got.get("p1"))).toBe("failed");
   const text = p.got.get("p1")?.text ?? "";
   expect(text).toMatch(/GH013: Repository rule violations found.*Push cannot contain secrets/s);
+  expect(text).toContain("path: core/config.ts:7");
   expect(text).not.toContain("merge the remote branch in or publish again");
-  expect(await refused(r.x)).toEqual([expect.objectContaining({ task_id: p.task, body: expect.objectContaining({ code: "repository_rule", reason: expect.stringContaining("Push cannot contain secrets") }) })]);
+  expect(await refused(r.x)).toEqual([
+    expect.objectContaining({
+      task_id: p.task,
+      body: expect.objectContaining({
+        code: "repository_rule",
+        reason: expect.stringMatching(/Push cannot contain secrets[\s\S]*path: core\/config\.ts:7/),
+      }),
+    }),
+  ]);
   expect(await tip(r, `agent/${p.number}/topic`)).toBeNull();
 }, 60_000);
 

@@ -227,10 +227,20 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
   if (settled.out.length) r = (await adoption(q, repo, n)) ?? r;
   const busy = settled.busy;
   const live = r.state === "active" && f.state === "open" && !cfg.paused && !f.draft && !f.labels.some((l) => isStopLabel(l, s)) && r.needs_handoff === null;
+  // A Ship-filed fix whose publish the remote refused at this head (the head the refused push was based on): GitHub's words
+  // and code, preferring a repository-rule refusal over another if both were recorded at the head.
+  const refusedFix = (
+    await q(
+      "select refused, refused_code from fixes where repo = $1 and number = $2 and generation = $3 and marker like 'ship:fix:%' and run = 'ended' and refused is not null and coalesce(refused_at, head) = $4 order by (refused_code = any($5::text[])) desc, ended_at desc nulls last, at desc limit 1",
+      [repo, n, r.generation, f.head, RULE_REFUSALS],
+    )
+  ).rows[0];
+  const publishRefused = refusedFix && typeof refusedFix.refused === "string" && refusedFix.refused.trim() !== "" ? { code: typeof refusedFix.refused_code === "string" ? refusedFix.refused_code : "", reason: refusedFix.refused } : null;
+  const ruleRefused = publishRefused !== null && RULE_REFUSALS.includes(publishRefused.code);
   // A conflict gets Ship's own repair first (src/repair.ts): no agent and no review. The Engineer gets what it leaves.
   let leftover: string | undefined;
   // A stacked PR moves onto the default branch first: its conflicts are repaired against the base it ends on.
-  if (!busy && live && !r.fork && !f.retarget && s.fix.includes("conflicts")) {
+  if (!busy && live && !ruleRefused && !r.fork && !f.retarget && s.fix.includes("conflicts")) {
     const rep = await repairConflict(q, ctx, { repo: e.repo, number: n, head: f.head, generation: r.generation, dirty: f.dirty }, s, aside);
     if (rep.kind === "apply") return [...out, { position: e.position, kind: "call", ...rep.call, ref: repairRef(e.repo, n, f.head) }, ...(await finish(q, e, n, r, f, s, { kind: "wait", code: "repair", why: "ship's repair is writing its merge commit" }))];
     if (rep.kind === "hold") return [...out, ...(await finish(q, e, n, r, f, s, { kind: "wait", code: "repair_held", why: rep.why }))];
@@ -263,15 +273,6 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
   const covering = endedFixes.filter((x) => x.wanted === true);
   const heldEnded = endedFixes.filter((x) => x.counted === true).length;
   const fixEnded = covering.length || heldEnded ? { ...(stat(covering) ?? { n: 0, agoMs: Number.MAX_SAFE_INTEGER }), counted: heldEnded, rest: stat(covering.filter((x) => x.other === true)) } : null;
-  // A Ship-filed fix whose publish the remote refused at this head (the head the refused push was based on): GitHub's words
-  // and code, preferring a repository-rule refusal over another if both were recorded at the head.
-  const refusedFix = (
-    await q(
-      "select refused, refused_code from fixes where repo = $1 and number = $2 and generation = $3 and marker like 'ship:fix:%' and run = 'ended' and refused is not null and coalesce(refused_at, head) = $4 order by (refused_code = any($5::text[])) desc, ended_at desc nulls last, at desc limit 1",
-      [repo, n, r.generation, f.head, RULE_REFUSALS],
-    )
-  ).rows[0];
-  const publishRefused = refusedFix && typeof refusedFix.refused === "string" ? { code: typeof refusedFix.refused_code === "string" ? refusedFix.refused_code : "", reason: refusedFix.refused } : null;
   const asks = (await q("select kind, tries, landed, refused, base_sha, (extract(epoch from now() - at) * 1000)::float8 as age from asks where repo = $1 and number = $2 and head = $3", [repo, n, f.head])).rows;
   const updateAsk = asks.find((a) => a.kind === "update");
   // A fork's review lands once code review began a run at this head (a delivered call whose runs none could start is no review).

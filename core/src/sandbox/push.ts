@@ -11,6 +11,7 @@ import { pinAt, pinHandler, type Pinner } from "./pin.ts";
 import { proposalHandlers } from "./propose.ts";
 import { publishApp, publishAppHandler, type OwnerTickets, type PublishDeps } from "./publish-app.ts";
 import { publishParts, type Branch, type Part, type Ship } from "./publish.ts";
+import { pushReason, pushRule, type PushRule } from "./push-refusal.ts";
 import { publishScopeRefusal, type PushScope } from "./scope.ts";
 import { CODE } from "./session.ts";
 import type { NewAgents } from "./simple-agent.ts";
@@ -46,6 +47,13 @@ const OWNER_FILE_MAX = 10_000_000;
 const OWNER_SETTING = `GitHub's "Repos where agent work goes out as you" (${OWNER_REPOS_SETTING}) at #/agents/modules/github`;
 // The modes GitHub's API commit can write: regular files, an executable one only as it already was.
 const PLAIN = new Set(["100644", "100755", "000000"]);
+
+function pushRefusalError(rejected: string, rule: PushRule, ownerListed: boolean): string {
+  const escape = ownerListed ? "" : `, or list the repository in ${OWNER_SETTING} so the push goes out as the owner's GitHub sign-in`;
+  return rule === "signed_commits"
+    ? `the push was refused, so nothing landed: ${rejected}. The repository requires signed commits, so an unsigned agent push to this branch cannot land: a person must push a signed commit${escape}`
+    : `the push was refused, so nothing landed: ${rejected}. The repository's rules refuse this push, so an agent push to this branch cannot land: a person must resolve the rule${escape}`;
+}
 
 /** A commit message as the owner sends it: no AI attribution (co-author trailers, generated-by or AidenHQ lines). */
 function ownerMessage(message: string): string {
@@ -383,11 +391,9 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
         if ("refused" in out) return { outcome: "failed", error: out.refused };
         if ("rejected" in out) {
           if (out.rule) {
-            const error = out.signatures
-              ? `the push was refused, so nothing landed: ${out.rejected}. The repository requires signed commits, so an unsigned agent push to this branch cannot land: a person must push a signed commit, or list the repository in ${OWNER_SETTING} so the push goes out as the owner's GitHub sign-in`
-              : `the push was refused, so nothing landed: ${out.rejected}. The repository's rules refuse this push, so an agent push to this branch cannot land: a person must resolve the rule, or list the repository in ${OWNER_SETTING} so the push goes out as the owner's GitHub sign-in`;
-            await refusedPublish(w.ws, w.effectKey, ready.task, { repo, branch, before: remoteBefore, head, code: out.signatures ? "signed_commits" : "repository_rule", reason: out.rejected });
-            return { outcome: "failed", error };
+            const code = out.signatures ? "signed_commits" : "repository_rule";
+            await refusedPublish(w.ws, w.effectKey, ready.task, { repo, branch, before: remoteBefore, head, code, reason: out.rejected });
+            return { outcome: "failed", error: pushRefusalError(out.rejected, code, false) };
           }
           return { outcome: "failed", error: `the push was refused, so nothing landed: ${out.rejected}: merge the remote branch in or publish again` };
         }
@@ -450,7 +456,16 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
     } catch (e) {
       return { outcome: "failed", error: `nothing was pushed: ${errText(e).slice(0, 300)}` };
     }
-    if ("refused" in made) return { outcome: "failed", error: `the push was refused, so nothing landed: ${made.refused}` };
+    if ("refused" in made) {
+      const code = pushRule(made.refused);
+      const reason = pushReason(made.refused);
+      const rule = code ?? pushRule(reason);
+      if (rule) {
+        await refusedPublish(w.ws, w.effectKey, task, { repo, branch, before: p.remoteBefore, head, code: rule, reason });
+        return { outcome: "failed", error: pushRefusalError(reason, rule, true) };
+      }
+      return { outcome: "failed", error: `the push was refused, so nothing landed: ${reason}` };
+    }
     const sha = "sha" in made ? made.sha : await remade(p);
     if (!sha) return { outcome: "unknown", why: `GitHub's answer to the commit was lost (${"unanswered" in made ? made.unanswered : ""})` };
     await git.fetch(repo, sha).catch(() => undefined);

@@ -2,6 +2,7 @@ import { createHash, createSign } from "node:crypto";
 import { existsSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
+import { pushReason } from "./push-refusal.ts";
 
 // Where a session's repos come from: the install's GitHub App (the kernel's own mint), or the bare repos of org `local` for installs without GitHub. Bundles and
 // pushes are made here, never in a box; a box's `gh` is handed only a read token (`pulls`), per call, by the kernel's `/sandbox/git-token`.
@@ -394,7 +395,7 @@ export function githubCodeHost(secret: (name: string) => string | undefined, o: 
       const why = errors.map((e) => e.message ?? "").filter(Boolean).join("; ") || said(r);
       // A 5xx, a rate limit, or an answer with neither a commit nor an error says nothing about what GitHub did.
       if (r.status >= 500 || r.status === 429 || /rate limit/i.test(why) || (r.status < 300 && !errors.length)) return { unanswered: why.slice(0, 200) };
-      return { refused: why.slice(0, 300) };
+      return { refused: pushReason(why) };
     },
     async defaultBranch(repo) {
       const [owner, name] = repoParts(repo);

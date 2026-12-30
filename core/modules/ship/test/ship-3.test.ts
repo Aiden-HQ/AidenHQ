@@ -1230,3 +1230,27 @@ test("a refusal after an earlier push on the same fix still holds the head it wa
   expect(tasks(ended)).toEqual([]);
   expect(await waitRow(h, 179)).toMatchObject({ wait_code: "publish_refused", wait_why: expect.stringContaining("GH013 signed commits") });
 });
+
+test("a repository-rule publish refusal holds a conflicted PR without starting conflict repair", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ review: { passed: false, open_findings: 2 } });
+  const marker = `ship:fix:${REPO}#180:h1:g1:review`;
+  expect(tasks(await feed(h, event("pull_request.labeled", { number: 180, label: "ship", actor: "maya" })))).toEqual([expect.objectContaining({ markers: [marker] })]);
+  await taskEvent(h, "task.created", "t180", [marker]);
+  await taskEvent(h, "attempt.started", "t180");
+  await taskEventWith(h, "code.publish_refused", "t180", { repo: REPO, branch: "agent/1/x", head: "h2", before: "h1", code: "signed_commits", reason: "GH013 signed commits" });
+  await taskEvent(h, "task.done", "t180");
+  expect(await waitRow(h, 180)).toMatchObject({ wait_code: "publish_refused" });
+  // The same head becomes conflicted: Ship holds it for a person instead of starting a repair check or a repair push.
+  await h.facts({
+    dirty: true,
+    changes: { base: "a".repeat(40), merge_base: "b".repeat(40), head: "h1", files: [{ path: "src/a.ts", status: "modified" }] },
+    review: { passed: false, open_findings: 2 },
+  });
+  const held = await feed(h, event("status", { head: "h1", prs: [180] }));
+  expect(h.checks.runs).toEqual([]);
+  expect(calls(held, "pr_apply_repair")).toEqual([]);
+  expect(tasks(held)).toEqual([]);
+  expect(await waitRow(h, 180)).toMatchObject({ wait_code: "publish_refused", wait_why: expect.stringContaining("GH013 signed commits") });
+});

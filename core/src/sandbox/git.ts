@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { errText, type TreeEntry } from "../kinds/index.ts";
 import { repoParts, type CodeHost } from "./codehost.ts";
 import { repairMerge, type RepairAsk, type RepairMerge } from "./repair.ts";
+import { pushReason, pushRule } from "./push-refusal.ts";
 
 // The kernel's bare cache of each repo a session uses (`<dir>/git/<owner>/<repo>.git`), fetched with a read token
 // handed to git through GIT_ASKPASS from the environment, never on argv or in a log. Boxes get bundles made from it.
@@ -574,9 +575,14 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
         });
         // `signatures` and `rule`: read before the words are cut for display. A ruleset's GH013 violation or a protected
         // branch's GH006 is a repository rule, not a race with another push (a lease refusal says `stale info`).
-        const signatures = /verified signatures|signed commits|required_signatures/i.test(said);
-        const rule = signatures || /GH01[36]|Repository rule violations|protected branch update failed/i.test(said);
-        if (refused) return { rejected: said.trim().slice(0, 300), ...(signatures ? { signatures: true as const } : {}), ...(rule ? { rule: true as const } : {}) };
+        const rule = pushRule(said);
+        if (refused) {
+          return {
+            rejected: rule ? pushReason(said) : said.trim().slice(0, 300),
+            ...(rule === "signed_commits" ? { signatures: true as const } : {}),
+            ...(rule ? { rule: true as const } : {}),
+          };
+        }
         return { lost: said.trim().slice(0, 300) || `git push exited ${r.code}` };
       }),
     async repairMerge(repo, baseRef, a) {

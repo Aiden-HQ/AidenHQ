@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CodeHost } from "../../src/sandbox/index.ts";
-import { boxRig, closeLive, engineer, pushed, runCleanup, said, tip } from "./code-push-kit.ts";
+import { boxRig, closeLive, engineer, pushed, refused, runCleanup, said, tip } from "./code-push-kit.ts";
 
 // A repo the owner listed in github_human_repos (docs/design/github-identity.md): an agent's publish is one commit GitHub makes
 // and signs as the owner's sign-in (createCommitOnBranch), its message without AI attribution. The code host's owner commit
@@ -28,12 +28,14 @@ async function sh(gitDir: string, args: string[], o: { input?: Buffer | string; 
 }
 
 /** The local code host, with the owner's sign-in connected (`signedIn`) and an owner commit made as GitHub makes one. */
-function asOwner(o: { signedIn: boolean; calls: Commit[] }) {
+function asOwner(o: { signedIn: boolean; calls: Commit[]; refuse?: (c: Commit) => string | undefined }) {
   return (local: CodeHost): CodeHost => ({
     ...local,
     as: async (repo, access, ao) => (ao?.owner && o.signedIn ? { token: "owner-token", as: "owner" } : local.as(repo, access, ao)),
     ownerCommit: async (repo, c) => {
       o.calls.push(c);
+      const no = o.refuse?.(c);
+      if (no) return { refused: no };
       const gd = local.remote(repo);
       const ref = `refs/heads/${c.branch}`;
       if (c.create && (await sh(gd, ["update-ref", ref, c.expected, ""])).code !== 0) return { refused: "Reference already exists" };
@@ -109,4 +111,41 @@ test("a listed repo with no owner sign-in refuses before anything is sent; an un
   expect(said(q.got.get("p1"))).toBe("ok");
   expect(await tip(u, `agent/${q.number}/topic`)).toBe(head);
   expect(calls).toHaveLength(0);
+}, 60_000);
+
+test("a listed repo records a repository-rule refusal from GitHub's owner commit", async () => {
+  const calls: Commit[] = [];
+  const why = "Repository rule violations found: GITHUB PUSH PROTECTION\n\n- Push cannot contain secrets\n  path: core/config.ts:7";
+  const r = await boxRig({ ownerRepos: ["local/demo"], codeHost: asOwner({ signedIn: true, calls, refuse: () => why }) });
+  const p = await engineer(r);
+  const branch = `agent/${p.number}/topic`;
+  await p.upload({ branch });
+  await p.push({ name: "p1", branch });
+  expect(said(p.got.get("p1"))).toBe("failed");
+  const text = p.got.get("p1")?.text ?? "";
+  expect(text).toContain("Repository rule violations found");
+  expect(text).toContain("Push cannot contain secrets");
+  expect(text).toContain("path: core/config.ts:7");
+  expect(text).toContain("a person must resolve the rule");
+  expect(text).not.toContain("merge the remote branch in or publish again");
+  expect(await tip(r, branch)).toBeNull();
+  expect(await refused(r.x)).toEqual([
+    expect.objectContaining({
+      task_id: p.task,
+      body: expect.objectContaining({ repo: "local/demo", branch, code: "repository_rule", reason: expect.stringContaining("path: core/config.ts:7") }),
+    }),
+  ]);
+}, 60_000);
+
+test("a listed repo's non-rule owner-commit refusal records no publish refusal", async () => {
+  const calls: Commit[] = [];
+  const r = await boxRig({ ownerRepos: ["local/demo"], codeHost: asOwner({ signedIn: true, calls, refuse: () => 'Expected branch to point to "abc"' }) });
+  const p = await engineer(r);
+  const branch = `agent/${p.number}/topic`;
+  await p.upload({ branch });
+  await p.push({ name: "p1", branch });
+  expect(said(p.got.get("p1"))).toBe("failed");
+  expect(p.got.get("p1")?.text).toContain("Expected branch to point to");
+  expect(await refused(r.x)).toEqual([]);
+  expect(await tip(r, branch)).toBeNull();
 }, 60_000);
