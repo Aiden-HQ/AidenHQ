@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { SessionRow } from "../../launcher/protocol.ts";
 import { append } from "../events/index.ts";
-import { errText, OWNER_REPOS_SETTING, ownerListed, refuse, SandboxId, TaskId, WorkspaceId, type AttemptRef, type Refusal } from "../kinds/index.ts";
+import { errText, log, OWNER_REPOS_SETTING, ownerListed, refuse, SandboxId, TaskId, WorkspaceId, type AttemptRef, type Refusal } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { writeDigest } from "@aidenhq/core-sdk";
 import type { Executor, ToolCall } from "../writes/index.ts";
@@ -239,6 +239,21 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
   const pushed = (ws: WorkspaceId, effectKey: string, task: string, body: object) =>
     store.tx((tx) => append(tx, ws, { source: "core", sourceId: `code.pushed:${effectKey}`, kind: "code.pushed", actor: { kind: "system" }, taskId: TaskId.parse(task), body }));
 
+  // A publish the remote refused on a repository rule (signed commits, a protected branch): the kernel's receipt for the
+  // module that filed the task, so Ship holds the PR for a person instead of asking the Engineer again. The append is keyed
+  // by the write, so a failed attempt is tried once more; a receipt still lost leaves the refusal's own answer intact, and
+  // Ship falls back to the fix retry.
+  const refusedPublish = async (ws: WorkspaceId, effectKey: string, task: string, body: { repo: string; branch: string; before: string | null; head: string; code: string; reason: string }) => {
+    for (const attempt of [1, 2]) {
+      try {
+        await store.tx((tx) => append(tx, ws, { source: "core", sourceId: `code.publish_refused:${effectKey}`, kind: "code.publish_refused", actor: { kind: "system" }, taskId: TaskId.parse(task), body }));
+        return;
+      } catch (err) {
+        if (attempt === 2) log("error", "sandbox", "recording a refused publish failed", err);
+      }
+    }
+  };
+
   const securityRefusal = async (ws: WorkspaceId, task: TaskId, repo: string) => {
     const listed = await d.scope.securityPrs(repo);
     return store.tx((tx) => publishScopeRefusal(tx, ws, task, repo, d.scope, listed));
@@ -367,8 +382,14 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
       if (out !== "pushed") {
         if ("refused" in out) return { outcome: "failed", error: out.refused };
         if ("rejected" in out) {
-          const signatures = out.signatures ? "; the repository requires signed commits" : "";
-          return { outcome: "failed", error: `the push was refused, so nothing landed: ${out.rejected}${signatures}: merge the remote branch in or publish again` };
+          if (out.rule) {
+            const error = out.signatures
+              ? `the push was refused, so nothing landed: ${out.rejected}. The repository requires signed commits, so an unsigned agent push to this branch cannot land: a person must push a signed commit, or list the repository in ${OWNER_SETTING} so the push goes out as the owner's GitHub sign-in`
+              : `the push was refused, so nothing landed: ${out.rejected}. The repository's rules refuse this push, so an agent push to this branch cannot land: a person must resolve the rule, or list the repository in ${OWNER_SETTING} so the push goes out as the owner's GitHub sign-in`;
+            await refusedPublish(w.ws, w.effectKey, ready.task, { repo, branch, before: remoteBefore, head, code: out.signatures ? "signed_commits" : "repository_rule", reason: out.rejected });
+            return { outcome: "failed", error };
+          }
+          return { outcome: "failed", error: `the push was refused, so nothing landed: ${out.rejected}: merge the remote branch in or publish again` };
         }
         const proven = await git.remoteTip(repo, branch).catch(() => undefined);
         if (proven !== head) return { outcome: "unknown", why: "the push's answer was lost" };

@@ -9,7 +9,7 @@ const MIN = 60_000;
 const settings = (over: Partial<Settings> = {}): Settings => ({ ...structuredClone(PRESETS.cautious), ...over });
 const book = (over: Partial<Book & { stopped: boolean }> = {}): Book & { stopped: boolean } => ({
   head: "h1", wakes: 0, rounds: 0, mergeAsked: null, mergeAsks: 0, refused: null, ciRounds: 0, asked: {}, updateBase: null, tries: {}, landed: {}, refusedAsk: {}, retargeted: false,
-  fixEnded: null, busy: null, carry: null, carryHead: null, intentBroken: null, intentUnverified: null, threads: { before: [], here: null }, fork: false, needsHandoff: null, regen: null, headAgeMs: 0, stopped: false, ...over,
+  fixEnded: null, publishRefused: null, busy: null, carry: null, carryHead: null, intentBroken: null, intentUnverified: null, threads: { before: [], here: null }, fork: false, needsHandoff: null, regen: null, headAgeMs: 0, stopped: false, ...over,
 });
 const facts = (over: Partial<Facts> = {}): Facts => ({
   state: "open", head: "h1", headRef: "agent/1/x", title: "feat: a change", author: "zed", authorBot: false, draft: false, fork: false, headRepo: "acme/api", canModify: false, labels: [], task: null, published: false,
@@ -98,6 +98,14 @@ const ROWS: Row[] = [
   { name: "with the conflict work held and no review task ended, the review fix is asked at once", s: settings({ caps: { wakes_per_head: null, ci_rounds: null, rounds: null } }), b: { fixEnded: { n: 5, counted: 5, agoMs: 4 * MIN, rest: null } }, f: facts({ dirty: true, open_findings: 1 }), is: fix(["review"], 5) },
   { name: "with the conflict work held, the review fix that stays waits out its own ended tasks' backoff", s: settings({ caps: { wakes_per_head: null, ci_rounds: null, rounds: null } }), b: { fixEnded: { n: 6, counted: 5, agoMs: 4 * MIN, rest: { n: 1, agoMs: 4 * MIN } } }, f: facts({ dirty: true, open_findings: 1 }), is: wait("fix_backoff", 6 * MIN) },
   { name: "a review fix that ended many times is still asked again (findings are never capped)", b: { fixEnded: { n: 9, counted: 9, agoMs: 4 * MIN, rest: null } }, f: facts({ open_findings: 1 }), is: wait("fix_backoff", 116 * MIN) },
+  // A publish GitHub refused on a repository rule (signed commits, a protected branch) holds the PR for a person, whatever the fix kind.
+  { name: "a repository-rule publish refusal holds a conflict fix for a person", b: { publishRefused: { code: "signed_commits", reason: "the repository requires signed commits" } }, f: facts({ dirty: true }), is: wait("publish_refused") },
+  { name: "a repository-rule publish refusal holds a CI fix for a person", b: { publishRefused: { code: "signed_commits", reason: "the repository requires signed commits" } }, f: facts({ checks: red("ci") }), is: wait("publish_refused") },
+  { name: "a repository-rule publish refusal holds a review fix for a person", b: { publishRefused: { code: "repository_rule", reason: "GH013" } }, f: facts({ open_findings: 1 }), is: wait("publish_refused") },
+  { name: "a repository-rule publish refusal holds an intent fix for a person", b: { publishRefused: { code: "repository_rule", reason: "GH013" }, intentBroken: "a.ts" }, f: facts(), is: wait("publish_refused") },
+  { name: "a repository-rule publish refusal holds a carry fix for a person", b: { publishRefused: { code: "signed_commits", reason: "signed commits" }, carry: "substantive", carryHead: "h1" }, f: facts({ holds: "fail" }), is: wait("publish_refused") },
+  { name: "a moved-branch publish refusal still asks the fix again", b: { publishRefused: { code: "branch_moved", reason: "the branch moved" } }, f: facts({ dirty: true }), is: fix(["conflicts"]) },
+  { name: "a transient publish refusal still asks the fix again", b: { publishRefused: { code: "rejected", reason: "502" } }, f: facts({ checks: red("ci") }), is: ask("rerun") },
   { name: "a fork's fix is a person's: no push can be verified there", b: { fork: true, landed: { fork_review: true } }, f: facts({ fork: true, dirty: true }), is: wait("fork_fix") },
 
   // Caps bound CI, conflict and intent fixes only.

@@ -10,7 +10,7 @@ import { APPROVE, ASSIGN, baseMergedOnly, carryVerify, carryWhy, DISMISS, intent
 import { parseEvent, type Ev } from "./events.ts";
 import { adoption, call, CLOSED_MARKER, closeFixes, due, holdsWhilePaused, NOTE_WAIT, onPr, STATUS_MARKER, url, type Effect, type Query, type Reads, type Row } from "./intake.ts";
 import { repairConflict } from "./repair.ts";
-import { backoff, CAPPED_FIXES, counted, decide, HELD, PAUSED, refusedWait, statusLine, waitOf, wantedAll, type Ask, type Asked, type Book, type Decision, type Fix, type WaitCode } from "./round.ts";
+import { backoff, CAPPED_FIXES, counted, decide, HELD, PAUSED, refusedWait, RULE_REFUSALS, statusLine, waitOf, wantedAll, type Ask, type Asked, type Book, type Decision, type Fix, type WaitCode } from "./round.ts";
 import { isStopLabel, type Cfg, type Settings } from "./settings.ts";
 
 /** The only clock on a fix task: how long one with no activity is believed at all. The kernel's `task.unarmed` ends a fix when a run ends
@@ -263,6 +263,15 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
   const covering = endedFixes.filter((x) => x.wanted === true);
   const heldEnded = endedFixes.filter((x) => x.counted === true).length;
   const fixEnded = covering.length || heldEnded ? { ...(stat(covering) ?? { n: 0, agoMs: Number.MAX_SAFE_INTEGER }), counted: heldEnded, rest: stat(covering.filter((x) => x.other === true)) } : null;
+  // A Ship-filed fix whose publish the remote refused at this head (the head the refused push was based on): GitHub's words
+  // and code, preferring a repository-rule refusal over another if both were recorded at the head.
+  const refusedFix = (
+    await q(
+      "select refused, refused_code from fixes where repo = $1 and number = $2 and generation = $3 and marker like 'ship:fix:%' and run = 'ended' and refused is not null and coalesce(refused_at, head) = $4 order by (refused_code = any($5::text[])) desc, ended_at desc nulls last, at desc limit 1",
+      [repo, n, r.generation, f.head, RULE_REFUSALS],
+    )
+  ).rows[0];
+  const publishRefused = refusedFix && typeof refusedFix.refused === "string" ? { code: typeof refusedFix.refused_code === "string" ? refusedFix.refused_code : "", reason: refusedFix.refused } : null;
   const asks = (await q("select kind, tries, landed, refused, base_sha, (extract(epoch from now() - at) * 1000)::float8 as age from asks where repo = $1 and number = $2 and head = $3", [repo, n, f.head])).rows;
   const updateAsk = asks.find((a) => a.kind === "update");
   // A fork's review lands once code review began a run at this head (a delivered call whose runs none could start is no review).
@@ -289,6 +298,7 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
     refusedAsk: Object.fromEntries(asks.filter((a) => typeof a.refused === "string").map((a) => [String(a.kind), String(a.refused)])),
     retargeted: r.retargeted,
     fixEnded,
+    publishRefused,
     busy,
     ...partial,
     fork: r.fork,

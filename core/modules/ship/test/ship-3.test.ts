@@ -4,7 +4,7 @@ import { parseManifest, z } from "@aidenhq/core-sdk";
 import { effective } from "../src/settings.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
 import { resetShipWorld, shipWorld, type ShipWorld } from "./world.ts";
-import { nextPos, REPO, type Out, event, op, feedRaw, delivered, feed, taskEvent, taskEventWith, tick, throughRepair, rows, waitRow, dueNow, ship, calls, tasks, without, merge, said, outcome, approval, dueIn } from "./ship-helpers.ts";
+import { nextPos, REPO, type Out, event, op, feedRaw, delivered, feed, taskEvent, taskEventWith, tick, throughRepair, rows, waitRow, dueNow, ship, calls, tasks, without, merge, said, outcome, approval, dueIn, pastGrace } from "./ship-helpers.ts";
 
 // Ship's journeys, part 3 of 3 (one file runs its journeys one at a time, so the parts run side by side). One world for the file, with the approval-carry stand-in installed (a journey that never touches it is unaffected), reset before each
 // journey; journeys use their own PR numbers. The one journey that needs the module absent boots its own world, last.
@@ -1092,4 +1092,141 @@ test("the owner is told once a head, only of a fleet PR still waiting on their a
   await h.facts({ needsApproval: true, tier: "standard" });
   await feed(h, event("pull_request.labeled", { number: 92, label: "ship", actor: "maya" }));
   expect(await waited(92, 16)).toEqual([]);
+});
+
+// A publish GitHub refused on a repository rule (a signed-commits rule, a protected branch) can never land from the
+// Engineer, so Ship holds the PR for a person with GitHub's reason at that head instead of re-filing the fix five times.
+test("a fix whose publish GitHub refused on a repository rule holds the PR for a person with GitHub's reason, files no further fix, and a new head clears it", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  const why = "remote: error: GH013: Repository rule violations found. Commits must have verified signatures.";
+  await h.facts({ review: { passed: false, open_findings: 1 } });
+  const marker = `ship:fix:${REPO}#172:h1:g1:review`;
+  const first = await feed(h, event("pull_request.labeled", { number: 172, label: "ship", actor: "maya" }));
+  expect(tasks(first)).toEqual([expect.objectContaining({ title: expect.stringContaining("fix review"), markers: [marker] })]);
+  await taskEvent(h, "task.created", "t172", [marker]);
+  await taskEvent(h, "attempt.started", "t172");
+  await taskEventWith(h, "code.publish_refused", "t172", { repo: REPO, branch: "agent/1/x", head: "h2", before: "h1", code: "signed_commits", reason: why });
+  const held = await taskEvent(h, "task.done", "t172");
+  expect(tasks(held)).toEqual([]);
+  expect(await waitRow(h, 172)).toMatchObject({ state: "active", wait_code: "publish_refused", wait_why: expect.stringContaining(why) });
+  // A member's PR is assigned to its author once at this head.
+  expect(calls(held, "pr_assign")).toEqual([{ repo: REPO, number: 172, login: "zed" }]);
+  // The hold is derived again each round at this head: no further fix, and nothing told twice.
+  await dueNow(h, 172);
+  const again = await tick(h);
+  expect(tasks(again)).toEqual([]);
+  expect(calls(again, "pr_assign")).toEqual([]);
+  expect(await waitRow(h, 172)).toMatchObject({ wait_code: "publish_refused", wait_why: expect.stringContaining(why) });
+  // A new head (a person's signed commit) clears the hold, and the PR resumes normally.
+  await h.facts({ head: "2".repeat(40), review: { passed: true, open_findings: 0 } });
+  const resumed = await feed(h, event("pull_request.synchronize", { number: 172, head: "2".repeat(40) }));
+  expect(resumed).toEqual(expect.arrayContaining([merge(172, "2".repeat(40))]));
+});
+
+test("a repository-rule publish refusal holds every fix kind, not only review findings", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  const why = "remote: error: GH013: Repository rule violations found. Repository requires signed commits.";
+  // A CI fix.
+  await h.facts({ checks: { state: "red", failing: 1 } });
+  expect(calls(await feed(h, event("pull_request.labeled", { number: 173, label: "ship", actor: "maya" })), "pr_rerun")).toHaveLength(1);
+  await pastGrace(h);
+  const ci = tasks(await feed(h, event("check_run.completed", { head: "h1", prs: [173] })));
+  expect(ci).toEqual([expect.objectContaining({ markers: [`ship:fix:${REPO}#173:h1:g1:ci`] })]);
+  await taskEvent(h, "task.created", "t173", [`ship:fix:${REPO}#173:h1:g1:ci`]);
+  await taskEvent(h, "attempt.started", "t173");
+  await taskEventWith(h, "code.publish_refused", "t173", { repo: REPO, branch: "agent/1/x", head: "h2", before: "h1", code: "signed_commits", reason: why });
+  const ciEnded = await taskEvent(h, "task.done", "t173");
+  expect(tasks(ciEnded)).toEqual([]);
+  expect(await waitRow(h, 173)).toMatchObject({ wait_code: "publish_refused", wait_why: expect.stringContaining(why) });
+  // A conflict fix.
+  const BASE = "a".repeat(40), MERGE = "b".repeat(40);
+  await h.facts({ dirty: true, changes: { base: BASE, merge_base: MERGE, head: "h1", files: [{ path: "src/a.ts", status: "modified" }] } });
+  const conflict = tasks(await throughRepair(h, event("pull_request.labeled", { number: 174, label: "ship", actor: "maya" })));
+  expect(conflict).toEqual([expect.objectContaining({ title: expect.stringContaining("fix conflicts") })]);
+  const marker = String((conflict[0]?.markers as string[])[0]);
+  await taskEvent(h, "task.created", "t174", [marker]);
+  await taskEvent(h, "attempt.started", "t174");
+  await taskEventWith(h, "code.publish_refused", "t174", { repo: REPO, branch: "agent/1/x", head: "h2", before: "h1", code: "signed_commits", reason: why });
+  const conflictEnded = await taskEvent(h, "task.done", "t174");
+  expect(tasks(conflictEnded)).toEqual([]);
+  expect(await waitRow(h, 174)).toMatchObject({ wait_code: "publish_refused", wait_why: expect.stringContaining(why) });
+});
+
+test("a fix that ends with nothing pushed and no repository-rule refusal (a branch move or transient failure) still retries after its backoff", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ review: { passed: false, open_findings: 2 } });
+  const marker = `ship:fix:${REPO}#175:h1:g1:review`;
+  expect(tasks(await feed(h, event("pull_request.labeled", { number: 175, label: "ship", actor: "maya" })))).toEqual([expect.objectContaining({ markers: [marker] })]);
+  await taskEvent(h, "task.created", "t175", [marker]);
+  await taskEvent(h, "attempt.started", "t175");
+  const ended = await taskEvent(h, "task.done", "t175");
+  expect(tasks(ended)).toEqual([]);
+  expect(await waitRow(h, 175)).toMatchObject({ wait_code: "fix_backoff" });
+  // Once the backoff passes, the fix is filed again as before.
+  await h.db.owner.pool.query("update mod_ship.fixes set ended_at = now() - interval '3 hours' where number = 175");
+  await dueNow(h, 175);
+  expect(tasks(await tick(h))).toEqual([expect.objectContaining({ title: expect.stringContaining("fix review"), markers: [`ship:fix:${REPO}#175:h1:g1:review:r2`] })]);
+});
+
+test("a refusal that reaches Ship for an earlier head never holds a newer head", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ review: { passed: false, open_findings: 2 } });
+  const marker = `ship:fix:${REPO}#177:h1:g1:review`;
+  expect(tasks(await feed(h, event("pull_request.labeled", { number: 177, label: "ship", actor: "maya" })))).toEqual([expect.objectContaining({ markers: [marker] })]);
+  await taskEvent(h, "task.created", "t177", [marker]);
+  await taskEvent(h, "attempt.started", "t177");
+  // Someone pushes a new head before the refusal reaches Ship: the old fix ends and the new head asks its own fix.
+  await h.facts({ head: "h2", review: { passed: false, open_findings: 2 } });
+  await feed(h, event("pull_request.synchronize", { number: 177, head: "h2" }));
+  await h.db.owner.pool.query("update mod_ship.adoptions set head_at = now() - interval '3 minutes' where number = 177");
+  await dueNow(h, 177);
+  expect(tasks(await tick(h))).toEqual([expect.objectContaining({ markers: [`ship:fix:${REPO}#177:h2:g1:review`] })]);
+  // The old fix's refusal arrives late: it is recorded on the old head's row and never holds the new head.
+  await taskEventWith(h, "code.publish_refused", "t177", { repo: REPO, branch: "agent/1/x", head: "h3", before: "h1", code: "signed_commits", reason: "GH013 signed commits" });
+  expect(await rows(h, "select refused_code, refused_head from mod_ship.fixes where task = 't177'")).toEqual([{ refused_code: "signed_commits", refused_head: "h3" }]);
+  expect(await waitRow(h, 177)).toMatchObject({ state: "active", wait_code: "fix_queued" });
+});
+
+test("a refusal after a base merge holds the head the retained fix ran at", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ review: { passed: false, open_findings: 2 } });
+  const marker = `ship:fix:${REPO}#178:h1:g1:review`;
+  expect(tasks(await feed(h, event("pull_request.labeled", { number: 178, label: "ship", actor: "maya" })))).toEqual([expect.objectContaining({ markers: [marker] })]);
+  await taskEvent(h, "task.created", "t178", [marker]);
+  await taskEvent(h, "attempt.started", "t178");
+  // GitHub's "Update branch" brings the base into h1 as h2 while the fix is at work: the fix is kept.
+  await h.facts({ head: "h2", mergesOnly: true, review: { passed: false, open_findings: 2 } });
+  await feed(h, event("pull_request.synchronize", { number: 178, head: "h2" }));
+  await h.db.owner.pool.query("update mod_ship.adoptions set head_at = now() - interval '3 minutes' where number = 178");
+  await dueNow(h, 178);
+  await tick(h);
+  expect(await rows(h, "select run, moved_to from mod_ship.fixes where number = 178")).toEqual([{ run: "working", moved_to: "h2" }]);
+  // Its publish on the new head is refused by the repository rule: the fix ends, and the new head is held.
+  await taskEventWith(h, "code.publish_refused", "t178", { repo: REPO, branch: "agent/1/x", head: "h3", before: "h2", code: "signed_commits", reason: "GH013 signed commits" });
+  const ended = await taskEvent(h, "task.done", "t178");
+  expect(tasks(ended)).toEqual([]);
+  expect(await waitRow(h, 178)).toMatchObject({ wait_code: "publish_refused", wait_why: expect.stringContaining("GH013 signed commits") });
+});
+
+test("a refusal after an earlier push on the same fix still holds the head it was based on", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ review: { passed: false, open_findings: 2 } });
+  const marker = `ship:fix:${REPO}#179:h1:g1:review`;
+  expect(tasks(await feed(h, event("pull_request.labeled", { number: 179, label: "ship", actor: "maya" })))).toEqual([expect.objectContaining({ markers: [marker] })]);
+  await taskEvent(h, "task.created", "t179", [marker]);
+  await taskEvent(h, "attempt.started", "t179");
+  // The fix pushes h2, then the same task's next publish (based on h2) is refused by the repository rule.
+  await taskEventWith(h, "code.pushed", "t179", { repo: REPO, branch: "agent/1/x", head: "h2" });
+  await h.facts({ head: "h2", review: { passed: false, open_findings: 2 } });
+  await feed(h, event("pull_request.synchronize", { number: 179, head: "h2" }));
+  await taskEventWith(h, "code.publish_refused", "t179", { repo: REPO, branch: "agent/1/x", head: "h3", before: "h2", code: "signed_commits", reason: "GH013 signed commits" });
+  const ended = await taskEvent(h, "task.done", "t179");
+  expect(tasks(ended)).toEqual([]);
+  expect(await waitRow(h, 179)).toMatchObject({ wait_code: "publish_refused", wait_why: expect.stringContaining("GH013 signed commits") });
 });

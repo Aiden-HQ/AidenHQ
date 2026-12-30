@@ -83,7 +83,8 @@ export type GitCache = {
   remoteTip(repo: string, branch: string): Promise<string | null>;
   // Pushes `sha` onto the branch only while the remote still holds `expected` there (null: the branch must not exist).
   // The caller has checked `sha` descends from `expected`, so the update is a fast-forward of exactly the tip it checked.
-  // `rejected`: the remote refused it and took nothing; `lost`: no definite answer.
+  // `rejected`: the remote refused it and took nothing (`signatures`: a signed-commits rule; `rule`: any repository rule or
+  // protected branch); `lost`: no definite answer.
   // One commit on `base` whose tree is base's with the folder `dir` replaced by exactly `files` (path inside `dir` to
   // text, mode 100644): the same inputs always give the same commit (author and committer `who`, dated one second after
   // `base`).
@@ -93,7 +94,7 @@ export type GitCache = {
   commitEdits(repo: string, base: string, edits: Record<string, string | null>, message: string, who: { name: string; email: string }): Promise<string>;
   // `notAfter`: a push still queued then is not started (rejected, nothing sent). `gate`: run inside the repo's queue just
   // before git; a reason refuses the push with nothing sent.
-  push(repo: string, sha: string, branch: string, token: string, expected: string | null, notAfter: number, gate?: () => Promise<string | undefined>): Promise<"pushed" | { refused: string } | { rejected: string; signatures?: true } | { lost: string }>;
+  push(repo: string, sha: string, branch: string, token: string, expected: string | null, notAfter: number, gate?: () => Promise<string | undefined>): Promise<"pushed" | { refused: string } | { rejected: string; signatures?: true; rule?: true } | { lost: string }>;
   // A conflict repair's merge of `head` and `base` with a check's kept files over it (repair.ts), both fetched first, and only
   // while `base` is still on the history of the branch `baseRef`: a base force-pushed away is never merged in.
   repairMerge(repo: string, baseRef: string, a: RepairAsk): Promise<RepairMerge>;
@@ -571,8 +572,11 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
           const [flag, refs, summary] = l.split("\t");
           return flag === "!" && refs?.endsWith(`:${ref}`) && /^\[(rejected|remote rejected)\]/.test(summary ?? "");
         });
-        // `signatures`: the remote's refusal names a signed-commits rule, read before the words are cut for display.
-        if (refused) return { rejected: said.trim().slice(0, 300), ...(/verified signatures|signed commits|required_signatures/i.test(said) ? { signatures: true as const } : {}) };
+        // `signatures` and `rule`: read before the words are cut for display. A ruleset's GH013 violation or a protected
+        // branch's GH006 is a repository rule, not a race with another push (a lease refusal says `stale info`).
+        const signatures = /verified signatures|signed commits|required_signatures/i.test(said);
+        const rule = signatures || /GH01[36]|Repository rule violations|protected branch update failed/i.test(said);
+        if (refused) return { rejected: said.trim().slice(0, 300), ...(signatures ? { signatures: true as const } : {}), ...(rule ? { rule: true as const } : {}) };
         return { lost: said.trim().slice(0, 300) || `git push exited ${r.code}` };
       }),
     async repairMerge(repo, baseRef, a) {

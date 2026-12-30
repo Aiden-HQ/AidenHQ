@@ -135,6 +135,7 @@ export async function engineer(r: Box) {
 }
 export const said = (o: { text: string; isError: boolean } | undefined) => (o && !o.isError ? "ok" : /^error: ([^:\n]+):/.exec(o?.text ?? "")?.[1]);
 export const pushed = (x: World) => x.q("select body from events.log where kind = 'code.pushed'");
+export const refused = (x: World) => x.events("code.publish_refused");
 
 export const tip = async (r: { remotes: string }, branch: string, repo = "demo") => {
   const p = Bun.spawn(["git", "--git-dir", join(r.remotes, `${repo}.git`), "rev-parse", "--verify", "-q", `refs/heads/${branch}`], { stdout: "pipe" });
