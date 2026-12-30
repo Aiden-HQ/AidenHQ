@@ -958,7 +958,7 @@ test("an exact-thread MCP status wins over a thread-wide ready", async () => {
     null,
     {
       gate: async (eventsFile) => {
-        await until("the exact thread's MCP starting status", async () => readFileSync(eventsFile, "utf8").includes('"mcp-starting"'));
+        await until("the thread's start, after its MCP starting status", async () => readFileSync(eventsFile, "utf8").includes('"thread/start"'));
         expect(readFileSync(eventsFile, "utf8")).not.toContain('"turn/start"');
         writeFileSync(gate, "go");
       },
