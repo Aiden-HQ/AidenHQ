@@ -124,7 +124,9 @@ export function hostApi(o: { k: KubeClient; store: KubeStore; host: KubeHost; re
       }
       if (req.method === "GET" && pathname === "/holds") return json({ holds: await store.holds(), offboarded: (await store.host()).offboarded });
       if (req.method === "POST" && pathname === "/offboard") {
-        await rec.offboard();
+        const { done } = await rec.offboard();
+        // The platform hears a stop that failed, and asks again; the kernel is answered before it is stopped.
+        if (platform) await done;
         return json({ offboarded: true });
       }
       // While held, no settings push changes what runs: the kernel keeps its revision pending and pushes again.
@@ -160,6 +162,8 @@ export async function hostMain(env: Env): Promise<boolean> {
   // The database login from the platform's Secret, each part encoded: a password may hold any URL delimiter.
   const databaseUrl = `postgres://${encodeURIComponent(need(env, "POSTGRES_USER"))}:${encodeURIComponent(need(env, "POSTGRES_PASSWORD"))}@postgres:5432/${encodeURIComponent(need(env, "POSTGRES_DB"))}`;
   const pool = new Pool({ connectionString: databaseUrl, max: 2 });
+  // A restore drops the database under an idle connection: the pool opens another, the host keeps running.
+  pool.on("error", (e) => log("error", "host", "an idle database connection ended", e));
   const cli: Cli = async (args, x = {}) => {
     const p = Bun.spawn(["aidenhq", ...args], { env: { ...process.env, DATABASE_URL: databaseUrl, ...x.env }, stdin: x.stdin !== undefined ? new TextEncoder().encode(x.stdin) : "ignore", stdout: "pipe", stderr: "pipe" });
     const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);

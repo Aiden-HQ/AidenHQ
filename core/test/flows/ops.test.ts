@@ -192,7 +192,10 @@ test("the instance pause and resume go to the host's updater, and are refused wi
 
 test("revoke-all fences new access, ends sessions, revokes every connection while adapters run, and reports a vendor that times out as pending", async () => {
   const calls: string[] = [];
-  const { s, w, deps, live, call } = await boot({ updater: stubUpdater(calls), disconnectMs: 5000, stall: "sgn-glean" });
+  // What the vendor had revoked when the host was told to stop everything.
+  let revokedFirst = -1;
+  const updater = { ...stubUpdater(calls), offboard: async () => ((revokedFirst = s.v.stats.revoked.length), calls.push("offboard"), { ok: true as const }) };
+  const { s, w, deps, live, call } = await boot({ updater, disconnectMs: 5000, stall: "sgn-glean" });
   await s.connect("sgn-dyn", { account: "a" });
   await s.connect("sgn-dyn", { account: "b" });
   await s.connect("sgn-glean");
@@ -207,6 +210,7 @@ test("revoke-all fences new access, ends sessions, revokes every connection whil
   const steps = z.object({ steps: z.record(z.string(), z.string()) }).parse(first.json).steps;
   expect(steps).toEqual({ "sgn-dyn/a": "ok", "sgn-dyn/b": "ok", [Object.keys(steps).find((k) => k.startsWith("sgn-glean/")) ?? "sgn-glean/default"]: "pending", host: "ok" });
   expect(calls).toEqual(["offboard"]);
+  expect(revokedFirst).toBeGreaterThanOrEqual(2);
   // The vendor was asked while the adapters ran, once for each account that answered.
   expect(s.v.stats.revoked.length).toBeGreaterThanOrEqual(2);
   // No fresh session: the cookie is dead, a fresh OIDC sign-in is refused, and so is a password one.

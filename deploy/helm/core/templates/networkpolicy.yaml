@@ -3,7 +3,7 @@
 Every edge of one person's namespace (tenant service accounts may not write NetworkPolicies; the chart owns them). Pods by
 `app.kubernetes.io/component` (host, kernel, gate, postgres, oneshot, a module service's name) and the host's other pods by
 `aidenhq.ai/role`: `job` (boxes), `app` (an app's generation), `canary` (a page canary's browser), `runner` (a CI runner),
-`isolated` (a module service that runs what nobody vetted).
+`volume` (a one-shot script on a named volume: no network), `isolated` (a module service that runs what nobody vetted).
 The platform's own clusterwide policies add to these (a platform may switch these off and bring its own).
 */}}
 {{- $gw := dict "namespaceSelector" (dict "matchLabels" (dict "kubernetes.io/metadata.name" .Values.gateway.namespace)) }}
@@ -17,7 +17,8 @@ spec:
   podSelector: {}
   policyTypes: [Ingress, Egress]
 ---
-# DNS for every pod but a page canary's browser (it names the gate by its address alone: no name it looks up leaves the box).
+# DNS for every pod but a page canary's browser (it names the gate by its address alone: no name it looks up leaves the box) and a
+# script on a volume, which no policy allows anything.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -25,7 +26,7 @@ metadata:
   labels:
     {{- include "core.labels" . | nindent 4 }}
 spec:
-  podSelector: { matchExpressions: [{ key: aidenhq.ai/role, operator: NotIn, values: [canary] }] }
+  podSelector: { matchExpressions: [{ key: aidenhq.ai/role, operator: NotIn, values: [canary, volume] }] }
   policyTypes: [Egress]
   egress:
     - to:

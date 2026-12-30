@@ -29,7 +29,8 @@ grep -B3 'port: 8300 }]' "$out" | grep -q 'kubernetes.io/metadata.name: aiden-sy
 # The gate's 3132 from a canary's browser alone; that browser reaches nothing but it.
 grep -B2 'port: 3132 }]' "$out" | grep -q 'aidenhq.ai/role: canary' || fail "3132 is open beyond the canary's browser"
 awk '/name: aidenhq-canary$/,/^---/' "$out" | grep -q 'ipBlock' && fail "the canary's browser reaches the internet"
-awk '/name: aidenhq-dns$/,/^---/' "$out" | grep -q 'key: aidenhq.ai/role, operator: NotIn, values: \[canary\]' || fail "the canary's browser looks names up"
+awk '/name: aidenhq-dns$/,/^---/' "$out" | grep -q 'key: aidenhq.ai/role, operator: NotIn, values: \[canary, volume\]' || fail "the canary's browser or a volume script looks names up"
+grep -q 'aidenhq.ai/role: volume' "$out" && fail "a policy opens the network to a volume script"
 # Apps: reached by the gate and the host alone; they reach the gate's app door and Postgres.
 awk '/name: aidenhq-apps$/,/^---/' "$out" | grep -q 'values: \[host, gate\]' || fail "apps are not reached by the gate and the host"
 awk '/name: aidenhq-postgres$/,/^---/' "$out" | grep -q 'aidenhq.ai/role: app' || fail "apps do not reach Postgres"

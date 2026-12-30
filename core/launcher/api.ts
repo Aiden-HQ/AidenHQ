@@ -1,13 +1,13 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { randomBytes } from "node:crypto";
-import { chmodSync, closeSync, cpSync, createReadStream, createWriteStream, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statfsSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, cpSync, createReadStream, createWriteStream, existsSync, fstatSync, lstatSync, mkdirSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statfsSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { z } from "zod";
 import type { Config } from "./config.ts";
 import { type Box, docker, exec, EXTRA, RUN_MS } from "./docker.ts";
-import { type Apps, type AppBuilder, type LaunchInputs, Problem, type Runners, type Runtime, RuntimeFailed } from "./runtime.ts";
+import { type Apps, type AppBuilder, type LaunchInputs, Problem, type Runners, type Runtime, RuntimeFailed, SCRIPT_INPUT } from "./runtime.ts";
 import { checkServices, dockerApps, forgetKept } from "./apps-docker.ts";
 import { beginPreparing } from "./preparing.ts";
 import { listConfined, Missing, openConfined, readConfined, readConfinedJson } from "./confined.ts";
@@ -20,6 +20,8 @@ import { appBuilds, LABELS } from "./appbuild.ts";
 
 
 const JSON_MAX = 1024 * 1024;
+const IMAGE_REF = /^[a-z0-9][a-z0-9._/:@-]*$/;
+const WORKSPACE_VOLUME = /^ws-[0-9a-f]{12}$/;
 // A ranged file read is bounded here too: a caller asking for a transcript page gets bytes, never the file.
 const FILE_RANGE_MAX = 256 * 1024;
 // A bulk export file: the kernel's own bound (32 MB) is the most one request may carry.
@@ -105,7 +107,7 @@ export async function readAppResponse(url: URL, r: AppRequest, timeoutMs: number
 export function controlServer(cfg: Config, rt: Runtime) {
   const runtime = rt.runtimeClass;
   // Checks once shared one writable cache volume; each module now has its own, so the shared one goes (a cache rebuilds).
-  void docker(["volume", "rm", CHECK_CACHE_VOLUME]).catch(() => undefined);
+  void rt.volumes.remove(CHECK_CACHE_VOLUME).catch(() => undefined);
   const ctx = (): Ctx => ({ state: cfg.state, runtime, network: cfg.network.name, boxUrl: cfg.boxUrl, user: `${process.getuid?.() ?? 0}:${process.getgid?.() ?? 0}`, now: Date.now() });
   // A run's newest container: an app's main one, never one of its other services.
   const latest = (list: Box[]) => list.filter((b) => b.service === null).sort((a, b) => b.gen - a.gen)[0];
@@ -199,10 +201,23 @@ export function controlServer(cfg: Config, rt: Runtime) {
   // the kernel asks again. `complete` marks an enumeration Docker answered in full.
   // A run's staging job in flight; removing the run cancels it, so it never publishes into a removed run.
   const staging = new Map<string, { cancelled: boolean }>();
-  // Volumes a trim runs on (the shared cache's cap too), with the promise that settles when it ends and a way to end it early.
+  // Volumes a trim or a removal runs on (the shared cache's cap too), with the promise that settles when it ends and a way to end it early.
   const trimming = new Map<string, { end: Promise<void>; stop: () => void }>();
-  // A trim container a restart left running still holds its volume: the mark lived in the process that started it.
-  const trimRunning = async (volume: string) => (await docker(["ps", "-q", "--filter", `name=aidenhq-trim-${volume}`])).stdout.trim() !== "";
+  // One job on a volume at a time (a trim, the cap, a removal): a launch that mounts it waits or answers busy meanwhile.
+  const onVolume = async (volume: string, stop: () => void, job: () => Promise<void>) => {
+    if (trimming.has(volume)) throw new Problem(409, "in_use", `${volume} is already being trimmed or removed`);
+    let release!: () => void;
+    trimming.set(volume, { end: new Promise<void>((r) => (release = r)), stop });
+    try {
+      await job();
+    } finally {
+      trimming.delete(volume);
+      release();
+    }
+  };
+  const trimBox = (volume: string) => `aidenhq-trim-${volume}`;
+  // A trim a restart left running still holds its volume: the mark lived in the process that started it.
+  const trimRunning = (volume: string) => rt.volumes.running(trimBox(volume));
   // How long a launch waits for a cap it ended to go away before it answers busy.
   const CACHE_WAIT_MS = 5_000;
   // Session launches in flight that mount the shared cache: a cap waits for them, so it never deletes under one.
@@ -254,6 +269,15 @@ export function controlServer(cfg: Config, rt: Runtime) {
   const isProduct = (ref: string, kind: string, project: string) => (kind !== "" && kind !== "app") || (project === cfg.composeProject && cfg.productImages.has(ref));
   async function stageImages(id: string, own: string, scanProduct: boolean, job: { cancelled: boolean }) {
     const dir = imagesDir(cfg.state, id), next = `${dir}.next`, work = join(next, "work");
+    // No Docker to read images or the host from: the scan reports both as not inventoried, and still covers its repository.
+    if (rt.networks === false) {
+      const why = "image and host scans do not run on a hosted install yet";
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "host.err"), why);
+      writeFileSync(join(dir, "index.tsv"), `${tsv("", own, why)}\n`);
+      writeFileSync(join(dir, "scope"), scanProduct ? "product" : "own");
+      return;
+    }
     const ps = await docker(["ps", "-q", "--no-trunc"]);
     const running = ps.stdout.split("\n").filter(Boolean);
     const pairs = running.length ? await docker(["inspect", "-f", `{{.Image}}\t{{.Config.Image}}\t{{index .Config.Labels "${LABEL.kind}"}}\t{{index .Config.Labels "com.docker.compose.project"}}`, ...running]) : { exitCode: 0, stdout: "", stderr: "" };
@@ -545,51 +569,41 @@ export function controlServer(cfg: Config, rt: Runtime) {
   async function workspaceVolume(id: string, gen: number) {
     const box = latest(await rt.list(id));
     if (!box || box.kind !== "session" || box.state !== "running" || box.gen !== gen) throw new Problem(409, "not_running", `run ${id} is not a running session generation ${gen}`);
-    const seen = await docker(["inspect", "-f", "{{.Config.Image}}\t{{json .Mounts}}", box.name]);
-    const [image = "", mounts = "[]"] = seen.stdout.trim().split("\t");
-    const mount = z.array(z.object({ Type: z.string(), Name: z.string().optional(), Destination: z.string() })).parse(JSON.parse(mounts || "[]")).find((m) => m.Type === "volume" && m.Destination === "/workspace");
-    if (seen.exitCode !== 0 || !/^[a-z0-9][a-z0-9._/:@-]*$/.test(image) || !mount?.Name || !/^ws-[0-9a-f]{12}$/.test(mount.Name)) {
-      throw new Problem(409, "no_workspace", `run ${id} has no workspace volume to write into`);
-    }
-    return { image, mount };
+    const seen = await rt.inspect(box.name);
+    const volume = seen?.mounts.find((m) => m.target === "/workspace")?.source ?? "";
+    if (!seen || !IMAGE_REF.test(seen.image) || !WORKSPACE_VOLUME.test(volume)) throw new Problem(409, "no_workspace", `run ${id} has no workspace volume to write into`);
+    return { name: `aidenhq-export-${randomBytes(6).toString("hex")}`, image: seen.image, user: ctx().user, volume, target: "/workspace", timeoutMs: 60_000 };
   }
 
-  // A bulk export writes into the session's own workspace through a helper container mounting only that volume, so a
+  // A bulk export writes into the session's own workspace through a helper box mounting only that volume, so a
   // symlink in the workspace can never reach the package cache or another mount; a temporary name is renamed into place.
   async function putWorkspace(id: string, req: http.IncomingMessage, url: URL) {
     const gen = z.coerce.number().int().positive().parse(url.searchParams.get("gen") ?? "");
     const name = z.string().regex(/^[a-z0-9][a-z0-9-]{7,63}\.jsonl$/).parse(url.searchParams.get("name") ?? "");
-    const { image, mount } = await workspaceVolume(id, gen);
+    const helper = await workspaceVolume(id, gen);
     const buf = await body(req, WORKSPACE_MAX);
     const dir = runDir(cfg.state, id);
     mkdirSync(dir, { recursive: true });
     const tmp = join(dir, `workspace-${randomBytes(6).toString("hex")}`);
     try {
       writeFileSync(tmp, buf, { mode: 0o600 });
-      const fd = openSync(tmp, "r");
-      try {
-        // The canonical path must be the export path itself: a symlinked parent or pre-made leaf would redirect the bytes.
-        const script = [
-          "set -eu",
-          "umask 077",
-          "mkdir -p /workspace/.aidenhq/exports",
-          'tmp="/workspace/.aidenhq/exports/.$1.part"',
-          'rm -f "$tmp"',
-          'cat > "$tmp"',
-          'target="/workspace/.aidenhq/exports/$1"',
-          '[ ! -e "$target" ] && [ ! -L "$target" ] || { echo "a file already holds this export name" >&2; exit 3; }',
-          'mv -f "$tmp" "$target"',
-          'resolved=$(readlink -f "$target")',
-          '[ "$resolved" = "$target" ] || { rm -f "$target"; echo "the export path is not inside the workspace" >&2; exit 3; }',
-        ].join("\n");
-        const helper = `aidenhq-export-${randomBytes(6).toString("hex")}`;
-        const r = await docker(["run", "--rm", "-i", "--name", helper, "--network", "none", `--runtime=${runtime}`, "--user", ctx().user, "-v", `${mount.Name}:/workspace`, "--entrypoint", "sh", image, "-c", script, "sh", name], { stdin: fd, timeoutMs: 60_000 });
-        if (r.timedOut) await docker(["rm", "-f", helper]);
-        if (r.exitCode === 3) throw new Problem(409, "workspace_refused", (r.stderr || r.stdout).trim().slice(0, 300));
-        if (r.exitCode !== 0) throw new Problem(500, "workspace_write_failed", (r.stderr || r.stdout).trim().slice(0, 300));
-      } finally {
-        closeSync(fd);
-      }
+      // The canonical path must be the export path itself: a symlinked parent or pre-made leaf would redirect the bytes.
+      const script = [
+        "set -eu",
+        "umask 077",
+        "mkdir -p /workspace/.aidenhq/exports",
+        'tmp="/workspace/.aidenhq/exports/.$1.part"',
+        'rm -f "$tmp"',
+        `cat ${SCRIPT_INPUT} > "$tmp"`,
+        'target="/workspace/.aidenhq/exports/$1"',
+        '[ ! -e "$target" ] && [ ! -L "$target" ] || { echo "a file already holds this export name" >&2; exit 3; }',
+        'mv -f "$tmp" "$target"',
+        'resolved=$(readlink -f "$target")',
+        '[ "$resolved" = "$target" ] || { rm -f "$target"; echo "the export path is not inside the workspace" >&2; exit 3; }',
+      ].join("\n");
+      const r = await rt.volumes.run({ ...helper, script, args: [name], input: tmp });
+      if (r.exitCode === 3) throw new Problem(409, "workspace_refused", r.output.slice(0, 300));
+      if (r.exitCode !== 0) throw new Problem(500, "workspace_write_failed", r.output.slice(0, 300));
     } finally {
       rmSync(tmp, { force: true });
     }
@@ -601,11 +615,9 @@ export function controlServer(cfg: Config, rt: Runtime) {
   async function deleteWorkspace(id: string, url: URL) {
     const gen = z.coerce.number().int().positive().parse(url.searchParams.get("gen") ?? "");
     const name = z.string().regex(/^[a-z0-9][a-z0-9-]{7,63}\.jsonl$/).parse(url.searchParams.get("name") ?? "");
-    const { image, mount } = await workspaceVolume(id, gen);
-    const helper = `aidenhq-export-${randomBytes(6).toString("hex")}`;
-    const r = await docker(["run", "--rm", "--name", helper, "--network", "none", `--runtime=${runtime}`, "--user", ctx().user, "-v", `${mount.Name}:/workspace`, "--entrypoint", "sh", image, "-c", 'rm -f -- "/workspace/.aidenhq/exports/$1"', "sh", name], { timeoutMs: 60_000 });
-    if (r.timedOut) await docker(["rm", "-f", helper]);
-    if (r.exitCode !== 0) throw new Problem(500, "workspace_remove_failed", (r.stderr || r.stdout).trim().slice(0, 300));
+    const helper = await workspaceVolume(id, gen);
+    const r = await rt.volumes.run({ ...helper, script: 'rm -f -- "/workspace/.aidenhq/exports/$1"', args: [name] });
+    if (r.exitCode !== 0) throw new Problem(500, "workspace_remove_failed", r.output.slice(0, 300));
     return { ok: true };
   }
 
@@ -709,69 +721,39 @@ export function controlServer(cfg: Config, rt: Runtime) {
       if (r.exitCode === 0 || /No such image/i.test(r.stderr)) return json(res, 200, { removed: ref });
       throw new Problem(409, "in_use", r.stderr.trim().slice(0, 300));
     }
-    // An agent's workspace volume (`ws-<12 hex>`), reclaimed by the kernel when its task is done or idle. Docker refuses a
-    // volume a container (even a stopped one) still mounts: 409, kept for another pass; one already gone counts as removed.
+    // An agent's workspace volume (`ws-<12 hex>`), reclaimed by the kernel when its task is done or idle. One a
+    // box still mounts is refused: 409, kept for another pass; one already gone counts as removed.
     const wv = /^\/volumes\/(.+)$/.exec(p);
     if (m === "DELETE" && wv) {
       const name = decodeURIComponent(wv[1] ?? "");
-      if (!/^ws-[0-9a-f]{12}$/.test(name)) throw new Problem(400, "bad_volume", "an agent workspace volume");
-      const r = await docker(["volume", "rm", name]);
-      if (r.exitCode === 0 || /no such volume/i.test(r.stderr)) return json(res, 200, { removed: name });
-      throw new Problem(409, "in_use", r.stderr.trim().slice(0, 300));
+      if (!WORKSPACE_VOLUME.test(name)) throw new Problem(400, "bad_volume", "an agent workspace volume");
+      await onVolume(name, () => undefined, () => rt.volumes.remove(name)).catch((e: unknown) => {
+        throw e instanceof RuntimeFailed ? new Problem(409, "in_use", e.message.slice(0, 300)) : e;
+      });
+      return json(res, 200, { removed: name });
     }
     // A closed task's volume loses what a reinstall brings back (dependencies, package caches, ignored build output of each repo
     // clone); the checkouts and their changes stay. A box on the given image does it, with no network, as the box's user.
     const tv = /^\/volumes\/(ws-[0-9a-f]{12})\/trim$/.exec(p), cap = p === "/pkg-cache/cap";
     if (m === "POST" && (tv || cap)) {
       const image = url.searchParams.get("image") ?? "";
-      if (!/^[a-z0-9][a-z0-9._/:@-]*$/.test(image) || (await docker(["image", "inspect", image])).exitCode !== 0) throw new Problem(400, "no_image", `${image} is not in Docker`);
+      if (!IMAGE_REF.test(image)) throw new Problem(400, "no_image", "an image");
       const volume = tv?.[1] ?? PKG_CACHE_VOLUME, max = Number(url.searchParams.get("max"));
       if (cap && !(max > 0)) throw new Problem(400, "bad_max", "a byte count");
-      if (trimming.has(volume)) throw new Problem(409, "in_use", "already being trimmed");
-      // Docker makes a named volume on first mount: one already gone is nothing to trim or cap.
-      if ((await docker(["volume", "inspect", volume])).exitCode !== 0) return json(res, 200, { trimmed: volume });
       // Held here, in the launcher that outlives a kernel restart, so a run on the volume waits for the end of the trim (see PUT).
-      const name = `aidenhq-trim-${volume}`;
-      let release!: () => void;
-      let stopped = false;
-      trimming.set(volume, {
-        end: new Promise<void>((r) => (release = r)),
-        // A session launch that mounts the cache takes it over: its install matters more than an optional cap.
-        stop: () => {
-          stopped = true;
-          if (cap) void docker(["rm", "-f", name]);
-        },
-      });
-      try {
-        // A cap runs only once the launches in flight have their container, and never beside one that already mounts it.
+      // A session launch that mounts the cache takes it over: its install matters more than an optional cap.
+      const stop = new AbortController();
+      await onVolume(volume, () => cap && stop.abort(), async () => {
+        // A runtime makes a named volume on first mount: one already gone is nothing to trim or cap.
+        if (!(await rt.volumes.exists(volume))) return;
+        // A cap runs only once the launches in flight have their box, and never beside one that already mounts it.
         if (cap) {
           await cacheLaunchesDone();
-          if (stopped) return json(res, 200, { trimmed: volume });
-          if ((await docker(["ps", "-q", "--filter", `volume=${volume}`])).stdout.trim()) return json(res, 200, { trimmed: volume });
+          if (stop.signal.aborted || (await rt.volumes.inUse(volume))) return;
         }
-        const script = tv ? TRIM_SCRIPT : capScript(max);
-        const args = ["--name", name, "--network", "none", `--runtime=${runtime}`, "--user", ctx().user, "-v", `${volume}:${tv ? "/workspace" : PKG_CACHE}`, "--entrypoint", "sh", image, "-c", script];
-        // A cap's container is made before it starts, so a launch that arrives in between stops it too.
-        const r = cap
-          ? await (async () => {
-              const made = await docker(["create", ...args]);
-              if (made.exitCode !== 0) return made;
-              if (stopped) {
-                await docker(["rm", "-f", name]);
-                return { ...made, exitCode: 0 };
-              }
-              const started = await docker(["start", "-a", name], { timeoutMs: 10 * 60_000 });
-              await docker(["rm", "-f", name]);
-              return started;
-            })()
-          : await docker(["run", "--rm", ...args], { timeoutMs: 10 * 60_000 });
-        // A trim cut off at its limit leaves its container deleting: stopped before the volume is let go.
-        if (r.timedOut || cap) await docker(["rm", "-f", name]);
-        if (!stopped && r.exitCode !== 0) throw new Problem(500, "trim_failed", r.stderr.trim().slice(0, 300));
-      } finally {
-        trimming.delete(volume);
-        release();
-      }
+        const r = await rt.volumes.run({ name: trimBox(volume), image, user: ctx().user, volume, target: tv ? "/workspace" : PKG_CACHE, script: tv ? TRIM_SCRIPT : capScript(max), timeoutMs: 10 * 60_000, signal: stop.signal });
+        if (!stop.signal.aborted && r.exitCode !== 0) throw new Problem(500, "trim_failed", r.output.slice(0, 300));
+      });
       return json(res, 200, { trimmed: volume });
     }
     const ab = /^\/app-builds\/([^/]+)$/.exec(p);

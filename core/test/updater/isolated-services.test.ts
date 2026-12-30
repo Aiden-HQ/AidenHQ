@@ -28,7 +28,7 @@ test("it is rendered under gVisor, on a network of its own that only the updater
   expect(neededImages(release, ["browser"])).toContain(image);
 });
 
-test("nothing loses its syscall filter without gVisor, and the cluster runs it unfiltered only under the sandbox runtime class", () => {
+test("nothing loses its syscall filter without gVisor, and the cluster runs it only under the sandbox runtime class, asking for no exemption", () => {
   const all = { launcher: false, foreignEnabled: ["browser"] };
   const { isolated: _, ...plain } = (pins.foreign.browser as { services: { browser: { isolated: object } } }).services.browser;
   const unisolated: CoreManifest = { ...release, foreign: { browser: { ...(pins.foreign.browser as object), services: { browser: plain } } as never } };
@@ -36,7 +36,9 @@ test("nothing loses its syscall filter without gVisor, and the cluster runs it u
     if (s.runtime !== "runsc") expect(s.security_opt ?? []).not.toContain("seccomp=unconfined");
   const compose = renderCompose(release, local, { launcher: false, foreignEnabled: ["browser"] }, Paths);
   const cluster = (runtimeClass: string) => renderServices(doc(compose) as never, { placement: { class: "c", runtimeClass, tolerations: [], node: "n" }, gen: 1, registry: "", env: {}, read: () => "x", keep: (n) => n === "browser-browser" });
-  expect(JSON.stringify(cluster("gvisor").deployments)).toContain('"seccompProfile":{"type":"Unconfined"}');
+  // Pod Security `baseline` refuses a pod that names an unconfined profile.
+  expect(cluster("gvisor").deployments).toHaveLength(1);
+  expect(JSON.stringify(cluster("gvisor").deployments)).not.toContain("Unconfined");
   expect(cluster("").deployments).toEqual([]);
 });
 

@@ -45,6 +45,9 @@ describe("the launcher control API", () => {
     stats: async () => ({}),
     resolveDigest: async (ref) => ref,
     ended: async function* () {},
+    inspect: async () => undefined,
+    imageId: async (ref) => ref,
+    volumes: { exists: async () => false, inUse: async () => false, remove: async () => {}, run: async () => ({ exitCode: 0, output: "" }), running: async () => false },
     disk: async () => ({ free: 1, total: 2 }),
     images: async () => [],
   };

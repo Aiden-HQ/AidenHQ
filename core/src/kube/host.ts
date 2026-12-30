@@ -91,9 +91,11 @@ export function kubeHost(o: KubeHostOpts): KubeHost {
   const kernel = kernelUrlOf(o);
 
   const waitFor = (what: string, ms: number, ok: () => Promise<boolean>) => until(what, ms, ok, { every: poll, sleep });
+  // Bun prints the source around a throw before its `error:` line: the reason is what a person reads.
+  const reason = (text: string) => text.slice(Math.max(0, text.search(/^error: /m))).trim().slice(0, 400);
   const run = async (args: string[], what: string, x: { stdin?: string; env?: Record<string, string> } = {}) => {
     const r = await o.cli(args, x);
-    if (r.code !== 0) throw new Error(`${what} failed (exit ${r.code}): ${(r.err || r.out).trim().slice(0, 400)}`);
+    if (r.code !== 0) throw new Error(`${what} failed (exit ${r.code}): ${reason(r.err || r.out)}`);
     return r.out;
   };
   const own = (m: CoreManifest) => {
@@ -150,6 +152,8 @@ export function kubeHost(o: KubeHostOpts): KubeHost {
     return log;
   };
   const pgEnv = [{ name: "PGHOST", value: "postgres" }, { name: "PGUSER", valueFrom: { secretKeyRef: { name: POSTGRES_SECRET, key: "POSTGRES_USER" } } }, { name: "PGPASSWORD", valueFrom: { secretKeyRef: { name: POSTGRES_SECRET, key: "POSTGRES_PASSWORD" } } }, { name: "PGDATABASE", valueFrom: { secretKeyRef: { name: POSTGRES_SECRET, key: "POSTGRES_DB" } } }];
+  // A new pod's first connection can be refused until the cluster's network policies know its address: a database step waits for Postgres.
+  const PG_ANSWERS = "for i in $(seq 30); do pg_isready -q -t 2 && break; sleep 1; done";
   const dumpsMount = { mounts: [{ name: "data", mountPath: "/dumps", subPath: "dumps" }], volumes: [{ name: "data", persistentVolumeClaim: { claimName: "data" } }] };
   const dumps = join(root, "dumps");
   const pgImage = (m: CoreManifest) => m.images.postgres ?? "";
@@ -309,9 +313,11 @@ export function kubeHost(o: KubeHostOpts): KubeHost {
       const all = (await deployments()).filter((n) => n !== "postgres");
       for (const n of all) await scale(n, 0);
       for (const d of await k.list("deployments", APPS)) await scale(d.metadata.name, 0);
-      if (x.all) for (const p of await k.list("pods", { [OWNER_LABEL]: OWNER, [PART_LABEL]: "box" })) await k.delete("pods", p.metadata.name, { graceSeconds: 10 });
+      // Boxes, and the scripts on their volumes.
+      const boxes = async () => (x.all ? [...(await k.list("pods", { [OWNER_LABEL]: OWNER, [PART_LABEL]: "box" })), ...(await k.list("pods", { [OWNER_LABEL]: OWNER, [PART_LABEL]: "volume" }))] : []);
+      for (const p of await boxes()) await k.delete("pods", p.metadata.name, { graceSeconds: 10 });
       await waitFor("the stopped pods to exit", wait, async () => {
-        const left = [...(await k.list("pods", RELEASE)), ...(await k.list("pods", APPS)), ...(x.all ? await k.list("pods", { [OWNER_LABEL]: OWNER, [PART_LABEL]: "box" }) : [])];
+        const left = [...(await k.list("pods", RELEASE)), ...(await k.list("pods", APPS)), ...(await boxes())];
         return left.every((p) => p.metadata.labels?.[COMPONENT_LABEL] === "postgres");
       });
     },
@@ -357,6 +363,7 @@ export function kubeHost(o: KubeHostOpts): KubeHost {
       mkdirSync(dumps, { recursive: true, mode: 0o700 });
       const script = [
         "set -e",
+        PG_ANSWERS,
         `named() { psql -v ON_ERROR_STOP=1 -tAc "${ROLES_SQL.replaceAll('"', '\\"')}"; }`,
         "for attempt in 1 2 3; do",
         "  named > /dumps/keep.partial",
@@ -384,7 +391,7 @@ export function kubeHost(o: KubeHostOpts): KubeHost {
       if (x.from) throw new Error("a backup from another folder is restored on a server, not on Kubernetes");
       const dump = `/dumps/${DUMP}`;
       const roles = `/dumps/${ROLES}`;
-      const script = ["set -e", ...(x.roles !== false ? [`[ ! -f ${roles} ] || psql -v ON_ERROR_STOP=1 -q -d postgres -f ${roles}`] : []), 'dropdb --force --if-exists "$PGDATABASE"', `pg_restore -d template1 --create --exit-on-error ${dump}`].join("\n");
+      const script = ["set -e", PG_ANSWERS, ...(x.roles !== false ? [`[ ! -f ${roles} ] || psql -v ON_ERROR_STOP=1 -q -d postgres -f ${roles}`] : []), 'dropdb --force --if-exists "$PGDATABASE"', `pg_restore -d template1 --create --exit-on-error ${dump}`].join("\n");
       await oneShot("restore", pgImage(o.desired()), ["sh", "-c", script], { env: pgEnv, ...dumpsMount });
     },
     // In one transaction on this host's own image: a host killed mid-migration leaves nothing applied.

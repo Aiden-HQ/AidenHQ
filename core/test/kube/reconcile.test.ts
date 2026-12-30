@@ -182,9 +182,12 @@ describe("holds", () => {
   test("the platform pauses and resumes with the ops key; the record's pause clears once the record does", async () => {
     const w = make();
     await w.rec.reconcile();
+    // A box, and a script on its volume.
+    for (const part of ["box", "volume"]) await w.k.create("pods", { apiVersion: "v1", kind: "Pod", metadata: { name: `a-${part}`, labels: { "aidenhq.ai/owner": "host", "aidenhq.ai/part": part } } });
     const r = await call(w, "POST", "/hold", { owner: "operator", reason: "kill switch" }, "ops");
     expect(r.status).toBe(200);
     await w.rec.paused();
+    expect([await w.k.get("pods", "a-box"), await w.k.get("pods", "a-volume")]).toEqual([null, null]);
     expect(w.k.must("deployments", "kernel").spec.replicas).toBe(0);
     expect((await call(w, "POST", "/resume", { owner: "operator" }, "ops")).status).toBe(200);
     expect(w.k.must("deployments", "kernel").spec.replicas).toBe(1);
@@ -204,6 +207,7 @@ describe("holds", () => {
     expect(w.k.must("deployments", "kernel").spec.replicas).toBe(0);
     expect((await call(w, "POST", "/hold", { owner: "operator", reason: "again" }).then((x) => x.json())) as unknown).toEqual({ hold: "operator", revision });
     expect((await call(w, "POST", "/offboard")).status).toBe(200);
+    await w.rec.paused();
     expect((await call(w, "POST", "/resume", { owner: "operator", revision })).status).toBe(409);
     expect((await call(w, "PUT", "/config", { revision: "r1", auto_update: true, timezone: "UTC", exposure: "gateway", foreign_enabled: [] })).status).toBe(409);
     expect(w.k.must("deployments", "postgres").spec.replicas).toBe(0);
@@ -294,6 +298,7 @@ async function dumpScript(moves: "once" | "always") {
   const reads = join(bin, "reads");
   writeFileSync(reads, "");
   stub("psql", moves === "once" ? `echo x >> ${reads}; [ "$(wc -l < ${reads})" -ge 2 ] && echo '["app","new"]' || echo '["app"]'` : `echo x >> ${reads}; echo "[\"app$(wc -l < ${reads} | tr -d ' ')\"]"`);
+  stub("pg_isready", "true");
   stub("pg_dump", "echo dump");
   stub("pg_restore", "test -s \"$2\"");
   stub("pg_dumpall", "echo 'CREATE ROLE app;'");

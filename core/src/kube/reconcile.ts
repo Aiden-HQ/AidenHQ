@@ -114,7 +114,7 @@ export function hosted(o: { host: KubeHost; store: KubeStore; desired: () => Des
       stopped = lock.serial(() => host.pause()).then(() => undefined, (e: unknown) => log("error", "host", "stopping for the pause failed", e));
       return rev;
     },
-    /** The last pause's stop, done (tests). */
+    /** The last pause's or offboarding's stop, done (tests). */
     paused: () => stopped,
     /** Clears the operator's hold (its revision) and starts what the pause stopped: the kernel may be down, so it is the host's to do. */
     async resume(revision: number): Promise<void> {
@@ -125,13 +125,16 @@ export function hosted(o: { host: KubeHost; store: KubeStore; desired: () => Des
         await pass();
       });
     },
-    /** Recorded at once (nothing starts again after this), then every workload is stopped. */
-    async offboard(): Promise<void> {
+    /** Recorded at once (nothing starts again after this), then every workload is stopped: `done` is that stop, for a caller that
+     * outlives it (the kernel, which it stops, does not wait). */
+    async offboard(): Promise<{ done: Promise<void> }> {
       await store.setHost((h) => ({ ...h, offboarded: h.offboarded ?? new Date().toISOString() }));
-      await lock.serial(async () => {
+      const done = lock.serial(async () => {
         await host.pause();
         await host.stopDatabase();
       });
+      stopped = done.catch((e: unknown) => log("error", "host", "stopping for the offboarding failed", e));
+      return { done };
     },
     /** null when the desired release is settled, open and every object reconciled; else why not. */
     async release(): Promise<string | null> {

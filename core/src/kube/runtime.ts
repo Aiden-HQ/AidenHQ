@@ -6,10 +6,12 @@
 import { chownSync, mkdirSync, readFileSync, statfsSync } from "node:fs";
 import { join } from "node:path";
 import { Readable, Writable } from "node:stream";
+import { finished } from "node:stream/promises";
 import { containerName, LABEL } from "../../launcher/protocol.ts";
 import type { KubeClient, Obj } from "./client.ts";
 import { DATA_ROOT, OWNER, OWNER_LABEL, PART_LABEL, PENDING_MS, RUN_ANNOTATION, labelValue } from "./names.ts";
-import { memoryMbOf, podFor, runnerPod, volumeSubPath } from "./pods.ts";
+import { boxImage, memoryMbOf, mountingOf, podFor, runnerPod, volumeSubPath } from "./pods.ts";
+import { kubeVolumes } from "./volumes.ts";
 import { podName, RuntimeFailed, type AppStats, type Box, type Ended, type ExecStream, type LaunchInputs, type Placement, type Runtime } from "../../launcher/runtime.ts";
 import { startFile } from "../../launcher/runner.ts";
 import { kubeApps } from "./apps.ts";
@@ -80,6 +82,7 @@ export function kubeRuntime(k: KubeClient, o: KubeRuntimeOpts): Runtime {
   const now = o.now ?? Date.now;
   const reported = new Set<string>();
   const apps = kubeApps(k, { placement: o.placement, registry: o.registry, dataRoot: root, ...(o.gen ? { gen: o.gen } : {}), ...(o.held ? { held: o.held } : {}), ...(o.probe ? { probe: o.probe } : {}), ...(o.ids ? { ids: o.ids } : {}), ...(o.pollMs ? { pollMs: o.pollMs } : {}) });
+  const volumes = kubeVolumes(k, { placement: o.placement, registry: o.registry, dataRoot: root, ...(o.gen ? { gen: o.gen } : {}), ...(o.held ? { held: o.held } : {}), ...(o.pollMs ? { pollMs: o.pollMs } : {}) });
   const state = join(root, "launcher");
   const noBroker = { submit: async () => Promise.reject(new Error("this install has no build broker (the chart's builds.brokerUrl): images are not built here")), get: async () => Promise.reject(new Error("no build broker")) } satisfies Broker;
   const broker = o.broker ?? noBroker;
@@ -105,13 +108,15 @@ export function kubeRuntime(k: KubeClient, o: KubeRuntimeOpts): Runtime {
       if (await o.held?.()) throw new RuntimeFailed("the instance is held (paused, upgrading or offboarded): no box starts until it resumes");
       const pod = podName(i.name);
       const envSecret = i.envFile ? envSecretOf(pod) : undefined;
-      const spec = podFor(i, { placement: o.placement, gen: o.gen?.() ?? 0, registry: o.registry, ...(o.graceS ? { graceS: o.graceS } : {}), ...(envSecret ? { envSecret } : {}) });
-      prepare(i);
-      if (envSecret && i.envFile) {
-        await k.delete("secrets", envSecret);
-        await k.create("secrets", { apiVersion: "v1", kind: "Secret", metadata: { name: envSecret, labels: { ...spec.metadata.labels } }, type: "Opaque", stringData: parseEnvFile(readFileSync(i.envFile, "utf8")) });
-      }
-      await k.create("pods", spec);
+      const spec = podFor(i, { placement: o.placement, gen: o.gen?.() ?? 0, registry: o.registry, dataRoot: root, ...(o.graceS ? { graceS: o.graceS } : {}), ...(envSecret ? { envSecret } : {}) });
+      await volumes.mounting(i.volumes.map((v) => v.name), async () => {
+        prepare(i);
+        if (envSecret && i.envFile) {
+          await k.delete("secrets", envSecret);
+          await k.create("secrets", { apiVersion: "v1", kind: "Secret", metadata: { name: envSecret, labels: { ...spec.metadata.labels } }, type: "Opaque", stringData: parseEnvFile(readFileSync(i.envFile, "utf8")) });
+        }
+        await k.create("pods", spec);
+      });
     },
     async list(sandbox) {
       const sel = sandbox && labelValue(sandbox) !== null ? { ...boxes, [LABEL.sandbox]: sandbox } : boxes;
@@ -140,14 +145,21 @@ export function kubeRuntime(k: KubeClient, o: KubeRuntimeOpts): Runtime {
       const env = Object.entries(x.env ?? {}).map(([a, b]) => `${a}=${b}`);
       const pod = await podOfName(name);
       if (!pod) throw new RuntimeFailed(`${name} has no pod`);
+      // A box just started is still scheduled or pulled: `ended()` deletes one Pending too long.
+      for (let p = await k.get("pods", pod); p?.status?.phase === "Pending"; p = await k.get("pods", pod)) await Bun.sleep(o.pollMs ?? 500);
       const io = await k.exec(pod, env.length ? ["env", ...env, ...cmd] : cmd, { ...(x.stdin ? { stdin: true } : {}), ...(x.tty ? { tty: true } : {}) });
+      // as: a web stream of bytes, which Node's typings name by its own ReadableStream type
+      const node = (w: ReadableStream<Uint8Array>) => Readable.fromWeb(w as never);
+      const stdout = node(io.stdout), stderr = node(io.stderr);
       return {
         stdin: io.stdin ? Writable.fromWeb(io.stdin) : new Writable({ write: (_c, _e, cb) => cb() }),
-        // as: a web stream of bytes, which Node's typings name by its own ReadableStream type
-        stdout: Readable.fromWeb(io.stdout as never),
-        // as: the same
-        stderr: Readable.fromWeb(io.stderr as never),
-        exit: io.exit,
+        stdout,
+        stderr,
+        // As a child process's `close`: the exit is told once its output was read.
+        exit: io.exit.then(async (code) => {
+          await Promise.allSettled([stdout, stderr].map((r) => finished(r.resume())));
+          return code;
+        }),
         kill: () => io.close(),
       };
     },
@@ -183,6 +195,15 @@ export function kubeRuntime(k: KubeClient, o: KubeRuntimeOpts): Runtime {
         await Bun.sleep(o.pollMs ?? 2_000);
       }
     },
+    // A pod's name carries its generation: runs name it, never its uid.
+    async inspect(name) {
+      const c = mountingOf((await k.get("pods", podName(name)))?.spec);
+      if (!c) return undefined;
+      const mounts = c.data.map((m) => ({ source: m.subPath.startsWith("volumes/") ? m.subPath.slice("volumes/".length) : join(root, m.subPath), target: m.target }));
+      return { id: name, image: c.image, imageId: c.image, mounts };
+    },
+    imageId: async (ref) => boxImage(ref, o.registry),
+    volumes,
     async disk() {
       mkdirSync(root, { recursive: true });
       const s = statfsSync(root);

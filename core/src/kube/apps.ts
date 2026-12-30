@@ -3,7 +3,7 @@
 // folders on the data claim) and keeps it at zero replicas for a restore; the gate's route table names the new address once the
 // kernel records it. Secrets are the generation's own Secret, never a file on the backed-up claim. One-service apps only: a
 // compose app with other services is refused by name.
-import { chmodSync, mkdirSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { LABEL } from "../../launcher/protocol.ts";
 import type { AppRun, AppSpec, AppStatus } from "../../launcher/protocol.ts";
@@ -11,6 +11,7 @@ import { podName, Problem, RuntimeFailed, type Box, type Apps, type LaunchInputs
 import type { KubeClient, Obj } from "./client.ts";
 import { COMPONENT_LABEL, APP_LABEL, APP_PREFIX, APP_ROLE, DATA_CLAIM, DATA_ROOT, NAME_LABEL, OWNER, OWNER_LABEL, PART_LABEL, ROLE_LABEL, RUN_ANNOTATION, WANT_ANNOTATION, dnsLabel } from "./names.ts";
 import { boxImage, containerOf, keptLabels, memoryMbOf, owned, placed } from "./pods.ts";
+import { removeTree } from "./volumes.ts";
 
 type AppsOpts = {
   placement: Placement;
@@ -257,8 +258,7 @@ export function kubeApps(k: KubeClient, o: AppsOpts): Apps & { boxes(id?: string
       }
     },
 
-    async purge(id) {
-      rmSync(join(root, appFolder(id)), { recursive: true, force: true });
-    },
+    // Its files are the app's own user's, whichever that is.
+    purge: (id) => removeTree(join(root, appFolder(id))),
   };
 }
