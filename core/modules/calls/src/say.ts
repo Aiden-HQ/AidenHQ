@@ -50,7 +50,7 @@ async function speed(ctx: HostApi): Promise<number> {
   return set >= 1 && set <= 2 ? set : SPEED;
 }
 
-/** Neither the chat nor its voice reaches the call: it doesn't stay where it can't say what it is or answer. */
+/** Neither the chat nor its voice reaches the call: it doesn't stay where it can't answer. */
 async function unheard(ctx: HostApi, call: string): Promise<void> {
   await finish(ctx.db.query, call, "unheard");
   await service.leave(ctx, call);
@@ -127,26 +127,11 @@ async function ownerName(ctx: HostApi): Promise<string> {
   return typeof owner === "string" ? owner : "";
 }
 
-/** What the assistant says of itself as it joins: typed by the service, or said aloud where the chat takes nothing. */
+/** What the assistant types of itself as it joins. Never said aloud: that would interrupt the people talking. */
 export async function introduction(ctx: HostApi, name: string): Promise<string> {
   const owner = await ownerName(ctx);
   const whose = owner ? `${owner}'s AI assistant` : "an AI assistant";
   return `Hi, I'm ${name}, ${whose}. I'm taking notes. Say my name to ask me something, or "${name}, leave" and I'll go.`;
-}
-
-const AGAIN_MS = 2_000;
-/** Says it whole, however often it takes: the service hears and reads nothing before that, and gives up after a while. */
-export async function introduce(ctx: HostApi, call: string): Promise<void> {
-  const { rows } = await ctx.db.query("select name from calls where id::text = $1 and state = 'live'", [call]);
-  if (!rows[0]) return;
-  const wav = await speech(ctx, await introduction(ctx, String(rows[0].name)));
-  if (!wav) return unheard(ctx, call);
-  const fast = await speed(ctx);
-  for (let n = 0; !ctx.call.signal.aborted; n++) {
-    const { result, reason } = await service.say(ctx, call, `intro:${call}:${n}`, wav, false, fast);
-    if (result === "spoken" || reason === "not_in_call" || reason === "call_over") return;
-    await new Promise((done) => setTimeout(done, AGAIN_MS));
-  }
 }
 
 // One thing is said at a time.

@@ -5,8 +5,8 @@ import { notesAsk } from "./answer/notes.ts";
 import { idOf } from "./answer/presence.ts";
 import { NAMED_MS, type Event } from "./answer/question.ts";
 import { Person } from "./contract.ts";
-import { callOver, chatGone, company, inCall } from "./live.ts";
-import { introduce, prepare } from "./say.ts";
+import { callOver, company, inCall } from "./live.ts";
+import { prepare } from "./say.ts";
 import * as service from "./service.ts";
 import { control, finish, goBack, live, type Query } from "./store.ts";
 import { unstick } from "./unstick.ts";
@@ -79,20 +79,7 @@ async function moved(q: Query, call: string, e: State): Promise<void> {
   }
 }
 
-/** The call this listener introduces the assistant in. Read from the call's row, so a new listener takes it up again. */
-let introducing: string | undefined;
-
-async function introduceNow(ctx: HostApi): Promise<void> {
-  const call = await live(ctx.db.query);
-  if (call?.phase !== "introducing" || introducing === call.id) return;
-  await inCall(ctx, call.id);
-  introducing = call.id;
-  chatGone(call.id);
-  void introduce(ctx, call.id).catch(failed("the introduction was not said"));
-}
-
 async function poll(ctx: HostApi): Promise<void> {
-  await introduceNow(ctx);
   const at = await control(ctx.db.query);
   let got = await service.events(ctx, at.after, WAIT_S);
   const restarted = at.boot !== null && got.boot !== at.boot;
@@ -141,7 +128,6 @@ const failed = (what: string) => (err: unknown) => console.error(`calls: ${what}
 
 export async function listen(ctx: HostApi): Promise<void> {
   const { signal } = ctx.call;
-  introducing = undefined;
   // What is said in the call goes out under this listening call, so it ends with it.
   signal.addEventListener("abort", () => callOver(), { once: true });
   while (!signal.aborted) {

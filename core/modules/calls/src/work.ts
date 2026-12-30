@@ -228,7 +228,7 @@ const SAID: Record<string, (c: Call) => string> = {
   bot_check: (c) => `I couldn't join "${c.title}": Google wants a person to do a check first. ${DOOR}`,
   signed_out: (c) => `Google signed me out, so I'm not in "${c.title}"${c.joined_at ? " any more" : ""}. ${SIGN_IN}`,
   removed: (c) => `I was removed from "${c.title}". The notes stop there.`,
-  unheard: (c) => `I left "${c.title}": I couldn't write in its chat or speak, so I couldn't say who I am or answer.`,
+  unheard: (c) => `I left "${c.title}": I couldn't write in its chat or speak, so I couldn't answer.`,
   page_changed: (c) => `I couldn't join "${c.title}": Google Meet showed me something I don't understand. ${DOOR}`,
   lost: brokeOff,
   broke: brokeOff,

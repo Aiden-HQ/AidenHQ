@@ -18,12 +18,10 @@ type Person = Read["lines"][number]["person"];
 type Call = {
   id: string; name: string; notice: string; code: string; since: string; captions: boolean; chat: boolean; again: boolean;
   tab?: Tab; sound?: Sound; hearing?: Hearing;
-  /** Our own words of what is said, once it is in the call and has said what it is. */
+  /** Our own words of what is said, once it is in the call and has typed what it is. */
   words?: (s: Speech) => void;
   /** The buttons of the unknown page last reported, until one is pressed. */
   offered?: string[];
-  /** It has said aloud what it is, where the chat did not take it. */
-  introduced?: boolean;
   /** Why the call must end now; looked at on every round. */
   end?: Why;
 };
@@ -43,8 +41,6 @@ const LOST_MS = 10_000;
 /** A page that is none of the known steps is reported once it has stood for this long, a few times a call. */
 const UNKNOWN_MS = 5_000;
 const REPORTS = 5;
-/** How long the words that say what it is may wait for a quiet moment. */
-const INTRODUCE_MS = 2 * 60_000;
 /** Without captions or its own hearing Aiden is deaf, and without its own tile it knows nobody. */
 const DEAF_MS = 20_000;
 const MIC_MS = 5_000;
@@ -130,7 +126,7 @@ export function seat() {
     };
   }
 
-  /** Into the call, having said what it is. Answers why not, or nothing once in. */
+  /** Into the call, having typed what it is where the chat takes it. Answers why not, or nothing once in. */
   async function enter(c: Call, tab: Tab): Promise<Why | undefined> {
     const began = performance.now();
     let waiting: number | undefined;
@@ -154,16 +150,9 @@ export function seat() {
     }
     // Meet can let somebody in muted. Whoever mutes Aiden later is not overruled.
     for (const end = performance.now() + MIC_MS; performance.now() < end && ((await tab.setUp()) || (await tab.heard()) !== "yes"); ) await Bun.sleep(READ_MS);
-    let typed = false;
-    if (!c.again) {
-      const notice = await tab.send(c.notice);
-      typed = notice.result === "sent";
-      if (!typed) {
-        console.error("the notice did not show in the chat, so it is said aloud", notice);
-        to("introducing");
-        for (const end = performance.now() + INTRODUCE_MS; !c.introduced && !c.end; await Bun.sleep(READ_MS)) if (performance.now() > end) return "unheard";
-      }
-    }
+    const notice = c.again ? undefined : await tab.send(c.notice);
+    const typed = notice?.result === "sent";
+    if (notice && !typed) console.error("the notice did not show in the chat", notice);
     if (c.end) return c.end;
     await tab.begin(typed ? c.notice : "", account?.name ?? "");
     c.since = new Date().toISOString();
@@ -255,7 +244,7 @@ export function seat() {
     let why: Why = "crashed";
     try {
       const ear = (c.hearing = hearing(c.name, (s) => c.words?.(s)));
-      // Nothing is listened to before it has said what it is.
+      // Nothing is listened to on the way in.
       c.sound = await startSound(() => void (c.end ??= "crashed"), (frames) => c.words && ear.sound(frames), () => (c.words ? ear.talking() : undefined));
       await browser.start();
       // A profile this Chromium cannot open holds no sign-in it can use.
@@ -365,18 +354,13 @@ export function seat() {
       chatOnce(key, () => writing(async () => (await here(id)?.tab?.send(text)) ?? { result: "not_sent", reason: "not_in_call" })),
     say: ({ id, key, on, speed }: z.infer<typeof SayQuery>, body: Uint8Array) =>
       sayOnce(key, () => talking(async () => {
-        const c = state === "introducing" && call?.id === id ? call : here(id);
+        const c = here(id);
         if (!c?.sound || !c.tab) return { result: "not_started", reason: "not_in_call" };
         const sound = wav(body);
         if (!sound) return { result: "not_started", reason: "bad_audio" };
-        // Muted by the host, say: Aiden stays muted. What says who it is counts only when the page shows it was heard.
-        const muted = async () => ["no", ...(state === "introducing" ? ["unknown"] : [])].includes((await c.tab?.heard()) ?? "unknown");
-        if (await muted()) return { result: "not_started", reason: "muted" };
-        const said = await c.sound.say(await faster(sound, speed), on !== undefined);
-        if (state !== "introducing") return said;
-        if (await muted()) return { result: "not_started", reason: "muted" };
-        if (said.result === "spoken") c.introduced = true;
-        return said;
+        // Muted by the host, say: Aiden stays muted.
+        if ((await c.tab.heard()) === "no") return { result: "not_started", reason: "muted" };
+        return c.sound.say(await faster(sound, speed), on !== undefined);
       })),
     stop: () => browser.stop(),
   };

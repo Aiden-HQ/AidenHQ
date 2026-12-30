@@ -321,33 +321,17 @@ test("the waiting room, in a page in another language, and every way a call does
   expect((await status()).signed_in).toBe(false);
 }, 300_000);
 
-test("where the chat delivers nothing it reads and hears nothing until it has said what it is aloud", async () => {
+test("where the chat delivers nothing it joins without a word, and hears and speaks", async () => {
   for (const how of ["refused", "off"]) {
     const id = await startCall({ chat: how });
-    await heard("the way in without a chat", isState(id, "introducing"));
-    await sawPage("the voice line", (s) => s.listening === true);
-    await act("message", { who: "Bob", text: "said before it spoke" });
-    expect((await pageSaw()).some((s) => s.captions === true)).toBe(false);
-    expect(await say(id, `intro-${how}`, 700)).toEqual({ result: "spoken" });
     await entered(id);
     if (how === "refused") expect(await chat(id, "after", "hello")).toEqual({ result: "not_sent", reason: "refused" });
     await act("caption", { key: 1, who: "Ann", photo: "ann", text: "Welcome" });
     await heard("a caption", caption("Welcome"));
-    expect(log.some((e) => e.type === "chat" && e.call === id)).toBe(false);
+    await sawPage("the voice line", (s) => s.listening === true);
+    expect(await say(id, `answer-${how}`, 700)).toEqual({ result: "spoken" });
     await leave(id);
   }
-}, 300_000);
-
-test("what it says of itself counts only with its microphone seen as on", async () => {
-  const id = await startCall({ chat: "refused", mic: "hidden" });
-  await heard("the way in", isState(id, "introducing"));
-  await sawPage("the voice line", (s) => s.listening === true);
-  expect(await say(id, "unseen", 700)).toEqual({ result: "not_started", reason: "muted" });
-  expect(await status()).toMatchObject({ state: "introducing" });
-  await act("showMic");
-  expect(await say(id, "seen", 700)).toEqual({ result: "spoken" });
-  await entered(id);
-  await leave(id);
 }, 300_000);
 
 test("captions that don't come on, or go away and stay away, are reported once each time", async () => {

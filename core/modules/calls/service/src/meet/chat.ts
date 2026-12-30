@@ -25,7 +25,7 @@ const sent = new Map<string, number>();
 let opened = -REOPEN_MS;
 /** One message has stood without a refusal. */
 let delivers = false;
-/** What was written before Aiden said what it is: everything down to its notice, or with none in the chat all there is until then. */
+/** What was written before Aiden came: everything down to its notice, or with none in the chat all there is until then. */
 let notice: string | undefined;
 let from = 0;
 
@@ -118,7 +118,7 @@ export async function send(text: string): Promise<Sent> {
   return { result: "sent" };
 }
 
-/** From here on messages are read, except those written before Aiden said what it is (`text`, or "" when not in the chat): they stay private. */
+/** From here on messages are read, except those written before Aiden came (`text`, or "" when not in the chat): they stay private. */
 export function beginChat(text: string): void {
   notice = messages().findLast((m) => text !== "" && textOf(m) === words(text))?.getAttribute("data-message-id") ?? undefined;
   from = notice === undefined ? performance.now() + HISTORY_MS : 0;

@@ -30,10 +30,9 @@ check Google asks for; only `/signin/done` closes that one.
 1. It opens the link, turns the microphone on (so speech needs no click) and the camera off, and presses Join, then Join again where Meet asks a second
    time because the call is recorded or written down. It never joins as a guest: Meet asking for a name, or "Verify it's you", means
    the account is signed out.
-2. It posts the notice. Where that does not stand (the host turned chat off, or Meet delivers nothing from an account outside the
-   host's organisation, which shows only after sending), the call is `introducing` until the module has said the same words aloud,
-   whole, through `/say`, with the microphone seen as on before and after; after two minutes without that it leaves (`unheard`). Captions are turned on, and chat and people read, only
-   after one of the two. A message written before is never passed on.
+2. It types the notice in the chat, and never says it aloud. Where the chat takes nothing (the host turned it off, or Meet delivers
+   nothing from an account outside the host's organisation), it joins without one. Then captions are turned on, and chat and people read.
+   A message written before is never passed on.
 3. It follows the call by reading the page four times a second. A caption is revised until 1.5 s pass with no change; what the same person
    says next is a new line. A chat message waits up to 3 s for words that had not settled when it came, so events are
    in the order things happened. The agent's own captions and messages are left out.
@@ -42,7 +41,7 @@ check Google asks for; only `/signin/done` closes that one.
 
 Every step looks for its effect: a message counts as sent only once it shows, and one sent that never shows is `unknown` and not sent again.
 After a restart the seat is empty and events number from 1 under a new `boot`; it never rejoins by itself. A call whose connection or
-page is gone for ten seconds ends as `lost`; the module may ask it back in with `again`, and then nothing is said on the way in.
+page is gone for ten seconds ends as `lost`; the module may ask it back in with `again`, and then nothing is typed on the way in.
 
 **A page it does not know** on the way in, once it has stood for five seconds, is reported as `stuck` with its words and buttons, five
 times a call at most. `POST /press` presses one of those buttons, and only while the page is still none of the known ones: never on a
@@ -61,7 +60,7 @@ name alone. So the service also writes down what the call plays, in its own cont
 one line for each thing said (`together.ts`):
 
 - **Our words** come about a second after a stretch of speech ends (half a second of quiet, then the model). `words.ts` is a program of its
-  own that lives as long as the call and gets sound only once the agent has said what it is. The model is told to expect the agent's name.
+  own that lives as long as the call and gets sound only once the agent is in the call. The model is told to expect the agent's name.
 - **The captions** say who is speaking: the person whose caption changed meanwhile, by its words when there are several. Where none shows
   it, each stretch is "Someone", a new person each time, so nobody's words go on with another's. The name counts when
   either source caught it. A caption we did not hear ourselves is kept as a line of its own; one that repeats our words is dropped.
@@ -89,6 +88,10 @@ The model is NVIDIA's Parakeet TDT 0.6B v3 (25 European languages) through sherp
 
 Rumble 2 Flash (1.1 s), Qwen3-ASR 0.6B (1.5 s), Moonshine Base and Parakeet Redux did worse in a first round. Cohere's is worth another look
 once a released sherpa-onnx runs it (2.0.4 does not) and it can be told a name.
+
+Telegram's TinyASR (English, told the name) was measured on 30 December 2026 beside Parakeet, on one computer with a rebuilt set of the
+same kind: about four times faster and a tenth of the memory, but 28.7% wrong words on real clips against 16.4%, and 67 of 72 requests
+noticed against 69.
 
 **Sound.** What the call plays is also measured for loudness. Speech waits for 0.6 s of quiet and stops when somebody
 talks (about 100 ms of sound above -45 dB, so steady loud noise counts as talking too). When the host mutes the agent it stays muted.
