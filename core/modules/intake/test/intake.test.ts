@@ -7,6 +7,7 @@ import { holdModule, type HostWorld } from "../../../test/modhost-world.ts";
 import { moduleDb, strictModuleApi } from "../../../test/module-strict.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
 import { close, createTask } from "../../../src/work/index.ts";
+import { resultText } from "../../../src/tool-text/index.ts";
 import { handle, routeKey } from "../src/subscriber.ts";
 import { intakeTools } from "../src/tools.ts";
 import { intakeWorld, rows } from "./world.ts";
@@ -265,6 +266,80 @@ test("a page with the owner's own message lists their open to-dos from anywhere 
     { number: dana, title: "Email from Dana", from: "Dana", since: "2026-12-01T00:00:00.000Z" },
     { number: mail1, title: "Email from Dana", since: "2026-12-03T00:00:00.000Z" },
   ]);
+}, 60_000);
+
+test("a heavy item and an owner page with many to-dos still fit one tool result, and paging reaches every item exactly once", async () => {
+  h = await fresh();
+  // More open to-dos than one page lists, each with a long title and sender, so owner_tasks itself must be bounded.
+  for (let i = 0; i < 40; i++) {
+    const t = await coreTask(h, { markers: [`source:gmail:todo-${i}`], key: `intake:todo:${i}`, evidence: { name: "N".repeat(200) } });
+    await h.q("update core.tasks set title = $2, created_at = $3, labels = $4 where id = $1", [t.id, `To-do ${i} ${"T".repeat(200)}`.slice(0, 200), "2026-12-01T00:00:00Z", []]);
+  }
+  // One heavy owner-written item (200 long parties, a huge text, a bulky data object), then plain items and another owner
+  // item far enough down that its page (with the bounded owner_tasks) starts on a later page.
+  const parties = Array.from({ length: 200 }, (_, i) => `party-${i}-${"x".repeat(20)}@example.com`);
+  // Twelve open obligations on one of its parties: more than the old page showed, kept whole when they fit.
+  const waitingKeys = Array.from({ length: 12 }, (_, i) => `intake:ob:test:${i}`);
+  for (const key of waitingKeys) {
+    const t = await coreTask(h, { markers: [`source:gmail:${key}`], key, evidence: { counterparty: { address: parties[0] } } });
+    await h.q("update core.tasks set labels = $2 where id = $1", [t.id, ["waiting-on"]]);
+  }
+  let at = Date.parse("2026-12-06T09:00:00Z");
+  await seedItem(h, "slack:heavy", { connection: "slack", resource: "C1", id: "C1:heavy", kind: "message", author: "U_OWNER", from_owner: true, author_name: "Dana", text: `Heavy ${"z".repeat(20_000)}`, parties, data: { blob: "y".repeat(20_000) }, at: new Date(at).toISOString() }, "slack:C1:heavy");
+  for (let i = 1; i <= 8; i++) {
+    at += 60_000;
+    await seedItem(h, `slack:plain-${i}`, { connection: "slack", resource: "C1", id: `C1:plain-${i}`, kind: "message", author: "U2", text: `Plain ${i} ${"a".repeat(1_500)}`, at: new Date(at).toISOString() }, `slack:C1:plain-${i}`);
+    if (i === 6) await seedItem(h, "slack:owner-note", { connection: "slack", resource: "C1", id: "C1:owner-note", kind: "message", author: "U_OWNER", from_owner: true, parties: ["U1"], text: "All done", at: T0 }, "slack:C1:owner-note");
+  }
+  const ordered = (await sql(h, "select id, seq from intake.items order by seq")).map((r) => ({ id: String(r.id), seq: String(r.seq) }));
+  const seqOf = new Map(ordered.map((r) => [r.id, r.seq]));
+  type Page = { items: Record<string, unknown>[]; owner_tasks?: unknown[]; owner_tasks_more?: number; next?: string; done: boolean };
+  const pages: Page[] = [];
+  const seen: string[] = [];
+  let after: string | undefined;
+  for (let n = 0; n < 20; n++) {
+    const reply = (await tool(h, "intake_items", after ? { after } : {})).ok as Page;
+    expect(JSON.stringify(reply).length).toBeLessThanOrEqual(16_000);
+    const text = resultText({ kind: "ok", result: reply }, { connection: "intake", tool: "intake_items", fenced: true });
+    expect(text).not.toContain("output_truncated");
+    // The model reads the whole reply: nothing was trimmed behind the cursor.
+    const body = text.slice(text.indexOf('">\n') + 3, text.lastIndexOf("\n</untrusted-data>"));
+    expect(JSON.parse(body)).toEqual(reply);
+    pages.push(reply);
+    for (const item of reply.items) seen.push(String(item.item));
+    if (reply.done) {
+      expect(reply.next).toBeUndefined();
+      break;
+    }
+    const last = reply.items.at(-1);
+    expect(last).toBeDefined();
+    expect(reply.next).toBe(seqOf.get(String(last?.item)));
+    after = reply.next;
+  }
+  // Every queued item was returned exactly once, in order, and the last page ended the walk.
+  expect(seen).toEqual(ordered.map((r) => r.id));
+  expect(pages.at(-1)?.done).toBe(true);
+  expect(pages.length).toBeGreaterThan(1);
+  // The heavy item is still decidable: its id and conversation stay whole, its oversized fields are cut and named.
+  const heavy = pages.flatMap((p) => p.items).find((i) => i.item === "slack:heavy");
+  expect(heavy).toMatchObject({ conversation: "slack:C1:heavy" });
+  expect(heavy?.fields_truncated).toEqual(expect.arrayContaining(["parties", "text", "data"]));
+  // The parties kept stay whole identifiers, never clipped mid-value.
+  expect((heavy?.parties as unknown[]).length).toBeLessThan(200);
+  expect((heavy?.parties as unknown[]).length).toBeGreaterThan(0);
+  expect((heavy?.parties as string[]).every((p) => parties.includes(p))).toBe(true);
+  expect(String(heavy?.text).length).toBeLessThanOrEqual(2_500);
+  const waiting = heavy?.open_waiting as { key: string; party: string }[];
+  expect(new Set(waiting.map((w) => w.key))).toEqual(new Set(waitingKeys));
+  expect(waiting.every((w) => w.party === parties[0])).toBe(true);
+  expect(heavy?.fields_truncated).not.toContain("open_waiting");
+  // Reusing an obligation by its `same` key does not need the party repeated: the obligation's own party is taken.
+  expect((await tool(h, "intake_decide", { decisions: [{ item: "slack:heavy", outcome: "waiting", waiting: [{ title: "Follow up", same: waitingKeys[0] }] }] })).ok).toMatchObject({ decided: 1 });
+  expect(await ops(h, "slack:heavy")).toEqual([expect.objectContaining({ op: "attach", onto: waitingKeys[0] })]);
+  // The owner page carries the bounded to-dos, counting the ones left out.
+  const ownerPage = pages.find((p) => p.items.some((i) => i.item === "slack:owner-note"));
+  expect(ownerPage?.owner_tasks?.length).toBeGreaterThan(0);
+  expect(ownerPage?.owner_tasks_more).toBeGreaterThanOrEqual(10);
 }, 60_000);
 
 test("the owner's emoji is judged on a message whose to-do is open, and dropped anywhere else", async () => {
