@@ -24,7 +24,7 @@ export async function removeTree(dir: string): Promise<void> {
   if (r.exitCode !== 0) throw new Error(`${dir} could not be removed: ${r.timedOut ? "it took too long" : r.stderr.trim().slice(-300)}`);
 }
 
-export function kubeVolumes(k: KubeClient, o: { placement: Placement; registry: string; dataRoot?: string; gen?: () => number; held?: () => Promise<boolean>; pollMs?: number }): Volumes {
+export function kubeVolumes(k: KubeClient, o: { placement: Placement; registry: string; dataRoot?: string; gen?: () => number; held?: () => Promise<boolean>; pollMs?: number }): Volumes & { mounting<T>(names: string[], create: () => Promise<T>): Promise<T> } {
   const root = o.dataRoot ?? DATA_ROOT;
   const folder = (name: string) => join(root, volumeSubPath(name));
   // The pod that mounts a volume; one that ended holds nothing.
@@ -34,25 +34,42 @@ export function kubeVolumes(k: KubeClient, o: { placement: Placement; registry: 
     await k.delete("pods", pod, { graceSeconds: 1 });
     for (const end = Date.now() + GONE_MS; (await k.get("pods", pod)) && Date.now() < end; ) await Bun.sleep(o.pollMs ?? 500);
   };
+  // A box about to mount a volume has no pod to be seen by yet: each side marks its volume before it looks at the other's mark.
+  const starting = new Map<string, number>(), removing = new Set<string>();
   return {
+    async mounting(names, create) {
+      const going = names.find((n) => removing.has(n));
+      if (going) throw new Problem(503, "busy", `${going} is being removed`);
+      for (const n of names) starting.set(n, (starting.get(n) ?? 0) + 1);
+      try {
+        return await create();
+      } finally {
+        for (const n of names) starting.set(n, (starting.get(n) ?? 1) - 1);
+      }
+    },
     exists: async (name) => existsSync(folder(name)),
     inUse: async (name) => (await holder(name)) !== undefined,
     async remove(name) {
       if (!existsSync(folder(name))) return;
-      const pod = await holder(name);
-      if (pod) throw new RuntimeFailed(`${name} is mounted by ${pod}`);
-      await removeTree(folder(name));
+      removing.add(name);
+      try {
+        const pod = starting.get(name) ? "a box that is starting" : await holder(name);
+        if (pod) throw new RuntimeFailed(`${name} is mounted by ${pod}`);
+        await removeTree(folder(name));
+      } finally {
+        removing.delete(name);
+      }
     },
     async running(name) {
       const p = await k.get("pods", podName(name));
       return p !== null && !ended(p);
     },
     async run(s) {
-      if (await o.held?.()) throw new Problem(503, "busy", "the instance is held (paused, upgrading or offboarded): its volumes wait until it resumes");
       const pod = podName(s.name);
       const end = Date.now() + s.timeoutMs;
       // One an earlier host left behind.
       await drop(pod);
+      if (await o.held?.()) throw new Problem(503, "busy", "the instance is held (paused, upgrading or offboarded): its volumes wait until it resumes");
       try {
         let p: Obj | null = await k.create("pods", scriptPod(s, { pod, placement: o.placement, registry: o.registry, gen: o.gen?.() ?? 0, dataRoot: root }));
         while (p && !ended(p)) {

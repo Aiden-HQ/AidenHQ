@@ -82,6 +82,7 @@ export function kubeRuntime(k: KubeClient, o: KubeRuntimeOpts): Runtime {
   const now = o.now ?? Date.now;
   const reported = new Set<string>();
   const apps = kubeApps(k, { placement: o.placement, registry: o.registry, dataRoot: root, ...(o.gen ? { gen: o.gen } : {}), ...(o.held ? { held: o.held } : {}), ...(o.probe ? { probe: o.probe } : {}), ...(o.ids ? { ids: o.ids } : {}), ...(o.pollMs ? { pollMs: o.pollMs } : {}) });
+  const volumes = kubeVolumes(k, { placement: o.placement, registry: o.registry, dataRoot: root, ...(o.gen ? { gen: o.gen } : {}), ...(o.held ? { held: o.held } : {}), ...(o.pollMs ? { pollMs: o.pollMs } : {}) });
   const state = join(root, "launcher");
   const noBroker = { submit: async () => Promise.reject(new Error("this install has no build broker (the chart's builds.brokerUrl): images are not built here")), get: async () => Promise.reject(new Error("no build broker")) } satisfies Broker;
   const broker = o.broker ?? noBroker;
@@ -108,12 +109,14 @@ export function kubeRuntime(k: KubeClient, o: KubeRuntimeOpts): Runtime {
       const pod = podName(i.name);
       const envSecret = i.envFile ? envSecretOf(pod) : undefined;
       const spec = podFor(i, { placement: o.placement, gen: o.gen?.() ?? 0, registry: o.registry, dataRoot: root, ...(o.graceS ? { graceS: o.graceS } : {}), ...(envSecret ? { envSecret } : {}) });
-      prepare(i);
-      if (envSecret && i.envFile) {
-        await k.delete("secrets", envSecret);
-        await k.create("secrets", { apiVersion: "v1", kind: "Secret", metadata: { name: envSecret, labels: { ...spec.metadata.labels } }, type: "Opaque", stringData: parseEnvFile(readFileSync(i.envFile, "utf8")) });
-      }
-      await k.create("pods", spec);
+      await volumes.mounting(i.volumes.map((v) => v.name), async () => {
+        prepare(i);
+        if (envSecret && i.envFile) {
+          await k.delete("secrets", envSecret);
+          await k.create("secrets", { apiVersion: "v1", kind: "Secret", metadata: { name: envSecret, labels: { ...spec.metadata.labels } }, type: "Opaque", stringData: parseEnvFile(readFileSync(i.envFile, "utf8")) });
+        }
+        await k.create("pods", spec);
+      });
     },
     async list(sandbox) {
       const sel = sandbox && labelValue(sandbox) !== null ? { ...boxes, [LABEL.sandbox]: sandbox } : boxes;
@@ -200,7 +203,7 @@ export function kubeRuntime(k: KubeClient, o: KubeRuntimeOpts): Runtime {
       return { id: name, image: c.image, imageId: c.image, mounts };
     },
     imageId: async (ref) => boxImage(ref, o.registry),
-    volumes: kubeVolumes(k, { placement: o.placement, registry: o.registry, dataRoot: root, ...(o.gen ? { gen: o.gen } : {}), ...(o.held ? { held: o.held } : {}), ...(o.pollMs ? { pollMs: o.pollMs } : {}) }),
+    volumes,
     async disk() {
       mkdirSync(root, { recursive: true });
       const s = statfsSync(root);

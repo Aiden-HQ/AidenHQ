@@ -78,6 +78,20 @@ test("a workspace is kept while a box runs on it, and its folder goes once none 
   expect(await client.removeVolume(VOL)).toBe(true);
 });
 
+test("a workspace a box is about to mount is kept, and no box starts on one being removed", async () => {
+  const create = k.create;
+  let removed: boolean | undefined;
+  k.create = async (...a) => ((removed = await client.removeVolume(VOL)), create(...a));
+  await rt.start(session()).finally(() => (k.create = create));
+  expect(removed).toBe(false);
+  expect(existsSync(folder(VOL))).toBe(true);
+  k.setPod("aidenhq-sbx-t1-g1", "Succeeded", 0);
+  const removal = rt.volumes.remove(VOL);
+  await expect(rt.start(session())).rejects.toThrow("being removed");
+  await removal;
+  expect(existsSync(folder(VOL))).toBe(false);
+});
+
 test("a trim is one pod on that workspace alone: no network role, token or capability, and it is gone after", async () => {
   let pod: ReturnType<typeof JSON.parse>;
   script = (p) => ((pod = p), { phase: "Succeeded", exitCode: 0 });
