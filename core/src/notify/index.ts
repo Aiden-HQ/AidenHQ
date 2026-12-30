@@ -440,25 +440,25 @@ async function stillWaiting(tx: Tx, ws: WorkspaceId, at: Date): Promise<string |
 const FAILED_RUNS = 5;
 const FAILED_SHARE = 1 / 3;
 
-const EndedRuns = z.array(z.object({ state: z.string(), code: z.string().nullable(), by_owner: z.boolean(), outcome: z.string().nullable(), status: z.number().nullable(), provider: z.string().nullable(), n: z.number().int() }));
+const EndedRuns = z.array(z.object({ state: z.string(), code: z.string().nullable(), meant: z.boolean(), outcome: z.string().nullable(), status: z.number().nullable(), provider: z.string().nullable(), n: z.number().int() }));
 
 /** The day's failed runs and their most common cause, when enough of them failed to tell the owner. A stop someone meant is no failure. */
 async function failedRuns(tx: Tx, ws: WorkspaceId, at: Date): Promise<string | undefined> {
   const { rows } = await tx.query(
-    `select a.state, a.outcome->>'code' as code, a.why is not distinct from 'stopped by the owner' as by_owner, lc.outcome, lc.http_status as status, lc.provider, count(*)::int as n
+    `select a.state, a.outcome->>'code' as code, (a.why is not distinct from 'stopped by the owner' or starts_with(coalesce(a.why, ''), $4)) as meant, lc.outcome, lc.http_status as status, lc.provider, count(*)::int as n
        from core.attempts a
        left join lateral (select s.outcome, s.http_status, s.provider from core.spend s where s.workspace_id = a.workspace_id and s.attempt_id = a.id and s.outcome is not null
                            order by s.at desc limit 1) lc on true
       where a.workspace_id = $1 and a.ended_at > $2 and a.ended_at <= $3
       group by 1, 2, 3, 4, 5, 6`,
-    [ws, new Date(at.getTime() - 86_400_000), at],
+    [ws, new Date(at.getTime() - 86_400_000), at, CAP_REFUSAL],
   );
   let ended = 0;
   let failed = 0;
   const causes = new Map<RunCause, number>();
   for (const { n, code, ...r } of EndedRuns.parse(rows)) {
     ended += n;
-    if (r.by_owner || (code !== null && (code === "stopped" || NOT_A_DEFECT.has(code) || code.startsWith(CAP_REFUSAL)))) continue;
+    if (r.meant || (code !== null && (code === "stopped" || NOT_A_DEFECT.has(code)))) continue;
     const cause = runCause(code, r.state, { outcome: r.outcome, status: r.status, provider: r.provider });
     if (!cause) continue;
     failed += n;

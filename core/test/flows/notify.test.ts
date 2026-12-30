@@ -636,18 +636,18 @@ test("a day when many runs failed gets one digest line; a day under the threshol
   const agent = await x.agent("runner");
   const task = await x.task(agent, { title: "Nightly" });
   await x.settled(task);
-  const day = async (days: number, runs: [count: number, state: string, code: string | null][]) => {
+  const day = async (days: number, runs: [count: number, state: string, code: string | null, why?: string][]) => {
     const morning = new Date();
     morning.setUTCDate(morning.getUTCDate() + days);
     morning.setUTCHours(10, 0, 0, 0);
     const ended = new Date(morning.getTime() - 3_600_000);
-    for (const [count, state, code] of runs)
+    for (const [count, state, code, why] of runs)
       for (let i = 0; i < count; i++) {
         const id = `run:${++n}`;
         await x.q("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key) values ($1, $2, $3, $4, 0, 1, $2)", [x.ws, id, agent, task]);
         await x.q(
-          "insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, state, outcome, started_at, ended_at) values ($1, $2, $3, $4, $2, $2, 'owner', $5, $6::jsonb, $7, $7)",
-          [x.ws, id, agent, task, state, JSON.stringify(code ? { code } : {}), ended],
+          "insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, state, outcome, started_at, ended_at, why) values ($1, $2, $3, $4, $2, $2, 'owner', $5, $6::jsonb, $7, $7, $8)",
+          [x.ws, id, agent, task, state, JSON.stringify(code ? { code } : {}), ended, why ?? null],
         );
       }
     // The clock moves once the runs are in: a background pass would otherwise make the day's digest without them.
@@ -661,7 +661,7 @@ test("a day when many runs failed gets one digest line; a day under the threshol
   // Too few failures, then too small a share of them.
   expect(await day(20, [[4, "failed", "provider"]])).toEqual([said]);
   expect(await day(30, [[15, "done", null], [5, "failed", "provider"]])).toEqual([said]);
-  expect(await day(40, [[6, "refused", "spend_limit"], [6, "superseded", null], [6, "failed", "stopped"]])).toEqual([said]);
+  expect(await day(40, [[6, "refused", "spend_limit"], [6, "superseded", null], [6, "failed", "stopped"], [6, "refused", null, "Task spend cap reached: this task has spent $5.10 of $5.00"]])).toEqual([said]);
 });
 
 test("a push notice's stored write holds no VAPID key", async () => {

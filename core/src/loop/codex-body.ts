@@ -260,7 +260,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
         // same thread goes on. What the turn did before stands.
         if (own.paused && end.exit !== "done" && end.stopReason !== "fault" && !(end.stopReason && QUIET_STOPS.has(end.stopReason))) {
           const pause = own.paused;
-          // The owner hears once an hour per kind (Home's alert); a refused key or sign-in ends the run, since waiting would only
+          // The owner hears once an hour per kind and provider (Home's alert); a refused key or sign-in ends the run, since waiting would only
           // meet it again: its chat says to reconnect, keeping a close the run already asked for.
           await a.step(`${T(turn)}:pause-notice`, async () => {
             const hour = d.now().toISOString().slice(0, 13);
@@ -271,7 +271,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
             await store.tx((tx) =>
               recordNotice(tx, a.ws, {
                 source: "core",
-                key: `quota:${pause.kind}:${hour}`,
+                key: `quota:${pause.kind}:${on}:${hour}`,
                 actor: { kind: "agent", agent: a.agent, attempt: a.attempt },
                 task: a.task,
                 notice: { kind: "alert", text: pause.kind === "auth" ? AUTH_ALERT : quotaAlert(pause, on) },
