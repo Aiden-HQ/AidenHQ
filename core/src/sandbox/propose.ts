@@ -570,10 +570,16 @@ export function proposalHandlers(k: ProposalKit) {
    * decides, and nothing else of those folders is read (a large or non-text file elsewhere in it is no reason to refuse a
    * library change). A manifest that is not YAML is refused rather than sent to the wrong module, where a routine would be
    * duplicated. */
-  async function routineDefModule(caller: { key: string; module: string | null }, ch: { kind: "routine_def"; key: string }, repo: string, head: string, libraryManifest: string | undefined): Promise<string | Refusal> {
+  async function routineDefModule(caller: { key: string; module: string | null }, ch: { kind: "routine_def"; key: string }, repo: string, head: string, libraryFile: { path: string; text: string } | undefined): Promise<string | Refusal> {
     if (!caller.module || caller.module === LIBRARY) return LIBRARY;
-    const text = await git.blob(repo, head, `modules/${caller.module}/manifest.yaml`, 400_000).catch(() => "absent" as const);
-    return routineModule(caller, ch.key, text === "absent" ? undefined : text.toString("utf8"), libraryManifest);
+    let callerManifest: string | undefined;
+    try {
+      const text = await git.blob(repo, head, `modules/${caller.module}/manifest.yaml`, 400_000);
+      callerManifest = text === "absent" ? undefined : text.toString("utf8");
+    } catch (e) {
+      return refuse("bad_module", `modules/${caller.module}/manifest.yaml could not be read, so which module declares the routine is unknown: ${errText(e).slice(0, 300)}`);
+    }
+    return routineModule(caller, ch.key, callerManifest, libraryFile);
   }
 
   // An agent's skill, skill list or routine change: the `library` module at the instance's main with the change applied, as a proposal.
@@ -591,14 +597,27 @@ export function proposalHandlers(k: ProposalKit) {
       const { head } = await git.fetch(repo);
       const caller = { key: String(who.key), module: typeof who.module === "string" ? who.module : null };
       const needsLibrary = caller.module && caller.module !== LIBRARY && args.data.changes.some((ch) => ch.kind === "routine_def");
-      const library = needsLibrary ? await git.blob(repo, head, `modules/${LIBRARY}/manifest.yaml`, 2_000_000).catch(() => "absent" as const) : "absent" as const;
-      const libraryManifest = library === "absent" ? undefined : library.toString("utf8");
+      const readLibrary = async (file: "manifest.yaml" | "module.yaml"): Promise<{ path: string; text: string } | undefined | Refusal> => {
+        if (!needsLibrary) return undefined;
+        const path = `modules/${LIBRARY}/${file}`;
+        try {
+          const text = await git.blob(repo, head, path, 2_000_000);
+          return text === "absent" ? undefined : { path, text: text.toString("utf8") };
+        } catch (e) {
+          return refuse("bad_library", `${path} could not be read, so which module declares the routine is unknown: ${errText(e).slice(0, 300)}`);
+        }
+      };
+      const manifest = await readLibrary("manifest.yaml");
+      if (refused(manifest)) return manifest;
+      const moduleYaml = manifest === undefined ? await readLibrary("module.yaml") : undefined;
+      if (refused(moduleYaml)) return moduleYaml;
+      const libraryFile = manifest ?? moduleYaml;
       // An existing library key wins; otherwise a routine the caller's own module declares (`<agent>-<key>`, or the full key) is edited there.
       // One module per call: a batch that mixes routine modules, or a routine with a skill, is refused rather than split.
       const targets = new Set<string>();
       for (const ch of args.data.changes) {
         if (ch.kind !== "routine_def") { targets.add(LIBRARY); continue; }
-        const target = await routineDefModule(caller, ch, repo, head, libraryManifest);
+        const target = await routineDefModule(caller, ch, repo, head, libraryFile);
         if (typeof target !== "string") return target;
         targets.add(target);
       }
