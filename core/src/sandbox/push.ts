@@ -457,9 +457,8 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
       return { outcome: "failed", error: `nothing was pushed: ${errText(e).slice(0, 300)}` };
     }
     if ("refused" in made) {
-      const code = pushRule(made.refused);
+      const rule = pushRule(made.refused);
       const reason = pushReason(made.refused);
-      const rule = code ?? pushRule(reason);
       if (rule) {
         await refusedPublish(w.ws, w.effectKey, task, { repo, branch, before: p.remoteBefore, head, code: rule, reason });
         return { outcome: "failed", error: pushRefusalError(reason, rule, true) };

@@ -115,7 +115,7 @@ test("a listed repo with no owner sign-in refuses before anything is sent; an un
 
 test("a listed repo records a repository-rule refusal from GitHub's owner commit", async () => {
   const calls: Commit[] = [];
-  const why = "Repository rule violations found: GITHUB PUSH PROTECTION\n\n- Push cannot contain secrets\n  path: core/config.ts:7";
+  const why = "Repository rule violations found: GITHUB PUSH PROTECTION https://docs.github.com/code-security/secret-scanning/push-protection\n\n- Push cannot contain secrets\n  path: core/config.ts:7";
   const r = await boxRig({ ownerRepos: ["local/demo"], codeHost: asOwner({ signedIn: true, calls, refuse: () => why }) });
   const p = await engineer(r);
   const branch = `agent/${p.number}/topic`;

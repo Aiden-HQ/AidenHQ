@@ -16,13 +16,20 @@ export function pushReason(said: string): string {
   if (!text) return "";
   const lines = text
     .split("\n")
-    .map((line) => line.replace(/^remote:\s?/, "").trimEnd())
-    .filter((line) => /[\p{L}\p{N}]/u.test(line) && !/\bhttps?:\/\//i.test(line) && !/learn how to resolve a blocked push/i.test(line));
+    .map((line) => {
+      const raw = line.replace(/^remote:\s?/, "").trimEnd();
+      const rule = pushRule(raw) !== undefined;
+      const shown = raw.replace(/\s*\(?https?:\/\/[^\s)]+\)?/gi, "").trimEnd();
+      const display = shown || (rule ? raw : "");
+      return { display, rule, keep: display !== "" && /[\p{L}\p{N}]/u.test(display) && (rule || !/learn how to resolve a blocked push/i.test(display)) };
+    })
+    .filter((line) => line.keep);
   if (!lines.length) return text;
-  const key = lines.filter((line) => pushRule(line) !== undefined);
-  const head = key[0] ?? lines[0] ?? "";
-  const rest = lines.filter((line) => line !== head && !key.includes(line));
-  const kept = [head, ...key.filter((line) => line !== head), ...rest].join("\n");
+  const key = lines.filter((line) => line.rule);
+  const head = key[0] ?? lines[0];
+  if (!head) return text;
+  const rest = lines.filter((line) => line !== head && !line.rule);
+  const kept = [head, ...key.filter((line) => line !== head), ...rest].map((line) => line.display).join("\n");
   if (kept.length <= 900) return kept;
   return `${kept.slice(0, 370).trimEnd()}\n…\n${kept.slice(-500).trimStart()}`;
 }
