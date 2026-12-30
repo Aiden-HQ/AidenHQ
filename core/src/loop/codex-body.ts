@@ -54,11 +54,11 @@ const PAUSE_MAX_MS = 24 * 3_600_000;
 const PAUSED_CONTINUE = "The model provider paused your last turn (its usage limit or sign-in); it is back now. Continue where you left off.";
 const AUTH_STOPPED = "I couldn't think just now: the model provider didn't accept its key or sign-in. Reconnect it in Settings > Model and provider, then send this again.";
 const AUTH_ALERT = "Model calls are stopped: the model provider didn't accept its key or sign-in. Reconnect it in Settings > Model and provider.";
-// A paid account out of credit stays paused until the owner adds some; a plan limit, or a key limit with a reset, lifts by itself.
+// A paid account out of credit (or a key at its limit) stays paused until the owner acts; a plan limit, or a key limit with a reset, lifts by itself.
 function quotaAlert(pause: { message: string; resetAt?: string | undefined }, provider: ProviderId): string {
   const paused = `Model calls are paused (${pause.message.slice(0, 300)}).`;
   const spent = !pause.resetAt && runCause(null, "failed", { outcome: "quota", status: null, provider }) === "model_credit";
-  return spent ? `${paused} Your ${PROVIDER_LABEL[provider]} account is out of credit: add credit (Settings > Model and provider).` : `${paused} Runs pick up again by themselves.`;
+  return spent ? `${paused} Your ${PROVIDER_LABEL[provider]} account is out of credit, or its key reached its spending limit: add credit or raise the key's limit there.` : `${paused} Runs pick up again by themselves.`;
 }
 const MARKUP_STOPPED = "**Stopped:** the agent wrote a tool call as text instead of making it, so it did not run.";
 const DecisionMade = z.object({ kind: z.literal("decision.made"), write: WriteId, decision: z.literal("approve") });

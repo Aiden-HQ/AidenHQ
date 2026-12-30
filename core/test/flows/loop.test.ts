@@ -308,7 +308,7 @@ test("a paid account out of credit is told to add credit", async () => {
   await ends(l, await box(l, task, 1), { exit: "harness_failed", final: "", why: "paused", harnessSession: "t" }, { paused: { kind: "quota", message: "Insufficient credits" }, worked: true, created: 0 });
   await ends(l, await box(l, task, 2, true), { exit: "done", final: "back", harnessSession: "t" });
   await l.settled(task);
-  expect((await l.events("notice.owner")).map((e) => e.body.text)).toEqual(["Model calls are paused (Insufficient credits). Your OpenRouter account is out of credit: add credit (Settings > Model and provider)."]);
+  expect((await l.events("notice.owner")).map((e) => e.body.text)).toEqual(["Model calls are paused (Insufficient credits). Your OpenRouter account is out of credit, or its key reached its spending limit: add credit or raise the key's limit there."]);
 });
 
 // A refused key or sign-in ends the run with a lasting reply that names Settings > Model and provider (never the provider's
