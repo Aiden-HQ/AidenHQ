@@ -77,7 +77,7 @@ function headline(s: CallsState, act: Act, busy: boolean): { line: string; butto
   if (signedOutAgain(s)) return { line: `Needs you: sign ${s.name} in again` };
   if (s.calendar === false) return { line: "Your calendar can't be read.", ...(settingUp(s) ? {} : { button: <LinkButton variant="primary" href="#/connections">Check Connections</LinkButton> }) };
   if (s.service.signed_in !== true || !s.address) return { line: "Not set up yet" };
-  return { line: "Ready to join when invited" };
+  return { line: `Ready to join when invited. ${s.name} doesn't announce itself, so tell people it takes notes.` };
 }
 
 /** The step the owner is on; undefined once set up, when only a lost sign-in asks for them again. */
