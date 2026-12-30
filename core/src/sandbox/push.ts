@@ -186,8 +186,8 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
       const earlier = new Set((await git.publishes(repo, remoteBefore, [baseBefore], 0)).files);
       const delta = await git.publishes(repo, head, [remoteBefore], 0);
       // A path this push touches counts unless merging the default branch brought it in unchanged: it changed between the
-      // merge base the branch had before and the one it has now, the branch had not changed it before, and head took the
-      // merged default's version as it is.
+      // merge base before and the one now, the branch had not changed it before, and head takes the merged default's
+      // version (that merge base, not a later default tip — so a push's own matching change stays reviewed) as it is.
       let kept = delta.files;
       if (mb && baseBefore && mb !== baseBefore && (await git.descends(repo, baseBefore, mb))) {
         const [upstream, resolved] = await Promise.all([git.publishes(repo, mb, [baseBefore], 0), git.publishes(repo, head, [mb], 0)]);
