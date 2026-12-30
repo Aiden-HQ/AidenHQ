@@ -805,6 +805,56 @@ test("a preserved scope still retires when the owner's ingestion policy no longe
     },
   ), 30_000);
 
+test("a preserved scope another policy still needs stays even when its own declaration is filtered out", () =>
+  run(
+    {
+      scopes: [{ scope: "keep:a", retire: "keep", requiredBy: ["intake"] }],
+    },
+    async (s, v) => {
+      await s.connect();
+      await s.idle("keep:a");
+      // One listing declares keep:a for bulk ingest only; an incomplete overlapping listing preserves it for intake.
+      v.calls.scopes = async () => ({ scopes: [{ scope: "keep:a", retire: "keep", requiredBy: [] }], preserve: [{ scope: "keep:a", requiredBy: ["intake"] }] });
+      await s.api.reconcile(s.w.ws, "test", "acct");
+      expect((await s.scope("keep:a")).state).toBe("live");
+      // A complete listing that no longer needs it retires it as bulk-dropped.
+      v.calls.scopes = async () => [{ scope: "keep:a", retire: "keep", requiredBy: [] }];
+      await s.api.reconcile(s.w.ws, "test", "acct");
+      expect((await s.scope("keep:a")).state).toBe("retired");
+    },
+  ), 30_000);
+
+test("a scope missed by an incomplete first listing still owes Day 0 when a later listing declares it", () =>
+  run(
+    {
+      historyDays: 7,
+      scopes: [
+        { scope: "c1", retire: "keep", requiredBy: ["intake"] },
+        { scope: "c2", retire: "keep", requiredBy: ["intake"] },
+      ],
+    },
+    async (s, v) => {
+      const t0 = s.now().getTime();
+      v.add("c1", "old1", t0 - 3 * DAY);
+      v.add("c2", "old2", t0 - 3 * DAY);
+      const declared = [...v.scopes];
+      v.calls.scopes = async () => ({ scopes: declared.filter((d) => d.scope === "c1"), preserve: [{ scope: "c2", requiredBy: ["intake"] }] });
+      await s.connect();
+      const activation = new Date((await s.w.q("select live_since from core.source_accounts where source = 'test' and account = 'acct'"))[0].live_since);
+      const floor = new Date(activation.getTime() - 7 * DAY).toISOString();
+      expect(new Date((await s.scope("c1")).baseline_from).toISOString()).toBe(floor);
+      expect(await s.scope("c2")).toBeUndefined();
+      // The listing recovers: c2 is declared and still owes the account's Day-0 window.
+      v.calls.scopes = async () => declared;
+      await s.api.reconcile(s.w.ws, "test", "acct");
+      expect(new Date((await s.scope("c2")).owed_from).toISOString()).toBe(floor);
+      expect(new Date((await s.scope("c2")).baseline_from).toISOString()).toBe(floor);
+      await s.settled("c2");
+      const old2 = (await s.w.q("select body->>'day0' as day0, body->>'recovered' as recovered from events.log where source = 'test' and body->>'id' like '%old2'"))[0];
+      expect(old2).toEqual({ day0: "true", recovered: "true" });
+    },
+  ), 30_000);
+
 test("rate limit honours Retry-After, and plain failures in a row back off from the cadence, doubling", () =>
   run({}, async (s, v) => {
     await s.connect();

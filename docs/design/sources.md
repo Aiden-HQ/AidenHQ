@@ -69,7 +69,9 @@ behind or has a gap.
   no window: its first read is a silent baseline from 1970-01-01, never a Day-0 owed walk, and `baseline_from` records the
   start it used; a disconnect partway through that baseline keeps its last page, and the reconnect resumes it before
   reading the gap. A scope the vendor created during a gap (`ScopeDecl.created` after activation) still owes from its
-  creation, as news, whichever history mode it declares; a scope only newly kept starts silent at now. An account pause owes
+  creation, as news, whichever history mode it declares; a scope only newly kept starts silent at now. An incomplete first
+  listing leaves Day 0 open: a scope it missed still owes the account's history window when a later listing declares it,
+  and a full listing settles Day 0. An account pause owes
   from coverage. A connector says what its own feed could not prove with `sources.gap({scopes?, from?})`. A reconnect keeps
   activation and bumps the account's listing `epoch`: a scope listing taken before it retires nothing.
 - **Doorbell.** A pulled source whose vendor pushes to a local queue (an adapter's `updateFeed`: Telegram, WhatsApp), written

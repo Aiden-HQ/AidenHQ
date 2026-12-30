@@ -873,11 +873,12 @@ async function reconcileScopesNow(deps: Pick<SourcesDeps, "store" | "calls" | "n
   return deps.store.tx(async (tx) => {
     // Rechecked under the account lock, so a listing that was in flight never undoes a disconnect. `no key update`, since a
     // pass's scope write key-share locks the account (foreign key) while it holds the scope: `for update` deadlocked with it.
-    const acct = await tx.query("select disconnected_at, live_since, epoch from core.source_accounts where workspace_id = $1 and source = $2 and account = $3 for no key update", [ws, source, account]);
+    const acct = await tx.query("select disconnected_at, live_since, epoch, day0_pending from core.source_accounts where workspace_id = $1 and source = $2 and account = $3 for no key update", [ws, source, account]);
     if (!acct.rowCount) return refuse("unknown_account", `no account ${account} for source ${source}`);
     if (!o.disconnect && acct.rows[0]?.disconnected_at != null) return refuse("disconnected", "the account was disconnected");
     const fresh = o.disconnect || Number(acct.rows[0]?.epoch ?? 0) === epoch0;
     const activation = acct.rows[0]?.live_since instanceof Date ? acct.rows[0].live_since : null;
+    const day0 = o.first === true || acct.rows[0]?.day0_pending === true;
     const refused = o.claim ? await o.claim(tx) : undefined;
     if (refused) return refused;
     await tx.query("update core.source_accounts set epoch = epoch + 1 where workspace_id = $1 and source = $2 and account = $3", [ws, source, account]);
@@ -909,17 +910,30 @@ async function reconcileScopesNow(deps: Pick<SourcesDeps, "store" | "calls" | "n
       const created = d.created ? new Date(d.created) : null;
       // An all-history scope skips the Day-0 owed walk, but a scope the vendor created after activation still owes from
       // its creation: those rows are news, not the silent baseline before activation.
-      const owed = historyDays !== HISTORY_ALL_DAYS && o.first && activation && historyDays > 0 ? new Date(activation.getTime() - historyDays * DAY) : !s && created && activation && created > activation ? created : undefined;
+      const day0Floor = day0 && historyDays !== HISTORY_ALL_DAYS && activation && historyDays > 0 ? new Date(activation.getTime() - historyDays * DAY) : undefined;
+      // A scope the vendor created after activation owes from its creation. Otherwise a scope first declared while Day 0 is
+      // open — including one an incomplete first listing missed — owes the account's history window; one already declared
+      // keeps its baseline.
+      const owed = !s && created && activation && created > activation ? created : day0Floor && (!s || s.baselineFrom === null) ? day0Floor : undefined;
       await transition(tx, ws, key, s, { kind: "declared", retire: d.retire, historyDays, everyMs: d.everyMs ?? src.decl.everyMs, ...(owed ? { owe: owed } : {}) }, { decl: src.decl, now });
     }
     if (scoped) return undefined;
+    // A full, complete listing settles Day 0. An incomplete one leaves it open so a scope it missed still gets the account's
+    // history debt when a later listing declares it.
+    if (!o.disconnect && fresh) {
+      const pending = preserve.length > 0 && day0;
+      if (pending !== (acct.rows[0]?.day0_pending === true)) {
+        await tx.query("update core.source_accounts set day0_pending = $4 where workspace_id = $1 and source = $2 and account = $3", [ws, source, account, pending]);
+      }
+    }
     // A stale listing applies what it declares and retires nothing.
     for (const scope of rows.map((r) => String(r.scope)).filter((sc) => fresh && !keptNames.has(sc))) {
       const declared = declaredNames.has(scope);
       const matches = preservedEntries(scope, preserve);
       // A preserved scope whose policy is unknown, or still needs it, keeps its state. One the owner's policy no longer needs
-      // retires as bulk-dropped, keeping its rows.
-      if (!declared && matches.some((entry) => entry.requiredBy === undefined || required(entry.requiredBy, rule, scope.split(":")[0]))) continue;
+      // retires as bulk-dropped, keeping its rows. A declaration filtered out by the owner's policy does not override a
+      // preserved policy that still needs the scope.
+      if (matches.some((entry) => entry.requiredBy === undefined || required(entry.requiredBy, rule, scope.split(":")[0]))) continue;
       const key = keyOf(src, account, scope);
       const s = await loadScope(tx, ws, key, { lock: true });
       // Dropped by the bulk rule: stop and keep the rows. No longer declared at all: retire as the source asked.
@@ -1046,9 +1060,10 @@ export async function connectAccount(deps: SourcesDeps, ws: WorkspaceId, source:
   if (!held.rowCount) return refuse("unknown_source", `source ${source} has no schema in this workspace`);
   // Activation is the first connect's: a reconnect keeps it (its gap is owed, not forgotten) and moves the listing epoch, so a
   // listing taken before it never retires what the reconnect declares.
-  // Day 0 belongs to the account until its first listing has declared a scope: a first connect whose listing failed is still first.
+  // Day 0 belongs to the account until a full listing completes: an incomplete first listing leaves the account's Day 0 open,
+  // so scopes a later reconcile discovers still owe the initial history window.
   const { rows } = await deps.store.pool.query(
-    `insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, $2, $3, $4)
+    `insert into core.source_accounts (workspace_id, source, account, live_since, day0_pending) values ($1, $2, $3, $4, true)
      on conflict (workspace_id, source, account) do update set disconnected_at = null, epoch = core.source_accounts.epoch + 1
      returning not exists (select 1 from core.source_scopes s where s.workspace_id = $1 and s.source = $2 and s.account = $3) as first`,
     [ws, source, account, deps.now()],
