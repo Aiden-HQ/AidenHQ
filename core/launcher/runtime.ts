@@ -67,13 +67,16 @@ export type LaunchInputs = {
 /** A process run in a box: its streams and how it ended (null: killed or never started). */
 export type ExecStream = { stdin: Writable; stdout: Readable; stderr: Readable; exit: Promise<number | null>; kill(): void };
 
+/** A box as its runtime holds it: what `exec` names it by (never a later box's), its image as named and as resolved, and its mounts (a named volume by its name, a bind by its path). */
+type BoxDetail = { id: string; image: string; imageId: string; mounts: { source: string; target: string }[] };
+
 /** A box that ended, for the kernel's reconciler to look now. */
 export type Ended = { name: string; id: string; gen: number; kind: string; exitCode: number | null };
 
 export interface Runtime {
   // gVisor is `runsc`; an untrusted app runs only there.
   readonly runtimeClass: string;
-  // false: the runtime has no Docker networks or volumes to clean up (a pod's storage is its run folder on the claim).
+  // false: the runtime has no Docker networks to clean up and no images to inventory.
   readonly networks?: false;
   start(i: LaunchInputs): Promise<void>;
   list(sandbox?: string): Promise<Box[]>;
@@ -86,6 +89,11 @@ export interface Runtime {
   resolveDigest(ref: string): Promise<string>;
   // `changed`: something may want a sweep (a server's launcher sweeps on it; a hosted one sweeps on a timer).
   ended(signal?: AbortSignal, changed?: () => void): AsyncIterable<Ended>;
+  // undefined: the runtime has no answer for it (the box is gone).
+  inspect(name: string): Promise<BoxDetail | undefined>;
+  // What `inspect` names a box on this image by; undefined when the image is not here.
+  imageId(ref: string): Promise<string | undefined>;
+  volumes: Volumes;
   disk(): Promise<{ free: number; total: number }>;
   images(): Promise<string[]>;
   // The image is here to start from, pulled if missing (a runtime that pulls at start leaves this out).
@@ -96,6 +104,25 @@ export interface Runtime {
   runners?: Runners;
   // The `name:address` entries a page canary's browser resolves the gate by (a server makes it a network of its own).
   canaryHosts?(): Promise<string[]>;
+}
+
+/** Where a script reads its `input`. */
+export const SCRIPT_INPUT = "/aidenhq-input";
+
+/** A short `sh` script on one named volume, in a box of its own with no network and no other mount but `input` (a file on the launcher's disk, read-only). */
+export type VolumeScript = { name: string; image: string; user: string; volume: string; target: string; script: string; args?: string[]; input?: string; timeoutMs: number; signal?: AbortSignal };
+
+/** The runtime's named volumes (an agent's workspace, the shared package cache). */
+export interface Volumes {
+  exists(name: string): Promise<boolean>;
+  // A running box mounts it.
+  inUse(name: string): Promise<boolean>;
+  // One already gone counts as removed; one a box still mounts is RuntimeFailed.
+  remove(name: string): Promise<void>;
+  // Runs to its end; the exit code is null when it was stopped, by `signal` or its time limit, and it is gone either way.
+  run(s: VolumeScript): Promise<{ exitCode: number | null; output: string }>;
+  // A script of this name runs, one an earlier launcher started included.
+  running(name: string): Promise<boolean>;
 }
 
 /** Apps on a runtime: each generation its own workload (a hosted one) or containers (Docker) and address. Their boxes are in `list` (kind `app`). */

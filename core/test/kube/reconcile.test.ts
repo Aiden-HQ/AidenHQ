@@ -182,9 +182,12 @@ describe("holds", () => {
   test("the platform pauses and resumes with the ops key; the record's pause clears once the record does", async () => {
     const w = make();
     await w.rec.reconcile();
+    // A box, and a script on its volume.
+    for (const part of ["box", "volume"]) await w.k.create("pods", { apiVersion: "v1", kind: "Pod", metadata: { name: `a-${part}`, labels: { "aidenhq.ai/owner": "host", "aidenhq.ai/part": part } } });
     const r = await call(w, "POST", "/hold", { owner: "operator", reason: "kill switch" }, "ops");
     expect(r.status).toBe(200);
     await w.rec.paused();
+    expect([await w.k.get("pods", "a-box"), await w.k.get("pods", "a-volume")]).toEqual([null, null]);
     expect(w.k.must("deployments", "kernel").spec.replicas).toBe(0);
     expect((await call(w, "POST", "/resume", { owner: "operator" }, "ops")).status).toBe(200);
     expect(w.k.must("deployments", "kernel").spec.replicas).toBe(1);

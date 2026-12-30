@@ -3,15 +3,14 @@ import { statfsSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { z } from "zod";
 import { type AppStats, Hint, LABEL, endedLine } from "./protocol.ts";
-import { type Box, type Ended, type ExecStream, type LaunchInputs, type Runtime, RuntimeFailed } from "./runtime.ts";
+import { type Box, type Ended, type ExecStream, type LaunchInputs, Problem, type Runtime, RuntimeFailed, SCRIPT_INPUT, type Volumes } from "./runtime.ts";
 
 export type Result = { exitCode: number | null; timedOut: boolean; stdout: string; stderr: string };
 
 // `max` keeps only the last bytes of each stream, for output a box controls (its logs).
-// `stdin`: an open descriptor the command reads as its input.
-export function exec(cmd: string, args: string[], o: { timeoutMs?: number; max?: number; stdin?: number } = {}): Promise<Result> {
+export function exec(cmd: string, args: string[], o: { timeoutMs?: number; max?: number } = {}): Promise<Result> {
   return new Promise((resolve) => {
-    const c = spawn(cmd, args, { stdio: [o.stdin ?? "ignore", "pipe", "pipe"] });
+    const c = spawn(cmd, args, { stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "", stderr = "", timedOut = false;
     const t = setTimeout(() => ((timedOut = true), c.kill("SIGKILL")), o.timeoutMs ?? 60_000);
     const keep = (s: string) => (o.max !== undefined && s.length > o.max ? s.slice(-o.max) : s);
@@ -22,7 +21,7 @@ export function exec(cmd: string, args: string[], o: { timeoutMs?: number; max?:
   });
 }
 
-export const docker = (args: string[], o: { timeoutMs?: number; max?: number; stdin?: number } = {}) => exec("docker", args, o);
+export const docker = (args: string[], o: { timeoutMs?: number; max?: number } = {}) => exec("docker", args, o);
 
 // A `docker run` may pull its image first.
 export const RUN_MS = 10 * 60_000;
@@ -171,7 +170,41 @@ const parsed = (line: string): unknown => {
   }
 };
 const refusedBy = (r: Result) => r.exitCode !== 0 && !r.stderr.includes("No such container");
+const Detail = z.tuple([z.object({ Id: z.string(), Image: z.string(), Config: z.object({ Image: z.string() }), Mounts: z.array(z.object({ Type: z.string(), Name: z.string().optional(), Source: z.string().optional(), Destination: z.string() })) })]);
 const DockerEvent = z.object({ Action: z.string(), Actor: z.object({ ID: z.string(), Attributes: z.record(z.string(), z.string()) }) });
+
+/** A server's named volumes: Docker's own, a script on one of them a short container that mounts nothing else and has no network. */
+function dockerVolumes(runtimeClass: string): Volumes {
+  const running = async (filter: string) => (await docker(["ps", "-q", "--filter", filter])).stdout.trim() !== "";
+  return {
+    exists: async (name) => (await docker(["volume", "inspect", name])).exitCode === 0,
+    inUse: (name) => running(`volume=${name}`),
+    // Docker refuses a volume a container (even a stopped one) still mounts.
+    async remove(name) {
+      const r = await docker(["volume", "rm", name]);
+      if (r.exitCode !== 0 && !/no such volume/i.test(r.stderr)) throw new RuntimeFailed(r.stderr.trim());
+    },
+    running: (name) => running(`name=${name}`),
+    async run(s) {
+      if ((await docker(["image", "inspect", s.image])).exitCode !== 0) throw new Problem(400, "no_image", `${s.image} is not in Docker`);
+      const rm = () => docker(["rm", "-f", s.name]);
+      const stop = () => void rm();
+      // Made before it starts, so a stop that arrives in between finds it too.
+      const made = await docker(["create", "--rm", "--name", s.name, "--network", "none", `--runtime=${runtimeClass}`, "--user", s.user, "-v", `${s.volume}:${s.target}`, ...(s.input ? ["-v", `${s.input}:${SCRIPT_INPUT}:ro`] : []), "--entrypoint", "sh", s.image, "-c", s.script, "sh", ...(s.args ?? [])]);
+      if (made.exitCode !== 0) return { exitCode: made.exitCode, output: made.stderr.trim() };
+      s.signal?.addEventListener("abort", stop);
+      try {
+        if (s.signal?.aborted) return { exitCode: null, output: "stopped" };
+        const r = await docker(["start", "-a", s.name], { timeoutMs: s.timeoutMs });
+        return { exitCode: r.exitCode, output: (r.stderr || r.stdout).trim() };
+      } finally {
+        s.signal?.removeEventListener("abort", stop);
+        // One cut off at its limit is still running: stopped before the volume is let go.
+        await rm();
+      }
+    },
+  };
+}
 
 /** Today's runtime: the Docker CLI on the launcher's socket. `state` is the folder whose disk `disk()` reports; `members`,
  *  the containers besides the sandbox's own whose starts and ends a sweep answers. */
@@ -267,6 +300,17 @@ export function dockerRuntime(o: { runtimeClass: string; state: string; startMs:
         if (!signal?.aborted) await new Promise((r) => setTimeout(r, 1000));
       }
     },
+    async inspect(name) {
+      const r = await docker(["inspect", "--type", "container", name]);
+      if (r.exitCode !== 0) return undefined;
+      const [c] = Detail.parse(JSON.parse(r.stdout));
+      return { id: c.Id, image: c.Config.Image, imageId: c.Image, mounts: c.Mounts.map((m) => ({ source: (m.Type === "volume" ? m.Name : m.Source) ?? "", target: m.Destination })) };
+    },
+    async imageId(ref) {
+      const r = await docker(["image", "inspect", "-f", "{{.Id}}", ref]);
+      return r.exitCode === 0 ? r.stdout.trim() || undefined : undefined;
+    },
+    volumes: dockerVolumes(o.runtimeClass),
     async disk() {
       const s = statfsSync(o.state);
       return { free: Number(s.bavail) * Number(s.bsize), total: Number(s.blocks) * Number(s.bsize) };

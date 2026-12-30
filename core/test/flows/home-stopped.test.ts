@@ -109,7 +109,13 @@ test("a request in a chat an agent opened is answered where it was asked and sho
   await failsOn(l, chat, 1, "request");
   const sent = await l.q("select body from events.log where kind = 'notice.owner' and body->>'kind' = 'reply'");
   expect(sent.map((r) => z.object({ via: z.string() }).parse(r.body).via)).toEqual(["slack"]);
-  expect(await home()).toEqual([expect.objectContaining({ kind: "failed", task: { id: chat } })]);
+  const shown = await home();
+  // Home was once empty here on CI (30 December 2026), cause unknown: what it reads is shown.
+  if (!shown.length) {
+    const [state] = await l.q("select to_jsonb(t) as task, (select jsonb_agg(p) from core.pending p where p.task_id = t.id) as pending, (select jsonb_agg(wi) from core.work_items wi where wi.task_id = t.id) as items, (select jsonb_agg(n) from core.inputs n where n.task_id = t.id) as inputs from core.tasks t where t.id = $1", [chat]);
+    throw new Error(`the failed chat is not on Home: ${JSON.stringify(state)}`);
+  }
+  expect(shown).toEqual([expect.objectContaining({ kind: "failed", task: { id: chat } })]);
 }, 60_000);
 
 test("the settler's parked settle tasks show as one row that names no one, through other runs that succeed", async () => {

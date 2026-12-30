@@ -20,6 +20,8 @@ export const NET_LABEL = "aidenhq.ai/net";
 export const APP_ROLE = "app";
 export const CANARY_ROLE = "canary";
 export const RUNNER_ROLE = "runner";
+/** A one-shot script on a named volume: no network at all, DNS included. */
+export const VOLUME_ROLE = "volume";
 /** On an app's pods: its run id (the gate's app door admits these). */
 export const APP_LABEL = "aidenhq.ai/app";
 /** An app generation's wanted state (`up`, `down`): what a pause or a node move stopped comes back only when it was up. */

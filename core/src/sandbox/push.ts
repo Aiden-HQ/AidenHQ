@@ -153,7 +153,8 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
   }
 
   // Everything the push decision reads, fresh: the repo still in scope, the staged head, the branch's tip, and the
-  // publish rules over what the push changes, against the default branch and the branch's tip.
+  // publish rules over what the push changes: the branch's whole change against the default branch's merge base when new,
+  // else the change it adds against the branch's tip.
   // `rules`: the same rules over fresh ownership facts, for the last look inside the push queue.
   // `owner`: the repo is listed to take agent work as the owner's sign-in; `from`: the commit its API commit lands on (the tip, else the merge base).
   type Plan = { remoteBefore: string | null; bases: (string | null)[]; files: string[]; diff: string; cut: boolean; parts: Part[]; owner: boolean; from: string | null; rules(facts: Awaited<ReturnType<PublishFacts["facts"]>>): Part[] };
@@ -173,15 +174,39 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
     if (fork) return fork;
     const defaultBranch = await d.codeHost.defaultBranch(repo);
     const mb = await git.mergeBase(repo, head, defaultBranch);
+    const defaultTip = await git.resolve(repo, `refs/heads/${defaultBranch}`);
+    // A new branch counts its whole change against the default branch's merge base; a push onto an existing branch counts
+    // only what it adds against the branch's remote tip, not the branch's pre-existing commits.
+    let changes: { files: string[]; diff: string; cut: boolean };
+    if (!remoteBefore) {
+      changes = await git.publishes(repo, head, [mb], DIFF_MAX);
+    } else {
+      const baseBefore = await git.mergeBase(repo, remoteBefore, defaultBranch);
+      // Paths the branch itself changed before this push: one the head puts back as the default has it is still reviewed.
+      const earlier = new Set((await git.publishes(repo, remoteBefore, [baseBefore], 0)).files);
+      const delta = await git.publishes(repo, head, [remoteBefore], 0);
+      // A path this push touches counts unless merging the default branch brought it in unchanged: it changed between the
+      // merge base before and the one now, the branch had not changed it before, and head takes the merged default's
+      // version (that merge base, not a later default tip — so a push's own matching change stays reviewed) as it is.
+      let kept = delta.files;
+      if (mb && baseBefore && mb !== baseBefore && (await git.descends(repo, baseBefore, mb))) {
+        const [upstream, resolved] = await Promise.all([git.publishes(repo, mb, [baseBefore], 0), git.publishes(repo, head, [mb], 0)]);
+        const merged = new Set(upstream.files);
+        const own = new Set(resolved.files);
+        kept = delta.files.filter((f) => !merged.has(f) || earlier.has(f) || own.has(f));
+      }
+      // The paths always count for the publish rules; only the patch text is capped, and pathspecs are chunked so a large
+      // push stays under the command-line size limit.
+      let diff = "";
+      let cut = false;
+      for (let i = 0; i < kept.length && !cut; i += 100) {
+        const d = await git.publishes(repo, head, [remoteBefore], DIFF_MAX - diff.length, kept.slice(i, i + 100));
+        diff += d.diff;
+        cut = d.cut;
+      }
+      changes = { files: kept, diff, cut };
+    }
     const bases = [mb, ...(remoteBefore && remoteBefore !== mb ? [remoteBefore] : [])];
-    const [own, defaultTip] = await Promise.all([git.publishes(repo, head, [mb], DIFF_MAX), git.resolve(repo, `refs/heads/${defaultBranch}`)]);
-    // The branch's own earlier changes that the head no longer differs from the default branch in (put back as the default has
-    // them) are still reviewed. Only paths the branch itself changed count: a merge of the default branch brings in changes
-    // nobody on this branch wrote, which neither review nor size should carry.
-    const earlier = remoteBefore ? (await git.publishes(repo, remoteBefore, [await git.mergeBase(repo, remoteBefore, defaultBranch)], 0)).files.filter((f) => !own.files.includes(f)) : [];
-    // The paths always count for the publish rules; only the patch text is capped.
-    const back = remoteBefore && earlier.length ? await git.publishes(repo, head, [remoteBefore], Math.max(0, DIFF_MAX - own.diff.length), earlier) : undefined;
-    const changes = back ? { files: [...own.files, ...back.files], diff: own.diff + back.diff, cut: own.cut || back.cut } : own;
     const instanceRepo = d.scope.instanceRepo(), productRepo = d.scope.productRepo();
     const state = {
       agentsOrgs: d.scope.agentsOrgs(),
@@ -307,6 +332,7 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
         if (needsReview(again.parts, prepared) !== prepared.reviewed) return { outcome: "failed", error: "the push's review tier changed since it was prepared: push again" };
         if (again.remoteBefore !== remoteBefore) return { outcome: "failed", error: `branch moved: ${branch} is at ${again.remoteBefore ?? "nothing"}, not ${remoteBefore ?? "nothing"}: merge the remote branch in and publish again` };
         if (JSON.stringify(again.bases) !== JSON.stringify(prepared.bases)) return { outcome: "failed", error: "what the push changes moved since it was prepared (the default branch moved): push again" };
+        if (prepared.reviewed && (again.cut || again.diff !== prepared.diff)) return { outcome: "failed", error: "the push's reviewed diff changed since it was prepared (the default branch moved): push again" };
         if (again.owner !== Boolean(prepared.owner)) return { outcome: "failed", error: `whether ${repo} is published as the owner's sign-in (${OWNER_REPOS_SETTING}) changed since this push was prepared: publish again` };
         let token = "";
         if (again.owner) {

@@ -123,7 +123,8 @@ function killHard() {
   if (!proc) return;
   const kids = sh("pgrep", ["-P", String(proc.pid)]).split("\n").filter(Boolean);
   proc.kill(9);
-  for (const k of kids) process.kill(Number(k), "SIGKILL");
+  // One of its short docker calls may have ended since: `kill` passes over it.
+  spawnSync("kill", ["-9", ...kids]);
   proc = undefined;
 }
 

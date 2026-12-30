@@ -12,7 +12,8 @@ One install per person: one namespace (`aidenhq-<handle>`), one release, one `da
 | Role, ServiceAccount `host` | chart | the only Kubernetes token in the namespace; this namespace only |
 | NetworkPolicies, board HTTPRoute, quota | chart | `networkPolicies.enabled: false` when the platform brings its own; `networkPolicies.moduleNetworks` lists the modules whose services reach each other (`aidenhq.ai/net`) |
 | Postgres, kernel, gate, module services | host | rendered from the same plan compose writes (`core/src/updater/compose.ts`), labelled `aidenhq.ai/owner=host` |
-| box pods (session, check, job, claude, runner) | host's launcher (`core/src/kube/launcher.ts`: the launcher's own control and box servers) | `core/src/kube/runtime.ts`; a runner pod runs the release's `ci-runner` image, its start file in a Secret of its own; the launcher's image scans are not on this host yet; no box starts while the instance is held |
+| box pods (session, check, job, claude, runner) | host's launcher (`core/src/kube/launcher.ts`: the launcher's own control and box servers) | `core/src/kube/runtime.ts`; a runner pod runs the release's `ci-runner` image, its start file in a Secret of its own; the launcher's image and host scans are not on this host yet: a scan reports both as not inventoried and still covers its repository; no box starts while the instance is held |
+| volumes | host's launcher | `core/src/kube/volumes.ts`: an agent's workspace and the shared package cache are folders under `volumes/` on `data`. A trim, the cache's cap and a file written into or removed from a workspace each run as a one-shot pod of the box's image and user that mounts that one folder (and the file, read-only): no capability, token or network, ten minutes at most (one for a file), none while the instance is held. The host removes a workspace itself once no running pod mounts it |
 | apps | host's launcher | `core/src/kube/apps.ts`: each generation one Deployment and one Service `app--<run>-g<gen>` (the gate's table names it); a start stops the serving generation and keeps it at zero replicas for a restore; secrets are the generation's own Secret; `/data` and compose volumes are folders under `apps/<run>/` on `data`, removed with the app. One-service apps only: an app with compose services beside its main one is refused. A `user` given by name (`node`, `app:app`) is read once per image digest by a short pod of the app's own image (`id`, `getent`; gVisor, no token, no volumes, 60 s) and kept in the host's state; the Deployment runs as that uid and gid, and a name the image does not know is refused. A pulled image's tag is resolved at its registry (`core/src/kube/registry.ts`); image VOLUMEs are not kept as volumes. A job rendering an app at its own address is refused (a static policy cannot pair one job with one app): render its shared address |
 | app routes | host | `core/src/kube/routes.ts`: one HTTPRoute per hostname the gate serves (each exposed app's door, shared hosts, My apps, the module door), to `gate:3130`, on `gateway.parentRefs`; a name not exactly one label under `<handle>.<domain>`, or with a label over 63 characters, is refused with an alert; PR previews are off |
 | builds | the platform's build broker (`builds.brokerUrl`) | `core/src/kube/builds.ts`: app images (`/app-builds`) are uploaded and built by the broker with the host's projected token (audience `aidenhq-builds`); `ready` names the pushed `repo@sha256:…`; a lost answer is asked again |
@@ -23,7 +24,8 @@ but the host mounts a token; no pod has an `fsGroup` (the host's init container 
 
 Labels the platform's policies select on: `app.kubernetes.io/component` (`host`, `kernel`, `gate`, `postgres`,
 `oneshot`, or a module service's name) and `aidenhq.ai/role` on the host's other pods: `job` (boxes), `app` (apps),
-`canary` (a page canary's browser) and `runner` (CI runners). The gate runs with `GATE_POOL=policy`: the chart's policies are
+`canary` (a page canary's browser), `runner` (CI runners) and `volume` (a one-shot script on a named volume, which
+reaches nothing: a platform rule that opens DNS to every pod must leave out `canary` and `volume`). The gate runs with `GATE_POOL=policy`: the chart's policies are
 how its doors tell callers apart (3131 admits pods labelled `aidenhq.ai/app`, 3132 the kernel and `aidenhq.ai/role=canary`: a page render's or canary's browser).
 
 ## Ports
@@ -91,5 +93,5 @@ the host start on a new node: its start applies the recorded release again with 
 
 `deploy/helm/core/tests/render.sh` (CI job `helm-core`) renders the chart with Polygon's values through `kubeconform
 -strict` and asserts no `fsGroup`, kept claims, the token only in the host, the board route to `kernel:3000`, the
-policies for 3130/3131/3132/9464/8300 (a render's or canary's browser reaching only 3132, apps their own edges), the build token and app routes' Gateway, `paused` reaching the host, gVisor and the sandbox class. The host and runtime are
+policies for 3130/3131/3132/9464/8300 (a render's or canary's browser reaching only 3132, a volume script nothing, apps their own edges), the build token and app routes' Gateway, `paused` reaching the host, gVisor and the sandbox class. The host and runtime are
 tested against an in-memory Kubernetes API (`core/test/kube/`). A real-cluster run is the milestone, not CI.
