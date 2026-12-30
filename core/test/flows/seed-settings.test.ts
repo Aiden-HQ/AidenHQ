@@ -9,7 +9,7 @@ const db = await withDb();
 afterAll(() => db.drop());
 await db.owner.tx((tx) => tx.query("insert into core.workspaces (id) values ($1)", [randomUUID()]));
 const env = { DATABASE_URL: db.url };
-const hosted = { exposure: "gateway", login: "oidc", oidc_issuer: "https://idp.example.com", oidc_client_id: "client", oidc_owner_subject: "sub-1", oidc_redirect_uri: "https://auth.example.com/callback", slack_events: "http", primer_platform_domain: "aidenhq.example.com" };
+const hosted = { exposure: "gateway", login: "oidc", oidc_issuer: "https://idp.example.com", oidc_client_id: "client", oidc_owner_subject: "sub-1", oidc_redirect_uri: "https://auth.example.com/callback", slack_events: "http", primer_platform_domain: "aidenhq.example.com", owner_email: "Sam@example.com" };
 
 test("seeded once; an owner's later edit is kept; an undeclared key is refused", async () => {
   const first = await seedSettings(env, hosted);
@@ -21,5 +21,7 @@ test("seeded once; an owner's later edit is kept; an undeclared key is refused",
   const again = await seedSettings(env, hosted);
   expect(Object.values(again).every((v) => v === "kept")).toBe(true);
   expect(await read("slack_events")).toBe("socket");
+  // The owner the platform names exists once, so their first OIDC sign-in has an account to bind to.
+  expect((await db.owner.pool.query("select email, name, role from core.users")).rows).toEqual([{ email: "sam@example.com", name: "Sam", role: "owner" }]);
   await expect(seedSettings(env, { not_a_setting: 1 })).rejects.toThrow("not_a_setting is not a declared setting");
 });

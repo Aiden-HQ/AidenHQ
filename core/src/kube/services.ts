@@ -155,8 +155,8 @@ function podOf(name: string, raw: Service, ctx: RenderCtx): { template: Record<s
       ...(svc.read_only ? { readOnlyRootFilesystem: true } : {}),
       ...(noNewPrivs ? { allowPrivilegeEscalation: false } : {}),
       ...(dropAll ? { capabilities: { drop: ["ALL"] } } : {}),
-      // gVisor releases since 20261130 apply a pod's seccomp profile inside the sandbox, refusing a program's own sandbox.
-      ...(isolated ? { seccompProfile: { type: "Unconfined" } } : {}),
+      // No seccompProfile, ever: gVisor applies one inside the sandbox, where it refuses a browser's own; and Pod Security `baseline`
+      // refuses an explicit Unconfined.
     },
   };
   const nets = svc.networks;

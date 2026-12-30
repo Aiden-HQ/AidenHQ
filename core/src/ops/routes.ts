@@ -140,9 +140,9 @@ export function mountOps(http: Http, d: OpsDeps): void {
     const { rows } = await d.store.pool.query("select connection, account from core.connection_accounts where workspace_id = $1 order by connection, account", [d.ws]);
     const accounts = rows.map((r) => z.object({ connection: z.string(), account: z.string() }).parse(r));
     const steps: Record<string, "ok" | "pending" | "operator"> = {};
-    const host = d.updater ? d.updater.offboard().then((r): "ok" | "operator" => ("ok" in r ? "ok" : "operator"), (): "pending" => "pending") : undefined;
     await Promise.all(accounts.map(async (a) => void (steps[`${a.connection}/${a.account}`] = await revokeOne(a.connection, a.account))));
-    if (host) steps.host = await host;
+    // Last: the mark stops every workload, the connections' services and this kernel with them.
+    if (d.updater) steps.host = await d.updater.offboard().then((r) => ("ok" in r ? "ok" : "operator"), () => "pending");
     return { steps };
   }
 

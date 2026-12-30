@@ -294,6 +294,7 @@ async function dumpScript(moves: "once" | "always") {
   const reads = join(bin, "reads");
   writeFileSync(reads, "");
   stub("psql", moves === "once" ? `echo x >> ${reads}; [ "$(wc -l < ${reads})" -ge 2 ] && echo '["app","new"]' || echo '["app"]'` : `echo x >> ${reads}; echo "[\"app$(wc -l < ${reads} | tr -d ' ')\"]"`);
+  stub("pg_isready", "true");
   stub("pg_dump", "echo dump");
   stub("pg_restore", "test -s \"$2\"");
   stub("pg_dumpall", "echo 'CREATE ROLE app;'");

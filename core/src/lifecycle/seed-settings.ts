@@ -1,9 +1,10 @@
 // `aidenhq settings seed`: a hosted install's first settings, given by its platform (the chart's values), saved once with the
 // install's authority. Each is saved on its own against revision 0, so a setting anyone has saved since (the owner's later edit)
-// is kept, never overwritten. The official modules' declarations come from the image's own manifests (a module's setting such as
+// is kept, never overwritten. With `login: oidc` it also makes the owner (`owner_email`). The official modules' declarations come from the image's own manifests (a module's setting such as
 // `primer_platform_domain` is seeded before the kernel ever loads it); a key nobody declares fails loudly.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { z } from "zod";
 import { parseManifest, type Manifest } from "@aidenhq/core-sdk";
 import { WorkspaceId } from "../kinds/index.ts";
 import { createSettings, manifestFacts, NO_MODULES, type ModuleFacts } from "../settings/index.ts";
@@ -58,6 +59,11 @@ export async function seedSettings(env: Env, values: Record<string, unknown>): P
       else if (r.code === "stale_base") out[key] = "kept";
       else throw new Error(`settings seed: ${key}: ${r.why}`);
     }
+    // An OIDC install has no first run to make its owner: the person the platform names is it, bound to the provider's subject at their
+    // first sign-in.
+    const email = z.email().safeParse(values.owner_email);
+    if (values.login === "oidc" && email.success)
+      await store.pool.query("insert into core.users (workspace_id, email, name, role) select $1, lower($2), split_part($2, '@', 1), 'owner' where not exists (select 1 from core.users where workspace_id = $1 and role = 'owner')", [ws, email.data]);
     return out;
   } finally {
     await store.close();

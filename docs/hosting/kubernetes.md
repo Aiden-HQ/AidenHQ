@@ -52,7 +52,7 @@ manifest's exact bytes), `release.sha256` (its hash: the host refuses anything e
 key is a vault name imported once (a `__` in a key becomes `/`, as a Secret key cannot hold one: `secrets__slack__slack_client_id` is the vault's `secrets/slack/slack_client_id`, where the Slack module reads it): `oidc_client_secret`, `relay_key`, `ops_key`, `metrics_key`, `openrouter_key`, the Slack app's
 names); `settings` (core settings saved once with install authority, e.g. `exposure: gateway`, `login: oidc`, `oidc_*`,
 `owner_email`, and official modules' own such as `slack_events: http` and `primer_platform_domain` (Primer's callback then returns to the board's own https host); an owner's later edit
-is kept); `paused`; `gateway` (its `parentRefs` take the board's and every app's route); `builds.brokerUrl`. The host makes its own keys once (`aidenhq-host-keys`). A LimitRange gives every container
+is kept; with `login: oidc`, `owner_email` is the owner's account, made with them); `paused`; `gateway` (its `parentRefs` take the board's and every app's route); `builds.brokerUrl`. The host makes its own keys once (`aidenhq-host-keys`). A LimitRange gives every container
 the quota's limits when it names none.
 
 ## First boot and upgrades
