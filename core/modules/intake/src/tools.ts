@@ -114,20 +114,53 @@ async function meetingTasks(host: HostApi["host"], ev: Ev, cache: MeetingLookup)
 
 type OwnerTodos = { owner_tasks?: OwnerTask[]; owner_tasks_more?: number };
 
-/** Bounds a `data` object to `max` characters: entries that fit whole stay (a long string is clipped), the rest are left out. */
+/**
+ * Bounds a `data` object to `max` characters: entries that fit whole stay, a long string is clipped, an array keeps the whole
+ * entries that fit and counts the rest in `<key>_omitted`; anything else is left out.
+ */
 function fitData(data: Record<string, unknown>, max: number): { data: Record<string, unknown>; cut: boolean } {
   if (JSON.stringify(data).length <= max) return { data, cut: false };
   const out: Record<string, unknown> = {};
+  // A cut array's `<key>_omitted` count is carried on its key, so counts add up when the budget halves again.
+  const counters = new Set(Object.keys(data).flatMap((k) => (Array.isArray(data[k]) ? [`${k}_omitted`] : [])));
+  const keyLen = (key: string) => JSON.stringify(key).length + 1;
+  // The JSON length of `{ ...out, [key]: <value> }` up to the value: the object so far, the comma, and `"key":`.
+  const opened = (key: string) => JSON.stringify(out).length - 1 + (Object.keys(out).length ? 1 : 0) + keyLen(key);
   for (const [k, v] of Object.entries(data)) {
-    const room = max - JSON.stringify({ ...out, [k]: null }).length;
-    if (room <= 4) continue;
-    const raw = JSON.stringify(v ?? null);
-    if (raw.length <= room) {
-      out[k] = v;
-    } else if (typeof v === "string") {
-      let end = v.length;
-      while (end > 0 && JSON.stringify(v.slice(0, end)).length > room) end = Math.floor(end * 0.75);
-      if (end > 0) out[k] = v.slice(0, end);
+    if (counters.has(k)) continue;
+    const prefix = opened(k);
+    if (Array.isArray(v)) {
+      const moreKey = `${k}_omitted`;
+      const prior = typeof data[moreKey] === "number" ? data[moreKey] : 0;
+      const counterLen = (omitted: number) => (omitted > 0 ? 1 + keyLen(moreKey) + String(omitted).length : 0);
+      let kept = 0;
+      let entries = 0;
+      for (const entry of v) {
+        const len = JSON.stringify(entry ?? null).length;
+        const next = kept + 1;
+        // `[...]` with whole entries: brackets, entries, commas between them, the omitted count and the closing brace.
+        if (prefix + 2 + entries + len + (next > 1 ? next - 1 : 0) + counterLen(prior + (v.length - next)) + 1 > max) break;
+        kept = next;
+        entries += len;
+      }
+      const omitted = prior + (v.length - kept);
+      if (kept > 0 || prefix + 2 + counterLen(omitted) + 1 <= max) {
+        out[k] = v.slice(0, kept);
+        if (omitted > 0) out[moreKey] = omitted;
+      } else if (omitted > 0) {
+        // No room for the list itself: still name how many entries were left out when the count fits.
+        const countOnly = JSON.stringify(out).length - 1 + (Object.keys(out).length ? 1 : 0) + keyLen(moreKey) + String(omitted).length + 1;
+        if (countOnly <= max) out[moreKey] = omitted;
+      }
+    } else {
+      const raw = JSON.stringify(v ?? null);
+      if (prefix + raw.length + 1 <= max) {
+        out[k] = v;
+      } else if (typeof v === "string") {
+        let end = v.length;
+        while (end > 0 && prefix + JSON.stringify(v.slice(0, end)).length + 1 > max) end = Math.floor(end * 0.75);
+        if (end > 0) out[k] = v.slice(0, end);
+      }
     }
   }
   return { data: out, cut: true };

@@ -71,7 +71,7 @@ async function coreTask(x: HostWorld, o: { markers: string[]; key?: string; evid
 /** A task Meetings files for one meeting action: label `meeting-action`, filer `meetings`, and the meeting origin in its evidence. */
 async function meetingTask(
   x: HostWorld,
-  o: { key?: string; at?: string | null; title?: string; labels?: string[]; filer?: string; origin?: Record<string, unknown> | null; closed?: boolean } = {},
+  o: { key?: string; at?: string | null; title?: string; labels?: string[]; filer?: string; origin?: Record<string, unknown> | null; closed?: boolean; counterparty?: { name?: string; address?: string } } = {},
 ): Promise<{ id: string; number: number }> {
   const key = o.key ?? `meeting:m1:${randomUUID()}`;
   const origin = o.origin === null ? null : { connection: "meetings", account: "", conversation: "m1", ...(o.at === null ? {} : { at: o.at ?? "2026-12-06T09:00:00Z" }), ...o.origin };
@@ -83,7 +83,7 @@ async function meetingTask(
       authority: "external",
       markers: [`source:meetings:${key}`],
       labels: o.labels ?? ["meeting-action"],
-      file: { key, filer: o.filer ?? "meetings", ...(origin ? { evidence: { origin } } : {}) },
+      file: { key, filer: o.filer ?? "meetings", ...(origin || o.counterparty ? { evidence: { ...(origin ? { origin } : {}), ...(o.counterparty ? { counterparty: o.counterparty } : {}) } } : {}) },
     }),
   );
   if (o.closed) await x.tx((w) => close(w, id, "done", { kind: "system" }));
@@ -340,6 +340,51 @@ test("a heavy item and an owner page with many to-dos still fit one tool result,
   const ownerPage = pages.find((p) => p.items.some((i) => i.item === "slack:owner-note"));
   expect(ownerPage?.owner_tasks?.length).toBeGreaterThan(0);
   expect(ownerPage?.owner_tasks_more).toBeGreaterThanOrEqual(10);
+}, 60_000);
+
+test("shrinking event data keeps the whole data.files entries that fit and counts the rest as omitted", async () => {
+  h = await fresh();
+  const files = Array.from({ length: 300 }, (_, i) => ({ key: `slack:C1:1796309000.000100:F${i}`, name: `attachment-${i}.pdf` }));
+  // Cut across shrinking rounds, the attachment list keeps whole entries and its omitted count adds up.
+  await seedItem(h, "slack:files", { connection: "slack", resource: "C1", id: "C1:1796309000.000100", kind: "message", author: "U1", text: "please review the attached files", data: { files }, at: T0 }, "slack:C1:1796309000.000100");
+  const reply = (await tool(h, "intake_items", {})).ok as { items: Record<string, unknown>[] };
+  expect(JSON.stringify(reply).length).toBeLessThanOrEqual(16_000);
+  const item = reply.items.find((i) => i.item === "slack:files");
+  expect(item?.fields_truncated).toContain("data");
+  const data = item?.data as { files: { key: string; name: string }[]; files_omitted: number };
+  expect(data.files.length).toBeGreaterThan(0);
+  expect(data.files.length).toBeLessThan(files.length);
+  expect(data.files).toEqual(files.slice(0, data.files.length));
+  expect(data.files_omitted).toBe(files.length - data.files.length);
+}, 60_000);
+
+test("a truncated open_waiting counts what it left out and a Meetings obligation is reused by its filing marker", async () => {
+  h = await fresh();
+  const party = "dana@acme.com";
+  // The Meetings obligation is created first, so it is the oldest and the one the cut drops: the page still counts it.
+  const meetingKey = "meeting:m1:contract";
+  await meetingTask(h, { key: meetingKey, title: "Dana: send the contract", labels: ["waiting-on"], counterparty: { name: "Dana", address: party } });
+  const keys: string[] = [];
+  for (let i = 0; i < 80; i++) {
+    const key = `intake:ob:${"k".repeat(32)}:${i}`;
+    keys.push(key);
+    const t = await coreTask(h, { markers: [`source:gmail:${i}`], key, evidence: { counterparty: { address: party } } });
+    await h.q("update core.tasks set labels = $2 where id = $1", [t.id, ["waiting-on"]]);
+  }
+  const itemId = "google_workspace:owner@example.com:ob1";
+  await seedItem(h, itemId, { connection: "google_workspace", resource: "owner@example.com", id: "owner@example.com:ob1", kind: "message", author: party, author_name: "Dana", text: "Any update on the contract?", parties: [party], at: T0 }, "gmail:ob1");
+  const read = (await tool(h, "intake_items", {})).ok as { items: Record<string, unknown>[] };
+  const item = read.items.find((i) => i.item === itemId);
+  const listed = (item?.open_waiting ?? []) as { key: string; task: string; party: string }[];
+  expect(listed.length).toBeGreaterThan(0);
+  expect(listed.length).toBeLessThan(keys.length + 1);
+  expect(item?.open_waiting_more).toBe(keys.length + 1 - listed.length);
+  expect(listed.every((w) => w.party === party)).toBe(true);
+  expect(listed.map((w) => w.key)).not.toContain(meetingKey);
+  // Recovered from its `meeting:` filing marker (`task_list` label `waiting-on`, then `task_get`), the cut obligation joins without a duplicate.
+  const decided = (await tool(h, "intake_decide", { decisions: [{ item: itemId, outcome: "waiting", waiting: [{ title: "Dana: the contract", same: meetingKey }] }] })).ok;
+  expect(decided).toMatchObject({ decided: 1 });
+  expect(await ops(h, itemId)).toEqual([expect.objectContaining({ op: "attach", onto: meetingKey })]);
 }, 60_000);
 
 test("the owner's emoji is judged on a message whose to-do is open, and dropped anywhere else", async () => {
