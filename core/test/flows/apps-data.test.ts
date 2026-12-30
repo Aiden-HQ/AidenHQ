@@ -318,21 +318,35 @@ test("an app reaches no apps tool through its calls: the apps connection opens n
 const message = (a: DataWorld, channel: string, ts: string, text: string, baseline = false) =>
   a.db.owner.pool.query("insert into src_test.message (workspace_id, channel_id, ts, user_id, text, baseline, deleted) values ($1, $2, $3, 'U1', $4, $5, false)", [a.ws, channel, ts, text, baseline]);
 
-test("a source nobody set up says so beside its empty answer, and only while its saved copy is off", async () => {
+test("a source nothing here fills says so beside its empty answer; one an app or a saved copy fills never does", async () => {
   const a = await dataWorld();
+  const reader = a.as("reader-bot");
   const q = (sql: string) => a.read("warehouse_query", { sql }) as Promise<{ rows: unknown[]; note?: string }>;
-  // As an agent meets it: through the view, or through the catalog.
-  for (const sql of ["select count(*)::int as n from src_test.messages", "select relname from pg_stat_all_tables where schemaname = 'src_test'"]) expect((await q(sql)).note).toContain("a choice, not a fault");
-  expect(((await a.read("source_new", { view: "src_test.messages" }, a.as("reader-bot"))) as { note?: string }).note).toContain("src_test holds nothing");
-  expect(await a.fails(() => a.read("source_new", { view: "src_test.messages", channels: ["C9"] }, a.as("reader-bot")))).toContain("a choice, not a fault");
-  expect((await q("select 1 as one")).note).toBeUndefined();
-  // Rows, or a copy that is on and still empty (which may be a real fault), are never explained away.
-  await a.q("insert into core.connections (workspace_id, name, module, transport, status, bulk_ingest) select workspace_id, coalesce(connection, 'kept'), module, '{\"kind\":\"http\"}', 'connected', true from core.source_schemas where schema = 'src_test' on conflict (workspace_id, name) do update set bulk_ingest = true");
-  expect((await q("select count(*)::int as n from src_test.messages")).note).toBeUndefined();
-  await a.q("update core.connections set bulk_ingest = false");
-  expect((await q("select count(*)::int as n from src_test.messages")).note).toContain("a choice");
-  await message(a, "C1", "1", "first");
-  expect((await q("select count(*)::int as n from src_test.messages")).note).toBeUndefined();
+  const count = async () => (await q("select count(*)::int as n from src_test.messages")).note;
+  await a.db.owner.pool.query("delete from src_test.message");
+  // The tracker app reads this source, so the kernel fills it: empty, it may be a real fault.
+  expect(await count()).toBeUndefined();
+  const [app] = await a.q("select decl->'sources' as sources from core.apps where name = 'tracker'");
+  const sources = (v: unknown) => a.q("update core.apps set decl = jsonb_set(decl, '{sources}', $1) where name = 'tracker'", [JSON.stringify(v)]);
+  await sources([]);
+  try {
+    // As an agent meets it: through the view, or through the catalog.
+    expect(await count()).toContain("a choice, not a fault");
+    expect((await q("select relname from pg_stat_all_tables where schemaname = 'src_test'")).note).toContain("src_test holds nothing");
+    expect(((await a.read("source_new", { view: "src_test.messages" }, reader)) as { note?: string }).note).toContain("src_test holds nothing");
+    expect(await a.fails(() => a.read("source_new", { view: "src_test.messages", channels: ["C9"] }, reader))).toContain("a choice, not a fault");
+    expect((await q("select 1 as one")).note).toBeUndefined();
+    // A saved copy that is on, or rows it still holds, are never explained away.
+    const bulk = (on: boolean) => a.q("insert into core.connections (workspace_id, name, module, transport, status, bulk_ingest) values ($1, 'apps', 'tracker', '{\"kind\":\"http\"}', 'connected', $2) on conflict (workspace_id, name) do update set bulk_ingest = $2", [a.ws, on]);
+    await bulk(true);
+    expect(await count()).toBeUndefined();
+    await bulk(false);
+    expect(await count()).toContain("a choice");
+    await message(a, "C1", "1", "first");
+    expect(await count()).toBeUndefined();
+  } finally {
+    await sources(app?.sources);
+  }
 });
 
 test("the warehouse reads as the agents' reader, and each agent keeps its own cursor", async () => {

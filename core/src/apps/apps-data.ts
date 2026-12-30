@@ -4,8 +4,8 @@ import { randomBytes } from "node:crypto";
 import { APP_BODY_CAP, APP_REQUEST_MAX, type AppRequest, AppRequestRefused, type AppPort, AppResponse } from "../../launcher/protocol.ts";
 import type { AttemptRef, WorkspaceId } from "../kinds/index.ts";
 import { accessView, GATE_HEADER, HostRefused, knownRoles, setRole, type LiveCall, type LoadedModule, type ModuleHost, type Vault } from "../modhost/index.ts";
-import { notKept, type warehouseReader } from "../sources/index.ts";
-import { lockAppRole, type Store } from "../store/index.ts";
+import type { warehouseReader } from "../sources/index.ts";
+import { lockAppRole, type Store, type Tx } from "../store/index.ts";
 import { agentProbes, authorize, checkRead, METHODS } from "./app-api.ts";
 import { appGone, firstDeployPending } from "./app-gone.ts";
 import { errText } from "../kinds/index.ts";
@@ -23,6 +23,8 @@ export type AppsData = {
   // The gate's pass door: the one way the kernel's own requests reach an app.
   door: AppDoor;
   reader: ReturnType<typeof warehouseReader>;
+  /** The source schemas among these that are empty because nothing on this install writes them. */
+  notKept(tx: Tx, named: string[]): Promise<string[]>;
   /** Writes and removes a bounded export file in the calling attempt's own workspace; absent when no launcher runs. */
   workspace?: WorkspaceFiles;
   /** Rechecks the caller's authority before and after the export file is written. */
@@ -366,7 +368,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
     const not_kept = named.length && left > 0 ? await Promise.race([d.store
       .tx(async (tx) => {
         await tx.query("select set_config('statement_timeout', $1, true)", [`${left}ms`]);
-        return notKept(tx, d.ws, named);
+        return d.notKept(tx, named);
       })
       .catch(() => []), Bun.sleep(left).then(() => [])]) : [];
     return { rows, not_kept };

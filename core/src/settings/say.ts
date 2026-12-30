@@ -81,6 +81,6 @@ export async function sayChange(tx: Tx, ws: WorkspaceId, effective: Effective[],
   const plain = (e: Effective) => (exact(e.before) && exact(e.after)) || (e.key.startsWith("module:") && !/\bsource\b/.test(JSON.stringify([e.before, e.after])));
   return {
     title,
-    rows: [...said.map((s) => row(only ? "Change" : s.label, s.value, effective.every(plain))), ...said.flatMap((s) => (s.doc ? [row(only ? "What it is" : `What “${s.label}” is`, s.doc)] : [])), ...(quote ? [row("You asked", quote)] : [])],
+    rows: [...said.map((s) => row(only ? "Change" : s.label, s.value, effective.every((e) => plain(e) && outline(e.before) !== outline(e.after)))), ...said.flatMap((s) => (s.doc ? [row(only ? "What it is" : `What “${s.label}” is`, s.doc)] : [])), ...(quote ? [row("You asked", quote)] : [])],
   };
 }

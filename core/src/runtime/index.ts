@@ -23,7 +23,7 @@ import { sourceReplayOps, sourceReplayToolRow, SOURCE_REPLAY } from "./source-re
 import { zoneOr } from "../schedule/index.ts";
 import { fallbackReplyAllowed, isSummonReply, reactions, reactTarget, replyChainFor, settleSummon, spawnSettle, startRouter, summonReplyTo } from "../conversation/index.ts";
 import { z } from "zod";
-import { fedEntries, applySchema, recordConnection, accountsHandler, connectAccount, disconnectAccount, owe, oweAccountTx, drainPasses, dueNow, sourceStep, pausePasses, wake, spawnAccountsSync, mountWebhooks, push, reconcileAll, reconcileScopes, replay, replayEnvelopes, resync, scopesRowsGone, sourceReader, sourcesRetention, warehouseReader, startListeners, type LoadedSource, type SourceCalls, type SourceCoverage, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via , type Summon } from "../sources/index.ts";
+import { fedEntries, notKept, applySchema, recordConnection, accountsHandler, connectAccount, disconnectAccount, owe, oweAccountTx, drainPasses, dueNow, sourceStep, pausePasses, wake, spawnAccountsSync, mountWebhooks, push, reconcileAll, reconcileScopes, replay, replayEnvelopes, resync, scopesRowsGone, sourceReader, sourcesRetention, warehouseReader, startListeners, type LoadedSource, type SourceCalls, type SourceCoverage, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via , type Summon } from "../sources/index.ts";
 import type { AgentCalls, AgentInbox, AgentRuns, GatewayDeps, GitCache } from "../sandbox/index.ts";
 import { migrate, openStore, workspaces, type Store, type Tx } from "../store/index.ts";
 import { appEffectKey, createWrites, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
@@ -537,6 +537,7 @@ export async function startCore(
           ...(deps.apps ? { apps: deps.apps } : {}),
           limits,
           reader: warehouseReader(schemaDeps),
+          notKept: async (tx, named) => (sd ? notKept(sd, tx, host.registry.ws, named) : []),
           writes: () => writes,
           closed: () => closing,
           ...(launcher ? { workspace: { write: (box, name, data) => launcher.workspace(box.sandbox, box.gen, name, data), remove: (box, name) => launcher.workspaceRemove(box.sandbox, box.gen, name) } } : {}),

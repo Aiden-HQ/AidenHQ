@@ -10,7 +10,7 @@ import { moduleEffectKey, type Writes } from "../writes/index.ts";
 import { appImages, joinedPulls, launcherBuilds } from "./app-images.ts";
 import { bindPreviewHostFns } from "./app-previews.ts";
 import { mountAppRequests } from "./app-requests.ts";
-import { bindAppDataHostFns, gateDoor, type AppDoor, type ExportAuthority, type WorkspaceFiles } from "./apps-data.ts";
+import { bindAppDataHostFns, gateDoor, type AppDoor, type AppsData, type ExportAuthority, type WorkspaceFiles } from "./apps-data.ts";
 import { bindAppHostFns, retireApps, type AppsHost } from "./apps.ts";
 
 export { type AppImages } from "./apps.ts";
@@ -27,6 +27,7 @@ export type AppsStart = {
   apps?: Pick<AppsHost, "port" | "images" | "dataDir" | "toolsUrl" | "identityKeys" | "appUrl" | "jobs" | "renderImage" | "lookup" | "agentsOrgs" | "watchMs" | "restoredLookMs" | "onFiling"> & { runWaitMs?: number; workspace?: WorkspaceFiles; door?: AppDoor };
   limits: LimitsOf;
   reader: ReturnType<typeof warehouseReader>;
+  notKept: AppsData["notKept"];
   // The kernel's writes once the engine has started them; a deploy filed before then is refused and filed again on the next tick.
   writes(): Writes | undefined;
   closed(): boolean;
@@ -91,7 +92,7 @@ async function bindApps(d: AppsStart, o: NonNullable<AppsStart["apps"]>) {
   };
   // An export file has nowhere to write without a workspace (tests, or a kernel with no computers): source_new stays the path.
   const workspace = o.workspace ?? d.workspace;
-  bindAppDataHostFns(host, { ws, store, vault: g.vault, port: o.port, door: o.door ?? gateDoor({ url: g.url, secret: () => gateSecret(g.vault) }), reader: d.reader, exportAuthority, ...(workspace ? { workspace } : {}), ...(o.runWaitMs === undefined ? {} : { runWaitMs: o.runWaitMs }) });
+  bindAppDataHostFns(host, { ws, store, vault: g.vault, port: o.port, door: o.door ?? gateDoor({ url: g.url, secret: () => gateSecret(g.vault) }), reader: d.reader, notKept: d.notKept, exportAuthority, ...(workspace ? { workspace } : {}), ...(o.runWaitMs === undefined ? {} : { runWaitMs: o.runWaitMs }) });
   return bound;
 }
 

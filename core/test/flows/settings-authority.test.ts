@@ -266,6 +266,8 @@ test("a change is approvable from its words only when they are exact: a moved or
   const moved = await said("forge_order", ["b", "c", "a"]);
   expect(moved?.value).toBe("From:\na\nb\nTo:\nb\nc\na");
   expect(moved?.whole).toBe(true);
+  // A real change whose two values read alike.
+  expect((await said("forge_name", "(empty)"))?.whole).toBe(false);
   expect((await said("forge_map", { "acme-prod": "x" }))?.whole).toBe(false);
   expect((await said("forge_name", "ac\u202Eme"))?.whole).toBe(false);
 });

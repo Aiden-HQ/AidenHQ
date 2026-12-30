@@ -369,8 +369,8 @@ export function coreTools(store: Store, ports: SettingsPorts, now: () => Date) {
       const r = await rateFor(tx, ref.ws, c.tool, parsed.changes, ref.agent, quote, quoteAt);
       if ("kind" in r) return r;
       // A recorded decision's change is the whole profile with one line merged: the line is what it says.
-      const line = c.tool === "record_decision" ? DecisionIn.safeParse(c.args).data?.decision.trim() : undefined;
-      const says = line === undefined ? await sayChange(tx, ref.ws, Effective.parse(r.effective), ctx.catalog, quote) : { title: "Record this decision of yours?", rows: [{ label: "Decision", value: line ?? "", whole: true }] };
+      const line = c.tool === "record_decision" ? DecisionIn.safeParse(c.args).data : undefined;
+      const says = line === undefined ? await sayChange(tx, ref.ws, Effective.parse(r.effective), ctx.catalog, quote) : { title: "Record this decision of yours?", rows: [{ label: "Decision", value: line.decision.trim(), whole: true }, ...(line.replaces ? [{ label: "In place of", value: line.replaces, whole: true }] : [])] };
       return { args: { changes: parsed.changes, bound: { rating: r.rating, actor: ref.agent, effective: r.effective, ownerAsked: quote !== undefined, ...(quote ? { quote } : {}), says } } };
     });
     if ("kind" in out) return out;

@@ -1133,20 +1133,18 @@ export async function bulkIngestOn(deps: Pick<SourcesDeps, "store">, ws: Workspa
 const NOT_KEPT = "That is the owner's choice, not a fault: empty tables are expected here and need no repair or settings change.";
 
 /**
- * The source schemas among `named` that hold nothing because nobody set them up: applied, no row, no scope that reads history,
- * and "Keep a saved copy" off for its connection. With it on, an empty source is a gap or a fault, never named here.
+ * The source schemas among `named` that hold nothing because nothing here writes them: no saved copy, and no feature or app that
+ * needs one of their tables (`writesOf`). A source something does write and that is empty is a gap or a fault, never named here.
  */
-export async function notKept(q: RowsQuery, ws: WorkspaceId, named: readonly string[]): Promise<string[]> {
-  if (!named.length) return [];
-  const { rows } = await q.query(
-    `select c.source, c.schema from core.source_schemas c where c.workspace_id = $1 and c.schema = any($2::text[])
-       and not exists (select 1 from core.source_scopes s where s.workspace_id = c.workspace_id and s.source = c.source and s.state <> 'retired' and s.history_days <> 0)
-       and not exists (select 1 from core.connections n where n.workspace_id = c.workspace_id and n.bulk_ingest
-         and (n.name = c.connection or (c.connection is null and n.module = c.module))) order by c.schema`,
-    [ws, named],
-  );
+export async function notKept(deps: Pick<SourcesDeps, "needs" | "source">, tx: Tx, ws: WorkspaceId, named: readonly string[]): Promise<string[]> {
+  const { rows } = await tx.query("select source, schema from core.source_schemas where workspace_id = $1 and schema = any($2::text[]) order by schema", [ws, named]);
   const out: string[] = [];
-  for (const r of rows) if ((await sourceEmpty(q, ws, String(r.source))).empty) out.push(String(r.schema));
+  for (const r of rows) {
+    const src = deps.source(String(r.source));
+    if (!src) continue;
+    const writes = await writesOf(deps, tx, ws, src);
+    if (!src.decl.tables.some((t) => writes(t.name)) && (await sourceEmpty(tx, ws, src.decl.name)).empty) out.push(String(r.schema));
+  }
   return out;
 }
 

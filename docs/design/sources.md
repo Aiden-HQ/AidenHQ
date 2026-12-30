@@ -117,10 +117,10 @@ behind or has a gap.
   coverage the source copies. When a connected source declares that hint and has no stored scope that walks history yet,
   the connection's saved copy in its Board details (even with no scope rows) says warehouse ingest has nothing to copy yet, names
   those settings and links the module's Settings tab.
-- **A source nobody set up.** A source's tables exist from its first load, so with "Keep a saved copy" off and no scope that
-  walks history they are empty for good. `warehouse.read` names each such schema a statement mentions (`not_kept`), and the
-  warehouse tools say beside the answer that this is the owner's choice, not lost data. With the switch on, an empty source
-  is never explained away.
+- **A source nobody set up.** A source's tables exist from its first load, so with "Keep a saved copy" off and no enabled
+  feature or app that needs one of them they are empty for good. `warehouse.read` names each such schema a statement mentions (`not_kept`), and the
+  warehouse tools say beside the answer that this is the owner's choice, not lost data. An empty source that something here
+  writes is never explained away.
 
 ## Conventions
 
