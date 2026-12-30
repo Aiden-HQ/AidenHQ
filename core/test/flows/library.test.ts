@@ -96,6 +96,35 @@ for (const h of headers) {
   }, 60_000);
 }
 
+test("a legacy-only library ports its module.yaml into a protocol 2 manifest, and refuses a legacy routine the schema cannot express", async () => {
+  const legacy = "name: library\ntitle: Library\ndescription: The agents' own skills and routines.\nroutines:\n  review-sweep:\n    title: Sweep\n    agent: ui-reviewer\n    description: Sweep, then close this task.\n    schedules:\n      - cron: '0 9 * * *'\n        label: morning\n  review-daily:\n    title: Daily\n    agent: ui-reviewer\n    description: Read the notes, then close this task.\n    schedules:\n      - schedule: every day at 10am\n        timezone: null\n        label: null\n  review-none:\n    title: No schedule\n    agent: ui-reviewer\n    description: Read only on an event.\n    schedules: null\n";
+  const r = await libraryRig({ files: { "modules/library/module.yaml": legacy } });
+  const ok = await r.change({ kind: "skill", name: "owner-taste", text: SKILL }, ADD_SKILL);
+  expect(ok.kind).toBe("ok");
+  expect(await r.manifest()).toMatchObject({
+    protocol: 2,
+    version: "1.0.0",
+    core: "^3.0.0",
+    name: "library",
+    title: "Library",
+    description: "The agents' own skills and routines.",
+    routines: {
+      "review-sweep": { title: "Sweep", agent: "ui-reviewer", description: "Sweep, then close this task.", schedules: [{ schedule: "0 9 * * *", label: "morning" }] },
+      "review-daily": { title: "Daily", agent: "ui-reviewer", description: "Read the notes, then close this task.", schedules: [{ schedule: "0 10 * * *" }] },
+      "review-none": { title: "No schedule", agent: "ui-reviewer", description: "Read only on an event." },
+    },
+    agent_skills: { "ui-reviewer": ["library.owner-taste"] },
+  });
+  expect(await r.tree()).toEqual(["modules/library/PLAN.md", "modules/library/manifest.yaml", "modules/library/skills/owner-taste/SKILL.md"]);
+
+  const bad = await libraryRig({ files: { "modules/library/module.yaml": legacy.replace("    schedules:\n", "    wake: live\n    schedules:\n") } });
+  const out = await bad.change({ kind: "skill", name: "owner-taste", text: SKILL }, ADD_SKILL);
+  expect(refusal(out)).toBe("bad_library");
+  expect(out.why).toContain("review-sweep");
+  expect(out.why).toContain("wake");
+  expect(await bad.tree()).toEqual(["modules/library/module.yaml"]);
+}, 90_000);
+
 test("a routine key with `_` is accepted, and another agent's routine under the same key is still theirs", async () => {
   const r = await libraryRig();
   const routine = { kind: "routine_def", key: "improve_note", routine: { title: "Improve note", description: "Read the taste skill and add a line.", schedules: [{ schedule: "0 9 * * 1" }] } };
@@ -120,6 +149,26 @@ test("an existing bare library routine owned by the caller is edited in place, w
     },
   });
   expect(await r.at("modules/library/manifest.yaml")).not.toContain("ui-reviewer-inbox-cleanup-2h-weekdays");
+}, 90_000);
+
+test("an existing legacy library routine wins routine routing over the caller module's prefixed one", async () => {
+  const library = `name: library
+description: The agents' own skills and routines.
+routines:
+  improve_note:
+    title: Improve note
+    agent: ui-reviewer
+    description: Old description
+    schedules:
+      - schedule: '0 9 * * 1'
+`;
+  const r = await libraryRig({ module: "design", files: { "modules/design/manifest.yaml": DESIGN, "modules/library/module.yaml": library } });
+  const out = await r.change({ kind: "routine_def", key: "improve_note", routine: { title: "Improve note", description: "Library description moved.", schedules: [{ schedule: "0 20 * * 1" }] } });
+  expect(out.kind).toBe("ok");
+  // The legacy library is migrated and its routine edited in place; the caller module keeps its own routine.
+  expect(await r.manifest()).toMatchObject({ routines: { improve_note: { description: "Library description moved.", schedules: [{ schedule: "0 20 * * 1" }] } } });
+  expect(await r.manifest("design")).toMatchObject({ routines: { "ui-reviewer-improve_note": { description: "d" } } });
+  expect(await r.tree()).toEqual(["modules/library/PLAN.md", "modules/library/manifest.yaml"]);
 }, 90_000);
 
 test("an existing bare library routine with a long key is edited in place", async () => {
@@ -188,6 +237,7 @@ const refused: { title: string; changes: unknown[]; code: string; files?: Record
   { title: "deleting a routine that is not there", changes: [{ kind: "routine_def", key: "gone", delete: true }], code: "bad_routine" },
   { title: "an executable file in the library", changes: [ADD_SKILL], code: "library_unreadable", files: { "modules/library/manifest.yaml": STALE, "modules/library/run.sh": "x" }, exec: ["modules/library/run.sh"] },
   { title: "a binary file in the library", changes: [ADD_SKILL], code: "library_unreadable", files: { "modules/library/manifest.yaml": STALE, "modules/library/a.bin": Uint8Array.from([0xff, 0xfe, 0x00]) } },
+  { title: "a legacy library routine whose schedule cannot be expressed as cron", changes: [ADD_SKILL], code: "bad_library", files: { "modules/library/module.yaml": "name: library\ndescription: The agents' own skills and routines.\nroutines:\n  sweep:\n    title: Sweep\n    agent: ui-reviewer\n    description: Sweep, then close this task.\n    schedules:\n      - schedule: every other Tuesday at 9\n" } },
 ];
 // A refusal leaves the repository as it was, so the rows that need no files of their own share one rig.
 test("a library change is refused: another agent's list, a skill that is not the library's, a bad skill file, deleting a routine that is not there", async () => {
@@ -829,6 +879,58 @@ test("a library change on a local module whose running-pin commit is gone lands 
   const [prepared] = await h.q("select args from core.writes where workspace_id = $1 and connection = 'code' and tool = 'library_change' and args->>'from' = $2 order by created_at desc, id desc limit 1", [h.ws, missing]);
   expect(prepared?.args?.from).toBe(missing);
   expect(String(prepared?.args?.change ?? "")).toContain(`The running-pin commit ${missing} is unavailable in the instance repository`);
+}, 120_000);
+
+const LEGACY_LIBRARY = `name: library
+title: Library
+description: The agents' own skills and routines.
+routines:
+  a-improve_note:
+    title: Improve notes
+    agent: a
+    description: Read the notes, then improve them.
+    schedules:
+      - cron: '0 9 * * 1'
+        label: morning
+`;
+
+test("a library_change on a legacy-only library lands a protocol 2 manifest with its routines, drops module.yaml, and pins", async () => {
+  const { h, inst, base: a, at } = await pinWorld({
+    "modules/kit/manifest.yaml": KIT_MANIFEST(["one"], ["kit.tidy"]),
+    "modules/kit/agents/a/AGENTS.md": "# A\n\nKeep notes.\n",
+    "modules/kit/skills/tidy/SKILL.md": KIT_TIDY,
+    "modules/library/module.yaml": LEGACY_LIBRARY,
+  });
+  await pinAt(h, inst, "kit", a);
+  const writer = AgentId.parse((await h.q("select id from core.agents where workspace_id = $1 and key = 'a'", [h.ws]))[0]?.id);
+  await h.tx((t) => grant(t, writer, "code", "library_change"));
+  const landed = await toolCall(h, writer, "library_change", {
+    changes: [
+      { kind: "skill", name: "owner-taste", text: SKILL },
+      { kind: "skills", add: ["library.owner-taste"] },
+    ],
+    why: "the owner corrected me twice",
+  });
+  expect(landed.kind).toBe("ok");
+  expect(landed).not.toMatchObject({ result: { not_applied: expect.anything() } });
+  const landedCommit = landed.kind === "ok" && typeof landed.result === "object" && landed.result !== null && "commit" in landed.result ? String(landed.result.commit) : "";
+  expect(landedCommit).toMatch(/^[0-9a-f]{40}$/);
+  // The landing commit replaces module.yaml with the protocol 2 manifest and keeps the legacy routine.
+  const manifest = Bun.YAML.parse((await at("modules/library/manifest.yaml")) ?? "") as Record<string, unknown>;
+  expect(manifest).toMatchObject({
+    protocol: 2,
+    name: "library",
+    title: "Library",
+    description: "The agents' own skills and routines.",
+    routines: { "a-improve_note": { title: "Improve notes", agent: "a", description: "Read the notes, then improve them.", schedules: [{ schedule: "0 9 * * 1", label: "morning" }] } },
+    requires: ["kit"],
+    agent_skills: { a: ["library.owner-taste"] },
+  });
+  expect(await at("modules/library/module.yaml")).toBeUndefined();
+  expect(await at("modules/library/skills/owner-taste/SKILL.md")).toBeString();
+  // The module loads and pins at the landing commit.
+  expect(await moduleRow(h, "library")).toMatchObject({ state: "loaded", enabled: true, source: { sha: landedCommit } });
+  expect(h.host.registry.modules.has("library")).toBe(true);
 }, 120_000);
 
 test("a local module removed from main while its running-pin commit is gone still raises a drift incident", async () => {

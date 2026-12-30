@@ -1,6 +1,8 @@
-import { MANIFEST_HEADER, MODULE_API } from "@aidenhq/core-sdk";
+import { MANIFEST_HEADER, MODULE_API, parseManifest, Routine } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { isMap, type Refusal, refuse, type TreeEntry } from "../kinds/index.ts";
+import { cronProblem } from "../schedule/index.ts";
+import { scheduleCrons } from "./module-yaml-schedule.ts";
 
 // `code.library_change`: an agent's change to its own skills and routines, the kinds `skill`, `skills` and
 // `routine_def`, as a module proposal against the instance's local module `library` (propose.ts is the one path that changes
@@ -60,6 +62,86 @@ const withHeader = (m: Record<string, unknown>) => ({
   core: typeof m.core === "string" && !olderOnly(m.core) ? m.core : MANIFEST_HEADER.core,
 });
 
+const issueText = (error: z.ZodError): string =>
+  error.issues
+    .map((issue) => {
+      const at = issue.path.map(String).join(".") || "routine";
+      if (issue.code === "unrecognized_keys") return `${at}: unknown key${issue.keys.length === 1 ? "" : "s"} ${issue.keys.join(", ")}`;
+      return `${at}: ${issue.message}`;
+    })
+    .join("; ");
+
+/** A legacy `module.yaml` routine as a protocol 2 routine, or the refusal naming the field that cannot be expressed. */
+function moduleYamlRoutine(at: string, key: string, value: Record<string, unknown>): { routine: Record<string, unknown> } | Refusal {
+  const routine: Record<string, unknown> = { ...value };
+  if (value.schedules === null) delete routine.schedules;
+  if (value.schedules !== undefined && value.schedules !== null) {
+    if (!Array.isArray(value.schedules)) return refuse("bad_library", `${at} routine ${key} schedules must be a list: fix it in the instance repository first`);
+    const schedules: unknown[] = [];
+    for (const [i, schedule] of value.schedules.entries()) {
+      if (!isMap(schedule)) return refuse("bad_library", `${at} routine ${key} schedule ${i + 1} must be a map: fix it in the instance repository first`);
+      const entry: Record<string, unknown> = { ...schedule };
+      if (entry.timezone === null) delete entry.timezone;
+      if (entry.label === null) delete entry.label;
+      if ("cron" in entry) {
+        if ("schedule" in entry) return refuse("bad_library", `${at} routine ${key} schedule ${i + 1} names both cron and schedule: keep one as schedule`);
+        if (typeof entry.cron !== "string") return refuse("bad_library", `${at} routine ${key} schedule ${i + 1} cron must be a cron line: fix it in the instance repository first`);
+        entry.schedule = entry.cron;
+        delete entry.cron;
+      }
+      const when = entry.schedule;
+      if (typeof when !== "string" || cronProblem(when) === undefined) {
+        schedules.push(entry);
+        continue;
+      }
+      const converted = scheduleCrons(when);
+      if ("error" in converted) return refuse("bad_library", `${at} routine ${key} schedule ${i + 1} cannot be expressed in the protocol 2 manifest: ${JSON.stringify(when)} can't be said as cron (${converted.error})`);
+      const label = typeof entry.label === "string" && entry.label ? entry.label : undefined;
+      const bare = { ...entry };
+      if (typeof entry.label === "string") delete bare.label;
+      for (const [n, cron] of converted.crons.entries()) {
+        const next = converted.crons.length > 1 ? `${label ?? "schedule"}#${n + 1}` : label;
+        schedules.push({ ...bare, schedule: cron, ...(next === undefined ? {} : { label: next }) });
+      }
+    }
+    routine.schedules = schedules;
+  }
+  const parsed = Routine.safeParse(routine);
+  if (!parsed.success) return refuse("bad_library", `${at} routine ${key} cannot be expressed in the protocol 2 manifest: ${issueText(parsed.error)}`);
+  return { routine };
+}
+
+/** A legacy `module.yaml` library as the protocol 2 manifest that replaces it; every routine and field must map. */
+function moduleYamlLibrary(source: Record<string, unknown>): { manifest: Record<string, unknown> } | Refusal {
+  const at = `modules/${LIBRARY}/module.yaml`;
+  if (source.name !== undefined && source.name !== LIBRARY) {
+    return refuse("bad_library", `${at} names ${typeof source.name === "string" ? source.name : "no module"}, not ${LIBRARY}: fix it in the instance repository first`);
+  }
+  let routines: Record<string, unknown> | undefined;
+  if (source.routines !== undefined && source.routines !== null) {
+    if (!isMap(source.routines)) return refuse("bad_library", `${at} routines must be a map of routine key to routine: fix it in the instance repository first`);
+    routines = {};
+    for (const [key, value] of Object.entries(source.routines)) {
+      if (!isMap(value)) return refuse("bad_library", `${at} routine ${key} must be a map: fix it in the instance repository first`);
+      const converted = moduleYamlRoutine(at, key, value);
+      if (!("routine" in converted)) return converted;
+      routines[key] = converted.routine;
+    }
+  }
+  const rest = { ...source };
+  delete rest.routines;
+  const manifest = withHeader({
+    ...rest,
+    name: LIBRARY,
+    title: source.title ?? "Library",
+    description: source.description ?? "The agents' own skills and routines.",
+    ...(routines && Object.keys(routines).length ? { routines } : {}),
+  });
+  const parsed = parseManifest(manifest, "local");
+  if (!parsed.ok) return refuse("bad_library", `${at} cannot be expressed in the protocol 2 manifest: ${parsed.errors.join("; ").slice(0, 500)}`);
+  return { manifest };
+}
+
 /** The module's files (`module`, the library unless a routine's declaring module) with the caller's changes applied, or the refusal naming what is wrong. */
 export function applyLibrary(existing: Record<string, string> | undefined, caller: { key: string; module: string | null }, args: z.infer<typeof LibraryArgs>, module: string = LIBRARY): { files: Record<string, string>; plan: string } | Refusal {
   const files = { ...(existing ?? {}) };
@@ -72,9 +154,25 @@ export function applyLibrary(existing: Record<string, string> | undefined, calle
   }
   // Only the library may be created here: a local module already exists (its manifest declares the routine being edited).
   if (!isMap(parsed) && module !== LIBRARY) return refuse("bad_module", `modules/${module}/manifest.yaml is missing: fix it in the instance repository first`);
+  let migrated: Record<string, unknown> | undefined;
+  if (parsed === undefined && module === LIBRARY && files["module.yaml"] !== undefined) {
+    let source: unknown;
+    try {
+      source = Bun.YAML.parse(files["module.yaml"]);
+    } catch {
+      return refuse("bad_library", `modules/${LIBRARY}/module.yaml is not YAML: fix it in the instance repository first`);
+    }
+    if (!isMap(source)) return refuse("bad_library", `modules/${LIBRARY}/module.yaml is not a map: fix it in the instance repository first`);
+    const converted = moduleYamlLibrary(source);
+    if (!("manifest" in converted)) return converted;
+    migrated = converted.manifest;
+    delete files["module.yaml"];
+  }
   // The library's manifest is the kernel's own: a header it lacks, or a range only for older majors (written by a kernel of an
   // older major), is this kernel's; its own version and any other range are kept.
-  manifest = isMap(parsed) ? (module === LIBRARY ? withHeader(parsed) : parsed) : { ...MANIFEST_HEADER, name: LIBRARY, title: "Library", description: "The agents' own skills and routines." };
+  manifest =
+    migrated ??
+    (isMap(parsed) ? (module === LIBRARY ? withHeader(parsed) : parsed) : { ...MANIFEST_HEADER, name: LIBRARY, title: "Library", description: "The agents' own skills and routines." });
   const routines = isMap(manifest.routines) ? { ...manifest.routines } : {};
   const added = isMap(manifest.agent_skills) ? { ...manifest.agent_skills } : {};
   const lines: string[] = [];
@@ -150,8 +248,9 @@ export function applyLibrary(existing: Record<string, string> | undefined, calle
 
 /** The module a `routine_def` key resolves to: an existing library key named exactly, an explicit `<caller key>-...` key
  * in the caller's module, else the caller's joined `<caller key>-<key>` when its module declares it, else the library for a
- * new one. A manifest that is not YAML is refused rather than sent to the wrong module, where a routine would be duplicated. */
-export function routineModule(caller: { key: string; module: string | null }, key: string, callerManifest: string | undefined, libraryManifest: string | undefined): string | Refusal {
+ * new one. A manifest that is not YAML is refused rather than sent to the wrong module, where a routine would be duplicated.
+ * The library's file is its `manifest.yaml`, or its pre-protocol-2 `module.yaml` when no manifest exists. */
+export function routineModule(caller: { key: string; module: string | null }, key: string, callerManifest: string | undefined, libraryFile: { path: string; text: string } | undefined): string | Refusal {
   if (!caller.module || caller.module === LIBRARY) return LIBRARY;
   // No manifest, no local module: nothing declares the routine, so it is a new library routine.
   let callerRoutines: Record<string, unknown> | undefined;
@@ -165,12 +264,12 @@ export function routineModule(caller: { key: string; module: string | null }, ke
     callerRoutines = isMap(parsed) && isMap(parsed.routines) ? parsed.routines : undefined;
   }
   let libraryRoutines: Record<string, unknown> | undefined;
-  if (libraryManifest !== undefined) {
+  if (libraryFile !== undefined) {
     let parsed: unknown;
     try {
-      parsed = Bun.YAML.parse(libraryManifest);
+      parsed = Bun.YAML.parse(libraryFile.text);
     } catch {
-      return refuse("bad_library", `modules/${LIBRARY}/manifest.yaml is not YAML: fix it in the instance repository first`);
+      return refuse("bad_library", `${libraryFile.path} is not YAML: fix it in the instance repository first`);
     }
     libraryRoutines = isMap(parsed) && isMap(parsed.routines) ? parsed.routines : undefined;
   }
