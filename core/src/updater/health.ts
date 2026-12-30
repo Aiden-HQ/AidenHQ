@@ -1,6 +1,7 @@
 // The host health jobs (plan p7 Task 5), each run on its own interval by `serve`'s job list: disk every 15 minutes (the reserve
 // prune, then the disk condition below runs the ladder's tight rung, then the reserve alert if still low),
-// `/live` and the services watched every minute (an alert after 5 minutes down; Docker's restart policy does the restarting) and,
+// `/live` and the services watched every minute (an alert after 5 minutes down; Docker's restart policy does the restarting, and a
+// stopped Caddy is also started here) and,
 // when the owner gave a dead-man URL, a GET every 5 minutes while `/ready` is ok. They work while the kernel is down.
 import { z } from "zod";
 import { RESERVED } from "./compose.ts";
@@ -42,6 +43,8 @@ type HealthDeps = {
   ping(url: string): Promise<void>;
   /** The release's containers (the kernel's own is `live`'s): `core` marks the core's, as the module services are not. */
   services?(): Promise<{ name: string; running: boolean; core: boolean }[]>;
+  /** Starts Caddy's stopped container where that is safe; never throws. */
+  startCaddy?(): Promise<void>;
 };
 
 /**
@@ -212,7 +215,14 @@ export function createHealth(d: HealthDeps) {
         if (o.spooledBefore.delete(cause)) o.episodes.delete(cause);
         const since = stopped.get(x.name) ?? t;
         stopped.set(x.name, since);
-        if (t - since >= SERVICE_DOWN_MS) await raise(cause, String(since), `The ${x.name} service has been stopped for over 5 minutes. Docker restarts it unless it was stopped on purpose; check \`docker compose logs ${x.name}\`.`, x.core ? "critical" : undefined);
+        if (t - since >= SERVICE_DOWN_MS) {
+          const next = x.name === "caddy"
+            ? "The updater keeps trying to start it while the kernel runs; check `journalctl -u aidenhq-updater` and `docker compose logs caddy`."
+            : `Docker restarts it unless it was stopped on purpose; check \`docker compose logs ${x.name}\`.`;
+          await raise(cause, String(since), `The ${x.name} service has been stopped for over 5 minutes. ${next}`, x.core ? "critical" : undefined);
+        }
+        // Only Caddy: other stops can be on purpose (the launcher's firewall hold).
+        if (x.name === "caddy") await d.startCaddy?.();
       }
     },
     // Every 5 minutes while the kernel is ready; asked each minute, so a kernel briefly not ready is pinged once it is again.

@@ -2,7 +2,7 @@
 // ping): judged through the wired updater over a fake Docker, a fake HTTP world, a fake disk and a clock only the test moves.
 import { statSync } from "node:fs";
 import { expect, test } from "bun:test";
-import { machine, ok, type Reply } from "./wire-world.ts";
+import { failed, machine, ok, type Reply } from "./wire-world.ts";
 
 type Svc = { Service: string; State: string };
 const ps = (rows: Svc[]) => rows.map((r) => JSON.stringify(r)).join("\n");
@@ -183,6 +183,33 @@ test("a service stopped for 5 minutes is one incident per outage, resolved only 
   expect((await restarted.w.store.alerts()).at(-1)).toMatchObject({ id: `service:caddy:${since}:resolved`, kind: "resolved", cause: "service:caddy", episode: String(since) });
   await restarted.w.health.services();
   expect((await restarted.w.store.alerts()).filter((a) => a.kind === "resolved")).toHaveLength(1);
+});
+
+test("a stopped Caddy is started on each pass while the kernel runs, so a start that works on retry opens no incident; no other service is started", async () => {
+  let kernel = "exited";
+  let caddy = "exited";
+  let starts = 0;
+  const m = machine({
+    exec: (argv) => {
+      const at = argv.join(" ");
+      if (at.endsWith("ps --all --format json")) return ok(ps([{ Service: "kernel", State: kernel }, { Service: "caddy", State: caddy }, { Service: "launcher", State: "exited" }]));
+      if (at.endsWith("ps --all -q caddy")) return ok("c4ddy\n");
+      if (argv[1] !== "start") return undefined;
+      if (++starts === 1) return failed("failed to bind host port: cannot assign requested address");
+      caddy = "running";
+      return ok();
+    },
+  });
+  const started = () => m.ran.filter((c) => c.startsWith("docker start"));
+  await m.w.health.services();
+  expect(started()).toEqual([]);
+  kernel = "running";
+  for (let i = 0; i < 6; i++) {
+    m.minutes(1);
+    await m.w.health.services();
+  }
+  expect(started()).toEqual(["docker start c4ddy", "docker start c4ddy"]);
+  expect((await m.w.store.alerts()).map((a) => a.cause)).toEqual(["service:launcher"]);
 });
 
 test("a stopped service spooled before causes existed: running ends that outage, still stopped is raised as a new one", async () => {
