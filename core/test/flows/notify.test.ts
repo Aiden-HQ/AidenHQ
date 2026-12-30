@@ -632,6 +632,41 @@ test("an owner task that first blocks agent work pages once, and the digest says
   expect(String(digest?.text)).toMatch(/Still waiting on you: 1 item, the oldest for \d+ days?/);
 });
 
+// Each day is well past the other tests' clocks, so only the runs seeded for it fall in its last 24 hours.
+test("a day when many runs failed gets one digest line; a day under the thresholds, or of stops someone meant, gets none", async () => {
+  const { x } = await world();
+  await digestSent(x);
+  const agent = await x.agent("runner");
+  const task = await x.task(agent, { title: "Nightly" });
+  await x.settled(task);
+  const day = async (days: number, runs: [count: number, state: string, code: string | null, why?: string][]) => {
+    const morning = new Date();
+    morning.setUTCDate(morning.getUTCDate() + days);
+    morning.setUTCHours(10, 0, 0, 0);
+    const ended = new Date(morning.getTime() - 3_600_000);
+    for (const [count, state, code, why] of runs)
+      for (let i = 0; i < count; i++) {
+        const id = `run:${++n}`;
+        await x.q("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key) values ($1, $2, $3, $4, 0, 1, $2)", [x.ws, id, agent, task]);
+        await x.q(
+          "insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, state, outcome, started_at, ended_at, why) values ($1, $2, $3, $4, $2, $2, 'owner', $5, $6::jsonb, $7, $7, $8)",
+          [x.ws, id, agent, task, state, JSON.stringify(code ? { code } : {}), ended, why ?? null],
+        );
+      }
+    // The clock moves once the runs are in: a background pass would otherwise make the day's digest without them.
+    x.clock.offsetMs = morning.getTime() - Date.now();
+    await pass(x);
+    await pass(x);
+    return (await notices(x)).filter((r) => r.kind === "report").map((r) => String(r.text));
+  };
+  const said = "Digest: 1 update\n\n- 8 of 21 runs failed in the last day. The most common reason: the AI model service had a problem.";
+  expect(await day(10, [[13, "done", null], [6, "failed", "provider"], [2, "failed", "timeout"]])).toEqual([said]);
+  // Too few failures, then too small a share of them.
+  expect(await day(20, [[4, "failed", "provider"]])).toEqual([said]);
+  expect(await day(30, [[15, "done", null], [5, "failed", "provider"]])).toEqual([said]);
+  expect(await day(40, [[6, "refused", "spend_limit"], [6, "superseded", null], [6, "failed", "stopped"], [6, "refused", null, "Task spend cap reached: this task has spent $5.10 of $5.00"]])).toEqual([said]);
+});
+
 test("a push notice's stored write holds no VAPID key", async () => {
   const { x, v } = await world({ modules: ["slack"] });
   await setChannels(x, ["channel-push"]);

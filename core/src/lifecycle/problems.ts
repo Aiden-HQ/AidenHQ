@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { argsDigest } from "@aidenhq/core-sdk";
 import { append, LOG_DAYS, pagedSince } from "../events/index.ts";
-import { AGENT_FAILED, onceEvery, runCause, type WorkspaceId, log } from "../kinds/index.ts";
+import { AGENT_FAILED, NOT_A_DEFECT, onceEvery, runCause, type WorkspaceId, log } from "../kinds/index.ts";
 import { RunEndCode } from "../kinds/telemetry.ts";
 import { CAP_REFUSAL } from "../policy/index.ts";
 import { singleFlight } from "../proc/index.ts";
@@ -49,9 +49,6 @@ const LINK_MAX = 1_200;
 const NOTICE_MAX = 3_800;
 /** The subject that carries a notice's problems, so the digest re-checks them before it sends. */
 const COVERAGE = "upgrade-problems:";
-// Refusals that are the owner's settings or the run being replaced, not a defect.
-// A run refused because its authority changed under it (a setting, a freeze) is the kernel working as meant, not a defect.
-const NOT_A_DEFECT = new Set(["superseded", "spend_limit", "task_limit", "paused", "stale_authority"]);
 /** The provider, its account or the network failed the run's last model call, whatever release made it; a refused `request` may be ours. */
 const outside = (code: string, call: { outcome: unknown; provider: unknown }): boolean =>
   call.outcome === "quota" || call.outcome === "auth"

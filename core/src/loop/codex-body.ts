@@ -1,8 +1,8 @@
 import { z } from "zod";
 import { isEngineControl } from "../engine/index.ts";
 import { recordNotice } from "../events/index.ts";
-import { isBound, refuse, SandboxId, WriteId, ownerSaid, CLOSED_TASK } from "../kinds/index.ts";
-import { AgentModels, PROVIDER_IDS, type ProviderId } from "../models/index.ts";
+import { isBound, refuse, SandboxId, WriteId, ownerSaid, CLOSED_TASK, runCause } from "../kinds/index.ts";
+import { AgentModels, PROVIDER_IDS, PROVIDER_LABEL, type ProviderId } from "../models/index.ts";
 import { PolicyRefused, requiredToolGaps } from "../policy/index.ts";
 import { fromComputer, sandboxIdOf, grantOnly, type AgentRunAsk, type AgentRuns } from "../sandbox/index.ts";
 import type { Store } from "../store/index.ts";
@@ -54,6 +54,12 @@ const PAUSE_MAX_MS = 24 * 3_600_000;
 const PAUSED_CONTINUE = "The model provider paused your last turn (its usage limit or sign-in); it is back now. Continue where you left off.";
 const AUTH_STOPPED = "I couldn't think just now: the model provider didn't accept its key or sign-in. Reconnect it in Settings > Model and provider, then send this again.";
 const AUTH_ALERT = "Model calls are stopped: the model provider didn't accept its key or sign-in. Reconnect it in Settings > Model and provider.";
+// A paid account out of credit (or a key at its limit) stays paused until the owner acts; a plan limit, or a key limit with a reset, lifts by itself.
+function quotaAlert(pause: { message: string; resetAt?: string | undefined }, provider: ProviderId): string {
+  const paused = `Model calls are paused (${pause.message.slice(0, 300)}).`;
+  const spent = !pause.resetAt && runCause(null, "failed", { outcome: "quota", status: null, provider }) === "model_credit";
+  return spent ? `${paused} Your ${PROVIDER_LABEL[provider]} account is out of credit, or its key reached its spending limit: add credit or raise the key's limit there.` : `${paused} Runs pick up again by themselves.`;
+}
 const MARKUP_STOPPED = "**Stopped:** the agent wrote a tool call as text instead of making it, so it did not run.";
 const DecisionMade = z.object({ kind: z.literal("decision.made"), write: WriteId, decision: z.literal("approve") });
 // Well inside the engine's lease (runtime LEASE_SECONDS, 120 s).
@@ -254,18 +260,21 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
         // same thread goes on. What the turn did before stands.
         if (own.paused && end.exit !== "done" && end.stopReason !== "fault" && !(end.stopReason && QUIET_STOPS.has(end.stopReason))) {
           const pause = own.paused;
-          // The owner hears once an hour per kind (Home's alert); a refused key or sign-in ends the run, since waiting would only
+          // The owner hears once an hour per kind and provider (Home's alert); a refused key or sign-in ends the run, since waiting would only
           // meet it again: its chat says to reconnect, keeping a close the run already asked for.
           await a.step(`${T(turn)}:pause-notice`, async () => {
             const hour = d.now().toISOString().slice(0, 13);
             d.log(pause.kind === "auth" ? "codex: a model call was refused for its key or sign-in; the run ends" : "codex: model calls paused (quota)", { agent: a.agent, task: a.task, attempt: a.attempt, provider_said: pause.message.slice(0, 200) });
+            // The provider the paused turn ran on: the owner may have switched since.
+            const ran = (await store.pool.query("select provider from core.sandboxes where workspace_id = $1 and id = $2", [a.ws, sandboxIdOf(a.item, T(turn))])).rows[0]?.provider;
+            const on = PROVIDER_IDS.find((p) => p === ran) ?? provider;
             await store.tx((tx) =>
               recordNotice(tx, a.ws, {
                 source: "core",
-                key: `quota:${pause.kind}:${hour}`,
+                key: `quota:${pause.kind}:${on}:${hour}`,
                 actor: { kind: "agent", agent: a.agent, attempt: a.attempt },
                 task: a.task,
-                notice: { kind: "alert", text: pause.kind === "auth" ? AUTH_ALERT : `Model calls are paused (${pause.message.slice(0, 300)}). Runs pick up again by themselves.` },
+                notice: { kind: "alert", text: pause.kind === "auth" ? AUTH_ALERT : quotaAlert(pause, on) },
               }),
             );
             return true;

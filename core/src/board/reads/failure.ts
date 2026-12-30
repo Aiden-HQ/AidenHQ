@@ -1,23 +1,23 @@
 // A stopped run in plain words with the one action that fixes it. Code picks both from what the kernel recorded (the run's
 // end code, its last model call, the connections its failed calls used); the raw reason stays behind "Technical details".
 import { z } from "zod";
-import { runCause, type WorkspaceId } from "../../kinds/index.ts";
+import { RUN_CAUSE_SAYS, runCause, type WorkspaceId } from "../../kinds/index.ts";
 import type { RunCause } from "../../kinds/telemetry.ts";
 import type { Tx } from "../../store/index.ts";
 import type { RunFailure } from "../contract.ts";
 
-const SAYS: Record<RunCause, { says: string; fix: RunFailure["fix"] }> = {
-  model_auth: { says: "the AI model refused your sign-in or key", fix: "signin" },
-  model_credit: { says: "your AI model account is out of credit", fix: "credit" },
-  model_rate: { says: "the AI model service is at its limit right now", fix: "retry" },
-  model_error: { says: "the AI model service had a problem", fix: "retry" },
-  spend_limit: { says: "your spend limit was reached", fix: "limit" },
-  box_start: { says: "its workspace did not start", fix: "retry" },
-  tools_unreachable: { says: "its tools did not answer", fix: "retry" },
-  stalled: { says: "it stopped making progress", fix: "retry" },
-  timeout: { says: "it ran out of time", fix: "retry" },
-  harness_exit: { says: "the program running it stopped", fix: "retry" },
-  other: { says: "something went wrong", fix: "retry" },
+const FIX: Record<RunCause, RunFailure["fix"]> = {
+  model_auth: "signin",
+  model_credit: "credit",
+  model_rate: "retry",
+  model_error: "retry",
+  spend_limit: "limit",
+  box_start: "retry",
+  tools_unreachable: "retry",
+  stalled: "retry",
+  timeout: "retry",
+  harness_exit: "retry",
+  other: "retry",
 };
 
 const Fact = z.object({
@@ -54,7 +54,7 @@ export function failureOf(fact: unknown): (RunFailure & { times: number }) | nul
   const cause = runCause(f.code, f.state, f.call);
   if (!cause) return null;
   if (f.connection && !cause.startsWith("model_") && cause !== "spend_limit") return { says: `${titled(f.connection)} needs reconnecting`, fix: "connection", connection: f.connection, times: f.times };
-  return { ...SAYS[cause], connection: null, times: f.times };
+  return { says: RUN_CAUSE_SAYS[cause], fix: FIX[cause], connection: null, times: f.times };
 }
 
 export async function lastFailure(tx: Tx, ws: WorkspaceId, task: string): Promise<RunFailure | null> {
