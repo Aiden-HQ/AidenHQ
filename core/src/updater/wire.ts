@@ -557,6 +557,23 @@ export function wire(o: { telemetry?: TelemetryOpts; paths?: Paths; source?: Rel
     }).catch((e: unknown) => console.error("updater: removing legacy's leftover data:", errText(e)));
   };
 
+  // Docker never retries a container that failed to start, as Caddy does when the daemon restarts before its published address is back.
+  const startCaddy = () =>
+    settledJob(async () => {
+      const ask = async (args: string[]) => {
+        const r = await exec([...compose, "ps", "--all", ...args], { timeoutMs: 30_000 });
+        if (r.code !== 0) throw new Error((r.err || r.out).trim().slice(0, 300));
+        return r.out;
+      };
+      // Read again under the lock: an update or a stop may have run since the health pass listed them.
+      const listed = composeServices(await ask(["--format", "json"]));
+      if (!listed.some((x) => x.name === "kernel" && x.running) || !listed.some((x) => x.name === "caddy" && !x.running)) return;
+      const r = await exec(["docker", "start", (await ask(["-q", "caddy"])).trim()], { timeoutMs: 60_000 });
+      if (r.code !== 0) throw new Error((r.err || r.out).trim().slice(0, 300));
+    }).catch((e: unknown) => {
+      if (!(e instanceof Busy)) console.error("updater: starting caddy failed:", errText(e));
+    });
+
   const healthDeps = {
     store,
     now,
@@ -576,6 +593,7 @@ export function wire(o: { telemetry?: TelemetryOpts; paths?: Paths; source?: Rel
     live: async () => good(await probe().get("http://127.0.0.1:3121/live")),
     ready: async () => good(await probe().get("http://127.0.0.1:3121/ready")),
     deadman: async () => cfg.read().deadman_url,
+    startCaddy,
     services: async () => {
       const r = await exec([...compose, "ps", "--all", "--format", "json"]);
       if (r.code !== 0) throw new Error((r.err || r.out).trim().slice(0, 300));

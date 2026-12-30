@@ -140,7 +140,9 @@ connection's vendor, so a module names only reads whose vendor may see the asker
   (`core:updater`: an entry with `cause`/`episode` is raised, kind `resolved` resolves; `/status?incidents=1` lists those only to a kernel that asks), the CI runners (`core:runners`), the model canary
   (`core:canary`). Modules call `incident.raise|resolve|open` (producer: the module; a third-party module's `critical` pages no one) and `module.health` (`degraded` raises its `health` incident beside
   `core.module_health`; `ok` needs `evidence` of the success it observed and resolves it). A service stopped for 5 minutes (the updater's health loop, `composeServices`) is `service:<name>`
-  (critical for a core service), resolved when the listing shows it running.
+  (critical for a core service), resolved when the listing shows it running. Docker never retries a container that failed to start
+  (Caddy, when the daemon restarts before its published address is back), so each pass also `docker start`s a stopped Caddy while the kernel runs
+  and no update is unfinished; no other service is started. To hold Caddy down on purpose, stop the updater first (`systemctl stop aidenhq-updater`).
 
 ## Request policies (agent services)
 

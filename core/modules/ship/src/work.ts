@@ -25,6 +25,8 @@ const GRACE_MS = 10 * 60_000;
 /** How long a new head waits for its push receipt before Ship counts it as someone else's push. */
 const OWN_PUSH_MS = 2 * 60_000;
 const RESOLVE_PAGE = 30;
+/** How long a PR must keep waiting on the owner's review before they are told: many merge within moments of the wait beginning. */
+const TELL_OWNER_AFTER_MS = 15 * 60_000;
 
 /** One task per filing: head, hand-off generation and what it covers, and `:r<n>` for the n-th asking of the same at that head (each its own marker, so a late event of an earlier one never touches it). */
 const markerPrefix = (repo: string, n: number, at: { head: string; generation: number }) => `ship:fix:${repo.toLowerCase()}#${n}:${at.head}:g${at.generation}:`;
@@ -380,7 +382,8 @@ const FINAL_REVIEW_REFUSAL = /nobody fits on |App is not installed on [^,]+, or 
  * The end of every round: what the PR waits on and when it is next due, stored for the pass, the page and the Fleet Steward. The
  * people of a wait that holds it for a person are told once at a head (a fleet PR's own task hears it unless quiet: its agent's push
  * would cancel an approval; a member's PR gets its author assigned); where a person's approval is all that is left, a review is asked
- * on GitHub, and for a fleet PR the owner is told once at a head; the status note says what changed.
+ * on GitHub, and for a fleet PR the owner is told once at a head if it still waits after TELL_OWNER_AFTER_MS; the status note says
+ * what changed.
  */
 async function finish(q: Query, e: Ev, n: number, r: Row, f: Facts, s: Settings, d: Decision, book?: Book): Promise<Effect[]> {
   const repo = e.repo.toLowerCase();
@@ -409,12 +412,18 @@ async function finish(q: Query, e: Ev, n: number, r: Row, f: Facts, s: Settings,
   const soonest = decided.kind === "wait" ? Math.min(decided.in ?? Infinity, w?.recheck ?? Infinity, w?.bound ?? Infinity) : Infinity;
   const inMs = decided.kind === "wait" ? (Number.isFinite(soonest) ? soonest : null) : decided.kind === "ask" && decided.ask === "settle" ? refusedWait(1) : AFTER_ACTION_MS;
   const sticky = code === "paused" || code === "off" || inMs === null;
+  const forOwner = decided.kind === "wait" && TELL_OWNER.has(decided.code) && f.state === "open" && (r.task !== null || f.published || !member(r)) ? decided : undefined;
   const stored = await q(
     `update adoptions set wait_code = $3, wait_why = $4, wait_since = case when wait_key is distinct from $5 then now() else wait_since end, wait_key = $5
        where repo = $1 and number = $2 returning (extract(epoch from now() - wait_since) * 1000)::float8 as age`,
-    [repo, n, code, waiting?.why ?? null, `${f.head}:${r.generation}:${owner}`],
+    // Its own key, so the age the owner is told at never includes another of a person's waits.
+    [repo, n, code, waiting?.why ?? null, `${f.head}:${r.generation}:${forOwner ? "owner_review" : owner}`],
   );
-  await q("update due set next_at = case when $3 then null else now() + $4 * interval '1 millisecond' end where repo = $1 and number = $2", [repo, n, sticky, Math.max(0, Math.round(inMs ?? 0))]);
+  // Once a head, whichever approval wait it is; not while GitHub's merge state is still unknown (`settling`), which clears by itself.
+  const untold = forOwner && !f.settling && r.owner_told !== f.head ? forOwner : undefined;
+  const tellIn = untold ? TELL_OWNER_AFTER_MS - Number(stored.rows[0]?.age) : Infinity;
+  const nextIn = tellIn > 0 ? Math.min(inMs ?? 0, Math.ceil(tellIn)) : (inMs ?? 0);
+  await q("update due set next_at = case when $3 then null else now() + $4 * interval '1 millisecond' end where repo = $1 and number = $2", [repo, n, sticky, Math.max(0, Math.round(nextIn))]);
   // A machine's wait past its bound (GitHub's merge state still stale, checks or a fix running long): said on the PR.
   const late = w && w.bound !== null && waiting && Number(stored.rows[0]?.age) > w.bound ? { kind: "late" as const, owner: w.owner, why: waiting.why, head: f.head } : undefined;
   if (decided.kind === "wait" && w?.hold && r.told !== `${f.head}:${decided.code}`) {
@@ -423,10 +432,9 @@ async function finish(q: Query, e: Ev, n: number, r: Row, f: Facts, s: Settings,
     if (r.task && !w.quiet) out.push({ position: e.position, kind: "comment", task: r.task, body: `Ship holds ${url(e.repo, n)}: ${decided.why}. ${resumes}` });
     else if (!r.task && r.author && !/\[bot\]$/i.test(r.author)) out.push(call(e.position, ASSIGN, { repo: e.repo, number: n, login: r.author }));
   }
-  // Once a head, whichever approval wait it is; not while GitHub's merge state is still unknown (`settling`), which clears by itself.
-  if (decided.kind === "wait" && TELL_OWNER.has(decided.code) && f.state === "open" && !f.settling && (r.task !== null || f.published || !member(r)) && r.owner_told !== f.head) {
+  if (untold && tellIn <= 0) {
     await q("update adoptions set owner_told = $3 where repo = $1 and number = $2", [repo, n, f.head]);
-    out.push({ position: e.position, kind: "notify", notice: { kind: "decision", text: `${e.repo}#${n} waits for your review on GitHub: ${decided.why.slice(0, 1_000)}. ${url(e.repo, n)}` } });
+    out.push({ position: e.position, kind: "notify", notice: { kind: "decision", text: `${e.repo}#${n} waits for your review on GitHub: ${untold.why.slice(0, 1_000)}. ${url(e.repo, n)}` } });
   }
   return [...out, ...(await note(q, e, n, r, late ?? decided, s.stop_label))];
 }

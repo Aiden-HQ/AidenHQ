@@ -414,7 +414,7 @@ export function createNotices(d: Deps) {
 
   /**
  * "Still waiting on you", computed from the rows now: what the owner alone can move that agent work waits on (their tasks an agent's
- * work is blocked on, and asks to them). An agent's reply wait is not the owner's. Undefined when there is none.
+ * work is blocked on, and asks to them). An agent's reply wait is not the owner's, nor is a chat carried over from the retired product. Undefined when there is none.
  */
 async function stillWaiting(tx: Tx, ws: WorkspaceId, at: Date): Promise<string | undefined> {
   const { rows } = await tx.query(
@@ -422,7 +422,8 @@ async function stillWaiting(tx: Tx, ws: WorkspaceId, at: Date): Promise<string |
     `select count(*) as n, min(coalesce((select min(b.since) from core.task_blockers b where b.workspace_id = t.workspace_id and b.blocker_id = t.id), t.updated_at)) as since from core.tasks t
      where t.workspace_id = $1 and t.merged_into is null and (
        (t.assignee_user_id in (select id from core.users where workspace_id = $1 and role = 'owner') and ${OPEN_TASK("t")} and ${blocksAgentWork("t")})
-       or (t.status = 'waiting_owner' and t.waiting_on->>'kind' = 'reply' and t.waiting_on->'requester'->>'kind' = 'owner'))`,
+       or (t.status = 'waiting_owner' and t.waiting_on->>'kind' = 'reply' and t.waiting_on->'requester'->>'kind' = 'owner'
+         and t.waiting_on->>'wait' is distinct from 'import:chat'))`,
     [ws],
   );
   const n = Number(rows[0]?.n ?? 0);

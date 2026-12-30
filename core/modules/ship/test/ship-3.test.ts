@@ -1052,16 +1052,44 @@ test("Ship loads and merges with no approval-carry module installed", async () =
 }, 60_000);
 
 
-test("the owner is told once a head that a fleet PR waits on a person's approval, and never about a member's", async () => {
+test("the owner is told once a head, only of a fleet PR still waiting on their approval after 15 minutes", async () => {
   h = await fresh();
   await h.setting("ship", ship);
   const told = (out: Out[]) => out.filter((e) => e.kind === "notify").map((e) => e.notice);
-  await h.facts({ needsApproval: true, tier: "standard", task: "7d1c2f9e-3b2a-4c1d-9e8f-0a1b2c3d4e5f" });
-  expect(told(await feed(h, event("pull_request.opened", { number: 90, head: "h1" }, { author: "aidenhq" })))).toEqual([expect.objectContaining({ kind: "decision", text: expect.stringContaining(`https://github.com/${REPO}/pull/90`) })]);
-  expect(told(await feed(h, event("status", { head: "h1", prs: [90] })))).toEqual([]);
-  await h.facts({ needsApproval: true, tier: "standard", task: "7d1c2f9e-3b2a-4c1d-9e8f-0a1b2c3d4e5f", head: "h2" });
-  expect(told(await feed(h, event("check_run.completed", { head: "h2", prs: [90] })))).toHaveLength(1);
+  const waited = async (n: number, minutes: number) => {
+    await h.db.owner.pool.query("update mod_ship.adoptions set wait_since = wait_since - $2 * interval '1 minute' where number = $1", [n, minutes]);
+    await dueNow(h, n);
+    return told(await tick(h));
+  };
+  const fleet = { needsApproval: true, tier: "standard", task: "7d1c2f9e-3b2a-4c1d-9e8f-0a1b2c3d4e5f" } as const;
+  const opened = (number: number) => event("pull_request.opened", { number, head: "h1" }, { author: "aidenhq" });
+
+  // Merged inside the grace: nothing is ever sent. The round is brought forward to the grace's end, not left to the recheck.
+  await h.facts(fleet);
+  expect(told(await feed(h, opened(90)))).toEqual([]);
+  expect(await dueIn(h, 90)).toBeLessThanOrEqual(15 * 60);
+  expect(await waited(90, 10)).toEqual([]);
+  expect(await dueIn(h, 90)).toBeLessThanOrEqual(5 * 60);
+  await h.facts({ ...fleet, state: "merged" });
+  expect(await waited(90, 6)).toEqual([]);
+
+  // An hour on another of a person's waits (the stop label) counts for nothing.
+  await h.facts({ ...fleet, labels: ["ship:stop"] });
+  await feed(h, opened(91));
+  expect((await waitRow(h, 91))?.wait_code).toBe("stopped");
+  expect(await waited(91, 60)).toEqual([]);
+  await h.facts(fleet);
+  expect(told(await feed(h, event("status", { head: "h1", prs: [91] })))).toEqual([]);
+  expect(await waited(91, 14)).toEqual([]);
+  expect(await waited(91, 2)).toEqual([expect.objectContaining({ kind: "decision", text: expect.stringContaining(`https://github.com/${REPO}/pull/91`) })]);
+  expect(await waited(91, 30)).toEqual([]);
+  // A new head has its own grace.
+  await h.facts({ ...fleet, head: "h2" });
+  expect(told(await feed(h, event("check_run.completed", { head: "h2", prs: [91] })))).toEqual([]);
+  expect(await waited(91, 16)).toHaveLength(1);
+
   // A person's PR handed to Ship: its review is the team's ordinary one.
   await h.facts({ needsApproval: true, tier: "standard" });
-  expect(told(await feed(h, event("pull_request.labeled", { number: 91, label: "ship", actor: "maya" })))).toEqual([]);
+  await feed(h, event("pull_request.labeled", { number: 92, label: "ship", actor: "maya" }));
+  expect(await waited(92, 16)).toEqual([]);
 });

@@ -35,7 +35,7 @@ in. An advisory entry merges on green checks and a code review that covered it: 
 mandatory review covered (whole or in part), already had that line. A person approves an entry added or changed since (push
 reviews used up, a tier reviewed only on opening), one on a PR no such review covered, and any entry when the file can't be
 read. Removing entries needs no one. Where a person must
-approve a fleet PR Ship holds, Ship tells the owner once per head, with a link. A change to the source file must also go
+approve a fleet PR Ship holds, Ship tells the owner once per head, with a link, if it still waits after 15 minutes. A change to the source file must also go
 alone: the merge rule refuses it bundled with any other path, so no PR can record or edit its own approval. CI's `pins.ts` reads the source file from the base commit: a new or changed apt
 pin from a third-party repository must already have a matching record there (`ecosystem: apt`, the same `package`, `to` the
 exact `<url> <suite> <component>`, and `approved_by: owner`), and a record added in the same PR does not count. The record

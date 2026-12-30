@@ -623,6 +623,9 @@ test("an owner task that first blocks agent work pages once, and the digest says
   // An agent's own reply wait is not the owner's.
   const other = await x.agent("other");
   await x.tx((t) => createTask(t, { title: "Child waits on parent", assignee: { agent: other }, by: x.owner, authority: "owner", waiting: { kind: "reply", run: "r2", wait: "o:reply:p", requester: { kind: "agent", agent, task: parent } } }));
+  // Nor is a chat carried over from the retired product, however old.
+  const carried = await x.tx((t) => createTask(t, { title: "Chat", assignee: { agent: other }, by: x.owner, authority: "owner", waiting: { kind: "reply", run: "r3", wait: "import:chat", requester: { kind: "owner" } } }));
+  await x.q("update core.tasks set updated_at = now() - interval '60 days' where id = $1", [carried]);
   nextMorning(x);
   await pass(x);
   const digest = (await notices(x)).find((r) => String(r.source).startsWith("digest:"));
