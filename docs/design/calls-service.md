@@ -89,9 +89,10 @@ The model is NVIDIA's Parakeet TDT 0.6B v3 (25 European languages) through sherp
 Rumble 2 Flash (1.1 s), Qwen3-ASR 0.6B (1.5 s), Moonshine Base and Parakeet Redux did worse in a first round. Cohere's is worth another look
 once a released sherpa-onnx runs it (2.0.4 does not) and it can be told a name.
 
-Telegram's TinyASR (English, told the name) was measured on 30 December 2026 beside Parakeet, on one computer with a rebuilt set of the
-same kind: about four times faster and a tenth of the memory, but 28.7% wrong words on real clips against 16.4%, and 67 of 72 requests
-noticed against 69.
+Telegram's TinyASR (its English model, told the name) was measured beside Parakeet on 30 December 2026, with a rebuilt set of the same
+kind. On two processor threads of a busy server its typical wait is 0.07 s against 0.76 s, in 0.15 GB of memory against 1.1 GB. It has
+28.7% wrong words on real clips against 16.4%, mostly words left out, and 67 of 72 requests noticed against 69. More threads
+do not make Parakeet faster there. TinyASR also knows languages Parakeet does not, such as Hindi and Arabic; those are not measured here.
 
 **Sound.** What the call plays is also measured for loudness. Speech waits for 0.6 s of quiet and stops when somebody
 talks (about 100 ms of sound above -45 dB, so steady loud noise counts as talking too). When the host mutes the agent it stays muted.
