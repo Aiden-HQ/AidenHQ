@@ -12,7 +12,7 @@ import { loopWorld, type LoopWorld } from "../loop-world.ts";
 import { stagedRef } from "../staged-ref.ts";
 import { until } from "../until.ts";
 import { fileVault } from "../file-vault.ts";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 
 // Shared by the code-push tests: real git, and the remotes (local bare repos) a publish or a proposal lands in.
@@ -99,7 +99,7 @@ export async function engineer(r: Box) {
   const caller = { ws: WorkspaceId.parse(r.x.ws), sandbox: sbx, gen: 1, kind: "session" as const, ref: owner.ref, item, untrusted: false, envelope: null };
   const number = z.coerce.number().parse((await r.x.q("select number from core.tasks where id = $1", [task]))[0].number);
   const heads = new Map<string, string>();
-  const upload = async (u: { repo?: string; branch: string; files?: Record<string, string>; from?: string; merge?: string; message?: string }) => {
+  const upload = async (u: { repo?: string; branch: string; files?: Record<string, string>; raw?: { dir: string; name: Buffer; text: string }[]; from?: string; merge?: string; message?: string }) => {
     await git(r.work, "checkout", "-q", "-B", u.branch, u.from ?? r.base);
     if (u.merge) await git(r.work, "merge", "-q", "--no-edit", u.merge);
     for (const [f, text] of Object.entries(u.files ?? { VERSION: `${u.branch}\n` })) {
@@ -107,6 +107,12 @@ export async function engineer(r: Box) {
       await Bun.write(join(r.work, f), text);
       await git(r.work, "add", "-A");
       await git(r.work, "commit", "-q", "-m", u.message ?? `${u.branch} ${f}`);
+    }
+    for (const f of u.raw ?? []) {
+      await mkdir(join(r.work, f.dir), { recursive: true });
+      writeFileSync(Buffer.concat([Buffer.from(`${join(r.work, f.dir)}/`), f.name]), f.text);
+      await git(r.work, "add", "-A");
+      await git(r.work, "commit", "-q", "-m", `${u.branch} raw path`);
     }
     const head = await git(r.work, "rev-parse", "HEAD");
     await git(r.work, "update-ref", `refs/aidenhq/publish/${head}`, head);

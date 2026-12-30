@@ -74,7 +74,7 @@ export type GitCache = {
   commonBase(repo: string, a: string, b: string): Promise<string | null>;
   // What `head` changes against each of `from` (commits; null: the empty tree): the paths, and the unified diff with
   // every file's content (a binary one as a base85 patch), cut past `max` characters and never buffered past that. `only`: just
-  // these paths. A failed diff throws.
+  // these paths. A failed diff or a path that is not valid UTF-8 throws.
   publishes(repo: string, head: string, from: (string | null)[], max: number, only?: string[]): Promise<{ files: string[]; diff: string; cut: boolean }>;
   // What `head` changes against `from` (null: the empty tree) in these paths only, as text (a binary file's bytes included, NUL
   // dropped), cut past `max` characters. A failed diff throws.
@@ -103,6 +103,25 @@ export const SHA = /^[0-9a-f]{40}$/;
 const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const GIT_MS = 10 * 60_000;
 const ASKPASS = `#!/bin/sh\ncase "$1" in Username*) echo x-access-token ;; *) printf '%s\\n' "$AIDENHQ_GIT_TOKEN" ;; esac\n`;
+
+// Git's `-z` output is NUL-separated raw bytes. A path that is not valid UTF-8 cannot be carried losslessly as a string
+// into pathspecs or policy, so it is refused rather than silently replaced.
+function nulBytes(out: Buffer): Buffer[] {
+  const parts: Buffer[] = [];
+  let start = 0;
+  for (let i = 0; i < out.length; i++) {
+    if (out[i] !== 0) continue;
+    parts.push(out.subarray(start, i));
+    start = i + 1;
+  }
+  if (start < out.length) parts.push(out.subarray(start));
+  return parts;
+}
+function losslessPath(raw: Buffer, what: string): string {
+  const path = raw.toString("utf8");
+  if (!Buffer.from(path, "utf8").equals(raw)) throw new Error(`${what} lists a path that is not valid UTF-8, so it cannot be checked losslessly`);
+  return path;
+}
 
 const locksByRoot = new Map<string, Map<string, Promise<unknown>>>();
 
@@ -416,11 +435,15 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
     async changes(repo, from, head) {
       if (!SHA.test(from) || !SHA.test(head)) throw new Error("not a commit");
       // `--raw -z`: `:<mode before> <mode after> <oid> <oid> <status>` then the path, each NUL-ended.
-      const parts = (await ok(repo, ["diff", "--no-ext-diff", "--no-renames", "--raw", "-z", from, head])).split("\0");
+      const r = await git(repo, ["diff", "--no-ext-diff", "--no-renames", "--raw", "-z", from, head]);
+      if (r.code !== 0) throw new Error(`git diff on ${repo} failed: ${r.err.trim().slice(0, 300)}`);
+      const parts = nulBytes(r.out);
       const out: { path: string; before: string; after: string }[] = [];
       for (let i = 0; i + 1 < parts.length; i += 2) {
-        const [before = "", after = ""] = (parts[i] ?? "").slice(1).split(" ");
-        out.push({ path: parts[i + 1] ?? "", before, after });
+        const raw = parts[i + 1];
+        if (!raw) continue;
+        const [before = "", after = ""] = (parts[i] ?? Buffer.alloc(0)).toString("utf8").slice(1).split(" ");
+        out.push({ path: losslessPath(raw, `git diff on ${repo}`), before, after });
       }
       return out;
     },
@@ -442,8 +465,10 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
       let diff = "";
       let cut = false;
       for (const f of from) {
-        // No renames: a file moved counts at both paths.
-        for (const p of (await ok(repo, ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", f ?? EMPTY_TREE, head, ...spec])).split("\0")) if (p) files.add(p);
+        // No renames: a file moved counts at both paths. Read the NUL-separated names raw: a name may start or end in whitespace.
+        const listed = await git(repo, ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", f ?? EMPTY_TREE, head, ...spec]);
+        if (listed.code !== 0) throw new Error(`git diff on ${repo} failed: ${listed.err.trim().slice(0, 300)}`);
+        for (const raw of nulBytes(listed.out)) if (raw.length) files.add(losslessPath(raw, `git diff on ${repo}`));
         if (cut) continue;
         const room = max - diff.length;
         // `--binary`: a binary file travels whole as a base85 patch, so the diff stays lossless and NUL-free (it is stored
