@@ -40,10 +40,9 @@ export const Status = z.strictObject({
 
 export const MEET_URL = /^https:\/\/meet\.google\.com\/([a-z]{3}-[a-z]{4}-[a-z]{3})(?:[?#].*)?$/;
 /**
- * POST /join: 202, or 409 when busy. `name` is what people call the agent, for "<name>, leave". `again`: it was in this call a moment
- * ago, so nothing is typed on the way in.
+ * POST /join: 202, or 409 when busy. `name` is what people call the agent, for "<name>, leave".
  */
-export const JoinRequest = z.strictObject({ id: Id, url: z.string().regex(MEET_URL), notice: Text.max(2_000), name: z.string().min(1).max(60).default("Aiden"), again: z.literal(true).optional() });
+export const JoinRequest = z.strictObject({ id: Id, url: z.string().regex(MEET_URL), name: z.string().min(1).max(60).default("Aiden") });
 /** POST /signin. `url`: opens this call instead of Google's sign-in, for a person to do a check themselves; closed by /signin/done. */
 export const SignInRequest = z.strictObject({ url: z.string().regex(MEET_URL).optional() });
 /** POST /press: one of the buttons the last `stuck` listed. */

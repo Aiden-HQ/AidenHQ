@@ -432,7 +432,7 @@ test("a call that breaks off is gone back into, up to three times, saying nothin
     expect((await sql("select people from mod_calls.calls"))[0]?.people).toBeNull();
     meet.happens({ type: "state", state: "in_call" });
   }
-  expect(meet.joins.map((j) => [j.id, j.again])).toEqual([[meet.joins[0]?.id, undefined], ...Array(3).fill([meet.joins[0]?.id, true])]);
+  expect(meet.joins.map((j) => j.id)).toEqual(Array(4).fill(meet.joins[0]?.id));
   meet.people("Tom Hill");
   caption("Tom Hill", "Aiden, when is the launch?");
   await told("said: On Friday.");

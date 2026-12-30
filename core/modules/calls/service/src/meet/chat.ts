@@ -1,6 +1,6 @@
 // Meet's in-call chat: reading it and writing to it. Runs in the page; the panel must be open for messages to be there at all.
 // Portions adapted from Vexa (gmeet-chat.ts, Apache-2.0); see NOTICE. Changed: reads on each poll, tells a chat the host turned off
-// from a page it does not know, starts reading after Aiden's notice, and never repeats what Aiden itself sent.
+// from a page it does not know, starts reading once Aiden is in, and never repeats what Aiden itself sent.
 import { all, buttons, byIcon, byLabel, hasIcon, label, says, shown, words } from "./dom.ts";
 import { own, personOf, type Who } from "./people.ts";
 
@@ -10,7 +10,7 @@ const SHOWN_WITHIN_MS = 8_000;
 const COMPOSER_WITHIN_MS = 10_000;
 /** Meet draws a message before it says that nobody got it. */
 const REFUSED_WITHIN_MS = 1_500;
-/** How long the messages of before may take to load in a call Aiden comes back to. */
+/** How long the messages of before may take to load once the panel is open. */
 const HISTORY_MS = 5_000;
 /** How long a line under no name that equals one Aiden sent is taken for Aiden's own: Meet can draw one twice. */
 const ECHO_MS = 120_000;
@@ -25,9 +25,8 @@ const sent = new Map<string, number>();
 let opened = -REOPEN_MS;
 /** One message has stood without a refusal. */
 let delivers = false;
-/** What was written before Aiden came: everything down to its notice, or with none in the chat all there is until then. */
-let notice: string | undefined;
-let from = 0;
+/** When the panel was first seen open. */
+let openSince: number | undefined;
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 async function until<T>(ms: number, find: () => T | undefined): Promise<T | undefined> {
@@ -118,13 +117,6 @@ export async function send(text: string): Promise<Sent> {
   return { result: "sent" };
 }
 
-/** From here on messages are read, except those written before Aiden came (`text`, or "" when not in the chat): they stay private. */
-export function beginChat(text: string): void {
-  notice = messages().findLast((m) => text !== "" && textOf(m) === words(text))?.getAttribute("data-message-id") ?? undefined;
-  from = notice === undefined ? performance.now() + HISTORY_MS : 0;
-  chatOpen();
-}
-
 /** The name over a run of messages: the nearest text above the first message of the smallest block that has one. */
 function sender(m: HTMLElement): { name: string; block: Element } {
   for (let up = m.parentElement, i = 0; up && i < 5 && !up.matches("[aria-live], [role=list]"); up = up.parentElement, i++) {
@@ -144,12 +136,12 @@ function isOwn(m: HTMLElement): boolean {
   return name === "" || own(block, name);
 }
 
-/** New messages from other people. */
+/** New messages from other people. Those written before Aiden came stay private: every one the panel shows at first. */
 export function newMessages(): Message[] {
   const out: Message[] = [];
   const list = messages();
-  const before = performance.now() < from ? list.length : list.findIndex((m) => idOf(m) === notice) + 1;
-  for (const m of list.slice(0, before)) seen.add(idOf(m));
+  if (isOpen() || composer()) openSince ??= performance.now();
+  if (openSince === undefined || performance.now() - openSince < HISTORY_MS) for (const m of list) seen.add(idOf(m));
   for (const m of list) {
     const id = idOf(m);
     const text = textOf(m);

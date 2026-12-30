@@ -100,7 +100,7 @@ function enter() {
   // As seen in a real call: nothing marks Aiden's own tile but its account's name.
   act.captions = ({ on }) => ((working = on), on || ($("#captions").innerHTML = ""));
   act.tile({ id: "me", name: ME, photo: "me" });
-  message("Ann", "a word before the notice");
+  message("Ann", "a word before it came");
   $("#chat").onclick = (e) => {
     const open = $("#panel").hidden;
     $("#panel").hidden = !open;

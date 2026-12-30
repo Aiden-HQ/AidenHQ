@@ -127,13 +127,6 @@ async function ownerName(ctx: HostApi): Promise<string> {
   return typeof owner === "string" ? owner : "";
 }
 
-/** What the assistant types of itself as it joins. Never said aloud: that would interrupt the people talking. */
-export async function introduction(ctx: HostApi, name: string): Promise<string> {
-  const owner = await ownerName(ctx);
-  const whose = owner ? `${owner}'s AI assistant` : "an AI assistant";
-  return `Hi, I'm ${name}, ${whose}. I'm taking notes. Say my name to ask me something, or "${name}, leave" and I'll go.`;
-}
-
 // One thing is said at a time.
 let turn: Promise<unknown> = Promise.resolve();
 

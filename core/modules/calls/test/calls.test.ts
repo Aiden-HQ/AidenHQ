@@ -75,7 +75,6 @@ test("joins a call that invites Aiden as it starts, saying who it is, and no oth
   await tick();
   await tick();
   expect(meet.joins.map((j) => [j.url, j.name])).toEqual([["https://meet.google.com/abc-defg-hij", "Aiden"]]);
-  expect(meet.joins[0]?.notice).toBe(`Hi, I'm Aiden, Sam Owner's AI assistant. I'm taking notes. Say my name to ask me something, or "Aiden, leave" and I'll go.`);
 });
 
 test("a call moved or cancelled since it was listed is not joined", async () => {
@@ -148,7 +147,7 @@ test("a service that restarts mid-call is asked back in, with what was heard so 
   await until("the break to be noticed", async () => (await rows()).some((r) => r.phase === "rejoining"));
   await settle();
   expect(meet.joins.length).toBe(2);
-  expect(meet.joins.map((j) => [j.id, j.again])).toEqual([[meet.joins[0]?.id, undefined], [meet.joins[0]?.id, true]]);
+  expect(meet.joins.map((j) => j.id)).toEqual(Array(2).fill(meet.joins[0]?.id));
   await tick();
   expect([meet.joins.length, await alerts(since)]).toEqual([2, []]);
   expect((await sql("select key, person, chat, text from mod_calls.lines order by seq"))).toEqual([

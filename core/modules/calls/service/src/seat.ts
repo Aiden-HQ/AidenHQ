@@ -16,9 +16,9 @@ type Chat = z.infer<typeof ChatReply>;
 type Said = z.infer<typeof SayReply>;
 type Person = Read["lines"][number]["person"];
 type Call = {
-  id: string; name: string; notice: string; code: string; since: string; captions: boolean; chat: boolean; again: boolean;
+  id: string; name: string; code: string; since: string; captions: boolean; chat: boolean;
   tab?: Tab; sound?: Sound; hearing?: Hearing;
-  /** Our own words of what is said, once it is in the call and has typed what it is. */
+  /** Our own words of what is said, once it is in the call. */
   words?: (s: Speech) => void;
   /** The buttons of the unknown page last reported, until one is pressed. */
   offered?: string[];
@@ -126,7 +126,7 @@ export function seat() {
     };
   }
 
-  /** Into the call, having typed what it is where the chat takes it. Answers why not, or nothing once in. */
+  /** Into the call, silently. Answers why not, or nothing once in. */
   async function enter(c: Call, tab: Tab): Promise<Why | undefined> {
     const began = performance.now();
     let waiting: number | undefined;
@@ -150,11 +150,8 @@ export function seat() {
     }
     // Meet can let somebody in muted. Whoever mutes Aiden later is not overruled.
     for (const end = performance.now() + MIC_MS; performance.now() < end && ((await tab.setUp()) || (await tab.heard()) !== "yes"); ) await Bun.sleep(READ_MS);
-    const notice = c.again ? undefined : await tab.send(c.notice);
-    const typed = notice?.result === "sent";
-    if (notice && !typed) console.error("the notice did not show in the chat", notice);
     if (c.end) return c.end;
-    await tab.begin(typed ? c.notice : "", account?.name ?? "");
+    await tab.begin(account?.name ?? "");
     c.since = new Date().toISOString();
     to("in_call");
     return undefined;
@@ -329,10 +326,10 @@ export function seat() {
     },
     signInDone: closeSignIn,
     /** False when the seat is taken; asking again for the same call is not. */
-    join({ id, url, notice, name, again }: z.infer<typeof JoinRequest>): boolean {
+    join({ id, url, name }: z.infer<typeof JoinRequest>): boolean {
       if (call?.id === id) return true;
       if (state !== "idle") return false;
-      call = { id, name, notice, code: MEET_URL.exec(url)![1]!, since: new Date().toISOString(), captions: false, chat: false, again: again === true };
+      call = { id, name, code: MEET_URL.exec(url)![1]!, since: new Date().toISOString(), captions: false, chat: false };
       to("joining");
       void attend(call);
       return true;

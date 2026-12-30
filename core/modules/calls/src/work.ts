@@ -3,7 +3,6 @@ import { shown } from "./answer/words.ts";
 import { address, Change, meets, meetUrl, reread, type Meet } from "./calendar.ts";
 import { Act, SHARE, TAP_S, tapped, waiting } from "./live.ts";
 import { lookUp } from "./look-up.ts";
-import { introduction } from "./say.ts";
 import * as service from "./service.ts";
 import { calls, cardKey, cardOf, closeCards, control, decide, finish, live, REFUSED, type Call, type Query } from "./store.ts";
 
@@ -153,7 +152,7 @@ async function rejoin(ctx: HostApi, status: service.Status): Promise<void> {
   if (!row || status.state !== "idle") return;
   const [id, url, name] = [String(row.id), String(row.url), String(row.name)];
   await q("update calls set phase = 'joining' where id = $1", [id]);
-  if (!(await service.join(ctx, { id, url, name, notice: await introduction(ctx, name), again: true }))) await q("update calls set phase = 'rejoining' where id = $1 and state = 'live' and phase = 'joining'", [id]);
+  if (!(await service.join(ctx, { id, url, name }))) await q("update calls set phase = 'rejoining' where id = $1 and state = 'live' and phase = 'joining'", [id]);
 }
 
 const PAGE = "#/agents/m/calls";
@@ -210,12 +209,11 @@ async function join(ctx: HostApi, now: Date, self: string | undefined, status: s
       }
     }
     const name = await assistant(ctx);
-    const notice = await introduction(ctx, name);
     // Recorded before asking, so a lost answer can never lead to asking twice.
     const mine = await q("update calls set state = 'live', phase = 'joining', missing_since = null, name = $2, muted = false, people = null where id = $1 and state = 'due'", [call.id, name]);
     // Kept out of it meanwhile, from the page.
     if (!mine.rowCount) return out;
-    if (!(await service.join(ctx, { id: call.id, url, notice, name }))) await q("update calls set state = 'due', phase = null where id = $1 and state = 'live'", [call.id]);
+    if (!(await service.join(ctx, { id: call.id, url, name }))) await q("update calls set state = 'due', phase = null where id = $1 and state = 'live'", [call.id]);
     return out;
   }
   return out;

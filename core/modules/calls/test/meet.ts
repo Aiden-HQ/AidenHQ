@@ -32,7 +32,7 @@ export function fakeMeet() {
     pressed: [] as string[], // as: the fake's own state
     opened: undefined as string | undefined, // as: the fake's own state
     on: undefined as string | undefined, // as: the fake's own state
-    joins: [] as { id: string; url: string; notice: string; name: string; again?: true | undefined }[], // as: the fake's own state
+    joins: [] as { id: string; url: string; name: string }[], // as: the fake's own state
     left: [] as string[], // as: the fake's own state
     /** Leave requests that fail before one gets through. */
     deaf: 0,

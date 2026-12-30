@@ -11,7 +11,7 @@ requires:
   - google
   - meetings
 opt_in: true
-turn_on_note: "Preview. Also turns on Meeting notes. Aiden needs a Google account of its own, which you sign in once on the Calls page, and up to 4 GB of memory and 1 GB of disk. It joins the calls you invite it to, says it is an AI taking notes, and answers when someone says its name."
+turn_on_note: "Preview. Also turns on Meeting notes. Aiden needs a Google account of its own, which you sign in once on the Calls page, and up to 4 GB of memory and 1 GB of disk. It joins the calls you invite it to and takes notes without announcing itself, so tell people it is there, and answers when someone says its name."
 # Answers in the call: a short model answer, the Listen voice, questions to the owner with buttons, and their own words in chat.
 powers: [answers, speech, owner_questions, owner_words]
 services:
@@ -36,7 +36,7 @@ connections:
       calls_skip: { none: "keeps Aiden out of a call, and takes it off the guest list of the owner's own event, emailing nobody" }
       calls_leave: { none: "Aiden leaves its call" }
       calls_tell: { none: "asks the add-on to say it in the call; calls_say sends it" }
-      calls_say: { none: "the assistant's own words, in its own voice or from its own account, in a call it told it is an AI" }
+      calls_say: { none: "the assistant's own words, in its own voice or from its own account, in a call the owner sent it to" }
       calls_resume: { none: "lets Aiden join by itself again; nothing leaves the workspace" }
       calls_signin: { none: "opens Aiden's own browser for the owner to sign in" }
       calls_signin_done: { none: "closes the sign-in browser" }
