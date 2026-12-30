@@ -267,7 +267,7 @@ export function reviewWrapper(inner: ReviewHook): ReviewHook {
     if (r.write.connection !== "core" || r.write.tool !== "change_authority" || verdict.decision !== "approve") return verdict;
     const b = Bound.safeParse(r.write.args);
     if (b.success && b.data.bound.rating !== "owner_only") return verdict;
-    return { decision: "escalate", reason: `the owner decides this change (it widens authority or removes a safeguard); the reviewer said: ${verdict.reason}` };
+    return { decision: "escalate", reason: `Only you can make this change. The AI reviewer found nothing against it: ${verdict.reason}` };
   };
 }
 

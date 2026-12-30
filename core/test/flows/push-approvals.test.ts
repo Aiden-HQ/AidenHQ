@@ -128,8 +128,8 @@ settings:
   };
   // The text a decision's notification shows: the kernel's notice and the request, as the queue hands it to the phone.
   const shownFor = async (decision: string) => {
-    const r = await until("the decision's notice", async () => (await h.q("select n.text, w.args, w.rendered, w.account, (select e.body->>'reason' from events.log e where e.workspace_id = x.workspace_id and e.source = 'core' and e.source_id = 'decision.opened:' || x.id::text) as reason from core.notices n join core.decisions x on x.id = n.decision_id join core.writes w on w.id = x.write_id where n.decision_id = $1", [decision]))[0]);
-    return decisionText(String(r?.text), { args: r?.args, rendered: r?.rendered ?? null, account: r?.account ?? null, reason: r?.reason ?? null }).text;
+    const r = await until("the decision's notice", async () => (await h.q("select n.text, w.connection, w.args, w.rendered, w.account, (select e.body->>'reason' from events.log e where e.workspace_id = x.workspace_id and e.source = 'core' and e.source_id = 'decision.opened:' || x.id::text) as reason from core.notices n join core.decisions x on x.id = n.decision_id join core.writes w on w.id = x.write_id where n.decision_id = $1", [decision]))[0]);
+    return decisionText(String(r?.text), { connection: String(r?.connection), args: r?.args, rendered: r?.rendered ?? null, account: r?.account ?? null, reason: r?.reason ?? null }).text;
   };
   // What the worker sends on a tap: the device key in a header; the digest and the text the notification carried in the body.
   const tap = async (key: string, decision: { id: string; digest: string }, action: "approve" | "reject", shown?: string) =>

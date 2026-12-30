@@ -249,6 +249,9 @@ test("a resync on an absent scope names the missing bulk or coverage state, and 
       expect(off).toMatchObject({ kind: "refused", code: "unknown_scope" });
       expect(offWhy).toContain('"Keep a saved copy"');
       expect(offWhy).toContain("#/agents/modules/test/settings");
+      // An agent reads it too: nothing in it asks for a repair.
+      expect(offWhy).toContain("the owner's choice, not a fault");
+      expect(offWhy).not.toMatch(/turn it on|set acct_/);
       // Keep a saved copy is on, but the source still declares no such scope under its current settings.
       s.needs.bulk = true;
       await s.w.q("update core.connections set bulk_ingest = true where name = 'test'");
@@ -256,8 +259,8 @@ test("a resync on an absent scope names the missing bulk or coverage state, and 
       const absentWhy = absent && "why" in absent ? absent.why : "";
       expect(absent).toMatchObject({ kind: "refused", code: "unknown_scope" });
       expect(absentWhy).toContain("declares no such scope");
-      expect(absentWhy).toContain('acct_orgs "Synced organizations"');
-      expect(absentWhy).toContain('acct_coverage "Warehouse coverage"');
+      expect(absentWhy).toContain('"Synced organizations" and "Warehouse coverage"');
+      expect(absentWhy).not.toContain("not a fault");
       // The settings now declare the scope: resync reconciles it at once and re-baselines it, walking history.
       const at = s.now().getTime() - DAY;
       v.add("org:acme", "m-old", at);

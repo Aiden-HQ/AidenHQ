@@ -354,6 +354,8 @@ test("pause and resume notes, and leave, said aloud", async () => {
   await told("said: I can't answer that while Sam Owner isn't here.");
   caption("Tom Hill", "Aiden, resume notes.");
   await told("said: Okay, I'm taking notes again.");
+  // Said aloud first, written down after: the next caption must not overtake it.
+  await row("its own line", "select 1 from mod_calls.lines where text = 'Okay, I''m taking notes again.'");
   caption("Tom Hill", "Aiden, leave.");
   await row("the call to be over", "select 1 from mod_calls.calls where outcome = 'asked_to_leave'");
   await until("the service told", async () => meet.left.length === 1 || undefined);

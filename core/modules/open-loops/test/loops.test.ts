@@ -246,8 +246,9 @@ test("a thread read that finishes after its claim was invalidated leaves the row
   const beforeFail = await obligation(x, "test:stale-fail");
   await raceRead("test:stale-fail", failedClaim, async (c) => {
     // A reply arrives while the read is in flight: the claim is cleared and the revision moves before the result lands.
+    // Not due yet, or the live dispatcher may claim the row again before it is read below.
     await c.query(
-      "update mod_open_loops.obligations set evidence = evidence || $2::jsonb, rev = rev + 1, decision = null, next_at = '-infinity', claim = null, claim_until = null where key = $1",
+      "update mod_open_loops.obligations set evidence = evidence || $2::jsonb, rev = rev + 1, decision = null, next_at = now() + interval '2 days', claim = null, claim_until = null where key = $1",
       ["test:stale-fail", JSON.stringify([{ at: new Date().toISOString(), by: "u-sam", kind: "reply", item: "C1:1700000000.000800" }])],
     );
   });

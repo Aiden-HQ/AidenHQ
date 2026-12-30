@@ -2,7 +2,7 @@
 // sent. `complete` is what lets Approve work in one tap, so it is true only when each argument is on the card, unshortened
 // and readable; anything else (an argument the layout doesn't know, a reference to content held elsewhere, nested data,
 // characters that hide or reorder text, a planned write that changes more than once) makes the owner open the full request first. The digest still covers the request.
-import { isMap } from "../../kinds/index.ts";
+import { type ChangeWords, changeWords, HIDDEN_CHARS, isMap, outline } from "../../kinds/index.ts";
 import type { WriteCard } from "../contract.ts";
 
 /** What the tool declares it sends (`core.tools.sends`): the text argument and who receives it. */
@@ -14,8 +14,6 @@ const VALUE_MAX = 500;
 const BODY_MAX = 6000;
 const BODY_LINES = 120;
 
-// Controls (a tab and a newline aside), bidirectional overrides, zero-width and tag characters.
-const HIDDEN_CHARS = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u00AD\u180E\u200B-\u200F\u2028-\u202E\u2060-\u2069\uFEFF\u{E0000}-\u{E007F}]/u;
 // An argument that names something held elsewhere: the card can't show what it points at.
 const REFERENCE_NAME = /(^|_)(ids?|ref|refs|sha)$|[a-z](Ids?|Ref|Sha)$/;
 const OPAQUE_VALUE = /^(?=.*\d)[A-Z0-9]{8,}$|^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$|^[0-9a-f]{16,}$/i;
@@ -54,7 +52,7 @@ type Shown = { value: string; whole: boolean };
 function show(key: string, v: unknown): Shown {
   const items = Array.isArray(v) ? v : [v];
   const plain = items.every((x) => x === null || scalar(x));
-  const text = empty(v) ? "(empty)" : plain ? items.map((x) => (scalar(x) ? unix(said(x)) : "(empty)")).join("\n") : JSON.stringify(v);
+  const text = empty(v) ? "(empty)" : plain ? items.map((x) => (scalar(x) ? unix(said(x)) : "(empty)")).join("\n") : outline(v);
   const readable = plain && !HIDDEN_CHARS.test(text)
     // In a list, a line break inside one item would read as two items.
     && !(Array.isArray(v) && items.some((x) => typeof x === "string" && x.includes("\n")))
@@ -89,7 +87,23 @@ function toolWords(tool: string): { verb: string | null; words: string } {
 
 type Field = WriteCard["fields"][number];
 
+const asking = (title: string, fields: Field[], complete: boolean): WriteCard => ({ layout: "action", title, action: "Approve", waits: "waiting for your approval", check: `Did this go through: ${title}`, fields, body: null, more: 0, complete });
+
+/** A settings change in the words bound to it; the rating and ids bound beside them are the kernel's own. */
+const changeCard = (c: ChangeWords): WriteCard =>
+  asking(c.title, c.rows.map(({ label, value }) => ({ label, value })), c.rows.every((r) => r.whole && !HIDDEN_CHARS.test(r.value)));
+
+/** A fleet operation's sentence, which the kernel wrote from the live state; the ids it acts on are in the full request. */
+function sentenceIn(w: CardInput): string | undefined {
+  const bound = w.connection === "core" && isMap(w.args) ? w.args.bound : undefined;
+  return isMap(bound) && typeof bound.sentence === "string" ? bound.sentence : undefined;
+}
+
 export function writeCard(w: CardInput): WriteCard {
+  const change = changeWords(w.connection, w.args);
+  if (change) return changeCard(change);
+  const sentence = sentenceIn(w);
+  if (sentence) return asking(`${clip(sentence.replace(/\.$/, ""), 90)}?`, [{ label: "What it does", value: sentence }], false);
   const account = w.account;
   const { words, verb } = toolWords(w.tool);
   if (!isMap(w.args)) return { layout: "action", title: `${words}?`, action: "Approve", waits: "waiting for your approval", check: `Did “${words}” go through?`, fields: [], body: null, more: 0, complete: false };

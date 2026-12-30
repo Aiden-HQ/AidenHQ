@@ -1130,12 +1130,33 @@ export async function bulkIngestOn(deps: Pick<SourcesDeps, "store">, ws: Workspa
   return rows[0]?.bulk_ingest === true;
 }
 
-/** Why a scope the owner asked to resync is still absent: the connection's bulk switch, else the source's current settings. */
+const NOT_KEPT = "That is the owner's choice, not a fault: empty tables are expected here and need no repair or settings change.";
+
+/**
+ * The source schemas among `named` that hold nothing because nothing here writes them: no saved copy, and no feature or app that
+ * needs one of their tables (`writesOf`). A source something does write and that is empty is a gap or a fault, never named here.
+ */
+export async function notKept(deps: Pick<SourcesDeps, "needs" | "source">, tx: Tx, ws: WorkspaceId, named: readonly string[]): Promise<string[]> {
+  const { rows } = await tx.query("select source, schema from core.source_schemas where workspace_id = $1 and schema = any($2::text[]) order by schema", [ws, named]);
+  const out: string[] = [];
+  for (const r of rows) {
+    const src = deps.source(String(r.source));
+    if (!src) continue;
+    const writes = await writesOf(deps, tx, ws, src);
+    if (!src.decl.tables.some((t) => writes(t.name)) && (await sourceEmpty(tx, ws, src.decl.name)).empty) out.push(String(r.schema));
+  }
+  return out;
+}
+
+/**
+ * Why a scope asked to resync is still absent: the connection's bulk switch, else the source's current settings. An agent reads
+ * it too, so it says first that nothing is broken: a copy nobody set up is the owner's choice, never a repair to propose.
+ */
 export function scopeAbsentRefusal(src: LoadedSource, account: string, scope: string, bulk: boolean): Refusal {
   const settings = src.coverage?.settings ?? [];
-  const changes = settings.length ? `set ${settings.map((s) => `${s.key} "${s.title}"`).join(" and ")} in ${src.module}'s settings (#/agents/modules/${src.module}/settings)` : "";
-  if (!bulk) return refuse("unknown_scope", `no scope ${scope} for ${src.decl.name}/${account}: bulk ingest ("Keep a saved copy") is off for the ${src.connection} connection; turn it on${changes ? `, and ${changes}` : ""}`);
-  return refuse("unknown_scope", `no scope ${scope} for ${src.decl.name}/${account}: the source declares no such scope under its current settings${changes ? `; ${changes}` : ""}`);
+  const where = settings.length ? `${settings.map((x) => `"${x.title}"`).join(" and ")} in ${src.module}'s settings (#/agents/modules/${src.module}/settings)` : "";
+  const why = bulk ? `the source declares no such scope under its current settings${where ? `: ${where} say what is copied` : ""}` : `"Keep a saved copy" is off for the ${src.connection} connection${where ? `, and ${where} say what is copied` : ""}`;
+  return refuse("unknown_scope", `no scope ${scope} for ${src.decl.name}/${account}: ${why}.${bulk ? "" : ` ${NOT_KEPT}`}`);
 }
 
 // S7: an owner's resync, in one of three arms: a scope waiting on authorization clears the wait (`clearAuthWait`); one with an

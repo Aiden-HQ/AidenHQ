@@ -183,7 +183,7 @@ test("a fleet resync_source on an absent scope leaves reconcile to decide, expla
       const args = { op: "resync_source", source: "test", account: "acct", scope: "org:acme", reason: "the coverage settings were saved" };
       const off = await fleetOp(s, steward, args);
       expect(off).toMatchObject({ kind: "failed", error: expect.stringContaining('"Keep a saved copy"') });
-      expect(cards.at(-1)).toMatchObject({ bound: { sentence: expect.stringContaining('acct_orgs "Synced organizations"') } });
+      expect(cards.at(-1)).toMatchObject({ bound: { sentence: expect.stringContaining("the owner's choice, not a fault") } });
       // Keep a saved copy on and the scope now declared: prepare lets it through (no vendor call) and the resync reconciles,
       // creates the scope and walks its history.
       s.needs.bulk = true;

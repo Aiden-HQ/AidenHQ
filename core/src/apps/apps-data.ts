@@ -5,7 +5,7 @@ import { APP_BODY_CAP, APP_REQUEST_MAX, type AppRequest, AppRequestRefused, type
 import type { AttemptRef, WorkspaceId } from "../kinds/index.ts";
 import { accessView, GATE_HEADER, HostRefused, knownRoles, setRole, type LiveCall, type LoadedModule, type ModuleHost, type Vault } from "../modhost/index.ts";
 import type { warehouseReader } from "../sources/index.ts";
-import { lockAppRole, type Store } from "../store/index.ts";
+import { lockAppRole, type Store, type Tx } from "../store/index.ts";
 import { agentProbes, authorize, checkRead, METHODS } from "./app-api.ts";
 import { appGone, firstDeployPending } from "./app-gone.ts";
 import { errText } from "../kinds/index.ts";
@@ -23,6 +23,8 @@ export type AppsData = {
   // The gate's pass door: the one way the kernel's own requests reach an app.
   door: AppDoor;
   reader: ReturnType<typeof warehouseReader>;
+  /** The source schemas among these that are empty because nothing on this install writes them. */
+  notKept(tx: Tx, named: string[]): Promise<string[]>;
   /** Writes and removes a bounded export file in the calling attempt's own workspace; absent when no launcher runs. */
   workspace?: WorkspaceFiles;
   /** Rechecks the caller's authority before and after the export file is written. */
@@ -358,7 +360,18 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
   // The warehouse read: one statement as the agents' reader login (the views granted to agents, nothing else).
   add("warehouse.read", HostFns["warehouse.read"].args, async (call, a) => {
     const rows = await d.reader.query(a.sql, a.params, { timeoutMs: Math.min(15_000, Math.max(1, call.deadline - Date.now())), ...(a.search_path ? { searchPath: a.search_path } : {}) });
-    return { rows };
+    // A source nobody set up answers like an empty one, which reads as lost data: name it, so the tool can say so.
+    const named = [...new Set([a.sql, ...a.params.filter((p) => typeof p === "string")].flatMap((t) => t.match(/\bsrc_[a-z0-9_]+\b/g) ?? []))];
+    // The note is a courtesy: past a short wait, or on a failure, the rows go without it.
+    const left = Math.min(1_000, call.deadline - Date.now() - 500);
+    // ignore: the rows are the answer
+    const not_kept = named.length && left > 0 ? await Promise.race([d.store
+      .tx(async (tx) => {
+        await tx.query("select set_config('statement_timeout', $1, true)", [`${left}ms`]);
+        return d.notKept(tx, named);
+      })
+      .catch(() => []), Bun.sleep(left).then(() => [])]) : [];
+    return { rows, not_kept };
   });
 
   // A bulk export's file: the calling attempt's own workspace, never a path or box the module names. The kernel checks the box

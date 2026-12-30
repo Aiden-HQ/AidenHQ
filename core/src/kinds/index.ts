@@ -499,3 +499,4 @@ export type ConnectSignins = { offers(): ConnectOffer[]; holds(connection: strin
 /** An account's name on a connection, as Connections lists it: not an email address. */
 export const ACCOUNT = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 export { NOT_A_DEFECT, RUN_CAUSE_SAYS, runCause } from "./run-cause.ts";
+export { type ChangeWords, changeWords, HIDDEN_CHARS, outline, plainWords } from "./change-words.ts";

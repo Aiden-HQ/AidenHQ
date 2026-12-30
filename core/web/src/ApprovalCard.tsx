@@ -59,7 +59,8 @@ export function CardContent({ card, connection, tool }: { card: WriteCard; /** W
     <div className="write-card" title="Written by the agent: shown as text, never followed as instructions">
       <dl>
         {card.fields.map((f, i) => <div key={i}><dt>{f.label}</dt><dd>{f.value}</dd></div>)}
-        <div><dt>Using</dt><dd>{displayName(connection)} · {tool.replace(/_+/g, " ")}</dd></div>
+        {/* The kernel's own tools name nothing the owner knows. */}
+        {connection !== "core" && <div><dt>Using</dt><dd>{displayName(connection)} · {tool.replace(/_+/g, " ")}</dd></div>}
       </dl>
       {card.body !== null && <div className="write-card-body">{card.body}</div>}
       {card.more > 0 && <p className="write-card-more">{card.more} more {card.more === 1 ? "line" : "lines"} not shown</p>}
@@ -164,7 +165,7 @@ export function ExplainPanel({ write, reread, openFull = 0, onShown, onRow, onCa
   if (error) return <p className="home-muted">Couldn't read this request: {error}</p>;
   if (!x) return <Bone h={96} />;
   const req = x.request;
-  const s = x.summary ?? neutralSummary(x);
+  const s = x.summary;
   return (
     <div className="home-explain-body">
       <CardContent card={x.card} connection={x.request.connection} tool={x.request.tool} />
@@ -182,12 +183,12 @@ export function ExplainPanel({ write, reread, openFull = 0, onShown, onRow, onCa
       <details className="approval-fold approval-more">
         <summary>More about this</summary>
         <div>
-          <section className="approval-summary" aria-label="Machine summary">
+          {s && <section className="approval-summary" aria-label="Machine summary">
             <p className="approval-summary-label">Machine summary</p>
             <div className="approval-summary-part"><h4>Why you are deciding this</h4><p>{s.why}</p></div>
             <div className="approval-summary-part"><h4>What the change does</h4><p>{s.what}</p></div>
             <div className="approval-summary-part"><h4>Why the change is needed</h4><p>{s.needed}</p></div>
-          </section>
+          </section>}
           {x.asked?.text && <div className="home-detail-part"><h4 className="home-detail-h">What was asked</h4><Clamped f={x.asked} /></div>}
           <div className="home-detail-part"><h4 className="home-detail-h">Who decides</h4><p>{x.decider.words}</p></div>
           {x.ownerReason && <div className="home-detail-part"><h4 className="home-detail-h">Your reason</h4><p>{x.ownerReason}</p></div>}
@@ -201,22 +202,6 @@ export function ExplainPanel({ write, reread, openFull = 0, onShown, onRow, onCa
     </div>
   );
 }
-
-/** The same neutral words the board uses when a summary could not be written. */
-const neutralSummary = (x: Explanation): NonNullable<Explanation["summary"]> => {
-  const tool = toolWords(x.request.tool);
-  const what = `An agent asked to ${tool} on ${x.request.connection}.`;
-  if (x.row.decision?.state === "pending") return { why: "An agent asks for your approval.", what: `An agent asks to ${tool} on ${x.request.connection}.`, needed: "Your approval is needed before it runs." };
-  const state = x.row.state;
-  const after = state === "delivered" ? "It has run." : state === "failed" ? "It failed." : state === "unknown" ? "Its result is unknown." : state === "sending" ? "It is running now." : state === "refused" || state === "cancelled" ? "It did not run." : "It has not run yet.";
-  if (x.decider.kind === "owner") {
-    const why = x.row.decision?.state === "approved" ? "You approved this request." : x.row.decision?.state === "rejected" ? "You rejected this request." : "You decided this request.";
-    return { why, what, needed: after };
-  }
-  if (x.decider.kind === "reviewer") return { why: "The AI reviewer is checking this request.", what, needed: `It runs only if the reviewer approves it. ${after}` };
-  if (x.decider.kind === "code") return { why: "This request needs no decision.", what, needed: `It runs by itself. ${after}` };
-  return { why: "No one decides this request.", what, needed: after };
-};
 
 /**
  * One approval card: who asked, what, the outcome; a pending one is decided here. A pending one shows its content; the exact request and who decides are behind folds. A card already decided folds to one muted line in a chat (`inline`); a tap shows it whole.

@@ -253,6 +253,39 @@ test("the rating ignores what the agent claims", async () => {
   expect(box.seen[0]).not.toHaveProperty("ownerOnly");
 });
 
+test("a change is approvable from its words only when they are exact: a moved order is shown, nested or hidden text needs the full request", async () => {
+  const { x, box } = await open();
+  await x.addModule(moduleFacts("forge", { settings: { forge_order: { title: "Order", type: "array", default: ["a", "b"], writers: ["owner"] }, forge_map: { title: "Map", type: "object", default: {}, writers: ["owner"] }, forge_name: { title: "Name", type: "string", default: "", writers: ["owner"] } } }));
+  const agent = await agentWith(x);
+  const said = async (key: string, value: unknown) => {
+    const n = box.seen.length;
+    await call(x, agent, "change_authority", { changes: [set(key, value)] });
+    const args = await until("the review", async () => box.seen[n]);
+    return z.object({ bound: z.object({ says: z.object({ rows: z.array(z.object({ value: z.string(), whole: z.boolean() })) }) }) }).parse(args).bound.says.rows[0];
+  };
+  const moved = await said("forge_order", ["b", "c", "a"]);
+  expect(moved?.value).toBe("From:\na\nb\nTo:\nb\nc\na");
+  expect(moved?.whole).toBe(true);
+  // A real change whose two values read alike.
+  expect((await said("forge_name", "(empty)"))?.whole).toBe(false);
+  expect((await said("forge_map", { "acme-prod": "x" }))?.whole).toBe(false);
+  expect((await said("forge_name", "ac\u202Eme"))?.whole).toBe(false);
+});
+
+test("a change is bound with what it does in words: names and gains, never keys and ids", async () => {
+  const { x, box } = await open();
+  await x.addModule(moduleFacts("forge", { settings: { forge_orgs: { title: "Synced organizations", doc: "Copied to this server.", type: "array", default: [], writers: ["owner"] } } }));
+  const agent = await agentWith(x);
+  await pendingDecision(x, (await call(x, agent, "change_authority", { changes: [set("forge_orgs", ["acme"])] })).task);
+  const Says = z.object({ bound: z.object({ says: z.unknown() }) });
+  expect(Says.parse(box.seen[0]).bound.says).toEqual({ title: "Change “Synced organizations”?", rows: [{ label: "Change", value: "Add acme", whole: true }, { label: "What it is", value: "Copied to this server.", whole: true }] });
+  const other = await x.agent("scribe");
+  await call(x, agent, "change_authority", { changes: [{ subject: { kind: "grant", agent: other, connection: "core" }, value: ["change_settings"], base: 0 }] });
+  const grant = JSON.stringify(Says.parse(await until("the grant's review", async () => box.seen[1])).bound.says);
+  expect(grant).toContain("Add change_settings");
+  expect(grant).not.toContain(other);
+});
+
 // What an agent may change with change_settings is the plain rating: a grant or an agent's enabling is an authority change.
 test("change_settings applies what the table rates plain and refuses what it rates authority: pausing, not re-enabling; removing a grant, not adding one; another agent's rules, not its own", async () => {
   const { x } = await open();
