@@ -3,7 +3,7 @@
 import type { HostApi } from "@aidenhq/core-sdk";
 import { alertScope, eventFiles, fromOwner, matchOf, messageAt, unaddressed, type Ev } from "./rules.ts";
 import { asEv, base, sourceDecls, teammateGap, find, isOpen, markers, replaceOwnerRules, storedRules, type Found, type Row } from "./store.ts";
-import { ownerTasks } from "@aidenhq/core-sdk/official";
+import { ownerTasks, type OwnerTask } from "@aidenhq/core-sdk/official";
 import { alert, chatTask, DECIDED, evidenceOf, filingMarkers, findingMarkers, itemKey, obKey, owe, relatedTask, type Op } from "./subscriber.ts";
 import { isMap, Refused } from "@aidenhq/core-sdk";
 
@@ -15,7 +15,14 @@ type Outcome = (typeof OUTCOMES)[number];
 export const KINDS = ["needs-response", "todo"] as const;
 type Kind = (typeof KINDS)[number];
 export const BATCH_ITEMS = 20;
-const PAGE_CHARS = 6000;
+// The kernel caps a tool result at 16,000 characters (core's TOOL_RESULT_MAX). A page is bounded here, before its cursor
+// is computed, so the kernel never trims rows behind `next`: each item and the page's owner to-dos must fit whole.
+const REPLY_CHARS = 16_000;
+const ITEM_CHARS = 6_000;
+const OWNER_TASKS_CHARS = 5_000;
+// Owner to-dos' JSON plus the comma merging them into a reply: reserved while sizing a page that has an owner message.
+const OWNER_TASKS_RESERVE = OWNER_TASKS_CHARS + 64;
+const OWNER_TASK_TITLE_CHARS = 120;
 const ALERT_TEXT_MAX = 1_000;
 const KEY = /^[\w.-]+\|(author|resource)\|.{1,200}$/;
 const ACTION = /^(drop|route:owner|route:[a-z0-9][a-z0-9_-]{0,40})$/;
@@ -105,6 +112,194 @@ async function meetingTasks(host: HostApi["host"], ev: Ev, cache: MeetingLookup)
   return out.sort((a, b) => a.distance - b.distance || b.number - a.number).map(({ task, number, title, meeting_at }) => ({ task, number, title, meeting_at }));
 }
 
+type OwnerTodos = { owner_tasks?: OwnerTask[]; owner_tasks_more?: number };
+
+/**
+ * Bounds a `data` object to `max` characters: entries that fit whole stay, a long string is clipped, an array keeps the whole
+ * entries that fit and counts the rest in `<key>_omitted`; anything else is left out.
+ */
+function fitData(data: Record<string, unknown>, max: number): { data: Record<string, unknown>; cut: boolean } {
+  if (JSON.stringify(data).length <= max) return { data, cut: false };
+  const out: Record<string, unknown> = {};
+  // A cut array's `<key>_omitted` count is carried on its key, so counts add up when the budget halves again.
+  const counters = new Set(Object.keys(data).flatMap((k) => (Array.isArray(data[k]) ? [`${k}_omitted`] : [])));
+  const keyLen = (key: string) => JSON.stringify(key).length + 1;
+  // The JSON length of `{ ...out, [key]: <value> }` up to the value: the object so far, the comma, and `"key":`.
+  const opened = (key: string) => JSON.stringify(out).length - 1 + (Object.keys(out).length ? 1 : 0) + keyLen(key);
+  for (const [k, v] of Object.entries(data)) {
+    if (counters.has(k)) continue;
+    const prefix = opened(k);
+    if (Array.isArray(v)) {
+      const moreKey = `${k}_omitted`;
+      const prior = typeof data[moreKey] === "number" ? data[moreKey] : 0;
+      const counterLen = (omitted: number) => (omitted > 0 ? 1 + keyLen(moreKey) + String(omitted).length : 0);
+      let kept = 0;
+      let entries = 0;
+      for (const entry of v) {
+        const len = JSON.stringify(entry ?? null).length;
+        const next = kept + 1;
+        // `[...]` with whole entries: brackets, entries, commas between them, the omitted count and the closing brace.
+        if (prefix + 2 + entries + len + (next > 1 ? next - 1 : 0) + counterLen(prior + (v.length - next)) + 1 > max) break;
+        kept = next;
+        entries += len;
+      }
+      const omitted = prior + (v.length - kept);
+      if (kept > 0 || prefix + 2 + counterLen(omitted) + 1 <= max) {
+        out[k] = v.slice(0, kept);
+        if (omitted > 0) out[moreKey] = omitted;
+      } else if (omitted > 0) {
+        // No room for the list itself: still name how many entries were left out when the count fits.
+        const countOnly = JSON.stringify(out).length - 1 + (Object.keys(out).length ? 1 : 0) + keyLen(moreKey) + String(omitted).length + 1;
+        if (countOnly <= max) out[moreKey] = omitted;
+      }
+    } else {
+      const raw = JSON.stringify(v ?? null);
+      if (prefix + raw.length + 1 <= max) {
+        out[k] = v;
+      } else if (typeof v === "string") {
+        let end = v.length;
+        while (end > 0 && prefix + JSON.stringify(v.slice(0, end)).length + 1 > max) end = Math.floor(end * 0.75);
+        if (end > 0) out[k] = v.slice(0, end);
+      }
+    }
+  }
+  return { data: out, cut: true };
+}
+
+/** Bounds the owner's open to-dos to `max` characters; tasks left out by budget are added to `owner_tasks_more`. */
+function fitOwnerTasks(todos: OwnerTodos, max = OWNER_TASKS_CHARS): OwnerTodos {
+  const all = todos.owner_tasks ?? [];
+  if (!all.length) return {};
+  const baseMore = todos.owner_tasks_more ?? 0;
+  const kept = all.map((t) => ({ ...t, title: t.title.slice(0, OWNER_TASK_TITLE_CHARS), ...(t.from !== undefined ? { from: t.from.slice(0, OWNER_TASK_TITLE_CHARS) } : {}) }));
+  const size = (n: number) => JSON.stringify({ owner_tasks: kept.slice(0, n), owner_tasks_more: baseMore + all.length - n }).length;
+  let n = kept.length;
+  while (n > 0 && size(n) > max) n--;
+  const left = baseMore + all.length - n;
+  return { owner_tasks: kept.slice(0, n), ...(left > 0 ? { owner_tasks_more: left } : {}) };
+}
+
+/** Bounds one item to `max` characters; cut fields are named in `fields_truncated`, and the item's own ids stay whole. */
+function fitItem(row: Row, max: number): Row {
+  const item: Row = { ...row };
+  const cut = new Set<string>();
+  const mark = (field: string) => {
+    cut.add(field);
+    item.fields_truncated = [...cut].sort();
+  };
+  // Identifiers (parties, open_waiting keys, addressing) are never cut mid-value: lists shrink by dropping whole entries.
+  const waitingTotal = Array.isArray(row.open_waiting) ? row.open_waiting.length : 0;
+  const noteWaiting = () => {
+    const kept = Array.isArray(item.open_waiting) ? item.open_waiting.length : 0;
+    if (kept < waitingTotal) item.open_waiting_more = waitingTotal - kept;
+  };
+  // A row still over its budget (several heavy fields at once) is trimmed field by field until it fits.
+  const halfList = (field: string, onCut?: () => void) => () => {
+    const v = item[field];
+    if (!Array.isArray(v) || v.length <= 1) return false;
+    item[field] = v.slice(0, Math.floor(v.length / 2));
+    mark(field);
+    onCut?.();
+    return true;
+  };
+  const clearList = (field: string, onCut?: () => void) => () => {
+    const v = item[field];
+    if (!Array.isArray(v) || !v.length) return false;
+    item[field] = [];
+    mark(field);
+    onCut?.();
+    return true;
+  };
+  const drop = (field: string, onCut?: () => void) => () => {
+    if (!Object.hasOwn(item, field)) return false;
+    delete item[field];
+    mark(field);
+    onCut?.();
+    return true;
+  };
+  const moreMeetings = () => {
+    item.meeting_tasks_truncated = true;
+  };
+  const halfText = () => {
+    if (typeof item.text === "string" && item.text.length > 200) {
+      item.text = item.text.slice(0, Math.floor(item.text.length / 2));
+      mark("text");
+      return true;
+    }
+    return false;
+  };
+  const shrinkData = () => {
+    if (!isMap(item.data) || !Object.keys(item.data).length) return false;
+    const size = JSON.stringify(item.data).length;
+    if (size <= 64) {
+      item.data = {};
+    } else {
+      const fitted = fitData(item.data, Math.floor(size / 2));
+      item.data = fitted.cut ? fitted.data : {};
+    }
+    mark("data");
+    return true;
+  };
+  const shrinkMeetings = () => {
+    const list = item.meeting_tasks;
+    if (!Array.isArray(list) || !list.length) return false;
+    let longest = -1;
+    let longestLen = 40;
+    for (const [i, m] of list.entries()) {
+      if (isMap(m) && typeof m.title === "string" && m.title.length > longestLen) {
+        longest = i;
+        longestLen = m.title.length;
+      }
+    }
+    if (longest >= 0) {
+      const target = list[longest];
+      if (isMap(target) && typeof target.title === "string") {
+        const title = target.title.slice(0, Math.floor(target.title.length / 2));
+        item.meeting_tasks = list.map((m, i) => (i === longest && isMap(m) ? { ...m, title } : m));
+        mark("meeting_tasks");
+        return true;
+      }
+    }
+    if (list.length > 1) {
+      item.meeting_tasks = list.slice(0, Math.floor(list.length / 2));
+      mark("meeting_tasks");
+      moreMeetings();
+      return true;
+    }
+    return false;
+  };
+  // Halve the largest remaining field first, so one heavy field never crowds out the rest of what the item says.
+  while (JSON.stringify(item).length > max) {
+    const fields: { value: unknown; shrink: () => boolean }[] = [
+      { value: item.text, shrink: halfText },
+      { value: item.data, shrink: shrinkData },
+      { value: item.labels, shrink: halfList("labels") },
+      { value: item.meeting_tasks, shrink: shrinkMeetings },
+      { value: item.parties, shrink: halfList("parties") },
+      { value: item.open_waiting, shrink: halfList("open_waiting", noteWaiting) },
+    ];
+    fields.sort((a, b) => JSON.stringify(b.value ?? null).length - JSON.stringify(a.value ?? null).length);
+    if (!fields.some((f) => f.shrink())) break;
+  }
+  // Still over after every field is at its minimum: drop optional fields whole, least essential first.
+  const drops: (() => boolean)[] = [
+    drop("related_task"),
+    drop("missed"),
+    drop("author_name"),
+    clearList("labels"),
+    drop("labels"),
+    clearList("meeting_tasks", moreMeetings),
+    drop("meeting_tasks", moreMeetings),
+    drop("parties"),
+    drop("data"),
+    clearList("open_waiting", noteWaiting),
+    drop("open_waiting", noteWaiting),
+    drop("addressing"),
+  ];
+  while (JSON.stringify(item).length > max && drops.some((step) => step())) {}
+  return item;
+}
+
 async function items(a: Record<string, unknown>, ctx: HostApi) {
   const after = typeof a.after === "string" && /^\d+$/.test(a.after) ? a.after : "0";
   const run = runOf(ctx);
@@ -117,15 +312,20 @@ async function items(a: Record<string, unknown>, ctx: HostApi) {
        where i.state = 'queued' and i.claim is not null and i.seq > $1 and ${CLASS} order by i.seq limit 100 for update of i skip locked`,
       [after, run.owner],
     );
+    const candidates = rows.flatMap((r) => {
+      const ev = asEv(r.ev);
+      return ev ? [{ r, ev }] : [];
+    });
     const out: Row[] = [];
-    let chars = 0;
+    const outEvs: Ev[] = [];
+    let pageHasOwner = false;
     let next: string | undefined;
     const channels = new Map<string, Promise<Found[]>>();
     const meetings: MeetingLookup = {};
     const sources = { sources: await sourceDecls(ctx.host) };
-    for (const r of rows) {
-      const ev = asEv(r.ev);
-      if (!ev) continue;
+    // One builder for the reply we size and the reply we return, so the cap always measures the same final shape.
+    const replyOf = (items: Row[], pageTodos: OwnerTodos, more: boolean, nextSeq?: string) => ({ items, ...pageTodos, ...(more && nextSeq ? { next: nextSeq } : {}), done: !more });
+    for (const [i, { r, ev }] of candidates.entries()) {
       // The owner's later word answers an ask of the owner, never the owner's own promise or ask.
       const answered_at = fromOwner(ev) ? undefined : await answeredAfter(q, String(r.conv), ev);
       // Its conversation's open task (the core's), else for a direct-message line with no thread its chat's newest open task:
@@ -142,19 +342,31 @@ async function items(a: Record<string, unknown>, ctx: HostApi) {
       // the nearest ten; `meeting_tasks_truncated` says more exist, and decide accepts any of them as a note target.
       const nearMeetings = await meetingTasks(ctx.host, ev, meetings);
       const meeting_tasks = nearMeetings?.slice(0, MEETING_TASKS_MAX).map((m) => ({ number: String(m.number), title: m.title, meeting_at: m.meeting_at }));
-      const item: Row = { item: String(r.id), conversation: String(r.conv), ...ev, ...(answered_at ? { answered: true, answered_at } : {}), ...(task ? { open_task: String(task) } : {}), ...(closed ? { closed_task: String(closed) } : {}), ...(meeting_tasks ? { meeting_tasks } : {}), ...(nearMeetings && nearMeetings.length > MEETING_TASKS_MAX ? { meeting_tasks_truncated: true } : {}), ...(missed ? { missed } : {}), ...(open_waiting.length ? { open_waiting } : {}), ...(related ? { related_task: { number: String(related.number), title: related.title } } : {}) };
-      const n = JSON.stringify(item).length;
-      if (out.length && (chars + n > PAGE_CHARS || out.length >= BATCH_ITEMS)) break;
+      const raw: Row = { item: String(r.id), conversation: String(r.conv), ...ev, ...(answered_at ? { answered: true, answered_at } : {}), ...(task ? { open_task: String(task) } : {}), ...(closed ? { closed_task: String(closed) } : {}), ...(meeting_tasks ? { meeting_tasks } : {}), ...(nearMeetings && nearMeetings.length > MEETING_TASKS_MAX ? { meeting_tasks_truncated: true } : {}), ...(missed ? { missed } : {}), ...(open_waiting.length ? { open_waiting } : {}), ...(related ? { related_task: { number: String(related.number), title: related.title } } : {}) };
+      let item = fitItem(raw, ITEM_CHARS);
+      const hasMore = i < candidates.length - 1;
+      // The owner's open to-dos are read once after the page is chosen, so reserve their bounded share while sizing rows.
+      const ownerShare = pageHasOwner || fromOwner(ev) ? OWNER_TASKS_RESERVE : 0;
+      const fits = (row: Row) => JSON.stringify(replyOf([...out, row], {}, hasMore, String(r.seq))).length + ownerShare <= REPLY_CHARS;
+      // The first row of a page always goes out (shrunk further if needed): leaving it under `next` would lose it forever.
+      for (let budget = ITEM_CHARS; out.length === 0 && !fits(item) && budget > 200; ) {
+        budget = Math.floor(budget / 2);
+        item = fitItem(raw, budget);
+      }
+      if (out.length && (!fits(item) || out.length >= BATCH_ITEMS)) break;
       out.push(item);
-      chars += n;
+      outEvs.push(ev);
+      pageHasOwner ||= fromOwner(ev);
       next = String(r.seq);
     }
+    // What the owner wrote may settle an ask made anywhere: their open to-dos, those about the page's people first.
+    const wrote = outEvs.filter(fromOwner);
+    const todos: OwnerTodos = wrote.length
+      ? fitOwnerTasks(await ownerTasks(ctx.host, { before: Math.max(...wrote.map((ev) => messageAt(ev) || 0)), people: wrote.flatMap((ev) => ev.parties ?? []) }))
+      : {};
     await q("update items set reader = $2, reader_fence = $3 where id = any($1)", [out.map((i) => i.item), run.attempt, run.fence]);
-    const more = rows.length > out.length;
-    // What the owner wrote may settle an ask made anywhere: their open to-dos, once a page, those about its people first.
-    const wrote = rows.slice(0, out.length).flatMap((r) => asEv(r.ev) ?? []).filter((ev) => fromOwner(ev));
-    const todos = wrote.length ? await ownerTasks(ctx.host, { before: Math.max(...wrote.map((ev) => messageAt(ev) || 0)), people: wrote.flatMap((ev) => ev.parties ?? []) }) : {};
-    return { items: out, ...todos, ...(more && next ? { next } : {}), done: !more };
+    const more = out.length < candidates.length;
+    return replyOf(out, todos, more, next);
   });
 }
 
@@ -300,7 +512,7 @@ async function decide(a: Record<string, unknown>, ctx: HostApi) {
     if (d.outcome === "waiting" && d.waiting) {
       const known = new Set([ev.author, ...(ev.parties ?? [])].filter((p): p is string => typeof p === "string"));
       const open = await waitingOnKeys(ctx.host, ev);
-      const owed = d.waiting.map((w) => ({ ...w, party: w.party ?? partyOf(ev), text: w.text ?? w.title }));
+      const owed = d.waiting.map((w) => ({ ...w, party: w.party ?? (w.same !== undefined ? open.get(w.same) : undefined) ?? partyOf(ev), text: w.text ?? w.title }));
       const why = (w: (typeof owed)[number]) =>
         fromOwner(ev) && w.party === ev.author ? "the owner owes nothing they wait on: name who owes it, or leave party out"
         : w.party !== "unknown" && !known.has(w.party) ? `${w.party} is not one of this item's parties: name its author, one of its parties, or "unknown"`
