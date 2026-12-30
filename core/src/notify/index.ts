@@ -2,7 +2,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { backoff } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { NOTICE_EVENT, NOTICE_KINDS, OwnerNotice, read } from "../events/index.ts";
-import { isMap, TaskId, taskIdentifier, type WorkspaceId, OPEN_TASK, log } from "../kinds/index.ts";
+import { isMap, NOT_A_DEFECT, RUN_CAUSE_SAYS, runCause, TaskId, taskIdentifier, type WorkspaceId, OPEN_TASK, log } from "../kinds/index.ts";
+import type { RunCause } from "../kinds/telemetry.ts";
+import { CAP_REFUSAL } from "../policy/index.ts";
 import { ownerClock, zoneOr } from "../schedule/index.ts";
 import { lockNotice, type Store, type Tx } from "../store/index.ts";
 export { NOTIFY_LIMIT, notifyBrake } from "./brake.ts";
@@ -392,6 +394,8 @@ export function createNotices(d: Deps) {
       });
       const owed = await stillWaiting(tx, d.ws, now());
       if (owed) lines.push(`- ${owed}`);
+      const failing = await failedRuns(tx, d.ws, now());
+      if (failing) lines.push(`- ${failing}`);
       const batches: string[][] = [];
       for (const l of lines) {
         const b = batches.at(-1);
@@ -430,6 +434,41 @@ async function stillWaiting(tx: Tx, ws: WorkspaceId, at: Date): Promise<string |
   if (!n || !(since instanceof Date)) return undefined;
   const days = Math.max(0, Math.floor((at.getTime() - since.getTime()) / 86_400_000));
   return `Still waiting on you: ${n} item${n === 1 ? "" : "s"}, the oldest for ${days} day${days === 1 ? "" : "s"}.`;
+}
+
+// How many runs, and what share of those that ended, must fail in a day before the digest says so.
+const FAILED_RUNS = 5;
+const FAILED_SHARE = 1 / 3;
+
+/** The day's failed runs and their most common cause, when enough of them failed to tell the owner. A stop someone meant is no failure. */
+async function failedRuns(tx: Tx, ws: WorkspaceId, at: Date): Promise<string | undefined> {
+  const { rows } = await tx.query(
+    `select a.state, a.outcome->>'code' as code, a.why is not distinct from 'stopped by the owner' as by_owner, lc.outcome, lc.http_status as status, lc.provider, count(*)::int as n
+       from core.attempts a
+       left join lateral (select s.outcome, s.http_status, s.provider from core.spend s where s.workspace_id = a.workspace_id and s.attempt_id = a.id and s.outcome is not null
+                           order by s.at desc limit 1) lc on true
+      where a.workspace_id = $1 and a.ended_at > $2 and a.ended_at <= $3
+      group by 1, 2, 3, 4, 5, 6`,
+    [ws, new Date(at.getTime() - 86_400_000), at],
+  );
+  let ended = 0;
+  let failed = 0;
+  const causes = new Map<RunCause, number>();
+  for (const r of rows) {
+    const n = Number(r.n);
+    ended += n;
+    const code = r.code === null ? null : String(r.code);
+    if (r.by_owner === true || (code !== null && (code === "stopped" || NOT_A_DEFECT.has(code) || code.startsWith(CAP_REFUSAL)))) continue;
+    const cause = runCause(code, String(r.state), { outcome: r.outcome, status: r.status, provider: r.provider });
+    if (!cause) continue;
+    failed += n;
+    causes.set(cause, (causes.get(cause) ?? 0) + n);
+  }
+  if (failed < FAILED_RUNS || failed < ended * FAILED_SHARE) return undefined;
+  const [top] = [...causes].sort((a, b) => b[1] - a[1]);
+  // "other" names no reason, so it is left unsaid.
+  const reason = top && top[0] !== "other" ? ` The most common reason: ${RUN_CAUSE_SAYS[top[0]]}.` : "";
+  return `${failed} of ${ended} runs failed in the last day.${reason}`;
 }
 
 // A decision notice as a channel gets it: the request read in whole (or a pointer to the Board), the card's address, and,

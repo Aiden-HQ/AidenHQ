@@ -280,11 +280,12 @@ test("a routine run that found nothing is left out of the agent's Activity; a ru
   expect(page.runs.every((r) => r.state === "done" && r.durationMs !== null && r.usd >= 0)).toBe(true);
 });
 
-// A plan limit tells the owner once an hour per kind (a `notice.owner` keyed `quota:<kind>:<hour>`), and the run waits it out.
+// A limit tells the owner once an hour per kind (a `notice.owner` keyed `quota:<kind>:<hour>`), and the run waits it out.
 test("a plan limit tells the owner once an hour, however many runs it pauses", async () => {
   const l = await manualWorld();
   const agent = await l.agent("a");
-  const pause = { paused: { kind: "quota", message: "Insufficient credits" }, worked: true, created: 0 };
+  // A limit with a reset time lifts by itself (one already past: the test waits only the pause).
+  const pause = { paused: { kind: "quota", message: "Key limit exceeded", resetAt: "2000-01-01T00:00:00Z" }, worked: true, created: 0 };
   const task = await l.task(agent, { title: "one" });
   await ends(l, await box(l, task, 1), { exit: "harness_failed", final: "", why: "paused", harnessSession: "t" }, pause);
   await ends(l, await box(l, task, 2, true), { exit: "done", final: "back", harnessSession: "t" });
@@ -294,7 +295,20 @@ test("a plan limit tells the owner once an hour, however many runs it pauses", a
   await ends(l, await box(l, two, 1), { exit: "harness_failed", final: "", why: "paused", harnessSession: "t" }, pause);
   await ends(l, await box(l, two, 2, true), { exit: "done", final: "again", harnessSession: "t" });
   await l.settled(two);
-  expect((await l.events("notice.owner")).length).toBe(1);
+  const told = await l.events("notice.owner");
+  expect(told.length).toBe(1);
+  expect(told[0]?.body.text).toBe("Model calls are paused (Key limit exceeded). Runs pick up again by themselves.");
+});
+
+// Credit doesn't come back by waiting: the alert says where to add it.
+test("a paid account out of credit is told to add credit", async () => {
+  const l = await manualWorld();
+  const agent = await l.agent("a");
+  const task = await l.task(agent, { title: "one" });
+  await ends(l, await box(l, task, 1), { exit: "harness_failed", final: "", why: "paused", harnessSession: "t" }, { paused: { kind: "quota", message: "Insufficient credits" }, worked: true, created: 0 });
+  await ends(l, await box(l, task, 2, true), { exit: "done", final: "back", harnessSession: "t" });
+  await l.settled(task);
+  expect((await l.events("notice.owner")).map((e) => e.body.text)).toEqual(["Model calls are paused (Insufficient credits). Your OpenRouter account is out of credit: add credit (Settings > Model and provider)."]);
 });
 
 // A refused key or sign-in ends the run with a lasting reply that names Settings > Model and provider (never the provider's
