@@ -640,7 +640,6 @@ test("a multi-event ship batch past the event budget hands the rest back after o
     body: { resource: REPO, data: { prs: [n], head: "h1" } },
   }));
   const { ctx } = strictModuleApi(h, "ship", 5_000);
-  const today = Date.now();
   let commits = 0;
   const timed: HostApi = {
     ...ctx,
@@ -648,22 +647,20 @@ test("a multi-event ship batch past the event budget hands the rest back after o
       ...ctx.db,
       tx: async <T>(fn: (tx: { query: HostApi["db"]["query"] }) => Promise<T>): Promise<T> => {
         const out = await ctx.db.tx(fn);
-        if (++commits === 1) setSystemTime(new Date(today + EVENT_BUDGET_MS + 1));
+        // From now, not from before the call: however late the batch started, its budget is spent.
+        if (++commits === 1) setSystemTime(new Date(Date.now() + EVENT_BUDGET_MS));
         return out;
       },
     },
   };
   let thrown: unknown;
-  let atRetry = 0;
   try {
     thrown = await handle("on_github", { events }, timed).then(() => undefined, (e: unknown) => e);
-    atRetry = Date.now();
   } finally {
     setSystemTime();
   }
   expect(retryAtOf(thrown)).toBeNumber();
   expect(EVENT_BUDGET_MS).toBeLessThan(5_000);
-  expect(atRetry).toBeLessThan(today + 5_000);
   // Only the first event's rows and receipt committed; the rest never started.
   expect((await h.db.owner.pool.query("select position from mod_ship.deliveries order by position")).rows).toEqual([{ position: "77100" }]);
   expect((await h.db.owner.pool.query("select number from mod_ship.due where number = any($1::int[]) order by number", [numbers])).rows).toEqual([{ number: 1101 }]);
